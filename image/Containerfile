@@ -234,6 +234,14 @@ RUN systemctl enable aurora-updated.service \
         tuned-ppd.service \
     && systemctl set-default graphical.target
 
+# Official deployments use aurora-updated for signed, channel-bound upgrades.
+ARG AURORA_RELEASE_UPDATE_REF=""
+LABEL org.aurora.update-ref="${AURORA_RELEASE_UPDATE_REF}"
+RUN if [ -n "$AURORA_RELEASE_UPDATE_REF" ]; then \
+        printf '%s\n' "$AURORA_RELEASE_UPDATE_REF" >/usr/share/aurora/update-ref \
+        && systemctl mask bootc-fetch-apply-updates.timer; \
+    fi
+
 # N4: every kernel the image and its deployments boot gets the graphical
 # splash instead of a scrolling console. bootc applies `kargs.d` entries to the
 # installed system, so an update keeps them.

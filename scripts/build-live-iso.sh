@@ -17,7 +17,6 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 IMAGE="${AURORA_IMAGE:-ghcr.io/whitecostume/aurora:dev}"
-TARGET_IMAGE="${AURORA_TARGET_IMGREF:-$IMAGE}"
 BUILD="${AURORA_LIVE_BUILD:-/tmp/aurora-live}"
 OUT_DIR="${AURORA_ISO_DIR:-$ROOT/out/iso}"
 LABEL="${AURORA_LIVE_LABEL:-AURORA}"
@@ -46,6 +45,12 @@ if ! podman image exists "$IMAGE" >/dev/null 2>&1; then
     echo "  just image" >&2
     echo "  podman save -o /tmp/aurora.tar $IMAGE && sudo podman load -i /tmp/aurora.tar" >&2
     exit 1
+fi
+release_update_ref="$(podman image inspect --format '{{with index .Labels "org.aurora.update-ref"}}{{.}}{{end}}' "$IMAGE")"
+TARGET_IMAGE="${AURORA_TARGET_IMGREF:-${release_update_ref:-$IMAGE}}"
+if [[ -n "$release_update_ref" && "$TARGET_IMAGE" != "$release_update_ref" ]]; then
+    echo "The installer target must match the image update source: $release_update_ref" >&2
+    exit 2
 fi
 
 # A test build can deliberately omit the repository. A normal installer

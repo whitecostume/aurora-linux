@@ -36,6 +36,13 @@ cd "$ROOT"
 
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
 IMAGE="${AURORA_IMAGE:-ghcr.io/whitecostume/aurora:dev}"
+UPDATE_REF="${AURORA_RELEASE_UPDATE_REF:-}"
+if [[ -n "$UPDATE_REF" ]]; then
+    case "$development:${UPDATE_REF##*:}" in
+        false:latest|true:beta) ;;
+        *) echo "The release update channel must match the development image mode" >&2; exit 2 ;;
+    esac
+fi
 TRUST_SEED="${AURORA_TRUST_SEED:-$HOME/.config/aurora-release/trust.seed}"
 if [[ "${AURORA_REQUIRE_TRUST:-0}" == 1 && ! -s "$TRUST_SEED" ]]; then
     echo "A release image requires a content-trust signing seed" >&2
@@ -167,6 +174,9 @@ fi
 # instead of letting dnf's metalink pick a slow one; see the Containerfile.
 build_args=()
 build_args+=(--build-arg "AURORA_DEVELOPMENT_IMAGE=$development")
+if [[ -n "$UPDATE_REF" ]]; then
+    build_args+=(--build-arg "AURORA_RELEASE_UPDATE_REF=$UPDATE_REF")
+fi
 if [[ "${AURORA_SKIP_FLATPAK_REPO:-0}" == "1" ]]; then
     build_args+=(--build-arg AURORA_SKIP_FLATPAK_REPO=1)
 fi

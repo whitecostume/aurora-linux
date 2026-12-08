@@ -624,6 +624,12 @@ implements the protocol side today:
 - OS updates use bootc + cosign in the image: verify signature and digest,
   stage, reboot into the new deployment, roll back on failure. No partial
   updates.
+- Official images pin the update reference in `/usr/share/aurora/update-ref`.
+  The service checks that bootc follows that registry reference and requires a
+  cosign signature for its channel (`latest` or `beta`). It verifies the staged
+  digest before allowing bootc to activate it, since the tag may move during
+  download. The image masks the upstream automatic bootc update timer so that
+  normal system updates go through the Aurora service.
 - Flatpak application/runtime updates are orchestrated by the same service.
   `Check` counts pending refs with `flatpak remote-ls --updates` for the
   system installation and the session user's installation; failures are

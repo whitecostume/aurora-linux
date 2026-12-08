@@ -19,3 +19,5 @@ Aurora 是基于 Fedora Linux 44 bootc 的实验性桌面系统。Live ISO 当�
 打开系统设置的「更新」，或在终端依次运行 `aurora-update check`、`aurora-update download`、`aurora-update apply`。应用系统更新需要管理员授权，应用后重启进入新的部署。需要恢复上一个部署时，使用设置中的回滚操作或 `aurora-update rollback`。
 
 在线更新从 GHCR 拉取经签名的 bootc 镜像，并复用已有 OCI 层。Live ISO 用于安装或恢复。
+
+正式版镜像关闭开发模式，安装后跟踪 `ghcr.io/whitecostume/aurora:latest`。Beta 镜像开启开发模式，安装后跟踪 `ghcr.io/whitecostume/aurora:beta`。两种安装的更新服务会验证安装源和镜像签名上的通道，当前安装的通道在构建镜像时确定。

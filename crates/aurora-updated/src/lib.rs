@@ -43,6 +43,7 @@ pub const DEFAULT_IMAGE_REF: &str = "ghcr.io/whitecostume/aurora:latest";
 /// Pinned public key for `cosign verify --key`. Baked into the image; an
 /// unprivileged user cannot replace it because /usr is read-only.
 pub const DEFAULT_COSIGN_KEY: &str = "/usr/share/aurora/cosign.pub";
+const RELEASE_UPDATE_REF: &str = "/usr/share/aurora/update-ref";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -795,10 +796,22 @@ impl Inner {
             status.message = "Checking for updates".to_string();
         });
         self.emit_state();
-        let output = async_process::Command::new(&self.bootc)
-            .args(["upgrade", "--check"])
-            .output()
-            .await;
+        let output = async {
+            if let Some(update) = ReleaseUpdate::load(Path::new(RELEASE_UPDATE_REF))? {
+                let status = async_process::Command::new(&self.bootc)
+                    .args(["status", "--json"])
+                    .output()
+                    .await?;
+                update.check_origin(&status)?;
+            }
+            Ok::<_, anyhow::Error>(
+                async_process::Command::new(&self.bootc)
+                    .args(["upgrade", "--check"])
+                    .output()
+                    .await?,
+            )
+        }
+        .await;
         let result = match output {
             Ok(output) => match check_verdict(&output) {
                 Some(available) => {
@@ -830,9 +843,11 @@ impl Inner {
             Err(err) => {
                 self.set_status(|status| {
                     status.phase = Phase::Failed;
-                    status.message = format!("cannot run bootc: {err}");
+                    status.message = format!("cannot check for updates: {err}");
                 });
-                Err(fdo::Error::Failed(format!("cannot run bootc: {err}")))
+                Err(fdo::Error::Failed(format!(
+                    "cannot check for updates: {err}"
+                )))
             }
         };
         // Flatpak is a second source of updates. Its failures are recorded in
@@ -865,20 +880,21 @@ impl Inner {
                 "another update operation is running".to_string(),
             ));
         }
-        // Verify before touching the network: an unsigned or wrong-key image
-        // must never reach the local store, let alone become bootable.
-        if let Err(err) = verify_image_signature() {
-            self.busy.store(false, Ordering::SeqCst);
-            self.set_status(|status| {
-                status.phase = Phase::Failed;
-                status.progress = 0.0;
-                status.message = format!("signature verification failed: {err}");
-            });
-            self.emit_state();
-            return Err(fdo::Error::Failed(format!(
-                "signature verification failed: {err}"
-            )));
-        }
+        let update = match verify_image_signature(&self.bootc) {
+            Ok(update) => update,
+            Err(err) => {
+                self.busy.store(false, Ordering::SeqCst);
+                self.set_status(|status| {
+                    status.phase = Phase::Failed;
+                    status.progress = 0.0;
+                    status.message = format!("signature verification failed: {err}");
+                });
+                self.emit_state();
+                return Err(fdo::Error::Failed(format!(
+                    "signature verification failed: {err}"
+                )));
+            }
+        };
         self.cancelled.store(false, Ordering::SeqCst);
         self.set_status(|status| {
             status.phase = Phase::Downloading;
@@ -887,12 +903,19 @@ impl Inner {
         });
         self.emit_state();
         let inner = Arc::clone(self);
-        std::thread::spawn(move || inner.download_worker());
+        std::thread::spawn(move || inner.download_worker(update));
         Ok(())
     }
 
-    fn download_worker(self: Arc<Self>) {
-        let result = run_bootc_upgrade(&self);
+    fn download_worker(self: Arc<Self>, update: Option<ReleaseUpdate>) {
+        let result = run_bootc_upgrade(&self, update.is_some()).and_then(|()| {
+            if let Some(update) = update
+                && !self.cancelled.load(Ordering::SeqCst)
+            {
+                return update.unlock_verified_deployment(&self.bootc, &self.cancelled);
+            }
+            Ok(true)
+        });
         if self.cancelled.load(Ordering::SeqCst) {
             self.set_status(|status| {
                 status.phase = Phase::Idle;
@@ -901,7 +924,7 @@ impl Inner {
             });
         } else {
             match result {
-                Ok(()) => {
+                Ok(true) => {
                     let (current, staged) = bootc_identity(&self.bootc);
                     self.set_status(|status| {
                         status.phase = Phase::Staged;
@@ -911,6 +934,13 @@ impl Inner {
                         status.message = "Update staged; reboot to apply".to_string();
                     });
                 }
+                Ok(false) => self.set_status(|status| {
+                    status.phase = Phase::Idle;
+                    status.update_available = false;
+                    status.staged = None;
+                    status.progress = 0.0;
+                    status.message = "System is up to date".to_string();
+                }),
                 Err(err) => {
                     self.set_status(|status| {
                         status.phase = Phase::Failed;
@@ -1031,9 +1061,13 @@ fn emit_progress_signal(connection: &Connection, progress: f64, message: &str) {
 }
 
 /// Run `bootc upgrade`, streaming output as progress.
-fn run_bootc_upgrade(inner: &Arc<Inner>) -> Result<()> {
-    let mut child = Command::new(&inner.bootc)
-        .arg("upgrade")
+fn run_bootc_upgrade(inner: &Arc<Inner>, download_only: bool) -> Result<()> {
+    let mut command = Command::new(&inner.bootc);
+    command.arg("upgrade");
+    if download_only {
+        command.arg("--download-only");
+    }
+    let mut child = command
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -1156,6 +1190,99 @@ pub struct SignatureCheck {
     pub insecure: bool,
 }
 
+struct ReleaseUpdate {
+    reference: String,
+    repository: String,
+    channel: String,
+}
+
+impl ReleaseUpdate {
+    fn load(path: &Path) -> Result<Option<Self>> {
+        let reference = match fs::read_to_string(path) {
+            Ok(reference) => reference,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(err).context("reading the installed release update source"),
+        };
+        let reference = reference.trim();
+        let (repository, channel) = reference
+            .rsplit_once(':')
+            .context("installed release update source is missing a channel")?;
+        if repository.is_empty() || !matches!(channel, "latest" | "beta") {
+            bail!("unsupported installed release update source: {reference}");
+        }
+        Ok(Some(Self {
+            reference: reference.to_string(),
+            repository: repository.to_string(),
+            channel: channel.to_string(),
+        }))
+    }
+
+    fn check_origin(&self, output: &std::process::Output) -> Result<serde_json::Value> {
+        if !output.status.success() {
+            bail!(
+                "bootc status failed: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
+        }
+        let status: serde_json::Value =
+            serde_json::from_slice(&output.stdout).context("reading bootc status")?;
+        // bootc upgrade reads the host spec. status.booted.image can point
+        // at the ISO's embedded OCI payload after an offline install.
+        let image = status.pointer("/spec/image/image").and_then(|v| v.as_str());
+        let transport = status
+            .pointer("/spec/image/transport")
+            .and_then(|v| v.as_str());
+        if image != Some(self.reference.as_str()) || transport != Some("registry") {
+            bail!(
+                "this release requires the update source {}; bootc reports {}",
+                self.reference,
+                image.unwrap_or("no registry image")
+            );
+        }
+        Ok(status)
+    }
+
+    fn staged_image(&self, status: &serde_json::Value) -> Result<Option<String>> {
+        if status
+            .pointer("/status/staged")
+            .is_some_and(|staged| staged.is_null())
+        {
+            return Ok(None);
+        }
+        let digest = status
+            .pointer("/status/staged/image/imageDigest")
+            .and_then(|v| v.as_str())
+            .and_then(|digest| digest.strip_prefix("sha256:"))
+            .filter(|hex| hex.len() == 64 && hex.bytes().all(|byte| byte.is_ascii_hexdigit()))
+            .context("no valid digest for the staged system update")?;
+        Ok(Some(format!("{}@sha256:{digest}", self.repository)))
+    }
+
+    fn unlock_verified_deployment(&self, bootc: &Path, cancelled: &AtomicBool) -> Result<bool> {
+        let output = Command::new(bootc).args(["status", "--json"]).output()?;
+        let status = self.check_origin(&output)?;
+        let Some(image) = self.staged_image(&status)? else {
+            return Ok(false);
+        };
+        // A mutable registry tag can change between verification and download.
+        // Verify the actual staged digest before it becomes bootable.
+        SignatureCheck::for_image(image).run_with_channel(Some(&self.channel))?;
+        if cancelled.load(Ordering::SeqCst) {
+            return Ok(false);
+        }
+        let output = Command::new(bootc)
+            .args(["upgrade", "--from-downloaded"])
+            .output()?;
+        if !output.status.success() {
+            bail!(
+                "could not unlock the verified update: {}",
+                first_line(&output.stderr).unwrap_or_else(|| output.status.to_string())
+            );
+        }
+        Ok(true)
+    }
+}
+
 /// The image reference the booted deployment was installed from. `bootc
 /// upgrade` follows this reference, so signature verification must use it too;
 /// otherwise a mirror or a local registry could be verified against the wrong
@@ -1272,6 +1399,10 @@ impl SignatureCheck {
             .ok()
             .or_else(deployed_image_ref)
             .unwrap_or_else(|| DEFAULT_IMAGE_REF.to_string());
+        Self::for_image(image)
+    }
+
+    fn for_image(image: String) -> Self {
         Self {
             image,
             key: env::var_os("AURORA_COSIGN_KEY")
@@ -1287,6 +1418,10 @@ impl SignatureCheck {
     /// Run the verification. The pinned key must exist: a missing key is a
     /// configuration error, not a reason to trust the image.
     pub fn run(&self) -> Result<()> {
+        self.run_with_channel(None)
+    }
+
+    fn run_with_channel(&self, channel: Option<&str>) -> Result<()> {
         if !self.key.is_file() {
             bail!(
                 "no signature key at {} (set AURORA_COSIGN_KEY for a development image)",
@@ -1295,6 +1430,11 @@ impl SignatureCheck {
         }
         let mut command = Command::new(&self.cosign);
         command.arg("verify").arg("--key").arg(&self.key);
+        if let Some(channel) = channel {
+            command
+                .arg("-a")
+                .arg(format!("org.aurora.update-channel={channel}"));
+        }
         if self.insecure {
             command.arg("--allow-http-registry");
             command.arg("--allow-insecure-registry");
@@ -1313,11 +1453,19 @@ impl SignatureCheck {
     }
 }
 
-fn verify_image_signature() -> Result<()> {
-    if cfg!(debug_assertions) && env::var_os("AURORA_SKIP_SIGNATURE").is_some() {
-        return Ok(());
+fn verify_image_signature(bootc: &Path) -> Result<Option<ReleaseUpdate>> {
+    if let Some(update) = ReleaseUpdate::load(Path::new(RELEASE_UPDATE_REF))? {
+        let status = Command::new(bootc).args(["status", "--json"]).output()?;
+        update.check_origin(&status)?;
+        SignatureCheck::for_image(update.reference.clone())
+            .run_with_channel(Some(&update.channel))?;
+        return Ok(Some(update));
     }
-    SignatureCheck::from_env().run()
+    if cfg!(debug_assertions) && env::var_os("AURORA_SKIP_SIGNATURE").is_some() {
+        return Ok(None);
+    }
+    SignatureCheck::from_env().run()?;
+    Ok(None)
 }
 
 fn spawn_reboot() {
@@ -1626,6 +1774,48 @@ impl UpdateService {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn release_updates_require_the_installed_channel_and_a_staged_digest() {
+        use std::os::unix::process::ExitStatusExt;
+
+        for (channel, other) in [("beta", "latest"), ("latest", "beta")] {
+            let repository = "ghcr.io/whitecostume/aurora";
+            let update = ReleaseUpdate {
+                reference: format!("{repository}:{channel}"),
+                repository: repository.to_string(),
+                channel: channel.to_string(),
+            };
+            let digest = format!("sha256:{}", "a".repeat(64));
+            let mut status = serde_json::json!({
+                "spec": { "image": { "image": update.reference, "transport": "registry" } },
+                "status": {
+                    "booted": { "image": { "image": { "image": "ghcr.io/machine-id/aurora:build-1" } } },
+                    "staged": { "image": { "imageDigest": digest } }
+                }
+            });
+            let output = |status: &serde_json::Value| std::process::Output {
+                status: std::process::ExitStatus::from_raw(0),
+                stdout: serde_json::to_vec(status).unwrap(),
+                stderr: Vec::new(),
+            };
+
+            let data = update.check_origin(&output(&status)).unwrap();
+            assert_eq!(
+                update.staged_image(&data).unwrap(),
+                Some(format!("{repository}@{digest}"))
+            );
+            status["spec"]["image"]["image"] = format!("{repository}:{other}").into();
+            assert!(update.check_origin(&output(&status)).is_err());
+            status["spec"]["image"]["image"] = update.reference.clone().into();
+            status["spec"]["image"]["transport"] = "oci".into();
+            assert!(update.check_origin(&output(&status)).is_err());
+            status["status"]["staged"]["image"]["imageDigest"] = "sha256:invalid".into();
+            assert!(update.staged_image(&status).is_err());
+            status["status"]["staged"] = serde_json::Value::Null;
+            assert_eq!(update.staged_image(&status).unwrap(), None);
+        }
+    }
 
     #[test]
     fn progress_lines_are_parsed() {

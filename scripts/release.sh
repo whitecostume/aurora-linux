@@ -24,6 +24,8 @@
 #                image is copied into rootful podman storage first).
 #   --record DIR write a JSON record (tag, digest, time, ISO sha256) to DIR;
 #                defaults to out/release.
+#   --channel latest|beta sets the installed update source and signs the
+#                channel. Beta builds enable the development-image feature.
 #
 # Environment:
 #   AURORA_RELEASE_IMAGE  image reference to build (default ghcr.io/.../aurora:dev)
@@ -39,6 +41,10 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
 IMAGE="${AURORA_RELEASE_IMAGE:-${AURORA_IMAGE:-ghcr.io/whitecostume/aurora:dev}}"
+repository="${IMAGE%@*}"
+if [[ "${repository##*/}" == *:* ]]; then
+    repository="${repository%:*}"
+fi
 KEY="${AURORA_COSIGN_KEY:-$HOME/.config/aurora-release/cosign.key}"
 PUBKEY="${AURORA_COSIGN_PUB:-$ROOT/image/cosign.pub}"
 PASSWORD_FILE="${AURORA_COSIGN_PASSWORD_FILE:-$(dirname "$KEY")/password}"
@@ -47,6 +53,7 @@ PUSH=0
 INSECURE=0
 ISO=0
 NOBUILD=0
+channel=""
 RECORD_DIR="$ROOT/out/release"
 
 while (( $# > 0 )); do
@@ -55,12 +62,16 @@ while (( $# > 0 )); do
     --insecure) INSECURE=1 ;;
     --iso) ISO=1 ;;
     --no-build) NOBUILD=1 ;;
+    --channel)
+        channel="${2:?--channel needs latest or beta}"
+        shift
+        ;;
     --record)
         RECORD_DIR="${2:?--record needs a directory}"
         shift
         ;;
     -h | --help)
-        sed -n '2,33p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+        sed -e '1d' -e '/^set -euo pipefail/,$d' -e 's/^# \{0,1\}//' "${BASH_SOURCE[0]}"
         exit 0
         ;;
     *)
@@ -70,6 +81,25 @@ while (( $# > 0 )); do
     esac
     shift
 done
+
+development=false
+update_ref=""
+target_ref="${AURORA_TARGET_IMGREF:-$IMAGE}"
+channel_flags=()
+case "$channel" in
+    '') ;;
+    latest|beta)
+        update_ref="$repository:$channel"
+        target_ref="${AURORA_TARGET_IMGREF:-$update_ref}"
+        if [[ "$target_ref" != "$update_ref" ]]; then
+            echo "The installer target must match $update_ref" >&2
+            exit 2
+        fi
+        if [[ "$channel" == beta ]]; then development=true; fi
+        channel_flags=(-a "org.aurora.update-channel=$channel")
+        ;;
+    *) echo "Unknown update channel: $channel" >&2; exit 2 ;;
+esac
 
 for tool in podman skopeo; do
     command -v "$tool" >/dev/null 2>&1 || {
@@ -112,11 +142,16 @@ if (( NOBUILD )); then
     }
     echo "using the image already in local storage"
 else
-    AURORA_IMAGE="$IMAGE" "$ROOT/scripts/build-image.sh" --development=false
+    AURORA_IMAGE="$IMAGE" AURORA_RELEASE_UPDATE_REF="$update_ref" \
+        "$ROOT/scripts/build-image.sh" "--development=$development"
 fi
 mode="$(podman image inspect --format '{{index .Labels "org.aurora.development"}}' "$IMAGE")"
-if [[ "$mode" != false ]]; then
-    echo "release requires org.aurora.development=false on $IMAGE" >&2
+if [[ "$mode" != "$development" ]]; then
+    echo "release requires org.aurora.development=$development on $IMAGE" >&2
+    exit 1
+fi
+if [[ -n "$update_ref" && "$(podman image inspect --format '{{index .Labels "org.aurora.update-ref"}}' "$IMAGE")" != "$update_ref" ]]; then
+    echo "release requires org.aurora.update-ref=$update_ref on $IMAGE" >&2
     exit 1
 fi
 
@@ -130,19 +165,15 @@ digest="$(skopeo inspect "${registry_flags[@]}" --format '{{.Digest}}' "docker:/
     echo "could not resolve the manifest digest of $IMAGE (got '$digest')" >&2
     exit 1
 }
-repository="${IMAGE%@*}"
-if [[ "${repository##*/}" == *:* ]]; then
-    repository="${repository%:*}"
-fi
 reference="$repository@$digest"
 echo "digest: $digest"
 
 echo "=== sign ==="
 COSIGN_PASSWORD="$(cat "$PASSWORD_FILE")" \
-    cosign sign --yes "${cosign_flags[@]}" --key "$KEY" "$reference"
+    cosign sign --yes "${cosign_flags[@]}" "${channel_flags[@]}" --key "$KEY" "$reference"
 
 echo "=== verify ==="
-cosign verify "${cosign_flags[@]}" --key "$PUBKEY" "$reference" >/dev/null
+cosign verify "${cosign_flags[@]}" "${channel_flags[@]}" --key "$PUBKEY" "$reference" >/dev/null
 echo "signature verified against $PUBKEY"
 
 iso_path=""
@@ -169,7 +200,7 @@ if (( ISO )); then
         "docker://$reference" "containers-storage:$IMAGE"
     iso_dir="${AURORA_ISO_DIR:-$ROOT/out/iso}"
     mkdir -p "$iso_dir"
-    sudo env AURORA_IMAGE="$IMAGE" AURORA_TARGET_IMGREF="${AURORA_TARGET_IMGREF:-$IMAGE}" \
+    sudo env AURORA_IMAGE="$IMAGE" AURORA_TARGET_IMGREF="$target_ref" \
         AURORA_ISO_DIR="$iso_dir" AURORA_LIVE_BUILD="${AURORA_LIVE_BUILD:-/tmp/aurora-live}" \
         "$ROOT/scripts/build-live-iso.sh"
     iso_path="$iso_dir/aurora-live.iso"
