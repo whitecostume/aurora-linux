@@ -68,18 +68,24 @@ umount_live() {
     done
 }
 
+container=""
+iso_tmp=""
+cleanup() {
+    umount_live
+    if [[ -n "$container" ]]; then podman rm -f "$container" >/dev/null || true; fi
+    if [[ -n "$iso_tmp" ]]; then rm -f -- "$iso_tmp"; fi
+}
+
 rm -rf "$BUILD"
 mkdir -p "$BUILD/rootfs" "$BUILD/iso/LiveOS" "$BUILD/iso/images" \
     "$BUILD/iso/boot/grub" "$BUILD/iso/boot/grub2"
-trap umount_live EXIT
+trap cleanup EXIT
 
 echo "exporting $IMAGE into $BUILD/rootfs"
-podman rm -f aurora-live-root >/dev/null 2>&1 || true
-podman create --name aurora-live-root "$IMAGE" >/dev/null
-podman export aurora-live-root -o "$BUILD/rootfs.tar"
-podman rm -f aurora-live-root >/dev/null
-tar -xpf "$BUILD/rootfs.tar" -C "$BUILD/rootfs"
-rm -f "$BUILD/rootfs.tar"
+container="$(podman create "$IMAGE")"
+podman export "$container" | tar -xpf - -C "$BUILD/rootfs"
+podman rm -f "$container" >/dev/null
+container=""
 
 echo "copying the bootc install payload"
 # Ship an unpacked OCI layout, not an archive. `oci-archive:` makes
@@ -87,6 +93,12 @@ echo "copying the bootc install payload"
 # live root's RAM-backed overlay and cannot hold a 3 GB image; `oci:` reads
 # the blobs in place from the squashfs.
 skopeo copy "containers-storage:$IMAGE" "oci:$BUILD/rootfs/var/lib/aurora-oci:$IMAGE"
+if [[ "${AURORA_EPHEMERAL_RELEASE:-0}" == 1 ]]; then
+    # The extracted root and embedded OCI layout are the only remaining
+    # inputs to the live ISO. The job-local image store can be reclaimed.
+    podman rmi "$IMAGE"
+    df -h -- "$BUILD"
+fi
 
 # Live-only wiring: the installed image enables no session, and install-to-disk
 # masks the installer on the target. The live root does the opposite.
@@ -148,6 +160,11 @@ rm -rf "$BUILD/rootfs/var/cache/dnf" "$BUILD/rootfs/var/cache/yum" \
 echo "building LiveOS/squashfs.img"
 mksquashfs "$BUILD/rootfs" "$BUILD/iso/LiveOS/squashfs.img" \
     -comp zstd -noappend -quiet -e usr/share/aurora/flatpak-repo var/lib/flatpak
+if [[ "${AURORA_EPHEMERAL_RELEASE:-0}" == 1 ]]; then
+    # Release the uncompressed tree before allocating the final ISO.
+    rm -rf --one-file-system -- "$BUILD/rootfs"
+    df -h -- "$BUILD"
+fi
 
 cat >"$BUILD/iso/boot/grub/grub.cfg" <<EOF
 set timeout_style=hidden
@@ -175,9 +192,12 @@ cp "$BUILD/iso/boot/grub/grub.cfg" "$BUILD/iso/boot/grub2/grub.cfg"
 
 echo "assembling the ISO"
 # The live filesystem can exceed the ISO 9660 level 1/2 single-file limit.
-grub-mkrescue -o "$BUILD/aurora-live.iso" -iso-level 3 "$BUILD/iso" -- -volid "$LABEL"
 mkdir -p "$OUT_DIR"
-cp "$BUILD/aurora-live.iso" "$OUT_DIR/aurora-live.iso"
+iso_tmp="$(mktemp "$OUT_DIR/.aurora-live.XXXXXX")"
+grub-mkrescue -o "$iso_tmp" -iso-level 3 "$BUILD/iso" -- -volid "$LABEL"
+chmod 0644 "$iso_tmp"
+mv -f -- "$iso_tmp" "$OUT_DIR/aurora-live.iso"
+iso_tmp=""
 sha256sum "$OUT_DIR/aurora-live.iso"
 ls -lh "$OUT_DIR/aurora-live.iso"
 echo "built $OUT_DIR/aurora-live.iso"

@@ -117,7 +117,9 @@ flatpak create-usb --user --arch="$ARCH" --allow-partial \
     "$BUILD_DIR/offline" "${APPS[@]}"
 rm -rf "$OUT"
 mkdir -p "$OUT"
-cp -a "$BUILD_DIR/offline/.ostree/repo" "$OUT/repo"
+# When the temporary checkout and the image context share a filesystem, move
+# the completed repository without keeping a second copy of its objects.
+mv -- "$BUILD_DIR/offline/.ostree/repo" "$OUT/repo"
 
 size="$(du -sh "$OUT" | cut -f1)"
 echo "built $OUT ($size)"

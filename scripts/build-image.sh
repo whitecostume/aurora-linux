@@ -141,6 +141,12 @@ else
     echo "note: no trust seed at $TRUST_SEED; the image ships no trusted-binary manifests" >&2
 fi
 
+if [[ "${AURORA_EPHEMERAL_RELEASE:-0}" == 1 ]]; then
+    # The release runner only needs the stripped staging tree after this point.
+    cargo clean --release
+    df -h -- "$ROOT"
+fi
+
 # D8: build the Flatpak font extension from this host's font packages. Flatpak
 # apps read fonts from their runtime, not the host, so the families Aurora
 # installs have to be shipped as a runtime extension. The tree is copied into
@@ -174,6 +180,10 @@ fi
 # instead of letting dnf's metalink pick a slow one; see the Containerfile.
 build_args=()
 build_args+=(--build-arg "AURORA_DEVELOPMENT_IMAGE=$development")
+if [[ "${AURORA_EPHEMERAL_RELEASE:-0}" == 1 ]]; then
+    build_args+=(--layers=false)
+    df -h -- "$ROOT"
+fi
 if [[ -n "$UPDATE_REF" ]]; then
     build_args+=(--build-arg "AURORA_RELEASE_UPDATE_REF=$UPDATE_REF")
 fi

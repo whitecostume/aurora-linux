@@ -196,11 +196,23 @@ if (( ISO )); then
     if [[ -n "$auth_file" ]]; then
         source_flags+=(--src-authfile "$auth_file")
     fi
-    sudo skopeo copy --preserve-digests "${source_flags[@]}" \
+    rootful_env=()
+    if [[ -n "${AURORA_ISO_STORAGE_CONF:-}" ]]; then
+        rootful_env+=("CONTAINERS_STORAGE_CONF=$AURORA_ISO_STORAGE_CONF")
+    fi
+    if [[ "${AURORA_EPHEMERAL_RELEASE:-0}" == 1 ]]; then
+        # The signed registry digest is now the source of truth. Release the
+        # job-local build layers before importing the image as root.
+        podman rmi "$IMAGE"
+        podman image prune --all --force
+        rootful_env+=(AURORA_EPHEMERAL_RELEASE=1 "TMPDIR=${TMPDIR:-/tmp}")
+        df -h -- "$ROOT"
+    fi
+    sudo env "${rootful_env[@]}" skopeo copy --preserve-digests "${source_flags[@]}" \
         "docker://$reference" "containers-storage:$IMAGE"
     iso_dir="${AURORA_ISO_DIR:-$ROOT/out/iso}"
     mkdir -p "$iso_dir"
-    sudo env AURORA_IMAGE="$IMAGE" AURORA_TARGET_IMGREF="$target_ref" \
+    sudo env "${rootful_env[@]}" AURORA_IMAGE="$IMAGE" AURORA_TARGET_IMGREF="$target_ref" \
         AURORA_ISO_DIR="$iso_dir" AURORA_LIVE_BUILD="${AURORA_LIVE_BUILD:-/tmp/aurora-live}" \
         "$ROOT/scripts/build-live-iso.sh"
     iso_path="$iso_dir/aurora-live.iso"
