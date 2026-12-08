@@ -1,0 +1,438 @@
+//! The workspace overview: four columns, one per workspace.
+//!
+//! Pure geometry, so the column and thumbnail rectangles can be tested without
+//! a renderer — the compositor both paints and hit-tests through this module,
+//! and the two disagreeing is exactly the bug the tests exist to prevent.
+//!
+//! The design (`prototype.html`, `.ov`):
+//!
+//! - a 40/24/28/100 padded box (the 100 px left clears the Dock), centred;
+//! - a header line, then four 560 px columns with a 12 px gap;
+//! - each column has a 15 px radius, 11 px padding, a header with the number
+//!   and a count, then 189 px miniatures with an 18 px label each;
+//! - an empty column shows a dashed slot that accepts a dragged window;
+//! - a footer line with the keyboard hints.
+//!
+//! Columns shrink with the output rather than clipping: the overview has to be
+//! usable at 1280×800 and on a small secondary output.
+
+/// One workspace column.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Column {
+    /// The column's own rectangle.
+    pub rect: Rect,
+    /// The inner header strip (number on the left, count on the right).
+    pub header: Rect,
+    /// Where the first miniature's top edge goes.
+    pub content_top: i32,
+    /// The dashed drop target, when the column has room for one.
+    pub empty: Option<Rect>,
+}
+
+/// A thumbnail slot inside a column.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Slot {
+    /// Column index, which is also the workspace index.
+    pub column: usize,
+    /// The miniature's rectangle.
+    pub mini: Rect,
+    /// The 18 px label strip under it.
+    pub label: Rect,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rect {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+impl Rect {
+    pub fn new(x: i32, y: i32, width: i32, height: i32) -> Self {
+        Self {
+            x,
+            y,
+            width: width.max(0),
+            height: height.max(0),
+        }
+    }
+
+    pub fn contains(&self, x: f64, y: f64) -> bool {
+        x >= f64::from(self.x)
+            && y >= f64::from(self.y)
+            && x < f64::from(self.x + self.width)
+            && y < f64::from(self.y + self.height)
+    }
+
+    /// The same rectangle with `inset` px trimmed from every side.
+    pub fn inset(&self, inset: i32) -> Self {
+        Rect::new(
+            self.x + inset,
+            self.y + inset,
+            self.width - inset * 2,
+            self.height - inset * 2,
+        )
+    }
+}
+
+/// Four workspaces, matching the design and the ribbon's chip count.
+pub const COLUMNS: usize = 4;
+/// Gap between columns, and between miniatures inside one.
+pub const GAP: i32 = 12;
+/// The design's column height.
+pub const COLUMN_HEIGHT: i32 = 560;
+// The design's 15 px column radius and 9 px miniature radius are deliberately
+// not constants here: the overview is drawn with `draw_solid`, which has no
+// corner shape, so every rectangle is square until the overview moves to the
+// rounded-corner shader the windows already use. A constant nobody applies
+// would read as "rounded corners are done".
+/// Inner padding of a column, and the gap between its children.
+pub const COLUMN_PAD: i32 = 11;
+pub const COLUMN_GAP: i32 = 9;
+/// The header strip: a 9.5 px line, 6 px of padding under it, and a 1 px rule.
+pub const HEADER_H: i32 = 21;
+/// A miniature is the design's 189 px; its label overlaps it by 4 px.
+pub const MINI_H: i32 = 189;
+pub const LABEL_H: i32 = 18;
+pub const LABEL_OVERLAP: i32 = 4;
+/// A tiny column cannot shrink below this or the thumbnail stops reading as a
+/// window at all.
+pub const MINI_MIN_H: i32 = 60;
+/// The outer padding: left clears the Dock, the rest is the design's.
+pub const PAD_TOP: i32 = 40;
+pub const PAD_RIGHT: i32 = 24;
+pub const PAD_BOTTOM: i32 = 28;
+pub const PAD_LEFT: i32 = 100;
+/// The header line above the columns and the hints below them.
+pub const TITLE_H: i32 = 26;
+pub const FOOT_H: i32 = 26;
+
+/// The whole overview: the title line, the four columns and the footer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Layout {
+    pub title: Rect,
+    pub columns: Vec<Column>,
+    pub footer: Rect,
+}
+
+/// Lay out the overview for `width` × `height`.
+pub fn layout(width: i32, height: i32) -> Layout {
+    let width = width.max(1);
+    let height = height.max(1);
+    // The padded box; a short output keeps a positive height by clamping.
+    let box_x = PAD_LEFT.min(width / 4);
+    let box_w = (width - box_x - PAD_RIGHT).max(1);
+    let box_top = PAD_TOP.min(height / 8);
+    let box_h = (height - box_top - PAD_BOTTOM).max(1);
+
+    // The columns keep the design's 560 px unless the output cannot hold them,
+    // in which case they take what the box leaves after the title and footer.
+    let column_h = COLUMN_HEIGHT.min((box_h - TITLE_H - FOOT_H).max(120));
+    let total_h = TITLE_H + column_h + FOOT_H;
+    let top = box_top + ((box_h - total_h) / 2).max(0);
+
+    let column_w = (box_w - GAP * (COLUMNS as i32 - 1)) / COLUMNS as i32;
+    let columns = (0..COLUMNS)
+        .map(|index| {
+            let rect = Rect::new(
+                box_x + index as i32 * (column_w + GAP),
+                top + TITLE_H,
+                column_w,
+                column_h,
+            );
+            let inner = rect.inset(COLUMN_PAD);
+            let header = Rect::new(inner.x, inner.y, inner.width, HEADER_H);
+            let content_top = inner.y + HEADER_H + COLUMN_GAP;
+            let content_bottom = inner.y + inner.height;
+            // The dashed slot fills whatever the miniatures leave; a column
+            // whose miniatures fill it has no slot.
+            let empty = Rect::new(
+                inner.x,
+                content_top,
+                inner.width,
+                content_bottom - content_top,
+            );
+            Column {
+                rect,
+                header,
+                content_top,
+                empty: (empty.height > 24).then_some(empty),
+            }
+        })
+        .collect();
+
+    Layout {
+        title: Rect::new(box_x + 2, top, box_w - 4, TITLE_H - GAP),
+        columns,
+        footer: Rect::new(
+            box_x + 2,
+            top + TITLE_H + column_h + 2,
+            box_w - 4,
+            FOOT_H - 4,
+        ),
+    }
+}
+
+/// Place `count` minis in a column.
+///
+/// Up to two fit at the design's 189 px. A workspace with more shrinks them
+/// evenly instead of pushing the extras under the footer: a third window that
+/// cannot be seen or dragged is worse than a smaller thumbnail.
+pub fn slots(column: &Column, count: usize) -> Vec<Slot> {
+    if count == 0 {
+        return Vec::new();
+    }
+    let inner_bottom = column.rect.y + column.rect.height - COLUMN_PAD;
+    let available = (inner_bottom - column.content_top).max(1);
+    let natural = MINI_H + LABEL_H - LABEL_OVERLAP + COLUMN_GAP;
+    // The last mini does not need the trailing gap.
+    let fits = ((available + COLUMN_GAP) / natural).max(1) as usize;
+    let mini_h = if count <= fits {
+        MINI_H
+    } else {
+        // Divide by the count and take the label off each slot.
+        let pitch = (available + COLUMN_GAP) / count as i32;
+        (pitch - (LABEL_H - LABEL_OVERLAP) - COLUMN_GAP).max(MINI_MIN_H)
+    };
+    (0..count)
+        .map(|index| {
+            let mini = Rect::new(
+                column.rect.x + COLUMN_PAD,
+                column.content_top + index as i32 * (mini_h + COLUMN_GAP),
+                column.rect.width - 2 * COLUMN_PAD,
+                mini_h,
+            );
+            let label = Rect::new(mini.x, mini.y + mini_h - LABEL_OVERLAP, mini.width, LABEL_H);
+            Slot {
+                column: 0,
+                mini,
+                label,
+            }
+        })
+        .collect()
+}
+
+/// The column a pointer at (`x`, `y`) is over, if any.
+pub fn column_at(layout: &Layout, x: f64, y: f64) -> Option<usize> {
+    layout
+        .columns
+        .iter()
+        .position(|column| column.rect.contains(x, y))
+}
+
+/// The `(column, slot)` a pointer is over, if any.
+///
+/// Uses the miniature plus its label: the label is the window's title line and
+/// is as much a part of what the user is pointing at as the picture is.
+pub fn slot_at(layout: &Layout, counts: &[usize], x: f64, y: f64) -> Option<(usize, usize)> {
+    for (column_index, column) in layout.columns.iter().enumerate() {
+        let count = counts.get(column_index).copied().unwrap_or(0);
+        for (slot_index, slot) in slots(column, count).iter().enumerate() {
+            let hit = Rect::new(
+                slot.mini.x,
+                slot.mini.y,
+                slot.mini.width,
+                slot.mini.height + LABEL_H - LABEL_OVERLAP,
+            );
+            if hit.contains(x, y) {
+                return Some((column_index, slot_index));
+            }
+        }
+    }
+    None
+}
+
+/// The scale that fits a `content` window inside a `box` without cropping.
+pub fn fit_scale(box_width: i32, box_height: i32, content: (i32, i32)) -> f32 {
+    let (content_w, content_h) = (content.0.max(1), content.1.max(1));
+    (box_width as f32 / content_w as f32)
+        .min(box_height as f32 / content_h as f32)
+        .clamp(0.0, 1.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn reference() -> Layout {
+        // The design's 1440×900.
+        layout(1440, 900)
+    }
+
+    #[test]
+    fn there_are_four_columns_at_the_designs_geometry() {
+        let layout = reference();
+        assert_eq!(layout.columns.len(), 4);
+        for column in &layout.columns {
+            assert_eq!(column.rect.height, COLUMN_HEIGHT, "the design's 560 px");
+            // 1440 − 100 left − 24 right − 3 gaps = 1316; four columns = 320.
+            assert_eq!(column.rect.width, 320);
+        }
+        for pair in layout.columns.windows(2) {
+            let gap = pair[1].rect.x - (pair[0].rect.x + pair[0].rect.width);
+            assert_eq!(gap, GAP, "columns are 12 px apart");
+        }
+        // The box is deliberately not centred: the design's left padding is
+        // 100 px to clear the Dock and the right is 24, so the columns sit
+        // right of centre on purpose.
+        let first = &layout.columns[0];
+        let last = &layout.columns[3];
+        assert_eq!(first.rect.x, PAD_LEFT);
+        assert_eq!(1440 - (last.rect.x + last.rect.width), PAD_RIGHT);
+    }
+
+    #[test]
+    fn the_header_rule_sits_below_the_number_and_above_the_first_miniature() {
+        let layout = reference();
+        let column = &layout.columns[0];
+        assert!(column.header.y > column.rect.y + COLUMN_PAD - 1);
+        assert!(column.header.height >= 20, "a 9.5 px line and a rule");
+        assert!(
+            column.content_top > column.header.y + column.header.height,
+            "the first miniature starts below the header rule"
+        );
+    }
+
+    #[test]
+    fn two_miniatures_fit_at_the_design_height_and_a_third_shrinks_them() {
+        let layout = reference();
+        let column = &layout.columns[0];
+        let two = slots(column, 2);
+        assert_eq!(two.len(), 2);
+        assert_eq!(two[0].mini.height, MINI_H, "two keep the 189 px height");
+        let inner_bottom = column.rect.y + column.rect.height - COLUMN_PAD;
+        assert!(
+            two[1].label.y + two[1].label.height <= inner_bottom + LABEL_OVERLAP,
+            "the second label stays inside the column"
+        );
+
+        let three = slots(column, 3);
+        assert_eq!(three.len(), 3);
+        assert!(
+            three[0].mini.height < MINI_H,
+            "a third miniature must shrink to fit"
+        );
+        assert!(
+            three[2].label.y + three[2].label.height <= inner_bottom + LABEL_OVERLAP,
+            "and the third still stays inside the column"
+        );
+        // Shrinking must not collapse the thumbnail to nothing.
+        assert!(three[0].mini.height >= MINI_MIN_H);
+    }
+
+    #[test]
+    fn a_crowded_workspace_keeps_every_slot_usable() {
+        let layout = reference();
+        let column = &layout.columns[0];
+        let slots = slots(column, 6);
+        assert_eq!(slots.len(), 6);
+        for slot in &slots {
+            assert!(slot.mini.height >= MINI_MIN_H, "slots never collapse");
+            assert!(slot.mini.width > 0);
+            // Every slot is painted and therefore hit-testable.
+            assert_eq!(
+                slot_at(
+                    &layout,
+                    &[6, 0, 0, 0],
+                    slot.mini.x as f64 + 5.0,
+                    slot.mini.y as f64 + 5.0
+                ),
+                Some((0, slots.iter().position(|s| s.mini == slot.mini).unwrap()))
+            );
+        }
+    }
+
+    #[test]
+    fn an_empty_column_offers_a_drop_target_that_reaches_the_bottom() {
+        let layout = reference();
+        for column in &layout.columns {
+            let empty = column.empty.expect("an empty column has a drop slot");
+            assert!(empty.y >= column.content_top);
+            assert_eq!(
+                empty.y + empty.height,
+                column.rect.y + column.rect.height - COLUMN_PAD,
+                "the dashed slot fills the column"
+            );
+        }
+    }
+
+    #[test]
+    fn slot_hit_testing_uses_the_label_too() {
+        let layout = reference();
+        let column = &layout.columns[0];
+        let slot = slots(column, 1)[0];
+        // A click on the picture and one on the title line both select it.
+        assert_eq!(
+            slot_at(
+                &layout,
+                &[1, 0, 0, 0],
+                slot.mini.x as f64 + 10.0,
+                slot.mini.y as f64 + 10.0
+            ),
+            Some((0, 0))
+        );
+        assert_eq!(
+            slot_at(
+                &layout,
+                &[1, 0, 0, 0],
+                slot.label.x as f64 + 10.0,
+                slot.label.y as f64 + 8.0
+            ),
+            Some((0, 0))
+        );
+        // The gap between columns belongs to no column.
+        let between = (column.rect.x + column.rect.width) as f64 + 4.0;
+        assert_eq!(
+            column_at(&layout, between, column.rect.y as f64 + 40.0),
+            None
+        );
+    }
+
+    #[test]
+    fn a_small_output_shrinks_the_columns_instead_of_clipping_them() {
+        // 1280×800 is the headless test size and a common laptop panel.
+        let layout = layout(1280, 800);
+        let last = &layout.columns[3];
+        assert!(
+            last.rect.x + last.rect.width <= 1280,
+            "the fourth column must stay on screen"
+        );
+        assert!(
+            layout.columns[0].rect.width < 320,
+            "a narrower output gives narrower columns"
+        );
+        // And the whole thing fits vertically.
+        assert!(layout.footer.y + layout.footer.height <= 800);
+    }
+
+    #[test]
+    fn a_short_output_does_not_produce_negative_or_overflowing_rectangles() {
+        // A 640×400 secondary output is below anything the design targets, but
+        // `layout` must not generate negative sizes or place the footer
+        // off-screen.
+        let layout = layout(640, 400);
+        for column in &layout.columns {
+            assert!(column.rect.width > 0);
+            assert!(column.rect.height > 0);
+            assert!(column.rect.x + column.rect.width <= 640);
+            assert!(column.rect.y + column.rect.height <= 400);
+        }
+        assert!(layout.footer.y + layout.footer.height <= 400);
+    }
+
+    #[test]
+    fn a_thumbnail_is_scaled_to_fit_without_cropping_or_enlarging() {
+        // A 720×470 window into a 298×189 miniature is height-limited:
+        // 298/720 = 0.414 but 189/470 = 0.402, so the height wins.
+        let scale = fit_scale(298, 189, (720, 470));
+        assert!((scale - 189.0 / 470.0).abs() < 0.001);
+        // A wide window is width-limited instead.
+        let wide = fit_scale(298, 189, (2000, 400));
+        assert!((wide - 298.0 / 2000.0).abs() < 0.001);
+        // A tiny window is not blown up past 1:1.
+        assert_eq!(fit_scale(298, 189, (100, 60)), 1.0);
+        // A zero-size client cannot divide by zero.
+        assert!(fit_scale(298, 189, (0, 0)) > 0.0);
+    }
+}

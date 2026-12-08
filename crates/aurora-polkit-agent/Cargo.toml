@@ -1,0 +1,21 @@
+[package]
+name = "aurora-polkit-agent"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "aurora_polkit_agent"
+path = "src/lib.rs"
+
+[[bin]]
+name = "aurora-polkit-agent"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+aurora-text = { path = "../aurora-text" }
+libc.workspace = true
+smithay-client-toolkit.workspace = true
+wayland-client.workspace = true
+zbus.workspace = true

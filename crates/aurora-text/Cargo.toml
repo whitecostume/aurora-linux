@@ -1,0 +1,24 @@
+[package]
+name = "aurora-text"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+cosmic-text.workspace = true
+fontdb.workspace = true
+image.workspace = true
+smithay-client-toolkit = { workspace = true, optional = true }
+zeroize = { version = "1", features = ["alloc"] }
+
+[features]
+# `wl_data_device` clipboard support for the shared text widget. Off by
+# default so the pure renderer (and the compositor's type specimen) does not
+# pull in a Wayland client stack.
+wayland-clipboard = ["dep:smithay-client-toolkit"]
+
+[[bin]]
+name = "type-specimen"
+path = "src/main.rs"

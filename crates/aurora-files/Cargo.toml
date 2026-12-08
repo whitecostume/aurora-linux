@@ -1,0 +1,21 @@
+[package]
+name = "aurora-files"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "aurora-files"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+aurora-apps = { path = "../aurora-apps" }
+aurora-common = { path = "../aurora-common" }
+aurora-files-core = { path = "../aurora-files-core" }
+aurora-text = { path = "../aurora-text" }
+image.workspace = true
+libc.workspace = true
+smithay-client-toolkit.workspace = true
+wayland-backend.workspace = true
+wayland-client.workspace = true

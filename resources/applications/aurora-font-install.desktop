@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Font Installer
+Name[zh_CN]=字体安装器
+Exec=/usr/bin/aurora-picker --install-font %f
+Icon=preferences-desktop-font
+NoDisplay=true
+MimeType=font/ttf;application/x-font-ttf;
+Categories=System;

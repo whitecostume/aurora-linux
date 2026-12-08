@@ -1,0 +1,26 @@
+[Unit]
+Description=Aurora input method (fcitx5, sandboxed)
+Documentation=file:///usr/share/doc/aurora/README.md
+# Pulled in when the session brings up aurora-session.target. The launcher
+# imports WAYLAND_DISPLAY and XDG_RUNTIME_DIR into the user manager first, so
+# the IME can connect to the compositor's socket.
+PartOf=aurora-session.target
+After=aurora-session.target
+ConditionPathExists=/usr/bin/fcitx5
+
+[Service]
+Type=simple
+# aurora-appd runs fcitx5 with the filesystem and network sandbox but
+# deliberately not in an aurora-app-*.scope: the compositor only grants
+# input-method-v2 and virtual-keyboard to a trusted IME outside app scopes,
+# and an application cannot start a user unit. Engines are loaded from the
+# signed image, never from user-writable directories.
+ExecStart=/usr/bin/aurora-appd ime
+Restart=on-failure
+RestartSec=2
+# Keep a runaway IME from affecting the session; systemd restarts it.
+MemoryMax=1G
+TasksMax=256
+
+[Install]
+WantedBy=aurora-session.target

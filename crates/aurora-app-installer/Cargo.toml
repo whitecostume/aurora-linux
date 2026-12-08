@@ -1,0 +1,16 @@
+[package]
+name = "aurora-app-installer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+aurora-apps = { path = "../aurora-apps" }
+aurora-common = { path = "../aurora-common" }
+aurora-text = { path = "../aurora-text" }
+image.workspace = true
+libc.workspace = true
+libflatpak.workspace = true
+tempfile.workspace = true
+smithay-client-toolkit.workspace = true

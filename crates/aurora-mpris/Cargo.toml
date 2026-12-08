@@ -1,0 +1,19 @@
+[package]
+name = "aurora-mpris"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "aurora_mpris"
+path = "src/lib.rs"
+
+# Test fixture: a fake MPRIS player on a private bus. Not in the image's
+# install manifest, so it never ships.
+[[bin]]
+name = "aurora-mpris-mock"
+path = "src/bin/mock-player.rs"
+
+[dependencies]
+anyhow.workspace = true
+zbus.workspace = true

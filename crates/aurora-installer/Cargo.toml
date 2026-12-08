@@ -1,0 +1,18 @@
+[package]
+name = "aurora-installer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "aurora-installer"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+aurora-common = { path = "../aurora-common" }
+aurora-text = { path = "../aurora-text" }
+smithay-client-toolkit.workspace = true
+wayland-backend.workspace = true
+wayland-client.workspace = true
+zeroize = { version = "1", features = ["alloc"] }

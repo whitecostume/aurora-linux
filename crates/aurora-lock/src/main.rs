@@ -1,0 +1,1622 @@
+//! Aurora's session lock client.
+//!
+//! `ext-session-lock-v1` puts the lock surface above everything the compositor
+//! renders and routes all input to it, so this process is the only thing a
+//! person can reach while the session is locked. The compositor additionally
+//! hides every window, refuses screen capture and blocks its own shortcuts.
+//!
+//! Unlocking authenticates the current user through PAM (the `login` service by
+//! default, overridable with `AURORA_LOCK_SERVICE`). A development build also
+//! accepts `AURORA_LOCK_DEV_PASSWORD` so the integration test can unlock
+//! deterministically; release builds ignore it.
+//!
+//! With `--boot`, the session launcher runs this before the desktop exists:
+//! the machine shows the lock screen first, and only a successful unlock lets
+//! the launcher start the shell and (on a fresh install) the first-run wizard.
+//! The exit status is the launcher's signal: 0 means authenticated, anything
+//! else means the session must not be handed to the desktop.
+
+mod layout;
+mod media;
+mod power;
+
+use std::{
+    env,
+    process::ExitCode,
+    time::{Duration, Instant},
+};
+
+use anyhow::{Context, Result};
+use aurora_common::i18n::{self, TextKey};
+use aurora_common::settings::Settings;
+use aurora_common::{theme::Theme, wallpaper};
+use aurora_mpris::{Control as MediaControl, MediaSnapshot, PlaybackStatus};
+use aurora_text::{
+    Canvas, Palette, TextColor, TextRenderer, TextStyle, WEIGHT_BODY, WEIGHT_LABEL, WEIGHT_STRONG,
+    WEIGHT_THIN,
+};
+use smithay_client_toolkit::{
+    compositor::{CompositorHandler, CompositorState},
+    delegate_compositor, delegate_keyboard, delegate_output, delegate_pointer, delegate_registry,
+    delegate_seat, delegate_session_lock, delegate_shm,
+    output::{OutputHandler, OutputState},
+    reexports::{
+        calloop::EventLoop,
+        calloop_wayland_source::WaylandSource,
+        client::{
+            Connection, QueueHandle,
+            globals::registry_queue_init,
+            protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface},
+        },
+    },
+    registry::{ProvidesRegistryState, RegistryState},
+    registry_handlers,
+    seat::{
+        Capability, SeatHandler, SeatState,
+        keyboard::{KeyEvent, KeyboardHandler, Keysym, Modifiers},
+        pointer::{PointerEvent, PointerEventKind, PointerHandler},
+    },
+    session_lock::{
+        SessionLock, SessionLockHandler, SessionLockState, SessionLockSurface,
+        SessionLockSurfaceConfigure,
+    },
+    shm::{Shm, ShmHandler, slot::SlotPool},
+};
+
+fn main() -> Result<ExitCode> {
+    let boot = env::args().any(|argument| argument == "--boot");
+    let connection = Connection::connect_to_env().context("connecting to Wayland")?;
+    let (globals, event_queue) = registry_queue_init(&connection)?;
+    let qh = event_queue.handle();
+
+    let mut event_loop: EventLoop<Lock> = EventLoop::try_new()?;
+    let loop_handle = event_loop.handle();
+    WaylandSource::new(connection.clone(), event_queue).insert(loop_handle)?;
+
+    let compositor = CompositorState::bind(&globals, &qh).context("wl_compositor")?;
+    let shm = Shm::bind(&globals, &qh).context("wl_shm")?;
+    let output_state = OutputState::new(&globals, &qh);
+    let seat_state = SeatState::new(&globals, &qh);
+    let session_lock_state = SessionLockState::new(&globals, &qh);
+    let session_lock = session_lock_state
+        .lock(&qh)
+        .context("requesting ext-session-lock-v1 (is aurora-lock a trusted component?)")?;
+    if boot {
+        println!("boot lock requested");
+    }
+
+    let settings = Settings::load();
+    // The lock screen paints before the session's other surfaces, so it has
+    // to pick up the same saved language on its own.
+    i18n::set_language(settings.language);
+    let mut lock = Lock {
+        registry_state: RegistryState::new(&globals),
+        compositor_state: compositor,
+        output_state,
+        seat_state,
+        shm,
+        session_lock_state,
+        session_lock: Some(session_lock),
+        surfaces: Vec::new(),
+        text: TextRenderer::new(),
+        settings,
+        password: String::new(),
+        caret_epoch: Instant::now(),
+        error: String::new(),
+        clock: clock_string(),
+        last_clock: Instant::now(),
+        keyboard: None,
+        pointer: None,
+        media: media::MediaState::default(),
+        media_icons: media::MediaIcons::default(),
+        power: power::Power::default(),
+        connection,
+        unlocked: false,
+        exit: false,
+        caps: false,
+        shake_at: None,
+        unlocking_at: None,
+        exit_anim_ms: 0,
+    };
+
+    // MPRIS is polled on its own thread: the lock's PAM submission and its
+    // 250 ms idle loop must not wait for a player that stopped answering.
+    let (media_tx, media_channel) = smithay_client_toolkit::reexports::calloop::channel::channel();
+    let _media_source =
+        event_loop
+            .handle()
+            .insert_source(media_channel, |event, _, lock: &mut Lock| {
+                if let smithay_client_toolkit::reexports::calloop::channel::Event::Msg(snapshot) =
+                    event
+                {
+                    lock.handle_media(snapshot);
+                }
+            });
+    match media::spawn(media_tx) {
+        Ok(handle) => lock.media.set_handle(handle),
+        Err(err) => eprintln!("MPRIS poller not started: {err:#}"),
+    }
+
+    while !lock.exit {
+        // A shake needs 60 Hz frames while it runs; otherwise this idles at the
+        // clock's cadence. The design's shake is 350 ms, so it must finish
+        // before the timeout would let it settle to its last offset.
+        let shaking = lock
+            .shake_at
+            .is_some_and(|at| at.elapsed() < Duration::from_millis(351));
+        // The unlock exit animation runs at 60 Hz: it is 420 ms of a moving,
+        // fading card, and a 50 ms cadence would show it as five jumps.
+        let unlocking = lock
+            .unlocking_at
+            .is_some_and(|at| at.elapsed() < Duration::from_millis(u64::from(layout::UNLOCK_MS)));
+        let timeout = if shaking || unlocking {
+            16
+        } else if lock.password.is_empty() {
+            250
+        } else {
+            50
+        };
+        // Losing the connection (compositor shutdown, protocol error) is a
+        // failed lock, not a crash: fall through to the failure exit status so
+        // the boot-time launcher refuses to start the desktop.
+        let caret_before = lock.password_caret();
+        if let Err(err) = event_loop.dispatch(Duration::from_millis(timeout), &mut lock) {
+            eprintln!("lock lost: {err}");
+            lock.exit = true;
+            break;
+        }
+        if caret_before != lock.password_caret() {
+            lock.redraw_all()?;
+        }
+        if lock.power.poll() {
+            let _ = lock.redraw_all();
+        }
+        if lock.unlocked {
+            // Round-trip outside dispatch so the queued unlock_and_destroy is
+            // actually processed by the compositor before we exit.
+            let _ = lock.connection.roundtrip();
+            // The exit animation is reported so the test can prove it ran. The
+            // duration is only a lower bound: the loop's deadline can push a
+            // short animation's last frame later, so a lock that skipped the
+            // animation entirely reports zero.
+            println!("unlocked after {} ms of exit animation", lock.exit_anim_ms);
+            break;
+        }
+        if unlocking {
+            lock.redraw_all()?;
+        } else if lock.unlocking_at.is_some() {
+            // The animation finished: one frame at full progress (a fully
+            // transparent surface), then release the lock. The compositor
+            // takes over from the next frame, which is the "desktop comes back
+            // underneath" half of the transition.
+            lock.redraw_all()?;
+            lock.exit_anim_ms = lock
+                .unlocking_at
+                .map(|at| at.elapsed().as_millis() as u64)
+                .unwrap_or(0);
+            lock.unlocking_at = None;
+            lock.finish_unlock();
+        } else if shaking {
+            lock.redraw_all()?;
+        } else if lock.shake_at.is_some() {
+            // The shake just finished: one final redraw puts the card back at
+            // rest, then the marker is cleared so the loop idles again.
+            lock.shake_at = None;
+            lock.redraw_all()?;
+        }
+        if lock.last_clock.elapsed() > Duration::from_secs(1) {
+            lock.last_clock = Instant::now();
+            let clock = clock_string();
+            if clock != lock.clock {
+                lock.clock = clock;
+                lock.redraw_all()?;
+            }
+        }
+    }
+    // Only a PAM-authenticated unlock may release the session. A lock that
+    // was destroyed from under us (compositor shutdown, protocol error) must
+    // never read as success, because the boot-time launcher keys the desktop
+    // start on this status.
+    Ok(if lock.unlocked {
+        ExitCode::SUCCESS
+    } else {
+        println!("lock exited without authentication");
+        ExitCode::from(2)
+    })
+}
+
+fn clock_string() -> String {
+    chrono::Local::now().format("%H:%M").to_string()
+}
+
+fn weekday_string() -> String {
+    use chrono::Datelike;
+    let now = chrono::Local::now();
+    let weekday = now.weekday().number_from_monday() as usize - 1;
+    i18n::lock_date(now.year(), now.month(), now.day(), weekday)
+}
+
+fn username() -> String {
+    env::var("USER")
+        .or_else(|_| env::var("LOGNAME"))
+        .unwrap_or_else(|_| "user".to_string())
+}
+
+/// How many local accounts the user dots represent.
+///
+/// The design's mockup shows three; the real answer is the accounts with a
+/// normal login shell in `/etc/passwd`, capped at five so the dots fit the
+/// bottom right. A host with only the current user shows one dot, which is
+/// honest: switching to a second account is not implemented yet, and drawing
+/// three dots that do nothing would be a promise the lock screen cannot keep.
+fn user_count() -> usize {
+    let Ok(passwd) = std::fs::read_to_string("/etc/passwd") else {
+        return 1;
+    };
+    passwd
+        .lines()
+        .filter(|line| {
+            let mut fields = line.split(':');
+            // user:x:uid:gid:gecos:home:shell
+            let _user = fields.next();
+            let _pass = fields.next();
+            let uid = fields.next().and_then(|uid| uid.parse::<u32>().ok());
+            let _gid = fields.next();
+            let _gecos = fields.next();
+            let _home = fields.next();
+            let shell = fields.next().unwrap_or_default();
+            // Uid 0 is root (not an account to offer on a lock screen) and
+            // system accounts have nologin/false shells.
+            uid.is_some_and(|uid| uid >= 1000)
+                && !shell.ends_with("nologin")
+                && !shell.ends_with("false")
+                && !shell.is_empty()
+        })
+        .take(5)
+        .count()
+        .max(1)
+}
+
+/// Authenticate the current user. `AURORA_LOCK_DEV_PASSWORD` is a test hook and
+/// only honoured in development builds.
+fn authenticate(password: &str) -> Result<(), String> {
+    if cfg!(debug_assertions)
+        && let Ok(expected) = env::var("AURORA_LOCK_DEV_PASSWORD")
+        && !expected.is_empty()
+    {
+        return if password == expected {
+            Ok(())
+        } else {
+            Err(i18n::t(TextKey::LockWrongPassword).to_string())
+        };
+    }
+
+    let service = env::var("AURORA_LOCK_SERVICE").unwrap_or_else(|_| "login".to_string());
+    let mut client = pam::Client::with_password(&service)
+        .map_err(|err| format!("PAM ({service}) unavailable: {err}"))?;
+    client
+        .conversation_mut()
+        .set_credentials(username(), password);
+    client
+        .authenticate()
+        .map_err(|_| i18n::t(TextKey::LockWrongPassword).to_string())
+}
+
+struct LockSurfaceState {
+    surface: SessionLockSurface,
+    pool: SlotPool,
+    size: (u32, u32),
+    background: Option<Canvas>,
+}
+
+fn lock_background(settings: &Settings, width: i32, height: i32) -> Canvas {
+    let theme = Theme::from(settings);
+    let mut canvas = Canvas::new(
+        width,
+        height,
+        Palette {
+            background_top: TextColor::rgb(theme.ink[0], theme.ink[1], theme.ink[2]),
+            background_bottom: TextColor::rgb(theme.surface[0], theme.surface[1], theme.surface[2]),
+            ..Palette::DARK
+        },
+    );
+    // prototype.html .lock-wp: the wallpaper fills the viewport, then scales
+    // to 104% about its centre and gets a 1px Gaussian blur.
+    const ZOOM: f32 = 1.04;
+    const BLUR_SIGMA: f32 = 1.0;
+    if let Some(image) = wallpaper::load(wallpaper::studio_for(settings), width, height, ZOOM)
+        .and_then(|decoded| image::RgbaImage::from_raw(width as u32, height as u32, decoded.pixels))
+    {
+        let wallpaper = image::imageops::blur(&image, BLUR_SIGMA);
+        canvas.blend_rgba(wallpaper.as_raw(), width as u32, height as u32, 0, 0);
+    }
+
+    // prototype.html .lock-veil: composite the theme-specific stops over the
+    // wallpaper once per configure instead of blending them on each keypress.
+    let (top, bottom) = if settings.dark {
+        ([3.0, 6.0, 8.0, 0.22], [3.0, 6.0, 8.0, 0.58])
+    } else {
+        ([240.0, 246.0, 243.0, 0.26], [232.0, 240.0, 236.0, 0.62])
+    };
+    for y in 0..height {
+        let t = (y as f32 + 0.5) / height as f32;
+        let mix = |channel: usize| top[channel] + (bottom[channel] - top[channel]) * t;
+        canvas.fill_rect(
+            0,
+            y,
+            width,
+            1,
+            TextColor::rgba(
+                mix(0) as u8,
+                mix(1) as u8,
+                mix(2) as u8,
+                (mix(3) * 255.0) as u8,
+            ),
+        );
+    }
+    canvas
+}
+
+struct Lock {
+    registry_state: RegistryState,
+    /// Kept alive for the compositor's surfaces.
+    #[allow(dead_code)]
+    compositor_state: CompositorState,
+    output_state: OutputState,
+    seat_state: SeatState,
+    shm: Shm,
+    #[allow(dead_code)]
+    session_lock_state: SessionLockState,
+    session_lock: Option<SessionLock>,
+    surfaces: Vec<LockSurfaceState>,
+    text: TextRenderer,
+    settings: Settings,
+    password: String,
+    caret_epoch: Instant,
+    error: String,
+    clock: String,
+    last_clock: Instant,
+    keyboard: Option<wl_keyboard::WlKeyboard>,
+    /// The seat's pointer. The lock surface takes all input while the session
+    /// is locked, including the media card's three buttons.
+    pointer: Option<wl_pointer::WlPointer>,
+    /// The player on the media card, polled off the main thread.
+    media: media::MediaState,
+    /// Decoded transport glyphs, loaded once from the installed theme.
+    media_icons: media::MediaIcons,
+    power: power::Power,
+    connection: Connection,
+    /// Set after successful authentication; the main loop round-trips and
+    /// exits.
+    unlocked: bool,
+    exit: bool,
+    /// Caps Lock, from the seat's modifier state. The design shows an amber
+    /// banner because a wrong password with Caps on is the most common
+    /// self-inflicted lockout.
+    caps: bool,
+    /// When a wrong-password shake started, so `shake_offset` can be sampled
+    /// each frame. `None` once the 350 ms are up.
+    shake_at: Option<Instant>,
+    /// When a successful unlock started its exit animation. The lock is only
+    /// released once the design's 420 ms are over, so the card can rise and
+    /// fade first.
+    unlocking_at: Option<Instant>,
+    /// How long that animation actually ran, for the test's log.
+    exit_anim_ms: u64,
+}
+
+impl Lock {
+    fn password_caret(&self) -> Option<bool> {
+        (self.power.password_focused() && self.unlocking_at.is_none()).then(|| {
+            self.settings.reduce_motion || self.caret_epoch.elapsed().as_millis() % 1100 < 550
+        })
+    }
+
+    fn redraw_all(&mut self) -> Result<()> {
+        let shake_ms = self
+            .shake_at
+            .map(|at| at.elapsed().as_millis() as u32)
+            .filter(|ms| *ms <= 350);
+        let unlock_ms = self
+            .unlocking_at
+            .map(|at| at.elapsed().as_millis() as u32)
+            .filter(|ms| *ms <= layout::UNLOCK_MS);
+        // The design's 锁屏 page can turn each card off. The count is resolved
+        // here rather than inside `draw_surface` so the painter stays a pure
+        // function of its arguments.
+        let users = if self.settings.lock.users {
+            user_count()
+        } else {
+            0
+        };
+        let caret = self.password_caret();
+        for surface in &mut self.surfaces {
+            if surface.background.is_some() {
+                draw_surface(
+                    &mut self.text,
+                    &self.settings,
+                    surface,
+                    &self.clock,
+                    &self.password,
+                    caret,
+                    &self.error,
+                    self.caps,
+                    shake_ms,
+                    unlock_ms,
+                    users,
+                    self.media.snapshot.as_ref(),
+                    &mut self.media_icons,
+                    &self.power,
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Take the poller's latest answer, log it and repaint.
+    ///
+    /// This runs on the event loop between input events, so PAM and typing are
+    /// never behind a D-Bus call. A change is the only reason to repaint: the
+    /// idle lock screen otherwise runs at the clock's cadence.
+    fn handle_media(&mut self, snapshot: Option<MediaSnapshot>) {
+        let changed = self.media.snapshot != snapshot || !self.media.reported;
+        self.media.reported = true;
+        self.media.snapshot = snapshot;
+        if !changed {
+            return;
+        }
+        match &self.media.snapshot {
+            Some(snapshot) => eprintln!(
+                "media card: player={} status={} title={:?} artist={:?} album={:?}",
+                snapshot.player,
+                snapshot.status.as_str(),
+                snapshot.title,
+                snapshot.artists.join(", "),
+                snapshot.album.as_deref().unwrap_or("")
+            ),
+            None => eprintln!("media card: none"),
+        }
+        if let Err(err) = self.redraw_all() {
+            eprintln!("lock media draw failed: {err:?}");
+        }
+    }
+
+    fn submit_password(&mut self) {
+        // A blank submission must not reach PAM: some accounts have an empty
+        // password prompt, and the design's field shows a placeholder rather
+        // than accepting Enter on nothing.
+        if self.unlocking_at.is_some() || layout::submission_is_empty(&self.password) {
+            return;
+        }
+        match authenticate(&self.password) {
+            Ok(()) => {
+                // The design's exit animation runs for 420 ms: the card rises
+                // 22 px and fades while the desktop comes back underneath. The
+                // lock object is released at the end of it, not now — releasing
+                // it first would hand the compositor an empty lock surface
+                // tree and the card would vanish mid-rise.
+                self.unlocking_at = Some(Instant::now());
+                let _ = self.redraw_all();
+            }
+            Err(message) => {
+                self.error = message;
+                self.password.clear();
+                // The design shakes the card for 350 ms on a rejection. The
+                // main loop samples `shake_at` and redraws while it runs.
+                self.shake_at = Some(Instant::now());
+                let _ = self.redraw_all();
+            }
+        }
+    }
+
+    /// Finish a successful unlock once the exit animation is over.
+    ///
+    /// Called from the main loop, outside event dispatch: `unlock_unlock` is
+    /// only a queued request and the round-trip that actually delivers it has
+    /// to happen after dispatch returns.
+    fn finish_unlock(&mut self) {
+        if let Some(lock) = self.session_lock.as_ref() {
+            lock.unlock();
+        }
+        // `unlock_and_destroy` is only a queued request. The main loop
+        // performs a round-trip outside event dispatch and then exits, so the
+        // request is on the wire before this process vanishes.
+        self.unlocked = true;
+    }
+}
+
+/// Rasterize `text` into a generously wide box, then blend it centered on
+/// `center_x`. `TextBitmap` is always as wide as the requested box and the
+/// glyphs start at its left edge, so centering the bitmap would be wrong;
+/// centering its ink bounding box is not.
+#[allow(clippy::too_many_arguments)]
+fn draw_centered(
+    text: &mut TextRenderer,
+    canvas: &mut Canvas,
+    content: &str,
+    center_x: i32,
+    y: i32,
+    style: TextStyle,
+    color: TextColor,
+    max_width: f32,
+) {
+    let bitmap = text.rasterize_styled(content, style, color.as_rgba(), max_width);
+    let mut min_x = bitmap.width;
+    let mut max_x = 0u32;
+    for (index, pixel) in bitmap.pixels.as_chunks::<4>().0.iter().enumerate() {
+        if pixel[3] > 8 {
+            let x = index as u32 % bitmap.width.max(1);
+            min_x = min_x.min(x);
+            max_x = max_x.max(x + 1);
+        }
+    }
+    if max_x <= min_x {
+        return;
+    }
+    let ink_width = (max_x - min_x) as i32;
+    let origin = center_x - ink_width / 2;
+    canvas.blend_bitmap(&bitmap, origin - min_x as i32, y);
+}
+
+/// Paint the design's `.album` placeholder: the 135° gradient, its inset top
+/// highlight and the `::after` radial sheen.
+///
+/// The lock card has no real cover in the delivery, so this is the only album
+/// artwork it paints.
+fn paint_album_placeholder(canvas: &mut Canvas, album: layout::Rect, radius: f32) {
+    canvas.fill_rounded_rect_with(
+        album.x as f32,
+        album.y as f32,
+        album.width as f32,
+        album.height as f32,
+        radius,
+        |x, y| {
+            let t = ((x - album.x as f32 + y - album.y as f32)
+                / (album.width as f32 + album.height as f32))
+                .clamp(0.0, 1.0);
+            let (a, b, u) = if t < 0.55 {
+                ((0x40u8, 0x6Eu8, 0xFFu8), (0x8Bu8, 0x5Cu8, 0xF6u8), t / 0.55)
+            } else {
+                (
+                    (0x8Bu8, 0x5Cu8, 0xF6u8),
+                    (0x22u8, 0xC5u8, 0x8Au8),
+                    (t - 0.55) / 0.45,
+                )
+            };
+            let mix = |p: u8, q: u8| (p as f32 + (q as f32 - p as f32) * u).round() as u8;
+            TextColor::rgba(mix(a.0, b.0), mix(a.1, b.1), mix(a.2, b.2), 255)
+        },
+    );
+    // `::after{radial-gradient(60% 60% at 30% 20%,rgba(255,255,255,.4),transparent 70%)}`.
+    let focus_x = album.x as f32 + album.width as f32 * 0.30;
+    let focus_y = album.y as f32 + album.height as f32 * 0.20;
+    let radius_x = (album.width as f32 * 0.60).max(1.0);
+    let radius_y = (album.height as f32 * 0.60).max(1.0);
+    for py in album.y as i32..(album.y as i32 + album.height as i32) {
+        for px in album.x as i32..(album.x as i32 + album.width as i32) {
+            if !rounded_pixel_inside(px, py, album, radius) {
+                continue;
+            }
+            let dx = (px as f32 + 0.5 - focus_x) / radius_x;
+            let dy = (py as f32 + 0.5 - focus_y) / radius_y;
+            let distance = (dx * dx + dy * dy).sqrt();
+            let falloff = (1.0 - distance / 0.7).clamp(0.0, 1.0);
+            let alpha = (0.4 * 255.0 * falloff).round() as u8;
+            if alpha > 0 {
+                canvas.blend_pixel(px, py, TextColor::rgba(255, 255, 255, alpha));
+            }
+        }
+    }
+    // `box-shadow:inset 0 1px 0 rgba(255,255,255,.25)`.
+    for px in album.x as i32..(album.x as i32 + album.width as i32) {
+        if rounded_pixel_inside(px, album.y as i32, album, radius) {
+            canvas.blend_pixel(px, album.y as i32, TextColor::rgba(255, 255, 255, 64));
+        }
+    }
+}
+
+fn rounded_pixel_inside(px: i32, py: i32, rect: layout::Rect, radius: f32) -> bool {
+    let x = px as f32 + 0.5;
+    let y = py as f32 + 0.5;
+    let radius = radius
+        .min(rect.width as f32 * 0.5)
+        .min(rect.height as f32 * 0.5);
+    let cx = x.clamp(
+        rect.x as f32 + radius,
+        rect.x as f32 + rect.width as f32 - radius,
+    );
+    let cy = y.clamp(
+        rect.y as f32 + radius,
+        rect.y as f32 + rect.height as f32 - radius,
+    );
+    (x - cx).powi(2) + (y - cy).powi(2) <= radius * radius
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_surface(
+    text: &mut TextRenderer,
+    settings: &Settings,
+    surface: &mut LockSurfaceState,
+    clock: &str,
+    password: &str,
+    caret: Option<bool>,
+    error: &str,
+    caps: bool,
+    shake_ms: Option<u32>,
+    unlock_ms: Option<u32>,
+    users: usize,
+    media: Option<&MediaSnapshot>,
+    icons: &mut media::MediaIcons,
+    power: &power::Power,
+) -> Result<()> {
+    let (width, height) = surface.size;
+    // The compositor clears the locked output before drawing this surface.
+    // Its backdrop comes from the cached image, independent of any window.
+    let Some(mut canvas) = surface.background.clone() else {
+        return Ok(());
+    };
+    let (width, height) = (width as i32, height as i32);
+    let dark = settings.dark;
+    // P0: the lock screen paints from the same tokens as the session it is
+    // covering, so unlocking does not change the meaning of the accent colour.
+    let theme = aurora_common::theme::Theme::from(settings);
+    let text_color = TextColor::rgba(theme.text[0], theme.text[1], theme.text[2], 0xFF);
+    let secondary = TextColor::rgba(
+        theme.text_2[0],
+        theme.text_2[1],
+        theme.text_2[2],
+        theme.text_2[3],
+    );
+    // The design's error red and Caps amber are the same in both themes: they
+    // are status colours, not accents, and must not follow the palette.
+    let danger = TextColor::rgba(0xFF, 0x8A, 0x8A, 0xFF);
+    let warning = TextColor::rgba(0xF5, 0xB9, 0x4C, 0xFF);
+    let layout = layout::layout(
+        width,
+        height,
+        users,
+        settings.lock.media,
+        settings.lock.notifications,
+    );
+
+    // The top-left mark: the gradient orb, then AURORA STUDIO in tracked caps.
+    canvas.fill_rounded_rect_with(
+        layout.mark.x as f32,
+        layout.mark.y as f32,
+        layout.mark.width as f32,
+        layout.mark.height as f32,
+        7.0,
+        |x, y| {
+            let t = ((x - layout.mark.x as f32) + (y - layout.mark.y as f32))
+                / (layout.mark.width as f32 + layout.mark.height as f32);
+            let (a, b, u) = if t < 0.55 {
+                ((0x40u8, 0x6Eu8, 0xFFu8), (0x8Bu8, 0x5Cu8, 0xF6u8), t / 0.55)
+            } else {
+                (
+                    (0x8Bu8, 0x5Cu8, 0xF6u8),
+                    (0x22u8, 0xC5u8, 0x8Au8),
+                    (t - 0.55) / 0.45,
+                )
+            };
+            let mix = |p: u8, q: u8| (f32::from(p) + (f32::from(q) - f32::from(p)) * u) as u8;
+            TextColor::rgba(mix(a.0, b.0), mix(a.1, b.1), mix(a.2, b.2), 255)
+        },
+    );
+    // The mark's glyph: a four-point star, the same shape the ribbon's orb
+    // uses, drawn as two crossed diamonds so it needs no icon theme here.
+    let (cx, cy) = (
+        layout.mark.x + layout.mark.width / 2.0,
+        layout.mark.y + layout.mark.height / 2.0,
+    );
+    canvas.fill_rect(
+        (cx - 4.0) as i32,
+        (cy - 0.5) as i32,
+        8,
+        1,
+        TextColor::rgba(255, 255, 255, 230),
+    );
+    canvas.fill_rect(
+        (cx - 0.5) as i32,
+        (cy - 4.0) as i32,
+        1,
+        8,
+        TextColor::rgba(255, 255, 255, 230),
+    );
+    let wordmark = text.rasterize_styled(
+        "AURORA STUDIO",
+        TextStyle::new(10.0, 14.0, "Inter").tracking(0.18),
+        if dark {
+            TextColor::rgba(232, 241, 238, 178)
+        } else {
+            TextColor::rgba(11, 26, 22, 153)
+        }
+        .as_rgba(),
+        160.0,
+    );
+    canvas.blend_bitmap(
+        &wordmark,
+        (layout.mark.x + layout.mark.width + 8.0) as i32,
+        (layout.mark.y + (layout.mark.height - f64::from(wordmark.height)) / 2.0) as i32,
+    );
+
+    // The design's 112 px clock is weight 250 with -.04em tracking and
+    // tabular numerals. The image ships static Inter faces, so 250 resolves to
+    // ExtraLight/Light rather than the previous implicit Regular.
+    draw_centered(
+        text,
+        &mut canvas,
+        clock,
+        width / 2,
+        layout.clock_baseline_y,
+        TextStyle::new(layout::CLOCK_FONT, layout::CLOCK_LINE as f32, "Inter")
+            .weight(WEIGHT_THIN)
+            .tracking(-0.04)
+            .tabular(true),
+        text_color,
+        (width as f32 - 120.0).max(200.0),
+    );
+    draw_centered(
+        text,
+        &mut canvas,
+        &weekday_string(),
+        width / 2,
+        layout.clock_baseline_y + layout::CLOCK_LINE + layout::DATE_GAP,
+        TextStyle::new(layout::DATE_FONT, layout::DATE_LINE as f32, "Inter").tracking(0.02),
+        secondary,
+        (width as f32 - 120.0).max(200.0),
+    );
+
+    // The account card shakes on a wrong password. `shake_offset` is the
+    // design's -5/+5/-3/+3 keyframes; the whole card moves, not just its
+    // border, so the field moves under the finger that just typed into it.
+    let shake = shake_ms.map(layout::shake_offset).unwrap_or(0.0);
+    // The unlock animation moves the whole card up and fades it. It shares the
+    // card rectangle with the shake, so a shake and an unlock can never both
+    // be running (the shake only starts on a rejection, the unlock only on a
+    // success).
+    let (rise, unlock_alpha) = unlock_ms.map(layout::unlock_progress).unwrap_or((0, 1.0));
+    let card = layout::Rect {
+        x: layout.card.x + shake,
+        y: layout.card.y + f64::from(rise),
+        width: layout.card.width,
+        height: layout.card.height,
+    };
+    canvas.fill_rounded_rect(
+        card.x as f32,
+        card.y as f32,
+        card.width as f32,
+        card.height as f32,
+        layout::CARD_RADIUS,
+        if dark {
+            TextColor::rgba(14, 21, 24, 158)
+        } else {
+            TextColor::rgba(255, 255, 255, 184)
+        },
+    );
+    // The card's border carries the error: red while shaking, a hairline
+    // otherwise. `Argb8888` premultiplication happens on submit, so a
+    // translucent border is fine here.
+    // The border stays red while the error stands, not only during the 350 ms
+    // shake: the shake is the "wrong" signal, the red is the "still wrong"
+    // state, and a user who looks up after the wobble needs the second one. It
+    // clears when the next keystroke clears `error`.
+    canvas.stroke_rounded_rect(
+        card.x as f32,
+        card.y as f32,
+        card.width as f32,
+        card.height as f32,
+        layout::CARD_RADIUS,
+        if !error.is_empty() {
+            danger
+        } else if dark {
+            TextColor::rgba(255, 255, 255, 31)
+        } else {
+            TextColor::rgba(11, 26, 22, 26)
+        },
+    );
+
+    // The avatar: the design's gradient disc with the user's initial.
+    let avatar = layout::Rect {
+        x: layout.avatar.x + shake,
+        y: layout.avatar.y,
+        width: layout.avatar.width,
+        height: layout.avatar.height,
+    };
+    canvas.fill_rounded_rect_with(
+        avatar.x as f32,
+        avatar.y as f32,
+        avatar.width as f32,
+        avatar.height as f32,
+        avatar.width as f32 * 0.5,
+        |x, y| {
+            let t = ((x - avatar.x as f32) + (y - avatar.y as f32))
+                / (avatar.width as f32 + avatar.height as f32);
+            let mix = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * t) as u8;
+            TextColor::rgba(mix(0x4A, 0x7B), mix(0x7B, 0xC5), mix(0xFF, 0x8A), 255)
+        },
+    );
+    let initial = username()
+        .chars()
+        .next()
+        .map(|c| c.to_uppercase().to_string())
+        .unwrap_or_else(|| "A".to_string());
+    draw_centered(
+        text,
+        &mut canvas,
+        &initial,
+        (avatar.x + avatar.width / 2.0) as i32,
+        (avatar.y + (avatar.height - 24.0) / 2.0) as i32,
+        TextStyle::new(19.0, 24.0, "Inter").weight(WEIGHT_STRONG),
+        TextColor::rgb(0xFF, 0xFF, 0xFF),
+        60.0,
+    );
+
+    draw_centered(
+        text,
+        &mut canvas,
+        &username(),
+        (card.x + card.width / 2.0) as i32,
+        layout.name_y + (shake as i32),
+        TextStyle::new(11.5, 16.0, "Inter").weight(WEIGHT_LABEL),
+        text_color,
+        (card.width - 48.0) as f32,
+    );
+    draw_centered(
+        text,
+        &mut canvas,
+        i18n::t(TextKey::LockLocalAccount),
+        (card.x + card.width / 2.0) as i32,
+        layout.sub_y + (shake as i32),
+        TextStyle::new(8.5, 12.0, "Inter").weight(WEIGHT_BODY),
+        secondary,
+        (card.width - 48.0) as f32,
+    );
+
+    // The password field follows the prototype's lock glyph and submit arrow.
+    let field = layout::Rect {
+        x: layout.field.x + shake,
+        y: layout.field.y,
+        width: layout.field.width,
+        height: layout.field.height,
+    };
+    canvas.fill_rounded_rect(
+        field.x as f32,
+        field.y as f32,
+        field.width as f32,
+        field.height as f32,
+        layout::FIELD_RADIUS,
+        if dark {
+            TextColor::rgba(255, 255, 255, 20)
+        } else {
+            TextColor::rgba(11, 26, 22, 13)
+        },
+    );
+    // prototype.html .lock-input:focus-within: 1 px accent border and
+    // 3 px accent-soft halo. The native password input uses currentColor.
+    if caret.is_some() {
+        for inset in 1..=3 {
+            canvas.stroke_rounded_rect(
+                field.x as f32 - inset as f32,
+                field.y as f32 - inset as f32,
+                field.width as f32 + 2.0 * inset as f32,
+                field.height as f32 + 2.0 * inset as f32,
+                layout::FIELD_RADIUS + inset as f32,
+                TextColor::rgba(
+                    theme.accent_soft[0],
+                    theme.accent_soft[1],
+                    theme.accent_soft[2],
+                    theme.accent_soft[3],
+                ),
+            );
+        }
+    }
+    canvas.stroke_rounded_rect(
+        field.x as f32,
+        field.y as f32,
+        field.width as f32,
+        field.height as f32,
+        layout::FIELD_RADIUS,
+        if !error.is_empty() {
+            TextColor::rgba(theme.danger[0], theme.danger[1], theme.danger[2], 255)
+        } else if caret.is_some() {
+            TextColor::rgba(theme.accent[0], theme.accent[1], theme.accent[2], 255)
+        } else if dark {
+            TextColor::rgba(255, 255, 255, 36)
+        } else {
+            TextColor::rgba(11, 26, 22, 31)
+        },
+    );
+    let glyph_color = if dark {
+        TextColor::rgba(232, 241, 238, 115)
+    } else {
+        TextColor::rgba(11, 26, 22, 115)
+    };
+    let submit = layout::submit_button(field);
+    for (name, center_x) in [
+        (
+            "lock",
+            field.x + f64::from(layout::FIELD_PAD) + f64::from(layout::FIELD_ICON) / 2.0,
+        ),
+        ("arrow-right", submit.x + submit.width / 2.0),
+    ] {
+        if let Some(glyph) = icons.glyph(name, layout::FIELD_ICON) {
+            media::paint_glyph(
+                &mut canvas,
+                &glyph,
+                center_x,
+                field.y + field.height / 2.0,
+                glyph_color,
+            );
+        }
+    }
+    let text_x = field.x as i32 + layout::FIELD_PAD + layout::FIELD_ICON + 8;
+    let text_width = (submit.x as i32 - 8 - text_x) as f32;
+    let style = TextStyle::new(11.0, 16.0, "Inter");
+    let mut caret_x = text_x;
+    if password.is_empty() {
+        let placeholder = text.rasterize(
+            i18n::t(TextKey::LockPasswordPrompt),
+            11.0,
+            16.0,
+            "Inter",
+            if dark {
+                TextColor::rgba(232, 241, 238, 102)
+            } else {
+                TextColor::rgba(11, 26, 22, 102)
+            }
+            .as_rgba(),
+            text_width,
+        );
+        canvas.blend_bitmap(
+            &placeholder,
+            text_x,
+            (field.y + (field.height - 16.0) / 2.0) as i32,
+        );
+    } else {
+        // One bullet per character, capped: a 400-character paste must not
+        // spend a frame rasterizing a bitmap wider than the field.
+        let dots = "•".repeat(password.chars().count().min(40));
+        caret_x += text.measure_styled(&dots, style).ceil() as i32;
+        let dots_bitmap = text.rasterize_styled(&dots, style, text_color.as_rgba(), text_width);
+        canvas.blend_bitmap(
+            &dots_bitmap,
+            text_x,
+            (field.y + (field.height - 16.0) / 2.0) as i32,
+        );
+    }
+
+    if caret == Some(true) {
+        canvas.fill_rect(
+            caret_x.min(text_x + text_width as i32 - 1),
+            (field.y + (field.height - 16.0) / 2.0) as i32,
+            1,
+            16,
+            text_color,
+        );
+    }
+
+    // The error line, then the Caps Lock banner. Both live inside the card so
+    // they cannot overlap the field, and both are centred: the card is the
+    // only thing the user is looking at.
+    let error_y = layout.error_y + shake as i32;
+    if !error.is_empty() {
+        draw_centered(
+            text,
+            &mut canvas,
+            error,
+            (card.x + card.width / 2.0) as i32,
+            error_y,
+            TextStyle::new(8.0, 14.0, "Inter"),
+            danger,
+            card.width as f32,
+        );
+    } else {
+        draw_centered(
+            text,
+            &mut canvas,
+            i18n::t(TextKey::LockEnterToUnlock),
+            (card.x + card.width / 2.0) as i32,
+            error_y,
+            TextStyle::new(8.0, 14.0, "Inter"),
+            secondary,
+            card.width as f32,
+        );
+    }
+    if caps && let Some(banner) = layout.caps {
+        draw_centered(
+            text,
+            &mut canvas,
+            i18n::t(TextKey::LockCapsOn),
+            (card.x + card.width / 2.0) as i32,
+            banner.y as i32 + shake as i32,
+            TextStyle::new(8.0, 12.0, "Inter").weight(WEIGHT_LABEL),
+            warning,
+            card.width as f32,
+        );
+    }
+
+    // The media card at the bottom left. `.lock-media` is 280×54 with a 12 px
+    // radius, `padding:0 10px`, a 32 px gradient `.album` and the same `.mctrl`
+    // strip as the quick-settings card. MPRIS supplies the track; with no
+    // player the design's empty copy stays and the controls are disabled.
+    if let Some(card) = layout.media {
+        canvas.fill_rounded_rect(
+            card.x as f32,
+            card.y as f32,
+            card.width as f32,
+            card.height as f32,
+            layout::MEDIA_RADIUS,
+            if dark {
+                TextColor::rgba(14, 21, 24, 140)
+            } else {
+                TextColor::rgba(255, 255, 255, 166)
+            },
+        );
+        // `.lock-media{border:1px solid rgba(255,255,255,.1)}`; the light
+        // theme lowers it to `rgba(11,26,22,.08)`.
+        canvas.stroke_rounded_rect(
+            card.x as f32,
+            card.y as f32,
+            card.width as f32,
+            card.height as f32,
+            layout::MEDIA_RADIUS,
+            if dark {
+                TextColor::rgba(255, 255, 255, 26)
+            } else {
+                TextColor::rgba(11, 26, 22, 20)
+            },
+        );
+        let album = layout::media_album(card);
+        if media.is_some() {
+            paint_album_placeholder(&mut canvas, album, layout::MEDIA_ALBUM_RADIUS);
+        } else {
+            canvas.fill_rounded_rect(
+                album.x as f32,
+                album.y as f32,
+                album.width as f32,
+                album.height as f32,
+                layout::MEDIA_ALBUM_RADIUS,
+                TextColor::rgba(theme.hairline[0], theme.hairline[1], theme.hairline[2], 40),
+            );
+        }
+
+        let controls = layout::media_controls(card);
+        let title_text = media
+            .map(|snapshot| snapshot.title.as_str())
+            .unwrap_or_else(|| i18n::t(TextKey::LockNoMedia));
+        let subtitle = media
+            .map(MediaSnapshot::subtitle)
+            .unwrap_or_else(|| i18n::t(TextKey::LockNoPlayer).to_string());
+        // `.lock-media span{color:rgba(232,241,238,.55)}` (light:
+        // `rgba(11,26,22,.5)`), and `.lock-media .mctrl button` at 70/60 %.
+        let (sub_color, control_color, disabled_color) = if dark {
+            (
+                TextColor::rgba(232, 241, 238, 140),
+                TextColor::rgba(232, 241, 238, 179),
+                TextColor::rgba(232, 241, 238, 60),
+            )
+        } else {
+            (
+                TextColor::rgba(11, 26, 22, 128),
+                TextColor::rgba(11, 26, 22, 153),
+                TextColor::rgba(11, 26, 22, 60),
+            )
+        };
+        // `border 1 + padding 10 + album 32 + gap 9`.
+        let text_x = card.x as i32
+            + layout::MEDIA_BORDER
+            + layout::MEDIA_PAD
+            + layout::MEDIA_ALBUM
+            + layout::MEDIA_PAD;
+        let text_width = (controls.previous.x - f64::from(text_x) - 4.0).max(40.0) as f32;
+        let title = text.rasterize_styled(
+            title_text,
+            TextStyle::new(9.0, 12.0, "Inter").weight(WEIGHT_LABEL),
+            text_color.as_rgba(),
+            text_width,
+        );
+        canvas.blend_bitmap(&title, text_x, card.y as i32 + 16);
+        let sub = text.rasterize_styled(
+            &subtitle,
+            TextStyle::new(7.5, 10.0, "Inter"),
+            sub_color.as_rgba(),
+            text_width,
+        );
+        canvas.blend_bitmap(&sub, text_x, card.y as i32 + 29);
+
+        // `.mctrl .play` in the lock card is always the light disc with the
+        // near-black glyph; the regular buttons use the tint above.
+        let actions = [
+            (MediaControl::Previous, "prev", controls.previous),
+            (MediaControl::PlayPause, "", controls.play),
+            (MediaControl::Next, "next", controls.next),
+        ];
+        let playing = media.is_some_and(|snapshot| snapshot.status == PlaybackStatus::Playing);
+        for (action, glyph, button) in actions {
+            let allowed = media.is_some_and(|snapshot| snapshot.allows(action));
+            let center_x = button.x + button.width * 0.5;
+            let center_y = button.y + button.height * 0.5;
+            if action == MediaControl::PlayPause {
+                canvas.fill_rounded_rect(
+                    button.x as f32,
+                    button.y as f32,
+                    button.width as f32,
+                    button.height as f32,
+                    button.width as f32 * 0.5,
+                    if allowed {
+                        TextColor::rgba(232, 241, 238, 255)
+                    } else {
+                        TextColor::rgba(232, 241, 238, 90)
+                    },
+                );
+                let name = if playing { "pause" } else { "play" };
+                if let Some(glyph) = icons.glyph(name, 9) {
+                    media::paint_glyph(
+                        &mut canvas,
+                        &glyph,
+                        center_x,
+                        center_y,
+                        if allowed {
+                            TextColor::rgba(11, 16, 20, 255)
+                        } else {
+                            TextColor::rgba(11, 16, 20, 130)
+                        },
+                    );
+                }
+            } else if let Some(glyph) = icons.glyph(glyph, 11) {
+                media::paint_glyph(
+                    &mut canvas,
+                    &glyph,
+                    center_x,
+                    center_y,
+                    if allowed {
+                        control_color
+                    } else {
+                        disabled_color
+                    },
+                );
+            }
+        }
+    }
+
+    // The notification summary and the user dots at the bottom right.
+    if let Some(note) = layout.note {
+        draw_centered(
+            text,
+            &mut canvas,
+            i18n::t(TextKey::LockNotificationsAfterUnlock),
+            (note.x + note.width / 2.0) as i32,
+            note.y as i32,
+            TextStyle::new(9.0, 14.0, "Inter"),
+            secondary,
+            note.width as f32,
+        );
+    }
+    for (index, dot) in layout.users.iter().enumerate() {
+        if index == 0 {
+            // The current user is the gradient disc, like the avatar.
+            canvas.fill_rounded_rect_with(
+                dot.x as f32,
+                dot.y as f32,
+                dot.width as f32,
+                dot.height as f32,
+                dot.width as f32 * 0.5,
+                |x, y| {
+                    let t = ((x - dot.x as f32) + (y - dot.y as f32))
+                        / (dot.width as f32 + dot.height as f32);
+                    let mix =
+                        |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * t) as u8;
+                    TextColor::rgba(mix(0x4A, 0x7B), mix(0x7B, 0xC5), mix(0xFF, 0x8A), 255)
+                },
+            );
+        } else {
+            canvas.fill_rounded_rect(
+                dot.x as f32,
+                dot.y as f32,
+                dot.width as f32,
+                dot.height as f32,
+                dot.width as f32 * 0.5,
+                TextColor::rgba(255, 255, 255, 40),
+            );
+        }
+    }
+
+    power.draw(&mut canvas, text, Theme::from(settings), icons, width);
+    let pixels = canvas.into_pixels();
+    let stride = width * 4;
+    let (buffer, shm_canvas) = surface
+        .pool
+        .create_buffer(width, height, stride, wl_shm::Format::Argb8888)
+        .context("creating lock buffer")?;
+    let dst = shm_canvas.as_chunks_mut::<4>().0;
+    let src = pixels.as_chunks::<4>().0;
+    // While the unlock runs, the whole lock surface fades: the wallpaper under
+    // the card fades too, so the desktop appears to come back through it rather
+    // than the card sliding over an opaque backdrop. `rise` has already moved
+    // the card up in its own coordinates.
+    let fade = |alpha: u32| -> u32 { (alpha as f32 * unlock_alpha) as u32 };
+    for (dst, src) in dst.iter_mut().zip(src.iter()) {
+        let alpha = fade(src[3] as u32);
+        dst[0] = (src[2] as u32 * alpha / 255) as u8;
+        dst[1] = (src[1] as u32 * alpha / 255) as u8;
+        dst[2] = (src[0] as u32 * alpha / 255) as u8;
+        dst[3] = alpha as u8;
+    }
+    surface
+        .surface
+        .wl_surface()
+        .damage_buffer(0, 0, width, height);
+    buffer
+        .attach_to(surface.surface.wl_surface())
+        .context("attaching lock buffer")?;
+    surface.surface.wl_surface().commit();
+    Ok(())
+}
+
+impl SessionLockHandler for Lock {
+    fn locked(&mut self, _: &Connection, qh: &QueueHandle<Self>, session_lock: SessionLock) {
+        let outputs = self.output_state.outputs().collect::<Vec<_>>();
+        for output in outputs {
+            let surface = self.compositor_state.create_surface(qh);
+            let lock_surface = session_lock.create_lock_surface(surface, &output, qh);
+            let pool = match SlotPool::new(1920 * 1080 * 4, &self.shm) {
+                Ok(pool) => pool,
+                Err(err) => {
+                    eprintln!("lock pool failed: {err:?}");
+                    self.exit = true;
+                    return;
+                }
+            };
+            self.surfaces.push(LockSurfaceState {
+                surface: lock_surface,
+                pool,
+                size: (0, 0),
+                background: None,
+            });
+        }
+        self.session_lock = Some(session_lock);
+        println!("locked outputs={}", self.surfaces.len());
+    }
+
+    fn finished(&mut self, _: &Connection, _: &QueueHandle<Self>, _session_lock: SessionLock) {
+        println!("lock finished");
+        self.exit = true;
+    }
+
+    fn configure(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        surface: SessionLockSurface,
+        configure: SessionLockSurfaceConfigure,
+        _serial: u32,
+    ) {
+        let caret = self.password_caret();
+        let Some(state) = self
+            .surfaces
+            .iter_mut()
+            .find(|state| state.surface.wl_surface() == surface.wl_surface())
+        else {
+            return;
+        };
+        let (width, height) = configure.new_size;
+        if state.size != (width, height) {
+            state.size = (width, height);
+            state.background = (width > 0 && height > 0)
+                .then(|| lock_background(&self.settings, width as i32, height as i32));
+        }
+        let shake_ms = self
+            .shake_at
+            .map(|at| at.elapsed().as_millis() as u32)
+            .filter(|ms| *ms <= 350);
+        let unlock_ms = self
+            .unlocking_at
+            .map(|at| at.elapsed().as_millis() as u32)
+            .filter(|ms| *ms <= layout::UNLOCK_MS);
+        if let Err(err) = draw_surface(
+            &mut self.text,
+            &self.settings,
+            state,
+            &self.clock,
+            &self.password,
+            caret,
+            &self.error,
+            self.caps,
+            shake_ms,
+            unlock_ms,
+            if self.settings.lock.users {
+                user_count()
+            } else {
+                0
+            },
+            self.media.snapshot.as_ref(),
+            &mut self.media_icons,
+            &self.power,
+        ) {
+            eprintln!("lock draw failed: {err:?}");
+            self.exit = true;
+        }
+    }
+}
+
+impl KeyboardHandler for Lock {
+    fn enter(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: &wl_surface::WlSurface,
+        _: u32,
+        _: &[u32],
+        _: &[Keysym],
+    ) {
+    }
+
+    fn leave(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: &wl_surface::WlSurface,
+        _: u32,
+    ) {
+    }
+
+    fn press_key(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: u32,
+        event: KeyEvent,
+    ) {
+        self.caret_epoch = Instant::now();
+        match event.keysym {
+            Keysym::Return | Keysym::KP_Enter => {
+                if self.power.enter() {
+                    let _ = self.redraw_all();
+                } else {
+                    self.submit_password();
+                }
+            }
+            Keysym::Tab => {
+                self.power.tab();
+                let _ = self.redraw_all();
+            }
+            Keysym::BackSpace => {
+                if self.password.pop().is_some() {
+                    self.error.clear();
+                    let _ = self.redraw_all();
+                }
+            }
+            Keysym::Escape => {
+                if !self.power.cancel() {
+                    self.password.clear();
+                    self.error.clear();
+                }
+                let _ = self.redraw_all();
+            }
+            _ => {
+                if let Some(text) = event.utf8
+                    && !text.is_empty()
+                    && text.chars().all(|c| !c.is_control())
+                {
+                    self.password.push_str(&text);
+                    self.error.clear();
+                    let _ = self.redraw_all();
+                }
+            }
+        }
+    }
+
+    fn release_key(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: u32,
+        _: KeyEvent,
+    ) {
+    }
+
+    fn update_modifiers(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: u32,
+        modifiers: Modifiers,
+        _: u32,
+    ) {
+        // The Caps Lock banner updates the moment the key changes, not on the
+        // next keystroke: a user who presses Caps and then types sees the
+        // banner before the password fails.
+        if modifiers.caps_lock != self.caps {
+            self.caps = modifiers.caps_lock;
+            let _ = self.redraw_all();
+        }
+    }
+}
+
+impl CompositorHandler for Lock {
+    fn scale_factor_changed(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        _: i32,
+    ) {
+    }
+
+    fn transform_changed(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        _: wl_output::Transform,
+    ) {
+    }
+
+    fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: u32) {}
+
+    fn surface_enter(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        _: &wl_output::WlOutput,
+    ) {
+    }
+
+    fn surface_leave(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        _: &wl_output::WlOutput,
+    ) {
+    }
+}
+
+impl OutputHandler for Lock {
+    fn output_state(&mut self) -> &mut OutputState {
+        &mut self.output_state
+    }
+
+    fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+}
+
+impl SeatHandler for Lock {
+    fn seat_state(&mut self) -> &mut SeatState {
+        &mut self.seat_state
+    }
+
+    fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
+
+    fn new_capability(
+        &mut self,
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+        seat: wl_seat::WlSeat,
+        capability: Capability,
+    ) {
+        if capability == Capability::Keyboard && self.keyboard.is_none() {
+            self.keyboard = self.seat_state.get_keyboard(qh, &seat, None).ok();
+        }
+        if capability == Capability::Pointer && self.pointer.is_none() {
+            self.pointer = self.seat_state.get_pointer(qh, &seat).ok();
+        }
+    }
+
+    fn remove_capability(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: wl_seat::WlSeat,
+        capability: Capability,
+    ) {
+        if capability == Capability::Keyboard
+            && let Some(keyboard) = self.keyboard.take()
+        {
+            keyboard.release();
+        }
+        if capability == Capability::Pointer
+            && let Some(pointer) = self.pointer.take()
+        {
+            pointer.release();
+        }
+    }
+
+    fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
+}
+
+impl PointerHandler for Lock {
+    fn pointer_frame(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_pointer::WlPointer,
+        events: &[PointerEvent],
+    ) {
+        for event in events {
+            if let PointerEventKind::Press { button: 0x110, .. } = event.kind {
+                // Layout uses the size of the output receiving the press.
+                let size = self
+                    .surfaces
+                    .iter()
+                    .find(|surface| {
+                        surface.background.is_some()
+                            && surface.surface.wl_surface() == &event.surface
+                    })
+                    .map(|surface| surface.size);
+                let Some((width, height)) = size else {
+                    continue;
+                };
+                let layout = layout::layout(
+                    width as i32,
+                    height as i32,
+                    0,
+                    self.settings.lock.media,
+                    false,
+                );
+                let (x, y) = event.position;
+                self.caret_epoch = Instant::now();
+                if self.power.click(width as i32, x, y) {
+                    let _ = self.redraw_all();
+                    continue;
+                }
+                let mut field = layout.field;
+                if let Some(start) = self.shake_at {
+                    field.x += layout::shake_offset(start.elapsed().as_millis() as u32);
+                }
+                if layout::submit_button(field).contains(x, y) {
+                    self.submit_password();
+                    continue;
+                }
+                let Some(media) = layout.media else {
+                    continue;
+                };
+                let controls = layout::media_controls(media);
+                let action = if controls.previous.contains(x, y) {
+                    Some(MediaControl::Previous)
+                } else if controls.play.contains(x, y) {
+                    Some(MediaControl::PlayPause)
+                } else if controls.next.contains(x, y) {
+                    Some(MediaControl::Next)
+                } else {
+                    None
+                };
+                if let Some(action) = action
+                    && let Err(err) = self.media.control(action)
+                {
+                    eprintln!("lock media control {} failed: {err:#}", action.label());
+                }
+            }
+        }
+    }
+}
+
+impl ShmHandler for Lock {
+    fn shm_state(&mut self) -> &mut Shm {
+        &mut self.shm
+    }
+}
+
+impl ProvidesRegistryState for Lock {
+    fn registry(&mut self) -> &mut RegistryState {
+        &mut self.registry_state
+    }
+
+    registry_handlers![OutputState, SeatState];
+}
+
+delegate_compositor!(Lock);
+delegate_output!(Lock);
+delegate_seat!(Lock);
+delegate_keyboard!(Lock);
+delegate_pointer!(Lock);
+delegate_shm!(Lock);
+delegate_session_lock!(Lock);
+delegate_registry!(Lock);

@@ -1,0 +1,6691 @@
+//! Aurora Settings — a small first-party application rendered with
+//! `aurora-text` into a wl_shm buffer.
+//!
+//! The page is composed at the design's 1120×720 reference size and scaled
+//! into whatever window the compositor gives it (see `layout::zoom`), so a
+//! page physically cannot overflow: shrinking the window shrinks the whole
+//! page rather than pushing its last row out of reach.
+
+mod layout;
+mod machine;
+mod widgets;
+
+use std::{
+    env, fs,
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+
+use anyhow::{Context, Result};
+use aurora_appd::{AppId, AppPolicy, AuditLog};
+use aurora_common::i18n::{self, Language, TextKey};
+use aurora_common::i18n_apps::settings as tr;
+use aurora_common::ipc::{CONTROL_SOCKET_NAME, ControlRequest, ControlResponse};
+use aurora_common::pages;
+use aurora_common::settings::Settings;
+use aurora_net::nm::{NetworkManager, Status as NetworkStatus};
+use aurora_text::{
+    Canvas, InputRect, InputStyle, TextColor, TextInput, TextRenderer, TextStyle, TextWeight,
+    WEIGHT_BODY, WEIGHT_LABEL, WEIGHT_TITLE, draw_text_input,
+};
+use smithay_client_toolkit::{
+    compositor::{CompositorHandler, CompositorState},
+    delegate_compositor, delegate_keyboard, delegate_output, delegate_pointer, delegate_registry,
+    delegate_seat, delegate_shm, delegate_xdg_shell, delegate_xdg_window,
+    output::{OutputHandler, OutputState},
+    reexports::{
+        calloop::EventLoop,
+        calloop_wayland_source::WaylandSource,
+        client::{
+            Connection, QueueHandle,
+            globals::registry_queue_init,
+            protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface},
+        },
+    },
+    registry::{ProvidesRegistryState, RegistryState},
+    registry_handlers,
+    seat::{
+        Capability, SeatHandler, SeatState,
+        keyboard::{KeyEvent, KeyboardHandler, Keysym, Modifiers},
+        pointer::{PointerEvent, PointerEventKind, PointerHandler},
+    },
+    shell::{
+        WaylandSurface,
+        xdg::{
+            XdgShell,
+            window::{Window, WindowConfigure, WindowDecorations, WindowHandler},
+        },
+    },
+    shm::{Shm, ShmHandler, slot::SlotPool},
+};
+use widgets::Tone;
+
+/// The nav column, taken from `layout` rather than repeated: the rows are laid
+/// out against `layout::NAV_W` (240), and a separate 232 here painted the
+/// divider 8 px inside the rows' last column.
+const SIDEBAR: i32 = layout::NAV_W;
+
+/// The vertical centre of a card row, which the design's `.row` puts 9 px below
+/// its top edge plus half of the two-line label/description stack. Used for
+/// switches and badges so a control sits on the pair, not on the label alone.
+const ROW_MID: i32 = 22;
+
+/// One line of the About page's `.info-grid`: `padding:4px 0` around an 8.5 px
+/// label, plus its 1 px rule.
+const INFO_ROW_H: i32 = 20;
+
+/// The design's `.monitor`: a 150 px preview panel inside the display card,
+/// with a 230×112 screen box and a stand inside it.
+const MONITOR_H: i32 = 150;
+
+/// The pointer page's slider band: the design's `.slider` is a 4 px track with
+/// a 12 px thumb, and the card gives it a 26 px strip so the thumb has room.
+const POINTER_TRACK_H: i32 = 26;
+
+/// The power page's mode cards: `.theme-prev` is 46 px, plus the 9 px label.
+const POWER_MODE_H: i32 = 74;
+
+/// The sound page's slider band, from the design's `.row` plus a `.slider`.
+const SOUND_SLIDER_H: i32 = 44;
+
+/// The appearance page's theme previews: the design's `.theme-prev` is 46 px,
+/// drawn inside a 9 px padded card.
+const THEME_PREVIEW_H: i32 = 54;
+
+/// The wallpaper page's previews: the design's `.wall` is 110 px.
+const WALL_PREVIEW_H: i32 = 110;
+
+/// The defaults page's candidate list: a 26 px row per candidate, and the note
+/// that sits under the table.
+const DEFAULTS_CANDIDATE_H: i32 = 26;
+const DEFAULTS_NOTE_H: i32 = 22;
+/// The defaults table's own row. The design's four-row table leaves the row
+/// height open; fourteen curated MIME types only fit the 720 px page at 36 px,
+/// so the label/description pair keeps its 10.5/8.5 type and loses the 8 px of
+/// row padding rather than dropping two types off the page.
+const DEFAULTS_ROW_H: i32 = 36;
+
+struct SandboxApp {
+    id: String,
+    network: bool,
+    memory_mb: u64,
+}
+
+struct SandboxSummary {
+    total: usize,
+    with_network: usize,
+    apps: Vec<SandboxApp>,
+}
+
+fn load_sandbox_summary() -> SandboxSummary {
+    let base = env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")));
+    let mut apps = Vec::new();
+    let mut total = 0;
+    let mut with_network = 0;
+    if let Some(base) = base
+        && let Ok(entries) = fs::read_dir(base.join("aurora/apps"))
+    {
+        let mut ids = entries
+            .filter_map(|entry| entry.ok())
+            .filter_map(|entry| {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                AppId::parse(&name).ok()
+            })
+            .collect::<Vec<_>>();
+        ids.sort_by_key(|id| id.as_str().to_string());
+        total = ids.len();
+        for id in ids {
+            let policy = AppPolicy::for_app(&id).unwrap_or_default();
+            if policy.network {
+                with_network += 1;
+            }
+            if apps.len() < 3 {
+                apps.push(SandboxApp {
+                    id: id.as_str().to_string(),
+                    network: policy.network,
+                    memory_mb: policy.memory_max_mb,
+                });
+            }
+        }
+    }
+    SandboxSummary {
+        total,
+        with_network,
+        apps,
+    }
+}
+
+fn load_recent_launches() -> Vec<(String, String)> {
+    let Some(path) = AuditLog::path() else {
+        return Vec::new();
+    };
+    let Ok(text) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    text.lines()
+        .rev()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter_map(|entry| {
+            Some((
+                entry.get("id")?.as_str()?.to_string(),
+                entry.get("program")?.as_str()?.to_string(),
+            ))
+        })
+        .take(3)
+        .collect()
+}
+
+/// One display as reported by the compositor through `wl_output`.
+struct DisplayInfo {
+    name: String,
+    /// Logical size, i.e. what applications can use. The display page shows
+    /// the mode and the scale instead, but `display.list` reports it and an
+    /// arrangement editor will need it, so it is carried rather than dropped.
+    #[allow(dead_code)]
+    logical: Option<(i32, i32)>,
+    /// Desktop position, which is what the arrangement view draws.
+    position: Option<(i32, i32)>,
+    /// Pixel size of the current mode, if the compositor advertised modes.
+    mode: Option<(i32, i32, i32)>,
+    scale: i32,
+}
+
+/// The network page's model: what NetworkManager reports, or why it could not
+/// be read.
+struct NetworkPage {
+    /// `None` until the first read, then `Some` even on failure (with
+    /// `error` set) so the page does not flicker between states.
+    status: Option<NetworkStatus>,
+    error: String,
+    /// Scan results for the Wi-Fi device, refreshed on demand.
+    access_points: Vec<aurora_net::AccessPoint>,
+    /// The SSID the passphrase prompt is for, if one is open.
+    prompt_ssid: Option<String>,
+    prompt: TextInput,
+    /// Last action's outcome, shown under the list.
+    message: String,
+    /// When the devices were last read, so the page can refresh without
+    /// blocking every frame on D-Bus.
+    last_read: Option<Instant>,
+}
+
+impl NetworkPage {
+    fn load() -> Self {
+        let mut page = Self {
+            status: None,
+            error: String::new(),
+            access_points: Vec::new(),
+            prompt_ssid: None,
+            prompt: TextInput::new().with_masked(true).with_max_chars(64),
+            message: String::new(),
+            last_read: None,
+        };
+        page.refresh();
+        page
+    }
+
+    fn manager() -> Result<NetworkManager> {
+        NetworkManager::connect(None)
+    }
+
+    /// Read the devices. A missing NetworkManager is not an error the user can
+    /// act on here, so it becomes the page's explanatory line rather than a
+    /// failed window.
+    fn refresh(&mut self) {
+        self.last_read = Some(Instant::now());
+        match Self::manager().and_then(|manager| manager.status()) {
+            Ok(status) => {
+                self.status = Some(status);
+                self.error.clear();
+            }
+            Err(err) => {
+                self.status = None;
+                self.error = format!("{err:#}");
+            }
+        }
+    }
+
+    fn scan(&mut self) {
+        self.message.clear();
+        let started = Instant::now();
+        let Some(device) = self.status.as_ref().and_then(|status| status.wifi_device()) else {
+            self.message = tr::t(tr::Key::NoWifiDevice).to_string();
+            return;
+        };
+        let name = device.name.clone();
+        let result = Self::manager().and_then(|manager| {
+            let path = manager
+                .devices()?
+                .into_iter()
+                .find(|device| device.name == name)
+                .map(|device| device.path)
+                .context("the Wi-Fi device disappeared")?;
+            let _ = manager.request_scan(&path);
+            manager.access_points(&path)
+        });
+        match result {
+            Ok(points) => {
+                self.access_points = points;
+                self.message = tr::two(
+                    tr::Key::ScanResult,
+                    self.access_points.len(),
+                    started.elapsed().as_millis(),
+                );
+            }
+            Err(err) => {
+                self.message = tr::one(tr::Key::ScanFailed, format!("{err:#}"));
+            }
+        }
+    }
+
+    /// Join an SSID; a WPA network needs the passphrase from the prompt.
+    fn connect(&mut self, ssid: &str) {
+        let Some(point) = self
+            .access_points
+            .iter()
+            .find(|point| point.ssid == ssid)
+            .cloned()
+        else {
+            self.message = tr::one(tr::Key::NotInLastScan, ssid);
+            return;
+        };
+        if point.security.takes_psk() {
+            self.prompt_ssid = Some(ssid.to_string());
+            self.prompt.clear();
+            self.message = tr::one(tr::Key::EnterPasswordFor, ssid);
+            return;
+        }
+        self.join(ssid, None);
+    }
+
+    /// Submit the passphrase prompt.
+    fn submit_prompt(&mut self) {
+        let Some(ssid) = self.prompt_ssid.clone() else {
+            return;
+        };
+        let psk = self.prompt.text().to_string();
+        if let Err(reason) = aurora_net::validate_psk(&psk) {
+            self.message = reason;
+            return;
+        }
+        self.prompt_ssid = None;
+        self.prompt.clear();
+        self.join(&ssid, Some(psk));
+    }
+
+    fn join(&mut self, ssid: &str, psk: Option<String>) {
+        let result = Self::manager().and_then(|manager| {
+            let name = manager
+                .status()?
+                .wifi_device()
+                .map(|device| device.name.clone())
+                .context("no Wi-Fi device")?;
+            let path = manager
+                .devices()?
+                .into_iter()
+                .find(|device| device.name == name)
+                .map(|device| device.path)
+                .context("the Wi-Fi device disappeared")?;
+            manager.connect_wifi(&path, ssid, psk.as_deref())
+        });
+        match result {
+            Ok(_) => {
+                self.message = tr::one(tr::Key::ConnectingTo, ssid);
+                self.refresh();
+                // The list was scanned before the join, so its "Connected"
+                // marker is stale until it is read again.
+                self.scan();
+            }
+            Err(err) => {
+                self.message = tr::two(tr::Key::CouldNotJoin, ssid, format!("{err:#}"));
+            }
+        }
+    }
+
+    fn disconnect(&mut self) {
+        let result = Self::manager().and_then(|manager| {
+            let name = manager
+                .status()?
+                .wifi_device()
+                .map(|device| device.name.clone())
+                .context("no Wi-Fi device")?;
+            let path = manager
+                .devices()?
+                .into_iter()
+                .find(|device| device.name == name)
+                .map(|device| device.path)
+                .context("the Wi-Fi device disappeared")?;
+            manager.disconnect(&path)
+        });
+        match result {
+            Ok(()) => {
+                self.message = tr::t(tr::Key::Disconnected).to_string();
+                self.refresh();
+            }
+            Err(err) => {
+                self.message = tr::one(tr::Key::DisconnectFailed, format!("{err:#}"));
+            }
+        }
+    }
+
+    fn toggle_radio(&mut self) {
+        let enabled = self
+            .status
+            .as_ref()
+            .map(|status| status.wireless_enabled)
+            .unwrap_or(true);
+        match Self::manager().and_then(|manager| manager.set_wireless_enabled(!enabled)) {
+            Ok(()) => {
+                self.message = if enabled {
+                    tr::t(tr::Key::WifiOffMessage).to_string()
+                } else {
+                    tr::t(tr::Key::WifiOnMessage).to_string()
+                };
+                self.refresh();
+            }
+            Err(err) => {
+                self.message = tr::one(tr::Key::CouldNotSwitchWifi, format!("{err:#}"));
+            }
+        }
+    }
+
+    fn forget(&mut self, ssid: &str) {
+        match Self::manager().and_then(|manager| manager.forget(ssid)) {
+            Ok(0) => self.message = tr::one(tr::Key::NoSavedNetwork, ssid),
+            Ok(count) => {
+                self.message = tr::two(tr::Key::ForgotNetwork, ssid, count);
+                self.refresh();
+            }
+            Err(err) => {
+                self.message = tr::two(tr::Key::CouldNotForget, ssid, format!("{err:#}"));
+            }
+        }
+    }
+}
+
+/// The Bluetooth page's model.
+///
+/// Unlike the network page this goes through the `aurora-bt` CLI rather than
+/// linking the client, because pairing needs the process that registered the
+/// BlueZ agent to stay alive. Doing it in-process would work, but then a hung
+/// daemon would freeze the window that is supposed to report it.
+struct BluetoothPage {
+    status: Option<aurora_bt::Status>,
+    error: String,
+    message: String,
+    last_read: Option<Instant>,
+}
+
+impl BluetoothPage {
+    fn load() -> Self {
+        let mut page = Self {
+            status: None,
+            error: String::new(),
+            message: String::new(),
+            last_read: None,
+        };
+        page.refresh();
+        page
+    }
+
+    fn cli(arguments: &[&str]) -> Result<String> {
+        let binary = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(|dir| dir.join("aurora-bt")))
+            .filter(|path| path.is_file())
+            .unwrap_or_else(|| PathBuf::from("aurora-bt"));
+        let output = std::process::Command::new(binary)
+            .args(arguments)
+            .output()
+            .context("running aurora-bt")?;
+        if output.status.success() {
+            Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+        } else {
+            // Exit 3 is a refusal with an explanation; anything else is a bug
+            // and keeps its full context.
+            let reason = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            anyhow::bail!(reason)
+        }
+    }
+
+    fn refresh(&mut self) {
+        self.last_read = Some(Instant::now());
+        match Self::cli(&["status", "--json"]).and_then(|json| {
+            serde_json::from_str::<aurora_bt::Status>(&json).context("decoding aurora-bt status")
+        }) {
+            Ok(status) => {
+                self.status = Some(status);
+                self.error.clear();
+            }
+            Err(err) => {
+                self.status = None;
+                // "No adapter" is descriptive, not a failure to show in red;
+                // the page says it in the body instead.
+                self.error = format!("{err:#}");
+            }
+        }
+    }
+
+    /// Run an action, then re-read. The CLI's stderr is the message shown.
+    fn act(&mut self, arguments: &[&str]) {
+        match Self::cli(arguments) {
+            Ok(stdout) => {
+                self.message = stdout.trim().to_string();
+                self.refresh();
+            }
+            Err(err) => self.message = format!("{err:#}"),
+        }
+    }
+
+    fn toggle_power(&mut self) {
+        let on = self.status.as_ref().is_some_and(|status| status.powered());
+        self.set_power(!on);
+    }
+
+    /// Set the radio explicitly. The test hook uses this rather than toggling,
+    /// because several renders share one daemon and a toggle would depend on
+    /// what the previous render left behind.
+    fn set_power(&mut self, on: bool) {
+        self.act(&["power", if on { "on" } else { "off" }]);
+    }
+
+    fn scan(&mut self) {
+        // `scan 0` starts discovery and returns; the list comes from status,
+        // so refresh once the daemon has had a moment.
+        match Self::cli(&["scan", "0"]) {
+            Ok(_) => {
+                std::thread::sleep(Duration::from_millis(600));
+                self.refresh();
+                self.message = tr::t(tr::Key::ScanningDevices).to_string();
+            }
+            Err(err) => self.message = format!("{err:#}"),
+        }
+    }
+
+    fn pair(&mut self, name: &str) {
+        self.act(&["pair", name]);
+    }
+
+    fn connect(&mut self, name: &str) {
+        self.act(&["connect", name]);
+    }
+
+    fn disconnect(&mut self, name: &str) {
+        self.act(&["disconnect", name]);
+    }
+
+    fn forget(&mut self, name: &str) {
+        self.act(&["forget", name]);
+    }
+}
+
+/// One ALSA card from `/proc/asound/cards`.
+struct SoundCard {
+    index: String,
+    name: String,
+}
+
+fn load_sound_cards() -> Vec<SoundCard> {
+    let Ok(text) = fs::read_to_string("/proc/asound/cards") else {
+        return Vec::new();
+    };
+    let mut cards = Vec::new();
+    for line in text.lines() {
+        // Format: " 0 [PCH            ]: HDA-Intel - HDA Intel PCH"
+        let Some((index, rest)) = line.split_once('[') else {
+            continue;
+        };
+        let index = index.trim().to_string();
+        if index.is_empty() || !index.chars().all(|c| c.is_ascii_digit()) {
+            continue;
+        }
+        let Some((alias, rest)) = rest.split_once(']') else {
+            continue;
+        };
+        let _ = alias;
+        let name = rest
+            .split_once(':')
+            .and_then(|(_, tail)| tail.split_once(" - "))
+            .map(|(_, model)| model.trim().to_string())
+            .unwrap_or_else(|| rest.trim().to_string());
+        cards.push(SoundCard { index, name });
+    }
+    cards
+}
+
+/// Default sink name/volume from `pactl`, when PipeWire-Pulse is running.
+fn load_default_sink() -> Option<(String, u8, bool)> {
+    let output = std::process::Command::new("pactl")
+        .args(["get-default-sink"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let name = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if name.is_empty() {
+        return None;
+    }
+    let volume = std::process::Command::new("pactl")
+        .args(["get-sink-volume", "@DEFAULT_SINK@"])
+        .output()
+        .ok()
+        .map(|out| {
+            let text = String::from_utf8_lossy(&out.stdout);
+            text.split('%')
+                .next()
+                .and_then(|head| head.rsplit(['/', ' ']).next())
+                .and_then(|value| value.trim().parse::<u8>().ok())
+                .unwrap_or(0)
+        })
+        .unwrap_or(0);
+    let muted = std::process::Command::new("pactl")
+        .args(["get-sink-mute", "@DEFAULT_SINK@"])
+        .output()
+        .ok()
+        .map(|out| String::from_utf8_lossy(&out.stdout).contains("yes"))
+        .unwrap_or(false);
+    Some((name, volume, muted))
+}
+
+/// `60000` -> "60 Hz", `59940` -> "59.94 Hz".
+fn format_refresh(refresh: i32) -> String {
+    if refresh % 1000 == 0 {
+        format!("{} Hz", refresh / 1000)
+    } else {
+        format!("{:.2} Hz", refresh as f64 / 1000.0)
+    }
+}
+
+/// Read the compositor's current layout for `--list-displays`.
+fn list_displays() -> anyhow::Result<String> {
+    let reply = control_request(ControlRequest {
+        kind: "display.list".to_string(),
+        ..ControlRequest::default()
+    })?;
+    if !reply.ok {
+        anyhow::bail!("{}", reply.error);
+    }
+    let outputs: Vec<aurora_common::ipc::OutputInfo> =
+        serde_json::from_str(&reply.data).context("parsing display.list")?;
+    Ok(outputs
+        .into_iter()
+        .map(|output| {
+            format!(
+                "{} {}x{} @{}x mode {}x{}@{} x={} y={}",
+                output.name,
+                output.width,
+                output.height,
+                output.scale,
+                output.mode_width,
+                output.mode_height,
+                output.refresh_mhz / 1000,
+                output.x,
+                output.y
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(
+            "
+",
+        ))
+}
+
+/// One control-socket round trip.
+fn control_request(request: ControlRequest) -> anyhow::Result<ControlResponse> {
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(std::path::PathBuf::from)
+        .context("XDG_RUNTIME_DIR is not set")?;
+    let path = runtime.join(CONTROL_SOCKET_NAME);
+    let mut stream = std::os::unix::net::UnixStream::connect(&path)
+        .with_context(|| format!("connecting to {}", path.display()))?;
+    stream
+        .set_read_timeout(Some(std::time::Duration::from_secs(3)))
+        .context("setting control timeout")?;
+    serde_json::to_writer(&mut stream, &request).context("encoding control request")?;
+    std::io::Write::write_all(&mut stream, b"\n").context("sending control request")?;
+    let mut response = Vec::new();
+    let mut buffer = [0u8; 4096];
+    loop {
+        match std::io::Read::read(&mut stream, &mut buffer) {
+            Ok(0) => break,
+            Ok(read) => {
+                response.extend_from_slice(&buffer[..read]);
+                if response.contains(&b'\n') {
+                    break;
+                }
+            }
+            Err(err) => return Err(err).context("reading control response"),
+        }
+    }
+    serde_json::from_slice(&response).context("parsing control response")
+}
+
+/// Ask the compositor to change one output's scale, then read back the
+/// layout so the panel reflects what the session actually runs.
+fn apply_scale(output: &str, scale: f64) -> anyhow::Result<()> {
+    let reply = control_request(ControlRequest {
+        kind: "display.scale".to_string(),
+        output: output.to_string(),
+        scale: Some(scale),
+        ..ControlRequest::default()
+    })?;
+    if !reply.ok {
+        anyhow::bail!("{}", reply.error);
+    }
+    Ok(())
+}
+
+/// Push the pointer settings to the compositor, which applies them to the
+/// live libinput devices. Returns the device count it applied them to.
+fn apply_pointer(pointer: &aurora_common::settings::PointerSettings) -> anyhow::Result<usize> {
+    let reply = control_request(ControlRequest {
+        kind: "pointer.apply".to_string(),
+        speed: Some(pointer.clamped_speed()),
+        acceleration: Some(pointer.acceleration),
+        ..ControlRequest::default()
+    })?;
+    if !reply.ok {
+        anyhow::bail!("{}", reply.error);
+    }
+    // The data field is `{"speed":…,"acceleration":…,"devices":N}`.
+    let devices = reply
+        .data
+        .split("\"devices\":")
+        .nth(1)
+        .and_then(|rest| rest.split('}').next())
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(0);
+    Ok(devices)
+}
+
+/// What the Updates tab shows. It comes from `org.aurora.Update1`; when the
+/// service is missing (a development session without a system bus) the tab
+/// still renders and explains why.
+struct UpdateInfo {
+    phase: String,
+    current: Option<String>,
+    staged: Option<String>,
+    update_available: bool,
+    flatpak_updates: u32,
+    flatpak_message: String,
+    progress: f64,
+    message: String,
+    /// Why the last query or request failed, if it did.
+    error: String,
+}
+
+impl UpdateInfo {
+    fn empty() -> Self {
+        Self {
+            phase: "unknown".to_string(),
+            current: None,
+            staged: None,
+            update_available: false,
+            flatpak_updates: 0,
+            flatpak_message: String::new(),
+            progress: 0.0,
+            message: tr::t(tr::Key::UpdateServiceUnreachable).to_string(),
+            error: String::new(),
+        }
+    }
+
+    /// Read the current status. `dbus-send` keeps the settings app free of a
+    /// D-Bus dependency; the service is queried at startup, after every
+    /// button press, and every 500 ms while an operation is in flight.
+    fn load() -> Self {
+        Self::request_status()
+    }
+
+    /// Run one mutating method, then read the resulting status back.
+    fn request(method: &str) -> Self {
+        let bus = std::env::var("AURORA_UPDATE_BUS").unwrap_or_else(|_| "system".to_string());
+        let flag = if bus == "session" {
+            "--session"
+        } else {
+            "--system"
+        };
+        let output = std::process::Command::new("dbus-send")
+            .args([
+                flag,
+                "--print-reply",
+                "--dest=org.aurora.Update1",
+                "/org/aurora/Update1",
+                &format!("org.aurora.Update1.{}", capitalize(method)),
+            ])
+            .output();
+        match output {
+            Ok(output) if output.status.success() => Self::request_status(),
+            Ok(output) => {
+                let stderr = String::from_utf8_lossy(&output.stderr);
+                let mut info = Self::request_status();
+                info.error = stderr
+                    .lines()
+                    .find(|line| !line.trim().is_empty())
+                    .map(|line| line.trim().to_string())
+                    .unwrap_or_else(|| format!("{method} failed"));
+                info
+            }
+            Err(err) => Self {
+                error: format!("cannot run dbus-send: {err}"),
+                ..Self::empty()
+            },
+        }
+    }
+
+    fn request_status() -> Self {
+        let bus = std::env::var("AURORA_UPDATE_BUS").unwrap_or_else(|_| "system".to_string());
+        let flag = if bus == "session" {
+            "--session"
+        } else {
+            "--system"
+        };
+        let output = std::process::Command::new("dbus-send")
+            .args([
+                flag,
+                "--print-reply=literal",
+                "--dest=org.aurora.Update1",
+                "/org/aurora/Update1",
+                "org.aurora.Update1.GetStatus",
+            ])
+            .output();
+        let output = match output {
+            Ok(output) if output.status.success() => output,
+            Ok(output) => {
+                return Self {
+                    error: String::from_utf8_lossy(&output.stderr).trim().to_string(),
+                    ..Self::empty()
+                };
+            }
+            Err(err) => {
+                return Self {
+                    error: format!("cannot run dbus-send: {err}"),
+                    ..Self::empty()
+                };
+            }
+        };
+        let text = String::from_utf8_lossy(&output.stdout);
+        // `print-reply=literal` returns the JSON string body verbatim.
+        let Some(start) = text.find('{') else {
+            return Self {
+                error: "unexpected status reply".to_string(),
+                ..Self::empty()
+            };
+        };
+        let Some(end) = text.rfind('}') else {
+            return Self {
+                error: "unexpected status reply".to_string(),
+                ..Self::empty()
+            };
+        };
+        let json = &text[start..=end];
+        let value: serde_json::Value = match serde_json::from_str(json) {
+            Ok(value) => value,
+            Err(err) => {
+                return Self {
+                    error: format!("invalid status json: {err}"),
+                    ..Self::empty()
+                };
+            }
+        };
+        Self {
+            phase: value
+                .get("phase")
+                .and_then(|value| value.as_str())
+                .unwrap_or("unknown")
+                .to_string(),
+            current: value
+                .get("current")
+                .and_then(|value| value.as_str())
+                .map(str::to_string),
+            staged: value
+                .get("staged")
+                .and_then(|value| value.as_str())
+                .map(str::to_string),
+            update_available: value
+                .get("update_available")
+                .and_then(|value| value.as_bool())
+                .unwrap_or(false),
+            flatpak_updates: value
+                .get("flatpak_updates")
+                .and_then(|value| value.as_u64())
+                .unwrap_or(0) as u32,
+            flatpak_message: value
+                .get("flatpak_message")
+                .and_then(|value| value.as_str())
+                .unwrap_or("")
+                .to_string(),
+            progress: value
+                .get("progress")
+                .and_then(|value| value.as_f64())
+                .unwrap_or(0.0),
+            message: value
+                .get("message")
+                .and_then(|value| value.as_str())
+                .unwrap_or("")
+                .to_string(),
+            error: String::new(),
+        }
+    }
+}
+
+/// `check` -> `Check`, for the D-Bus method name.
+fn capitalize(value: &str) -> String {
+    // D-Bus methods are PascalCase: `apply_apps` -> `ApplyApps`.
+    value
+        .split('_')
+        .map(|part| {
+            let mut characters = part.chars();
+            match characters.next() {
+                Some(first) => first.to_uppercase().collect::<String>() + characters.as_str(),
+                None => String::new(),
+            }
+        })
+        .collect()
+}
+
+/// Read every advertised output into a snapshot the Display tab can draw.
+fn collect_outputs(output_state: &OutputState) -> Vec<DisplayInfo> {
+    let mut outputs: Vec<DisplayInfo> = output_state
+        .outputs()
+        .filter_map(|output| {
+            let info = output_state.info(&output)?;
+            // Prefer the current mode: that is what the user sees right now.
+            // Fall back to the largest one when the compositor marks none.
+            let mode = info
+                .modes
+                .iter()
+                .max_by_key(|mode| (mode.current, mode.dimensions.0 * mode.dimensions.1));
+            Some(DisplayInfo {
+                name: info
+                    .name
+                    .clone()
+                    .or_else(|| info.description.clone())
+                    .unwrap_or_else(|| tr::one(tr::Key::OutputFallback, info.id)),
+                logical: info.logical_size,
+                position: info.logical_position.or(Some(info.location)),
+                mode: mode.map(|mode| (mode.dimensions.0, mode.dimensions.1, mode.refresh_rate)),
+                scale: info.scale_factor.max(1),
+            })
+        })
+        .collect();
+    outputs.sort_by_key(|output| output.position);
+    outputs
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Tab {
+    Appearance,
+    Wallpaper,
+    Lock,
+    Language,
+    Display,
+    Pointer,
+    Power,
+    Defaults,
+    Network,
+    Bluetooth,
+    Sound,
+    Permissions,
+    Updates,
+    About,
+}
+
+/// The page a shared page identity opens.
+///
+/// The `PageId` enum lives in `aurora-common` so the shell can name a search
+/// result; this mapping is the settings window's half of that contract.
+pub(crate) fn tab_for(id: pages::PageId) -> Tab {
+    match id {
+        pages::PageId::Appearance => Tab::Appearance,
+        pages::PageId::Wallpaper => Tab::Wallpaper,
+        pages::PageId::Lock => Tab::Lock,
+        pages::PageId::Language => Tab::Language,
+        pages::PageId::Display => Tab::Display,
+        pages::PageId::Pointer => Tab::Pointer,
+        pages::PageId::Sound => Tab::Sound,
+        pages::PageId::Power => Tab::Power,
+        pages::PageId::Updates => Tab::Updates,
+        pages::PageId::Network => Tab::Network,
+        pages::PageId::Bluetooth => Tab::Bluetooth,
+        pages::PageId::Permissions => Tab::Permissions,
+        pages::PageId::Defaults => Tab::Defaults,
+        pages::PageId::About => Tab::About,
+    }
+}
+
+#[derive(Clone)]
+enum Action {
+    Tab(Tab),
+    /// Focus the nav's search field.
+    NavFocus,
+    ToggleDark,
+    /// Set the theme explicitly rather than flipping it: the design's theme
+    /// previews are choices, and clicking the light preview on a light desktop
+    /// must not switch it to dark.
+    ToggleDarkIf(bool),
+    ToggleMotion,
+    ToggleTransparency,
+    ToggleDockAutoHide,
+    Accent(usize),
+    /// Switch the interface language and persist it to `settings.json`.
+    Language(Language),
+    AppNetwork(usize),
+    /// Ask the update service to check for a new image.
+    UpdateCheck,
+    /// Download and stage the next image.
+    UpdateDownload,
+    /// Reboot into the staged image.
+    UpdateApply,
+    /// Roll back to the previous image.
+    UpdateRollback,
+    /// Pick a pending scale for the selected output.
+    SelectScale(f64),
+    /// Send the pending scale to the compositor.
+    ApplyScale,
+    /// Move the pointer speed slider to this step (0..=20).
+    PointerStep(i32),
+    /// Pick a wallpaper (Auto / Studio Dark / Studio Light).
+    Wallpaper(aurora_common::settings::Wallpaper),
+    /// Toggle the lock screen's media card.
+    LockMedia,
+    /// Toggle the lock screen's notification summary.
+    LockNotifications,
+    /// Toggle the lock screen's user dots.
+    LockUsers,
+    /// Focus the auto-lock row. It has no switch of its own; the timer lives
+    /// on the Power page, and pressing this jumps there.
+    LockAuto,
+    /// Flip adaptive vs flat acceleration.
+    PointerAcceleration,
+    /// Step the blank timer ( = longer).
+    PowerBlank(bool),
+    /// Step the suspend timer ( = longer).
+    PowerSuspend(bool),
+    /// Flip "prevent sleep".
+    PowerInhibit,
+    /// Open the candidate list for this page row.
+    DefaultOpen(usize),
+    /// Pick candidate `app` for page row `row`.
+    DefaultPick(usize, usize),
+    /// Switch the Wi-Fi radio.
+    NetworkToggleRadio,
+    /// Refresh the Wi-Fi scan.
+    NetworkScan,
+    /// Leave the current Wi-Fi network.
+    NetworkDisconnect,
+    /// Join this network (or prompt for its password).
+    NetworkConnect(String),
+    /// Delete the saved profile for this network.
+    NetworkForget(String),
+    /// The passphrase field is the keyboard target.
+    NetworkPromptField,
+    /// Submit the passphrase.
+    NetworkPromptSubmit,
+    /// Switch the Bluetooth adapter on or off.
+    BluetoothTogglePower,
+    /// Start a Bluetooth discovery.
+    BluetoothScan,
+    /// Pair with this device (named by its display name).
+    BluetoothPair(String),
+    BluetoothConnect(String),
+    BluetoothDisconnect(String),
+    BluetoothForget(String),
+}
+
+#[derive(Clone, Copy)]
+struct Region {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+
+impl Region {
+    fn new(x: i32, y: i32, width: i32, height: i32) -> Self {
+        Self {
+            x: x as f64,
+            y: y as f64,
+            width: width as f64,
+            height: height as f64,
+        }
+    }
+
+    fn contains(&self, x: f64, y: f64) -> bool {
+        x >= self.x && y >= self.y && x < self.x + self.width && y < self.y + self.height
+    }
+
+    /// A layout rectangle, which is integer-pixel, as a hit region.
+    fn from_layout(rect: layout::Rect) -> Self {
+        Self {
+            x: f64::from(rect.x),
+            y: f64::from(rect.y),
+            width: f64::from(rect.width),
+            height: f64::from(rect.height),
+        }
+    }
+}
+
+/// The language this window should adopt after another client wrote
+/// `settings.json`, or `None` when the file still names the current language.
+///
+/// Pulled out of the mtime poll so the "read from settings, apply on change"
+/// rule is testable without a Wayland connection.
+fn language_from_disk(current: Language, disk: &Settings) -> Option<Language> {
+    (disk.language != current).then_some(disk.language)
+}
+
+/// The BCP-47 tag the language page paints for `language`.
+///
+/// The delivered list says `zh-Hans` for Simplified Chinese while the settings
+/// file has stored `zh-CN` since the first nine-language commit. The display
+/// label and the persisted spelling are deliberately separate: changing the
+/// serialized value would strand every existing `settings.json`, and
+/// [`Language::code`] stays the wire spelling the shell and lock screen read.
+fn display_tag(language: Language) -> &'static str {
+    match language {
+        Language::ZhCn => "zh-Hans",
+        other => other.code(),
+    }
+}
+
+/// Resolve a language from a display tag, a stored code, a locale prefix or an
+/// index, for the screenshot harness's `AURORA_SETTINGS_*` hooks.
+fn language_index(value: &str) -> Option<usize> {
+    let value = value.trim();
+    if let Ok(index) = value.parse::<usize>() {
+        return (index < Language::ALL.len()).then_some(index);
+    }
+    Language::ALL.iter().position(|language| {
+        display_tag(*language).eq_ignore_ascii_case(value)
+            || language.code().eq_ignore_ascii_case(value)
+            || display_tag(*language)
+                .split('-')
+                .next()
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(value))
+    })
+}
+
+/// A power timer value in the current language (the shared `PowerSettings`
+/// labels are Chinese-only, so the page formats its own).
+fn timer_label(minutes: u32) -> String {
+    if minutes == 0 {
+        tr::t(tr::Key::Never).to_string()
+    } else {
+        tr::one(tr::Key::Minutes, minutes)
+    }
+}
+
+/// A 1 px line between two points, used by the nav's linear icons.
+fn draw_line(canvas: &mut Canvas, x0: i32, y0: i32, x1: i32, y1: i32, color: TextColor) {
+    let dx = (x1 - x0).abs();
+    let sx = if x0 < x1 { 1 } else { -1 };
+    let dy = -(y1 - y0).abs();
+    let sy = if y0 < y1 { 1 } else { -1 };
+    let mut error = dx + dy;
+    let (mut x, mut y) = (x0, y0);
+    loop {
+        canvas.fill_rect(x, y, 1, 1, color);
+        if x == x1 && y == y1 {
+            break;
+        }
+        let doubled = 2 * error;
+        if doubled >= dy {
+            error += dy;
+            x += sx;
+        }
+        if doubled <= dx {
+            error += dx;
+            y += sy;
+        }
+    }
+}
+
+fn draw_polyline(canvas: &mut Canvas, points: &[(i32, i32)], color: TextColor) {
+    for pair in points.windows(2) {
+        draw_line(canvas, pair[0].0, pair[0].1, pair[1].0, pair[1].1, color);
+    }
+}
+
+fn stroke_circle(canvas: &mut Canvas, x: i32, y: i32, size: i32, color: TextColor) {
+    canvas.stroke_rounded_rect(
+        x as f32,
+        y as f32,
+        size as f32,
+        size as f32,
+        size as f32 / 2.0,
+        color,
+    );
+}
+
+/// The search field's 12 px magnifier (`ICONS.search` in settings.html).
+fn draw_search_icon(canvas: &mut Canvas, x: i32, y: i32, color: TextColor) {
+    stroke_circle(canvas, x + 1, y + 1, 9, color);
+    draw_line(canvas, x + 8, y + 8, x + 11, y + 11, color);
+}
+
+/// The nav's 14 px linear icon, one per page.
+///
+/// The delivery draws these as SVG paths at 24 units with a 1.7 px stroke;
+/// this window has no SVG decoder, so the same shapes are composed from 1 px
+/// lines, rounded rectangles and dots. They read as the delivered glyphs at
+/// nav size without shipping a font or an image decoder.
+fn draw_nav_icon(canvas: &mut Canvas, tab: Tab, x: i32, y: i32, color: TextColor) {
+    match tab {
+        Tab::Appearance => {
+            // palette: circle and four paint dots
+            stroke_circle(canvas, x + 1, y + 1, 12, color);
+            for (dx, dy) in [(4, 5), (7, 3), (10, 5), (9, 9)] {
+                canvas.fill_rect(x + dx, y + dy, 1, 1, color);
+            }
+        }
+        Tab::Wallpaper => {
+            // image: frame, sun and mountains
+            canvas.stroke_rect(x + 1, y + 2, 12, 10, color);
+            canvas.fill_rect(x + 4, y + 5, 2, 2, color);
+            draw_polyline(
+                canvas,
+                &[
+                    (x + 2, y + 11),
+                    (x + 6, y + 7),
+                    (x + 9, y + 10),
+                    (x + 12, y + 6),
+                ],
+                color,
+            );
+        }
+        Tab::Lock => {
+            // lock: body and shackle
+            canvas.stroke_rounded_rect((x + 2) as f32, (y + 6) as f32, 10.0, 7.0, 2.0, color);
+            draw_polyline(
+                canvas,
+                &[
+                    (x + 4, y + 6),
+                    (x + 4, y + 4),
+                    (x + 5, y + 3),
+                    (x + 9, y + 3),
+                    (x + 10, y + 4),
+                    (x + 10, y + 6),
+                ],
+                color,
+            );
+        }
+        Tab::Display => {
+            // monitor and stand
+            canvas.stroke_rect(x + 1, y + 2, 12, 9, color);
+            draw_polyline(canvas, &[(x + 7, y + 11), (x + 7, y + 13)], color);
+            draw_polyline(canvas, &[(x + 4, y + 13), (x + 10, y + 13)], color);
+        }
+        Tab::Pointer => {
+            // pointer arrow
+            draw_polyline(
+                canvas,
+                &[
+                    (x + 3, y + 2),
+                    (x + 12, y + 8),
+                    (x + 8, y + 9),
+                    (x + 10, y + 13),
+                    (x + 8, y + 14),
+                    (x + 6, y + 10),
+                    (x + 3, y + 12),
+                    (x + 3, y + 2),
+                ],
+                color,
+            );
+        }
+        Tab::Sound => {
+            // speaker and two sound waves
+            draw_polyline(
+                canvas,
+                &[
+                    (x + 2, y + 6),
+                    (x + 5, y + 6),
+                    (x + 8, y + 3),
+                    (x + 8, y + 11),
+                    (x + 5, y + 8),
+                    (x + 2, y + 8),
+                    (x + 2, y + 6),
+                ],
+                color,
+            );
+            draw_polyline(
+                canvas,
+                &[(x + 10, y + 5), (x + 11, y + 7), (x + 10, y + 9)],
+                color,
+            );
+            draw_polyline(
+                canvas,
+                &[(x + 12, y + 3), (x + 13, y + 7), (x + 12, y + 11)],
+                color,
+            );
+        }
+        Tab::Power => {
+            // power ring with the vertical break
+            stroke_circle(canvas, x + 2, y + 2, 10, color);
+            canvas.fill_rect(x + 7, y + 1, 1, 7, color);
+        }
+        Tab::Updates => {
+            // download: arrow and tray
+            canvas.fill_rect(x + 7, y + 2, 1, 7, color);
+            draw_polyline(
+                canvas,
+                &[(x + 4, y + 7), (x + 7, y + 10), (x + 10, y + 7)],
+                color,
+            );
+            canvas.fill_rect(x + 3, y + 12, 9, 1, color);
+        }
+        Tab::Network => {
+            // Wi-Fi: three arcs and a dot
+            draw_polyline(
+                canvas,
+                &[
+                    (x + 1, y + 6),
+                    (x + 3, y + 4),
+                    (x + 7, y + 2),
+                    (x + 11, y + 4),
+                    (x + 13, y + 6),
+                ],
+                color,
+            );
+            draw_polyline(
+                canvas,
+                &[
+                    (x + 3, y + 9),
+                    (x + 5, y + 7),
+                    (x + 7, y + 6),
+                    (x + 9, y + 7),
+                    (x + 11, y + 9),
+                ],
+                color,
+            );
+            draw_polyline(
+                canvas,
+                &[(x + 6, y + 11), (x + 7, y + 10), (x + 8, y + 11)],
+                color,
+            );
+            canvas.fill_rect(x + 7, y + 12, 1, 1, color);
+        }
+        Tab::Bluetooth => {
+            // the Bluetooth rune
+            draw_polyline(
+                canvas,
+                &[
+                    (x + 4, y + 4),
+                    (x + 10, y + 10),
+                    (x + 7, y + 13),
+                    (x + 7, y + 1),
+                    (x + 10, y + 4),
+                    (x + 4, y + 10),
+                ],
+                color,
+            );
+        }
+        Tab::Permissions => {
+            // shield with a check
+            draw_polyline(
+                canvas,
+                &[
+                    (x + 7, y + 1),
+                    (x + 12, y + 3),
+                    (x + 12, y + 8),
+                    (x + 7, y + 13),
+                    (x + 2, y + 8),
+                    (x + 2, y + 3),
+                    (x + 7, y + 1),
+                ],
+                color,
+            );
+            draw_polyline(
+                canvas,
+                &[(x + 4, y + 7), (x + 6, y + 9), (x + 10, y + 5)],
+                color,
+            );
+        }
+        Tab::Defaults => {
+            // four tiles
+            for (dx, dy) in [(2, 2), (8, 2), (2, 8), (8, 8)] {
+                canvas.stroke_rounded_rect((x + dx) as f32, (y + dy) as f32, 5.0, 5.0, 1.0, color);
+            }
+        }
+        Tab::About => {
+            // information: ring, dot and stem
+            stroke_circle(canvas, x + 1, y + 1, 12, color);
+            canvas.fill_rect(x + 7, y + 4, 1, 1, color);
+            canvas.fill_rect(x + 7, y + 6, 1, 5, color);
+        }
+        Tab::Language => draw_globe(canvas, x, y, layout::ITEM_ICON, color),
+    }
+}
+
+/// The design's 14 px check mark, drawn as two 2 px strokes. The language page
+/// uses the SVG `ICONS.check` path; at 14 px a bitmap glyph from a text font
+/// would not line up with the tick's box.
+fn draw_check(canvas: &mut Canvas, x: i32, y: i32, size: i32, color: TextColor) {
+    // Normalised points of `m4.5 12.5 5 5 10-11` in a 24-unit viewBox.
+    let points = [(0.1875_f32, 0.5208_f32), (0.3958, 0.7292), (0.8125, 0.2708)];
+    let scale = size as f32;
+    let mut previous: Option<(i32, i32)> = None;
+    for (px, py) in points {
+        let point = (
+            x + (px * scale).round() as i32,
+            y + (py * scale).round() as i32,
+        );
+        if let Some((ax, ay)) = previous {
+            let steps = ((point.0 - ax).abs().max((point.1 - ay).abs())).max(1);
+            for step in 0..=steps {
+                let cx = ax + (point.0 - ax) * step / steps;
+                let cy = ay + (point.1 - ay) * step / steps;
+                canvas.fill_rect(cx - 1, cy - 1, 2, 2, color);
+            }
+        }
+        previous = Some(point);
+    }
+}
+
+/// The hint's 12 px globe, the `ICONS.globe` outline at this size.
+fn draw_globe(canvas: &mut Canvas, x: i32, y: i32, size: i32, color: TextColor) {
+    canvas.stroke_rounded_rect(
+        x as f32,
+        y as f32,
+        size as f32,
+        size as f32,
+        size as f32 / 2.0,
+        color,
+    );
+    canvas.fill_rect(x + 1, y + size / 2, size - 2, 1, color);
+    canvas.fill_rect(x + size / 2, y + 1, 1, size - 2, color);
+}
+
+/// One styled run of the delivered `.lhint` copy.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HintRun {
+    Body,
+    Bold,
+    Mono,
+}
+
+/// Split `**bold**` and `` `mono` `` markers into runs.
+///
+/// The language page is the only surface that needs inline emphasis and the
+/// catalogue stores a single sentence per language, so the markers live in the
+/// string and are consumed here. Everything outside a marker is body text.
+fn hint_runs(text: &str) -> Vec<(std::ops::Range<usize>, HintRun)> {
+    let bytes = text.as_bytes();
+    let mut runs = Vec::new();
+    let mut start = 0;
+    let mut index = 0;
+    let mut bold = false;
+    let mut mono = false;
+    while index < bytes.len() {
+        if bytes[index..].starts_with(b"**") {
+            if start < index {
+                runs.push((
+                    start..index,
+                    if bold {
+                        HintRun::Bold
+                    } else if mono {
+                        HintRun::Mono
+                    } else {
+                        HintRun::Body
+                    },
+                ));
+            }
+            index += 2;
+            start = index;
+            bold = !bold;
+        } else if bytes[index] == b'`' {
+            if start < index {
+                runs.push((
+                    start..index,
+                    if bold {
+                        HintRun::Bold
+                    } else if mono {
+                        HintRun::Mono
+                    } else {
+                        HintRun::Body
+                    },
+                ));
+            }
+            index += 1;
+            start = index;
+            mono = !mono;
+        } else {
+            // Advance one UTF-8 scalar, not one byte: slicing a multi-byte
+            // character in half would panic when a run is drawn.
+            index += text[index..].chars().next().map_or(1, char::len_utf8);
+        }
+    }
+    if start < bytes.len() {
+        runs.push((
+            start..bytes.len(),
+            if bold {
+                HintRun::Bold
+            } else if mono {
+                HintRun::Mono
+            } else {
+                HintRun::Body
+            },
+        ));
+    }
+    runs
+}
+
+/// One word of the delivered hint, with the style its run carries and whether
+/// a space separated it from the previous word.
+struct HintWord<'a> {
+    text: &'a str,
+    style: HintRun,
+    space_before: bool,
+}
+
+/// A word placed on a wrapped hint line.
+struct PlacedHintWord<'a> {
+    text: &'a str,
+    style: HintRun,
+    x: f32,
+}
+
+fn hint_style(run: HintRun) -> TextStyle {
+    match run {
+        HintRun::Body => TextStyle::new(8.5, 13.0, "Inter"),
+        HintRun::Bold => TextStyle::new(8.5, 13.0, "Inter").weight(WEIGHT_TITLE),
+        HintRun::Mono => TextStyle::new(8.5, 13.0, "JetBrains Mono"),
+    }
+}
+
+/// Split the marked-up hint into words. The style is per word, so a bold or
+/// monospace word keeps its run across a line break.
+fn hint_words<'a>(text: &'a str, runs: &[(std::ops::Range<usize>, HintRun)]) -> Vec<HintWord<'a>> {
+    let mut words = Vec::new();
+    let mut pending_space = false;
+    for (range, style) in runs {
+        let slice = &text[range.clone()];
+        let mut start = 0;
+        for (index, character) in slice.char_indices() {
+            if character.is_whitespace() {
+                if index > start {
+                    words.push(HintWord {
+                        text: &slice[start..index],
+                        style: *style,
+                        space_before: pending_space,
+                    });
+                }
+                pending_space = true;
+                start = index + character.len_utf8();
+            }
+        }
+        if start < slice.len() {
+            words.push(HintWord {
+                text: &slice[start..],
+                style: *style,
+                space_before: pending_space,
+            });
+            pending_space = false;
+        }
+    }
+    words
+}
+
+/// Lay the hint's styled words out at `width`, preserving bold and monospace
+/// runs on every line. A single word wider than the box is split by character
+/// (the `overflow-wrap:anywhere` rule for German compounds and CJK).
+fn hint_layout<'a>(
+    text: &'a str,
+    renderer: &mut TextRenderer,
+    width: f32,
+) -> Vec<Vec<PlacedHintWord<'a>>> {
+    let space_width = renderer
+        .measure_styled(" ", hint_style(HintRun::Body))
+        .max(1.0);
+    let mut lines: Vec<Vec<PlacedHintWord<'a>>> = Vec::new();
+    let mut line: Vec<PlacedHintWord<'a>> = Vec::new();
+    let mut x = 0.0f32;
+    for word in hint_words(text, &hint_runs(text)) {
+        let style = hint_style(word.style);
+        let word_width = renderer.measure_styled(word.text, style);
+        let gap = if word.space_before && !line.is_empty() {
+            space_width
+        } else {
+            0.0
+        };
+        if !line.is_empty() && x + gap + word_width > width {
+            lines.push(std::mem::take(&mut line));
+            x = 0.0;
+        }
+        let gap = if word.space_before && !line.is_empty() {
+            space_width
+        } else {
+            0.0
+        };
+        if word_width > width && line.is_empty() {
+            let mut chunk_start = 0;
+            let mut chunk_width = 0.0f32;
+            for (index, character) in word.text.char_indices() {
+                let end = index + character.len_utf8();
+                let char_width = renderer.measure_styled(&word.text[index..end], style);
+                if chunk_start < index && chunk_width + char_width > width {
+                    line.push(PlacedHintWord {
+                        text: &word.text[chunk_start..index],
+                        style: word.style,
+                        x: 0.0,
+                    });
+                    lines.push(std::mem::take(&mut line));
+                    chunk_start = index;
+                    chunk_width = 0.0;
+                }
+                chunk_width += char_width;
+            }
+            if chunk_start < word.text.len() {
+                line.push(PlacedHintWord {
+                    text: &word.text[chunk_start..],
+                    style: word.style,
+                    x: 0.0,
+                });
+                x = chunk_width;
+            }
+            continue;
+        }
+        x += gap;
+        line.push(PlacedHintWord {
+            text: word.text,
+            style: word.style,
+            x,
+        });
+        x += word_width;
+    }
+    if !line.is_empty() {
+        lines.push(line);
+    }
+    if lines.is_empty() {
+        lines.push(Vec::new());
+    }
+    lines
+}
+
+/// Paint the delivered `.lhint` and return its height.
+///
+/// The hint grows with the wrapped line count, so a long German or Russian
+/// sentence is not clipped; the page composes at 1120×720 and the last line
+/// still ends above the reference page's bottom. Every line is drawn word by
+/// word so the bold `nicht Koreanisch` / `не корейский` and the monospace
+/// `docs/localization.md` survive wrapping.
+#[allow(clippy::too_many_arguments)]
+fn draw_language_hint(
+    canvas: &mut Canvas,
+    renderer: &mut TextRenderer,
+    x: i32,
+    top: i32,
+    width: i32,
+    text: &'static str,
+    card: TextColor,
+    hairline_2: TextColor,
+    tertiary: TextColor,
+    info: TextColor,
+) -> i32 {
+    let text_width = width
+        - 2 * layout::LANG_HINT_BORDER
+        - 2 * layout::LANG_HINT_PAD_X
+        - layout::LANG_HINT_ICON
+        - layout::LANG_HINT_GAP;
+    let laid_out = hint_layout(text, renderer, text_width as f32);
+    let height = layout::language_hint_height(laid_out.len() as i32);
+    let rect = layout::Rect {
+        x,
+        y: top,
+        width,
+        height,
+    };
+    canvas.fill_rounded_rect(
+        rect.x as f32,
+        rect.y as f32,
+        rect.width as f32,
+        rect.height as f32,
+        layout::LANG_HINT_RADIUS,
+        card,
+    );
+    canvas.stroke_rounded_rect(
+        rect.x as f32,
+        rect.y as f32,
+        rect.width as f32,
+        rect.height as f32,
+        layout::LANG_HINT_RADIUS,
+        hairline_2,
+    );
+    draw_globe(
+        canvas,
+        rect.x + layout::LANG_HINT_PAD_X,
+        rect.y + layout::LANG_HINT_PAD_Y + 1,
+        layout::LANG_HINT_ICON,
+        info,
+    );
+    let text_x = rect.x + layout::LANG_HINT_PAD_X + layout::LANG_HINT_ICON + layout::LANG_HINT_GAP;
+    let text_y = rect.y + layout::LANG_HINT_PAD_Y;
+    for (line_index, line) in laid_out.iter().enumerate() {
+        let y = text_y + line_index as i32 * 13;
+        for word in line {
+            renderer.draw_styled(
+                canvas,
+                word.text,
+                text_x + word.x.round() as i32,
+                y,
+                text_width as f32,
+                hint_style(word.style),
+                tertiary,
+            );
+        }
+    }
+    height
+}
+
+/// The design's `--accent-soft`: 14 % in the dark theme, 10 % in the light one.
+///
+/// `theme.accent_soft` is still 14 % for both themes (theme.rs is outside this
+/// migration); deriving the alpha here keeps the settings window on the
+/// delivered token without changing every other surface.
+fn accent_soft_alpha(dark: bool) -> u8 {
+    if dark { 36 } else { 26 }
+}
+
+/// The Settings catalogue key for one of the 14 curated default-application
+/// MIME types.
+fn default_type_key(mime: &str) -> Option<tr::Key> {
+    Some(match mime {
+        "text/html" => tr::Key::TypeWeb,
+        "text/plain" => tr::Key::TypePlainText,
+        "application/pdf" => tr::Key::TypePdf,
+        "image/png" => tr::Key::TypeImage,
+        "image/jpeg" => tr::Key::TypePhotoJpeg,
+        "audio/mpeg" => tr::Key::TypeAudio,
+        "video/mp4" => tr::Key::TypeVideo,
+        "application/zip" => tr::Key::TypeArchive,
+        "application/json" => tr::Key::TypeJson,
+        "font/ttf" => tr::Key::TypeFont,
+        "inode/directory" => tr::Key::TypeFolder,
+        "application/x-shellscript" => tr::Key::TypeScript,
+        "application/x-bittorrent" => tr::Key::TypeTorrent,
+        "application/octet-stream" => tr::Key::TypeUnknownFile,
+        _ => return None,
+    })
+}
+
+/// A default-application row's label. The row's `label` field is the
+/// Chinese-only string from `aurora-apps`; the page paints the catalogue's
+/// translation keyed by MIME instead.
+fn default_type_label(mime: &str) -> &'static str {
+    default_type_key(mime).map_or_else(|| tr::t(tr::Key::TypeUnknownFile), tr::t)
+}
+
+/// A default-application row's description: the configured app, "no app", or
+/// the first candidate, in the interface language.
+fn default_description(row: &aurora_apps::DefaultRow) -> String {
+    if let Some(name) = &row.current {
+        name.clone()
+    } else if row.candidates.is_empty() {
+        tr::t(tr::Key::NoAppDefault).to_string()
+    } else {
+        tr::one(tr::Key::FirstMatch, &row.candidates[0])
+    }
+}
+
+fn net_kind_label(kind: &aurora_net::DeviceKind) -> &'static str {
+    match kind {
+        aurora_net::DeviceKind::Wired => tr::t(tr::Key::NetWired),
+        aurora_net::DeviceKind::Wifi => "Wi-Fi",
+        aurora_net::DeviceKind::WifiP2p => "Wi-Fi Direct",
+        aurora_net::DeviceKind::Other => tr::t(tr::Key::NetOther),
+    }
+}
+
+fn net_state_label(state: aurora_net::DeviceState) -> &'static str {
+    use aurora_net::DeviceState;
+    match state {
+        DeviceState::Unmanaged => tr::t(tr::Key::StateUnmanaged),
+        DeviceState::Unavailable => tr::t(tr::Key::Unavailable),
+        DeviceState::Disconnected => tr::t(tr::Key::NotConnected),
+        DeviceState::Connecting => tr::t(tr::Key::StateConnecting),
+        DeviceState::Connected => tr::t(tr::Key::Connected),
+        DeviceState::Disconnecting => tr::t(tr::Key::StateDisconnecting),
+        DeviceState::Failed => tr::t(tr::Key::StateFailed),
+        DeviceState::Unknown(_) => tr::t(tr::Key::Unknown),
+    }
+}
+
+fn security_label(security: aurora_net::Security) -> &'static str {
+    use aurora_net::Security;
+    match security {
+        Security::Open => tr::t(tr::Key::SecOpen),
+        Security::Wep => "WEP",
+        Security::Wpa => "WPA",
+        Security::Wpa2 => "WPA2",
+        Security::Wpa2Wpa3 => "WPA2/WPA3",
+        Security::Wpa3 => "WPA3",
+        Security::Enterprise => tr::t(tr::Key::SecEnterprise),
+    }
+}
+
+/// A network device's two-line detail, with aurora-net's English enum labels
+/// replaced by the Settings catalogue.
+fn net_device_detail(device: &aurora_net::DeviceSummary) -> String {
+    match (&device.ssid, device.state) {
+        (Some(ssid), aurora_net::DeviceState::Connected) => {
+            format!("{} · {ssid}", net_kind_label(&device.kind))
+        }
+        (Some(ssid), state) if state.is_busy() => {
+            format!("{} · {ssid}", net_state_label(state))
+        }
+        _ => format!(
+            "{} · {}",
+            net_kind_label(&device.kind),
+            net_state_label(device.state)
+        ),
+    }
+}
+
+fn bt_kind_label(kind: aurora_bt::DeviceKind) -> &'static str {
+    use aurora_bt::DeviceKind;
+    match kind {
+        DeviceKind::Headset => tr::t(tr::Key::BtHeadset),
+        DeviceKind::Headphones => tr::t(tr::Key::BtHeadphones),
+        DeviceKind::Speaker => tr::t(tr::Key::BtSpeaker),
+        DeviceKind::Keyboard => tr::t(tr::Key::BtKeyboard),
+        DeviceKind::Mouse => tr::t(tr::Key::BtMouse),
+        DeviceKind::Gamepad => tr::t(tr::Key::BtGamepad),
+        DeviceKind::Phone => tr::t(tr::Key::BtPhone),
+        DeviceKind::Computer => tr::t(tr::Key::BtComputer),
+        DeviceKind::Printer => tr::t(tr::Key::BtPrinter),
+        DeviceKind::Camera => tr::t(tr::Key::BtCamera),
+        DeviceKind::MediaPlayer => tr::t(tr::Key::BtMediaPlayer),
+        DeviceKind::Other => tr::t(tr::Key::BtOther),
+    }
+}
+
+/// A Bluetooth device's detail line, rebuilt from the booleans so the state
+/// word is local and the dBm suffix stays numeric.
+fn bt_device_detail(device: &aurora_bt::BtDevice) -> String {
+    let state = if device.connected {
+        tr::t(tr::Key::Connected)
+    } else if device.paired {
+        tr::t(tr::Key::Paired)
+    } else {
+        tr::t(tr::Key::AvailableDevice)
+    };
+    match device.rssi {
+        Some(rssi) if !device.connected => format!("{state} · {rssi} dBm"),
+        _ => state.to_string(),
+    }
+}
+
+/// An adapter's detail: its short name and on/off/scanning state.
+fn bt_adapter_detail(adapter: &aurora_bt::Adapter) -> String {
+    let state = if adapter.powered {
+        if adapter.discovering {
+            tr::t(tr::Key::Scanning)
+        } else {
+            tr::t(tr::Key::On)
+        }
+    } else {
+        tr::t(tr::Key::Off)
+    };
+    format!("{} · {state}", adapter.short_name())
+}
+
+/// ru/de/pt-BR write a decimal comma (localization.md §5). Only the decimal
+/// point between two digits is replaced, so version numbers and file names are
+/// untouched.
+fn localize_number(value: &str) -> String {
+    if !matches!(
+        i18n::language(),
+        Language::De | Language::Ru | Language::PtBr
+    ) {
+        return value.to_string();
+    }
+    let chars: Vec<char> = value.chars().collect();
+    let mut out = String::with_capacity(value.len());
+    for (index, ch) in chars.iter().enumerate() {
+        if *ch == '.'
+            && index > 0
+            && index + 1 < chars.len()
+            && chars[index - 1].is_ascii_digit()
+            && chars[index + 1].is_ascii_digit()
+        {
+            out.push(',');
+        } else {
+            out.push(*ch);
+        }
+    }
+    out
+}
+
+fn main() -> Result<()> {
+    let arguments: Vec<String> = env::args().collect();
+    // Headless display control: setting the scale is a control-socket request,
+    // not a Wayland operation, so it works without a window. That makes the
+    // settings -> compositor path scriptable (and testable) on its own.
+    if let Some(index) = arguments
+        .iter()
+        .position(|argument| argument == "--apply-scale")
+    {
+        let scale = arguments
+            .get(index + 1)
+            .context("--apply-scale needs a value")?
+            .parse::<f64>()
+            .context("--apply-scale value must be a number")?;
+        apply_scale("", scale)?;
+        println!("applied scale {scale}");
+        return Ok(());
+    }
+    if arguments
+        .iter()
+        .any(|argument| argument == "--list-displays")
+    {
+        println!("{}", list_displays()?);
+        return Ok(());
+    }
+
+    let conn = Connection::connect_to_env().context("connecting to Wayland")?;
+    let (globals, mut event_queue) = registry_queue_init(&conn)?;
+    let qh = event_queue.handle();
+
+    let mut event_loop: EventLoop<App> = EventLoop::try_new()?;
+    let loop_handle = event_loop.handle();
+
+    let compositor = CompositorState::bind(&globals, &qh).context("wl_compositor")?;
+    let xdg_shell = XdgShell::bind(&globals, &qh).context("xdg-shell")?;
+    let shm = Shm::bind(&globals, &qh).context("wl_shm")?;
+
+    let settings = Settings::load();
+    // The interface language is process-wide state, so it has to be in place
+    // before the first string is composed — including the xdg title below.
+    i18n::set_language(settings.language);
+    let surface = compositor.create_surface(&qh);
+    let window = xdg_shell.create_window(surface, WindowDecorations::RequestServer, &qh);
+    // The design's titlebar reads 设置; the compositor draws it as SSD, so the
+    // only way to show it there is the xdg title.
+    window.set_title(i18n::t(TextKey::SettingsTitle));
+    window.set_app_id("org.aurora.Settings");
+    // The design's minimum. There is no "initial size" request in xdg-shell —
+    // the compositor chooses — so this only stops the window shrinking past
+    // the point the design's rule can keep readable; below 760×520 the whole
+    // page scales, and this is where that stops being acceptable.
+    window.set_min_size(Some((760, 520)));
+    window.commit();
+
+    let pool = SlotPool::new(1600 * 1000 * 4, &shm).context("creating shm pool")?;
+    let output_state = OutputState::new(&globals, &qh);
+    let seat_state = SeatState::new(&globals, &qh);
+
+    // `?hover=` and `?focus=1` in settings.html exist because a static page
+    // cannot hover or tab. The screenshot harness needs the same: these hooks
+    // paint the hovered row and the focus ring without a pointer or keyboard.
+    let language_hover = env::var("AURORA_SETTINGS_HOVER")
+        .ok()
+        .and_then(|value| language_index(&value));
+    let language_focus = env::var("AURORA_SETTINGS_FOCUS").ok().and_then(|value| {
+        let value = value.trim();
+        if value == "1" || value.eq_ignore_ascii_case("true") {
+            Some(settings.language.index())
+        } else {
+            language_index(value)
+        }
+    });
+
+    let mut app = App {
+        registry_state: RegistryState::new(&globals),
+        compositor_state: compositor,
+        output_state,
+        seat_state,
+        shm,
+        window,
+        pool,
+        width: 900,
+        height: 600,
+        configured: false,
+        exit: false,
+        text: TextRenderer::new(),
+        settings,
+        // Every page has a flag in the shared table, so a launcher search
+        // result can open straight to it and a headless scene test can reach
+        // it before the first frame. An unknown or absent flag is Appearance.
+        tab: env::args()
+            .filter_map(|argument| argument.strip_prefix("--").map(str::to_string))
+            .find_map(|flag| {
+                pages::PAGES
+                    .iter()
+                    .find(|page| page.flag == flag.as_str())
+                    .map(|page| tab_for(page.id))
+            })
+            .unwrap_or(Tab::Appearance),
+        sandbox: load_sandbox_summary(),
+        launches: load_recent_launches(),
+        // Read once: /proc does not change under a settings window's lifetime,
+        // and the About page is redrawn on every pointer move.
+        machine: machine::Machine::read(),
+        // Filled in after the first roundtrip, once wl_output info arrives.
+        outputs: Vec::new(),
+        pending_scale: None,
+        display_status: String::new(),
+        display_failed: false,
+        pointer_status: String::new(),
+        update: UpdateInfo::load(),
+        last_update_poll: Instant::now(),
+        network: NetworkPage::load(),
+        bluetooth: BluetoothPage::load(),
+        defaults: None,
+        defaults_open: None,
+        defaults_status: String::new(),
+        sound_cache: load_sound_cards(),
+        sink_cache: load_default_sink(),
+        regions: Vec::new(),
+        pointer: None,
+        keyboard: None,
+        modifiers: Modifiers::default(),
+        nav_query: String::new(),
+        nav_focused: false,
+        settings_mtime: Settings::mtime(),
+        language_hover,
+        language_focus,
+    };
+
+    // wl_output geometry only arrives on the wire; one roundtrip fills in the
+    // OutputState before any frame is drawn.
+    event_queue.roundtrip(&mut app)?;
+    app.outputs = collect_outputs(&app.output_state);
+
+    WaylandSource::new(conn.clone(), event_queue).insert(loop_handle)?;
+
+    // Headless hooks: the network page's controls are otherwise only reachable
+    // through the pointer, which a screenshot test cannot aim. They call the
+    // same methods the click handlers call.
+    if env::var_os("AURORA_NETWORK_SCAN").is_some() {
+        app.network.scan();
+    }
+    if let Ok(spec) = env::var("AURORA_NETWORK_JOIN") {
+        // `SSID` joins through the normal path; `SSID:psk` supplies the
+        // passphrase the prompt would have collected.
+        let (ssid, psk) = match spec.split_once(':') {
+            Some((ssid, psk)) => (ssid.to_string(), Some(psk.to_string())),
+            None => (spec, None),
+        };
+        app.network.join(&ssid, psk);
+    }
+    if let Ok(ssid) = env::var("AURORA_NETWORK_FORGET") {
+        app.network.forget(&ssid);
+    }
+    if let Ok(value) = env::var("AURORA_BLUETOOTH_POWER") {
+        app.bluetooth.set_power(value != "0" && value != "off");
+    }
+    if env::var_os("AURORA_BLUETOOTH_SCAN").is_some() {
+        app.bluetooth.scan();
+    }
+    if let Ok(name) = env::var("AURORA_BLUETOOTH_PAIR") {
+        app.bluetooth.pair(&name);
+    }
+    if let Ok(name) = env::var("AURORA_BLUETOOTH_CONNECT") {
+        app.bluetooth.connect(&name);
+    }
+    // Headless hook: the language list is otherwise only reachable through
+    // the pointer. It calls the same `set_language` the click path does, then
+    // writes the file a real click would write.
+    if let Ok(value) = env::var("AURORA_SETTINGS_LANGUAGE") {
+        let language = Language::ALL.iter().copied().find(|language| {
+            language.code() == value || language.code().split('-').next() == Some(value.as_str())
+        });
+        match language {
+            Some(language) => {
+                app.set_language(language);
+                app.settings.save();
+                app.draw(&qh)?;
+            }
+            None => eprintln!("ignoring unknown AURORA_SETTINGS_LANGUAGE {value:?}"),
+        }
+    }
+    // The Defaults page is loaded on first draw; these hooks run after that
+    // load so a test can expand a row or pick a default without a pointer.
+    if let Ok(spec) = env::var("AURORA_DEFAULTS_OPEN") {
+        // `AURORA_DEFAULTS_OPEN=3` opens page row 3.
+        app.draw(&qh)?;
+        if let Ok(index) = spec.parse::<usize>() {
+            app.defaults_open = Some(index);
+        }
+    }
+    if let Ok(spec) = env::var("AURORA_DEFAULTS_PICK") {
+        // `AURORA_DEFAULTS_PICK=<row>:<candidate>` is exactly what a click on
+        // the candidate list calls. A bad spec or a failed pick leaves a line
+        // in `defaults_status` that the page shows, so a test sees why.
+        app.draw(&qh)?;
+        match spec.split_once(':') {
+            Some((row, candidate)) => match (row.parse::<usize>(), candidate.parse::<usize>()) {
+                (Ok(row), Ok(candidate)) => app.pick_default(row, candidate),
+                _ => app.defaults_status = format!("Bad pick spec {spec:?}"),
+            },
+            None => {
+                app.defaults_status = format!("Pick spec needs row:candidate, got {spec:?}");
+            }
+        }
+    }
+
+    while !app.exit {
+        event_loop.dispatch(Duration::from_millis(100), &mut app)?;
+        // The shell and the first-run wizard can write the same settings file.
+        // Follow their language change on the next tick, the same way the
+        // compositor and shell follow `Settings::mtime`; a window that kept
+        // painting the old language would look like the write failed.
+        let settings_mtime = Settings::mtime();
+        if settings_mtime != app.settings_mtime {
+            app.settings_mtime = settings_mtime;
+            let disk = Settings::load();
+            if let Some(language) = language_from_disk(app.settings.language, &disk) {
+                app.set_language(language);
+                app.draw(&qh)?;
+            }
+        }
+        // The update service runs downloads and Flatpak applies on a worker
+        // thread; refresh the tab while one is in flight so progress and the
+        // final state appear without another button press.
+        if app.tab == Tab::Updates
+            && matches!(app.update.phase.as_str(), "downloading" | "applying")
+            && app.last_update_poll.elapsed() >= Duration::from_millis(500)
+        {
+            app.update = UpdateInfo::request_status();
+            app.last_update_poll = Instant::now();
+            app.draw(&qh)?;
+        }
+    }
+    Ok(())
+}
+
+struct App {
+    registry_state: RegistryState,
+    /// Kept alive for the surface.
+    #[allow(dead_code)]
+    compositor_state: CompositorState,
+    output_state: OutputState,
+    seat_state: SeatState,
+    shm: Shm,
+    window: Window,
+    pool: SlotPool,
+    width: u32,
+    height: u32,
+    configured: bool,
+    exit: bool,
+    text: TextRenderer,
+    settings: Settings,
+    tab: Tab,
+    sandbox: SandboxSummary,
+    launches: Vec<(String, String)>,
+    /// Snapshot taken at startup: spawning `pactl` on every redraw would stall
+    /// the first configure on machines without it.
+    /// Current displays. Refreshed from the compositor after every apply.
+    outputs: Vec<DisplayInfo>,
+    /// Scale the user selected but has not applied yet.
+    pending_scale: Option<f64>,
+    /// Result of the last apply, shown under the selector.
+    display_status: String,
+    /// Whether `display_status` is an error; the page paints it in `danger`.
+    display_failed: bool,
+    /// Result of the last pointer apply. Kept separate from `display_status`
+    /// so a failure on one tab does not show up on the other.
+    pointer_status: String,
+    /// Snapshot of `org.aurora.Update1`, refreshed after every action.
+    update: UpdateInfo,
+    /// Rate limit for refreshing the Updates tab while a service operation
+    /// (download or Flatpak apply) is running.
+    last_update_poll: Instant,
+    network: NetworkPage,
+    bluetooth: BluetoothPage,
+    /// The registry and the default-application rows, loaded when the tab is
+    /// first shown (scanning every data directory on startup would slow the
+    /// window's first frame for a page most sessions never open).
+    defaults: Option<(aurora_apps::Registry, Vec<aurora_apps::DefaultRow>)>,
+    /// Page row whose candidate list is open, and the outcome of the last pick.
+    defaults_open: Option<usize>,
+    defaults_status: String,
+    sound_cache: Vec<SoundCard>,
+    /// The About page's machine facts, read once at startup.
+    machine: machine::Machine,
+    sink_cache: Option<(String, u8, bool)>,
+    regions: Vec<(Region, Action)>,
+    pointer: Option<wl_pointer::WlPointer>,
+    keyboard: Option<wl_keyboard::WlKeyboard>,
+    modifiers: Modifiers,
+    /// What the nav's search field contains. Filtering the page list is what
+    /// makes the 12-page nav usable from the keyboard.
+    nav_query: String,
+    /// True while the search field owns the keyboard.
+    nav_focused: bool,
+    /// The settings file's mtime at the last language read. A change made by
+    /// another client (the shell, the first-run wizard) repaints this window in
+    /// the new language instead of waiting for a restart.
+    settings_mtime: Option<std::time::SystemTime>,
+    /// The language row under the pointer, and the row that owns the keyboard
+    /// focus ring. Both are indices into [`Language::ALL`].
+    language_hover: Option<usize>,
+    language_focus: Option<usize>,
+}
+
+impl App {
+    /// Write the chosen application as the default for a page row.
+    ///
+    /// Re-scans the registry afterwards rather than patching the rows in
+    /// memory: `set_default` may normalise the id (a desktop file's real stem,
+    /// not the display name), and reading it back is how the "current" marker
+    /// stays truthful.
+    fn pick_default(&mut self, row: usize, candidate: usize) {
+        let Some((registry, rows)) = self.defaults.as_ref() else {
+            self.defaults_status = tr::t(tr::Key::DefaultsNotLoaded).to_string();
+            return;
+        };
+        let Some(page_row) = rows.get(row) else {
+            self.defaults_status = tr::one(tr::Key::NoPageRow, row);
+            return;
+        };
+        let mime = page_row.mime;
+        let candidates = registry.for_mime(mime);
+        let Some(app) = candidates.get(candidate) else {
+            self.defaults_status =
+                tr::three(tr::Key::NoCandidate, candidate, mime, candidates.len());
+            return;
+        };
+        let id = app.id.clone();
+        let name = app.name.clone();
+        match aurora_apps::Registry::set_default(mime, &id) {
+            Ok(path) => {
+                self.defaults_status = tr::three(
+                    tr::Key::DefaultSaved,
+                    name,
+                    mime,
+                    path.file_name()
+                        .map(|file| file.to_string_lossy().into_owned())
+                        .unwrap_or_default(),
+                );
+                let registry = aurora_apps::Registry::load();
+                let rows = aurora_apps::default_rows(&registry);
+                self.defaults = Some((registry, rows));
+                self.defaults_open = None;
+            }
+            Err(err) => {
+                self.defaults_status = tr::one(tr::Key::DefaultSaveFailed, err);
+            }
+        }
+    }
+
+    /// Apply a language to this process and the window title.
+    ///
+    /// The settings file is written by the caller so the click path and the
+    /// headless test hook share one implementation of the visible switch.
+    fn set_language(&mut self, language: Language) {
+        self.settings.language = language;
+        i18n::set_language(language);
+        self.window.set_title(i18n::t(TextKey::SettingsTitle));
+    }
+
+    /// Send the current pointer settings to the compositor and report what
+    /// happened in the page's status line.
+    fn apply_pointer(&mut self) {
+        match apply_pointer(&self.settings.pointer) {
+            Ok(0) => self.pointer_status = tr::t(tr::Key::NoPointerDevice).to_string(),
+            Ok(count) => self.pointer_status = tr::one(tr::Key::AppliedPointer, count),
+            Err(err) => self.pointer_status = tr::one(tr::Key::Failed, format!("{err:#}")),
+        }
+    }
+
+    fn accent(&self) -> TextColor {
+        let [r, g, b] = self.settings.accent_rgb(self.settings.dark);
+        TextColor::rgb(r, g, b)
+    }
+
+    fn draw(&mut self, _qh: &QueueHandle<Self>) -> Result<()> {
+        let width = self.width.max(1) as i32;
+        let height = self.height.max(1) as i32;
+        self.regions.clear();
+
+        // P0: one theme for every Aurora surface. The settings window uses the
+        // design's `--win` as its page background (not the desktop ink: the
+        // window is an opaque surface, and `settings.html` paints `--win`
+        // behind the nav and cards), with its sidebar one step deeper.
+        let theme = aurora_common::theme::Theme::from(&self.settings);
+        let background = TextColor::rgba(
+            theme.surface[0],
+            theme.surface[1],
+            theme.surface[2],
+            theme.surface[3],
+        );
+        let sidebar = TextColor::rgba(
+            theme.sidebar[0],
+            theme.sidebar[1],
+            theme.sidebar[2],
+            theme.sidebar[3],
+        );
+        // The design's `--card` is translucent: 5 % white over the dark window,
+        // 4.5 % ink over the light one. It is baked opaque here because the page
+        // canvas is already opaque and a card should never pick up the band
+        // behind it.
+        let [cr, cg, cb, _] = theme.card();
+        let card = TextColor::rgb(cr, cg, cb);
+        let text = TextColor::rgba(theme.text[0], theme.text[1], theme.text[2], theme.text[3]);
+        let secondary = TextColor::rgba(
+            theme.text_2[0],
+            theme.text_2[1],
+            theme.text_2[2],
+            theme.text_2[3],
+        );
+        let tertiary = TextColor::rgba(
+            theme.text_3[0],
+            theme.text_3[1],
+            theme.text_3[2],
+            theme.text_3[3],
+        );
+        let divider = TextColor::rgba(
+            theme.hairline[0],
+            theme.hairline[1],
+            theme.hairline[2],
+            theme.hairline[3],
+        );
+        // `--hairline-2` is the same hue at 5 %; cards, the search field and
+        // row hover use it (the theme's `hairline` is the 8 % rule).
+        let hairline_2 = TextColor::rgba(divider.r(), divider.g(), divider.b(), 13);
+        let accent = self.accent();
+        // The design's accent-soft is 14 % in the dark theme and 10 % in the
+        // light one (settings.html:20-30); theme.rs still carries 14 % for
+        // both, so the settings window derives the delivered alpha.
+        let accent_soft = TextColor::rgba(
+            accent.r(),
+            accent.g(),
+            accent.b(),
+            accent_soft_alpha(theme.dark),
+        );
+        let on_accent = TextColor::rgba(
+            theme.on_accent[0],
+            theme.on_accent[1],
+            theme.on_accent[2],
+            theme.on_accent[3],
+        );
+        let info = TextColor::rgba(theme.info[0], theme.info[1], theme.info[2], theme.info[3]);
+        let warning = TextColor::rgba(
+            theme.warning[0],
+            theme.warning[1],
+            theme.warning[2],
+            theme.warning[3],
+        );
+        let danger = TextColor::rgba(
+            theme.danger[0],
+            theme.danger[1],
+            theme.danger[2],
+            theme.danger[3],
+        );
+        // Compose at the design's reference size and scale the finished page
+        // into the window. `layout::zoom` is capped at 1.0, so a large window
+        // shows the page at its natural size and a small one shrinks it —
+        // which is what makes "a page never overflows" true by construction
+        // instead of depending on every page's arithmetic.
+        let zoom = layout::zoom(width, height);
+        let (page_w, page_h) = layout::REFERENCE;
+        let mut canvas = Canvas::new_transparent(page_w, page_h);
+        canvas.fill_rect(0, 0, page_w, page_h, background);
+        canvas.fill_rect(0, 0, SIDEBAR, page_h, sidebar);
+        canvas.fill_rect(SIDEBAR, 0, 1, page_h, divider);
+
+        // The nav from `layout`: a search field, then the design's five groups.
+        // The design puts no title above the search field — the window's own
+        // titlebar already says "Settings" — so the field is the nav's first
+        // row, which is also what keeps the 12 pages inside the 720 px page.
+        // The rows come from `layout::nav_rows`, so the geometry the tests pin
+        // is the geometry that is painted and hit-tested.
+        let search = layout::search_rect();
+        // `.search { background:var(--card); border:1px solid var(--hairline-2) }`
+        canvas.fill_rounded_rect(
+            search.x as f32,
+            search.y as f32,
+            search.width as f32,
+            search.height as f32,
+            layout::SEARCH_RADIUS,
+            card,
+        );
+        canvas.stroke_rounded_rect(
+            search.x as f32,
+            search.y as f32,
+            search.width as f32,
+            search.height as f32,
+            layout::SEARCH_RADIUS,
+            hairline_2,
+        );
+        draw_search_icon(
+            &mut canvas,
+            search.x + 9,
+            search.y + (search.height - 12) / 2,
+            secondary,
+        );
+        let placeholder = if self.nav_query.is_empty() {
+            i18n::t(TextKey::NavSearch).to_string()
+        } else {
+            self.nav_query.clone()
+        };
+        self.text.draw(
+            &mut canvas,
+            &placeholder,
+            // `padding:0 9px; gap:7px`, then the 12 px magnifier.
+            search.x + 9 + 12 + 7,
+            search.y + 8,
+            (search.width - 28 - 9) as f32,
+            10.0,
+            14.0,
+            "Inter",
+            TextWeight::NORMAL,
+            if self.nav_query.is_empty() {
+                tertiary
+            } else {
+                text
+            },
+        );
+        self.regions.push((
+            Region::new(search.x, search.y, search.width, search.height),
+            Action::NavFocus,
+        ));
+
+        let shown = layout::filter(&self.nav_query);
+        if shown.is_empty() {
+            self.text.draw(
+                &mut canvas,
+                i18n::t(TextKey::NavNoMatches),
+                layout::NAV_PAD_X + 8,
+                search.y + search.height + 20,
+                layout::NAV_W as f32 - 40.0,
+                9.5,
+                13.0,
+                "Inter",
+                TextWeight::NORMAL,
+                secondary,
+            );
+        }
+        for row in layout::nav_rows(&shown) {
+            let page = &layout::PAGES[row.page];
+            let active = self.tab == page.tab;
+            if let Some(heading) = row.heading {
+                self.text.draw_styled(
+                    &mut canvas,
+                    i18n::group_label(page.info.group),
+                    heading.x + 8,
+                    // `padding:9px 8px 4px`, then the 8.5 px line box.
+                    heading.y + 9,
+                    heading.width as f32 - 16.0,
+                    TextStyle::new(8.5, 11.0, "Inter")
+                        .weight(WEIGHT_TITLE)
+                        .tracking(0.11),
+                    tertiary,
+                );
+            }
+            let rect = row.rect;
+            if active {
+                canvas.fill_rounded_rect(
+                    rect.x as f32,
+                    rect.y as f32,
+                    rect.width as f32,
+                    rect.height as f32,
+                    layout::ITEM_RADIUS,
+                    accent_soft,
+                );
+            }
+            let icon_color = if active { accent } else { secondary };
+            draw_nav_icon(
+                &mut canvas,
+                page.tab,
+                rect.x + layout::ITEM_PAD_X,
+                rect.y + (rect.height - layout::ITEM_ICON) / 2,
+                icon_color,
+            );
+            self.text.draw_styled(
+                &mut canvas,
+                i18n::page_label(page.info.id),
+                rect.x + layout::ITEM_PAD_X + layout::ITEM_ICON + layout::ITEM_GAP,
+                rect.y + 8,
+                (rect.width - layout::ITEM_PAD_X * 2 - layout::ITEM_ICON - layout::ITEM_GAP) as f32,
+                TextStyle::new(10.5, 14.0, "Inter").weight(if active {
+                    WEIGHT_LABEL
+                } else {
+                    WEIGHT_BODY
+                }),
+                // `.nav-item { color:var(--text-2) }`, `.on { color:var(--accent);
+                // font-weight:600 }`.
+                if active { accent } else { secondary },
+            );
+            self.regions.push((
+                Region {
+                    x: f64::from(rect.x),
+                    y: f64::from(rect.y),
+                    width: f64::from(rect.width),
+                    height: f64::from(rect.height),
+                },
+                Action::Tab(page.tab),
+            ));
+        }
+
+        // The page area, from the same layout: 28 px padding inside 880 px of
+        // content. The heading is the design's 23 px title at the top of the
+        // content column and its 10 px description 4 px below; every page then
+        // builds its cards with `layout::card`, which starts below the heading
+        // block (`PAGE_HEADING_H`).
+        let content = layout::content_rect();
+        let content_x = content.x;
+        let content_width = content.width;
+        // The page identity is shared with the launcher's search, so the
+        // heading comes from the same catalogue the nav uses instead of a
+        // second match that could fall out of step with the page labels.
+        let page_info = layout::PAGES
+            .iter()
+            .find(|page| page.tab == self.tab)
+            .expect("every tab is in the nav")
+            .info;
+        let (title, subtitle) = if page_info.id == pages::PageId::Language {
+            // The delivered language page rewrote its subtitle; the shared
+            // catalogue still carries the pre-delivery sentence for the shell.
+            (
+                i18n::page_title(page_info.id),
+                tr::t(tr::Key::LanguageSubtitle),
+            )
+        } else {
+            (
+                i18n::page_title(page_info.id),
+                i18n::page_subtitle(page_info.id),
+            )
+        };
+        // The heading sits where `settings.html` puts it: `h1` at the top of
+        // the 24 px padded content column in a 34 px line box, its 15 px
+        // description 4 px under it. `layout::PAGE_HEADING_H` then places the
+        // first card.
+        self.text.draw_styled(
+            &mut canvas,
+            title,
+            content_x,
+            content.y,
+            content_width as f32,
+            TextStyle::new(
+                layout::HEAD_H1,
+                f32::from(layout::HEAD_H1_LINE as i16),
+                "Inter",
+            )
+            .weight(WEIGHT_TITLE)
+            .tracking(-0.01),
+            text,
+        );
+        self.text.draw_styled(
+            &mut canvas,
+            subtitle,
+            content_x,
+            content.y + layout::HEAD_H1_LINE + layout::HEAD_GAP,
+            content_width as f32,
+            TextStyle::new(
+                layout::HEAD_SUB,
+                f32::from(layout::HEAD_SUB_LINE as i16),
+                "Inter",
+            ),
+            tertiary,
+        );
+
+        let page = widgets::Painter::new(widgets::Palette {
+            card,
+            text,
+            secondary,
+            tertiary,
+            accent,
+            on_accent,
+            hairline: divider,
+            danger,
+            warning,
+            info,
+        });
+
+        match self.tab {
+            Tab::Appearance => {
+                // The design's 外观 page: three theme previews, a row of accent
+                // swatches, then the motion/transparency switches. The previews
+                // are the choice, so each one is a hit region; the row under
+                // them is the switch the design puts first in 动效与透明度.
+                let theme_card = layout::card(0, 0, layout::card_height(0) + THEME_PREVIEW_H + 22);
+                page.card(&mut canvas, theme_card);
+                page.title(
+                    &mut canvas,
+                    &mut self.text,
+                    theme_card,
+                    tr::t(tr::Key::Theme),
+                );
+                page.title_note(
+                    &mut canvas,
+                    &mut self.text,
+                    theme_card,
+                    tr::t(tr::Key::ThemeFollowSunset),
+                );
+                // Three previews: light, dark, and the split "auto" card.
+                let gap = 8;
+                let preview_w = (theme_card.rect.width - 2 * layout::CARD_PAD - 2 * gap) / 3;
+                let preview_h = THEME_PREVIEW_H;
+                let previews: [(&str, bool, Option<bool>); 3] = [
+                    (tr::t(tr::Key::ThemeLight), false, Some(false)),
+                    (tr::t(tr::Key::ThemeDark), true, Some(true)),
+                    (tr::t(tr::Key::ThemeAuto), false, None),
+                ];
+                for (index, (label, preview_dark, choice)) in previews.iter().enumerate() {
+                    let x = theme_card.rect.x + layout::CARD_PAD + index as i32 * (preview_w + gap);
+                    let outer = layout::Rect {
+                        x,
+                        y: theme_card.rows_top,
+                        width: preview_w,
+                        height: preview_h + 16,
+                    };
+                    let selected = match choice {
+                        Some(dark) => self.settings.dark == *dark,
+                        None => false,
+                    };
+                    // The card's own border, accent when chosen.
+                    canvas.fill_rounded_rect(
+                        outer.x as f32,
+                        outer.y as f32,
+                        outer.width as f32,
+                        outer.height as f32,
+                        9.0,
+                        background,
+                    );
+                    if selected {
+                        canvas.stroke_rounded_rect(
+                            outer.x as f32,
+                            outer.y as f32,
+                            outer.width as f32,
+                            outer.height as f32,
+                            9.0,
+                            accent,
+                        );
+                    }
+                    // The preview itself: a small window with a title bar and
+                    // a content block, in the theme that card selects.
+                    let inner = layout::Rect {
+                        x: outer.x + 7,
+                        y: outer.y + 7,
+                        width: outer.width - 14,
+                        height: preview_h - 14,
+                    };
+                    let (win, bar, block) = if *preview_dark {
+                        (
+                            TextColor::rgb(0x0B, 0x10, 0x14),
+                            TextColor::rgba(255, 255, 255, 40),
+                            TextColor::rgba(255, 255, 255, 26),
+                        )
+                    } else {
+                        (
+                            TextColor::rgb(0xF3, 0xF7, 0xF5),
+                            TextColor::rgba(11, 26, 22, 30),
+                            TextColor::rgba(11, 26, 22, 18),
+                        )
+                    };
+                    canvas.fill_rounded_rect(
+                        inner.x as f32,
+                        inner.y as f32,
+                        inner.width as f32,
+                        inner.height as f32,
+                        6.0,
+                        win,
+                    );
+                    if choice.is_none() {
+                        // The split card: the light window's right half is
+                        // painted over with the dark one, which is the design's
+                        // `linear-gradient(90deg,#0B1014 50%,#F3F7F5 50%)`.
+                        canvas.fill_rect(
+                            inner.x + inner.width / 2,
+                            inner.y,
+                            inner.width - inner.width / 2,
+                            inner.height,
+                            TextColor::rgb(0x0B, 0x10, 0x14),
+                        );
+                    }
+                    canvas.fill_rect(inner.x + 6, inner.y + 6, inner.width - 12, 5, bar);
+                    canvas.fill_rect(
+                        inner.x + 6,
+                        inner.y + 14,
+                        (inner.width - 12) * 54 / 100,
+                        inner.height - 20,
+                        block,
+                    );
+                    self.text.draw(
+                        &mut canvas,
+                        label,
+                        outer.x,
+                        outer.y + preview_h + 2,
+                        outer.width as f32,
+                        9.0,
+                        12.0,
+                        "Inter",
+                        TextWeight::MEDIUM,
+                        if selected { text } else { secondary },
+                    );
+                    // Only the two explicit themes are choices; "跟随系统"
+                    // would need a sunrise/sunset schedule the session does
+                    // not keep, and a card that looks selectable but does
+                    // nothing is the one thing worse than a missing option.
+                    if let Some(dark) = choice {
+                        self.regions.push((
+                            Region::from_layout(outer),
+                            if *dark {
+                                Action::ToggleDarkIf(true)
+                            } else {
+                                Action::ToggleDarkIf(false)
+                            },
+                        ));
+                    }
+                }
+
+                // The accent swatches, in the design's 19 px circles with a
+                // ring on the selected one.
+                let accent_card = layout::card(
+                    0,
+                    theme_card.rect.height + layout::CARD_GAP,
+                    layout::card_height(0) + 30,
+                );
+                page.card(&mut canvas, accent_card);
+                page.title(
+                    &mut canvas,
+                    &mut self.text,
+                    accent_card,
+                    tr::t(tr::Key::Accent),
+                );
+                let accents = if self.settings.dark {
+                    aurora_common::theme::ACCENTS
+                } else {
+                    aurora_common::theme::ACCENTS_LIGHT
+                };
+                for (index, [r, g, b]) in accents.iter().enumerate() {
+                    let center_x = accent_card.rect.x + layout::CARD_PAD + 12 + index as i32 * 32;
+                    let center_y = accent_card.rows_top + 13;
+                    if index == self.settings.accent {
+                        canvas.fill_rounded_rect(
+                            (center_x - 12) as f32,
+                            (center_y - 12) as f32,
+                            24.0,
+                            24.0,
+                            12.0,
+                            TextColor::rgba(*r, *g, *b, 60),
+                        );
+                    }
+                    canvas.fill_rounded_rect(
+                        (center_x - 9) as f32,
+                        (center_y - 9) as f32,
+                        18.0,
+                        18.0,
+                        9.0,
+                        TextColor::rgb(*r, *g, *b),
+                    );
+                    self.regions.push((
+                        Region::new(center_x - 12, center_y - 12, 24, 24),
+                        Action::Accent(index),
+                    ));
+                }
+
+                // 动效与透明度: the design's switches, which do write here.
+                let motion = layout::card(
+                    0,
+                    theme_card.rect.height
+                        + layout::CARD_GAP
+                        + accent_card.rect.height
+                        + layout::CARD_GAP,
+                    layout::card_height(4),
+                );
+                page.card(&mut canvas, motion);
+                page.title(
+                    &mut canvas,
+                    &mut self.text,
+                    motion,
+                    tr::t(tr::Key::MotionTransparency),
+                );
+                let rows = [
+                    (
+                        tr::t(tr::Key::DarkMode),
+                        tr::t(tr::Key::DarkModeDetail),
+                        self.settings.dark,
+                        Action::ToggleDark,
+                    ),
+                    (
+                        tr::t(tr::Key::ReduceMotion),
+                        tr::t(tr::Key::ReduceMotionDetail),
+                        self.settings.reduce_motion,
+                        Action::ToggleMotion,
+                    ),
+                    (
+                        tr::t(tr::Key::ReduceTransparency),
+                        tr::t(tr::Key::ReduceTransparencyDetail),
+                        self.settings.reduce_transparency,
+                        Action::ToggleTransparency,
+                    ),
+                    (
+                        tr::t(tr::Key::HideDockOnMaximize),
+                        tr::t(tr::Key::HideDockOnMaximizeDetail),
+                        self.settings.hide_dock_on_maximize,
+                        Action::ToggleDockAutoHide,
+                    ),
+                ];
+                for (index, (label, detail, on, action)) in rows.iter().enumerate() {
+                    let row = layout::row(motion, index as i32);
+                    if index > 0 {
+                        page.row_rule(&mut canvas, row);
+                    }
+                    page.row(&mut canvas, &mut self.text, row, label, detail);
+                    let right = row.control.x + row.control.width;
+                    page.switch(&mut canvas, right, row.rect.y + ROW_MID, *on);
+                    self.regions.push((
+                        Region::from_layout(widgets::Painter::switch_region(
+                            right,
+                            row.rect.y + ROW_MID,
+                        )),
+                        action.clone(),
+                    ));
+                }
+            }
+            Tab::Wallpaper => {
+                use aurora_common::settings::Wallpaper;
+                // The design's 壁纸 page: one card holding the two wallpaper
+                // previews and the follow-the-theme switch, then the lock
+                // screen decision as its own card.
+                //
+                // The previews are painted from the same tokens the compositor
+                // uses rather than decoded from the 4K PNGs: decoding two
+                // 3840×2160 images would put ~50 MB through a 6 MB shm buffer to
+                // show which wallpaper is selected, not a photo of it.
+                let desk_rows = 1;
+                let desk = layout::card(0, 0, layout::card_height(desk_rows) + WALL_PREVIEW_H + 20);
+                page.card(&mut canvas, desk);
+                page.title(
+                    &mut canvas,
+                    &mut self.text,
+                    desk,
+                    tr::t(tr::Key::DesktopWallpaper),
+                );
+                page.title_note(
+                    &mut canvas,
+                    &mut self.text,
+                    desk,
+                    if self.settings.wallpaper == Wallpaper::Auto {
+                        tr::t(tr::Key::FollowTheme)
+                    } else {
+                        tr::t(tr::Key::Manual)
+                    },
+                );
+                let gap = 8;
+                let preview_w = (desk.rect.width - 2 * layout::CARD_PAD - gap) / 2;
+                let previews = [Wallpaper::Dark, Wallpaper::Light];
+                for (index, choice) in previews.iter().enumerate() {
+                    let x = desk.rect.x + layout::CARD_PAD + index as i32 * (preview_w + gap);
+                    let rect = Region::new(x, desk.rows_top, preview_w, WALL_PREVIEW_H);
+                    let selected = self.settings.wallpaper == *choice
+                        || (self.settings.wallpaper == Wallpaper::Auto
+                            && self.settings.dark == (*choice == Wallpaper::Dark));
+                    // The preview is the wallpaper's own two endpoints: ink to
+                    // a lit corner for Studio Dark, white to a cool grey for
+                    // Studio Light.
+                    canvas.fill_rounded_rect_with(
+                        x as f32,
+                        desk.rows_top as f32,
+                        preview_w as f32,
+                        WALL_PREVIEW_H as f32,
+                        8.0,
+                        |px, py| {
+                            let t = ((px - x as f32) / preview_w as f32 * 0.35
+                                + (py - desk.rows_top as f32) / WALL_PREVIEW_H as f32 * 0.65)
+                                .clamp(0.0, 1.0);
+                            let (from, to) = if *choice == Wallpaper::Dark {
+                                ((0x05u8, 0x09u8, 0x0Bu8), (0x1Eu8, 0x4Bu8, 0x3Cu8))
+                            } else {
+                                ((0xF4u8, 0xF8u8, 0xF6u8), (0xC8u8, 0xDEu8, 0xD6u8))
+                            };
+                            let mix = |a: u8, b: u8| {
+                                (f32::from(a) + (f32::from(b) - f32::from(a)) * t).round() as u8
+                            };
+                            TextColor::rgba(
+                                mix(from.0, to.0),
+                                mix(from.1, to.1),
+                                mix(from.2, to.2),
+                                255,
+                            )
+                        },
+                    );
+                    if selected {
+                        canvas.stroke_rounded_rect(
+                            x as f32,
+                            desk.rows_top as f32,
+                            preview_w as f32,
+                            WALL_PREVIEW_H as f32,
+                            8.0,
+                            accent,
+                        );
+                    }
+                    // The design's label chip, which is what keeps the name
+                    // legible over either wallpaper.
+                    let label = match choice {
+                        Wallpaper::Dark => "Studio Dark",
+                        _ => "Studio Light",
+                    };
+                    canvas.fill_rounded_rect(
+                        (x + 8) as f32,
+                        (desk.rows_top + WALL_PREVIEW_H - 20) as f32,
+                        (label.len() as f32 * 4.6 + 12.0).min(preview_w as f32 - 16.0),
+                        14.0,
+                        4.0,
+                        TextColor::rgba(0x04, 0x07, 0x0A, 170),
+                    );
+                    self.text.draw(
+                        &mut canvas,
+                        label,
+                        x + 14,
+                        desk.rows_top + WALL_PREVIEW_H - 18,
+                        preview_w as f32 - 24.0,
+                        8.0,
+                        11.0,
+                        "Inter",
+                        TextWeight::MEDIUM,
+                        TextColor::rgb(0xED, 0xF6, 0xF2),
+                    );
+                    self.regions.push((rect, Action::Wallpaper(*choice)));
+                }
+
+                // The follow-the-theme row, at the card's bottom.
+                let follow_top = desk.rows_top + WALL_PREVIEW_H + 8;
+                let follow = layout::row(desk, 0);
+                let follow = layout::Row {
+                    rect: layout::Rect {
+                        y: follow_top,
+                        ..follow.rect
+                    },
+                    text: layout::Rect {
+                        y: follow_top,
+                        ..follow.text
+                    },
+                    control: layout::Rect {
+                        y: follow_top + ROW_MID - 13,
+                        ..follow.control
+                    },
+                };
+                page.row_rule(&mut canvas, follow);
+                page.row(
+                    &mut canvas,
+                    &mut self.text,
+                    follow,
+                    tr::t(tr::Key::FollowTheme),
+                    tr::t(tr::Key::FollowThemeDetail),
+                );
+                let following = self.settings.wallpaper == Wallpaper::Auto;
+                let right = follow.control.x + follow.control.width;
+                page.switch(&mut canvas, right, follow.rect.y + ROW_MID, following);
+                self.regions.push((
+                    Region::from_layout(widgets::Painter::switch_region(
+                        right,
+                        follow.rect.y + ROW_MID,
+                    )),
+                    Action::Wallpaper(Wallpaper::Auto),
+                ));
+
+                // The lock screen card: the compositor paints the lock veil
+                // from the same wallpaper, so there is one image to keep in
+                // sync rather than two. Both rows are statements of that; the
+                // blur strength lives in the lock client and is not exposed
+                // here yet.
+                let lock_rows = 2;
+                let lock = layout::card(
+                    0,
+                    desk.rect.height + layout::CARD_GAP,
+                    layout::card_height(lock_rows),
+                );
+                page.card(&mut canvas, lock);
+                page.title(
+                    &mut canvas,
+                    &mut self.text,
+                    lock,
+                    tr::t(tr::Key::LockWallpaper),
+                );
+                let rows: [(&str, &str, &str); 2] = [
+                    (
+                        tr::t(tr::Key::SameAsDesktop),
+                        tr::t(tr::Key::SameAsDesktopDetail),
+                        tr::t(tr::Key::Enabled),
+                    ),
+                    (
+                        tr::t(tr::Key::BlurStrength),
+                        tr::t(tr::Key::BlurStrengthDetail),
+                        tr::t(tr::Key::Slight),
+                    ),
+                ];
+                for (index, (label, detail, value)) in rows.iter().enumerate() {
+                    let row = layout::row(lock, index as i32);
+                    if index > 0 {
+                        page.row_rule(&mut canvas, row);
+                    }
+                    page.row(&mut canvas, &mut self.text, row, label, detail);
+                    let rect = layout::Rect {
+                        x: row.control.x + row.control.width - 96,
+                        y: row.control.y,
+                        width: 96,
+                        height: widgets::SELECT_H,
+                    };
+                    // Neither row is editable in this build: the lock client
+                    // reads the wallpaper path from the shared settings file
+                    // and applies its own fixed blur. Rendering a select here
+                    // would offer a menu that does not exist.
+                    page.select(&mut canvas, &mut self.text, rect, value);
+                }
+            }
+            Tab::Lock => {
+                // The design's 锁屏 page: what the lock screen shows, then the
+                // auto-lock note. The switches write the shared settings file,
+                // which the lock client reads when it starts, so the next lock
+                // picks them up without a restart.
+                let rows: [(&str, &str, bool, Action); 3] = [
+                    (
+                        tr::t(tr::Key::ShowMedia),
+                        tr::t(tr::Key::ShowMediaDetail),
+                        self.settings.lock.media,
+                        Action::LockMedia,
+                    ),
+                    (
+                        tr::t(tr::Key::ShowNotifications),
+                        tr::t(tr::Key::ShowNotificationsDetail),
+                        self.settings.lock.notifications,
+                        Action::LockNotifications,
+                    ),
+                    (
+                        tr::t(tr::Key::MultiUser),
+                        tr::t(tr::Key::MultiUserDetail),
+                        self.settings.lock.users,
+                        Action::LockUsers,
+                    ),
+                ];
+                let card_box = layout::card(0, 0, layout::card_height(rows.len() as i32));
+                canvas.fill_rounded_rect(
+                    card_box.rect.x as f32,
+                    card_box.rect.y as f32,
+                    card_box.rect.width as f32,
+                    card_box.rect.height as f32,
+                    layout::CARD_RADIUS,
+                    card,
+                );
+                self.text.draw(
+                    &mut canvas,
+                    tr::t(tr::Key::LockContent),
+                    card_box.title.x,
+                    card_box.title.y,
+                    card_box.title.width as f32,
+                    11.5,
+                    16.0,
+                    "Inter",
+                    TextWeight::BOLD,
+                    text,
+                );
+                for (index, (label, description, on, action)) in rows.iter().enumerate() {
+                    let row = layout::row(card_box, index as i32);
+                    self.text.draw(
+                        &mut canvas,
+                        label,
+                        row.text.x,
+                        row.text.y + 8,
+                        row.text.width as f32,
+                        10.5,
+                        14.0,
+                        "Inter",
+                        TextWeight::MEDIUM,
+                        text,
+                    );
+                    self.text.draw(
+                        &mut canvas,
+                        description,
+                        row.text.x,
+                        row.text.y + 25,
+                        row.text.width as f32,
+                        8.5,
+                        11.0,
+                        "Inter",
+                        TextWeight::NORMAL,
+                        secondary,
+                    );
+                    draw_toggle(
+                        &mut canvas,
+                        row.control.x + row.control.width - 44,
+                        row.control.y,
+                        *on,
+                        accent,
+                    );
+                    self.regions
+                        .push((Region::from_layout(row.control), action.clone()));
+                }
+
+                // The auto-lock row has no switch: the timer it follows is the
+                // blank timer on the Power page, and a second control for one
+                // timer would be a lie. The row links there instead.
+                let second = layout::card(
+                    0,
+                    layout::card_height(rows.len() as i32) + layout::CARD_GAP,
+                    layout::card_height(1),
+                );
+                canvas.fill_rounded_rect(
+                    second.rect.x as f32,
+                    second.rect.y as f32,
+                    second.rect.width as f32,
+                    second.rect.height as f32,
+                    layout::CARD_RADIUS,
+                    card,
+                );
+                self.text.draw(
+                    &mut canvas,
+                    tr::t(tr::Key::AutoLock),
+                    second.title.x,
+                    second.title.y,
+                    second.title.width as f32,
+                    11.5,
+                    16.0,
+                    "Inter",
+                    TextWeight::BOLD,
+                    text,
+                );
+                let row = layout::row(second, 0);
+                self.text.draw(
+                    &mut canvas,
+                    tr::t(tr::Key::LockAfterIdle),
+                    row.text.x,
+                    row.text.y + 8,
+                    row.text.width as f32,
+                    10.5,
+                    14.0,
+                    "Inter",
+                    TextWeight::MEDIUM,
+                    text,
+                );
+                self.text.draw(
+                    &mut canvas,
+                    tr::t(tr::Key::LockAfterIdleDetail),
+                    row.text.x,
+                    row.text.y + 25,
+                    row.text.width as f32,
+                    8.5,
+                    11.0,
+                    "Inter",
+                    TextWeight::NORMAL,
+                    secondary,
+                );
+                let link = self.text.rasterize(
+                    tr::t(tr::Key::PowerPageLink),
+                    9.0,
+                    12.0,
+                    "Inter",
+                    accent.as_rgba(),
+                    row.control.width as f32,
+                );
+                canvas.blend_bitmap(
+                    &link,
+                    row.control.x + row.control.width - link.width as i32,
+                    row.control.y + 4,
+                );
+                self.regions
+                    .push((Region::from_layout(row.control), Action::LockAuto));
+            }
+            Tab::Language => {
+                // settings.html?page=language. The delivered page is a `.card`
+                // with a `.lang-list` of nine 42 px rows and a `.lhint`; the
+                // old .row/dot list was an extrapolation and is gone.
+                //
+                // Geometry comes from `layout::language_card`, so the 42 px
+                // row, 1 px gap, 10 px padding and 8 px radius the tests pin
+                // are the ones painted here.
+                let card_box = layout::language_card(Language::ALL.len() as i32);
+                canvas.fill_rounded_rect(
+                    card_box.card.x as f32,
+                    card_box.card.y as f32,
+                    card_box.card.width as f32,
+                    card_box.card.height as f32,
+                    layout::LANG_CARD_RADIUS,
+                    card,
+                );
+                canvas.stroke_rounded_rect(
+                    card_box.card.x as f32,
+                    card_box.card.y as f32,
+                    card_box.card.width as f32,
+                    card_box.card.height as f32,
+                    layout::LANG_CARD_RADIUS,
+                    hairline_2,
+                );
+                // `.card-h h2 { font-size:11.5px; font-weight:650 }` and the
+                // 8.5 px summary on the baseline at the right edge.
+                self.text.draw_styled(
+                    &mut canvas,
+                    tr::t(tr::Key::LanguageCardTitle),
+                    card_box.title.x,
+                    card_box.title.y,
+                    card_box.title.width as f32,
+                    TextStyle::new(11.5, 16.0, "Inter").weight(WEIGHT_TITLE),
+                    text,
+                );
+                let summary = tr::t(tr::Key::LanguageCardSummary);
+                let summary_style = TextStyle::new(8.5, 12.0, "Inter");
+                let summary_width = self.text.measure_styled(summary, summary_style).ceil() as i32;
+                let summary_bitmap = self.text.rasterize_styled(
+                    summary,
+                    summary_style,
+                    tertiary.as_rgba(),
+                    summary_width as f32 + 2.0,
+                );
+                canvas.blend_bitmap(
+                    &summary_bitmap,
+                    card_box.title.x + card_box.title.width - summary_width,
+                    card_box.title.y + 3,
+                );
+
+                let selected_background = accent_soft;
+                let name_style = TextStyle::new(11.0, 16.0, "Inter").weight(WEIGHT_TITLE);
+                let bcp_style = TextStyle::new(8.5, 12.0, "JetBrains Mono");
+                let tag_style = TextStyle::new(8.0, 11.0, "Inter");
+                for (index, language) in Language::ALL.iter().enumerate() {
+                    let rect = layout::language_row(card_box, index as i32);
+                    let selected = *language == self.settings.language;
+                    let hovered = self.language_hover == Some(index);
+                    let focused = self.language_focus == Some(index);
+                    // `.lang-row:hover` paints `var(--card)`, which is already
+                    // the card behind the list, so only its 1 px border shows;
+                    // `.lang-row.on` paints `--accent-soft` and an accent
+                    // border. The tick always occupies its 14 px, selected or
+                    // not, so choosing a language never shifts the row.
+                    if selected {
+                        canvas.fill_rounded_rect(
+                            rect.x as f32,
+                            rect.y as f32,
+                            rect.width as f32,
+                            rect.height as f32,
+                            layout::LANG_ROW_RADIUS,
+                            selected_background,
+                        );
+                        canvas.stroke_rounded_rect(
+                            rect.x as f32,
+                            rect.y as f32,
+                            rect.width as f32,
+                            rect.height as f32,
+                            layout::LANG_ROW_RADIUS,
+                            accent,
+                        );
+                    } else if hovered {
+                        canvas.fill_rounded_rect(
+                            rect.x as f32,
+                            rect.y as f32,
+                            rect.width as f32,
+                            rect.height as f32,
+                            layout::LANG_ROW_RADIUS,
+                            card,
+                        );
+                        canvas.stroke_rounded_rect(
+                            rect.x as f32,
+                            rect.y as f32,
+                            rect.width as f32,
+                            rect.height as f32,
+                            layout::LANG_ROW_RADIUS,
+                            hairline_2,
+                        );
+                    }
+
+                    // `.name` keeps its 11/600 size and ellipsizes only when a
+                    // narrower container makes that unavoidable; the design
+                    // requires `Português (Brasil)` to fit the 1120 baseline.
+                    let name_x = rect.x + layout::LANG_ROW_PAD_X;
+                    let tag_width = if *language == Language::ZhCn {
+                        self.text
+                            .measure_styled(tr::t(tr::Key::DefaultTag), tag_style)
+                            .ceil() as i32
+                    } else {
+                        0
+                    };
+                    let right_width = if tag_width > 0 {
+                        tag_width + layout::LANG_RIGHT_GAP + layout::LANG_TICK
+                    } else {
+                        layout::LANG_TICK
+                    };
+                    let bcp = display_tag(*language);
+                    let bcp_width = self.text.measure_styled(bcp, bcp_style).ceil() as i32;
+                    let name_available = rect.x + rect.width
+                        - layout::LANG_ROW_PAD_X
+                        - right_width
+                        - layout::LANG_ROW_GAP
+                        - bcp_width
+                        - layout::LANG_ROW_GAP
+                        - layout::LANG_BCP_MARGIN
+                        - name_x;
+                    let name_width = (self
+                        .text
+                        .measure_styled(language.label(), name_style)
+                        .ceil() as i32)
+                        .min(name_available.max(1));
+                    let name = self.text.rasterize_styled(
+                        language.label(),
+                        name_style,
+                        text.as_rgba(),
+                        name_width as f32 + 1.0,
+                    );
+                    canvas.blend_bitmap(&name, name_x, rect.y + 13);
+
+                    let bcp_x =
+                        name_x + name_width + layout::LANG_ROW_GAP + layout::LANG_BCP_MARGIN;
+                    let bcp_bitmap = self.text.rasterize_styled(
+                        bcp,
+                        bcp_style,
+                        tertiary.as_rgba(),
+                        bcp_width as f32 + 1.0,
+                    );
+                    canvas.blend_bitmap(&bcp_bitmap, bcp_x, rect.y + 15);
+
+                    // `.right` is tag then tick, 8 px apart; the tick is
+                    // always laid out and only its opacity changes.
+                    let tick_x = rect.x + rect.width - layout::LANG_ROW_PAD_X - layout::LANG_TICK;
+                    if selected {
+                        draw_check(
+                            &mut canvas,
+                            tick_x,
+                            rect.y + (layout::LANG_ROW_H - layout::LANG_TICK) / 2,
+                            layout::LANG_TICK,
+                            accent,
+                        );
+                    }
+                    if tag_width > 0 {
+                        let tag_bitmap = self.text.rasterize_styled(
+                            tr::t(tr::Key::DefaultTag),
+                            tag_style,
+                            tertiary.as_rgba(),
+                            tag_width as f32 + 1.0,
+                        );
+                        canvas.blend_bitmap(
+                            &tag_bitmap,
+                            tick_x - layout::LANG_RIGHT_GAP - tag_width,
+                            rect.y + 16,
+                        );
+                    }
+
+                    // `.focus { outline:2px solid var(--accent);
+                    // outline-offset:2px }`. A row that keeps keyboard focus
+                    // paints the ring two pixels outside its border box.
+                    if focused {
+                        for inset in [3, 4] {
+                            canvas.stroke_rounded_rect(
+                                (rect.x - inset) as f32,
+                                (rect.y - inset) as f32,
+                                (rect.width + 2 * inset) as f32,
+                                (rect.height + 2 * inset) as f32,
+                                layout::LANG_ROW_RADIUS + inset as f32,
+                                accent,
+                            );
+                        }
+                    }
+                    self.regions
+                        .push((Region::from_layout(rect), Action::Language(*language)));
+                }
+
+                // The delivered hint replaces the two old `.note` lines. It
+                // grows with its wrapped line count; the card's own 440 px and
+                // the hint's one line still end far above the 720 px page.
+                // `body.light` does not override `--info`; the delivered globe
+                // is #6FA8FF in both themes (settings.html:20-30).
+                let hint_info = TextColor::rgb(0x6F, 0xA8, 0xFF);
+                draw_language_hint(
+                    &mut canvas,
+                    &mut self.text,
+                    card_box.card.x,
+                    card_box.hint_top,
+                    card_box.card.width,
+                    tr::t(tr::Key::LanguageHint),
+                    card,
+                    hairline_2,
+                    tertiary,
+                    hint_info,
+                );
+            }
+            Tab::Display => {
+                let outputs = &self.outputs;
+                // The design's 显示 page is one card per concern: the monitor
+                // itself with its arrangement preview, then the scale selector.
+                // The preview shows the mode the compositor is actually
+                // running, which is why it is drawn from `self.outputs` rather
+                // than from a fixed picture.
+                let monitor = layout::card(0, 0, layout::card_height(4) + MONITOR_H + 8);
+                page.card(&mut canvas, monitor);
+                page.title(
+                    &mut canvas,
+                    &mut self.text,
+                    monitor,
+                    tr::t(tr::Key::Displays),
+                );
+                let first_name = outputs
+                    .first()
+                    .map(|output| output.name.clone())
+                    .unwrap_or_else(|| tr::t(tr::Key::NoOutputs).to_string());
+                page.title_note(&mut canvas, &mut self.text, monitor, &first_name);
+
+                // The preview panel: the design's `.monitor`, a tinted wash with
+                // a screen box and a stand. The wash runs from the accent to
+                // the info colour, so it follows the chosen accent instead of
+                // hardcoding the design's blue.
+                let map = layout::Rect {
+                    x: monitor.rect.x + layout::CARD_PAD,
+                    y: monitor.rows_top,
+                    width: monitor.rect.width - 2 * layout::CARD_PAD,
+                    height: MONITOR_H,
+                };
+                let [ar, ag, ab, _] = accent.as_rgba();
+                let [ir, ig, ib, _] = info.as_rgba();
+                canvas.fill_rounded_rect_with(
+                    map.x as f32,
+                    map.y as f32,
+                    map.width as f32,
+                    map.height as f32,
+                    10.0,
+                    |px, py| {
+                        // A 160-degree wash: 18 % of the tint over the window,
+                        // so the screen box reads against it rather than
+                        // sitting on a saturated block.
+                        let t = ((px - map.x as f32) / map.width as f32 * 0.6
+                            + (py - map.y as f32) / map.height as f32 * 0.4)
+                            .clamp(0.0, 1.0);
+                        let mix = |a: u8, b: u8| {
+                            (f32::from(a) * (1.0 - t) + f32::from(b) * t).round() as u8
+                        };
+                        let wash = |tint: u8, base: u8| {
+                            (f32::from(base) * 0.82 + f32::from(tint) * 0.18).round() as u8
+                        };
+                        TextColor::rgb(
+                            wash(mix(ar, ir), 0x0C),
+                            wash(mix(ag, ig), 0x12),
+                            wash(mix(ab, ib), 0x16),
+                        )
+                    },
+                );
+                let screen_w = 230.min(map.width - 40);
+                let screen_h = 112;
+                let screen_x = map.x + (map.width - screen_w) / 2;
+                let screen_y = map.y + (map.height - screen_h) / 3;
+                canvas.fill_rounded_rect(
+                    screen_x as f32,
+                    screen_y as f32,
+                    screen_w as f32,
+                    screen_h as f32,
+                    6.0,
+                    background,
+                );
+                canvas.stroke_rounded_rect(
+                    screen_x as f32,
+                    screen_y as f32,
+                    screen_w as f32,
+                    screen_h as f32,
+                    6.0,
+                    divider,
+                );
+                // A window bar inside the screen, then the mode, then a stand.
+                canvas.fill_rounded_rect(
+                    (screen_x + 8) as f32,
+                    (screen_y + 8) as f32,
+                    (screen_w - 16) as f32,
+                    6.0,
+                    3.0,
+                    TextColor::rgba(255, 255, 255, 30),
+                );
+                if let Some((w, h, _)) = outputs.first().and_then(|output| output.mode) {
+                    let label = format!("{w} × {h}");
+                    let bitmap = self.text.rasterize(
+                        &label,
+                        9.0,
+                        12.0,
+                        "JetBrains Mono",
+                        secondary.as_rgba(),
+                        120.0,
+                    );
+                    canvas.blend_bitmap(
+                        &bitmap,
+                        screen_x + (screen_w - bitmap.width as i32) / 2,
+                        screen_y + screen_h / 2 - 6,
+                    );
+                }
+                canvas.fill_rounded_rect(
+                    (map.x + map.width / 2 - 35) as f32,
+                    (map.y + map.height - 13) as f32,
+                    70.0,
+                    5.0,
+                    3.0,
+                    TextColor::rgba(255, 255, 255, 50),
+                );
+
+                // The display's own rows, under the preview. The last one is a
+                // fact rather than a control, which is why it renders as a
+                // badge: there is no HDR toggle to offer.
+                let mode_detail = match outputs.first().and_then(|output| output.mode) {
+                    Some((w, h, refresh)) => {
+                        tr::three(tr::Key::CurrentMode, w, h, format_refresh(refresh))
+                    }
+                    None => tr::t(tr::Key::NoMode).to_string(),
+                };
+                let mode_value = match outputs.first().and_then(|output| output.mode) {
+                    Some((w, h, refresh)) => format!("{w} × {h} ({})", format_refresh(refresh)),
+                    None => tr::t(tr::Key::Unavailable).to_string(),
+                };
+                let scale_now = outputs
+                    .first()
+                    .map_or(1.0, |output| f64::from(output.scale));
+                let direction = tr::t(tr::Key::Landscape);
+                let rows: [(&str, &str, String); 4] = [
+                    (tr::t(tr::Key::Resolution), &mode_detail, mode_value),
+                    (
+                        tr::t(tr::Key::Scale),
+                        tr::t(tr::Key::ScaleDetail),
+                        format!("{scale_now:.0}%"),
+                    ),
+                    (
+                        tr::t(tr::Key::Orientation),
+                        tr::t(tr::Key::OrientationDetail),
+                        direction.to_string(),
+                    ),
+                    (
+                        "HDR",
+                        tr::t(tr::Key::HdrDetail),
+                        tr::t(tr::Key::Unavailable).to_string(),
+                    ),
+                ];
+                // The rows start below the preview, so they are placed by
+                // offsetting the card's own row geometry rather than by a
+                // second layout: `layout::row` still owns the columns.
+                let rows_top = monitor.rows_top + MONITOR_H + 8;
+                for (index, (label, detail, value)) in rows.iter().enumerate() {
+                    let base = layout::row(monitor, index as i32);
+                    let top = rows_top + index as i32 * layout::ROW_H;
+                    let row = layout::Row {
+                        rect: layout::Rect {
+                            y: top,
+                            ..base.rect
+                        },
+                        text: layout::Rect {
+                            y: top,
+                            ..base.text
+                        },
+                        control: layout::Rect {
+                            y: top + ROW_MID - 13,
+                            ..base.control
+                        },
+                    };
+                    if index > 0 {
+                        page.row_rule(&mut canvas, row);
+                    }
+                    page.row(&mut canvas, &mut self.text, row, label, detail);
+                    if index == rows.len() - 1 {
+                        page.badge(
+                            &mut canvas,
+                            &mut self.text,
+                            row.control.x + row.control.width,
+                            row.rect.y + ROW_MID,
+                            value,
+                            Tone::Neutral,
+                        );
+                    } else {
+                        let rect = layout::Rect {
+                            x: row.control.x + row.control.width - 96,
+                            y: row.control.y,
+                            width: 96,
+                            height: widgets::SELECT_H,
+                        };
+                        page.select(&mut canvas, &mut self.text, rect, value);
+                    }
+                }
+
+                // The scale selector. The compositor owns the actual state;
+                // this only sends a request and re-reads the layout, so the
+                // panel never shows a value the session is not running at.
+                let scale_card = layout::card(
+                    0,
+                    monitor.rect.height + layout::CARD_GAP,
+                    layout::card_height(0) + 40,
+                );
+                page.card(&mut canvas, scale_card);
+                page.title(
+                    &mut canvas,
+                    &mut self.text,
+                    scale_card,
+                    tr::t(tr::Key::Scale),
+                );
+                let active_scale = self
+                    .pending_scale
+                    .or_else(|| outputs.first().map(|output| f64::from(output.scale)))
+                    .unwrap_or(1.0);
+                let presets = [1.0_f64, 1.25, 1.5, 2.0];
+                let chip_w = 64;
+                let mut chip_x = scale_card.rect.x + layout::CARD_PAD;
+                let chip_y = scale_card.rows_top + 4;
+                for preset in presets {
+                    let selected = (active_scale - preset).abs() < 0.001;
+                    let rect = layout::Rect {
+                        x: chip_x,
+                        y: chip_y,
+                        width: chip_w,
+                        height: 32,
+                    };
+                    canvas.fill_rounded_rect(
+                        rect.x as f32,
+                        rect.y as f32,
+                        rect.width as f32,
+                        rect.height as f32,
+                        8.0,
+                        if selected {
+                            TextColor::rgba(accent.r(), accent.g(), accent.b(), 70)
+                        } else {
+                            TextColor::rgba(255, 255, 255, 10)
+                        },
+                    );
+                    let label = format!("{preset}x");
+                    self.text.draw(
+                        &mut canvas,
+                        &label,
+                        rect.x + 12,
+                        rect.y + 8,
+                        (rect.width - 16) as f32,
+                        12.0,
+                        16.0,
+                        "Inter",
+                        TextWeight::MEDIUM,
+                        if selected { text } else { secondary },
+                    );
+                    self.regions
+                        .push((Region::from_layout(rect), Action::SelectScale(preset)));
+                    chip_x += chip_w + 10;
+                }
+                let apply = layout::Rect {
+                    x: chip_x + 10,
+                    y: chip_y,
+                    width: 96,
+                    height: 32,
+                };
+                page.primary_button(
+                    &mut canvas,
+                    &mut self.text,
+                    apply,
+                    tr::t(tr::Key::Apply),
+                    true,
+                );
+                self.regions
+                    .push((Region::from_layout(apply), Action::ApplyScale));
+                let status = if self.display_status.is_empty() {
+                    tr::t(tr::Key::ApplyToPrimary).to_string()
+                } else {
+                    self.display_status.clone()
+                };
+                self.text.draw(
+                    &mut canvas,
+                    &status,
+                    scale_card.rect.x + layout::CARD_PAD,
+                    chip_y + 38,
+                    (scale_card.rect.width - 2 * layout::CARD_PAD) as f32,
+                    8.5,
+                    12.0,
+                    "Inter",
+                    TextWeight::NORMAL,
+                    if self.display_failed {
+                        danger
+                    } else {
+                        tertiary
+                    },
+                );
+            }
+            Tab::Network => {
+                // While the tab is open, re-read the devices at most once per
+                // second: a link can come up in another window and the page
+                // should notice without a D-Bus round trip per frame.
+                if self
+                    .network
+                    .last_read
+                    .is_none_or(|last| last.elapsed() > Duration::from_secs(1))
+                    && self.network.prompt_ssid.is_none()
+                {
+                    self.network.refresh();
+                }
+                let status = self.network.status.clone();
+                let devices: &[aurora_net::DeviceSummary] = status
+                    .as_ref()
+                    .map(|status| status.devices.as_slice())
+                    .unwrap_or(&[]);
+                let radio_on = status
+                    .as_ref()
+                    .is_some_and(|status| status.wireless_enabled);
+                let has_wifi = devices
+                    .iter()
+                    .any(|device| device.kind == aurora_net::DeviceKind::Wifi);
+
+                // The design's 网络 page: one Wi-Fi card whose header carries
+                // the radio switch, the devices, then the scan list. One card
+                // rather than two, because the list belongs to the radio the
+                // header controls.
+                //
+                // The list is capped so the card fits the reference page: a
+                // scan of thirty networks would otherwise run off the bottom
+                // and the page is not scrollable. 12 rows is the most that fits
+                // under the heading block; the count line says how many were
+                // found, so a truncated list is still honest.
+                let ap_capacity = (layout::content_rect().height
+                    - layout::PAGE_HEADING_H
+                    - layout::card_height(0))
+                    / layout::ROW_H
+                    - 2
+                    - devices.len().max(1) as i32
+                    - i32::from(has_wifi);
+                let ap_capacity = ap_capacity.clamp(0, 12) as usize;
+                let shown_aps = self.network.access_points.len().min(ap_capacity);
+                let list_rows = if has_wifi {
+                    1 + shown_aps.max(1) as i32
+                } else {
+                    0
+                };
+                let rows = 1 + devices.len().max(1) as i32 + list_rows;
+                let wifi = layout::card(0, 0, layout::card_height(rows));
+                page.card(&mut canvas, wifi);
+                page.title(&mut canvas, &mut self.text, wifi, "Wi-Fi");
+                if status.is_some() {
+                    // The header's status badge, then the switch. The switch is
+                    // the design's own control; the badge says what it did.
+                    let right = wifi.rect.x + wifi.rect.width - layout::CARD_PAD;
+                    let switch_center = wifi.title.y + 8;
+                    page.switch(&mut canvas, right, switch_center, radio_on);
+                    let badge_right = right - widgets::SWITCH_W - 10;
+                    page.badge(
+                        &mut canvas,
+                        &mut self.text,
+                        badge_right,
+                        switch_center,
+                        if radio_on {
+                            tr::t(tr::Key::On)
+                        } else {
+                            tr::t(tr::Key::Off)
+                        },
+                        if radio_on { Tone::Ok } else { Tone::Neutral },
+                    );
+                    self.regions.push((
+                        Region::from_layout(widgets::Painter::switch_region(right, switch_center)),
+                        Action::NetworkToggleRadio,
+                    ));
+                }
+
+                // The radio row explains what the switch does; the device rows
+                // follow it.
+                let radio_row = layout::row(wifi, 0);
+                page.row(
+                    &mut canvas,
+                    &mut self.text,
+                    radio_row,
+                    "Wi-Fi",
+                    tr::t(tr::Key::WifiDetail),
+                );
+                let mut row_index = 1;
+                if self.network.status.is_none() && !self.network.error.is_empty() {
+                    let row = layout::row(wifi, row_index);
+                    page.row_rule(&mut canvas, row);
+                    page.row(
+                        &mut canvas,
+                        &mut self.text,
+                        row,
+                        tr::t(tr::Key::NetworkManagerUnavailable),
+                        tr::t(tr::Key::NetworkServiceDetail),
+                    );
+                    row_index += 1;
+                } else if devices.is_empty() {
+                    let row = layout::row(wifi, row_index);
+                    page.row_rule(&mut canvas, row);
+                    page.row(
+                        &mut canvas,
+                        &mut self.text,
+                        row,
+                        tr::t(tr::Key::NoNetworkDevices),
+                        tr::t(tr::Key::NoNetworkDevicesDetail),
+                    );
+                    row_index += 1;
+                }
+                for device in devices {
+                    let row = layout::row(wifi, row_index);
+                    page.row_rule(&mut canvas, row);
+                    row_index += 1;
+                    let connected = device.state.is_connected();
+                    page.row(
+                        &mut canvas,
+                        &mut self.text,
+                        row,
+                        &device.name,
+                        &net_device_detail(device),
+                    );
+                    let right = row.control.x + row.control.width;
+                    if device.kind == aurora_net::DeviceKind::Wifi {
+                        // The device's own action: disconnect a live link, or
+                        // ask for a scan when there is none.
+                        let (label, action) = if connected {
+                            (tr::t(tr::Key::Disconnect), Action::NetworkDisconnect)
+                        } else {
+                            (tr::t(tr::Key::Scan), Action::NetworkScan)
+                        };
+                        let width = widgets::button_width(&mut self.text, label);
+                        let rect = layout::Rect {
+                            x: right - width,
+                            y: row.control.y,
+                            width,
+                            height: widgets::BUTTON_H,
+                        };
+                        page.button(&mut canvas, &mut self.text, rect, label, true);
+                        self.regions.push((Region::from_layout(rect), action));
+                    } else {
+                        page.badge(
+                            &mut canvas,
+                            &mut self.text,
+                            right,
+                            row.rect.y + ROW_MID,
+                            if connected {
+                                tr::t(tr::Key::Connected)
+                            } else {
+                                tr::t(tr::Key::NotConnected)
+                            },
+                            if connected { Tone::Ok } else { Tone::Neutral },
+                        );
+                    }
+                }
+
+                // The scan list, as the design's `.list` inside the same card:
+                // a signal meter, the SSID, its security and band, one verb.
+                if has_wifi {
+                    let header = layout::row(wifi, row_index);
+                    page.row_rule(&mut canvas, header);
+                    row_index += 1;
+                    self.text.draw(
+                        &mut canvas,
+                        tr::t(tr::Key::NearbyNetworks),
+                        header.text.x,
+                        header.text.y + 9,
+                        header.text.width as f32,
+                        10.5,
+                        14.0,
+                        "Inter",
+                        TextWeight::BOLD,
+                        text,
+                    );
+                    let scan_label = tr::t(tr::Key::Scan);
+                    let scan_width = widgets::button_width(&mut self.text, scan_label);
+                    if !self.network.access_points.is_empty() {
+                        let count = if self.network.access_points.len() > shown_aps {
+                            tr::two(
+                                tr::Key::NetworkCount,
+                                self.network.access_points.len(),
+                                shown_aps,
+                            )
+                        } else {
+                            tr::one(tr::Key::NetworkCountShort, self.network.access_points.len())
+                        };
+                        let bitmap = self.text.rasterize(
+                            &count,
+                            8.0,
+                            11.0,
+                            "Inter",
+                            tertiary.as_rgba(),
+                            160.0,
+                        );
+                        canvas.blend_bitmap(
+                            &bitmap,
+                            header.control.x + header.control.width
+                                - scan_width
+                                - 6
+                                - bitmap.width as i32,
+                            header.text.y + 10,
+                        );
+                    }
+                    let scan_rect = layout::Rect {
+                        x: header.control.x + header.control.width - scan_width,
+                        y: header.control.y,
+                        width: scan_width,
+                        height: widgets::BUTTON_H,
+                    };
+                    page.button(&mut canvas, &mut self.text, scan_rect, scan_label, true);
+                    self.regions
+                        .push((Region::from_layout(scan_rect), Action::NetworkScan));
+
+                    if self.network.access_points.is_empty() {
+                        page.empty(
+                            &mut canvas,
+                            &mut self.text,
+                            layout::Rect {
+                                x: wifi.rect.x + layout::CARD_PAD,
+                                y: wifi.rows_top + row_index * layout::ROW_H - 2,
+                                width: wifi.rect.width - 2 * layout::CARD_PAD,
+                                height: 50,
+                            },
+                            tr::t(tr::Key::ScanEmptyTitle),
+                            tr::t(tr::Key::ScanEmptyDetail),
+                        );
+                    } else {
+                        for point in self.network.access_points.iter().take(shown_aps) {
+                            let row = layout::row(wifi, row_index);
+                            row_index += 1;
+                            page.row_rule(&mut canvas, row);
+                            // Signal bars, filled for the strength and hollow
+                            // after it: five 3 px bars of rising height.
+                            let bars = point.bars();
+                            let bars_x = row.rect.x + 4;
+                            let bars_bottom = row.rect.y + ROW_MID + 6;
+                            for bar in 0..5u8 {
+                                let height = 4 + i32::from(bar) * 2;
+                                canvas.fill_rounded_rect(
+                                    (bars_x + i32::from(bar) * 5) as f32,
+                                    (bars_bottom - height) as f32,
+                                    3.0,
+                                    height as f32,
+                                    1.0,
+                                    if bar < bars {
+                                        accent
+                                    } else {
+                                        TextColor::rgba(140, 150, 165, 70)
+                                    },
+                                );
+                            }
+                            let detail = if point.active {
+                                format!(
+                                    "{} · {} · {}",
+                                    security_label(point.security),
+                                    point.band(),
+                                    tr::t(tr::Key::Connected)
+                                )
+                            } else {
+                                format!("{} · {}", security_label(point.security), point.band())
+                            };
+                            let text_row = layout::Row {
+                                text: layout::Rect {
+                                    x: row.text.x + 30,
+                                    width: row.text.width - 30,
+                                    ..row.text
+                                },
+                                ..row
+                            };
+                            page.row(&mut canvas, &mut self.text, text_row, &point.ssid, &detail);
+                            let right = row.control.x + row.control.width;
+                            let (label, action) = if point.active {
+                                (
+                                    tr::t(tr::Key::Forget),
+                                    Action::NetworkForget(point.ssid.clone()),
+                                )
+                            } else {
+                                (
+                                    tr::t(tr::Key::Connect),
+                                    Action::NetworkConnect(point.ssid.clone()),
+                                )
+                            };
+                            let width = widgets::button_width(&mut self.text, label);
+                            let rect = layout::Rect {
+                                x: right - width,
+                                y: row.control.y,
+                                width,
+                                height: widgets::BUTTON_H,
+                            };
+                            page.button(&mut canvas, &mut self.text, rect, label, true);
+                            self.regions.push((Region::from_layout(rect), action));
+                        }
+                    }
+                }
+
+                // ---- passphrase prompt --------------------------------
+                if let Some(ssid) = self.network.prompt_ssid.clone() {
+                    // Drawn as a card pinned to the bottom of the page rather
+                    // than as a sheet: it is one field, and the page behind it
+                    // stays readable, which is what the user is choosing from.
+                    let prompt = layout::Rect {
+                        x: content_x,
+                        y: content.y + content.height - 44,
+                        width: content_width,
+                        height: 44,
+                    };
+                    canvas.fill_rounded_rect(
+                        prompt.x as f32,
+                        prompt.y as f32,
+                        prompt.width as f32,
+                        prompt.height as f32,
+                        layout::CARD_RADIUS,
+                        card,
+                    );
+                    self.text.draw(
+                        &mut canvas,
+                        &tr::one(tr::Key::PasswordFor, ssid),
+                        prompt.x + layout::CARD_PAD,
+                        prompt.y + 15,
+                        160.0,
+                        10.5,
+                        14.0,
+                        "Inter",
+                        TextWeight::MEDIUM,
+                        text,
+                    );
+                    let connect_label = tr::t(tr::Key::Connect);
+                    let submit_width = widgets::button_width(&mut self.text, connect_label);
+                    let field = InputRect::new(
+                        prompt.x + 180,
+                        prompt.y + 9,
+                        (prompt.width - 180 - submit_width - 6 - 2 * layout::CARD_PAD).max(120),
+                        26,
+                    );
+                    let style = InputStyle {
+                        font_size: 11.0,
+                        line_height: 16.0,
+                        family: "Inter",
+                        text,
+                        placeholder: secondary,
+                        background: TextColor::rgba(255, 255, 255, 12),
+                        border: TextColor::rgba(255, 255, 255, 24),
+                        accent,
+                        radius: 7.0,
+                        padding: 10.0,
+                    };
+                    draw_text_input(
+                        &mut canvas,
+                        &mut self.text,
+                        &mut self.network.prompt,
+                        field,
+                        &style,
+                        true,
+                        tr::t(tr::Key::PasswordPlaceholder),
+                    );
+                    self.regions.push((
+                        Region::new(field.x, field.y, field.width, field.height),
+                        Action::NetworkPromptField,
+                    ));
+                    let submit = layout::Rect {
+                        x: prompt.x + prompt.width - layout::CARD_PAD - submit_width,
+                        y: prompt.y + 9,
+                        width: submit_width,
+                        height: widgets::BUTTON_H,
+                    };
+                    page.primary_button(&mut canvas, &mut self.text, submit, connect_label, true);
+                    self.regions
+                        .push((Region::from_layout(submit), Action::NetworkPromptSubmit));
+                }
+
+                // The last action's outcome, plus where per-app network
+                // permissions live.
+                let message = if self.network.message.is_empty() {
+                    tr::t(tr::Key::NetworkDeniedNote)
+                } else {
+                    self.network.message.as_str()
+                };
+                let note_y = if self.network.prompt_ssid.is_some() {
+                    content.y + content.height - 58
+                } else {
+                    (wifi.rect.y + wifi.rect.height + 10).min(content.y + content.height - 14)
+                };
+                page.note(
+                    &mut canvas,
+                    &mut self.text,
+                    content_x,
+                    note_y,
+                    content_width,
+                    message,
+                );
+            }
+            Tab::Pointer => {
+                let pointer = self.settings.pointer.clone();
+                // The design's 指针 page: speed with its slider, then the
+                // touchpad's behaviours, then a test pad. The slider's value is
+                // the stored libinput speed mapped onto the 0..=20 steps, so
+                // the number in the header is the one the compositor will apply.
+                let speed_card = layout::card(0, 0, layout::card_height(2) + POINTER_TRACK_H + 12);
+                page.card(&mut canvas, speed_card);
+                page.title(
+                    &mut canvas,
+                    &mut self.text,
+                    speed_card,
+                    tr::t(tr::Key::PointerSpeed),
+                );
+                let step = pointer.speed_step();
+                let percent = f64::from(step)
+                    / f64::from(aurora_common::settings::POINTER_SPEED_STEPS)
+                    * 100.0;
+                page.title_note(
+                    &mut canvas,
+                    &mut self.text,
+                    speed_card,
+                    &format!("{percent:.0}%"),
+                );
+
+                // The track, drawn with the shared slider so it looks like the
+                // volume and brightness sliders in the shell.
+                let track = layout::Rect {
+                    x: speed_card.rect.x + layout::CARD_PAD,
+                    y: speed_card.rows_top + 8,
+                    width: speed_card.rect.width - 2 * layout::CARD_PAD,
+                    height: POINTER_TRACK_H,
+                };
+                page.slider(&mut canvas, &mut self.text, track, percent as f32);
+                // Every step is a click target: a 21-position slider has to be
+                // aimable, so each step owns an equal slice of the track. The
+                // slice ends where the value label begins.
+                let aim_w = track.width - 42;
+                for index in 0..=aurora_common::settings::POINTER_SPEED_STEPS {
+                    let slice_x = track.x
+                        + (f64::from(index)
+                            / f64::from(aurora_common::settings::POINTER_SPEED_STEPS)
+                            * f64::from(aim_w)) as i32;
+                    let slice_w = (aim_w / aurora_common::settings::POINTER_SPEED_STEPS).max(8);
+                    self.regions.push((
+                        Region::new(slice_x - slice_w / 2, track.y - 6, slice_w, 24),
+                        Action::PointerStep(index),
+                    ));
+                }
+
+                // Acceleration: the design's segmented Adaptive/Flat control,
+                // which is the one pointer setting with a discrete choice.
+                let rows_top = speed_card.rows_top + POINTER_TRACK_H + 12;
+                let acceleration = layout::row(speed_card, 0);
+                let acceleration = layout::Row {
+                    rect: layout::Rect {
+                        y: rows_top,
+                        ..acceleration.rect
+                    },
+                    text: layout::Rect {
+                        y: rows_top,
+                        ..acceleration.text
+                    },
+                    control: layout::Rect {
+                        y: rows_top + ROW_MID - 13,
+                        ..acceleration.control
+                    },
+                };
+                page.row(
+                    &mut canvas,
+                    &mut self.text,
+                    acceleration,
+                    tr::t(tr::Key::Acceleration),
+                    if pointer.acceleration {
+                        tr::t(tr::Key::AccelerationAdaptiveDetail)
+                    } else {
+                        tr::t(tr::Key::AccelerationFlatDetail)
+                    },
+                );
+                let segmented = layout::Rect {
+                    x: acceleration.control.x + acceleration.control.width - 140,
+                    y: acceleration.control.y + 1,
+                    width: 140,
+                    height: 24,
+                };
+                let options = ["Adaptive", "Flat"];
+                let selected = usize::from(!pointer.acceleration);
+                let rects =
+                    page.segmented(&mut canvas, &mut self.text, segmented, &options, selected);
+                for rect in rects {
+                    self.regions
+                        .push((Region::from_layout(rect), Action::PointerAcceleration));
+                }
+
+                // Touchpad behaviours. The design lists three; two of them
+                // (natural scrolling, tap-to-click) have no libinput wiring in
+                // this build, so they render as facts with a 已启用 badge
+                // instead of switches that would not write anywhere. The third
+                // is the compositor's real three-finger gesture, which works.
+                let touchpad = layout::card(
+                    0,
+                    speed_card.rect.height + layout::CARD_GAP,
+                    layout::card_height(3),
+                );
+                page.card(&mut canvas, touchpad);
+                page.title(
+                    &mut canvas,
+                    &mut self.text,
+                    touchpad,
+                    tr::t(tr::Key::Touchpad),
+                );
+                let rows: [(&str, &str, &str); 3] = [
+                    (
+                        tr::t(tr::Key::NaturalScroll),
+                        tr::t(tr::Key::NaturalScrollDetail),
+                        tr::t(tr::Key::Enabled),
+                    ),
+                    (
+                        tr::t(tr::Key::TapToClick),
+                        tr::t(tr::Key::TapToClickDetail),
+                        tr::t(tr::Key::Enabled),
+                    ),
+                    (
+                        tr::t(tr::Key::ThreeFingerSwipe),
+                        tr::t(tr::Key::ThreeFingerSwipeDetail),
+                        tr::t(tr::Key::Enabled),
+                    ),
+                ];
+                for (index, (label, detail, badge)) in rows.iter().enumerate() {
+                    let row = layout::row(touchpad, index as i32);
+                    if index > 0 {
+                        page.row_rule(&mut canvas, row);
+                    }
+                    page.row(&mut canvas, &mut self.text, row, label, detail);
+                    page.badge(
+                        &mut canvas,
+                        &mut self.text,
+                        row.control.x + row.control.width,
+                        row.rect.y + ROW_MID,
+                        badge,
+                        Tone::Ok,
+                    );
+                }
+
+                // The design's test pad: a dashed box that asks the pointer to
+                // be moved there. It needs no action, but it is where the
+                // applied settings can be felt without leaving the window.
+                let test = layout::card(
+                    0,
+                    speed_card.rect.height
+                        + layout::CARD_GAP
+                        + touchpad.rect.height
+                        + layout::CARD_GAP,
+                    layout::card_height(0) + 60,
+                );
+                page.card(&mut canvas, test);
+                page.title(&mut canvas, &mut self.text, test, tr::t(tr::Key::Test));
+                page.empty(
+                    &mut canvas,
+                    &mut self.text,
+                    layout::Rect {
+                        x: test.rect.x + layout::CARD_PAD,
+                        y: test.rows_top,
+                        width: test.rect.width - 2 * layout::CARD_PAD,
+                        height: 50,
+                    },
+                    tr::t(tr::Key::MovePointerHere),
+                    tr::t(tr::Key::FeelPointerHere),
+                );
+
+                // The apply result, if the last change sent anything. It sits
+                // under the cards rather than inside one: it describes the
+                // whole page, which is what `apply_pointer_settings` applied.
+                if !self.pointer_status.is_empty() {
+                    page.note(
+                        &mut canvas,
+                        &mut self.text,
+                        content_x,
+                        test.rect.y + test.rect.height + 10,
+                        content_width,
+                        &self.pointer_status,
+                    );
+                }
+            }
+            Tab::Power => {
+                let power = self.settings.power.clone();
+                // The design's 电源 page: the three power modes as preview
+                // cards, then the blank/suspend timers and the inhibit switch.
+                //
+                // The modes are drawn but not clickable: no power-profiles
+                // daemon ships in the image, so there is no backend to switch.
+                // Rendering them as selected-and-inert would be a lie, so the
+                // card says which mode the session is actually in (平衡) and
+                // the previews carry no hit region.
+                let modes = layout::card(0, 0, layout::card_height(0) + POWER_MODE_H + 14);
+                page.card(&mut canvas, modes);
+                page.title(
+                    &mut canvas,
+                    &mut self.text,
+                    modes,
+                    tr::t(tr::Key::PowerModes),
+                );
+                page.title_note(
+                    &mut canvas,
+                    &mut self.text,
+                    modes,
+                    tr::t(tr::Key::PowerModeNote),
+                );
+                let mode_gap = 8;
+                let mode_w = (modes.rect.width - 2 * layout::CARD_PAD - 2 * mode_gap) / 3;
+                // Each mode card's two gradient endpoints.
+                struct Mode {
+                    label: &'static str,
+                    from: (u8, u8, u8),
+                    to: (u8, u8, u8),
+                }
+                let modes_rows = [
+                    Mode {
+                        label: tr::t(tr::Key::Balanced),
+                        from: (0x3D, 0xDB, 0xA0),
+                        to: (0x40, 0x6E, 0xFF),
+                    },
+                    Mode {
+                        label: tr::t(tr::Key::Performance),
+                        from: (0xF5, 0xB9, 0x4C),
+                        to: (0xF9, 0x73, 0x16),
+                    },
+                    Mode {
+                        label: tr::t(tr::Key::Saver),
+                        from: (0x3E, 0xE0, 0xA8),
+                        to: (0x0E, 0x9B, 0x6C),
+                    },
+                ];
+                for (index, mode) in modes_rows.iter().enumerate() {
+                    let (label, from, to) = (mode.label, mode.from, mode.to);
+                    let x = modes.rect.x + layout::CARD_PAD + index as i32 * (mode_w + mode_gap);
+                    let preview = layout::Rect {
+                        x: x + 7,
+                        y: modes.rows_top + 7,
+                        width: mode_w - 14,
+                        height: POWER_MODE_H - 30,
+                    };
+                    canvas.fill_rounded_rect_with(
+                        preview.x as f32,
+                        preview.y as f32,
+                        preview.width as f32,
+                        preview.height as f32,
+                        6.0,
+                        |px, py| {
+                            let t = ((px - preview.x as f32) / preview.width as f32 * 0.4
+                                + (py - preview.y as f32) / preview.height as f32 * 0.6)
+                                .clamp(0.0, 1.0);
+                            let mix = |a: u8, b: u8| {
+                                (f32::from(a) * (1.0 - t) + f32::from(b) * t).round() as u8
+                            };
+                            TextColor::rgb(mix(from.0, to.0), mix(from.1, to.1), mix(from.2, to.2))
+                        },
+                    );
+                    // The selected mode gets the design's accent ring.
+                    if index == 0 {
+                        canvas.stroke_rounded_rect(
+                            (preview.x - 3) as f32,
+                            (preview.y - 3) as f32,
+                            (preview.width + 6) as f32,
+                            (preview.height + 6) as f32,
+                            8.0,
+                            accent,
+                        );
+                    }
+                    self.text.draw(
+                        &mut canvas,
+                        label,
+                        x,
+                        preview.y + preview.height + 8,
+                        mode_w as f32,
+                        9.0,
+                        13.0,
+                        "Inter",
+                        TextWeight::MEDIUM,
+                        if index == 0 { text } else { secondary },
+                    );
+                }
+
+                // The timers. Each is a row whose control is a stepper: the
+                // arrows stop at the ends of the list instead of wrapping,
+                // which is how a stepped choice behaves everywhere else here.
+                let timers = layout::card(
+                    0,
+                    modes.rect.height + layout::CARD_GAP,
+                    layout::card_height(3),
+                );
+                page.card(&mut canvas, timers);
+                page.title(
+                    &mut canvas,
+                    &mut self.text,
+                    timers,
+                    tr::t(tr::Key::ScreenAndSleep),
+                );
+                let rows: [(String, &str, String, Action, Action); 3] = [
+                    (
+                        tr::t(tr::Key::BlankScreen).to_string(),
+                        tr::t(tr::Key::BlankScreenDetail),
+                        timer_label(power.blank_minutes()),
+                        Action::PowerBlank(false),
+                        Action::PowerBlank(true),
+                    ),
+                    (
+                        tr::t(tr::Key::AutoSuspend).to_string(),
+                        tr::t(tr::Key::AutoSuspendDetail),
+                        timer_label(power.suspend_minutes()),
+                        Action::PowerSuspend(false),
+                        Action::PowerSuspend(true),
+                    ),
+                    (
+                        tr::t(tr::Key::PreventSleep).to_string(),
+                        if power.inhibit {
+                            tr::t(tr::Key::PreventSleepOnDetail)
+                        } else {
+                            tr::t(tr::Key::PreventSleepOffDetail)
+                        },
+                        String::new(),
+                        Action::PowerInhibit,
+                        Action::PowerInhibit,
+                    ),
+                ];
+                for (index, (label, detail, value, back, forward)) in rows.iter().enumerate() {
+                    let row = layout::row(timers, index as i32);
+                    if index > 0 {
+                        page.row_rule(&mut canvas, row);
+                    }
+                    page.row(&mut canvas, &mut self.text, row, label, detail);
+                    let right = row.control.x + row.control.width;
+                    if index == rows.len() - 1 {
+                        page.switch(&mut canvas, right, row.rect.y + ROW_MID, power.inhibit);
+                        self.regions.push((
+                            Region::from_layout(widgets::Painter::switch_region(
+                                right,
+                                row.rect.y + ROW_MID,
+                            )),
+                            back.clone(),
+                        ));
+                    } else {
+                        // A select-looking value with the two step arrows on
+                        // its right, which is the design's `.select` plus the
+                        // affordance the browser prototype did not have to
+                        // draw (its select opened a native menu).
+                        let value_rect = layout::Rect {
+                            x: row.control.x + row.control.width - 78,
+                            y: row.control.y,
+                            width: 78,
+                            height: widgets::SELECT_H,
+                        };
+                        page.select(&mut canvas, &mut self.text, value_rect, value);
+                        // The arrows sit left of the value, inside the card:
+                        // placing them after it put them past the card's inner
+                        // edge, where they were clipped to a sliver.
+                        for (offset, glyph, action) in
+                            [(0, "<", back.clone()), (26, ">", forward.clone())]
+                        {
+                            let arrow = layout::Rect {
+                                x: value_rect.x - 56 + offset,
+                                y: value_rect.y,
+                                width: 22,
+                                height: widgets::SELECT_H,
+                            };
+                            canvas.fill_rounded_rect(
+                                arrow.x as f32,
+                                arrow.y as f32,
+                                arrow.width as f32,
+                                arrow.height as f32,
+                                6.0,
+                                TextColor::rgba(255, 255, 255, 12),
+                            );
+                            self.text.draw(
+                                &mut canvas,
+                                glyph,
+                                arrow.x + 8,
+                                arrow.y + 5,
+                                12.0,
+                                11.0,
+                                14.0,
+                                "Inter",
+                                TextWeight::BOLD,
+                                accent,
+                            );
+                            self.regions.push((Region::from_layout(arrow), action));
+                        }
+                    }
+                }
+
+                // A suspend earlier than the blank is legal but leaves no time
+                // with a dark screen; say so instead of silently reordering.
+                let note_y = timers.rect.y + timers.rect.height + 10;
+                if power.suspend_before_blank() {
+                    page.note(
+                        &mut canvas,
+                        &mut self.text,
+                        content_x,
+                        note_y,
+                        content_width,
+                        tr::t(tr::Key::SuspendBeforeBlankNote),
+                    );
+                } else {
+                    page.note(
+                        &mut canvas,
+                        &mut self.text,
+                        content_x,
+                        note_y,
+                        content_width,
+                        tr::t(tr::Key::PowerPolicyNote),
+                    );
+                }
+            }
+            Tab::Defaults => {
+                // Known IA deviation (owner decision, to be recorded in
+                // docs/ui-redesign-plan.md by the docs integration):
+                // settings.html:356-365 specifies a four-row example table
+                // with app icons, a "default app" column and a restore-default
+                // action. This build keeps the fourteen curated MIME types so
+                // every default can actually be changed; app icons need an
+                // image decoder and restore-default needs an aurora-apps reset
+                // API, neither of which this window has.
+                // Load once, on first visit: a full scan of every data
+                // directory is not worth doing for a window that may never
+                // show this tab.
+                if self.defaults.is_none() {
+                    let registry = aurora_apps::Registry::load();
+                    let rows = aurora_apps::default_rows(&registry);
+                    self.defaults = Some((registry, rows));
+                }
+                let rows: Vec<aurora_apps::DefaultRow> = self
+                    .defaults
+                    .as_ref()
+                    .map(|(_, rows)| rows.clone())
+                    .unwrap_or_default();
+                let open = self.defaults_open;
+
+                // The design's 默认应用 page is a table: type, current
+                // application, action. It is one card whose rows are mime
+                // types, and an expanded row's candidate list sits inside the
+                // same card so the table does not draw over itself.
+                //
+                // The card's height depends on which row is open, which is the
+                // one place a page here cannot use `card_height`: the candidate
+                // list is content, not a fixed row. It is clamped to the page
+                // so an expanded row near the bottom is still reachable.
+                let open_extra = open.and_then(|index| rows.get(index)).map_or(0, |row| {
+                    ((row.candidates.len().max(1) as i32) * DEFAULTS_CANDIDATE_H).max(0)
+                });
+                let card_rows = (rows.len() as i32).max(1);
+                let available = layout::content_rect().height
+                    - layout::PAGE_HEADING_H
+                    - layout::card_height(0)
+                    - DEFAULTS_NOTE_H;
+                let body = (card_rows * DEFAULTS_ROW_H + open_extra).min(available);
+                let table = layout::Card {
+                    rect: layout::Rect {
+                        x: content_x,
+                        y: layout::content_rect().y + layout::PAGE_HEADING_H,
+                        width: content_width,
+                        height: layout::card_height(0) + body,
+                    },
+                    title: layout::Rect {
+                        x: content_x + layout::CARD_PAD,
+                        y: layout::content_rect().y + layout::PAGE_HEADING_H + layout::CARD_PAD,
+                        width: content_width - 2 * layout::CARD_PAD,
+                        height: layout::CARD_TITLE_H,
+                    },
+                    rows_top: layout::content_rect().y
+                        + layout::PAGE_HEADING_H
+                        + layout::CARD_PAD
+                        + layout::CARD_TITLE_H
+                        + 8,
+                };
+                page.card(&mut canvas, table);
+                page.title(
+                    &mut canvas,
+                    &mut self.text,
+                    table,
+                    tr::t(tr::Key::FilesAndLinks),
+                );
+                let configured = rows.iter().filter(|row| row.is_configured()).count();
+
+                // Rows by hand, because an expanded row pushes the rest down
+                // by its candidate count. `layout::row` still supplies the
+                // columns; only the top edge and the 36 px height are
+                // computed here. Every curated type fits; if an expanded
+                // candidate list pushes some off the card, the header says how
+                // many rather than dropping them silently.
+                let mut top = table.rows_top;
+                let limit = table.rect.y + table.rect.height;
+                let mut skipped = 0;
+                for (index, row) in rows.iter().enumerate() {
+                    if top + DEFAULTS_ROW_H > limit {
+                        skipped = rows.len() - index;
+                        break;
+                    }
+                    let expanded = open == Some(index);
+                    let base = layout::row(table, 0);
+                    let geo = layout::Row {
+                        rect: layout::Rect {
+                            y: top,
+                            height: DEFAULTS_ROW_H,
+                            ..base.rect
+                        },
+                        text: layout::Rect {
+                            y: top,
+                            height: DEFAULTS_ROW_H,
+                            ..base.text
+                        },
+                        control: layout::Rect {
+                            y: top + (DEFAULTS_ROW_H - 22) / 2,
+                            ..base.control
+                        },
+                    };
+                    if index > 0 {
+                        page.row_rule(&mut canvas, geo);
+                    }
+                    if expanded {
+                        // The design's expanded row is a tinted block; the
+                        // candidate list sits inside it.
+                        let height = DEFAULTS_ROW_H + open_extra;
+                        canvas.fill_rounded_rect(
+                            (geo.rect.x - 6) as f32,
+                            (top - 2) as f32,
+                            (geo.rect.width + 12) as f32,
+                            height as f32,
+                            9.0,
+                            TextColor::rgba(accent.r(), accent.g(), accent.b(), 26),
+                        );
+                    }
+                    page.label(
+                        &mut canvas,
+                        &mut self.text,
+                        geo,
+                        default_type_label(row.mime),
+                    );
+                    // The description is the current default application,
+                    // which can be long; `rasterize` ellipsizes instead of
+                    // wrapping into the next row.
+                    let description = default_description(row);
+                    let bitmap = self.text.rasterize(
+                        &description,
+                        8.5,
+                        12.0,
+                        "Inter",
+                        if row.is_configured() {
+                            accent.as_rgba()
+                        } else {
+                            tertiary.as_rgba()
+                        },
+                        geo.text.width as f32,
+                    );
+                    canvas.blend_bitmap(&bitmap, geo.text.x, geo.text.y + 22);
+                    let change_label = if expanded {
+                        tr::t(tr::Key::Collapse)
+                    } else {
+                        tr::t(tr::Key::Change)
+                    };
+                    let change_width = widgets::button_width(&mut self.text, change_label);
+                    let change = layout::Rect {
+                        x: geo.control.x + geo.control.width - change_width,
+                        y: geo.control.y,
+                        width: change_width,
+                        height: widgets::BUTTON_H,
+                    };
+                    let enabled = !row.candidates.is_empty();
+                    page.button(&mut canvas, &mut self.text, change, change_label, enabled);
+                    if enabled {
+                        self.regions
+                            .push((Region::from_layout(change), Action::DefaultOpen(index)));
+                    }
+                    top += DEFAULTS_ROW_H;
+
+                    if expanded {
+                        for (candidate, name) in row.candidates.iter().enumerate() {
+                            // The candidate list is content inside the card;
+                            // stop at its bottom instead of drawing over the
+                            // page's note.
+                            if top + DEFAULTS_CANDIDATE_H > limit {
+                                break;
+                            }
+                            let selected = row.current.as_deref() == Some(name.as_str());
+                            let candidate_rect = layout::Rect {
+                                x: geo.text.x + 8,
+                                y: top,
+                                width: geo.rect.width - 16,
+                                height: DEFAULTS_CANDIDATE_H,
+                            };
+                            if selected {
+                                canvas.fill_rounded_rect(
+                                    candidate_rect.x as f32,
+                                    candidate_rect.y as f32,
+                                    candidate_rect.width as f32,
+                                    (DEFAULTS_CANDIDATE_H - 2) as f32,
+                                    6.0,
+                                    TextColor::rgba(accent.r(), accent.g(), accent.b(), 40),
+                                );
+                            }
+                            self.text.draw(
+                                &mut canvas,
+                                name,
+                                candidate_rect.x + 8,
+                                candidate_rect.y + 5,
+                                (candidate_rect.width - 80) as f32,
+                                10.5,
+                                14.0,
+                                "Inter",
+                                TextWeight::MEDIUM,
+                                if selected { accent } else { text },
+                            );
+                            if selected {
+                                self.text.draw(
+                                    &mut canvas,
+                                    tr::t(tr::Key::Current),
+                                    candidate_rect.x + candidate_rect.width - 44,
+                                    candidate_rect.y + 6,
+                                    36.0,
+                                    8.0,
+                                    11.0,
+                                    "Inter",
+                                    TextWeight::NORMAL,
+                                    accent,
+                                );
+                            }
+                            self.regions.push((
+                                Region::from_layout(candidate_rect),
+                                Action::DefaultPick(index, candidate),
+                            ));
+                            top += DEFAULTS_CANDIDATE_H;
+                        }
+                        if row.candidates.is_empty() && top + DEFAULTS_CANDIDATE_H <= limit {
+                            self.text.draw(
+                                &mut canvas,
+                                tr::t(tr::Key::NoAppDeclares),
+                                geo.text.x + 8,
+                                top + 5,
+                                geo.text.width as f32,
+                                8.5,
+                                12.0,
+                                "Inter",
+                                TextWeight::NORMAL,
+                                tertiary,
+                            );
+                            top += DEFAULTS_CANDIDATE_H;
+                        }
+                    }
+                }
+
+                // The header's count, extended when an expanded candidate list
+                // pushed rows off the card. It is drawn after the rows so the
+                // number is the one the loop actually painted.
+                let summary = if skipped > 0 {
+                    tr::three(
+                        tr::Key::DefaultsConfiguredMore,
+                        configured,
+                        rows.len(),
+                        skipped,
+                    )
+                } else {
+                    tr::two(tr::Key::DefaultsConfigured, configured, rows.len())
+                };
+                page.title_note(&mut canvas, &mut self.text, table, &summary);
+
+                // The pick's outcome, or where the file is written.
+                let status = if self.defaults_status.is_empty() {
+                    tr::t(tr::Key::DefaultsNote)
+                } else {
+                    self.defaults_status.as_str()
+                };
+                page.note(
+                    &mut canvas,
+                    &mut self.text,
+                    content_x,
+                    (table.rect.y + table.rect.height + 10).min(content.y + content.height - 14),
+                    content_width,
+                    status,
+                );
+            }
+            Tab::Bluetooth => {
+                // Same rate limit as the network page: read at most once a
+                // second so a paired phone dropping out shows up without a
+                // D-Bus poll per frame.
+                if self
+                    .bluetooth
+                    .last_read
+                    .is_none_or(|last| last.elapsed() > Duration::from_secs(1))
+                {
+                    self.bluetooth.refresh();
+                }
+                let status = self.bluetooth.status.clone();
+                let powered = status.as_ref().is_some_and(|status| status.powered());
+                let adapter = status.as_ref().and_then(|status| status.adapter()).cloned();
+                let devices: Vec<aurora_bt::BtDevice> = status
+                    .as_ref()
+                    .map(|status| status.devices.clone())
+                    .unwrap_or_default();
+
+                // The design's 蓝牙 page: an adapter card whose header carries
+                // the power switch and a scan button, then one row per device.
+                let rows = 1 + (devices.len() as i32).max(1);
+                let adapter_card = layout::card(0, 0, layout::card_height(rows));
+                page.card(&mut canvas, adapter_card);
+                page.title(
+                    &mut canvas,
+                    &mut self.text,
+                    adapter_card,
+                    tr::t(tr::Key::Adapter),
+                );
+                if let Some(adapter) = &adapter {
+                    let right = adapter_card.rect.x + adapter_card.rect.width - layout::CARD_PAD;
+                    let switch_center = adapter_card.title.y + 8;
+                    page.switch(&mut canvas, right, switch_center, powered);
+                    self.regions.push((
+                        Region::from_layout(widgets::Painter::switch_region(right, switch_center)),
+                        Action::BluetoothTogglePower,
+                    ));
+                    // The scan button sits left of the switch, which is the
+                    // design's `.card-h` plus a `.button`.
+                    let scan_label = tr::t(tr::Key::Scan);
+                    let scan_width = widgets::button_width(&mut self.text, scan_label);
+                    let scan = layout::Rect {
+                        x: right - widgets::SWITCH_W - 10 - scan_width,
+                        y: switch_center - widgets::BUTTON_H / 2,
+                        width: scan_width,
+                        height: widgets::BUTTON_H,
+                    };
+                    page.button(&mut canvas, &mut self.text, scan, scan_label, powered);
+                    if powered {
+                        self.regions
+                            .push((Region::from_layout(scan), Action::BluetoothScan));
+                    }
+                    // The adapter's own row: what it is, and what it is
+                    // discoverable as.
+                    let row = layout::row(adapter_card, 0);
+                    let detail = tr::one(tr::Key::DiscoverableAs, bt_adapter_detail(adapter));
+                    page.row(
+                        &mut canvas,
+                        &mut self.text,
+                        row,
+                        tr::t(tr::Key::BluetoothLabel),
+                        &detail,
+                    );
+                    page.badge(
+                        &mut canvas,
+                        &mut self.text,
+                        row.control.x + row.control.width,
+                        row.rect.y + ROW_MID,
+                        if powered {
+                            tr::t(tr::Key::On)
+                        } else {
+                            tr::t(tr::Key::Off)
+                        },
+                        if powered { Tone::Ok } else { Tone::Neutral },
+                    );
+                } else {
+                    let reason = if self.bluetooth.error.is_empty() {
+                        tr::t(tr::Key::NoAdapterFound)
+                    } else {
+                        tr::t(tr::Key::BluetoothServiceDetail)
+                    };
+                    let row = layout::row(adapter_card, 0);
+                    page.row(
+                        &mut canvas,
+                        &mut self.text,
+                        row,
+                        tr::t(tr::Key::NoAdapterDetected),
+                        reason,
+                    );
+                }
+
+                // The devices, in the design's `.list` order: name, kind and
+                // detail, then one contextual verb plus Forget for a paired
+                // device that is not connected.
+                // The empty state takes the first device row when there is no
+                // adapter at all, so the list below starts at 2 in that case.
+                let empty = devices.is_empty() && adapter.is_some();
+                let mut row_index = 1;
+                if empty {
+                    let row = layout::row(adapter_card, row_index);
+                    page.row_rule(&mut canvas, row);
+                    page.row(
+                        &mut canvas,
+                        &mut self.text,
+                        row,
+                        tr::t(tr::Key::NoDevicesNearby),
+                        if powered {
+                            tr::t(tr::Key::PutInPairingMode)
+                        } else {
+                            tr::t(tr::Key::TurnOnBluetooth)
+                        },
+                    );
+                    row_index += 1;
+                }
+                for (row_index, device) in (row_index..).zip(devices.iter()) {
+                    let row = layout::row(adapter_card, row_index);
+                    page.row_rule(&mut canvas, row);
+                    // A 28 px kind glyph stands in for an icon theme lookup,
+                    // which this window does not do.
+                    canvas.fill_rounded_rect(
+                        row.rect.x as f32,
+                        (row.rect.y + ROW_MID - 14) as f32,
+                        28.0,
+                        28.0,
+                        8.0,
+                        if device.connected {
+                            accent
+                        } else {
+                            TextColor::rgba(94, 102, 128, 200)
+                        },
+                    );
+                    self.text.draw(
+                        &mut canvas,
+                        device.kind.glyph(),
+                        row.rect.x + 9,
+                        row.rect.y + ROW_MID - 7,
+                        20.0,
+                        12.0,
+                        16.0,
+                        "Inter",
+                        TextWeight::BOLD,
+                        TextColor::rgb(0xFF, 0xFF, 0xFF),
+                    );
+                    let detail = format!(
+                        "{} · {}",
+                        bt_kind_label(device.kind),
+                        bt_device_detail(device)
+                    );
+                    let text_row = layout::Row {
+                        text: layout::Rect {
+                            x: row.text.x + 36,
+                            width: row.text.width - 36,
+                            ..row.text
+                        },
+                        ..row
+                    };
+                    page.row(&mut canvas, &mut self.text, text_row, &device.name, &detail);
+                    // The state badge, then the verb. A connected device needs
+                    // only 断开; a paired one needs 连接 and 忘记.
+                    let right = row.control.x + row.control.width;
+                    let (label, action) = if device.can_disconnect() {
+                        (
+                            tr::t(tr::Key::Disconnect),
+                            Action::BluetoothDisconnect(device.name.clone()),
+                        )
+                    } else if device.can_connect() {
+                        (
+                            tr::t(tr::Key::Connect),
+                            Action::BluetoothConnect(device.name.clone()),
+                        )
+                    } else if device.can_pair() {
+                        (
+                            tr::t(tr::Key::Pair),
+                            Action::BluetoothPair(device.name.clone()),
+                        )
+                    } else {
+                        (
+                            tr::t(tr::Key::Forget),
+                            Action::BluetoothForget(device.name.clone()),
+                        )
+                    };
+                    let verb_width = widgets::button_width(&mut self.text, label);
+                    let verb = layout::Rect {
+                        x: right - verb_width,
+                        y: row.control.y,
+                        width: verb_width,
+                        height: widgets::BUTTON_H,
+                    };
+                    page.button(&mut canvas, &mut self.text, verb, label, powered);
+                    if powered {
+                        self.regions.push((Region::from_layout(verb), action));
+                    }
+                    let badge_right = verb.x - 6;
+                    let (state, tone) = if device.connected {
+                        (tr::t(tr::Key::Connected), Tone::Ok)
+                    } else if device.paired {
+                        (tr::t(tr::Key::Paired), Tone::Neutral)
+                    } else {
+                        (tr::t(tr::Key::NotPaired), Tone::Neutral)
+                    };
+                    page.badge(
+                        &mut canvas,
+                        &mut self.text,
+                        badge_right,
+                        row.rect.y + ROW_MID,
+                        state,
+                        tone,
+                    );
+                }
+
+                let message = if self.bluetooth.message.is_empty() {
+                    tr::t(tr::Key::PairedAutoConnectNote)
+                } else {
+                    self.bluetooth.message.as_str()
+                };
+                page.note(
+                    &mut canvas,
+                    &mut self.text,
+                    content_x,
+                    adapter_card.rect.y + adapter_card.rect.height + 10,
+                    content_width,
+                    message,
+                );
+            }
+            Tab::Sound => {
+                let cards = &self.sound_cache;
+                let sink = &self.sink_cache;
+                // The design's 声音 page: 输出 with the default sink and a
+                // volume slider, then 输入, then a dashed "no other devices"
+                // state. The slider is a read-out, not a control: the shell's
+                // quick-settings drawer owns live volume, and a second slider
+                // that did not move would be worse than none.
+                let output_rows = if sink.is_some() { 2 } else { 1 };
+                let output = layout::card(0, 0, layout::card_height(output_rows) + SOUND_SLIDER_H);
+                page.card(&mut canvas, output);
+                page.title(&mut canvas, &mut self.text, output, tr::t(tr::Key::Output));
+                page.title_note(&mut canvas, &mut self.text, output, "PipeWire");
+
+                let (name, detail, connected) = match sink {
+                    Some((name, volume, muted)) => (
+                        name.clone(),
+                        if *muted {
+                            tr::one(tr::Key::MutedVolume, volume)
+                        } else {
+                            tr::one(tr::Key::SystemOutputVolume, volume)
+                        },
+                        true,
+                    ),
+                    None => {
+                        if cards.is_empty() {
+                            (
+                                tr::t(tr::Key::NoAudioDevice).to_string(),
+                                tr::t(tr::Key::NoAlsaPipewire).to_string(),
+                                false,
+                            )
+                        } else {
+                            (
+                                cards[0].name.clone(),
+                                tr::t(tr::Key::PipewirePulseDown).to_string(),
+                                false,
+                            )
+                        }
+                    }
+                };
+                let row = layout::row(output, 0);
+                page.row(&mut canvas, &mut self.text, row, &name, &detail);
+                let right = row.control.x + row.control.width;
+                page.badge(
+                    &mut canvas,
+                    &mut self.text,
+                    right,
+                    row.rect.y + ROW_MID,
+                    if connected {
+                        tr::t(tr::Key::DefaultTag)
+                    } else {
+                        tr::t(tr::Key::Unavailable)
+                    },
+                    if connected { Tone::Ok } else { Tone::Neutral },
+                );
+                // The volume slider band, under the sink row. It shows the
+                // reported level and is deliberately empty when no mixer
+                // answered.
+                let slider = layout::Rect {
+                    x: output.rect.x + layout::CARD_PAD,
+                    y: output.rows_top + output_rows * layout::ROW_H + 4,
+                    width: output.rect.width - 2 * layout::CARD_PAD,
+                    height: SOUND_SLIDER_H - 8,
+                };
+                let volume = sink.as_ref().map_or(0, |(_, volume, _)| *volume);
+                if sink.is_some() {
+                    page.slider(&mut canvas, &mut self.text, slider, f32::from(volume));
+                } else {
+                    page.empty(
+                        &mut canvas,
+                        &mut self.text,
+                        slider,
+                        tr::t(tr::Key::NoMixer),
+                        tr::t(tr::Key::NoMixerDetail),
+                    );
+                }
+
+                // One row per ALSA card beyond the default sink: the page's
+                // only per-device list, and the reason `load_sound_cards` reads
+                // /proc/asound at all.
+                let mut previous = output.rect.height + layout::CARD_GAP;
+                if !cards.is_empty() {
+                    let card_rows = cards.len().min(4) as i32;
+                    let devices = layout::card(0, previous, layout::card_height(card_rows));
+                    page.card(&mut canvas, devices);
+                    page.title(
+                        &mut canvas,
+                        &mut self.text,
+                        devices,
+                        tr::t(tr::Key::OtherDevices),
+                    );
+                    for (index, audio) in cards.iter().take(4).enumerate() {
+                        let row = layout::row(devices, index as i32);
+                        if index > 0 {
+                            page.row_rule(&mut canvas, row);
+                        }
+                        page.row(
+                            &mut canvas,
+                            &mut self.text,
+                            row,
+                            &tr::two(tr::Key::AlsaCard, &audio.index, &audio.name),
+                            tr::t(tr::Key::AlsaCardDetail),
+                        );
+                    }
+                    previous += devices.rect.height + layout::CARD_GAP;
+                }
+
+                // 输入, and then the design's dashed state. Neither has a
+                // backend here: the image has no capture mixer wired into this
+                // window, so the rows state the policy rather than pretend to
+                // read a microphone.
+                let input = layout::card(0, previous, layout::card_height(1));
+                page.card(&mut canvas, input);
+                page.title(&mut canvas, &mut self.text, input, tr::t(tr::Key::Input));
+                let row = layout::row(input, 0);
+                page.row(
+                    &mut canvas,
+                    &mut self.text,
+                    row,
+                    tr::t(tr::Key::BuiltInMicrophone),
+                    tr::t(tr::Key::MicrophoneDetail),
+                );
+                page.badge(
+                    &mut canvas,
+                    &mut self.text,
+                    row.control.x + row.control.width,
+                    row.rect.y + ROW_MID,
+                    tr::t(tr::Key::NotPluggedIn),
+                    Tone::Neutral,
+                );
+
+                let empty_y = input.rect.y + input.rect.height + layout::CARD_GAP;
+                page.empty(
+                    &mut canvas,
+                    &mut self.text,
+                    layout::Rect {
+                        x: content_x,
+                        y: empty_y,
+                        width: content_width,
+                        height: 54,
+                    },
+                    tr::t(tr::Key::NoOtherAudio),
+                    tr::t(tr::Key::NoOtherAudioDetail),
+                );
+
+                page.note(
+                    &mut canvas,
+                    &mut self.text,
+                    content_x,
+                    empty_y + 64,
+                    content_width,
+                    tr::t(tr::Key::AudioPolicyNote),
+                );
+            }
+            Tab::Permissions => {
+                // The design's 权限 page: what the sandbox guarantees, then the
+                // app spaces themselves. The switches here are the per-app
+                // network policy; they write through the same `AppNetwork`
+                // action the old page used, so the audit path is unchanged.
+                let summary = tr::two(
+                    tr::Key::SandboxSummary,
+                    self.sandbox.total,
+                    self.sandbox.with_network,
+                );
+                let guarantees = layout::card(0, 0, layout::card_height(3));
+                page.card(&mut canvas, guarantees);
+                page.title(&mut canvas, &mut self.text, guarantees, "App Space");
+                page.title_note(
+                    &mut canvas,
+                    &mut self.text,
+                    guarantees,
+                    tr::t(tr::Key::Enabled),
+                );
+                let rows: [(&str, &str, &str, Tone); 3] = [
+                    (
+                        tr::t(tr::Key::SystemReadOnly),
+                        tr::t(tr::Key::SystemReadOnlyDetail),
+                        tr::t(tr::Key::ReadOnly),
+                        Tone::Ok,
+                    ),
+                    (
+                        tr::t(tr::Key::AppWriteScope),
+                        tr::t(tr::Key::AppWriteScopeDetail),
+                        tr::t(tr::Key::Restricted),
+                        Tone::Ok,
+                    ),
+                    (
+                        tr::t(tr::Key::AuditLog),
+                        tr::t(tr::Key::AuditLogDetail),
+                        "",
+                        Tone::Neutral,
+                    ),
+                ];
+                for (index, (label, detail, badge, tone)) in rows.iter().enumerate() {
+                    let row = layout::row(guarantees, index as i32);
+                    if index > 0 {
+                        page.row_rule(&mut canvas, row);
+                    }
+                    page.row(&mut canvas, &mut self.text, row, label, detail);
+                    let right = row.control.x + row.control.width;
+                    if !badge.is_empty() {
+                        page.badge(
+                            &mut canvas,
+                            &mut self.text,
+                            right,
+                            row.rect.y + ROW_MID,
+                            badge,
+                            *tone,
+                        );
+                    }
+                }
+
+                // The app spaces. The design shows four example apps; this
+                // page lists the real ones, and the summary line above says how
+                // many there are so an empty card is still informative.
+                let apps = &self.sandbox.apps;
+                let app_rows = (apps.len() as i32).max(1);
+                let second = layout::card(
+                    0,
+                    guarantees.rect.height + layout::CARD_GAP,
+                    layout::card_height(app_rows),
+                );
+                page.card(&mut canvas, second);
+                page.title(&mut canvas, &mut self.text, second, tr::t(tr::Key::Apps));
+                page.title_note(&mut canvas, &mut self.text, second, &summary);
+                if apps.is_empty() {
+                    let row = layout::row(second, 0);
+                    page.row(
+                        &mut canvas,
+                        &mut self.text,
+                        row,
+                        tr::t(tr::Key::NoAppSpaces),
+                        tr::t(tr::Key::NoAppSpacesDetail),
+                    );
+                } else {
+                    for (index, app) in apps.iter().enumerate() {
+                        let row = layout::row(second, index as i32);
+                        if index > 0 {
+                            page.row_rule(&mut canvas, row);
+                        }
+                        let policy = if app.network {
+                            tr::one(tr::Key::NetworkPolicyOn, app.memory_mb)
+                        } else {
+                            tr::one(tr::Key::NetworkPolicyOff, app.memory_mb)
+                        };
+                        page.row(&mut canvas, &mut self.text, row, &app.id, &policy);
+                        let right = row.control.x + row.control.width;
+                        page.switch(&mut canvas, right, row.rect.y + ROW_MID, app.network);
+                        self.regions.push((
+                            Region::from_layout(widgets::Painter::switch_region(
+                                right,
+                                row.rect.y + ROW_MID,
+                            )),
+                            Action::AppNetwork(index),
+                        ));
+                    }
+                }
+
+                // Recent launches, in the design's note style under the cards.
+                let launches = &self.launches;
+                let launch_rows = (launches.len() as i32).max(1);
+                let third = layout::card(
+                    0,
+                    guarantees.rect.height
+                        + layout::CARD_GAP
+                        + second.rect.height
+                        + layout::CARD_GAP,
+                    layout::card_height(launch_rows),
+                );
+                page.card(&mut canvas, third);
+                page.title(
+                    &mut canvas,
+                    &mut self.text,
+                    third,
+                    tr::t(tr::Key::RecentLaunches),
+                );
+                page.title_note(
+                    &mut canvas,
+                    &mut self.text,
+                    third,
+                    tr::t(tr::Key::ArgsNotRecorded),
+                );
+                if launches.is_empty() {
+                    let row = layout::row(third, 0);
+                    page.row(
+                        &mut canvas,
+                        &mut self.text,
+                        row,
+                        tr::t(tr::Key::NoAuditRecords),
+                        tr::t(tr::Key::NoAuditRecordsDetail),
+                    );
+                } else {
+                    for (index, (id, program)) in launches.iter().enumerate() {
+                        let row = layout::row(third, index as i32);
+                        if index > 0 {
+                            page.row_rule(&mut canvas, row);
+                        }
+                        page.row(&mut canvas, &mut self.text, row, id, program);
+                    }
+                }
+
+                // The design's shield note: permissions are per surface.
+                let note_y = third.rect.y + third.rect.height + 10;
+                page.note(
+                    &mut canvas,
+                    &mut self.text,
+                    content_x,
+                    note_y,
+                    content_width,
+                    tr::t(tr::Key::PermissionsNote),
+                );
+            }
+            Tab::Updates => {
+                let update = &self.update;
+                // The design's 更新 page: three cards — the current image, the
+                // available update with its actions, and the channel. The
+                // headline and the detail come from `org.aurora.Update1`, so
+                // the page never claims an update that the service did not
+                // report.
+                let (headline, detail) = match update.phase.as_str() {
+                    "idle" if update.update_available => (
+                        tr::t(tr::Key::UpdateAvailable).to_string(),
+                        update.message.clone(),
+                    ),
+                    "checking" => (tr::t(tr::Key::Checking).to_string(), update.message.clone()),
+                    "downloading" => (
+                        tr::one(
+                            tr::Key::DownloadingProgress,
+                            format!("{:.0}", update.progress * 100.0),
+                        ),
+                        update.message.clone(),
+                    ),
+                    "applying" => (
+                        tr::t(tr::Key::ApplyingApps).to_string(),
+                        update.message.clone(),
+                    ),
+                    "staged" => (
+                        tr::t(tr::Key::Ready).to_string(),
+                        tr::t(tr::Key::RebootToImage).to_string(),
+                    ),
+                    "rebooting" => (
+                        tr::t(tr::Key::Rebooting).to_string(),
+                        update.message.clone(),
+                    ),
+                    "failed" => (
+                        tr::t(tr::Key::UpdateFailed).to_string(),
+                        update.message.clone(),
+                    ),
+                    _ if update.flatpak_updates > 0 => (
+                        tr::one(tr::Key::AppsUpdatable, update.flatpak_updates),
+                        tr::t(tr::Key::ImageUpToDate).to_string(),
+                    ),
+                    _ => (
+                        tr::t(tr::Key::SystemUpToDate).to_string(),
+                        tr::one(
+                            tr::Key::CurrentImageIs,
+                            update.current.as_deref().unwrap_or(tr::t(tr::Key::Unknown)),
+                        ),
+                    ),
+                };
+                // Surface why Flatpak could not be queried (missing binary, no
+                // remotes) without disturbing the OS headline.
+                let detail = if update.flatpak_updates == 0
+                    && update.phase != "applying"
+                    && !update.flatpak_message.is_empty()
+                {
+                    format!(
+                        "{detail} · {}",
+                        tr::one(tr::Key::AppsLabel, &update.flatpak_message)
+                    )
+                } else {
+                    detail
+                };
+
+                // The current system.
+                let current = layout::card(0, 0, layout::card_height(1));
+                page.card(&mut canvas, current);
+                page.title(
+                    &mut canvas,
+                    &mut self.text,
+                    current,
+                    tr::t(tr::Key::CurrentSystem),
+                );
+                page.title_note(
+                    &mut canvas,
+                    &mut self.text,
+                    current,
+                    update
+                        .current
+                        .as_deref()
+                        .unwrap_or(tr::t(tr::Key::UnknownImage)),
+                );
+                let row = layout::row(current, 0);
+                page.row(
+                    &mut canvas,
+                    &mut self.text,
+                    row,
+                    &tr::one(
+                        tr::Key::ImmutableCurrent,
+                        update.current.as_deref().unwrap_or("Aurora"),
+                    ),
+                    tr::t(tr::Key::SignedBeforeStage),
+                );
+                let right = row.control.x + row.control.width;
+                let check_label = tr::t(tr::Key::CheckUpdates);
+                let check_width = widgets::button_width(&mut self.text, check_label);
+                let check = layout::Rect {
+                    x: right - check_width,
+                    y: row.control.y,
+                    width: check_width,
+                    height: widgets::BUTTON_H,
+                };
+                page.primary_button(
+                    &mut canvas,
+                    &mut self.text,
+                    check,
+                    check_label,
+                    update.phase != "checking",
+                );
+                self.regions
+                    .push((Region::from_layout(check), Action::UpdateCheck));
+
+                // The available update, with its progress and actions.
+                let available_rows = if update.phase == "downloading" { 2 } else { 1 };
+                let available = layout::card(
+                    0,
+                    current.rect.height + layout::CARD_GAP,
+                    layout::card_height(available_rows) + 34,
+                );
+                page.card(&mut canvas, available);
+                page.title(
+                    &mut canvas,
+                    &mut self.text,
+                    available,
+                    tr::t(tr::Key::AvailableUpdate),
+                );
+                page.title_note(
+                    &mut canvas,
+                    &mut self.text,
+                    available,
+                    if update.update_available {
+                        tr::t(tr::Key::RebootTonight)
+                    } else {
+                        ""
+                    },
+                );
+                let row = layout::row(available, 0);
+                page.row(&mut canvas, &mut self.text, row, &headline, &detail);
+                let right = row.control.x + row.control.width;
+                let install_label = tr::t(tr::Key::Install);
+                let install_width = widgets::button_width(&mut self.text, install_label);
+                let install = layout::Rect {
+                    x: right - install_width,
+                    y: row.control.y,
+                    width: install_width,
+                    height: widgets::BUTTON_H,
+                };
+                let install_ready = update.phase == "staged" || update.flatpak_updates > 0;
+                page.primary_button(
+                    &mut canvas,
+                    &mut self.text,
+                    install,
+                    install_label,
+                    install_ready,
+                );
+                if install_ready {
+                    self.regions
+                        .push((Region::from_layout(install), Action::UpdateApply));
+                }
+                let download_label = tr::t(tr::Key::Download);
+                let download_width = widgets::button_width(&mut self.text, download_label);
+                let download = layout::Rect {
+                    x: install.x - 6 - download_width,
+                    y: install.y,
+                    width: download_width,
+                    height: widgets::BUTTON_H,
+                };
+                page.button(
+                    &mut canvas,
+                    &mut self.text,
+                    download,
+                    download_label,
+                    update.update_available && update.phase == "idle",
+                );
+                if update.update_available && update.phase == "idle" {
+                    self.regions
+                        .push((Region::from_layout(download), Action::UpdateDownload));
+                }
+
+                // The progress bar, only while downloading. It is a row of its
+                // own so the card's height accounts for it rather than drawing
+                // over the row above.
+                if update.phase == "downloading" {
+                    let progress = layout::row(available, 1);
+                    let track = layout::Rect {
+                        x: progress.rect.x,
+                        y: progress.rect.y + 16,
+                        width: progress.rect.width,
+                        height: 6,
+                    };
+                    canvas.fill_rounded_rect(
+                        track.x as f32,
+                        track.y as f32,
+                        track.width as f32,
+                        track.height as f32,
+                        3.0,
+                        TextColor::rgba(255, 255, 255, 14),
+                    );
+                    let filled = ((track.width as f64) * update.progress.clamp(0.0, 1.0)) as i32;
+                    if filled > 0 {
+                        canvas.fill_rounded_rect(
+                            track.x as f32,
+                            track.y as f32,
+                            filled as f32,
+                            track.height as f32,
+                            3.0,
+                            accent,
+                        );
+                    }
+                }
+
+                // The service's own error and the staged image, in the card's
+                // note line rather than as extra rows: they are diagnostic,
+                // not settings.
+                let diagnostics = if !update.error.is_empty() {
+                    // The raw error is D-Bus stderr in English; show the
+                    // localized summary instead of mixing it into the page.
+                    tr::t(tr::Key::UpdateServiceUnreachable).to_string()
+                } else if let Some(staged) = &update.staged {
+                    tr::one(tr::Key::StagedImage, staged)
+                } else {
+                    String::new()
+                };
+                if !diagnostics.is_empty() {
+                    page.note(
+                        &mut canvas,
+                        &mut self.text,
+                        available.rect.x + layout::CARD_PAD,
+                        available.rect.y + available.rect.height - 16,
+                        available.rect.width - 2 * layout::CARD_PAD,
+                        &diagnostics,
+                    );
+                }
+
+                // The channel, and the rollback that belongs beside it: both
+                // are one decision about which image this machine runs.
+                let channel = layout::card(
+                    0,
+                    current.rect.height
+                        + layout::CARD_GAP
+                        + available.rect.height
+                        + layout::CARD_GAP,
+                    layout::card_height(2),
+                );
+                page.card(&mut canvas, channel);
+                page.title(
+                    &mut canvas,
+                    &mut self.text,
+                    channel,
+                    tr::t(tr::Key::UpdateChannel),
+                );
+                let channel_row = layout::row(channel, 0);
+                page.row(
+                    &mut canvas,
+                    &mut self.text,
+                    channel_row,
+                    tr::t(tr::Key::ReleaseChannel),
+                    tr::t(tr::Key::StableChannelDetail),
+                );
+                let options = [tr::t(tr::Key::Stable), tr::t(tr::Key::Testing)];
+                // The channel is fixed: the OCI reference is baked into the
+                // image, and switching it is a system-state write that only
+                // `aurora-updated` may do. The control shows the truth
+                // (stable) and offers no false choice.
+                let segmented = layout::Rect {
+                    x: channel_row.control.x + channel_row.control.width - 108,
+                    y: channel_row.control.y + 1,
+                    width: 108,
+                    height: 24,
+                };
+                page.segmented(&mut canvas, &mut self.text, segmented, &options, 0);
+                page.title_note(
+                    &mut canvas,
+                    &mut self.text,
+                    channel,
+                    tr::t(tr::Key::ReadOnly),
+                );
+
+                let rollback_row = layout::row(channel, 1);
+                page.row_rule(&mut canvas, rollback_row);
+                page.row(
+                    &mut canvas,
+                    &mut self.text,
+                    rollback_row,
+                    tr::t(tr::Key::Rollback),
+                    tr::t(tr::Key::RollbackDetail),
+                );
+                let rollback_label = tr::t(tr::Key::Rollback);
+                let rollback_width = widgets::button_width(&mut self.text, rollback_label);
+                let rollback = layout::Rect {
+                    x: rollback_row.control.x + rollback_row.control.width - rollback_width,
+                    y: rollback_row.control.y,
+                    width: rollback_width,
+                    height: widgets::BUTTON_H,
+                };
+                page.button(&mut canvas, &mut self.text, rollback, rollback_label, true);
+                self.regions
+                    .push((Region::from_layout(rollback), Action::UpdateRollback));
+
+                // The policy note: updates need authorization and the old
+                // image stays bootable.
+                page.note(
+                    &mut canvas,
+                    &mut self.text,
+                    content_x,
+                    (channel.rect.y + channel.rect.height + 10)
+                        .min(content.y + content.height - 14),
+                    content_width,
+                    tr::t(tr::Key::UpdatePolicyNote),
+                );
+            }
+            Tab::About => {
+                // The design's 关于 page: version and trust badge, the
+                // machine's own facts in a two-column grid, then licences.
+                // The grid is real — `machine::Machine` reads /proc — because a
+                // settings window that names someone else's CPU is worse than
+                // one that says 不可用.
+                let version = env!("CARGO_PKG_VERSION");
+                // Seven facts (six fixed, then kernel/CPU/memory/graphics) is
+                // five grid lines; two columns each. The first row is the card
+                // title, so the grid's own height is added to `card_height(0)`.
+                let facts_rows = 5;
+                let card_box =
+                    layout::card(0, 0, layout::card_height(0) + facts_rows * INFO_ROW_H + 6);
+                page.card(&mut canvas, card_box);
+                page.title(
+                    &mut canvas,
+                    &mut self.text,
+                    card_box,
+                    &format!("Aurora {version}"),
+                );
+                page.title_note(&mut canvas, &mut self.text, card_box, "immutable · signed");
+
+                // A two-column grid at the design's `.info-grid` sizes: a 90 px
+                // label, then the value, eight rows of 20 px.
+                let grid_top = card_box.rows_top;
+                let column_w = (card_box.rect.width - 2 * layout::CARD_PAD - 18) / 2;
+                let machine = &self.machine;
+                let facts: [(&str, String); 6] = [
+                    (tr::t(tr::Key::System), format!("Aurora {version}")),
+                    (tr::t(tr::Key::Session), "Wayland · aurora-comp".to_string()),
+                    ("Shell", "Aurora Shell · wl_shm".to_string()),
+                    (
+                        tr::t(tr::Key::Sandbox),
+                        tr::one(tr::Key::AppSpacesCount, self.sandbox.total),
+                    ),
+                    (tr::t(tr::Key::Fonts), "Inter / Noto Sans CJK".to_string()),
+                    (tr::t(tr::Key::Updates), "bootc + cosign".to_string()),
+                ];
+                let mut all: Vec<(&str, String)> = facts.to_vec();
+                // `machine.rs` owns the labels and the translator handles the
+                // "unavailable" and thread suffixes; the page only applies the
+                // locale's decimal separator to the memory value.
+                let machine_rows = machine.rows();
+                all.push((tr::t(tr::Key::Kernel), machine_rows[0].1.clone()));
+                all.push((tr::t(tr::Key::Processor), machine_rows[1].1.clone()));
+                all.push((tr::t(tr::Key::Memory), localize_number(&machine_rows[2].1)));
+                all.push((tr::t(tr::Key::Graphics), machine_rows[3].1.clone()));
+                for (index, (label, value)) in all.iter().enumerate() {
+                    let column = index as i32 % 2;
+                    let line = index as i32 / 2;
+                    let x = card_box.rect.x + layout::CARD_PAD + column * (column_w + 18);
+                    let y = grid_top + line * INFO_ROW_H;
+                    self.text.draw(
+                        &mut canvas,
+                        label,
+                        x,
+                        y + 5,
+                        90.0,
+                        8.5,
+                        12.0,
+                        "Inter",
+                        TextWeight::NORMAL,
+                        tertiary,
+                    );
+                    self.text.draw(
+                        &mut canvas,
+                        value,
+                        x + 94,
+                        y + 5,
+                        (column_w - 94) as f32,
+                        8.5,
+                        12.0,
+                        "Inter",
+                        TextWeight::MEDIUM,
+                        text,
+                    );
+                    // The grid's row rule, as in the design's `.info-grid div`.
+                    canvas.fill_rect(x, y + INFO_ROW_H - 1, column_w, 1, divider);
+                }
+
+                // The second card: licences and privacy, as rows.
+                let second = layout::card(
+                    0,
+                    card_box.rect.height + layout::CARD_GAP,
+                    layout::card_height(2),
+                );
+                page.card(&mut canvas, second);
+                page.title(
+                    &mut canvas,
+                    &mut self.text,
+                    second,
+                    tr::t(tr::Key::LicensesAndCredits),
+                );
+                let rows: [(&str, &str, &str); 2] = [
+                    (
+                        tr::t(tr::Key::OpenSource),
+                        tr::t(tr::Key::OpenSourceDetail),
+                        tr::t(tr::Key::ViewLicenses),
+                    ),
+                    (
+                        tr::t(tr::Key::Privacy),
+                        tr::t(tr::Key::PrivacyDetail),
+                        tr::t(tr::Key::PrivacySettings),
+                    ),
+                ];
+                for (index, (label, detail, button)) in rows.iter().enumerate() {
+                    let row = layout::row(second, index as i32);
+                    if index > 0 {
+                        page.row_rule(&mut canvas, row);
+                    }
+                    page.row(&mut canvas, &mut self.text, row, label, detail);
+                    let button_w = widgets::button_width(&mut self.text, button);
+                    let rect = layout::Rect {
+                        x: row.control.x + row.control.width - button_w,
+                        y: row.control.y,
+                        width: button_w,
+                        height: widgets::BUTTON_H,
+                    };
+                    // These two buttons have no destination yet: a licence
+                    // viewer and the privacy sub-page are not built. Drawing
+                    // them enabled would promise a click that does nothing, so
+                    // they render disabled until those pages exist.
+                    page.button(&mut canvas, &mut self.text, rect, button, false);
+                }
+            }
+        }
+
+        // Scale the composed page into the window and premultiply it in one
+        // pass. The page canvas is straight-alpha (the text stack's
+        // convention); wl_shm with Argb8888 wants premultiplied, so the two are
+        // combined here rather than materialising an intermediate buffer.
+        let pixels = canvas.into_pixels();
+        let stride = width * 4;
+        let (buffer, shm_canvas) = self
+            .pool
+            .create_buffer(width, height, stride, wl_shm::Format::Argb8888)
+            .context("creating settings buffer")?;
+        let dst_pixels = shm_canvas.as_chunks_mut::<4>().0;
+        // The page is drawn scaled and centred by `layout::page_origin`; every
+        // other pixel stays the window background so letterboxing reads as a
+        // deliberate margin.
+        let (origin_x, origin_y) = layout::page_origin(width, height, zoom);
+        let inverse = 1.0f32 / zoom.max(f32::EPSILON);
+        let dst_w = (page_w as f32 * zoom).ceil() as i32;
+        let dst_h = (page_h as f32 * zoom).ceil() as i32;
+        let src_pixels = pixels.as_chunks::<4>().0;
+        for dst in dst_pixels.iter_mut() {
+            // Premultiplied background everywhere, so the window is opaque even
+            // in the letterbox bands. `Argb8888` on little-endian is byte
+            // order B, G, R, A — writing the straight RGBA order here is what
+            // made the first version of this pass paint every swatch with red
+            // and blue swapped.
+            let [r, g, b, a] = background.as_rgba();
+            let alpha = u32::from(a);
+            dst[0] = (u32::from(b) * alpha / 255) as u8;
+            dst[1] = (u32::from(g) * alpha / 255) as u8;
+            dst[2] = (u32::from(r) * alpha / 255) as u8;
+            dst[3] = a;
+        }
+        for dy in 0..dst_h {
+            let target_y = origin_y + dy;
+            if target_y < 0 || target_y >= height {
+                continue;
+            }
+            let sy0 = (dy as f32 * inverse).floor() as i32;
+            let sy1 = (((dy + 1) as f32 * inverse).ceil() as i32)
+                .min(page_h)
+                .max(sy0 + 1);
+            for dx in 0..dst_w {
+                let target_x = origin_x + dx;
+                if target_x < 0 || target_x >= width {
+                    continue;
+                }
+                let sx0 = (dx as f32 * inverse).floor() as i32;
+                let sx1 = (((dx + 1) as f32 * inverse).ceil() as i32)
+                    .min(page_w)
+                    .max(sx0 + 1);
+                let mut summed = [0u32; 4];
+                let mut count = 0u32;
+                for sy in sy0..sy1 {
+                    for sx in sx0..sx1 {
+                        let index = ((sy * page_w + sx) * 4) as usize;
+                        let [r, g, b, a] = src_pixels[index / 4];
+                        let alpha = u32::from(a);
+                        summed[0] += u32::from(r) * alpha / 255;
+                        summed[1] += u32::from(g) * alpha / 255;
+                        summed[2] += u32::from(b) * alpha / 255;
+                        summed[3] += alpha;
+                        count += 1;
+                    }
+                }
+                if count == 0 || summed[3] == 0 {
+                    continue;
+                }
+                // Straight-alpha average, then premultiply for the buffer —
+                // in the buffer's B, G, R, A byte order, not the canvas's
+                // R, G, B, A.
+                let alpha = summed[3] / count;
+                let index = (target_y * width + target_x) as usize;
+                let dst = &mut dst_pixels[index];
+                let straight = |value: u32| (value * 255 / count / alpha.max(1)).min(255);
+                dst[0] = (straight(summed[2]) * alpha / 255) as u8;
+                dst[1] = (straight(summed[1]) * alpha / 255) as u8;
+                dst[2] = (straight(summed[0]) * alpha / 255) as u8;
+                dst[3] = alpha as u8;
+            }
+        }
+
+        self.window.wl_surface().damage_buffer(0, 0, width, height);
+        buffer
+            .attach_to(self.window.wl_surface())
+            .context("attaching settings buffer")?;
+        self.window.commit();
+        Ok(())
+    }
+}
+
+fn draw_toggle(canvas: &mut Canvas, x: i32, y: i32, on: bool, accent: TextColor) {
+    canvas.fill_rounded_rect(
+        x as f32,
+        y as f32,
+        44.0,
+        24.0,
+        12.0,
+        if on {
+            accent
+        } else {
+            TextColor::rgba(0x78, 0x7E, 0x8C, 255)
+        },
+    );
+    let knob_x = if on { x + 23 } else { x + 3 };
+    canvas.fill_rounded_rect(
+        knob_x as f32,
+        (y + 3) as f32,
+        18.0,
+        18.0,
+        9.0,
+        TextColor::rgb(0xFF, 0xFF, 0xFF),
+    );
+}
+
+impl WindowHandler for App {
+    fn request_close(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &Window) {
+        self.exit = true;
+    }
+
+    fn configure(
+        &mut self,
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+        _window: &Window,
+        configure: WindowConfigure,
+        _serial: u32,
+    ) {
+        if let (Some(width), Some(height)) = (configure.new_size.0, configure.new_size.1) {
+            self.width = width.get();
+            self.height = height.get();
+        }
+        self.configured = true;
+        if let Err(err) = self.draw(qh) {
+            eprintln!("settings draw failed: {err:?}");
+            self.exit = true;
+        }
+    }
+}
+
+impl CompositorHandler for App {
+    fn scale_factor_changed(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        _: i32,
+    ) {
+    }
+
+    fn transform_changed(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        _: wl_output::Transform,
+    ) {
+    }
+
+    fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: u32) {}
+
+    fn surface_enter(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        _: &wl_output::WlOutput,
+    ) {
+    }
+
+    fn surface_leave(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_surface::WlSurface,
+        _: &wl_output::WlOutput,
+    ) {
+    }
+}
+
+impl OutputHandler for App {
+    fn output_state(&mut self) -> &mut OutputState {
+        &mut self.output_state
+    }
+
+    fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+}
+
+impl SeatHandler for App {
+    fn seat_state(&mut self) -> &mut SeatState {
+        &mut self.seat_state
+    }
+
+    fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
+
+    fn new_capability(
+        &mut self,
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+        seat: wl_seat::WlSeat,
+        capability: Capability,
+    ) {
+        if capability == Capability::Pointer && self.pointer.is_none() {
+            self.pointer = self.seat_state.get_pointer(qh, &seat).ok();
+        }
+        if capability == Capability::Keyboard && self.keyboard.is_none() {
+            self.keyboard = self.seat_state.get_keyboard(qh, &seat, None).ok();
+        }
+    }
+
+    fn remove_capability(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: wl_seat::WlSeat,
+        capability: Capability,
+    ) {
+        if capability == Capability::Pointer
+            && let Some(pointer) = self.pointer.take()
+        {
+            pointer.release();
+        }
+        if capability == Capability::Keyboard
+            && let Some(keyboard) = self.keyboard.take()
+        {
+            keyboard.release();
+        }
+    }
+
+    fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
+}
+
+impl PointerHandler for App {
+    fn pointer_frame(
+        &mut self,
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+        _: &wl_pointer::WlPointer,
+        events: &[PointerEvent],
+    ) {
+        for event in events {
+            if &event.surface != self.window.wl_surface() {
+                continue;
+            }
+            // `.lang-row:hover` is pointer state, not a static class: track the
+            // row under the cursor and repaint only when it changes. The
+            // screenshot harness sets the same field through
+            // AURORA_SETTINGS_HOVER.
+            match &event.kind {
+                PointerEventKind::Motion { .. } => {
+                    let (x, y) = event.position;
+                    let width = self.width.max(1) as i32;
+                    let height = self.height.max(1) as i32;
+                    let zoom = layout::zoom(width, height);
+                    let (origin_x, origin_y) = layout::page_origin(width, height, zoom);
+                    let (x, y) = layout::to_page(x - origin_x as f64, y - origin_y as f64, zoom);
+                    let hovered = if self.tab == Tab::Language {
+                        self.regions
+                            .iter()
+                            .find_map(|(region, action)| match action {
+                                Action::Language(language) if region.contains(x, y) => {
+                                    Some(language.index())
+                                }
+                                _ => None,
+                            })
+                    } else {
+                        None
+                    };
+                    if self.language_hover != hovered {
+                        self.language_hover = hovered;
+                        if let Err(err) = self.draw(qh) {
+                            eprintln!("settings redraw failed: {err:?}");
+                        }
+                    }
+                    continue;
+                }
+                PointerEventKind::Leave { .. } => {
+                    if self.language_hover.take().is_some()
+                        && let Err(err) = self.draw(qh)
+                    {
+                        eprintln!("settings redraw failed: {err:?}");
+                    }
+                    continue;
+                }
+                _ => {}
+            }
+            let PointerEventKind::Press { button, .. } = event.kind else {
+                continue;
+            };
+            if button != 0x110 {
+                continue;
+            }
+            let (x, y) = event.position;
+            // The page is composed at 1120×720 and scaled into the window, so
+            // a pointer position has to be mapped back into page space before
+            // it is tested against `regions` — which are page coordinates. The
+            // letterbox origin is subtracted first.
+            let width = self.width.max(1) as i32;
+            let height = self.height.max(1) as i32;
+            let zoom = layout::zoom(width, height);
+            let (origin_x, origin_y) = layout::page_origin(width, height, zoom);
+            let (x, y) = layout::to_page(x - origin_x as f64, y - origin_y as f64, zoom);
+            let action = self
+                .regions
+                .iter()
+                .find(|(region, _)| region.contains(x, y))
+                .map(|(_, action)| action.clone());
+            let Some(action) = action else {
+                continue;
+            };
+            match action {
+                Action::Tab(tab) => {
+                    self.tab = tab;
+                    // Picking a page means the search did its job; clearing it
+                    // brings the full nav back so the next choice is one click
+                    // away rather than hidden behind an invisible filter.
+                    self.nav_query.clear();
+                    self.nav_focused = false;
+                    // Hover and the focus ring belong to the page that owned
+                    // the pointer/keyboard, not to the next one.
+                    self.language_hover = None;
+                    self.language_focus = None;
+                }
+                Action::NavFocus => self.nav_focused = true,
+                Action::ToggleDark => self.settings.dark = !self.settings.dark,
+                Action::ToggleDarkIf(dark) => self.settings.dark = dark,
+                Action::ToggleMotion => {
+                    self.settings.reduce_motion = !self.settings.reduce_motion;
+                }
+                Action::ToggleTransparency => {
+                    self.settings.reduce_transparency = !self.settings.reduce_transparency;
+                }
+                Action::ToggleDockAutoHide => {
+                    self.settings.hide_dock_on_maximize = !self.settings.hide_dock_on_maximize;
+                }
+                Action::Accent(index) => self.settings.accent = index,
+                // The language has to change before the redraw below, or the
+                // page would repaint in the old language for one frame. The
+                // settings save at the end of this dispatch is what the shell
+                // and lock screen poll for.
+                Action::Language(language) => {
+                    // A click selects immediately (the page has no confirm
+                    // button). The keyboard ring is a keyboard affordance, so
+                    // a click clears it.
+                    self.language_focus = None;
+                    self.set_language(language);
+                }
+                Action::Wallpaper(choice) => self.settings.wallpaper = choice,
+                Action::LockMedia => self.settings.lock.media = !self.settings.lock.media,
+                Action::LockNotifications => {
+                    self.settings.lock.notifications = !self.settings.lock.notifications;
+                }
+                Action::LockUsers => self.settings.lock.users = !self.settings.lock.users,
+                // The row says "follows the blank timer"; pressing it goes to
+                // the page that owns that timer rather than pretending to edit
+                // it here.
+                Action::LockAuto => self.tab = Tab::Power,
+                Action::UpdateCheck => {
+                    self.update = UpdateInfo::request("check");
+                }
+                Action::UpdateDownload => {
+                    self.update = UpdateInfo::request("download");
+                }
+                Action::UpdateApply => {
+                    // The same button installs a staged OS image or pending
+                    // Flatpak apps; they never need the same operation.
+                    self.update = if self.update.phase == "staged" {
+                        UpdateInfo::request("apply")
+                    } else {
+                        UpdateInfo::request("apply_apps")
+                    };
+                }
+                Action::UpdateRollback => {
+                    self.update = UpdateInfo::request("rollback");
+                }
+                Action::SelectScale(scale) => self.pending_scale = Some(scale),
+                Action::ApplyScale => {
+                    let scale = self
+                        .pending_scale
+                        .or_else(|| self.outputs.first().map(|output| f64::from(output.scale)))
+                        .unwrap_or(1.0);
+                    let name = self
+                        .outputs
+                        .first()
+                        .map(|output| output.name.clone())
+                        .unwrap_or_default();
+                    match apply_scale(&name, scale) {
+                        Ok(()) => {
+                            self.display_status =
+                                tr::two(tr::Key::AppliedScale, format!("{scale}"), name);
+                            self.display_failed = false;
+                            self.outputs = collect_outputs(&self.output_state);
+                            self.pending_scale = None;
+                        }
+                        Err(err) => {
+                            self.display_status = tr::one(tr::Key::Failed, format!("{err:#}"));
+                            self.display_failed = true;
+                        }
+                    }
+                }
+                Action::AppNetwork(index) => {
+                    if let Some(app) = self.sandbox.apps.get(index)
+                        && let Ok(id) = AppId::parse(&app.id)
+                    {
+                        let mut policy = AppPolicy::for_app(&id).unwrap_or_default();
+                        policy.network = !policy.network;
+                        if let Err(err) = policy.save_for(&id) {
+                            eprintln!("saving policy for {} failed: {err:?}", app.id);
+                        }
+                        if let Err(err) = AuditLog::record_policy(&id, &policy) {
+                            eprintln!("auditing policy change failed: {err:?}");
+                        }
+                        self.sandbox = load_sandbox_summary();
+                    }
+                }
+                // The power policy has minute granularity, so the compositor's
+                // mtime poll is fast enough;  at the end of
+                // this dispatch is all that is needed.
+                Action::PowerBlank(forward) => self.settings.power.cycle_blank(forward),
+                Action::PowerSuspend(forward) => self.settings.power.cycle_suspend(forward),
+                Action::PowerInhibit => {
+                    self.settings.power.inhibit = !self.settings.power.inhibit;
+                }
+                Action::DefaultOpen(index) => {
+                    self.defaults_open = if self.defaults_open == Some(index) {
+                        None
+                    } else {
+                        Some(index)
+                    };
+                }
+                Action::DefaultPick(index, candidate) => {
+                    self.pick_default(index, candidate);
+                }
+                Action::PointerStep(step) => {
+                    self.settings.pointer.set_speed_step(step);
+                    self.apply_pointer();
+                }
+                Action::PointerAcceleration => {
+                    self.settings.pointer.acceleration = !self.settings.pointer.acceleration;
+                    self.apply_pointer();
+                }
+                Action::NetworkToggleRadio => self.network.toggle_radio(),
+                Action::NetworkScan => self.network.scan(),
+                Action::NetworkDisconnect => self.network.disconnect(),
+                Action::NetworkConnect(ssid) => self.network.connect(&ssid),
+                Action::NetworkForget(ssid) => self.network.forget(&ssid),
+                Action::NetworkPromptField => {}
+                Action::NetworkPromptSubmit => self.network.submit_prompt(),
+                Action::BluetoothTogglePower => self.bluetooth.toggle_power(),
+                Action::BluetoothScan => self.bluetooth.scan(),
+                Action::BluetoothPair(name) => self.bluetooth.pair(&name),
+                Action::BluetoothConnect(name) => self.bluetooth.connect(&name),
+                Action::BluetoothDisconnect(name) => self.bluetooth.disconnect(&name),
+                Action::BluetoothForget(name) => self.bluetooth.forget(&name),
+            }
+            self.settings.save();
+            if let Err(err) = self.draw(qh) {
+                eprintln!("settings redraw failed: {err:?}");
+            }
+        }
+    }
+}
+
+impl KeyboardHandler for App {
+    fn enter(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: &wl_surface::WlSurface,
+        _: u32,
+        _: &[u32],
+        _: &[Keysym],
+    ) {
+    }
+
+    fn leave(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: &wl_surface::WlSurface,
+        _: u32,
+    ) {
+    }
+
+    fn press_key(
+        &mut self,
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: u32,
+        event: KeyEvent,
+    ) {
+        // The passphrase prompt owns the keyboard while it is open: Escape
+        // closes the prompt (not the window), Enter submits, and everything
+        // else types. A window that quits on Escape mid-password would lose
+        // the connection the user was about to make.
+        if self.network.prompt_ssid.is_some() {
+            match event.keysym {
+                Keysym::Escape => {
+                    self.network.prompt_ssid = None;
+                    self.network.prompt.clear();
+                }
+                Keysym::Return | Keysym::KP_Enter => self.network.submit_prompt(),
+                Keysym::BackSpace => {
+                    self.network.prompt.backspace();
+                }
+                Keysym::Left => self
+                    .network
+                    .prompt
+                    .move_caret(aurora_text::Movement::Left, self.modifiers.shift),
+                Keysym::Right => self
+                    .network
+                    .prompt
+                    .move_caret(aurora_text::Movement::Right, self.modifiers.shift),
+                Keysym::Home => self
+                    .network
+                    .prompt
+                    .move_caret(aurora_text::Movement::Home, self.modifiers.shift),
+                Keysym::End => self
+                    .network
+                    .prompt
+                    .move_caret(aurora_text::Movement::End, self.modifiers.shift),
+                Keysym::a if self.modifiers.ctrl => self.network.prompt.select_all(),
+                _ => {
+                    if let Some(character) =
+                        event.utf8.as_deref().and_then(|text| text.chars().next())
+                        && !character.is_control()
+                    {
+                        self.network.prompt.insert(character);
+                    }
+                }
+            }
+            if let Err(err) = self.draw(qh) {
+                eprintln!("settings redraw failed: {err:?}");
+            }
+            return;
+        }
+        // The nav's search field, when focused. It owns the keyboard until
+        // Escape or a click elsewhere, so typing "/" or a Chinese label filters
+        // the page list without a modal.
+        if self.nav_focused {
+            match event.keysym {
+                Keysym::Escape => {
+                    self.nav_focused = false;
+                    self.nav_query.clear();
+                }
+                Keysym::BackSpace => {
+                    self.nav_query.pop();
+                }
+                Keysym::Return | Keysym::KP_Enter => {
+                    // Enter opens the first match, which is what makes the
+                    // search a keyboard path to any page.
+                    if let Some(first) = layout::filter(&self.nav_query).first() {
+                        self.tab = layout::PAGES[*first].tab;
+                        self.nav_query.clear();
+                        self.nav_focused = false;
+                    }
+                }
+                _ => {
+                    if let Some(character) =
+                        event.utf8.as_deref().and_then(|text| text.chars().next())
+                        && !character.is_control()
+                    {
+                        self.nav_query.push(character);
+                    }
+                }
+            }
+            if let Err(err) = self.draw(qh) {
+                eprintln!("settings redraw failed: {err:?}");
+            }
+            return;
+        }
+        // The language list is the page's keyboard surface: Up/Down move the
+        // focus ring, Enter/Space selects immediately, Home/End jump. The
+        // delivered static page only wires click and has no `:focus-visible`
+        // rule; design-spec §3.4 requires the 2 px ring and §9 forbids losing
+        // it, so the window supplies the arrows and the keyboard activation.
+        if self.tab == Tab::Language {
+            let count = Language::ALL.len();
+            let selected = self.settings.language.index();
+            let mut handled = true;
+            match event.keysym {
+                Keysym::Down => {
+                    let current = self.language_focus.unwrap_or(selected);
+                    self.language_focus = Some((current + 1).min(count - 1));
+                }
+                Keysym::Up => {
+                    let current = self.language_focus.unwrap_or(selected);
+                    self.language_focus = Some(current.saturating_sub(1));
+                }
+                Keysym::Home => self.language_focus = Some(0),
+                Keysym::End => self.language_focus = Some(count - 1),
+                Keysym::Return | Keysym::KP_Enter | Keysym::space => {
+                    if let Some(index) = self.language_focus {
+                        let language = Language::ALL[index.min(count - 1)];
+                        self.set_language(language);
+                        self.settings.save();
+                    }
+                }
+                _ => handled = false,
+            }
+            if handled {
+                if let Err(err) = self.draw(qh) {
+                    eprintln!("settings redraw failed: {err:?}");
+                }
+                return;
+            }
+        }
+        if event.keysym == Keysym::Escape {
+            self.exit = true;
+        }
+        // "/" focuses the search, the shortcut every settings app has.
+        if event.keysym == Keysym::slash {
+            self.nav_focused = true;
+            if let Err(err) = self.draw(qh) {
+                eprintln!("settings redraw failed: {err:?}");
+            }
+        }
+    }
+
+    fn release_key(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: u32,
+        _: KeyEvent,
+    ) {
+    }
+
+    fn update_modifiers(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: u32,
+        modifiers: Modifiers,
+        _: u32,
+    ) {
+        self.modifiers = modifiers;
+    }
+}
+
+impl ShmHandler for App {
+    fn shm_state(&mut self) -> &mut Shm {
+        &mut self.shm
+    }
+}
+
+impl ProvidesRegistryState for App {
+    fn registry(&mut self) -> &mut RegistryState {
+        &mut self.registry_state
+    }
+
+    registry_handlers![OutputState, SeatState];
+}
+
+delegate_compositor!(App);
+delegate_output!(App);
+delegate_seat!(App);
+delegate_keyboard!(App);
+delegate_pointer!(App);
+delegate_shm!(App);
+delegate_xdg_shell!(App);
+delegate_xdg_window!(App);
+delegate_registry!(App);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    /// The process language is global; the tests that change it take this lock
+    /// so they cannot observe each other's language.
+    static LANGUAGE_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn the_picker_shows_zh_hans_but_persists_zh_cn() {
+        // The delivered BCP tag for the default row is zh-Hans; the stored
+        // value has been "zh-CN" since the first nine-language commit and must
+        // keep loading, or every existing settings.json would be stranded.
+        assert_eq!(display_tag(Language::ZhCn), "zh-Hans");
+        assert_eq!(Language::ZhCn.code(), "zh-CN");
+        assert_eq!(
+            serde_json::to_string(&Language::ZhCn).expect("serializing ZhCn"),
+            "\"zh-CN\""
+        );
+        assert_eq!(
+            serde_json::from_str::<Language>("\"zh-CN\"").expect("reading zh-CN"),
+            Language::ZhCn
+        );
+        let settings: Settings =
+            serde_json::from_str(r#"{"language":"zh-CN"}"#).expect("an existing file");
+        assert_eq!(settings.language, Language::ZhCn);
+        assert_eq!(
+            serde_json::to_value(&settings).expect("writing")["language"],
+            "zh-CN"
+        );
+        // A row click resolves through the stored value, not the display tag.
+        assert_eq!(language_index("zh-Hans"), Some(0));
+        assert_eq!(language_index("zh-CN"), Some(0));
+    }
+
+    #[test]
+    fn every_language_has_a_distinct_display_tag_and_native_name() {
+        assert_eq!(Language::ALL.len(), 9);
+        let mut tags = std::collections::HashSet::new();
+        for language in Language::ALL {
+            assert!(
+                tags.insert(display_tag(language)),
+                "duplicate display tag for {language:?}"
+            );
+            assert!(!language.label().is_empty(), "{language:?} has no name");
+            assert_eq!(
+                language_index(display_tag(language)),
+                Some(language.index())
+            );
+        }
+        // The longest delivered tag and name stay within the 788 px row; the
+        // page does not translate either.
+        assert_eq!(display_tag(Language::ZhCn), "zh-Hans");
+        assert_eq!(display_tag(Language::PtBr), "pt-BR");
+        assert_eq!(Language::PtBr.label(), "Português (Brasil)");
+    }
+
+    #[test]
+    fn the_settings_language_drives_the_process_language() {
+        let _guard = LANGUAGE_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let settings: Settings =
+            serde_json::from_str(r#"{"language":"ru"}"#).expect("a Russian settings file");
+        // This is the startup path: `Settings::load()` then
+        // `i18n::set_language(settings.language)`.
+        i18n::set_language(settings.language);
+        assert_eq!(i18n::language(), Language::Ru);
+        assert_eq!(tr::t(tr::Key::LanguageCardTitle), "Язык интерфейса");
+        assert_eq!(
+            tr::t(tr::Key::LanguageSubtitle),
+            "Язык интерфейса и региональные форматы; изменения применяются сразу и сохраняются после повторного входа."
+        );
+        i18n::set_language(Language::ZhCn);
+    }
+
+    #[test]
+    fn the_language_catalogue_formats_dynamic_lines() {
+        let _guard = LANGUAGE_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        i18n::set_language(Language::ZhCn);
+        assert_eq!(tr::one(tr::Key::Minutes, 15), "15 分钟");
+        assert_eq!(
+            tr::two(tr::Key::NetworkCount, 12, 8),
+            "共 12 个 · 显示前 8 个"
+        );
+        assert_eq!(
+            tr::two(tr::Key::ForgotNetwork, "Home", 2),
+            "已忘记 Home（2 个配置）"
+        );
+        i18n::set_language(Language::En);
+        assert_eq!(
+            tr::two(tr::Key::ForgotNetwork, "Home", 2),
+            "Removed Home (2 saved profiles)"
+        );
+        assert_eq!(
+            tr::one(tr::Key::AppliedPointer, 2),
+            "Applied to 2 pointer devices."
+        );
+        i18n::set_language(Language::ZhCn);
+    }
+
+    #[test]
+    fn a_changed_settings_file_yields_the_new_language() {
+        let disk: Settings =
+            serde_json::from_str(r#"{"language":"fr"}"#).expect("a French settings file");
+        assert_eq!(
+            language_from_disk(Language::ZhCn, &disk),
+            Some(Language::Fr),
+            "the mtime poll must adopt another client's language"
+        );
+        assert_eq!(
+            language_from_disk(Language::Fr, &disk),
+            None,
+            "an unchanged file must not repaint the window"
+        );
+    }
+
+    #[test]
+    fn the_language_hint_splits_its_inline_markers() {
+        // The delivered hint bolds one phrase and sets the policy path in mono.
+        let text = "a **b** `c` d";
+        let runs = hint_runs(text);
+        let plain: String = runs.iter().map(|(range, _)| &text[range.clone()]).collect();
+        assert_eq!(plain, "a b c d");
+        assert!(runs.iter().any(|(_, run)| *run == HintRun::Bold));
+        assert!(runs.iter().any(|(_, run)| *run == HintRun::Mono));
+        assert!(runs.iter().any(|(_, run)| *run == HintRun::Body));
+        // Marker characters at a multi-byte boundary must not split a scalar.
+        let ja = "日本語 **韓国語** `docs`";
+        let ja_runs = hint_runs(ja);
+        let plain: String = ja_runs
+            .iter()
+            .map(|(range, _)| &ja[range.clone()])
+            .collect();
+        assert_eq!(plain, "日本語 韓国語 docs");
+        // Words keep the run they came from, so the style survives wrapping.
+        let words = hint_words(ja, &ja_runs);
+        assert!(
+            words
+                .iter()
+                .any(|word| word.style == HintRun::Bold && word.text == "韓国語")
+        );
+        assert!(
+            words
+                .iter()
+                .any(|word| word.style == HintRun::Mono && word.text == "docs")
+        );
+        assert!(
+            words
+                .iter()
+                .any(|word| word.style == HintRun::Body && word.text == "日本語")
+        );
+    }
+
+    #[test]
+    fn the_defaults_table_shows_all_fourteen_types() {
+        // Fourteen 36 px rows plus the card, heading and note fit the 720 px
+        // reference page; the old 44 px rows dropped the last two types.
+        let available = layout::content_rect().height
+            - layout::PAGE_HEADING_H
+            - layout::card_height(0)
+            - DEFAULTS_NOTE_H;
+        assert_eq!(14 * DEFAULTS_ROW_H, 504);
+        assert!(
+            (14 * DEFAULTS_ROW_H) <= available,
+            "the defaults table needs {} px but has {available}",
+            14 * DEFAULTS_ROW_H
+        );
+        let bottom = layout::content_rect().y
+            + layout::PAGE_HEADING_H
+            + layout::card_height(0)
+            + 14 * DEFAULTS_ROW_H
+            + DEFAULTS_NOTE_H;
+        assert!(
+            bottom < layout::REFERENCE.1,
+            "defaults page ends at {bottom}"
+        );
+        // Every curated type has a catalogue key; a new type must be added
+        // here rather than falling back to aurora-apps' Chinese label.
+        for (_, mime) in aurora_apps::DEFAULT_TYPES {
+            assert!(
+                default_type_key(mime).is_some(),
+                "no Settings key for {mime}"
+            );
+        }
+    }
+
+    #[test]
+    fn default_application_labels_are_not_chinese_in_other_languages() {
+        fn contains_cjk(text: &str) -> bool {
+            text.chars().any(|character| {
+                matches!(
+                    character as u32,
+                    0x3040..=0x30FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF
+                )
+            })
+        }
+        let translated = [
+            Language::En,
+            Language::De,
+            Language::Ru,
+            Language::Fr,
+            Language::Es,
+            Language::It,
+            Language::PtBr,
+        ];
+        for (chinese, mime) in aurora_apps::DEFAULT_TYPES {
+            let key = default_type_key(mime).expect("a key for every curated type");
+            for language in translated {
+                let label = tr::text(language, key);
+                assert!(
+                    !contains_cjk(label),
+                    "{mime} still shows a CJK label in {language:?}: {label}"
+                );
+            }
+            // The Japanese labels use Japanese script, not the Chinese
+            // default; PDF/JSON are the same word in both.
+            if !matches!(mime, "application/pdf" | "application/json") {
+                assert_ne!(
+                    tr::text(Language::Ja, key),
+                    chinese,
+                    "{mime} still shows the Chinese label in Japanese"
+                );
+            }
+        }
+        for key in [tr::Key::NoAppDefault, tr::Key::FirstMatch] {
+            for language in translated {
+                assert!(
+                    !contains_cjk(tr::text(language, key)),
+                    "{key:?} in {language:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn processor_threads_and_decimal_separators_follow_the_language() {
+        let _guard = LANGUAGE_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let cpuinfo = "processor\t: 0\nmodel name\t: Intel(R) Core(TM) i7-1165G7\n".repeat(8);
+        let processor = || machine::parse_processor(&cpuinfo).unwrap_or_default();
+        i18n::set_language(Language::En);
+        assert_eq!(processor(), "Intel(R) Core(TM) i7-1165G7 · 8 threads");
+        assert_eq!(localize_number("7.7 GiB"), "7.7 GiB");
+        i18n::set_language(Language::De);
+        assert_eq!(processor(), "Intel(R) Core(TM) i7-1165G7 · 8 Threads");
+        assert_eq!(localize_number("7.7 GiB"), "7,7 GiB");
+        assert_eq!(localize_number("16 GiB"), "16 GiB");
+        i18n::set_language(Language::Ru);
+        assert_eq!(processor(), "Intel(R) Core(TM) i7-1165G7 · 8 потоков");
+        assert_eq!(localize_number("7.7 GiB"), "7,7 GiB");
+        i18n::set_language(Language::PtBr);
+        assert_eq!(localize_number("1.8 GB"), "1,8 GB");
+        i18n::set_language(Language::ZhCn);
+        assert_eq!(processor(), "Intel(R) Core(TM) i7-1165G7 · 8 线程");
+        assert_eq!(localize_number("7.7 GiB"), "7.7 GiB");
+    }
+
+    #[test]
+    fn network_and_bluetooth_enum_labels_follow_the_language() {
+        let _guard = LANGUAGE_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        i18n::set_language(Language::De);
+        assert_eq!(
+            net_state_label(aurora_net::DeviceState::Connecting),
+            "Verbinde"
+        );
+        assert_eq!(
+            net_state_label(aurora_net::DeviceState::Disconnected),
+            "Nicht verbunden"
+        );
+        assert_eq!(security_label(aurora_net::Security::Open), "Offen");
+        assert_eq!(
+            security_label(aurora_net::Security::Enterprise),
+            "Unternehmen"
+        );
+        assert_eq!(default_type_label("text/html"), "Webseiten");
+        assert_eq!(
+            bt_kind_label(aurora_bt::DeviceKind::Headphones),
+            "Kopfhörer"
+        );
+        let device = aurora_bt::BtDevice {
+            path: "/org/bluez/hci0/dev".to_string(),
+            address: "AA:BB:CC:DD:EE:FF".to_string(),
+            name: "Headphones".to_string(),
+            kind: aurora_bt::DeviceKind::Headphones,
+            paired: false,
+            connected: false,
+            trusted: false,
+            rssi: Some(-60),
+        };
+        assert_eq!(bt_device_detail(&device), "Verfügbar · -60 dBm");
+        let adapter = aurora_bt::Adapter {
+            path: "/org/bluez/hci0".to_string(),
+            address: "AA:BB:CC:DD:EE:FF".to_string(),
+            name: "hci0".to_string(),
+            powered: true,
+            discovering: true,
+        };
+        assert_eq!(bt_adapter_detail(&adapter), "hci0 · Suche läuft");
+        i18n::set_language(Language::En);
+        assert_eq!(
+            net_state_label(aurora_net::DeviceState::Disconnected),
+            "Not connected"
+        );
+        i18n::set_language(Language::ZhCn);
+    }
+
+    #[test]
+    fn every_nav_icon_paints_pixels() {
+        // The nav no longer falls back to letter glyphs; each page's linear
+        // icon must actually draw inside its 14 px box.
+        let tabs = [
+            Tab::Appearance,
+            Tab::Wallpaper,
+            Tab::Lock,
+            Tab::Display,
+            Tab::Pointer,
+            Tab::Sound,
+            Tab::Power,
+            Tab::Updates,
+            Tab::Language,
+            Tab::Network,
+            Tab::Bluetooth,
+            Tab::Permissions,
+            Tab::Defaults,
+            Tab::About,
+        ];
+        for tab in tabs {
+            let mut canvas = Canvas::new_transparent(16, 16);
+            draw_nav_icon(&mut canvas, tab, 1, 1, TextColor::rgb(0xFF, 0xFF, 0xFF));
+            let pixels = canvas.into_pixels();
+            assert!(
+                pixels.chunks(4).any(|pixel| pixel[3] > 0),
+                "{tab:?} painted no icon pixels"
+            );
+        }
+    }
+
+    #[test]
+    fn the_light_theme_uses_the_designs_ten_percent_accent_soft() {
+        assert_eq!(accent_soft_alpha(true), 36);
+        assert_eq!(accent_soft_alpha(false), 26);
+    }
+}

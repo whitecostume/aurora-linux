@@ -1,0 +1,20 @@
+[package]
+name = "aurora-picker"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "aurora-picker"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+aurora-common = { path = "../aurora-common" }
+aurora-text = { path = "../aurora-text" }
+clap.workspace = true
+libc.workspace = true
+sha2.workspace = true
+smithay-client-toolkit.workspace = true
+tempfile.workspace = true
+wayland-client.workspace = true

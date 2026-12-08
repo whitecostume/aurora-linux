@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Store
+Comment=Browse and install applications
+Exec=/usr/bin/aurora-store
+Icon=system-software-install
+Categories=System;PackageManager;
+Terminal=false
+Keywords=store;apps;install;flatpak;

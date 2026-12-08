@@ -1,0 +1,208 @@
+#!/bin/sh
+# Start the Aurora desktop session.
+#
+# systemd runs this on the graphical target. It hands the only DRM seat to the
+# compositor, shows the boot lock screen, and only after PAM authenticates the
+# account does the desktop appear. Everything else (apps, portals, the update
+# service) is independent of the session and keeps running across a compositor
+# restart.
+set -eu
+
+RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+mkdir -p "$RUNTIME_DIR"
+chmod 700 "$RUNTIME_DIR"
+export XDG_RUNTIME_DIR="$RUNTIME_DIR"
+
+# The shell, lock client and IME are started by the compositor-adjacent units
+# and resolve their sockets from XDG_RUNTIME_DIR, so the variable must survive
+# into them.
+export XDG_SESSION_TYPE=wayland
+export XDG_CURRENT_DESKTOP=Aurora
+export XDG_SESSION_DESKTOP=aurora
+export AURORA_NETWORK_PROMPTS=1
+export XDG_DATA_DIRS="${XDG_DATA_HOME:-$HOME/.local/share}/flatpak/exports/share:/var/lib/flatpak/exports/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+# The compositor's default socket name; clients and the portal activation
+# environment use it.
+export WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-aurora-0}"
+# The interface language and the session locale. The settings file is the
+# interface choice; the wizard's input.json holds the locale, which may be a
+# regional variant (en_GB) the interface does not translate. LANGUAGE follows
+# the interface so new applications come up in it, while LANG keeps the
+# chosen locale for dates and collation.
+SETTINGS="${XDG_CONFIG_HOME:-$HOME/.config}/aurora/settings.json"
+INPUT="${XDG_CONFIG_HOME:-$HOME/.config}/aurora/input.json"
+UI_CODE=zh-CN
+if [ -f "$SETTINGS" ]; then
+    saved=$(sed -n 's/.*"language"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$SETTINGS" | head -n 1)
+    [ -n "$saved" ] && UI_CODE="$saved"
+fi
+LOCALE=""
+if [ -f "$INPUT" ]; then
+    LOCALE=$(sed -n 's/.*"language"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$INPUT" | head -n 1)
+fi
+case "$UI_CODE" in
+zh-CN) LANGUAGE_LIST="zh_CN:zh"; DEFAULT_LOCALE=zh_CN.UTF-8 ;;
+en) LANGUAGE_LIST="en:en_US"; DEFAULT_LOCALE=en_US.UTF-8 ;;
+ja) LANGUAGE_LIST="ja:ja_JP"; DEFAULT_LOCALE=ja_JP.UTF-8 ;;
+it) LANGUAGE_LIST="it:it_IT"; DEFAULT_LOCALE=it_IT.UTF-8 ;;
+de) LANGUAGE_LIST="de:de_DE"; DEFAULT_LOCALE=de_DE.UTF-8 ;;
+fr) LANGUAGE_LIST="fr:fr_FR"; DEFAULT_LOCALE=fr_FR.UTF-8 ;;
+es) LANGUAGE_LIST="es:es_ES"; DEFAULT_LOCALE=es_ES.UTF-8 ;;
+ru) LANGUAGE_LIST="ru:ru_RU"; DEFAULT_LOCALE=ru_RU.UTF-8 ;;
+pt-BR) LANGUAGE_LIST="pt_BR:pt"; DEFAULT_LOCALE=pt_BR.UTF-8 ;;
+*) LANGUAGE_LIST="zh_CN:zh"; DEFAULT_LOCALE=zh_CN.UTF-8 ;;
+esac
+[ -z "$LOCALE" ] && LOCALE="$DEFAULT_LOCALE"
+export LANG="$LOCALE"
+export LANGUAGE="$LANGUAGE_LIST"
+
+# Files and the file chooser share these XDG locations. Create them for
+# existing accounts as well as accounts made by the installer.
+if command -v xdg-user-dirs-update >/dev/null 2>&1; then
+    xdg-user-dirs-update || echo "could not initialise XDG user directories" >&2
+fi
+
+# systemd's user manager reads environment.d at startup; writing the file
+# covers the next login, and the import below covers the current one. New
+# applications started by the user manager then inherit the same language.
+ENV_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/environment.d"
+mkdir -p "$ENV_DIR"
+printf 'LANG=%s\nLANGUAGE=%s\n' "$LANG" "$LANGUAGE" \
+    >"$ENV_DIR/50-aurora-locale.conf"
+
+# Allow the compositor to find its trusted sibling binaries, and the session
+# helpers (dbus-update-activation-environment) that live in sbin.
+export PATH="/usr/bin:/usr/sbin:/usr/local/bin"
+
+# Hand the session environment to the user manager and start the portal
+# target once the compositor socket exists. `graphical-session.target` refuses
+# manual starts, and xdg-desktop-portal requires it (Requisite=), so a unit
+# that Wants= it is the only way to bring the frontend up. Running this in the
+# background keeps it off the compositor's startup path; the wait closes the
+# race with the socket bind.
+start_portals() {
+    i=0
+    while [ ! -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ] && [ "$i" -lt 100 ]; do
+        i=$((i + 1))
+        sleep 0.1
+    done
+    if command -v dbus-update-activation-environment >/dev/null 2>&1; then
+        dbus-update-activation-environment --systemd \
+            WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_RUNTIME_DIR \
+            XDG_DATA_DIRS LANG LANGUAGE AURORA_NETWORK_PROMPTS ${XDG_SESSION_ID:+XDG_SESSION_ID} || true
+    else
+        systemctl --user import-environment \
+            WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_RUNTIME_DIR \
+            XDG_DATA_DIRS LANG LANGUAGE AURORA_NETWORK_PROMPTS ${XDG_SESSION_ID:+XDG_SESSION_ID} 2>/dev/null || true
+    fi
+    systemctl --user start aurora-session.target 2>/dev/null || true
+    # Second transaction: the frontend's Requisite=graphical-session.target is
+    # satisfied only after the target above has started.
+    systemctl --user start xdg-desktop-portal.service xdg-document-portal.service 2>/dev/null || true
+}
+if command -v systemctl >/dev/null 2>&1; then
+    start_portals &
+fi
+
+# Request a smaller mode in VMs to reduce work for software rendering.
+DRM_ARGS=""
+if command -v systemd-detect-virt >/dev/null 2>&1 &&
+    systemd-detect-virt --vm >/dev/null 2>&1; then
+    DRM_ARGS="--drm-mode 1280x800"
+fi
+
+# The keyboard chosen in the wizard. The compositor reads XKB_DEFAULT_* from
+# its environment when it creates the seat's keymap.
+if [ -f "$INPUT" ]; then
+    layout=$(sed -n 's/.*"keyboard"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$INPUT")
+    if [ -n "$layout" ]; then
+        export XKB_DEFAULT_LAYOUT="$layout"
+    fi
+fi
+
+# The X11 display number is allocated by XWayland. Discard the previous
+# session's ready marker before this compositor can publish its own.
+AURORA_XWAYLAND_DISPLAY_FILE="${AURORA_RUNTIME_DIR:-/run/aurora}/xwayland-display-$(id -u)"
+export AURORA_XWAYLAND_DISPLAY_FILE
+rm -f "$AURORA_XWAYLAND_DISPLAY_FILE"
+
+# The compositor is the unit's real workload but it cannot own the foreground
+# here: the boot lock client must run first, and it needs the compositor's
+# socket. Run the compositor in the background, then wait on it so the unit
+# stays alive for exactly as long as the compositor does.
+/usr/bin/aurora-comp --backend drm $DRM_ARGS &
+COMPOSITOR_PID=$!
+COMPOSITOR_STATUS=0
+
+forward_term() {
+    SESSION_STOPPING=1
+    kill -TERM "$COMPOSITOR_PID" 2>/dev/null || true
+}
+trap forward_term TERM INT HUP
+
+i=0
+while [ ! -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ] && [ "$i" -lt 300 ]; do
+    i=$((i + 1))
+    sleep 0.1
+done
+
+# The shell is a systemd unit (`aurora-shell@%i.service`) so it keeps its
+# sandboxing and restart policy, but it must not appear before the lock screen.
+# Its ExecStartPre waits for this marker, which is written only after PAM
+# accepted the password. Remove any marker left by a previous compositor run
+# first, so a crash while unlocked does not start the new shell un-locked.
+#
+# This lives outside XDG_RUNTIME_DIR on purpose. The session is a system
+# service (`init_t`), and SELinux denies it creating a regular file in the
+# user's runtime dir (`user_tmp_t`), which killed the compositor at exactly the
+# moment the lock screen was unlocked. `RuntimeDirectory=aurora` in the unit
+# creates a var_run_t directory both services may use.
+UNLOCK_DIR="${AURORA_RUNTIME_DIR:-/run/aurora}"
+UNLOCK_MARKER="$UNLOCK_DIR/aurora-unlocked-$(id -u)"
+mkdir -p "$UNLOCK_DIR"
+rm -f "$UNLOCK_MARKER"
+
+# N1: the machine boots into the lock screen. The desktop is not started until
+# PAM authenticates the account; a lock client that dies without a successful
+# unlock means the session is handed back to systemd, which restarts the unit
+# and locks again. Set AURORA_SKIP_BOOT_LOCK=1 for a kiosk-style session that
+# must come up without a password (development and recovery only).
+if [ "${AURORA_SKIP_BOOT_LOCK:-0}" != "1" ] && command -v aurora-lock >/dev/null 2>&1; then
+    if ! aurora-lock --boot; then
+        echo "boot lock failed; the desktop stays locked" >&2
+        forward_term
+        wait "$COMPOSITOR_PID" 2>/dev/null
+        exit 1
+    fi
+fi
+# Keep launches from racing the activation environment import. If XWayland
+# is unavailable, Wayland apps can still start after a bounded wait.
+i=0
+while [ ! -s "$AURORA_XWAYLAND_DISPLAY_FILE" ] && [ "$i" -lt 30 ]; do
+    i=$((i + 1))
+    sleep 0.1
+done
+if ! : >"$UNLOCK_MARKER"; then
+    echo "cannot write unlock marker $UNLOCK_MARKER" >&2
+    forward_term
+    wait "$COMPOSITOR_PID" 2>/dev/null
+    exit 1
+fi
+
+# First login on a fresh install: run the setup wizard after the unlock, so
+# the wizard is the first thing an authenticated user sees. The marker is
+# written by the wizard when it finishes; a user who closes it keeps the
+# marker absent and is offered it again next time.
+FIRSTRUN_MARKER="${XDG_CONFIG_HOME:-$HOME/.config}/aurora/firstrun.json"
+if [ ! -f "$FIRSTRUN_MARKER" ] && command -v aurora-firstrun >/dev/null 2>&1; then
+    aurora-firstrun &
+fi
+
+wait "$COMPOSITOR_PID" || COMPOSITOR_STATUS=$?
+rm -f "$UNLOCK_MARKER" "$AURORA_XWAYLAND_DISPLAY_FILE"
+# A deliberate desktop stop ends its transactions. Leave them running if the
+# compositor failed and the system unit will immediately restart it.
+if [ "${SESSION_STOPPING:-0}" = 1 ] || [ "$COMPOSITOR_STATUS" -eq 0 ]; then
+    systemctl --user stop aurora-session.target 2>/dev/null || true
+fi
+exit "$COMPOSITOR_STATUS"

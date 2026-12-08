@@ -1,0 +1,9 @@
+[Unit]
+Description=Aurora Store transactions
+PartOf=aurora-session.target
+
+[Service]
+Type=dbus
+BusName=org.aurora.Store1
+ExecStart=/usr/bin/aurora-store --transactions
+NoNewPrivileges=yes

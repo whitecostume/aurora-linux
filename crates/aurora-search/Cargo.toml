@@ -1,0 +1,9 @@
+[package]
+name = "aurora-search"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+aurora-apps = { path = "../aurora-apps" }
+aurora-common = { path = "../aurora-common" }

@@ -1,0 +1,34 @@
+[package]
+name = "aurora-comp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "aurora-comp"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+aurora-apps = { path = "../aurora-apps" }
+aurora-common = { path = "../aurora-common", features = ["studio-wallpaper"] }
+aurora-motion = { path = "../aurora-motion" }
+aurora-text = { path = "../aurora-text" }
+calloop.workspace = true
+clap.workspace = true
+drm-fourcc.workspace = true
+image.workspace = true
+libc.workspace = true
+rustix = { version = "1", features = ["fs"] }
+serde.workspace = true
+serde_json.workspace = true
+smithay.workspace = true
+tracing.workspace = true
+wayland-backend.workspace = true
+wayland-protocols.workspace = true
+wayland-scanner.workspace = true
+wayland-server.workspace = true
+wayland-protocols-misc = { workspace = true, features = ["server"] }
+wayland-protocols-wlr = { workspace = true, features = ["server"] }
+winit.workspace = true
+zbus.workspace = true

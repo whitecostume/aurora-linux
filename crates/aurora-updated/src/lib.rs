@@ -1,0 +1,1981 @@
+//! Aurora's single update interface.
+//!
+//! `org.aurora.Update1` is the only path that may change the operating system
+//! or stage application updates. Read-only queries are open; every mutating
+//! method first asks polkit for `org.aurora.update.apply` and performs no
+//! side effect when authorization is denied.
+//!
+//! The OS backend is `bootc` (overridable with `AURORA_BOOTC` for the test
+//! harness). Progress is kept in a small JSON state file so a service restart
+//! does not lose the staged/rolled-back information.
+
+use std::{
+    collections::{HashMap, VecDeque},
+    env, fs,
+    io::{BufRead, BufReader, Read},
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
+use zbus::{
+    Connection, fdo,
+    message::Header,
+    object_server::SignalEmitter,
+    zvariant::{Structure, Value},
+};
+
+pub const SERVICE_NAME: &str = "org.aurora.Update1";
+pub const OBJECT_PATH: &str = "/org/aurora/Update1";
+pub const INTERFACE: &str = "org.aurora.Update1";
+pub const ACTION_ID: &str = "org.aurora.update.apply";
+
+/// The image a session updates from. Overridable for mirrors and for the test
+/// harness; a release build bakes this into the image.
+pub const DEFAULT_IMAGE_REF: &str = "ghcr.io/whitecostume/aurora:latest";
+/// Pinned public key for `cosign verify --key`. Baked into the image; an
+/// unprivileged user cannot replace it because /usr is read-only.
+pub const DEFAULT_COSIGN_KEY: &str = "/usr/share/aurora/cosign.pub";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Phase {
+    #[default]
+    Idle,
+    Checking,
+    Downloading,
+    /// Flatpak applications and runtimes are being updated in place; no
+    /// reboot is involved.
+    Applying,
+    Staged,
+    Rebooting,
+    Failed,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UpdateStatus {
+    pub phase: Phase,
+    pub current: Option<String>,
+    pub staged: Option<String>,
+    pub update_available: bool,
+    /// Pending Flatpak application/runtime updates, across the system and the
+    /// session user's installation.
+    pub flatpak_updates: u32,
+    /// Detail for the Flatpak half: how many updates, or why the query failed.
+    pub flatpak_message: String,
+    pub progress: f64,
+    pub message: String,
+    pub last_checked: Option<u64>,
+}
+
+impl Default for UpdateStatus {
+    fn default() -> Self {
+        Self {
+            phase: Phase::Idle,
+            current: None,
+            staged: None,
+            update_available: false,
+            flatpak_updates: 0,
+            flatpak_message: String::new(),
+            progress: 0.0,
+            message: "Idle".to_string(),
+            last_checked: None,
+        }
+    }
+}
+
+impl UpdateStatus {
+    pub fn json(&self) -> String {
+        serde_json::to_string(self).unwrap_or_else(|_| "{}".to_string())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BusKind {
+    System,
+    Session,
+}
+
+impl BusKind {
+    pub fn from_env() -> Self {
+        match env::var("AURORA_UPDATE_BUS").as_deref() {
+            Ok("session") => Self::Session,
+            _ => Self::System,
+        }
+    }
+
+    pub async fn connect(self) -> Result<Connection> {
+        match self {
+            Self::System => Connection::system()
+                .await
+                .context("connecting to the system bus"),
+            Self::Session => Connection::session()
+                .await
+                .context("connecting to the session bus"),
+        }
+    }
+}
+
+/// `AURORA_UPDATE_STATE`, or /var/lib/aurora/update-status.json for root and
+/// the XDG state directory for a development session.
+pub fn default_state_path() -> PathBuf {
+    if let Some(path) = env::var_os("AURORA_UPDATE_STATE") {
+        return PathBuf::from(path);
+    }
+    if unsafe { libc::geteuid() } == 0 {
+        return PathBuf::from("/var/lib/aurora/update-status.json");
+    }
+    env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/state")))
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("aurora")
+        .join("update-status.json")
+}
+
+fn bootc_command() -> PathBuf {
+    env::var_os("AURORA_BOOTC")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("bootc"))
+}
+
+fn flatpak_command() -> PathBuf {
+    env::var_os("AURORA_FLATPAK")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("flatpak"))
+}
+
+fn now_seconds() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0)
+}
+
+/// Start the service on `bus` and export the interface. Returns the running
+/// connection plus a handle that keeps the shared state.
+pub async fn start(bus: BusKind) -> Result<(Connection, UpdateService)> {
+    let service = UpdateService::new(bus);
+    let builder = match bus {
+        BusKind::System => zbus::connection::Builder::system(),
+        BusKind::Session => zbus::connection::Builder::session(),
+    }
+    .context("connecting to the bus")?;
+    let connection = builder
+        .name(SERVICE_NAME)
+        .context("claiming the update service name")?
+        .serve_at(OBJECT_PATH, service.clone())
+        .context("exporting the update interface")?
+        .build()
+        .await
+        .context("building the D-Bus connection")?;
+    service.attach(connection.clone());
+    Ok((connection, service))
+}
+
+#[derive(Clone)]
+pub struct UpdateService {
+    inner: Arc<Inner>,
+}
+
+struct Inner {
+    bus: BusKind,
+    state_path: PathBuf,
+    bootc: PathBuf,
+    flatpak: PathBuf,
+    status: Mutex<UpdateStatus>,
+    /// One mutating operation at a time.
+    busy: AtomicBool,
+    /// Set by `Cancel` so the worker reports a cancellation, not a failure.
+    cancelled: AtomicBool,
+    child: Mutex<Option<Child>>,
+    connection: Mutex<Option<Connection>>,
+    app_serial: AtomicU64,
+    app_results: Mutex<VecDeque<AppUpdate>>,
+}
+
+struct AppUpdate {
+    serial: u64,
+    uid: u32,
+    running: bool,
+    percent: i16,
+    error: String,
+}
+
+impl UpdateService {
+    pub fn new(bus: BusKind) -> Self {
+        let state_path = default_state_path();
+        let status = load_status(&state_path).unwrap_or_default();
+        Self {
+            inner: Arc::new(Inner {
+                bus,
+                state_path,
+                bootc: bootc_command(),
+                flatpak: flatpak_command(),
+                status: Mutex::new(status),
+                busy: AtomicBool::new(false),
+                cancelled: AtomicBool::new(false),
+                child: Mutex::new(None),
+                connection: Mutex::new(None),
+                app_serial: AtomicU64::new(now_seconds() << 24),
+                app_results: Mutex::new(VecDeque::new()),
+            }),
+        }
+    }
+
+    pub fn attach(&self, connection: Connection) {
+        *self.inner.connection.lock().unwrap() = Some(connection);
+    }
+
+    pub fn status(&self) -> UpdateStatus {
+        self.inner.status.lock().unwrap().clone()
+    }
+
+    pub fn status_json(&self) -> String {
+        self.status().json()
+    }
+}
+
+/// The session user whose per-user Flatpak installation should be updated.
+/// The system service runs as root and switches to this user for
+/// `flatpak --user`; a development instance runs as the user already.
+#[derive(Clone, Debug)]
+struct SessionUser {
+    name: String,
+    uid: u32,
+    home: PathBuf,
+}
+
+fn effective_uid() -> u32 {
+    unsafe { libc::geteuid() }
+}
+
+/// `(uid, home)` for a local account, from `/etc/passwd`.
+fn local_account(matches: impl Fn(&str, u32) -> bool) -> Option<SessionUser> {
+    fs::read_to_string("/etc/passwd")
+        .ok()?
+        .lines()
+        .find_map(|line| {
+            let mut fields = line.split(':');
+            let user = fields.next()?;
+            let _password = fields.next()?;
+            let uid = fields.next()?.parse().ok()?;
+            let _gid = fields.next()?;
+            let _gecos = fields.next()?;
+            let home = fields.next()?;
+            matches(user, uid).then(|| SessionUser {
+                name: user.to_string(),
+                uid,
+                home: PathBuf::from(home),
+            })
+        })
+}
+
+fn user_entry(name: &str) -> Option<(u32, PathBuf)> {
+    local_account(|user, _| user == name).map(|user| (user.uid, user.home))
+}
+
+fn session_user() -> Option<SessionUser> {
+    if let Some(name) = env::var_os("AURORA_UPDATE_USER") {
+        let name = name.to_string_lossy().into_owned();
+        let (uid, home) = user_entry(&name).unwrap_or_else(|| {
+            (
+                effective_uid(),
+                env::var_os("HOME").map(PathBuf::from).unwrap_or_default(),
+            )
+        });
+        return Some(SessionUser { name, uid, home });
+    }
+    if effective_uid() != 0 {
+        let name = env::var("USER").ok()?;
+        let home = user_entry(&name)
+            .map(|(_, home)| home)
+            .or_else(|| env::var_os("HOME").map(PathBuf::from))
+            .unwrap_or_default();
+        return Some(SessionUser {
+            name,
+            uid: effective_uid(),
+            home,
+        });
+    }
+    login_session_user()
+}
+
+/// Ask logind for a user session; prefer one that owns a seat.
+fn login_session_user() -> Option<SessionUser> {
+    let connection = async_io::block_on(Connection::system()).ok()?;
+    let reply = async_io::block_on(connection.call_method(
+        Some("org.freedesktop.login1"),
+        "/org/freedesktop/login1",
+        Some("org.freedesktop.login1.Manager"),
+        "ListSessions",
+        &(),
+    ))
+    .ok()?;
+    let sessions: Vec<(String, u32, String, String, zbus::zvariant::OwnedObjectPath)> =
+        reply.body().deserialize().ok()?;
+    sessions
+        .iter()
+        .filter(|(_, uid, _, _, _)| *uid >= 1000)
+        .max_by_key(|(_, _, _, seat, _)| usize::from(!seat.is_empty()))
+        .map(|(_, uid, name, _, _)| {
+            let home = user_entry(name).map(|(_, home)| home).unwrap_or_default();
+            SessionUser {
+                name: name.clone(),
+                uid: *uid,
+                home,
+            }
+        })
+}
+
+impl Inner {
+    /// Build a Flatpak invocation. The system installation is updated
+    /// directly; a per-user installation is updated as that user, because
+    /// `flatpak --user` resolves `$HOME` and would otherwise target root's
+    /// (nonexistent) user installation.
+    fn flatpak_invocation(
+        &self,
+        operation: &[&str],
+        user_install: bool,
+        user: Option<&SessionUser>,
+    ) -> Option<(PathBuf, Vec<std::ffi::OsString>)> {
+        let mut flatpak_args = vec![std::ffi::OsString::from(if user_install {
+            "--user"
+        } else {
+            "--system"
+        })];
+        flatpak_args.extend(operation.iter().map(std::ffi::OsString::from));
+        if user_install && effective_uid() == 0 {
+            let user = user?;
+            let mut args = vec![
+                std::ffi::OsString::from("-u"),
+                std::ffi::OsString::from(&user.name),
+                std::ffi::OsString::from("--"),
+                std::ffi::OsString::from("env"),
+                std::ffi::OsString::from(format!("HOME={}", user.home.display())),
+                std::ffi::OsString::from(format!("XDG_RUNTIME_DIR=/run/user/{}", user.uid)),
+                std::ffi::OsString::from(format!(
+                    "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/{}/bus",
+                    user.uid
+                )),
+                self.flatpak.clone().into_os_string(),
+            ];
+            args.extend(flatpak_args);
+            Some((PathBuf::from("runuser"), args))
+        } else {
+            Some((self.flatpak.clone(), flatpak_args))
+        }
+    }
+
+    /// Run a read-only Flatpak listing and count the refs it reports. Async so a
+    /// slow remote cannot stall `GetStatus` while a check is in flight.
+    async fn flatpak_list_count(
+        &self,
+        user_install: bool,
+        user: Option<&SessionUser>,
+    ) -> Result<u32> {
+        // `remote-ls` refreshes the remote metadata first, which can block for
+        // minutes on a slow or unreachable remote and keep the service's
+        // single-operation gate closed. Bound it so the OS update result is
+        // never held hostage by an app remote.
+        let (program, args) = self
+            .flatpak_invocation(
+                &["remote-ls", "--updates", "--columns=ref"],
+                user_install,
+                user,
+            )
+            .context("no Flatpak user installation to query")?;
+        let mut child = async_process::Command::new(&program)
+            .args(&args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .with_context(|| format!("running {}", program.display()))?;
+        let started = std::time::Instant::now();
+        loop {
+            if child
+                .try_status()
+                .with_context(|| format!("waiting for {}", program.display()))?
+                .is_some()
+            {
+                break;
+            }
+            if started.elapsed() >= Duration::from_secs(20) {
+                let _ = child.kill();
+                let _ = child.output().await;
+                bail!("{} timed out after 20 seconds", program.display());
+            }
+            async_io::Timer::after(Duration::from_millis(100)).await;
+        }
+        let output = child
+            .output()
+            .await
+            .with_context(|| format!("running {}", program.display()))?;
+        if !output.status.success() {
+            bail!(
+                "{}",
+                first_line(&output.stderr)
+                    .unwrap_or_else(|| format!("flatpak exited with {}", output.status))
+            );
+        }
+        Ok(String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .count() as u32)
+    }
+
+    /// Pending application/runtime updates across both installations.
+    /// Failures are reported in the message instead of failing the OS check.
+    async fn count_flatpak_updates(&self) -> (u32, String) {
+        let user = session_user();
+        let mut total = 0u32;
+        let mut notes = Vec::new();
+        for (label, user_install, user_ref) in
+            [("system", false, None), ("user", true, user.as_ref())]
+        {
+            if user_install && effective_uid() == 0 && user_ref.is_none() {
+                notes.push("user: no session user".to_string());
+                continue;
+            }
+            match self.flatpak_list_count(user_install, user_ref).await {
+                Ok(count) => total += count,
+                Err(err) => notes.push(format!("{label}: {err}")),
+            }
+        }
+        let message = if notes.is_empty() {
+            if total == 0 {
+                String::new()
+            } else {
+                format!(
+                    "{total} application update{}",
+                    if total == 1 { "" } else { "s" }
+                )
+            }
+        } else {
+            notes.join("; ")
+        };
+        (total, message)
+    }
+
+    fn start_apps(self: &Arc<Self>) -> fdo::Result<()> {
+        if self
+            .busy
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return Err(fdo::Error::Failed(
+                "another update operation is running".to_string(),
+            ));
+        }
+        self.cancelled.store(false, Ordering::SeqCst);
+        self.set_status(|status| {
+            status.phase = Phase::Applying;
+            status.progress = 0.0;
+            status.message = "Updating applications".to_string();
+        });
+        self.emit_state();
+        let inner = Arc::clone(self);
+        std::thread::spawn(move || inner.apps_worker());
+        Ok(())
+    }
+
+    fn start_app(
+        self: &Arc<Self>,
+        uid: u32,
+        user_install: bool,
+        reference: String,
+    ) -> fdo::Result<u64> {
+        let user = if user_install && effective_uid() == 0 {
+            Some(
+                local_account(|_, candidate| candidate == uid).ok_or_else(|| {
+                    fdo::Error::AccessDenied("no local account for caller".into())
+                })?,
+            )
+        } else {
+            None
+        };
+        if self.busy.swap(true, Ordering::SeqCst) {
+            return Err(fdo::Error::Failed(
+                "another update operation is running".into(),
+            ));
+        }
+        self.cancelled.store(false, Ordering::SeqCst);
+        let serial = self.app_serial.fetch_add(1, Ordering::Relaxed);
+        {
+            let mut results = self.app_results.lock().unwrap();
+            results.push_back(AppUpdate {
+                serial,
+                uid,
+                running: true,
+                percent: -1,
+                error: String::new(),
+            });
+            if results.len() > 32 {
+                results.pop_front();
+            }
+        }
+        let inner = Arc::clone(self);
+        std::thread::spawn(move || {
+            let result = inner.run_app_update(serial, user_install, user.as_ref(), &reference);
+            // Finish the child and free the shared gate before exposing completion
+            // so an immediately queued Store update can acquire it.
+            inner.busy.store(false, Ordering::SeqCst);
+            if let Some(state) = inner
+                .app_results
+                .lock()
+                .unwrap()
+                .iter_mut()
+                .find(|state| state.serial == serial)
+            {
+                state.running = false;
+                if let Err(err) = result {
+                    state.error = err.to_string();
+                }
+            }
+        });
+        Ok(serial)
+    }
+
+    fn run_app_update(
+        &self,
+        serial: u64,
+        user_install: bool,
+        user: Option<&SessionUser>,
+        reference: &str,
+    ) -> Result<()> {
+        let (program, args) = self
+            .flatpak_invocation(
+                &["update", "-y", "--noninteractive", "--app", "--", reference],
+                user_install,
+                user,
+            )
+            .context("no Flatpak installation for caller")?;
+        let mut child = Command::new(program)
+            .args(args)
+            .env("LC_ALL", "C")
+            .env_remove("FLATPAK_FANCY_OUTPUT")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .context("starting flatpak")?;
+        let stdout = child.stdout.take().context("reading flatpak progress")?;
+        *self.child.lock().unwrap() = Some(child);
+        std::thread::scope(|threads| {
+            threads.spawn(move || {
+                let mut reader = BufReader::new(stdout);
+                let mut line = Vec::new();
+                while reader
+                    .read_until(b'\n', &mut line)
+                    .is_ok_and(|size| size != 0)
+                {
+                    if let Some(percent) = flatpak_percent(&String::from_utf8_lossy(&line))
+                        && let Some(state) = self
+                            .app_results
+                            .lock()
+                            .unwrap()
+                            .iter_mut()
+                            .find(|state| state.serial == serial)
+                    {
+                        state.percent = percent;
+                    }
+                    line.clear();
+                }
+            });
+            self.wait_flatpak()
+        })
+    }
+
+    fn apps_worker(self: Arc<Self>) {
+        let result = self.run_flatpak_updates();
+        if self.cancelled.load(Ordering::SeqCst) {
+            self.set_status(|status| {
+                status.phase = Phase::Idle;
+                status.progress = 0.0;
+                status.message = "Application update cancelled".to_string();
+            });
+        } else {
+            match result {
+                Ok(()) => self.set_status(|status| {
+                    status.phase = Phase::Idle;
+                    status.flatpak_updates = 0;
+                    status.flatpak_message = String::new();
+                    status.last_checked = Some(now_seconds());
+                    status.message = "Applications updated".to_string();
+                }),
+                Err(err) => self.set_status(|status| {
+                    status.phase = Phase::Failed;
+                    status.message = err.to_string();
+                }),
+            }
+        }
+        self.busy.store(false, Ordering::SeqCst);
+        *self.child.lock().unwrap() = None;
+        self.emit_state();
+    }
+
+    fn run_flatpak_updates(&self) -> Result<()> {
+        let user = session_user();
+        let mut ran = false;
+        if effective_uid() == 0 {
+            self.run_flatpak_update(false, None)?;
+            ran = true;
+        }
+        if let Some(user) = user.as_ref() {
+            self.run_flatpak_update(true, Some(user))?;
+            ran = true;
+        }
+        if !ran {
+            bail!("no Flatpak installation available");
+        }
+        Ok(())
+    }
+
+    /// Update one installation, keeping the child in the shared slot so
+    /// `Cancel` can stop it. Output goes to the journal (stdout discarded)
+    /// rather than a pipe that could fill while we poll.
+    fn run_flatpak_update(&self, user_install: bool, user: Option<&SessionUser>) -> Result<()> {
+        let Some((program, args)) =
+            self.flatpak_invocation(&["update", "-y", "--noninteractive"], user_install, user)
+        else {
+            return Ok(());
+        };
+        let child = Command::new(&program)
+            .args(&args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .with_context(|| format!("starting {}", program.display()))?;
+        *self.child.lock().unwrap() = Some(child);
+        self.wait_flatpak()
+    }
+
+    fn wait_flatpak(&self) -> Result<()> {
+        loop {
+            {
+                let mut guard = self.child.lock().unwrap();
+                let Some(child) = guard.as_mut() else {
+                    bail!("flatpak update cancelled");
+                };
+                match child.try_wait() {
+                    Ok(Some(status)) => {
+                        guard.take();
+                        if !status.success() {
+                            bail!("flatpak update failed: {status}");
+                        }
+                        return Ok(());
+                    }
+                    Ok(None) => {}
+                    Err(err) => {
+                        guard.take();
+                        return Err(err).context("waiting for flatpak");
+                    }
+                }
+            }
+            if self.cancelled.load(Ordering::SeqCst) {
+                if let Some(mut child) = self.child.lock().unwrap().take() {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+                bail!("flatpak update cancelled");
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    fn set_status(&self, update: impl FnOnce(&mut UpdateStatus)) {
+        let mut status = self.status.lock().unwrap();
+        update(&mut status);
+        let snapshot = status.clone();
+        drop(status);
+        persist(&self.state_path, &snapshot);
+    }
+
+    fn status_json(&self) -> String {
+        self.status.lock().unwrap().json()
+    }
+
+    fn emit_state(&self) {
+        let Some(connection) = self.connection.lock().unwrap().clone() else {
+            return;
+        };
+        let status = self.status_json();
+        emit_state_signal(&connection, &status);
+    }
+
+    fn emit_progress(&self, progress: f64, message: &str) {
+        let Some(connection) = self.connection.lock().unwrap().clone() else {
+            return;
+        };
+        emit_progress_signal(&connection, progress, message);
+    }
+
+    /// Ask polkit for permission to change the system. Development builds can
+    /// bypass this with `AURORA_UPDATE_ALLOW_DEV=1` so the session-bus tests
+    /// can exercise the success path; release builds never honor it.
+    async fn authorize(
+        &self,
+        connection: &Connection,
+        header: &Header<'_>,
+        method: &str,
+    ) -> fdo::Result<()> {
+        if cfg!(debug_assertions) && env::var_os("AURORA_UPDATE_ALLOW_DEV").is_some() {
+            return Ok(());
+        }
+        if self.bus != BusKind::System {
+            return Err(fdo::Error::AccessDenied(
+                "update changes require the system bus and polkit".to_string(),
+            ));
+        }
+        let sender = header
+            .sender()
+            .ok_or_else(|| fdo::Error::AccessDenied("no caller identity".to_string()))?;
+        let pid = caller_pid(connection, sender.as_str()).await?;
+        let start_time = process_start_time(pid).map_err(|err| {
+            fdo::Error::AccessDenied(format!("cannot verify caller start time: {err}"))
+        })?;
+
+        let mut process: HashMap<&str, Value<'_>> = HashMap::new();
+        process.insert("pid", Value::U32(pid));
+        process.insert("start-time", Value::U64(start_time));
+        let details: HashMap<&str, &str> = HashMap::new();
+        let reply = connection
+            .call_method(
+                Some("org.freedesktop.PolicyKit1"),
+                "/org/freedesktop/PolicyKit1/Authority",
+                Some("org.freedesktop.PolicyKit1.Authority"),
+                "CheckAuthorization",
+                &(("unix-process", process), ACTION_ID, details, 1u32, method),
+            )
+            .await
+            .map_err(|err| fdo::Error::AccessDenied(format!("polkit is not available: {err}")))?;
+        // polkit 126 returns `(bta{ss})` here: a result struct whose first
+        // field is the authorization boolean. Read the first field instead of
+        // pinning the whole tuple, which changed from the old `(bba{ss})`
+        // between polkit releases.
+        let body = reply.body();
+        let result: Structure<'_> = body
+            .deserialize()
+            .map_err(|err| fdo::Error::AccessDenied(format!("invalid polkit reply: {err}")))?;
+        let authorized = result
+            .fields()
+            .first()
+            .and_then(|field| field.downcast_ref::<bool>().ok())
+            .unwrap_or(false);
+        if authorized {
+            Ok(())
+        } else {
+            Err(fdo::Error::AccessDenied(format!(
+                "{method} was not authorized by polkit"
+            )))
+        }
+    }
+
+    async fn check(&self) -> fdo::Result<()> {
+        if self
+            .busy
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return Err(fdo::Error::Failed(
+                "another update operation is running".to_string(),
+            ));
+        }
+        self.set_status(|status| {
+            status.phase = Phase::Checking;
+            status.message = "Checking for updates".to_string();
+        });
+        self.emit_state();
+        let output = async_process::Command::new(&self.bootc)
+            .args(["upgrade", "--check"])
+            .output()
+            .await;
+        let result = match output {
+            Ok(output) => match check_verdict(&output) {
+                Some(available) => {
+                    let message = first_line(&output.stdout).unwrap_or_else(|| {
+                        if available {
+                            "Update available".into()
+                        } else {
+                            "System is up to date".into()
+                        }
+                    });
+                    self.set_status(|status| {
+                        status.phase = Phase::Idle;
+                        status.update_available = available;
+                        status.last_checked = Some(now_seconds());
+                        status.message = message;
+                    });
+                    Ok(())
+                }
+                None => {
+                    let message = first_line(&output.stderr)
+                        .unwrap_or_else(|| format!("bootc exited with {}", output.status));
+                    self.set_status(|status| {
+                        status.phase = Phase::Failed;
+                        status.message = message.clone();
+                    });
+                    Err(fdo::Error::Failed(message))
+                }
+            },
+            Err(err) => {
+                self.set_status(|status| {
+                    status.phase = Phase::Failed;
+                    status.message = format!("cannot run bootc: {err}");
+                });
+                Err(fdo::Error::Failed(format!("cannot run bootc: {err}")))
+            }
+        };
+        // Flatpak is a second source of updates. Its failures are recorded in
+        // `flatpak_message`; they must not mask the OS update state.
+        let (flatpak_updates, flatpak_message) = self.count_flatpak_updates().await;
+        self.set_status(|status| {
+            status.flatpak_updates = flatpak_updates;
+            status.flatpak_message = flatpak_message;
+        });
+        self.busy.store(false, Ordering::SeqCst);
+        self.emit_state();
+        // A failed check should still return the state to the caller, not
+        // leave it wedged in `checking`.
+        match result {
+            Ok(()) => Ok(()),
+            Err(err) => {
+                self.set_status(|status| status.phase = Phase::Failed);
+                Err(err)
+            }
+        }
+    }
+
+    fn start_download(self: &Arc<Self>) -> fdo::Result<()> {
+        if self
+            .busy
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return Err(fdo::Error::Failed(
+                "another update operation is running".to_string(),
+            ));
+        }
+        // Verify before touching the network: an unsigned or wrong-key image
+        // must never reach the local store, let alone become bootable.
+        if let Err(err) = verify_image_signature() {
+            self.busy.store(false, Ordering::SeqCst);
+            self.set_status(|status| {
+                status.phase = Phase::Failed;
+                status.progress = 0.0;
+                status.message = format!("signature verification failed: {err}");
+            });
+            self.emit_state();
+            return Err(fdo::Error::Failed(format!(
+                "signature verification failed: {err}"
+            )));
+        }
+        self.cancelled.store(false, Ordering::SeqCst);
+        self.set_status(|status| {
+            status.phase = Phase::Downloading;
+            status.progress = 0.0;
+            status.message = "Starting download".to_string();
+        });
+        self.emit_state();
+        let inner = Arc::clone(self);
+        std::thread::spawn(move || inner.download_worker());
+        Ok(())
+    }
+
+    fn download_worker(self: Arc<Self>) {
+        let result = run_bootc_upgrade(&self);
+        if self.cancelled.load(Ordering::SeqCst) {
+            self.set_status(|status| {
+                status.phase = Phase::Idle;
+                status.progress = 0.0;
+                status.message = "Update cancelled".to_string();
+            });
+        } else {
+            match result {
+                Ok(()) => {
+                    let (current, staged) = bootc_identity(&self.bootc);
+                    self.set_status(|status| {
+                        status.phase = Phase::Staged;
+                        status.progress = 1.0;
+                        status.staged = staged.or(status.staged.clone());
+                        status.current = current.or(status.current.clone());
+                        status.message = "Update staged; reboot to apply".to_string();
+                    });
+                }
+                Err(err) => {
+                    self.set_status(|status| {
+                        status.phase = Phase::Failed;
+                        status.message = err.to_string();
+                    });
+                }
+            }
+        }
+        self.busy.store(false, Ordering::SeqCst);
+        *self.child.lock().unwrap() = None;
+        self.emit_state();
+    }
+
+    fn cancel(&self) -> fdo::Result<()> {
+        if !self.busy.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        self.cancelled.store(true, Ordering::SeqCst);
+        if let Some(child) = self.child.lock().unwrap().as_mut() {
+            let _ = child.kill();
+        }
+        Ok(())
+    }
+
+    fn apply(&self, reboot: bool) -> fdo::Result<()> {
+        if self.busy.load(Ordering::SeqCst) {
+            return Err(fdo::Error::Failed(
+                "another update operation is running".to_string(),
+            ));
+        }
+        if self.status.lock().unwrap().phase != Phase::Staged {
+            return Err(fdo::Error::Failed(
+                "no staged update; download an update first".to_string(),
+            ));
+        }
+        if reboot {
+            // Finalize while /boot is still writable. `ostree-finalize-staged`
+            // normally runs at shutdown, but on an install whose /boot is a
+            // bind mount from the root it fails to remount /boot read-write
+            // and the staged deployment is discarded. Doing it here makes the
+            // bootloader switch deterministic; the shutdown unit then finds
+            // nothing staged.
+            if let Err(err) = finalize_staged() {
+                let message = format!("finalizing the staged deployment: {err:#}");
+                self.set_status(|status| {
+                    status.phase = Phase::Failed;
+                    status.message = message.clone();
+                });
+                self.emit_state();
+                return Err(fdo::Error::Failed(message));
+            }
+            self.set_status(|status| {
+                status.phase = Phase::Rebooting;
+                status.message = "Restarting to apply the update".to_string();
+            });
+            self.emit_state();
+            spawn_reboot();
+        } else {
+            self.set_status(|status| {
+                status.message = "Update staged; restart to apply".to_string();
+            });
+        }
+        self.emit_state();
+        Ok(())
+    }
+
+    fn rollback(&self) -> fdo::Result<()> {
+        if self
+            .busy
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return Err(fdo::Error::Failed(
+                "another update operation is running".to_string(),
+            ));
+        }
+        let output = Command::new(&self.bootc)
+            .arg("rollback")
+            .output()
+            .map_err(|err| fdo::Error::Failed(format!("cannot run bootc rollback: {err}")))?;
+        if !output.status.success() {
+            let message = first_line(&output.stderr).unwrap_or_else(|| "rollback failed".into());
+            self.set_status(|status| {
+                status.phase = Phase::Failed;
+                status.message = message.clone();
+            });
+            self.busy.store(false, Ordering::SeqCst);
+            self.emit_state();
+            return Err(fdo::Error::Failed(message));
+        }
+        let (current, staged) = bootc_identity(&self.bootc);
+        self.set_status(|status| {
+            status.phase = Phase::Rebooting;
+            status.progress = 1.0;
+            status.staged = staged;
+            status.current = current.or(status.current.clone());
+            status.message = "Rollback staged; restarting".to_string();
+        });
+        self.busy.store(false, Ordering::SeqCst);
+        self.emit_state();
+        spawn_reboot();
+        Ok(())
+    }
+}
+
+fn emit_state_signal(connection: &Connection, status: &str) {
+    let Ok(emitter) = SignalEmitter::new(connection, OBJECT_PATH) else {
+        return;
+    };
+    let _ = async_io::block_on(UpdateService::state_changed(&emitter, status));
+}
+
+fn emit_progress_signal(connection: &Connection, progress: f64, message: &str) {
+    let Ok(emitter) = SignalEmitter::new(connection, OBJECT_PATH) else {
+        return;
+    };
+    let _ = async_io::block_on(UpdateService::progress(&emitter, progress, message));
+}
+
+/// Run `bootc upgrade`, streaming output as progress.
+fn run_bootc_upgrade(inner: &Arc<Inner>) -> Result<()> {
+    let mut child = Command::new(&inner.bootc)
+        .arg("upgrade")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("starting bootc upgrade")?;
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+    *inner.child.lock().unwrap() = Some(child);
+    // Drain stderr on its own thread: waiting for stdout while a full stderr
+    // pipe blocks the child would deadlock.
+    let stderr_thread = stderr.map(|mut stderr| {
+        std::thread::spawn(move || {
+            let mut buffer = Vec::new();
+            let _ = stderr.read_to_end(&mut buffer);
+            String::from_utf8_lossy(&buffer).into_owned()
+        })
+    });
+    let mut progress = 0.02f64;
+    if let Some(stdout) = stdout {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if inner.cancelled.load(Ordering::SeqCst) {
+                break;
+            }
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            progress = parse_progress(trimmed).unwrap_or_else(|| (progress + 0.03).min(0.95));
+            inner.set_status(|status| {
+                status.phase = Phase::Downloading;
+                status.progress = progress;
+                status.message = trimmed.to_string();
+            });
+            inner.emit_progress(progress, trimmed);
+            inner.emit_state();
+        }
+    }
+    let status = {
+        let mut slot = inner.child.lock().unwrap();
+        match slot.take() {
+            Some(mut child) => child.wait().context("waiting for bootc upgrade")?,
+            None => bail!("bootc upgrade disappeared"),
+        }
+    };
+    if status.success() {
+        Ok(())
+    } else {
+        let stderr_text = stderr_thread
+            .and_then(|thread| thread.join().ok())
+            .unwrap_or_default();
+        let tail = stderr_text
+            .lines()
+            .last()
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("bootc upgrade exited with {status}"));
+        bail!("{tail}")
+    }
+}
+
+fn parse_progress(line: &str) -> Option<f64> {
+    let start = line.find(|character: char| character.is_ascii_digit())?;
+    let rest = &line[start..];
+    let end = rest
+        .find(|character: char| !character.is_ascii_digit())
+        .unwrap_or(rest.len());
+    let value: u32 = rest[..end].parse().ok()?;
+    (line.contains('%') && value <= 100).then_some(value as f64 / 100.0)
+}
+
+fn flatpak_percent(line: &str) -> Option<i16> {
+    let (before, _) = line.rsplit_once('%')?;
+    let percent = before
+        .rsplit(|ch: char| !ch.is_ascii_digit())
+        .next()?
+        .parse()
+        .ok()?;
+    (0..=100).contains(&percent).then_some(percent)
+}
+
+/// `bootc status --json` -> `(current, staged)`. The parser is deliberately
+/// tolerant of the exact bootc schema: it looks for image versions, then
+/// falls back to `status.booted.version` / `status.staged.version`.
+fn bootc_identity(bootc: &Path) -> (Option<String>, Option<String>) {
+    let output = match Command::new(bootc).args(["status", "--json"]).output() {
+        Ok(output) if output.status.success() => output,
+        _ => return (None, None),
+    };
+    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&output.stdout) else {
+        return (None, None);
+    };
+    let version = |value: &serde_json::Value| -> Option<String> {
+        value
+            .pointer("/status/booted/image/version")
+            .or_else(|| value.pointer("/status/booted/version"))
+            .and_then(|value| value.as_str())
+            .map(str::to_string)
+    };
+    let current = version(&value);
+    let staged = value
+        .pointer("/status/staged/image/version")
+        .or_else(|| value.pointer("/status/staged/version"))
+        .and_then(|value| value.as_str())
+        .map(str::to_string);
+    (current, staged)
+}
+
+/// Verify that the update image is signed by Aurora's release key.
+///
+/// `cosign verify --key <pinned key> <image>` is the same check the project's
+/// release pipeline performs; doing it inside the service means a compromised
+/// mirror cannot serve a replacement image. Development builds can bypass it
+/// with `AURORA_SKIP_SIGNATURE=1` so the session-bus tests do not need cosign;
+/// a release build never honors that flag.
+#[derive(Debug)]
+pub struct SignatureCheck {
+    pub image: String,
+    pub key: PathBuf,
+    pub cosign: PathBuf,
+    /// Test-only HTTP/self-signed registry support, set with
+    /// `AURORA_COSIGN_INSECURE`. A release image points at HTTPS.
+    pub insecure: bool,
+}
+
+/// The image reference the booted deployment was installed from. `bootc
+/// upgrade` follows this reference, so signature verification must use it too;
+/// otherwise a mirror or a local registry could be verified against the wrong
+/// image.
+fn image_ref_from_status(json: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(json).ok()?;
+    [
+        "/status/booted/image/image",
+        "/status/booted/image/reference",
+    ]
+    .into_iter()
+    .find_map(|pointer| value.pointer(pointer).and_then(|value| value.as_str()))
+    .map(str::to_string)
+    .filter(|reference| !reference.is_empty())
+}
+
+/// The origin file of the booted deployment. Its name is the **deployment**
+/// checksum plus the deploy serial, which is not the commit checksum in the
+/// kernel `ostree=` argument; `bootc status --json` reports both under
+/// `status.booted.ostree`. The serial is not always 0: every switch or update
+/// that creates another deployment of the same commit increments it, and a
+/// hardcoded `.0` would silently fall back to the default image reference.
+fn booted_origin_path(json: &str) -> Option<PathBuf> {
+    let value: serde_json::Value = serde_json::from_str(json).ok()?;
+    let stateroot = value
+        .pointer("/status/booted/ostree/stateroot")
+        .and_then(|value| value.as_str())?;
+    let checksum = value
+        .pointer("/status/booted/ostree/checksum")
+        .and_then(|value| value.as_str())?;
+    if stateroot.is_empty() || checksum.is_empty() {
+        return None;
+    }
+    let serial = value
+        .pointer("/status/booted/ostree/deploySerial")
+        .and_then(|value| value.as_u64())
+        .unwrap_or(0);
+    Some(PathBuf::from(format!(
+        "/ostree/deploy/{stateroot}/deploy/{checksum}.{serial}.origin"
+    )))
+}
+
+/// The `container-image-reference` in an ostree origin is exactly what
+/// `bootc upgrade` follows. `bootc status --json`'s `image` field is not: an
+/// OCI-installed deployment reports a synthetic `ghcr.io/<machine-id>/...`
+/// reference there, while the origin keeps the target the system upgrades
+/// from.
+fn image_ref_from_origin(text: &str) -> Option<String> {
+    let value = text
+        .lines()
+        .find_map(|line| line.strip_prefix("container-image-reference="))?
+        .trim();
+    let value = [
+        "ostree-unverified-registry:",
+        "ostree-image-signed:",
+        "unverified-registry:",
+        "registry:",
+    ]
+    .into_iter()
+    .find_map(|prefix| value.strip_prefix(prefix))
+    .unwrap_or(value);
+    (!value.is_empty()).then(|| value.to_string())
+}
+
+fn booted_origin_image_ref() -> Option<String> {
+    let output = Command::new(bootc_command())
+        .args(["status", "--json"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let json = String::from_utf8_lossy(&output.stdout);
+    let origin = booted_origin_path(&json)?;
+    image_ref_from_origin(&fs::read_to_string(origin).ok()?)
+}
+
+/// An OCI install reports `ghcr.io/<machine-id>/<name>:<tag>` in the status
+/// image field. That is this host's identity, not an image anyone signed, so
+/// it must never become the verification target.
+fn is_synthetic_reference_for(reference: &str, machine_id: &str) -> bool {
+    let machine_id = machine_id.trim();
+    !machine_id.is_empty() && reference.contains(machine_id)
+}
+
+/// The status fallback, with the synthetic reference removed.
+fn image_ref_from_status_for(json: &str, machine_id: &str) -> Option<String> {
+    image_ref_from_status(json)
+        .filter(|reference| !is_synthetic_reference_for(reference, machine_id))
+}
+
+fn deployed_image_ref() -> Option<String> {
+    booted_origin_image_ref().or_else(|| {
+        let output = Command::new(bootc_command())
+            .args(["status", "--json"])
+            .output()
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let machine_id = fs::read_to_string("/etc/machine-id").unwrap_or_default();
+        image_ref_from_status_for(&String::from_utf8_lossy(&output.stdout), &machine_id)
+    })
+}
+
+impl SignatureCheck {
+    /// Build the check from the environment, applying the defaults baked into
+    /// a release image. `AURORA_IMAGE_REF` remains the mirror/test override;
+    /// otherwise the deployment's own image reference wins over the baked-in
+    /// default so a locally installed or mirrored system verifies what bootc
+    /// will actually download.
+    pub fn from_env() -> Self {
+        let image = env::var("AURORA_IMAGE_REF")
+            .ok()
+            .or_else(deployed_image_ref)
+            .unwrap_or_else(|| DEFAULT_IMAGE_REF.to_string());
+        Self {
+            image,
+            key: env::var_os("AURORA_COSIGN_KEY")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from(DEFAULT_COSIGN_KEY)),
+            cosign: env::var_os("AURORA_COSIGN")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from("cosign")),
+            insecure: env::var_os("AURORA_COSIGN_INSECURE").is_some(),
+        }
+    }
+
+    /// Run the verification. The pinned key must exist: a missing key is a
+    /// configuration error, not a reason to trust the image.
+    pub fn run(&self) -> Result<()> {
+        if !self.key.is_file() {
+            bail!(
+                "no signature key at {} (set AURORA_COSIGN_KEY for a development image)",
+                self.key.display()
+            );
+        }
+        let mut command = Command::new(&self.cosign);
+        command.arg("verify").arg("--key").arg(&self.key);
+        if self.insecure {
+            command.arg("--allow-http-registry");
+            command.arg("--allow-insecure-registry");
+        }
+        let output = command
+            .arg(&self.image)
+            .output()
+            .with_context(|| format!("running {}", self.cosign.display()))?;
+        if output.status.success() {
+            return Ok(());
+        }
+        let message = first_line(&output.stderr)
+            .or_else(|| first_line(&output.stdout))
+            .unwrap_or_else(|| format!("cosign exited with {}", output.status));
+        bail!("{message}");
+    }
+}
+
+fn verify_image_signature() -> Result<()> {
+    if cfg!(debug_assertions) && env::var_os("AURORA_SKIP_SIGNATURE").is_some() {
+        return Ok(());
+    }
+    SignatureCheck::from_env().run()
+}
+
+fn spawn_reboot() {
+    if let Some(program) = env::var_os("AURORA_REBOOT") {
+        let _ = Command::new(program).spawn();
+    } else {
+        let _ = Command::new("systemctl").arg("reboot").spawn();
+    }
+}
+
+/// Write the staged deployment into the bootloader before rebooting.
+///
+/// `ostree-finalize-staged.service` normally does this at shutdown, but it
+/// remounts `/boot` read-write and that fails when `/boot` is a bind mount
+/// from the root filesystem (the layout `bootc install to-disk` produced on
+/// this image). The shutdown unit then leaves the staged deployment
+/// unbootable and the machine comes back on the old image. Finalizing here,
+/// while `/boot` is writable, makes `Apply` actually switch deployments.
+fn finalize_staged() -> Result<()> {
+    let output = Command::new("ostree")
+        .args(["admin", "finalize-staged"])
+        .output()
+        .context("running ostree admin finalize-staged")?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let message = stderr.lines().last().unwrap_or("ostree failed");
+    bail!("{message}");
+}
+
+async fn caller_pid(connection: &Connection, sender: &str) -> fdo::Result<u32> {
+    let reply = connection
+        .call_method(
+            Some("org.freedesktop.DBus"),
+            "/org/freedesktop/DBus",
+            Some("org.freedesktop.DBus"),
+            "GetConnectionUnixProcessID",
+            &(sender,),
+        )
+        .await
+        .map_err(|err| fdo::Error::AccessDenied(format!("cannot resolve caller pid: {err}")))?;
+    reply
+        .body()
+        .deserialize()
+        .map_err(|err| fdo::Error::AccessDenied(format!("invalid pid reply: {err}")))
+}
+
+async fn caller_uid(connection: &Connection, header: &Header<'_>) -> fdo::Result<u32> {
+    let sender = header
+        .sender()
+        .ok_or_else(|| fdo::Error::AccessDenied("no caller identity".into()))?;
+    let reply = connection
+        .call_method(
+            Some("org.freedesktop.DBus"),
+            "/org/freedesktop/DBus",
+            Some("org.freedesktop.DBus"),
+            "GetConnectionUnixUser",
+            &(sender.as_str(),),
+        )
+        .await
+        .map_err(|err| fdo::Error::AccessDenied(format!("cannot resolve caller uid: {err}")))?;
+    reply
+        .body()
+        .deserialize()
+        .map_err(|err| fdo::Error::AccessDenied(format!("invalid uid reply: {err}")))
+}
+
+fn process_start_time(pid: u32) -> Result<u64> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat"))
+        .with_context(|| format!("reading /proc/{pid}/stat"))?;
+    let (_, rest) = stat
+        .rsplit_once(')')
+        .context("unexpected /proc stat format")?;
+    // Fields after the comm field: state is field 3, starttime field 22.
+    rest.split_whitespace()
+        .nth(19)
+        .and_then(|value| value.parse().ok())
+        .context("missing starttime field")
+}
+
+fn first_line(bytes: &[u8]) -> Option<String> {
+    String::from_utf8_lossy(bytes)
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(str::to_string)
+}
+
+/// Interpret `bootc upgrade --check`.
+///
+/// The image pins bootc 1.17.1. That version exits 0 for both outcomes and
+/// prints the verdict on stdout ("Update available for: …" or "No changes
+/// in: …"); older versions used exit 0 for available and 1 for up to date.
+/// Parse the text first and fall back to the exit code, so both contracts
+/// work. Exit 77 is `EXIT_UNAVAILABLE` (a feature-gated subcommand on this
+/// host) and must not be read as "up to date".
+fn check_verdict(output: &std::process::Output) -> Option<bool> {
+    let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+    text.push('\n');
+    text.push_str(&String::from_utf8_lossy(&output.stderr));
+    if text.contains("Update available for:") {
+        return Some(true);
+    }
+    if text.contains("No changes in:") {
+        return Some(false);
+    }
+    match output.status.code() {
+        Some(0) => Some(true),
+        Some(1) => Some(false),
+        _ => None,
+    }
+}
+
+fn load_status(path: &Path) -> Option<UpdateStatus> {
+    let text = fs::read_to_string(path).ok()?;
+    serde_json::from_str(&text).ok()
+}
+
+fn persist(path: &Path, status: &UpdateStatus) {
+    let Some(parent) = path.parent() else {
+        return;
+    };
+    if fs::create_dir_all(parent).is_err() {
+        return;
+    }
+    let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
+    let Ok(text) = serde_json::to_vec_pretty(status) else {
+        return;
+    };
+    let temporary = path.with_extension("json.tmp");
+    if fs::write(&temporary, text).is_ok() {
+        let _ = fs::set_permissions(&temporary, fs::Permissions::from_mode(0o600));
+        let _ = fs::rename(&temporary, path);
+    }
+}
+
+/// Wait until the service has no operation in flight (used by the CLI after
+/// starting a background download).
+pub async fn wait_for_completion(
+    connection: &Connection,
+    timeout: Duration,
+) -> Result<UpdateStatus> {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        let reply = connection
+            .call_method(
+                Some(SERVICE_NAME),
+                OBJECT_PATH,
+                Some(INTERFACE),
+                "GetStatus",
+                &(),
+            )
+            .await
+            .context("querying update status")?;
+        let json: String = reply.body().deserialize().context("decoding status")?;
+        let status: UpdateStatus = serde_json::from_str(&json).context("parsing status")?;
+        if status.phase != Phase::Downloading
+            && status.phase != Phase::Checking
+            && status.phase != Phase::Applying
+        {
+            return Ok(status);
+        }
+        if std::time::Instant::now() >= deadline {
+            bail!("timed out waiting for the update operation");
+        }
+        async_io::Timer::after(Duration::from_millis(200)).await;
+    }
+}
+
+#[zbus::interface(name = "org.aurora.Update1")]
+impl UpdateService {
+    /// Read-only snapshot as JSON.
+    fn get_status(&self) -> String {
+        self.inner.status_json()
+    }
+
+    /// Ask bootc whether a newer image is available. Read-only.
+    async fn check(&self) -> fdo::Result<String> {
+        self.inner.check().await?;
+        Ok(self.inner.status_json())
+    }
+
+    async fn download(
+        &self,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] connection: &Connection,
+    ) -> fdo::Result<String> {
+        self.inner
+            .authorize(connection, &header, "download")
+            .await?;
+        self.inner.start_download()?;
+        Ok(self.inner.status_json())
+    }
+
+    async fn stage(
+        &self,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] connection: &Connection,
+    ) -> fdo::Result<String> {
+        self.inner.authorize(connection, &header, "stage").await?;
+        let status = self.inner.status.lock().unwrap();
+        match status.phase {
+            Phase::Staged => Ok(status.json()),
+            Phase::Downloading => Err(fdo::Error::Failed("download is still running".to_string())),
+            _ => Err(fdo::Error::Failed(
+                "no downloaded update to stage".to_string(),
+            )),
+        }
+    }
+
+    async fn apply(
+        &self,
+        reboot: bool,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] connection: &Connection,
+    ) -> fdo::Result<String> {
+        self.inner.authorize(connection, &header, "apply").await?;
+        self.inner.apply(reboot)?;
+        Ok(self.inner.status_json())
+    }
+
+    /// Update Flatpak applications and runtimes in place. This is separate from
+    /// `Apply`, which reboots into a staged OS image; app updates never reboot.
+    async fn apply_apps(
+        &self,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] connection: &Connection,
+    ) -> fdo::Result<String> {
+        self.inner
+            .authorize(connection, &header, "apply-apps")
+            .await?;
+        self.inner.start_apps()?;
+        Ok(self.inner.status_json())
+    }
+
+    /// Start a transaction for one exact app ref. A user ref belongs to the
+    /// D-Bus caller, even when a different account owns the active seat.
+    async fn apply_app(
+        &self,
+        user_install: bool,
+        reference: &str,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] connection: &Connection,
+    ) -> fdo::Result<u64> {
+        let reference = aurora_apps::store::app_ref(reference)
+            .ok_or_else(|| fdo::Error::InvalidArgs("expected an application ref".into()))?;
+        self.inner
+            .authorize(connection, &header, "apply-app")
+            .await?;
+        let uid = caller_uid(connection, &header).await?;
+        self.inner.start_app(uid, user_install, reference)
+    }
+
+    /// `(running, percent or -1, error)`, scoped to the requesting account.
+    async fn get_app_update(
+        &self,
+        serial: u64,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] connection: &Connection,
+    ) -> fdo::Result<(bool, i16, String)> {
+        let uid = caller_uid(connection, &header).await?;
+        self.inner
+            .app_results
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|state| state.serial == serial && state.uid == uid)
+            .map(|state| (state.running, state.percent, state.error.clone()))
+            .ok_or_else(|| fdo::Error::Failed("application update is no longer available".into()))
+    }
+
+    async fn rollback(
+        &self,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] connection: &Connection,
+    ) -> fdo::Result<String> {
+        self.inner
+            .authorize(connection, &header, "rollback")
+            .await?;
+        self.inner.rollback()?;
+        Ok(self.inner.status_json())
+    }
+
+    async fn cancel(
+        &self,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] connection: &Connection,
+    ) -> fdo::Result<String> {
+        self.inner.authorize(connection, &header, "cancel").await?;
+        self.inner.cancel()?;
+        Ok(self.inner.status_json())
+    }
+
+    #[zbus(signal)]
+    async fn state_changed(signal_emitter: &SignalEmitter<'_>, status: &str) -> zbus::Result<()>;
+
+    #[zbus(signal)]
+    async fn progress(
+        signal_emitter: &SignalEmitter<'_>,
+        progress: f64,
+        message: &str,
+    ) -> zbus::Result<()>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn progress_lines_are_parsed() {
+        assert_eq!(parse_progress("Downloading 42%"), Some(0.42));
+        assert_eq!(parse_progress("Staging 100%"), Some(1.0));
+        assert_eq!(parse_progress("no percentage here"), None);
+        assert_eq!(parse_progress("999%"), None);
+    }
+
+    #[test]
+    fn status_round_trips_through_json() {
+        let status = UpdateStatus {
+            phase: Phase::Staged,
+            current: Some("v1".to_string()),
+            staged: Some("v2".to_string()),
+            update_available: true,
+            flatpak_updates: 2,
+            flatpak_message: "2 application updates".to_string(),
+            progress: 1.0,
+            message: "Update staged".to_string(),
+            last_checked: Some(42),
+        };
+        let json = status.json();
+        assert!(json.contains("\"phase\":\"staged\""));
+        let parsed: UpdateStatus = serde_json::from_str(&json).unwrap();
+        assert_eq!(parsed.phase, Phase::Staged);
+        assert_eq!(parsed.staged.as_deref(), Some("v2"));
+        assert_eq!(parsed.last_checked, Some(42));
+        assert_eq!(parsed.flatpak_updates, 2);
+    }
+
+    #[test]
+    fn older_status_json_defaults_the_flatpak_fields() {
+        let parsed: UpdateStatus = serde_json::from_str(r#"{"phase":"idle"}"#).unwrap();
+        assert_eq!(parsed.flatpak_updates, 0);
+        assert_eq!(parsed.flatpak_message, "");
+    }
+
+    #[test]
+    fn the_deployed_image_reference_is_read_from_bootc_status() {
+        let json = r#"{
+            "apiVersion": "v1",
+            "status": {
+                "booted": {
+                    "image": {
+                        "image": "localhost:5000/aurora:latest",
+                        "version": "v1"
+                    }
+                },
+                "staged": null
+            }
+        }"#;
+        assert_eq!(
+            image_ref_from_status(json).as_deref(),
+            Some("localhost:5000/aurora:latest")
+        );
+        // Other bootc versions name the field `reference`.
+        assert_eq!(
+            image_ref_from_status(
+                r#"{"status":{"booted":{"image":{"reference":"quay.io/example/os:1"}}}}"#
+            )
+            .as_deref(),
+            Some("quay.io/example/os:1")
+        );
+        assert_eq!(image_ref_from_status("{}"), None);
+    }
+
+    #[test]
+    fn the_booted_origin_is_named_by_the_deployment_checksum_and_serial() {
+        let json = r#"{
+            "status": {
+                "booted": {
+                    "ostree": {
+                        "checksum": "68790656aba65d8a717ce7520c2ad7",
+                        "stateroot": "default"
+                    }
+                }
+            }
+        }"#;
+        assert_eq!(
+            booted_origin_path(json),
+            Some(PathBuf::from(
+                "/ostree/deploy/default/deploy/68790656aba65d8a717ce7520c2ad7.0.origin"
+            ))
+        );
+        // A switch that deploys the same commit again bumps the serial; the
+        // origin file follows it.
+        let serial_one = r#"{
+            "status": {
+                "booted": {
+                    "ostree": {
+                        "checksum": "881d78f8ff2fb8270f504f476bbc99a6c259f894821f93c076e4b004103f1b85",
+                        "stateroot": "default",
+                        "deploySerial": 1
+                    }
+                }
+            }
+        }"#;
+        assert_eq!(
+            booted_origin_path(serial_one),
+            Some(PathBuf::from(
+                "/ostree/deploy/default/deploy/881d78f8ff2fb8270f504f476bbc99a6c259f894821f93c076e4b004103f1b85.1.origin"
+            ))
+        );
+        assert_eq!(booted_origin_path("{}"), None);
+    }
+
+    /// The origin is authoritative: a synthetic `bootc status` reference must
+    /// not replace the registry the system actually upgrades from.
+    #[test]
+    fn the_origin_container_image_reference_wins() {
+        let origin = "[origin]\nref=10.0.2.2:5000/aurora:latest\ncontainer-image-reference=ostree-unverified-registry:10.0.2.2:5000/aurora:latest\n";
+        assert_eq!(
+            image_ref_from_origin(origin).as_deref(),
+            Some("10.0.2.2:5000/aurora:latest")
+        );
+        assert_eq!(
+            image_ref_from_origin(
+                "[origin]\ncontainer-image-reference=unverified-registry:10.0.2.2:5000/aurora:latest\n"
+            )
+            .as_deref(),
+            Some("10.0.2.2:5000/aurora:latest")
+        );
+        assert_eq!(
+            image_ref_from_origin(
+                "[origin]\ncontainer-image-reference=registry:quay.io/example/os:1\n"
+            )
+            .as_deref(),
+            Some("quay.io/example/os:1")
+        );
+        assert_eq!(image_ref_from_origin("[origin]\nref=foo\n"), None);
+    }
+
+    #[test]
+    fn the_synthetic_status_reference_is_rejected() {
+        let machine_id = "0123456789abcdef0123456789abcdef";
+        let synthetic = format!(
+            r#"{{"status":{{"booted":{{"image":{{"image":"ghcr.io/{machine_id}/aurora:latest"}}}}}}}}"#
+        );
+        assert_eq!(image_ref_from_status_for(&synthetic, machine_id), None);
+        assert!(image_ref_from_status_for(&synthetic, "other-host").is_some());
+
+        let real =
+            r#"{"status":{"booted":{"image":{"image":"ghcr.io/whitecostume/aurora:latest"}}}}"#;
+        assert_eq!(
+            image_ref_from_status_for(real, machine_id).as_deref(),
+            Some("ghcr.io/whitecostume/aurora:latest")
+        );
+    }
+
+    #[test]
+    fn an_empty_machine_id_does_not_hide_every_reference() {
+        assert!(!is_synthetic_reference_for("ghcr.io/x/aurora:latest", ""));
+        assert!(!is_synthetic_reference_for(
+            "ghcr.io/x/aurora:latest",
+            "   "
+        ));
+    }
+
+    #[test]
+    fn the_applying_phase_serializes_lowercase() {
+        let status = UpdateStatus {
+            phase: Phase::Applying,
+            message: "Updating applications".to_string(),
+            ..UpdateStatus::default()
+        };
+        assert!(status.json().contains("\"phase\":\"applying\""));
+    }
+
+    #[test]
+    fn installs_are_updated_with_the_matching_installation_flag() {
+        if effective_uid() == 0 {
+            // As root the user path is wrapped in runuser; that shape is
+            // covered by the integration test.
+            return;
+        }
+        let service = UpdateService::new(BusKind::Session);
+        let user = SessionUser {
+            name: "aurora".to_string(),
+            uid: 1000,
+            home: PathBuf::from("/home/aurora"),
+        };
+        let (program, args) = service
+            .inner
+            .flatpak_invocation(&["update", "-y", "--noninteractive"], true, Some(&user))
+            .unwrap();
+        assert_eq!(program, flatpak_command());
+        let args: Vec<String> = args
+            .into_iter()
+            .map(|argument| argument.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(args.first().map(String::as_str), Some("--user"));
+        assert!(args.iter().any(|argument| argument == "update"));
+
+        let (_, system_args) = service
+            .inner
+            .flatpak_invocation(&["update", "-y"], false, None)
+            .unwrap();
+        assert_eq!(
+            system_args
+                .first()
+                .map(|argument| argument.to_string_lossy().into_owned())
+                .as_deref(),
+            Some("--system")
+        );
+    }
+
+    /// A verification without the pinned key must fail rather than trust
+    /// the image, and the error must name the missing file.
+    #[test]
+    fn a_missing_key_is_a_configuration_error() {
+        let check = SignatureCheck {
+            image: "example.invalid/aurora:test".to_string(),
+            key: PathBuf::from("/nonexistent/aurora-cosign.pub"),
+            cosign: PathBuf::from("/bin/true"),
+            insecure: false,
+        };
+        let error = check.run().unwrap_err().to_string();
+        assert!(error.contains("no signature key"), "{error}");
+    }
+
+    /// A failing cosign must surface its own message, not a generic status.
+    #[test]
+    fn a_rejected_signature_reports_cosign_output() {
+        let directory = std::env::temp_dir().join(format!("aurora-cosign-{}", std::process::id()));
+        fs::create_dir_all(&directory).unwrap();
+        let key = directory.join("cosign.pub");
+        fs::write(&key, "not a real key").unwrap();
+        let script = directory.join("cosign");
+        fs::write(
+            &script,
+            "#!/bin/sh\necho 'no matching signatures' >&2\nexit 1\n",
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        let check = SignatureCheck {
+            image: "example.invalid/aurora:test".to_string(),
+            key: key.clone(),
+            cosign: script.clone(),
+            insecure: false,
+        };
+        let error = check.run().unwrap_err().to_string();
+        assert!(error.contains("no matching signatures"), "{error}");
+        let _ = fs::remove_dir_all(&directory);
+    }
+
+    /// The success path is exactly "cosign exit 0".
+    #[test]
+    fn an_accepted_signature_is_ok() {
+        let directory =
+            std::env::temp_dir().join(format!("aurora-cosign-ok-{}", std::process::id()));
+        fs::create_dir_all(&directory).unwrap();
+        let key = directory.join("cosign.pub");
+        fs::write(&key, "not a real key").unwrap();
+        let script = directory.join("cosign");
+        fs::write(&script, "#!/bin/sh\necho 'Verified OK'\nexit 0\n").unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        let check = SignatureCheck {
+            image: "example.invalid/aurora:test".to_string(),
+            key,
+            cosign: script,
+            insecure: false,
+        };
+        assert!(check.run().is_ok());
+        let _ = fs::remove_dir_all(&directory);
+    }
+
+    /// A local test registry is reached over HTTP, so cosign needs its
+    /// explicit insecure flags; a normal release must not send them.
+    #[test]
+    fn insecure_registries_pass_the_cosign_flags() {
+        let directory =
+            std::env::temp_dir().join(format!("aurora-cosign-insecure-{}", std::process::id()));
+        fs::create_dir_all(&directory).unwrap();
+        let key = directory.join("cosign.pub");
+        fs::write(&key, "not a real key").unwrap();
+        let script = directory.join("cosign");
+        let record = directory.join("args");
+        fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > {}\nexit 0\n",
+                record.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let mut check = SignatureCheck {
+            image: "example.invalid/aurora:test".to_string(),
+            key: key.clone(),
+            cosign: script.clone(),
+            insecure: true,
+        };
+        check.run().unwrap();
+        let args = fs::read_to_string(&record).unwrap();
+        assert!(args.contains("--allow-http-registry"), "{args}");
+        assert!(args.contains("--allow-insecure-registry"), "{args}");
+        assert!(args.contains("example.invalid/aurora:test"), "{args}");
+
+        let secure_record = directory.join("secure-args");
+        fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > {}\nexit 0\n",
+                secure_record.display()
+            ),
+        )
+        .unwrap();
+        check.insecure = false;
+        check.run().unwrap();
+        let args = fs::read_to_string(&secure_record).unwrap();
+        assert!(!args.contains("--allow-http-registry"), "{args}");
+        assert!(!args.contains("--allow-insecure-registry"), "{args}");
+
+        let _ = fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn missing_fields_load_with_defaults() {
+        let parsed: UpdateStatus = serde_json::from_str("{\"phase\":\"failed\"}").unwrap();
+        assert_eq!(parsed.phase, Phase::Failed);
+        assert_eq!(parsed.progress, 0.0);
+        assert!(parsed.current.is_none());
+    }
+
+    #[test]
+    fn the_bootc_check_contract_is_pinned_to_the_image_version() {
+        use std::os::unix::process::ExitStatusExt;
+
+        let output = |code: i32, stdout: &str, stderr: &str| std::process::Output {
+            status: std::process::ExitStatus::from_raw(code << 8),
+            stdout: stdout.as_bytes().to_vec(),
+            stderr: stderr.as_bytes().to_vec(),
+        };
+        // bootc 1.17.1 (the pinned image version) exits 0 for both outcomes.
+        assert_eq!(
+            check_verdict(&output(0, "Update available for: ghcr.io/x\n", "")),
+            Some(true)
+        );
+        assert_eq!(
+            check_verdict(&output(0, "No changes in: ghcr.io/x\n", "")),
+            Some(false)
+        );
+        // Older bootc: the exit code alone carries the verdict.
+        assert_eq!(check_verdict(&output(0, "", "")), Some(true));
+        assert_eq!(check_verdict(&output(1, "", "")), Some(false));
+        // 77 is EXIT_UNAVAILABLE (feature-gated subcommand), and a usage
+        // error is a failure — neither may be read as "up to date".
+        assert_eq!(check_verdict(&output(77, "", "")), None);
+        assert_eq!(check_verdict(&output(2, "", "usage error")), None);
+    }
+}

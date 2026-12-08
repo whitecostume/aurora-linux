@@ -1,0 +1,23 @@
+[Unit]
+Description=Aurora PolicyKit authentication agent
+Documentation=file:///usr/share/doc/aurora/README.md
+# Pulled in when the session brings up aurora-session.target. The launcher
+# imports WAYLAND_DISPLAY and XDG_RUNTIME_DIR into the user manager first, and
+# the agent only opens a window when polkit actually asks for a password.
+PartOf=aurora-session.target
+After=aurora-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/aurora-polkit-agent
+Restart=on-failure
+RestartSec=2
+# polkit-agent-helper-1 is setuid root. The agent must not set
+# NoNewPrivileges, or that helper cannot elevate to authenticate the password.
+NoNewPrivileges=no
+# A dialog needs very little; a runaway agent must not hurt the session.
+MemoryMax=256M
+TasksMax=64
+
+[Install]
+WantedBy=aurora-session.target

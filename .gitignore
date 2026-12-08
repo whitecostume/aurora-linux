@@ -1,0 +1,16 @@
+/target
+/out
+*.log
+*.pid
+*.png
+!resources/**/*.png
+!tests/golden/*.png
+/image/aurora/
+/image/aurora-trust/
+/image/aurora-flatpak-fonts/
+/image/flatpak-repo/
+# The design delivery, checked out next to the source in CI.
+/.design/
+
+# Captures from the implemented desktop for the project documentation.
+!docs/screenshots/*.png

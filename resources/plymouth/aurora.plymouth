@@ -1,0 +1,35 @@
+[Plymouth Theme]
+Name=Aurora
+Description=Aurora boot and shutdown splash
+ModuleName=two-step
+
+[two-step]
+ImageDir=/usr/share/plymouth/themes/aurora
+ScaleBackgroundImage=true
+BackgroundStartColor=0x0B0D13
+BackgroundEndColor=0x0B0D13
+# boot.html .boot-brand: 160x136 raster, centered on both axes.
+WatermarkHorizontalAlignment=0.5
+WatermarkVerticalAlignment=0.5
+# boot.html .boot-progress: 120x3, 64% of the available height.
+ProgressBarBackgroundColor=0x334155
+ProgressBarForegroundColor=0x7FF0BE
+ProgressBarHorizontalAlignment=0.5
+ProgressBarVerticalAlignment=0.64
+ProgressBarHeight=3
+ProgressBarWidth=120
+
+[boot-up]
+UseProgressBar=true
+UseEndAnimation=false
+SuppressMessages=true
+
+[shutdown]
+UseAnimation=false
+UseEndAnimation=false
+SuppressMessages=true
+
+[reboot]
+UseAnimation=false
+UseEndAnimation=false
+SuppressMessages=true

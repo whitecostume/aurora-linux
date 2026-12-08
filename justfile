@@ -1,0 +1,625 @@
+set shell := ["bash", "-lc"]
+
+default: check
+
+# Install the Linux toolchain and development packages (Ubuntu 24.04).
+setup:
+    ./scripts/setup-dev.sh
+
+# Fail if tracked text files use CRLF. Windows editors can rewrite scripts
+# after checkout; a CRLF shebang makes the installed session fail with
+# 203/EXEC. Run scripts/normalize-line-endings.sh to fix.
+line-endings:
+    ./scripts/test-line-endings.sh
+
+# Format, lint and test the whole workspace.
+check: line-endings
+    cargo fmt --all -- --check
+    cargo clippy --workspace --all-targets -- -D warnings
+    cargo test --workspace
+
+fmt:
+    cargo fmt --all
+
+# Run the nested compositor under WSLg/X11/Wayland with a demo terminal.
+run:
+    cargo run -p aurora-comp -- --spawn-demo
+
+# Full interactive desktop in a nested WSLg window: compositor + shell panel
+# + launcher + demo terminal.
+demo-session:
+    ./scripts/demo-session.sh
+
+# Render a compositor frame to out/frame.png and exit.
+shot:
+    mkdir -p out
+    cargo run -p aurora-comp -- --spawn-demo --screenshot out/frame.png --screenshot-frame 20 --exit-after-frames 40
+
+# Render an offscreen frame without any display server (CI path).
+headless:
+    mkdir -p out
+    cargo run -p aurora-comp -- --backend headless --spawn-demo --screenshot out/frame-headless.png --screenshot-frame 20 --exit-after-frames 40
+
+# Run directly on the KMS output (real hardware / VM with a seat).
+run-drm:
+    cargo run -p aurora-comp -- --backend drm --spawn-demo
+
+# Start/reuse the reproducible QEMU KMS desktop: Ubuntu cloud image,
+# virtio-gpu, guest systemd session, window on the host.
+vm-drm:
+    ./scripts/vm/qemu-drm-demo.sh start
+
+# Capture the guest KMS desktop to out/vm/drm-shot.png.
+vm-drm-shot:
+    ./scripts/vm/qemu-drm-demo.sh screenshot
+
+# Stop the QEMU KMS guest.
+vm-drm-stop:
+    ./scripts/vm/qemu-drm-demo.sh stop
+
+# Journal from the guest Aurora DRM session.
+vm-drm-logs:
+    ./scripts/vm/qemu-drm-demo.sh logs
+
+# Guest keyboard/pointer end-to-end check through QEMU's emulated input.
+vm-drm-input:
+    ./scripts/vm/test-vm-input.sh
+
+# WSL/CI: the DRM backend must fail with a clear message, not a panic.
+drm:
+    ./scripts/test-drm-missing.sh
+
+# Real hardware or VM: initialise the connector and capture a desktop frame.
+drm-host:
+    ./scripts/check-drm-host.sh
+
+# Deterministic server-side-decoration integration test.
+ssd:
+    ./scripts/test-ssd.sh
+
+# Client-side-decoration rounding test.
+csd:
+    ./scripts/test-csd.sh
+
+# Interactive edge-resize test.
+resize:
+    ./scripts/test-resize.sh
+
+# Titlebar double-click maximize test.
+double-click:
+    ./scripts/test-double-click.sh
+
+# Titlebar fidelity at 1440×900: geometry, icon, glyphs, hover, focus.
+titlebar:
+    ./scripts/test-titlebar.sh
+
+# Software cursor test.
+cursor:
+    ./scripts/test-cursor.sh
+
+# Resize-edge cursor shape test.
+cursor-resize:
+    ./scripts/test-cursor-resize.sh
+
+# Notification toast end-to-end test.
+notify:
+    ./scripts/test-notify.sh
+
+# Toast stack: 336 px cards, 4.2 s lifetime, three at most, hover pause.
+toast-stack:
+    ./scripts/test-toast-stack.sh
+
+# Volume/brightness OSD and the quick-settings pane.
+osd:
+    ./scripts/test-osd.sh
+
+# Quick-settings sliders: real levels, a drag, and a media key.
+quick-settings:
+    ./scripts/test-quick-settings.sh
+
+# The ribbon's calendar flyout: month grid, event dots, and the selected
+# day's events from the shared settings file.
+calendar:
+    ./scripts/test-calendar.sh
+
+# The clipboard history popover: rows, kinds, the empty state, and the
+# history file's 0600 mode (the store's rules are unit tested).
+clipboard:
+    ./scripts/test-clipboard.sh
+
+# File manager MVP: listing, keyboard navigation, detail panel.
+files:
+    ./scripts/test-files.sh
+
+files-collections:
+    bash ./scripts/test-files-collections.sh
+
+# File manager operations (P2): sorting, columns, grid, multi-select.
+files-ops:
+    ./scripts/test-files-ops.sh
+
+# External drag-and-drop into Files: folder/current-directory highlight and copy.
+files-drop:
+    ./scripts/test-files-drop.sh
+
+# Network (N13): the NetworkManager client against a fake daemon on a private
+# bus — status, scan, join, forget, radio switch.
+network:
+    ./scripts/test-network.sh
+
+# Network settings page: devices, radio switch, scan list, join and forget,
+# rendered against the same fake daemon.
+settings-network:
+    ./scripts/test-settings-network.sh
+
+# Bluetooth (N14): the BlueZ client against a fake daemon on a private bus —
+# adapter power, discovery, agent pairing, connect failure, disconnect, forget.
+bluetooth:
+    ./scripts/test-bluetooth.sh
+
+# Bluetooth settings page: adapter switch, scan and devices, rendered against
+# the same fake daemon.
+settings-bluetooth:
+    ./scripts/test-settings-bluetooth.sh
+
+# Pointer speed/acceleration (N15): the control request's clamping, the live
+# settings-file reload, and the rendered slider.
+pointer-settings:
+    ./scripts/test-pointer-settings.sh
+
+# Power policy (N16): fabricated idle time must blank the screen (a black
+# frame), an inhibitor must block the suspend but not the blank.
+power-settings:
+    ./scripts/test-power-settings.sh
+
+# Default applications: the type list, an expanded candidate row, and the
+# mimeapps.list write that follows a pick.
+defaults:
+    ./scripts/test-defaults.sh
+
+# Store (P4): the catalogue renders and filters, install/remove run the exact
+# Flatpak commands against a fake flatpak, and an offline fetch falls back to
+# the cache.
+store:
+    ./scripts/test-store.sh
+
+# PolicyKit authentication agent: renders the password dialog headlessly. The
+# helper conversation and identity parsing are unit tested; polkit
+# registration needs a running image.
+polkit-agent:
+    ./scripts/test-polkit-agent.sh
+
+# Vulkan feasibility (P5): the probe's FFI answer cross-checked against
+# vulkaninfo. `aurora-comp --renderer-check` prints the verdict for any host.
+renderer-check:
+    ./scripts/test-renderer-check.sh
+
+# Session restore: saved layout is applied when the same app-id maps again.
+session:
+    ./scripts/test-session.sh
+
+# XWayland: an X11 client (xeyes) is composited by the compositor.
+xwayland:
+    ./scripts/test-xwayland.sh
+
+# X11 override-redirect popups: position, stacking and input.
+x11-popups:
+    ./scripts/test-x11-popups.sh
+    ./scripts/test-x11-popups.sh --dialog
+
+# Native Wayland browser menus and CSD window controls.
+xdg-popups:
+    bash ./scripts/test-xdg-popups.sh
+
+# Settings Network/Sound tabs read real sysfs data.
+settings-system:
+    ./scripts/test-settings-system.sh
+
+# Settings Display tab: arrangement map + per-output rows.
+settings-display:
+    ./scripts/test-settings-display.sh
+
+# Runtime display configuration through the control socket.
+display-config:
+    ./scripts/test-display-config.sh
+
+# Output attach/detach at runtime (the DRM hotplug path).
+hotplug:
+    ./scripts/test-hotplug.sh
+
+# Settings Updates tab against a real org.aurora.Update1.
+settings-updates:
+    ./scripts/test-settings-updates.sh
+
+# Image layout: run the bootc install script against a temporary root.
+image-layout:
+    ./scripts/test-image.sh
+
+# The committed packaging images (icons + wallpapers), the theme tree the
+# installer builds from them, and whether any wallpaper carries a seam. When
+# the design repository is present it also compares the copy against its source.
+design-assets:
+    ./scripts/test-design-assets.sh
+
+# Maximise and snap fill the work area, leaving the ribbon and Dock visible.
+maximize-work-area:
+    ./scripts/test-maximize-work-area.sh
+
+# First-run wizard steps, plan application and installer handoff.
+firstrun:
+    ./scripts/test-firstrun.sh
+
+# Live installer: disk filtering, account form, delegated bootc command.
+installer:
+    ./scripts/test-installer.sh
+
+# Fullscreen toplevel: no titlebar, covers the whole output.
+fullscreen:
+    ./scripts/test-fullscreen.sh
+
+# Fullscreen hides the ribbon and Dock, shows the control capsule, and restores
+# both on exit.
+fullscreen-chrome:
+    ./scripts/test-fullscreen-chrome.sh
+
+# Shared text input (N5): caret, masked typing, clipboard editing.
+text-input:
+    ./scripts/test-text-input.sh
+
+# Boot splash (N4): 1440×900 scene, early boot configuration and VT handoff.
+boot-splash:
+    ./scripts/test-boot-splash.sh
+
+# Frame-time, CPU and RSS gate for the headless compositor (llvmpipe).
+perf:
+    ./scripts/test-perf.sh
+
+# Idle frame skipping: an idle desktop draws nothing, a mapped panel draws.
+frame-skip:
+    ./scripts/test-frame-skip.sh
+
+# Trusted-binary signatures: signing, verification and the compositor gate.
+trust-signature:
+    ./scripts/test-trust-signature.sh
+
+# Audit hash chain: a clean log verifies, an edited entry breaks the chain.
+audit-chain:
+    ./scripts/test-audit-chain.sh
+
+# Trusted IME sandbox: no app scope, engines pinned to the signed image.
+ime-sandbox:
+    ./scripts/test-ime-sandbox.sh
+
+# Build, sign, verify and publish the image; flags pass through, e.g.
+# `just release --push --iso`. See docs/release.md.
+release *ARGS:
+    ./scripts/release.sh {{ARGS}}
+
+# Package the release keys for off-machine storage (the zip is not encrypted).
+key-backup:
+    ./scripts/make-release-key-backup.sh
+
+# Build a bootable installation ISO (root; podman + bootc-image-builder).
+iso:
+    ./scripts/build-iso.sh
+
+# Build the true Aurora live installer ISO (root; custom live root).
+live-iso:
+    ./scripts/build-live-iso.sh
+
+# Build the bootc image (needs podman/buildah).
+image *ARGS:
+    ./scripts/build-image.sh {{ARGS}}
+
+# Remove build artifacts; keeps out/iso (add --iso to remove it).
+clean-build:
+    ./scripts/clean-build.sh
+
+# Multi-output layout and per-output scale.
+multi-output:
+    ./scripts/test-multi-output.sh
+
+multi-output-interaction:
+    dbus-run-session -- bash ./scripts/test-multi-output-interaction.sh
+
+# xdg-desktop-portal Notification + Screenshot backend test.
+portal:
+    ./scripts/test-portal.sh
+
+# Native file picker test.
+picker:
+    ./scripts/test-picker.sh
+
+# RemoteDesktop portal: sessions, injected input, portal-only gate, consent.
+remote-desktop:
+    ./scripts/test-remote-desktop.sh
+
+# Clipboard portal: RemoteDesktop session + data-control selection bridge.
+clipboard-portal:
+    ./scripts/test-clipboard-portal.sh
+
+# ScreenCast portal: screencopy -> PipeWire node -> frontend remote fd.
+screencast:
+    ./scripts/test-screencast.sh
+
+# FileChooser portal end-to-end test.
+portal-file:
+    ./scripts/test-portal-file.sh
+
+# FUSE document portal: original-fd reads, far offsets, write-through.
+portal-fuse:
+    ./scripts/test-portal-fuse.sh
+
+# SaveFile: picker destination, host file created, sandbox writes through.
+save-file:
+    ./scripts/test-save-file.sh
+
+# Per-document RevokeDocument and auto-close when the sandbox exits.
+doc-lifecycle:
+    ./scripts/test-doc-lifecycle.sh
+
+# Everything touching document portals / FileChooser / SaveFile / lifecycle.
+doc-portal: portal-file portal-fuse save-file doc-lifecycle
+
+# .desktop discovery + launch-in-sandbox test.
+desktop-app:
+    ./scripts/test-desktop-app.sh
+
+# Compare the deterministic SSD scene with the golden baseline.
+golden:
+    ./scripts/test-golden.sh
+
+# Window frame opacity: opaque titlebar and sharp checkerboard outside it.
+mica:
+    ./scripts/test-mica.sh
+
+# Acrylic: the shell panel blurs the checkerboard behind it.
+acrylic:
+    ./scripts/test-acrylic.sh
+
+# Three-finger workspace swipe (1:1 follow + threshold commit).
+touch-swipe:
+    ./scripts/test-touch-swipe.sh
+
+# Touchpad gestures: pinch/hold forwarding and a three-finger workspace swipe.
+touchpad-gestures:
+    ./scripts/test-touchpad-gestures.sh
+
+# End-to-end synthetic pointer/click test.
+pointer:
+    ./scripts/test-pointer.sh
+
+# Snap-layout drag test.
+snap:
+    ./scripts/test-snap.sh
+
+# Layer-shell panel test.
+shell:
+    ./scripts/test-shell.sh
+
+# Smart centre drawer: three panes, the veil, and the saved notification history.
+smart-centre:
+    ./scripts/test-smart-centre.sh
+
+quick-switches:
+    bash ./scripts/test-quick-switches.sh
+
+# Launcher overlay test.
+launcher:
+    ./scripts/test-launcher.sh
+
+# Application grid (N6): fullscreen tiles, icons, AppImage entries and search.
+app-grid:
+    ./scripts/test-app-grid.sh
+
+font-installer:
+    bash scripts/test-font-installer.sh
+
+# Default handlers, Open With, and the sandboxed launch command (N9).
+open-with:
+    ./scripts/test-open-with.sh
+
+# AppImage installer (N11): extract metadata, install, list and remove.
+appimage:
+    ./scripts/test-appimage.sh
+
+appimage-ui:
+    bash ./scripts/test-appimage-ui.sh
+
+desktop-interaction:
+    dbus-run-session -- bash ./scripts/test-desktop-interaction.sh
+
+# Native text editor (N8): window, gutter, save round trip, text/plain default.
+editor:
+    ./scripts/test-editor.sh
+
+# Flatpak installer (N10): .flatpakref/.flatpak summary, permissions, progress.
+flatpak-installer:
+    ./scripts/test-flatpak-installer.sh
+
+# Flatpak font extension (D8): build the extension and its first-boot install.
+flatpak-fonts:
+    ./scripts/test-flatpak-fonts.sh
+
+# Build Auroras Flatpak font extension from the host font packages.
+flatpak-fonts-build:
+    ./scripts/build-font-extension.sh
+
+# Local Flatpak repository (N7): --check the plan, or build it (needs network).
+flatpak-local:
+    ./scripts/test-flatpak-local.sh
+
+# Build the local Flatpak repository with Chromium and the default apps.
+flatpak-repo:
+    ./scripts/build-local-flatpak-repo.sh
+
+# Workspace switching test.
+workspace:
+    ./scripts/test-workspace.sh
+
+# Launcher keyboard focus/Escape test.
+launcher-keyboard:
+    ./scripts/test-launcher-keyboard.sh
+
+# Launcher search + Enter launch test.
+launcher-search:
+    ./scripts/test-launcher-search.sh
+
+# Global search across applications, settings and files.
+launcher-global:
+    ./scripts/test-launcher-global.sh
+
+# AI service protocol: socket, approval nonce, audit chain.
+ai-protocol:
+    ./scripts/test-ai-protocol.sh
+
+# AI tab + 520 px permission modal on the headless compositor.
+ai-ui:
+    ./scripts/test-ai-ui.sh
+
+# Minimize via the SSD button.
+minimize:
+    ./scripts/test-minimize.sh
+
+# Minimize then restore from the taskbar.
+restore:
+    ./scripts/test-restore.sh
+
+# Window switcher overlay.
+switcher:
+    ./scripts/test-switcher.sh
+
+# Settings app smoke test.
+settings:
+    ./scripts/test-settings.sh
+
+# Live theme/accent/reduce-motion reload test.
+settings-live:
+    ./scripts/test-settings-live.sh
+
+# Settings language page: Chinese render, switch to English, persist.
+i18n:
+    ./scripts/test-i18n.sh
+
+# File manager captures in the five acceptance languages plus en-XA: sidebar
+# groups and places, toolbar, column headers and status line.
+files-i18n:
+    ./scripts/test-files-i18n.sh
+
+# Editor chrome (titlebar, tabs, rail, status bar) in all nine languages plus
+# en-XA; a capture identical to English fails the run.
+editor-i18n:
+    ./scripts/test-editor-i18n.sh
+
+# Terminal window title and Store chrome in the nine languages.
+term-store-i18n:
+    ./scripts/test-term-store-i18n.sh
+
+# Every Settings page body in five languages, plus the language page's
+# dark/light, selected/hover/focus, 800x600 and en-XA states.
+settings-i18n:
+    ./scripts/test-settings-i18n.sh
+
+# Cross-window/application drag and drop: Files source, Editor/Terminal targets,
+# Escape cancel, and the in-window drag regression guard.
+dnd:
+    ./scripts/test-dnd.sh
+
+# MPRIS media card: empty/playing/paused, transport buttons, lock card.
+mpris:
+    ./scripts/test-mpris.sh
+
+# Session lock: ext-session-lock-v1 UI, no content leak, PAM unlock.
+lock:
+    ./scripts/test-lock.sh
+
+# Ribbon avatar menu and power confirmations at the Studio reference size.
+session-menu:
+    bash ./scripts/test-session-menu.sh
+
+app-crash:
+    dbus-run-session -- bash ./scripts/test-app-crash.sh
+
+developer-launch:
+    dbus-run-session -- bash ./scripts/test-developer-launch.sh
+
+# Settings Permissions tab with real app spaces and audit data.
+settings-permissions:
+    ./scripts/test-settings-permissions.sh
+
+# Clicking a network switch persists the policy and audits the change.
+settings-policy:
+    ./scripts/test-settings-policy.sh
+
+# Trusted input method: text-input-v3, IME keyboard grab, popup, trust gate.
+ime:
+    ./scripts/test-ime.sh
+
+# Trusted-only screencopy/data-control: real capture/clipboard probes plus an
+# untrusted client that must be denied.
+capability-gate:
+    ./scripts/test-capability-gate.sh
+
+# Ed25519-signed policy manifests, tier downgrade and signed-launch audit.
+policy-signature:
+    ./scripts/test-policy-signature.sh
+
+# Flatpak launch path: network policy, cgroup scope and app-space audit.
+flatpak:
+    ./scripts/test-flatpak.sh
+
+# Outbound application consent scene and live forwarding checks.
+network-consent:
+    bash ./scripts/test-network-consent.sh
+
+# org.aurora.Update1: denied without polkit, then check/download/apply/rollback.
+update:
+    ./scripts/test-update.sh
+
+# Real fcitx5 pinyin integration (skipped when fcitx5 is not installed).
+ime-fcitx:
+    ./scripts/test-ime-fcitx.sh
+
+# Terminal emulator smoke test (real PTY + shell prompt).
+term:
+    ./scripts/test-term.sh
+
+# Terminal keyboard-input test (synthetic keystrokes through the compositor).
+term-input:
+    ./scripts/test-term-input.sh
+
+# Scaled-window overview (Exposé) test.
+overview:
+    ./scripts/test-overview.sh
+
+# App-space sandbox + policy + audit test.
+sandbox:
+    ./scripts/test-sandbox.sh
+
+# GUI client running inside the sandbox through the bound Wayland socket.
+sandbox-gui:
+    ./scripts/test-sandbox-gui.sh
+
+# Only the signed shell may create layer-shell surfaces.
+layer-trust:
+    ./scripts/test-layer-trust.sh
+
+# Fast day-to-day gate: fmt/clippy/unit tests + one scene per pillar.
+# Use `just <feature>` or `just doc-portal` for the area being developed.
+verify: check smoke
+
+# High-value smoke scenes: animation/typography, terminal input, shell,
+# sandbox, trusted capabilities, document portal, input method.
+smoke: golden mica acrylic drm term-input dnd mpris files-drop shell sandbox layer-trust portal-fuse remote-desktop clipboard-portal screencast ime capability-gate policy-signature flatpak update touch-swipe touchpad-gestures lock osd session xwayland x11-popups xdg-popups settings-system settings-display multi-output display-config hotplug settings-updates image-layout firstrun installer fullscreen text-input boot-splash app-grid open-with appimage appimage-ui editor flatpak-installer flatpak-fonts flatpak-local perf frame-skip trust-signature audit-chain ime-sandbox
+
+# Full regression before a release. `golden` already runs the SSD scene, and
+# the portal/picker/notify/terminal smoke scenes are covered by the focused
+# tests above, so those duplicates are intentionally not listed.
+verify-all: check golden mica drm csd resize double-click titlebar cursor cursor-resize portal portal-file portal-fuse remote-desktop clipboard-portal screencast save-file doc-lifecycle desktop-app pointer snap shell launcher app-grid open-with appimage appimage-ui editor flatpak-installer flatpak-fonts flatpak-local workspace launcher-keyboard launcher-search launcher-global ai-protocol ai-ui minimize restore switcher settings settings-live settings-permissions settings-policy lock osd files files-collections files-ops files-drop network settings-network session xwayland x11-popups xdg-popups settings-system settings-display multi-output multi-output-interaction display-config hotplug settings-updates image-layout firstrun installer fullscreen text-input boot-splash ime ime-fcitx capability-gate policy-signature flatpak update term-input dnd mpris quick-switches overview calendar clipboard sandbox sandbox-gui layer-trust touch-swipe touchpad-gestures perf frame-skip trust-signature audit-chain ime-sandbox polkit-agent
+
+# Render typography specimens at 1x/1.5x/2x.
+type:
+    mkdir -p out
+    cargo run -p aurora-text --bin type-specimen -- --out-dir out
+
+demo: shot type

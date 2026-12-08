@@ -1,0 +1,40 @@
+[Unit]
+Description=Aurora installation medium (live installer session)
+Documentation=file:///usr/share/doc/aurora/README.md
+# Installed onto the medium by the live-image build; it makes the boot
+# read-only squashfs session run the installer instead of the desktop.
+Requires=systemd-udevd.service
+After=systemd-udevd.service seatd.service plymouth-quit.service
+# The desktop is a template instance on an installed system; the live medium
+# never enables one. The session template also conflicts with this unit, so
+# starting either stops the other.
+Conflicts=aurora-session.service aurora-session@.service getty@tty1.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/aurora-comp --backend drm --spawn-installer
+# The installer must be able to run `bootc install to-disk`, which writes raw
+# block devices. This unit is the only place Aurora runs the compositor as
+# root; the live image has no user account and no persistent state.
+User=root
+# root has a passwd entry, so the aurora PAM service registers a logind
+# session for the compositor and libseat can take the DRM seat. Without it the
+# live medium has no session and the compositor cannot open the connector.
+PAMName=aurora
+TTYPath=/dev/tty1
+StandardInput=tty
+StandardOutput=journal
+StandardError=journal
+# A private runtime directory is where the Wayland socket, the shell socket
+# and the installer's transient password file live.
+RuntimeDirectory=aurora-installer
+RuntimeDirectoryMode=0700
+Environment=XDG_RUNTIME_DIR=/run/aurora-installer
+Environment=XDG_SESSION_TYPE=wayland
+Environment=XDG_CURRENT_DESKTOP=Aurora
+Environment=XDG_SESSION_DESKTOP=aurora-live
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical.target

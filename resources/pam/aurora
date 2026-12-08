@@ -1,0 +1,15 @@
+#%PAM-1.0
+# PAM service for Aurora's graphical session unit.
+#
+# systemd runs `aurora-session@<user>.service` with `PAMName=aurora`; the
+# session is not authenticated (the installer created the account and systemd
+# starts the unit directly), but it must be registered with systemd-logind so
+# the user gets a session, a seat and access to the DRM/input devices.
+#
+# Keep this in sync with the distro's `system-auth` stack; the explicit
+# `pam_systemd.so` is what makes the DRM seat available to the compositor.
+auth       include      system-auth
+account    include      system-auth
+password   include      system-auth
+session    include      system-auth
+session    optional     pam_systemd.so

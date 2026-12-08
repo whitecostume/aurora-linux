@@ -1,0 +1,19 @@
+[package]
+name = "aurora-term"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "aurora-term"
+path = "src/main.rs"
+
+[dependencies]
+alacritty_terminal.workspace = true
+anyhow.workspace = true
+aurora-common = { path = "../aurora-common" }
+aurora-text = { path = "../aurora-text", features = ["wayland-clipboard"] }
+portable-pty.workspace = true
+smithay-client-toolkit.workspace = true
+wayland-client.workspace = true
+wayland-protocols = { workspace = true, features = ["client", "unstable"] }

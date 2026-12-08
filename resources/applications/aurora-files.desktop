@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Files
+Name[zh_CN]=文件
+Comment=File manager
+Comment[zh_CN]=文件管理器
+Exec=/usr/bin/aurora-files %f
+Icon=files
+StartupWMClass=org.aurora.Files
+Categories=System;FileManager;
+MimeType=inode/directory;

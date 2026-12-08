@@ -1,0 +1,23 @@
+[package]
+name = "aurora-ai"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "aurora_ai"
+path = "src/lib.rs"
+
+[[bin]]
+name = "aurora-ai"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+aurora-appd = { path = "../aurora-appd" }
+aurora-apps = { path = "../aurora-apps" }
+aurora-common = { path = "../aurora-common" }
+aurora-search = { path = "../aurora-search" }
+libc.workspace = true
+serde.workspace = true
+serde_json.workspace = true

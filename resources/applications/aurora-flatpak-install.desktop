@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Install Flatpak
+Comment=Install a Flatpak application from a .flatpakref or .flatpak file
+# Files also maps both suffixes to this installer when a MIME handler is
+# missing. The confirmation previews permissions embedded in bundles.
+Exec=/usr/bin/aurora-app-installer %f
+Icon=system-software-install
+NoDisplay=true
+MimeType=application/vnd.flatpak.ref;application/vnd.flatpak;
+Categories=System;

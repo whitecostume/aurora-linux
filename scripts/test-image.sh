@@ -1,0 +1,551 @@
+#!/usr/bin/env bash
+# Image layout: the install script that runs inside the bootc Containerfile must
+# place every component where the session, systemd and the D-Bus/polkit
+# configuration expect it.
+#
+# This runs the real `image/install-aurora.sh` against a temporary root with the
+# host-built binaries, so a broken path or a missing binary fails here instead of
+# at image build time (or worse, at first boot).
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
+
+source "$ROOT/scripts/lib-design.sh"
+
+# Build the components the image ships. `--list` is checked first so a missing
+# entry in the install script is reported without waiting for a build.
+echo "=== image manifest ==="
+./image/install-aurora.sh --list
+
+# Entries that are shell scripts shipped by the install script itself, not
+# compiled workspace binaries.
+SCRIPT_BINARIES=(aurora-session aurora-install aurora-flatpak-fonts aurora-flatpak-preinstall)
+
+is_script_binary() {
+    local name="$1"
+    local script
+    for script in "${SCRIPT_BINARIES[@]}"; do
+        [[ "$name" == "$script" ]] && return 0
+    done
+    return 1
+}
+
+mapfile -t binaries < <(./image/install-aurora.sh --list | awk '/^  \/usr\/bin\// { print $1 }')
+(( ${#binaries[@]} >= 13 )) || {
+    echo "Image test failed: the manifest lists only ${#binaries[@]} binaries" >&2
+    exit 1
+}
+
+# The Aurora binaries. Some names are [[bin]] targets inside another package
+# (`aurora-update` lives in aurora-updated), so build by binary name instead of
+# guessing a package per file.
+build_args=()
+for path in "${binaries[@]}"; do
+    name="${path##*/}"
+    if is_script_binary "$name"; then
+        continue
+    fi
+    build_args+=("--bin" "$name")
+done
+cargo build --quiet --workspace "${build_args[@]}"
+
+ROOT_DIR="$(mktemp -d /tmp/aurora-image-root.XXXXXX)"
+cleanup() {
+    rm -rf "$ROOT_DIR"
+    return 0
+}
+trap cleanup EXIT
+
+# Stage the built binaries under one directory, as `just image` does.
+STAGING="$ROOT_DIR/staging"
+mkdir -p "$STAGING"
+for path in "${binaries[@]}"; do
+    name="${path##*/}"
+    if is_script_binary "$name"; then
+        continue
+    fi
+    cp "$CARGO_TARGET_DIR/debug/$name" "$STAGING/$name"
+done
+
+DEST="$ROOT_DIR/root"
+./image/install-aurora.sh --from "$STAGING" --destdir "$DEST" >/dev/null
+# P0: the design assets are a second installer, run by the same Containerfile
+# step. It reads the delivery from the design repository; on a machine without
+# it the asset step is skipped and reported, not failed — the rest of the
+# image layout is still worth verifying there.
+if ! DESIGN="$(design_dir)"; then
+    echo "note: skipping the design asset install; the delivery is not present" >&2
+elif ! ./scripts/install-assets.sh --destdir "$DEST" >/dev/null 2>&1; then
+    echo "Image test failed: install-assets.sh did not install the design assets" >&2
+    echo "design delivery: $DESIGN" >&2
+    exit 1
+fi
+
+# 1) Every entry (binary or script) is installed and executable at its listed
+#    path. This used to hardcode `aurora-session` for the script case, which
+#    silently passed for every script added later.
+for path in "${binaries[@]}"; do
+    [[ -x "$DEST$path" ]] || {
+        echo "Image test failed: $path is missing or not executable" >&2
+        exit 1
+    }
+done
+[[ "$(readlink "$DEST/usr/bin/aurora-flatpak-network-bwrap")" == aurora-appd ]]
+grep -qx 'nameserver 10.0.2.3' "$DEST/usr/share/aurora/network-resolv.conf"
+grep -qx 'Exec=/usr/bin/aurora-app-installer %f' "$DEST/usr/share/applications/aurora-appimage-install.desktop"
+grep -qx 'Exec=/usr/bin/aurora-app-installer %f' "$DEST/usr/share/applications/aurora-flatpak-install.desktop"
+grep -qx 'Exec=/usr/bin/aurora-picker --install-font %f' "$DEST/usr/share/applications/aurora-font-install.desktop"
+grep -qx 'MimeType=application/vnd.flatpak.ref;application/vnd.flatpak;' \
+    "$DEST/usr/share/applications/aurora-flatpak-install.desktop"
+grep -q 'flatpak-libs' image/Containerfile
+grep -q 'squashfs-tools' image/Containerfile
+
+# 2) No installed file is group/world writable: /usr is the integrity root.
+if find "$DEST/usr" -type f -perm /022 -print -quit | grep -q .; then
+    echo "Image test failed: a file in /usr is group/world writable" >&2
+    find "$DEST/usr" -type f -perm /022 | head >&2
+    exit 1
+fi
+
+# 3) systemd, D-Bus and polkit pick up their files from the standard paths.
+for path in \
+    "$DEST/usr/lib/systemd/system/aurora-updated.service" \
+    "$DEST/usr/lib/systemd/system/aurora-session@.service" \
+    "$DEST/usr/lib/systemd/system/aurora-shell@.service" \
+    "$DEST/usr/lib/systemd/user/aurora-session.target" \
+    "$DEST/usr/lib/systemd/user/aurora-ime.service" \
+    "$DEST/usr/lib/systemd/user/aurora-polkit-agent.service" \
+    "$DEST/usr/lib/systemd/user/aurora-store-transactions.service" \
+    "$DEST/etc/pam.d/aurora" \
+    "$DEST/etc/xdg/aurora-mimeapps.list" \
+    "$DEST/usr/share/dbus-1/services/org.freedesktop.FileManager1.service" \
+    "$DEST/usr/share/dbus-1/system.d/org.aurora.Update1.conf" \
+    "$DEST/usr/share/polkit-1/actions/org.aurora.update.policy" \
+    "$DEST/usr/share/xdg-desktop-portal/portals/aurora.portal"; do
+    [[ -f "$path" ]] || {
+        echo "Image test failed: missing $path" >&2
+        exit 1
+    }
+done
+
+# The admin policy drop-in and the trusted-binary manifests must exist as
+# directories, root-owned and not group/world writable.
+for path in "$DEST/etc/aurora/policies" "$DEST/usr/lib/aurora/trust"; do
+    [[ -d "$path" ]] || {
+        echo "Image test failed: missing directory $path" >&2
+        exit 1
+    }
+    mode="$(stat -c '%a' "$path")"
+    if (( (8#$mode & 8#022) != 0 )); then
+        echo "Image test failed: $path is group/world writable ($mode)" >&2
+        exit 1
+    fi
+done
+
+# 4) The session is a template instance. The installer creates the account and
+#    enables `aurora-session@<user>.service`; a static link here would start a
+#    unit for a user that does not exist yet.
+if grep -q '^User=aurora' "$DEST/usr/lib/systemd/system/aurora-session@.service"; then
+    echo "Image test failed: the session unit hardcodes the account name" >&2
+    exit 1
+fi
+grep -q '^User=%i' "$DEST/usr/lib/systemd/system/aurora-session@.service" || {
+    echo "Image test failed: the session template does not run as %i" >&2
+    exit 1
+}
+grep -q '^PAMName=aurora' "$DEST/usr/lib/systemd/system/aurora-session@.service" || {
+    echo "Image test failed: the session unit does not use the aurora PAM service" >&2
+    exit 1
+}
+# Applications are OOM-killed before the session: app scopes get +500, the
+# compositor service -900.
+grep -q '^OOMScoreAdjust=-900' "$DEST/usr/lib/systemd/system/aurora-session@.service" || {
+    echo "Image test failed: the session unit does not protect the compositor from the OOM killer" >&2
+    exit 1
+}
+# The sandboxed IME follows the user session target and runs through appd (no
+# app scope, so the compositor trusts it).
+grep -q '^Wants=aurora-ime.service' \
+    "$DEST/usr/lib/systemd/user/aurora-session.target" || {
+    echo "Image test failed: the session target does not start the input method" >&2
+    exit 1
+}
+grep -q '^ExecStart=/usr/bin/aurora-appd ime' \
+    "$DEST/usr/lib/systemd/user/aurora-ime.service" || {
+    echo "Image test failed: the IME unit does not run through aurora-appd" >&2
+    exit 1
+}
+# The PolicyKit agent follows the session and must keep the setuid helper
+# usable, so NoNewPrivileges stays off for this unit.
+grep -q '^Wants=aurora-polkit-agent.service' \
+    "$DEST/usr/lib/systemd/user/aurora-session.target" || {
+    echo "Image test failed: the session target does not start the polkit agent" >&2
+    exit 1
+}
+grep -q '^ExecStart=/usr/bin/aurora-polkit-agent' \
+    "$DEST/usr/lib/systemd/user/aurora-polkit-agent.service" || {
+    echo "Image test failed: the polkit agent unit has the wrong command" >&2
+    exit 1
+}
+grep -q '^NoNewPrivileges=no' \
+    "$DEST/usr/lib/systemd/user/aurora-polkit-agent.service" || {
+    echo "Image test failed: the polkit agent cannot run its setuid helper" >&2
+    exit 1
+}
+# The shell must not appear before the boot lock. It is still pulled in by the
+# session unit, but its ExecStartPre waits for the unlock marker that
+# `aurora-session` writes only after PAM accepted the password.
+grep -q '^Wants=aurora-shell@%i.service' \
+    "$DEST/usr/lib/systemd/system/aurora-session@.service" || {
+    echo "Image test failed: the session unit does not start the shell" >&2
+    exit 1
+}
+grep -q 'aurora-unlocked' \
+    "$DEST/usr/lib/systemd/system/aurora-shell@.service" || {
+    echo "Image test failed: the shell does not wait for the boot unlock" >&2
+    exit 1
+}
+grep -q 'aurora-lock --boot' "$DEST/usr/bin/aurora-session" || {
+    echo "Image test failed: the session launcher never shows the boot lock" >&2
+    exit 1
+}
+grep -q 'AURORA_RUNTIME_DIR:-/run/aurora' "$DEST/usr/bin/aurora-session" || {
+    echo "Image test failed: the unlock marker is not in the system runtime dir" >&2
+    exit 1
+}
+# The marker cannot live in XDG_RUNTIME_DIR: the session is a system service
+# (`init_t`) and SELinux denies creating a regular file in `user_tmp_t`.
+grep -q '^RuntimeDirectory=aurora' \
+    "$DEST/usr/lib/systemd/system/aurora-session@.service" || {
+    echo "Image test failed: the session does not create /run/aurora" >&2
+    exit 1
+}
+grep -q '^Environment=AURORA_RUNTIME_DIR=/run/aurora' \
+    "$DEST/usr/lib/systemd/system/aurora-session@.service" || {
+    echo "Image test failed: the session unit does not point at /run/aurora" >&2
+    exit 1
+}
+if grep -q '^Environment=XDG_RUNTIME_DIR=/run/user/%U' \
+    "$DEST/usr/lib/systemd/system/aurora-session@.service"; then
+    echo "Image test failed: %U in a template unit resolves to /run/user/0" >&2
+    exit 1
+fi
+grep -q 'marker=/run/aurora/aurora-unlocked-$(id -u)' \
+    "$DEST/usr/lib/systemd/system/aurora-shell@.service" || {
+    echo "Image test failed: the shell waits for the wrong unlock marker" >&2
+    exit 1
+}
+# `TimeoutStartSec` under [Unit] is silently ignored, which made the shell's
+# ExecStartPre fail every 45 s while the lock screen was up.
+awk '
+    /^\[/ { section = $0 }
+    /^TimeoutStartSec=infinity$/ && section == "[Service]" { found = 1 }
+    END { exit(found ? 0 : 1) }
+' "$DEST/usr/lib/systemd/system/aurora-shell@.service" || {
+    echo "Image test failed: the shell's TimeoutStartSec is not in [Service]" >&2
+    exit 1
+}
+grep -q 'aurora-firstrun &' "$DEST/usr/bin/aurora-session" || {
+    echo "Image test failed: the session launcher never starts the first-run wizard" >&2
+    exit 1
+}
+# The shell must not run as root: layer-shell is granted by executable identity.
+grep -q '^User=%i' "$DEST/usr/lib/systemd/system/aurora-shell@.service" || {
+    echo "Image test failed: aurora-shell@.service does not run as the session user" >&2
+    exit 1
+}
+grep -q 'pam_systemd.so' "$DEST/etc/pam.d/aurora" || {
+    echo "Image test failed: /etc/pam.d/aurora does not register a logind session" >&2
+    exit 1
+}
+# The compositor owns tty1; a getty there becomes the active logind session
+# and revokes the DRM seat.
+[[ "$(readlink "$DEST/etc/systemd/system/getty@tty1.service")" == "/dev/null" ]] || {
+    echo "Image test failed: getty@tty1 is not masked" >&2
+    exit 1
+}
+if [[ -e "$DEST/usr/lib/systemd/system/graphical.target.wants/aurora-session.service" ]]; then
+    echo "Image test failed: the image enables a session for a user it does not have" >&2
+    exit 1
+fi
+
+# 5) The update service is the only root-owned writer of system state.
+grep -q '^User=root' "$DEST/usr/lib/systemd/system/aurora-updated.service" || {
+    echo "Image test failed: aurora-updated.service does not run as root" >&2
+    exit 1
+}
+if grep -q '^User=root' "$DEST/usr/lib/systemd/system/aurora-session@.service"; then
+    echo "Image test failed: the compositor runs as root" >&2
+    exit 1
+fi
+
+# 6) A missing binary is a hard failure, not a silently smaller image.
+INCOMPLETE="$ROOT_DIR/incomplete"
+mkdir -p "$INCOMPLETE"
+cp "$STAGING"/aurora-comp "$INCOMPLETE/"
+if ./image/install-aurora.sh --from "$INCOMPLETE" --destdir "$ROOT_DIR/partial" \
+    >/dev/null 2>&1; then
+    echo "Image test failed: installing with missing binaries succeeded" >&2
+    exit 1
+fi
+
+# 7) The Containerfile must reference paths that exist and run the install
+#    script the test just exercised. This catches a renamed script or a wrong
+#    staging directory without needing a container runtime.
+for reference in \
+    "COPY image/aurora /usr/lib/aurora/staging" \
+    "COPY image/install-aurora.sh /usr/lib/aurora/install-aurora.sh" \
+    "/usr/lib/aurora/install-aurora.sh --from /usr/lib/aurora/staging" \
+    "COPY resources/assets /usr/lib/aurora/resources/assets" \
+    "COPY scripts/install-assets.sh /usr/lib/aurora/install-assets.sh" \
+    "COPY scripts/lib-design.sh /usr/lib/aurora/lib-design.sh" \
+    "/usr/lib/aurora/install-assets.sh --destdir /"; do
+    grep -qF "$reference" image/Containerfile || {
+        echo "Image test failed: Containerfile is missing: $reference" >&2
+        exit 1
+    }
+done
+# The image must enable exactly the units the install script provides.
+for unit in aurora-updated.service aurora-session@.service aurora-shell@.service aurora-installer.service aurora-flatpak-fonts.service; do
+    [[ -f "resources/systemd/$unit" ]] || {
+        echo "Image test failed: resources/systemd/$unit does not exist" >&2
+        exit 1
+    }
+done
+
+# D8: the Flatpak font extension ships as a tree plus a first-boot installer
+# and its unit; the image build has to produce the tree.
+[[ -x "$DEST/usr/bin/aurora-flatpak-fonts" ]] || {
+    echo "Image test failed: the Flatpak font installer is missing or not executable" >&2
+    exit 1
+}
+[[ -f "$DEST/usr/lib/systemd/system/aurora-flatpak-fonts.service" ]] || {
+    echo "Image test failed: the Flatpak font unit is missing" >&2
+    exit 1
+}
+grep -qF "COPY image/aurora-flatpak-fonts /usr/share/aurora/flatpak-fonts" image/Containerfile || {
+    echo "Image test failed: the Containerfile does not ship the font extension" >&2
+    exit 1
+}
+grep -qF "build-font-extension.sh" scripts/build-image.sh || {
+    echo "Image test failed: the image build does not build the font extension" >&2
+    exit 1
+}
+
+# N7: the local Flatpak repository, its installer and its unit. An image built
+# without a repository must still install (the preinstall unit is conditional).
+# The installer's presence and mode are already covered by check 1 above.
+[[ -f "$DEST/usr/lib/systemd/system/aurora-flatpak-preinstall.service" ]] || {
+    echo "Image test failed: the Flatpak preinstall unit is missing" >&2
+    exit 1
+}
+grep -qF "source=image/flatpak-repo,target=/run/aurora-flatpak-build,ro" image/Containerfile &&
+    grep -qF "AURORA_FLATPAK_OFFLINE_ONLY=1" image/Containerfile || {
+    echo "Image test failed: the Containerfile does not install from the build-time repository" >&2
+    exit 1
+}
+grep -qF "build-local-flatpak-repo.sh" scripts/build-image.sh || {
+    echo "Image test failed: the image build does not build the local repository" >&2
+    exit 1
+}
+grep -qF "systemctl enable aurora-updated.service" image/Containerfile || {
+    echo "Image test failed: the Containerfile does not enable the update service" >&2
+    exit 1
+}
+# A bootc image must not ship a machine-id or a root password hash.
+grep -qF "rm -f /etc/machine-id" image/Containerfile || {
+    echo "Image test failed: the Containerfile does not clear /etc/machine-id" >&2
+    exit 1
+}
+if grep -qE "^(USER root|RUN .*chpasswd)" image/Containerfile; then
+    echo "Image test failed: the Containerfile sets up a root account" >&2
+    exit 1
+fi
+# The signature key path the update service verifies against must be documented
+# in the image build, since a missing key disables all updates.
+grep -q "cosign" image/Containerfile || {
+    echo "Image test failed: the Containerfile does not mention cosign" >&2
+    exit 1
+}
+# cosign writes its .sigstore trusted-root cache under $HOME; ProtectHome makes
+# /root read-only, so the unit must hand it a writable service cache instead.
+grep -q '^CacheDirectory=aurora' resources/systemd/aurora-updated.service || {
+    echo "Image test failed: the update service has no cache directory for cosign" >&2
+    exit 1
+}
+grep -q '^Environment=HOME=/var/cache/aurora' \
+    resources/systemd/aurora-updated.service || {
+    echo "Image test failed: the update service does not set HOME for cosign" >&2
+    exit 1
+}
+
+# 9) The live medium: the installer session must be installed, and it must be
+#    mutually exclusive with the desktop session so only one runs per boot.
+grep -q '^Conflicts=aurora-session.service aurora-session@.service' \
+    resources/systemd/aurora-installer.service || {
+    echo "Image test failed: the installer unit does not conflict with the session" >&2
+    exit 1
+}
+grep -q 'spawn-installer' resources/systemd/aurora-installer.service || {
+    echo "Image test failed: the installer unit does not start the installer UI" >&2
+    exit 1
+}
+# The live compositor runs as root but still needs a logind session (DRM seat)
+# and a writable runtime directory for the Wayland/install sockets.
+grep -q '^PAMName=aurora' resources/systemd/aurora-installer.service || {
+    echo "Image test failed: the installer unit has no PAM session" >&2
+    exit 1
+}
+grep -q '^Environment=XDG_RUNTIME_DIR=' resources/systemd/aurora-installer.service || {
+    echo "Image test failed: the installer unit has no runtime directory" >&2
+    exit 1
+}
+grep -q '^RuntimeDirectory=aurora-installer' resources/systemd/aurora-installer.service || {
+    echo "Image test failed: the installer runtime directory is not created" >&2
+    exit 1
+}
+grep -q '^User=root' resources/systemd/aurora-installer.service || {
+    echo "Image test failed: the installer unit does not run as root" >&2
+    exit 1
+}
+grep -qF "resources/systemd/aurora-installer.service:/usr/lib/systemd/system/aurora-installer.service"     image/install-aurora.sh || {
+    echo "Image test failed: the install script does not ship the installer unit" >&2
+    exit 1
+}
+# `--spawn-installer` has to exist on the compositor side too.
+grep -q "spawn_installer: bool" crates/aurora-comp/src/main.rs || {
+    echo "Image test failed: the compositor has no --spawn-installer flag" >&2
+    exit 1
+}
+# The live ISO must enable the installer: the image itself enables no session,
+# so without this customization the medium boots into nothing.
+grep -qF 'graphical.target.wants/aurora-installer.service' scripts/build-live-iso.sh || {
+    echo "Image test failed: build-live-iso.sh does not enable the installer" >&2
+    exit 1
+}
+
+# 8) The installer and the wizard must be reachable from the installed system:
+#    the session launcher starts the wizard, and the installer ships for
+#    install-to-disk on a live image.
+for script in aurora-session aurora-install; do
+    [[ -x "$DEST/usr/bin/$script" ]] || {
+        echo "Image test failed: /usr/bin/$script is missing" >&2
+        exit 1
+    }
+done
+# The wizard runs after the boot lock, gated on the marker the wizard writes
+# when it finishes. The launcher starts it directly now (the compositor's
+# --spawn-firstrun mode predates the boot lock).
+grep -q "aurora-firstrun" resources/aurora-session.sh || {
+    echo "Image test failed: the session launcher never starts the wizard" >&2
+    exit 1
+}
+grep -q "firstrun.json" resources/aurora-session.sh || {
+    echo "Image test failed: the launcher does not gate the wizard on its marker" >&2
+    exit 1
+}
+
+# 10) Account creation: the installer writes the user into the target root,
+#     enables the matching session instance and masks the installer there.
+#     `useradd --root` needs root; sudo is used when the test is not run as root.
+DRY="$("$ROOT/image/install-to-disk.sh" --target /dev/sdb --dry-run)"
+[[ "$DRY" == "bootc install to-disk --wipe --filesystem xfs /dev/sdb" ]] || {
+    echo "Image test failed: the installer dry-run changed: $DRY" >&2
+    exit 1
+}
+
+ACCOUNT_ROOT="$ROOT_DIR/account-root"
+mkdir -p "$ACCOUNT_ROOT"/etc/skel "$ACCOUNT_ROOT"/home "$ACCOUNT_ROOT"/bin
+printf 'root:x:0:0:root:/root:/bin/bash\n' >"$ACCOUNT_ROOT/etc/passwd"
+printf 'root:*:19000:0:99999:7:::\n' >"$ACCOUNT_ROOT/etc/shadow"
+chmod 600 "$ACCOUNT_ROOT/etc/shadow"
+printf 'root:x:0:\nwheel:x:10:\nvideo:x:39:\nrender:x:107:\ninput:x:104:\n' \
+    >"$ACCOUNT_ROOT/etc/group"
+printf '#!/bin/sh\n' >"$ACCOUNT_ROOT/bin/bash"
+chmod 0755 "$ACCOUNT_ROOT/bin/bash"
+printf '# test skeleton\n' >"$ACCOUNT_ROOT/etc/skel/.bashrc"
+PASSWORD="$ROOT_DIR/password"
+printf '%s' 'correct horse battery' >"$PASSWORD"
+chmod 600 "$PASSWORD"
+
+if [[ "$(id -u)" -eq 0 ]]; then
+    as_root=()
+elif sudo -n true 2>/dev/null; then
+    as_root=(sudo -n)
+else
+    echo "note: account creation test skipped (needs root)"
+    as_root=()
+fi
+
+if (( ${#as_root[@]} > 0 )) || [[ "$(id -u)" -eq 0 ]]; then
+    if ! "${as_root[@]}" "$ROOT/image/install-to-disk.sh" --root "$ACCOUNT_ROOT" \
+        --account alice --password-file "$PASSWORD" \
+        >"$ROOT_DIR/account.log" 2>&1; then
+        echo "Image test failed: account creation failed" >&2
+        cat "$ROOT_DIR/account.log" >&2
+        exit 1
+    fi
+    grep -q '^alice:x:[0-9]*:[0-9]*:.*:/home/alice:/bin/bash$' \
+        "$ACCOUNT_ROOT/etc/passwd" || {
+        echo "Image test failed: alice is missing from /etc/passwd" >&2
+        cat "$ACCOUNT_ROOT/etc/passwd" >&2
+        exit 1
+    }
+    grep -q '^alice:\$6\$' "$ACCOUNT_ROOT/etc/shadow" || {
+        echo "Image test failed: alice has no hashed password" >&2
+        exit 1
+    }
+    for group in wheel video render input; do
+        grep -q "^${group}:.*alice" "$ACCOUNT_ROOT/etc/group" || {
+            echo "Image test failed: alice is not in the $group group" >&2
+            cat "$ACCOUNT_ROOT/etc/group" >&2
+            exit 1
+        }
+    done
+    [[ -d "$ACCOUNT_ROOT/home/alice" ]] || {
+        echo "Image test failed: alice has no home directory" >&2
+        exit 1
+    }
+    SESSION_LINK="$ACCOUNT_ROOT/etc/systemd/system/graphical.target.wants/aurora-session@alice.service"
+    [[ -L "$SESSION_LINK" ]] || {
+        echo "Image test failed: the session instance was not enabled" >&2
+        exit 1
+    }
+    [[ "$(readlink "$SESSION_LINK")" == "/usr/lib/systemd/system/aurora-session@.service" ]] || {
+        echo "Image test failed: the session link points at the wrong unit" >&2
+        exit 1
+    }
+    [[ "$(readlink "$ACCOUNT_ROOT/etc/systemd/system/aurora-installer.service")" == "/dev/null" ]] || {
+        echo "Image test failed: the installer is not masked in the installed root" >&2
+        exit 1
+    }
+
+    # Invalid account names and weak passwords must be refused before any write.
+    if "${as_root[@]}" "$ROOT/image/install-to-disk.sh" --root "$ACCOUNT_ROOT" \
+        --account root --password-file "$PASSWORD" >/dev/null 2>&1; then
+        echo "Image test failed: account root was accepted" >&2
+        exit 1
+    fi
+    printf 'short' >"$ROOT_DIR/short-password"
+    chmod 600 "$ROOT_DIR/short-password"
+    if "${as_root[@]}" "$ROOT/image/install-to-disk.sh" --root "$ACCOUNT_ROOT" \
+        --account bob --password-file "$ROOT_DIR/short-password" >/dev/null 2>&1; then
+        echo "Image test failed: a short password was accepted" >&2
+        exit 1
+    fi
+    chmod 644 "$PASSWORD"
+    if "${as_root[@]}" "$ROOT/image/install-to-disk.sh" --root "$ACCOUNT_ROOT" \
+        --account bob --password-file "$PASSWORD" >/dev/null 2>&1; then
+        echo "Image test failed: a world-readable password file was accepted" >&2
+        exit 1
+    fi
+    chmod 600 "$PASSWORD"
+    # The staged root belongs to the test user again, so cleanup can remove it.
+    "${as_root[@]}" chown -R "$(id -u):$(id -g)" "$ACCOUNT_ROOT" 2>/dev/null || true
+fi
+
+echo "Image test passed: $((${#binaries[@]})) components staged," \
+    "session templates + PAM, account creation, /usr not writable"

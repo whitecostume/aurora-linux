@@ -1,0 +1,35 @@
+[package]
+name = "aurora-shell"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "aurora-shell"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+aurora-ai = { path = "../aurora-ai" }
+aurora-apps = { path = "../aurora-apps" }
+aurora-audio = { path = "../aurora-audio" }
+aurora-bt = { path = "../aurora-bt" }
+aurora-clipboard = { path = "../aurora-clipboard" }
+aurora-common = { path = "../aurora-common" }
+aurora-ics = { path = "../aurora-ics" }
+aurora-motion = { path = "../aurora-motion" }
+aurora-mpris = { path = "../aurora-mpris" }
+aurora-net = { path = "../aurora-net" }
+aurora-search = { path = "../aurora-search" }
+aurora-text = { path = "../aurora-text" }
+chrono.workspace = true
+image.workspace = true
+libc.workspace = true
+resvg.workspace = true
+serde_json.workspace = true
+smithay-client-toolkit.workspace = true
+wayland-backend.workspace = true
+wayland-client.workspace = true
+wayland-scanner.workspace = true
+wayland-protocols-wlr = { workspace = true, features = ["client"] }
+zbus.workspace = true

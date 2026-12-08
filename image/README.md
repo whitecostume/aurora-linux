@@ -1,0 +1,138 @@
+# Building the Aurora image
+
+Aurora ships as an OCI image that [bootc](https://bootc.dev) installs and
+updates transactionally. `/usr` is the image; `/etc` and `/var` hold state.
+
+## What is in the image
+
+`image/install-aurora.sh` is the single source of truth for the layout, and
+`image/install-aurora.sh --list` prints it. Everything is installed into
+standard locations so systemd, D-Bus and polkit find it without extra
+configuration:
+
+| Path | Contents |
+|---|---|
+| `/usr/bin/aurora-*` | compositor, shell, settings, files, terminal, lock, notify, IME, picker, portal, appd, update CLI + service |
+| `/usr/bin/aurora-session` | session launcher (sets `XDG_*`, execs the compositor) |
+| `/usr/lib/systemd/system/aurora-session@.service` | per-user session template (`User=%i`); the installer enables one instance |
+| `/usr/lib/systemd/system/aurora-shell@.service` | panel/launcher/lock for `%i`, bound to the session |
+| `/etc/pam.d/aurora` | registers the session with systemd-logind (`pam_systemd.so`) |
+| `/usr/lib/systemd/system/aurora-updated.service` | the only root-owned writer of system state |
+| `/usr/share/dbus-1/system.d/org.aurora.Update1.conf` | system-bus ownership and call policy |
+| `/usr/share/polkit-1/actions/org.aurora.update.policy` | `org.aurora.update.apply` |
+| `/usr/share/xdg-desktop-portal/portals/aurora.portal` | portal backend registration |
+| `/usr/share/aurora/cosign.pub` | pinned release key used to verify updates |
+
+Boot wiring: the image enables no desktop session by itself. `install-to-disk`
+creates the account in the target's `/etc`, enables
+`aurora-session@<account>.service` for `graphical.target`, and masks the
+installer there. The session template pulls in `aurora-shell@<account>.service`,
+and the compositor and shell never run as root.
+
+`build-iso.sh` currently uses bootc-image-builder's `--type iso`, which is a
+Fedora **Anaconda installer** (Anaconda in `images/install.img`, the Aurora
+image as the `/container` payload). It is not a live root running Aurora's
+`aurora-installer`. The real live medium is built by
+`scripts/build-live-iso.sh`: the image rootfs becomes `LiveOS/squashfs.img`,
+`aurora-installer.service` is enabled for `graphical.target`, and the
+unpacked OCI layout at `/var/lib/aurora-oci` is the `bootc install` source.
+
+## Build
+
+```bash
+just image                                  # build the OCI image (podman/buildah)
+sudo ./scripts/build-live-iso.sh            # true live installer ISO, out/iso/aurora-live.iso
+sudo ./scripts/build-iso.sh                 # Anaconda installer ISO, out/iso/install.iso
+```
+
+`scripts/build-image.sh` builds the workspace in release mode, strips the
+binaries into `image/aurora/`, and hands `image/Containerfile` to the container
+builder. Set `AURORA_IMAGE` to change the tag. Both ISO scripts need root:
+`build-iso.sh` mounts loop devices and reads the rootful
+`/var/lib/containers/storage`; `build-live-iso.sh` exports the rootfs, runs
+dracut in a chroot and assembles a GRUB ISO. A rootless image must be loaded
+into rootful storage first (`podman save` + `sudo podman load`).
+
+After a build, `scripts/clean-build.sh` removes the Cargo target, the live
+rootfs, the OCI tarballs and the build images (it keeps `out/iso` unless
+`--iso` is given). On Windows, `scripts/compact-wsl-vhdx.ps1` marks the WSL
+VHDX sparse so the freed space returns to C:.
+
+Without a container runtime you can still verify the layout:
+
+```bash
+just image-layout     # builds nothing new; runs install-aurora.sh into a temp root
+```
+
+That test checks the manifest, runs the real install script against the
+host-built binaries, and asserts the resulting tree (permissions, unit wiring,
+Containerfile references, missing-binary failure).
+
+## Signing
+
+The image is signed with cosign; `aurora-updated` verifies it against the
+pinned key before staging anything. The image ships the pinned cosign release
+binary (`ARG COSIGN_VERSION` in the Containerfile) so verification does not
+depend on the host.
+
+Create the release key pair once, outside the repository, and commit only the
+public key:
+
+```bash
+mkdir -p ~/.config/aurora-release && chmod 700 ~/.config/aurora-release
+(COSIGN_PASSWORD="$(openssl rand -base64 32 | tr -d '\n')" \
+    cosign generate-key-pair --output-key-prefix ~/.config/aurora-release/cosign)
+cp ~/.config/aurora-release/cosign.pub image/cosign.pub
+```
+
+Keep `cosign.key` and the password file private (0600, never committed). The
+image embeds `image/cosign.pub` at `/usr/share/aurora/cosign.pub`; an empty
+placeholder builds and boots but refuses updates, because an unsigned build
+must not be able to update itself from an equally unsigned source.
+
+Sign and verify by digest (the registry stores the signature next to it):
+
+```bash
+IMAGE=ghcr.io/whitecostume/aurora:1
+podman push "$IMAGE"
+cosign sign --key ~/.config/aurora-release/cosign.key \
+    --yes "$(skopeo inspect --format '{{.Name}}@{{.Digest}}' "docker://$IMAGE")"
+cosign verify --key image/cosign.pub "$IMAGE"
+```
+
+`bootc upgrade` follows the image reference the system was installed from.
+`aurora-updated` reads the booted deployment's ostree origin
+(`/ostree/deploy/<stateroot>/deploy/<checksum>.0.origin`,
+`container-image-reference=`) and runs `cosign verify` on that reference, so
+a mirror or a local registry is verified against the image bootc will
+actually download. `bootc status --json` is only a fallback: on an
+OCI-installed deployment its `image` field can report a synthetic
+`ghcr.io/<machine-id>/...` reference. The environment overrides are
+`AURORA_IMAGE_REF` (test/mirror), `AURORA_COSIGN_KEY`, `AURORA_COSIGN`, and
+`AURORA_COSIGN_INSECURE` (test-only: adds `--allow-http-registry
+--allow-insecure-registry` for a plain-HTTP local registry).
+
+### Testing against a local registry
+
+A VM can update from the host's registry at `10.0.2.2:5000` (VirtualBox NAT)
+without publishing anything. The installed system needs two local `/etc`
+changes, both preserved across upgrades:
+
+```bash
+sudo install -D /dev/stdin /etc/containers/registries.conf.d/local.conf <<'EOF'
+[[registry]]
+location = "10.0.2.2:5000"
+insecure = true
+EOF
+sudo install -D /dev/stdin /etc/systemd/system/aurora-updated.service.d/local.conf <<'EOF'
+[Service]
+Environment=AURORA_COSIGN_INSECURE=1
+EOF
+sudo systemctl daemon-reload && sudo systemctl restart aurora-updated
+```
+
+Then `sudo aurora-update check`, `sudo aurora-update download`, and
+`sudo aurora-update apply`. To exercise rollback, boot the new deployment,
+verify it, then `sudo aurora-update rollback`. The service runs cosign with
+`HOME=/var/cache/aurora` because its `ProtectHome=read-only` sandbox would
+otherwise block cosign's `.sigstore` trusted-root cache.

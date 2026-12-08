@@ -1,0 +1,21 @@
+[package]
+name = "aurora-settings"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "aurora-settings"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+aurora-appd = { path = "../aurora-appd" }
+aurora-apps = { path = "../aurora-apps" }
+aurora-bt = { path = "../aurora-bt" }
+aurora-common = { path = "../aurora-common" }
+aurora-net = { path = "../aurora-net" }
+aurora-text = { path = "../aurora-text" }
+serde_json.workspace = true
+smithay-client-toolkit.workspace = true
+wayland-client.workspace = true

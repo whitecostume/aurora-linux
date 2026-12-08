@@ -1,0 +1,25 @@
+[Unit]
+Description=Aurora default Flatpak applications
+Documentation=file:///usr/share/doc/aurora/README.md
+# Start after the network manager so a build without a local repository can
+# fall back to Flathub. Allow the desktop to start while downloads run.
+After=local-fs.target network.target
+# The font extension also writes /var/lib/flatpak; serialise them so two
+# Flatpak transactions cannot overlap.
+After=aurora-flatpak-fonts.service
+StartLimitIntervalSec=10min
+StartLimitBurst=3
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/aurora-flatpak-preinstall
+# Installing a system app writes /var/lib/flatpak, which is root-owned.
+User=root
+# Flatpak needs a writable /tmp for its staging area.
+PrivateTmp=yes
+RemainAfterExit=yes
+Restart=on-failure
+RestartSec=60s
+
+[Install]
+WantedBy=multi-user.target

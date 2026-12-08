@@ -1,0 +1,26 @@
+[Unit]
+Description=Aurora Flatpak font extension
+Documentation=file:///usr/share/doc/aurora/README.md
+# Flatpak apps resolve fonts against their runtime, so Aurora's families are
+# injected as a runtime extension. The image ships the extension tree; this
+# unit exports it into a local repository and installs it.
+#
+# It runs once per boot but is idempotent, because a user may install their
+# first Flatpak app long after the system booted. It also must run before
+# `aurora-updated` prunes the repository on an update.
+After=local-fs.target
+Before=aurora-updated.service
+ConditionPathExists=/usr/share/aurora/flatpak-fonts/metadata
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/aurora-flatpak-fonts
+# The extension is a system runtime; installing it needs root.
+User=root
+# Flatpak writes its state to /var/lib/flatpak; give it a private /tmp so the
+# export's scratch files do not collide with anything else.
+PrivateTmp=yes
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

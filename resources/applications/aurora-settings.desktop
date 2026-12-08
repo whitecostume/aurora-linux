@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Settings
+Name[zh_CN]=设置
+Comment=System settings
+Comment[zh_CN]=系统设置
+Exec=/usr/bin/aurora-settings
+Icon=settings
+StartupWMClass=org.aurora.Settings
+Categories=Settings;System;

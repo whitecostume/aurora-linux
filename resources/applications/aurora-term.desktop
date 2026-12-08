@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Terminal
+Name[zh_CN]=终端
+Comment=Command line
+Comment[zh_CN]=命令行
+Exec=/usr/bin/aurora-term
+Icon=terminal
+StartupWMClass=org.aurora.Terminal
+Categories=System;TerminalEmulator;

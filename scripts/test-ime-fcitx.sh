@@ -1,0 +1,194 @@
+#!/usr/bin/env bash
+# Real fcitx5 integration test (skipped when fcitx5 is not installed):
+#  * fcitx5 runs through `aurora-appd ime`, i.e. in the same sandbox the
+#    session's aurora-ime.service uses, outside an app scope;
+#  * the trusted process binds input-method-v2 and virtual-keyboard;
+#  * a text-input-v3 client receives a pinyin commit ("你好");
+#  * the candidate popup is created through input-popup-surface and rendered.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+
+if ! command -v fcitx5 >/dev/null || ! command -v fcitx5-remote >/dev/null; then
+    echo "note: fcitx5 not installed; real IME integration skipped" >&2
+    exit 0
+fi
+if ! ls /usr/lib/*/fcitx5/libpinyin.so >/dev/null 2>&1; then
+    echo "note: fcitx5 pinyin addon not installed; real IME integration skipped" >&2
+    exit 0
+fi
+if fcitx5-remote --check >/dev/null 2>&1; then
+    echo "note: an fcitx5 instance is already running; real IME integration skipped" >&2
+    exit 0
+fi
+
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
+cargo build --quiet -p aurora-comp -p aurora-ime -p aurora-appd -p aurora-editor -p aurora-term -p aurora-store
+
+OUT="${1:-out/frame-ime-fcitx.png}"
+mkdir -p "$(dirname "$OUT")"
+rm -f "$OUT"
+
+TMP="$(mktemp -d /tmp/aurora-fcitx-test.XXXXXX)"
+# fcitx5 runs inside the IME sandbox, so its configuration lives in the IME
+# app space (XDG_CONFIG_HOME=/app/config there), not in the test's home.
+SPACE="$TMP/.local/share/aurora/apps/org.freedesktop.fcitx5"
+mkdir -p "$SPACE/config/fcitx5" "$SPACE/data" "$SPACE/cache" "$SPACE/runtime"
+# The launcher seeds the default profile. Turn it on immediately for the
+# deterministic typing fixture.
+cat >"$SPACE/config/fcitx5/config" <<'EOF'
+[Behavior]
+ActiveByDefault=True
+EOF
+
+SOCKET="wayland-fcitx-test-$$"
+COMP_LOG="$TMP/comp.log"
+FCITX_LOG="$TMP/fcitx.log"
+APP_LOG="$TMP/app.log"
+STATE="$TMP/state.txt"
+CLIENT="${AURORA_TEST_IME_APP:-probe}"
+if [[ ${AURORA_TEST_IME_EDITOR:-0} == 1 ]]; then
+    CLIENT=editor
+fi
+COMP_PID=""
+APP_PID=""
+FCITX_PID=""
+
+cleanup() {
+    if [[ -n "$FCITX_PID" ]]; then
+        kill "$FCITX_PID" 2>/dev/null || true
+    fi
+    if [[ -n "$APP_PID" ]]; then
+        kill "$APP_PID" 2>/dev/null || true
+    fi
+    if [[ -n "$COMP_PID" ]]; then
+        kill "$COMP_PID" 2>/dev/null || true
+        wait "$COMP_PID" 2>/dev/null || true
+    fi
+    rm -rf "$TMP"
+}
+trap cleanup EXIT
+
+# A slower frame clock gives fcitx5 time to load its pinyin engine before the
+# click (frame 55) and the typed keys (frames 100–111).
+click=300,200
+if [[ $CLIENT == store ]]; then click=700,167; fi
+RUST_LOG="${RUST_LOG:-aurora_comp=info,smithay=error}" \
+    "$CARGO_TARGET_DIR/debug/aurora-comp" \
+    --backend headless \
+    --size 1440x900 \
+    --socket "$SOCKET" \
+    --refresh 15 \
+    --screenshot "$OUT" \
+    --screenshot-frame 150 \
+    --exit-after-frames 300 \
+    --test-click "$click" \
+    --test-ime \
+    >"$COMP_LOG" 2>&1 &
+COMP_PID=$!
+
+for _ in $(seq 1 50); do
+    [[ -S "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/$SOCKET" ]] && break
+    sleep 0.05
+done
+if [[ ! -S "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/$SOCKET" ]]; then
+    echo "fcitx5 test failed: compositor socket did not appear" >&2
+    cat "$COMP_LOG" >&2
+    exit 1
+fi
+
+# Start the client first: the synthetic click (frame 55) must land on a mapped
+# window even when fcitx5 is still loading its pinyin engine.
+if [[ $CLIENT == editor ]]; then
+    touch "$TMP/pinyin.txt"
+    WAYLAND_DEBUG=client WAYLAND_DISPLAY="$SOCKET" \
+        "$CARGO_TARGET_DIR/debug/aurora-editor" "$TMP/pinyin.txt" >"$APP_LOG" 2>&1 &
+elif [[ $CLIENT == terminal ]]; then
+    cat >"$TMP/ime-shell" <<'EOF'
+#!/bin/sh
+stty -icanon min 1 time 0
+dd bs=6 count=1 iflag=fullblock status=none of="$AURORA_TEST_IME_COMMIT"
+sleep 20
+EOF
+    chmod +x "$TMP/ime-shell"
+    WAYLAND_DEBUG=client WAYLAND_DISPLAY="$SOCKET" SHELL="$TMP/ime-shell" \
+        AURORA_TEST_IME_COMMIT="$STATE" "$CARGO_TARGET_DIR/debug/aurora-term" >"$APP_LOG" 2>&1 &
+elif [[ $CLIENT == store ]]; then
+    WAYLAND_DEBUG=client WAYLAND_DISPLAY="$SOCKET" AURORA_STORE_URL="file://$ROOT/store/index.json" \
+        "$CARGO_TARGET_DIR/debug/aurora-store" >"$APP_LOG" 2>&1 &
+else
+    WAYLAND_DISPLAY="$SOCKET" \
+        "$CARGO_TARGET_DIR/debug/aurora-text-input" --out "$STATE" >"$APP_LOG" 2>&1 &
+fi
+APP_PID=$!
+
+HOME="$TMP" XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" \
+    XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=Aurora \
+    WAYLAND_DISPLAY="$SOCKET" \
+    "$CARGO_TARGET_DIR/debug/aurora-appd" ime >"$FCITX_LOG" 2>&1 &
+FCITX_PID=$!
+
+# The pinyin engine loads asynchronously; wait for it before it receives the
+# injected keys at frame 100.
+for _ in $(seq 1 120); do
+    if grep -q "Loaded addon pinyin" "$FCITX_LOG" 2>/dev/null; then
+        break
+    fi
+    sleep 0.05
+done
+if ! grep -q "Loaded addon pinyin" "$FCITX_LOG" 2>/dev/null; then
+    echo "fcitx5 test failed: pinyin engine did not load" >&2
+    cat "$FCITX_LOG" >&2
+    exit 1
+fi
+
+commit_received() {
+    if [[ $CLIENT == editor ]]; then
+        grep -q 'commit_string("你好")' "$APP_LOG" &&
+            grep -q 'set_title("• pinyin.txt' "$APP_LOG"
+    elif [[ $CLIENT == terminal ]]; then
+        [[ -f $STATE && $(cat "$STATE") == 你好 ]]
+    elif [[ $CLIENT == store ]]; then
+        grep -q 'commit_string("你好")' "$APP_LOG" &&
+            grep -q 'set_cursor_rectangle' "$APP_LOG"
+    else
+        grep -q '^commit=你好$' "$STATE" 2>/dev/null
+    fi
+}
+for _ in $(seq 1 200); do
+    if commit_received; then
+        break
+    fi
+    sleep 0.05
+done
+
+if ! commit_received; then
+    echo "fcitx5 test failed: no pinyin commit reached text-input-v3" >&2
+    echo "--- state" >&2; cat "$STATE" >&2 || true
+    echo "--- fcitx" >&2; tail -40 "$FCITX_LOG" >&2 || true
+    echo "--- app" >&2; cat "$APP_LOG" >&2 || true
+    echo "--- comp" >&2; tail -40 "$COMP_LOG" >&2 || true
+    exit 1
+fi
+
+if grep -q "rejecting input-method\|rejecting virtual-keyboard" "$COMP_LOG"; then
+    echo "fcitx5 test failed: trusted fcitx5 was rejected" >&2
+    cat "$COMP_LOG" >&2
+    exit 1
+fi
+if ! grep -q "input method popup shown" "$COMP_LOG"; then
+    echo "fcitx5 test failed: candidate popup was not created" >&2
+    exit 1
+fi
+
+wait "$COMP_PID" || true
+COMP_PID=""
+kill "$FCITX_PID" 2>/dev/null || true
+FCITX_PID=""
+if [[ ! -s "$OUT" ]]; then
+    echo "fcitx5 test failed: no screenshot" >&2
+    exit 1
+fi
+
+echo "fcitx5 integration passed: $OUT (pinyin commit reached the application)"

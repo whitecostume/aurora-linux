@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Text Editor
+Comment=Edit plain text files
+Exec=/usr/bin/aurora-editor %f
+Icon=accessories-text-editor
+MimeType=text/plain;text/markdown;
+Categories=Utility;TextEditor;
+Terminal=false

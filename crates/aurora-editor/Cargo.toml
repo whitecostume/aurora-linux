@@ -1,0 +1,18 @@
+[package]
+name = "aurora-editor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "aurora-editor"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+aurora-common = { path = "../aurora-common" }
+aurora-text = { path = "../aurora-text", features = ["wayland-clipboard"] }
+smithay-client-toolkit.workspace = true
+wayland-backend.workspace = true
+wayland-client.workspace = true
+wayland-protocols = { workspace = true, features = ["client"] }

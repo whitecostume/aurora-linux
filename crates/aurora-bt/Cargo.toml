@@ -1,0 +1,25 @@
+[package]
+name = "aurora-bt"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "aurora_bt"
+path = "src/lib.rs"
+
+[[bin]]
+name = "aurora-bt"
+path = "src/bin/aurora-bt.rs"
+
+# Test fixture: a fake BlueZ on a private bus. Not in the image's install
+# manifest, so it never ships.
+[[bin]]
+name = "aurora-bt-mock"
+path = "src/bin/mock-bt.rs"
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+zbus.workspace = true

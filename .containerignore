@@ -1,0 +1,9 @@
+# The image build needs image/ and nothing else from the workspace, but the
+# Containerfile references image/ paths, so the context is the repository root.
+target/
+out/
+.git/
+.vscode/
+_web_assets/
+qemu.pid
+tests/golden/

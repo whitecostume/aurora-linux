@@ -1,0 +1,214 @@
+name: CI
+
+# Format, lint, unit tests, and the headless scenes that need no GPU. The
+# graphical recipes (golden comparisons, portals, DRM) stay out of CI: they
+# depend on the local Mesa version, a session bus or real hardware.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: "1"
+  # A debug build of the compositor plus every test binary leaves ~51 GB of
+  # target/ on a developer box; the runner has 14 GB in total. Incremental
+  # compilation buys nothing in CI, and DWARF in the test binaries only makes
+  # the image-layout step copy 3.8 GB twice.
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  LIBCLANG_PATH: /usr/lib/llvm-18/lib
+  LIBGL_ALWAYS_SOFTWARE: "1"
+  GALLIUM_DRIVER: llvmpipe
+  MESA_LOADER_DRIVER_OVERRIDE: llvmpipe
+  AURORA_APPD_NO_CGROUP: "1"
+
+jobs:
+  check:
+    name: Build, lint and test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      # The hosted image carries toolchains this project never uses. Dropping
+      # them before building is what keeps the last step (which copies the
+      # image layout into a temporary root) from running out of disk.
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+                      /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          sudo docker image prune -af || true
+          sudo apt-get clean
+          df -h /
+
+      # The same development packages scripts/setup-dev.sh installs, minus the
+      # interactive tools (weston, foot, fcitx5, flatpak) that only the manual
+      # recipes need.
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            build-essential pkg-config cmake clang libclang-dev llvm-dev \
+            git curl jq just imagemagick squashfs-tools \
+            libwayland-dev wayland-protocols libxkbcommon-dev libxkbcommon-x11-dev \
+            libdrm-dev libgbm-dev libegl1-mesa-dev libgles2-mesa-dev \
+            libgl1-mesa-dev libgl1-mesa-dri libegl-mesa0 libglx-mesa0 mesa-utils \
+            libinput-dev libudev-dev libseat-dev libpixman-1-dev libsystemd-dev \
+            libpipewire-0.3-dev libspa-0.2-dev \
+            libfontconfig1-dev libfreetype-dev libharfbuzz-dev libxml2-dev \
+            libx11-dev libxcb1-dev libxrandr-dev libxi-dev libxcursor-dev \
+            libdbus-1-dev libpolkit-gobject-1-dev libglib2.0-dev libsqlite3-dev libflatpak-dev \
+            libpam0g-dev \
+            xwayland x11-apps python3-dbus python3-gi python3-fonttools \
+            woff2 fonts-inter fonts-noto-cjk fonts-noto-color-emoji fonts-jetbrains-mono
+
+      - name: Cache the cargo registry
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            cargo-${{ runner.os }}-
+
+      # A Windows checkout can rewrite tracked scripts with CRLF; a CRLF
+      # shebang is unexecutable in the image. This also catches a committed
+      # CRLF blob before it reaches a release.
+      - name: Line endings
+        run: bash scripts/test-line-endings.sh
+
+      - name: Format
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
+      - name: Unit tests
+        run: cargo test --locked --workspace
+
+      # Rendering without a display server. llvmpipe is slow but deterministic
+      # enough for these assertions (they compare frame counts, not pixels).
+      - name: Frame skipping
+        run: bash scripts/test-frame-skip.sh
+
+      # The panel and a client window on the headless compositor. This is the
+      # broadest rendering regression here: it fails if the shell never binds a
+      # layer surface or the compositor stops drawing client windows.
+      - name: Shell and panel
+        run: bash scripts/test-shell.sh
+
+      - name: AppImage data installer and native confirmation
+        run: |
+          bash scripts/test-appimage.sh
+          bash scripts/test-appimage-ui.sh
+
+      # Signing tool, verifier and the compositor's trust gate. It needs a
+      # headless session but no bwrap, so it runs on the runner as-is.
+      - name: Trusted-binary signatures
+        run: bash scripts/test-trust-signature.sh
+
+      # The AI service has no Wayland dependency: this drives its Unix socket,
+      # approval nonce and audit chain directly.
+      - name: AI protocol
+        run: bash scripts/test-ai-protocol.sh
+
+      # The AI tab and permission modal at the 1440x900 reference size.
+      - name: AI tab and permission modal
+        run: bash scripts/test-ai-ui.sh
+
+      # The Settings language page paints in Chinese, switches to English and
+      # writes the BCP-47 value the rest of the session reads.
+      - name: Interface language
+        run: bash scripts/test-i18n.sh
+
+      # XWayland integration: decorations, taskbar snapshot, focus.
+      - name: XWayland
+        run: bash scripts/test-xwayland.sh
+
+      # The installer/image layout runs the real install script against a
+      # temporary root; the useradd fixture uses passwordless sudo, which the
+      # runner provides.
+      - name: Image layout
+        run: bash scripts/test-image.sh
+
+      # The images the image ships: the committed icon theme and wallpapers,
+      # the theme tree the installer builds from them, and whether any
+      # wallpaper carries a rasterisation seam. This needs no design
+      # repository — resources/assets is committed — so it runs on every clone,
+      # including forks.
+      #
+      # When the design repository is reachable, the same test also compares
+      # that copy against its source, so a re-export cannot silently leave the
+      # image on stale artwork. The token is optional: without it the
+      # comparison is skipped and the local assertions still run.
+      - name: Check out the design delivery (optional)
+        continue-on-error: true
+        uses: actions/checkout@v4
+        with:
+          repository: whitecostume/Aurora_Design
+          token: ${{ secrets.AURORA_DESIGN_TOKEN }}
+          path: .design/Aurora_Design
+
+      - name: Design assets
+        env:
+          AURORA_DESIGN_DIR: ${{ github.workspace }}/.design/Aurora_Design
+        run: bash scripts/test-design-assets.sh
+
+      # Maximise and snap must fill the work area, not the whole output: this
+      # is the test that fails if a maximised window covers the ribbon or Dock.
+      - name: Work area
+        run: bash scripts/test-maximize-work-area.sh
+
+      # Fullscreen is the opposite of maximise: the ribbon and Dock must hide,
+      # the control capsule must appear, both must come back on exit, and the
+      # capsule must hide itself again after its 3 s of pointer stillness.
+      - name: Fullscreen chrome
+        run: bash scripts/test-fullscreen-chrome.sh
+
+      # Two outputs: one ribbon each, the Dock on the primary only, and a
+      # window that stays on the screen it was mapped on.
+      - name: Multi-output
+        run: bash scripts/test-multi-output.sh
+
+      # The smart centre: 402 px drawer over a veil, three panes, and a
+      # notification history that survives a restart.
+      - name: Smart centre
+        run: bash scripts/test-smart-centre.sh
+
+      # The toast stack: a 336 px card, the three-card cap with its eviction,
+      # a countdown frozen by hover, and fullscreen suppression. It drives the
+      # real notification path (`aurora-notify` -> compositor -> shell).
+      - name: Toast stack
+        run: bash scripts/test-toast-stack.sh
+
+      # The quick-settings sliders against a fake `wpctl` and a fixture
+      # backlight tree: real levels, a drag that writes through, and a media
+      # key that reaches the shell and raises the OSD.
+      - name: Quick settings
+        run: bash scripts/test-quick-settings.sh
+
+      # The ribbon's calendar flyout: the month grid, the event dots, and the
+      # selected day's events read from the shared settings file.
+      - name: Calendar flyout
+        run: bash scripts/test-calendar.sh
+
+      # The clipboard popover: rows, content kinds, and the empty state. The
+      # store's limits and 0600 mode are unit tested in `aurora-clipboard`.
+      - name: Clipboard history
+        run: bash scripts/test-clipboard.sh
+
+      # The overview's four workspace columns and a real pointer drag of a
+      # thumbnail into another column.
+      - name: Overview
+        run: bash scripts/test-overview.sh

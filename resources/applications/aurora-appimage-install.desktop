@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Install AppImage
+Comment=Copy an AppImage into the application list
+# Files routes .AppImage names through aurora-open's confirmation flow even
+# when shared-mime-info recognises their runtime as generic ELF data.
+Exec=/usr/bin/aurora-app-installer %f
+Icon=application-x-executable
+NoDisplay=true
+MimeType=application/vnd.appimage;application/x-appimage;application/x-iso9660-appimage;
+Categories=Utility;

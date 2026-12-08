@@ -1,0 +1,263 @@
+# Aurora desktop image (bootc)
+#
+# The image is an ordinary OCI image whose root filesystem is the system: bootc
+# turns it into an atomic, rollback-capable install. Nothing here needs a
+# package manager at runtime; the base carries the desktop stack (systemd,
+# Wayland/Xwayland, Mesa, PipeWire, fonts) and this file adds Aurora itself.
+#
+# Build (podman or buildah):
+#   container build -t ghcr.io/whitecostume/aurora:latest -f image/Containerfile .
+#
+# The binaries are built on the host: `image/aurora` is a directory containing
+# every Aurora executable (see `just image`).
+FROM quay.io/fedora/fedora-bootc:44
+
+ARG AURORA_DEVELOPMENT_IMAGE=false
+LABEL org.opencontainers.image.title="Aurora Desktop" \
+      org.opencontainers.image.description="Aurora, a Wayland desktop distribution" \
+      org.aurora.desktop="1" \
+      org.aurora.development="${AURORA_DEVELOPMENT_IMAGE}"
+
+# X5: the update service's `bootc upgrade --check` contract is verified
+# against this exact bootc version. 1.17.1 exits 0 for both "update
+# available" and "no changes" and reports the verdict on stdout (see
+# `check_verdict` in crates/aurora-updated). Bump this together with the base
+# image, after re-running the contract test.
+ARG BOOTC_VERSION=1.17.1
+RUN bootc --version | grep -qx "bootc ${BOOTC_VERSION}" || { \
+        echo "bootc is not ${BOOTC_VERSION}: re-check the upgrade --check contract" >&2; \
+        bootc --version; \
+        exit 1; \
+    }
+
+# AURORA_DNF_MIRROR pins the Fedora repositories to one mirror instead of
+# letting dnf's metalink choose. Metalink selection is fine on a well
+# connected host and pathological on a slow one: a rehearsal build sat at
+# 5-20 KiB/s per package on a mirror 185 ms away while nearer mirrors served
+# the same files at 9-12 MiB/s. The packages are GPG-checked either way, the
+# default (empty) keeps Fedora's own metalink, and the pinned copies live in a
+# build-only reposdir: the image still ships Fedora's repository configuration,
+# so the pin never leaks into an installed system.
+ARG AURORA_DNF_MIRROR=""
+RUN if [ -n "$AURORA_DNF_MIRROR" ]; then \
+        mirror="${AURORA_DNF_MIRROR%/}"; \
+        mkdir -p /etc/aurora-build-repos; \
+        for repo in fedora fedora-updates; do \
+            file="/etc/aurora-build-repos/$repo.repo"; \
+            cp "/etc/yum.repos.d/$repo.repo" "$file"; \
+            awk -v mirror="$mirror" '/^\[/{s=$0} /^metalink=/{if(s=="[fedora]"){print "baseurl=" mirror "/fedora/releases/$releasever/Everything/$basearch/os/"; next} if(s=="[updates]"){print "baseurl=" mirror "/fedora/updates/$releasever/Everything/$basearch/"; next}} {print}' \
+                "$file" > "$file.pinned" && mv "$file.pinned" "$file" || exit 1; \
+            sed -i 's/^countme=.*/countme=0/' "$file" || exit 1; \
+        done; \
+        cp /etc/yum.repos.d/fedora-cisco-openh264.repo /etc/aurora-build-repos/; \
+        grep -h "^baseurl=" /etc/aurora-build-repos/*.repo; \
+    fi
+
+# Desktop stack. A real release pins versions and adds the firmware set for
+# the supported hardware; this list is what the session actually needs.
+# curl is a runtime dependency: the store fetches its catalogue with it (the
+# image otherwise only used curl at build time).
+# `reposdir` is non-empty only when AURORA_DNF_MIRROR staged a build-only
+# repository set above; the directory is removed afterwards so the image keeps
+# Fedora's own configuration.
+# The design delivery's Inter/Noto Sans SC/JetBrains Mono are vendored under
+# resources/assets/fonts. WOFF2 is converted at install time with woff2-tools;
+# no distro font package is installed to shadow the exact faces.
+RUN reposdir=""; \
+    if [ -d /etc/aurora-build-repos ]; then \
+        reposdir="--setopt=reposdir=/etc/aurora-build-repos"; \
+    fi; \
+    dnf install -y $reposdir \
+        systemd-udev \
+        libwayland-server \
+        xorg-x11-server-Xwayland \
+        mesa-dri-drivers \
+        mesa-libEGL \
+        mesa-libGLES \
+        libseat \
+        libinput \
+        xkeyboard-config \
+        pipewire \
+        pipewire-pulseaudio \
+        wireplumber \
+        polkit \
+        dbus-daemon \
+        NetworkManager \
+        iproute \
+        wpa_supplicant \
+        wireless-regdb \
+        bluez \
+        bluez-libs \
+        tuned-ppd \
+        gnome-network-displays \
+        libatomic \
+        gstreamer1-plugin-openh264 \
+        openh264 \
+        flatpak \
+        flatpak-libs \
+        xdg-desktop-portal-gtk \
+        xdg-user-dirs \
+        xdg-utils \
+        bubblewrap \
+        squashfs-tools \
+        tar \
+        slirp4netns \
+        fcitx5 \
+        fcitx5-chinese-addons \
+        curl \
+        fontconfig \
+        woff2-tools \
+        python3-fonttools \
+        seatd \
+        pam \
+        openssl \
+        shadow-utils \
+        plymouth \
+        plymouth-plugin-two-step \
+        plymouth-theme-spinner \
+    && dnf clean all \
+    && rm -rf /etc/aurora-build-repos
+
+# `aurora-updated` verifies a downloaded image with cosign before staging it.
+# Ship the pinned release binary so verification does not depend on the host
+# or on a package that may disappear. The checksum is the one published in the
+# release's cosign_checksums.txt.
+ARG COSIGN_VERSION=v3.1.6
+# A build host behind a slow or blocked GitHub can point this at a mirror; the
+# pinned digest below still verifies the bytes, so the URL is not a trust
+# boundary. The same escape hatch exists for dnf as AURORA_DNF_MIRROR.
+ARG AURORA_COSIGN_URL="https://github.com/sigstore/cosign/releases/download/${COSIGN_VERSION}/cosign-linux-amd64"
+RUN curl -fsSL -o /usr/local/bin/cosign "${AURORA_COSIGN_URL}" \
+    && echo "318a99ade4156a0c4113aa983b46c0a0830fa7896a096c63121ee47b610a94c6  /usr/local/bin/cosign" \
+        | sha256sum -c - \
+    && chmod 0755 /usr/local/bin/cosign
+
+# Aurora's own components. The install script is the single source of truth for
+# the layout, and the same script is what `just image-layout` verifies on the
+# host without a container runtime. It resolves `resources/...` and
+# `image/install-to-disk.sh` relative to its own `/usr/lib/aurora` location, so
+# both trees have to be present at the matching paths.
+COPY image/aurora /usr/lib/aurora/staging
+COPY image/install-aurora.sh /usr/lib/aurora/install-aurora.sh
+COPY image/install-to-disk.sh /usr/lib/image/install-to-disk.sh
+COPY resources /usr/lib/resources
+# install-aurora.sh resolves `store/index.json` relative to its own
+# /usr/lib/aurora location, i.e. /usr/lib/store/index.json. The catalogue lives
+# at the repository root, not under resources/, so it needs its own COPY.
+COPY store /usr/lib/store
+# P0: the images the desktop shows — the Aurora icon theme and the two 4K
+# wallpapers. This is the packaging subset of the Studio delivery, committed
+# in resources/assets so the image build needs nothing outside this
+# repository. The full delivery (screenshots, videos, reference pages) is
+# design reference material and is not part of the build.
+COPY resources/assets /usr/lib/aurora/resources/assets
+COPY LICENSE-MIT LICENSE-APACHE THIRD_PARTY_NOTICES.md resources/assets/ARTWORK-LICENSE.md resources/assets/fonts/OFL-*.txt /usr/share/licenses/aurora/
+COPY scripts/install-assets.sh /usr/lib/aurora/install-assets.sh
+COPY scripts/lib-design.sh /usr/lib/aurora/lib-design.sh
+# These run directly during the image build/install. A Windows checkout can
+# carry CRLF, which makes the shebang `#!/usr/bin/env bash\r` unexecutable.
+RUN sed -i 's/\r$//' /usr/lib/aurora/install-aurora.sh \
+        /usr/lib/image/install-to-disk.sh \
+        /usr/lib/aurora/install-assets.sh \
+        /usr/lib/aurora/lib-design.sh
+# D8: the Flatpak font extension, built from the build host's font packages by
+# scripts/build-image.sh. Flatpak apps resolve fonts against their runtime, so
+# these directories are what makes Inter / JetBrains Mono / Noto CJK visible
+# inside every Flatpak app. `aurora-flatpak-fonts.service` exports the tree into
+# a local repository and installs the extension on first boot.
+COPY image/aurora-flatpak-fonts /usr/share/aurora/flatpak-fonts
+# `image/cosign.pub` is the release public key (see image/README.md). The
+# repository ships an empty placeholder so the COPY glob always matches;
+# `-s` treats it as "no key", which is the intended failure mode for an
+# unsigned development build. A real key file makes the image pin it. The
+# service verifies with
+# `cosign verify --key /usr/share/aurora/cosign.pub <image>` before staging.
+COPY image/cosign.pub* /usr/lib/aurora/
+# The two-step plugin loads the upstream prompt bitmaps even on boots that
+# never ask for a passphrase. They must be present for the splash to start.
+RUN if [ -s /usr/lib/aurora/cosign.pub ]; then \
+        /usr/lib/aurora/install-aurora.sh --from /usr/lib/aurora/staging \
+            --destdir / --cosign-key /usr/lib/aurora/cosign.pub; \
+    else \
+        /usr/lib/aurora/install-aurora.sh --from /usr/lib/aurora/staging --destdir /; \
+    fi \
+    && /usr/lib/aurora/install-assets.sh --destdir / \
+    && install -m 0644 /usr/share/plymouth/themes/spinner/lock.png \
+        /usr/share/plymouth/themes/spinner/entry.png \
+        /usr/share/plymouth/themes/spinner/bullet.png /usr/share/plymouth/themes/aurora/ \
+    && fc-cache -f /usr/share/fonts/aurora \
+    && { gtk-update-icon-cache -f -t /usr/share/icons/Aurora 2>/dev/null || true; } \
+    && rm -rf /usr/lib/aurora/staging /usr/lib/resources /usr/lib/aurora/resources \
+        /usr/lib/aurora/install-assets.sh /usr/lib/aurora/lib-design.sh
+
+# The build context can be a Windows or SMB checkout: every path there reports
+# 0777 and COPY keeps it, which made the scripts and the public key
+# world-writable. Everything install-aurora.sh installs already carries the
+# mode it asked for; these are the files copied verbatim.
+RUN chmod 0755 /usr/lib/aurora/install-aurora.sh /usr/lib/image/install-to-disk.sh \
+    && chmod 0644 /usr/lib/aurora/cosign.pub
+
+# bootc seeds /var from the image on initial install. Build a system-wide
+# Flatpak installation with no user account and no live Flathub connection.
+# A build-context mount keeps a second copy of the repository out of the image.
+ARG AURORA_SKIP_FLATPAK_REPO=0
+RUN --mount=type=bind,source=image/flatpak-repo,target=/run/aurora-flatpak-build,ro \
+    if [ "$AURORA_SKIP_FLATPAK_REPO" != 1 ]; then \
+        AURORA_FLATPAK_REPO=/run/aurora-flatpak-build AURORA_FLATPAK_OFFLINE_ONLY=1 \
+            /usr/bin/aurora-flatpak-preinstall \
+        && /usr/bin/aurora-flatpak-preinstall --check; \
+    fi
+
+# X2: trusted-binary manifests (SHA-256 plus an Ed25519 signature bound to the
+# component name) and the key they verify against. scripts/build-image.sh
+# stages them when the release trust seed is available; without one the
+# directory stays empty and the compositor keeps the path + scope check.
+# `image/aurora-trust/` only exists after a build-image.sh run, like
+# `image/aurora` above.
+COPY image/aurora-trust/ /usr/lib/aurora/trust/
+RUN if [ -f /usr/lib/aurora/trust/trust.pub ]; then \
+        install -m 0644 /usr/lib/aurora/trust/trust.pub /etc/aurora/trust.pub \
+        && rm -f /usr/lib/aurora/trust/trust.pub; \
+    fi \
+    && chmod 0755 /usr/lib/aurora/trust \
+    && { chmod 0644 /usr/lib/aurora/trust/*.trust 2>/dev/null || true; }
+
+# System wiring: the update service owns every write to the OS, so it is the
+# only Aurora *component* enabled at boot. The settings windows and panel use
+# NetworkManager, BlueZ and TuneD's Power Profiles D-Bus interface.
+RUN systemctl enable aurora-updated.service \
+        aurora-flatpak-fonts.service \
+        aurora-flatpak-preinstall.service \
+        NetworkManager.service \
+        bluetooth.service \
+        tuned.service \
+        tuned-ppd.service \
+    && systemctl set-default graphical.target
+
+# N4: every kernel the image and its deployments boot gets the graphical
+# splash instead of a scrolling console. bootc applies `kargs.d` entries to the
+# installed system, so an update keeps them.
+RUN install -d /usr/lib/bootc/kargs.d \
+    && printf 'kargs = ["rhgb", "quiet", "splash", "loglevel=3", "rd.systemd.show_status=false", "systemd.show_status=false", "vt.global_cursor_default=0"]\n' \
+        >/usr/lib/bootc/kargs.d/10-aurora-splash.toml
+
+# bootc deploys the initramfs baked into the image. Regenerate it after
+# installing the theme so the initial root and the real root agree.
+RUN install -d /etc/dracut.conf.d \
+    && printf 'add_dracutmodules+=" plymouth "\nadd_drivers+=" bochs virtio_gpu vboxvideo vmwgfx "\n' \
+        >/etc/dracut.conf.d/10-aurora-plymouth.conf \
+    && for kernel in /usr/lib/modules/*/vmlinuz; do \
+        test -f "$kernel" || exit 1; \
+        modules_dir="${kernel%/vmlinuz}"; \
+        dracut --force --no-hostonly "$modules_dir/initramfs.img" "${modules_dir##*/}" || exit 1; \
+    done
+
+# A bootc image must not carry a machine-id or a root password hash from the
+# build host; bootc seeds both on first boot.
+RUN rm -f /etc/machine-id /var/lib/dbus/machine-id \
+    && touch /etc/machine-id
+
+# Show what was installed when someone inspects the image.
+RUN /usr/lib/aurora/install-aurora.sh --list
+
+CMD ["/sbin/init"]

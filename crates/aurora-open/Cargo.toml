@@ -1,0 +1,14 @@
+[package]
+name = "aurora-open"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "aurora-open"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+aurora-apps = { path = "../aurora-apps" }
+aurora-common = { path = "../aurora-common" }

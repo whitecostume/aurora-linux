@@ -1,0 +1,633 @@
+//! CLI for the Aurora application sandbox.
+
+use std::{
+    ffi::{OsStr, OsString},
+    os::unix::process::CommandExt,
+    path::{Path, PathBuf},
+    process::{Command as ProcessCommand, exit},
+};
+
+use anyhow::{Context, Result, bail};
+use aurora_appd::{
+    APPIMAGE_PAYLOAD, AppId, AppPolicy, AppSpace, AuditLog, DbusProxy, Sandbox, SignatureState,
+    apply_seccomp, flatpak_command,
+};
+use aurora_apps::{AppSource, Registry, appimage, appimage_dir, read_appimage_manifest};
+use aurora_common::trust::SignedBinary;
+use clap::{Parser, Subcommand};
+
+mod network_consent;
+mod wechat_appimage;
+
+#[derive(Parser)]
+#[command(
+    name = "aurora-appd",
+    about = "Launch applications inside their app space"
+)]
+struct Args {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    #[command(hide = true)]
+    NetworkEnter {
+        #[arg(long)]
+        channel: std::os::fd::RawFd,
+        #[arg(long)]
+        flatpak: bool,
+        #[arg(last = true, required = true)]
+        command: Vec<OsString>,
+    },
+    /// Run a command inside the app-space sandbox.
+    Run {
+        /// Application identifier (reverse-DNS style).
+        #[arg(long)]
+        id: String,
+        /// Optional JSON policy manifest; defaults to deny-network.
+        #[arg(long)]
+        policy: Option<PathBuf>,
+        /// Command and arguments, after `--`.
+        #[arg(last = true, required = true)]
+        command: Vec<OsString>,
+    },
+    /// Launch an installed AppImage inside its app-space sandbox.
+    AppImage {
+        #[arg(long)]
+        id: String,
+        #[arg(last = true)]
+        arguments: Vec<OsString>,
+    },
+    #[command(hide = true)]
+    WechatPayload {
+        #[arg(last = true)]
+        arguments: Vec<OsString>,
+    },
+    /// Print the resolved policy and app-space paths.
+    Policy {
+        #[arg(long)]
+        id: String,
+        #[arg(long)]
+        policy: Option<PathBuf>,
+    },
+    /// Launch a Flatpak application through its own sandbox.
+    Flatpak {
+        /// Application identifier (also the Flatpak app id).
+        #[arg(long)]
+        id: String,
+        /// Select the current account's installation.
+        #[arg(long)]
+        user: bool,
+        /// Select the system installation, even when the app also has a user ref.
+        #[arg(long, conflicts_with = "user")]
+        system: bool,
+        /// Architecture of the installed ref.
+        #[arg(long)]
+        arch: Option<String>,
+        /// Branch of the installed ref.
+        #[arg(long)]
+        branch: Option<String>,
+        /// Optional JSON policy manifest; defaults to deny-network.
+        #[arg(long)]
+        policy: Option<PathBuf>,
+        /// Arguments passed to the application, after `--`.
+        #[arg(last = true)]
+        arguments: Vec<OsString>,
+    },
+    /// Sign a policy manifest with an Ed25519 seed (image/development tool).
+    SignPolicy {
+        /// File containing a 32-byte hex seed.
+        #[arg(long)]
+        key: PathBuf,
+        /// Manifest JSON; the exact file bytes are signed.
+        #[arg(long)]
+        policy: PathBuf,
+        /// Signature output; defaults to `<policy>.sig`.
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Also write the public key here as hex.
+        #[arg(long)]
+        public: Option<PathBuf>,
+    },
+    /// Sign a trusted binary's digest (image/development tool).
+    SignTrust {
+        /// File containing a 32-byte hex seed.
+        #[arg(long)]
+        key: PathBuf,
+        /// Binary whose contents are pinned.
+        #[arg(long)]
+        binary: PathBuf,
+        /// Trusted component name, for example `aurora-shell`.
+        #[arg(long)]
+        name: String,
+        /// Manifest output; defaults to `<binary>.trust`.
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Also write the public key here as hex.
+        #[arg(long)]
+        public: Option<PathBuf>,
+    },
+    /// Check a binary against its trust manifest.
+    VerifyTrust {
+        /// Public key file (hex).
+        #[arg(long)]
+        public_key: PathBuf,
+        /// Trusted component name.
+        #[arg(long)]
+        name: String,
+        /// Binary to check.
+        #[arg(long)]
+        binary: PathBuf,
+        /// Manifest; defaults to `<binary>.trust`.
+        #[arg(long)]
+        manifest: Option<PathBuf>,
+    },
+    /// Verify the audit log's hash chain.
+    Audit {
+        /// Audit log; defaults to the per-user state path.
+        #[arg(long)]
+        path: Option<PathBuf>,
+    },
+    /// Internal: install the syscall filter and exec the payload.
+    #[command(hide = true)]
+    SeccompExec {
+        #[arg(last = true, required = true)]
+        command: Vec<OsString>,
+    },
+    /// Internal: raise the OOM score and exec the payload.
+    #[command(hide = true)]
+    OomExec {
+        #[arg(last = true, required = true)]
+        command: Vec<OsString>,
+    },
+    /// Run the trusted input method (fcitx5) in its sandbox.
+    ///
+    /// Started by `aurora-ime.service`. It is deliberately not an app scope:
+    /// the compositor only grants input-method and virtual-keyboard to a
+    /// trusted IME outside `aurora-app-*` scopes, and an application cannot
+    /// start a user unit. Engines are pinned to the signed image.
+    Ime {
+        /// Arguments passed to the input method (test hook).
+        #[arg(last = true)]
+        arguments: Vec<OsString>,
+    },
+}
+
+fn main() -> Result<()> {
+    if std::env::args_os()
+        .next()
+        .as_deref()
+        .and_then(|name| Path::new(name).file_name())
+        == Some(OsStr::new(network_consent::FLATPAK_BWRAP))
+    {
+        return network_consent::flatpak_bwrap();
+    }
+    let args = Args::parse();
+    match args.command {
+        Command::NetworkEnter {
+            channel,
+            flatpak,
+            command,
+        } => network_consent::enter(channel, flatpak, &command),
+        Command::Run {
+            id,
+            policy,
+            command,
+        } => run(&id, policy.as_deref(), &command, None),
+        Command::AppImage { id, arguments } => run_appimage(&id, arguments),
+        Command::WechatPayload { arguments } => wechat_appimage::run(&arguments),
+        Command::Policy { id, policy } => show_policy(&id, policy.as_deref()),
+        Command::Flatpak {
+            id,
+            user,
+            system,
+            arch,
+            branch,
+            policy,
+            arguments,
+        } => run_flatpak(
+            &id,
+            policy.as_deref(),
+            arguments,
+            aurora_appd::FlatpakTarget {
+                user,
+                system,
+                arch: arch.as_deref(),
+                branch: branch.as_deref(),
+            },
+        ),
+        Command::SignPolicy {
+            key,
+            policy,
+            out,
+            public,
+        } => sign_policy(&key, &policy, out.as_deref(), public.as_deref()),
+        Command::SignTrust {
+            key,
+            binary,
+            name,
+            out,
+            public,
+        } => sign_trust(&key, &binary, &name, out.as_deref(), public.as_deref()),
+        Command::VerifyTrust {
+            public_key,
+            name,
+            binary,
+            manifest,
+        } => verify_trust(&public_key, &name, &binary, manifest.as_deref()),
+        Command::Audit { path } => show_audit(path.as_deref()),
+        Command::SeccompExec { command } => exec_sandboxed(command),
+        Command::OomExec { command } => exec_with_oom_priority(command),
+        Command::Ime { arguments } => run_ime(arguments),
+    }
+}
+
+fn exec_sandboxed(command: Vec<OsString>) -> Result<()> {
+    apply_seccomp()?;
+    raise_oom_score();
+    let Some((program, args)) = command.split_first() else {
+        bail!("no command supplied");
+    };
+    let error = ProcessCommand::new(program).args(args).exec();
+    Err(error).with_context(|| format!("executing {}", program.to_string_lossy()))
+}
+
+/// Raise this process (and everything it execs) to `oom_score_adj=500`.
+///
+/// The score is inherited across fork/exec, so this covers the app and its
+/// children. The transient scope cannot carry `OOMScoreAdjust` on systemd
+/// 255 (it is not a scope property), so the shim is the portable place.
+fn raise_oom_score() {
+    if let Err(err) = std::fs::write("/proc/self/oom_score_adj", "500") {
+        eprintln!("aurora-appd: could not raise the OOM score: {err}");
+    }
+}
+
+/// Internal wrapper for commands that must not get the seccomp profile
+/// (Flatpak's own bwrap needs mount/unshare).
+fn exec_with_oom_priority(command: Vec<OsString>) -> Result<()> {
+    raise_oom_score();
+    let Some((program, args)) = command.split_first() else {
+        bail!("no command supplied");
+    };
+    let error = ProcessCommand::new(program).args(args).exec();
+    Err(error).with_context(|| format!("executing {}", program.to_string_lossy()))
+}
+
+fn run_appimage(id: &str, arguments: Vec<OsString>) -> Result<()> {
+    let directory = appimage_dir().context("no AppImage installation directory")?;
+    let registry = Registry::load_from(&[], Some(&directory));
+    let Some(entry) = registry.get(id) else {
+        bail!("AppImage {id} is not installed");
+    };
+    let AppSource::AppImage { path } = &entry.source else {
+        bail!("AppImage {id} is not installed");
+    };
+    if !std::fs::symlink_metadata(path)?.is_file() {
+        bail!(
+            "installed AppImage {} is not a regular file",
+            path.display()
+        );
+    }
+    if wechat_appimage::is_wechat(id, &entry.name) && wechat_appimage::has_system_wrapper(path)? {
+        let mut command = vec![
+            "/run/aurora-exec".into(),
+            "wechat-payload".into(),
+            "--".into(),
+        ];
+        command.extend(arguments);
+        return run(id, None, &command, Some(path));
+    }
+    let mut command = vec![APPIMAGE_PAYLOAD.into(), "--appimage-extract-and-run".into()];
+    // Some Electron packages explicitly rely on the outer application
+    // sandbox in their desktop entry. Forward that option to AppRun only
+    // after appd has installed the filesystem, namespace and seccomp policy.
+    let no_sandbox = read_appimage_manifest(path)
+        .and_then(|manifest| manifest.app_run_no_sandbox)
+        .unwrap_or_else(|| appimage::legacy_app_run_no_sandbox(path).unwrap_or(false));
+    if no_sandbox && !arguments.iter().any(|arg| arg == "--no-sandbox") {
+        command.push("--no-sandbox".into());
+    }
+    command.extend(arguments);
+    run(id, None, &command, Some(path))
+}
+
+fn run(
+    id: &str,
+    policy: Option<&Path>,
+    command: &[OsString],
+    appimage: Option<&Path>,
+) -> Result<()> {
+    let id = AppId::parse(id)?;
+    let resolved = AppPolicy::resolve(&id, policy)?;
+    let ask_network = network_consent::enabled(&resolved);
+    let policy = resolved.policy;
+    if resolved.tier_denied {
+        eprintln!(
+            "aurora-appd: system tier denied for {} (signature {})",
+            id,
+            resolved.signature.label()
+        );
+    }
+    let space = AppSpace::for_current_user(&id)?;
+    space.ensure()?;
+
+    let Some((program, args)) = command.split_first() else {
+        bail!("no command supplied");
+    };
+    AuditLog::record(
+        &space,
+        &id,
+        &policy,
+        appimage.map_or(program, Path::as_os_str),
+        &resolved.signature,
+    )?;
+    let dbus_proxy = if policy.portals {
+        Some(DbusProxy::start(&space, &policy.dbus_talk)?)
+    } else {
+        None
+    };
+
+    let mut sandbox = Sandbox::new(space, policy);
+    eprintln!(
+        "aurora-appd: launching {} with app space {} ({}, signature {})",
+        id,
+        sandbox.space().root().display(),
+        resolved
+            .source
+            .as_ref()
+            .map(|path| path.display().to_string())
+            .unwrap_or_else(|| "default policy".to_string()),
+        resolved.signature.label()
+    );
+    let status = match (|| {
+        if ask_network {
+            sandbox.set_managed_network(true);
+            let process = sandbox.command_with_appimage(program, args, appimage)?;
+            let managed = network_consent::run(&id, sandbox.policy(), &process, false)?;
+            sandbox.set_managed_network(false);
+            if let Some(status) = managed {
+                return Ok(status);
+            }
+        }
+        sandbox
+            .command_with_appimage(program, args, appimage)?
+            .status()
+            .with_context(|| format!("starting {} in the sandbox", program.to_string_lossy()))
+    })() {
+        Ok(status) => status,
+        Err(err) => {
+            sandbox.cleanup_document_binding();
+            return Err(err);
+        }
+    };
+    // Closing the documents before appd exits keeps the portal's view
+    // consistent even if the app's process tree is already gone.
+    sandbox.cleanup_document_binding();
+    drop(dbus_proxy);
+    report_crash(&id, status);
+    match status.code() {
+        Some(code) => exit(code),
+        None => bail!("sandboxed command terminated by a signal"),
+    }
+}
+
+fn show_policy(id: &str, policy: Option<&std::path::Path>) -> Result<()> {
+    let id = AppId::parse(id)?;
+    let resolved = AppPolicy::resolve(&id, policy)?;
+    let space = AppSpace::for_current_user(&id)?;
+    let report = serde_json::json!({
+        "id": id.as_str(),
+        "app_space": space.root(),
+        "home": space.home(),
+        "data": space.data(),
+        "cache": space.cache(),
+        "config": space.config(),
+        "runtime": space.runtime(),
+        "policy": resolved.policy,
+        "policy_source": resolved.source,
+        "policy_signature": resolved.signature.label(),
+        "tier_denied": resolved.tier_denied,
+        "policy_dir": AppPolicy::system_dir(),
+        "admin_policy_dir": AppPolicy::admin_dir(),
+        "policy_key": AppPolicy::public_key_path(),
+        "audit_log": AuditLog::path(),
+    });
+    println!("{}", serde_json::to_string_pretty(&report)?);
+    Ok(())
+}
+
+/// Launch a Flatpak app. Flatpak performs the filesystem sandboxing; appd
+/// adds the network policy, the cgroup scope and the audit record.
+fn run_flatpak(
+    id: &str,
+    policy: Option<&Path>,
+    arguments: Vec<OsString>,
+    target: aurora_appd::FlatpakTarget<'_>,
+) -> Result<()> {
+    let id = AppId::parse(id)?;
+    let resolved = AppPolicy::resolve(&id, policy)?;
+    if resolved.tier_denied {
+        eprintln!(
+            "aurora-appd: system tier denied for {} (signature {})",
+            id,
+            resolved.signature.label()
+        );
+    }
+    let space = AppSpace::flatpak_for_current_user(&id)?;
+    AuditLog::record(
+        &space,
+        &id,
+        &resolved.policy,
+        OsStr::new("flatpak"),
+        &resolved.signature,
+    )?;
+    eprintln!(
+        "aurora-appd: launching flatpak {} with app space {} (signature {})",
+        id,
+        space.root().display(),
+        resolved.signature.label()
+    );
+    let mut command = flatpak_command(&id, &resolved.policy, &arguments, target);
+    if network_consent::enabled(&resolved) {
+        let managed =
+            aurora_appd::isolated_flatpak_command(&id, &resolved.policy, &arguments, target);
+        if let Some(status) = network_consent::run(&id, &resolved.policy, &managed, true)? {
+            report_crash(&id, status);
+            match status.code() {
+                Some(code) => exit(code),
+                None => bail!("flatpak app terminated by a signal"),
+            }
+        }
+    }
+    let status = command
+        .status()
+        .with_context(|| format!("starting flatpak app {id}"))?;
+    report_crash(&id, status);
+    match status.code() {
+        Some(code) => exit(code),
+        None => bail!("flatpak app terminated by a signal"),
+    }
+}
+
+fn report_crash(id: &AppId, status: std::process::ExitStatus) {
+    let field = aurora_appd::cgroup_available().then(|| {
+        format!(
+            "COREDUMP_USER_UNIT={}",
+            aurora_appd::app_scope_name(id.as_str())
+        )
+    });
+    aurora_common::ipc::report_app_crash(id.as_str(), status, true, field.as_deref());
+}
+
+/// Run the trusted input method inside its sandbox.
+///
+/// The unit's cgroup, not an app scope, is what the compositor checks. The
+/// sandbox still has no network, no GPU, a private /etc and an image-pinned
+/// addon directory.
+fn run_ime(arguments: Vec<OsString>) -> Result<()> {
+    let id = AppId::parse("org.freedesktop.fcitx5")?;
+    let space = AppSpace::for_current_user(&id)?;
+    space.ensure()?;
+    let config = space.config().join("fcitx5");
+    std::fs::create_dir_all(&config)?;
+    // A fresh account needs Pinyin in the input-method group. Keep any
+    // existing profile, including users who chose a different layout.
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(config.join("profile"))
+    {
+        Ok(mut profile) => {
+            use std::io::Write;
+            profile.write_all(
+                b"[Groups/0]\nName=Default\nDefault Layout=us\nDefaultIM=pinyin\n\n\
+                  [Groups/0/Items/0]\nName=keyboard-us\nLayout=\n\n\
+                  [Groups/0/Items/1]\nName=pinyin\nLayout=\n\n[GroupOrder]\n0=Default\n",
+            )?;
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(error.into()),
+    }
+    let sandbox = Sandbox::ime(space);
+    AuditLog::record(
+        sandbox.space(),
+        &id,
+        sandbox.policy(),
+        OsStr::new("fcitx5"),
+        &SignatureState::Unsigned,
+    )?;
+    let binary = std::env::var_os("AURORA_APPD_IME_BINARY")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("/usr/bin/fcitx5"));
+    if !binary.exists() {
+        bail!("input method not installed: {}", binary.display());
+    }
+    let mut command = sandbox
+        .command(binary.as_os_str(), &arguments)
+        .context("building the input-method sandbox")?;
+    let status = command
+        .status()
+        .with_context(|| format!("starting {}", binary.display()))?;
+    sandbox.cleanup_document_binding();
+    match status.code() {
+        Some(code) => exit(code),
+        None => bail!("the input method terminated by a signal"),
+    }
+}
+
+fn sign_policy(
+    key: &std::path::Path,
+    policy: &std::path::Path,
+    out: Option<&std::path::Path>,
+    public: Option<&std::path::Path>,
+) -> Result<()> {
+    let seed = std::fs::read_to_string(key)
+        .with_context(|| format!("reading signing key {}", key.display()))?;
+    let bytes =
+        std::fs::read(policy).with_context(|| format!("reading policy {}", policy.display()))?;
+    let (signature, public_key) = AppPolicy::sign_manifest(&seed, &bytes)?;
+    let out = out
+        .map(PathBuf::from)
+        .unwrap_or_else(|| policy.with_extension("sig"));
+    std::fs::write(&out, format!("{signature}\n"))
+        .with_context(|| format!("writing signature {}", out.display()))?;
+    if let Some(path) = public {
+        std::fs::write(path, format!("{public_key}\n"))
+            .with_context(|| format!("writing public key {}", path.display()))?;
+    }
+    println!("{public_key}");
+    Ok(())
+}
+
+/// Pin a trusted binary by signing its SHA-256. The manifest is a two-line
+/// file next to the binary (`<name>.trust`): digest, then signature.
+fn sign_trust(
+    key: &Path,
+    binary: &Path,
+    name: &str,
+    out: Option<&Path>,
+    public: Option<&Path>,
+) -> Result<()> {
+    let seed = std::fs::read_to_string(key)
+        .with_context(|| format!("reading signing key {}", key.display()))?;
+    let digest = aurora_common::trust::sha256_file(binary)
+        .with_context(|| format!("hashing {}", binary.display()))?;
+    let (signature, public_key) = aurora_common::trust::sign_binary(seed.trim(), name, &digest)?;
+    let manifest = SignedBinary {
+        sha256: digest,
+        signature,
+    };
+    let out = out
+        .map(PathBuf::from)
+        .unwrap_or_else(|| binary.with_extension("trust"));
+    std::fs::write(&out, manifest.render())
+        .with_context(|| format!("writing trust manifest {}", out.display()))?;
+    if let Some(path) = public {
+        std::fs::write(path, format!("{public_key}\n"))
+            .with_context(|| format!("writing public key {}", path.display()))?;
+    }
+    println!("{public_key}");
+    Ok(())
+}
+
+/// Check a binary against its signed digest.
+fn verify_trust(
+    public_key: &Path,
+    name: &str,
+    binary: &Path,
+    manifest: Option<&Path>,
+) -> Result<()> {
+    let key = std::fs::read_to_string(public_key)
+        .with_context(|| format!("reading public key {}", public_key.display()))?;
+    let manifest = manifest
+        .map(PathBuf::from)
+        .unwrap_or_else(|| binary.with_extension("trust"));
+    let signed = SignedBinary::read(&manifest)?;
+    signed.verify_binary(key.trim(), name, binary)?;
+    println!("trust ok: {name} {}", binary.display());
+    Ok(())
+}
+
+/// Walk the audit log's hash chain; exit 1 on the first mismatch so a tamper
+/// check can be scripted.
+fn show_audit(path: Option<&Path>) -> Result<()> {
+    let path = path
+        .map(PathBuf::from)
+        .or_else(AuditLog::path)
+        .context("no audit log path: XDG_STATE_HOME and HOME are unset")?;
+    let report = AuditLog::verify_file(&path)?;
+    let output = serde_json::json!({
+        "path": path,
+        "entries": report.entries,
+        "ok": report.is_ok(),
+        "broken_at": report.broken_at,
+        "reason": report.reason,
+    });
+    println!("{}", serde_json::to_string_pretty(&output)?);
+    if !report.is_ok() {
+        exit(1);
+    }
+    Ok(())
+}

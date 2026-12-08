@@ -1,0 +1,122 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="aurora_acrylic_v1">
+  <copyright>
+    Copyright (c) 2026 Aurora contributors
+
+    Permission is hereby granted, free of charge, to any person obtaining a
+    copy of this software and associated documentation files (the "Software"),
+    to deal in the Software without restriction, including without limitation
+    the rights to use, copy, modify, merge, publish, distribute, sublicense,
+    and/or sell copies of the Software, and to permit persons to whom the
+    Software is furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice (including the next
+    paragraph) shall be included in all copies or substantial portions of the
+    Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL
+    THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+    FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+    DEALINGS IN THE SOFTWARE.
+  </copyright>
+
+  <description summary="compositor-rendered acrylic backdrop">
+    This protocol lets a trusted shell component ask the compositor to blur
+    the desktop behind a rounded-rectangle region of its surface. The blur is
+    rendered by the compositor from the frame it is currently compositing, so
+    it follows moving windows without the client capturing anything.
+
+    The client still paints its own tint over the blurred backdrop; the
+    compositor's tint is part of the material and is applied to the blur.
+
+    Warning! The protocol described in this file is a private Aurora
+    extension. Backward incompatible changes may be made without bumping the
+    major version.
+  </description>
+
+  <interface name="org_aurora_acrylic_manager_v1" version="2">
+    <description summary="manager for acrylic backdrops">
+      An interface for creating acrylic backdrop objects for surfaces.
+    </description>
+
+    <request name="destroy" type="destructor">
+      <description summary="destroy the manager">
+        Destroy the manager object. The acrylic objects created by it stay
+        valid.
+      </description>
+    </request>
+
+    <request name="get_acrylic">
+      <description summary="create an acrylic backdrop for a surface">
+        Create an acrylic object for the given surface. A second object for
+        the same surface resets the shared backdrop state.
+      </description>
+      <arg name="id" type="new_id" interface="org_aurora_acrylic_v1"/>
+      <arg name="surface" type="object" interface="wl_surface"/>
+    </request>
+  </interface>
+
+  <interface name="org_aurora_acrylic_v1" version="2">
+    <description summary="acrylic backdrop for a surface">
+      Describes which part of a surface shows the blurred desktop. The
+      backdrop is drawn underneath the surface, so transparent pixels of the
+      surface reveal it.
+    </description>
+
+    <request name="set_region">
+      <description summary="set the backdrop region">
+        The region is in surface-local coordinates and is clipped to the
+        surface. Until this request is sent the whole surface is used.
+      </description>
+      <arg name="x" type="fixed"/>
+      <arg name="y" type="fixed"/>
+      <arg name="width" type="fixed"/>
+      <arg name="height" type="fixed"/>
+    </request>
+
+    <request name="set_corner_radius">
+      <description summary="set the region's corner radius">
+        The backdrop is clipped to a rounded rectangle with this radius.
+      </description>
+      <arg name="radius" type="fixed"/>
+    </request>
+
+    <request name="set_tint">
+      <description summary="set the backdrop tint">
+        Colour mixed into the blurred backdrop, with straight (non-premultiplied)
+        components in the 0.0 to 1.0 range. The tint is part of the material,
+        not a substitute for the client's own background.
+      </description>
+      <arg name="red" type="fixed"/>
+      <arg name="green" type="fixed"/>
+      <arg name="blue" type="fixed"/>
+      <arg name="alpha" type="fixed"/>
+    </request>
+
+    <request name="set_enabled">
+      <description summary="enable or disable the backdrop">
+        A non-zero value enables the backdrop. The default is enabled. The
+        compositor also disables acrylic while the user asks for reduced
+        transparency.
+      </description>
+      <arg name="enabled" type="int"/>
+    </request>
+
+    <request name="destroy" type="destructor">
+      <description summary="destroy the acrylic object">
+        Destroying the object disables the backdrop for the surface. The
+        surface itself is not affected.
+      </description>
+    </request>
+
+    <request name="set_opacity" since="2">
+      <description summary="blend the backdrop with the live scene">
+        A value between 0.0 and 1.0. The default is 1.0.
+      </description>
+      <arg name="opacity" type="fixed"/>
+    </request>
+  </interface>
+</protocol>

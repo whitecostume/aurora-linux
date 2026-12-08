@@ -1,0 +1,1669 @@
+//! Native DRM/KMS backend: libseat session, udev discovery, libinput and
+//! GBM/GLES scan-out.
+//!
+//! The desktop is rendered into an offscreen GLES texture using the same code
+//! as the headless backend and then handed to `DrmOutput` as a single texture
+//! element. That keeps every visual effect in one place; splitting the
+//! element tree across DRM planes is a later optimisation.
+//!
+//! Every connected connector gets its own `DrmOutput`. The desktop is rendered
+//! once per frame into a shared scene texture at the layout's scale, then each
+//! connector receives its part of the scene. A native-size connector filling
+//! the scene uses it directly, while other connectors need a crop or resample.
+
+use std::{
+    cell::RefCell,
+    cmp::Reverse,
+    collections::{HashMap, HashSet},
+    os::fd::AsFd,
+    path::PathBuf,
+    rc::Rc,
+    time::Duration,
+};
+
+use anyhow::{Context, Result, bail};
+use drm_fourcc::DrmFourcc;
+use rustix::fs::OFlags;
+use smithay::{
+    backend::{
+        allocator::gbm::{GbmAllocator, GbmBufferFlags, GbmDevice},
+        drm::{
+            DrmDevice, DrmDeviceFd, DrmDeviceNotifier, DrmEvent, DrmNode,
+            compositor::{FrameFlags, PrimaryPlaneElement},
+            exporter::gbm::GbmFramebufferExporter,
+            output::{DrmOutput, DrmOutputManager, DrmOutputRenderElements},
+        },
+        egl::{EGLContext, EGLDisplay, context::GlAttributes},
+        input::{
+            AbsolutePositionEvent, Event as _, GestureBeginEvent as _, GestureEndEvent as _,
+            GesturePinchUpdateEvent as _, GestureSwipeUpdateEvent as _, InputEvent,
+            KeyboardKeyEvent, PointerButtonEvent, PointerMotionEvent, TouchEvent,
+        },
+        libinput::{LibinputInputBackend, LibinputSessionInterface},
+        renderer::{
+            Bind, Color32F, Frame, Offscreen, Renderer, Texture,
+            element::{
+                Kind,
+                texture::{TextureBuffer, TextureRenderElement},
+            },
+            gles::{GlesRenderer, GlesTexture},
+        },
+        session::{Event as SessionEvent, Session, libseat::LibSeatSession},
+        udev::{UdevBackend, UdevEvent},
+    },
+    reexports::{
+        calloop::{
+            EventLoop, Interest, LoopHandle, LoopSignal, Mode, PostAction, RegistrationToken,
+            generic::Generic,
+            timer::{TimeoutAction, Timer},
+        },
+        drm::control::{Mode as DrmMode, ModeTypeFlags, connector, crtc},
+        input::Libinput,
+    },
+    utils::{DeviceFd, Physical, Point, Rectangle, Size, Transform},
+};
+use tracing::{info, warn};
+
+use crate::{
+    App, Args, OutputSpec, Session as AuroraSession, render_headless, setup_session,
+    spawn_demo_clients,
+};
+
+type OutputManager = DrmOutputManager<
+    GbmAllocator<DrmDeviceFd>,
+    GbmFramebufferExporter<DrmDeviceFd>,
+    (),
+    DrmDeviceFd,
+>;
+type Presenter =
+    DrmOutput<GbmAllocator<DrmDeviceFd>, GbmFramebufferExporter<DrmDeviceFd>, (), DrmDeviceFd>;
+type Element = TextureRenderElement<GlesTexture>;
+
+pub(crate) type DrmHandle = Rc<RefCell<Option<DrmRuntime>>>;
+
+pub(crate) fn empty_handle() -> DrmHandle {
+    Rc::new(RefCell::new(None))
+}
+
+pub(crate) fn run(args: Args) -> Result<()> {
+    if args.list_devices {
+        return list_devices();
+    }
+
+    let (mut session, session_notifier) = LibSeatSession::new()
+        .map_err(|err| anyhow::anyhow!("initializing a libseat session: {err:?}"))?;
+    let seat = session.seat();
+    let device_path = match &args.drm_device {
+        Some(path) => path.clone(),
+        None => primary_gpu_path(&seat)?,
+    };
+    let node = DrmNode::from_path(&device_path)
+        .with_context(|| format!("resolving DRM node {}", device_path.display()))?;
+    info!(node = ?node, path = %device_path.display(), "opening DRM device");
+
+    let fd = session
+        .open(
+            &device_path,
+            OFlags::RDWR | OFlags::CLOEXEC | OFlags::NOCTTY | OFlags::NONBLOCK,
+        )
+        .map_err(|err| {
+            anyhow::anyhow!("opening {} through libseat: {err:?}", device_path.display())
+        })?;
+    let fd = DrmDeviceFd::new(DeviceFd::from(fd));
+
+    let (drm, drm_notifier) = DrmDevice::new(fd.clone(), true)
+        .map_err(|err| anyhow::anyhow!("initializing DRM device: {err:?}"))?;
+    let gbm = GbmDevice::new(fd).map_err(|err| anyhow::anyhow!("creating GBM device: {err:?}"))?;
+    let requested_mode = args
+        .drm_mode
+        .as_deref()
+        .map(parse_mode_request)
+        .transpose()?;
+    let selected = probe_outputs(&drm, requested_mode)?;
+    let mut specs = Vec::with_capacity(selected.len());
+    let mut next_x = 0;
+    for output in &selected {
+        let mut spec = output_spec(&output.connector, output.mode, args.output_scale);
+        spec.position = Point::from((next_x, 0));
+        next_x += spec.size.w;
+        info!(
+            output = %spec.name,
+            crtc = ?output.crtc,
+            size = ?spec.size,
+            position = ?spec.position,
+            refresh_mhz = spec.refresh_mhz,
+            "selected DRM output"
+        );
+        specs.push(spec);
+    }
+
+    let AuroraSession {
+        display,
+        mut state,
+        listener,
+        runtime_dir,
+        socket_path: _,
+        x11: mut session_x11,
+    } = setup_session(&args, &specs)?;
+    // The DRM loop drives the event loop itself, so it keeps the display in
+    // `App` and flushes it from the timer and the input path. Without that,
+    // outgoing events (keys, pointer, frame callbacks) wait for the next
+    // client request and the desktop feels seconds behind.
+    state.display = Some(display);
+    if args.spawn_demo {
+        spawn_demo_clients(&args.socket, &runtime_dir, args.demo_clients);
+    }
+    if args.spawn_firstrun {
+        crate::spawn_firstrun(&args.socket, &runtime_dir);
+    }
+    if args.spawn_installer {
+        crate::spawn_installer(&args.socket, &runtime_dir);
+    }
+
+    // EGL/GLES on the same device GBM allocates from.
+    let egl_display = unsafe { EGLDisplay::new(gbm.clone()) }
+        .map_err(|err| anyhow::anyhow!("creating EGL display from the DRM device: {err:?}"))?;
+    let attributes = GlAttributes {
+        version: (3, 0),
+        profile: None,
+        debug: cfg!(debug_assertions),
+        vsync: false,
+    };
+    let context = EGLContext::new_with_config(
+        &egl_display,
+        attributes,
+        smithay::backend::egl::context::PixelFormatRequirements::_8_bit(),
+    )
+    .or_else(|_| EGLContext::new(&egl_display))
+    .map_err(|err| anyhow::anyhow!("creating EGL context on the DRM device: {err:?}"))?;
+    let mut renderer = unsafe { GlesRenderer::new(context) }
+        .map_err(|err| anyhow::anyhow!("creating GLES renderer: {err:?}"))?;
+    state.enable_dmabuf(&renderer);
+    let render_formats = renderer
+        .egl_context()
+        .dmabuf_render_formats()
+        .iter()
+        .copied()
+        .collect::<Vec<_>>();
+
+    let allocator = GbmAllocator::new(
+        gbm.clone(),
+        GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT,
+    );
+    let exporter = GbmFramebufferExporter::new(gbm.clone(), Some(node));
+    let mut manager = DrmOutputManager::new(
+        drm,
+        allocator,
+        exporter,
+        Some(gbm),
+        [DrmFourcc::Xrgb8888, DrmFourcc::Argb8888],
+        render_formats,
+    );
+
+    let elements = DrmOutputRenderElements::<GlesRenderer, Element>::new();
+    let mut surfaces = Vec::with_capacity(selected.len());
+    // One presenter per connector. `state.layout` already holds the matching
+    // Output globals in the same order.
+    for (index, output) in selected.iter().enumerate() {
+        let Some(output_state) = state.layout.outputs.get(index) else {
+            warn!(
+                index,
+                "layout has no output for this connector; skipping it"
+            );
+            continue;
+        };
+        let mode = output.mode;
+        let physical: Size<i32, Physical> = mode_size(mode);
+        let buffer_size = physical.to_logical(1).to_buffer(1, Transform::Normal);
+        let target = renderer
+            .create_buffer(DrmFourcc::Argb8888, buffer_size)
+            .map_err(|err| anyhow::anyhow!("creating the DRM desktop target: {err:?}"))?;
+        let presenter = manager
+            .initialize_output(
+                output.crtc,
+                mode,
+                &[output.connector.handle()],
+                &output_state.output,
+                None,
+                &mut renderer,
+                &elements,
+            )
+            .map_err(|err| anyhow::anyhow!("initializing the DRM output: {err:?}"))?;
+        surfaces.push(SurfaceState {
+            crtc: output.crtc,
+            output_index: index,
+            connector: connector_name(&output.connector),
+            mode,
+            available_modes: output.connector.modes().to_vec(),
+            physical,
+            target,
+            presenter,
+            frame_pending: false,
+            pending_since: None,
+            frame_interval: Duration::from_secs_f64(1.0 / f64::from(mode.vrefresh().max(1))),
+            last_render_at: None,
+        });
+    }
+    if surfaces.is_empty() {
+        bail!("no DRM connector could be initialised");
+    }
+
+    let mut event_loop: EventLoop<'static, App> = EventLoop::try_new()?;
+    let loop_handle = event_loop.handle();
+    let session_for_input = session.clone();
+
+    let runtime = DrmRuntime {
+        session,
+        device_path,
+        renderer,
+        libinput: None,
+        pointer_devices: Vec::new(),
+        devices: HashMap::new(),
+        primary: Some(node),
+        args: args.clone(),
+        requested_mode,
+        signal: event_loop.get_signal(),
+        paused: false,
+        stats_start: std::time::Instant::now(),
+        stats_frames: 0,
+    };
+    state.drm = Rc::new(RefCell::new(Some(runtime)));
+
+    // Device notifier (vblank/error) for the primary node.
+    let notifier_token = insert_drm_notifier(&loop_handle, drm_notifier, node)?;
+    // Register the manager/scanner/presenter/surface state under the node.
+    {
+        let handle = state.drm.clone();
+        let mut guard = handle.borrow_mut();
+        let runtime = guard.as_mut().expect("DRM runtime");
+        runtime.devices.insert(
+            node,
+            DeviceState {
+                manager,
+                notifier: notifier_token,
+                surfaces,
+                scene: None,
+            },
+        );
+    }
+
+    // libinput through the same seat.
+    let mut libinput = Libinput::new_with_udev::<LibinputSessionInterface<LibSeatSession>>(
+        session_for_input.into(),
+    );
+    // Input is not required to validate scan-out (for example an SSH-only VM
+    // with a builtin libseat session). Render without input instead of
+    // refusing to start.
+    if libinput.udev_assign_seat(&seat).is_ok() {
+        let libinput_backend = LibinputInputBackend::new(libinput.clone());
+        {
+            let handle = state.drm.clone();
+            let mut guard = handle.borrow_mut();
+            guard.as_mut().expect("DRM runtime").libinput = Some(libinput);
+        }
+        loop_handle
+            .insert_source(libinput_backend, |event, _, app: &mut App| {
+                drm_input_event(app, event);
+                // Input goes out on the same tick; waiting for the next
+                // client request would add seconds of latency.
+                app.flush_wayland();
+            })
+            .map_err(|err| anyhow::anyhow!("registering libinput: {err}"))?;
+    } else {
+        warn!(seat = %seat, "libinput could not open this seat; continuing without input");
+    }
+
+    // Session pause/resume (VT switch, logind, seatd).
+    loop_handle
+        .insert_source(session_notifier, |event, _, app: &mut App| match event {
+            SessionEvent::PauseSession => app.drm_session_pause(),
+            SessionEvent::ActivateSession => app.drm_session_activate(),
+        })
+        .map_err(|err| anyhow::anyhow!("registering the session notifier: {err}"))?;
+
+    // udev hotplug: the primary output is fixed at startup, but log other
+    // devices and stop cleanly if the active card disappears.
+    match UdevBackend::new(&seat) {
+        Ok(udev_backend) => {
+            loop_handle
+                .insert_source(udev_backend, |event, _, app: &mut App| match event {
+                    UdevEvent::Added { path, .. } => {
+                        if let Ok(node) = DrmNode::from_path(&path)
+                            && !app.drm_has_node(node)
+                        {
+                            info!(?node, path = %path.display(), "DRM device added (not initialised)");
+                        }
+                    }
+                    UdevEvent::Removed { .. } => app.drm_check_primary(),
+                    // A monitor being plugged in or out shows up as a change
+                    // on the card, not as a device add/remove.
+                    UdevEvent::Changed { .. } => {
+                        app.drm_check_primary();
+                        app.drm_scan_hotplug();
+                    }
+                })
+                .map_err(|err| anyhow::anyhow!("registering udev: {err}"))?;
+        }
+        Err(err) => warn!(seat = %seat, %err, "udev hotplug unavailable"),
+    }
+
+    // Wayland socket: accept new clients from the listening socket.
+    loop_handle
+        .insert_source(
+            Generic::new(listener, Interest::READ, Mode::Level),
+            move |_, listener, app: &mut App| {
+                while let Some(stream) = listener.accept()? {
+                    let client_state = std::sync::Arc::new(crate::ClientState::for_stream(&stream));
+                    match app.display_handle.insert_client(stream, client_state) {
+                        Ok(_) => info!("client connected"),
+                        Err(err) => warn!(%err, "inserting Wayland client"),
+                    }
+                }
+                Ok(PostAction::Continue)
+            },
+        )
+        .map_err(|err| anyhow::anyhow!("registering the Wayland listener: {err}"))?;
+
+    // Wayland protocol dispatch and IPC polling.
+    loop_handle
+        .insert_source(
+            Timer::from_duration(Duration::from_millis(8)),
+            move |_, _, app: &mut App| {
+                // Time-driven state must advance even when no frame is drawn:
+                // springs settle, idle blanking fires and suspend is
+                // requested from here, not from the render path.
+                app.poll_settings();
+                app.tick_animations();
+                app.drm_poll();
+                if let Some(x11) = session_x11.as_mut() {
+                    x11.dispatch(app);
+                }
+                // Frame callbacks queued by the render pass must reach the
+                // clients even when no client request wakes the display
+                // source.
+                app.flush_wayland();
+                TimeoutAction::ToDuration(Duration::from_millis(8))
+            },
+        )
+        .map_err(|err| anyhow::anyhow!("registering the DRM timer: {err}"))?;
+
+    // Wayland protocol dispatch. The display itself lives in `App`; this
+    // source only wakes the loop when a client request arrives. The timer and
+    // the input path flush replies, so a key press is not held back until the
+    // next request.
+    let display_fd = state
+        .display
+        .as_ref()
+        .expect("the session display")
+        .as_fd()
+        .try_clone_to_owned()
+        .map_err(|err| anyhow::anyhow!("duplicating the Wayland display fd: {err}"))?;
+    let display_signal = event_loop.get_signal();
+    loop_handle
+        .insert_source(
+            Generic::new(display_fd, Interest::READ, Mode::Level),
+            move |_, _, app: &mut App| {
+                app.dispatch_wayland().map_err(std::io::Error::other)?;
+                if app.exit_requested {
+                    display_signal.stop();
+                }
+                Ok(PostAction::Continue)
+            },
+        )
+        .map_err(|err| anyhow::anyhow!("registering the Wayland display: {err}"))?;
+
+    // First frame.
+    let _ = state.drm_render_if_idle();
+    event_loop
+        .run(None, &mut state, |_app| {})
+        .map_err(|err| anyhow::anyhow!("DRM event loop: {err}"))?;
+    Ok(())
+}
+
+struct SelectedOutput {
+    connector: connector::Info,
+    crtc: crtc::Handle,
+    mode: DrmMode,
+}
+
+#[derive(Default)]
+struct CrtcCandidates {
+    current: Option<crtc::Handle>,
+    compatible: Vec<crtc::Handle>,
+}
+
+/// Reserve active routes first so a newly connected output cannot claim one.
+fn assign_crtcs(candidates: &[CrtcCandidates]) -> Vec<Option<crtc::Handle>> {
+    let mut used = HashSet::new();
+    let mut assignments = candidates
+        .iter()
+        .map(|output| {
+            output
+                .current
+                .filter(|crtc| output.compatible.contains(crtc) && used.insert(*crtc))
+        })
+        .collect::<Vec<_>>();
+    for (output, assigned) in candidates.iter().zip(&mut assignments) {
+        if assigned.is_none() {
+            *assigned = output
+                .compatible
+                .iter()
+                .copied()
+                .find(|crtc| used.insert(*crtc));
+        }
+    }
+    assignments
+}
+
+/// Probe connected outputs and respect each encoder's possible CRTC mask.
+fn probe_outputs(
+    device: &DrmDevice,
+    requested: Option<ModeRequest>,
+) -> Result<Vec<SelectedOutput>> {
+    use smithay::reexports::drm::control::{Device as _, connector::State as ConnectorState};
+
+    let resources = device
+        .resource_handles()
+        .map_err(|err| anyhow::anyhow!("querying DRM resources: {err:?}"))?;
+    let mut connected = Vec::new();
+    let mut candidates = Vec::new();
+    for &handle in resources.connectors() {
+        let info = device
+            .get_connector(handle, true)
+            .map_err(|err| anyhow::anyhow!("probing connector {handle:?}: {err:?}"))?;
+        if info.state() != ConnectorState::Connected {
+            continue;
+        }
+        let Some(mode) = choose_mode(&info, requested) else {
+            warn!(?handle, "connected connector has no modes");
+            continue;
+        };
+        let mut output = CrtcCandidates::default();
+        for &handle in info.encoders() {
+            let encoder = match device.get_encoder(handle) {
+                Ok(encoder) => encoder,
+                Err(err) => {
+                    warn!(?handle, %err, "could not read the DRM encoder");
+                    continue;
+                }
+            };
+            output
+                .compatible
+                .extend(resources.filter_crtcs(encoder.possible_crtcs()));
+            if Some(handle) == info.current_encoder() {
+                output.current = encoder.crtc();
+            }
+        }
+        connected.push((info, mode));
+        candidates.push(output);
+    }
+
+    let mut selected = Vec::new();
+    for ((info, mode), crtc) in connected.into_iter().zip(assign_crtcs(&candidates)) {
+        let Some(crtc) = crtc else {
+            warn!(connector = ?info.handle(), "connector has no free compatible CRTC; leaving it off");
+            continue;
+        };
+        selected.push(SelectedOutput {
+            connector: info,
+            crtc,
+            mode,
+        });
+    }
+    if selected.is_empty() {
+        bail!(
+            "no connected DRM connector with a CRTC (connect a display or use a VM with virtio-gpu)"
+        );
+    }
+    Ok(selected)
+}
+
+/// Explicit `--drm-mode` request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ModeRequest {
+    width: u16,
+    height: u16,
+    refresh: Option<u32>,
+}
+
+fn parse_mode_request(value: &str) -> Result<ModeRequest> {
+    let (size, refresh) = match value.split_once('@') {
+        Some((size, refresh)) => (
+            size,
+            Some(
+                refresh
+                    .parse::<u32>()
+                    .with_context(|| format!("invalid refresh rate in --drm-mode {value}"))?,
+            ),
+        ),
+        None => (value, None),
+    };
+    let (width, height) = size
+        .split_once('x')
+        .with_context(|| format!("--drm-mode must look like 1920x1080@60, got {value}"))?;
+    Ok(ModeRequest {
+        width: width
+            .parse()
+            .with_context(|| format!("invalid width in --drm-mode {value}"))?,
+        height: height
+            .parse()
+            .with_context(|| format!("invalid height in --drm-mode {value}"))?,
+        refresh,
+    })
+}
+
+fn choose_mode(connector: &connector::Info, requested: Option<ModeRequest>) -> Option<DrmMode> {
+    if let Some(request) = requested {
+        let mode = connector.modes().iter().copied().find(|mode| {
+            mode.size() == (request.width, request.height)
+                && request
+                    .refresh
+                    .is_none_or(|refresh| mode.vrefresh() == refresh)
+        });
+        if mode.is_some() {
+            return mode;
+        }
+        // Virtual displays may omit the requested 1280×800 while listing
+        // modes much larger than the firmware and Plymouth scanout.
+        let closest = connector.modes().iter().copied().min_by_key(|mode| {
+            let (width, height) = mode.size();
+            (
+                u32::from(request.width.abs_diff(width))
+                    + u32::from(request.height.abs_diff(height)),
+                request.refresh.map_or(0, |hz| hz.abs_diff(mode.vrefresh())),
+                Reverse(mode.vrefresh()),
+            )
+        });
+        if let Some(mode) = closest {
+            warn!(
+                width = request.width,
+                height = request.height,
+                refresh = ?request.refresh,
+                selected = ?mode.size(),
+                "requested DRM mode is not available; using the closest supported mode"
+            );
+        }
+        return closest;
+    }
+    preferred_mode(connector)
+}
+
+/// Use the connector's preferred timing before considering larger modes.
+/// Virtual GPUs can advertise resolutions far above the initial scanout size.
+pub(crate) fn preferred_mode(connector: &connector::Info) -> Option<DrmMode> {
+    connector.modes().iter().copied().max_by_key(|mode| {
+        let (width, height) = mode.size();
+        (
+            mode.mode_type().contains(ModeTypeFlags::PREFERRED),
+            u64::from(width) * u64::from(height),
+            mode.vrefresh(),
+        )
+    })
+}
+
+fn mode_size(mode: DrmMode) -> Size<i32, Physical> {
+    let (width, height) = mode.size();
+    Size::from((i32::from(width), i32::from(height)))
+}
+
+/// The stable name a connector is published under, e.g. `eDP-1`.
+fn connector_name(connector: &connector::Info) -> String {
+    format!(
+        "{}-{}",
+        connector.interface().as_str(),
+        connector.interface_id()
+    )
+}
+
+fn output_spec(connector: &connector::Info, mode: DrmMode, scale: f64) -> OutputSpec {
+    let (width, height) = mode.size();
+    let physical_mm = connector
+        .size()
+        .map(|(width, height)| Size::from((width as i32, height as i32)))
+        .unwrap_or_else(|| Size::from((344, 194)));
+    // The mode size is physical; the compositor lays out in logical pixels.
+    let scale = scale.clamp(0.5, 4.0);
+    let logical_w = (f64::from(width) / scale).round().max(1.0) as i32;
+    let logical_h = (f64::from(height) / scale).round().max(1.0) as i32;
+    OutputSpec {
+        name: connector_name(connector),
+        size: Size::from((logical_w, logical_h)),
+        mode_size: Size::from((i32::from(width), i32::from(height))),
+        // Overwritten by the caller, which knows the desktop arrangement.
+        position: Point::from((0, 0)),
+        scale,
+        refresh_mhz: mode.vrefresh().saturating_mul(1000).max(1000) as i32,
+        physical_mm,
+        make: "Aurora".to_string(),
+        model: format!("{} connector", connector.interface().as_str()),
+        subpixel: subpixel(connector.subpixel()),
+    }
+}
+
+fn subpixel(subpixel: connector::SubPixel) -> smithay::output::Subpixel {
+    use connector::SubPixel;
+    match subpixel {
+        SubPixel::Unknown => smithay::output::Subpixel::Unknown,
+        SubPixel::None => smithay::output::Subpixel::None,
+        SubPixel::HorizontalRgb => smithay::output::Subpixel::HorizontalRgb,
+        SubPixel::HorizontalBgr => smithay::output::Subpixel::HorizontalBgr,
+        SubPixel::VerticalRgb => smithay::output::Subpixel::VerticalRgb,
+        SubPixel::VerticalBgr => smithay::output::Subpixel::VerticalBgr,
+        _ => smithay::output::Subpixel::Unknown,
+    }
+}
+
+fn primary_gpu_path(seat: &str) -> Result<PathBuf> {
+    if let Some(path) = smithay::backend::udev::primary_gpu(seat)
+        .map_err(|err| anyhow::anyhow!("querying the primary GPU: {err}"))?
+    {
+        return Ok(path);
+    }
+    smithay::backend::udev::all_gpus(seat)
+        .map_err(|err| anyhow::anyhow!("enumerating GPUs: {err}"))?
+        .into_iter()
+        .next()
+        .context("no DRM device found for this seat")
+}
+
+pub(crate) fn list_devices() -> Result<()> {
+    let paths = smithay::backend::udev::all_gpus("seat0")
+        .map_err(|err| anyhow::anyhow!("enumerating DRM devices: {err}"))?;
+    if paths.is_empty() {
+        println!("no DRM devices found (WSL2 has no /dev/dri; use real hardware or a VM)");
+        return Ok(());
+    }
+    for path in paths {
+        let node = DrmNode::from_path(&path)
+            .map(|node| format!("{node:?}"))
+            .unwrap_or_else(|_| "unknown node".to_string());
+        println!("{node} {}", path.display());
+    }
+    Ok(())
+}
+
+pub(crate) struct DrmRuntime {
+    #[allow(dead_code)]
+    session: LibSeatSession,
+    /// Card node we opened; used to detect removal.
+    device_path: PathBuf,
+    renderer: GlesRenderer,
+    libinput: Option<Libinput>,
+    /// Devices the session may configure. A device handle is refcounted, so
+    /// keeping them here keeps the underlying libinput device alive even
+    /// after a replug event.
+    pointer_devices: Vec<smithay::reexports::input::Device>,
+    devices: HashMap<DrmNode, DeviceState>,
+    /// The card that owns the session seat; used to detect removal.
+    primary: Option<DrmNode>,
+    args: Args,
+    /// `--drm-mode`, reapplied to monitor that appears while the session runs.
+    requested_mode: Option<ModeRequest>,
+    signal: LoopSignal,
+    paused: bool,
+    stats_start: std::time::Instant,
+    stats_frames: u64,
+}
+
+struct DeviceState {
+    manager: OutputManager,
+    #[allow(dead_code)]
+    notifier: RegistrationToken,
+    surfaces: Vec<SurfaceState>,
+    /// Shared desktop image at `scene_scale`; every connector blits its region
+    /// out of this one texture.
+    scene: Option<(f64, GlesTexture)>,
+}
+
+struct SurfaceState {
+    crtc: crtc::Handle,
+    /// Index into `App::layout.outputs`.
+    output_index: usize,
+    /// Connector name (`eDP-1`), which is how hotplug diffs the live set.
+    connector: String,
+    /// The DRM mode currently driven on the connector.
+    mode: DrmMode,
+    /// Every mode the connector advertises; a control request is matched
+    /// against this list rather than invented.
+    available_modes: Vec<DrmMode>,
+    physical: Size<i32, Physical>,
+    target: GlesTexture,
+    presenter: Presenter,
+    frame_pending: bool,
+    pending_since: Option<std::time::Instant>,
+    /// Nominal frame interval of the selected mode. Some virtual displays
+    /// deliver vblanks faster than the mode refresh; do not render more often
+    /// than the output actually refreshes.
+    frame_interval: Duration,
+    last_render_at: Option<std::time::Instant>,
+}
+
+impl DrmRuntime {
+    /// Push the pointer settings onto every device the session can configure.
+    ///
+    /// Returns how many devices accepted a speed change. A device that does
+    /// not support acceleration (`config_accel_is_available` false, e.g. a
+    /// touchscreen or a tablet) is skipped rather than reported as a failure —
+    /// the user has no choice about that.
+    pub(crate) fn apply_pointer_settings(
+        &mut self,
+        pointer: &aurora_common::settings::PointerSettings,
+    ) -> usize {
+        use smithay::reexports::input::AccelProfile;
+
+        let profile = if pointer.acceleration {
+            AccelProfile::Adaptive
+        } else {
+            AccelProfile::Flat
+        };
+        let speed = pointer.clamped_speed();
+        let mut applied = 0;
+        for device in &mut self.pointer_devices {
+            if !device.config_accel_is_available() {
+                continue;
+            }
+            let _ = device.config_accel_set_profile(profile);
+            if device.config_accel_set_speed(speed).is_ok() {
+                applied += 1;
+            }
+        }
+        applied
+    }
+
+    /// Names of the configurable pointer devices, for the log line and for a
+    /// test hook that has no real mouse.
+    pub(crate) fn pointer_device_names(&self) -> Vec<String> {
+        self.pointer_devices
+            .iter()
+            .map(|device| device.name().to_string())
+            .collect()
+    }
+
+    /// Render the desktop once and present every connector that is due.
+    ///
+    /// Pacing is per output: a 60 Hz panel and a 30 Hz panel can share the
+    /// scene, but each presenter only gets a frame when its own interval has
+    /// elapsed and its previous page flip has completed.
+    fn render_if_idle(&mut self, app: &mut App) -> Result<bool> {
+        if self.paused {
+            return Ok(false);
+        }
+        let Some(node) = self.primary else {
+            return Ok(false);
+        };
+        let Some(device) = self.devices.get_mut(&node) else {
+            return Ok(false);
+        };
+        // Drop surfaces whose output disappeared from the layout.
+        let outputs = app.layout.outputs.len();
+        device
+            .surfaces
+            .retain(|surface| surface.output_index < outputs);
+        if device.surfaces.is_empty() {
+            return Ok(false);
+        }
+
+        let now = std::time::Instant::now();
+        let mut due = Vec::new();
+        for (index, surface) in device.surfaces.iter_mut().enumerate() {
+            if surface.frame_pending {
+                // A lost page-flip event must not freeze the desktop forever.
+                if surface
+                    .pending_since
+                    .is_some_and(|since| since.elapsed() > Duration::from_millis(250))
+                {
+                    warn!("DRM page-flip timed out; retrying");
+                    surface.frame_pending = false;
+                    surface.pending_since = None;
+                } else {
+                    continue;
+                }
+            }
+            // Pace by render start time, not by queue time: the GPU/CPU work
+            // for one frame must not be added on top of the vblank interval.
+            if let Some(last) = surface.last_render_at
+                && last.elapsed() < surface.frame_interval.mul_f64(0.9)
+            {
+                continue;
+            }
+            surface.last_render_at = Some(now);
+            due.push(index);
+        }
+        if due.is_empty() {
+            return Ok(false);
+        }
+
+        // Skip the whole render when nothing changed. On powered-off or
+        // static desktops this is the difference between keeping the GPU and
+        // llvmpipe workers awake at the refresh rate and letting the loop
+        // sleep until input, a client commit or an animation deadline.
+        let dispatched = std::mem::take(&mut app.client_requests_since_frame);
+        let demand = app.frame_demand(dispatched);
+        if self.args.frame_skip_enabled() && !demand.wants_frame() {
+            return Ok(false);
+        }
+
+        let desktop = app.output_size();
+        let scene_scale = app.effective_scale(desktop.to_physical_precise_round(1.0));
+        app.scene_scale = scene_scale;
+        let scene_size: Size<i32, Physical> = desktop.to_physical_precise_round(scene_scale);
+        let scene_buffer: Size<i32, smithay::utils::Buffer> =
+            scene_size.to_logical(1).to_buffer(1, Transform::Normal);
+        let needs_new_scene = match &device.scene {
+            Some((scale, texture)) => *scale != scene_scale || texture.size() != scene_buffer,
+            None => true,
+        };
+        if needs_new_scene {
+            let texture = self
+                .renderer
+                .create_buffer(DrmFourcc::Argb8888, scene_buffer)
+                .map_err(|err| anyhow::anyhow!("creating the DRM scene target: {err:?}"))?;
+            device.scene = Some((scene_scale, texture));
+        }
+
+        let captured = render_headless(
+            app,
+            &mut self.renderer,
+            &mut device.scene.as_mut().expect("scene target").1,
+            scene_size,
+            scene_buffer,
+            &self.args,
+        )?;
+        app.frames += 1;
+        let scene = device.scene.as_ref().map(|(_, texture)| texture.clone());
+
+        let mut presented = 0;
+        for index in due {
+            let Some(scene) = scene.as_ref() else {
+                break;
+            };
+            let Some(surface) = device.surfaces.get_mut(index) else {
+                continue;
+            };
+            // The scene texture is allocated at the same size as the physical
+            // rectangle, so its buffer coordinates equal physical pixels.
+            let region = app.layout.output_source(surface.output_index, scene_scale);
+            let destination: Rectangle<i32, Physical> = Rectangle::from_size(surface.physical);
+            let output_texture = if region == destination && region.size == scene_size {
+                // Single output at native size: skip the intermediate clear
+                // and texture copy before handing the scene to the presenter.
+                scene.clone()
+            } else {
+                let region = region.to_f64();
+                let source = Rectangle::new(
+                    Point::from((region.loc.x, region.loc.y)),
+                    Size::from((region.size.w, region.size.h)),
+                );
+                let damage = [destination];
+                let mut target = self
+                    .renderer
+                    .bind(&mut surface.target)
+                    .map_err(|err| anyhow::anyhow!("binding the DRM output target: {err:?}"))?;
+                let mut frame = self
+                    .renderer
+                    .render(&mut target, surface.physical, Transform::Normal)
+                    .map_err(|err| anyhow::anyhow!("starting the DRM blit frame: {err:?}"))?;
+                frame
+                    .clear(Color32F::BLACK, &damage)
+                    .map_err(|err| anyhow::anyhow!("clearing the DRM blit frame: {err}"))?;
+                frame
+                    .render_texture_from_to(
+                        scene,
+                        source,
+                        destination,
+                        &damage,
+                        &[],
+                        Transform::Normal,
+                        1.0,
+                        None,
+                        &[],
+                    )
+                    .map_err(|err| anyhow::anyhow!("blitting the desktop to a connector: {err}"))?;
+                let _ = frame
+                    .finish()
+                    .map_err(|err| anyhow::anyhow!("finishing the DRM blit frame: {err}"))?;
+                drop(target);
+                surface.target.clone()
+            };
+
+            let buffer = TextureBuffer::from_texture(
+                &self.renderer,
+                output_texture,
+                1,
+                Transform::Normal,
+                None,
+            );
+            let element = TextureRenderElement::from_texture_buffer(
+                (0.0, 0.0),
+                &buffer,
+                None,
+                None,
+                None,
+                Kind::Unspecified,
+            );
+            let elements = [element];
+            let frame = surface
+                .presenter
+                .render_frame(
+                    &mut self.renderer,
+                    &elements,
+                    Color32F::TRANSPARENT,
+                    FrameFlags::DEFAULT,
+                )
+                .map_err(|err| anyhow::anyhow!("DRM render_frame: {err:?}"))?;
+            if !frame.is_empty {
+                if frame.needs_sync()
+                    && let PrimaryPlaneElement::Swapchain(element) = &frame.primary_element
+                {
+                    let _ = element.sync.wait();
+                }
+                surface
+                    .presenter
+                    .queue_frame(())
+                    .map_err(|err| anyhow::anyhow!("DRM queue_frame: {err:?}"))?;
+                surface.frame_pending = true;
+                surface.pending_since = Some(std::time::Instant::now());
+                presented += 1;
+            }
+        }
+
+        if presented > 0 {
+            self.stats_frames += presented;
+            let elapsed = self.stats_start.elapsed();
+            if elapsed >= Duration::from_secs(5) {
+                info!(
+                    fps = format!("{:.1}", self.stats_frames as f64 / elapsed.as_secs_f64()),
+                    frames = self.stats_frames,
+                    "DRM frame statistics"
+                );
+                self.stats_start = std::time::Instant::now();
+                self.stats_frames = 0;
+            }
+        }
+        if captured {
+            app.exit_requested = true;
+            self.signal.stop();
+        }
+        Ok(captured)
+    }
+
+    /// Apply pending mode changes requested through the control socket.
+    ///
+    /// The scene target follows automatically: `render_if_idle` recreates it
+    /// when the desktop or the scale changed. A refused mode leaves the
+    /// connector untouched and is reported to the caller so the layout can be
+    /// rolled back rather than advertising a size the CRTC does not drive.
+    fn apply_modes(&mut self, modes: &[(usize, Size<i32, Physical>, i32)]) -> Result<()> {
+        let elements = DrmOutputRenderElements::<GlesRenderer, Element>::new();
+        let DrmRuntime {
+            renderer, devices, ..
+        } = self;
+        for device in devices.values_mut() {
+            for surface in &mut device.surfaces {
+                let Some((_, size, refresh_mhz)) = modes
+                    .iter()
+                    .find(|(index, _, _)| *index == surface.output_index)
+                else {
+                    continue;
+                };
+                let (width, height) = (size.w as u16, size.h as u16);
+                let refresh = (*refresh_mhz / 1000).max(1) as u32;
+                let Some(mode) = surface
+                    .available_modes
+                    .iter()
+                    .copied()
+                    .find(|mode| mode.size() == (width, height) && mode.vrefresh() == refresh)
+                    .or_else(|| {
+                        surface
+                            .available_modes
+                            .iter()
+                            .copied()
+                            .find(|mode| mode.size() == (width, height))
+                    })
+                else {
+                    anyhow::bail!("the connector does not support {width}x{height}@{refresh}");
+                };
+                if surface.mode == mode {
+                    continue;
+                }
+                surface
+                    .presenter
+                    .use_mode(mode, renderer, &elements)
+                    .map_err(|err| anyhow::anyhow!("switching to {width}x{height}: {err}"))?;
+                surface.mode = mode;
+                surface.physical = mode_size(mode);
+                let buffer_size = surface
+                    .physical
+                    .to_logical(1)
+                    .to_buffer(1, Transform::Normal);
+                surface.target = renderer
+                    .create_buffer(DrmFourcc::Argb8888, buffer_size)
+                    .map_err(|err| anyhow::anyhow!("recreating the connector target: {err:?}"))?;
+                surface.frame_pending = false;
+                surface.pending_since = None;
+                surface.frame_interval =
+                    Duration::from_secs_f64(1.0 / f64::from(mode.vrefresh().max(1)));
+                info!(
+                    output = surface.output_index,
+                    width, height, "DRM mode applied"
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// Connector names that are currently lit, for diffing against a probe.
+    fn lit_connectors(&self) -> Vec<String> {
+        self.devices
+            .values()
+            .flat_map(|device| device.surfaces.iter())
+            .map(|surface| surface.connector.clone())
+            .collect()
+    }
+
+    /// Re-probe the connectors and report what changed.
+    ///
+    /// `udev` only says "this card changed"; the real answer is in the DRM
+    /// resource list, so the backend rescans it and compares with what is
+    /// currently being presented. Added and removed names are returned for the
+    /// compositor to publish or withdraw through `attach_output` and
+    /// `detach_output`.
+    fn scan_connectors(&mut self) -> Result<(Vec<SelectedOutput>, Vec<String>)> {
+        let Some(node) = self.primary else {
+            return Ok((Vec::new(), Vec::new()));
+        };
+        let Some(device) = self.devices.get(&node) else {
+            return Ok((Vec::new(), Vec::new()));
+        };
+        let available = probe_outputs(device.manager.device(), self.requested_mode)?;
+        let lit = self.lit_connectors();
+        let added = available
+            .iter()
+            .filter(|selected| {
+                let name = connector_name(&selected.connector);
+                !lit.contains(&name)
+            })
+            .map(|selected| SelectedOutput {
+                connector: selected.connector.clone(),
+                crtc: selected.crtc,
+                mode: selected.mode,
+            })
+            .collect::<Vec<_>>();
+        let present = available
+            .iter()
+            .map(|selected| connector_name(&selected.connector))
+            .collect::<Vec<_>>();
+        let removed = lit
+            .into_iter()
+            .filter(|name| !present.contains(name))
+            .collect::<Vec<_>>();
+        Ok((added, removed))
+    }
+
+    fn submit_vblank(&mut self, node: DrmNode, crtc: crtc::Handle) {
+        if let Some(device) = self.devices.get_mut(&node)
+            && let Some(surface) = device
+                .surfaces
+                .iter_mut()
+                .find(|surface| surface.crtc == crtc)
+        {
+            let _ = surface.presenter.frame_submitted();
+            surface.frame_pending = false;
+            surface.pending_since = None;
+        }
+    }
+
+    fn pause(&mut self) {
+        self.paused = true;
+        if let Some(libinput) = self.libinput.as_mut() {
+            libinput.suspend();
+        }
+        for device in self.devices.values_mut() {
+            device.manager.pause();
+        }
+    }
+
+    fn activate(&mut self) {
+        self.paused = false;
+        if let Some(libinput) = self.libinput.as_mut() {
+            let _ = libinput.resume();
+        }
+        for device in self.devices.values_mut() {
+            if let Err(err) = device.manager.activate(false) {
+                warn!(?err, "reactivating the DRM device failed");
+            }
+            for surface in &mut device.surfaces {
+                surface.presenter.reset_buffers();
+                surface.frame_pending = false;
+                surface.pending_since = None;
+            }
+        }
+    }
+
+    fn has_node(&self, node: DrmNode) -> bool {
+        self.devices.contains_key(&node)
+    }
+
+    fn primary_node(&self) -> Option<DrmNode> {
+        self.primary
+    }
+}
+
+fn insert_drm_notifier(
+    loop_handle: &LoopHandle<'static, App>,
+    notifier: DrmDeviceNotifier,
+    node: DrmNode,
+) -> Result<RegistrationToken> {
+    loop_handle
+        .insert_source(notifier, move |event, _, app: &mut App| match event {
+            DrmEvent::VBlank(crtc) => app.drm_vblank(node, crtc),
+            DrmEvent::Error(err) => warn!(?err, "DRM device error"),
+        })
+        .map_err(|err| anyhow::anyhow!("registering the DRM notifier: {err}"))
+}
+
+impl App {
+    /// Dispatch every pending Wayland request and flush the replies.
+    ///
+    /// The display is held in `App` because the DRM loop owns the event loop;
+    /// it is taken out for the call so the request handlers can still borrow
+    /// `self`.
+    fn dispatch_wayland(&mut self) -> Result<()> {
+        let Some(mut display) = self.display.take() else {
+            return Ok(());
+        };
+        let dispatched = display.dispatch_clients(self);
+        let flushed = display.flush_clients();
+        self.display = Some(display);
+        let dispatched = dispatched?;
+        flushed?;
+        self.client_requests_since_frame =
+            self.client_requests_since_frame.saturating_add(dispatched);
+        Ok(())
+    }
+
+    /// Deliver queued events (input, frame callbacks) to their clients.
+    ///
+    /// A Wayland server must flush regularly; the DRM loop has no
+    /// per-iteration Wayland source of its own, so the 8 ms timer and the
+    /// input callback do it.
+    fn flush_wayland(&mut self) {
+        if let Some(display) = self.display.as_mut() {
+            let _ = display.flush_clients();
+        }
+    }
+
+    fn drm_render_if_idle(&mut self) -> Result<bool> {
+        let handle = self.drm.clone();
+        let mut guard = handle.borrow_mut();
+        let Some(runtime) = guard.as_mut() else {
+            return Ok(false);
+        };
+        runtime.render_if_idle(self)
+    }
+
+    fn drm_vblank(&mut self, node: DrmNode, crtc: crtc::Handle) {
+        let handle = self.drm.clone();
+        {
+            let mut guard = handle.borrow_mut();
+            let Some(runtime) = guard.as_mut() else {
+                return;
+            };
+            runtime.submit_vblank(node, crtc);
+        }
+        let _ = self.drm_render_if_idle();
+    }
+
+    fn drm_session_pause(&mut self) {
+        self.finish_switcher(false);
+        let handle = self.drm.clone();
+        if let Some(runtime) = handle.borrow_mut().as_mut() {
+            runtime.pause();
+        }
+    }
+
+    fn drm_session_activate(&mut self) {
+        let handle = self.drm.clone();
+        {
+            let mut guard = handle.borrow_mut();
+            if let Some(runtime) = guard.as_mut() {
+                runtime.activate();
+            }
+        }
+        let _ = self.drm_render_if_idle();
+    }
+
+    /// Re-probe connectors after a udev change and publish the difference.
+    ///
+    /// Adding a monitor needs a new `DrmOutput` *and* a new `wl_output`; the
+    /// compositor builds the latter through `attach_output`. Removing one drops
+    /// the presenter, then the compositor withdraws the global.
+    fn drm_scan_hotplug(&mut self) {
+        let (added, removed) = {
+            let handle = self.drm.clone();
+            let mut guard = handle.borrow_mut();
+            let Some(runtime) = guard.as_mut() else {
+                return;
+            };
+            match runtime.scan_connectors() {
+                Ok(result) => result,
+                Err(err) => {
+                    // A transient probe failure during a modeset is normal;
+                    // the next change event retries.
+                    warn!(%err, "re-probing DRM connectors failed");
+                    return;
+                }
+            }
+        };
+
+        if added.is_empty() && removed.is_empty() {
+            return;
+        }
+        info!(
+            added = added.len(),
+            removed = removed.len(),
+            "DRM connector change"
+        );
+
+        for selected in &added {
+            let name = connector_name(&selected.connector);
+            let mut spec = output_spec(&selected.connector, selected.mode, self.hotplug_scale());
+            let next_x = self.layout.desktop_size.w;
+            spec.position = Point::from((next_x, 0));
+            match self.attach_output(&spec) {
+                Ok(index) => {
+                    if let Err(err) = self.drm_add_presenter(index, selected) {
+                        warn!(%err, output = %name, "initializing the new connector failed");
+                        let _ = self.detach_output(&name);
+                    }
+                }
+                Err(err) => warn!(%err, output = %name, "attaching the new output failed"),
+            }
+        }
+
+        for name in removed {
+            // Drop the presenter first so no page flip is queued for a
+            // connector that no longer exists.
+            self.drm_remove_presenter(&name);
+            if let Err(err) = self.detach_output(&name) {
+                warn!(%err, output = %name, "detaching the removed output failed");
+            }
+        }
+        let _ = self.drm_render_if_idle();
+    }
+
+    /// The scale a newly attached connector should use: whatever the session
+    /// is already rendering at, clamped to what the output can show.
+    fn hotplug_scale(&self) -> f64 {
+        self.scene_scale.clamp(0.5, 4.0)
+    }
+
+    /// Create a `DrmOutput` for a connector that appeared at runtime.
+    fn drm_add_presenter(&mut self, index: usize, selected: &SelectedOutput) -> Result<()> {
+        let Some(output_state) = self.layout.outputs.get_mut(index) else {
+            anyhow::bail!("layout has no output at index {index}");
+        };
+        output_state.synthetic_mode = false;
+        let elements = DrmOutputRenderElements::<GlesRenderer, Element>::new();
+        let handle = self.drm.clone();
+        let mut guard = handle.borrow_mut();
+        let Some(runtime) = guard.as_mut() else {
+            anyhow::bail!("no DRM runtime");
+        };
+        let node = runtime
+            .primary
+            .ok_or_else(|| anyhow::anyhow!("no primary DRM node"))?;
+        let mode = selected.mode;
+        let physical: Size<i32, Physical> = mode_size(mode);
+        let buffer_size = physical.to_logical(1).to_buffer(1, Transform::Normal);
+        let target = runtime
+            .renderer
+            .create_buffer(DrmFourcc::Argb8888, buffer_size)
+            .map_err(|err| anyhow::anyhow!("creating the new connector target: {err:?}"))?;
+        let Some(device) = runtime.devices.get_mut(&node) else {
+            anyhow::bail!("the primary DRM device disappeared");
+        };
+        let presenter = device
+            .manager
+            .initialize_output(
+                selected.crtc,
+                mode,
+                &[selected.connector.handle()],
+                &output_state.output,
+                None,
+                &mut runtime.renderer,
+                &elements,
+            )
+            .map_err(|err| anyhow::anyhow!("initializing the new connector: {err}"))?;
+        device.surfaces.push(SurfaceState {
+            crtc: selected.crtc,
+            output_index: index,
+            connector: connector_name(&selected.connector),
+            mode,
+            available_modes: selected.connector.modes().to_vec(),
+            physical,
+            target,
+            presenter,
+            frame_pending: false,
+            pending_since: None,
+            frame_interval: Duration::from_secs_f64(1.0 / f64::from(mode.vrefresh().max(1))),
+            last_render_at: None,
+        });
+        info!(index, size = ?physical, "DRM connector presenter added");
+        Ok(())
+    }
+
+    /// Drop the presenter for a connector that went away.
+    fn drm_remove_presenter(&mut self, name: &str) {
+        let handle = self.drm.clone();
+        let mut guard = handle.borrow_mut();
+        let Some(runtime) = guard.as_mut() else {
+            return;
+        };
+        for device in runtime.devices.values_mut() {
+            let before = device.surfaces.len();
+            device.surfaces.retain(|surface| surface.connector != name);
+            if device.surfaces.len() != before {
+                info!(connector = name, "DRM connector presenter removed");
+            }
+        }
+    }
+
+    fn drm_has_node(&self, node: DrmNode) -> bool {
+        self.drm
+            .borrow()
+            .as_ref()
+            .is_some_and(|runtime| runtime.has_node(node))
+    }
+
+    fn drm_check_primary(&mut self) {
+        let handle = self.drm.clone();
+        let mut guard = handle.borrow_mut();
+        let Some(runtime) = guard.as_mut() else {
+            return;
+        };
+        let Some(node) = runtime.primary_node() else {
+            return;
+        };
+        if !runtime.device_path.exists() {
+            warn!(?node, "primary DRM device disappeared; stopping");
+            runtime.signal.stop();
+        }
+    }
+
+    /// Push `layout` mode changes into the connectors.
+    ///
+    /// A `use_mode` failure is rolled back in the layout: clients were never
+    /// told about the new size (the global is only updated after a successful
+    /// modeset), so rolling back keeps the advertised state truthful.
+    fn apply_pending_modes(&mut self) {
+        let requested: Vec<(usize, Size<i32, Physical>, i32)> = self
+            .layout
+            .outputs
+            .iter()
+            .enumerate()
+            .map(|(index, output)| (index, output.mode_size, output.refresh_mhz))
+            .collect();
+        let handle = self.drm.clone();
+        let mut guard = handle.borrow_mut();
+        let Some(runtime) = guard.as_mut() else {
+            return;
+        };
+        if let Err(err) = runtime.apply_modes(&requested) {
+            warn!(%err, "applying a DRM mode failed; reverting the layout entry");
+            drop(guard);
+            self.revert_modes();
+        }
+    }
+
+    /// Undo a mode change that the connector refused. The surface keeps its
+    /// current mode, so the layout entry is reset to it.
+    fn revert_modes(&mut self) {
+        let applied: Vec<(usize, DrmMode)> = self
+            .drm
+            .borrow()
+            .as_ref()
+            .map(|runtime| {
+                runtime
+                    .devices
+                    .values()
+                    .flat_map(|device| device.surfaces.iter())
+                    .map(|surface| (surface.output_index, surface.mode))
+                    .collect()
+            })
+            .unwrap_or_default();
+        for (index, mode) in applied {
+            if let Some(output) = self.layout.outputs.get_mut(index) {
+                let size = mode_size(mode);
+                let refresh_mhz = mode.vrefresh().saturating_mul(1000).max(1000) as i32;
+                if output.mode_size == size && output.refresh_mhz == refresh_mhz {
+                    continue;
+                }
+                output.set_mode_size(size);
+                output.refresh_mhz = refresh_mhz;
+                output.apply();
+            }
+        }
+        self.reflow_windows();
+    }
+
+    fn drm_poll(&mut self) {
+        self.poll_shell();
+        self.poll_notifications();
+        self.poll_control();
+        self.inject_test_input();
+        // Control requests only touch `layout`; the backend applies them here,
+        // where the presenter and the connector handle are available.
+        if std::mem::take(&mut self.pending_modes) {
+            self.apply_pending_modes();
+        }
+        // Keep a wall-clock paced render loop alive. Some virtual GPUs
+        // complete page flips without a real 60 Hz vblank clock, so relying on
+        // vblank alone would spin at render speed; render_if_idle applies the
+        // mode's frame interval.
+        let _ = self.drm_render_if_idle();
+        let should_stop = {
+            let handle = self.drm.clone();
+            let guard = handle.borrow();
+            let Some(runtime) = guard.as_ref() else {
+                return;
+            };
+            if self.exit_requested
+                || (runtime.args.exit_after_frames > 0
+                    && self.frames >= runtime.args.exit_after_frames)
+            {
+                runtime.signal.stop();
+                true
+            } else {
+                false
+            }
+        };
+        if should_stop {
+            self.exit_requested = true;
+        }
+    }
+}
+
+fn drm_input_event(app: &mut App, event: InputEvent<LibinputInputBackend>) {
+    match event {
+        InputEvent::DeviceAdded { mut device } => {
+            use smithay::reexports::input::{AccelProfile, DeviceCapability};
+
+            if device.has_capability(DeviceCapability::Pointer) {
+                let pointer = app.settings.pointer.clone();
+                // Apply the stored configuration immediately: a mouse plugged
+                // in after login must not start at libinput's defaults and
+                // only pick up the slider on the next settings change.
+                if device.config_accel_is_available() {
+                    let profile = if pointer.acceleration {
+                        AccelProfile::Adaptive
+                    } else {
+                        AccelProfile::Flat
+                    };
+                    let _ = device.config_accel_set_profile(profile);
+                    let _ = device.config_accel_set_speed(pointer.clamped_speed());
+                }
+                if let Some(runtime) = app.drm.borrow_mut().as_mut() {
+                    runtime.pointer_devices.push(device);
+                }
+            }
+        }
+        InputEvent::DeviceRemoved { device } => {
+            if let Some(runtime) = app.drm.borrow_mut().as_mut() {
+                runtime
+                    .pointer_devices
+                    .retain(|candidate| *candidate != device);
+            }
+        }
+        InputEvent::Keyboard { event } => {
+            app.handle_key_event(event.key_code(), event.state());
+        }
+        InputEvent::PointerMotion { event } => {
+            let mut location = app.pointer_location;
+            location.x = (location.x + event.delta_x()).clamp(0.0, app.output_size().w as f64);
+            location.y = (location.y + event.delta_y()).clamp(0.0, app.output_size().h as f64);
+            app.on_pointer_motion(location, (event.time() / 1000) as u32);
+        }
+        InputEvent::PointerMotionAbsolute { event } => {
+            let location = Point::from((
+                event.x_transformed(app.output_size().w),
+                event.y_transformed(app.output_size().h),
+            ));
+            app.on_pointer_motion(location, (event.time() / 1000) as u32);
+        }
+        InputEvent::PointerButton { event } => {
+            app.on_pointer_button(
+                event.button_code(),
+                event.state(),
+                (event.time() / 1000) as u32,
+            );
+        }
+        InputEvent::PointerAxis { event } => app.handle_pointer_axis(event),
+        InputEvent::TouchDown { event } => {
+            let location = Point::from((
+                event.x_transformed(app.output_size().w),
+                event.y_transformed(app.output_size().h),
+            ));
+            app.on_touch_down(
+                i32::from(event.slot()),
+                location,
+                (event.time() / 1000) as u32,
+            );
+        }
+        InputEvent::TouchMotion { event } => {
+            let location = Point::from((
+                event.x_transformed(app.output_size().w),
+                event.y_transformed(app.output_size().h),
+            ));
+            app.on_touch_motion(
+                i32::from(event.slot()),
+                location,
+                (event.time() / 1000) as u32,
+            );
+        }
+        InputEvent::TouchUp { event } => {
+            app.on_touch_up(i32::from(event.slot()), (event.time() / 1000) as u32);
+        }
+        InputEvent::TouchCancel { .. } => app.on_touch_cancel(),
+        InputEvent::GestureSwipeBegin { event } => {
+            app.on_touchpad_swipe_begin(event.fingers(), (event.time() / 1000) as u32);
+        }
+        InputEvent::GestureSwipeUpdate { event } => {
+            app.on_touchpad_swipe_update(
+                event.delta_x(),
+                event.delta_y(),
+                (event.time() / 1000) as u32,
+            );
+        }
+        InputEvent::GestureSwipeEnd { event } => {
+            app.on_touchpad_swipe_end(event.cancelled(), (event.time() / 1000) as u32);
+        }
+        InputEvent::GesturePinchBegin { event } => {
+            app.on_touchpad_pinch_begin(event.fingers(), (event.time() / 1000) as u32);
+        }
+        InputEvent::GesturePinchUpdate { event } => {
+            app.on_touchpad_pinch_update(
+                smithay::utils::Point::from((event.delta_x(), event.delta_y())),
+                event.scale(),
+                event.rotation(),
+                (event.time() / 1000) as u32,
+            );
+        }
+        InputEvent::GesturePinchEnd { event } => {
+            app.on_touchpad_pinch_end(event.cancelled(), (event.time() / 1000) as u32);
+        }
+        InputEvent::GestureHoldBegin { event } => {
+            app.on_touchpad_hold_begin(event.fingers(), (event.time() / 1000) as u32);
+        }
+        InputEvent::GestureHoldEnd { event } => {
+            app.on_touchpad_hold_end(event.cancelled(), (event.time() / 1000) as u32);
+        }
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use smithay::output::Subpixel;
+    use smithay::reexports::drm::control::{connector::SubPixel, from_u32};
+
+    #[test]
+    fn crtc_assignment_respects_encoder_routes() {
+        let first = from_u32::<crtc::Handle>(46).unwrap();
+        let second = from_u32::<crtc::Handle>(57).unwrap();
+        let last = from_u32::<crtc::Handle>(123).unwrap();
+        let assignments = assign_crtcs(&[
+            CrtcCandidates {
+                current: None,
+                compatible: vec![first],
+            },
+            CrtcCandidates {
+                current: None,
+                compatible: vec![last, second],
+            },
+            CrtcCandidates {
+                current: Some(last),
+                compatible: vec![last],
+            },
+            CrtcCandidates {
+                current: None,
+                compatible: vec![first],
+            },
+        ]);
+        assert_eq!(assignments, [Some(first), Some(second), Some(last), None]);
+    }
+
+    #[test]
+    fn drm_mode_requests_are_parsed() {
+        assert_eq!(
+            parse_mode_request("1920x1080").unwrap(),
+            ModeRequest {
+                width: 1920,
+                height: 1080,
+                refresh: None
+            }
+        );
+        assert_eq!(
+            parse_mode_request("1280x768@60").unwrap(),
+            ModeRequest {
+                width: 1280,
+                height: 768,
+                refresh: Some(60)
+            }
+        );
+        assert!(parse_mode_request("1920").is_err());
+        assert!(parse_mode_request("1920x").is_err());
+        assert!(parse_mode_request("1920x1080@x").is_err());
+    }
+
+    #[test]
+    fn subpixel_geometry_is_mapped() {
+        assert_eq!(subpixel(SubPixel::Unknown), Subpixel::Unknown);
+        assert_eq!(subpixel(SubPixel::None), Subpixel::None);
+        assert_eq!(subpixel(SubPixel::HorizontalRgb), Subpixel::HorizontalRgb);
+        assert_eq!(subpixel(SubPixel::HorizontalBgr), Subpixel::HorizontalBgr);
+        assert_eq!(subpixel(SubPixel::VerticalRgb), Subpixel::VerticalRgb);
+        assert_eq!(subpixel(SubPixel::VerticalBgr), Subpixel::VerticalBgr);
+    }
+}

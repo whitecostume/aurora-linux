@@ -1,0 +1,26 @@
+# Editors are the other half of line-ending enforcement: `.gitattributes`
+# normalizes what Git checks out, this keeps an editor from writing CRLF back.
+# scripts/test-line-endings.sh is the gate that catches a tool which ignores it.
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+
+# Packaged byte-for-byte; no editor may touch these.
+[*.{png,jpg,jpeg,ico,woff2,ttf,mp4,webp,gif,zip,iso,qcow2,vdi}]
+charset = unset
+end_of_line = unset
+insert_final_newline = unset
+trim_trailing_whitespace = unset
+
+[resources/assets/fonts/OFL-*.txt]
+end_of_line = unset
+insert_final_newline = unset
+trim_trailing_whitespace = unset
+
+[*.md]
+# Trailing spaces are meaningful line breaks in Markdown.
+trim_trailing_whitespace = false

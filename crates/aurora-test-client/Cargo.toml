@@ -1,0 +1,21 @@
+[package]
+name = "aurora-test-client"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "aurora-test-client"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+aurora-common = { path = "../aurora-common" }
+clap.workspace = true
+serde_json.workspace = true
+smithay-client-toolkit.workspace = true
+wayland-backend.workspace = true
+wayland-client.workspace = true
+wayland-protocols = { workspace = true, features = ["client"] }
+wayland-protocols-wlr = { workspace = true, features = ["client"] }
+wayland-scanner.workspace = true

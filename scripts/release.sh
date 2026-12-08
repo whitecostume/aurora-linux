@@ -1,0 +1,200 @@
+#!/usr/bin/env bash
+# Build, sign, verify and publish the Aurora bootc image, and optionally
+# rebuild the live installation ISO from the published digest.
+#
+# This is the release entry point. It never invents credentials: log in to the
+# target registry first (`podman login ghcr.io`), and keep the cosign private
+# key outside the repository (the default is
+# `~/.config/aurora-release/cosign.key` with a `password` file next to it).
+#
+#   AURORA_RELEASE_IMAGE=ghcr.io/whitecostume/aurora:v1 ./scripts/release.sh --push
+#   AURORA_RELEASE_IMAGE=localhost:5000/aurora:rehearsal ./scripts/release.sh \
+#       --push --insecure --iso
+#
+# Options:
+#   --push       push the image before signing. The digest is only stable once
+#                it is in a registry; signing the local config id would not
+#                verify for anyone pulling the tag.
+#   --no-build   publish the image already in local storage instead of
+#                rebuilding it. Pushing the same manifest keeps its digest, so
+#                an ISO built from it stays valid (S18).
+#   --insecure   plain-HTTP registry (local rehearsal): podman --tls-verify=false
+#                and the matching cosign allow flags.
+#   --iso        rebuild the live ISO from the pushed image (needs root; the
+#                image is copied into rootful podman storage first).
+#   --record DIR write a JSON record (tag, digest, time, ISO sha256) to DIR;
+#                defaults to out/release.
+#
+# Environment:
+#   AURORA_RELEASE_IMAGE  image reference to build (default ghcr.io/.../aurora:dev)
+#   AURORA_COSIGN_KEY     private key (default ~/.config/aurora-release/cosign.key)
+#   AURORA_COSIGN_PUB     public key to verify with (default image/cosign.pub)
+#   AURORA_COSIGN_PASSWORD_FILE  password file (default <key dir>/password)
+#   AURORA_TARGET_IMGREF         registry channel installed by the live ISO
+set -euo pipefail
+# A silent abort is the worst failure mode for a release: say where it died.
+trap 'echo "release.sh failed at line $LINENO" >&2' ERR
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+
+IMAGE="${AURORA_RELEASE_IMAGE:-${AURORA_IMAGE:-ghcr.io/whitecostume/aurora:dev}}"
+KEY="${AURORA_COSIGN_KEY:-$HOME/.config/aurora-release/cosign.key}"
+PUBKEY="${AURORA_COSIGN_PUB:-$ROOT/image/cosign.pub}"
+PASSWORD_FILE="${AURORA_COSIGN_PASSWORD_FILE:-$(dirname "$KEY")/password}"
+
+PUSH=0
+INSECURE=0
+ISO=0
+NOBUILD=0
+RECORD_DIR="$ROOT/out/release"
+
+while (( $# > 0 )); do
+    case "$1" in
+    --push) PUSH=1 ;;
+    --insecure) INSECURE=1 ;;
+    --iso) ISO=1 ;;
+    --no-build) NOBUILD=1 ;;
+    --record)
+        RECORD_DIR="${2:?--record needs a directory}"
+        shift
+        ;;
+    -h | --help)
+        sed -n '2,31p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+        exit 0
+        ;;
+    *)
+        echo "unknown argument: $1" >&2
+        exit 2
+        ;;
+    esac
+    shift
+done
+
+for tool in podman skopeo; do
+    command -v "$tool" >/dev/null 2>&1 || {
+        echo "release needs $tool" >&2
+        exit 1
+    }
+done
+if (( ! PUSH )); then
+    echo "release signs the digest of a pushed image; pass --push" >&2
+    echo "(build only: run scripts/build-image.sh directly)" >&2
+    exit 2
+fi
+[[ -f "$KEY" ]] || {
+    echo "no cosign private key at $KEY (set AURORA_COSIGN_KEY)" >&2
+    exit 1
+}
+[[ -f "$PASSWORD_FILE" ]] || {
+    echo "no key password file at $PASSWORD_FILE (set AURORA_COSIGN_PASSWORD_FILE)" >&2
+    exit 1
+}
+[[ -f "$PUBKEY" ]] || {
+    echo "no public key at $PUBKEY (set AURORA_COSIGN_PUB)" >&2
+    exit 1
+}
+
+cosign_flags=()
+registry_flags=()
+if (( INSECURE )); then
+    cosign_flags+=(--allow-http-registry --allow-insecure-registry)
+    registry_flags+=(--tls-verify=false)
+fi
+
+echo "=== build $IMAGE ==="
+if (( NOBUILD )); then
+    # Publish the artifact that was rehearsed: pushing the same manifest keeps
+    # its digest, so an ISO already built from it stays valid (S18).
+    podman image exists "$IMAGE" || {
+        echo "no local image $IMAGE; drop --no-build to build it" >&2
+        exit 1
+    }
+    echo "using the image already in local storage"
+else
+    AURORA_IMAGE="$IMAGE" "$ROOT/scripts/build-image.sh" --development=false
+fi
+mode="$(podman image inspect --format '{{index .Labels "org.aurora.development"}}' "$IMAGE")"
+if [[ "$mode" != false ]]; then
+    echo "release requires org.aurora.development=false on $IMAGE" >&2
+    exit 1
+fi
+
+echo "=== push $IMAGE ==="
+podman push "${registry_flags[@]}" "$IMAGE"
+# Ask skopeo for the digest directly. Piping a full `inspect` through
+# `sed | head -1` closes the pipe early; with pipefail that SIGPIPE (141)
+# aborted the script silently right after a successful push.
+digest="$(skopeo inspect "${registry_flags[@]}" --format '{{.Digest}}' "docker://$IMAGE")"
+[[ "$digest" == sha256:* ]] || {
+    echo "could not resolve the manifest digest of $IMAGE (got '$digest')" >&2
+    exit 1
+}
+repository="${IMAGE%@*}"
+if [[ "${repository##*/}" == *:* ]]; then
+    repository="${repository%:*}"
+fi
+reference="$repository@$digest"
+echo "digest: $digest"
+
+echo "=== sign ==="
+COSIGN_PASSWORD="$(cat "$PASSWORD_FILE")" \
+    cosign sign --yes "${cosign_flags[@]}" --key "$KEY" "$reference"
+
+echo "=== verify ==="
+cosign verify "${cosign_flags[@]}" --key "$PUBKEY" "$reference" >/dev/null
+echo "signature verified against $PUBKEY"
+
+iso_path=""
+iso_sha=""
+if (( ISO )); then
+    command -v sudo >/dev/null 2>&1 || {
+        echo "--iso needs sudo to build the live medium" >&2
+        exit 1
+    }
+    echo "=== live ISO from $reference ==="
+    # Import the verified registry manifest into rootful storage without an
+    # intermediate tar or a second lookup of the mutable version tag.
+    source_flags=()
+    if (( INSECURE )); then source_flags+=(--src-tls-verify=false); fi
+    if [[ -n "${REGISTRY_AUTH_FILE:-}" ]]; then
+        source_flags+=(--src-authfile "$REGISTRY_AUTH_FILE")
+    fi
+    sudo skopeo copy --preserve-digests "${source_flags[@]}" \
+        "docker://$reference" "containers-storage:$IMAGE"
+    iso_dir="${AURORA_ISO_DIR:-$ROOT/out/iso}"
+    mkdir -p "$iso_dir"
+    sudo env AURORA_IMAGE="$IMAGE" AURORA_TARGET_IMGREF="${AURORA_TARGET_IMGREF:-$IMAGE}" \
+        AURORA_ISO_DIR="$iso_dir" AURORA_LIVE_BUILD="${AURORA_LIVE_BUILD:-/tmp/aurora-live}" \
+        "$ROOT/scripts/build-live-iso.sh"
+    iso_path="$iso_dir/aurora-live.iso"
+    [[ -s "$iso_path" ]] || {
+        echo "the ISO build did not produce $iso_path" >&2
+        exit 1
+    }
+    sudo chown "$(id -u):$(id -g)" "$iso_path"
+    iso_sha="$(sha256sum "$iso_path" | cut -d' ' -f1)"
+    echo "ISO: $iso_path sha256=$iso_sha"
+fi
+
+mkdir -p "$RECORD_DIR"
+record="$RECORD_DIR/release-$(date -u +%Y%m%dT%H%M%SZ).json"
+python3 - "$record" "$IMAGE" "$digest" "$PUBKEY" "$iso_path" "$iso_sha" <<'PY'
+import json, sys, time
+path, image, digest, pubkey, iso, iso_sha = sys.argv[1:7]
+record = {
+    "image": image,
+    "digest": digest,
+    "signed_with": pubkey,
+    "recorded_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+}
+if iso:
+    record["iso"] = {"path": iso, "sha256": iso_sha}
+with open(path, "w", encoding="utf-8") as handle:
+    json.dump(record, handle, indent=2, sort_keys=True)
+    handle.write("\n")
+print(path)
+PY
+
+echo "release artifacts recorded in $record"
+cat "$record"

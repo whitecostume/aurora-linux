@@ -1,0 +1,18 @@
+* text=auto eol=lf
+*.png binary
+*.sh text eol=lf
+*.woff2 binary
+*.ttf binary
+# The license texts are compared byte-for-byte against the delivery by
+# scripts/test-design-assets.sh; keep their CRLF exactly as shipped.
+resources/assets/fonts/OFL-*.txt binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.gif binary
+*.mp4 binary
+*.ico binary
+*.zip binary
+*.iso binary
+*.qcow2 binary
+*.vdi binary

@@ -1,0 +1,15 @@
+[package]
+name = "aurora-clipboard"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "aurora_clipboard"
+path = "src/lib.rs"
+
+[dependencies]
+base64.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true

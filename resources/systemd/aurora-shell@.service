@@ -1,0 +1,47 @@
+[Unit]
+Description=Aurora shell for %i (panel, launcher, app switcher)
+Documentation=file:///usr/share/doc/aurora/README.md
+# Started by `aurora-session@%i.service`, but the `ExecStartPre` below blocks
+# until the boot lock has authenticated: the panel and every app window belong
+# to the unlocked desktop, so neither may exist while the lock screen is up.
+PartOf=aurora-session@%i.service
+After=aurora-session@%i.service
+BindsTo=aurora-session@%i.service
+# Waiting for the unlock can take as long as the person typing; the default
+# start limit must not abort that wait. TimeoutStartSec belongs in [Service]:
+# under [Unit] systemd ignores it, which made the ExecStartPre below fail
+# every 45 s while the lock screen was still up.
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+TimeoutStartSec=infinity
+# Compute the runtime dir from the real UID. %U in Environment= is not
+# reliable in this template instance, and the shell otherwise waits on and
+# connects to the wrong path. The compositor's socket is not the libwayland
+# default name either, so set both variables in the wrapper.
+#
+# Two conditions, in order: the compositor socket exists, and the session
+# launcher wrote the unlock marker after PAM accepted the password. The marker
+# is removed when the session starts, so a compositor restart locks again.
+# The marker lives in /run/aurora (see the session unit) because SELinux does
+# not let the session service create it in the user runtime directory.
+ExecStartPre=/bin/sh -c 'dir=/run/user/$(id -u); i=0; while [ ! -S "$dir/wayland-aurora-0" ] && [ "$i" -lt 300 ]; do i=$((i + 1)); sleep 0.1; done; [ -S "$dir/wayland-aurora-0" ]'
+ExecStartPre=/bin/sh -c 'marker=/run/aurora/aurora-unlocked-$(id -u); while [ ! -e "$marker" ]; do sleep 0.2; done'
+# As a system unit, this shell does not inherit the user bus from an interactive
+# login. Flatpak and the transient app scopes need that bus when launched here.
+ExecStart=:/bin/sh -c 'export XDG_RUNTIME_DIR=/run/user/$(id -u); export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"; export WAYLAND_DISPLAY=wayland-aurora-0; export AURORA_XWAYLAND_DISPLAY_FILE="${AURORA_RUNTIME_DIR:-/run/aurora}/xwayland-display-$(id -u)"; export XDG_CURRENT_DESKTOP=Aurora; export XDG_SESSION_TYPE=wayland; export XDG_DATA_DIRS="${XDG_DATA_HOME:-$HOME/.local/share}/flatpak/exports/share:/var/lib/flatpak/exports/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"; exec /usr/bin/aurora-shell'
+User=%i
+Environment=AURORA_NETWORK_PROMPTS=1
+Restart=on-failure
+RestartSec=1
+# Layer-shell is a trusted-only capability keyed on this executable, so the
+# unit must never run it as root.
+NoNewPrivileges=yes
+PrivateTmp=yes
+# Flatpak resolves X11 sockets from this namespace. Share only the compositor's
+# socket directory with the shell and the applications it launches.
+BindReadOnlyPaths=-/tmp/.X11-unix
+
+# No [Install]: the session unit pulls the matching shell instance in, and the
+# shell gates itself on the unlock marker.

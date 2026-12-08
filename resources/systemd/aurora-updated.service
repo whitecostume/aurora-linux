@@ -1,0 +1,29 @@
+[Unit]
+Description=Aurora update service (org.aurora.Update1)
+Documentation=file:///usr/share/doc/aurora/README.md
+After=dbus.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/aurora-updated
+Restart=on-failure
+RestartSec=2
+# The service talks to bootc/polkit on the system bus and writes its status
+# file. It runs as root because bootc itself requires it.
+User=root
+NoNewPrivileges=yes
+ProtectHome=read-only
+# A Flatpak --user update writes ~/.local/share/flatpak and ~/.cache/flatpak.
+# The service drops to the session user with runuser but stays in this mount
+# namespace, so /home needs an explicit writable exception.
+ReadWritePaths=/home
+PrivateTmp=yes
+# cosign creates its TUF/trusted-root cache under $HOME/.sigstore even for a
+# key-based verify. ProtectHome makes /root read-only, so point HOME at a
+# service-owned cache directory instead of allowing writes to the real home.
+CacheDirectory=aurora
+Environment=HOME=/var/cache/aurora
+
+[Install]
+WantedBy=multi-user.target

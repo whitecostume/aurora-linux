@@ -1,0 +1,57 @@
+[Unit]
+Description=Aurora desktop session for %i (Wayland compositor)
+Documentation=file:///usr/share/doc/aurora/README.md
+# The compositor owns the DRM seat, so it needs the seat manager and udev.
+Requires=systemd-udevd.service
+After=systemd-udevd.service systemd-logind.service seatd.service plymouth-quit.service
+# The shell unit is wanted, but its ExecStartPre waits for the unlock marker
+# `aurora-session` writes after the boot lock authenticates. That keeps the
+# panel's sandboxing and restart policy while guaranteeing no panel or window
+# exists before the lock screen.
+Wants=aurora-shell@%i.service
+# A compositor restart must not tear down the user session bus or the apps.
+Conflicts=display-manager.service aurora-installer.service getty@tty1.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/aurora-session
+# The launcher runs the compositor, the boot lock client and then the shell.
+# The compositor needs the seat, the DRM nodes and /dev/input; the PAM
+# session registers it with logind, which applies the device ACLs.
+User=%i
+PAMName=aurora
+# pam_systemd needs the seat and VT before the session wrapper runs.
+Environment=XDG_SESSION_TYPE=wayland XDG_SEAT=seat0 XDG_VTNR=1
+# PAM/logind uaccess is not reliable for a system service, and the account may
+# be created before systemd-sysusers has added the device groups. Give the
+# session the DRM/input groups explicitly so the compositor can open card0 and
+# renderD128 even when the installer's useradd ran before those groups existed.
+SupplementaryGroups=video render input seat
+TTYPath=/dev/tty1
+StandardInput=tty
+StandardOutput=journal
+StandardError=journal
+# Do not derive this from `%U` here: in a template instance systemd can
+# resolve it before `User=%i`, leaving XDG_RUNTIME_DIR=/run/user/0 and making
+# the session fail when it runs as the real user. The launcher computes the
+# directory from `id -u` instead.
+# The unlock marker is not written under XDG_RUNTIME_DIR: that directory is
+# `user_tmp_t`, and SELinux denies a system service (`init_t`) creating a
+# regular file there. `/run/aurora` is created by systemd as `var_run_t`,
+# which both the session and the shell service may use.
+RuntimeDirectory=aurora
+RuntimeDirectoryMode=0755
+Environment=AURORA_RUNTIME_DIR=/run/aurora
+Restart=on-failure
+RestartSec=2
+# Applications run in their own scopes at OOMScoreAdjust=500. Keep the
+# compositor (and the session it owns) out of the OOM killer's way; systemd
+# applies the negative score before dropping to User=%i.
+OOMScoreAdjust=-900
+# Stop the whole session if the compositor dies, so a stuck shell cannot keep
+# the display frozen.
+KillMode=mixed
+TimeoutStopSec=5s
+
+[Install]
+WantedBy=graphical.target

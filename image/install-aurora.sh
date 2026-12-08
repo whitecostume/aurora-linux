@@ -1,0 +1,273 @@
+#!/usr/bin/env bash
+# Install Aurora's components into an image root.
+#
+# This is the single source of truth for where Aurora's files live. The
+# Containerfile runs it at build time, and `just image-check` runs it against a
+# temporary directory on the host, so the layout is verified without a
+# container runtime.
+#
+#   install-aurora.sh --from <built-binaries-dir> --destdir <root> [--cosign-key <file>]
+#   install-aurora.sh --list
+#
+# Every Aurora executable is installed as `/usr/bin/<name>`, resources keep
+# their `resources/` subdirectory under `/usr/share/aurora/`, and the systemd,
+# D-Bus and polkit files land where those systems look for them. `/usr` is
+# read-only at runtime, so everything that can be regenerated at boot (the
+# machine-id, the update status file) is created by units, not here.
+set -euo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO="$(dirname "$HERE")"
+
+FROM=""
+DESTDIR=""
+COSIGN_KEY=""
+LIST_ONLY=0
+
+usage() {
+    sed -n '2,15p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+}
+
+while (( $# > 0 )); do
+    case "$1" in
+    --from)
+        FROM="${2:?--from needs a directory}"
+        shift 2
+        ;;
+    --destdir)
+        DESTDIR="${2:?--destdir needs a directory}"
+        shift 2
+        ;;
+    --cosign-key)
+        COSIGN_KEY="${2:?--cosign-key needs a file}"
+        shift 2
+        ;;
+    --list)
+        LIST_ONLY=1
+        shift
+        ;;
+    -h | --help)
+        usage
+        exit 0
+        ;;
+    *)
+        echo "unknown argument: $1" >&2
+        usage >&2
+        exit 2
+        ;;
+    esac
+done
+
+# Every binary the desktop session starts. The compositor must be first: the
+# shell and lock clients resolve their siblings relative to it.
+BINARIES=(
+    aurora-comp
+    aurora-shell
+    aurora-settings
+    aurora-files
+    aurora-term
+    aurora-lock
+    aurora-notify
+    aurora-ime
+    aurora-picker
+    aurora-portal
+    aurora-screencast
+    aurora-appd
+    aurora-updated
+    aurora-update
+    aurora-firstrun
+    aurora-installer
+    aurora-power
+    aurora-open
+    aurora-appimage
+    aurora-app-installer
+    aurora-editor
+    aurora-flatpak
+    aurora-net
+    aurora-bt
+    aurora-audio
+    aurora-store
+    aurora-polkit-agent
+    aurora-ai
+)
+
+# Resources, as (source relative to the repository, destination under the root).
+# Most live under resources/; the installer scripts live under image/.
+RESOURCES=(
+    "resources/systemd/aurora-updated.service:/usr/lib/systemd/system/aurora-updated.service"
+    "resources/systemd/aurora-session@.service:/usr/lib/systemd/system/aurora-session@.service"
+    "resources/systemd/aurora-shell@.service:/usr/lib/systemd/system/aurora-shell@.service"
+    "resources/systemd/aurora-installer.service:/usr/lib/systemd/system/aurora-installer.service"
+    "resources/systemd/aurora-flatpak-fonts.service:/usr/lib/systemd/system/aurora-flatpak-fonts.service"
+    "resources/systemd/aurora-flatpak-preinstall.service:/usr/lib/systemd/system/aurora-flatpak-preinstall.service"
+    "resources/systemd/bootloader-update.service.d/efi-only.conf:/usr/lib/systemd/system/bootloader-update.service.d/efi-only.conf"
+    "resources/pam/aurora:/etc/pam.d/aurora"
+    "resources/dbus/org.aurora.Update1.conf:/usr/share/dbus-1/system.d/org.aurora.Update1.conf"
+    "resources/polkit/org.aurora.update.policy:/usr/share/polkit-1/actions/org.aurora.update.policy"
+    "resources/portals/aurora.portal:/usr/share/xdg-desktop-portal/portals/aurora.portal"
+    "resources/portals/aurora-portals.conf:/usr/share/xdg-desktop-portal/aurora-portals.conf"
+    "resources/systemd/user/aurora-session.target:/usr/lib/systemd/user/aurora-session.target"
+    "resources/systemd/user/aurora-ime.service:/usr/lib/systemd/user/aurora-ime.service"
+    "resources/systemd/user/aurora-polkit-agent.service:/usr/lib/systemd/user/aurora-polkit-agent.service"
+    "resources/systemd/user/aurora-store-transactions.service:/usr/lib/systemd/user/aurora-store-transactions.service"
+    "resources/systemd/user/aurora-ai.service:/usr/lib/systemd/user/aurora-ai.service"
+    "resources/dbus/org.freedesktop.impl.portal.desktop.aurora.service:/usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.aurora.service"
+    "resources/dbus/org.freedesktop.FileManager1.service:/usr/share/dbus-1/services/org.freedesktop.FileManager1.service"
+    "resources/aurora-session.sh:/usr/bin/aurora-session"
+    "resources/aurora-flatpak-fonts.sh:/usr/bin/aurora-flatpak-fonts"
+    "resources/aurora-flatpak-preinstall.sh:/usr/bin/aurora-flatpak-preinstall"
+    "image/install-to-disk.sh:/usr/bin/aurora-install"
+    "resources/plymouth/aurora.plymouth:/usr/share/plymouth/themes/aurora/aurora.plymouth"
+    "resources/plymouth/watermark.png:/usr/share/plymouth/themes/aurora/watermark.png"
+    "resources/assets/wallpapers/studio-dark-2560x1600.png:/usr/share/plymouth/themes/aurora/background.png"
+    "resources/grub/13_aurora_hidden_menu.cfg:/usr/lib/bootupd/grub2-static/configs.d/13_aurora_hidden_menu.cfg"
+    "resources/applications/aurora-appimage-install.desktop:/usr/share/applications/aurora-appimage-install.desktop"
+    "resources/applications/aurora-editor.desktop:/usr/share/applications/aurora-editor.desktop"
+    "resources/applications/aurora-files.desktop:/usr/share/applications/aurora-files.desktop"
+    "resources/applications/aurora-flatpak-install.desktop:/usr/share/applications/aurora-flatpak-install.desktop"
+    "resources/applications/aurora-font-install.desktop:/usr/share/applications/aurora-font-install.desktop"
+    "resources/applications/aurora-settings.desktop:/usr/share/applications/aurora-settings.desktop"
+    "resources/applications/aurora-store.desktop:/usr/share/applications/aurora-store.desktop"
+    "resources/applications/aurora-term.desktop:/usr/share/applications/aurora-term.desktop"
+    "resources/applications/aurora-mimeapps.list:/etc/xdg/aurora-mimeapps.list"
+    # The catalogue the store falls back to when neither the network nor a
+    # cache answers (a fresh install whose default URL is unreachable). The
+    # same file is published at store/index.json in the repository.
+    "store/index.json:/usr/share/aurora/store/index.json"
+    # Flathub's descriptor with its GPG key, read when the store registers the
+    # remote for the user installation and when first boot adds the system one.
+    "resources/flatpak/flathub.flatpakrepo:/usr/share/aurora/flathub.flatpakrepo"
+    "resources/network-resolv.conf:/usr/share/aurora/network-resolv.conf"
+)
+
+if (( LIST_ONLY )); then
+    echo "binaries:"
+    printf '  /usr/bin/%s\n' "${BINARIES[@]}"
+    echo "resources:"
+    for entry in "${RESOURCES[@]}"; do
+        printf '  %s\n' "${entry##*:}"
+    done
+    exit 0
+fi
+
+if [[ -z "$FROM" || -z "$DESTDIR" ]]; then
+    echo "both --from and --destdir are required" >&2
+    exit 2
+fi
+if [[ ! -d "$FROM" ]]; then
+    echo "source directory does not exist: $FROM" >&2
+    exit 1
+fi
+
+install -d "$DESTDIR/usr/bin" \
+    "$DESTDIR/usr/lib/systemd/system" \
+    "$DESTDIR/usr/share/aurora" \
+    "$DESTDIR/usr/share/dbus-1/system.d" \
+    "$DESTDIR/usr/share/polkit-1/actions" \
+    "$DESTDIR/usr/share/xdg-desktop-portal/portals" \
+    "$DESTDIR/var/lib/aurora"
+
+missing=0
+for binary in "${BINARIES[@]}"; do
+    if [[ -x "$FROM/$binary" ]]; then
+        # 0755: every session component is world-executable, and world-writable
+        # files in /usr would defeat the image's integrity guarantee.
+        install -m 0755 "$FROM/$binary" "$DESTDIR/usr/bin/$binary"
+    else
+        echo "missing binary: $FROM/$binary" >&2
+        missing=1
+    fi
+done
+if (( missing )); then
+    exit 1
+fi
+ln -sfn aurora-appd "$DESTDIR/usr/bin/aurora-flatpak-network-bwrap"
+
+for entry in "${RESOURCES[@]}"; do
+    source="${entry%%:*}"
+    destination="${entry##*:}"
+    if [[ ! -e "$HERE/../$source" ]]; then
+        echo "missing resource: $source" >&2
+        exit 1
+    fi
+    install -D -m 0644 "$HERE/../$source" "$DESTDIR/${destination#/}"
+    # A Windows checkout can carry CRLF. A shell script whose shebang ends in
+    # `\r`, or a unit whose ExecStart does, is unexecutable even though the
+    # file mode is 0755. Normalise every text resource in the image; only the
+    # PNG assets are binary.
+    case "$destination" in
+    *.png) ;;
+    *) sed -i 's/\r$//' "$DESTDIR/${destination#/}" ;;
+    esac
+done
+# The session launcher and the installer are scripts.
+chmod 0755 "$DESTDIR/usr/bin/aurora-session" "$DESTDIR/usr/bin/aurora-install" \
+    "$DESTDIR/usr/bin/aurora-flatpak-fonts" \
+    "$DESTDIR/usr/bin/aurora-flatpak-preinstall"
+
+# The desktop session is a template instance: the installer enables
+# `aurora-session@<account>.service` on the target after creating the account.
+# A static wants link here would start a unit for a user that does not exist
+# yet. The live medium enables `aurora-installer.service` instead (see
+# scripts/build-iso.sh); both units conflict, so only one runs per boot.
+#
+# tty1 belongs to the compositor. A getty on the same VT becomes the active
+# logind session and revokes the compositor's DRM seat; the first live VM boot
+# showed the installer "deactivated successfully" exactly when getty@tty1
+# started. Mask it in the image (serial and other VTs still work).
+install -d "$DESTDIR/etc/systemd/system"
+ln -sfn /dev/null "$DESTDIR/etc/systemd/system/getty@tty1.service"
+
+# Start drawing as soon as a framebuffer is available. The Fedora Plymouth
+# daemon inherits its simpledrm policy from plymouthd.defaults.
+install -d "$DESTDIR/etc/plymouth"
+cat >"$DESTDIR/etc/plymouth/plymouthd.conf" <<'PLYMOUTH'
+[Daemon]
+Theme=aurora
+ShowDelay=0
+PLYMOUTH
+
+# Leave the final frame on the VT as Plymouth releases DRM. The session and
+# live installer both order their compositor start after this unit.
+install -d "$DESTDIR/usr/lib/systemd/system/plymouth-quit.service.d"
+cat >"$DESTDIR/usr/lib/systemd/system/plymouth-quit.service.d/aurora.conf" <<'UNIT'
+[Service]
+ExecStart=
+ExecStart=-/usr/bin/plymouth quit --retain-splash
+UNIT
+
+# The update status file lives on the writable /var side of a bootc image.
+install -d -m 0755 "$DESTDIR/var/lib/aurora"
+
+# X1/X2: the administrator policy drop-in and the trusted-binary manifests
+# live outside the image directory. The directories exist so a release build
+# (or an administrator) can drop signed files in without creating them; they
+# must stay root-owned and not group/world writable.
+install -d -m 0755 "$DESTDIR/etc/aurora/policies" "$DESTDIR/usr/lib/aurora/trust"
+
+# N7: the local Flatpak repository (Chromium plus the four default apps). It is
+# a directory tree, not a single resource, so it is copied here rather than
+# listed in RESOURCES. An image built without one simply has no defaults: the
+# preinstall unit is conditional on this path.
+FLATPAK_REPO="$HERE/../image/flatpak-repo"
+if [[ -d "$FLATPAK_REPO/repo" ]]; then
+    install -d "$DESTDIR/usr/share/aurora"
+    cp -a "$FLATPAK_REPO" "$DESTDIR/usr/share/aurora/flatpak-repo"
+    chmod -R go-w "$DESTDIR/usr/share/aurora/flatpak-repo"
+    echo "included the local Flatpak repository ($(du -sh "$FLATPAK_REPO" | cut -f1))"
+elif [[ -d "$FLATPAK_REPO" ]]; then
+    echo "note: $FLATPAK_REPO has no repo/; first boot will use Flathub" >&2
+fi
+
+# The cosign public key is what makes an update trustworthy: aurora-updated
+# refuses to stage an image it cannot verify. Without it the installer still
+# succeeds (a development image has no release key), but the update service
+# reports the missing key instead of silently trusting the registry.
+if [[ -n "$COSIGN_KEY" ]]; then
+    install -D -m 0644 "$COSIGN_KEY" "$DESTDIR/usr/share/aurora/cosign.pub"
+    echo "pinned release key from $COSIGN_KEY"
+else
+    echo "note: no --cosign-key given; updates will refuse until /usr/share/aurora/cosign.pub exists" >&2
+fi
+
+echo "aurora installed into $DESTDIR"

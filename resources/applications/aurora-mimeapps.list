@@ -1,0 +1,12 @@
+[Default Applications]
+font/ttf=aurora-font-install.desktop;
+application/x-font-ttf=aurora-font-install.desktop;
+inode/directory=aurora-files.desktop;
+application/vnd.appimage=aurora-appimage-install.desktop;
+application/x-appimage=aurora-appimage-install.desktop;
+application/x-iso9660-appimage=aurora-appimage-install.desktop;
+text/plain=aurora-editor.desktop;
+text/markdown=aurora-editor.desktop;
+text/html=org.chromium.Chromium.desktop;
+x-scheme-handler/http=org.chromium.Chromium.desktop;
+x-scheme-handler/https=org.chromium.Chromium.desktop;

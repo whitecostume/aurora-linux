@@ -1,0 +1,23 @@
+[package]
+name = "aurora-ime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "aurora-ime"
+path = "src/bin/ime.rs"
+
+[[bin]]
+name = "aurora-text-input"
+path = "src/bin/text_input.rs"
+
+[dependencies]
+anyhow.workspace = true
+aurora-text = { path = "../aurora-text" }
+clap.workspace = true
+libc.workspace = true
+smithay-client-toolkit.workspace = true
+wayland-client.workspace = true
+wayland-protocols = { workspace = true, features = ["client"] }
+wayland-protocols-misc = { workspace = true, features = ["client"] }

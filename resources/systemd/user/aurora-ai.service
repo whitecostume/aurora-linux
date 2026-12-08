@@ -1,0 +1,23 @@
+[Unit]
+Description=Aurora AI planning and approval service
+Documentation=file:///usr/share/doc/aurora/README.md
+# Pulled in when the session brings up aurora-session.target. The service
+# creates $XDG_RUNTIME_DIR/aurora-ai.sock (0600) and only accepts requests from
+# the session user; it never needs root.
+PartOf=aurora-session.target
+After=aurora-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/aurora-ai
+Restart=on-failure
+RestartSec=2
+# Plans are strings and a small history; the service must not become a way to
+# exhaust the session's memory.
+MemoryMax=256M
+TasksMax=32
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=aurora-session.target

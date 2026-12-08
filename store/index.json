@@ -1,0 +1,387 @@
+{
+  "featured": [
+    "org.mozilla.firefox",
+    "org.gnome.Loupe",
+    "org.gnome.Showtime",
+    "org.gnome.TextEditor",
+    "org.gimp.GIMP",
+    "org.libreoffice.LibreOffice",
+    "org.videolan.VLC",
+    "org.gnome.Calculator"
+  ],
+  "apps": [
+    {
+      "id": "org.chromium.Chromium",
+      "name": "Chromium",
+      "summary": "Open-source web browser",
+      "categories": [
+        "Network"
+      ],
+      "developer": "The Chromium Authors",
+      "homepage": "https://flathub.org/apps/org.chromium.Chromium"
+    },
+    {
+      "id": "org.mozilla.firefox",
+      "name": "Firefox",
+      "summary": "Fast, Private & Safe Web Browser",
+      "description": "Mozilla's browser: tabs, bookmarks, extensions and a private-browsing mode.",
+      "categories": [
+        "Network"
+      ],
+      "developer": "Mozilla",
+      "version": "161.0.1",
+      "license": "MPL-2.0",
+      "homepage": "https://www.mozilla.org/firefox/"
+    },
+    {
+      "id": "org.gnome.Loupe",
+      "name": "Image Viewer",
+      "summary": "View and edit images",
+      "description": "GNOME's image viewer. Opens PNG, JPEG, WebP, GIF and TIFF, and steps through a folder.",
+      "categories": [
+        "Graphics"
+      ],
+      "developer": "The GNOME Project",
+      "version": "51.2",
+      "license": "GPL-3.0-or-later",
+      "homepage": "https://apps.gnome.org/Loupe/"
+    },
+    {
+      "id": "org.gnome.Showtime",
+      "name": "Video Player",
+      "summary": "Watch without distraction",
+      "description": "A video player for GNOME. Plays MP4, WebM and Matroska through GStreamer.",
+      "categories": [
+        "Audio & Video"
+      ],
+      "developer": "The GNOME Project",
+      "version": "50.1.1",
+      "license": "GPL-3.0-or-later",
+      "homepage": "https://apps.gnome.org/Showtime/"
+    },
+    {
+      "id": "org.gnome.TextEditor",
+      "name": "Text Editor",
+      "summary": "Edit text files",
+      "description": "A simple text editor with syntax highlighting, search and a clean, focused window.",
+      "categories": [
+        "Productivity"
+      ],
+      "developer": "The GNOME Project",
+      "license": "GPL-3.0-or-later",
+      "homepage": "https://apps.gnome.org/TextEditor/"
+    },
+    {
+      "id": "org.gimp.GIMP",
+      "name": "GNU Image Manipulation Program",
+      "summary": "High-end image creation and manipulation",
+      "description": "The GNU Image Manipulation Program: painting, photo retouching, compositing and image conversion.",
+      "categories": [
+        "Graphics"
+      ],
+      "developer": "The GIMP team",
+      "version": "3.2.8",
+      "license": "GPL-3.0+ AND LGPL-3.0+",
+      "homepage": "https://www.gimp.org/"
+    },
+    {
+      "id": "org.libreoffice.LibreOffice",
+      "name": "LibreOffice",
+      "summary": "The LibreOffice productivity suite",
+      "description": "The full LibreOffice suite: Writer, Calc, Impress, Draw and Math in one install.",
+      "categories": [
+        "Productivity"
+      ],
+      "developer": "The Document Foundation",
+      "version": "26.8.3.1",
+      "license": "MPL-2.0",
+      "homepage": "http://www.libreoffice.org/discover/libreoffice/"
+    },
+    {
+      "id": "org.videolan.VLC",
+      "name": "VLC",
+      "summary": "VLC media player, the open-source multimedia player",
+      "description": "A media player that handles almost every file and disc format, with subtitles, playlists and streaming.",
+      "categories": [
+        "Audio & Video"
+      ],
+      "developer": "VideoLAN et al.",
+      "version": "3.0.24",
+      "license": "GPL-2.0+",
+      "homepage": "https://www.videolan.org/vlc/"
+    },
+    {
+      "id": "org.gnome.Calculator",
+      "name": "Calculator",
+      "summary": "Perform arithmetic, scientific or financial calculations",
+      "description": "A calculator with history, unit conversion and financial functions.",
+      "categories": [
+        "Utilities"
+      ],
+      "developer": "The GNOME Project",
+      "version": "51.1",
+      "license": "GPL-3.0-or-later",
+      "homepage": "https://apps.gnome.org/Calculator"
+    },
+    {
+      "id": "org.chromium.Chromium",
+      "name": "Chromium Web Browser",
+      "summary": "The web browser from Chromium project",
+      "description": "The open-source Chromium browser, also the one Aurora ships as a default app.",
+      "categories": [
+        "Network"
+      ],
+      "developer": "The Chromium Authors",
+      "version": "158.0.8127.107",
+      "license": "BSD-3-Clause and LGPL-2.1+ and Apache-2.0 and IJG and MIT and GPL-2.0+ and ISC and OpenSSL and (MPL-1.1 or GPL-2.0 or LGPL-2.0)",
+      "homepage": "https://www.chromium.org/Home"
+    },
+    {
+      "id": "org.gnome.Decibels",
+      "name": "Audio Player",
+      "summary": "Play audio files",
+      "description": "A minimal audio player that shows the waveform and plays the next file in the folder.",
+      "categories": [
+        "Audio & Video"
+      ],
+      "developer": "The GNOME Project",
+      "version": "49.6",
+      "license": "GPL-3.0",
+      "homepage": "https://apps.gnome.org/Decibels/"
+    },
+    {
+      "id": "org.gnome.Calendar",
+      "name": "Calendar",
+      "summary": "Manage your schedule",
+      "description": "A calendar for GNOME that syncs with online accounts and shows your agenda.",
+      "categories": [
+        "Productivity"
+      ],
+      "developer": "The GNOME Project",
+      "version": "51.0",
+      "license": "GPL-3.0-or-later",
+      "homepage": "https://apps.gnome.org/Calendar/"
+    },
+    {
+      "id": "org.gnome.clocks",
+      "name": "Clocks",
+      "summary": "Keep track of time",
+      "description": "Alarms, timers, a stopwatch and world clocks.",
+      "categories": [
+        "Utilities"
+      ],
+      "developer": "The GNOME Project",
+      "version": "51.0",
+      "license": "GPL-2.0-or-later",
+      "homepage": "https://apps.gnome.org/Clocks/"
+    },
+    {
+      "id": "org.gnome.Weather",
+      "name": "Weather",
+      "summary": "Show weather conditions and forecast",
+      "description": "Current conditions and forecasts for your location.",
+      "categories": [
+        "Utilities"
+      ],
+      "developer": "The GNOME Project",
+      "version": "50.0",
+      "license": "GPL-2.0-or-later",
+      "homepage": "https://apps.gnome.org/Weather/"
+    },
+    {
+      "id": "org.mozilla.Thunderbird",
+      "name": "Thunderbird",
+      "summary": "Thunderbird is a free and open source email, newsfeed, chat, and calendaring client",
+      "description": "Mozilla's email, calendar and news client.",
+      "categories": [
+        "Productivity"
+      ],
+      "developer": "MZLA Technologies, part of the Mozilla Foundation",
+      "version": "140.10.2esr",
+      "license": "MPL-2.0",
+      "homepage": "https://www.thunderbird.net/"
+    },
+    {
+      "id": "org.telegram.desktop",
+      "name": "Telegram",
+      "summary": "New era of messaging",
+      "description": "Telegram's official desktop client.",
+      "categories": [
+        "Network"
+      ],
+      "developer": "Telegram FZ-LLC",
+      "version": "7.4.4",
+      "license": "GPL-3.0",
+      "homepage": "https://desktop.telegram.org/"
+    },
+    {
+      "id": "org.gnome.Fractal",
+      "name": "Fractal",
+      "summary": "Chat on Matrix",
+      "description": "A Matrix chat client for GNOME.",
+      "categories": [
+        "Network"
+      ],
+      "developer": "The Fractal Team",
+      "version": "14.3",
+      "license": "GPL-3.0+",
+      "homepage": "https://gitlab.gnome.org/World/fractal"
+    },
+    {
+      "id": "org.gnome.Epiphany",
+      "name": "Web",
+      "summary": "Browse the web",
+      "description": "GNOME's Web browser, simple and focused.",
+      "categories": [
+        "Network"
+      ],
+      "developer": "The GNOME Project",
+      "version": "51.3",
+      "license": "GPL-3.0+",
+      "homepage": "https://apps.gnome.org/Epiphany"
+    },
+    {
+      "id": "org.inkscape.Inkscape",
+      "name": "Inkscape",
+      "summary": "Vector Graphics Editor",
+      "description": "A vector editor for SVG: illustrations, diagrams, logos and icons.",
+      "categories": [
+        "Graphics"
+      ],
+      "developer": "The Inkscape Community",
+      "version": "1.4.4",
+      "license": "GPL-2.0-or-later",
+      "homepage": "https://inkscape.org"
+    },
+    {
+      "id": "org.blender.Blender",
+      "name": "Blender",
+      "summary": "Free and open source 3D creation suite",
+      "description": "An open-source suite for 3D modelling, animation, rendering and video editing.",
+      "categories": [
+        "Graphics"
+      ],
+      "developer": "Blender Foundation",
+      "version": "5.3",
+      "license": "GPL-3.0",
+      "homepage": "https://www.blender.org"
+    },
+    {
+      "id": "com.spotify.Client",
+      "name": "Spotify",
+      "summary": "Online music streaming service",
+      "description": "Spotify's official desktop player.",
+      "categories": [
+        "Audio & Video"
+      ],
+      "developer": "Spotify",
+      "version": "1.2.95.453.g0eeebbed",
+      "license": "LicenseRef-proprietary=https://www.spotify.com/us/legal/end-user-agreement/",
+      "homepage": "https://www.spotify.com"
+    },
+    {
+      "id": "org.remmina.Remmina",
+      "name": "Remmina",
+      "summary": "Remote Desktop Client",
+      "description": "A remote desktop client for RDP, VNC, SSH and SPICE.",
+      "categories": [
+        "Network"
+      ],
+      "developer": "Hiroyuki_Tanaka",
+      "version": "1.4.44",
+      "license": "GPL-2.0+",
+      "homepage": "https://www.remmina.org/"
+    },
+    {
+      "id": "org.qbittorrent.qBittorrent",
+      "name": "qBittorrent",
+      "summary": "An open-source Bittorrent client",
+      "description": "A BitTorrent client with a familiar, feature-rich interface.",
+      "categories": [
+        "Network"
+      ],
+      "developer": "The qBittorrent Project",
+      "version": "5.3.1",
+      "license": "GPL-3.0-or-later and OpenSSL",
+      "homepage": "https://www.qbittorrent.org/"
+    },
+    {
+      "id": "org.gnome.Builder",
+      "name": "Builder",
+      "summary": "Create applications for GNOME",
+      "description": "GNOME's IDE for building applications with GTK and GNOME libraries.",
+      "categories": [
+        "Development"
+      ],
+      "developer": "Christian Hergert",
+      "version": "50.0",
+      "license": "GPL-3.0+ and GPL-2.0+ and LGPL-3.0+ and LGPL-2.0+ and MIT",
+      "homepage": "https://apps.gnome.org/Builder"
+    },
+    {
+      "id": "com.visualstudio.code",
+      "name": "Visual Studio Code",
+      "summary": "Code editing. Redefined.",
+      "description": "Visual Studio Code, the extensible code editor.",
+      "categories": [
+        "Development"
+      ],
+      "developer": "Microsoft Corporation",
+      "version": "1.149.0",
+      "license": "LicenseRef-proprietary=https://code.visualstudio.com/license",
+      "homepage": "https://code.visualstudio.com"
+    },
+    {
+      "id": "com.github.tchx84.Flatseal",
+      "name": "Flatseal",
+      "summary": "Manage Flatpak permissions",
+      "description": "Inspect and change Flatpak application permissions.",
+      "categories": [
+        "Utilities"
+      ],
+      "developer": "Martin Abente Lahaye",
+      "version": "2.4.1",
+      "license": "GPL-3.0-or-later",
+      "homepage": "https://github.com/tchx84/flatseal"
+    },
+    {
+      "id": "io.github.flattool.Warehouse",
+      "name": "Warehouse",
+      "summary": "Manage all things Flatpak",
+      "description": "Manage Flatpak apps, remotes and leftover data.",
+      "categories": [
+        "Utilities"
+      ],
+      "developer": "Heliguy",
+      "version": "2.2.0",
+      "license": "GPL-3.0-only",
+      "homepage": "https://github.com/flattool/warehouse"
+    },
+    {
+      "id": "org.gnome.Boxes",
+      "name": "Boxes",
+      "summary": "Virtualization made simple",
+      "description": "Run virtual machines and remote systems from the desktop.",
+      "categories": [
+        "Utilities"
+      ],
+      "developer": "The GNOME Project",
+      "version": "50.0",
+      "license": "LGPL-2.1+",
+      "homepage": "https://gnomeboxes.org"
+    },
+    {
+      "id": "org.gnome.Podcasts",
+      "name": "Podcasts",
+      "summary": "Listen to your favorite shows",
+      "description": "Listen to podcasts, with automatic episode downloads.",
+      "categories": [
+        "Audio & Video"
+      ],
+      "developer": "The Podcasts developers",
+      "version": "25.3",
+      "license": "GPL-3.0",
+      "homepage": "https://apps.gnome.org/Podcasts/"
+    }
+  ]
+}

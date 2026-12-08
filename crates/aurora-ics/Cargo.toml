@@ -1,0 +1,13 @@
+[package]
+name = "aurora-ics"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "aurora_ics"
+path = "src/lib.rs"
+
+[dependencies]
+aurora-common = { path = "../aurora-common" }
+chrono.workspace = true

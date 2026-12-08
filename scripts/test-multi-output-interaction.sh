@@ -1,0 +1,299 @@
+#!/usr/bin/env bash
+# Two Studio-sized outputs with independent chrome. Real pointer events go
+# through RemoteDesktop so these assertions use the same path as desktop input.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+source scripts/lib-wait.sh
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
+bin="$CARGO_TARGET_DIR/debug"
+cargo build --quiet -p aurora-comp -p aurora-shell -p aurora-portal -p aurora-test-client
+tmp=$(mktemp -d /tmp/aurora-multi-interaction.XXXXXX)
+out="$PWD/out/multi-output"
+export XDG_RUNTIME_DIR="$tmp/run" XDG_CONFIG_HOME="$tmp/config"
+export XDG_DATA_HOME="$tmp/data" XDG_STATE_HOME="$tmp/state"
+export AURORA_SESSION_FILE="$tmp/session.json" WAYLAND_DISPLAY=aurora-multi-interaction
+export AURORA_PORTAL_AUTO_APPROVE=1 AURORA_ASSET_DIR="$PWD/resources/assets"
+mkdir -m 700 "$XDG_RUNTIME_DIR"
+mkdir -p "$out" "$XDG_CONFIG_HOME/aurora"
+pids=()
+cleanup() {
+    if (($? != 0)); then tail -n 30 -- "$tmp/"*.log >&2; fi
+    for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done
+    for pid in "${pids[@]}"; do wait "$pid" 2>/dev/null || true; done
+    rm -rf "$tmp"
+}
+trap cleanup EXIT
+settings() {
+    printf '{"dark":%s,"accent":%s,"reduce_motion":%s,"reduce_transparency":%s,"dock_pins":%s}\n' \
+        "$1" "$2" "$3" "$4" "${5:-null}" \
+        > "$XDG_CONFIG_HOME/aurora/settings.json"
+}
+settings true 2 true false
+RUST_LOG=aurora_comp=info "$bin/aurora-comp" --backend headless --no-xwayland --size 1440x900 \
+    --output 1440x900+1440+128 --socket "$WAYLAND_DISPLAY" --test-place 130,150 >"$tmp/comp.log" 2>&1 &
+pids+=("$!")
+wait_for_socket "$WAYLAND_DISPLAY"
+"$bin/aurora-shell" >"$tmp/shell.log" 2>&1 & shell=$!; pids+=("$shell")
+"$bin/aurora-portal" >"$tmp/portal.log" 2>&1 & pids+=("$!")
+wait_for_log "$tmp/shell.log" "dock created for output 1"
+wait_for_log "$tmp/comp.log" "shell connected"
+"$bin/aurora-test-client" --app-id org.aurora.SceneMoved --color 1FC97A >"$tmp/moved.log" 2>&1 &
+pids+=("$!")
+wait_for_log "$tmp/comp.log" "test hook: placed window"
+
+service=org.freedesktop.impl.portal.desktop.aurora
+object=/org/freedesktop/portal/desktop
+session="$object/session/scene/outputs"
+app=org.aurora.TestClient
+call() {
+    gdbus call --session --dest "$service" --object-path "$object" \
+        --method "org.freedesktop.impl.portal.RemoteDesktop.$1" -- "${@:2}"
+}
+for _ in {1..100}; do
+    gdbus introspect --session --dest "$service" --object-path "$object" >/dev/null 2>&1 && break
+    sleep .03
+done
+[[ $(call CreateSession "$object/request/scene/one" "$session" "$app" '{}') == *'uint32 0'* ]]
+[[ $(call SelectDevices "$object/request/scene/two" "$session" "$app" "{'types': <uint32 3>}") == *'uint32 0'* ]]
+[[ $(call Start "$object/request/scene/three" "$session" "$app" '' '{}') == *'uint32 0'* ]]
+px=0 py=0
+move() {
+    call NotifyPointerMotion "$session" '{}' "$(($1-px)).0" "$(($2-py)).0" >/dev/null
+    px=$1 py=$2
+}
+button() { call NotifyPointerButton "$session" '{}' "${2:-272}" "$1" >/dev/null; }
+click() { move "$1" "$2"; button 1 "${3:-272}"; button 0 "${3:-272}"; }
+escape() {
+    call NotifyKeyboardKeycode "$session" '{}' 1 1 >/dev/null
+    call NotifyKeyboardKeycode "$session" '{}' 1 0 >/dev/null
+}
+control() {
+    python3 - "$XDG_RUNTIME_DIR/aurora-control.sock" "$1" "$2" <<'PY'
+import json, socket, sys
+with socket.socket(socket.AF_UNIX) as connection:
+    connection.settimeout(8)
+    connection.connect(sys.argv[1])
+    request = dict(json.loads(sys.argv[3]), kind=sys.argv[2])
+    connection.sendall(json.dumps(request).encode() + b"\n")
+    reply = json.loads(connection.makefile().readline())
+    assert reply["ok"], reply
+    print(reply.get("data", ""))
+PY
+}
+capture() {
+    control screenshot "{\"path\":\"$out/$1.png\"}" >/dev/null
+    [[ $(identify -format '%wx%h' "$out/$1.png") == 2880x1028 ]]
+}
+geometry() {
+    python3 - "$AURORA_SESSION_FILE" <<'PY'
+import json, sys
+items = json.load(open(sys.argv[1]))["windows"]
+window = next(item for item in items if item["app_id"] == "org.aurora.SceneMoved")
+print(*(window[key] for key in ("x", "y", "width", "height")))
+PY
+}
+
+capture before
+# The pointer has crossed the seam, but the window's left edge is still on
+# the first output. Local work area on the right starts at (1440+88,128+32).
+move 500 167
+button 1
+move 1550 300
+button 0
+for _ in {1..40}; do
+    if [[ -s "$AURORA_SESSION_FILE" ]]; then
+        read -r x y w h <<<"$(geometry)"
+        [[ "$x" == 1528 ]] && break
+    fi
+    sleep .08
+done
+[[ "$x $y $w $h" == '1528 283 800 520' ]]
+capture after-drag
+
+# Right-click and open the launcher from the actual secondary Dock.
+click 1480 292 273
+capture secondary-menu
+escape
+click 1480 234
+wait_for_log "$tmp/shell.log" "launcher open"
+capture secondary-launcher
+escape
+
+click "$((x+w-125))" "$((y+17))"
+wait_for_log "$tmp/shell.log" "fullscreen output=1 active=true app=org.aurora.SceneMoved"
+wait_for_log "$tmp/shell.log" "chrome input disabled on output 1"
+wait_for_log "$tmp/shell.log" "dock input disabled on output 1"
+capture secondary-fullscreen
+! grep -q 'input disabled on output 0' "$tmp/shell.log"
+
+# The capsule times out. The same y-relative edge on the primary must not
+# reveal it, and y=129 on the vertically offset secondary must reveal it.
+"$bin/aurora-test-client" --app-id org.aurora.ScenePrimary --color 285DEC >"$tmp/primary.log" 2>&1 &
+pids+=("$!")
+wait_for_log "$tmp/shell.log" "fullscreen chip hidden"
+move 1400 1
+sleep .25
+! grep -q 'fullscreen chip summoned' "$tmp/shell.log"
+move 2850 129
+wait_for_log "$tmp/shell.log" "fullscreen chip summoned"
+capture secondary-resummoned
+click 2775 153
+wait_for_log "$tmp/shell.log" "fullscreen output=1 active=false app=org.aurora.SceneMoved"
+capture secondary-restored
+[[ "$(geometry)" == "$x $y $w $h" ]]
+
+# The maximized secondary window covers the released band while its Dock
+# stays hidden. Revealing it must not resize the window or affect output 0.
+click "$((x+w-57))" "$((y+17))"
+wait_for_log "$tmp/comp.log" 'toggling maximize'
+move 2220 580
+sleep .45
+capture secondary-dock-hidden
+read -r max_x max_y max_w max_h <<<"$(geometry)"
+[[ "$max_x $max_y" == '1440 160' ]]
+move 1441 386
+sleep .12
+capture secondary-dock-before-dwell
+sleep .5
+capture secondary-dock-revealed
+[[ "$(geometry)" == "$max_x $max_y $max_w $max_h" ]]
+move 2220 580
+sleep .45
+capture secondary-dock-hidden-again
+
+# The .dock starts at local y=76 and is 577 px high with the six default
+# pins, two running apps and Settings. Stay on the edge when crossing into
+# the top and bottom rows to exercise vertical motion within the 2 px strip.
+dock_boundary() {
+    move 2220 580
+    sleep .45
+    move 1441 "$1"
+    sleep .6
+    capture "secondary-dock-outside-$1"
+    move 1441 "$2"
+    sleep .6
+    capture "secondary-dock-inside-$2"
+}
+dock_boundary 203 204
+dock_boundary 781 780
+
+# Removing the six pins leaves just the two running apps and Settings. The
+# bottom boundary moves up by six 51 px rows while the window stays maximized.
+settings true 2 true false '["org.aurora.Settings"]'
+sleep .45
+dock_boundary 475 474
+settings true 2 true false
+move 2220 580
+sleep .45
+[[ "$(geometry)" == "$max_x $max_y $max_w $max_h" ]]
+
+for variant in dark light blue violet amber reduce-transparency; do
+    case "$variant" in
+        light) settings false 2 false false ;;
+        blue) settings true 0 false false ;;
+        violet) settings true 1 false false ;;
+        amber) settings true 3 false false ;;
+        reduce-transparency) settings true 2 false true ;;
+        *) settings true 2 false false ;;
+    esac
+    sleep .45
+    capture "secondary-dock-hidden-$variant"
+    move 1441 780
+    sleep .85
+    capture "secondary-dock-revealed-$variant"
+    move 2220 580
+    sleep .45
+done
+
+move 2150 177
+button 1; button 0; button 1; button 0
+for _ in {1..30}; do
+    restored="$(geometry)"
+    [[ "$restored" == "$x $y $w $h" ]] && break
+    sleep .08
+done
+[[ "$restored" == "$x $y $w $h" ]] || {
+    echo "maximized window restored to $restored, expected $x $y $w $h" >&2
+    exit 1
+}
+
+# Fullscreen and chrome still use the expected output with each theme setting.
+for variant in light blue violet amber reduce-transparency; do
+    case "$variant" in
+        light) settings false 2 false false ;;
+        blue) settings true 0 false false ;;
+        violet) settings true 1 false false ;;
+        amber) settings true 3 false false ;;
+        reduce-transparency) settings true 2 false true ;;
+    esac
+    sleep .45
+    click "$((x+w-125))" "$((y+17))"
+    sleep .65
+    capture "secondary-fullscreen-$variant"
+    click 2775 153
+    sleep .65
+done
+
+python3 - "$out" <<'PY'
+import os, subprocess, sys
+folder = sys.argv[1]
+def crop(scene, x, y, w=1, h=1):
+    return subprocess.check_output([
+        "convert", os.path.join(folder, scene+".png"), "-crop", f"{w}x{h}+{x}+{y}",
+        "+repage", "-depth", "8", "rgb:-"
+    ])
+full = "secondary-fullscreen"
+assert crop(full, 24, 90, 45, 45) == crop("after-drag", 24, 90, 45, 45), "primary Dock changed"
+assert crop(full, 5, 2, 115, 28) == crop("after-drag", 5, 2, 115, 28), "primary ribbon changed"
+for variant in ("", "-light", "-blue", "-violet", "-amber", "-reduce-transparency"):
+    frame = full + variant
+    assert crop(frame, 1470, 306) == crop(frame, 1534, 306), f"{frame}: Dock still covers the client"
+    plain = crop(frame, 2490, 153)
+    assert crop(frame, 2866, 153) != plain, f"{frame}: missing capsule inside 12 px margin"
+    assert crop(frame, 2869, 153) == plain, f"{frame}: capsule extends past 12 px margin"
+    assert crop(frame, 2750, 137) == crop(frame, 2490, 137), f"{frame}: capsule starts above 10 px"
+    assert crop(frame, 2750, 171) == crop(frame, 2490, 171), f"{frame}: capsule exceeds 32 px height"
+assert crop("secondary-menu", 1518, 300, 145, 38) != crop("after-drag", 1518, 300, 145, 38), "menu did not open on the secondary"
+assert crop("secondary-launcher", 2000, 240, 240, 60) != crop("after-drag", 2000, 240, 240, 60), "launcher did not open on the secondary"
+assert crop("secondary-resummoned", 2866, 153) == crop(full, 2866, 153)
+hidden = "secondary-dock-hidden"
+revealed = "secondary-dock-revealed"
+primary = (24, 90, 45, 45)
+dock = (1464, 222, 45, 45)
+assert crop(hidden, *primary) == crop(revealed, *primary), "primary Dock changed during reveal"
+assert crop(hidden, *dock) == crop("secondary-dock-before-dwell", *dock), "secondary Dock revealed immediately"
+assert crop(hidden, *dock) != crop(revealed, *dock), "left-edge dwell did not reveal the Dock"
+assert crop(hidden, *dock) == crop("secondary-dock-hidden-again", *dock), "secondary Dock stayed visible"
+for outside, inside in ((203, 204), (781, 780), (475, 474)):
+    assert crop(hidden, *dock) == crop(f"secondary-dock-outside-{outside}", *dock), f"Dock revealed outside its height at y={outside}"
+    assert crop(hidden, *dock) != crop(f"secondary-dock-inside-{inside}", *dock), f"Dock stayed hidden within its height at y={inside}"
+for variant in ("dark", "light", "blue", "violet", "amber", "reduce-transparency"):
+    before = f"secondary-dock-hidden-{variant}"
+    after = f"secondary-dock-revealed-{variant}"
+    assert crop(before, *dock) != crop(after, *dock), f"{variant}: bottom-edge dwell did not reveal the Dock"
+    for y in (203, 781):
+        assert crop(before, 1485, y) == crop(after, 1485, y), f"{variant}: Dock extends outside its height at y={y}"
+PY
+
+fullscreen_entries=$(grep -c 'fullscreen output=1 active=true' "$tmp/shell.log")
+click "$((x+w-125))" "$((y+17))"
+for _ in {1..50}; do
+    [[ $(grep -c 'fullscreen output=1 active=true' "$tmp/shell.log") -gt "$fullscreen_entries" ]] && break
+    sleep .1
+done
+[[ $(grep -c 'fullscreen output=1 active=true' "$tmp/shell.log") -gt "$fullscreen_entries" ]]
+control display.detach '{"output":"Aurora-1"}' >/dev/null
+control screenshot "{\"path\":\"$out/detached.png\"}" >/dev/null
+[[ $(identify -format '%wx%h' "$out/detached.png") == 1440x900 ]]
+read -r detached_x detached_y detached_w detached_h <<<"$(geometry)"
+(( detached_x >= 88 && detached_x + detached_w + 2 <= 1440 ))
+(( detached_y >= 32 && detached_y + detached_h + 36 <= 900 ))
+control display.attach '{"spec":"1440x900+1440+128"}' >/dev/null
+for _ in {1..50}; do
+    [[ $(grep -c 'dock created for output 1' "$tmp/shell.log") == 2 ]] && break
+    sleep .1
+done
+[[ $(grep -c 'dock created for output 1' "$tmp/shell.log") == 2 ]]
+kill -0 "$shell"
+capture reattached
+echo "Multi-output interaction passed at 1440x900 per display ($out)"

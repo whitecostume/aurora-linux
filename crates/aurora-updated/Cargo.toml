@@ -1,0 +1,28 @@
+[package]
+name = "aurora-updated"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "aurora_updated"
+path = "src/lib.rs"
+
+[[bin]]
+name = "aurora-updated"
+path = "src/bin/aurora-updated.rs"
+
+[[bin]]
+name = "aurora-update"
+path = "src/bin/aurora-update.rs"
+
+[dependencies]
+anyhow.workspace = true
+aurora-apps = { path = "../aurora-apps" }
+async-io = "2"
+async-process = "2"
+clap.workspace = true
+libc.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+zbus.workspace = true

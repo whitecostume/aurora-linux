@@ -1,0 +1,14 @@
+[package]
+name = "aurora-files-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+# Thumbnails decode the raster formats a photo folder contains; the
+# workspace-wide dependency only enables PNG.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff", "ico"] }
+
+[lib]
+name = "aurora_files_core"
+path = "src/lib.rs"
