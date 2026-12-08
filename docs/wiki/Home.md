@@ -1,6 +1,8 @@
 # Aurora / 极光 Linux 文档
 
-- [用户安装](https://github.com/whitecostume/aurora-linux/wiki/安装指南) — 下载、校验、安装、更新和回滚。
-- [开发者指南](https://github.com/whitecostume/aurora-linux/wiki/开发指南) — Linux 和 WSL2 环境、源码构建、测试和贡献。
+Aurora 是基于 Fedora Linux 44 bootc 的实验性 Linux 桌面发行版。
 
-发行说明和 ISO 下载命令发布在 [GitHub Releases](https://github.com/whitecostume/aurora-linux/releases)。
+- **用户安装**涵盖 Live ISO 下载与校验、虚拟机和实机安装、系统更新及回滚。 [安装指南](https://github.com/whitecostume/aurora-linux/wiki/安装指南)
+- **开发者**可以从 Ubuntu 或 WSL2 环境开始，运行桌面与测试、构建镜像并参与贡献。 [开发者指南](https://github.com/whitecostume/aurora-linux/wiki/开发指南)
+
+[源代码](https://github.com/whitecostume/aurora-linux) · [发行说明与下载](https://github.com/whitecostume/aurora-linux/releases) · [第三方鸣谢与许可](https://github.com/whitecostume/aurora-linux/blob/main/THIRD_PARTY_NOTICES.md)

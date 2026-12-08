@@ -1,8 +1,33 @@
 # 第三方组件与鸣谢
 
-Aurora 基于 Fedora Linux 44 的 [Fedora bootc 镜像](https://quay.io/repository/fedora/fedora-bootc)，使用 [bootc](https://bootc.dev/) 管理系统部署，并通过 [Sigstore cosign](https://github.com/sigstore/cosign) 验证发布镜像。Aurora 是独立项目。Fedora 是 Red Hat, Inc. 的商标。 [Fedora 商标指南](https://docs.fedoraproject.org/en-US/legal/trademarks/)
+感谢以下项目及其维护者。Aurora 是独立项目。Fedora 是 Red Hat, Inc. 的商标。 [Fedora 商标指南](https://docs.fedoraproject.org/en-US/legal/trademarks/)
 
-桌面使用 [Smithay](https://github.com/Smithay/smithay)、[Wayland](https://wayland.freedesktop.org/)、[PipeWire](https://pipewire.org/) 和 [XDG Desktop Portal](https://flatpak.github.io/xdg-desktop-portal/)。应用安装使用 [Flatpak](https://flatpak.org/) 和 [Flathub](https://flathub.org/)。感谢这些项目及所有 [Rust 依赖](Cargo.lock) 的维护者。
+## 系统与桌面组件
+
+| 用途 | 上游 |
+| --- | --- |
+| Fedora Linux 44 系统底座、OCI 部署与回滚 | [Fedora bootc 镜像](https://quay.io/repository/fedora/fedora-bootc)、[bootc](https://bootc.dev/) |
+| 系统镜像签名验证、Live ISO 的 OCI 分发 | [Sigstore Cosign](https://github.com/sigstore/cosign)、[ORAS](https://oras.land/) |
+| 桌面协议、X11 应用兼容和 GPU 渲染 | [Wayland](https://wayland.freedesktop.org/)、[Xwayland](https://gitlab.freedesktop.org/xorg/xserver)、[Mesa](https://mesa3d.org/) |
+| 音视频与会话管理 | [PipeWire](https://pipewire.org/)、[WirePlumber](https://pipewire.pages.freedesktop.org/wireplumber/) |
+| 应用分发、沙箱与桌面门户 | [Flatpak](https://flatpak.org/)、[Flathub](https://flathub.org/)、[bubblewrap](https://github.com/containers/bubblewrap)、[XDG Desktop Portal](https://flatpak.github.io/xdg-desktop-portal/) |
+| 中文输入法 | [Fcitx 5](https://fcitx-im.org/)、[Fcitx 5 Chinese Addons](https://github.com/fcitx/fcitx5-chinese-addons) |
+
+Fedora RPM、Flatpak 应用和运行时各自适用上游许可证。发行镜像中的 Cosign 二进制见对应发行版的上游许可。 [镜像包配置](image/Containerfile) · [Flatpak 预装脚本](scripts/build-local-flatpak-repo.sh) · [Cosign v3.1.6 许可](https://github.com/sigstore/cosign/blob/v3.1.6/LICENSE)
+
+## 主要 Rust 依赖
+
+| 依赖 | 在 Aurora 中的用途 | 许可证 |
+| --- | --- | --- |
+| [Smithay](https://github.com/Smithay/smithay) | Wayland 合成器框架 | [MIT](https://crates.io/crates/smithay/0.7.0) |
+| [Smithay Client Toolkit](https://github.com/Smithay/client-toolkit) 和 [wayland-rs](https://github.com/Smithay/wayland-rs) | Shell 与应用使用的 Wayland 客户端工具及协议绑定 | [MIT](https://crates.io/crates/smithay-client-toolkit/0.19.2) · [MIT](https://crates.io/crates/wayland-client/0.31.15) |
+| [COSMIC Text](https://github.com/pop-os/cosmic-text) | 文本整形、排版与绘制 | [MIT 或 Apache-2.0](https://crates.io/crates/cosmic-text/0.19.0) |
+| [Alacritty Terminal](https://github.com/alacritty/alacritty) | Aurora Terminal 的终端仿真 | [Apache-2.0](https://crates.io/crates/alacritty_terminal/0.26.0) |
+| [PipeWire Rust 绑定](https://gitlab.freedesktop.org/pipewire/pipewire-rs) | 与 PipeWire 集成 | [MIT](https://crates.io/crates/pipewire/0.10.1) |
+
+工作区依赖的版本和来源记录在 [Cargo.lock](Cargo.lock)。
+
+## 随附字体与素材
 
 | 随附字体 | 上游 | 许可证 |
 | --- | --- | --- |
@@ -10,6 +35,4 @@ Aurora 基于 Fedora Linux 44 的 [Fedora bootc 镜像](https://quay.io/reposito
 | Noto Sans SC | [Google Noto](https://github.com/notofonts/noto-cjk) | [SIL OFL 1.1](resources/assets/fonts/OFL-NotoSansSC.txt) |
 | JetBrains Mono | [JetBrains](https://github.com/JetBrains/JetBrainsMono) | [SIL OFL 1.1](resources/assets/fonts/OFL-JetBrainsMono.txt) |
 
-随 Aurora 分发的图标和壁纸由 whitecostume 使用生成式 AI 辅助创作，按 CC BY 4.0 提供。 [素材许可与署名](resources/assets/ARTWORK-LICENSE.md)
-
-发行镜像中的 Fedora RPM、Flatpak 应用和运行时各自适用上游许可证。构建入口见 [Containerfile](image/Containerfile) 和 [Flatpak 预装脚本](scripts/build-local-flatpak-repo.sh)。
+随 Aurora 分发的图标和壁纸署名 **Aurora Design — whitecostume (CC BY 4.0)**，由 whitecostume 使用生成式 AI 辅助创作。许可范围详见素材声明。 [素材许可与署名](resources/assets/ARTWORK-LICENSE.md)

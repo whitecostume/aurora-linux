@@ -1,5 +1,9 @@
 # Aurora progress and environment state
 
+## 公开文档与 Wiki（2026-12-09）
+
+- README 补充第三方项目鸣谢和随附素材许可。用户安装和开发者指南分别在源码与 GitHub Wiki 提供，维护者按 `docs/wiki/README.md` 同步页面。
+
 ## 开源与发行准备（2026-12-08）
 
 - Aurora 源码、打包资源、测试与安装文档迁至公开仓库 `whitecostume/aurora-linux`。源码快照在 Ubuntu 24.04 WSL 通过 `just check`，742 个测试通过。
