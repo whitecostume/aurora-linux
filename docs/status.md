@@ -1,5 +1,11 @@
 # Aurora progress and environment state
 
+## 开源与发行准备（2026-12-08）
+
+- Aurora 源码、打包资源、测试与安装文档迁至公开仓库 `whitecostume/aurora-linux`。源码快照在 Ubuntu 24.04 WSL 通过 `just check`，742 个测试通过。
+- 私有发版工作流按源代码提交构建并签名 bootc 镜像，将完整 Live ISO 打包为 `ghcr.io/whitecostume/aurora-iso` 的 OCI 制品，并在 GitHub Releases 提供下载命令和 SHA-256。现有 3.1 GiB ISO 已通过本地 ORAS 单层往返校验。
+- 待验收为首次正式发布、公开下载和设备端 Stable / Beta 权限通道。
+
 Last updated: 2026-12-08（应用管理、镜像回归与桌面交互）。
 
 ### 1207 应用兼容性跟进（2026-12-08）

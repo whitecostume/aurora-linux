@@ -60,7 +60,7 @@ while (( $# > 0 )); do
         shift
         ;;
     -h | --help)
-        sed -n '2,31p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+        sed -n '2,33p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
         exit 0
         ;;
     *)
@@ -157,8 +157,13 @@ if (( ISO )); then
     # intermediate tar or a second lookup of the mutable version tag.
     source_flags=()
     if (( INSECURE )); then source_flags+=(--src-tls-verify=false); fi
-    if [[ -n "${REGISTRY_AUTH_FILE:-}" ]]; then
-        source_flags+=(--src-authfile "$REGISTRY_AUTH_FILE")
+    auth_file="${REGISTRY_AUTH_FILE:-}"
+    # sudo does not inherit the rootless Podman session's registry login.
+    if [[ -z "$auth_file" && -n "${XDG_RUNTIME_DIR:-}" && -r "$XDG_RUNTIME_DIR/containers/auth.json" ]]; then
+        auth_file="$XDG_RUNTIME_DIR/containers/auth.json"
+    fi
+    if [[ -n "$auth_file" ]]; then
+        source_flags+=(--src-authfile "$auth_file")
     fi
     sudo skopeo copy --preserve-digests "${source_flags[@]}" \
         "docker://$reference" "containers-storage:$IMAGE"
