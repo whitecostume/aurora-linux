@@ -55,7 +55,7 @@ grep -q "check only: nothing was downloaded" <<<"$plan" \
 [[ ! -e "$TMP/check-only" ]] || fail "--check wrote output"
 
 # ---- 2. the repository layout the image ships ------------------------------
-grep -qF 'cp -a "$BUILD_DIR/offline/.ostree/repo" "$OUT/repo"' "$BUILD" \
+grep -qF 'mv -- "$BUILD_DIR/offline/.ostree/repo" "$OUT/repo"' "$BUILD" \
     || fail "the build does not place the OSTree repo at <out>/repo"
 grep -qF 'flatpak create-usb --user' "$BUILD" \
     || fail "the build does not preserve official signed refs for offline installs"
