@@ -1774,6 +1774,7 @@ impl UpdateService {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::OnceLock;
 
     #[test]
     fn release_updates_require_the_installed_channel_and_a_staged_digest() {
@@ -2023,10 +2024,70 @@ mod tests {
         );
     }
 
+    /// The fake `cosign` programs the signature tests execute.
+    ///
+    /// Writing a script and then running it is racy in a process whose other
+    /// test threads spawn: `fork` copies the script's open write descriptor
+    /// into another test's child, and our `exec` then fails with `ETXTBSY`
+    /// ("Text file busy"). CI hit exactly that. Every script is therefore
+    /// written once, before any of these tests spawn anything, and never
+    /// rewritten; `OnceLock` blocks the other test threads until the files
+    /// are closed.
+    struct CosignFixture {
+        key: PathBuf,
+        accept: PathBuf,
+        reject: PathBuf,
+        record_args: PathBuf,
+        args: PathBuf,
+    }
+
+    fn cosign_fixture() -> &'static CosignFixture {
+        static FIXTURE: OnceLock<CosignFixture> = OnceLock::new();
+        FIXTURE.get_or_init(|| {
+            let directory =
+                std::env::temp_dir().join(format!("aurora-cosign-{}", std::process::id()));
+            fs::create_dir_all(&directory).unwrap();
+            let key = directory.join("cosign.pub");
+            fs::write(&key, "not a real key").unwrap();
+            let accept = directory.join("cosign-accept");
+            fs::write(&accept, "#!/bin/sh\necho 'Verified OK'\nexit 0\n").unwrap();
+            let reject = directory.join("cosign-reject");
+            fs::write(
+                &reject,
+                "#!/bin/sh\necho 'no matching signatures' >&2\nexit 1\n",
+            )
+            .unwrap();
+            let args = directory.join("args");
+            let record_args = directory.join("cosign-record-args");
+            fs::write(
+                &record_args,
+                format!(
+                    "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\nexit 0\n",
+                    args.display()
+                ),
+            )
+            .unwrap();
+            for script in [&accept, &reject, &record_args] {
+                fs::set_permissions(script, fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            CosignFixture {
+                key,
+                accept,
+                reject,
+                record_args,
+                args,
+            }
+        })
+    }
+
     /// A verification without the pinned key must fail rather than trust
     /// the image, and the error must name the missing file.
     #[test]
     fn a_missing_key_is_a_configuration_error() {
+        // Initialize the shared scripts before this test forks: a child forked
+        // while they are being written would hold the descriptor open and make
+        // a concurrent exec fail with ETXTBSY.
+        cosign_fixture();
         let check = SignatureCheck {
             image: "example.invalid/aurora:test".to_string(),
             key: PathBuf::from("/nonexistent/aurora-cosign.pub"),
@@ -2040,98 +2101,52 @@ mod tests {
     /// A failing cosign must surface its own message, not a generic status.
     #[test]
     fn a_rejected_signature_reports_cosign_output() {
-        let directory = std::env::temp_dir().join(format!("aurora-cosign-{}", std::process::id()));
-        fs::create_dir_all(&directory).unwrap();
-        let key = directory.join("cosign.pub");
-        fs::write(&key, "not a real key").unwrap();
-        let script = directory.join("cosign");
-        fs::write(
-            &script,
-            "#!/bin/sh\necho 'no matching signatures' >&2\nexit 1\n",
-        )
-        .unwrap();
-        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        let fixture = cosign_fixture();
         let check = SignatureCheck {
             image: "example.invalid/aurora:test".to_string(),
-            key: key.clone(),
-            cosign: script.clone(),
+            key: fixture.key.clone(),
+            cosign: fixture.reject.clone(),
             insecure: false,
         };
         let error = check.run().unwrap_err().to_string();
         assert!(error.contains("no matching signatures"), "{error}");
-        let _ = fs::remove_dir_all(&directory);
     }
 
     /// The success path is exactly "cosign exit 0".
     #[test]
     fn an_accepted_signature_is_ok() {
-        let directory =
-            std::env::temp_dir().join(format!("aurora-cosign-ok-{}", std::process::id()));
-        fs::create_dir_all(&directory).unwrap();
-        let key = directory.join("cosign.pub");
-        fs::write(&key, "not a real key").unwrap();
-        let script = directory.join("cosign");
-        fs::write(&script, "#!/bin/sh\necho 'Verified OK'\nexit 0\n").unwrap();
-        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        let fixture = cosign_fixture();
         let check = SignatureCheck {
             image: "example.invalid/aurora:test".to_string(),
-            key,
-            cosign: script,
+            key: fixture.key.clone(),
+            cosign: fixture.accept.clone(),
             insecure: false,
         };
-        assert!(check.run().is_ok());
-        let _ = fs::remove_dir_all(&directory);
+        check.run().unwrap();
     }
 
     /// A local test registry is reached over HTTP, so cosign needs its
     /// explicit insecure flags; a normal release must not send them.
     #[test]
     fn insecure_registries_pass_the_cosign_flags() {
-        let directory =
-            std::env::temp_dir().join(format!("aurora-cosign-insecure-{}", std::process::id()));
-        fs::create_dir_all(&directory).unwrap();
-        let key = directory.join("cosign.pub");
-        fs::write(&key, "not a real key").unwrap();
-        let script = directory.join("cosign");
-        let record = directory.join("args");
-        fs::write(
-            &script,
-            format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$@\" > {}\nexit 0\n",
-                record.display()
-            ),
-        )
-        .unwrap();
-        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
-
+        let fixture = cosign_fixture();
         let mut check = SignatureCheck {
             image: "example.invalid/aurora:test".to_string(),
-            key: key.clone(),
-            cosign: script.clone(),
+            key: fixture.key.clone(),
+            cosign: fixture.record_args.clone(),
             insecure: true,
         };
         check.run().unwrap();
-        let args = fs::read_to_string(&record).unwrap();
+        let args = fs::read_to_string(&fixture.args).unwrap();
         assert!(args.contains("--allow-http-registry"), "{args}");
         assert!(args.contains("--allow-insecure-registry"), "{args}");
         assert!(args.contains("example.invalid/aurora:test"), "{args}");
 
-        let secure_record = directory.join("secure-args");
-        fs::write(
-            &script,
-            format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$@\" > {}\nexit 0\n",
-                secure_record.display()
-            ),
-        )
-        .unwrap();
         check.insecure = false;
         check.run().unwrap();
-        let args = fs::read_to_string(&secure_record).unwrap();
+        let args = fs::read_to_string(&fixture.args).unwrap();
         assert!(!args.contains("--allow-http-registry"), "{args}");
         assert!(!args.contains("--allow-insecure-registry"), "{args}");
-
-        let _ = fs::remove_dir_all(&directory);
     }
 
     #[test]

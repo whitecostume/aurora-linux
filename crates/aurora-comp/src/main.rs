@@ -7784,14 +7784,16 @@ impl App {
         }
         if let Some(which) = self.test_slider_drag.clone() {
             // Press on the slider, then drag to a known position and release.
-            // On a 1280x800 output the 402 px drawer starts at x = 878; its
-            // pane begins at x = 894 and is 370 px wide, so the slider tracks
-            // run from x = 954 to x = 1230. The brightness row's track is at
-            // y = 248 and the volume row 34 px below it (measured from the
-            // capture, and consistent with `chrome::slider_track`). Dragging
-            // the volume slider to x = 1206 is 92 %, far from the 40 % the
-            // fake sink starts at, so "it moved" cannot be luck.
-            let y = if which == "brightness" { 248.0 } else { 282.0 };
+            // On a 1280x800 output the 402 px drawer is anchored to the right,
+            // so it starts at x = 878 and the pointer reaches the shell in
+            // surface-local coordinates. The quick pane's track starts 24 px
+            // in and stops 37 px before the pane's right edge, so it runs from
+            // local x = 41 to 349 (screen 919 to 1227). The brightness track
+            // is at y = 254 and the volume row 34 px below it, at y = 288,
+            // matching `chrome::slider_track`. Pressing at x = 1080 is 52 %,
+            // and dragging the volume slider to x = 1206 is 93 % — far from
+            // the 40 % the fake sink starts at, so "it moved" cannot be luck.
+            let y = if which == "brightness" { 254.0 } else { 288.0 };
             match self.frames {
                 70 => {
                     info!(%which, "pressing the {which} slider");

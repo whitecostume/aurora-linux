@@ -167,31 +167,35 @@ grep -q "volume set to" "$TMP/shell-drag.log" ||
     fail "the drag never committed a level"
 grep -q "set-volume" "$AURORA_FAKE_WPCTL_LOG" ||
     fail "the drag never reached wpctl"
-# The drag targets x = 1206 on a track that runs 954..1230, which is 92 %. The
-# shell rounds to the whole percent and wpctl gets a two-decimal fraction, so
-# the stored value must be 0.91 or 0.92 — anything else means the pointer
-# position never reached the device. `$DRAG_STATE` was captured right after the
-# drag scene, before the media scene raised the same sink again.
+# The 402 px drawer is anchored to the right of the 1280 px output, so the
+# shell sees surface-local x. Its track runs from local 41 to 349 (screen 919
+# to 1227), and the drag to surface-local 328 (screen 1206) is 93 %. The shell
+# rounds to the whole percent and wpctl gets a two-decimal fraction, so the
+# stored value must be 0.93 — anything else means the pointer position never
+# reached the device. `$DRAG_STATE` was captured right after the drag scene,
+# before the media scene raised the same sink again.
 case "$DRAG_STATE" in
-    0.91 | 0.92) ;;
-    *) fail "the drag stored $DRAG_STATE, expected ≈0.92 for a drag to x=1206" ;;
+    0.93) ;;
+    *) fail "the drag stored $DRAG_STATE, expected 0.93 for a drag to x=1206" ;;
 esac
-# And it must not be the value the press alone produced (46 %): the motion
+# And it must not be the value the press alone produced (52 %): the motion
 # events are the part the pointer filter used to swallow.
 (( DRAG_CALLS >= 2 )) ||
     fail "the press committed but the drag did not update the level ($DRAG_CALLS set-volume calls)"
-grep -q "set-volume @DEFAULT_AUDIO_SINK@ 0.46" "$AURORA_FAKE_WPCTL_LOG" ||
-    fail "the press did not commit at 46 %"
+grep -q "set-volume @DEFAULT_AUDIO_SINK@ 0.52" "$AURORA_FAKE_WPCTL_LOG" ||
+    fail "the press did not commit at 52 %"
 grep -q "set-volume @DEFAULT_AUDIO_SINK@ 0.9" "$AURORA_FAKE_WPCTL_LOG" ||
-    fail "no set-volume call near 92 %"
+    fail "no set-volume call near 93 %"
 
 # --- scene 3: a media key reaches the shell and raises the OSD -----------
 grep -q "media key VolumeUp" "$TMP/shell-media.log" ||
     fail "the volume key never reached the shell"
 grep -q "osd shown" "$TMP/shell-media.log" ||
     fail "the volume key did not raise an OSD"
-# 40 % + one 5 % step = 0.45; accept the rounded form the fake stored.
-grep -qE 'set-volume @DEFAULT_AUDIO_SINK@ 0\.4[0-9]' "$AURORA_FAKE_WPCTL_LOG" ||
+# The drag left the fake sink at 93 %, so one 5 % step writes 0.98. The state
+# file persists across the scenes, which is the point: the media scene has to
+# read the level the drag committed rather than a hardcoded 40 %.
+grep -q "set-volume @DEFAULT_AUDIO_SINK@ 0.98" "$AURORA_FAKE_WPCTL_LOG" ||
     fail "the volume key did not write a level through wpctl"
 # The OSD is bottom-centre: its accent bar must be lit there.
 osd_sd="$(convert "$MEDIA" -crop 320x76+480+628 +repage -colorspace gray \
