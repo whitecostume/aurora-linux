@@ -425,6 +425,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "aurora-calendar"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "aurora-common",
+ "aurora-ics",
+ "aurora-text",
+ "chrono",
+ "smithay-client-toolkit",
+ "wayland-client",
+ "wayland-protocols",
+]
+
+[[package]]
 name = "aurora-clipboard"
 version = "0.1.0"
 dependencies = [

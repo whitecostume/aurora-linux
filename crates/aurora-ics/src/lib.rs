@@ -36,6 +36,9 @@ use std::{
 use aurora_common::settings::CalendarEvent;
 use chrono::{Datelike, Local, NaiveDate, NaiveDateTime, TimeZone, Timelike, Utc};
 
+mod agenda;
+pub use agenda::{Agenda, Entry};
+
 /// The directory the plan names: `$XDG_DATA_HOME/aurora/calendar`.
 pub fn calendar_dir() -> Option<PathBuf> {
     let base = env::var_os("XDG_DATA_HOME")

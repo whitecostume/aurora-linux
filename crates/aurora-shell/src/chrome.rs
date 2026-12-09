@@ -136,6 +136,9 @@ pub fn ribbon_layout(width: i32, workspace_count: u32) -> RibbonLayout {
 /// Returned as (top, bottom) so the draw pass can interpolate per row and the
 /// test can assert both the direction and that the hue follows the theme.
 pub fn ribbon_gradient(theme: &Theme) -> ([u8; 4], [u8; 4]) {
+    if theme.high_contrast {
+        return (theme.glass, theme.glass);
+    }
     if theme.dark {
         let [r, g, b, _] = theme.sidebar;
         ([r, g, b, 224], [r, g, b, 107])

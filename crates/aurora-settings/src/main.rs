@@ -6,6 +6,7 @@
 //! page physically cannot overflow: shrinking the window shrinks the whole
 //! page rather than pushing its last row out of reach.
 
+mod accessibility;
 mod layout;
 mod machine;
 mod widgets;
@@ -921,6 +922,7 @@ enum Tab {
     Wallpaper,
     Lock,
     Language,
+    Accessibility,
     Display,
     Pointer,
     Power,
@@ -943,6 +945,7 @@ pub(crate) fn tab_for(id: pages::PageId) -> Tab {
         pages::PageId::Wallpaper => Tab::Wallpaper,
         pages::PageId::Lock => Tab::Lock,
         pages::PageId::Language => Tab::Language,
+        pages::PageId::Accessibility => Tab::Accessibility,
         pages::PageId::Display => Tab::Display,
         pages::PageId::Pointer => Tab::Pointer,
         pages::PageId::Sound => Tab::Sound,
@@ -956,7 +959,7 @@ pub(crate) fn tab_for(id: pages::PageId) -> Tab {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 enum Action {
     Tab(Tab),
     /// Focus the nav's search field.
@@ -1356,6 +1359,14 @@ fn draw_nav_icon(canvas: &mut Canvas, tab: Tab, x: i32, y: i32, color: TextColor
             canvas.fill_rect(x + 7, y + 6, 1, 5, color);
         }
         Tab::Language => draw_globe(canvas, x, y, layout::ITEM_ICON, color),
+        Tab::Accessibility => {
+            // stage-three.html #accessibility .titlebar target glyph.
+            stroke_circle(canvas, x + 2, y + 2, 10, color);
+            stroke_circle(canvas, x + 5, y + 5, 4, color);
+            for (dx, dy, w, h) in [(6, 0, 1, 2), (6, 12, 1, 2), (0, 6, 2, 1), (12, 6, 2, 1)] {
+                canvas.fill_rect(x + dx, y + dy, w, h, color);
+            }
+        }
     }
 }
 
@@ -1896,10 +1907,21 @@ fn main() -> Result<()> {
     let shm = Shm::bind(&globals, &qh).context("wl_shm")?;
 
     let settings = Settings::load();
+    let tab = arguments
+        .iter()
+        .filter_map(|argument| argument.strip_prefix("--"))
+        .find_map(|flag| {
+            pages::PAGES
+                .iter()
+                .find(|page| page.flag == flag)
+                .map(|page| tab_for(page.id))
+        })
+        .unwrap_or(Tab::Appearance);
     // The interface language is process-wide state, so it has to be in place
     // before the first string is composed — including the xdg title below.
     i18n::set_language(settings.language);
     let surface = compositor.create_surface(&qh);
+    let output_state = OutputState::new(&globals, &qh);
     let window = xdg_shell.create_window(surface, WindowDecorations::RequestServer, &qh);
     // The design's titlebar reads 设置; the compositor draws it as SSD, so the
     // only way to show it there is the xdg title.
@@ -1909,11 +1931,14 @@ fn main() -> Result<()> {
     // the compositor chooses — so this only stops the window shrinking past
     // the point the design's rule can keep readable; below 760×520 the whole
     // page scales, and this is where that stops being acceptable.
-    window.set_min_size(Some((760, 520)));
+    if tab == Tab::Accessibility {
+        window.set_min_size(Some((360, 300)));
+    } else {
+        window.set_min_size(Some((760, 520)));
+    }
     window.commit();
 
     let pool = SlotPool::new(1600 * 1000 * 4, &shm).context("creating shm pool")?;
-    let output_state = OutputState::new(&globals, &qh);
     let seat_state = SeatState::new(&globals, &qh);
 
     // `?hover=` and `?focus=1` in settings.html exist because a static page
@@ -1945,18 +1970,7 @@ fn main() -> Result<()> {
         exit: false,
         text: TextRenderer::new(),
         settings,
-        // Every page has a flag in the shared table, so a launcher search
-        // result can open straight to it and a headless scene test can reach
-        // it before the first frame. An unknown or absent flag is Appearance.
-        tab: env::args()
-            .filter_map(|argument| argument.strip_prefix("--").map(str::to_string))
-            .find_map(|flag| {
-                pages::PAGES
-                    .iter()
-                    .find(|page| page.flag == flag.as_str())
-                    .map(|page| tab_for(page.id))
-            })
-            .unwrap_or(Tab::Appearance),
+        tab,
         sandbox: load_sandbox_summary(),
         launches: load_recent_launches(),
         // Read once: /proc does not change under a settings window's lifetime,
@@ -1986,6 +2000,9 @@ fn main() -> Result<()> {
         settings_mtime: Settings::mtime(),
         language_hover,
         language_focus,
+        accessibility: accessibility::View::default(),
+        keyboard_focus: None,
+        previous_tab: Tab::Appearance,
     };
 
     // wl_output geometry only arrives on the wire; one roundtrip fills in the
@@ -2076,8 +2093,18 @@ fn main() -> Result<()> {
         if settings_mtime != app.settings_mtime {
             app.settings_mtime = settings_mtime;
             let disk = Settings::load();
-            if let Some(language) = language_from_disk(app.settings.language, &disk) {
-                app.set_language(language);
+            if disk.language != app.settings.language
+                || disk.high_contrast != app.settings.high_contrast
+                || disk.text_size != app.settings.text_size
+                || disk.dark != app.settings.dark
+                || disk.accent != app.settings.accent
+                || disk.reduce_motion != app.settings.reduce_motion
+                || disk.reduce_transparency != app.settings.reduce_transparency
+            {
+                if let Some(language) = language_from_disk(app.settings.language, &disk) {
+                    app.set_language(language);
+                }
+                app.settings = disk;
                 app.draw(&qh)?;
             }
         }
@@ -2163,9 +2190,88 @@ struct App {
     /// focus ring. Both are indices into [`Language::ALL`].
     language_hover: Option<usize>,
     language_focus: Option<usize>,
+    accessibility: accessibility::View,
+    keyboard_focus: Option<Action>,
+    previous_tab: Tab,
 }
 
 impl App {
+    fn open_tab(&mut self, tab: Tab, from_keyboard: bool) {
+        if tab == Tab::Accessibility && self.tab != tab {
+            self.previous_tab = self.tab;
+            self.accessibility.reset(from_keyboard);
+        }
+        self.tab = tab;
+        self.nav_query.clear();
+        self.nav_focused = false;
+        self.language_hover = None;
+        self.language_focus = None;
+        self.keyboard_focus = from_keyboard.then_some(Action::Tab(tab));
+    }
+
+    fn accessibility_action(&mut self, action: accessibility::Action, from_keyboard: bool) {
+        match action {
+            accessibility::Action::Page(tab) => self.open_tab(tab, from_keyboard),
+            accessibility::Action::SetSize(size) => {
+                if let Err(error) = Settings::set_text_size(size) {
+                    eprintln!("could not save text size: {error}");
+                } else {
+                    self.settings.text_size = size;
+                }
+            }
+            accessibility::Action::Contrast => {
+                let enabled = !self.settings.high_contrast;
+                if let Err(error) = Settings::set_high_contrast(enabled) {
+                    eprintln!("could not save high contrast: {error}");
+                } else {
+                    self.settings.high_contrast = enabled;
+                }
+            }
+            accessibility::Action::Motion => {
+                self.settings.reduce_motion = !self.settings.reduce_motion;
+                self.settings.save();
+            }
+            accessibility::Action::Transparency => {
+                self.settings.reduce_transparency = !self.settings.reduce_transparency;
+                self.settings.save();
+            }
+            accessibility::Action::Redraw => {}
+        }
+        self.settings_mtime = Settings::mtime();
+    }
+
+    fn next_focus(&mut self, reverse: bool) {
+        let modal = self.network.prompt_ssid.is_some();
+        let actions: Vec<_> = self
+            .regions
+            .iter()
+            .map(|(_, action)| action)
+            .filter(|action| {
+                !modal
+                    || matches!(
+                        action,
+                        Action::NetworkPromptField | Action::NetworkPromptSubmit
+                    )
+            })
+            .collect();
+        if actions.is_empty() {
+            return;
+        }
+        let current = self
+            .keyboard_focus
+            .as_ref()
+            .and_then(|focused| actions.iter().position(|action| *action == focused));
+        let index = match (current, reverse) {
+            (Some(index), true) => (index + actions.len() - 1) % actions.len(),
+            (Some(index), false) => (index + 1) % actions.len(),
+            (None, true) => actions.len() - 1,
+            (None, false) => 0,
+        };
+        self.keyboard_focus = Some(actions[index].clone());
+        self.nav_focused = matches!(actions[index], Action::NavFocus);
+        self.language_focus = None;
+    }
+
     /// Write the chosen application as the default for a page row.
     ///
     /// Re-scans the registry afterwards rather than patching the rows in
@@ -2232,7 +2338,7 @@ impl App {
     }
 
     fn accent(&self) -> TextColor {
-        let [r, g, b] = self.settings.accent_rgb(self.settings.dark);
+        let [r, g, b, _] = aurora_common::theme::Theme::from(&self.settings).accent;
         TextColor::rgb(r, g, b)
     }
 
@@ -2246,6 +2352,27 @@ impl App {
         // window is an opaque surface, and `settings.html` paints `--win`
         // behind the nav and cards), with its sidebar one step deeper.
         let theme = aurora_common::theme::Theme::from(&self.settings);
+        if self.tab == Tab::Accessibility {
+            let canvas = self.accessibility.draw(
+                &mut self.text,
+                &self.settings,
+                width,
+                height,
+                &self.nav_query,
+            );
+            return self.commit_page(
+                canvas,
+                1.0,
+                TextColor::rgba(
+                    theme.surface[0],
+                    theme.surface[1],
+                    theme.surface[2],
+                    theme.surface[3],
+                ),
+                width,
+                height,
+            );
+        }
         let background = TextColor::rgba(
             theme.surface[0],
             theme.surface[1],
@@ -2285,17 +2412,26 @@ impl App {
         );
         // `--hairline-2` is the same hue at 5 %; cards, the search field and
         // row hover use it (the theme's `hairline` is the 8 % rule).
-        let hairline_2 = TextColor::rgba(divider.r(), divider.g(), divider.b(), 13);
+        let hairline_2 = if theme.high_contrast {
+            divider
+        } else {
+            TextColor::rgba(divider.r(), divider.g(), divider.b(), 13)
+        };
         let accent = self.accent();
         // The design's accent-soft is 14 % in the dark theme and 10 % in the
         // light one (settings.html:20-30); theme.rs still carries 14 % for
         // both, so the settings window derives the delivered alpha.
-        let accent_soft = TextColor::rgba(
-            accent.r(),
-            accent.g(),
-            accent.b(),
-            accent_soft_alpha(theme.dark),
-        );
+        let accent_soft = if theme.high_contrast {
+            let [r, g, b, a] = theme.accent_soft;
+            TextColor::rgba(r, g, b, a)
+        } else {
+            TextColor::rgba(
+                accent.r(),
+                accent.g(),
+                accent.b(),
+                accent_soft_alpha(theme.dark),
+            )
+        };
         let on_accent = TextColor::rgba(
             theme.on_accent[0],
             theme.on_accent[1],
@@ -2537,6 +2673,7 @@ impl App {
         });
 
         match self.tab {
+            Tab::Accessibility => unreachable!("accessibility uses reflow layout"),
             Tab::Appearance => {
                 // The design's 外观 page: three theme previews, a row of accent
                 // swatches, then the motion/transparency switches. The previews
@@ -5669,6 +5806,33 @@ impl App {
             }
         }
 
+        if let Some(action) = &self.keyboard_focus
+            && let Some((region, _)) = self.regions.iter().find(|(_, item)| item == action)
+        {
+            accessibility::focus_ring(
+                &mut canvas,
+                InputRect::new(
+                    region.x as i32,
+                    region.y as i32,
+                    region.width as i32,
+                    region.height as i32,
+                ),
+                theme.focus,
+            );
+        }
+        self.commit_page(canvas, zoom, background, page_w, page_h)
+    }
+
+    fn commit_page(
+        &mut self,
+        canvas: Canvas,
+        zoom: f32,
+        background: TextColor,
+        page_w: i32,
+        page_h: i32,
+    ) -> Result<()> {
+        let width = self.width.max(1) as i32;
+        let height = self.height.max(1) as i32;
         // Scale the composed page into the window and premultiply it in one
         // pass. The page canvas is straight-alpha (the text stack's
         // convention); wl_shm with Argb8888 wants premultiplied, so the two are
@@ -5683,7 +5847,11 @@ impl App {
         // The page is drawn scaled and centred by `layout::page_origin`; every
         // other pixel stays the window background so letterboxing reads as a
         // deliberate margin.
-        let (origin_x, origin_y) = layout::page_origin(width, height, zoom);
+        let (origin_x, origin_y) = if (page_w, page_h) == (width, height) {
+            (0, 0)
+        } else {
+            layout::page_origin(width, height, zoom)
+        };
         let inverse = 1.0f32 / zoom.max(f32::EPSILON);
         let dst_w = (page_w as f32 * zoom).ceil() as i32;
         let dst_h = (page_h as f32 * zoom).ceil() as i32;
@@ -5796,7 +5964,33 @@ impl WindowHandler for App {
         configure: WindowConfigure,
         _serial: u32,
     ) {
-        if let (Some(width), Some(height)) = (configure.new_size.0, configure.new_size.1) {
+        if !self.configured
+            && self.tab == Tab::Accessibility
+            && let Some(size) = collect_outputs(&self.output_state)
+                .into_iter()
+                .next()
+                .and_then(|output| {
+                    output
+                        .logical
+                        .map(|(w, h)| (w as u32, h as u32))
+                        .or_else(|| {
+                            let (width, height, _) = output.mode?;
+                            Some((
+                                (width / output.scale) as u32,
+                                (height / output.scale) as u32,
+                            ))
+                        })
+                })
+        {
+            (self.width, self.height) = accessibility::initial_size(size);
+        } else if let (Some(width), Some(height)) = (configure.new_size.0, configure.new_size.1)
+            && (self.tab != Tab::Accessibility
+                || configure.is_resizing()
+                || configure.is_tiled()
+                || configure.is_maximized()
+                || configure.is_fullscreen()
+                || (width.get(), height.get()) != (800, 520))
+        {
             self.width = width.get();
             self.height = height.get();
         }
@@ -5914,6 +6108,32 @@ impl PointerHandler for App {
             if &event.surface != self.window.wl_surface() {
                 continue;
             }
+            if self.tab == Tab::Accessibility {
+                let (x, y) = event.position;
+                let action = match event.kind {
+                    PointerEventKind::Press { button: 0x110, .. } => {
+                        Some(self.accessibility.press(x, y, self.settings.text_size))
+                    }
+                    PointerEventKind::Axis { vertical, .. } => {
+                        let delta = if vertical.absolute == 0.0 {
+                            vertical.discrete * 36
+                        } else {
+                            vertical.absolute.round() as i32
+                        };
+                        self.accessibility
+                            .scroll(x, delta)
+                            .then_some(accessibility::Action::Redraw)
+                    }
+                    _ => None,
+                };
+                if let Some(action) = action {
+                    self.accessibility_action(action, false);
+                    if let Err(err) = self.draw(qh) {
+                        eprintln!("settings redraw failed: {err:?}");
+                    }
+                }
+                continue;
+            }
             // `.lang-row:hover` is pointer state, not a static class: track the
             // row under the cursor and repaint only when it changes. The
             // screenshot harness sets the same field through
@@ -5980,156 +6200,152 @@ impl PointerHandler for App {
             let Some(action) = action else {
                 continue;
             };
-            match action {
-                Action::Tab(tab) => {
-                    self.tab = tab;
-                    // Picking a page means the search did its job; clearing it
-                    // brings the full nav back so the next choice is one click
-                    // away rather than hidden behind an invisible filter.
-                    self.nav_query.clear();
-                    self.nav_focused = false;
-                    // Hover and the focus ring belong to the page that owned
-                    // the pointer/keyboard, not to the next one.
-                    self.language_hover = None;
-                    self.language_focus = None;
-                }
-                Action::NavFocus => self.nav_focused = true,
-                Action::ToggleDark => self.settings.dark = !self.settings.dark,
-                Action::ToggleDarkIf(dark) => self.settings.dark = dark,
-                Action::ToggleMotion => {
-                    self.settings.reduce_motion = !self.settings.reduce_motion;
-                }
-                Action::ToggleTransparency => {
-                    self.settings.reduce_transparency = !self.settings.reduce_transparency;
-                }
-                Action::ToggleDockAutoHide => {
-                    self.settings.hide_dock_on_maximize = !self.settings.hide_dock_on_maximize;
-                }
-                Action::Accent(index) => self.settings.accent = index,
-                // The language has to change before the redraw below, or the
-                // page would repaint in the old language for one frame. The
-                // settings save at the end of this dispatch is what the shell
-                // and lock screen poll for.
-                Action::Language(language) => {
-                    // A click selects immediately (the page has no confirm
-                    // button). The keyboard ring is a keyboard affordance, so
-                    // a click clears it.
-                    self.language_focus = None;
-                    self.set_language(language);
-                }
-                Action::Wallpaper(choice) => self.settings.wallpaper = choice,
-                Action::LockMedia => self.settings.lock.media = !self.settings.lock.media,
-                Action::LockNotifications => {
-                    self.settings.lock.notifications = !self.settings.lock.notifications;
-                }
-                Action::LockUsers => self.settings.lock.users = !self.settings.lock.users,
-                // The row says "follows the blank timer"; pressing it goes to
-                // the page that owns that timer rather than pretending to edit
-                // it here.
-                Action::LockAuto => self.tab = Tab::Power,
-                Action::UpdateCheck => {
-                    self.update = UpdateInfo::request("check");
-                }
-                Action::UpdateDownload => {
-                    self.update = UpdateInfo::request("download");
-                }
-                Action::UpdateApply => {
-                    // The same button installs a staged OS image or pending
-                    // Flatpak apps; they never need the same operation.
-                    self.update = if self.update.phase == "staged" {
-                        UpdateInfo::request("apply")
-                    } else {
-                        UpdateInfo::request("apply_apps")
-                    };
-                }
-                Action::UpdateRollback => {
-                    self.update = UpdateInfo::request("rollback");
-                }
-                Action::SelectScale(scale) => self.pending_scale = Some(scale),
-                Action::ApplyScale => {
-                    let scale = self
-                        .pending_scale
-                        .or_else(|| self.outputs.first().map(|output| f64::from(output.scale)))
-                        .unwrap_or(1.0);
-                    let name = self
-                        .outputs
-                        .first()
-                        .map(|output| output.name.clone())
-                        .unwrap_or_default();
-                    match apply_scale(&name, scale) {
-                        Ok(()) => {
-                            self.display_status =
-                                tr::two(tr::Key::AppliedScale, format!("{scale}"), name);
-                            self.display_failed = false;
-                            self.outputs = collect_outputs(&self.output_state);
-                            self.pending_scale = None;
-                        }
-                        Err(err) => {
-                            self.display_status = tr::one(tr::Key::Failed, format!("{err:#}"));
-                            self.display_failed = true;
-                        }
-                    }
-                }
-                Action::AppNetwork(index) => {
-                    if let Some(app) = self.sandbox.apps.get(index)
-                        && let Ok(id) = AppId::parse(&app.id)
-                    {
-                        let mut policy = AppPolicy::for_app(&id).unwrap_or_default();
-                        policy.network = !policy.network;
-                        if let Err(err) = policy.save_for(&id) {
-                            eprintln!("saving policy for {} failed: {err:?}", app.id);
-                        }
-                        if let Err(err) = AuditLog::record_policy(&id, &policy) {
-                            eprintln!("auditing policy change failed: {err:?}");
-                        }
-                        self.sandbox = load_sandbox_summary();
-                    }
-                }
-                // The power policy has minute granularity, so the compositor's
-                // mtime poll is fast enough;  at the end of
-                // this dispatch is all that is needed.
-                Action::PowerBlank(forward) => self.settings.power.cycle_blank(forward),
-                Action::PowerSuspend(forward) => self.settings.power.cycle_suspend(forward),
-                Action::PowerInhibit => {
-                    self.settings.power.inhibit = !self.settings.power.inhibit;
-                }
-                Action::DefaultOpen(index) => {
-                    self.defaults_open = if self.defaults_open == Some(index) {
-                        None
-                    } else {
-                        Some(index)
-                    };
-                }
-                Action::DefaultPick(index, candidate) => {
-                    self.pick_default(index, candidate);
-                }
-                Action::PointerStep(step) => {
-                    self.settings.pointer.set_speed_step(step);
-                    self.apply_pointer();
-                }
-                Action::PointerAcceleration => {
-                    self.settings.pointer.acceleration = !self.settings.pointer.acceleration;
-                    self.apply_pointer();
-                }
-                Action::NetworkToggleRadio => self.network.toggle_radio(),
-                Action::NetworkScan => self.network.scan(),
-                Action::NetworkDisconnect => self.network.disconnect(),
-                Action::NetworkConnect(ssid) => self.network.connect(&ssid),
-                Action::NetworkForget(ssid) => self.network.forget(&ssid),
-                Action::NetworkPromptField => {}
-                Action::NetworkPromptSubmit => self.network.submit_prompt(),
-                Action::BluetoothTogglePower => self.bluetooth.toggle_power(),
-                Action::BluetoothScan => self.bluetooth.scan(),
-                Action::BluetoothPair(name) => self.bluetooth.pair(&name),
-                Action::BluetoothConnect(name) => self.bluetooth.connect(&name),
-                Action::BluetoothDisconnect(name) => self.bluetooth.disconnect(&name),
-                Action::BluetoothForget(name) => self.bluetooth.forget(&name),
-            }
-            self.settings.save();
+            self.keyboard_focus = None;
+            self.activate_action(action, false);
             if let Err(err) = self.draw(qh) {
                 eprintln!("settings redraw failed: {err:?}");
             }
         }
+    }
+}
+
+impl App {
+    fn activate_action(&mut self, action: Action, keyboard: bool) {
+        match action {
+            Action::Tab(tab) => self.open_tab(tab, keyboard),
+            Action::NavFocus => self.nav_focused = true,
+            Action::ToggleDark => self.settings.dark = !self.settings.dark,
+            Action::ToggleDarkIf(dark) => self.settings.dark = dark,
+            Action::ToggleMotion => {
+                self.settings.reduce_motion = !self.settings.reduce_motion;
+            }
+            Action::ToggleTransparency => {
+                self.settings.reduce_transparency = !self.settings.reduce_transparency;
+            }
+            Action::ToggleDockAutoHide => {
+                self.settings.hide_dock_on_maximize = !self.settings.hide_dock_on_maximize;
+            }
+            Action::Accent(index) => self.settings.accent = index,
+            // The language has to change before the redraw below, or the
+            // page would repaint in the old language for one frame. The
+            // settings save at the end of this dispatch is what the shell
+            // and lock screen poll for.
+            Action::Language(language) => {
+                // A click selects immediately (the page has no confirm
+                // button). The keyboard ring is a keyboard affordance, so
+                // a click clears it.
+                self.language_focus = None;
+                self.set_language(language);
+            }
+            Action::Wallpaper(choice) => self.settings.wallpaper = choice,
+            Action::LockMedia => self.settings.lock.media = !self.settings.lock.media,
+            Action::LockNotifications => {
+                self.settings.lock.notifications = !self.settings.lock.notifications;
+            }
+            Action::LockUsers => self.settings.lock.users = !self.settings.lock.users,
+            // The row says "follows the blank timer"; pressing it goes to
+            // the page that owns that timer rather than pretending to edit
+            // it here.
+            Action::LockAuto => self.tab = Tab::Power,
+            Action::UpdateCheck => {
+                self.update = UpdateInfo::request("check");
+            }
+            Action::UpdateDownload => {
+                self.update = UpdateInfo::request("download");
+            }
+            Action::UpdateApply => {
+                // The same button installs a staged OS image or pending
+                // Flatpak apps; they never need the same operation.
+                self.update = if self.update.phase == "staged" {
+                    UpdateInfo::request("apply")
+                } else {
+                    UpdateInfo::request("apply_apps")
+                };
+            }
+            Action::UpdateRollback => {
+                self.update = UpdateInfo::request("rollback");
+            }
+            Action::SelectScale(scale) => self.pending_scale = Some(scale),
+            Action::ApplyScale => {
+                let scale = self
+                    .pending_scale
+                    .or_else(|| self.outputs.first().map(|output| f64::from(output.scale)))
+                    .unwrap_or(1.0);
+                let name = self
+                    .outputs
+                    .first()
+                    .map(|output| output.name.clone())
+                    .unwrap_or_default();
+                match apply_scale(&name, scale) {
+                    Ok(()) => {
+                        self.display_status =
+                            tr::two(tr::Key::AppliedScale, format!("{scale}"), name);
+                        self.display_failed = false;
+                        self.outputs = collect_outputs(&self.output_state);
+                        self.pending_scale = None;
+                    }
+                    Err(err) => {
+                        self.display_status = tr::one(tr::Key::Failed, format!("{err:#}"));
+                        self.display_failed = true;
+                    }
+                }
+            }
+            Action::AppNetwork(index) => {
+                if let Some(app) = self.sandbox.apps.get(index)
+                    && let Ok(id) = AppId::parse(&app.id)
+                {
+                    let mut policy = AppPolicy::for_app(&id).unwrap_or_default();
+                    policy.network = !policy.network;
+                    if let Err(err) = policy.save_for(&id) {
+                        eprintln!("saving policy for {} failed: {err:?}", app.id);
+                    }
+                    if let Err(err) = AuditLog::record_policy(&id, &policy) {
+                        eprintln!("auditing policy change failed: {err:?}");
+                    }
+                    self.sandbox = load_sandbox_summary();
+                }
+            }
+            // The power policy has minute granularity, so the compositor's
+            // mtime poll is fast enough;  at the end of
+            // this dispatch is all that is needed.
+            Action::PowerBlank(forward) => self.settings.power.cycle_blank(forward),
+            Action::PowerSuspend(forward) => self.settings.power.cycle_suspend(forward),
+            Action::PowerInhibit => {
+                self.settings.power.inhibit = !self.settings.power.inhibit;
+            }
+            Action::DefaultOpen(index) => {
+                self.defaults_open = if self.defaults_open == Some(index) {
+                    None
+                } else {
+                    Some(index)
+                };
+            }
+            Action::DefaultPick(index, candidate) => {
+                self.pick_default(index, candidate);
+            }
+            Action::PointerStep(step) => {
+                self.settings.pointer.set_speed_step(step);
+                self.apply_pointer();
+            }
+            Action::PointerAcceleration => {
+                self.settings.pointer.acceleration = !self.settings.pointer.acceleration;
+                self.apply_pointer();
+            }
+            Action::NetworkToggleRadio => self.network.toggle_radio(),
+            Action::NetworkScan => self.network.scan(),
+            Action::NetworkDisconnect => self.network.disconnect(),
+            Action::NetworkConnect(ssid) => self.network.connect(&ssid),
+            Action::NetworkForget(ssid) => self.network.forget(&ssid),
+            Action::NetworkPromptField => {}
+            Action::NetworkPromptSubmit => self.network.submit_prompt(),
+            Action::BluetoothTogglePower => self.bluetooth.toggle_power(),
+            Action::BluetoothScan => self.bluetooth.scan(),
+            Action::BluetoothPair(name) => self.bluetooth.pair(&name),
+            Action::BluetoothConnect(name) => self.bluetooth.connect(&name),
+            Action::BluetoothDisconnect(name) => self.bluetooth.disconnect(&name),
+            Action::BluetoothForget(name) => self.bluetooth.forget(&name),
+        }
+        self.settings.save();
     }
 }
 
@@ -6149,11 +6365,17 @@ impl KeyboardHandler for App {
     fn leave(
         &mut self,
         _: &Connection,
-        _: &QueueHandle<Self>,
+        qh: &QueueHandle<Self>,
         _: &wl_keyboard::WlKeyboard,
         _: &wl_surface::WlSurface,
         _: u32,
     ) {
+        if self.tab == Tab::Accessibility
+            && self.accessibility.unfocus()
+            && let Err(err) = self.draw(qh)
+        {
+            eprintln!("settings redraw failed: {err:?}");
+        }
     }
 
     fn press_key(
@@ -6164,6 +6386,33 @@ impl KeyboardHandler for App {
         _: u32,
         event: KeyEvent,
     ) {
+        if self.tab == Tab::Accessibility {
+            if let Some(action) =
+                self.accessibility
+                    .key(event.keysym, self.modifiers.shift, self.settings.text_size)
+            {
+                self.accessibility_action(action, true);
+            } else if matches!(event.keysym, Keysym::Escape | Keysym::slash) {
+                self.open_tab(self.previous_tab, true);
+                if event.keysym == Keysym::slash {
+                    self.nav_focused = true;
+                    self.keyboard_focus = Some(Action::NavFocus);
+                }
+            } else {
+                return;
+            }
+            if let Err(err) = self.draw(qh) {
+                eprintln!("settings redraw failed: {err:?}");
+            }
+            return;
+        }
+        if matches!(event.keysym, Keysym::Tab | Keysym::ISO_Left_Tab) {
+            self.next_focus(self.modifiers.shift || event.keysym == Keysym::ISO_Left_Tab);
+            if let Err(err) = self.draw(qh) {
+                eprintln!("settings redraw failed: {err:?}");
+            }
+            return;
+        }
         // The passphrase prompt owns the keyboard while it is open: Escape
         // closes the prompt (not the window), Enter submits, and everything
         // else types. A window that quits on Escape mid-password would lose
@@ -6225,9 +6474,7 @@ impl KeyboardHandler for App {
                     // Enter opens the first match, which is what makes the
                     // search a keyboard path to any page.
                     if let Some(first) = layout::filter(&self.nav_query).first() {
-                        self.tab = layout::PAGES[*first].tab;
-                        self.nav_query.clear();
-                        self.nav_focused = false;
+                        self.open_tab(layout::PAGES[*first].tab, true);
                     }
                 }
                 _ => {
@@ -6286,6 +6533,17 @@ impl KeyboardHandler for App {
         // "/" focuses the search, the shortcut every settings app has.
         if event.keysym == Keysym::slash {
             self.nav_focused = true;
+            self.keyboard_focus = Some(Action::NavFocus);
+            if let Err(err) = self.draw(qh) {
+                eprintln!("settings redraw failed: {err:?}");
+            }
+        } else if matches!(
+            event.keysym,
+            Keysym::Return | Keysym::KP_Enter | Keysym::space
+        ) && let Some(action) = self.keyboard_focus.clone()
+            && self.regions.iter().any(|(_, visible)| *visible == action)
+        {
+            self.activate_action(action, true);
             if let Err(err) = self.draw(qh) {
                 eprintln!("settings redraw failed: {err:?}");
             }
@@ -6666,6 +6924,7 @@ mod tests {
             Tab::Power,
             Tab::Updates,
             Tab::Language,
+            Tab::Accessibility,
             Tab::Network,
             Tab::Bluetooth,
             Tab::Permissions,

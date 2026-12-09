@@ -1,0 +1,38 @@
+use super::catalogue;
+
+catalogue! {
+    pub enum Key {
+        Title => ("日历", "Calendar", "カレンダー", "Calendario", "Kalender", "Calendrier", "Calendario", "Календарь", "Calendário"),
+        New => ("新建日程", "New event", "予定を作成", "Nuovo evento", "Neuer Termin", "Nouvel événement", "Nuevo evento", "Новое событие", "Novo evento"),
+        Edit => ("编辑", "Edit", "編集", "Modifica", "Bearbeiten", "Modifier", "Editar", "Изменить", "Editar"),
+        EditSeries => ("编辑系列", "Edit series", "シリーズを編集", "Modifica serie", "Serie bearbeiten", "Modifier la série", "Editar serie", "Изменить серию", "Editar série"),
+        EditEvent => ("编辑日程", "Edit event", "予定を編集", "Modifica evento", "Termin bearbeiten", "Modifier l’événement", "Editar evento", "Изменить событие", "Editar evento"),
+        EditSeriesTitle => ("编辑重复日程系列", "Edit recurring series", "繰り返しの予定を編集", "Modifica serie ricorrente", "Terminserie bearbeiten", "Modifier la série récurrente", "Editar serie recurrente", "Изменить повторяющиеся события", "Editar série recorrente"),
+        Total => ("{} 项日程", "Events: {}", "予定 {} 件", "Eventi: {}", "Termine: {}", "Événements : {}", "Eventos: {}", "Событий: {}", "Eventos: {}"),
+        Count => ("{} 项", "{}", "{} 件", "{}", "{}", "{}", "{}", "{}", "{}"),
+        Empty => ("当天没有日程", "No events for this day", "この日の予定はありません", "Nessun evento", "Keine Termine für diesen Tag", "Aucun événement ce jour-là", "No hay eventos para este día", "На этот день нет событий", "Nenhum evento neste dia"),
+        Imported => ("导入 · 只读", "Imported · read-only", "インポート済み · 読み取り専用", "Importato · sola lettura", "Importiert · schreibgeschützt", "Importé · lecture seule", "Importado · solo lectura", "Импорт · только чтение", "Importado · somente leitura"),
+        EventTitle => ("标题", "Title", "タイトル", "Titolo", "Titel", "Titre", "Título", "Название", "Título"),
+        Date => ("日期", "Date", "日付", "Data", "Datum", "Date", "Fecha", "Дата", "Data"),
+        Mode => ("全天或定时", "All-day or timed", "終日または時刻指定", "Tutto il giorno o a orario", "Ganztägig oder mit Uhrzeit", "Journée entière ou horaire", "Todo el día o con hora", "Весь день или по времени", "Dia inteiro ou com horário"),
+        AllDay => ("全天", "All day", "終日", "Tutto il giorno", "Ganztägig", "Toute la journée", "Todo el día", "Весь день", "Dia inteiro"),
+        Timed => ("指定时间", "Timed", "時刻を指定", "A orario", "Mit Uhrzeit", "Avec horaire", "Con hora", "По времени", "Com horário"),
+        Start => ("开始", "Start", "開始", "Inizio", "Beginn", "Début", "Inicio", "Начало", "Início"),
+        End => ("结束", "End", "終了", "Fine", "Ende", "Fin", "Fin", "Конец", "Fim"),
+        Zone => ("时区", "Time zone", "タイムゾーン", "Fuso orario", "Zeitzone", "Fuseau horaire", "Zona horaria", "Часовой пояс", "Fuso horário"),
+        Shanghai => ("上海", "Shanghai", "上海", "Shanghai", "Shanghai", "Shanghai", "Shanghái", "Шанхай", "Xangai"),
+        NewYork => ("纽约", "New York", "ニューヨーク", "New York", "New York", "New York", "Nueva York", "Нью-Йорк", "Nova York"),
+        London => ("伦敦", "London", "ロンドン", "Londra", "London", "Londres", "Londres", "Лондон", "Londres"),
+        Repeat => ("重复", "Repeat", "繰り返し", "Ripeti", "Wiederholen", "Répéter", "Repetir", "Повтор", "Repetir"),
+        NoRepeat => ("不重复", "Does not repeat", "繰り返さない", "Non ripetere", "Keine Wiederholung", "Ne pas répéter", "No repetir", "Не повторять", "Não repetir"),
+        Daily => ("每天", "Daily", "毎日", "Ogni giorno", "Täglich", "Chaque jour", "A diario", "Ежедневно", "Diariamente"),
+        Weekly => ("每周", "Weekly", "毎週", "Ogni settimana", "Wöchentlich", "Chaque semaine", "Semanalmente", "Еженедельно", "Semanalmente"),
+        Monthly => ("每月", "Monthly", "毎月", "Ogni mese", "Monatlich", "Chaque mois", "Mensualmente", "Ежемесячно", "Mensalmente"),
+        Yearly => ("每年", "Yearly", "毎年", "Ogni anno", "Jährlich", "Chaque année", "Anualmente", "Ежегодно", "Anualmente"),
+        Save => ("保存", "Save", "保存", "Salva", "Speichern", "Enregistrer", "Guardar", "Сохранить", "Salvar"),
+        MissingTitle => ("请输入日程标题。", "Enter an event title.", "予定のタイトルを入力してください。", "Inserisci un titolo.", "Gib einen Titel ein.", "Saisissez un titre.", "Introduce un título.", "Введите название события.", "Digite um título."),
+        MissingDate => ("请选择日期。", "Enter a valid date.", "有効な日付を入力してください。", "Inserisci una data valida.", "Gib ein gültiges Datum ein.", "Saisissez une date valide.", "Introduce una fecha válida.", "Введите корректную дату.", "Digite uma data válida."),
+        InvalidTimes => ("结束时间必须晚于开始时间。", "End time must be after start time.", "終了時刻は開始時刻より後にしてください。", "L’ora di fine deve seguire quella di inizio.", "Das Ende muss nach dem Beginn liegen.", "La fin doit être postérieure au début.", "La hora de fin debe ser posterior al inicio.", "Время окончания должно быть позже начала.", "O horário de término deve ser posterior ao início."),
+        SaveError => ("无法保存日程。", "Could not save the event.", "予定を保存できませんでした。", "Impossibile salvare l’evento.", "Der Termin konnte nicht gespeichert werden.", "Impossible d’enregistrer l’événement.", "No se pudo guardar el evento.", "Не удалось сохранить событие.", "Não foi possível salvar o evento."),
+    }
+}

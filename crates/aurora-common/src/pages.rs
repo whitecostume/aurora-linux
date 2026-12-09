@@ -24,6 +24,7 @@ pub enum PageId {
     Defaults,
     About,
     Language,
+    Accessibility,
 }
 
 /// One page of the Settings window.
@@ -71,7 +72,7 @@ impl Page {
 pub const GROUPS: [&str; 5] = ["个性化", "系统", "连接", "安全", "关于"];
 
 /// Every page, in nav order.
-pub const PAGES: [Page; 14] = [
+pub const PAGES: [Page; 15] = [
     Page {
         id: PageId::Appearance,
         label: "外观",
@@ -154,6 +155,22 @@ pub const PAGES: [Page; 14] = [
         keywords: &["语言", "区域", "locale", "language", "中文", "英文"],
     },
     Page {
+        id: PageId::Accessibility,
+        label: "无障碍",
+        english: "Accessibility",
+        flag: "accessibility",
+        group: 1,
+        keywords: &[
+            "高对比度",
+            "文字大小",
+            "大字号",
+            "键盘",
+            "contrast",
+            "text size",
+            "keyboard",
+        ],
+    },
+    Page {
         id: PageId::Network,
         label: "网络",
         english: "Network",
@@ -227,10 +244,7 @@ mod tests {
     }
 
     #[test]
-    fn language_closes_the_system_group() {
-        // settings.html NAV: 系统 = 显示, 指针, 声音, 电源, 更新, 语言. The
-        // language page is the sixth and last item of 系统 and the ninth of
-        // fourteen overall; the shell's launcher follows the same order.
+    fn accessibility_follows_language_in_the_system_group() {
         let system: Vec<PageId> = PAGES
             .iter()
             .filter(|page| page.group == 1)
@@ -245,15 +259,16 @@ mod tests {
                 PageId::Power,
                 PageId::Updates,
                 PageId::Language,
+                PageId::Accessibility,
             ]
         );
         let index = PAGES
             .iter()
             .position(|page| page.id == PageId::Language)
             .expect("language page");
-        assert_eq!(index, 8, "语言 is the ninth of fourteen pages");
+        assert_eq!(index, 8, "语言 is the ninth page");
         assert_eq!(PAGES[index - 1].id, PageId::Updates);
-        assert_eq!(PAGES[index + 1].id, PageId::Network);
+        assert_eq!(PAGES[index + 1].id, PageId::Accessibility);
     }
 
     #[test]

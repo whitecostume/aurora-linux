@@ -48,6 +48,7 @@ RUST_LOG="${RUST_LOG:-aurora_comp=info,smithay=error}" \
     "$CARGO_TARGET_DIR/debug/aurora-comp" \
     --backend headless \
     --socket "$SOCKET" \
+    --test-place 130,150 \
     --screenshot "$OUT" \
     --screenshot-frame 180 \
     --exit-after-frames 240 \
@@ -110,18 +111,12 @@ if (( r < 180 || g < 180 || b < 180 )); then
     exit 1
 fi
 
-# The accent line must be rendered with the selected accent. This used to grep
-# #22C58A, the pre-redesign green for accent index 2; P0 replaced index 2 with
-# mint, whose light-theme value is #0E9B6C. The old literal matched zero
-# pixels, so the assertion had been comparing against a colour the session no
-# longer had — the value is now the one the accent table ships.
-light_mint="$(printf '%02X%02X%02X' 14 155 108)"
-accent_pixels="$(convert "$OUT" -format %c histogram:info:- \
-    | grep -i "$light_mint" \
-    | awk '{ gsub(":", "", $1); total += $1 } END { print total + 0 }')"
-if (( accent_pixels < 100 )); then
-    echo "Live settings test failed: accent pixels=$accent_pixels, expected the" \
-        "light theme's mint (#$light_mint) accent line" >&2
+# The light focus ring is a 1 px strip of 35% mint over the desktop shadow.
+# Sample its middle away from the corners, using the same colour separation
+# as the titlebar scene for the composited pixel.
+read -r ring_r ring_g ring_b <<<"$(convert "$OUT" -format '%[fx:int(255*p{400,149}.r)] %[fx:int(255*p{400,149}.g)] %[fx:int(255*p{400,149}.b)]' info:)"
+if (( ring_g <= ring_r + 20 || ring_g <= ring_b + 10 )); then
+    echo "Live settings test failed: focus ring $ring_r,$ring_g,$ring_b is not mint" >&2
     exit 1
 fi
 
@@ -132,4 +127,4 @@ if [[ "${AURORA_DEBUG:-0}" == "1" ]]; then
     cat "$CLIENT_LOG"
 fi
 
-echo "Live settings test passed: $OUT (bg=$r,$g,$b accent_pixels=$accent_pixels)"
+echo "Live settings test passed: $OUT (bg=$r,$g,$b focus=$ring_r,$ring_g,$ring_b)"

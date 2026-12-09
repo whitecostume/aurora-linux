@@ -40,6 +40,17 @@ pub const ACCENTS_LIGHT: [[u8; 3]; 4] = [
     [0xF5, 0x9E, 0x0B],
 ];
 
+// stage-three.html --accent-text and --focus. Keep the preference's index
+// and adapt its shade to the active background for contrast.
+const ACCESSIBLE_ACCENTS: [[u8; 3]; 4] = [
+    [111, 168, 255],
+    [167, 139, 250],
+    [61, 219, 160],
+    [245, 185, 76],
+];
+const ACCESSIBLE_ACCENTS_LIGHT: [[u8; 3]; 4] =
+    [[29, 79, 147], [98, 65, 157], [8, 99, 68], [121, 80, 0]];
+
 /// Text colour placed on top of a filled accent surface.
 ///
 /// The design's formula is a luma threshold: bright accents (mint, amber) take
@@ -83,6 +94,7 @@ pub fn contrast_ratio(a: [u8; 3], b: [u8; 3]) -> f32 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Theme {
     pub dark: bool,
+    pub high_contrast: bool,
     /// The desktop backdrop under everything else.
     pub ink: [u8; 4],
     /// Windows, editors, cards.
@@ -96,6 +108,7 @@ pub struct Theme {
     pub text_2: [u8; 4],
     pub text_3: [u8; 4],
     pub accent: [u8; 4],
+    pub focus: [u8; 4],
     pub on_accent: [u8; 4],
     /// 14 % accent, for selected rows and chips.
     pub accent_soft: [u8; 4],
@@ -119,16 +132,28 @@ pub struct Theme {
 impl Theme {
     /// Build the theme a settings file describes.
     pub fn from(settings: &Settings) -> Self {
-        let [r, g, b] = settings.accent_rgb(settings.dark);
+        let table = if settings.dark {
+            ACCESSIBLE_ACCENTS
+        } else {
+            ACCESSIBLE_ACCENTS_LIGHT
+        };
+        let [fr, fg, fb] = table[settings.accent.min(table.len() - 1)];
+        let focus = [fr, fg, fb, 255];
+        let [r, g, b] = if settings.high_contrast {
+            [fr, fg, fb]
+        } else {
+            settings.accent_rgb(settings.dark)
+        };
         let accent = [r, g, b, 0xFF];
         let on_accent = on_accent([r, g, b]);
         // Reduce transparency keeps the glass hue but raises alpha to 255, so
         // panels stay legible when the acrylic blur is switched off.
-        let solid = settings.reduce_transparency;
+        let solid = settings.opaque_panels();
 
         let mut theme = if settings.dark {
             Self {
                 dark: true,
+                high_contrast: settings.high_contrast,
                 ink: [0x04, 0x07, 0x0A, 0xFF],
                 surface: [0x0C, 0x12, 0x16, 0xFF],
                 surface_2: [0x09, 0x0E, 0x11, 0xFF],
@@ -138,6 +163,7 @@ impl Theme {
                 text_2: [0xA9, 0xBD, 0xB5, 0xFF],
                 text_3: [0x72, 0x87, 0x7F, 0xFF],
                 accent,
+                focus,
                 on_accent,
                 accent_soft: [r, g, b, 36],
                 hairline: [0xFF, 0xFF, 0xFF, 20],
@@ -151,6 +177,7 @@ impl Theme {
         } else {
             Self {
                 dark: false,
+                high_contrast: settings.high_contrast,
                 ink: [0xF4, 0xF8, 0xF6, 0xFF],
                 surface: [0xFF, 0xFF, 0xFF, 0xFF],
                 surface_2: [0xF7, 0xFA, 0xF9, 0xFF],
@@ -160,6 +187,7 @@ impl Theme {
                 text_2: [0x52, 0x66, 0x5F, 0xFF],
                 text_3: [0x87, 0x95, 0x8F, 0xFF],
                 accent,
+                focus,
                 on_accent,
                 accent_soft: [r, g, b, 36],
                 hairline: [0x0B, 0x1A, 0x16, 23],
@@ -172,11 +200,52 @@ impl Theme {
             }
         };
 
-        if solid {
+        if theme.high_contrast {
+            theme.apply_high_contrast();
+        } else if solid {
             theme.glass[3] = 0xFF;
             theme.glass_strong[3] = 0xFF;
         }
         theme
+    }
+
+    fn apply_high_contrast(&mut self) {
+        // stage-three.html :root[data-contrast=true] and its light override.
+        let (surface, titlebar, sidebar, text, secondary, muted, border, selection) = if self.dark {
+            (
+                [11, 16, 19, 255],
+                [22, 30, 34, 255],
+                [17, 24, 27, 255],
+                [255; 4],
+                [228, 236, 232, 255],
+                [196, 209, 204, 255],
+                [134, 155, 145, 255],
+                [41, 63, 55, 255],
+            )
+        } else {
+            (
+                [255; 4],
+                [238, 243, 240, 255],
+                [244, 247, 245, 255],
+                [3, 19, 13, 255],
+                [37, 57, 50, 255],
+                [56, 76, 67, 255],
+                [98, 119, 108, 255],
+                [220, 236, 228, 255],
+            )
+        };
+        self.surface = surface;
+        self.surface_2 = sidebar;
+        self.titlebar = titlebar;
+        self.sidebar = sidebar;
+        self.text = text;
+        self.text_2 = secondary;
+        self.text_3 = muted;
+        self.hairline = border;
+        self.glass_border = border;
+        self.glass = sidebar;
+        self.glass_strong = surface;
+        self.accent_soft = selection;
     }
 
     /// The design's `--card` over `--win`: 5 % of the text colour into the
@@ -187,12 +256,26 @@ impl Theme {
     /// from the tokens is what makes "a card is one step off the window" true
     /// in both themes instead of a number someone typed once.
     pub fn card(&self) -> [u8; 4] {
+        if self.high_contrast {
+            return if self.dark {
+                [23, 33, 37, 255]
+            } else {
+                [245, 248, 246, 255]
+            };
+        }
         self.tint_over_window(0.05)
     }
 
     /// The design's `--card-hover`: 8 % of the text colour, for a row under the
     /// pointer or a control that is not the primary one.
     pub fn card_hover(&self) -> [u8; 4] {
+        if self.high_contrast {
+            return if self.dark {
+                [35, 51, 54, 255]
+            } else {
+                [227, 237, 231, 255]
+            };
+        }
         self.tint_over_window(0.08)
     }
 
@@ -204,6 +287,9 @@ impl Theme {
     /// rather than over `--win`. `card()` would paint the wrong backdrop and
     /// read one step too dark, which is what the pixel review caught.
     pub fn titlebar_hover(&self) -> [u8; 4] {
+        if self.high_contrast {
+            return self.card_hover();
+        }
         let (tint, alpha) = if self.dark {
             ([0xFF, 0xFF, 0xFF], 0.065)
         } else {
@@ -319,6 +405,37 @@ pub fn pointer_at_top_edge(y: f64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn high_contrast_keeps_text_edges_and_focus_readable_in_both_themes() {
+        let rgb = |[r, g, b, _]: [u8; 4]| [r, g, b];
+        for dark in [false, true] {
+            for accent in 0..ACCENTS.len() {
+                let settings = Settings {
+                    dark,
+                    accent,
+                    high_contrast: true,
+                    ..Settings::default()
+                };
+                let theme = Theme::from(&settings);
+                assert_eq!(theme.glass[3], 255);
+                assert_eq!(theme.glass_strong[3], 255);
+                for background in [
+                    theme.surface,
+                    theme.sidebar,
+                    theme.card(),
+                    theme.accent_soft,
+                ] {
+                    for text in [theme.text, theme.text_2, theme.text_3] {
+                        assert!(contrast_ratio(rgb(text), rgb(background)) >= 4.5);
+                    }
+                    for edge in [theme.hairline, theme.focus] {
+                        assert!(contrast_ratio(rgb(edge), rgb(background)) >= 3.0);
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn only_the_top_rows_of_the_screen_summon_the_fullscreen_capsule() {

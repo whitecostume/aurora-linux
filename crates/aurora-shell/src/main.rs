@@ -843,8 +843,7 @@ enum CalendarClick {
 /// The design (`prototype.html`'s `.cal`) is a 324 px popover, not a drawer
 /// page: it has its own surface so it floats over whatever is beneath it. It
 /// shows one month at a time and the events of the selected day; the events
-/// come from the shared settings file's `calendar` list, so the flyout and any
-/// future `aurora-calendar` app read one source.
+/// come from the same agenda as the standalone calendar.
 struct CalendarFlyout {
     surface: LayerSurface,
     pool: SlotPool,
@@ -861,6 +860,7 @@ struct CalendarFlyout {
     days: Vec<(Region, Option<u32>)>,
     previous: Region,
     next: Region,
+    open_app: Region,
     appear: Spring,
     closing: bool,
     configured: bool,
@@ -2193,22 +2193,14 @@ impl Shell {
         acrylic.set_corner_radius(radius);
         let (r, g, b, a) = acrylic_tint(&self.settings);
         acrylic.set_tint(r, g, b, a);
-        acrylic.set_enabled(if self.settings.reduce_transparency {
-            0
-        } else {
-            1
-        });
+        acrylic.set_enabled(if self.settings.opaque_panels() { 0 } else { 1 });
         Some(acrylic)
     }
 
     /// Re-apply the material tint after the appearance settings changed.
     fn update_acrylic(&self) {
         let (r, g, b, a) = acrylic_tint(&self.settings);
-        let enabled = if self.settings.reduce_transparency {
-            0
-        } else {
-            1
-        };
+        let enabled = if self.settings.opaque_panels() { 0 } else { 1 };
         let surfaces = self
             .ribbons
             .iter()
@@ -2244,14 +2236,14 @@ impl Shell {
         for ribbon in &self.ribbons {
             if let Some(acrylic) = &ribbon.acrylic {
                 acrylic.set_enabled(i32::from(
-                    !self.settings.reduce_transparency && fullscreen != Some(ribbon.output_index),
+                    !self.settings.opaque_panels() && fullscreen != Some(ribbon.output_index),
                 ));
             }
         }
         for dock in &self.docks {
             if let Some(acrylic) = &dock.acrylic {
                 acrylic.set_enabled(i32::from(
-                    !self.settings.reduce_transparency
+                    !self.settings.opaque_panels()
                         && fullscreen != Some(dock.output_index)
                         && (!dock.auto_hidden || dock.reveal.target() > 0.0),
                 ));
@@ -2269,6 +2261,9 @@ impl Shell {
         // panels lift with white, light panels sink with ink, and the result
         // stays neutral so only real state uses the accent.
         let overlay = |alpha: u8| {
+            if theme.high_contrast {
+                return color(theme.card());
+            }
             TextColor::rgba(
                 theme.hairline[0],
                 theme.hairline[1],
@@ -2289,7 +2284,9 @@ impl Shell {
             // A dark theme's pill base is deep ink; a light theme's is its own
             // surface. Semi-transparent so the glass hue still dominates — an
             // opaque base turned the pill almost black over a dark wallpaper.
-            pill_base: if theme.dark {
+            pill_base: if theme.high_contrast {
+                color(theme.sidebar)
+            } else if theme.dark {
                 color([0x04, 0x07, 0x0A, 0x66])
             } else {
                 color([0xF2, 0xF6, 0xF4, 0x66])
@@ -3083,11 +3080,7 @@ impl Shell {
             );
             let (r, g, b, a) = backdrop;
             acrylic.set_tint(r, g, b, a);
-            acrylic.set_enabled(if self.settings.reduce_transparency {
-                0
-            } else {
-                1
-            });
+            acrylic.set_enabled(if self.settings.opaque_panels() { 0 } else { 1 });
         }
 
         let pixels = canvas.into_pixels();
@@ -5426,20 +5419,25 @@ impl Shell {
         }
         // These session components use the same launch path as the Dock.
         // Only the image's desktop files may select the trusted path.
-        let trusted = matches!(
-            app.id.as_str(),
-            "aurora-store" | "aurora-settings" | "aurora-files" | "aurora-term"
-        ) && matches!(
-            &app.source,
-            aurora_apps::AppSource::System { desktop_file }
-                if desktop_file == &PathBuf::from(format!("/usr/share/applications/{}.desktop", app.id))
-        );
-        if trusted {
+        let session_program = match app.id.as_str() {
+            "aurora-store" | "aurora-settings" | "aurora-files" | "aurora-term" => {
+                Some(app.id.as_str())
+            }
+            aurora_common::calendar::APP_ID => Some("aurora-calendar"),
+            _ => None,
+        };
+        if let Some(program) = session_program
+            && matches!(
+                &app.source,
+                aurora_apps::AppSource::System { desktop_file }
+                    if desktop_file == &PathBuf::from(format!("/usr/share/applications/{}.desktop", app.id))
+            )
+        {
             let program = std::env::current_exe()
                 .ok()
-                .and_then(|exe| exe.parent().map(|directory| directory.join(&app.id)))
+                .and_then(|exe| exe.parent().map(|directory| directory.join(program)))
                 .filter(|path| path.is_file())
-                .unwrap_or_else(|| PathBuf::from("/usr/bin").join(&app.id));
+                .unwrap_or_else(|| PathBuf::from("/usr/bin").join(program));
             let mut command = Command::new(program);
             let child = if developer {
                 Self::spawn_logged_app(&mut command, &app.name)
@@ -7206,6 +7204,11 @@ impl PointerHandler for Shell {
                 if let PointerEventKind::Press { button, .. } = event.kind
                     && button == 0x110
                 {
+                    if calendar.open_app.contains(x, y) {
+                        self.close_calendar();
+                        self.launch_app_id(aurora_common::calendar::APP_ID);
+                        continue;
+                    }
                     let mut action = None;
                     if calendar.previous.contains(x, y) {
                         action = Some(CalendarClick::Previous);
@@ -7755,7 +7758,7 @@ impl Shell {
             );
         }
         if let Some(acrylic) = &menu.acrylic {
-            acrylic.set_enabled(i32::from(!self.settings.reduce_transparency));
+            acrylic.set_enabled(i32::from(!self.settings.opaque_panels()));
         }
         Self::submit_pixels(
             &menu.surface,
@@ -7926,6 +7929,7 @@ impl Shell {
             "org.aurora.Editor" => Some("aurora-editor"),
             "org.aurora.Store" => Some("aurora-store"),
             "org.aurora.Settings" => Some("aurora-settings"),
+            aurora_common::calendar::APP_ID => Some("aurora-calendar"),
             _ => None,
         };
         if let Some(program) = program {
@@ -8352,7 +8356,7 @@ impl Shell {
             acrylic.set_region(0.0, 0.0, width.into(), height.into());
             acrylic.set_tint(0.0, 0.0, 0.0, 0.0);
             acrylic.set_opacity(f64::from(appear));
-            acrylic.set_enabled(i32::from(!self.settings.reduce_transparency));
+            acrylic.set_enabled(i32::from(!self.settings.opaque_panels()));
         }
         let privacy = i18n::t(TextKey::ClipboardPrivacy);
         let privacy_width = (CLIP_W - 2 * (CLIP_PAD + 1) - 17) as f32;
@@ -8836,6 +8840,7 @@ impl Shell {
             days: Vec::new(),
             previous: Region::new(0, 0, 0, 0),
             next: Region::new(0, 0, 0, 0),
+            open_app: Region::new(0, 0, 0, 0),
             appear,
             closing: false,
             configured: false,
@@ -8846,40 +8851,13 @@ impl Shell {
 
     /// The days of `month` that have at least one event, for the grid's dots.
     fn calendar_events_month(&self, year: i32, month: u32) -> Vec<u32> {
-        let mut days: Vec<u32> = self
-            .calendar_events()
-            .iter()
-            .filter_map(|event| {
-                let (y, m, d) = event.day()?;
-                (y == year && m == month).then_some(d)
+        let agenda = aurora_ics::Agenda::load(&self.settings);
+        (1..=calendar::days_in_month(year, month))
+            .filter(|&day| {
+                chrono::NaiveDate::from_ymd_opt(year, month, day)
+                    .is_some_and(|date| !agenda.on(date).is_empty())
             })
-            .collect();
-        days.sort_unstable();
-        days.dedup();
-        days
-    }
-
-    /// Every event the flyout knows about: the settings file's list, then the
-    /// local `.ics` files the plan names.
-    ///
-    /// Two sources because the session has two: `Settings::calendar` is what a
-    /// caller (and the test scene) can write without a file format, and
-    /// `~/.local/share/aurora/calendar/*.ics` is what a real calendar app
-    /// writes. Merging here rather than in each reader means the dots and the
-    /// event list can never disagree about what happened that day.
-    ///
-    /// The `.ics` read happens per call, which is per repaint of an open
-    /// flyout — a handful of small files, and only while the popover is up.
-    fn calendar_events(&self) -> Vec<aurora_common::settings::CalendarEvent> {
-        let mut events = self.settings.calendar.clone();
-        events.extend(aurora_ics::load());
-        events.sort_by(|a, b| {
-            a.date
-                .cmp(&b.date)
-                .then_with(|| a.start.cmp(&b.start))
-                .then_with(|| a.title.cmp(&b.title))
-        });
-        events
+            .collect()
     }
 
     /// The events on one day, in start-time order.
@@ -8893,9 +8871,13 @@ impl Shell {
         month: u32,
         day: u32,
     ) -> Vec<aurora_common::settings::CalendarEvent> {
-        self.calendar_events()
+        let Some(date) = chrono::NaiveDate::from_ymd_opt(year, month, day) else {
+            return Vec::new();
+        };
+        aurora_ics::Agenda::load(&self.settings)
+            .on(date)
             .into_iter()
-            .filter(|event| event.day() == Some((year, month, day)))
+            .map(|entry| entry.event.clone())
             .collect()
     }
 
@@ -9741,6 +9723,24 @@ impl Shell {
         );
         let open_label = i18n::t(TextKey::CalendarOpen);
         let open_width = self.text.measure(open_label, 8.5, "Inter").ceil() as i32;
+        let layout_dump = aurora_text::LayoutDump::from_env();
+        if layout_dump.enabled() {
+            let screen_w = self.screen_size.0 as i32;
+            let clock = chrome::ribbon_layout(screen_w, 4).clock;
+            let (x, top) = calendar::panel_origin(
+                Region::new((clock.x + clock.width) as i32, clock.y as i32, 0, 0),
+                screen_w,
+            );
+            layout_dump.rect(
+                "calendar.footer_open",
+                aurora_text::layout::Rect::new(
+                    (x - shadow + content_x + content_w - open_width - 8) as f32,
+                    ((top - shadow).max(0) + foot_y - 4) as f32,
+                    (open_width + 12) as f32,
+                    (calendar::FOOT_H + 8) as f32,
+                ),
+            );
+        }
         self.text.draw(
             &mut canvas,
             open_label,
@@ -9759,6 +9759,12 @@ impl Shell {
         let Some(calendar) = self.calendar.as_mut() else {
             return Ok(());
         };
+        calendar.open_app = Region::new(
+            content_x + content_w - open_width - 8,
+            foot_y - 4,
+            open_width + 12,
+            calendar::FOOT_H + 8,
+        );
         let (buffer, shm_canvas) = calendar
             .pool
             .create_buffer(width, height, stride, wl_shm::Format::Argb8888)
@@ -9980,7 +9986,7 @@ impl Shell {
                 f64::from(height),
             );
             acrylic.set_enabled(i32::from(
-                !self.settings.reduce_transparency
+                !self.settings.opaque_panels()
                     && appear > 0.0
                     && (acrylic.version() >= 2 || appear == 1.0),
             ));

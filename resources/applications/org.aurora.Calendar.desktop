@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=Calendar
+Name[zh_CN]=日历
+Name[ja]=カレンダー
+Name[it]=Calendario
+Name[de]=Kalender
+Name[fr]=Calendrier
+Name[es]=Calendario
+Name[ru]=Календарь
+Name[pt_BR]=Calendário
+Exec=/usr/bin/aurora-calendar
+Icon=calendar
+Categories=Office;Calendar;
+Terminal=false

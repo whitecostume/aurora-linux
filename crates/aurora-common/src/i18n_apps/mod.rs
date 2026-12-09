@@ -42,6 +42,7 @@
 //! - Language names are never translated here: a picker always shows each
 //!   language in its own name.
 
+pub mod calendar;
 pub mod editor;
 pub mod files;
 pub mod settings;
@@ -220,6 +221,7 @@ mod tests {
     /// a variant (the macro builds it from the same list).
     #[test]
     fn every_surface_key_has_nine_languages() {
+        check_surface!("calendar", calendar);
         check_surface!("files", files);
         check_surface!("editor", editor);
         check_surface!("term", term);

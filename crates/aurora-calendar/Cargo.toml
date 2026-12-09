@@ -1,0 +1,15 @@
+[package]
+name = "aurora-calendar"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+aurora-common = { path = "../aurora-common" }
+aurora-ics = { path = "../aurora-ics" }
+aurora-text = { path = "../aurora-text", features = ["wayland-clipboard"] }
+chrono.workspace = true
+smithay-client-toolkit.workspace = true
+wayland-client.workspace = true
+wayland-protocols = { workspace = true, features = ["client"] }

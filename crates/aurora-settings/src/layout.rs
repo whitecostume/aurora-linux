@@ -82,7 +82,7 @@ pub struct Page {
 /// launcher also needs to turn a query into the flag that opens the page; a
 /// second copy of the strings here would let the search result and the page it
 /// opens drift apart.
-pub const PAGES: [Page; 14] = [
+pub const PAGES: [Page; 15] = [
     Page {
         tab: Tab::Appearance,
         info: &pages::PAGES[0],
@@ -123,24 +123,28 @@ pub const PAGES: [Page; 14] = [
         info: &pages::PAGES[8],
     },
     Page {
-        tab: Tab::Network,
+        tab: Tab::Accessibility,
         info: &pages::PAGES[9],
     },
     Page {
-        tab: Tab::Bluetooth,
+        tab: Tab::Network,
         info: &pages::PAGES[10],
     },
     Page {
-        tab: Tab::Permissions,
+        tab: Tab::Bluetooth,
         info: &pages::PAGES[11],
     },
     Page {
-        tab: Tab::Defaults,
+        tab: Tab::Permissions,
         info: &pages::PAGES[12],
     },
     Page {
-        tab: Tab::About,
+        tab: Tab::Defaults,
         info: &pages::PAGES[13],
+    },
+    Page {
+        tab: Tab::About,
+        info: &pages::PAGES[14],
     },
 ];
 
@@ -591,8 +595,7 @@ mod tests {
     #[test]
     fn every_page_is_listed_once_in_a_group() {
         // A duplicate would paint two nav rows over each other; a missing page
-        // would be unreachable. 14 pages across the design's 5 groups.
-        assert_eq!(PAGES.len(), 14);
+        // would be unreachable.
         let mut seen = Vec::new();
         for page in PAGES {
             assert!(
@@ -646,7 +649,7 @@ mod tests {
     }
 
     #[test]
-    fn language_is_the_last_system_row() {
+    fn accessibility_follows_language_in_the_system_group() {
         // settings.html NAV: 系统 (display, pointer, sound, power, updates,
         // language). The row must sit under 系统's heading, after 更新.
         let rows = nav_rows(&(0..PAGES.len()).collect::<Vec<_>>());
@@ -661,7 +664,8 @@ mod tests {
             .expect("language row");
         assert_eq!(index, 8);
         assert_eq!(ordered[7], Tab::Updates);
-        assert_eq!(ordered[9], Tab::Network);
+        assert_eq!(ordered[9], Tab::Accessibility);
+        assert_eq!(ordered[10], Tab::Network);
         // The heading above it belongs to 系统; the language row does not open
         // one itself, so its rectangle starts 30 px (item) plus the design's
         // 2 px nav gap under the previous row.
@@ -769,12 +773,12 @@ mod tests {
                 "rows overlap"
             );
         }
-        // 14 rows, five headings, the search field and the design's 2 px gap
-        // between every nav child: 634 px, which fits the 684 px body and the
+        // 15 rows, five headings, the search field and the design's 2 px gap
+        // between every nav child: 666 px, which fits the 684 px body and the
         // 720 px reference. Pinning the number catches a page added later that
         // pushes the nav past the window.
         let bottom = rows.last().expect("rows").rect.y + rows.last().unwrap().rect.height;
-        assert_eq!(bottom, 634, "the nav's content height changed");
+        assert_eq!(bottom, 666, "the nav's content height changed");
         assert!(bottom <= REFERENCE.1, "the nav fits the reference page");
         // And it fits the column's width.
         for row in &rows {

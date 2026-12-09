@@ -122,6 +122,12 @@ quick-settings:
 calendar:
     ./scripts/test-calendar.sh
 
+calendar-app:
+    dbus-run-session -- bash scripts/test-calendar-app.sh
+
+accessibility:
+    dbus-run-session -- bash scripts/test-accessibility.sh
+
 # The clipboard history popover: rows, kinds, the empty state, and the
 # history file's 0600 mode (the store's rules are unit tested).
 clipboard:
@@ -615,7 +621,7 @@ smoke: golden mica acrylic drm term-input dnd mpris files-drop shell sandbox lay
 # Full regression before a release. `golden` already runs the SSD scene, and
 # the portal/picker/notify/terminal smoke scenes are covered by the focused
 # tests above, so those duplicates are intentionally not listed.
-verify-all: check golden mica drm csd resize double-click titlebar cursor cursor-resize portal portal-file portal-fuse remote-desktop clipboard-portal screencast save-file doc-lifecycle desktop-app pointer snap shell launcher app-grid open-with appimage appimage-ui editor flatpak-installer flatpak-fonts flatpak-local workspace launcher-keyboard launcher-search launcher-global ai-protocol ai-ui minimize restore switcher settings settings-live settings-permissions settings-policy lock osd files files-collections files-ops files-drop network settings-network session xwayland x11-popups xdg-popups settings-system settings-display multi-output multi-output-interaction display-config hotplug settings-updates image-layout firstrun installer fullscreen text-input boot-splash ime ime-fcitx capability-gate policy-signature flatpak update term-input dnd mpris quick-switches overview calendar clipboard sandbox sandbox-gui layer-trust touch-swipe touchpad-gestures perf frame-skip trust-signature audit-chain ime-sandbox polkit-agent
+verify-all: check golden mica drm csd resize double-click titlebar cursor cursor-resize portal portal-file portal-fuse remote-desktop clipboard-portal screencast save-file doc-lifecycle desktop-app pointer snap shell launcher app-grid open-with appimage appimage-ui editor flatpak-installer flatpak-fonts flatpak-local workspace launcher-keyboard launcher-search launcher-global ai-protocol ai-ui minimize restore switcher settings settings-live accessibility settings-permissions settings-policy lock osd files files-collections files-ops files-drop network settings-network session xwayland x11-popups xdg-popups settings-system settings-display multi-output multi-output-interaction display-config hotplug settings-updates image-layout firstrun installer fullscreen text-input boot-splash ime ime-fcitx capability-gate policy-signature flatpak update term-input dnd mpris quick-switches overview calendar calendar-app clipboard sandbox sandbox-gui layer-trust touch-swipe touchpad-gestures perf frame-skip trust-signature audit-chain ime-sandbox polkit-agent
 
 # Render typography specimens at 1x/1.5x/2x.
 type:

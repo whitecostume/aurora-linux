@@ -24,6 +24,17 @@ catalogue! {
     /// A Settings page-body string, resolved through the shared pseudo-locale
     /// flag.
     pub enum Key {
+        Accessibility => ("无障碍", "Accessibility", "アクセシビリティ", "Accessibilità", "Barrierefreiheit", "Accessibilité", "Accesibilidad", "Специальные возможности", "Acessibilidade"),
+        Vision => ("视觉", "Vision", "視覚", "Vista", "Sehen", "Vision", "Visión", "Зрение", "Visão"),
+        TextSize => ("文字大小", "Text size", "文字サイズ", "Dimensione del testo", "Textgröße", "Taille du texte", "Tamaño del texto", "Размер текста", "Tamanho do texto"),
+        TextSizeDetail => ("放大系统界面的文字和相关控件", "Enlarge text and related controls in the system interface", "システムの文字と関連する操作部品を拡大", "Ingrandisci il testo e i relativi controlli dell’interfaccia", "Text und zugehörige Bedienelemente der Systemoberfläche vergrößern", "Agrandir le texte et les commandes associées de l’interface", "Amplía el texto y los controles relacionados de la interfaz", "Увеличить текст и связанные элементы интерфейса", "Amplie o texto e os controles relacionados na interface"),
+        HighContrast => ("高对比度", "High contrast", "ハイコントラスト", "Contrasto elevato", "Hoher Kontrast", "Contraste élevé", "Contraste alto", "Высокая контрастность", "Alto contraste"),
+        HighContrastDetail => ("增强文字、边框和背景的区分", "Increase the contrast between text, borders and backgrounds", "文字、枠線、背景の違いを強調", "Aumenta il contrasto tra testo, bordi e sfondi", "Kontrast zwischen Text, Rahmen und Hintergrund erhöhen", "Renforcer le contraste entre le texte, les contours et les fonds", "Aumenta el contraste entre el texto, los bordes y los fondos", "Усилить различие между текстом, границами и фоном", "Aumente o contraste entre texto, bordas e fundos"),
+        AccessibilityMotionDetail => ("减少界面移动，保留淡入淡出", "Reduce interface movement and keep fades", "画面の動きを減らし、フェードを維持", "Riduci i movimenti e mantieni le dissolvenze", "Bewegungen reduzieren und Überblendungen beibehalten", "Réduire les déplacements et conserver les fondus", "Reduce el movimiento y conserva los fundidos", "Уменьшить движение, сохранив плавное появление", "Reduza os movimentos e mantenha as transições suaves"),
+        AccessibilityTransparencyDetail => ("以不透明背景显示系统面板", "Show system panels with opaque backgrounds", "システムパネルを不透明な背景で表示", "Mostra i pannelli di sistema con sfondi opachi", "Systembereiche mit undurchsichtigem Hintergrund anzeigen", "Afficher les panneaux système sur des fonds opaques", "Muestra los paneles del sistema con fondos opacos", "Показывать системные панели с непрозрачным фоном", "Mostre os painéis do sistema com fundos opacos"),
+        AccessibilityTransparency => ("减少透明度", "Reduce transparency", "透明度を下げる", "Riduci trasparenza", "Transparenz reduzieren", "Réduire la transparence", "Reducir transparencia", "Уменьшить прозрачность", "Reduzir transparência"),
+        SwitchOn => ("开启", "On", "オン", "Attivo", "Ein", "Activé", "Activado", "Вкл.", "Ativado"),
+        SwitchOff => ("关闭", "Off", "オフ", "Disattivo", "Aus", "Désactivé", "Desactivado", "Выкл.", "Desativado"),
         // ---- shared controls and badges ---------------------------------
         /// A switch, a badge or a row that is on/enabled.
         Enabled => (

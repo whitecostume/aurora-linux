@@ -4134,6 +4134,7 @@ impl App {
         // The app-id is needed before the first position is chosen so a
         // remembered layout can be applied on map.
         let metadata_app_id = metadata.as_ref().and_then(|(_, app_id)| app_id.clone());
+        let calendar = metadata_app_id.as_deref() == Some(aurora_common::calendar::APP_ID);
         let restored = if newly_mapped {
             metadata_app_id
                 .as_deref()
@@ -4163,7 +4164,22 @@ impl App {
             let position = restored
                 .as_ref()
                 .map(|saved| Point::from((saved.x, saved.y)))
-                .unwrap_or_else(|| self.initial_position(index, size));
+                .unwrap_or_else(|| {
+                    if calendar {
+                        // stage-three.html centers the standalone window. Keep
+                        // the ribbon clear on outputs shorter than the baseline.
+                        let output = self.layout.primary().rect();
+                        let frame = frame_size_for(size, self.windows[index].chrome());
+                        output.loc
+                            + Point::from((
+                                (output.size.w - frame.w) / 2,
+                                ((output.size.h - frame.h) / 2)
+                                    .max(METRICS.topbar_h + aurora_common::calendar::MARGIN),
+                            ))
+                    } else {
+                        self.initial_position(index, size)
+                    }
+                });
             let output = self.layout.output_for_position(position);
             Some((position, self.work_area_for_output(output)))
         } else {
@@ -4173,6 +4189,16 @@ impl App {
         let maximized = restored
             .as_ref()
             .map_or(self.windows[index].maximized, |saved| saved.maximized);
+        if calendar && !maximized && size.w + 2 * BORDER > area.size.w {
+            // The responsive calendar can occupy the full width on a narrow
+            // output, while the ribbon still owns its exclusive top edge.
+            let output = self.layout.output_for_position(
+                placement.map_or(self.windows[index].position, |(position, _)| position),
+            );
+            let output = self.layout.outputs[output].rect();
+            area.loc.x = output.loc.x;
+            area.size.w = output.size.w;
+        }
         if maximized {
             let output = placement.map_or(self.windows[index].output, |(position, _)| {
                 self.layout.output_for_position(position)
@@ -8691,7 +8717,7 @@ impl App {
     }
 
     fn accent_color(&self) -> Color32F {
-        let [r, g, b] = self.settings.accent_rgb(self.settings.dark);
+        let [r, g, b, _] = Theme::from(&self.settings).accent;
         Color32F::new(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, 1.0)
     }
 
@@ -13582,7 +13608,7 @@ fn build_acrylic_blur(
 
 /// Resolve every enabled acrylic layer to a physical, on-screen region.
 fn acrylic_targets(app: &App, screen: Size<i32, Physical>) -> Vec<AcrylicTarget> {
-    if app.settings.reduce_transparency {
+    if app.settings.opaque_panels() {
         return Vec::new();
     }
     let screen = Rectangle::from_size(screen);
@@ -14484,8 +14510,12 @@ fn draw_focus_ring<F: Frame<TextureId = GlesTexture>>(
         return Ok(());
     }
     // `--accent-line` is 42 % accent in dark and 35 % in light.
-    let strength = if theme.dark { 0.42 } else { 0.35 };
-    let color = token(theme.accent, alpha * strength);
+    let color = if theme.high_contrast {
+        token(theme.focus, alpha)
+    } else {
+        let strength = if theme.dark { 0.42 } else { 0.35 };
+        token(theme.accent, alpha * strength)
+    };
     let (x, y) = (frame_rect.loc.x, frame_rect.loc.y);
     let (w, h) = (frame_rect.size.w, frame_rect.size.h);
     let strips = [

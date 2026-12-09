@@ -98,6 +98,7 @@ grep -qx 'nameserver 10.0.2.3' "$DEST/usr/share/aurora/network-resolv.conf"
 grep -qx 'Exec=/usr/bin/aurora-app-installer %f' "$DEST/usr/share/applications/aurora-appimage-install.desktop"
 grep -qx 'Exec=/usr/bin/aurora-app-installer %f' "$DEST/usr/share/applications/aurora-flatpak-install.desktop"
 grep -qx 'Exec=/usr/bin/aurora-picker --install-font %f' "$DEST/usr/share/applications/aurora-font-install.desktop"
+grep -qx 'Exec=/usr/bin/aurora-calendar' "$DEST/usr/share/applications/org.aurora.Calendar.desktop"
 grep -qx 'MimeType=application/vnd.flatpak.ref;application/vnd.flatpak;' \
     "$DEST/usr/share/applications/aurora-flatpak-install.desktop"
 grep -q 'flatpak-libs' image/Containerfile

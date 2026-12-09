@@ -82,6 +82,7 @@ BINARIES=(
     aurora-appimage
     aurora-app-installer
     aurora-editor
+    aurora-calendar
     aurora-flatpak
     aurora-net
     aurora-bt
@@ -123,6 +124,7 @@ RESOURCES=(
     "resources/grub/13_aurora_hidden_menu.cfg:/usr/lib/bootupd/grub2-static/configs.d/13_aurora_hidden_menu.cfg"
     "resources/applications/aurora-appimage-install.desktop:/usr/share/applications/aurora-appimage-install.desktop"
     "resources/applications/aurora-editor.desktop:/usr/share/applications/aurora-editor.desktop"
+    "resources/applications/org.aurora.Calendar.desktop:/usr/share/applications/org.aurora.Calendar.desktop"
     "resources/applications/aurora-files.desktop:/usr/share/applications/aurora-files.desktop"
     "resources/applications/aurora-flatpak-install.desktop:/usr/share/applications/aurora-flatpak-install.desktop"
     "resources/applications/aurora-font-install.desktop:/usr/share/applications/aurora-font-install.desktop"

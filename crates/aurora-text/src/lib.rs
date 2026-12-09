@@ -705,6 +705,17 @@ impl TextRenderer {
         let lines = buffer.layout_runs().count().max(1);
         (lines as f32 * style.line_height).ceil() as i32
     }
+
+    /// Measure the same wrapped text layout as `draw_styled`.
+    pub fn measure_wrapped_styled(&mut self, text: &str, style: TextStyle, width: f32) -> i32 {
+        let metrics = Metrics::new(style.font_size, style.line_height);
+        let mut buffer = Buffer::new(&mut self.font_system, metrics);
+        let mut buffer = buffer.borrow_with(&mut self.font_system);
+        buffer.set_size(Some(width), None);
+        buffer.set_text(text, &style.attrs(), Shaping::Advanced, None);
+        let lines = buffer.layout_runs().count().max(1);
+        (lines as f32 * style.line_height).ceil() as i32
+    }
 }
 
 /// One run of characters inside a terminal row.

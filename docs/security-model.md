@@ -71,7 +71,9 @@ work at all. The host home directory and host `/tmp` are not readable.
 - The compositor's shell IPC socket is created mode 0600 inside the
   owner-only session runtime directory.
 - The shell launches its own image-signed components (Settings, Files,
-  Terminal, Store) directly, not through appd. The Store is the one that
+  Terminal, Store, Calendar) directly, not through appd. Calendar keeps
+  editable events in the shared per-user settings store and reads local
+  ICS files. It uses regular xdg-shell and text input. The Store is the one that
   handles network data and runs `flatpak`, so it is outside the app sandbox by
   design: appd's default policy has no network, and its seccomp profile denies
   `mount`/`unshare`, which Flatpak needs. The Store parses catalogue and Flatpak

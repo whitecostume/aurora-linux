@@ -23,6 +23,8 @@ pub struct Settings {
     pub accent: usize,
     pub reduce_motion: bool,
     pub reduce_transparency: bool,
+    pub high_contrast: bool,
+    pub text_size: TextSize,
     pub hide_dock_on_maximize: bool,
     pub clipboard_history: bool,
     /// Which wallpaper the desktop draws. `Auto` follows `dark`.
@@ -51,14 +53,11 @@ pub struct Settings {
     /// The store's catalogue location. Absent means the built-in default, so
     /// an ordinary settings file does not pin a URL that may later change.
     pub store: StoreSettings,
-    /// The user's calendar events, for the ribbon's calendar flyout.
-    ///
-    /// A `Vec` in the shared settings file rather than a calendar service: the
-    /// design's flyout shows two events, the session has no ICS importer yet,
-    /// and one file every component already reads is what keeps the flyout and
-    /// a future `aurora-calendar` from disagreeing. An empty list means the
-    /// month has no dots and the day panel is absent.
+    /// Calendar events written before the standalone app was introduced.
     pub calendar: Vec<CalendarEvent>,
+    /// Editable events and recurring series created in Calendar.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub calendar_series: Vec<CalendarSeries>,
     /// How often each application has been launched, keyed by desktop id.
     ///
     /// The launcher's "常用" chip sorts by this. It lives here rather than in a
@@ -69,6 +68,44 @@ pub struct Settings {
     /// Explicit Dock order. Old accounts inherit the image defaults on first use.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dock_pins: Option<Vec<String>>,
+}
+
+/// UI text size as a percentage of the design's default layout.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "u16", into = "u16")]
+pub enum TextSize {
+    #[default]
+    Normal,
+    Large,
+    Larger,
+}
+
+impl TextSize {
+    pub const ALL: [Self; 3] = [Self::Normal, Self::Large, Self::Larger];
+
+    pub fn factor(self) -> f32 {
+        f32::from(u16::from(self)) / 100.0
+    }
+}
+
+impl From<u16> for TextSize {
+    fn from(percent: u16) -> Self {
+        match percent {
+            125 => Self::Large,
+            150 => Self::Larger,
+            _ => Self::Normal,
+        }
+    }
+}
+
+impl From<TextSize> for u16 {
+    fn from(size: TextSize) -> Self {
+        match size {
+            TextSize::Normal => 100,
+            TextSize::Large => 125,
+            TextSize::Larger => 150,
+        }
+    }
 }
 
 /// What the lock screen shows besides the clock and the password field.
@@ -111,6 +148,34 @@ pub struct CalendarEvent {
     pub date: String,
     pub start: String,
     pub end: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CalendarSeries {
+    pub id: u64,
+    #[serde(flatten)]
+    pub event: CalendarEvent,
+    #[serde(default)]
+    pub zone: String,
+    #[serde(default)]
+    pub repeat: CalendarRepeat,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CalendarRepeat {
+    #[default]
+    None,
+    Daily,
+    Weekly,
+    Monthly,
+    Yearly,
+}
+
+pub enum CalendarEdit {
+    New,
+    Series(CalendarSeries),
+    Legacy(CalendarEvent),
 }
 
 impl CalendarEvent {
@@ -333,6 +398,8 @@ impl Default for Settings {
             reduce_motion: false,
             hide_dock_on_maximize: true,
             reduce_transparency: false,
+            high_contrast: false,
+            text_size: TextSize::Normal,
             clipboard_history: false,
             wallpaper: Wallpaper::default(),
             dnd: false,
@@ -343,6 +410,7 @@ impl Default for Settings {
             lock: LockSettings::default(),
             store: StoreSettings::default(),
             calendar: Vec::new(),
+            calendar_series: Vec::new(),
             launches: std::collections::HashMap::new(),
             dock_pins: None,
         }
@@ -368,16 +436,102 @@ impl Settings {
         let _ = Self::edit(|stored| {
             let file_places = std::mem::take(&mut stored.file_places);
             let clipboard_history = stored.clipboard_history;
+            let high_contrast = stored.high_contrast;
+            let text_size = stored.text_size;
+            let calendar = std::mem::take(&mut stored.calendar);
+            let calendar_series = std::mem::take(&mut stored.calendar_series);
             *stored = self.clone();
             // The shell and Settings keep this struct in memory. Preserve
-            // changes to file places made independently since they loaded it.
+            // independently edited state even if their copy is stale.
             stored.file_places = file_places;
             stored.clipboard_history = clipboard_history;
+            stored.high_contrast = high_contrast;
+            stored.text_size = text_size;
+            stored.calendar = calendar;
+            stored.calendar_series = calendar_series;
+            Ok(())
         });
     }
 
+    pub fn opaque_panels(&self) -> bool {
+        self.high_contrast || self.reduce_transparency
+    }
+
+    pub fn set_high_contrast(enabled: bool) -> io::Result<()> {
+        Self::edit(|settings| {
+            settings.high_contrast = enabled;
+            Ok(())
+        })
+    }
+
+    pub fn set_text_size(size: TextSize) -> io::Result<()> {
+        Self::edit(|settings| {
+            settings.text_size = size;
+            Ok(())
+        })
+    }
+
+    pub fn save_calendar_series(
+        edit: &CalendarEdit,
+        event: CalendarEvent,
+        zone: String,
+        repeat: CalendarRepeat,
+    ) -> io::Result<()> {
+        Self::edit(|settings| settings.write_calendar_series(edit, event, zone, repeat))
+    }
+
+    fn write_calendar_series(
+        &mut self,
+        edit: &CalendarEdit,
+        event: CalendarEvent,
+        zone: String,
+        repeat: CalendarRepeat,
+    ) -> io::Result<()> {
+        let changed = || io::Error::other("the calendar event changed in another window");
+        if let CalendarEdit::Series(original) = edit {
+            let current = self
+                .calendar_series
+                .iter_mut()
+                .find(|item| *item == original);
+            let current = current.ok_or_else(changed)?;
+            *current = CalendarSeries {
+                id: original.id,
+                event,
+                zone,
+                repeat,
+            };
+            return Ok(());
+        }
+        let id = self
+            .calendar_series
+            .iter()
+            .map(|item| item.id)
+            .max()
+            .unwrap_or(0)
+            .checked_add(1)
+            .ok_or_else(|| io::Error::other("calendar event IDs exhausted"))?;
+        if let CalendarEdit::Legacy(original) = edit {
+            let index = self
+                .calendar
+                .iter()
+                .position(|item| item == original)
+                .ok_or_else(changed)?;
+            self.calendar.remove(index);
+        }
+        self.calendar_series.push(CalendarSeries {
+            id,
+            event,
+            zone,
+            repeat,
+        });
+        Ok(())
+    }
+
     pub fn set_clipboard_history(enabled: bool) -> io::Result<()> {
-        Self::edit(|settings| settings.clipboard_history = enabled)
+        Self::edit(|settings| {
+            settings.clipboard_history = enabled;
+            Ok(())
+        })
     }
 
     pub fn set_file_starred(path: &Path, starred: bool) -> io::Result<()> {
@@ -387,6 +541,7 @@ impl Settings {
             if starred {
                 paths.push(path.to_owned());
             }
+            Ok(())
         })
     }
 
@@ -405,10 +560,11 @@ impl Settings {
                 },
             );
             paths.truncate(200);
+            Ok(())
         })
     }
 
-    fn edit(change: impl FnOnce(&mut Self)) -> io::Result<()> {
+    fn edit(change: impl FnOnce(&mut Self) -> io::Result<()>) -> io::Result<()> {
         let path = Self::path().ok_or_else(|| io::Error::other("settings path is unavailable"))?;
         let parent = path
             .parent()
@@ -422,7 +578,7 @@ impl Settings {
             .open(parent.join("settings.lock"))?;
         lock.lock()?;
         let mut settings = Self::load();
-        change(&mut settings);
+        change(&mut settings)?;
         let temp = tempfile::NamedTempFile::new_in(parent)?;
         serde_json::to_writer_pretty(temp.as_file(), &settings)?;
         temp.persist(path)?;
@@ -457,6 +613,28 @@ pub struct RecentFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn accessibility_preferences_default_and_round_trip_as_percentages() {
+        let old: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(old.text_size, TextSize::Normal);
+        assert!(!old.high_contrast);
+        assert!(!old.opaque_panels());
+        for size in TextSize::ALL {
+            let json = format!(
+                r#"{{"high_contrast":true,"text_size":{}}}"#,
+                u16::from(size)
+            );
+            let settings: Settings = serde_json::from_str(&json).unwrap();
+            assert_eq!(settings.text_size, size);
+            assert!(settings.opaque_panels());
+            assert!(!settings.reduce_transparency);
+            assert_eq!(
+                serde_json::to_value(settings).unwrap()["text_size"],
+                u16::from(size)
+            );
+        }
+    }
 
     #[test]
     fn a_calendar_event_skips_a_malformed_date() {

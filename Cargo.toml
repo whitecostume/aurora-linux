@@ -33,6 +33,7 @@ members = [
     "crates/aurora-mpris",
     "crates/aurora-audio",
     "crates/aurora-ics",
+    "crates/aurora-calendar",
     "crates/aurora-clipboard",
     "crates/aurora-store",
     "crates/aurora-polkit-agent",

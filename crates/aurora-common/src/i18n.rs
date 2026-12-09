@@ -4260,6 +4260,9 @@ pub fn today_date(month: u32, day: u32) -> String {
 pub fn page_label(id: crate::pages::PageId) -> &'static str {
     use crate::pages::PageId;
     t(match id {
+        PageId::Accessibility => {
+            return crate::i18n_apps::settings::t(crate::i18n_apps::settings::Key::Accessibility);
+        }
         PageId::Appearance => TextKey::PageAppearanceLabel,
         PageId::Wallpaper => TextKey::PageWallpaperLabel,
         PageId::Lock => TextKey::PageLockLabel,
@@ -4281,6 +4284,7 @@ pub fn page_label(id: crate::pages::PageId) -> &'static str {
 pub fn page_title(id: crate::pages::PageId) -> &'static str {
     use crate::pages::PageId;
     t(match id {
+        PageId::Accessibility => return page_label(id),
         PageId::Appearance => TextKey::PageAppearanceTitle,
         PageId::Wallpaper => TextKey::PageWallpaperTitle,
         PageId::Lock => TextKey::PageLockTitle,
@@ -4301,6 +4305,7 @@ pub fn page_title(id: crate::pages::PageId) -> &'static str {
 pub fn page_subtitle(id: crate::pages::PageId) -> &'static str {
     use crate::pages::PageId;
     t(match id {
+        PageId::Accessibility => return "",
         PageId::Appearance => TextKey::PageAppearanceSubtitle,
         PageId::Wallpaper => TextKey::PageWallpaperSubtitle,
         PageId::Lock => TextKey::PageLockSubtitle,

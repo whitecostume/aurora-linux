@@ -1,5 +1,29 @@
 # Aurora Studio UI 重制开发方案
 
+### 2026-12-09 无障碍设置
+
+- 对照 `stage-three.html` 的 `.a11y-body`、`.a11y-content`、`.a11y-card`、
+  `.a11y-row`、`[role=switch]` 和 `:focus-visible`。侧栏 224 px，窄屏 176 px，
+  视觉卡片四行，字号控件高度随 100%／125%／150% 变为 34／43／51 px。
+- `just accessibility` 在 1120×720 和 800×600 验证结构、字号持久化、键盘操作，
+  并捕获深浅主题、四种强调色、高对比与减少动效、减少透明度。
+- 原生设置复用完整导航、窗口控件及桌面工作区。独立原型的侧栏只显示当前页，
+  窗口四周留 12 px。原生窗口在有 Dock 与丝带时使用可用工作区。交付只提供该页的
+  大字号截图，其他原生窗口与面板的字号重排仍需逐界面的状态稿和场景验收。
+
+### 2026-12-09 独立日历
+
+- 对照 `stage-three.html` 的 `.window`、`.calendar-tools`、`.month-grid`、
+  `.agenda` 和 `.event-form`，以及 `screens/stage-three/calendar-*.png`。
+  1440×900 下窗口外框 1120×720，月视图 7 列 × 6 行，格间 4 px，右侧日程栏
+  292 px。窄屏日程栏换到月视图下方，日期格最小 52 px。表单最大宽度 480 px。
+- `just calendar-app` 在 1440×900 和 800×600 验证窗口与网格结构，
+  用真实输入打开、校验、保存及编辑系列，并从顶栏弹层打开应用。截图位于
+  `out/calendar-app/`，含深浅主题、四种强调色及减少动效、减少透明度。
+- 原生标题栏、应用图标、窗口阴影和桌面面板由会话绘制。窄屏给 32 px 丝带留空间，
+  因此窗口位于原型的 12 px 外边距再下移 32 px，日期、时间使用可键入的文本字段。
+  表单遮罩覆盖窗口内容。当前日期来自系统时钟，ICS 沿用已有解析范围。
+
 ### 2026-12-08 应用意外退出弹窗
 
 - `Aurora_Design/aurora-studio/app-crash.html` 的 `.crash-dialog` 和 `.crash-confirm` 定义主屏居中的 400×156 px 弹窗和 96×34 px 确定按钮。展开按 `.crash-dialog.expanded` 增至 560×420 px，`.crash-stack` 高 220 px，使用 JetBrains Mono 12/18。确认键、Enter 或 Escape 关闭，锁屏时等待解锁。
@@ -1257,7 +1281,7 @@ Caps/解锁动画正确；截图 `overview`、`fullscreen`、`lock`、`settings-
   - **仍待做**：三个设计建议里只有「切换设置/搜索/打开应用」由本地规划器
     支持，另外两个会明确返回「未接入」；完整对话视图、剪贴板读取许可
     和文件移动/重命名/截屏/显示执行器还没有接。
-- `aurora-calendar` 应用（ICS 读取与 324 弹层已完成，见 P3 段；应用本身待做）。
+- ✅ `aurora-calendar` 应用已落地，见顶部独立日历记录。
 - `aurora-clipboard` 已落地（历史存储 + data-control 监听 + 460 px 弹层，见 P5 段）；AI 授权待 AI 服务。
 - ✅ **全局搜索（2026-12-05）**：应用/文件/设置/最近，结果分组。
   - `crates/aurora-search` 是索引与排序，纯逻辑、无 Wayland：应用按名称
