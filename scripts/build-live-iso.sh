@@ -142,7 +142,9 @@ mount --bind /dev "$BUILD/rootfs/dev"
 mount -t proc proc "$BUILD/rootfs/proc"
 mount -t sysfs sys "$BUILD/rootfs/sys"
 mount -t tmpfs tmpfs "$BUILD/rootfs/run"
-chroot "$BUILD/rootfs" dracut --force --no-hostonly \
+# The release runner's TMPDIR is a host path. Use the live root's scratch
+# directory so dracut can resolve it after chroot on the build volume.
+TMPDIR=/tmp chroot "$BUILD/rootfs" dracut --force --no-hostonly \
     --add dmsquash-live --kver "$KVER" /boot/initramfs-live.img
 if [[ ! -s "$BUILD/rootfs/boot/initramfs-live.img" ]]; then
     echo "dracut did not produce /boot/initramfs-live.img" >&2
