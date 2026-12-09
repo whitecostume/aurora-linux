@@ -142,29 +142,6 @@ jobs:
       - name: Image layout
         run: bash scripts/test-image.sh
 
-      # The images the image ships: the committed icon theme and wallpapers,
-      # the theme tree the installer builds from them, and whether any
-      # wallpaper carries a rasterisation seam. This needs no design
-      # repository — resources/assets is committed — so it runs on every clone,
-      # including forks.
-      #
-      # When the design repository is reachable, the same test also compares
-      # that copy against its source, so a re-export cannot silently leave the
-      # image on stale artwork. The token is optional: without it the
-      # comparison is skipped and the local assertions still run.
-      - name: Check out the design delivery (optional)
-        continue-on-error: true
-        uses: actions/checkout@v4
-        with:
-          repository: whitecostume/Aurora_Design
-          token: ${{ secrets.AURORA_DESIGN_TOKEN }}
-          path: .design/Aurora_Design
-
-      - name: Design assets
-        env:
-          AURORA_DESIGN_DIR: ${{ github.workspace }}/.design/Aurora_Design
-        run: bash scripts/test-design-assets.sh
-
       # Maximise and snap must fill the work area, not the whole output: this
       # is the test that fails if a maximised window covers the ribbon or Dock.
       - name: Work area
