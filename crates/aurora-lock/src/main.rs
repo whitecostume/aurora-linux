@@ -110,6 +110,8 @@ fn main() -> Result<ExitCode> {
         media: media::MediaState::default(),
         media_icons: media::MediaIcons::default(),
         power: power::Power::default(),
+        focus: Focus::Password,
+        shift: false,
         connection,
         unlocked: false,
         exit: false,
@@ -357,6 +359,39 @@ fn lock_background(settings: &Settings, width: i32, height: i32) -> Canvas {
     canvas
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Focus {
+    Password,
+    Submit,
+    Power(usize),
+    Media(MediaControl),
+}
+
+const MEDIA_BUTTONS: [MediaControl; 3] = [
+    MediaControl::Previous,
+    MediaControl::PlayPause,
+    MediaControl::Next,
+];
+
+fn focusable(media: Option<&MediaSnapshot>) -> Vec<Focus> {
+    let mut order = vec![
+        Focus::Password,
+        Focus::Submit,
+        Focus::Power(0),
+        Focus::Power(1),
+        Focus::Power(2),
+    ];
+    if let Some(snapshot) = media {
+        order.extend(
+            MEDIA_BUTTONS
+                .into_iter()
+                .filter(|action| snapshot.allows(*action))
+                .map(Focus::Media),
+        );
+    }
+    order
+}
+
 struct Lock {
     registry_state: RegistryState,
     /// Kept alive for the compositor's surfaces.
@@ -385,6 +420,8 @@ struct Lock {
     /// Decoded transport glyphs, loaded once from the installed theme.
     media_icons: media::MediaIcons,
     power: power::Power,
+    focus: Focus,
+    shift: bool,
     connection: Connection,
     /// Set after successful authentication; the main loop round-trips and
     /// exits.
@@ -407,9 +444,55 @@ struct Lock {
 
 impl Lock {
     fn password_caret(&self) -> Option<bool> {
-        (self.power.password_focused() && self.unlocking_at.is_none()).then(|| {
-            self.settings.reduce_motion || self.caret_epoch.elapsed().as_millis() % 1100 < 550
-        })
+        (self.focus == Focus::Password && !self.power.confirming() && self.unlocking_at.is_none())
+            .then(|| {
+                self.settings.reduce_motion || self.caret_epoch.elapsed().as_millis() % 1100 < 550
+            })
+    }
+
+    fn focus(&mut self, focus: Focus) {
+        self.focus = focus;
+        if aurora_text::LayoutDump::from_env().enabled() {
+            eprintln!("lock focus {focus:?}");
+        }
+    }
+
+    fn focus_order(&self) -> Vec<Focus> {
+        focusable(
+            self.media
+                .snapshot
+                .as_ref()
+                .filter(|_| self.settings.lock.media),
+        )
+    }
+
+    fn move_focus(&mut self, step: isize) {
+        let order = self.focus_order();
+        let index = order
+            .iter()
+            .position(|focus| *focus == self.focus)
+            .unwrap_or(0);
+        self.focus(order[(index as isize + step).rem_euclid(order.len() as isize) as usize]);
+    }
+
+    fn activate(&mut self) {
+        match self.focus {
+            Focus::Password | Focus::Submit => {
+                self.focus(Focus::Password);
+                self.submit_password();
+            }
+            Focus::Power(index) => {
+                self.power.activate(index);
+                if index == 0 {
+                    self.focus(Focus::Password);
+                }
+            }
+            Focus::Media(action) => {
+                if let Err(error) = self.media.control(action) {
+                    eprintln!("lock media control {} failed: {error:#}", action.label());
+                }
+            }
+        }
     }
 
     fn redraw_all(&mut self) -> Result<()> {
@@ -447,6 +530,7 @@ impl Lock {
                     self.media.snapshot.as_ref(),
                     &mut self.media_icons,
                     &self.power,
+                    self.focus,
                 )?;
             }
         }
@@ -462,6 +546,9 @@ impl Lock {
         let changed = self.media.snapshot != snapshot || !self.media.reported;
         self.media.reported = true;
         self.media.snapshot = snapshot;
+        if matches!(self.focus, Focus::Media(_)) && !self.focus_order().contains(&self.focus) {
+            self.focus(Focus::Password);
+        }
         if !changed {
             return;
         }
@@ -632,6 +719,31 @@ fn rounded_pixel_inside(px: i32, py: i32, rect: layout::Rect, radius: f32) -> bo
     (x - cx).powi(2) + (y - cy).powi(2) <= radius * radius
 }
 
+fn dump_rect(name: &str, rect: layout::Rect) {
+    aurora_text::LayoutDump::from_env().rect(
+        name,
+        aurora_text::layout::Rect::new(
+            rect.x as f32,
+            rect.y as f32,
+            rect.width as f32,
+            rect.height as f32,
+        ),
+    );
+}
+
+fn paint_focus(canvas: &mut Canvas, rect: layout::Rect, radius: f32, color: TextColor) {
+    for inset in [0.0, 1.0] {
+        canvas.stroke_rounded_rect(
+            rect.x as f32 + inset,
+            rect.y as f32 + inset,
+            rect.width as f32 - 2.0 * inset,
+            rect.height as f32 - 2.0 * inset,
+            (radius - inset).max(1.0),
+            color,
+        );
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn draw_surface(
     text: &mut TextRenderer,
@@ -648,6 +760,7 @@ fn draw_surface(
     media: Option<&MediaSnapshot>,
     icons: &mut media::MediaIcons,
     power: &power::Power,
+    focus: Focus,
 ) -> Result<()> {
     let (width, height) = surface.size;
     // The compositor clears the locked output before drawing this surface.
@@ -657,6 +770,9 @@ fn draw_surface(
     };
     let (width, height) = (width as i32, height as i32);
     let dark = settings.dark;
+    let scale = settings.text_size.factor();
+    let px = |value| layout::scaled(value, scale);
+    let style = |font, line| TextStyle::new(font * scale, line * scale, "Inter");
     // P0: the lock screen paints from the same tokens as the session it is
     // covering, so unlocking does not change the meaning of the accent colour.
     let theme = aurora_common::theme::Theme::from(settings);
@@ -667,16 +783,37 @@ fn draw_surface(
         theme.text_2[2],
         theme.text_2[3],
     );
+    let [r, g, b, a] = theme.focus;
+    let ring = TextColor::rgba(r, g, b, a);
+    let [r, g, b, a] = theme.glass_border;
+    let border = TextColor::rgba(r, g, b, a);
+    let [r, g, b, a] = theme.surface;
+    let solid_panel = TextColor::rgba(r, g, b, a);
     // The design's error red and Caps amber are the same in both themes: they
     // are status colours, not accents, and must not follow the palette.
-    let danger = TextColor::rgba(0xFF, 0x8A, 0x8A, 0xFF);
-    let warning = TextColor::rgba(0xF5, 0xB9, 0x4C, 0xFF);
+    let danger = if !dark && scale > 1.0 {
+        TextColor::rgb(0xA1, 0x28, 0x28)
+    } else {
+        TextColor::rgb(0xFF, 0x8A, 0x8A)
+    };
+    let warning = if !dark && scale > 1.0 {
+        TextColor::rgb(0x75, 0x50, 0x00)
+    } else {
+        TextColor::rgb(0xF5, 0xB9, 0x4C)
+    };
     let layout = layout::layout(
         width,
         height,
         users,
         settings.lock.media,
         settings.lock.notifications,
+        scale,
+    );
+    dump_rect("lock.card", layout.card);
+    dump_rect("lock.password", layout.field);
+    dump_rect(
+        "lock.clock",
+        layout::Rect::new(0, layout.clock_baseline_y, width, layout.clock_line),
     );
 
     // The top-left mark: the gradient orb, then AURORA STUDIO in tracked caps.
@@ -748,10 +885,18 @@ fn draw_surface(
         clock,
         width / 2,
         layout.clock_baseline_y,
-        TextStyle::new(layout::CLOCK_FONT, layout::CLOCK_LINE as f32, "Inter")
-            .weight(WEIGHT_THIN)
-            .tracking(-0.04)
-            .tabular(true),
+        TextStyle::new(
+            if scale > 1.0 {
+                layout.clock_line as f32
+            } else {
+                layout::CLOCK_FONT
+            },
+            layout.clock_line as f32,
+            "Inter",
+        )
+        .weight(WEIGHT_THIN)
+        .tracking(-0.04)
+        .tabular(true),
         text_color,
         (width as f32 - 120.0).max(200.0),
     );
@@ -760,8 +905,8 @@ fn draw_surface(
         &mut canvas,
         &weekday_string(),
         width / 2,
-        layout.clock_baseline_y + layout::CLOCK_LINE + layout::DATE_GAP,
-        TextStyle::new(layout::DATE_FONT, layout::DATE_LINE as f32, "Inter").tracking(0.02),
+        layout.clock_baseline_y + layout.clock_line + layout::DATE_GAP,
+        style(layout::DATE_FONT, layout::DATE_LINE as f32).tracking(0.02),
         secondary,
         (width as f32 - 120.0).max(200.0),
     );
@@ -787,7 +932,9 @@ fn draw_surface(
         card.width as f32,
         card.height as f32,
         layout::CARD_RADIUS,
-        if dark {
+        if settings.opaque_panels() {
+            solid_panel
+        } else if dark {
             TextColor::rgba(14, 21, 24, 158)
         } else {
             TextColor::rgba(255, 255, 255, 184)
@@ -808,6 +955,8 @@ fn draw_surface(
         layout::CARD_RADIUS,
         if !error.is_empty() {
             danger
+        } else if settings.high_contrast {
+            border
         } else if dark {
             TextColor::rgba(255, 255, 255, 31)
         } else {
@@ -845,10 +994,10 @@ fn draw_surface(
         &mut canvas,
         &initial,
         (avatar.x + avatar.width / 2.0) as i32,
-        (avatar.y + (avatar.height - 24.0) / 2.0) as i32,
-        TextStyle::new(19.0, 24.0, "Inter").weight(WEIGHT_STRONG),
+        (avatar.y + (avatar.height - f64::from(px(24))) / 2.0) as i32,
+        style(19.0, 24.0).weight(WEIGHT_STRONG),
         TextColor::rgb(0xFF, 0xFF, 0xFF),
-        60.0,
+        avatar.width as f32,
     );
 
     draw_centered(
@@ -857,7 +1006,7 @@ fn draw_surface(
         &username(),
         (card.x + card.width / 2.0) as i32,
         layout.name_y + (shake as i32),
-        TextStyle::new(11.5, 16.0, "Inter").weight(WEIGHT_LABEL),
+        style(11.5, 16.0).weight(WEIGHT_LABEL),
         text_color,
         (card.width - 48.0) as f32,
     );
@@ -867,7 +1016,7 @@ fn draw_surface(
         i18n::t(TextKey::LockLocalAccount),
         (card.x + card.width / 2.0) as i32,
         layout.sub_y + (shake as i32),
-        TextStyle::new(8.5, 12.0, "Inter").weight(WEIGHT_BODY),
+        style(8.5, 12.0).weight(WEIGHT_BODY),
         secondary,
         (card.width - 48.0) as f32,
     );
@@ -893,7 +1042,7 @@ fn draw_surface(
     );
     // prototype.html .lock-input:focus-within: 1 px accent border and
     // 3 px accent-soft halo. The native password input uses currentColor.
-    if caret.is_some() {
+    if caret.is_some() && scale == 1.0 && !settings.high_contrast {
         for inset in 1..=3 {
             canvas.stroke_rounded_rect(
                 field.x as f32 - inset as f32,
@@ -918,28 +1067,39 @@ fn draw_surface(
         layout::FIELD_RADIUS,
         if !error.is_empty() {
             TextColor::rgba(theme.danger[0], theme.danger[1], theme.danger[2], 255)
-        } else if caret.is_some() {
+        } else if caret.is_some() && scale == 1.0 && !settings.high_contrast {
             TextColor::rgba(theme.accent[0], theme.accent[1], theme.accent[2], 255)
+        } else if settings.high_contrast {
+            border
         } else if dark {
             TextColor::rgba(255, 255, 255, 36)
         } else {
             TextColor::rgba(11, 26, 22, 31)
         },
     );
-    let glyph_color = if dark {
+    if caret.is_some() && (scale > 1.0 || settings.high_contrast) {
+        paint_focus(&mut canvas, field, layout::FIELD_RADIUS, ring);
+    }
+    let glyph_color = if settings.high_contrast {
+        secondary
+    } else if dark {
         TextColor::rgba(232, 241, 238, 115)
     } else {
         TextColor::rgba(11, 26, 22, 115)
     };
-    let submit = layout::submit_button(field);
+    let submit = layout::submit_button(field, scale);
+    dump_rect("lock.submit", submit);
+    if focus == Focus::Submit && !power.confirming() {
+        paint_focus(&mut canvas, submit, 6.0, ring);
+    }
     for (name, center_x) in [
         (
             "lock",
-            field.x + f64::from(layout::FIELD_PAD) + f64::from(layout::FIELD_ICON) / 2.0,
+            field.x + f64::from(px(layout::FIELD_PAD)) + f64::from(px(layout::FIELD_ICON)) / 2.0,
         ),
         ("arrow-right", submit.x + submit.width / 2.0),
     ] {
-        if let Some(glyph) = icons.glyph(name, layout::FIELD_ICON) {
+        if let Some(glyph) = icons.glyph(name, px(layout::FIELD_ICON)) {
             media::paint_glyph(
                 &mut canvas,
                 &glyph,
@@ -949,17 +1109,20 @@ fn draw_surface(
             );
         }
     }
-    let text_x = field.x as i32 + layout::FIELD_PAD + layout::FIELD_ICON + 8;
-    let text_width = (submit.x as i32 - 8 - text_x) as f32;
-    let style = TextStyle::new(11.0, 16.0, "Inter");
+    let text_x = field.x as i32 + px(layout::FIELD_PAD) + px(layout::FIELD_ICON) + 8;
+    let text_width = (submit.x as i32 - 8 - text_x).max(1) as f32;
+    let field_style = style(11.0, 16.0);
+    let field_text_y = (field.y + (field.height - f64::from(px(16))) / 2.0) as i32;
     let mut caret_x = text_x;
     if password.is_empty() {
         let placeholder = text.rasterize(
             i18n::t(TextKey::LockPasswordPrompt),
-            11.0,
-            16.0,
+            field_style.font_size,
+            field_style.line_height,
             "Inter",
-            if dark {
+            if settings.high_contrast || scale > 1.0 {
+                secondary
+            } else if dark {
                 TextColor::rgba(232, 241, 238, 102)
             } else {
                 TextColor::rgba(11, 26, 22, 102)
@@ -967,30 +1130,23 @@ fn draw_surface(
             .as_rgba(),
             text_width,
         );
-        canvas.blend_bitmap(
-            &placeholder,
-            text_x,
-            (field.y + (field.height - 16.0) / 2.0) as i32,
-        );
+        canvas.blend_bitmap(&placeholder, text_x, field_text_y);
     } else {
         // One bullet per character, capped: a 400-character paste must not
         // spend a frame rasterizing a bitmap wider than the field.
         let dots = "•".repeat(password.chars().count().min(40));
-        caret_x += text.measure_styled(&dots, style).ceil() as i32;
-        let dots_bitmap = text.rasterize_styled(&dots, style, text_color.as_rgba(), text_width);
-        canvas.blend_bitmap(
-            &dots_bitmap,
-            text_x,
-            (field.y + (field.height - 16.0) / 2.0) as i32,
-        );
+        caret_x += text.measure_styled(&dots, field_style).ceil() as i32;
+        let dots_bitmap =
+            text.rasterize_styled(&dots, field_style, text_color.as_rgba(), text_width);
+        canvas.blend_bitmap(&dots_bitmap, text_x, field_text_y);
     }
 
     if caret == Some(true) {
         canvas.fill_rect(
             caret_x.min(text_x + text_width as i32 - 1),
-            (field.y + (field.height - 16.0) / 2.0) as i32,
+            field_text_y,
             1,
-            16,
+            px(16),
             text_color,
         );
     }
@@ -1006,7 +1162,7 @@ fn draw_surface(
             error,
             (card.x + card.width / 2.0) as i32,
             error_y,
-            TextStyle::new(8.0, 14.0, "Inter"),
+            style(8.0, 14.0),
             danger,
             card.width as f32,
         );
@@ -1017,19 +1173,20 @@ fn draw_surface(
             i18n::t(TextKey::LockEnterToUnlock),
             (card.x + card.width / 2.0) as i32,
             error_y,
-            TextStyle::new(8.0, 14.0, "Inter"),
+            style(8.0, 14.0),
             secondary,
             card.width as f32,
         );
     }
     if caps && let Some(banner) = layout.caps {
+        dump_rect("lock.caps", banner);
         draw_centered(
             text,
             &mut canvas,
             i18n::t(TextKey::LockCapsOn),
             (card.x + card.width / 2.0) as i32,
             banner.y as i32 + shake as i32,
-            TextStyle::new(8.0, 12.0, "Inter").weight(WEIGHT_LABEL),
+            style(8.0, 12.0).weight(WEIGHT_LABEL),
             warning,
             card.width as f32,
         );
@@ -1040,13 +1197,16 @@ fn draw_surface(
     // strip as the quick-settings card. MPRIS supplies the track; with no
     // player the design's empty copy stays and the controls are disabled.
     if let Some(card) = layout.media {
+        dump_rect("lock.media", card);
         canvas.fill_rounded_rect(
             card.x as f32,
             card.y as f32,
             card.width as f32,
             card.height as f32,
             layout::MEDIA_RADIUS,
-            if dark {
+            if settings.opaque_panels() {
+                solid_panel
+            } else if dark {
                 TextColor::rgba(14, 21, 24, 140)
             } else {
                 TextColor::rgba(255, 255, 255, 166)
@@ -1060,13 +1220,15 @@ fn draw_surface(
             card.width as f32,
             card.height as f32,
             layout::MEDIA_RADIUS,
-            if dark {
+            if settings.high_contrast {
+                border
+            } else if dark {
                 TextColor::rgba(255, 255, 255, 26)
             } else {
                 TextColor::rgba(11, 26, 22, 20)
             },
         );
-        let album = layout::media_album(card);
+        let album = layout::media_album(card, scale);
         if media.is_some() {
             paint_album_placeholder(&mut canvas, album, layout::MEDIA_ALBUM_RADIUS);
         } else {
@@ -1080,7 +1242,7 @@ fn draw_surface(
             );
         }
 
-        let controls = layout::media_controls(card);
+        let controls = layout::media_controls(card, scale);
         let title_text = media
             .map(|snapshot| snapshot.title.as_str())
             .unwrap_or_else(|| i18n::t(TextKey::LockNoMedia));
@@ -1089,7 +1251,9 @@ fn draw_surface(
             .unwrap_or_else(|| i18n::t(TextKey::LockNoPlayer).to_string());
         // `.lock-media span{color:rgba(232,241,238,.55)}` (light:
         // `rgba(11,26,22,.5)`), and `.lock-media .mctrl button` at 70/60 %.
-        let (sub_color, control_color, disabled_color) = if dark {
+        let (sub_color, control_color, disabled_color) = if settings.high_contrast {
+            (secondary, text_color, secondary)
+        } else if dark {
             (
                 TextColor::rgba(232, 241, 238, 140),
                 TextColor::rgba(232, 241, 238, 179),
@@ -1106,23 +1270,19 @@ fn draw_surface(
         let text_x = card.x as i32
             + layout::MEDIA_BORDER
             + layout::MEDIA_PAD
-            + layout::MEDIA_ALBUM
+            + album.width as i32
             + layout::MEDIA_PAD;
         let text_width = (controls.previous.x - f64::from(text_x) - 4.0).max(40.0) as f32;
         let title = text.rasterize_styled(
             title_text,
-            TextStyle::new(9.0, 12.0, "Inter").weight(WEIGHT_LABEL),
+            style(9.0, 12.0).weight(WEIGHT_LABEL),
             text_color.as_rgba(),
             text_width,
         );
-        canvas.blend_bitmap(&title, text_x, card.y as i32 + 16);
-        let sub = text.rasterize_styled(
-            &subtitle,
-            TextStyle::new(7.5, 10.0, "Inter"),
-            sub_color.as_rgba(),
-            text_width,
-        );
-        canvas.blend_bitmap(&sub, text_x, card.y as i32 + 29);
+        canvas.blend_bitmap(&title, text_x, card.y as i32 + px(16));
+        let sub =
+            text.rasterize_styled(&subtitle, style(7.5, 10.0), sub_color.as_rgba(), text_width);
+        canvas.blend_bitmap(&sub, text_x, card.y as i32 + px(29));
 
         // `.mctrl .play` in the lock card is always the light disc with the
         // near-black glyph; the regular buttons use the tint above.
@@ -1150,7 +1310,7 @@ fn draw_surface(
                     },
                 );
                 let name = if playing { "pause" } else { "play" };
-                if let Some(glyph) = icons.glyph(name, 9) {
+                if let Some(glyph) = icons.glyph(name, px(9)) {
                     media::paint_glyph(
                         &mut canvas,
                         &glyph,
@@ -1163,7 +1323,7 @@ fn draw_surface(
                         },
                     );
                 }
-            } else if let Some(glyph) = icons.glyph(glyph, 11) {
+            } else if let Some(glyph) = icons.glyph(glyph, px(11)) {
                 media::paint_glyph(
                     &mut canvas,
                     &glyph,
@@ -1176,6 +1336,15 @@ fn draw_surface(
                     },
                 );
             }
+            if allowed && focus == Focus::Media(action) && !power.confirming() {
+                let (radius, color) = if action == MediaControl::PlayPause {
+                    (button.width as f32 / 2.0, TextColor::rgb(11, 16, 20))
+                } else {
+                    (5.0, ring)
+                };
+                paint_focus(&mut canvas, button, radius, color);
+                dump_rect("lock.focus.media", button);
+            }
         }
     }
 
@@ -1187,7 +1356,7 @@ fn draw_surface(
             i18n::t(TextKey::LockNotificationsAfterUnlock),
             (note.x + note.width / 2.0) as i32,
             note.y as i32,
-            TextStyle::new(9.0, 14.0, "Inter"),
+            style(9.0, 14.0),
             secondary,
             note.width as f32,
         );
@@ -1221,7 +1390,18 @@ fn draw_surface(
         }
     }
 
-    power.draw(&mut canvas, text, Theme::from(settings), icons, width);
+    if scale > 1.0
+        && let Focus::Power(index) = focus
+        && !power.confirming()
+    {
+        dump_rect("lock.focus.power", power::buttons(width, scale)[index]);
+    }
+    let power_focus = if let Focus::Power(index) = focus {
+        Some(index)
+    } else {
+        None
+    };
+    power.draw(&mut canvas, text, theme, icons, width, scale, power_focus);
     let pixels = canvas.into_pixels();
     let stride = width * 4;
     let (buffer, shm_canvas) = surface
@@ -1332,6 +1512,7 @@ impl SessionLockHandler for Lock {
             self.media.snapshot.as_ref(),
             &mut self.media_icons,
             &self.power,
+            self.focus,
         ) {
             eprintln!("lock draw failed: {err:?}");
             self.exit = true;
@@ -1370,43 +1551,80 @@ impl KeyboardHandler for Lock {
         _: u32,
         event: KeyEvent,
     ) {
+        if self.unlocking_at.is_some() || self.unlocked {
+            return;
+        }
         self.caret_epoch = Instant::now();
-        match event.keysym {
-            Keysym::Return | Keysym::KP_Enter => {
-                if self.power.enter() {
-                    let _ = self.redraw_all();
-                } else {
-                    self.submit_password();
+        let key = event.keysym;
+        if self.power.confirming() {
+            match key {
+                Keysym::Tab
+                | Keysym::ISO_Left_Tab
+                | Keysym::Left
+                | Keysym::Right
+                | Keysym::Up
+                | Keysym::Down => self.power.toggle_focus(),
+                Keysym::Home => self.power.focus_target(false),
+                Keysym::End => self.power.focus_target(true),
+                Keysym::Escape => {
+                    self.power.cancel();
                 }
+                Keysym::Return | Keysym::KP_Enter | Keysym::space => self.power.confirm(),
+                _ => return,
             }
-            Keysym::Tab => {
-                self.power.tab();
-                let _ = self.redraw_all();
-            }
-            Keysym::BackSpace => {
-                if self.password.pop().is_some() {
-                    self.error.clear();
-                    let _ = self.redraw_all();
+        } else {
+            match key {
+                Keysym::Return | Keysym::KP_Enter => self.activate(),
+                Keysym::space if self.focus != Focus::Password => self.activate(),
+                Keysym::Tab | Keysym::ISO_Left_Tab => {
+                    let backwards = self.shift || key == Keysym::ISO_Left_Tab;
+                    self.move_focus(if backwards { -1 } else { 1 });
                 }
-            }
-            Keysym::Escape => {
-                if !self.power.cancel() {
-                    self.password.clear();
-                    self.error.clear();
-                }
-                let _ = self.redraw_all();
-            }
-            _ => {
-                if let Some(text) = event.utf8
-                    && !text.is_empty()
-                    && text.chars().all(|c| !c.is_control())
+                Keysym::Left | Keysym::Up | Keysym::Right | Keysym::Down
+                    if self.focus != Focus::Password =>
                 {
+                    self.move_focus(if matches!(key, Keysym::Left | Keysym::Up) {
+                        -1
+                    } else {
+                        1
+                    });
+                }
+                Keysym::Home | Keysym::End if self.focus != Focus::Password => {
+                    let order = self.focus_order();
+                    self.focus(if key == Keysym::Home {
+                        order[0]
+                    } else {
+                        order[order.len() - 1]
+                    });
+                }
+                Keysym::BackSpace if self.focus == Focus::Password => {
+                    if self.password.pop().is_none() {
+                        return;
+                    }
+                    self.error.clear();
+                }
+                Keysym::Escape => {
+                    self.power.cancel();
+                    if self.focus == Focus::Password {
+                        self.password.clear();
+                        self.error.clear();
+                    }
+                    self.focus(Focus::Password);
+                }
+                _ if self.focus == Focus::Password => {
+                    let Some(text) = event
+                        .utf8
+                        .filter(|text| !text.is_empty() && text.chars().all(|c| !c.is_control()))
+                    else {
+                        return;
+                    };
                     self.password.push_str(&text);
                     self.error.clear();
-                    let _ = self.redraw_all();
                 }
+                _ => return,
             }
         }
+        let _ = self.redraw_all();
     }
 
     fn release_key(
@@ -1428,6 +1646,7 @@ impl KeyboardHandler for Lock {
         modifiers: Modifiers,
         _: u32,
     ) {
+        self.shift = modifiers.shift;
         // The Caps Lock banner updates the moment the key changes, not on the
         // next keystroke: a user who presses Caps and then types sees the
         // banner before the password fails.
@@ -1540,6 +1759,9 @@ impl PointerHandler for Lock {
         _: &wl_pointer::WlPointer,
         events: &[PointerEvent],
     ) {
+        if self.unlocking_at.is_some() || self.unlocked {
+            return;
+        }
         for event in events {
             if let PointerEventKind::Press { button: 0x110, .. } = event.kind {
                 // Layout uses the size of the output receiving the press.
@@ -1554,16 +1776,28 @@ impl PointerHandler for Lock {
                 let Some((width, height)) = size else {
                     continue;
                 };
+                let scale = self.settings.text_size.factor();
                 let layout = layout::layout(
                     width as i32,
                     height as i32,
                     0,
                     self.settings.lock.media,
                     false,
+                    scale,
                 );
                 let (x, y) = event.position;
                 self.caret_epoch = Instant::now();
-                if self.power.click(width as i32, x, y) {
+                if self.power.confirming() {
+                    self.power.click_confirmation(width as i32, scale, x, y);
+                    let _ = self.redraw_all();
+                    continue;
+                }
+                if let Some(index) = power::buttons(width as i32, scale)
+                    .iter()
+                    .position(|rect| rect.contains(x, y))
+                {
+                    self.focus(Focus::Power(index));
+                    self.activate();
                     let _ = self.redraw_all();
                     continue;
                 }
@@ -1571,14 +1805,21 @@ impl PointerHandler for Lock {
                 if let Some(start) = self.shake_at {
                     field.x += layout::shake_offset(start.elapsed().as_millis() as u32);
                 }
-                if layout::submit_button(field).contains(x, y) {
-                    self.submit_password();
+                if layout::submit_button(field, scale).contains(x, y) {
+                    self.focus(Focus::Submit);
+                    self.activate();
+                    let _ = self.redraw_all();
+                    continue;
+                }
+                if field.contains(x, y) {
+                    self.focus(Focus::Password);
+                    let _ = self.redraw_all();
                     continue;
                 }
                 let Some(media) = layout.media else {
                     continue;
                 };
-                let controls = layout::media_controls(media);
+                let controls = layout::media_controls(media, scale);
                 let action = if controls.previous.contains(x, y) {
                     Some(MediaControl::Previous)
                 } else if controls.play.contains(x, y) {
@@ -1589,9 +1830,11 @@ impl PointerHandler for Lock {
                     None
                 };
                 if let Some(action) = action
-                    && let Err(err) = self.media.control(action)
+                    && self.focus_order().contains(&Focus::Media(action))
                 {
-                    eprintln!("lock media control {} failed: {err:#}", action.label());
+                    self.focus(Focus::Media(action));
+                    self.activate();
+                    let _ = self.redraw_all();
                 }
             }
         }

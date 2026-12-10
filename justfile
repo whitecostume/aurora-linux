@@ -553,6 +553,9 @@ mpris:
 lock:
     ./scripts/test-lock.sh
 
+lock-accessibility:
+    bash ./scripts/test-lock-accessibility.sh
+
 # Ribbon avatar menu and power confirmations at the Studio reference size.
 session-menu:
     bash ./scripts/test-session-menu.sh

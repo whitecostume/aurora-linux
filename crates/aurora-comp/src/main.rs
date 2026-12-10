@@ -446,6 +446,10 @@ struct Args {
     #[arg(long, hide = true, requires = "test_lock_password")]
     test_lock_type_only: bool,
 
+    /// Headless test only: deliver comma-separated evdev keys after lock confirmation.
+    #[arg(long, hide = true, requires = "test_lock")]
+    test_lock_keys: Option<String>,
+
     /// Test-only: open the shell's control centre around frame 40.
     #[arg(long, hide = true)]
     test_control_centre: bool,
@@ -2341,6 +2345,7 @@ struct App {
     test_lock: bool,
     test_lock_password: Option<String>,
     test_lock_type_only: bool,
+    test_lock_keys: Vec<(u32, KeyState)>,
     test_control_centre: bool,
     /// Test-only: which smart-centre pane to open.
     test_smart_centre: Option<String>,
@@ -7966,6 +7971,17 @@ impl App {
             info!("injecting session lock request");
             self.request_session_lock();
         }
+        if let Some(index) = self
+            .lock_confirmed_frame
+            .and_then(|frame| self.frames.checked_sub(frame + 30))
+            && let Some(&(keycode, state)) = self.test_lock_keys.get(index as usize)
+        {
+            let serial = self.next_serial();
+            let keyboard = self.keyboard.clone();
+            let _ = keyboard.input::<(), _>(self, keycode.into(), state, serial, 0, |_, _, _| {
+                FilterResult::Forward
+            });
+        }
         // Type the password into whichever lock surface is active. This is not
         // gated on `--test-lock`: the boot lock (`aurora-lock --boot`) requests
         // the lock itself, and its test needs the same deterministic input.
@@ -11464,6 +11480,15 @@ fn setup_session_with_outputs(
         test_lock,
         test_lock_password,
         test_lock_type_only: args.test_lock_type_only,
+        test_lock_keys: if matches!(args.backend, Backend::Headless) && cfg!(debug_assertions) {
+            args.test_lock_keys
+                .as_deref()
+                .map(parse_lock_test_keys)
+                .transpose()?
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        },
         test_control_centre,
         test_smart_centre: args.test_smart_centre.clone(),
         test_toasts: args.test_toasts,
@@ -12560,6 +12585,24 @@ fn parse_hover_control(value: &str) -> Result<titlebar::Control> {
             "unknown --test-hover control {other:?}; expected full, min, max or close"
         ),
     }
+}
+
+fn parse_lock_test_keys(value: &str) -> Result<Vec<(u32, KeyState)>> {
+    let mut events = Vec::new();
+    for token in value.split(',') {
+        let (token, state) = match token.as_bytes().first() {
+            Some(b'+') => (&token[1..], Some(KeyState::Pressed)),
+            Some(b'-') => (&token[1..], Some(KeyState::Released)),
+            _ => (token, None),
+        };
+        let code = token.parse::<u16>()? as u32 + 8;
+        if let Some(state) = state {
+            events.push((code, state));
+        } else {
+            events.extend([(code, KeyState::Pressed), (code, KeyState::Released)]);
+        }
+    }
+    Ok(events)
 }
 
 fn parse_test_point(value: &str) -> Result<Point<f64, Logical>> {
