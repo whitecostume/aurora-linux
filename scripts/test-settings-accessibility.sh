@@ -111,12 +111,16 @@ expect_layout() {
 }
 
 configure '{"text_size":125}'
-scene language 1280x800 language-wide
+scene language 1440x900 language-wide
 expect_layout 0 'page=Language width=1118 height=684 nav=224 scale=1.25 .*rows=9 row_height=53'
 backtab 1
 key 102
 expect_layout 0 'focus=language-zh-Hans'
 capture language-dark-125
+before=$(wc -l <"$app_log")
+configure '{"text_size":125,"dark":false}'
+expect_layout "$before" 'scale=1.25 .*focus=language-zh-Hans'
+capture language-light-125
 for variant in dark light blue violet amber reduced-motion reduced-transparency; do
     before=$(wc -l <"$app_log")
     case "$variant" in
@@ -134,16 +138,25 @@ for variant in dark light blue violet amber reduced-motion reduced-transparency;
 done
 stop_scene
 
-configure '{"text_size":150,"dark":false,"high_contrast":true}'
+configure '{"text_size":125,"dark":false}'
 scene language 800x600 language-compact
-expect_layout 0 'page=Language width=698 height=520 nav=176 scale=1.5 .*rows=9 row_height=63'
+expect_layout 0 'page=Language width=698 height=520 nav=176 scale=1.25 .*rows=9 row_height=53'
 backtab 1
 key 102
 expect_layout 0 'focus=language-zh-Hans'
+capture language-compact-125
+before=$(wc -l <"$app_log")
+configure '{"text_size":150,"dark":false,"high_contrast":true}'
+expect_layout "$before" 'page=Language width=698 height=520 nav=176 scale=1.5 .*rows=9 row_height=63'
 before=$(wc -l <"$app_log")
 key 107
 expect_layout "$before" 'scroll=[1-9][0-9]* .*visible=true focus=language-pt-BR'
 capture language-compact-150
+before=$(wc -l <"$app_log")
+call NotifyPointerMotion "$session" '{}' -10000.0 -10000.0 >/dev/null
+call NotifyPointerMotion "$session" '{}' 500.0 290.0 >/dev/null
+call NotifyPointerAxis "$session" '{}' 0.0 -2000.0 >/dev/null
+expect_layout "$before" 'scroll=0 .*visible=false focus=language-pt-BR'
 key 28
 python3 - "$settings" <<'PY'
 import json, sys, time
@@ -161,13 +174,17 @@ expect_layout "$before" 'focus=language-ru'
 stop_scene
 
 configure '{"text_size":125}'
-scene display 1280x800 display-wide
+scene display 1440x900 display-wide
 expect_layout 0 'page=Display width=1118 height=684 nav=224 scale=1.25 .*display_rows=4 trigger_height=33'
 backtab 6
 expect_layout 0 'focus=resolution$'
 key 28
 expect_layout 0 'popup_height=208 visible=true focus=resolution-[0-9]+'
 capture display-dark-125
+before=$(wc -l <"$app_log")
+configure '{"text_size":125,"dark":false}'
+expect_layout "$before" 'scale=1.25 .*popup_height=208 .*focus=resolution-[0-9]+'
+capture display-light-125
 for variant in dark light blue violet amber reduced-motion reduced-transparency; do
     before=$(wc -l <"$app_log")
     case "$variant" in
@@ -183,13 +200,32 @@ for variant in dark light blue violet amber reduced-motion reduced-transparency;
     expect_layout "$before" 'scale=1.5 .*display_rows=4 .*focus=resolution-[0-9]+'
     capture "display-$variant-150"
 done
+key 1
+key 15
+key 15
+key 28
+key 15
+key 15
+key 15
+key 28
+for _ in {1..30}; do
+    scale=$(control '{"kind":"display.list"}' | jq -r '.[0].scale')
+    [[ "$scale" == 1.25 ]] && break
+    sleep .1
+done
+[[ "$scale" == 1.25 ]]
 stop_scene
 
-configure '{"text_size":150,"dark":false,"high_contrast":true}'
+configure '{"text_size":125,"dark":false}'
 scene display 800x600 display-compact
-expect_layout 0 'page=Display width=698 height=520 nav=176 scale=1.5 .*display_rows=4 trigger_height=39'
+expect_layout 0 'page=Display width=698 height=520 nav=176 scale=1.25 .*display_rows=4 trigger_height=33'
 backtab 6
 key 108
+expect_layout 0 'popup_height=208 visible=true focus=resolution-5'
+capture display-compact-125
+before=$(wc -l <"$app_log")
+configure '{"text_size":150,"dark":false,"high_contrast":true}'
+expect_layout "$before" 'page=Display width=698 height=520 nav=176 scale=1.5 .*display_rows=4 trigger_height=39'
 key 107
 expect_layout 0 'scroll=[1-9][0-9]* .*popup_height=249 visible=true focus=resolution-5'
 capture display-compact-150

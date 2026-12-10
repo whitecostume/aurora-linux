@@ -1,5 +1,11 @@
 # Aurora Studio UI 重制开发方案
 
+### 2026-12-11 显示与语言设置大字号与键盘
+
+- 对照设计库 `settings.html` 与 `settings-accessibility.css` 的 `.nav`、`.content`、`.lang-row`、`.resolution-menu` 和 `.scale-actions`。1120×720 设置窗口的侧栏宽 224 px，800×600 场景下宽 176 px。125%／150% 的语言行高为 53／63 px，分辨率按钮高 33／39 px，弹层高 208／249 px。显示保留四行状态和一张缩放卡。
+- `just settings-accessibility` 在 1120×720 窗口及 800×600 输出上验证即时字号、Tab／Shift+Tab、方向键、Home／End、焦点可见、滚轮、Esc 返回触发按钮、语言保存，以及分辨率和缩放生效。场景纳入 `verify-all`。`just settings-display` 与 `just accessibility` 覆盖原有入口。
+- 设计截图在 `screens/settings-accessibility/`，原生截图及并排对照在 `out/settings-accessibility/`。对照覆盖两档字号、深浅色、四种强调色、高对比和减少动效／透明度。800×600 的原生窗口为会话工作区留出空间，客户区为 698×520，缩放预设可能分两行。分辨率列表和输出名使用合成器报告的数据。原生场景使用虚拟输出，真实显示器的禁用与失败状态待硬件复核。
+
 ### 2026-12-10 锁屏大字号与键盘
 
 - 对照 `prototype.html` 的 `.lock-card`、`.lock-time`、`.lock-input`、`.lock-media`、

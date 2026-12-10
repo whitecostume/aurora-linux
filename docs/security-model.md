@@ -1,5 +1,7 @@
 # Aurora security model
 
+[简体中文概览](security-model.zh-CN.md)
+
 Aurora's third design pillar is that an application can only write its own app
 space, cannot modify the system image, cannot take the session down, and every
 privileged operation goes through a narrow, auditable interface.

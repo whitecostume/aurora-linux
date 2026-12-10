@@ -1,26 +1,44 @@
-# 发布 GitHub Wiki
+# Publish the GitHub Wiki
 
-在 Aurora 源码仓库提交文档修改，合并到 `main` 后同步 GitHub Wiki。Wiki 使用独立 Git 仓库，维护者需要该仓库的写权限。仓库设置中的 **Features → Wikis** 控制是否启用此功能。 [Aurora Wiki](https://github.com/whitecostume/aurora-linux/wiki) · [GitHub Wiki 文档](https://docs.github.com/en/communities/documenting-your-project-with-wikis/adding-or-editing-wiki-pages)
+[简体中文](#发布-github-wiki)
 
-| 源文件 | Wiki 文件 |
+After documentation changes merge into `main`, sync both languages to the separate Wiki repository. You need write access to that repository. Use **Features → Wikis** in the repository settings to enable the feature. [Aurora Wiki](https://github.com/whitecostume/aurora-linux/wiki) · [GitHub Wiki documentation](https://docs.github.com/en/communities/documenting-your-project-with-wikis/adding-or-editing-wiki-pages)
+
+## 发布 GitHub Wiki
+
+[English](#publish-the-github-wiki)
+
+文档改动合并到 `main` 后，将中英文同步到独立的 Wiki 仓库。维护者需要有 Wiki 仓库的写权限。可在仓库设置的 **Features → Wikis** 启用该功能。 [Aurora Wiki](https://github.com/whitecostume/aurora-linux/wiki) · [GitHub Wiki 文档](https://docs.github.com/en/communities/documenting-your-project-with-wikis/adding-or-editing-wiki-pages)
+
+## Sync the pages / 同步页面
+
+| Source file / 源文件 | Wiki file / Wiki 文件 |
 | --- | --- |
 | [docs/wiki/Home.md](Home.md) | `Home.md` |
-| [docs/install.md](../install.md) | `安装指南.md` |
-| [docs/developing.md](../developing.md) | `开发指南.md` |
+| [docs/install.md](../install.md) | `Installation-Guide.md` |
+| [docs/install.zh-CN.md](../install.zh-CN.md) | `安装指南.md` |
+| [docs/developing.md](../developing.md) | `Developer-Guide.md` |
+| [docs/developing.zh-CN.md](../developing.zh-CN.md) | `开发指南.md` |
 
-从 Aurora 源码仓库根目录的 Bash 执行下列步骤。若已经有 Wiki 工作副本，请先拉取最新更改，再将命令中的 `../aurora-linux-wiki` 换成该副本的路径。
+Run these commands in Bash from the Aurora source repository root. If you already have a Wiki checkout, pull its latest changes and substitute its path for `../aurora-linux-wiki`. The language links are rewritten to point to their matching Wiki pages.
+
+从 Aurora 源码仓库根目录的 Bash 执行下列步骤。若已有 Wiki 工作副本，先拉取最新更改，再将 `../aurora-linux-wiki` 换成该副本的路径。命令会将语言切换链接改为指向对应的 Wiki 页面。
 
 ```bash
 git clone https://github.com/whitecostume/aurora-linux.wiki.git ../aurora-linux-wiki
 cp docs/wiki/Home.md ../aurora-linux-wiki/Home.md
-cp docs/install.md ../aurora-linux-wiki/安装指南.md
-cp docs/developing.md ../aurora-linux-wiki/开发指南.md
-git -C ../aurora-linux-wiki add -- Home.md 安装指南.md 开发指南.md
+sed 's|(install\.zh-CN\.md)|(安装指南)|' docs/install.md > ../aurora-linux-wiki/Installation-Guide.md
+sed 's|(install\.md)|(Installation-Guide)|' docs/install.zh-CN.md > ../aurora-linux-wiki/安装指南.md
+sed 's|(developing\.zh-CN\.md)|(开发指南)|' docs/developing.md > ../aurora-linux-wiki/Developer-Guide.md
+sed 's|(developing\.md)|(Developer-Guide)|' docs/developing.zh-CN.md > ../aurora-linux-wiki/开发指南.md
+git -C ../aurora-linux-wiki add -- Home.md Installation-Guide.md 安装指南.md Developer-Guide.md 开发指南.md
 git -C ../aurora-linux-wiki diff --cached --check
 git -C ../aurora-linux-wiki diff --cached
 ```
 
-核对改动后提交、推送，再打开 Wiki 首页和两个指南，确认页面及页面内链接均可访问。
+Review the diff before committing and pushing. Then open the Wiki home page and all four guide pages to verify the links, including both directions of each language switch.
+
+核对改动后提交并推送，再打开 Wiki 首页和四篇指南，检查页面链接及双向语言切换。
 
 ```bash
 git -C ../aurora-linux-wiki commit -m "Sync Aurora documentation"

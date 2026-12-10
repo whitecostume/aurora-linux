@@ -2238,7 +2238,6 @@ impl App {
         self.window
             .set_min_size(Some(settings_min_size(tab, self.settings.text_size)));
         self.reflow = reflow::View::default();
-        self.reflow.reveal = from_keyboard;
         self.resolution = display::ResolutionMenu::default();
         if tab == Tab::Display {
             self.refresh_display_outputs();

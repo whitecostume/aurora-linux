@@ -1,5 +1,11 @@
 # Aurora progress and environment state
 
+## 显示与语言设置大字号与键盘（2026-12-11）
+
+- 「显示」「语言」随系统字号即时重排。侧栏和正文独立滚动，语言九行均可聚焦，选择后立即保存。
+- 分辨率菜单从当前模式开始，方向键、Home／End 移动，Esc 返回触发按钮。显示器缩放预设和应用按钮也可用键盘操作。
+- `just settings-accessibility` 验证键盘、滚轮、字号热更新、语言持久化、分辨率及缩放请求。设计基线在 `screens/settings-accessibility/`，原生截图在 `out/settings-accessibility/`。
+
 ## 锁屏大字号与键盘（2026-12-10）
 
 - 锁屏读取已保存的 125%／150% 字号。密码框扩大到 48／57 px，800×600

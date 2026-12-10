@@ -148,7 +148,7 @@ impl ResolutionMenu {
                 rect.y + (rect.height - px(13)) / 2,
                 (rect.width - 2 * px(OPTION_PADDING) - 10) as f32,
                 style,
-                if selected { paint.accent } else { paint.text },
+                if selected { paint.focus } else { paint.text },
             );
             if selected {
                 draw_check(

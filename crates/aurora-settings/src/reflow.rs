@@ -208,6 +208,13 @@ impl Paint<'_> {
         style: TextStyle,
         ink: [u8; 4],
     ) -> i32 {
+        // Muted labels in the enlarged layout carry information such as
+        // the mode, language code and operation outcome.
+        let ink = if ink == self.theme.text_3 {
+            self.theme.text_2
+        } else {
+            ink
+        };
         self.text.draw_styled(
             &mut col.canvas,
             value,
@@ -330,7 +337,7 @@ impl Paint<'_> {
                 );
             }
             let ink = if active {
-                self.theme.accent
+                self.theme.focus
             } else {
                 self.theme.text_2
             };
@@ -863,9 +870,10 @@ impl App {
         let nav_focus = focus.as_ref().and_then(|action| nav.bounds(action));
         let body_focus = focus.as_ref().and_then(|action| body.bounds(action));
         let reveal = std::mem::take(&mut self.reflow.reveal);
+        let nav_target = nav_focus.or_else(|| nav.bounds(&Action::Tab(self.tab)));
         self.reflow
             .nav
-            .fit(nav.extent, height, nav_focus.filter(|_| reveal));
+            .fit(nav.extent, height, nav_target.filter(|_| reveal));
         let popup_extent = popup.map_or(0, |bounds| bounds.y + bounds.height + FOCUS_MARGIN);
         let scroll_target = if let (Some(trigger), Some(popup)) = (trigger, popup) {
             Some(rect(

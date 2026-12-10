@@ -19,9 +19,13 @@ Aurora is an experimental Linux desktop distribution built on **Fedora Linux 44 
 
 ## Get started
 
-- **Try Aurora.** The installation guide covers the x86-64 Live ISO, verification, VM and hardware installation, and rollback. [Installation guide (Chinese)](docs/install.md)
-- **Build from source.** The developer guide covers Ubuntu 24.04 and WSL2, local testing, and image builds. Use `just demo-session` to try the desktop in a nested session. [Developer guide (Chinese)](docs/developing.md)
+- **Try Aurora.** The installation guide covers the x86-64 Live ISO, verification, VM and hardware installation, and rollback. [Installation guide](docs/install.md)
+- **Build from source.** The developer guide covers Ubuntu 24.04 and WSL2, local testing, and image builds. Use `just demo-session` to try the desktop in a nested session. [Developer guide](docs/developing.md)
 - **Explore the project.** Read about app isolation, desktop portals, and updates, or follow current development. [Security model](docs/security-model.md) · [Project status](docs/status.md)
+
+## Acknowledgments
+
+Thanks to whitecostume for the Aurora Studio icons and wallpapers, and to everyone who contributed code, tested Aurora, or shared feedback. [whitecostume](https://github.com/whitecostume) · [Contributors](https://github.com/whitecostume/aurora-linux/graphs/contributors)
 
 ## License
 
