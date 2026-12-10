@@ -1,6 +1,6 @@
 # 极光 Linux
 
-[English](README.md) · [下载发行版](https://github.com/whitecostume/aurora-linux/releases) · [Wiki](https://github.com/whitecostume/aurora-linux/wiki)
+[English](README.md) · [下载发行版](https://github.com/whitecostume/aurora-linux/releases) · [中文 Wiki](https://github.com/whitecostume/aurora-linux/wiki/Home-zh-CN)
 
 极光（Aurora）是一款实验性的 Linux 桌面发行版，基于 **Fedora Linux 44 bootc**。Wayland 合成器使用 Rust 和 Smithay 构建，桌面 Shell 与应用各自在独立进程中运行。
 

@@ -15,6 +15,7 @@ After documentation changes merge into `main`, sync both languages to the separa
 | Source file / 源文件 | Wiki file / Wiki 文件 |
 | --- | --- |
 | [docs/wiki/Home.md](Home.md) | `Home.md` |
+| [docs/wiki/Home.zh-CN.md](Home.zh-CN.md) | `Home-zh-CN.md` |
 | [docs/install.md](../install.md) | `Installation-Guide.md` |
 | [docs/install.zh-CN.md](../install.zh-CN.md) | `安装指南.md` |
 | [docs/developing.md](../developing.md) | `Developer-Guide.md` |
@@ -27,18 +28,19 @@ Run these commands in Bash from the Aurora source repository root. If you alread
 ```bash
 git clone https://github.com/whitecostume/aurora-linux.wiki.git ../aurora-linux-wiki
 cp docs/wiki/Home.md ../aurora-linux-wiki/Home.md
+cp docs/wiki/Home.zh-CN.md ../aurora-linux-wiki/Home-zh-CN.md
 sed 's|(install\.zh-CN\.md)|(安装指南)|' docs/install.md > ../aurora-linux-wiki/Installation-Guide.md
 sed 's|(install\.md)|(Installation-Guide)|' docs/install.zh-CN.md > ../aurora-linux-wiki/安装指南.md
 sed 's|(developing\.zh-CN\.md)|(开发指南)|' docs/developing.md > ../aurora-linux-wiki/Developer-Guide.md
 sed 's|(developing\.md)|(Developer-Guide)|' docs/developing.zh-CN.md > ../aurora-linux-wiki/开发指南.md
-git -C ../aurora-linux-wiki add -- Home.md Installation-Guide.md 安装指南.md Developer-Guide.md 开发指南.md
+git -C ../aurora-linux-wiki add -- Home.md Home-zh-CN.md Installation-Guide.md 安装指南.md Developer-Guide.md 开发指南.md
 git -C ../aurora-linux-wiki diff --cached --check
 git -C ../aurora-linux-wiki diff --cached
 ```
 
-Review the diff before committing and pushing. Then open the Wiki home page and all four guide pages to verify the links, including both directions of each language switch.
+Review the diff before committing and pushing. Then open both Wiki home pages and all four guide pages to verify the links, including both directions of each language switch.
 
-核对改动后提交并推送，再打开 Wiki 首页和四篇指南，检查页面链接及双向语言切换。
+核对改动后提交并推送，再打开两种语言的 Wiki 首页和四篇指南，检查页面链接及双向语言切换。
 
 ```bash
 git -C ../aurora-linux-wiki commit -m "Sync Aurora documentation"
