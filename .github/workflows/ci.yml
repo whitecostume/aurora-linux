@@ -1,8 +1,8 @@
 name: CI
 
 # Format, lint, unit tests, and the headless scenes that need no GPU. The
-# graphical recipes (golden comparisons, portals, DRM) stay out of CI: they
-# depend on the local Mesa version, a session bus or real hardware.
+# golden comparisons, portal frontend tests and DRM recipes stay out of CI:
+# they depend on the local Mesa version, desktop services or real hardware.
 on:
   push:
     branches: [main]
@@ -67,6 +67,7 @@ jobs:
             libpipewire-0.3-dev libspa-0.2-dev \
             libfontconfig1-dev libfreetype-dev libharfbuzz-dev libxml2-dev \
             libx11-dev libxcb1-dev libxrandr-dev libxi-dev libxcursor-dev \
+            dbus-daemon libglib2.0-bin \
             libdbus-1-dev libpolkit-gobject-1-dev libglib2.0-dev libsqlite3-dev libflatpak-dev \
             libpam0g-dev \
             xwayland x11-apps python3-dbus python3-gi python3-fonttools \
@@ -176,14 +177,15 @@ jobs:
         run: bash scripts/test-quick-settings.sh
 
       # The ribbon's calendar flyout: the month grid, the event dots, and the
-      # selected day's events read from the shared settings file.
+      # selected day's events read from the shared settings file. The calendar
+      # and clipboard keyboard scenes use the portal on a private session bus.
       - name: Calendar flyout
-        run: bash scripts/test-calendar.sh
+        run: dbus-run-session -- bash scripts/test-calendar.sh
 
       # The clipboard popover: rows, content kinds, and the empty state. The
       # store's limits and 0600 mode are unit tested in `aurora-clipboard`.
       - name: Clipboard history
-        run: bash scripts/test-clipboard.sh
+        run: dbus-run-session -- bash scripts/test-clipboard.sh
 
       # The overview's four workspace columns and a real pointer drag of a
       # thumbnail into another column.
