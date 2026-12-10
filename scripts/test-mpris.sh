@@ -274,7 +274,10 @@ grep -q 'media card: player=org.mpris.MediaPlayer2.noart status=Playing' \
 if grep -q "media art loaded" "$TMP/shell-noart.log"; then
     fail "the no-cover scene decoded an image"
 fi
-noart_pixel="$(pixel "$NOART" 1081 358)"
+# The 54 px `.media-card` starts at y=315 in the 1440×900 quick-settings
+# baseline. Sample the album and click the transport row at its centre.
+media_center_y=342
+noart_pixel="$(pixel "$NOART" 1081 "$media_center_y")"
 IFS=, read -r nr ng nb <<<"$noart_pixel"
 (( ng > 50 && nb > 100 )) ||
     fail "the album placeholder is not the designed gradient ($noart_pixel)"
@@ -305,12 +308,12 @@ fi
 grep -q "media art loaded: file://$ART" "$TMP/shell-quick.log" ||
     fail "the quick card did not decode the file:// cover"
 
-art_pixel="$(pixel "$QUICK" 1081 358)"
+art_pixel="$(pixel "$QUICK" 1081 "$media_center_y")"
 IFS=, read -r ar ag ab <<<"$art_pixel"
 (( ar > 200 && ag < 70 && ab > 120 )) ||
     fail "the album tile is not the decoded magenta cover ($art_pixel)"
 
-card_diff="$(crop_diff "$EMPTY" "$QUICK" "370x52+1054+331")"
+card_diff="$(crop_diff "$EMPTY" "$QUICK" "369x52+1055+315")"
 [[ -n "$card_diff" ]] && (( card_diff > 500 )) ||
     fail "the quick media card did not change once a player appeared (diff=$card_diff)"
 
@@ -322,7 +325,7 @@ lock_diff="$(crop_diff "$LOCK_EMPTY" "$LOCK" "280x54+26+822")"
 [[ -n "$lock_diff" ]] && (( lock_diff > 500 )) ||
     fail "the lock media card did not change once a player appeared (diff=$lock_diff)"
 
-run_shell_scene play "$PLAY" "1378,358"
+run_shell_scene play "$PLAY" "1378,$media_center_y"
 grep -q "control play-pause status=Paused title=Glass Horizon" "$TMP/mock.log" ||
     fail "the quick card's play button did not reach the player"
 grep -q 'status=Paused title="Glass Horizon"' "$TMP/shell-play.log" ||
@@ -334,7 +337,7 @@ grep -q "control play-pause status=Playing title=Glass Horizon" "$TMP/mock.log" 
     fail "the lock card's play button did not reach the player"
 
 # 4) Next advances the track, and the card follows on the next poll.
-run_shell_scene next "$NEXT" "1403,358"
+run_shell_scene next "$NEXT" "1403,$media_center_y"
 grep -q "control next status=Playing title=Night Drive" "$TMP/mock.log" ||
     fail "the quick card's next button did not reach the player"
 grep -q 'status=Playing title="Night Drive"' "$TMP/shell-next.log" ||

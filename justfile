@@ -479,6 +479,10 @@ launcher-global:
 launcher-accessibility:
     bash ./scripts/test-launcher-accessibility.sh
 
+# Real keyboard, large type and clipped body in the smart centre.
+quick-accessibility:
+    bash ./scripts/test-quick-accessibility.sh
+
 # AI service protocol: socket, approval nonce, audit chain.
 ai-protocol:
     ./scripts/test-ai-protocol.sh

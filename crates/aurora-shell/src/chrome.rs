@@ -1094,13 +1094,8 @@ pub const DRAWER_W: i32 = 402;
 /// Padding inside the drawer.
 const DRAWER_PAD: i32 = 16;
 
-/// The drawer's inner padding, exposed because the shell draws the tab track
-/// and the panel edge to the same inset.
-pub fn drawer_padding() -> i32 {
-    DRAWER_PAD
-}
 /// The three tabs.
-pub const DRAWER_TAB_H: i32 = 26;
+const DRAWER_TAB_H: i32 = 26;
 /// A notification row and an AI history row are not the same height: the
 /// design gives notifications 52 px (two lines of text) and history 42.
 pub const DRAWER_NOTIF_H: i32 = 52;
@@ -1108,6 +1103,17 @@ pub const DRAWER_HISTORY_H: i32 = 42;
 /// Quick-setting tiles: 3 columns x 2 rows, 66 px tall like `.q-tile`.
 pub const DRAWER_TILE_COLUMNS: i32 = 3;
 pub const DRAWER_TILE_H: i32 = 66;
+const QUICK_FOOT_H: i32 = 30; // `prototype.html .quick-footer .btn`
+const QUICK_FOOT_PAD: i32 = 10; // `.dr-foot`
+const QUICK_BOTTOM_PAD: i32 = 14; // `.drawer`
+const QUICK_MEDIA_GAP: i32 = 8; // `.media-card` / `.media-empty`
+const QUICK_SECTION_TOP: i32 = 15; // `.dr-sec`
+pub const QUICK_SECTION_LINE: i32 = 13;
+const QUICK_SECTION_BOTTOM: i32 = 5;
+
+pub fn drawer_px(px: i32, scale: f32) -> i32 {
+    (px as f32 * scale).round() as i32
+}
 
 /// Which pane the drawer is showing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1136,6 +1142,7 @@ pub struct DrawerLayout {
     pub title: Region,
     pub subtitle: Region,
     pub close: Region,
+    pub track: Region,
     pub tabs: Vec<Region>,
     /// Where the active pane starts, and how much room it has.
     pub pane: Region,
@@ -1146,29 +1153,59 @@ pub struct DrawerLayout {
 /// `width` is the drawer surface width (402 at the design size) and `height`
 /// the output height. The surface is anchored to the top-right and full
 /// height, so the height is what the pane gets to fill.
-pub fn drawer_layout(width: i32, height: i32) -> DrawerLayout {
-    let left = DRAWER_PAD;
-    let orb = Region::new(left, DRAWER_PAD, 28, 28);
-    let title = Region::new(left + 37, DRAWER_PAD + 2, 200, 14);
-    let subtitle = Region::new(left + 37, DRAWER_PAD + 17, 260, 11);
-    let close = Region::new(width - DRAWER_PAD - 24, DRAWER_PAD + 2, 24, 24);
+pub fn drawer_layout(width: i32, height: i32, scale: f32) -> DrawerLayout {
+    let left = DRAWER_PAD + i32::from(scale > 1.0);
+    // `.dr-head` keeps the orb fixed while its two text lines and close target grow.
+    let head_h = if scale > 1.0 {
+        drawer_px(32, scale)
+    } else {
+        28
+    };
+    let close_side = drawer_px(24, scale);
+    let close_x = width - DRAWER_PAD - close_side;
+    let text_x = left + 37;
+    let text_w = (close_x - text_x - 9).max(1);
+    let title_h = drawer_px(16, scale);
+    let subtitle_h = drawer_px(11, scale);
+    let title_y = DRAWER_PAD
+        + if scale > 1.0 {
+            (head_h - title_h - subtitle_h - 1) / 2
+        } else {
+            2
+        };
+    let subtitle_y = if scale > 1.0 {
+        title_y + title_h + 1
+    } else {
+        DRAWER_PAD + 17
+    };
+    let orb = Region::new(left, DRAWER_PAD + (head_h - 28) / 2, 28, 28);
+    let title = Region::new(text_x, title_y, text_w, title_h);
+    let subtitle = Region::new(text_x, subtitle_y, text_w, subtitle_h);
+    let close = Region::new(
+        close_x,
+        DRAWER_PAD + (head_h - close_side) / 2,
+        close_side,
+        close_side,
+    );
 
-    // Tabs sit under the 28 px orb with the design's 11 px gap.
-    let tabs_top = DRAWER_PAD + 28 + 11;
-    let tab_w = (width - 2 * DRAWER_PAD - 4) / 3;
+    // `.dr-tabs` follows the header with its 11 px gap.
+    let tabs_top = DRAWER_PAD + head_h + 11;
+    let tab_h = drawer_px(DRAWER_TAB_H, scale);
+    let track = Region::new(left, tabs_top, width - left - DRAWER_PAD, tab_h + 4);
+    let tab_w = (track.width as i32 - 4 - 2 * i32::from(scale > 1.0)) / 3;
     let mut tabs = Vec::with_capacity(3);
     for index in 0..3 {
         tabs.push(Region::new(
             left + 2 + index * (tab_w + 1),
             tabs_top + 2,
             tab_w,
-            DRAWER_TAB_H,
+            tab_h,
         ));
     }
 
-    let pane_top = tabs_top + DRAWER_TAB_H + 4 + 12;
+    let pane_top = tabs_top + tab_h + 4 + 12;
     let pane = Region::new(
-        left,
+        DRAWER_PAD,
         pane_top,
         width - 2 * DRAWER_PAD,
         (height - pane_top - DRAWER_PAD).max(0),
@@ -1179,25 +1216,78 @@ pub fn drawer_layout(width: i32, height: i32) -> DrawerLayout {
         title,
         subtitle,
         close,
+        track,
         tabs,
         pane,
     }
 }
 
-/// `prototype.html .drawer` counts the 1 px left border, and `.dr-head`
-/// occupies 32 px including its text. The quick pane starts at (17, 101).
-pub fn quick_drawer_pane(pane: Region) -> Region {
-    Region::from_floats(
-        pane.x + 1.0,
-        pane.y + 4.0,
-        pane.width - 1.0,
-        (pane.height - 4.0).max(0.0),
-    )
+pub struct QuickLayout {
+    pub body: Region,
+    pub viewport: Region,
+    pub footer: Region,
+    pub media: Region,
+    pub tracks: [Region; 2],
+    pub connections_heading: i32,
+    pub connections: [Region; 2],
+    pub scroll: i32,
+    pub max_scroll: i32,
+}
+
+pub fn quick_layout(
+    pane: Region,
+    height: i32,
+    scale: f32,
+    has_player: bool,
+    scroll: i32,
+) -> QuickLayout {
+    // `.drawer` counts its left border. At 100% the quick pane also accounts
+    // for the unscaled header's four extra pixels in the browser.
+    let x = pane.x as i32 + 1;
+    let top = pane.y as i32 + if scale > 1.0 { 0 } else { 4 };
+    let width = pane.width as i32 - 1;
+    let footer_h = drawer_px(QUICK_FOOT_H, scale);
+    let footer = Region::new(x, height - QUICK_BOTTOM_PAD - footer_h, width, footer_h);
+    let viewport = Region::new(
+        x,
+        top,
+        width,
+        (footer.y as i32 - QUICK_FOOT_PAD - top).max(0),
+    );
+    let media_h = drawer_px(if has_player { MEDIA_H } else { MEDIA_EMPTY_H }, scale);
+    let row_h = drawer_px(DRAWER_HISTORY_H, scale);
+    let heading_h = drawer_px(QUICK_SECTION_LINE, scale);
+    let media_top =
+        slider_block_top(viewport, scale) + 2 * drawer_px(SLIDER_ROW_H, scale) + QUICK_MEDIA_GAP;
+    let heading_top = media_top + media_h + QUICK_SECTION_TOP;
+    let connections_top = heading_top + heading_h + QUICK_SECTION_BOTTOM;
+    let max_scroll = (connections_top + 2 * row_h - top - viewport.height as i32).max(0);
+    let scroll = scroll.clamp(0, max_scroll);
+    let body = Region::new(x, top - scroll, width, viewport.height as i32);
+    QuickLayout {
+        body,
+        viewport,
+        footer,
+        media: Region::new(x, media_top - scroll, width, media_h),
+        tracks: [slider_track(body, 0, scale), slider_track(body, 1, scale)],
+        connections_heading: heading_top - scroll,
+        connections: [0, 1].map(|index| {
+            Region::new(
+                x + 2,
+                connections_top - scroll + index * row_h,
+                width - 4,
+                row_h,
+            )
+        }),
+        scroll,
+        max_scroll,
+    }
 }
 
 /// The quick-settings tile grid: 3 columns, two rows, 6 px gaps.
-pub fn drawer_tiles(pane: Region, count: usize) -> Vec<Region> {
+pub fn drawer_tiles(pane: Region, count: usize, scale: f32) -> Vec<Region> {
     let gap = 6;
+    let tile_h = drawer_px(DRAWER_TILE_H, scale);
     let width = (pane.width as i32 - gap * (DRAWER_TILE_COLUMNS - 1)) / DRAWER_TILE_COLUMNS;
     (0..count)
         .map(|index| {
@@ -1205,9 +1295,9 @@ pub fn drawer_tiles(pane: Region, count: usize) -> Vec<Region> {
             let row = index as i32 / DRAWER_TILE_COLUMNS;
             Region::new(
                 pane.x as i32 + column * (width + gap),
-                pane.y as i32 + row * (DRAWER_TILE_H + gap),
+                pane.y as i32 + row * (tile_h + gap),
                 width,
-                DRAWER_TILE_H,
+                tile_h,
             )
         })
         .collect()
@@ -1514,8 +1604,8 @@ const SLIDER_RIGHT_PAD: i32 = 3;
 /// The sliders are not at the top of the pane — the six tiles are — so the row
 /// geometry has to be anchored to the block. Painting and hit-testing both go
 /// through [`slider_track`], which is what keeps them in agreement.
-pub fn slider_block_top(pane: Region) -> i32 {
-    pane.y as i32 + 2 * DRAWER_TILE_H + 6
+pub fn slider_block_top(pane: Region, scale: f32) -> i32 {
+    pane.y as i32 + 2 * drawer_px(DRAWER_TILE_H, scale) + 6
 }
 
 /// The draggable part of a slider row: the `y` is the track's, not the row's.
@@ -1523,13 +1613,14 @@ pub fn slider_block_top(pane: Region) -> i32 {
 /// The design's `.slider input[type=range]` is `flex:1;height:4px`; a 12 px
 /// thumb is painted on top and may overflow the track, which is why the hit
 /// test widens this rect rather than using it verbatim.
-pub fn slider_track(pane: Region, row: usize) -> Region {
-    let row_top = slider_block_top(pane) + row as i32 * SLIDER_ROW_H;
+pub fn slider_track(pane: Region, row: usize, scale: f32) -> Region {
+    let row_h = drawer_px(SLIDER_ROW_H, scale);
+    let value_w = drawer_px(SLIDER_VALUE_W, scale);
+    let row_top = slider_block_top(pane, scale) + row as i32 * row_h;
     Region::new(
         pane.x as i32 + SLIDER_ICON_W,
-        row_top + (SLIDER_ROW_H - SLIDER_TRACK_H) / 2,
-        (pane.width as i32 - SLIDER_ICON_W - SLIDER_VALUE_GAP - SLIDER_VALUE_W - SLIDER_RIGHT_PAD)
-            .max(1),
+        row_top + (row_h - SLIDER_TRACK_H) / 2,
+        (pane.width as i32 - SLIDER_ICON_W - SLIDER_VALUE_GAP - value_w - SLIDER_RIGHT_PAD).max(1),
         SLIDER_TRACK_H,
     )
 }
@@ -1614,26 +1705,23 @@ pub fn media_album(media: Region) -> Region {
 /// `.mctrl` is `margin-left:auto; gap:1px`, so the strip is flush with the
 /// card's `border + padding` right inset rather than positioned from the album
 /// tile.
-pub fn media_controls(media: Region) -> [Region; 3] {
+pub fn media_controls(media: Region, scale: f32) -> [Region; 3] {
+    let side = f64::from(drawer_px(MEDIA_BUTTON, scale));
+    let play_side = f64::from(drawer_px(MEDIA_PLAY, scale));
     let right = media.x + media.width - f64::from(MEDIA_BORDER + MEDIA_PAD);
     let next = Region::from_floats(
-        right - f64::from(MEDIA_BUTTON),
-        media.y + (media.height - f64::from(MEDIA_BUTTON)) * 0.5,
-        f64::from(MEDIA_BUTTON),
-        f64::from(MEDIA_BUTTON),
+        right - side,
+        media.y + (media.height - side) * 0.5,
+        side,
+        side,
     );
     let play = Region::from_floats(
-        next.x - 1.0 - f64::from(MEDIA_PLAY),
-        media.y + (media.height - f64::from(MEDIA_PLAY)) * 0.5,
-        f64::from(MEDIA_PLAY),
-        f64::from(MEDIA_PLAY),
+        next.x - 1.0 - play_side,
+        media.y + (media.height - play_side) * 0.5,
+        play_side,
+        play_side,
     );
-    let previous = Region::from_floats(
-        play.x - 1.0 - f64::from(MEDIA_BUTTON),
-        next.y,
-        f64::from(MEDIA_BUTTON),
-        f64::from(MEDIA_BUTTON),
-    );
+    let previous = Region::from_floats(play.x - 1.0 - side, next.y, side, side);
     [previous, play, next]
 }
 
@@ -1685,7 +1773,7 @@ mod media_tests {
     #[test]
     fn the_transport_strip_ends_at_the_card_padding() {
         let media = Region::new(16, 331, 370, MEDIA_H);
-        let [previous, play, next] = media_controls(media);
+        let [previous, play, next] = media_controls(media, 1.0);
         // 23 + 1 + 25 + 1 + 23 = 73 px wide, ending at border + padding.
         assert_eq!(next.x + next.width, media.x + media.width - 10.0);
         assert_eq!(play.x + play.width + 1.0, next.x);
@@ -1708,8 +1796,8 @@ mod slider_tests {
 
     #[test]
     fn the_two_sliders_are_one_row_apart() {
-        let first = slider_track(pane(), 0);
-        let second = slider_track(pane(), 1);
+        let first = slider_track(pane(), 0, 1.0);
+        let second = slider_track(pane(), 1, 1.0);
         assert_eq!(second.y - first.y, SLIDER_ROW_H as f64);
         assert_eq!(first.x, second.x);
         assert_eq!(first.width, second.width);
@@ -1717,7 +1805,7 @@ mod slider_tests {
 
     #[test]
     fn the_track_leaves_an_icon_and_a_readout() {
-        let track = slider_track(pane(), 0);
+        let track = slider_track(pane(), 0, 1.0);
         // The design's `.slider` is padding 3 + 13 px icon + 8 px gap.
         assert_eq!(track.x, pane().x + SLIDER_ICON_W as f64);
         assert_eq!(SLIDER_ICON_W, 24, "3 + 13 + 8");
@@ -1730,7 +1818,7 @@ mod slider_tests {
                 - SLIDER_RIGHT_PAD as f64
         );
         // The track is centred in its row.
-        let row_centre = slider_block_top(pane()) as f64 + SLIDER_ROW_H as f64 / 2.0;
+        let row_centre = slider_block_top(pane(), 1.0) as f64 + SLIDER_ROW_H as f64 / 2.0;
         assert!((track.y + track.height / 2.0 - row_centre).abs() < 0.001);
     }
 
@@ -1738,21 +1826,21 @@ mod slider_tests {
     fn the_sliders_start_below_the_tiles_not_at_the_pane_top() {
         // The pane's first content is the six quick-setting tiles; a slider
         // anchored to the pane's own top would be painted over them.
-        let top = slider_block_top(pane());
+        let top = slider_block_top(pane(), 1.0);
         let tiles_bottom = pane().y as i32 + 2 * DRAWER_TILE_H + 6;
         assert!(
             top >= tiles_bottom,
             "the slider block ({top}) overlaps the tiles, which end at {tiles_bottom}"
         );
-        assert_eq!(slider_track(pane(), 0).y as i32, top + 15);
-        let quick = quick_drawer_pane(drawer_layout(DRAWER_W, 900).pane);
-        assert_eq!(slider_track(quick, 0).y, 254.0);
-        assert_eq!(slider_track(quick, 1).y, 288.0);
+        assert_eq!(slider_track(pane(), 0, 1.0).y as i32, top + 15);
+        let quick = quick_layout(drawer_layout(DRAWER_W, 900, 1.0).pane, 900, 1.0, true, 0).body;
+        assert_eq!(slider_track(quick, 0, 1.0).y, 254.0);
+        assert_eq!(slider_track(quick, 1, 1.0).y, 288.0);
     }
 
     #[test]
     fn the_hit_target_is_taller_than_the_four_pixel_track() {
-        let track = slider_track(pane(), 0);
+        let track = slider_track(pane(), 0, 1.0);
         let hit = slider_hit(track);
         assert!(
             hit.height >= f64::from(SLIDER_THUMB),
@@ -1770,7 +1858,7 @@ mod slider_tests {
 
     #[test]
     fn the_percentage_maps_the_track_ends_to_zero_and_one_hundred() {
-        let track = slider_track(pane(), 0);
+        let track = slider_track(pane(), 0, 1.0);
         assert_eq!(slider_percent(track, track.x), 0);
         assert_eq!(slider_percent(track, track.x + track.width), 100);
         assert_eq!(slider_percent(track, track.x + track.width / 2.0), 50);
@@ -1785,7 +1873,7 @@ mod slider_tests {
         // The round trip that matters: reading the thumb's position and
         // dragging to that exact x must not shift the level by a point. A
         // half-pixel error here is visible as jitter on every press.
-        let track = slider_track(pane(), 0);
+        let track = slider_track(pane(), 0, 1.0);
         for percent in [0, 1, 17, 50, 65, 99, 100] {
             let x = slider_thumb_x(track, percent);
             assert_eq!(
@@ -1863,7 +1951,7 @@ mod drawer_tests {
 
     #[test]
     fn the_drawer_is_402_wide_with_a_28_px_orb_and_a_close_button() {
-        let layout = drawer_layout(DRAWER_W, 900);
+        let layout = drawer_layout(DRAWER_W, 900, 1.0);
         assert_eq!(DRAWER_W, 402);
         assert_eq!(layout.orb.width, 28.0);
         assert_eq!(layout.orb.height, 28.0);
@@ -1877,7 +1965,7 @@ mod drawer_tests {
 
     #[test]
     fn three_equal_tabs_fill_the_width_under_the_header() {
-        let layout = drawer_layout(DRAWER_W, 900);
+        let layout = drawer_layout(DRAWER_W, 900, 1.0);
         assert_eq!(layout.tabs.len(), 3);
         for tab in &layout.tabs {
             assert_eq!(tab.height, DRAWER_TAB_H as f64);
@@ -1897,7 +1985,7 @@ mod drawer_tests {
 
     #[test]
     fn the_pane_fills_the_rest_of_the_output() {
-        let layout = drawer_layout(DRAWER_W, 900);
+        let layout = drawer_layout(DRAWER_W, 900, 1.0);
         // The pane starts below the tab strip and ends at the bottom padding.
         assert!(layout.pane.y > layout.tabs[0].y + DRAWER_TAB_H as f64);
         assert_eq!(layout.pane.y as i32 + layout.pane.height as i32, 900 - 16);
@@ -1908,14 +1996,14 @@ mod drawer_tests {
     fn a_short_output_never_produces_a_negative_pane() {
         // A 320 px tall output is below anything the design targets, but the
         // drawer is full height, so the subtraction must not go negative.
-        let layout = drawer_layout(DRAWER_W, 320);
+        let layout = drawer_layout(DRAWER_W, 320, 1.0);
         assert!(layout.pane.height >= 0.0);
     }
 
     #[test]
     fn quick_setting_tiles_form_three_columns_and_two_rows() {
-        let layout = drawer_layout(DRAWER_W, 900);
-        let tiles = drawer_tiles(quick_drawer_pane(layout.pane), 6);
+        let layout = drawer_layout(DRAWER_W, 900, 1.0);
+        let tiles = drawer_tiles(quick_layout(layout.pane, 900, 1.0, true, 0).body, 6, 1.0);
         assert_eq!(tiles.len(), 6);
         assert_eq!(
             (tiles[0].x, tiles[0].y, tiles[0].width),
@@ -1935,7 +2023,7 @@ mod drawer_tests {
 
     #[test]
     fn the_progress_card_is_the_pane_width_and_134_tall() {
-        let layout = drawer_layout(DRAWER_W, 900);
+        let layout = drawer_layout(DRAWER_W, 900, 1.0);
         let progress = ai_progress_layout(layout.pane, 260);
         // The delivered `ai-progress-dark.png` is 402x134: 370 px of card plus
         // the drawer's 16 px padding on each side.
@@ -1953,7 +2041,7 @@ mod drawer_tests {
 
     #[test]
     fn the_progress_buttons_are_equal_and_inside_the_card() {
-        let layout = drawer_layout(DRAWER_W, 900);
+        let layout = drawer_layout(DRAWER_W, 900, 1.0);
         let progress = ai_progress_layout(layout.pane, 260);
         assert_eq!(progress.cancel.width as i32, 181);
         assert_eq!(progress.background.width as i32, 181);
@@ -1978,7 +2066,7 @@ mod drawer_tests {
 
     #[test]
     fn the_progress_lines_sit_between_the_bar_and_the_buttons() {
-        let layout = drawer_layout(DRAWER_W, 900);
+        let layout = drawer_layout(DRAWER_W, 900, 1.0);
         let progress = ai_progress_layout(layout.pane, 260);
         assert_eq!(progress.completed_icon.y, 322.0);
         assert_eq!(progress.current_icon.y, 336.0);

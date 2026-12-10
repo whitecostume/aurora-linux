@@ -1,5 +1,23 @@
 # Aurora Studio UI 重制开发方案
 
+### 2026-12-10 快捷设置大字号与键盘
+
+- 对照设计仓库 `prototype.html` 的 `.drawer`、`.quick-scroll`、`.q-tile`、
+  `.slider`、`.media-card`、`.quick-connection`、`.quick-footer` 和
+  `screens/quick-accessibility/`。1440×900 和 800×600 保持 402 px 右侧全高抽屉，
+  6 个磁贴保持三列两行。125%／150% 时原生磁贴高 83／99 px、滑块行高 43／51 px、
+  播放卡高 68／81 px、连接行高 53／63 px。页脚和标签固定，中部纵向滚动。
+- `just quick-accessibility` 使用 RemoteDesktop 输入验收实时字号重排、正反向 Tab、
+  方向键、标签切换、设备不可用时跳过、亮度和音量调整、媒体播放切换、
+  窄屏焦点与滚轮滚动，以及 Esc 关闭后恢复到原应用。高对比截图检查滑块、
+  播放键和连接行的轮廓像素。场景修复了 Super+A 的 XKB 键码偏移。
+- 原生与设计在 `out/quick-accessibility/comparison/` 逐图对照，左侧为设计。
+  截图覆盖深浅、四种强调色、高对比、减少动效和减少透明度。原生的连接、
+  可用开关和未读数来自运行状态，图标走 PNG 主题，焦点和主色使用系统主题。
+  125% 的半像素尺寸取整。原生通知标签仍将未读数显示在标签文字后，徽标和
+  通知内容布局随通知面板验收。AI 和通知现已共用页眉键盘导航。场景使用模拟背光、
+  PipeWire 和 MPRIS，硬件效果待实机复核。
+
 ### 2026-12-10 启动器与统一搜索大字号及键盘
 
 - 对照设计仓库 `prototype.html` 的 `.launch-inner`、`.launch-search`、

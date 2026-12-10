@@ -1631,12 +1631,28 @@ struct SmartCentre {
     chrome_regions: Vec<(Region, DrawerAction)>,
     /// Click targets inside the active pane.
     pane_regions: Vec<(Region, DrawerAction)>,
+    focus: Option<DrawerAction>,
+    quick: QuickDrawer,
     acrylic: Option<OrgAuroraAcrylicV1>,
     /// 0 -> hidden, 1 -> open. The drawer slides in 26 px while it fades.
     appear: Spring,
     closing: bool,
     /// The compositor has sent its size; see `Veil::configured`.
     configured: bool,
+}
+
+#[derive(Default)]
+struct QuickDrawer {
+    data: Option<QuickDrawerContent>,
+    scroll: i32,
+}
+
+struct QuickDrawerContent {
+    viewport: Region,
+    max_scroll: i32,
+    tracks: [Region; 2],
+    /// Keep off-screen targets in tab order. Pointer hits also check the viewport.
+    controls: Vec<(Region, DrawerAction)>,
 }
 
 /// The shell's AI tab state and the socket client behind it.
@@ -1795,6 +1811,8 @@ enum DrawerAction {
     Miracast,
     /// Open the full Settings window.
     OpenSettings,
+    /// The two quick-settings links to Settings occupy distinct focus stops.
+    QuickConnection(usize),
     /// Lock the session.
     Lock,
     /// Clear the notification history.
@@ -7551,6 +7569,26 @@ impl PointerHandler for Shell {
                 }
                 continue;
             }
+            if on_drawer_surface
+                && let PointerEventKind::Axis { vertical, .. } = &event.kind
+                && let Some(drawer) = self.drawer.as_mut()
+                && !drawer.closing
+                && let Some(content) = &drawer.quick.data
+                && content.viewport.contains(x, y)
+            {
+                let delta = if vertical.discrete == 0 {
+                    vertical.absolute.round() as i32
+                } else {
+                    vertical.discrete * 36
+                };
+                let scroll = (drawer.quick.scroll + delta).clamp(0, content.max_scroll);
+                if scroll != drawer.quick.scroll {
+                    drawer.focus = None;
+                    drawer.quick.scroll = scroll;
+                    let _ = self.draw_drawer();
+                }
+                continue;
+            }
 
             // The fullscreen capsule is summoned by the compositor, which is
             // the only process that sees the pointer while the capsule is
@@ -7712,36 +7750,39 @@ impl PointerHandler for Shell {
                 if button != 0x110 {
                     continue;
                 }
-                let action = self.drawer.as_ref().and_then(|drawer| {
-                    drawer
-                        .chrome_regions
+                let Some(drawer) = self.drawer.as_mut().filter(|drawer| !drawer.closing) else {
+                    continue;
+                };
+                let action = drawer
+                    .chrome_regions
+                    .iter()
+                    .chain(drawer.pane_regions.iter())
+                    .find(|(region, _)| region.contains(x, y))
+                    .map(|(_, action)| *action);
+                let content = drawer
+                    .quick
+                    .data
+                    .as_ref()
+                    .filter(|data| data.viewport.contains(x, y));
+                let action = action.or_else(|| {
+                    content?
+                        .controls
                         .iter()
-                        .chain(drawer.pane_regions.iter())
-                        .find(|(region, _)| region.contains(x, y))
-                        .map(|(_, action)| *action)
+                        .find_map(|(region, action)| region.contains(x, y).then_some(*action))
                 });
-                if let Some(action) = action {
-                    // A slider press also carries where on the track the
-                    // pointer landed, which `DrawerAction` deliberately does
-                    // not: only this handler has the position.
-                    if let DrawerAction::Slider(kind) = action {
-                        let track = self.drawer.as_ref().map(|drawer| {
-                            let layout = chrome::drawer_layout(
-                                drawer.width.max(1) as i32,
-                                drawer.height.max(1) as i32,
-                            );
-                            let row = match kind {
-                                SliderKind::Brightness => 0,
-                                SliderKind::Volume => 1,
-                            };
-                            chrome::slider_track(chrome::quick_drawer_pane(layout.pane), row)
-                        });
-                        if let Some(track) = track {
+                let had_focus = drawer.focus.take().is_some();
+                if let Some(DrawerAction::Slider(kind)) = action {
+                    if let Some(content) = content {
+                        let track = content.tracks[usize::from(kind == SliderKind::Volume)];
+                        if chrome::slider_hit(track).contains(x, y) {
                             self.begin_slider(kind, track, x);
                         }
-                    } else {
-                        self.activate_drawer(action, qh);
                     }
+                } else if let Some(action) = action {
+                    self.activate_drawer(action, qh);
+                }
+                if had_focus {
+                    let _ = self.draw_drawer();
                 }
                 continue;
             }
@@ -9444,6 +9485,10 @@ impl Shell {
         if let Some(drawer) = self.drawer.as_mut() {
             // Already open: switch tabs rather than rebuilding the surface,
             // so the slide-in does not replay.
+            if drawer.tab != tab || drawer.closing {
+                drawer.quick = QuickDrawer::default();
+                drawer.focus = None;
+            }
             drawer.tab = tab;
             drawer.closing = false;
             drawer.appear.set_target(1.0);
@@ -9538,6 +9583,8 @@ impl Shell {
             tab,
             chrome_regions: Vec::new(),
             pane_regions: Vec::new(),
+            focus: None,
+            quick: QuickDrawer::default(),
             acrylic,
             appear,
             closing: false,
@@ -9667,7 +9714,7 @@ impl Shell {
         // A press is also the first position: clicking the middle of the track
         // has to jump the level there, not wait for a motion event that may
         // never come.
-        self.commit_slider(percent);
+        self.commit_slider(kind, percent);
     }
 
     /// Move the active drag to `x` and commit when the whole percent changes.
@@ -9675,6 +9722,7 @@ impl Shell {
         let Some(drag) = self.slider_drag.as_ref() else {
             return;
         };
+        let kind = drag.kind;
         let percent = chrome::slider_percent(drag.track, x);
         if percent == drag.last {
             return;
@@ -9682,7 +9730,7 @@ impl Shell {
         if let Some(drag) = self.slider_drag.as_mut() {
             drag.last = percent;
         }
-        self.commit_slider(percent);
+        self.commit_slider(kind, percent);
     }
 
     /// Send a level to the device and record it so the next paint agrees.
@@ -9691,10 +9739,7 @@ impl Shell {
     /// back to the device's real level *is* the feedback, and a desktop that
     /// put an error toast on every pixel of a drag over a missing sink would be
     /// worse than one that quietly does nothing.
-    fn commit_slider(&mut self, percent: u8) {
-        let Some(kind) = self.slider_drag.as_ref().map(|drag| drag.kind) else {
-            return;
-        };
+    fn commit_slider(&mut self, kind: SliderKind, percent: u8) {
         match kind {
             SliderKind::Volume => {
                 let audio = aurora_audio::Audio::new();
@@ -10326,7 +10371,15 @@ impl Shell {
         // shifting the whole canvas right by the remaining distance.
         let slide = ((1.0 - appear) * 26.0).round() as i32;
         let mut canvas = Canvas::new_transparent(width, height);
-        let layout = chrome::drawer_layout(width, height);
+        let quick = tab == chrome::DrawerTab::Quick;
+        let scale = if quick {
+            self.settings.text_size.factor()
+        } else {
+            1.0
+        };
+        let focus = drawer.focus;
+        let mut quick_scroll = drawer.quick.scroll;
+        let layout = chrome::drawer_layout(width, height, scale);
         let mut chrome_regions: Vec<(Region, DrawerAction)> = Vec::new();
         let mut pane_regions: Vec<(Region, DrawerAction)> = Vec::new();
 
@@ -10378,9 +10431,9 @@ impl Shell {
         );
         let title = self.text.rasterize_styled(
             i18n::t(TextKey::DrawerTitle),
-            TextStyle::new(12.5, 16.0, "Inter").weight(WEIGHT_TITLE),
+            TextStyle::new(12.5 * scale, 16.0 * scale, "Inter").weight(WEIGHT_TITLE),
             palette.text.as_rgba(),
-            200.0,
+            layout.title.width as f32,
         );
         canvas.blend_bitmap(
             &title,
@@ -10389,9 +10442,9 @@ impl Shell {
         );
         let subtitle = self.text.rasterize_styled(
             i18n::t(TextKey::DrawerSubtitle),
-            TextStyle::new(8.5, 11.0, "Inter"),
+            TextStyle::new(8.5 * scale, 11.0 * scale, "Inter"),
             palette.tertiary.as_rgba(),
-            220.0,
+            layout.subtitle.width as f32,
         );
         canvas.blend_bitmap(
             &subtitle,
@@ -10400,29 +10453,28 @@ impl Shell {
         );
 
         let close = shift(layout.close);
-        canvas.fill_rounded_rect(
-            close.x as f32,
-            close.y as f32,
-            close.width as f32,
-            close.height as f32,
-            6.0,
-            palette.button_dim,
-        );
+        if scale == 1.0 {
+            canvas.fill_rounded_rect(
+                close.x as f32,
+                close.y as f32,
+                close.width as f32,
+                close.height as f32,
+                6.0,
+                palette.button_dim,
+            );
+        }
         let close_glyph =
             self.text
                 .rasterize("×", 15.0, 17.0, "Inter", palette.secondary.as_rgba(), 24.0);
-        canvas.blend_bitmap(&close_glyph, close.x as i32 + 7, close.y as i32 + 3);
+        canvas.blend_bitmap(
+            &close_glyph,
+            close.x as i32 + (close.width as i32 - 10) / 2,
+            close.y as i32 + (close.height as i32 - 17) / 2,
+        );
         chrome_regions.push((close, DrawerAction::Close));
 
         // Tab strip: a recessed track with the active tab raised on it.
-        let tabs_top = layout.tabs.first().map(|tab| tab.y).unwrap_or(0.0) as i32;
-        let track = Region::new(
-            chrome::drawer_padding(),
-            tabs_top - 2,
-            width - 2 * chrome::drawer_padding(),
-            chrome::DRAWER_TAB_H + 4,
-        );
-        let track = shift(track);
+        let track = shift(layout.track);
         canvas.fill_rounded_rect(
             track.x as f32,
             track.y as f32,
@@ -10455,12 +10507,16 @@ impl Shell {
             } else {
                 label.to_string()
             };
-            let style = TextStyle::new(9.5, 12.0, "Inter").weight(if active {
+            let style = TextStyle::new(9.5 * scale, 12.0 * scale, "Inter").weight(if active {
                 WEIGHT_LABEL
             } else {
                 WEIGHT_BODY
             });
-            let text_width = self.text.measure_styled(&text, style).ceil() as i32;
+            let text_width = self
+                .text
+                .measure_styled(&text, style)
+                .ceil()
+                .min(region.width as f32) as i32;
             let bitmap = self.text.rasterize_styled(
                 &text,
                 style,
@@ -10474,13 +10530,14 @@ impl Shell {
             canvas.blend_bitmap(
                 &bitmap,
                 region.x as i32 + (region.width as i32 - text_width) / 2,
-                region.y as i32 + 7,
+                region.y as i32 + (region.height as i32 - chrome::drawer_px(12, scale)) / 2,
             );
             chrome_regions.push((region, DrawerAction::Tab(index)));
         }
 
         // The active pane.
         let pane = shift(layout.pane);
+        let mut quick_content = None;
         match tab {
             chrome::DrawerTab::Ai => {
                 self.paint_drawer_ai(&mut canvas, pane, &palette, &mut pane_regions)
@@ -10488,12 +10545,93 @@ impl Shell {
             chrome::DrawerTab::Notifications => {
                 self.paint_drawer_notifications(&mut canvas, pane, &palette, &mut pane_regions)
             }
-            chrome::DrawerTab::Quick => self.paint_drawer_quick(
-                &mut canvas,
-                chrome::quick_drawer_pane(pane),
-                &palette,
-                &mut pane_regions,
-            ),
+            chrome::DrawerTab::Quick => {
+                let layout = chrome::quick_layout(
+                    pane,
+                    height,
+                    scale,
+                    self.media.snapshot.is_some(),
+                    quick_scroll,
+                );
+                let viewport = layout.viewport;
+                quick_scroll = layout.scroll;
+                let mut body = Vec::new();
+                // On short outputs only the body is clipped. A partial row
+                // must never paint over the tabs or the pinned footer.
+                let mut clipped =
+                    (layout.max_scroll > 0).then(|| Canvas::new_transparent(width, height));
+                let body_canvas = clipped.as_mut().unwrap_or(&mut canvas);
+                self.paint_drawer_quick(body_canvas, &layout, &palette, &mut body, scale);
+                if let Some((region, action)) =
+                    body.iter().find(|(_, action)| Some(*action) == focus)
+                {
+                    if region.height <= viewport.height {
+                        let delta = if region.y < viewport.y {
+                            (region.y - viewport.y).floor()
+                        } else {
+                            (region.y + region.height - viewport.y - viewport.height)
+                                .max(0.0)
+                                .ceil()
+                        };
+                        let scroll = (quick_scroll + delta as i32).clamp(0, layout.max_scroll);
+                        if scroll != quick_scroll {
+                            self.drawer.as_mut().expect("drawer is open").quick.scroll = scroll;
+                            return self.draw_drawer();
+                        }
+                    }
+                    self.drawer_focus_ring(body_canvas, *region, *action, &palette);
+                    if aurora_text::LayoutDump::from_env().enabled() {
+                        eprintln!("quick focus {action:?} scroll={quick_scroll}");
+                        dump_region("quick.focus", *region);
+                    }
+                }
+                if let Some(clipped) = clipped {
+                    let pixels = clipped.into_pixels();
+                    let stride = width as usize * 4;
+                    let start = viewport.y as usize * stride;
+                    let rows =
+                        (viewport.height as i32).min((height - viewport.y as i32).max(0)) as u32;
+                    if rows > 0 {
+                        canvas.blend_rgba(
+                            &pixels[start..],
+                            width as u32,
+                            rows,
+                            0,
+                            viewport.y as i32,
+                        );
+                    }
+                }
+                self.paint_quick_footer(
+                    &mut canvas,
+                    layout.footer,
+                    &palette,
+                    &mut pane_regions,
+                    scale,
+                );
+                dump_region("quick.viewport", viewport);
+                dump_region("quick.footer", layout.footer);
+                quick_content = Some(QuickDrawerContent {
+                    viewport,
+                    max_scroll: layout.max_scroll,
+                    tracks: layout.tracks,
+                    controls: body,
+                });
+            }
+        }
+        if let Some((region, action)) = chrome_regions
+            .iter()
+            .chain(&pane_regions)
+            .find(|(_, action)| Some(*action) == focus)
+        {
+            self.drawer_focus_ring(&mut canvas, *region, *action, &palette);
+            if aurora_text::LayoutDump::from_env().enabled() {
+                if quick {
+                    eprintln!("quick focus {action:?} scroll={quick_scroll}");
+                    dump_region("quick.focus", *region);
+                } else {
+                    eprintln!("drawer focus {action:?}");
+                }
+            }
         }
 
         let Some(drawer) = self.drawer.as_mut() else {
@@ -10517,6 +10655,8 @@ impl Shell {
         }
         drawer.chrome_regions = chrome_regions;
         drawer.pane_regions = pane_regions;
+        drawer.quick.data = quick_content;
+        drawer.quick.scroll = quick_scroll;
         Shell::submit_pixels(
             &drawer.surface,
             &mut drawer.pool,
@@ -10525,6 +10665,52 @@ impl Shell {
             canvas,
             appear,
         )
+    }
+
+    fn drawer_focus_ring(
+        &self,
+        canvas: &mut Canvas,
+        region: Region,
+        action: DrawerAction,
+        palette: &ShellPalette,
+    ) {
+        let [r, g, b, a] = aurora_common::theme::Theme::from(&self.settings).focus;
+        let radius = match action {
+            DrawerAction::Switch(_)
+            | DrawerAction::Dnd
+            | DrawerAction::Dark
+            | DrawerAction::Miracast => 11.0,
+            DrawerAction::Slider(_) => 2.0,
+            DrawerAction::QuickConnection(_) => 7.0,
+            DrawerAction::Media(_) => 5.0,
+            DrawerAction::OpenSettings | DrawerAction::Lock => 8.0,
+            _ => 6.0,
+        };
+        let focus = if self.settings.high_contrast {
+            palette.text
+        } else {
+            TextColor::rgba(r, g, b, a)
+        };
+        if action == DrawerAction::Media(MediaControl::PlayPause) {
+            // `.mctrl .play:focus-visible` uses the glyph colour across the filled circle.
+            let inset = Region::from_floats(
+                region.x + 2.0,
+                region.y + 2.0,
+                region.width - 4.0,
+                region.height - 4.0,
+            );
+            paint_control_highlight(
+                canvas,
+                inset,
+                inset.width as f32 * 0.5,
+                false,
+                true,
+                palette.win,
+                palette,
+            );
+        } else {
+            paint_control_highlight(canvas, region, radius, false, true, focus, palette);
+        }
     }
 
     /// The AI pane: the gradient-bordered prompt card, a short history and the
@@ -11454,11 +11640,14 @@ impl Shell {
     fn paint_drawer_quick(
         &mut self,
         canvas: &mut Canvas,
-        pane: Region,
+        layout: &chrome::QuickLayout,
         palette: &ShellPalette,
         regions: &mut Vec<(Region, DrawerAction)>,
+        scale: f32,
     ) {
+        let pane = layout.body;
         let (x, width) = (pane.x as i32, pane.width as i32);
+        let px = |size| chrome::drawer_px(size, scale);
         use quick_settings::Control;
 
         let network = self.network_summary();
@@ -11469,8 +11658,7 @@ impl Shell {
         // Six tiles: Wi-Fi, Bluetooth, DND, dark, cast, power saving. The
         // design's `.q-tile` is a 66 px column: a 26 px icon box centred over
         // a 9 px/550 label, not the old icon-left/title-right row.
-        let tiles = chrome::drawer_tiles(pane, 6);
-        let layout = aurora_text::LayoutDump::from_env();
+        let tiles = chrome::drawer_tiles(pane, 6, scale);
         let switches = [
             (
                 "wifi",
@@ -11515,18 +11703,10 @@ impl Shell {
                 Some(DrawerAction::Switch(Control::PowerSaver)),
             ),
         ];
-        let tile_label = TextStyle::new(9.0, 12.0, "Inter").weight(TextWeight(550));
+        let tile_label = TextStyle::new(9.0 * scale, 12.0 * scale, "Inter").weight(TextWeight(550));
         for (tile, (glyph, title, state, action)) in tiles.iter().zip(switches) {
-            if layout.enabled() {
-                layout.rect(
-                    &format!("quick.tile.{glyph}"),
-                    aurora_text::layout::Rect::new(
-                        tile.x as f32,
-                        tile.y as f32,
-                        tile.width as f32,
-                        tile.height as f32,
-                    ),
-                );
+            if aurora_text::LayoutDump::from_env().enabled() {
+                dump_region(&format!("quick.tile.{glyph}"), *tile);
             }
             let active = state.unwrap_or(false);
             // `.q-tile.disabled` in component-spec.md keeps the label and
@@ -11577,9 +11757,12 @@ impl Shell {
                     ),
                 );
             }
+            let label_h = px(12);
+            let gap = px(4);
+            let icon_y = tile.y as i32 + (tile.height as i32 - 26 - label_h - gap) / 2;
             let icon_box = Region::from_floats(
                 tile.x + (tile.width - 26.0) * 0.5,
-                tile.y + 12.0,
+                f64::from(icon_y),
                 26.0,
                 26.0,
             );
@@ -11610,7 +11793,12 @@ impl Shell {
                     tint(palette.secondary)
                 },
             );
-            let text_width = self.text.measure_styled(title, tile_label).ceil() as i32;
+            let available = (tile.width as f32 - 8.0).max(1.0);
+            let text_width = self
+                .text
+                .measure_styled(title, tile_label)
+                .ceil()
+                .min(available) as i32;
             let bitmap = self.text.rasterize_styled(
                 title,
                 tile_label,
@@ -11619,12 +11807,12 @@ impl Shell {
                 } else {
                     tint(palette.secondary).as_rgba()
                 },
-                tile.width as f32,
+                available,
             );
             canvas.blend_bitmap(
                 &bitmap,
                 tile.x as i32 + (tile.width as i32 - text_width) / 2,
-                tile.y as i32 + 42,
+                icon_y + 26 + gap,
             );
             if state.is_some()
                 && let Some(action) = action
@@ -11651,23 +11839,16 @@ impl Shell {
                 .filter(|drag| drag.kind == kind)
                 .map(|drag| drag.last)
                 .or(level);
-            let track = chrome::slider_track(pane, row);
-            let row_y = track.y as i32 - (chrome::SLIDER_ROW_H - chrome::SLIDER_TRACK_H) / 2;
-            if layout.enabled() {
-                layout.rect(
-                    &format!("quick.slider.{glyph}"),
-                    aurora_text::layout::Rect::new(
-                        track.x as f32,
-                        track.y as f32,
-                        track.width as f32,
-                        track.height as f32,
-                    ),
-                );
+            let row_h = px(chrome::SLIDER_ROW_H);
+            let track = layout.tracks[row];
+            let row_y = track.y as i32 - (row_h - chrome::SLIDER_TRACK_H) / 2;
+            if aurora_text::LayoutDump::from_env().enabled() {
+                dump_region(&format!("quick.slider.{glyph}"), track);
             }
             self.paint_system_icon(
                 canvas,
                 glyph,
-                Region::from_floats(x as f64 + 3.0, row_y as f64 + 10.0, 13.0, 13.0),
+                Region::new(x + 3, row_y + (row_h - 13) / 2, 13, 13),
                 if level.is_some() {
                     palette.secondary
                 } else {
@@ -11695,14 +11876,30 @@ impl Shell {
                     palette.accent,
                 );
                 let thumb = chrome::SLIDER_THUMB as f32;
+                let thumb_left = thumb_x as f32 - thumb * 0.5;
+                let thumb_top = track.y as f32 - (thumb - track.height as f32) * 0.5;
                 canvas.fill_rounded_rect(
-                    thumb_x as f32 - thumb * 0.5,
-                    track.y as f32 - (thumb - track.height as f32) * 0.5,
+                    thumb_left,
+                    thumb_top,
                     thumb,
                     thumb,
                     thumb * 0.5,
                     TextColor::rgba(255, 255, 255, 255),
                 );
+                if self.settings.high_contrast || !dark {
+                    canvas.stroke_rounded_rect(
+                        thumb_left,
+                        thumb_top,
+                        thumb,
+                        thumb,
+                        thumb * 0.5,
+                        if self.settings.high_contrast {
+                            palette.text
+                        } else {
+                            palette.tertiary
+                        },
+                    );
+                }
             }
             // The readout: the level, or a dash when there is no device. A
             // slider without a device is still draggable in appearance only;
@@ -11711,22 +11908,25 @@ impl Shell {
                 Some(percent) => format!("{percent}%"),
                 None => "—".to_string(),
             };
-            let value_style = TextStyle::new(8.5, 11.0, "Inter").tabular(true);
+            let value_style = TextStyle::new(8.5 * scale, 11.0 * scale, "Inter").tabular(true);
+            let value_w = px(chrome::SLIDER_VALUE_W);
             let value_width = self.text.measure_styled(&value_text, value_style).ceil() as i32;
             let value_bitmap = self.text.rasterize_styled(
                 &value_text,
                 value_style,
                 palette.tertiary.as_rgba(),
-                chrome::SLIDER_VALUE_W as f32,
+                value_w as f32,
             );
             canvas.blend_bitmap(
                 &value_bitmap,
-                (track.x + track.width) as i32 + chrome::SLIDER_VALUE_GAP + chrome::SLIDER_VALUE_W
-                    - value_width,
-                row_y + 11,
+                (track.x + track.width) as i32 + chrome::SLIDER_VALUE_GAP + value_w - value_width,
+                row_y + (row_h - px(11)) / 2,
             );
-            if shown.is_some() {
-                regions.push((chrome::slider_hit(track), DrawerAction::Slider(kind)));
+            if level.is_some() {
+                regions.push((
+                    Region::new(x, row_y, width, row_h),
+                    DrawerAction::Slider(kind),
+                ));
             }
         }
 
@@ -11736,13 +11936,9 @@ impl Shell {
         // buttons; the following section moves up by the real card height.
         let snapshot = self.media.snapshot.clone();
         let art = self.media.art.clone();
-        let media_y = chrome::slider_block_top(pane) + 2 * chrome::SLIDER_ROW_H + 8;
-        let media_h = if snapshot.is_some() {
-            chrome::MEDIA_H
-        } else {
-            chrome::MEDIA_EMPTY_H
-        };
-        let media = Region::new(x, media_y, width, media_h);
+        let media = layout.media;
+        let (media_y, media_h) = (media.y as i32, media.height as i32);
+        dump_region("quick.media", media);
 
         if let Some(snapshot) = snapshot.as_ref() {
             canvas.fill_rounded_rect(
@@ -11777,27 +11973,28 @@ impl Shell {
 
             // `.media-card` is `box-sizing:border-box`: border 1 + padding 9 +
             // album 34 + gap 9 puts the text at x+53, not x+52.
-            let controls = chrome::media_controls(media);
+            let controls = chrome::media_controls(media, scale);
             let text_x = media.x as i32
                 + chrome::MEDIA_BORDER
                 + chrome::MEDIA_PAD
                 + chrome::MEDIA_ALBUM
                 + chrome::MEDIA_PAD;
-            let text_width = (controls[0].x - f64::from(text_x) - 4.0).max(40.0) as f32;
+            let text_width = (controls[0].x - f64::from(text_x) - 9.0).max(1.0) as f32;
+            let text_y = media_y + (media_h - px(12) - px(11) - 1) / 2;
             let media_title = self.text.rasterize_styled(
                 &snapshot.title,
-                TextStyle::new(9.5, 12.0, "Inter").weight(WEIGHT_LABEL),
+                TextStyle::new(9.5 * scale, 12.0 * scale, "Inter").weight(WEIGHT_LABEL),
                 palette.text.as_rgba(),
                 text_width,
             );
-            canvas.blend_bitmap(&media_title, text_x, media.y as i32 + 16);
+            canvas.blend_bitmap(&media_title, text_x, text_y);
             let media_sub = self.text.rasterize_styled(
                 &snapshot.subtitle(),
-                TextStyle::new(8.0, 10.0, "Inter"),
+                TextStyle::new(8.0 * scale, 11.0 * scale, "Inter"),
                 palette.tertiary.as_rgba(),
                 text_width,
             );
-            canvas.blend_bitmap(&media_sub, text_x, media.y as i32 + 29);
+            canvas.blend_bitmap(&media_sub, text_x, text_y + px(12) + 1);
 
             // `.mctrl`: previous, play/pause, next. The design's glyphs are
             // 11 px, and the `.play` triangle is 9 px. `Can*` decides both the
@@ -11882,41 +12079,49 @@ impl Shell {
                 palette.tertiary,
             );
             let text_x = media.x as i32 + chrome::MEDIA_EMPTY_TEXT_X;
+            let text_y = media_y + (media_h - 2 * px(11) - 1) / 2;
             let text_width =
                 (media.width - f64::from(chrome::MEDIA_EMPTY_TEXT_X) - 11.0).max(40.0) as f32;
             let title = self.text.rasterize_styled(
                 i18n::t(TextKey::QuickMediaEmpty),
-                TextStyle::new(8.5, 11.0, "Inter").weight(WEIGHT_LABEL),
+                TextStyle::new(8.5 * scale, 11.0 * scale, "Inter").weight(WEIGHT_LABEL),
                 palette.secondary.as_rgba(),
                 text_width,
             );
-            canvas.blend_bitmap(&title, text_x, media.y as i32 + 15);
+            canvas.blend_bitmap(&title, text_x, text_y);
             // The delivery's full sentence ("…打开音乐或视频后显示控制。") has
             // no nine-language string yet. Use the existing short line rather
             // than inventing translations; the missing copy is a design TODO.
             let body = self.text.rasterize_styled(
                 i18n::t(TextKey::LockNoPlayer),
-                TextStyle::new(8.5, 11.0, "Inter"),
+                TextStyle::new(8.5 * scale, 11.0 * scale, "Inter"),
                 palette.tertiary.as_rgba(),
                 text_width,
             );
-            canvas.blend_bitmap(&body, text_x, media.y as i32 + 27);
+            canvas.blend_bitmap(&body, text_x, text_y + px(11) + 1);
         }
 
         // Connection section: the design's `.dr-sec` and two 42 px rows.
-        let connections_y = media_y + media_h + 15;
+        let connections_y = layout.connections_heading;
         let heading = self.text.rasterize_styled(
             i18n::t(TextKey::DrawerConnections),
-            TextStyle::new(10.0, 13.0, "Inter").weight(WEIGHT_TITLE),
+            TextStyle::new(10.0 * scale, 13.0 * scale, "Inter").weight(WEIGHT_TITLE),
             palette.text.as_rgba(),
-            200.0,
+            width as f32 * 0.38,
         );
         canvas.blend_bitmap(&heading, x + 2, connections_y);
-        let note_style = TextStyle::new(8.5, 13.0, "Inter");
-        let note_width = self.text.measure_styled(&network, note_style).ceil() as i32;
-        let note =
-            self.text
-                .rasterize_styled(&network, note_style, palette.tertiary.as_rgba(), 120.0);
+        let note_style = TextStyle::new(8.5 * scale, 13.0 * scale, "Inter");
+        let note_width = self
+            .text
+            .measure_styled(&network, note_style)
+            .ceil()
+            .min(width as f32 * 0.6) as i32;
+        let note = self.text.rasterize_styled(
+            &network,
+            note_style,
+            palette.tertiary.as_rgba(),
+            note_width.max(1) as f32,
+        );
         canvas.blend_bitmap(&note, x + width - note_width - 2, connections_y);
 
         let connected = !network.starts_with("Offline");
@@ -11949,13 +12154,9 @@ impl Shell {
             ),
         ];
         for (index, (glyph, title, detail, right)) in connection_rows.iter().enumerate() {
-            let row = Region::new(
-                x + 2,
-                connections_y + 18 + index as i32 * chrome::DRAWER_HISTORY_H,
-                width - 4,
-                chrome::DRAWER_HISTORY_H,
-            );
-            let tile = Region::new(row.x as i32 + 4, row.y as i32 + 9, 24, 24);
+            let row = layout.connections[index];
+            let row_h = row.height as i32;
+            let tile = Region::new(row.x as i32 + 4, row.y as i32 + (row_h - 24) / 2, 24, 24);
             canvas.fill_rounded_rect(tile.x as f32, tile.y as f32, 24.0, 24.0, 7.0, palette.card);
             self.paint_system_icon(
                 canvas,
@@ -11963,22 +12164,28 @@ impl Shell {
                 Region::new(tile.x as i32 + 5, tile.y as i32 + 5, 14, 14),
                 palette.secondary,
             );
+            let right_style = TextStyle::new(7.5 * scale, 10.0 * scale, "Inter");
+            let right_width = self
+                .text
+                .measure_styled(right, right_style)
+                .ceil()
+                .min(row.width as f32 * 0.4) as i32;
+            let text_width = (row.width as i32 - 36 - right_width - 10).max(1) as f32;
+            let text_y = row.y as i32 + (row_h - px(12) - px(11) - 1) / 2;
             let title_bitmap = self.text.rasterize_styled(
                 title,
-                TextStyle::new(9.5, 12.0, "Inter").weight(WEIGHT_LABEL),
+                TextStyle::new(9.5 * scale, 12.0 * scale, "Inter").weight(WEIGHT_LABEL),
                 palette.text.as_rgba(),
-                row.width as f32 - 80.0,
+                text_width,
             );
-            canvas.blend_bitmap(&title_bitmap, row.x as i32 + 36, row.y as i32 + 7);
+            canvas.blend_bitmap(&title_bitmap, row.x as i32 + 36, text_y);
             let detail_bitmap = self.text.rasterize_styled(
                 detail,
-                TextStyle::new(8.0, 11.0, "Inter"),
+                TextStyle::new(8.0 * scale, 11.0 * scale, "Inter"),
                 palette.tertiary.as_rgba(),
-                row.width as f32 - 80.0,
+                text_width,
             );
-            canvas.blend_bitmap(&detail_bitmap, row.x as i32 + 36, row.y as i32 + 21);
-            let right_style = TextStyle::new(7.5, 10.0, "Inter");
-            let right_width = self.text.measure_styled(right, right_style).ceil() as i32;
+            canvas.blend_bitmap(&detail_bitmap, row.x as i32 + 36, text_y + px(12) + 1);
             let right_bitmap = self.text.rasterize_styled(
                 right,
                 right_style,
@@ -11988,13 +12195,31 @@ impl Shell {
             canvas.blend_bitmap(
                 &right_bitmap,
                 (row.x + row.width) as i32 - right_width - 2,
-                row.y as i32 + 7,
+                row.y as i32 + px(7),
             );
-            regions.push((row, DrawerAction::OpenSettings));
+            regions.push((row, DrawerAction::QuickConnection(index)));
+            if aurora_text::LayoutDump::from_env().enabled() {
+                dump_region(&format!("quick.connection.{index}"), row);
+            }
         }
+    }
 
-        // The two footer actions carry their design icons.
-        let actions_y = (pane.y + pane.height) as i32 - 30;
+    fn paint_quick_footer(
+        &mut self,
+        canvas: &mut Canvas,
+        footer: Region,
+        palette: &ShellPalette,
+        regions: &mut Vec<(Region, DrawerAction)>,
+        scale: f32,
+    ) {
+        let (x, y, width, height) = (
+            footer.x as i32,
+            footer.y as i32,
+            footer.width as i32,
+            footer.height as i32,
+        );
+        let gap = 6; // `prototype.html .quick-footer`
+        let first = (width - gap) / 2;
         for (index, (glyph, title, action)) in [
             (
                 "settings",
@@ -12006,7 +12231,11 @@ impl Shell {
         .into_iter()
         .enumerate()
         {
-            let button = Region::new(x + index as i32 * (width / 2), actions_y, width / 2 - 4, 30);
+            let button = if index == 0 {
+                Region::new(x, y, first, height)
+            } else {
+                Region::new(x + first + gap, y, width - first - gap, height)
+            };
             canvas.fill_rounded_rect(
                 button.x as f32,
                 button.y as f32,
@@ -12015,14 +12244,18 @@ impl Shell {
                 8.0,
                 palette.card,
             );
-            let style = TextStyle::new(10.0, 13.0, "Inter");
-            let text_width = self.text.measure_styled(title, style).ceil() as i32;
+            let style = TextStyle::new(10.0 * scale, 13.0 * scale, "Inter");
+            let text_width = self
+                .text
+                .measure_styled(title, style)
+                .ceil()
+                .min((button.width as f32 - 25.0).max(1.0)) as i32;
             let group_width = 12 + 5 + text_width;
             let start = button.x as i32 + (button.width as i32 - group_width) / 2;
             self.paint_system_icon(
                 canvas,
                 glyph,
-                Region::new(start, button.y as i32 + 9, 12, 12),
+                Region::new(start, y + (height - 12) / 2, 12, 12),
                 palette.secondary,
             );
             let bitmap = self.text.rasterize_styled(
@@ -12031,7 +12264,11 @@ impl Shell {
                 palette.text.as_rgba(),
                 (text_width + 2) as f32,
             );
-            canvas.blend_bitmap(&bitmap, start + 17, button.y as i32 + 8);
+            canvas.blend_bitmap(
+                &bitmap,
+                start + 17,
+                y + (height - chrome::drawer_px(13, scale)) / 2,
+            );
             regions.push((button, action));
         }
     }
@@ -12789,46 +13026,160 @@ impl Shell {
         }
     }
 
+    fn drawer_key(&mut self, key: Keysym, qh: &QueueHandle<Self>) {
+        if self.modifiers.ctrl || self.modifiers.alt || self.modifiers.logo {
+            return;
+        }
+        let Some(drawer) = self.drawer.as_mut().filter(|drawer| !drawer.closing) else {
+            return;
+        };
+        let controls: Vec<_> = drawer
+            .chrome_regions
+            .iter()
+            .chain(drawer.quick.data.iter().flat_map(|body| &body.controls))
+            .chain(drawer.pane_regions.iter().filter(|(_, action)| {
+                drawer.tab == chrome::DrawerTab::Quick || *action == DrawerAction::AiFocus
+            }))
+            .map(|(_, action)| *action)
+            .collect();
+        if controls.is_empty() {
+            return;
+        }
+        let current = controls
+            .iter()
+            .position(|action| Some(*action) == drawer.focus);
+        if let Some(DrawerAction::Slider(kind)) = current.map(|index| controls[index])
+            && matches!(
+                key,
+                Keysym::Left
+                    | Keysym::Right
+                    | Keysym::Up
+                    | Keysym::Down
+                    | Keysym::Home
+                    | Keysym::End
+                    | Keysym::Page_Up
+                    | Keysym::Page_Down
+            )
+        {
+            let level = match kind {
+                SliderKind::Brightness => {
+                    self.brightness_cache.state().map(|device| device.percent())
+                }
+                SliderKind::Volume => self.volume_cache.state().map(|volume| volume.volume),
+            };
+            if let Some(level) = level {
+                let next = match key {
+                    Keysym::Home => 0,
+                    Keysym::End => 100,
+                    Keysym::Page_Up => level.saturating_add(10).min(100),
+                    Keysym::Page_Down => level.saturating_sub(10),
+                    Keysym::Left | Keysym::Down => level.saturating_sub(1),
+                    _ => level.saturating_add(1).min(100),
+                };
+                if next != level {
+                    self.commit_slider(kind, next);
+                }
+            }
+            return;
+        }
+        let step = |index: usize, direction: isize| {
+            (index as isize + direction).rem_euclid(controls.len() as isize) as usize
+        };
+        let next = match key {
+            Keysym::Tab | Keysym::ISO_Left_Tab => {
+                if self.modifiers.shift || key == Keysym::ISO_Left_Tab {
+                    current.map_or(controls.len() - 1, |index| step(index, -1))
+                } else {
+                    current.map_or(0, |index| step(index, 1))
+                }
+            }
+            Keysym::Home => 0,
+            Keysym::End => controls.len() - 1,
+            Keysym::Return | Keysym::KP_Enter | Keysym::space => {
+                if let Some(index) = current {
+                    if controls[index] == DrawerAction::Tab(0)
+                        && drawer.tab == chrome::DrawerTab::Ai
+                    {
+                        drawer.focus = Some(DrawerAction::AiFocus);
+                        let _ = self.draw_drawer();
+                        return;
+                    }
+                    self.activate_drawer(controls[index], qh);
+                }
+                return;
+            }
+            Keysym::Left | Keysym::Right | Keysym::Up | Keysym::Down => {
+                let Some(index) = current else { return };
+                let direction = if matches!(key, Keysym::Left | Keysym::Up) {
+                    -1
+                } else {
+                    1
+                };
+                let horizontal = matches!(key, Keysym::Left | Keysym::Right);
+                let tiles = [
+                    DrawerAction::Switch(quick_settings::Control::Wifi),
+                    DrawerAction::Switch(quick_settings::Control::Bluetooth),
+                    DrawerAction::Dnd,
+                    DrawerAction::Dark,
+                    DrawerAction::Miracast,
+                    DrawerAction::Switch(quick_settings::Control::PowerSaver),
+                ];
+                if let Some(tile) = tiles.iter().position(|action| *action == controls[index]) {
+                    let columns = chrome::DRAWER_TILE_COLUMNS as isize;
+                    let stride = if horizontal {
+                        direction
+                    } else {
+                        direction * columns
+                    };
+                    let mut neighbor = tile as isize + stride;
+                    let mut target = if horizontal {
+                        index
+                    } else {
+                        step(index, direction)
+                    };
+                    while (0..tiles.len() as isize).contains(&neighbor)
+                        && (!horizontal || neighbor / columns == tile as isize / columns)
+                    {
+                        if let Some(index) = controls
+                            .iter()
+                            .position(|action| *action == tiles[neighbor as usize])
+                        {
+                            target = index;
+                            break;
+                        }
+                        neighbor += stride;
+                    }
+                    target
+                } else if let DrawerAction::Tab(tab) = controls[index]
+                    && horizontal
+                {
+                    1 + (tab as isize + direction)
+                        .rem_euclid(chrome::DrawerTab::CHOICES.len() as isize)
+                        as usize
+                } else {
+                    step(index, direction)
+                }
+            }
+            _ => return,
+        };
+        drawer.focus = Some(controls[next]);
+        if let Err(err) = self.draw_drawer() {
+            eprintln!("drawer redraw failed: {err:?}");
+        }
+    }
+
     fn activate_drawer(&mut self, action: DrawerAction, qh: &QueueHandle<Self>) {
         match action {
             DrawerAction::Close => self.close_drawer(),
-            DrawerAction::Slider(kind) => {
-                // The pointer handler intercepts a slider press and starts the
-                // drag there, because it is the only place with the press x.
-                // Reaching this arm means the press came from somewhere that
-                // has no position (the test hook), so jump to the cached level
-                // rather than guessing a coordinate.
-                let row = match kind {
-                    SliderKind::Brightness => 0,
-                    SliderKind::Volume => 1,
-                };
-                let track = self.drawer.as_ref().map(|drawer| {
-                    let layout = chrome::drawer_layout(
-                        drawer.width.max(1) as i32,
-                        drawer.height.max(1) as i32,
-                    );
-                    chrome::slider_track(chrome::quick_drawer_pane(layout.pane), row)
-                });
-                let level = match kind {
-                    SliderKind::Brightness => {
-                        self.brightness_cache.state().map(|device| device.percent())
-                    }
-                    SliderKind::Volume => self.volume_cache.state().map(|snapshot| snapshot.volume),
-                }
-                .unwrap_or(0);
-                if let Some(track) = track {
-                    self.slider_drag = Some(SliderDrag {
-                        kind,
-                        track,
-                        last: level,
-                    });
-                    eprintln!("slider {:?} grabbed at {level}%", kind);
-                }
-            }
+            // Sliders need either a pointer position or an adjustment key.
+            DrawerAction::Slider(_) => {}
             DrawerAction::Tab(index) => {
                 if let Some(tab) = chrome::DrawerTab::CHOICES.get(index)
                     && let Some(drawer) = self.drawer.as_mut()
                 {
+                    if drawer.tab != *tab {
+                        drawer.quick = QuickDrawer::default();
+                    }
                     drawer.tab = *tab;
                     if *tab == chrome::DrawerTab::Ai {
                         self.ai.history_requested = false;
@@ -12921,7 +13272,7 @@ impl Shell {
                     }
                 }
             }
-            DrawerAction::OpenSettings => {
+            DrawerAction::OpenSettings | DrawerAction::QuickConnection(_) => {
                 self.launch_action(LauncherAction::Settings);
                 self.close_drawer();
             }
@@ -13642,17 +13993,22 @@ impl KeyboardHandler for Shell {
         // The drawer takes Escape before the launcher: it is the newer surface
         // and, unlike the launcher, holds keyboard focus. On the AI tab it also
         // owns the prompt field, so printable keys and Backspace edit it.
-        if self.drawer.is_some() {
+        if let Some(drawer) = &self.drawer {
+            if drawer.closing {
+                return;
+            }
             if event.keysym == Keysym::Escape {
                 self.close_drawer();
                 eprintln!("smart centre closing");
                 return;
             }
-            let ai_tab = self
-                .drawer
-                .as_ref()
-                .is_some_and(|drawer| drawer.tab == chrome::DrawerTab::Ai);
-            if !ai_tab {
+            if drawer.tab != chrome::DrawerTab::Ai
+                || drawer
+                    .focus
+                    .is_some_and(|action| action != DrawerAction::AiFocus)
+                || matches!(event.keysym, Keysym::Tab | Keysym::ISO_Left_Tab)
+            {
+                self.drawer_key(event.keysym, qh);
                 return;
             }
             let mut redraw = false;

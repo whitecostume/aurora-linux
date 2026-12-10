@@ -8567,8 +8567,8 @@ impl App {
                     state.request_session_lock();
                     return FilterResult::Intercept(());
                 }
-                // Super+A toggles the control centre, like Win11's Win+A.
-                if code == 30 {
+                // Super+A opens quick settings (evdev 30 + 8).
+                if code == 38 {
                     state.send_shell_event(ShellEvent::ToggleControlCentre);
                     return FilterResult::Intercept(());
                 }
