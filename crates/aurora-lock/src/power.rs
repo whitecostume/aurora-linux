@@ -159,7 +159,11 @@ impl Power {
         let glass = color(theme.glass_strong);
         let ink = color(theme.text);
         let accent = color(theme.accent);
-        let ring = color(theme.focus);
+        let ring = color(if theme.high_contrast {
+            theme.text
+        } else {
+            theme.focus
+        });
         for (index, (rect, (_, glyph))) in
             buttons(width, scale).into_iter().zip(ACTIONS).enumerate()
         {

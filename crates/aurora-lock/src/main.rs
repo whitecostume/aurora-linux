@@ -148,9 +148,10 @@ fn main() -> Result<ExitCode> {
             .is_some_and(|at| at.elapsed() < Duration::from_millis(351));
         // The unlock exit animation runs at 60 Hz: it is 420 ms of a moving,
         // fading card, and a 50 ms cadence would show it as five jumps.
+        let unlock_duration = layout::unlock_duration(lock.settings.reduce_motion);
         let unlocking = lock
             .unlocking_at
-            .is_some_and(|at| at.elapsed() < Duration::from_millis(u64::from(layout::UNLOCK_MS)));
+            .is_some_and(|at| at.elapsed() < Duration::from_millis(u64::from(unlock_duration)));
         let timeout = if shaking || unlocking {
             16
         } else if lock.password.is_empty() {
@@ -500,10 +501,7 @@ impl Lock {
             .shake_at
             .map(|at| at.elapsed().as_millis() as u32)
             .filter(|ms| *ms <= 350);
-        let unlock_ms = self
-            .unlocking_at
-            .map(|at| at.elapsed().as_millis() as u32)
-            .filter(|ms| *ms <= layout::UNLOCK_MS);
+        let unlock_ms = self.unlocking_at.map(|at| at.elapsed().as_millis() as u32);
         // The design's 锁屏 page can turn each card off. The count is resolved
         // here rather than inside `draw_surface` so the painter stays a pure
         // function of its arguments.
@@ -590,7 +588,7 @@ impl Lock {
                 self.password.clear();
                 // The design shakes the card for 350 ms on a rejection. The
                 // main loop samples `shake_at` and redraws while it runs.
-                self.shake_at = Some(Instant::now());
+                self.shake_at = (!self.settings.reduce_motion).then(Instant::now);
                 let _ = self.redraw_all();
             }
         }
@@ -783,7 +781,11 @@ fn draw_surface(
         theme.text_2[2],
         theme.text_2[3],
     );
-    let [r, g, b, a] = theme.focus;
+    let [r, g, b, a] = if settings.high_contrast {
+        theme.text
+    } else {
+        theme.focus
+    };
     let ring = TextColor::rgba(r, g, b, a);
     let [r, g, b, a] = theme.glass_border;
     let border = TextColor::rgba(r, g, b, a);
@@ -861,14 +863,16 @@ fn draw_surface(
     );
     let wordmark = text.rasterize_styled(
         "AURORA STUDIO",
-        TextStyle::new(10.0, 14.0, "Inter").tracking(0.18),
-        if dark {
+        style(10.0, 14.0).tracking(0.18),
+        if settings.high_contrast {
+            text_color
+        } else if dark {
             TextColor::rgba(232, 241, 238, 178)
         } else {
             TextColor::rgba(11, 26, 22, 153)
         }
         .as_rgba(),
-        160.0,
+        220.0,
     );
     canvas.blend_bitmap(
         &wordmark,
@@ -919,7 +923,9 @@ fn draw_surface(
     // card rectangle with the shake, so a shake and an unlock can never both
     // be running (the shake only starts on a rejection, the unlock only on a
     // success).
-    let (rise, unlock_alpha) = unlock_ms.map(layout::unlock_progress).unwrap_or((0, 1.0));
+    let (rise, unlock_alpha) = unlock_ms
+        .map(|ms| layout::unlock_progress(ms, settings.reduce_motion))
+        .unwrap_or((0, 1.0));
     let card = layout::Rect {
         x: layout.card.x + shake,
         y: layout.card.y + f64::from(rise),
@@ -1489,10 +1495,7 @@ impl SessionLockHandler for Lock {
             .shake_at
             .map(|at| at.elapsed().as_millis() as u32)
             .filter(|ms| *ms <= 350);
-        let unlock_ms = self
-            .unlocking_at
-            .map(|at| at.elapsed().as_millis() as u32)
-            .filter(|ms| *ms <= layout::UNLOCK_MS);
+        let unlock_ms = self.unlocking_at.map(|at| at.elapsed().as_millis() as u32);
         if let Err(err) = draw_surface(
             &mut self.text,
             &self.settings,

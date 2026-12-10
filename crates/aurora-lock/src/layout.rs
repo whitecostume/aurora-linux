@@ -345,6 +345,7 @@ pub fn submission_is_empty(password: &str) -> bool {
 /// How long the unlock exit animation runs. The design says 420–500 ms; the
 /// shorter end is used because the card is the only thing moving.
 pub const UNLOCK_MS: u32 = 420;
+const REDUCED_UNLOCK_MS: u32 = 80;
 /// How far the card rises as it leaves.
 pub const UNLOCK_RISE: i32 = 22;
 
@@ -354,10 +355,22 @@ pub const UNLOCK_RISE: i32 = 22;
 /// fades to zero, so the desktop appears to come back underneath it. The easing
 /// is an ease-out cubic — fast at first, settling at the end — which is what
 /// the design's `cubic-bezier(.16, 1, .3, 1)` approximates.
-pub fn unlock_progress(elapsed_ms: u32) -> (i32, f32) {
-    let t = (elapsed_ms as f32 / UNLOCK_MS as f32).clamp(0.0, 1.0);
+pub fn unlock_duration(reduce_motion: bool) -> u32 {
+    if reduce_motion {
+        REDUCED_UNLOCK_MS
+    } else {
+        UNLOCK_MS
+    }
+}
+
+pub fn unlock_progress(elapsed_ms: u32, reduce_motion: bool) -> (i32, f32) {
+    let t = (elapsed_ms as f32 / unlock_duration(reduce_motion) as f32).clamp(0.0, 1.0);
     let eased = 1.0 - (1.0 - t).powi(3);
-    let rise = -(eased * UNLOCK_RISE as f32).round() as i32;
+    let rise = if reduce_motion {
+        0
+    } else {
+        -(eased * UNLOCK_RISE as f32).round() as i32
+    };
     (rise, 1.0 - eased)
 }
 
@@ -504,13 +517,14 @@ mod tests {
     #[test]
     fn the_unlock_rises_the_card_and_fades_it_to_nothing() {
         // At the start the card is at rest and fully opaque.
-        assert_eq!(unlock_progress(0), (0, 1.0));
+        assert_eq!(unlock_progress(0, false), (0, 1.0));
         // At the end it has risen the design's 22 px and vanished.
-        let (rise, opacity) = unlock_progress(UNLOCK_MS);
+        let (rise, opacity) = unlock_progress(UNLOCK_MS, false);
         assert_eq!(rise, -UNLOCK_RISE);
         assert_eq!(opacity, 0.0);
         // Past the end it stays at the end rather than overshooting.
-        assert_eq!(unlock_progress(UNLOCK_MS + 500), (-UNLOCK_RISE, 0.0));
+        assert_eq!(unlock_progress(UNLOCK_MS + 500, false), (-UNLOCK_RISE, 0.0));
+        assert_eq!(unlock_progress(REDUCED_UNLOCK_MS, true), (0, 0.0));
     }
 
     #[test]
@@ -520,8 +534,8 @@ mod tests {
         // than a slow drift. (The card is also well into its fade by then —
         // 105 of 420 ms leaves it at ~42 % opacity — so this is a fast exit by
         // design, not a slow dissolve.)
-        let quarter = unlock_progress(UNLOCK_MS / 4);
-        let half = unlock_progress(UNLOCK_MS / 2);
+        let quarter = unlock_progress(UNLOCK_MS / 4, false);
+        let half = unlock_progress(UNLOCK_MS / 2, false);
         assert!(quarter.0 < 0, "the card must be moving at a quarter time");
         assert!(
             quarter.1 < 0.5,
@@ -536,7 +550,7 @@ mod tests {
         // Monotonic: never rises back down and never brightens.
         let mut previous = (0, 1.0);
         for ms in (0..=UNLOCK_MS).step_by(20) {
-            let current = unlock_progress(ms);
+            let current = unlock_progress(ms, false);
             assert!(current.0 <= previous.0, "rise went backwards at {ms}");
             assert!(current.1 <= previous.1, "opacity brightened at {ms}");
             previous = current;

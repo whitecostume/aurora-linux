@@ -1,5 +1,15 @@
 # Aurora Studio UI 重制开发方案
 
+### 2026-12-10 锁屏大字号与键盘
+
+- 对照 `prototype.html` 的 `.lock-card`、`.lock-time`、`.lock-input`、`.lock-media`、
+  `.lock-power` 与 `.lock-power-confirm`。125%／150% 卡片宽 380／400 px，密码框高 48／57 px。
+  在 800×600 下垂直压缩时钟，保持密码、错误与 Caps Lock 提示完整可见。
+- `just lock-accessibility` 用真实 Wayland 键盘验收焦点循环、密码提交、重启确认的默认取消、
+  关闭后返回触发按钮、媒体能力与跳过无播放器控制。减少动效时错密码不抖动，解锁只淡出。
+- 设计基线与原生截图覆盖深浅主题、四种强调色、高对比、减少动效和透明度。
+  原生时间、账户与播放器来自运行状态，几何取整至逻辑像素。通知提示遵循锁屏隐私范围。
+
 ### 2026-12-10 智能中心 AI 面板大字号与键盘
 
 - 对照设计库 `prototype.html` 的 `.ai-scroll`、`.ai-card`、`.ai-input`、`.ai-chips`、
