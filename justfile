@@ -483,6 +483,9 @@ launcher-accessibility:
 quick-accessibility:
     bash ./scripts/test-quick-accessibility.sh
 
+notification-accessibility:
+    bash ./scripts/test-notification-accessibility.sh
+
 # AI service protocol: socket, approval nonce, audit chain.
 ai-protocol:
     ./scripts/test-ai-protocol.sh

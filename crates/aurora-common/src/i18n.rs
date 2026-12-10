@@ -306,6 +306,8 @@ pub enum TextKey {
     NotificationsSettings,
     NotificationsClearAll,
     NotificationsEmpty,
+    NotificationsEmptyDetail,
+    NotificationsCount,
     NotificationsEarlier,
     NotificationsUnread,
     NotificationsMarkRead,
@@ -583,6 +585,8 @@ pub const ALL_KEYS: &[TextKey] = &[
     TextKey::NotificationsSettings,
     TextKey::NotificationsClearAll,
     TextKey::NotificationsEmpty,
+    TextKey::NotificationsEmptyDetail,
+    TextKey::NotificationsCount,
     TextKey::NotificationsEarlier,
     TextKey::NotificationsUnread,
     TextKey::NotificationsMarkRead,
@@ -944,6 +948,10 @@ pub fn pair(key: TextKey) -> (&'static str, &'static str) {
         TextKey::NotificationsSettings => ("通知设置", "Notification settings"),
         TextKey::NotificationsClearAll => ("全部清除", "Clear all"),
         TextKey::NotificationsEmpty => ("没有通知", "No notifications"),
+        TextKey::NotificationsEmptyDetail => {
+            ("新通知会出现在这里。", "New notifications appear here.")
+        }
+        TextKey::NotificationsCount => ("{} 条", "{} items"),
         TextKey::NotificationsEarlier => ("更早", "Earlier"),
         TextKey::NotificationsUnread => ("{} 条未读", "{} unread"),
         TextKey::NotificationsMarkRead => ("全部标为已读", "Mark all read"),
@@ -2350,6 +2358,24 @@ fn extra_shell(key: TextKey) -> [Option<&'static str>; 7] {
             "No hay notificaciones",
             "Нет уведомлений",
             "Nenhuma notificação"
+        ),
+        TextKey::NotificationsEmptyDetail => t7!(
+            "新しい通知はここに表示されます。",
+            "Le nuove notifiche vengono mostrate qui.",
+            "Neue Benachrichtigungen erscheinen hier.",
+            "Les nouvelles notifications s’affichent ici.",
+            "Las nuevas notificaciones aparecen aquí.",
+            "Здесь будут появляться новые уведомления.",
+            "As novas notificações aparecem aqui."
+        ),
+        TextKey::NotificationsCount => t7!(
+            "{} 件",
+            "{} elementi",
+            "{} Einträge",
+            "{} éléments",
+            "{} elementos",
+            "{} шт.",
+            "{} itens"
         ),
         TextKey::NotificationsEarlier => t7!(
             "以前",
@@ -4357,7 +4383,7 @@ mod tests {
         // The catalogue is small enough to count; this catches a key that was
         // added to `TextKey` but forgotten in `ALL_KEYS` (the exhaustive match
         // in `pair` cannot).
-        assert_eq!(ALL_KEYS.len(), 265, "a key is missing from ALL_KEYS");
+        assert_eq!(ALL_KEYS.len(), 267, "a key is missing from ALL_KEYS");
         // The nine-language contract: every key has its seven extra strings.
         for key in ALL_KEYS {
             for (index, text) in extra(*key).iter().enumerate() {

@@ -1,5 +1,15 @@
 # Aurora progress and environment state
 
+## 通知中心大字号与键盘（2026-12-10）
+
+- 通知中心支持即时 125%／150% 字号重排。勿扰行、通知和底部操作同步调整，
+  大字号允许通知标题与正文各占两行，800×600 下列表随键盘焦点独立滚动。
+- Super+N 打开通知。键盘可切换勿扰、标记已读、逐条移除和全部清除，移除后保留
+  可继续操作的焦点。通知标签使用未读徽标。Esc 关闭后焦点交回原应用。
+- `just notification-accessibility` 验收两种分辨率和历史持久化。
+  设计基线位于 `screens/notification-accessibility/`，原生逐图对照位于
+  `out/notification-accessibility/comparison/`。智能中心的 AI 面板待继续。
+
 ## 快捷设置大字号与键盘（2026-12-10）
 
 - 快捷设置即时跟随系统 125%／150% 字号。抽屉保留 402 px 宽，在 800×600
@@ -8,7 +18,7 @@
   音量、亮度和媒体。关闭后焦点返回原应用。高对比下保留滑块轮廓和播放键内圈。
 - `just quick-accessibility` 覆盖 1440×900、800×600 和辅助显示变体。
   设计基线位于 `screens/quick-accessibility/`，逐图对照位于
-  `out/quick-accessibility/comparison/`。通知与 AI 面板的字号及操作验收待续。
+  `out/quick-accessibility/comparison/`。
 
 ## 启动器与统一搜索大字号（2026-12-10）
 
@@ -17,7 +27,7 @@
   搜索结果按整行滚动，焦点保持在可见区域。
 - `just launcher-accessibility` 覆盖实时字号、正反向 Tab、方向键、Home／End、
   Shift+F10 菜单、Escape 焦点恢复、末项打开文件及 AI 空结果入口。
-- 智能中心、锁屏、其余设置页与第一方应用的字号重排和键盘验收仍待补齐。
+- 智能中心的 AI 面板、锁屏、其余设置页与第一方应用的字号重排和键盘验收仍待补齐。
 
 ## DRM 启动显卡选择（2026-12-10）
 

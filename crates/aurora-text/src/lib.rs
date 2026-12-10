@@ -1048,23 +1048,67 @@ impl TextRenderer {
         max_width: f32,
         max_lines: usize,
     ) -> TextBitmap {
+        self.rasterize_paragraph(
+            text,
+            Metrics::new(font_size, line_height),
+            Attrs::new().family(Family::Name(family)),
+            rgba,
+            max_width,
+            max_lines,
+            Wrap::Word,
+        )
+        .0
+    }
+
+    /// Wrap a styled label and return its visual line count for positioning
+    /// adjacent text. Long words can break at glyph boundaries.
+    pub fn rasterize_wrapped_styled(
+        &mut self,
+        text: &str,
+        style: TextStyle,
+        rgba: [u8; 4],
+        max_width: f32,
+        max_lines: usize,
+    ) -> (TextBitmap, usize) {
+        let wrap = if max_lines <= 1 {
+            Wrap::None
+        } else {
+            Wrap::WordOrGlyph
+        };
+        self.rasterize_paragraph(
+            text,
+            Metrics::new(style.font_size, style.line_height),
+            style.attrs(),
+            rgba,
+            max_width,
+            max_lines,
+            wrap,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn rasterize_paragraph(
+        &mut self,
+        text: &str,
+        metrics: Metrics,
+        attrs: Attrs<'_>,
+        rgba: [u8; 4],
+        max_width: f32,
+        max_lines: usize,
+        wrap: Wrap,
+    ) -> (TextBitmap, usize) {
         let lines = max_lines.max(1);
         let width = max_width.ceil().max(1.0) as i32;
-        let height = line_height.ceil() as i32 * lines as i32 + 4;
+        let height = metrics.line_height.ceil() as i32 * lines as i32 + 4;
         let mut canvas = Canvas::new_transparent(width, height);
 
-        let metrics = Metrics::new(font_size, line_height);
         let mut buffer = Buffer::new(&mut self.font_system, metrics);
         let mut buffer = buffer.borrow_with(&mut self.font_system);
-        buffer.set_size(Some(max_width), Some(height as f32));
-        buffer.set_wrap(Wrap::Word);
+        buffer.set_size(Some(max_width.max(1.0)), Some(height as f32));
+        buffer.set_wrap(wrap);
         buffer.set_ellipsize(Ellipsize::End(EllipsizeHeightLimit::Lines(lines)));
-        buffer.set_text(
-            text,
-            &Attrs::new().family(Family::Name(family)),
-            Shaping::Advanced,
-            None,
-        );
+        buffer.set_text(text, &attrs, Shaping::Advanced, None);
+        let visible_lines = buffer.layout_runs().count().clamp(1, lines);
 
         let color = Color::rgba(rgba[0], rgba[1], rgba[2], rgba[3]);
         buffer.draw(&mut self.cache, color, |gx, gy, gw, gh, pixel| {
@@ -1075,11 +1119,12 @@ impl TextRenderer {
             }
         });
 
-        TextBitmap {
+        let bitmap = TextBitmap {
             width: width as u32,
             height: height as u32,
             pixels: canvas.into_pixels(),
-        }
+        };
+        (bitmap, visible_lines)
     }
 
     /// Shape `text` and report the caret x for every character index.

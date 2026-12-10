@@ -1632,7 +1632,8 @@ struct SmartCentre {
     /// Click targets inside the active pane.
     pane_regions: Vec<(Region, DrawerAction)>,
     focus: Option<DrawerAction>,
-    quick: QuickDrawer,
+    scrollable: DrawerScroll,
+    pointer: Option<(f64, f64)>,
     acrylic: Option<OrgAuroraAcrylicV1>,
     /// 0 -> hidden, 1 -> open. The drawer slides in 26 px while it fades.
     appear: Spring,
@@ -1642,17 +1643,77 @@ struct SmartCentre {
 }
 
 #[derive(Default)]
-struct QuickDrawer {
-    data: Option<QuickDrawerContent>,
+struct DrawerScroll {
+    data: Option<DrawerScrollContent>,
     scroll: i32,
 }
 
-struct QuickDrawerContent {
+struct DrawerScrollContent {
     viewport: Region,
     max_scroll: i32,
-    tracks: [Region; 2],
+    tracks: Option<[Region; 2]>,
     /// Keep off-screen targets in tab order. Pointer hits also check the viewport.
     controls: Vec<(Region, DrawerAction)>,
+}
+
+#[derive(Clone, Copy)]
+struct NotificationPaint {
+    scale: f32,
+    now: u64,
+    focus: Option<DrawerAction>,
+    pointer: Option<(f64, f64)>,
+}
+
+fn notification_dismiss_region(row: Region, scale: f32) -> Region {
+    // `prototype.html .notif .x`: reserve this column even when hidden.
+    let side = chrome::drawer_px(26, scale);
+    Region::new(
+        (row.x + row.width) as i32 - 5 - side,
+        row.y as i32 + (row.height as i32 - side) / 2,
+        side,
+        side,
+    )
+}
+
+fn notification_controls(
+    layout: &chrome::NotificationLayout,
+    groups: &[Vec<usize>; 2],
+    scale: f32,
+) -> Vec<(Region, DrawerAction)> {
+    let mut controls = vec![(layout.dnd, DrawerAction::Dnd)];
+    for (rows, indices) in layout.rows.iter().zip(groups) {
+        for (&row, &index) in rows.iter().zip(indices) {
+            controls.push((row, DrawerAction::Notice(index)));
+            controls.push((
+                notification_dismiss_region(row, scale),
+                DrawerAction::DismissNotice(index),
+            ));
+        }
+    }
+    controls
+}
+
+fn drawer_reveal(region: Region, viewport: Region, scroll: i32, max_scroll: i32) -> i32 {
+    if region.height > viewport.height {
+        return scroll;
+    }
+    let delta = if region.y < viewport.y {
+        (region.y - viewport.y).floor()
+    } else {
+        (region.y + region.height - viewport.y - viewport.height)
+            .max(0.0)
+            .ceil()
+    };
+    (scroll + delta as i32).clamp(0, max_scroll)
+}
+
+fn blend_drawer_body(canvas: &mut Canvas, body: Canvas, width: i32, height: i32, viewport: Region) {
+    let rows = (viewport.height as i32).min((height - viewport.y as i32).max(0)) as u32;
+    if rows > 0 {
+        let pixels = body.into_pixels();
+        let start = viewport.y as usize * width as usize * 4;
+        canvas.blend_rgba(&pixels[start..], width as u32, rows, 0, viewport.y as i32);
+    }
 }
 
 /// The shell's AI tab state and the socket client behind it.
@@ -1817,8 +1878,9 @@ enum DrawerAction {
     Lock,
     /// Clear the notification history.
     ClearAll,
-    /// Focus a notification row.
+    /// Mark a notification as read, using its index in the stored history.
     Notice(usize),
+    DismissNotice(usize),
     /// A press on a quick-settings slider: begins a drag at that position.
     Slider(SliderKind),
     /// The AI tab's send button.
@@ -2495,12 +2557,32 @@ impl Shell {
                     // only the toast, which is what the switch promises — and
                     // so does fullscreen, where a card over the app is the one
                     // thing the mode is for.
+                    let previous_count = self.history.notices.len();
                     self.history.push(aurora_common::notifications::Notice::now(
                         "Aurora",
                         title.clone(),
                         body.clone(),
                     ));
+                    let dropped = (previous_count + 1).saturating_sub(self.history.notices.len());
+                    if dropped > 0
+                        && let Some(drawer) = self.drawer.as_mut()
+                    {
+                        drawer.focus = match drawer.focus {
+                            Some(DrawerAction::Notice(index)) => Some(
+                                index
+                                    .checked_sub(dropped)
+                                    .map_or(DrawerAction::Dnd, DrawerAction::Notice),
+                            ),
+                            Some(DrawerAction::DismissNotice(index)) => Some(
+                                index
+                                    .checked_sub(dropped)
+                                    .map_or(DrawerAction::Dnd, DrawerAction::DismissNotice),
+                            ),
+                            focus => focus,
+                        };
+                    }
                     self.history.save();
+                    self.dirty = true;
                     eprintln!(
                         "notification recorded ({} unread): {title}",
                         self.history.unread()
@@ -2512,11 +2594,9 @@ impl Shell {
                     } else {
                         self.show_notification(title, body, qh);
                     }
-                    let redraw = self
-                        .drawer
-                        .as_ref()
-                        .is_some_and(|drawer| drawer.tab == chrome::DrawerTab::Notifications);
-                    if redraw && let Err(err) = self.draw_drawer() {
+                    if self.drawer.is_some()
+                        && let Err(err) = self.draw_drawer()
+                    {
                         eprintln!("drawer redraw failed: {err:?}");
                     }
                 }
@@ -7570,10 +7650,43 @@ impl PointerHandler for Shell {
                 continue;
             }
             if on_drawer_surface
+                && matches!(
+                    event.kind,
+                    PointerEventKind::Enter { .. }
+                        | PointerEventKind::Motion { .. }
+                        | PointerEventKind::Leave { .. }
+                )
+                && let Some(drawer) = self.drawer.as_mut()
+                && drawer.tab == chrome::DrawerTab::Notifications
+                && !drawer.closing
+            {
+                let hit = |pointer: Option<(f64, f64)>| {
+                    let (x, y) = pointer?;
+                    let body = drawer.scrollable.data.as_ref()?;
+                    if !body.viewport.contains(x, y) {
+                        return None;
+                    }
+                    body.controls.iter().find_map(|(region, action)| {
+                        matches!(action, DrawerAction::Notice(_))
+                            .then_some(*action)
+                            .filter(|_| region.contains(x, y))
+                    })
+                };
+                let old = hit(drawer.pointer);
+                let pointer =
+                    (!matches!(event.kind, PointerEventKind::Leave { .. })).then_some((x, y));
+                let new = hit(pointer);
+                drawer.pointer = pointer;
+                if old != new {
+                    let _ = self.draw_drawer();
+                }
+                continue;
+            }
+            if on_drawer_surface
                 && let PointerEventKind::Axis { vertical, .. } = &event.kind
                 && let Some(drawer) = self.drawer.as_mut()
                 && !drawer.closing
-                && let Some(content) = &drawer.quick.data
+                && let Some(content) = &drawer.scrollable.data
                 && content.viewport.contains(x, y)
             {
                 let delta = if vertical.discrete == 0 {
@@ -7581,10 +7694,10 @@ impl PointerHandler for Shell {
                 } else {
                     vertical.discrete * 36
                 };
-                let scroll = (drawer.quick.scroll + delta).clamp(0, content.max_scroll);
-                if scroll != drawer.quick.scroll {
+                let scroll = (drawer.scrollable.scroll + delta).clamp(0, content.max_scroll);
+                if scroll != drawer.scrollable.scroll {
                     drawer.focus = None;
-                    drawer.quick.scroll = scroll;
+                    drawer.scrollable.scroll = scroll;
                     let _ = self.draw_drawer();
                 }
                 continue;
@@ -7760,7 +7873,7 @@ impl PointerHandler for Shell {
                     .find(|(region, _)| region.contains(x, y))
                     .map(|(_, action)| *action);
                 let content = drawer
-                    .quick
+                    .scrollable
                     .data
                     .as_ref()
                     .filter(|data| data.viewport.contains(x, y));
@@ -7768,12 +7881,13 @@ impl PointerHandler for Shell {
                     content?
                         .controls
                         .iter()
+                        .rev()
                         .find_map(|(region, action)| region.contains(x, y).then_some(*action))
                 });
                 let had_focus = drawer.focus.take().is_some();
                 if let Some(DrawerAction::Slider(kind)) = action {
-                    if let Some(content) = content {
-                        let track = content.tracks[usize::from(kind == SliderKind::Volume)];
+                    if let Some(tracks) = content.and_then(|content| content.tracks) {
+                        let track = tracks[usize::from(kind == SliderKind::Volume)];
                         if chrome::slider_hit(track).contains(x, y) {
                             self.begin_slider(kind, track, x);
                         }
@@ -9486,7 +9600,8 @@ impl Shell {
             // Already open: switch tabs rather than rebuilding the surface,
             // so the slide-in does not replay.
             if drawer.tab != tab || drawer.closing {
-                drawer.quick = QuickDrawer::default();
+                drawer.scrollable = DrawerScroll::default();
+                drawer.pointer = None;
                 drawer.focus = None;
             }
             drawer.tab = tab;
@@ -9584,7 +9699,8 @@ impl Shell {
             chrome_regions: Vec::new(),
             pane_regions: Vec::new(),
             focus: None,
-            quick: QuickDrawer::default(),
+            scrollable: DrawerScroll::default(),
+            pointer: None,
             acrylic,
             appear,
             closing: false,
@@ -10372,13 +10488,15 @@ impl Shell {
         let slide = ((1.0 - appear) * 26.0).round() as i32;
         let mut canvas = Canvas::new_transparent(width, height);
         let quick = tab == chrome::DrawerTab::Quick;
-        let scale = if quick {
+        let notifications = tab == chrome::DrawerTab::Notifications;
+        let scale = if quick || notifications {
             self.settings.text_size.factor()
         } else {
             1.0
         };
         let focus = drawer.focus;
-        let mut quick_scroll = drawer.quick.scroll;
+        let mut body_scroll = drawer.scrollable.scroll;
+        let pointer = drawer.pointer;
         let layout = chrome::drawer_layout(width, height, scale);
         let mut chrome_regions: Vec<(Region, DrawerAction)> = Vec::new();
         let mut pane_regions: Vec<(Region, DrawerAction)> = Vec::new();
@@ -10500,50 +10618,162 @@ impl Shell {
                 );
             }
             let label = chrome::DrawerTab::CHOICES[index].label();
-            // The notification tab carries the unread count, which is what
-            // makes the bell's badge in the ribbon meaningful.
-            let text = if index == 1 && unread > 0 {
-                format!("{label} {unread}")
-            } else {
-                label.to_string()
-            };
             let style = TextStyle::new(9.5 * scale, 12.0 * scale, "Inter").weight(if active {
                 WEIGHT_LABEL
             } else {
                 WEIGHT_BODY
             });
-            let text_width = self
-                .text
-                .measure_styled(&text, style)
-                .ceil()
-                .min(region.width as f32) as i32;
+            // `.dr-tabs .badge` shares the tab's centre alignment with its label.
+            let badge = (index == 1 && unread > 0).then(|| unread.to_string());
+            let badge_style =
+                TextStyle::new(7.0 * scale, 10.0 * scale, "Inter").weight(TextWeight::BOLD);
+            let badge_h = chrome::drawer_px(12, scale);
+            let badge_w = badge.as_ref().map_or(0, |count| {
+                (self.text.measure_styled(count, badge_style).ceil() as i32 + 6).max(badge_h)
+            });
+            let badge_space = badge_w + 5 * i32::from(badge.is_some());
+            let label_limit = (region.width as i32 - badge_space).max(1);
+            let text_width =
+                (self.text.measure_styled(label, style).ceil() as i32).min(label_limit);
+            let text_x = region.x as i32 + (region.width as i32 - text_width - badge_space) / 2;
             let bitmap = self.text.rasterize_styled(
-                &text,
+                label,
                 style,
                 if active {
                     palette.text.as_rgba()
                 } else {
                     palette.tertiary.as_rgba()
                 },
-                region.width as f32,
+                label_limit as f32,
             );
             canvas.blend_bitmap(
                 &bitmap,
-                region.x as i32 + (region.width as i32 - text_width) / 2,
+                text_x,
                 region.y as i32 + (region.height as i32 - chrome::drawer_px(12, scale)) / 2,
             );
+            if let Some(count) = badge {
+                let x = text_x + text_width + 5;
+                let y = region.y as i32 + (region.height as i32 - badge_h) / 2;
+                canvas.fill_rounded_rect(
+                    x as f32,
+                    y as f32,
+                    badge_w as f32,
+                    badge_h as f32,
+                    badge_h as f32 / 2.0,
+                    palette.accent,
+                );
+                let badge_label = self.text.rasterize_styled(
+                    &count,
+                    badge_style,
+                    palette.on_accent.as_rgba(),
+                    badge_w as f32,
+                );
+                let width = self.text.measure_styled(&count, badge_style).ceil() as i32;
+                canvas.blend_bitmap(
+                    &badge_label,
+                    x + (badge_w - width) / 2,
+                    y + (badge_h - chrome::drawer_px(10, scale)) / 2,
+                );
+                if notifications {
+                    dump_region("notifications.badge", Region::new(x, y, badge_w, badge_h));
+                }
+            }
             chrome_regions.push((region, DrawerAction::Tab(index)));
         }
 
         // The active pane.
         let pane = shift(layout.pane);
-        let mut quick_content = None;
+        let mut body_content = None;
         match tab {
             chrome::DrawerTab::Ai => {
                 self.paint_drawer_ai(&mut canvas, pane, &palette, &mut pane_regions)
             }
             chrome::DrawerTab::Notifications => {
-                self.paint_drawer_notifications(&mut canvas, pane, &palette, &mut pane_regions)
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |elapsed| elapsed.as_secs());
+                let mut groups = [Vec::new(), Vec::new()];
+                for (index, notice) in self.history.notices.iter().enumerate().rev() {
+                    groups[usize::from(!notice.is_recent(now))].push(index);
+                }
+                let layout = chrome::notification_layout(
+                    pane,
+                    height,
+                    scale,
+                    groups.each_ref().map(Vec::len),
+                    body_scroll,
+                );
+                let viewport = layout.viewport;
+                let content = DrawerScrollContent {
+                    viewport,
+                    max_scroll: layout.max_scroll,
+                    tracks: None,
+                    controls: notification_controls(&layout, &groups, scale),
+                };
+                let focused = content
+                    .controls
+                    .iter()
+                    .find(|(_, action)| Some(*action) == focus);
+                if let Some((region, action)) = focused {
+                    let whole_row = if let DrawerAction::DismissNotice(index) = action {
+                        content
+                            .controls
+                            .iter()
+                            .find_map(|(row, action)| {
+                                (*action == DrawerAction::Notice(*index)).then_some(*row)
+                            })
+                            .unwrap_or(*region)
+                    } else {
+                        *region
+                    };
+                    body_scroll =
+                        drawer_reveal(whole_row, viewport, layout.scroll, layout.max_scroll);
+                    if body_scroll != layout.scroll {
+                        self.drawer
+                            .as_mut()
+                            .expect("drawer is open")
+                            .scrollable
+                            .scroll = body_scroll;
+                        return self.draw_drawer();
+                    }
+                } else {
+                    body_scroll = layout.scroll;
+                }
+                let mut clipped =
+                    (layout.max_scroll > 0).then(|| Canvas::new_transparent(width, height));
+                let body_canvas = clipped.as_mut().unwrap_or(&mut canvas);
+                self.paint_drawer_notifications(
+                    body_canvas,
+                    &layout,
+                    &groups,
+                    &palette,
+                    NotificationPaint {
+                        scale,
+                        now,
+                        focus,
+                        pointer,
+                    },
+                );
+                if let Some((region, action)) = focused {
+                    self.drawer_focus_ring(body_canvas, *region, *action, &palette);
+                    dump_region("notifications.focus", *region);
+                    if aurora_text::LayoutDump::from_env().enabled() {
+                        eprintln!("notifications focus {action:?} scroll={body_scroll}");
+                    }
+                }
+                if let Some(clipped) = clipped {
+                    blend_drawer_body(&mut canvas, clipped, width, height, viewport);
+                }
+                self.paint_notification_footer(
+                    &mut canvas,
+                    layout.footer,
+                    &palette,
+                    &mut pane_regions,
+                    scale,
+                );
+                dump_region("notifications.viewport", viewport);
+                dump_region("notifications.footer", layout.footer);
+                body_content = Some(content);
             }
             chrome::DrawerTab::Quick => {
                 let layout = chrome::quick_layout(
@@ -10551,10 +10781,10 @@ impl Shell {
                     height,
                     scale,
                     self.media.snapshot.is_some(),
-                    quick_scroll,
+                    body_scroll,
                 );
                 let viewport = layout.viewport;
-                quick_scroll = layout.scroll;
+                body_scroll = layout.scroll;
                 let mut body = Vec::new();
                 // On short outputs only the body is clipped. A partial row
                 // must never paint over the tabs or the pinned footer.
@@ -10565,41 +10795,23 @@ impl Shell {
                 if let Some((region, action)) =
                     body.iter().find(|(_, action)| Some(*action) == focus)
                 {
-                    if region.height <= viewport.height {
-                        let delta = if region.y < viewport.y {
-                            (region.y - viewport.y).floor()
-                        } else {
-                            (region.y + region.height - viewport.y - viewport.height)
-                                .max(0.0)
-                                .ceil()
-                        };
-                        let scroll = (quick_scroll + delta as i32).clamp(0, layout.max_scroll);
-                        if scroll != quick_scroll {
-                            self.drawer.as_mut().expect("drawer is open").quick.scroll = scroll;
-                            return self.draw_drawer();
-                        }
+                    let scroll = drawer_reveal(*region, viewport, body_scroll, layout.max_scroll);
+                    if scroll != body_scroll {
+                        self.drawer
+                            .as_mut()
+                            .expect("drawer is open")
+                            .scrollable
+                            .scroll = scroll;
+                        return self.draw_drawer();
                     }
                     self.drawer_focus_ring(body_canvas, *region, *action, &palette);
                     if aurora_text::LayoutDump::from_env().enabled() {
-                        eprintln!("quick focus {action:?} scroll={quick_scroll}");
+                        eprintln!("quick focus {action:?} scroll={body_scroll}");
                         dump_region("quick.focus", *region);
                     }
                 }
                 if let Some(clipped) = clipped {
-                    let pixels = clipped.into_pixels();
-                    let stride = width as usize * 4;
-                    let start = viewport.y as usize * stride;
-                    let rows =
-                        (viewport.height as i32).min((height - viewport.y as i32).max(0)) as u32;
-                    if rows > 0 {
-                        canvas.blend_rgba(
-                            &pixels[start..],
-                            width as u32,
-                            rows,
-                            0,
-                            viewport.y as i32,
-                        );
-                    }
+                    blend_drawer_body(&mut canvas, clipped, width, height, viewport);
                 }
                 self.paint_quick_footer(
                     &mut canvas,
@@ -10610,10 +10822,10 @@ impl Shell {
                 );
                 dump_region("quick.viewport", viewport);
                 dump_region("quick.footer", layout.footer);
-                quick_content = Some(QuickDrawerContent {
+                body_content = Some(DrawerScrollContent {
                     viewport,
                     max_scroll: layout.max_scroll,
-                    tracks: layout.tracks,
+                    tracks: Some(layout.tracks),
                     controls: body,
                 });
             }
@@ -10626,8 +10838,11 @@ impl Shell {
             self.drawer_focus_ring(&mut canvas, *region, *action, &palette);
             if aurora_text::LayoutDump::from_env().enabled() {
                 if quick {
-                    eprintln!("quick focus {action:?} scroll={quick_scroll}");
+                    eprintln!("quick focus {action:?} scroll={body_scroll}");
                     dump_region("quick.focus", *region);
+                } else if notifications {
+                    eprintln!("notifications focus {action:?} scroll={body_scroll}");
+                    dump_region("notifications.focus", *region);
                 } else {
                     eprintln!("drawer focus {action:?}");
                 }
@@ -10655,8 +10870,8 @@ impl Shell {
         }
         drawer.chrome_regions = chrome_regions;
         drawer.pane_regions = pane_regions;
-        drawer.quick.data = quick_content;
-        drawer.quick.scroll = quick_scroll;
+        drawer.scrollable.data = body_content;
+        drawer.scrollable.scroll = body_scroll;
         Shell::submit_pixels(
             &drawer.surface,
             &mut drawer.pool,
@@ -10676,6 +10891,14 @@ impl Shell {
     ) {
         let [r, g, b, a] = aurora_common::theme::Theme::from(&self.settings).focus;
         let radius = match action {
+            DrawerAction::Dnd
+                if self
+                    .drawer
+                    .as_ref()
+                    .is_some_and(|drawer| drawer.tab == chrome::DrawerTab::Notifications) =>
+            {
+                8.0
+            }
             DrawerAction::Switch(_)
             | DrawerAction::Dnd
             | DrawerAction::Dark
@@ -10684,6 +10907,8 @@ impl Shell {
             DrawerAction::QuickConnection(_) => 7.0,
             DrawerAction::Media(_) => 5.0,
             DrawerAction::OpenSettings | DrawerAction::Lock => 8.0,
+            DrawerAction::Notice(_) => 8.0,
+            DrawerAction::DismissNotice(_) | DrawerAction::ClearAll => 5.0,
             _ => 6.0,
         };
         let focus = if self.settings.high_contrast {
@@ -11399,241 +11624,376 @@ impl Shell {
         regions.push((foot, DrawerAction::AiShowHistory));
     }
 
-    /// The notification pane: the DND switch, then today's notifications and
-    /// the earlier ones.
     fn paint_drawer_notifications(
         &mut self,
         canvas: &mut Canvas,
-        pane: Region,
+        layout: &chrome::NotificationLayout,
+        groups: &[Vec<usize>; 2],
         palette: &ShellPalette,
-        regions: &mut Vec<(Region, DrawerAction)>,
+        paint: NotificationPaint,
     ) {
-        let (x, y, width) = (pane.x as i32, pane.y as i32, pane.width as i32);
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|elapsed| elapsed.as_secs())
-            .unwrap_or(0);
-
-        // Do-not-disturb row: the design's card with a title, a short promise
-        // and the switch on the right.
-        let dnd_row = Region::new(x, y, width, 42);
+        let scale = paint.scale;
+        let dnd = layout.dnd;
+        let (x, y, width, height) = (
+            dnd.x as i32,
+            dnd.y as i32,
+            dnd.width as i32,
+            dnd.height as i32,
+        );
+        dump_region("notifications.dnd", dnd);
         canvas.fill_rounded_rect(
-            dnd_row.x as f32,
-            dnd_row.y as f32,
-            dnd_row.width as f32,
-            dnd_row.height as f32,
+            x as f32,
+            y as f32,
+            width as f32,
+            height as f32,
             8.0,
             palette.card,
         );
+        // `prototype.html .dnd-row`: two centred text lines, then the fixed switch.
+        let title_line = chrome::drawer_px(13, scale);
+        let detail_line = chrome::drawer_px(11, scale);
+        let label_y = y + (height - title_line - detail_line - 1) / 2;
+        let label_width = (width - 44).max(1) as f32;
         let label = self.text.rasterize_styled(
             i18n::t(TextKey::NotificationsDnd),
-            TextStyle::new(9.5, 13.0, "Inter").weight(WEIGHT_LABEL),
+            TextStyle::new(9.5 * scale, 13.0 * scale, "Inter").weight(WEIGHT_LABEL),
             palette.text.as_rgba(),
-            160.0,
+            label_width,
         );
-        canvas.blend_bitmap(&label, x + 5, y + 8);
-        let dnd_detail = self.text.rasterize_styled(
+        canvas.blend_bitmap(&label, x + 5, label_y);
+        let detail = self.text.rasterize_styled(
             i18n::t(TextKey::NotificationsDndDetail),
-            TextStyle::new(8.0, 11.0, "Inter"),
+            TextStyle::new(8.0 * scale, 11.0 * scale, "Inter"),
             palette.tertiary.as_rgba(),
-            (width - 60) as f32,
+            label_width,
         );
-        canvas.blend_bitmap(&dnd_detail, x + 5, y + 21);
-        let switch = Region::new(x + width - 39, y + 12, 34, 18);
-        let on = self.dnd;
+        canvas.blend_bitmap(&detail, x + 5, label_y + title_line + 1);
+        let switch_x = x + width - 31;
+        let switch_y = y + (height - 15) / 2;
         canvas.fill_rounded_rect(
-            switch.x as f32,
-            switch.y as f32,
-            switch.width as f32,
-            switch.height as f32,
-            9.0,
-            if on { palette.accent } else { palette.button },
+            switch_x as f32,
+            switch_y as f32,
+            26.0,
+            15.0,
+            8.0,
+            if self.dnd {
+                palette.accent
+            } else {
+                palette.button
+            },
         );
-        let knob_x = if on {
-            switch.x + switch.width - 16.0
-        } else {
-            switch.x + 2.0
-        };
+        if self.settings.high_contrast && !self.dnd {
+            // `.dnd-row .sw:not(.on)` needs an edge even when the off
+            // fill and the card resolve to the same light surface.
+            canvas.stroke_rounded_rect(
+                switch_x as f32,
+                switch_y as f32,
+                26.0,
+                15.0,
+                8.0,
+                palette.text,
+            );
+        }
         canvas.fill_rounded_rect(
-            knob_x as f32,
-            (switch.y + 2.0) as f32,
-            14.0,
-            14.0,
-            7.0,
+            (switch_x + if self.dnd { 13 } else { 2 }) as f32,
+            (switch_y + 2) as f32,
+            11.0,
+            11.0,
+            5.5,
             TextColor::rgba(255, 255, 255, 255),
         );
-        regions.push((dnd_row, DrawerAction::Dnd));
 
-        let today: Vec<aurora_common::notifications::Notice> =
-            self.history.today(now).into_iter().cloned().collect();
-        let earlier: Vec<aurora_common::notifications::Notice> =
-            self.history.earlier(now).into_iter().cloned().collect();
-        if today.is_empty() && earlier.is_empty() {
-            let empty = self.text.rasterize(
-                i18n::t(TextKey::NotificationsEmpty),
-                10.0,
-                13.0,
-                "Inter",
-                palette.tertiary.as_rgba(),
-                width as f32,
-            );
-            canvas.blend_bitmap(&empty, x + (width - empty.width as i32) / 2, y + 70);
-            return;
-        }
-
-        let pane_bottom = (pane.y + pane.height) as i32;
-        let mut row_y = y + 65;
-        let mut painted = 0;
-        let groups = [
-            (i18n::t(TextKey::Today), today),
-            (i18n::t(TextKey::NotificationsEarlier), earlier),
-        ];
-        for (index, (heading, list)) in groups.into_iter().enumerate() {
-            // Skip a group whose heading would already be off the pane.
-            if list.is_empty() || row_y + 20 > pane_bottom {
+        for (group, indices) in groups.iter().enumerate() {
+            let Some(heading) = layout.headings[group] else {
                 continue;
-            }
-            let heading_bitmap = self.text.rasterize_styled(
-                heading,
-                TextStyle::new(10.0, 13.0, "Inter").weight(WEIGHT_TITLE),
-                palette.secondary.as_rgba(),
-                60.0,
-            );
-            canvas.blend_bitmap(&heading_bitmap, x + 2, row_y);
-            let note = if index == 0 {
-                i18n::one(TextKey::NotificationsUnread, self.history.unread())
-            } else {
-                i18n::t(TextKey::NotificationsEarlier).to_string()
             };
-            let note_style = TextStyle::new(8.5, 13.0, "Inter");
-            let note_width = self.text.measure_styled(&note, note_style).ceil() as i32;
-            let note_bitmap =
-                self.text
-                    .rasterize_styled(&note, note_style, palette.tertiary.as_rgba(), 80.0);
-            canvas.blend_bitmap(&note_bitmap, x + width - note_width - 2, row_y);
-            row_y += 16;
-            // Only as many whole rows as fit; a partial row would be clipped
-            // mid-line and look like a rendering fault.
-            let fits = chrome::rows_that_fit(pane_bottom - row_y, chrome::DRAWER_NOTIF_H);
-            for notice in list.iter().take(fits) {
-                let row = Region::new(x, row_y, width, chrome::DRAWER_NOTIF_H);
-                // The leading dot marks an unread notice; read ones keep the
-                // space so the text does not shift.
-                if !notice.read {
-                    canvas.fill_rounded_rect(
-                        row.x as f32 + 6.0,
-                        row.y as f32 + 22.0,
-                        4.0,
-                        4.0,
-                        2.0,
-                        palette.accent,
-                    );
-                }
-                let icon = notice_icon(&notice.app);
-                let tile = Region::new(row.x as i32 + 5, row.y as i32 + 12, 28, 28);
-                canvas.fill_rounded_rect(
-                    tile.x as f32,
-                    tile.y as f32,
-                    28.0,
-                    28.0,
-                    8.0,
-                    palette.card,
-                );
-                self.paint_system_icon(
-                    canvas,
-                    icon,
-                    Region::new(tile.x as i32 + 6, tile.y as i32 + 6, 16, 16),
-                    palette.secondary,
-                );
-                let title = self.text.rasterize_styled(
-                    &notice.title,
-                    TextStyle::new(9.5, 12.0, "Inter").weight(WEIGHT_LABEL),
-                    palette.text.as_rgba(),
-                    width as f32 - 110.0,
-                );
-                canvas.blend_bitmap(&title, row.x as i32 + 41, row.y as i32 + 8);
-                let body = if notice.body.is_empty() {
-                    notice.app.clone()
-                } else {
-                    notice.body.clone()
-                };
-                let body_bitmap = self.text.rasterize(
-                    &body,
-                    8.5,
-                    11.0,
-                    "Inter",
+            let (name, label) = match (group, layout.empty.is_some()) {
+                (_, true) => ("empty", TextKey::DrawerNotifications),
+                (0, false) => ("today", TextKey::Today),
+                _ => ("earlier", TextKey::NotificationsEarlier),
+            };
+            dump_region(&format!("notifications.section.{name}"), heading);
+            let unread = indices
+                .iter()
+                .filter(|index| !self.history.notices[**index].read)
+                .count();
+            let meta = if layout.empty.is_some() {
+                i18n::one(TextKey::NotificationsCount, 0)
+            } else if unread > 0 {
+                i18n::one(TextKey::NotificationsUnread, unread)
+            } else {
+                String::new()
+            };
+            let label_style =
+                TextStyle::new(10.0 * scale, 13.0 * scale, "Inter").weight(WEIGHT_TITLE);
+            let meta_style = TextStyle::new(8.5 * scale, 13.0 * scale, "Inter");
+            let meta_width = self.text.measure_styled(&meta, meta_style).ceil() as i32;
+            let left = self.text.rasterize_styled(
+                i18n::t(label),
+                label_style,
+                palette.text.as_rgba(),
+                (heading.width as f32 - meta_width as f32 - 8.0).max(1.0),
+            );
+            canvas.blend_bitmap(&left, heading.x as i32, heading.y as i32);
+            if !meta.is_empty() {
+                let right = self.text.rasterize_styled(
+                    &meta,
+                    meta_style,
                     palette.tertiary.as_rgba(),
-                    width as f32 - 110.0,
-                );
-                canvas.blend_bitmap(&body_bitmap, row.x as i32 + 41, row.y as i32 + 24);
-                let stamp_text = notice.stamp(now);
-                let stamp_style = TextStyle::new(7.5, 10.0, "Inter");
-                let stamp_width = self.text.measure_styled(&stamp_text, stamp_style).ceil() as i32;
-                let stamp = self.text.rasterize_styled(
-                    &stamp_text,
-                    stamp_style,
-                    palette.tertiary.as_rgba(),
-                    40.0,
+                    meta_width.max(1) as f32,
                 );
                 canvas.blend_bitmap(
-                    &stamp,
-                    (row.x + row.width) as i32 - stamp_width - 6,
-                    row.y as i32 + 9,
+                    &right,
+                    (heading.x + heading.width) as i32 - meta_width,
+                    heading.y as i32,
                 );
-                regions.push((row, DrawerAction::Notice(painted)));
-                painted += 1;
-                row_y += chrome::DRAWER_NOTIF_H;
             }
-            row_y += 8;
+            for (&row, &index) in layout.rows[group].iter().zip(indices) {
+                if row.y < layout.viewport.y + layout.viewport.height
+                    && row.y + row.height > layout.viewport.y
+                {
+                    self.paint_notification_row(
+                        canvas,
+                        row,
+                        index,
+                        palette,
+                        layout.viewport,
+                        paint,
+                    );
+                }
+            }
+        }
+        if let Some(empty) = layout.empty {
+            dump_region("notifications.empty", empty);
+            let center = (empty.x + empty.width / 2.0) as i32;
+            let y = empty.y as i32 + 26; // `.notif-empty`
+            self.paint_status_icon(
+                canvas,
+                "bell",
+                Region::new(center - 11, y, 22, 22),
+                22,
+                palette.tertiary,
+            );
+            let title_y = y + 22 + 6;
+            for (label, style, color, y) in [
+                (
+                    TextKey::NotificationsEmpty,
+                    TextStyle::new(9.5 * scale, 13.0 * scale, "Inter").weight(WEIGHT_LABEL),
+                    palette.secondary,
+                    title_y,
+                ),
+                (
+                    TextKey::NotificationsEmptyDetail,
+                    TextStyle::new(8.0 * scale, 11.0 * scale, "Inter"),
+                    palette.tertiary,
+                    title_y + title_line + 4,
+                ),
+            ] {
+                let label = i18n::t(label);
+                let width = self.text.measure_styled(label, style).ceil() as i32;
+                let line =
+                    self.text
+                        .rasterize_styled(label, style, color.as_rgba(), width.max(1) as f32);
+                canvas.blend_bitmap(&line, center - width / 2, y);
+            }
+        }
+    }
+
+    fn paint_notification_row(
+        &mut self,
+        canvas: &mut Canvas,
+        row: Region,
+        index: usize,
+        palette: &ShellPalette,
+        viewport: Region,
+        paint: NotificationPaint,
+    ) {
+        let scale = paint.scale;
+        let (x, y, width, height) = (
+            row.x as i32,
+            row.y as i32,
+            row.width as i32,
+            row.height as i32,
+        );
+        let notice = &self.history.notices[index];
+        let unread = !notice.read;
+        let hovered = paint
+            .pointer
+            .is_some_and(|(px, py)| viewport.contains(px, py) && row.contains(px, py));
+        let focused = matches!(paint.focus, Some(DrawerAction::Notice(i) | DrawerAction::DismissNotice(i)) if i == index);
+        let [r, g, b, _] = palette.accent.as_rgba();
+        if unread || hovered {
+            canvas.fill_rounded_rect(
+                x as f32,
+                y as f32,
+                width as f32,
+                height as f32,
+                8.0,
+                if hovered {
+                    palette.card
+                } else {
+                    TextColor::rgba(r, g, b, 15)
+                },
+            );
+        }
+        let icon = notice_icon(&notice.app);
+        let body = if notice.body.is_empty() {
+            &notice.app
+        } else {
+            &notice.body
+        };
+        let stamp = notice.stamp(paint.now);
+
+        // `prototype.html .notif-open`: padding 5, 28 px icon, 8 px gap,
+        // then 4 px unread dot and 5 px gap. The time and dismissal columns
+        // keep independent widths so even a long title cannot push them out.
+        let text_x = x + 50;
+        let stamp_width = chrome::drawer_px(40, scale);
+        let dismiss = notification_dismiss_region(row, scale);
+        let text_width = (dismiss.x as i32 - 8 - stamp_width - text_x).max(1) as f32;
+        let title_style = TextStyle::new(9.5 * scale, 12.0 * scale, "Inter").weight(WEIGHT_LABEL);
+        let body_style = TextStyle::new(8.5 * scale, 11.0 * scale, "Inter");
+        let lines = if scale > 1.0 { 2 } else { 1 };
+        let (title, title_lines) = self.text.rasterize_wrapped_styled(
+            &notice.title,
+            title_style,
+            palette.text.as_rgba(),
+            text_width,
+            lines,
+        );
+        let (body, body_lines) = self.text.rasterize_wrapped_styled(
+            body,
+            body_style,
+            palette.tertiary.as_rgba(),
+            text_width,
+            lines,
+        );
+        let title_h = (title_lines as f32 * title_style.line_height).round() as i32;
+        let body_h = (body_lines as f32 * body_style.line_height).round() as i32;
+        let text_y = y + (height - title_h - body_h - 2) / 2;
+        if unread {
+            let dot_y = text_y + chrome::drawer_px(6, scale) - 2;
+            canvas.fill_rounded_rect(
+                (text_x - 9) as f32,
+                dot_y as f32,
+                4.0,
+                4.0,
+                2.0,
+                if self.settings.high_contrast {
+                    palette.text
+                } else {
+                    palette.accent
+                },
+            );
+        }
+        canvas.blend_bitmap(&title, text_x, text_y);
+        canvas.blend_bitmap(&body, text_x, text_y + title_h + 2);
+        let style = TextStyle::new(7.5 * scale, 10.0 * scale, "Inter").tabular(true);
+        let stamp_bitmap = self.text.rasterize_styled(
+            &stamp,
+            style,
+            palette.tertiary.as_rgba(),
+            stamp_width as f32,
+        );
+        let rendered_width = self.text.measure_styled(&stamp, style).ceil() as i32;
+        canvas.blend_bitmap(&stamp_bitmap, dismiss.x as i32 - 8 - rendered_width, y + 4);
+        let tile = Region::new(x + 5, y + (height - 28) / 2, 28, 28);
+        if let Some(image) = (icon != "bell").then(|| self.dock_icon(icon, 28)).flatten() {
+            blit_rgba(canvas, &image, tile.x as i32, tile.y as i32, 28, 28);
+        } else {
+            canvas.fill_rounded_rect(tile.x as f32, tile.y as f32, 28.0, 28.0, 8.0, palette.card);
+            stroke_dashed_rounded_rect(canvas, tile, 8.0, palette.hairline);
+            self.paint_status_icon(canvas, "bell", tile, 14, palette.tertiary);
+        }
+        if hovered || focused {
+            self.paint_status_icon(canvas, "close", dismiss, 12, palette.tertiary);
+        }
+        dump_region(&format!("notifications.row.{index}"), row);
+        dump_region(&format!("notifications.dismiss.{index}"), dismiss);
+        if aurora_text::LayoutDump::from_env().enabled() {
+            eprintln!("notifications lines index={index} title={title_lines} body={body_lines}");
+        }
+    }
+
+    fn paint_notification_footer(
+        &mut self,
+        canvas: &mut Canvas,
+        footer: Region,
+        palette: &ShellPalette,
+        controls: &mut Vec<(Region, DrawerAction)>,
+        scale: f32,
+    ) {
+        let (x, y, w, h) = (
+            footer.x as i32,
+            footer.y as i32,
+            footer.width as i32,
+            footer.height as i32,
+        );
+        // `prototype.html .notif-footer`: clear is a 22 px target with 6 px padding.
+        let label = i18n::t(TextKey::NotificationsClearAll);
+        let style = TextStyle::new(8.5 * scale, 11.0 * scale, "Inter");
+        let label_width = self.text.measure_styled(label, style).ceil() as i32;
+        let clear_h = chrome::drawer_px(22, scale);
+        let clear_y = y + (h - clear_h) / 2;
+        let enabled = !self.history.notices.is_empty();
+        let mut color = palette.tertiary.as_rgba();
+        if !enabled {
+            // Match `.clear-btn:disabled` on the drawer surface. Glyph
+            // rasterization applies its own coverage to this colour.
+            let background = palette.launcher_bg.as_rgba();
+            for (channel, surface) in color[..3].iter_mut().zip(background) {
+                *channel = (u16::from(*channel) + u16::from(surface)).div_ceil(2) as u8;
+            }
+        }
+        let clear = self
+            .text
+            .rasterize_styled(label, style, color, label_width.max(1) as f32);
+        canvas.blend_bitmap(
+            &clear,
+            x + 6,
+            clear_y + (clear_h - chrome::drawer_px(11, scale)) / 2,
+        );
+        if enabled {
+            controls.push((
+                Region::new(x, clear_y, label_width + 12, clear_h),
+                DrawerAction::ClearAll,
+            ));
         }
 
-        // Footer: 全部清除 on the left and the 通知设置 button on the right,
-        // as the design's `.dr-foot` puts them.
-        let actions_y = (pane.y + pane.height) as i32 - 30;
-        let clear = Region::new(x + 2, actions_y + 8, 70, 20);
-        let clear_text = self.text.rasterize(
-            i18n::t(TextKey::NotificationsClearAll),
-            8.5,
-            11.0,
-            "Inter",
-            palette.tertiary.as_rgba(),
-            70.0,
-        );
-        canvas.blend_bitmap(&clear_text, clear.x as i32, clear.y as i32 + 3);
-        regions.push((clear, DrawerAction::ClearAll));
-
-        let settings_label = i18n::t(TextKey::NotificationsSettings);
-        let style = TextStyle::new(10.0, 13.0, "Inter");
-        let text_width = self.text.measure_styled(settings_label, style).ceil() as i32;
-        let settings_button = Region::new(
-            x + width - (text_width + 41),
-            actions_y,
-            text_width + 41,
-            30,
-        );
+        let label = i18n::t(TextKey::NotificationsSettings);
+        let style = TextStyle::new(10.0 * scale, 13.0 * scale, "Inter");
+        let label_width = self.text.measure_styled(label, style).ceil() as i32;
+        // `.btn`: 12 px side padding, 12 px icon and 5 px gap.
+        let button_w = label_width + 41;
+        let button_x = x + w - button_w;
+        let button = Region::new(button_x, y, button_w, h);
         canvas.fill_rounded_rect(
-            settings_button.x as f32,
-            settings_button.y as f32,
-            settings_button.width as f32,
-            settings_button.height as f32,
+            button_x as f32,
+            y as f32,
+            button_w as f32,
+            h as f32,
             8.0,
             palette.card,
         );
-        let start = settings_button.x as i32 + 12;
-        self.paint_system_icon(
+        self.paint_status_icon(
             canvas,
             "settings",
-            Region::new(start, settings_button.y as i32 + 9, 12, 12),
+            Region::new(button_x + 12, y, 12, h),
+            12,
             palette.secondary,
         );
         let settings_text = self.text.rasterize_styled(
-            settings_label,
+            label,
             style,
-            palette.text.as_rgba(),
-            (text_width + 2) as f32,
+            palette.secondary.as_rgba(),
+            label_width.max(1) as f32,
         );
-        canvas.blend_bitmap(&settings_text, start + 17, settings_button.y as i32 + 8);
-        regions.push((settings_button, DrawerAction::OpenSettings));
+        canvas.blend_bitmap(
+            &settings_text,
+            button_x + 29,
+            y + (h - chrome::drawer_px(13, scale)) / 2,
+        );
+        controls.push((button, DrawerAction::OpenSettings));
     }
 
     /// The quick-settings pane: six toggle tiles, two sliders and the actions.
@@ -13036,9 +13396,15 @@ impl Shell {
         let controls: Vec<_> = drawer
             .chrome_regions
             .iter()
-            .chain(drawer.quick.data.iter().flat_map(|body| &body.controls))
+            .chain(
+                drawer
+                    .scrollable
+                    .data
+                    .iter()
+                    .flat_map(|body| &body.controls),
+            )
             .chain(drawer.pane_regions.iter().filter(|(_, action)| {
-                drawer.tab == chrome::DrawerTab::Quick || *action == DrawerAction::AiFocus
+                drawer.tab != chrome::DrawerTab::Ai || *action == DrawerAction::AiFocus
             }))
             .map(|(_, action)| *action)
             .collect();
@@ -13124,7 +13490,9 @@ impl Shell {
                     DrawerAction::Miracast,
                     DrawerAction::Switch(quick_settings::Control::PowerSaver),
                 ];
-                if let Some(tile) = tiles.iter().position(|action| *action == controls[index]) {
+                if drawer.tab == chrome::DrawerTab::Quick
+                    && let Some(tile) = tiles.iter().position(|action| *action == controls[index])
+                {
                     let columns = chrome::DRAWER_TILE_COLUMNS as isize;
                     let stride = if horizontal {
                         direction
@@ -13178,7 +13546,7 @@ impl Shell {
                     && let Some(drawer) = self.drawer.as_mut()
                 {
                     if drawer.tab != *tab {
-                        drawer.quick = QuickDrawer::default();
+                        drawer.scrollable = DrawerScroll::default();
                     }
                     drawer.tab = *tab;
                     if *tab == chrome::DrawerTab::Ai {
@@ -13289,42 +13657,64 @@ impl Shell {
             }
             DrawerAction::ClearAll => {
                 self.history.clear();
-                self.history.save();
-                if let Err(err) = self.draw_drawer() {
-                    eprintln!("drawer redraw failed: {err:?}");
+                if let Some(drawer) = self.drawer.as_mut()
+                    && drawer.focus == Some(DrawerAction::ClearAll)
+                {
+                    drawer.focus = Some(DrawerAction::OpenSettings);
                 }
+                self.refresh_notification_history();
             }
             DrawerAction::Notice(index) => {
-                // Focusing a notice marks it read; opening the owning
-                // application is not implemented because a notification does
-                // not carry a launch action yet.
-                let now = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map(|elapsed| elapsed.as_secs())
-                    .unwrap_or(0);
-                let mut today = self.history.today(now);
-                today.extend(self.history.earlier(now));
-                if let Some(notice) = today.get(index)
+                if let Some(notice) = self.history.notices.get_mut(index)
                     && !notice.read
                 {
-                    let title = notice.title.clone();
-                    let at = notice.at;
-                    if let Some(stored) = self
-                        .history
-                        .notices
-                        .iter_mut()
-                        .find(|notice| notice.title == title && notice.at == at)
-                    {
-                        stored.read = true;
-                    }
-                    self.history.save();
-                    if let Err(err) = self.draw_drawer() {
-                        eprintln!("drawer redraw failed: {err:?}");
-                    }
+                    notice.read = true;
+                    self.refresh_notification_history();
                 }
+            }
+            DrawerAction::DismissNotice(index) => {
+                if index >= self.history.notices.len() {
+                    return;
+                }
+                if let Some(drawer) = self.drawer.as_mut()
+                    && drawer.focus == Some(action)
+                    && let Some(content) = &drawer.scrollable.data
+                {
+                    let mut order =
+                        content
+                            .controls
+                            .iter()
+                            .filter_map(|(_, action)| match action {
+                                DrawerAction::DismissNotice(index) => Some(*index),
+                                _ => None,
+                            });
+                    let mut previous = None;
+                    for neighbor in order.by_ref() {
+                        if neighbor == index {
+                            break;
+                        }
+                        previous = Some(neighbor);
+                    }
+                    drawer.focus = Some(order.next().or(previous).map_or(
+                        DrawerAction::Dnd,
+                        |neighbor| {
+                            DrawerAction::DismissNotice(neighbor - usize::from(neighbor > index))
+                        },
+                    ));
+                }
+                self.history.notices.remove(index);
+                self.refresh_notification_history();
             }
         }
         let _ = qh;
+    }
+
+    fn refresh_notification_history(&mut self) {
+        self.history.save();
+        self.dirty = true;
+        if let Err(err) = self.draw_drawer() {
+            eprintln!("drawer redraw failed: {err:?}");
+        }
     }
 
     /// Redraw every ribbon (used after a theme change).

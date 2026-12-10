@@ -186,9 +186,9 @@ key 15
 key 106
 focus 'Tab(1)'
 key 28 # Notifications, then use the shared tab strip to go back.
-expect 'drawer focus Tab(1)'
+expect 'notifications focus Tab(1)'
 key 106
-expect 'drawer focus Tab(2)'
+expect 'notifications focus Tab(2)'
 key 28
 focus 'Tab(2)'
 key 15

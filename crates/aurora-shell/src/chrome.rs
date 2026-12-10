@@ -1096,16 +1096,13 @@ const DRAWER_PAD: i32 = 16;
 
 /// The three tabs.
 const DRAWER_TAB_H: i32 = 26;
-/// A notification row and an AI history row are not the same height: the
-/// design gives notifications 52 px (two lines of text) and history 42.
-pub const DRAWER_NOTIF_H: i32 = 52;
 pub const DRAWER_HISTORY_H: i32 = 42;
 /// Quick-setting tiles: 3 columns x 2 rows, 66 px tall like `.q-tile`.
 pub const DRAWER_TILE_COLUMNS: i32 = 3;
 pub const DRAWER_TILE_H: i32 = 66;
-const QUICK_FOOT_H: i32 = 30; // `prototype.html .quick-footer .btn`
-const QUICK_FOOT_PAD: i32 = 10; // `.dr-foot`
-const QUICK_BOTTOM_PAD: i32 = 14; // `.drawer`
+const DRAWER_FOOT_H: i32 = 30; // `prototype.html .dr-foot .btn`
+const DRAWER_FOOT_PAD: i32 = 10; // `.dr-foot`
+const DRAWER_BOTTOM_PAD: i32 = 14; // `.drawer`
 const QUICK_MEDIA_GAP: i32 = 8; // `.media-card` / `.media-empty`
 const QUICK_SECTION_TOP: i32 = 15; // `.dr-sec`
 pub const QUICK_SECTION_LINE: i32 = 13;
@@ -1234,6 +1231,96 @@ pub struct QuickLayout {
     pub max_scroll: i32,
 }
 
+fn drawer_body(pane: Region, height: i32, scale: f32) -> (Region, Region) {
+    // `.drawer` counts its left border and has a 32 px minimum heading.
+    let x = pane.x as i32 + 1;
+    let top = pane.y as i32 + if scale > 1.0 { 0 } else { 4 };
+    let width = pane.width as i32 - 1;
+    let footer_h = drawer_px(DRAWER_FOOT_H, scale);
+    let footer = Region::new(x, height - DRAWER_BOTTOM_PAD - footer_h, width, footer_h);
+    let viewport = Region::new(
+        x,
+        top,
+        width,
+        (footer.y as i32 - DRAWER_FOOT_PAD - top).max(0),
+    );
+    (viewport, footer)
+}
+
+pub struct NotificationLayout {
+    pub viewport: Region,
+    pub footer: Region,
+    pub dnd: Region,
+    pub headings: [Option<Region>; 2],
+    pub rows: [Vec<Region>; 2],
+    pub empty: Option<Region>,
+    pub scroll: i32,
+    pub max_scroll: i32,
+}
+
+pub fn notification_layout(
+    pane: Region,
+    height: i32,
+    scale: f32,
+    counts: [usize; 2],
+    scroll: i32,
+) -> NotificationLayout {
+    const DND_H: i32 = 42; // `prototype.html .dnd-row`
+    const ROW_H: i32 = 52; // `.notif` at 100%
+    const LARGE_ROW_H: i32 = 60; // `.notif` with up to four text lines
+    const EMPTY_FIXED_H: i32 = 84; // `.notif-empty`: 52 padding, 22 icon, 6 + 4 gaps
+    let (viewport, footer) = drawer_body(pane, height, scale);
+    let (x, top, width) = (viewport.x as i32, viewport.y as i32, viewport.width as i32);
+    let dnd_h = drawer_px(DND_H, scale);
+    let row_h = drawer_px(if scale > 1.0 { LARGE_ROW_H } else { ROW_H }, scale);
+    let heading_h = drawer_px(QUICK_SECTION_LINE, scale);
+    let section_h = QUICK_SECTION_TOP + heading_h + QUICK_SECTION_BOTTOM;
+    let empty = counts == [0, 0];
+    let empty_h = EMPTY_FIXED_H + heading_h + drawer_px(11, scale);
+    let content_h = dnd_h
+        + if empty {
+            section_h + empty_h
+        } else {
+            counts.iter().filter(|count| **count > 0).count() as i32 * section_h
+                + counts.iter().sum::<usize>() as i32 * row_h
+        };
+    let max_scroll = (content_h - viewport.height as i32).max(0);
+    let scroll = scroll.clamp(0, max_scroll);
+    let y = top - scroll;
+    let dnd = Region::new(x, y, width, dnd_h);
+    let mut next_y = y + dnd_h;
+    let mut headings = [None; 2];
+    let rows = std::array::from_fn(|group| {
+        if counts[group] == 0 && !(group == 0 && empty) {
+            return Vec::new();
+        }
+        headings[group] = Some(Region::new(
+            x + 2,
+            next_y + QUICK_SECTION_TOP,
+            width - 4,
+            heading_h,
+        ));
+        next_y += section_h;
+        (0..counts[group])
+            .map(|_| {
+                let row = Region::new(x, next_y, width, row_h);
+                next_y += row_h;
+                row
+            })
+            .collect()
+    });
+    NotificationLayout {
+        viewport,
+        footer,
+        dnd,
+        headings,
+        rows,
+        empty: empty.then(|| Region::new(x, next_y, width, empty_h)),
+        scroll,
+        max_scroll,
+    }
+}
+
 pub fn quick_layout(
     pane: Region,
     height: i32,
@@ -1241,19 +1328,8 @@ pub fn quick_layout(
     has_player: bool,
     scroll: i32,
 ) -> QuickLayout {
-    // `.drawer` counts its left border. At 100% the quick pane also accounts
-    // for the unscaled header's four extra pixels in the browser.
-    let x = pane.x as i32 + 1;
-    let top = pane.y as i32 + if scale > 1.0 { 0 } else { 4 };
-    let width = pane.width as i32 - 1;
-    let footer_h = drawer_px(QUICK_FOOT_H, scale);
-    let footer = Region::new(x, height - QUICK_BOTTOM_PAD - footer_h, width, footer_h);
-    let viewport = Region::new(
-        x,
-        top,
-        width,
-        (footer.y as i32 - QUICK_FOOT_PAD - top).max(0),
-    );
+    let (viewport, footer) = drawer_body(pane, height, scale);
+    let (x, top, width) = (viewport.x as i32, viewport.y as i32, viewport.width as i32);
     let media_h = drawer_px(if has_player { MEDIA_H } else { MEDIA_EMPTY_H }, scale);
     let row_h = drawer_px(DRAWER_HISTORY_H, scale);
     let heading_h = drawer_px(QUICK_SECTION_LINE, scale);
@@ -1364,18 +1440,6 @@ pub fn ai_progress_layout(pane: Region, top: i32) -> AiProgressLayout {
             AI_PROGRESS_BUTTON_H,
         ),
     }
-}
-
-/// A full-height strip every row of a list is clipped to.
-///
-/// The notification and history lists scroll in principle; this release shows
-/// as many rows as fit, so the helper answers "how many" rather than "which
-/// range", which is what the draw pass needs.
-pub fn rows_that_fit(available: i32, row_height: i32) -> usize {
-    if row_height <= 0 || available <= 0 {
-        return 0;
-    }
-    (available / row_height).max(0) as usize
 }
 
 // --- fullscreen capsule ---------------------------------------------------
@@ -2080,13 +2144,39 @@ mod drawer_tests {
     }
 
     #[test]
-    fn only_whole_rows_fit() {
-        assert_eq!(rows_that_fit(200, 52), 3);
-        assert_eq!(rows_that_fit(51, 52), 0);
-        assert_eq!(rows_that_fit(0, 52), 0);
-        assert_eq!(rows_that_fit(-10, 52), 0);
-        // A zero row height would divide by zero; it must answer 0 instead.
-        assert_eq!(rows_that_fit(200, 0), 0);
+    fn notification_groups_reflow_and_scroll_between_fixed_chrome() {
+        for (scale, top, dnd_h, row_h) in [
+            (1.0, 101.0, 42.0, 52.0),
+            (1.25, 116.0, 53.0, 75.0),
+            (1.5, 130.0, 63.0, 90.0),
+        ] {
+            let pane = drawer_layout(DRAWER_W, 900, scale).pane;
+            let layout = notification_layout(pane, 900, scale, [3, 1], 0);
+            assert_eq!(
+                (
+                    layout.dnd.x,
+                    layout.dnd.y,
+                    layout.dnd.width,
+                    layout.dnd.height
+                ),
+                (17.0, top, 369.0, dnd_h)
+            );
+            assert_eq!(layout.rows[0].len(), 3);
+            assert_eq!(layout.rows[1].len(), 1);
+            assert_eq!(layout.rows[0][0].height, row_h);
+            assert_eq!(layout.footer.y + layout.footer.height, 886.0);
+            assert_eq!(layout.max_scroll, 0);
+        }
+        let pane = drawer_layout(DRAWER_W, 600, 1.5).pane;
+        let end = notification_layout(pane, 600, 1.5, [5, 2], i32::MAX);
+        let last = end.rows[1][1];
+        assert_eq!(end.scroll, end.max_scroll);
+        assert_eq!(last.y + last.height, end.viewport.y + end.viewport.height);
+        assert_eq!(end.footer.y, 541.0);
+        let empty = notification_layout(pane, 600, 1.5, [0, 0], end.scroll);
+        assert_eq!(empty.scroll, 0);
+        assert!(empty.empty.is_some());
+        assert!(empty.headings[1].is_none());
     }
 
     #[test]

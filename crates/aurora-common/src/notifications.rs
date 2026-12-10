@@ -52,6 +52,11 @@ impl Notice {
         }
     }
 
+    /// The centre groups the last 24 hours together.
+    pub fn is_recent(&self, now: u64) -> bool {
+        now.saturating_sub(self.at) < 24 * 60 * 60
+    }
+
     /// The short time stamp the row shows on the second line: `HH:MM` for
     /// today, `MM-DD` for anything older.
     ///
@@ -59,8 +64,7 @@ impl Notice {
     /// so it needs only a clock; rows in "更早" need a date.
     pub fn stamp(&self, now: u64) -> String {
         const DAY: u64 = 24 * 60 * 60;
-        let age = now.saturating_sub(self.at);
-        if age < DAY {
+        if self.is_recent(now) {
             // Same day, or at least the same 24 hours. A notification from
             // just after midnight is shown as a clock time, which is what a
             // person reading a notification list expects.
@@ -123,21 +127,19 @@ impl History {
 
     /// The notices from the last 24 hours, newest first.
     pub fn today(&self, now: u64) -> Vec<&Notice> {
-        const DAY: u64 = 24 * 60 * 60;
         self.notices
             .iter()
             .rev()
-            .filter(|notice| now.saturating_sub(notice.at) < DAY)
+            .filter(|notice| notice.is_recent(now))
             .collect()
     }
 
     /// Everything older, newest first.
     pub fn earlier(&self, now: u64) -> Vec<&Notice> {
-        const DAY: u64 = 24 * 60 * 60;
         self.notices
             .iter()
             .rev()
-            .filter(|notice| now.saturating_sub(notice.at) >= DAY)
+            .filter(|notice| !notice.is_recent(now))
             .collect()
     }
 
