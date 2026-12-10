@@ -440,6 +440,7 @@ impl Settings {
             let text_size = stored.text_size;
             let calendar = std::mem::take(&mut stored.calendar);
             let calendar_series = std::mem::take(&mut stored.calendar_series);
+            let displays = std::mem::take(&mut stored.displays);
             *stored = self.clone();
             // The shell and Settings keep this struct in memory. Preserve
             // independently edited state even if their copy is stale.
@@ -449,6 +450,7 @@ impl Settings {
             stored.text_size = text_size;
             stored.calendar = calendar;
             stored.calendar_series = calendar_series;
+            stored.displays = displays;
             Ok(())
         });
     }
@@ -467,6 +469,13 @@ impl Settings {
     pub fn set_text_size(size: TextSize) -> io::Result<()> {
         Self::edit(|settings| {
             settings.text_size = size;
+            Ok(())
+        })
+    }
+
+    pub fn save_display(name: &str, update: impl FnOnce(&mut DisplaySetting)) -> io::Result<()> {
+        Self::edit(|settings| {
+            settings.set_display(name, update);
             Ok(())
         })
     }

@@ -7374,12 +7374,13 @@ impl App {
     /// request that succeeded is written immediately, and the next start
     /// applies it through `make_output`.
     fn remember_display(&mut self, name: &str, update: impl FnOnce(&mut DisplaySetting)) {
-        let mut settings = Settings::load();
-        settings.set_display(name, update);
-        settings.save();
+        if let Err(err) = Settings::save_display(name, update) {
+            warn!(%err, output = %name, "could not save display settings");
+            return;
+        }
         // Keep the in-memory copy in step so `poll_settings` does not treat
         // this write as an external change.
-        self.settings = settings;
+        self.settings = Settings::load();
         self.settings_mtime = Settings::mtime();
     }
 
