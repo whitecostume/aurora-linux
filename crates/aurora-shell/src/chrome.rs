@@ -256,15 +256,21 @@ pub const APP_MENU_WIDTH: i32 = 172;
 pub const APP_MENU_INSET: i32 = 5;
 pub const APP_MENU_ROW_HEIGHT: i32 = 28;
 
-pub fn app_menu_region(x: i32, y: i32, width: i32, height: i32, rows: usize) -> Region {
+pub fn app_menu_region(x: i32, y: i32, width: i32, height: i32, rows: usize, scale: f32) -> Region {
     const EDGE: i32 = 4;
-    let menu_height = 2 * APP_MENU_INSET + rows as i32 * APP_MENU_ROW_HEIGHT;
+    let menu_width =
+        ((APP_MENU_WIDTH as f32 * scale).round() as i32).min((width - 2 * EDGE).max(1));
+    let menu_height = 2 * APP_MENU_INSET + rows as i32 * app_menu_row_height(scale);
     Region::new(
-        (x + EDGE).clamp(EDGE, (width - APP_MENU_WIDTH - EDGE).max(EDGE)),
+        (x + EDGE).clamp(EDGE, (width - menu_width - EDGE).max(EDGE)),
         (y + EDGE).clamp(EDGE, (height - menu_height - EDGE).max(EDGE)),
-        APP_MENU_WIDTH,
+        menu_width,
         menu_height,
     )
+}
+
+pub fn app_menu_row_height(scale: f32) -> i32 {
+    (APP_MENU_ROW_HEIGHT as f32 * scale).round() as i32
 }
 
 fn dock_cell(y: i32, cell: i32, icon: i32) -> DockCell {
@@ -528,6 +534,7 @@ mod tests {
 /// The overlay is fullscreen but the *content* is a 1040 px column starting
 /// 86 px down, centred. That is the difference between this launcher and a
 /// command palette: the design is explicit that it is not a 700 px box.
+// prototype.html .launch-inner, .launch-search, .launch-chips and .app-tile.
 pub const LAUNCH_W: i32 = 1040;
 pub const LAUNCH_TOP: i32 = 86;
 pub const LAUNCH_SEARCH_W: i32 = 580;
@@ -536,26 +543,19 @@ pub const LAUNCH_CHIP_H: i32 = 28;
 /// The design's 12 px horizontal padding around a two-character chip label.
 pub const LAUNCH_CHIP_W: i32 = 46;
 pub const LAUNCH_RECENT_H: i32 = 56;
+#[cfg(test)]
 pub const LAUNCH_TILE_H: i32 = 116;
 pub const LAUNCH_COLUMNS: i32 = 6;
 /// The AI card only appears when a search matched nothing.
 pub const LAUNCH_AI_H: i32 = 72;
 
-/// Rows a grid can show before it pages, derived from the space left under the
-/// recent cards. The design draws 12 tiles (6 x 2) at the reference size.
-fn launcher_rows(height: i32, has_recent: bool) -> i32 {
-    let mut used = LAUNCH_TOP + 34 + 20 + LAUNCH_SEARCH_H + 14 + LAUNCH_CHIP_H + 22 + 18;
-    if has_recent {
-        used += LAUNCH_RECENT_H + 8;
+/// Application grid columns from \`prototype.html\`'s \`.app-grid\`.
+pub fn launcher_columns(width: i32, scale: f32) -> usize {
+    if scale > 1.0 && width < 900 {
+        4
+    } else {
+        LAUNCH_COLUMNS as usize
     }
-    // Footer hint plus the page dots.
-    used += 46;
-    let available = (height - used).max(LAUNCH_TILE_H);
-    (available / LAUNCH_TILE_H).clamp(1, 4)
-}
-
-pub fn launcher_page_size(height: i32, has_recent: bool) -> usize {
-    (LAUNCH_COLUMNS * launcher_rows(height, has_recent)) as usize
 }
 
 /// Everything the launcher paints, in surface-local coordinates.
@@ -581,6 +581,7 @@ pub struct LaunchLayout {
     pub ai: Region,
     pub foot_left: Region,
     pub foot_right: Region,
+    pub page_size: usize,
 }
 
 /// The launcher's content column: `(left, width)`.
@@ -588,26 +589,8 @@ pub struct LaunchLayout {
 /// Shared by the grid layout and the search-results list so both start on the
 /// same pixel; a query must not visibly shift the column sideways.
 fn launcher_column(width: i32) -> (i32, i32) {
-    let column = LAUNCH_W.min(width - 80).max(360);
+    let column = (width - 80).clamp(360, LAUNCH_W).min((width - 8).max(50));
     ((width - column) / 2, column)
-}
-
-/// The launcher's top edge, pulled up on a short output.
-fn launcher_top(height: i32) -> i32 {
-    LAUNCH_TOP.min((height - 240).max(24))
-}
-
-fn launcher_search_top(top: i32) -> i32 {
-    top + 34 + 20
-}
-
-fn launcher_chip_top(top: i32) -> i32 {
-    launcher_search_top(top) + LAUNCH_SEARCH_H + 14
-}
-
-/// Where the first section label starts, below the category chips.
-fn launcher_list_top(top: i32) -> i32 {
-    launcher_chip_top(top) + LAUNCH_CHIP_H + 22
 }
 
 /// Lay the launcher out for `width` x `height` (the surface size), `chips`
@@ -644,7 +627,7 @@ pub fn launch_layout_paged(
     total: usize,
 ) -> LaunchLayout {
     let widths = vec![LAUNCH_CHIP_W; chips];
-    launch_layout_paged_widths(width, height, &widths, recent, visible, total)
+    launch_layout_paged_widths(width, height, &widths, recent, visible, total, 1.0)
 }
 
 /// [`launch_layout_paged`] with measured chip widths.
@@ -659,38 +642,67 @@ pub fn launch_layout_paged_widths(
     recent: usize,
     visible: usize,
     total: usize,
+    scale: f32,
 ) -> LaunchLayout {
     let (left, column) = launcher_column(width);
-    let top = launcher_top(height);
+    let scaled = |value: i32| (value as f32 * scale).round() as i32;
+    let top = if scale > 1.0 && height <= 700 {
+        24
+    } else {
+        LAUNCH_TOP.min((height - 240).max(24))
+    };
+    let head_h = 34.max(scaled(24));
+    let search_h = scaled(LAUNCH_SEARCH_H);
+    let chip_h = scaled(LAUNCH_CHIP_H);
+    let recent_h = scaled(LAUNCH_RECENT_H);
+    let tile_h = 89 + scaled(27); // .app-tile: fixed icon and padding + two line boxes
+    let columns = launcher_columns(width, scale) as i32;
+    let foot_h = scaled(18);
 
-    let orb = Region::new(left, top, 34, 34);
-    let title = Region::new(left + 45, top + 6, 240, 24);
-    let esc = Region::new(left + column - 60, top + 8, 60, 20);
-
-    let search_top = launcher_search_top(top);
-    let search = Region::new(
-        left,
-        search_top,
-        LAUNCH_SEARCH_W.min(column),
-        LAUNCH_SEARCH_H,
+    let orb = Region::new(
+        left + if scale > 1.0 { 4 } else { 0 },
+        top + (head_h - 34) / 2,
+        34,
+        34,
+    );
+    let title = Region::new(
+        orb.x as i32 + 45,
+        top + (head_h - scaled(24)) / 2,
+        (column - 150).max(1),
+        scaled(24),
+    );
+    let esc_w = if scale > 1.0 { scaled(76) } else { 60 };
+    let esc_right = left + column - if scale > 1.0 { 4 } else { 0 };
+    let esc = Region::new(
+        esc_right - esc_w,
+        top + (head_h - scaled(20)) / 2,
+        esc_w,
+        scaled(20),
     );
 
-    let chip_top = launcher_chip_top(top);
+    let search_top = top + head_h + 20;
+    let search = Region::new(left, search_top, LAUNCH_SEARCH_W.min(column), search_h);
+
+    let mut chip_top = search_top + search_h + 14;
     let mut chip_regions = Vec::with_capacity(chip_widths.len());
     let mut chip_x = left + 2;
     for width in chip_widths {
-        let width = (*width).max(LAUNCH_CHIP_W);
-        chip_regions.push(Region::new(chip_x, chip_top, width, LAUNCH_CHIP_H));
+        let width = (*width).clamp(LAUNCH_CHIP_W, column - 4);
+        if chip_x > left + 2 && chip_x + width > left + column - 2 {
+            chip_top += chip_h + 6;
+            chip_x = left + 2;
+        }
+        chip_regions.push(Region::new(chip_x, chip_top, width, chip_h));
         chip_x += width + 6;
     }
 
     // The design's vertical flow: a section is a 15 px line box, a 9 px gap,
     // then its cards/grid; sections are 22 px apart.
-    let label_h = 15;
+    let label_h = scaled(15);
     let label_gap = 9;
     let section_gap = 22;
-    let list_top = launcher_list_top(top);
-    let recent_label = Region::new(left + 4, list_top, column, label_h);
+    let list_top = chip_top + chip_h + 22;
+    let recent_label = Region::new(left + 4, list_top, column - 8, label_h);
     let mut recent_regions = Vec::with_capacity(recent);
     let mut apps_top = list_top;
     if recent > 0 {
@@ -699,33 +711,46 @@ pub fn launch_layout_paged_widths(
         let card_w = (column - gap * (recent as i32 - 1)) / recent.max(1) as i32;
         for index in 0..recent {
             let x = left + index as i32 * (card_w + gap);
-            recent_regions.push(Region::new(x, cards_top, card_w, LAUNCH_RECENT_H));
+            recent_regions.push(Region::new(x, cards_top, card_w, recent_h));
         }
-        apps_top = cards_top + LAUNCH_RECENT_H + section_gap;
+        apps_top = cards_top + recent_h + section_gap;
     }
 
-    let apps_label = Region::new(left + 4, apps_top, column, label_h);
+    let apps_label = Region::new(left + 4, apps_top, column - 8, label_h);
     let grid_top = apps_top + label_h + label_gap;
-    let rows = launcher_rows(height, recent > 0);
     let gap = 6;
-    let tile_w = (column - gap * (LAUNCH_COLUMNS - 1)) / LAUNCH_COLUMNS;
+    let row_step = tile_h + if scale > 1.0 { gap } else { 0 };
+    let rows = if scale > 1.0 {
+        ((height - grid_top - 30 - foot_h + gap) / row_step).clamp(1, 4)
+    } else {
+        // Preserve the default-size launcher pager and arrow positions.
+        let used = 322 + if recent > 0 { LAUNCH_RECENT_H + 8 } else { 0 };
+        ((height - used) / tile_h).clamp(1, 4)
+    };
+    let per_page = (columns * rows) as usize;
+    let tile_w = (column - gap * (columns - 1)) / columns;
     let mut tile_regions = Vec::with_capacity(visible);
     for index in 0..visible {
-        let column_index = index as i32 % LAUNCH_COLUMNS;
-        let row_index = index as i32 / LAUNCH_COLUMNS;
+        let column_index = index as i32 % columns;
+        let row_index = index as i32 / columns;
         if row_index >= rows {
             break;
         }
         tile_regions.push(Region::new(
             left + column_index * (tile_w + gap),
-            grid_top + row_index * LAUNCH_TILE_H,
+            grid_top + row_index * row_step,
             tile_w,
-            LAUNCH_TILE_H,
+            tile_h,
         ));
     }
 
     // The AI card sits where the grid would be, so the two never overlap.
-    let ai = Region::new(left, grid_top, column, LAUNCH_AI_H);
+    let ai = Region::new(
+        left,
+        if scale > 1.0 { list_top } else { grid_top },
+        column,
+        scaled(LAUNCH_AI_H),
+    );
 
     // Footer and dots follow the content. The design's `.launch-foot` is
     // `margin: 18px` after the grid; pinning it to the bottom left a large
@@ -733,10 +758,9 @@ pub fn launch_layout_paged_widths(
     let used_rows = if tile_regions.is_empty() {
         0
     } else {
-        ((tile_regions.len() as i32 + LAUNCH_COLUMNS - 1) / LAUNCH_COLUMNS).min(rows)
+        (tile_regions.len() as i32 + columns - 1) / columns
     };
-    let grid_bottom = grid_top + used_rows * LAUNCH_TILE_H;
-    let per_page = launcher_page_size(height, recent > 0);
+    let grid_bottom = grid_top + (used_rows * row_step - (row_step - tile_h)).max(0);
     let pages = total.max(1).div_ceil(per_page).max(1);
     let dots_top = grid_bottom + 6;
     let dot_gap = 14;
@@ -754,7 +778,7 @@ pub fn launch_layout_paged_widths(
     }
 
     let foot_top = if tile_regions.is_empty() {
-        grid_top + LAUNCH_AI_H + 18
+        ai.y as i32 + ai.height as i32 + 18
     } else if pages > 1 {
         dots_top + 20 + 10
     } else {
@@ -775,67 +799,65 @@ pub fn launch_layout_paged_widths(
         prev,
         next,
         ai,
-        foot_left: Region::new(left + 4, foot_top, column / 2, 18),
-        foot_right: Region::new(left + column / 2, foot_top, column / 2, 18),
+        foot_left: Region::new(left + 4, foot_top, column / 2 - 4, foot_h),
+        foot_right: Region::new(left + column / 2, foot_top, column / 2 - 4, foot_h),
+        page_size: per_page,
     }
 }
 
-/// A section of the launcher's search results: one heading and its rows.
-#[derive(Clone, Debug, PartialEq)]
+/// A section of the launcher's search results: its group index and heading.
 pub struct SearchGroupLayout {
+    pub group: usize,
     pub header: Region,
-    pub rows: Vec<Region>,
-}
-
-/// The geometry of the grouped search-results list.
-#[derive(Clone, Debug, PartialEq)]
-pub struct SearchLayout {
-    pub left: i32,
-    pub column: i32,
-    pub groups: Vec<SearchGroupLayout>,
+    pub rows: Vec<(usize, Region)>,
 }
 
 pub const SEARCH_HEADER_H: i32 = 24;
 pub const SEARCH_ROW_H: i32 = 44;
 pub const SEARCH_ROW_GAP: i32 = 2;
 
-/// Lay out `counts` result groups under the launcher's chips.
-///
-/// Rows are allocated in group order and stop at the footer; a group only gets
-/// a heading when at least one of its rows fits. The returned row counts are
-/// authoritative — the shell paints and selects exactly these, so a result that
-/// could not fit is not reachable by an arrow key either.
-pub fn search_layout(width: i32, height: i32, counts: &[usize]) -> SearchLayout {
-    let (left, column) = launcher_column(width);
-    let top = launcher_top(height);
-    let mut y = launcher_list_top(top);
-    // Leave the footer hint its 18 px row plus a little air.
-    let bottom = height - 44;
+/// Show whole rows from the search offset. When the list starts partway
+/// through a group, repeat that group's heading so its source stays visible.
+pub fn search_layout(
+    grid: &LaunchLayout,
+    height: i32,
+    counts: &[usize],
+    scale: f32,
+    mut offset: usize,
+) -> Vec<SearchGroupLayout> {
+    let left = grid.orb.x as i32 - if scale > 1.0 { 4 } else { 0 };
+    let column = grid.recent_label.width as i32 + 8;
+    let mut y = grid.recent_label.y as i32;
+    let bottom = height - (44.0 * scale).round() as i32;
+    let header_h = (SEARCH_HEADER_H as f32 * scale).round() as i32;
+    let row_h = (SEARCH_ROW_H as f32 * scale).round() as i32;
     let mut groups = Vec::new();
-    for &count in counts {
-        if count == 0 {
+    for (group, &count) in counts.iter().enumerate() {
+        if offset >= count {
+            offset -= count;
             continue;
         }
-        if y + SEARCH_HEADER_H + SEARCH_ROW_H > bottom {
+        if y + header_h + row_h > bottom {
             break;
         }
-        let header = Region::new(left, y, column, SEARCH_HEADER_H);
-        y += SEARCH_HEADER_H;
+        let header = Region::new(left, y, column, header_h);
+        y += header_h;
         let mut rows = Vec::new();
-        for _ in 0..count {
-            if y + SEARCH_ROW_H > bottom {
+        for index in offset..count {
+            if y + row_h > bottom {
                 break;
             }
-            rows.push(Region::new(left, y, column, SEARCH_ROW_H));
-            y += SEARCH_ROW_H + SEARCH_ROW_GAP;
+            rows.push((index, Region::new(left, y, column, row_h)));
+            y += row_h + SEARCH_ROW_GAP;
         }
-        groups.push(SearchGroupLayout { header, rows });
+        groups.push(SearchGroupLayout {
+            group,
+            header,
+            rows,
+        });
+        offset = 0;
     }
-    SearchLayout {
-        left,
-        column,
-        groups,
-    }
+    groups
 }
 
 /// Which grid tile a keyboard arrow should move to.
@@ -844,11 +866,16 @@ pub fn search_layout(width: i32, height: i32, counts: &[usize]) -> SearchLayout 
 /// jumping to the ends. Movement is by column, so `↓` from the last row stays
 /// put rather than wrapping to the next page — wrapping would make a six-wide
 /// grid feel like a list.
-pub fn grid_neighbour(index: usize, count: usize, delta_x: i32, delta_y: i32) -> usize {
+pub fn grid_neighbour(
+    index: usize,
+    count: usize,
+    columns: usize,
+    delta_x: i32,
+    delta_y: i32,
+) -> usize {
     if count == 0 {
         return 0;
     }
-    let columns = LAUNCH_COLUMNS as usize;
     let index = index.min(count - 1);
     let column = (index % columns) as i32;
     let row = (index / columns) as i32;
@@ -881,7 +908,7 @@ mod launcher_tests {
         // are measured and may be wider. The minimum still applies to short
         // labels, and the row keeps the 6 px gap.
         let widths = [46, 62, 46, 46, 46];
-        let layout = launch_layout_paged_widths(1440, 900, &widths, 4, 12, 12);
+        let layout = launch_layout_paged_widths(1440, 900, &widths, 4, 12, 12, 1.0);
         assert_eq!(layout.chips[1].width, 62.0);
         assert_eq!(layout.chips[2].x - layout.chips[1].x, 68.0);
         assert_eq!(layout.chips[0].width, LAUNCH_CHIP_W as f64);
@@ -987,88 +1014,75 @@ mod launcher_tests {
     #[test]
     fn keyboard_movement_is_by_column_without_wrapping() {
         // 12 tiles, 6 columns. Index 0 is top-left, 11 is bottom-right.
-        assert_eq!(grid_neighbour(0, 12, 1, 0), 1, "right");
-        assert_eq!(grid_neighbour(1, 12, -1, 0), 0, "left");
-        assert_eq!(grid_neighbour(0, 12, 0, 1), 6, "down one row");
-        assert_eq!(grid_neighbour(6, 12, 0, -1), 0, "up one row");
+        assert_eq!(grid_neighbour(0, 12, 6, 1, 0), 1, "right");
+        assert_eq!(grid_neighbour(1, 12, 6, -1, 0), 0, "left");
+        assert_eq!(grid_neighbour(0, 12, 6, 0, 1), 6, "down one row");
+        assert_eq!(grid_neighbour(6, 12, 6, 0, -1), 0, "up one row");
         // At the edges it stays put rather than wrapping.
-        assert_eq!(grid_neighbour(0, 12, -1, 0), 0, "left edge");
-        assert_eq!(grid_neighbour(5, 12, 1, 0), 5, "right edge of the row");
-        assert_eq!(grid_neighbour(11, 12, 0, 1), 11, "bottom edge");
+        assert_eq!(grid_neighbour(0, 12, 6, -1, 0), 0, "left edge");
+        assert_eq!(grid_neighbour(5, 12, 6, 1, 0), 5, "right edge of the row");
+        assert_eq!(grid_neighbour(11, 12, 6, 0, 1), 11, "bottom edge");
         // `down` from a partial last row lands on the nearest existing tile
         // rather than jumping past the end.
-        assert_eq!(grid_neighbour(6, 8, 0, 1), 6, "no ninth tile to move to");
-        assert_eq!(grid_neighbour(7, 8, 0, 1), 7);
-        assert_eq!(grid_neighbour(0, 0, 1, 0), 0, "empty grid");
+        assert_eq!(grid_neighbour(6, 8, 6, 0, 1), 6, "no ninth tile to move to");
+        assert_eq!(grid_neighbour(7, 8, 6, 0, 1), 7);
+        assert_eq!(grid_neighbour(0, 0, 6, 1, 0), 0, "empty grid");
     }
 
     #[test]
     fn search_rows_start_where_the_grid_section_does() {
-        // A query must not move the column: the list's first heading replaces
-        // the "最近使用" label at the same y.
         let grid = launch_layout(1440, 900, 5, 4, 12);
-        let search = search_layout(1440, 900, &[2, 1, 2]);
-        assert_eq!(search.left, 200);
-        assert_eq!(search.column, 1040);
-        // The heading's text is painted 4 px into its region, the same inset
-        // the grid's "最近使用" label uses.
-        assert_eq!(search.groups[0].header.x + 4.0, grid.recent_label.x);
-        assert_eq!(search.groups[0].header.y, grid.recent_label.y);
+        let search = search_layout(&grid, 900, &[2, 1, 2], 1.0, 0);
+        assert_eq!(search[0].header.x + 4.0, grid.recent_label.x);
+        assert_eq!(search[0].header.y, grid.recent_label.y);
+        assert_eq!(search[0].header.width, 1040.0);
     }
 
     #[test]
-    fn search_sections_stack_headers_and_rows_without_overlap() {
-        let layout = search_layout(1440, 900, &[4, 4, 5]);
-        assert_eq!(layout.groups.len(), 3);
-        let mut previous_bottom = layout.groups[0].header.y;
-        for group in &layout.groups {
-            assert!(group.header.y >= previous_bottom);
-            assert!(!group.rows.is_empty(), "a heading needs a row");
-            assert_eq!(group.header.height, SEARCH_HEADER_H as f64);
-            assert_eq!(group.rows[0].y, group.header.y + SEARCH_HEADER_H as f64);
-            for pair in group.rows.windows(2) {
-                assert_eq!(
-                    pair[1].y - (pair[0].y + pair[0].height),
-                    SEARCH_ROW_GAP as f64
-                );
-            }
-            let last = group.rows.last().unwrap();
-            assert!(last.y + last.height <= 900.0 - 44.0);
-            assert_eq!(last.width, layout.column as f64);
-            previous_bottom = last.y + last.height;
-        }
-        // 4 + 4 + 5 rows do not all fit in 900 px, so the last section is the
-        // one that gives: the caller paints exactly `rows.len()`.
-        assert!(
-            layout.groups.last().unwrap().rows.len() < 5,
-            "the short output must truncate the last section"
-        );
-    }
-
-    #[test]
-    fn an_empty_search_has_no_sections() {
-        let layout = search_layout(1440, 900, &[]);
-        assert!(layout.groups.is_empty());
-        let zeroes = search_layout(1440, 900, &[0, 0, 0]);
-        assert!(zeroes.groups.is_empty());
-    }
-
-    #[test]
-    fn a_short_output_keeps_the_search_list_above_the_footer() {
-        for (w, h) in [(1024, 600), (800, 600)] {
-            let layout = search_layout(w, h, &[4, 4, 5]);
-            for group in &layout.groups {
-                for row in &group.rows {
-                    assert!(
-                        row.y + row.height <= h as f64 - 44.0,
-                        "{w}x{h}: a search row overlaps the footer"
-                    );
+    fn search_keeps_group_headings_and_whole_rows_above_the_footer() {
+        for (width, height) in [(1440, 900), (1024, 600), (800, 600)] {
+            let grid = launch_layout(width, height, 5, 0, 0);
+            let sections = search_layout(&grid, height, &[4, 0, 4, 5], 1.0, 0);
+            let mut bottom = grid.recent_label.y;
+            for section in sections {
+                assert_ne!(section.group, 1);
+                assert!(section.header.y >= bottom);
+                assert_eq!(section.header.height, 24.0);
+                bottom = section.header.y + section.header.height;
+                for (_, row) in section.rows {
+                    assert_eq!(row.y, bottom);
+                    assert_eq!(row.height, 44.0);
+                    assert_eq!(row.width, section.header.width);
+                    assert!(row.y + row.height <= f64::from(height - 44));
+                    bottom = row.y + row.height + 2.0;
                 }
             }
-            // A very short window may fit one section or none; either way the
-            // returned geometry is internally consistent.
-            assert!(layout.groups.len() <= 3);
         }
+    }
+
+    #[test]
+    fn large_text_reflows_the_grid_and_search_rows() {
+        let grid = launch_layout_paged_widths(1440, 900, &[62; 5], 4, 12, 12, 1.5);
+        assert_eq!(grid.search, Region::new(200, 142, 580, 81));
+        assert_eq!(grid.chips[0].height, 42.0);
+        assert_eq!(grid.recent[0].height, 84.0);
+        assert_eq!(grid.tiles[0].height, 130.0);
+        assert_eq!(grid.tiles[6].y - grid.tiles[0].y, 136.0);
+        assert_eq!(grid.tiles.len(), 12);
+
+        let compact = launch_layout_paged_widths(800, 600, &[62; 5], 4, 12, 12, 1.5);
+        assert_eq!(compact.search, Region::new(40, 80, 580, 81));
+        assert_eq!(compact.page_size, 4);
+        assert_eq!(grid_neighbour(0, 12, 4, 0, 1), 4);
+        let groups = search_layout(&compact, 600, &[4, 4, 5], 1.5, 10);
+        assert_eq!(groups[0].group, 2);
+        assert_eq!(groups[0].header.height, 36.0);
+        assert_eq!(groups[0].rows[0].0, 2);
+        assert_eq!(groups[0].rows[0].1.height, 66.0);
+        assert_eq!(groups[0].rows.len(), 3);
+        let last = groups[0].rows.last().unwrap().1;
+        assert!(last.y + last.height <= 534.0);
+        assert!(search_layout(&compact, 600, &[], 1.5, 0).is_empty());
     }
 }
 

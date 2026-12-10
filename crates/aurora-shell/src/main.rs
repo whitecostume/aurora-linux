@@ -178,7 +178,9 @@ struct AppMenu {
     removal: Option<String>,
     region: Region,
     size: (u32, u32),
+    scale: f32,
     selected: Option<usize>,
+    keyboard_focus: bool,
     configured: bool,
 }
 
@@ -665,27 +667,6 @@ struct LauncherResult {
     initial: String,
 }
 
-/// The hits a short output can actually show.
-///
-/// `chrome::search_layout` lays sections out until the footer is reached, and
-/// opens a section only when one of its rows fits. The hits arrive as
-/// non-empty groups in the same order, so group `i` in the layout is group `i`
-/// in `hits`; a group with no space stops the layout, which means no later
-/// group exists either.
-fn visible_search_hits(
-    hits: &[aurora_search::Group],
-    width: i32,
-    height: i32,
-) -> Vec<&aurora_search::Hit> {
-    let counts: Vec<usize> = hits.iter().map(|group| group.hits.len()).collect();
-    let layout = chrome::search_layout(width, height, &counts);
-    let mut visible = Vec::new();
-    for (index, section) in layout.groups.iter().enumerate() {
-        visible.extend(hits[index].hits.iter().take(section.rows.len()));
-    }
-    visible
-}
-
 /// Move through a one-dimensional list; left/right do nothing.
 fn list_neighbour(index: usize, count: usize, delta_y: i32) -> usize {
     if delta_y < 0 {
@@ -755,6 +736,15 @@ fn source_label(source: aurora_search::Source) -> &'static str {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LauncherFocus {
+    Search,
+    Category(usize),
+    Recent(usize),
+    Result,
+    Page(i32),
+}
+
 /// The launcher action a search hit activates.
 fn search_action(hit: &aurora_search::Hit) -> LauncherAction {
     match &hit.target {
@@ -776,6 +766,7 @@ struct Launcher {
     /// The search field is the shared text widget, so the launcher gets a
     /// caret, selection and clipboard editing like every other field.
     search: TextInput,
+    focus: LauncherFocus,
     selected: usize,
     offset: usize,
     /// Which category chip is active.
@@ -1435,7 +1426,8 @@ fn main() -> Result<()> {
         shell.tick_session_menu(&qh);
         shell.show_pending_app_crash(&qh);
         let settings_mtime = Settings::mtime();
-        if settings_mtime != shell.settings_mtime {
+        let settings_mtime_changed = settings_mtime != shell.settings_mtime;
+        if settings_mtime_changed {
             let was_enabled = shell.settings.clipboard_history;
             shell.settings = Settings::load();
             shell.settings_mtime = settings_mtime;
@@ -1609,8 +1601,11 @@ fn main() -> Result<()> {
         {
             eprintln!("clipboard draw failed: {err:?}");
         }
-        if launcher_animating && let Err(err) = shell.draw_launcher() {
-            eprintln!("launcher animation draw failed: {err:?}");
+        if (launcher_animating || settings_mtime_changed)
+            && shell.launcher.is_some()
+            && let Err(err) = shell.draw_launcher()
+        {
+            eprintln!("launcher draw failed: {err:?}");
         }
         for index in toast_redraw {
             if let Err(err) = shell.draw_toast(index) {
@@ -2602,6 +2597,7 @@ impl Shell {
         }
         if reduce_motion && let Some(launcher) = self.launcher.take() {
             Shell::destroy_overlay_acrylic(launcher.acrylic);
+            eprintln!("launcher closed");
         }
     }
 
@@ -3629,7 +3625,7 @@ impl Shell {
         if self
             .launcher
             .as_ref()
-            .is_some_and(|launcher| launcher.output != output)
+            .is_some_and(|launcher| launcher.output != output || launcher.closing)
             && let Some(launcher) = self.launcher.take()
         {
             Self::destroy_overlay_acrylic(launcher.acrylic);
@@ -3651,6 +3647,8 @@ impl Shell {
                 if let Some(launcher) = self.launcher.as_mut() {
                     launcher.mode = mode;
                     launcher.search.clear();
+                    launcher.focus = LauncherFocus::Search;
+                    launcher.offset = 0;
                     launcher.selected = 0;
                     // A mode change can change the panel height; the surface
                     // is resized so the client-side size matches the layer.
@@ -3707,6 +3705,7 @@ impl Shell {
             buttons: Vec::new(),
             close: Region::new(overlay_w as i32 - 40, 16, 24, 24),
             search: TextInput::new().with_max_chars(64),
+            focus: LauncherFocus::Search,
             search_region: Region::new(0, 0, 0, 0),
             selected: 0,
             offset: 0,
@@ -3741,13 +3740,6 @@ impl Shell {
         Ok(())
     }
 
-    /// N6: the fullscreen application grid.
-    ///
-    /// A Launchpad-style page: a dimmed backdrop, a search field at the top,
-    /// and a grid of tiles (icon, name, source) that pages horizontally.
-    /// Tiles fall back to a coloured square with the app's initial when the
-    /// theme has no icon, so a Flatpak whose icon is missing is still
-    /// recognisable.
     /// The category chips' widths at the current language.
     ///
     /// The design's 46 px chip is sized for two Chinese characters. English
@@ -3755,7 +3747,9 @@ impl Shell {
     /// phase will be longer still, so the chip grows to its shaped label plus
     /// the design's horizontal padding instead of clipping the word.
     fn launcher_chip_widths(&mut self) -> Vec<i32> {
-        let style = TextStyle::new(11.0, 14.0, "Inter").weight(WEIGHT_BODY);
+        let scale = self.settings.text_size.factor();
+        let style = TextStyle::new(11.0 * scale, 14.0 * scale, "Inter").weight(WEIGHT_LABEL);
+        let padding = if scale > 1.0 { 24 } else { 18 };
         Category::CHOICES
             .iter()
             .map(|category| {
@@ -3763,9 +3757,47 @@ impl Shell {
                     .text
                     .measure_styled(category_label(*category), style)
                     .ceil() as i32;
-                (width + 18).max(chrome::LAUNCH_CHIP_W)
+                (width + padding).max(chrome::LAUNCH_CHIP_W)
             })
             .collect()
+    }
+
+    /// Draw the 2 px keyboard outline outside the control, as in
+    /// prototype.html's launcher focus rules.
+    fn launcher_focus_ring(&self, canvas: &mut Canvas, region: Region, radius: f32) {
+        let [r, g, b, a] = aurora_common::theme::Theme::from(&self.settings).focus;
+        let focus = TextColor::rgba(r, g, b, a);
+        for outset in [3.0, 4.0] {
+            canvas.stroke_rounded_rect(
+                region.x as f32 - outset,
+                region.y as f32 - outset,
+                region.width as f32 + 2.0 * outset,
+                region.height as f32 + 2.0 * outset,
+                radius + outset,
+                focus,
+            );
+        }
+    }
+
+    fn launcher_layout(
+        &mut self,
+        recent: usize,
+        visible: usize,
+        total: usize,
+    ) -> chrome::LaunchLayout {
+        let (width, height) = self.launcher.as_ref().map_or((1440, 900), |launcher| {
+            (launcher.width.max(1) as i32, launcher.height.max(1) as i32)
+        });
+        let chip_widths = self.launcher_chip_widths();
+        chrome::launch_layout_paged_widths(
+            width,
+            height,
+            &chip_widths,
+            recent,
+            visible,
+            total,
+            self.settings.text_size.factor(),
+        )
     }
 
     /// The launcher: the design's full-screen application grid.
@@ -3778,6 +3810,9 @@ impl Shell {
         let palette = self.palette();
         let accent = palette.accent;
         let theme = aurora_common::theme::Theme::from(&self.settings);
+        let scale = self.settings.text_size.factor();
+        let scaled = |value: i32| (value as f32 * scale).round() as i32;
+        let text_style = |size, line| TextStyle::new(size * scale, line * scale, "Inter");
         let (width, height) = match self.launcher.as_ref() {
             Some(launcher) => (launcher.width.max(1) as i32, launcher.height.max(1) as i32),
             None => return Ok(()),
@@ -3820,34 +3855,35 @@ impl Shell {
         // Scrim: the design uses `--scrim` plus a 36 px blur, which the
         // acrylic object behind this surface provides. The fill is what makes
         // the desktop unreadable enough for the column to carry.
-        canvas.fill_rect(0, 0, width, height, TextColor::rgba(0x02, 0x05, 0x06, 0xE8));
+        let scrim = if self.settings.opaque_panels() {
+            let [r, g, b, a] = if theme.high_contrast {
+                theme.ink
+            } else {
+                theme.surface
+            };
+            TextColor::rgba(r, g, b, a)
+        } else if theme.dark {
+            TextColor::rgba(0x02, 0x05, 0x06, if scale > 1.0 { 133 } else { 0xE8 })
+        } else {
+            TextColor::rgba(0xE8, 0xF0, 0xEC, 153)
+        };
+        canvas.fill_rect(0, 0, width, height, scrim);
 
         let recent_count = recent_items.len().min(4);
-        let per_page = chrome::launcher_page_size(height, recent_count > 0);
-        let (page, selected_on_page) = if search_mode {
-            // The grouped list has no pages; `selected` is a flat row index
-            // maintained by `refresh_search` and the arrow keys.
-            (0, 0)
-        } else {
-            let launcher = self.launcher.as_mut().expect("checked above");
+        let per_page = self.launcher_layout(recent_count, 0, 0).page_size;
+        let launcher = self.launcher.as_mut().expect("checked above");
+        let focus = launcher.focus;
+        if !search_mode {
             launcher.selected = launcher.selected.min(results.len().saturating_sub(1));
-            let page = launcher.selected / per_page;
-            (page, launcher.selected - page * per_page)
-        };
+        }
+        let selected = launcher.selected;
+        let page = if search_mode { 0 } else { selected / per_page };
         let first = (page * per_page).min(results.len());
         let last = ((page + 1) * per_page).min(results.len());
-        let page_results: Vec<usize> = (first..last).collect();
-        let chip_widths = self.launcher_chip_widths();
-        let layout = chrome::launch_layout_paged_widths(
-            width,
-            height,
-            &chip_widths,
-            recent_count,
-            page_results.len(),
-            results.len(),
-        );
+        let page_results = first..last;
+        let mut layout = self.launcher_layout(recent_count, page_results.len(), results.len());
 
-        self.paint_launcher_header(&mut canvas, &layout, &palette, &theme);
+        self.paint_launcher_header(&mut canvas, &layout, &palette, scale);
 
         // 580x54 search field, strong glass, magnifier on the left, the
         // shortcut hint on the right.
@@ -3878,32 +3914,36 @@ impl Shell {
             ),
             palette.tertiary,
         );
-        // The search field's glass is drawn above; `draw_text_input` only
-        // paints the text run here, so its own background and focus ring are
-        // transparent. Passing `focused: true` would draw an accent rectangle
-        // *inside* the 580 px field, which is what the first render did.
+        let search_focused = focus == LauncherFocus::Search;
+        let kbd_style = TextStyle::new(8.5 * scale, 11.0 * scale, "JetBrains Mono");
+        let kbd_width = self.text.measure_styled("Ctrl K", kbd_style).ceil() as i32 + 10;
+        let line_height = scaled(18);
+        if search_focused {
+            self.launcher_focus_ring(&mut canvas, layout.search, 16.0);
+        }
+        // The outer field carries the visible focus. Draw the shared widget
+        // inside it without a second background.
         let style = InputStyle {
-            font_size: 13.0,
-            line_height: 18.0,
+            font_size: 13.0 * scale,
+            line_height: 18.0 * scale,
             family: "Inter",
             text: palette.text,
             placeholder: palette.tertiary,
             background: TextColor::rgba(0, 0, 0, 0),
             border: TextColor::rgba(0, 0, 0, 0),
-            accent: TextColor::rgba(0, 0, 0, 0),
+            accent,
             radius: 0.0,
             padding: 0.0,
         };
         let input_rect = InputRect::new(
             layout.search.x as i32 + 44,
-            layout.search.y as i32 + (chrome::LAUNCH_SEARCH_H - 18) / 2,
-            (layout.search.width as i32 - 100).max(60),
-            18,
+            layout.search.y as i32 + (layout.search.height as i32 - line_height) / 2,
+            (layout.search.width as i32 - kbd_width - 72).max(1),
+            line_height,
         );
         {
             let launcher = self.launcher.as_mut().expect("checked above");
-            launcher.search.set_scroll(launcher.search.scroll());
-            draw_text_input(
+            let caret = draw_text_input(
                 &mut canvas,
                 &mut self.text,
                 &mut launcher.search,
@@ -3912,13 +3952,15 @@ impl Shell {
                 false,
                 i18n::t(TextKey::LauncherSearch),
             );
+            if search_focused {
+                canvas.fill_rect(caret, input_rect.y + 2, 1, line_height - 4, palette.text);
+            }
         }
-        let kbd_style = TextStyle::new(8.5, 11.0, "JetBrains Mono");
-        let kbd_width = self.text.measure_styled("Ctrl K", kbd_style).ceil() as i32 + 10;
         self.paint_kbd(
             &mut canvas,
-            (layout.search.x + layout.search.width) as i32 - kbd_width - 14,
-            (layout.search.y + (layout.search.height - 16.0) * 0.5) as i32,
+            (layout.search.x + layout.search.width) as i32 - kbd_width - 16,
+            layout.search.y as i32
+                + (layout.search.height as i32 - (kbd_style.line_height.ceil() as i32 + 5)) / 2,
             "Ctrl K",
             kbd_style,
             &palette,
@@ -3944,11 +3986,8 @@ impl Shell {
                     TextColor::rgba(0, 0, 0, 0)
                 },
             );
-            let style = TextStyle::new(11.0, 14.0, "Inter").weight(if active {
-                WEIGHT_LABEL
-            } else {
-                WEIGHT_BODY
-            });
+            let style =
+                text_style(11.0, 14.0).weight(if active { WEIGHT_LABEL } else { WEIGHT_BODY });
             // `rasterize` returns a bitmap as wide as its drawing surface, so
             // centring by `bitmap.width` centres the empty surface. Measure
             // the shaped run instead.
@@ -3967,8 +4006,11 @@ impl Shell {
             canvas.blend_bitmap(
                 &bitmap,
                 chip.x as i32 + (chip.width as i32 - text_width) / 2,
-                chip.y as i32 + 7,
+                chip.y as i32 + (chip.height as i32 - scaled(14)) / 2,
             );
+            if focus == LauncherFocus::Category(index) {
+                self.launcher_focus_ring(&mut canvas, *chip, 9.0);
+            }
             buttons.push((*chip, LauncherAction::Category(index)));
         }
 
@@ -3976,7 +4018,7 @@ impl Shell {
         // folder it lives in.
         let mut recent_buttons = Vec::new();
         if recent_count > 0 {
-            let heading_style = TextStyle::new(11.0, 15.0, "Inter").weight(WEIGHT_TITLE);
+            let heading_style = text_style(11.0, 15.0).weight(WEIGHT_TITLE);
             let label = self.text.rasterize_styled(
                 i18n::t(TextKey::LauncherRecent),
                 heading_style,
@@ -3988,7 +4030,7 @@ impl Shell {
                 layout.recent_label.x as i32,
                 layout.recent_label.y as i32,
             );
-            let note_style = TextStyle::new(10.5, 15.0, "Inter");
+            let note_style = text_style(10.5, 15.0);
             let note_label = i18n::t(TextKey::LauncherRecentNote);
             let note_width = self.text.measure_styled(note_label, note_style).ceil() as i32;
             let note = self.text.rasterize_styled(
@@ -3999,7 +4041,7 @@ impl Shell {
             );
             canvas.blend_bitmap(
                 &note,
-                (layout.recent_label.x + layout.recent_label.width) as i32 - note_width - 4,
+                (layout.recent_label.x + layout.recent_label.width) as i32 - note_width,
                 layout.recent_label.y as i32,
             );
         }
@@ -4022,19 +4064,20 @@ impl Shell {
                     self.dock_icon("photos", 32)
                         .filter(|_| item.mime.starts_with("image/"))
                 })
+                .or_else(|| self.dock_icon("files", 32))
                 .or_else(|| self.dock_icon("folder", 32));
             match icon {
                 Some(icon) => blit_rgba(
                     &mut canvas,
                     &icon,
                     card.x as i32 + 10,
-                    card.y as i32 + 12,
+                    card.y as i32 + (card.height as i32 - 32) / 2,
                     32,
                     32,
                 ),
                 None => canvas.fill_rounded_rect(
                     card.x as f32 + 10.0,
-                    card.y as f32 + 12.0,
+                    card.y as f32 + (card.height as f32 - 32.0) / 2.0,
                     32.0,
                     32.0,
                     9.0,
@@ -4043,18 +4086,22 @@ impl Shell {
             }
             let title = self.text.rasterize_styled(
                 &item.display_name(),
-                TextStyle::new(11.0, 14.0, "Inter").weight(WEIGHT_LABEL),
+                text_style(11.0, 14.0).weight(WEIGHT_LABEL),
                 palette.text.as_rgba(),
-                card.width as f32 - 56.0,
+                card.width as f32 - 60.0,
             );
-            canvas.blend_bitmap(&title, card.x as i32 + 50, card.y as i32 + 12);
+            let text_y = card.y as i32 + (card.height as i32 - scaled(27)) / 2;
+            canvas.blend_bitmap(&title, card.x as i32 + 52, text_y);
             let location = self.text.rasterize_styled(
                 &item.location(),
-                TextStyle::new(9.5, 12.0, "Inter"),
+                text_style(9.5, 12.0),
                 palette.tertiary.as_rgba(),
-                card.width as f32 - 56.0,
+                card.width as f32 - 60.0,
             );
-            canvas.blend_bitmap(&location, card.x as i32 + 50, card.y as i32 + 29);
+            canvas.blend_bitmap(&location, card.x as i32 + 52, text_y + scaled(15));
+            if focus == LauncherFocus::Recent(index) {
+                self.launcher_focus_ring(&mut canvas, *card, 12.0);
+            }
             recent_buttons.push((*card, LauncherAction::Recent(index)));
         }
 
@@ -4063,7 +4110,7 @@ impl Shell {
         // The section label names what the chip is showing, so "最近" is not
         // mistaken for part of the application list.
         if !page_results.is_empty() {
-            let heading_style = TextStyle::new(11.0, 15.0, "Inter").weight(WEIGHT_TITLE);
+            let heading_style = text_style(11.0, 15.0).weight(WEIGHT_TITLE);
             let label = self.text.rasterize_styled(
                 i18n::t(TextKey::LauncherAllApps),
                 heading_style,
@@ -4076,30 +4123,39 @@ impl Shell {
                 layout.apps_label.y as i32,
             );
             let count = i18n::one(TextKey::LauncherAppCount, results.len());
-            let note_style = TextStyle::new(10.5, 15.0, "Inter");
+            let note_style = text_style(10.5, 15.0);
             let note_width = self.text.measure_styled(&count, note_style).ceil() as i32;
             let note =
                 self.text
                     .rasterize_styled(&count, note_style, palette.tertiary.as_rgba(), 100.0);
             canvas.blend_bitmap(
                 &note,
-                (layout.apps_label.x + layout.apps_label.width) as i32 - note_width - 4,
+                (layout.apps_label.x + layout.apps_label.width) as i32 - note_width,
                 layout.apps_label.y as i32,
             );
         }
-        if search_mode {
-            self.paint_search_results(&mut canvas, &layout, &palette, &query, &mut buttons);
+        if search_mode && self.launcher_result_count() > 0 {
+            let bottom = self.paint_search_results(&mut canvas, &layout, &palette, &mut buttons);
+            if scale > 1.0
+                && let Some(bottom) = bottom
+            {
+                layout.foot_left.y = bottom + 18.0;
+                layout.foot_right.y = layout.foot_left.y;
+            }
         } else if page_results.is_empty() {
-            self.paint_launcher_ai(&mut canvas, &layout, &palette, &query);
+            self.paint_launcher_ai(&mut canvas, &layout, &palette, &query, scale);
+            if focus == LauncherFocus::Result {
+                self.launcher_focus_ring(&mut canvas, layout.ai, 16.0);
+            }
             buttons.push((layout.ai, LauncherAction::AskAi));
         } else {
-            for (visible, result) in page_results.iter().enumerate() {
+            for (visible, result) in page_results.enumerate() {
                 let Some(tile) = layout.tiles.get(visible) else {
                     break;
                 };
-                let entry = &results[*result];
-                let selected = visible == selected_on_page;
-                if selected {
+                let entry = &results[result];
+                let focused = focus == LauncherFocus::Result && result == selected;
+                if focused {
                     canvas.fill_rounded_rect(
                         tile.x as f32,
                         tile.y as f32,
@@ -4122,7 +4178,11 @@ impl Shell {
                 // Icon + 9 px gap + name + 2 px + description = 94 of the
                 // tile's 116, so the stack starts 11 px down and is centred
                 // rather than sitting against the top edge.
-                let icon_y = tile.y as i32 + 11;
+                let content_h = 56 + 9 + scaled(15) + 3 + scaled(12);
+                let icon_y = tile.y as i32 + (tile.height as i32 - content_h) / 2;
+                if focused {
+                    self.launcher_focus_ring(&mut canvas, *tile, 16.0);
+                }
                 match self.app_icon(LauncherAction::Desktop(entry.index)) {
                     Some(icon) => {
                         blit_rgba(&mut canvas, &icon, icon_x, icon_y, icon_size, icon_size)
@@ -4156,34 +4216,40 @@ impl Shell {
                         );
                     }
                 }
-                let name_style = TextStyle::new(11.5, 15.0, "Inter").weight(WEIGHT_LABEL);
-                let name_width = self.text.measure_styled(&entry.name, name_style).ceil() as i32;
+                let name_style = text_style(11.5, 15.0).weight(WEIGHT_LABEL);
+                let text_width = (tile.width as f32 - 12.0).max(1.0);
+                let name_width = self
+                    .text
+                    .measure_styled(&entry.name, name_style)
+                    .min(text_width)
+                    .ceil();
                 let label = self.text.rasterize_styled(
                     &entry.name,
                     name_style,
                     palette.text.as_rgba(),
-                    tile.width as f32 - 12.0,
+                    text_width,
                 );
                 canvas.blend_bitmap(
                     &label,
                     (tile.x + (tile.width - name_width as f64) * 0.5) as i32,
-                    tile.y as i32 + 76,
+                    icon_y + 65,
                 );
-                let description_style = TextStyle::new(9.5, 12.0, "Inter");
+                let description_style = text_style(9.5, 12.0);
                 let description_width = self
                     .text
                     .measure_styled(&entry.description, description_style)
-                    .ceil() as i32;
+                    .min(text_width)
+                    .ceil();
                 let description = self.text.rasterize_styled(
                     &entry.description,
                     description_style,
                     palette.tertiary.as_rgba(),
-                    tile.width as f32 - 12.0,
+                    text_width,
                 );
                 canvas.blend_bitmap(
                     &description,
                     (tile.x + (tile.width - description_width as f64) * 0.5) as i32,
-                    tile.y as i32 + 93,
+                    icon_y + 68 + scaled(15),
                 );
                 tile_buttons.push((*tile, LauncherAction::Desktop(entry.index)));
             }
@@ -4215,59 +4281,70 @@ impl Shell {
                         28.0,
                     );
                     canvas.blend_bitmap(&bitmap, region.x as i32 + 8, region.y as i32);
+                    if focus == LauncherFocus::Page(direction) {
+                        self.launcher_focus_ring(&mut canvas, region, 5.0);
+                    }
                     page_buttons.push((region, LauncherAction::Page(direction)));
                 }
             }
         }
 
-        // Footer hints. The search list has its own wording: there are no
-        // pages to arrow through, and the three sources are the useful thing
-        // to name.
         let left_hint = if search_mode {
             i18n::t(TextKey::LauncherHintSearch)
         } else {
             i18n::t(TextKey::LauncherHintGrid)
         };
-        // A short output cannot show every hit, and arrow keys do not scroll
-        // the list. Saying how many are hidden is more honest than silently
-        // dropping them.
         let right_hint = if search_mode {
-            let total = self
-                .launcher
-                .as_ref()
-                .map(|launcher| launcher.hits.iter().map(|group| group.hits.len()).sum())
-                .unwrap_or(0);
-            let visible = self.visible_search_actions().len();
-            if total > visible {
-                i18n::one(TextKey::LauncherMoreResults, total - visible)
-            } else {
-                i18n::t(TextKey::LauncherSources).to_string()
-            }
+            i18n::t(TextKey::LauncherSources)
         } else {
-            i18n::t(TextKey::LauncherNatural).to_string()
+            i18n::t(TextKey::LauncherNatural)
         };
-        let left = self.text.rasterize(
+        let foot_style = text_style(9.5, 12.0);
+        let left = self.text.rasterize_styled(
             left_hint,
-            9.5,
-            12.0,
-            "Inter",
+            foot_style,
             palette.tertiary.as_rgba(),
             layout.foot_left.width as f32,
         );
         canvas.blend_bitmap(&left, layout.foot_left.x as i32, layout.foot_left.y as i32);
-        let right = self.text.rasterize(
-            &right_hint,
-            9.5,
-            12.0,
-            "Inter",
+        let right_width = self
+            .text
+            .measure_styled(right_hint, foot_style)
+            .min(layout.foot_right.width as f32);
+        let right = self.text.rasterize_styled(
+            right_hint,
+            foot_style,
             palette.tertiary.as_rgba(),
-            layout.foot_right.width as f32,
+            right_width.ceil(),
         );
         canvas.blend_bitmap(
             &right,
-            (layout.foot_right.x + layout.foot_right.width) as i32 - right.width as i32,
+            (layout.foot_right.x + layout.foot_right.width) as i32 - right_width.ceil() as i32,
             layout.foot_right.y as i32,
         );
+
+        if std::env::var_os("AURORA_LAYOUT_DUMP").is_some() {
+            eprintln!("launcher layout focus={focus:?} selected={selected} page={page}");
+            dump_region("launcher.search", layout.search);
+            dump_region("launcher.footer", layout.foot_left);
+            for (index, region) in layout.chips.iter().enumerate() {
+                dump_region(&format!("launcher.chip.{index}"), *region);
+            }
+            for (region, action) in &recent_buttons {
+                if let LauncherAction::Recent(index) = action {
+                    dump_region(&format!("launcher.recent.{index}"), *region);
+                }
+            }
+            for (index, tile) in layout.tiles.iter().enumerate() {
+                dump_region(&format!("launcher.tile.{}", first + index), *tile);
+            }
+            if buttons
+                .iter()
+                .any(|(_, action)| matches!(action, LauncherAction::AskAi))
+            {
+                dump_region("launcher.ai", layout.ai);
+            }
+        }
 
         // Commit.
         let stride = width * 4;
@@ -4314,7 +4391,7 @@ impl Shell {
         canvas: &mut Canvas,
         layout: &chrome::LaunchLayout,
         palette: &ShellPalette,
-        theme: &aurora_common::theme::Theme,
+        scale: f32,
     ) {
         let orb = layout.orb;
         canvas.fill_rounded_rect_with(
@@ -4348,36 +4425,44 @@ impl Shell {
         );
         let title = self.text.rasterize_styled(
             i18n::t(TextKey::LauncherTitle),
-            TextStyle::new(19.0, 24.0, "Inter")
+            TextStyle::new(19.0 * scale, 24.0 * scale, "Inter")
                 .weight(WEIGHT_TITLE)
                 .tracking(-0.01),
             palette.text.as_rgba(),
-            240.0,
+            layout.title.width as f32,
         );
         canvas.blend_bitmap(&title, layout.title.x as i32, layout.title.y as i32);
 
         // The design pairs an `Esc` keycap with the word 关闭, right-aligned to
         // the column's edge.
-        let close_style = TextStyle::new(10.0, 13.0, "Inter");
+        let close_style = TextStyle::new(10.0 * scale, 13.0 * scale, "Inter");
         let close_label = i18n::t(TextKey::LauncherClose);
         let close_width = self.text.measure_styled(close_label, close_style).ceil() as i32;
-        let esc_style = TextStyle::new(8.5, 11.0, "JetBrains Mono");
+        let esc_style = TextStyle::new(8.5 * scale, 11.0 * scale, "JetBrains Mono");
         let esc_width = self.text.measure_styled("Esc", esc_style).ceil() as i32 + 10;
         let total = esc_width + 7 + close_width;
         let start = (layout.esc.x + layout.esc.width) as i32 - total;
         self.paint_kbd(
             canvas,
             start,
-            layout.esc.y as i32 + 2,
+            layout.esc.y as i32
+                + (layout.esc.height as i32 - esc_style.line_height.ceil() as i32 - 5) / 2,
             "Esc",
             esc_style,
             palette,
         );
-        let close =
-            self.text
-                .rasterize_styled(close_label, close_style, palette.tertiary.as_rgba(), 40.0);
-        canvas.blend_bitmap(&close, start + esc_width + 7, layout.esc.y as i32 + 4);
-        let _ = theme;
+        let close = self.text.rasterize_styled(
+            close_label,
+            close_style,
+            palette.tertiary.as_rgba(),
+            close_width as f32,
+        );
+        canvas.blend_bitmap(
+            &close,
+            start + esc_width + 7,
+            layout.esc.y as i32
+                + (layout.esc.height as i32 - close_style.line_height.ceil() as i32) / 2,
+        );
     }
 
     /// A `.kbd` keycap: mono label, 5 px horizontal padding, card fill and a
@@ -4393,12 +4478,13 @@ impl Shell {
         palette: &ShellPalette,
     ) -> i32 {
         let width = self.text.measure_styled(label, style).ceil() as i32 + 10;
-        canvas.fill_rounded_rect(x as f32, y as f32, width as f32, 16.0, 4.0, palette.card);
+        let height = style.line_height.ceil() + 5.0;
+        canvas.fill_rounded_rect(x as f32, y as f32, width as f32, height, 4.0, palette.card);
         canvas.stroke_rounded_rect(
             x as f32,
             y as f32,
             width as f32,
-            16.0,
+            height,
             4.0,
             palette.hairline,
         );
@@ -4418,6 +4504,7 @@ impl Shell {
         layout: &chrome::LaunchLayout,
         palette: &ShellPalette,
         query: &str,
+        scale: f32,
     ) {
         let card = layout.ai;
         // Gradient border: a slightly larger rounded rect in the brand
@@ -4445,7 +4532,12 @@ impl Shell {
         self.paint_system_icon(
             canvas,
             "sparkle",
-            Region::from_floats(card.x + 14.0, card.y + 25.0, 22.0, 22.0),
+            Region::from_floats(
+                card.x + 14.0,
+                card.y + (card.height - 22.0) * 0.5,
+                22.0,
+                22.0,
+            ),
             TextColor::rgba(0x9B, 0x7B, 0xFF, 0xFF),
         );
         let label = if query.is_empty() {
@@ -4455,18 +4547,23 @@ impl Shell {
         };
         let bitmap = self.text.rasterize_styled(
             &label,
-            TextStyle::new(12.0, 16.0, "Inter").weight(WEIGHT_LABEL),
+            TextStyle::new(12.0 * scale, 16.0 * scale, "Inter").weight(WEIGHT_LABEL),
             palette.text.as_rgba(),
             card.width as f32 - 140.0,
         );
-        canvas.blend_bitmap(&bitmap, card.x as i32 + 48, card.y as i32 + 22);
+        let text_y = card.y as i32 + ((card.height as f32 - 30.0 * scale) * 0.5).round() as i32;
+        canvas.blend_bitmap(&bitmap, card.x as i32 + 48, text_y);
         let sub = self.text.rasterize_styled(
             i18n::t(TextKey::LauncherAiPreview),
-            TextStyle::new(9.0, 12.0, "Inter"),
+            TextStyle::new(9.0 * scale, 12.0 * scale, "Inter"),
             palette.tertiary.as_rgba(),
             card.width as f32 - 140.0,
         );
-        canvas.blend_bitmap(&sub, card.x as i32 + 48, card.y as i32 + 40);
+        canvas.blend_bitmap(
+            &sub,
+            card.x as i32 + 48,
+            text_y + (18.0 * scale).round() as i32,
+        );
         // The "AI" tag on the right.
         let tag = Region::from_floats(
             card.x + card.width - 54.0,
@@ -4486,7 +4583,7 @@ impl Shell {
                 TextColor::rgba(mix(0x40, 0x8B), mix(0x6E, 0x5C), mix(0xFF, 0xF6), 220)
             },
         );
-        let tag_style = TextStyle::new(8.5, 12.0, "Inter").weight(WEIGHT_STRONG);
+        let tag_style = TextStyle::new(8.5 * scale, 12.0 * scale, "Inter").weight(WEIGHT_STRONG);
         let tag_width = self.text.measure_styled("AI", tag_style).ceil() as i32;
         let tag_text =
             self.text
@@ -4494,53 +4591,53 @@ impl Shell {
         canvas.blend_bitmap(
             &tag_text,
             tag.x as i32 + (tag.width as i32 - tag_width) / 2,
-            tag.y as i32 + 6,
+            tag.y as i32 + ((tag.height as f32 - tag_style.line_height) * 0.5).round() as i32,
         );
     }
 
-    /// Paint the grouped application / settings / file results.
-    ///
-    /// The list replaces the application grid while a query is present. Rows
-    /// are 44 px, one section heading each; only the rows `chrome::search_layout`
-    /// returned are painted and made clickable, which is what keeps a short
-    /// output from painting under the footer.
+    /// Scroll by complete rows so the focused result and its heading stay
+    /// inside the viewport even when the search has more hits than can fit.
     fn paint_search_results(
         &mut self,
         canvas: &mut Canvas,
         grid: &chrome::LaunchLayout,
         palette: &ShellPalette,
-        query: &str,
         buttons: &mut Vec<(Region, LauncherAction)>,
-    ) {
-        let (width, height) = self
-            .launcher
-            .as_ref()
-            .map(|launcher| (launcher.width.max(1) as i32, launcher.height.max(1) as i32))
-            .unwrap_or((1440, 900));
-        let groups = self
-            .launcher
-            .as_ref()
-            .map(|launcher| launcher.hits.clone())
-            .unwrap_or_default();
-        if groups.is_empty() {
-            self.paint_launcher_ai(canvas, grid, palette, query);
-            buttons.push((grid.ai, LauncherAction::AskAi));
-            return;
+    ) -> Option<f64> {
+        let launcher = self.launcher.as_mut().expect("launcher is drawing");
+        let height = launcher.height as i32;
+        let counts: Vec<usize> = launcher.hits.iter().map(|group| group.hits.len()).collect();
+        let scale = self.settings.text_size.factor();
+        let total = counts.iter().sum::<usize>();
+        launcher.selected = launcher.selected.min(total.saturating_sub(1));
+        let selected = launcher.selected;
+        let focused = launcher.focus == LauncherFocus::Result;
+        let mut offset = launcher.offset.min(selected);
+        let mut layout = chrome::search_layout(grid, height, &counts, scale, offset);
+        if focused {
+            while offset < selected
+                && offset + layout.iter().map(|group| group.rows.len()).sum::<usize>() <= selected
+            {
+                offset += 1;
+                layout = chrome::search_layout(grid, height, &counts, scale, offset);
+            }
         }
-        let counts: Vec<usize> = groups.iter().map(|group| group.hits.len()).collect();
-        let layout = chrome::search_layout(width, height, &counts);
+        launcher.offset = offset;
+        let groups = launcher.hits.clone();
         let accent = palette.accent;
-        let selected = self
-            .launcher
-            .as_ref()
-            .map(|launcher| launcher.selected)
-            .unwrap_or(0);
-        let mut flat = 0usize;
-        for (group_index, section) in layout.groups.iter().enumerate() {
-            let group = &groups[group_index];
+        let mut flat = offset;
+        let mut bottom = None;
+        for section in layout {
+            let group = &groups[section.group];
+            if std::env::var_os("AURORA_LAYOUT_DUMP").is_some() {
+                dump_region(
+                    &format!("launcher.group.{:?}", group.source),
+                    section.header,
+                );
+            }
             let heading = self.text.rasterize_styled(
                 source_label(group.source),
-                TextStyle::new(9.5, 12.0, "Inter").weight(WEIGHT_TITLE),
+                TextStyle::new(9.5 * scale, 12.0 * scale, "Inter").weight(WEIGHT_TITLE),
                 palette.tertiary.as_rgba(),
                 section.header.width as f32,
             );
@@ -4549,10 +4646,10 @@ impl Shell {
                 section.header.x as i32 + 4,
                 section.header.y as i32 + 4,
             );
-            for (row_index, row) in section.rows.iter().enumerate() {
+            for (row_index, row) in section.rows {
                 let hit = &group.hits[row_index];
                 let action = search_action(hit);
-                if flat == selected {
+                if (focused || scale == 1.0) && flat == selected {
                     canvas.fill_rounded_rect(
                         row.x as f32,
                         row.y as f32,
@@ -4570,19 +4667,16 @@ impl Shell {
                         TextColor::rgba(accent.r(), accent.g(), accent.b(), 110),
                     );
                 }
+                if focused && flat == selected {
+                    self.launcher_focus_ring(canvas, row, 10.0);
+                }
+                let icon_y = row.y as i32 + (row.height as i32 - 20) / 2;
                 match &hit.target {
                     aurora_search::Target::App(index) => {
                         match self.app_icon(LauncherAction::Desktop(*index)) {
                             Some(icon) => {
                                 let icon = resize_icon(&icon, 20, 20);
-                                blit_rgba(
-                                    canvas,
-                                    &icon,
-                                    row.x as i32 + 12,
-                                    row.y as i32 + 12,
-                                    20,
-                                    20,
-                                );
+                                blit_rgba(canvas, &icon, row.x as i32 + 12, icon_y, 20, 20);
                             }
                             None => {
                                 let entry = self.apps.entries().get(*index);
@@ -4594,7 +4688,7 @@ impl Shell {
                                     .unwrap_or(TILE_TINTS[0]);
                                 canvas.fill_rounded_rect(
                                     row.x as f32 + 12.0,
-                                    row.y as f32 + 12.0,
+                                    icon_y as f32,
                                     20.0,
                                     20.0,
                                     6.0,
@@ -4620,24 +4714,22 @@ impl Shell {
                                     canvas.blend_bitmap(
                                         &glyph,
                                         row.x as i32 + 12 + (20 - initial_width) / 2,
-                                        row.y as i32 + 12 + (20 - glyph.height as i32) / 2,
+                                        icon_y + (20 - glyph.height as i32) / 2,
                                     );
                                 }
                             }
                         }
                     }
-                    aurora_search::Target::Setting(_) => self.paint_system_icon(
-                        canvas,
-                        "settings",
-                        Region::new(row.x as i32 + 12, row.y as i32 + 12, 20, 20),
-                        palette.secondary,
-                    ),
-                    aurora_search::Target::File(_) => self.paint_system_icon(
-                        canvas,
-                        "files",
-                        Region::new(row.x as i32 + 12, row.y as i32 + 12, 20, 20),
-                        palette.secondary,
-                    ),
+                    target => {
+                        let name = if matches!(target, aurora_search::Target::Setting(_)) {
+                            "settings"
+                        } else {
+                            "files"
+                        };
+                        if let Some(icon) = self.dock_icon(name, 20) {
+                            blit_rgba(canvas, &icon, row.x as i32 + 12, icon_y, 20, 20);
+                        }
+                    }
                 }
                 // `aurora-search` builds its hit text in the shared catalogue's
                 // Chinese, because it runs without a language. A settings hit
@@ -4655,22 +4747,33 @@ impl Shell {
                 };
                 let title = self.text.rasterize_styled(
                     &title,
-                    TextStyle::new(11.5, 15.0, "Inter").weight(WEIGHT_LABEL),
+                    TextStyle::new(11.5 * scale, 15.0 * scale, "Inter").weight(WEIGHT_LABEL),
                     palette.text.as_rgba(),
                     row.width as f32 - 56.0,
                 );
-                canvas.blend_bitmap(&title, row.x as i32 + 42, row.y as i32 + 6);
+                let text_y =
+                    row.y as i32 + ((row.height as f32 - 30.0 * scale) * 0.5).round() as i32;
+                canvas.blend_bitmap(&title, row.x as i32 + 42, text_y);
                 let subtitle = self.text.rasterize_styled(
                     &subtitle,
-                    TextStyle::new(9.0, 12.0, "Inter"),
+                    TextStyle::new(9.0 * scale, 12.0 * scale, "Inter"),
                     palette.tertiary.as_rgba(),
                     row.width as f32 - 56.0,
                 );
-                canvas.blend_bitmap(&subtitle, row.x as i32 + 42, row.y as i32 + 24);
-                buttons.push((*row, action));
+                canvas.blend_bitmap(
+                    &subtitle,
+                    row.x as i32 + 42,
+                    text_y + (18.0 * scale).round() as i32,
+                );
+                buttons.push((row, action));
+                if std::env::var_os("AURORA_LAYOUT_DUMP").is_some() {
+                    dump_region(&format!("launcher.result.{flat}"), row);
+                }
+                bottom = Some(row.y + row.height);
                 flat += 1;
             }
         }
+        bottom
     }
 
     /// Keep the global-search sections in step with the search field.
@@ -4742,35 +4845,13 @@ impl Shell {
             count(aurora_search::Source::Setting),
             count(aurora_search::Source::File),
         );
-        let (width, height) = self
-            .launcher
-            .as_ref()
-            .map(|launcher| (launcher.width.max(1) as i32, launcher.height.max(1) as i32))
-            .unwrap_or((1440, 900));
         if let Some(launcher) = self.launcher.as_mut() {
             launcher.hits = hits;
             launcher.hits_query = query;
             launcher.hits_category = Some(category);
-            let visible = visible_search_hits(&launcher.hits, width, height).len();
-            launcher.selected = launcher.selected.min(visible.saturating_sub(1));
+            launcher.offset = 0;
+            launcher.selected = 0;
         }
-    }
-
-    /// The actions of the search hits that fit on this output, in display
-    /// order. The same list drives painting, arrow keys and Return, so a row
-    /// cannot be highlighted but unselectable.
-    fn visible_search_actions(&self) -> Vec<LauncherAction> {
-        let Some(launcher) = self.launcher.as_ref() else {
-            return Vec::new();
-        };
-        visible_search_hits(
-            &launcher.hits,
-            launcher.width.max(1) as i32,
-            launcher.height.max(1) as i32,
-        )
-        .into_iter()
-        .map(search_action)
-        .collect()
     }
 
     /// The launcher's grid result list for a category chip.
@@ -5076,92 +5157,211 @@ impl Shell {
             .unwrap_or(0) as u32
     }
 
-    /// Tiles per grid page, derived from the launcher surface size and the
-    /// Move the launcher's selection by `delta_x` columns and `delta_y` rows.
-    ///
-    /// The grid is six tiles wide, so the arrow keys move through it as a grid
-    /// rather than as a list; the control centre keeps the plain list
-    /// behaviour. Returns whether a repaint is needed.
-    fn move_launcher_selection(&mut self, delta_x: i32, delta_y: i32) -> bool {
-        let mode = self.launcher.as_ref().map(|launcher| launcher.mode);
-        // A non-empty query replaces the grid with a grouped list, so arrows
-        // move through it one row at a time; the grid's row arithmetic would
-        // skip across section headings.
-        let search_mode = mode == Some(OverlayMode::Apps)
-            && self
-                .launcher
-                .as_ref()
-                .is_some_and(|launcher| !launcher.search.text().trim().is_empty());
-        let count = if search_mode {
-            self.visible_search_actions().len()
+    fn launcher_result_count(&self) -> usize {
+        let Some(launcher) = self.launcher.as_ref() else {
+            return 0;
+        };
+        if launcher.search.text().trim().is_empty() {
+            self.launcher_results("", launcher.category).len()
         } else {
-            match mode {
-                Some(OverlayMode::Apps) => self.launcher_result_count(),
-                Some(OverlayMode::Control) => self
-                    .launcher
-                    .as_ref()
-                    .map(|launcher| launcher.buttons.len())
-                    .unwrap_or(0),
-                _ => 0,
-            }
-        };
-        if count == 0 {
-            return false;
+            launcher.hits.iter().map(|group| group.hits.len()).sum()
         }
-        let Some(launcher) = self.launcher.as_mut() else {
-            return false;
-        };
-        let next = if search_mode {
-            list_neighbour(launcher.selected, count, delta_y)
-        } else {
-            match mode {
-                Some(OverlayMode::Apps) => {
-                    chrome::grid_neighbour(launcher.selected, count, delta_x, delta_y)
-                }
-                // A one-dimensional list only has up/down; `←`/`→` do nothing.
-                _ => list_neighbour(launcher.selected, count, delta_y),
-            }
-        };
-        if next == launcher.selected {
-            return false;
-        }
-        launcher.selected = next;
-        true
     }
 
-    /// The action for the launcher's current selection.
-    ///
-    /// An empty query selects a grid tile; a non-empty one selects a row from
-    /// the grouped search list.
+    /// Enter from the search field with the first result. With result focus,
+    /// resolve the absolute index, including rows scrolled out of the viewport.
     fn selected_launcher_action(&self) -> Option<LauncherAction> {
         let launcher = self.launcher.as_ref()?;
-        if launcher.mode != OverlayMode::Apps {
-            return None;
-        }
+        let selected = match launcher.focus {
+            LauncherFocus::Category(index) => return Some(LauncherAction::Category(index)),
+            LauncherFocus::Recent(index) => return Some(LauncherAction::Recent(index)),
+            LauncherFocus::Page(direction) => return Some(LauncherAction::Page(direction)),
+            LauncherFocus::Search => 0,
+            LauncherFocus::Result => launcher.selected,
+        };
         if !launcher.search.text().trim().is_empty() {
-            return self
-                .visible_search_actions()
-                .get(launcher.selected)
-                .cloned();
+            return Some(
+                launcher
+                    .hits
+                    .iter()
+                    .flat_map(|group| &group.hits)
+                    .nth(selected)
+                    .map_or(LauncherAction::AskAi, search_action),
+            );
         }
-        let results = self.launcher_results(launcher.search.text(), launcher.category);
-        let entry = results.get(launcher.selected)?;
-        Some(LauncherAction::Desktop(entry.index))
+        self.launcher_results("", launcher.category)
+            .get(selected)
+            .map(|entry| LauncherAction::Desktop(entry.index))
+            .or(Some(LauncherAction::AskAi))
     }
 
-    /// How many rows the current query and chip produce.
-    fn launcher_result_count(&self) -> usize {
-        let launcher = self.launcher.as_ref();
-        let query = launcher
-            .map(|launcher| launcher.search.text().to_string())
-            .unwrap_or_default();
-        if !query.trim().is_empty() {
-            return self.visible_search_actions().len();
+    fn tab_launcher(&mut self, backward: bool) {
+        let count = self.launcher_result_count().max(1);
+        let Some(launcher) = self.launcher.as_mut() else {
+            return;
+        };
+        if launcher.focus == LauncherFocus::Result {
+            let next = list_neighbour(launcher.selected, count, if backward { -1 } else { 1 });
+            if next != launcher.selected {
+                launcher.selected = next;
+                return;
+            }
         }
-        let category = launcher
-            .map(|launcher| launcher.category)
-            .unwrap_or(Category::All);
-        self.launcher_results(&query, category).len()
+        let mut stops = vec![LauncherFocus::Search];
+        stops.extend((0..Category::CHOICES.len()).map(LauncherFocus::Category));
+        stops.extend(
+            launcher
+                .buttons
+                .iter()
+                .filter_map(|(_, action)| match action {
+                    LauncherAction::Recent(index) => Some(LauncherFocus::Recent(*index)),
+                    _ => None,
+                }),
+        );
+        stops.push(LauncherFocus::Result);
+        stops.extend(
+            launcher
+                .buttons
+                .iter()
+                .filter_map(|(_, action)| match action {
+                    LauncherAction::Page(direction) => Some(LauncherFocus::Page(*direction)),
+                    _ => None,
+                }),
+        );
+        let index = stops
+            .iter()
+            .position(|stop| *stop == launcher.focus)
+            .unwrap_or(0);
+        let step = if backward { stops.len() - 1 } else { 1 };
+        launcher.focus = stops[(index + step) % stops.len()];
+        if launcher.focus == LauncherFocus::Result {
+            launcher.selected = if backward { count - 1 } else { 0 };
+        }
+    }
+
+    fn launcher_key(&mut self, event: KeyEvent, qh: &QueueHandle<Self>) {
+        use aurora_text::Movement;
+        let symbol = event.keysym;
+        let focus = self.launcher.as_ref().expect("launcher is open").focus;
+        let count = self.launcher_result_count();
+        let launcher = self.launcher.as_mut().expect("launcher is open");
+        let search_mode = !launcher.search.text().trim().is_empty();
+        match symbol {
+            Keysym::Escape => {
+                self.close_launcher();
+                return;
+            }
+            Keysym::Return | Keysym::KP_Enter | Keysym::space
+                if symbol != Keysym::space || focus != LauncherFocus::Search =>
+            {
+                if let Some(action) = self.selected_launcher_action() {
+                    let keeps_open = matches!(
+                        action,
+                        LauncherAction::Category(_) | LauncherAction::Page(_)
+                    );
+                    self.launch_action(action);
+                    if !keeps_open {
+                        self.close_launcher();
+                    }
+                }
+                return;
+            }
+            Keysym::Menu | Keysym::F10 if symbol == Keysym::Menu || self.modifiers.shift => {
+                if focus == LauncherFocus::Result
+                    && let Some(LauncherAction::Desktop(index)) = self.selected_launcher_action()
+                    && let Some(launcher) = self.launcher.as_ref()
+                    && let Some((region, _)) = launcher.buttons.iter().find(
+                        |(_, action)| matches!(action, LauncherAction::Desktop(item) if *item == index)
+                    )
+                    && let Some(entry) = self.apps.entries().get(index)
+                {
+                    let id = chrome::canonical_app_id(&entry.id).to_owned();
+                    if let Err(error) = self.open_app_menu(
+                        id, true, region.x as i32, (region.y + region.height) as i32, None, qh,
+                    ) {
+                        eprintln!("could not open application menu: {error:?}");
+                    } else if let Some(menu) = self.app_menu.as_mut() {
+                        menu.selected = Some(0);
+                        menu.keyboard_focus = true;
+                    }
+                }
+                return;
+            }
+            Keysym::Tab | Keysym::ISO_Left_Tab => {
+                self.tab_launcher(symbol == Keysym::ISO_Left_Tab || self.modifiers.shift);
+            }
+            Keysym::Up | Keysym::Down if focus == LauncherFocus::Search => {
+                launcher.selected = 0;
+                launcher.offset = 0;
+                launcher.focus = LauncherFocus::Result;
+            }
+            Keysym::Left
+            | Keysym::Right
+            | Keysym::Up
+            | Keysym::Down
+            | Keysym::Home
+            | Keysym::End
+                if focus == LauncherFocus::Result =>
+            {
+                let dx = i32::from(symbol == Keysym::Right) - i32::from(symbol == Keysym::Left);
+                let dy = i32::from(symbol == Keysym::Down) - i32::from(symbol == Keysym::Up);
+                let start = launcher.selected;
+                launcher.selected = match symbol {
+                    Keysym::Home => 0,
+                    Keysym::End => count.saturating_sub(1),
+                    _ if search_mode => list_neighbour(start, count, dy),
+                    _ => chrome::grid_neighbour(
+                        start,
+                        count,
+                        chrome::launcher_columns(
+                            launcher.width as i32,
+                            self.settings.text_size.factor(),
+                        ),
+                        dx,
+                        dy,
+                    ),
+                };
+            }
+            Keysym::Left | Keysym::Right | Keysym::Home | Keysym::End
+                if focus == LauncherFocus::Search =>
+            {
+                let movement = match symbol {
+                    Keysym::Left => Movement::Left,
+                    Keysym::Right => Movement::Right,
+                    Keysym::Home => Movement::Home,
+                    _ => Movement::End,
+                };
+                launcher.search.move_caret(movement, self.modifiers.shift);
+            }
+            Keysym::a | Keysym::A if focus == LauncherFocus::Search && self.modifiers.ctrl => {
+                launcher.search.select_all();
+            }
+            _ => {
+                let changed = match symbol {
+                    Keysym::BackSpace => launcher.search.backspace(),
+                    Keysym::Delete if focus == LauncherFocus::Search => {
+                        launcher.search.delete_forward()
+                    }
+                    _ if !self.modifiers.ctrl && !self.modifiers.alt && !self.modifiers.logo => {
+                        event.utf8.as_deref().is_some_and(|text| {
+                            !text.is_empty()
+                                && text.chars().all(|ch| !ch.is_control())
+                                && launcher.search.insert_str(text)
+                        })
+                    }
+                    _ => false,
+                };
+                if !changed {
+                    return;
+                }
+                launcher.focus = LauncherFocus::Search;
+                launcher.selected = 0;
+                launcher.offset = 0;
+            }
+        }
+        if let Err(err) = self.draw_launcher() {
+            eprintln!("launcher redraw failed: {err:?}");
+        }
     }
 
     /// Open a path with whatever claims its MIME type, the same way the file
@@ -5613,10 +5813,12 @@ impl Shell {
                 }) else {
                     return;
                 };
-                let has_recent =
-                    launcher.category == Category::All && !self.recent_items.is_empty();
-                let per_page =
-                    chrome::launcher_page_size(launcher.height.max(1) as i32, has_recent);
+                let recent = if launcher.category == Category::All {
+                    self.recent_items.len().min(4)
+                } else {
+                    0
+                };
+                let per_page = self.launcher_layout(recent, 0, 0).page_size;
                 let count = self.launcher_result_count();
                 let last = count.saturating_sub(1) / per_page;
                 let launcher = self.launcher.as_mut().expect("checked above");
@@ -5637,6 +5839,7 @@ impl Shell {
                     if let Some(launcher) = self.launcher.as_mut() {
                         launcher.category = category;
                         launcher.selected = 0;
+                        launcher.offset = 0;
                     }
                     // A chip narrows the application section; the search list
                     // must be rebuilt because `hits_category` is now stale.
@@ -5655,10 +5858,10 @@ impl Shell {
                 self.close_launcher();
             }
             LauncherAction::AskAi => {
-                // The smart centre's AI tab is P2; the control centre is the
-                // closest working surface, and the log records the intent.
-                eprintln!("launcher: AI wants the smart centre (P2), opening control centre");
-                self.overlay_request = Some(OverlayMode::Control);
+                if let Some(launcher) = self.launcher.as_ref() {
+                    self.ai.input.set_text(launcher.search.text().trim());
+                }
+                self.drawer_request = Some(chrome::DrawerTab::Ai);
             }
             LauncherAction::ToggleDark => {
                 self.settings.dark = !self.settings.dark;
@@ -7143,7 +7346,22 @@ impl PointerHandler for Shell {
                     vertical.absolute.signum() as i32
                 };
                 if direction != 0 {
-                    self.launch_action(LauncherAction::Page(direction));
+                    let search = self
+                        .launcher
+                        .as_ref()
+                        .is_some_and(|launcher| !launcher.search.text().trim().is_empty());
+                    if search {
+                        let count = self.launcher_result_count();
+                        if let Some(launcher) = self.launcher.as_mut() {
+                            launcher.selected = list_neighbour(launcher.selected, count, direction);
+                            launcher.focus = LauncherFocus::Result;
+                        }
+                        if let Err(error) = self.draw_launcher() {
+                            eprintln!("launcher scroll draw failed: {error:?}");
+                        }
+                    } else {
+                        self.launch_action(LauncherAction::Page(direction));
+                    }
                 }
                 continue;
             }
@@ -7424,7 +7642,7 @@ impl PointerHandler for Shell {
                     continue;
                 }
                 let (action, close) = {
-                    let Some(launcher) = self.launcher.as_ref() else {
+                    let Some(launcher) = self.launcher.as_mut() else {
                         continue;
                     };
                     if launcher.close.contains(x, y) {
@@ -7448,7 +7666,18 @@ impl PointerHandler for Shell {
                             }
                             _ => false,
                         };
+                        if let LauncherAction::Category(index) = action {
+                            launcher.focus = LauncherFocus::Category(*index);
+                        }
                         (Some(action.clone()), !keeps_open)
+                    } else if launcher.search_region.contains(x, y)
+                        && launcher.mode == OverlayMode::Apps
+                    {
+                        launcher.focus = LauncherFocus::Search;
+                        if let Err(error) = self.draw_launcher() {
+                            eprintln!("launcher search redraw failed: {error:?}");
+                        }
+                        continue;
                     } else {
                         (
                             None,
@@ -7660,6 +7889,11 @@ impl Shell {
         };
         let can_close = !launcher && self.running_app(&id).is_some();
         let removal = launcher.then(|| self.removable_launcher_ref(&id)).flatten();
+        let scale = if launcher {
+            self.settings.text_size.factor()
+        } else {
+            1.0
+        };
         let region = chrome::app_menu_region(
             x,
             y,
@@ -7667,6 +7901,7 @@ impl Shell {
             size.1 as i32,
             2 + usize::from(can_close || removal.is_some())
                 + usize::from(launcher && aurora_common::DEVELOPMENT_IMAGE),
+            scale,
         );
         let pool = SlotPool::new(size.0 as usize * size.1 as usize * 4, &self.shm)?;
         let surface = self.layer_shell.create_layer_surface(
@@ -7702,7 +7937,9 @@ impl Shell {
             removal,
             region,
             size,
+            scale,
             selected: None,
+            keyboard_focus: false,
             configured: false,
         });
         self.dirty = true;
@@ -7721,15 +7958,17 @@ impl Shell {
 
     fn draw_app_menu(&mut self) -> Result<()> {
         let palette = self.palette();
+        let [r, g, b, a] = aurora_common::theme::Theme::from(&self.settings).focus;
+        let focus_color = TextColor::rgba(r, g, b, a);
         let Some(menu) = self.app_menu.as_mut().filter(|menu| menu.configured) else {
             return Ok(());
         };
         let mut canvas = Canvas::new_transparent(menu.size.0 as i32, menu.size.1 as i32);
         let (x, y) = (menu.region.x as i32, menu.region.y as i32);
-        let w = chrome::APP_MENU_WIDTH;
+        let w = menu.region.width as i32;
         let h = menu.region.height as i32;
         let inset = chrome::APP_MENU_INSET;
-        let row_h = chrome::APP_MENU_ROW_HEIGHT;
+        let row_h = chrome::app_menu_row_height(menu.scale);
         // prototype.html `.app-menu` uses the strong glass and `.app-menu button` has a 6 px radius.
         canvas.fill_rounded_rect(
             x as f32,
@@ -7778,18 +8017,42 @@ impl Shell {
                     6.0,
                     TextColor::rgba(accent.r(), accent.g(), accent.b(), 36),
                 );
+                if menu.keyboard_focus {
+                    for inset in [0.0, 1.0] {
+                        canvas.stroke_rounded_rect(
+                            (x + chrome::APP_MENU_INSET) as f32 + inset,
+                            top as f32 + inset,
+                            (w - 2 * chrome::APP_MENU_INSET) as f32 - 2.0 * inset,
+                            row_h as f32 - 2.0 * inset,
+                            6.0 - inset,
+                            focus_color,
+                        );
+                    }
+                    dump_region(
+                        "launcher.menu.focus",
+                        Region::new(
+                            x + chrome::APP_MENU_INSET,
+                            top,
+                            w - 2 * chrome::APP_MENU_INSET,
+                            row_h,
+                        ),
+                    );
+                }
                 accent
             } else {
                 palette.text
             };
-            self.text.draw_styled(
-                &mut canvas,
+            let style = TextStyle::new(11.0 * menu.scale, 16.0 * menu.scale, "Inter");
+            let label = self.text.rasterize_styled(
                 i18n::t(label),
+                style,
+                color.as_rgba(),
+                (w - 2 * (inset + 8)).max(1) as f32,
+            );
+            canvas.blend_bitmap(
+                &label,
                 x + inset + 8,
-                top + (row_h - 16) / 2,
-                (w - 2 * (inset + 8)) as f32,
-                TextStyle::new(11.0, 16.0, "Inter"),
-                color,
+                top + (row_h - style.line_height.ceil() as i32) / 2,
             );
         }
         if let Some(acrylic) = &menu.acrylic {
@@ -7812,7 +8075,7 @@ impl Shell {
         let (x, y) = event.position;
         let offset = y as i32 - menu.region.y as i32 - chrome::APP_MENU_INSET;
         let inset = f64::from(chrome::APP_MENU_INSET);
-        let row_h = chrome::APP_MENU_ROW_HEIGHT;
+        let row_h = chrome::app_menu_row_height(menu.scale);
         let row = (x >= menu.region.x + inset
             && x < menu.region.x + menu.region.width - inset
             && (0..menu.row_count() as i32 * row_h).contains(&offset))
@@ -7822,6 +8085,7 @@ impl Shell {
                 if menu.selected != row =>
             {
                 menu.selected = row;
+                menu.keyboard_focus = false;
                 if let Err(error) = self.draw_app_menu() {
                     eprintln!("app menu draw failed: {error:?}");
                 }
@@ -13312,14 +13576,17 @@ impl KeyboardHandler for Shell {
                     let row = menu.selected.or(Some(0));
                     self.activate_app_menu(row);
                 }
-                Keysym::Up | Keysym::Down | Keysym::Tab => {
+                Keysym::Up | Keysym::Down | Keysym::Tab | Keysym::ISO_Left_Tab => {
                     let count = menu.row_count();
-                    let step = if event.keysym == Keysym::Up {
+                    let step = if matches!(event.keysym, Keysym::Up | Keysym::ISO_Left_Tab)
+                        || event.keysym == Keysym::Tab && self.modifiers.shift
+                    {
                         count - 1
                     } else {
                         1
                     };
                     menu.selected = Some(menu.selected.map_or(0, |row| (row + step) % count));
+                    menu.keyboard_focus = true;
                     if let Err(error) = self.draw_app_menu() {
                         eprintln!("app menu draw failed: {error:?}");
                     }
@@ -13428,96 +13695,34 @@ impl KeyboardHandler for Shell {
             return;
         }
 
-        let mut launch = None;
-        let mut close = false;
-        let mut redraw = false;
-
-        match event.keysym {
-            Keysym::Escape => close = true,
-            Keysym::Return => {
-                // The app grid, the control centre, and the window switcher
-                // have different rows, so the selection is resolved per mode.
-                let mode = self.launcher.as_ref().map(|launcher| launcher.mode);
-                match mode {
-                    Some(OverlayMode::Apps) => {
-                        if let Some(action) = self.selected_launcher_action() {
-                            launch = Some(action);
-                            close = true;
+        match self.launcher.as_ref().map(|launcher| launcher.mode) {
+            Some(OverlayMode::Apps) => self.launcher_key(event, qh),
+            Some(OverlayMode::Control) => {
+                let launcher = self.launcher.as_mut().expect("launcher is open");
+                match event.keysym {
+                    Keysym::Escape => self.close_launcher(),
+                    Keysym::Return | Keysym::KP_Enter => {
+                        if let Some((_, action)) = launcher.buttons.get(launcher.selected).cloned()
+                        {
+                            self.launch_action(action);
                         }
                     }
-                    Some(OverlayMode::Control) => {
-                        if let Some(launcher) = self.launcher.as_ref()
-                            && let Some((_, action)) = launcher.buttons.get(launcher.selected)
-                        {
-                            launch = Some(action.clone());
+                    Keysym::Up | Keysym::Down | Keysym::Home => {
+                        let step = if event.keysym == Keysym::Up { -1 } else { 1 };
+                        launcher.selected = if event.keysym == Keysym::Home {
+                            0
+                        } else {
+                            list_neighbour(launcher.selected, launcher.buttons.len(), step)
+                        };
+                        if let Err(err) = self.draw_launcher() {
+                            eprintln!("control centre redraw failed: {err:?}");
                         }
                     }
                     _ => {}
                 }
             }
-            // The design asks for `←↑→↓` through the grid, not up/down
-            // through a list: the tiles are laid out six wide, so a down press
-            // must move a whole row.
-            Keysym::Left => redraw = self.move_launcher_selection(-1, 0),
-            Keysym::Right => redraw = self.move_launcher_selection(1, 0),
-            Keysym::Up => redraw = self.move_launcher_selection(0, -1),
-            Keysym::Down => redraw = self.move_launcher_selection(0, 1),
-            Keysym::Home => {
-                if let Some(launcher) = self.launcher.as_mut() {
-                    launcher.selected = 0;
-                    redraw = true;
-                }
-            }
-            Keysym::End => {
-                let count = self.launcher_result_count();
-                if let Some(launcher) = self.launcher.as_mut()
-                    && launcher.mode == OverlayMode::Apps
-                {
-                    launcher.selected = count.saturating_sub(1);
-                    redraw = true;
-                }
-            }
-            Keysym::BackSpace => {
-                if let Some(launcher) = self.launcher.as_mut()
-                    && launcher.mode == OverlayMode::Apps
-                    && launcher.search.backspace()
-                {
-                    launcher.selected = 0;
-                    launcher.offset = 0;
-                    redraw = true;
-                }
-            }
-            _ => {
-                if !self.modifiers.ctrl
-                    && !self.modifiers.alt
-                    && let Some(text) = event.utf8
-                    && !text.is_empty()
-                    && text.chars().all(|character| !character.is_control())
-                    && let Some(launcher) = self.launcher.as_mut()
-                    && launcher.mode == OverlayMode::Apps
-                    && launcher.search.insert_str(&text)
-                {
-                    launcher.selected = 0;
-                    launcher.offset = 0;
-                    redraw = true;
-                }
-            }
-        }
-
-        // A key that edited the query has already reset the selection; rebuild
-        // the sections before Return resolves the selected row or the redraw
-        // paints a list that no longer matches the field.
-        self.refresh_search();
-        if let Some(action) = launch {
-            self.launch_action(action);
-        }
-        if close {
-            self.close_launcher();
-            eprintln!("launcher closing");
-            return;
-        }
-        if redraw && let Err(err) = self.draw_launcher() {
-            eprintln!("launcher redraw failed: {err:?}");
+            _ if event.keysym == Keysym::Escape => self.close_launcher(),
+            _ => {}
         }
     }
 

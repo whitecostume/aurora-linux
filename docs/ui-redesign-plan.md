@@ -1,5 +1,22 @@
 # Aurora Studio UI 重制开发方案
 
+### 2026-12-10 启动器与统一搜索大字号及键盘
+
+- 对照设计仓库 `prototype.html` 的 `.launch-inner`、`.launch-search`、
+  `.launch-chips`、`.recent-card`、`.app-tile`、`.launch-result`、
+  `.launch-ai`、`.app-menu` 和 `screens/launcher-accessibility/`。
+  1440×900 保持 1040 px 内容宽与 86 px 顶部位置。125%／150% 的原生搜索框高
+  68／81 px，分类高 35／42 px，最近卡片高 70／84 px，结果行高 55／66 px。
+- `just launcher-accessibility` 使用 RemoteDesktop 键盘事件验证实时字号切换、
+  800×600 的四列网格、正反向遍历、末项滚入视口并打开文件、菜单返回焦点和
+  Esc 恢复原应用焦点。另验证无匹配时的 AI 入口及关闭动画中的快捷键重开。
+  原生截图覆盖深浅、四种强调色、高对比、减少动效和减少透明度，保存在
+  `out/launcher-accessibility/`。
+- 浏览器的窄屏原型按像素滚动整个内容列，原生保留搜索和分类，应用网格沿用翻页，
+  结果按整行推进并在首行前显示分组标题。原生内容来自实际注册表和搜索数据，
+  颜色取共享主题，控件几何取整到逻辑像素。原生应用图标的光学尺寸受 PNG 透明留白影响。
+  `out/launcher-accessibility/comparison/` 保存原型在左、原生在右的对照。
+
 ### 2026-12-10 丝带日历大字号与键盘
 
 - 对照设计仓库 `prototype.html` 的 `.cal[data-text-size]`、`.cal-head`、

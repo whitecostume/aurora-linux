@@ -475,6 +475,10 @@ launcher-search:
 launcher-global:
     ./scripts/test-launcher-global.sh
 
+# Large text, focus, and grouped search through the real keyboard path.
+launcher-accessibility:
+    bash ./scripts/test-launcher-accessibility.sh
+
 # AI service protocol: socket, approval nonce, audit chain.
 ai-protocol:
     ./scripts/test-ai-protocol.sh
