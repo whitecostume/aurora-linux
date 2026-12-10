@@ -23,7 +23,7 @@ use crate::settings::Settings;
 /// Index 2 used to be the old green `#22C58A`; the redesign replaces it with
 /// mint. A settings file that already stores `accent: 2` keeps the index and
 /// picks up the new colour — that migration is documented in
-/// `docs/ui-redesign-plan.md` Q8.
+/// `linux_ai/docs/ui-redesign-plan.md` Q8.
 pub const ACCENTS: [[u8; 3]; 4] = [
     [0x40, 0x6E, 0xFF], // star blue
     [0x8B, 0x5C, 0xF6], // star violet
@@ -476,7 +476,7 @@ mod tests {
         // only a darker blue would. That is a design decision, not something to
         // paper over here, so the floor asserted for those two is the 3:1
         // large-text/UI-component minimum and the shortfall is recorded in
-        // docs/ui-redesign-plan.md (Q21).
+        // linux_ai/docs/ui-redesign-plan.md (Q21).
         for (dark, table) in [(true, ACCENTS), (false, ACCENTS_LIGHT)] {
             for rgb in table {
                 let text = on_accent(rgb);

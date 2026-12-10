@@ -300,7 +300,7 @@ ime-sandbox:
     ./scripts/test-ime-sandbox.sh
 
 # Build, sign, verify and publish the image; flags pass through, e.g.
-# `just release --push --iso`. See docs/release.md.
+# `just release --push --iso`. See image/README.md for signing and ISO builds.
 release *ARGS:
     ./scripts/release.sh {{ARGS}}
 

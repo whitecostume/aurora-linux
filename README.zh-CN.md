@@ -11,17 +11,16 @@
 ## 桌面截图
 
 <picture>
-  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/desktop-light.png">
-  <img src="docs/screenshots/desktop-dark.png" alt="极光桌面，显示工作区栏、Dock、文件管理器和终端" width="900">
+  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/whitecostume/aurora-linux/c296c794f50b80d6dd0b44643ab18291e72cd0cf/docs/screenshots/desktop-light.png">
+  <img src="https://raw.githubusercontent.com/whitecostume/aurora-linux/c296c794f50b80d6dd0b44643ab18291e72cd0cf/docs/screenshots/desktop-dark.png" alt="极光桌面，显示工作区栏、Dock、文件管理器和终端" width="900">
 </picture>
 
-[深色主题](docs/screenshots/desktop-dark.png) · [浅色主题](docs/screenshots/desktop-light.png)
+[深色主题](https://raw.githubusercontent.com/whitecostume/aurora-linux/c296c794f50b80d6dd0b44643ab18291e72cd0cf/docs/screenshots/desktop-dark.png) · [浅色主题](https://raw.githubusercontent.com/whitecostume/aurora-linux/c296c794f50b80d6dd0b44643ab18291e72cd0cf/docs/screenshots/desktop-light.png)
 
 ## 快速开始
 
 - **体验极光。** 安装指南涵盖 x86-64 Live ISO 下载与校验、虚拟机与实机安装，以及系统回滚。 [安装指南](docs/install.zh-CN.md)
 - **从源码开发。** 开发者指南涵盖 Ubuntu 24.04 与 WSL2 环境、运行测试和构建镜像。可用 `just demo-session` 在嵌套会话中体验桌面。 [开发者指南](docs/developing.zh-CN.md)
-- **了解项目。** 了解应用隔离、桌面门户与系统更新机制，也可以查看当前进展。 [安全模型概览](docs/security-model.zh-CN.md) · [项目状态](docs/status.md)
 
 ## 鸣谢
 

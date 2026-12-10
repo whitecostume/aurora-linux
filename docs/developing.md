@@ -43,7 +43,7 @@ sudo podman load -i /tmp/aurora-image.tar
 sudo ./scripts/build-live-iso.sh
 ```
 
-The Live ISO is written to `out/iso/aurora-live.iso`. Local builds use packaging assets from the repository and upstream packages from Fedora and Flathub. The official signing credentials are used for releases. [Image build documentation](https://github.com/whitecostume/aurora-linux/blob/main/image/README.md) · [Release guide](https://github.com/whitecostume/aurora-linux/blob/main/docs/release.md)
+The Live ISO is written to `out/iso/aurora-live.iso`. Local builds use packaging assets from the repository and upstream packages from Fedora and Flathub. The official signing credentials are used for releases. [Image build documentation](https://github.com/whitecostume/aurora-linux/blob/main/image/README.md)
 
 ## Repository layout and contributions
 
@@ -55,6 +55,6 @@ The Live ISO is written to `out/iso/aurora-live.iso`. Local builds use packaging
 | `crates/aurora-appd`, `crates/aurora-portal`, `crates/aurora-updated` | App isolation, desktop portals, and system updates. |
 | `image/`, `resources/`, `scripts/` | Image and session integration, packaged assets, and build and regression scripts. |
 
-Before opening a pull request, run `just check` and the relevant scene tests and include the results. Read the security model before changing permissions, app isolation, portals, or system updates. For desktop UI changes, check the design references at their reference sizes and include the relevant references and before-and-after screenshots in the pull request. [Security model](https://github.com/whitecostume/aurora-linux/blob/main/docs/security-model.md) · [UI redesign plan](https://github.com/whitecostume/aurora-linux/blob/main/docs/ui-redesign-plan.md) · [Architecture decisions](https://github.com/whitecostume/aurora-linux/tree/main/docs/adr) · [Project status](https://github.com/whitecostume/aurora-linux/blob/main/docs/status.md)
+Before opening a pull request, run `just check` and the relevant scene tests and include the results. Explain the impact of any changes to permissions, app isolation, portals, or system updates. For desktop UI changes, check the design references at their reference sizes and include the relevant references and before-and-after screenshots in the pull request.
 
 Installation and development docs are reviewed alongside the source and published through the separate GitHub Wiki repository. [Wiki publishing guide](https://github.com/whitecostume/aurora-linux/blob/main/docs/wiki/README.md)

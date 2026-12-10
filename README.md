@@ -11,17 +11,16 @@ Aurora is an experimental Linux desktop distribution built on **Fedora Linux 44 
 ## Screenshots
 
 <picture>
-  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/desktop-light.png">
-  <img src="docs/screenshots/desktop-dark.png" alt="Aurora desktop with the workspace bar, Dock, Files, and Terminal" width="900">
+  <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/whitecostume/aurora-linux/c296c794f50b80d6dd0b44643ab18291e72cd0cf/docs/screenshots/desktop-light.png">
+  <img src="https://raw.githubusercontent.com/whitecostume/aurora-linux/c296c794f50b80d6dd0b44643ab18291e72cd0cf/docs/screenshots/desktop-dark.png" alt="Aurora desktop with the workspace bar, Dock, Files, and Terminal" width="900">
 </picture>
 
-[Dark theme](docs/screenshots/desktop-dark.png) · [Light theme](docs/screenshots/desktop-light.png)
+[Dark theme](https://raw.githubusercontent.com/whitecostume/aurora-linux/c296c794f50b80d6dd0b44643ab18291e72cd0cf/docs/screenshots/desktop-dark.png) · [Light theme](https://raw.githubusercontent.com/whitecostume/aurora-linux/c296c794f50b80d6dd0b44643ab18291e72cd0cf/docs/screenshots/desktop-light.png)
 
 ## Get started
 
 - **Try Aurora.** The installation guide covers the x86-64 Live ISO, verification, VM and hardware installation, and rollback. [Installation guide](docs/install.md)
 - **Build from source.** The developer guide covers Ubuntu 24.04 and WSL2, local testing, and image builds. Use `just demo-session` to try the desktop in a nested session. [Developer guide](docs/developing.md)
-- **Explore the project.** Read about app isolation, desktop portals, and updates, or follow current development. [Security model](docs/security-model.md) · [Project status](docs/status.md)
 
 ## Acknowledgments
 

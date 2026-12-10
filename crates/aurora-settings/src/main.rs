@@ -4697,7 +4697,7 @@ impl App {
             }
             Tab::Defaults => {
                 // Known IA deviation (owner decision, to be recorded in
-                // docs/ui-redesign-plan.md by the docs integration):
+                // linux_ai/docs/ui-redesign-plan.md by the docs integration):
                 // settings.html:356-365 specifies a four-row example table
                 // with app icons, a "default app" column and a restore-default
                 // action. This build keeps the fourteen curated MIME types so

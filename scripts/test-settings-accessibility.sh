@@ -248,4 +248,22 @@ for _ in {1..30}; do
     sleep .1
 done
 [[ "$mode" == 1920 ]]
+stop_scene
+
+# A native output size absent from the six standard modes adds a seventh
+# entry. End must scroll it into the menu before Enter applies it.
+configure '{"text_size":150}'
+scene display 1120x720 display-scroll
+backtab 6
+key 28
+key 107
+expect_layout 0 'popup_height=249 visible=true focus=resolution-6'
+capture display-menu-last-150
+key 28
+for _ in {1..30}; do
+    mode=$(control '{"kind":"display.list"}' | jq -r '.[0].mode_width')
+    [[ "$mode" == 800 ]] && break
+    sleep .1
+done
+[[ "$mode" == 800 ]]
 echo "Display and Language accessibility scenes passed: $out"

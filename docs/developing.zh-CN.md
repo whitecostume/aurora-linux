@@ -43,7 +43,7 @@ sudo podman load -i /tmp/aurora-image.tar
 sudo ./scripts/build-live-iso.sh
 ```
 
-Live ISO 输出到 `out/iso/aurora-live.iso`。本地构建使用仓库内的打包资源和 Fedora、Flathub 上游软件源。官方签名凭据仅用于发布流程。 [镜像文档](https://github.com/whitecostume/aurora-linux/blob/main/image/README.md) · [中文发布手册](https://github.com/whitecostume/aurora-linux/blob/main/docs/release-zh.md)
+Live ISO 输出到 `out/iso/aurora-live.iso`。本地构建使用仓库内的打包资源和 Fedora、Flathub 上游软件源。官方签名凭据仅用于发布流程。 [镜像文档](https://github.com/whitecostume/aurora-linux/blob/main/image/README.md)
 
 ## 项目结构与贡献
 
@@ -55,6 +55,6 @@ Live ISO 输出到 `out/iso/aurora-live.iso`。本地构建使用仓库内的打
 | `crates/aurora-appd`、`crates/aurora-portal`、`crates/aurora-updated` | 应用隔离、桌面门户与系统更新服务 |
 | `image/`、`resources/`、`scripts/` | 镜像与会话集成、打包资源、构建及回归脚本 |
 
-提交 PR 前运行 `just check` 和相关场景测试，并附上验证结果。改动权限、应用隔离、门户或系统更新前，先阅读安全模型。改动桌面界面时，按设计交付核对参考尺寸和场景测试，在 PR 中附对应的设计引用及改动前后截图。 [安全模型](https://github.com/whitecostume/aurora-linux/blob/main/docs/security-model.md) · [UI 重制计划](https://github.com/whitecostume/aurora-linux/blob/main/docs/ui-redesign-plan.md) · [架构决策](https://github.com/whitecostume/aurora-linux/tree/main/docs/adr) · [项目状态](https://github.com/whitecostume/aurora-linux/blob/main/docs/status.md)
+提交 PR 前运行 `just check` 和相关场景测试，并附上验证结果。改动权限、应用隔离、门户或系统更新时，说明影响范围。改动桌面界面时，按设计交付核对参考尺寸和场景测试，在 PR 中附对应的设计引用及改动前后截图。
 
 安装和开发文档随源码审阅，通过独立的 GitHub Wiki 仓库发布。 [Wiki 发布说明](https://github.com/whitecostume/aurora-linux/blob/main/docs/wiki/README.md#发布-github-wiki)

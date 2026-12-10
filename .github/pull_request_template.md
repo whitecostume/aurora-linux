@@ -23,8 +23,8 @@
       `reduce_transparency` checked where relevant
 - [ ] No copied screenshots/spec files or non-delivery fonts added to
       `resources/assets`
-- [ ] If sandbox/portal/trust/audit changed: `docs/security-model.md` read and
-      the relevant capability tests run
+- [ ] If sandbox/portal/trust/audit changed, explain the security impact and
+      run the relevant capability tests
 
 ## Risks
 
