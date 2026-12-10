@@ -1357,6 +1357,29 @@ mod tests {
         path
     }
 
+    fn isolated_mimeapps(test_name: &str) -> Option<PathBuf> {
+        const FIXTURE_DIR: &str = "AURORA_APPS_TEST_MIMEAPPS_DIR";
+        if let Some(root) = env::var_os(FIXTURE_DIR) {
+            return Some(root.into());
+        }
+
+        // Set the override at process startup so parallel tests cannot see it.
+        let root = tempfile::tempdir().unwrap();
+        let output = std::process::Command::new(env::current_exe().unwrap())
+            .args(["--exact", test_name])
+            .env(FIXTURE_DIR, root.path())
+            .env("AURORA_MIMEAPPS", root.path().join("mimeapps.list"))
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "{test_name} in isolated environment:\n{stdout}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        None
+    }
+
     fn write(path: &Path, text: &str) {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).unwrap();
@@ -1532,7 +1555,9 @@ mod tests {
 
     #[test]
     fn mime_lookup_and_the_configured_default() {
-        let root = tempdir("mime");
+        let Some(root) = isolated_mimeapps("tests::mime_lookup_and_the_configured_default") else {
+            return;
+        };
         write(
             &root.join("apps/org.example.Plain.desktop"),
             "[Desktop Entry]\nType=Application\nName=Plain\nExec=/usr/bin/plain\nMimeType=text/plain;\n",
@@ -1544,7 +1569,7 @@ mod tests {
         let mimeapps = root.join("mimeapps.list");
         write(
             &mimeapps,
-            "[Default Applications]\ntext/plain=org.example.Fancy.desktop;\n\n[Added Associations]\ntext/plain=org.example.Plain.desktop;\n",
+            "[Default Applications]\ntext/plain=org.example.Plain.desktop;\n\n[Added Associations]\ntext/plain=org.example.Fancy.desktop;\n",
         );
         let registry = Registry::load_from(&[root.join("apps")], None);
         assert_eq!(registry.for_mime("text/plain").len(), 2);
@@ -1552,8 +1577,8 @@ mod tests {
             registry
                 .default_app("text/plain")
                 .map(|entry| entry.id.as_str()),
-            Some("org.example.Fancy"),
-            "mimeapps.list is a strong default"
+            Some("org.example.Plain"),
+            "mimeapps.list takes precedence over the first registry entry"
         );
         // Without a configured default the first registry entry is used.
         assert_eq!(
@@ -1865,7 +1890,11 @@ mod tests {
 
     #[test]
     fn the_configured_default_round_trips_through_the_file() {
-        let root = tempdir("default-roundtrip");
+        let Some(root) =
+            isolated_mimeapps("tests::the_configured_default_round_trips_through_the_file")
+        else {
+            return;
+        };
         let mimeapps = root.join("mimeapps.list");
         write(
             &root.join("apps/org.example.Editor.desktop"),
@@ -1873,19 +1902,7 @@ mod tests {
         );
         let registry = Registry::load_from(&[root.join("apps")], None);
         assert!(registry.default_app("text/plain").is_some());
-        // `set_default` writes to `user_mimeapps_path`; the test points that at
-        // its own temporary file so the host configuration is untouched.
-        let path = {
-            let previous = env::var_os("AURORA_MIMEAPPS");
-            // SAFETY: single-threaded test, and the variable is restored below.
-            unsafe { env::set_var("AURORA_MIMEAPPS", &mimeapps) };
-            let written = Registry::set_default("text/plain", "org.example.Editor").unwrap();
-            match previous {
-                Some(value) => unsafe { env::set_var("AURORA_MIMEAPPS", value) },
-                None => unsafe { env::remove_var("AURORA_MIMEAPPS") },
-            }
-            written
-        };
+        let path = Registry::set_default("text/plain", "org.example.Editor").unwrap();
         assert_eq!(path, mimeapps);
         let text = fs::read_to_string(&mimeapps).unwrap();
         // The spec's form is the desktop file name, so other desktops and
@@ -1895,21 +1912,10 @@ mod tests {
             default_from_mimeapps(&text, "text/plain").as_deref(),
             Some("org.example.Editor.desktop")
         );
-        // And the registry resolves that form back to the entry, whose id is
-        // the bare stem. The lookup has to happen while the override is still
-        // set, because `configured_default` reads it.
-        let previous = env::var_os("AURORA_MIMEAPPS");
-        // SAFETY: single-threaded test, and the variable is restored below.
-        unsafe { env::set_var("AURORA_MIMEAPPS", &mimeapps) };
-        let resolved = registry
-            .configured_default_app("text/plain")
-            .map(|entry| entry.id.clone());
-        match previous {
-            Some(value) => unsafe { env::set_var("AURORA_MIMEAPPS", value) },
-            None => unsafe { env::remove_var("AURORA_MIMEAPPS") },
-        }
         assert_eq!(
-            resolved.as_deref(),
+            registry
+                .configured_default_app("text/plain")
+                .map(|entry| entry.id.as_str()),
             Some("org.example.Editor"),
             "a spec-form default resolves to the entry"
         );
@@ -1917,9 +1923,13 @@ mod tests {
 
     #[test]
     fn a_default_written_by_another_desktop_is_honoured() {
+        let Some(root) =
+            isolated_mimeapps("tests::a_default_written_by_another_desktop_is_honoured")
+        else {
+            return;
+        };
         // GNOME and Xfce write the desktop file name; a registry whose ids are
         // stems must still find that entry.
-        let root = tempdir("foreign-default");
         write(
             &root.join("apps/org.example.Viewer.desktop"),
             "[Desktop Entry]\nType=Application\nName=Viewer\nExec=/usr/bin/viewer\nMimeType=text/plain;\n",
@@ -1928,19 +1938,13 @@ mod tests {
             &root.join("mimeapps.list"),
             "[Default Applications]\ntext/plain=org.example.Viewer.desktop;\n",
         );
-        // `configured_default` reads the user file, so point it at the fixture
-        // through the documented override.
-        let previous = env::var_os("AURORA_MIMEAPPS");
-        unsafe { env::set_var("AURORA_MIMEAPPS", root.join("mimeapps.list")) };
         let registry = Registry::load_from(&[root.join("apps")], None);
-        let found = registry
-            .configured_default_app("text/plain")
-            .map(|entry| entry.id.clone());
-        match previous {
-            Some(value) => unsafe { env::set_var("AURORA_MIMEAPPS", value) },
-            None => unsafe { env::remove_var("AURORA_MIMEAPPS") },
-        }
-        assert_eq!(found.as_deref(), Some("org.example.Viewer"));
+        assert_eq!(
+            registry
+                .configured_default_app("text/plain")
+                .map(|entry| entry.id.as_str()),
+            Some("org.example.Viewer")
+        );
     }
 
     #[test]
@@ -1963,10 +1967,13 @@ mod tests {
 
     #[test]
     fn a_claiming_entry_is_not_a_configured_default() {
+        let Some(root) = isolated_mimeapps("tests::a_claiming_entry_is_not_a_configured_default")
+        else {
+            return;
+        };
         // The file manager must be able to tell "the user chose this" from
         // "this app merely claims the type", otherwise its Open With dialog is
         // unreachable.
-        let root = tempdir("configured-default");
         write(
             &root.join("apps/only.desktop"),
             "[Desktop Entry]\nType=Application\nName=Only\nExec=/usr/bin/only\nMimeType=text/plain;\n",
@@ -2058,7 +2065,9 @@ mod tests {
 
     #[test]
     fn the_page_rows_come_from_the_registry() {
-        let dir = tempdir("defaults-rows");
+        let Some(dir) = isolated_mimeapps("tests::the_page_rows_come_from_the_registry") else {
+            return;
+        };
         let apps = dir.join("apps");
         std::fs::create_dir_all(&apps).unwrap();
         write_entry(
