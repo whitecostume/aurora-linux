@@ -999,6 +999,8 @@ enum Action {
     CloseResolution,
     /// Move the pointer speed slider to this step (0..=20).
     PointerStep(i32),
+    /// Keyboard focus for the enlarged speed slider, independent of its value.
+    PointerSpeed,
     /// Pick a wallpaper (Auto / Studio Dark / Studio Light).
     Wallpaper(aurora_common::settings::Wallpaper),
     /// Toggle the lock screen's media card.
@@ -1011,7 +1013,7 @@ enum Action {
     /// on the Power page, and pressing this jumps there.
     LockAuto,
     /// Flip adaptive vs flat acceleration.
-    PointerAcceleration,
+    PointerAcceleration(bool),
     /// Step the blank timer ( = longer).
     PowerBlank(bool),
     /// Step the suspend timer ( = longer).
@@ -2297,12 +2299,15 @@ impl App {
 
     fn next_focus(&mut self, reverse: bool) {
         let modal = self.network.prompt_ssid.is_some();
+        let pointer_slider =
+            self.tab == Tab::Pointer && reflow::enabled(self.tab, self.settings.text_size);
         let actions: Vec<_> = self
             .regions
             .iter()
             .map(|(_, action)| action)
             .filter(|action| {
                 !matches!(action, Action::SetResolution(_) | Action::CloseResolution)
+                    && !(pointer_slider && matches!(action, Action::PointerStep(_)))
                     && (!modal
                         || matches!(
                             action,
@@ -4371,9 +4376,11 @@ impl App {
                 let selected = usize::from(!pointer.acceleration);
                 let rects =
                     page.segmented(&mut canvas, &mut self.text, segmented, &options, selected);
-                for rect in rects {
-                    self.regions
-                        .push((Region::from_layout(rect), Action::PointerAcceleration));
+                for (index, rect) in rects.into_iter().enumerate() {
+                    self.regions.push((
+                        Region::from_layout(rect),
+                        Action::PointerAcceleration(index == 0),
+                    ));
                 }
 
                 // Touchpad behaviours. The design lists three; two of them
@@ -6436,7 +6443,7 @@ impl App {
             // The row says "follows the blank timer"; pressing it goes to
             // the page that owns that timer rather than pretending to edit
             // it here.
-            Action::LockAuto => self.tab = Tab::Power,
+            Action::LockAuto => self.open_tab(Tab::Power, keyboard),
             Action::UpdateCheck => {
                 self.update = UpdateInfo::request("check");
             }
@@ -6570,8 +6577,12 @@ impl App {
                 self.settings.pointer.set_speed_step(step);
                 self.apply_pointer();
             }
-            Action::PointerAcceleration => {
-                self.settings.pointer.acceleration = !self.settings.pointer.acceleration;
+            Action::PointerSpeed => return,
+            Action::PointerAcceleration(adaptive) => {
+                if self.settings.pointer.acceleration == adaptive {
+                    return;
+                }
+                self.settings.pointer.acceleration = adaptive;
                 self.apply_pointer();
             }
             Action::NetworkToggleRadio => self.network.toggle_radio(),
@@ -6831,6 +6842,37 @@ impl KeyboardHandler for App {
                     return;
                 }
             }
+        }
+        if matches!(self.tab, Tab::Pointer | Tab::Power)
+            && reflow::enabled(self.tab, self.settings.text_size)
+            && matches!(event.keysym, Keysym::Page_Up | Keysym::Page_Down)
+        {
+            let page = self.height.saturating_sub(32) as i32;
+            let delta = if event.keysym == Keysym::Page_Up {
+                -page
+            } else {
+                page
+            };
+            if self.reflow.scroll_body(delta)
+                && let Err(err) = self.draw(qh)
+            {
+                eprintln!("settings redraw failed: {err:?}");
+            }
+            return;
+        }
+        if reflow::enabled(self.tab, self.settings.text_size)
+            && let Some(action) = reflow::device_key(
+                self.keyboard_focus.as_ref(),
+                event.keysym,
+                self.settings.pointer.speed_step(),
+            )
+        {
+            self.reflow.reveal = true;
+            self.activate_action(action, true);
+            if let Err(err) = self.draw(qh) {
+                eprintln!("settings redraw failed: {err:?}");
+            }
+            return;
         }
         if event.keysym == Keysym::Escape {
             self.exit = true;

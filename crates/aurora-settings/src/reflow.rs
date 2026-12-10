@@ -13,8 +13,14 @@ use crate::{
     tr,
 };
 
+mod devices;
+pub use devices::device_key;
+
 pub fn enabled(tab: Tab, size: TextSize) -> bool {
-    matches!(tab, Tab::Display | Tab::Language) && size.factor() > 1.0
+    matches!(
+        tab,
+        Tab::Display | Tab::Language | Tab::Pointer | Tab::Power
+    ) && size.factor() > 1.0
 }
 
 // settings-accessibility.css: .nav, @media (max-width: 940px), .content.
@@ -74,11 +80,15 @@ fn nav_width(width: i32) -> i32 {
 }
 
 impl View {
+    pub fn scroll_body(&mut self, delta: i32) -> bool {
+        self.body.move_by(delta)
+    }
+
     pub fn scroll(&mut self, x: f64, width: i32, delta: i32) -> bool {
         if x < f64::from(nav_width(width)) {
             self.nav.move_by(delta)
         } else {
-            self.body.move_by(delta)
+            self.scroll_body(delta)
         }
     }
 }
@@ -843,16 +853,22 @@ impl App {
             (body_w - 2 * side_pad - SCROLL_GUTTER).max(1),
             side_pad,
         );
-        if self.tab == Tab::Language {
-            paint.language(
+        match self.tab {
+            Tab::Language => paint.language(
                 &mut body,
                 bounds,
                 self.settings.language,
                 self.language_hover,
-            );
-        } else {
-            paint.display_body(&mut body, bounds, &display);
-        }
+            ),
+            Tab::Pointer => paint.pointer_page(
+                &mut body,
+                bounds,
+                &self.settings.pointer,
+                &self.pointer_status,
+            ),
+            Tab::Power => paint.power_page(&mut body, bounds, &self.settings.power),
+            _ => paint.display_body(&mut body, bounds, &display),
+        };
 
         let mode_list = display
             .output
@@ -907,8 +923,14 @@ impl App {
             };
             let trigger_height = trigger.map_or(0, |bounds| bounds.height);
             let popup_height = popup.map_or(0, |bounds| bounds.height);
+            let stop_height = body_focus.map_or(0, |bounds| bounds.height);
+            let body_stops = body
+                .controls
+                .iter()
+                .filter(|(_, action)| !matches!(action, Action::PointerStep(_)))
+                .count();
             eprintln!(
-                "settings-reflow page={:?} width={width} height={height} nav={nav_w} scale={scale} scroll={} max={} rows={} row_height={} display_rows={} trigger_height={trigger_height} popup_height={popup_height} visible={focused_visible} focus={}",
+                "settings-reflow page={:?} width={width} height={height} nav={nav_w} scale={scale} scroll={} max={} body_stops={body_stops} stop_height={stop_height} rows={} row_height={} display_rows={} trigger_height={trigger_height} popup_height={popup_height} visible={focused_visible} focus={}",
                 self.tab,
                 self.reflow.body.offset,
                 self.reflow.body.max,
@@ -926,6 +948,14 @@ impl App {
                     Action::ToggleResolution => "resolution".into(),
                     Action::SelectScale(scale) => format!("scale-{scale}"),
                     Action::ApplyScale => "apply".into(),
+                    Action::PointerSpeed => "speed".into(),
+                    Action::PointerAcceleration(true) => "adaptive".into(),
+                    Action::PointerAcceleration(false) => "flat".into(),
+                    Action::PowerBlank(false) => "blank-down".into(),
+                    Action::PowerBlank(true) => "blank-up".into(),
+                    Action::PowerSuspend(false) => "suspend-down".into(),
+                    Action::PowerSuspend(true) => "suspend-up".into(),
+                    Action::PowerInhibit => "inhibit".into(),
                     _ => "nav".into(),
                 })
             );

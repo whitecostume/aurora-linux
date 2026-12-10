@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Reference sizes and Wayland keyboard navigation for the Display and Language pages.
+# Reference sizes and Wayland keyboard navigation for the enlarged settings pages.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/lib-wait.sh
@@ -266,4 +266,112 @@ for _ in {1..30}; do
     sleep .1
 done
 [[ "$mode" == 800 ]]
-echo "Display and Language accessibility scenes passed: $out"
+stop_scene
+
+expect_settings() {
+    local predicate="$1"
+    for _ in {1..40}; do
+        if jq -e "$predicate" "$settings" >/dev/null; then return; fi
+        sleep .1
+    done
+    echo "Settings predicate failed: $predicate" >&2
+    return 1
+}
+
+device_reference() {
+    local page="$1" tabs="$2" pattern="$3"
+    configure '{"text_size":125}'
+    scene "$page" 1440x900 "$page-wide"
+    backtab "$tabs"
+    expect_layout 0 "width=1118 height=684 nav=224 scale=1.25 .*$pattern"
+    capture "$page-dark-125"
+    for variant in light-125 dark-150 light-150 blue-150 violet-150 amber-150 reduced-motion-150 reduced-transparency-150; do
+        before=$(wc -l <"$app_log")
+        case "$variant" in
+            light-*) extra=',"dark":false' ;;
+            blue-*) extra=',"accent":0' ;;
+            violet-*) extra=',"accent":1' ;;
+            amber-*) extra=',"accent":3' ;;
+            reduced-motion-*) extra=',"reduce_motion":true' ;;
+            reduced-transparency-*) extra=',"reduce_transparency":true' ;;
+            *) extra='' ;;
+        esac
+        configure "{\"text_size\":${variant##*-}$extra}"
+        expect_layout "$before" 'visible=true focus='
+        capture "$page-$variant"
+    done
+}
+
+device_reference pointer 3 'body_stops=3 stop_height=35 .*visible=true focus=speed$'
+key 102
+expect_settings '.pointer.speed == -1'
+key 107
+expect_settings '.pointer.speed == 1'
+stop_scene
+
+configure '{"text_size":125,"dark":false}'
+scene pointer 800x600 pointer-compact
+backtab 3
+expect_layout 0 'width=698 height=520 nav=176 scale=1.25 .*body_stops=3 stop_height=35 .*visible=true focus=speed$'
+capture pointer-compact-125
+before=$(wc -l <"$app_log")
+configure '{"text_size":150,"dark":false,"high_contrast":true}'
+expect_layout "$before" 'scale=1.5 .*body_stops=3 stop_height=42 .*visible=true focus=speed$'
+capture pointer-compact-150
+key 106
+expect_settings '(.pointer.speed - 0.1 | fabs) < 0.00001'
+key 15
+expect_layout "$before" 'body_stops=3 stop_height=39 .*visible=true focus=adaptive$'
+key 28
+key 15
+expect_layout "$before" 'visible=true focus=flat$'
+key 57
+expect_settings '.pointer.acceleration == false'
+key 28
+backtab 1
+expect_layout "$before" 'visible=true focus=adaptive$'
+expect_settings '.pointer.acceleration == false and ((.pointer.speed - 0.1 | fabs) < 0.00001)'
+key 15
+capture pointer-compact-changed-150
+before=$(wc -l <"$app_log")
+key 109
+expect_layout "$before" 'scroll=[1-9][0-9]* .*focus=flat$'
+capture pointer-compact-feedback-150
+before=$(wc -l <"$app_log")
+key 104
+expect_layout "$before" 'scroll=0 .*visible=true focus=flat$'
+stop_scene
+
+device_reference power 5 'body_stops=5 stop_height=34 .*visible=true focus=blank-down$'
+stop_scene
+
+configure '{"text_size":125,"dark":false}'
+scene power 800x600 power-compact
+backtab 5
+expect_layout 0 'width=698 height=520 nav=176 scale=1.25 .*body_stops=5 stop_height=34 .*visible=true focus=blank-down$'
+capture power-compact-125
+before=$(wc -l <"$app_log")
+configure '{"text_size":150,"dark":false,"high_contrast":true}'
+expect_layout "$before" 'scale=1.5 .*body_stops=5 stop_height=39 .*visible=true focus=blank-down$'
+for _ in {1..4}; do key 15; done
+expect_layout "$before" 'scroll=[1-9][0-9]* .*body_stops=5 stop_height=39 .*visible=true focus=inhibit$'
+capture power-compact-150
+backtab 4
+key 106
+expect_settings '.power.blank_minutes == 20'
+key 106
+key 15
+key 28
+key 15
+key 28
+key 28
+expect_settings '.power.blank_minutes == 20 and .power.suspend_minutes == 10'
+key 15
+key 15
+key 57
+expect_settings '.power.inhibit == true'
+key 109
+capture power-compact-changed-150
+key 28
+expect_settings '.power.inhibit == false'
+echo "Display, Language, Pointer and Power accessibility scenes passed: $out"
