@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The clipboard history popover.
 #
-#   bash scripts/test-clipboard.sh
+#   just clipboard
 #
 # The design (`prototype.html`'s `.clip`) is a 460 px centred card: a head with
 # an orb, a title and 清空, one 52 px row per entry, and a note that the
@@ -23,9 +23,10 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
+source scripts/lib-wait.sh
 
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
-cargo build --quiet -p aurora-comp -p aurora-shell
+cargo build --quiet -p aurora-comp -p aurora-shell -p aurora-portal
 
 FILLED="${1:-out/frame-clipboard.png}"
 EMPTY="${2:-out/frame-clipboard-empty.png}"
@@ -44,11 +45,16 @@ TMP="$(mktemp -d /tmp/aurora-clipboard.XXXXXX)"
 COMP_PID=""
 SHELL_PID=""
 HOLDER_PID=""
+PORTAL_PID=""
 
 cleanup() {
     [[ -n "$HOLDER_PID" ]] && kill "$HOLDER_PID" 2>/dev/null || true
     [[ -n "$SHELL_PID" ]] && kill "$SHELL_PID" 2>/dev/null || true
     [[ -n "$COMP_PID" ]] && kill "$COMP_PID" 2>/dev/null || true
+    if [[ -n "$PORTAL_PID" ]]; then
+        kill "$PORTAL_PID" 2>/dev/null || true
+        wait "$PORTAL_PID" 2>/dev/null || true
+    fi
     rm -rf "$TMP"
     return 0
 }
@@ -71,6 +77,7 @@ fail() {
 
 run_scene() {
     local out="$1" entries="$2" name="$3" settings="${4:-}"
+    local size="${5:-1440x900}"
     [[ -n "$settings" ]] || settings='{"clipboard_history":true}'
     local home="$TMP/home-$name"
     mkdir -p "$home/.local/state/aurora" "$home/.config/aurora"
@@ -87,12 +94,12 @@ run_scene() {
         --screenshot-frame 100 \
         --exit-after-frames 180 \
         --no-xwayland \
-        --size 1440x900 \
+        --size "$size" \
         >"$TMP/comp.log" 2>&1 &
     COMP_PID=$!
     sleep 0.5
     env -u XDG_CONFIG_HOME HOME="$home" WAYLAND_DISPLAY="$socket" \
-        AURORA_CLIPBOARD_OPEN=1 \
+        AURORA_CLIPBOARD_OPEN=1 AURORA_LAYOUT_DUMP=1 \
         "$CARGO_TARGET_DIR/debug/aurora-shell" >>"$TMP/shell.log" 2>&1 &
     SHELL_PID=$!
     wait "$COMP_PID" || true
@@ -103,6 +110,29 @@ run_scene() {
     [[ -s "$out" ]] || fail "no screenshot for $name"
     grep -q "clipboard open entries=" "$TMP/shell.log" \
         || fail "the popover never opened ($name)"
+    if [[ "$name" == text-* && "$name" != text-off ]]; then
+        python3 - "$TMP/shell.log" "$size" "$name" <<'PY'
+import re, sys
+log = open(sys.argv[1]).read()
+width, height = map(int, sys.argv[2].split("x"))
+name = sys.argv[3]
+scale = 1.25 if name.endswith("-125") else 1.5
+def rects(name):
+    return [tuple(map(int, r)) for r in re.findall(
+        rf"layout name=clipboard\.{name} x=(-?\d+) y=(-?\d+) w=(\d+) h=(\d+)", log)]
+x, y, w, h = rects("card")[-1]
+assert (x, w) == ((width - 460) // 2, 460)
+assert y >= 16 and abs(2 * y + h - height) <= 1
+rows = rects("row")[-4:]
+assert len(rows) == 4
+assert all(row[3] == 52 * scale for row in rows), rows
+assert all(b[1] - a[1] == a[3] for a, b in zip(rows, rows[1:]))
+hx, hy, hw, hh = rects("heading")[-1]
+ax, ay, aw, ah = rects("actions")[-1]
+assert hx + hw <= ax or hy + hh <= ay
+assert ay + ah < rows[0][1]
+PY
+    fi
 }
 
 NOW="$(date +%s)"
@@ -122,6 +152,29 @@ for appearance in light blue violet amber reduced-motion reduced-transparency; d
     esac
     run_scene "out/frame-clipboard-$appearance.png" "$ENTRIES" "$appearance" "{\"clipboard_history\":true,$variation}"
 done
+
+for size in 125 150; do
+    for theme in dark light; do
+        dark=true
+        [[ "$theme" != light ]] || dark=false
+        run_scene "out/clipboard-text-$theme-$size.png" "$ENTRIES" "text-$theme-$size" \
+            "{\"clipboard_history\":true,\"text_size\":$size,\"dark\":$dark}"
+    done
+done
+for appearance in blue violet amber reduced-motion reduced-transparency; do
+    case "$appearance" in
+        blue) variation='"accent":0,"high_contrast":true' ;;
+        violet) variation='"accent":1,"high_contrast":true' ;;
+        amber) variation='"accent":3,"high_contrast":true' ;;
+        reduced-motion) variation='"reduce_motion":true' ;;
+        reduced-transparency) variation='"reduce_transparency":true' ;;
+    esac
+    run_scene "out/clipboard-text-$appearance-150.png" "$ENTRIES" "text-$appearance-150" \
+        "{\"clipboard_history\":true,\"text_size\":150,$variation}"
+done
+run_scene out/clipboard-text-long-800x600.png "$ENTRIES" text-long \
+    '{"clipboard_history":true,"text_size":150,"dark":false,"language":"pt-BR"}' 800x600
+run_scene out/clipboard-text-off-800x600.png '[]' text-off '{"text_size":150}' 800x600
 
 # ---- the card is where the design centres it -------------------------------
 # `.clip` is 460 × 303 at the 1440 × 900 reference size.
@@ -277,4 +330,109 @@ WAYLAND_DISPLAY="$socket" timeout 6s "$CARGO_TARGET_DIR/debug/aurora-shell" \
     >"$TMP/selection.log" 2>&1 || fail "could not read the restored PNG selection"
 cmp "$fixture" "$TMP/restored.png" || fail "PNG selection changed bytes during restore"
 
-echo "Clipboard test passed: $FILLED (4 rows, kinds), $EMPTY (empty state), Wayland capture and restore"
+kill "$SHELL_PID" "$COMP_PID" 2>/dev/null || true
+wait "$SHELL_PID" "$COMP_PID" 2>/dev/null || true
+
+# Read real evdev keycodes through the same RemoteDesktop session as the
+# calendar scene. Focus must follow the tenth entry into the scrolled list.
+socket="wayland-clipboard-$$-keyboard"
+state="$TMP/keyboard-state"
+config="$TMP/keyboard-config"
+mkdir -p "$state/aurora" "$config/aurora"
+printf '%s\n' '{"clipboard_history":true,"reduce_motion":true,"text_size":150,"dark":false,"high_contrast":true}' \
+    >"$config/aurora/settings.json"
+python3 - "$state/aurora/clipboard.json" "$NOW" <<'PY'
+import json, sys
+with open(sys.argv[1], "w") as stream:
+    json.dump({"entries":[{"text": f"Studio notes · {i}", "at": int(sys.argv[2]) - i}
+                          for i in range(1, 11)]}, stream)
+PY
+export XDG_CONFIG_HOME="$config" XDG_STATE_HOME="$state" WAYLAND_DISPLAY="$socket"
+"$CARGO_TARGET_DIR/debug/aurora-comp" --backend headless --socket "$socket" \
+    --no-xwayland --size 800x600 >"$TMP/comp.log" 2>&1 &
+COMP_PID=$!
+wait_for_socket "$socket" || fail "no keyboard test compositor"
+AURORA_CLIPBOARD_OPEN=1 AURORA_LAYOUT_DUMP=1 \
+    "$CARGO_TARGET_DIR/debug/aurora-shell" >"$TMP/shell.log" 2>&1 &
+SHELL_PID=$!
+wait_for_log "$TMP/shell.log" 'layout name=clipboard.row' || fail "no clipboard rows"
+AURORA_PORTAL_AUTO_APPROVE=1 "$CARGO_TARGET_DIR/debug/aurora-portal" >"$TMP/portal.log" 2>&1 &
+PORTAL_PID=$!
+wait_for_log "$TMP/portal.log" 'aurora-portal ready' || fail "no RemoteDesktop portal"
+service=org.freedesktop.impl.portal.desktop.aurora
+object=/org/freedesktop/portal/desktop
+session="$object/session/clipboard/keyboard"
+call() {
+    gdbus call --session --dest "$service" --object-path "$object" \
+        --method "org.freedesktop.impl.portal.RemoteDesktop.$1" -- "${@:2}"
+}
+[[ $(call CreateSession "$object/request/clipboard/one" "$session" org.aurora.TestClient '{}') == *'uint32 0'* ]]
+[[ $(call SelectDevices "$object/request/clipboard/two" "$session" org.aurora.TestClient "{'types': <uint32 1>}") == *'uint32 0'* ]]
+[[ $(call Start "$object/request/clipboard/three" "$session" org.aurora.TestClient '' '{}') == *'uint32 0'* ]]
+key_state() { call NotifyKeyboardKeycode "$session" '{}' "$1" "$2" >/dev/null; }
+key() { key_state "$1" 1; key_state "$1" 0; }
+key_state 42 1
+key 15
+key_state 42 0
+wait_for_log "$TMP/shell.log" 'layout name=clipboard.focus.Entry(9)' || fail "reverse Tab did not reach entry 10"
+capture_keyboard_scene() {
+    sleep .20
+    python3 - "$TMP/shell.log" "$RUNTIME_DIR/aurora-control.sock" "$PWD/out/$1.png" "$2" <<'PY'
+import json, re, socket, sys
+log = open(sys.argv[1]).read()
+def rect(name):
+    return tuple(map(int, re.findall(rf"layout name=clipboard\.{name} x=(\d+) y=(\d+) w=(\d+) h=(\d+)", log)[-1]))
+x, y, w, h = rect("card")
+fx, fy, fw, fh = rect(r"focus\.Entry\(9\)")
+assert (x, w) == (170, 460) and y >= 16 and y + h <= 584
+assert (fx, fw, fh) == (x + (w - fw) // 2, 460 - 2 * (int(sys.argv[4]) + 1), int(sys.argv[4]) * 13 // 4)
+assert y < fy < fy + fh < y + h
+with socket.socket(socket.AF_UNIX) as connection:
+    connection.settimeout(8)
+    connection.connect(sys.argv[2])
+    request = {"kind":"screenshot", "path":sys.argv[3]}
+    connection.sendall(json.dumps(request).encode() + b"\n")
+    assert json.loads(connection.makefile().readline())["ok"]
+PY
+}
+capture_keyboard_scene clipboard-text-scroll-800x600 24
+printf '%s\n' '{"clipboard_history":true,"reduce_motion":true,"text_size":125,"dark":false,"high_contrast":true}' \
+    >"$config/aurora/settings.next"
+mv "$config/aurora/settings.next" "$config/aurora/settings.json"
+wait_for_log "$TMP/shell.log" 'layout name=clipboard.focus.Entry(9).* h=65' || fail "live text-size change lost focus"
+capture_keyboard_scene clipboard-text-live-125 20
+key 15
+wait_for_log "$TMP/shell.log" 'layout name=clipboard.focus.Disable' || fail "Tab did not loop to the first action"
+key 108
+wait_for_log "$TMP/shell.log" 'layout name=clipboard.focus.Clear' || fail "Down did not reach Clear"
+key 108
+wait_for_log "$TMP/shell.log" 'layout name=clipboard.focus.Entry(0)' || fail "Down did not reveal the first row"
+key 1
+wait_for_log "$TMP/shell.log" 'clipboard closed' || fail "Escape did not close clipboard history"
+
+printf '%s\n' '{"clipboard_history":false,"reduce_motion":true,"text_size":150,"dark":true}' \
+    >"$config/aurora/settings.next"
+mv "$config/aurora/settings.next" "$config/aurora/settings.json"
+sleep .50
+key_state 125 1
+key 47
+key_state 125 0
+for _ in {1..50}; do
+    [[ $(grep -c 'clipboard open entries=' "$TMP/shell.log") -ge 2 ]] && break
+    sleep .05
+done
+[[ $(grep -c 'clipboard open entries=' "$TMP/shell.log") -ge 2 ]] || fail "Super+V did not reopen the panel"
+key 15
+wait_for_log "$TMP/shell.log" 'layout name=clipboard.focus.Enable' || fail "Tab did not focus Enable"
+key 28
+python3 - "$config/aurora/settings.json" <<'PY'
+import json, sys, time
+for _ in range(50):
+    if json.load(open(sys.argv[1]))["clipboard_history"]:
+        break
+    time.sleep(.05)
+else:
+    raise AssertionError("Enter did not enable clipboard history")
+PY
+
+echo "Clipboard test passed: default and large-text geometry, keyboard navigation, Wayland capture and restore"

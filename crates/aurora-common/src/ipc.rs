@@ -309,6 +309,7 @@ pub enum ShellEvent {
     DismissOverlays,
     /// The pointer pressed on a surface other than the calendar flyout.
     DismissCalendar,
+    ToggleCalendar,
     Notification {
         title: String,
         body: String,

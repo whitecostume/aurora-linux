@@ -113,6 +113,22 @@ click() {
 }
 key_state() { call NotifyKeyboardKeycode "$session" '{}' "$1" "$2" >/dev/null; }
 key() { key_state "$1" 1; key_state "$1" 0; sleep .07; }
+reverse_tab() { key_state 42 1; key 15; key_state 42 0; }
+expect_focus() {
+    python3 - "$tmp/calendar-$1.log" "$2" <<'PY'
+import re, sys
+frames = re.findall(r"layout name=calendar\.focus\.(\S+) x=(-?\d+) y=(-?\d+) w=(\d+) h=(\d+)\n"
+                    r"(?:layout name=calendar\.focus_clip x=(-?\d+) y=(-?\d+) w=(\d+) h=(\d+)\n)?",
+                    open(sys.argv[1]).read())
+assert frames, sys.argv[1]
+control, *rects = frames[-1]
+assert control == sys.argv[2], (control, sys.argv[2])
+if rects[4]:
+    x, y, w, h, cx, cy, cw, ch = map(int, rects)
+    assert cx + 4 <= x and x + w + 4 <= cx + cw, (control, rects)
+    assert cy + 4 <= y and y + h + 4 <= cy + ch, (control, rects)
+PY
+}
 
 capture default-dark
 click 342 350
@@ -157,9 +173,8 @@ assert settings["calendar"][0]["title"] == "整理发布说明"
 PY
 click 342 350
 
-variant() {
-    local name="$1" patch="$2"
-    python3 - "$settings" "$tmp/fixture.json" "$patch" <<'PY'
+set_variant() {
+    python3 - "$settings" "$tmp/fixture.json" "$1" <<'PY'
 import json, os, sys
 settings = dict(json.load(open(sys.argv[2])), **json.loads(sys.argv[3]))
 path = sys.argv[1]
@@ -167,8 +182,11 @@ with open(path + ".new", "w") as stream:
     json.dump(settings, stream)
 os.replace(path + ".new", path)
 PY
+}
+variant() {
+    set_variant "$2"
     sleep 1.15
-    capture "$name"
+    capture "$1"
 }
 variant default-light '{"dark":false}'
 variant blue '{"accent":0}'
@@ -176,6 +194,19 @@ variant violet '{"accent":1}'
 variant amber '{"accent":3}'
 variant reduced-motion '{"reduce_motion":true}'
 variant reduced-transparency '{"reduce_transparency":true}'
+key 105
+key 106
+for size in 125 150; do
+    variant "dark-$size" "{\"text_size\":$size}"
+    expect_focus wide 'Day(2026-12-08)'
+    cp "$tmp/calendar-wide.log" "$tmp/dark-$size.log"
+    variant "light-$size" "{\"dark\":false,\"text_size\":$size}"
+done
+variant blue-150 '{"text_size":150,"accent":0,"high_contrast":true}'
+variant violet-150 '{"text_size":150,"accent":1,"high_contrast":true}'
+variant amber-150 '{"text_size":150,"accent":3,"high_contrast":true}'
+variant reduced-motion-150 '{"text_size":150,"reduce_motion":true}'
+variant reduced-transparency-150 '{"text_size":150,"reduce_transparency":true}'
 mv "$XDG_DATA_HOME/aurora/calendar/work.ics" "$tmp/work.ics"
 variant empty '{"calendar":[],"calendar_series":[]}'
 
@@ -205,13 +236,73 @@ calendar narrow
 capture narrow
 wait_for_log "$tmp/calendar-narrow.log" 'layout name=calendar.form '
 capture narrow-form
+kill "${pids[-1]}" "${pids[-2]}"
+wait "${pids[-1]}" "${pids[-2]}" 2>/dev/null || true
+
+set_variant '{"text_size":150,"high_contrast":true,"dark":false}'
+desktop 800x600 narrow-large
+calendar narrow-large
+for control in Previous Next Today New 'Day(2026-12-08)'; do
+    key 15
+    expect_focus narrow-large "$control"
+done
+key 103
+key 103
+expect_focus narrow-large 'Day(2026-11-24)'
+key 108
+key 108
+expect_focus narrow-large 'Day(2026-12-08)'
+key 15
+expect_focus narrow-large 'Edit(0)'
+capture agenda-800x600
+key 28
+expect_focus narrow-large 'Field(Title)'
+key 1
+expect_focus narrow-large 'Edit(0)'
+reverse_tab
+expect_focus narrow-large 'Day(2026-12-08)'
+key 15
+key 15
+expect_focus narrow-large 'Edit(1)'
+for control in Previous Next Today New; do
+    key 15
+    expect_focus narrow-large "$control"
+done
+key 28
+expect_focus narrow-large 'Field(Title)'
+reverse_tab
+expect_focus narrow-large Save
+capture form-800x600
+key 15
+expect_focus narrow-large 'Field(Title)'
+key 1
+expect_focus narrow-large New
+kill "${pids[-1]}" "${pids[-2]}"
+wait "${pids[-1]}" "${pids[-2]}" 2>/dev/null || true
+
+set_variant '{"text_size":150}'
+desktop 560x650 one-column
+calendar one-column
+key 15
+expect_focus one-column Previous
+reverse_tab
+expect_focus one-column 'Edit(1)'
+key 28
+expect_focus one-column 'Field(Title)'
+reverse_tab
+expect_focus one-column Save
+capture form-one-column-560x650
+key 15
+expect_focus one-column 'Field(Title)'
+key 1
+expect_focus one-column 'Edit(1)'
 
 python3 - "$out" "$tmp" <<'PY'
 import json, pathlib, re, subprocess, sys
 out, tmp = map(pathlib.Path, sys.argv[1:])
-def rect(log, name):
-    pattern = rf"layout name=calendar\.{name}\s+x=([\d.]+) y=([\d.]+) w=([\d.]+) h=([\d.]+)"
-    return tuple(map(float, re.findall(pattern, log)[0]))
+def rect(log, name, index=0):
+    pattern = rf"layout name=calendar\.{re.escape(name)}\s+x=(-?\d+) y=(-?\d+) w=(\d+) h=(\d+)"
+    return tuple(map(int, re.findall(pattern, log)[index]))
 def window(name):
     session = json.loads((tmp / f"session-{name}.json").read_text())
     item = next(w for w in session["windows"] if w["app_id"] == "org.aurora.Calendar")
@@ -230,10 +321,34 @@ assert rect(wide, "form")[2] == 480
 assert rect(wide, "form.date")[1] == rect(wide, "form.mode")[1]
 assert rect(narrow, "form")[2] == 480
 assert rect(narrow, "form.date")[1] == rect(narrow, "form.mode")[1]
+for size, button, row, pad in ((125, 43, 65, 20), (150, 51, 78, 24)):
+    log = (tmp / f"dark-{size}.log").read_text()
+    assert rect(log, "tools.new", -1)[1::2] == (pad, button)
+    assert rect(log, "agenda", -1)[:3] == (826, 2 * pad + button + 1, 292)
+    first, last = rect(log, "first_day", -1), rect(log, "last_day", -1)
+    assert first[0] == pad and last[0] + last[2] == 826 - pad
+    assert first[3] >= row and last[3] >= row
+large = (tmp / "calendar-narrow-large.log").read_text()
+assert rect(large, "agenda")[:3] == (0, 668, 774)
+assert rect(large, "first_day")[3] == rect(large, "last_day")[3] == 78
+assert rect(large, "form")[2] == 480
+assert rect(large, "form.date")[1::2] == rect(large, "form.mode")[1::2]
+assert rect(large, "form.date")[3] == 51
+column = (tmp / "calendar-one-column.log").read_text()
+date, mode = rect(column, "form.date"), rect(column, "form.mode")
+assert date[0::2] == mode[0::2] and mode[1] > date[1] + date[3]
 for state in ("default-dark", "default-light", "blue", "violet", "amber", "new", "edit",
               "error", "empty", "focus", "imported", "reduced-motion", "reduced-transparency",
-              "from-ribbon", "narrow", "narrow-form"):
+              "from-ribbon", "narrow", "narrow-form", "dark-125", "dark-150", "light-125",
+              "light-150", "blue-150", "violet-150", "amber-150", "reduced-motion-150",
+              "reduced-transparency-150", "agenda-800x600", "form-800x600",
+              "form-one-column-560x650"):
     size = subprocess.check_output(["identify", "-format", "%wx%h", str(out / f"{state}.png")], text=True)
-    assert size == ("800x600" if state.startswith("narrow") else "1440x900"), (state, size)
+    expected = "1440x900"
+    if state.startswith("narrow") or state.endswith("800x600"):
+        expected = "800x600"
+    if state.endswith("560x650"):
+        expected = "560x650"
+    assert size == expected, (state, size)
 PY
 echo "Standalone calendar scenes passed: $out"

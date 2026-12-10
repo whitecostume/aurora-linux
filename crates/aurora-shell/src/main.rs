@@ -830,12 +830,14 @@ struct Toast {
     configured: bool,
 }
 
-/// A click in the calendar flyout.
+/// A focusable control in the calendar flyout.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum CalendarClick {
+enum CalendarControl {
     Previous,
     Next,
     Day(u32),
+    Events,
+    Open,
 }
 
 /// The calendar flyout under the ribbon's clock.
@@ -852,15 +854,17 @@ struct CalendarFlyout {
     /// The month on screen, 1..=12.
     year: i32,
     month: u32,
-    /// The day whose events are listed; `None` when the month is not the
-    /// current one, because the design lists "今天" and another month has no
-    /// today.
-    selected: Option<u32>,
+    /// The day whose events are listed, even when viewing another month.
+    selected: u32,
     /// Day cells and the two month arrows, in surface-local coordinates.
     days: Vec<(Region, Option<u32>)>,
     previous: Region,
     next: Region,
     open_app: Region,
+    events: Region,
+    event_scroll: i32,
+    event_scroll_max: i32,
+    focus: Option<CalendarControl>,
     appear: Spring,
     closing: bool,
     configured: bool,
@@ -886,6 +890,7 @@ struct ClipPopover {
     disable: Region,
     card: Region,
     first: usize,
+    visible: usize,
     focus: Option<ClipAction>,
     hover: Option<ClipAction>,
     appear: Spring,
@@ -900,7 +905,7 @@ impl Drop for ClipPopover {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ClipAction {
     Entry(usize),
     Enable,
@@ -931,6 +936,7 @@ fn paint_clip_highlight(
     radius: f32,
     hover: bool,
     focus: bool,
+    focus_color: TextColor,
     palette: &ShellPalette,
 ) {
     let (x, y, w, h) = (
@@ -943,14 +949,14 @@ fn paint_clip_highlight(
         canvas.fill_rounded_rect(x, y, w, h, radius, palette.card);
     }
     if focus {
-        canvas.stroke_rounded_rect(x, y, w, h, radius, palette.accent);
+        canvas.stroke_rounded_rect(x, y, w, h, radius, focus_color);
         canvas.stroke_rounded_rect(
             x + 1.0,
             y + 1.0,
             w - 2.0,
             h - 2.0,
             radius - 1.0,
-            palette.accent,
+            focus_color,
         );
     }
 }
@@ -958,6 +964,18 @@ fn paint_clip_highlight(
 fn clip_disabled(color: TextColor) -> TextColor {
     let [red, green, blue, _] = color.as_rgba();
     TextColor::rgba(red, green, blue, 107)
+}
+
+fn dump_region(name: &str, region: Region) {
+    aurora_text::layout::dump_rect(
+        name,
+        aurora_text::layout::Rect::new(
+            region.x as f32,
+            region.y as f32,
+            region.width as f32,
+            region.height as f32,
+        ),
+    );
 }
 
 /// Transient on-screen display for volume/brightness/mute. It is centred near
@@ -2425,6 +2443,13 @@ impl Shell {
                     }
                 }
                 Ok(ShellEvent::DismissCalendar) => self.close_calendar(),
+                Ok(ShellEvent::ToggleCalendar) => {
+                    if self.calendar.as_ref().is_some_and(|panel| !panel.closing) {
+                        self.close_calendar();
+                    } else if let Err(err) = self.open_calendar(qh) {
+                        eprintln!("calendar open failed: {err:?}");
+                    }
+                }
                 Ok(ShellEvent::DismissOverlays) => {
                     self.overlay_request = None;
                     self.close_app_menu();
@@ -7170,7 +7195,7 @@ impl PointerHandler for Shell {
                         panel.first = panel
                             .first
                             .saturating_add_signed(delta as isize)
-                            .min(self.clipboard.len().saturating_sub(CLIP_VISIBLE));
+                            .min(self.clipboard.len().saturating_sub(panel.visible));
                         panel.hover = None;
                         panel.focus = None;
                         let _ = self.draw_clipboard();
@@ -8120,6 +8145,7 @@ impl Shell {
             disable: Region::new(0, 0, 0, 0),
             card: Region::new(0, 0, 0, 0),
             first: 0,
+            visible: CLIP_VISIBLE,
             focus: None,
             hover: None,
             appear,
@@ -8128,22 +8154,6 @@ impl Shell {
         });
         eprintln!("clipboard open entries={}", self.clipboard.len());
         Ok(())
-    }
-
-    /// The popover card's height for the entries it currently holds.
-    fn clip_card_height(&self) -> i32 {
-        let body = if !self.settings.clipboard_history {
-            74
-        } else if self.clipboard.is_empty() {
-            64
-        } else {
-            self.clipboard.len().min(CLIP_VISIBLE) as i32 * CLIP_ROW
-        };
-        2 * (CLIP_PAD + 1)
-            + CLIP_HEAD
-            + body
-            + CLIP_FOOT
-            + if self.clip_status.is_some() { 35 } else { 0 }
     }
 
     fn close_clipboard(&mut self) {
@@ -8307,6 +8317,9 @@ impl Shell {
     }
 
     fn move_clipboard_focus(&mut self, direction: isize) {
+        if self.clip_status == Some(TextKey::ClipboardCopying) {
+            return;
+        }
         let Some(panel) = self.clip_popover.as_mut() else {
             return;
         };
@@ -8332,11 +8345,6 @@ impl Shell {
             (index as isize + direction).rem_euclid(actions.len() as isize) as usize
         });
         panel.focus = Some(actions[next]);
-        if let ClipAction::Entry(index) = actions[next] {
-            panel.first = panel
-                .first
-                .clamp(index.saturating_sub(CLIP_VISIBLE - 1), index);
-        }
         let _ = self.draw_clipboard();
     }
 
@@ -8358,22 +8366,127 @@ impl Shell {
             acrylic.set_opacity(f64::from(appear));
             acrylic.set_enabled(i32::from(!self.settings.opaque_panels()));
         }
-        let privacy = i18n::t(TextKey::ClipboardPrivacy);
-        let privacy_width = (CLIP_W - 2 * (CLIP_PAD + 1) - 17) as f32;
-        let privacy_lines = self
-            .text
-            .wrap_lines(privacy, 9.0, 13.0, "Inter", privacy_width, 2)
-            .max(1);
-        let privacy_height = 13 * privacy_lines as i32;
-        let card_h = self.clip_card_height() + privacy_height - 13;
-        let first = popover
-            .first
-            .min(self.clipboard.len().saturating_sub(CLIP_VISIBLE));
+        let scale = self.settings.text_size.factor();
+        let scaled = |value| (value as f32 * scale).round() as i32;
+        let style = |font, line| TextStyle::new(font * scale, line * scale, "Inter");
+        let large = scale > 1.0;
+        let focus_color = if self.settings.high_contrast {
+            let [r, g, b, a] = aurora_common::theme::Theme::from(&self.settings).focus;
+            TextColor::rgba(r, g, b, a)
+        } else {
+            palette.accent
+        };
         let focus = popover.focus;
         let hover = popover.hover;
         let recording = self.settings.clipboard_history;
         let copying = self.clip_status == Some(TextKey::ClipboardCopying);
         let available = self.clip_restore.is_some();
+        let card_w =
+            ((CLIP_W.min((width - 32).max(1)) as f32) * (0.98 + 0.02 * appear)).round() as i32;
+        let inset = scaled(CLIP_PAD) + 1;
+        let inner = (card_w - 2 * inset).max(1);
+        let heading_x = 26 + scaled(9);
+        let title_style = style(12.0, 17.0).weight(WEIGHT_TITLE);
+        let caption_style = style(8.5, 12.0);
+        let note_style = style(9.0, 13.0);
+        let action_gap = scaled(2);
+        let action_pad = scaled(7);
+        let action_h = scaled(20);
+        let buttons = [
+            (
+                ClipAction::Clear,
+                TextKey::ClipboardClear,
+                recording && !copying && !self.clipboard.is_empty(),
+            ),
+            (
+                ClipAction::Disable,
+                TextKey::ClipboardDisable,
+                recording && !copying,
+            ),
+        ]
+        .map(|(action, key, enabled)| {
+            let label = i18n::t(key);
+            let width =
+                self.text.measure_styled(label, caption_style).ceil() as i32 + 2 * action_pad;
+            (action, label, enabled, width)
+        });
+        let actions_width = buttons[0].3 + buttons[1].3 + action_gap;
+        let stacked = large && inner - heading_x - scaled(9) - actions_width < scaled(112);
+        let heading_w = if !large {
+            255
+        } else {
+            (inner
+                - heading_x
+                - if stacked {
+                    0
+                } else {
+                    actions_width + scaled(9)
+                })
+            .max(1)
+        };
+        let title = i18n::t(TextKey::ClipboardTitle);
+        let note = i18n::t(TextKey::ClipboardNote);
+        let title_h = self
+            .text
+            .measure_wrapped_styled(title, title_style, heading_w as f32);
+        let caption_h = self
+            .text
+            .measure_wrapped_styled(note, caption_style, heading_w as f32);
+        let heading_content = (title_h + 1 + caption_h).max(26);
+        let heading_h = if large {
+            heading_content + scaled(10) + if stacked { scaled(9) + action_h } else { 0 }
+        } else {
+            CLIP_HEAD
+        };
+        let actions_y = if stacked {
+            heading_content + scaled(9)
+        } else {
+            (heading_content - action_h) / 2
+        };
+        let privacy = i18n::t(TextKey::ClipboardPrivacy);
+        let privacy_w = (inner - 17).max(1);
+        let privacy_h = self
+            .text
+            .measure_wrapped_styled(privacy, note_style, privacy_w as f32);
+        let status_w = (inner - 2 * scaled(8)).max(1);
+        let status_h = self.clip_status.map_or(0, |status| {
+            let text_h =
+                self.text
+                    .measure_wrapped_styled(i18n::t(status), note_style, status_w as f32);
+            text_h + scaled(12) + 2
+        });
+        let foot_h = CLIP_FOOT - 13 + privacy_h + if status_h > 0 { status_h + 8 } else { 0 };
+        let empty = i18n::t(if recording {
+            TextKey::ClipboardEmpty
+        } else {
+            TextKey::ClipboardOff
+        });
+        let empty_style = style(10.0, 15.0);
+        let empty_h = self.text.measure_wrapped_styled(
+            empty,
+            empty_style,
+            (inner - 2 * scaled(8)).max(1) as f32,
+        );
+        let row_h = scaled(CLIP_ROW);
+        // Keep complete rows between the heading and the privacy note on short outputs.
+        let available_rows =
+            ((height - 32 - 2 * inset - heading_h - foot_h) / row_h).max(1) as usize;
+        let visible = available_rows.min(CLIP_VISIBLE);
+        let body_h = if !recording {
+            if large { empty_h + scaled(59) } else { 74 }
+        } else if self.clipboard.is_empty() {
+            scaled(64)
+        } else {
+            self.clipboard.len().min(visible) as i32 * row_h
+        };
+        let card_h = 2 * inset + heading_h + body_h + foot_h;
+        let last_first = self.clipboard.len().saturating_sub(visible);
+        let mut first = popover.first.min(last_first);
+        if let Some(ClipAction::Entry(index)) = focus {
+            first = first
+                .clamp(index.saturating_sub(visible - 1), index)
+                .min(last_first);
+        }
         let mut canvas = Canvas::new_transparent(width, height);
 
         // `prototype.html` .scrim uses the desktop theme's wash.
@@ -8385,9 +8498,9 @@ impl Shell {
         canvas.fill_rect(0, 0, width, height, TextColor::rgba(r, g, b, alpha as u8));
 
         // The card, centred and scaled 0.98 -> 1 as it opens.
-        let card_w = ((CLIP_W as f32) * (0.98 + 0.02 * appear)).round() as i32;
         let x = (width - card_w) / 2;
         let y = (height - card_h) / 2;
+        dump_region("clipboard.card", Region::new(x, y, card_w, card_h));
         // A wide, soft shadow under the card.
         for (index, alpha) in [(3_i32, 24u8), (2, 40), (1, 60)] {
             canvas.fill_rounded_rect(
@@ -8416,8 +8529,12 @@ impl Shell {
             palette.glass_border,
         );
 
-        let inset = CLIP_PAD + 1;
-        let orb = Region::new(x + inset, y + inset + 2, 26, 26);
+        let head_top = y + inset;
+        dump_region(
+            "clipboard.heading",
+            Region::new(x + inset + heading_x, head_top, heading_w, heading_content),
+        );
+        let orb = Region::new(x + inset, head_top + (heading_content - 26) / 2, 26, 26);
         paint_album_placeholder(&mut canvas, orb, 8.0);
         self.paint_system_icon(
             &mut canvas,
@@ -8427,48 +8544,36 @@ impl Shell {
         );
         self.text.draw_styled(
             &mut canvas,
-            i18n::t(TextKey::ClipboardTitle),
-            orb.x as i32 + 35,
-            y + inset,
-            255.0,
-            TextStyle::new(12.0, 17.0, "Inter").weight(WEIGHT_TITLE),
+            title,
+            x + inset + heading_x,
+            head_top,
+            heading_w as f32,
+            title_style,
             palette.text,
         );
-        self.text.draw(
+        self.text.draw_styled(
             &mut canvas,
-            i18n::t(TextKey::ClipboardNote),
-            orb.x as i32 + 35,
-            y + inset + 18,
-            255.0,
-            8.5,
-            12.0,
-            "Inter",
-            TextWeight::NORMAL,
+            note,
+            x + inset + heading_x,
+            head_top + title_h + 1,
+            heading_w as f32,
+            caption_style,
             palette.tertiary,
         );
         let mut right = x + card_w - inset;
         let mut clear = Region::new(0, 0, 0, 0);
         let mut disable = clear;
         let mut enable = clear;
-        let action_style = TextStyle::new(8.5, 12.0, "Inter");
-        for (action, key, enabled, hit) in [
-            (
-                ClipAction::Clear,
-                TextKey::ClipboardClear,
-                recording && !copying && !self.clipboard.is_empty(),
-                &mut clear,
-            ),
-            (
-                ClipAction::Disable,
-                TextKey::ClipboardDisable,
-                recording && !copying,
-                &mut disable,
-            ),
-        ] {
-            let label = i18n::t(key);
-            let button_width = self.text.measure_styled(label, action_style).ceil() as i32 + 14;
+        for ((action, label, enabled, button_width), hit) in
+            buttons.into_iter().zip([&mut clear, &mut disable])
+        {
+            let button_width = button_width.min(inner / 2);
             right -= button_width;
-            let region = Region::new(right, y + inset + 5, button_width, 20);
+            let top = head_top + actions_y;
+            let region = Region::new(right, top, button_width, action_h);
+            if action == ClipAction::Disable {
+                dump_region("clipboard.actions", region);
+            }
             if enabled {
                 *hit = region;
                 paint_clip_highlight(
@@ -8477,60 +8582,61 @@ impl Shell {
                     5.0,
                     hover == Some(action),
                     focus == Some(action),
+                    focus_color,
                     &palette,
                 );
             }
-            self.text.draw_styled(
-                &mut canvas,
+            let bitmap = self.text.rasterize_styled(
                 label,
-                right + 7,
-                y + inset + 9,
-                (button_width - 14) as f32 + 1.0,
-                action_style,
+                caption_style,
                 if enabled {
                     palette.tertiary
                 } else {
                     clip_disabled(palette.tertiary)
-                },
+                }
+                .as_rgba(),
+                (button_width - 2 * action_pad).max(1) as f32 + 1.0,
             );
-            right -= 2;
+            canvas.blend_bitmap(&bitmap, right + action_pad, top + scaled(4));
+            right -= action_gap;
         }
 
         // Rows.
-        let list_top = y + inset + CLIP_HEAD;
+        let list_top = head_top + heading_h;
         let now = aurora_clipboard::now();
         let mut rows = Vec::new();
         if !recording || self.clipboard.is_empty() {
-            let label = i18n::t(if recording {
-                TextKey::ClipboardEmpty
-            } else {
-                TextKey::ClipboardOff
-            });
-            let style = TextStyle::new(10.0, 15.0, "Inter");
-            let text_w = self.text.measure_styled(label, style).ceil() as i32;
+            let text_w = self.text.measure_styled(empty, empty_style).ceil() as i32;
+            let left = ((inner - text_w) / 2).max(scaled(8));
             self.text.draw_styled(
                 &mut canvas,
-                label,
-                x + ((card_w - text_w) / 2).max(inset),
-                list_top + if recording { 24 } else { 10 },
-                (card_w - 2 * inset) as f32,
-                style,
+                empty,
+                x + inset + left,
+                list_top
+                    + if recording {
+                        (body_h - empty_h) / 2
+                    } else {
+                        scaled(10)
+                    },
+                (inner - left - scaled(8)).max(1) as f32,
+                empty_style,
                 palette.secondary,
             );
         }
         if !recording {
             let label = i18n::t(TextKey::ClipboardEnable);
-            let style = TextStyle::new(10.5, 15.0, "Inter").weight(WEIGHT_LABEL);
+            let style = style(10.5, 15.0).weight(WEIGHT_LABEL);
             let text_w = self.text.measure_styled(label, style).ceil() as i32;
-            let button_w = text_w + 20;
+            let button_w = (text_w + 2 * scaled(10)).min(inner);
             let left = x + (card_w - button_w) / 2;
-            let top = list_top + 34;
-            let region = Region::new(left, top, button_w, 30);
+            let top = list_top + empty_h + scaled(19);
+            let button_h = scaled(30);
+            let region = Region::new(left, top, button_w, button_h);
             canvas.fill_rounded_rect(
                 left as f32,
                 top as f32,
                 button_w as f32,
-                30.0,
+                button_h as f32,
                 7.0,
                 if available {
                     palette.accent
@@ -8540,21 +8646,25 @@ impl Shell {
             );
             if available {
                 enable = region;
-                paint_clip_highlight(
-                    &mut canvas,
-                    region,
-                    7.0,
-                    false,
-                    focus == Some(ClipAction::Enable),
-                    &palette,
-                );
+                if focus == Some(ClipAction::Enable) {
+                    for offset in [3, 4] {
+                        canvas.stroke_rounded_rect(
+                            (left - offset) as f32,
+                            (top - offset) as f32,
+                            (button_w + 2 * offset) as f32,
+                            (button_h + 2 * offset) as f32,
+                            (7 + offset) as f32,
+                            focus_color,
+                        );
+                    }
+                }
             }
             self.text.draw_styled(
                 &mut canvas,
                 label,
-                left + 10,
-                top + 7,
-                text_w as f32 + 1.0,
+                left + scaled(10),
+                top + scaled(7),
+                (button_w - 2 * scaled(10)).max(1) as f32 + 1.0,
                 style,
                 if available {
                     palette.on_accent
@@ -8570,15 +8680,11 @@ impl Shell {
             .entries()
             .iter()
             .skip(first)
-            .take(if recording { CLIP_VISIBLE } else { 0 })
+            .take(if recording { visible } else { 0 })
             .enumerate()
         {
-            let row = Region::new(
-                x + inset,
-                list_top + index as i32 * CLIP_ROW,
-                card_w - 2 * inset,
-                CLIP_ROW,
-            );
+            let row = Region::new(x + inset, list_top + index as i32 * row_h, inner, row_h);
+            dump_region("clipboard.row", row);
             rows.push(row);
             let action = ClipAction::Entry(index + first);
             let interactive = available && !copying;
@@ -8588,6 +8694,7 @@ impl Shell {
                 8.0,
                 interactive && hover == Some(action),
                 interactive && focus == Some(action),
+                focus_color,
                 &palette,
             );
             let kind = entry.kind();
@@ -8607,82 +8714,82 @@ impl Shell {
                 paint_tinted_icon(
                     &mut canvas,
                     image,
-                    Region::new(row.x as i32 + 13, row.y as i32 + 18, 15, 15),
+                    Region::new(
+                        row.x as i32 + scaled(8) + 5,
+                        row.y as i32 + (row_h - 15) / 2,
+                        15,
+                        15,
+                    ),
                     icon_color,
                 );
             }
-            let preview = entry.preview();
+            let text_x = scaled(8) + 26 + scaled(9);
+            let text_y = (row_h - scaled(28)) / 2;
+            let text_w = (inner - text_x - scaled(17)).clamp(1, 330) as f32;
             let bitmap = self.text.rasterize_styled(
-                &preview,
-                TextStyle::new(10.0, 14.0, "Inter").weight(WEIGHT_LABEL),
+                &entry.preview(),
+                style(10.0, 14.0).weight(WEIGHT_LABEL),
                 if interactive {
                     palette.text
                 } else {
                     clip_disabled(palette.text)
                 }
                 .as_rgba(),
-                (row.width as f32 - 60.0).min(330.0),
+                text_w,
             );
-            canvas.blend_bitmap(&bitmap, row.x as i32 + 43, row.y as i32 + 12);
-            self.text.draw(
-                &mut canvas,
+            canvas.blend_bitmap(&bitmap, row.x as i32 + text_x, row.y as i32 + text_y);
+            let bitmap = self.text.rasterize_styled(
                 &format!(
                     "{} · {}",
                     clip_kind_label(kind),
                     i18n::relative_time(now.saturating_sub(entry.at))
                 ),
-                row.x as i32 + 43,
-                row.y as i32 + 28,
-                240.0,
-                8.5,
-                11.0,
-                "Inter",
-                TextWeight::NORMAL,
-                palette.tertiary,
+                caption_style,
+                palette.tertiary.as_rgba(),
+                text_w,
+            );
+            canvas.blend_bitmap(
+                &bitmap,
+                row.x as i32 + text_x,
+                row.y as i32 + text_y + scaled(16),
             );
             let hint = if index + first < CLIP_VISIBLE {
                 (index + first + 1).to_string()
             } else {
                 String::new()
             };
-            let hint_w = self.text.measure(&hint, 7.5, "JetBrains Mono").ceil() as i32;
-            self.text.draw(
+            let hint_style = TextStyle::new(7.5 * scale, 11.0 * scale, "JetBrains Mono");
+            let hint_w = self.text.measure_styled(&hint, hint_style).ceil() as i32;
+            self.text.draw_styled(
                 &mut canvas,
                 &hint,
                 row.x as i32 + row.width as i32 - hint_w - 12,
-                row.y as i32 + 20,
+                row.y as i32 + (row_h - scaled(11)) / 2,
                 (hint_w + 4) as f32,
-                7.5,
-                11.0,
-                "JetBrains Mono",
-                TextWeight::NORMAL,
+                hint_style,
                 palette.tertiary,
             );
         }
 
         // Footer note, as the design's shield line.
-        let foot_y = y + card_h - inset - privacy_height;
+        let foot_y = y + card_h - inset - privacy_h;
         if let Some(status) = self.clip_status {
-            let status_y = foot_y - 35;
-            let status_w = card_w - 2 * CLIP_PAD;
+            let status_y = foot_y - status_h - 8;
             canvas.fill_rounded_rect(
-                (x + CLIP_PAD) as f32,
+                (x + inset) as f32,
                 status_y as f32,
-                status_w as f32,
-                27.0,
+                inner as f32,
+                status_h as f32,
                 6.0,
                 palette.button_dim,
             );
-            self.text.draw(
+            self.text.draw_styled(
                 &mut canvas,
                 i18n::t(status),
-                x + CLIP_PAD + 8,
-                status_y + 6,
-                (status_w - 16) as f32,
-                9.0,
-                13.0,
-                "Inter",
-                TextWeight::NORMAL,
+                x + inset + scaled(8),
+                status_y + scaled(6),
+                status_w as f32,
+                note_style,
                 if status == TextKey::ClipboardCopying {
                     palette.secondary
                 } else {
@@ -8696,16 +8803,30 @@ impl Shell {
             Region::new(x + inset, foot_y + 1, 11, 11),
             palette.accent,
         );
-        let note = self.text.rasterize_wrapped(
+        self.text.draw_styled(
+            &mut canvas,
             privacy,
-            9.0,
-            13.0,
-            "Inter",
-            palette.tertiary.as_rgba(),
-            (card_w - 2 * inset - 17) as f32,
-            privacy_lines,
+            x + inset + 17,
+            foot_y,
+            privacy_w as f32,
+            note_style,
+            palette.tertiary,
         );
-        canvas.blend_bitmap(&note, x + inset + 17, foot_y);
+        if let Some(action) = focus
+            && std::env::var_os("AURORA_LAYOUT_DUMP").is_some()
+        {
+            let region = match action {
+                ClipAction::Entry(index) => index
+                    .checked_sub(first)
+                    .and_then(|index| rows.get(index).copied()),
+                ClipAction::Enable => Some(enable),
+                ClipAction::Disable => Some(disable),
+                ClipAction::Clear => Some(clear),
+            };
+            if let Some(region) = region {
+                dump_region(&format!("clipboard.focus.{action:?}"), region);
+            }
+        }
 
         if let Some(popover) = self.clip_popover.as_mut() {
             popover.rows = if available && !copying {
@@ -8717,6 +8838,7 @@ impl Shell {
             popover.enable = enable;
             popover.disable = disable;
             popover.first = first;
+            popover.visible = visible;
             popover.card = Region::new(x, y, card_w, card_h);
         }
 

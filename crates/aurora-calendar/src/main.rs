@@ -198,7 +198,9 @@ struct App {
 
 impl App {
     fn reload(&mut self) {
-        self.settings = Settings::load();
+        let settings = Settings::load();
+        self.reveal_focus |= settings.text_size != self.settings.text_size;
+        self.settings = settings;
         i18n::set_language(self.settings.language);
         self.window.set_title(t(Key::Title));
         self.agenda = Agenda::load(&self.settings);

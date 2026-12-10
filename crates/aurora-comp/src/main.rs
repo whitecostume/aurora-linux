@@ -8546,6 +8546,11 @@ impl App {
                 return FilterResult::Intercept(());
             }
             if key_state == KeyState::Pressed && mods.logo {
+                // Super+Alt+D opens the ribbon clock without a pointer (evdev 32 + 8).
+                if mods.alt && !mods.ctrl && code == 40 {
+                    state.send_shell_event(ShellEvent::ToggleCalendar);
+                    return FilterResult::Intercept(());
+                }
                 if state.handle_snap_shortcut(code) {
                     return FilterResult::Intercept(());
                 }
@@ -8576,8 +8581,8 @@ impl App {
                 // Super+V opens the clipboard history. The clipboard is one of
                 // the few things a compositor is the only component able to
                 // read, so the popover is the shell's and this is the key that
-                // reaches it. Evdev 47 is `v`.
-                if code == 47 {
+                // reaches it. Evdev 47 maps to XKB 55 for `v`.
+                if code == 55 {
                     state.send_shell_event(ShellEvent::ToggleClipboard);
                     return FilterResult::Intercept(());
                 }

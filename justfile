@@ -131,7 +131,7 @@ accessibility:
 # The clipboard history popover: rows, kinds, the empty state, and the
 # history file's 0600 mode (the store's rules are unit tested).
 clipboard:
-    ./scripts/test-clipboard.sh
+    dbus-run-session -- bash scripts/test-clipboard.sh
 
 # File manager MVP: listing, keyboard navigation, detail panel.
 files:

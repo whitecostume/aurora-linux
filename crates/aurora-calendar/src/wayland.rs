@@ -42,7 +42,7 @@ use wayland_protocols::wp::text_input::zv3::client::{
     zwp_text_input_v3::{Event as TextInputEvent, ZwpTextInputV3},
 };
 
-use crate::{App, Control, Field};
+use crate::{App, Control, Field, view};
 
 impl WindowHandler for App {
     fn request_close(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &Window) {
@@ -57,6 +57,7 @@ impl WindowHandler for App {
         config: WindowConfigure,
         _: u32,
     ) {
+        let previous_size = (self.width, self.height);
         let expanded = config.is_maximized() || config.is_fullscreen() || config.is_tiled();
         let sized = expanded
             || config.is_resizing()
@@ -88,6 +89,7 @@ impl WindowHandler for App {
         }
         self.last_configure = config.new_size;
         self.resize_pending = config.is_resizing() || expanded;
+        self.reveal_focus |= previous_size != (self.width, self.height);
         self.configured = true;
         self.dirty = true;
     }
@@ -220,14 +222,15 @@ impl PointerHandler for App {
                         && let Control::Field(field) = hit.control
                         && let Some(input) = self.form.as_mut().and_then(|form| form.input(field))
                     {
+                        let (style, padding) = view::form_input_metrics(&self.settings);
                         let metrics = self.text.measure_input(
                             input.text(),
-                            13.0,
-                            18.2,
-                            "Inter",
-                            (hit.rect.width - 18) as f32,
+                            style.font_size,
+                            style.line_height,
+                            style.family,
+                            (hit.rect.width as f32 - 2.0 * padding).max(1.0),
                         );
-                        let position = x as f32 - hit.rect.x as f32 - 9.0 + input.scroll();
+                        let position = x as f32 - hit.rect.x as f32 - padding + input.scroll();
                         if let Some((index, _)) =
                             metrics.caret_x.iter().enumerate().min_by(|(_, a), (_, b)| {
                                 (*a - position).abs().total_cmp(&(*b - position).abs())
