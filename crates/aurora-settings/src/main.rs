@@ -2115,11 +2115,14 @@ fn main() -> Result<()> {
                     app.window
                         .set_min_size(Some(settings_min_size(app.tab, disk.text_size)));
                     app.reflow.reveal = true;
-                    if app.tab == Tab::Language
-                        && reflow::enabled(app.tab, disk.text_size)
-                        && let Some(index) = app.language_focus.take()
-                    {
-                        app.keyboard_focus = Some(Action::Language(Language::ALL[index]));
+                    if app.tab == Tab::Language {
+                        if reflow::enabled(app.tab, disk.text_size) {
+                            if let Some(index) = app.language_focus.take() {
+                                app.keyboard_focus = Some(Action::Language(Language::ALL[index]));
+                            }
+                        } else if let Some(Action::Language(language)) = app.keyboard_focus {
+                            app.language_focus = Some(language.index());
+                        }
                     }
                 }
                 app.settings = disk;
@@ -6813,12 +6816,12 @@ impl KeyboardHandler for App {
                     }
                     Keysym::Home => self.language_focus = Some(0),
                     Keysym::End => self.language_focus = Some(count - 1),
-                    Keysym::Return | Keysym::KP_Enter | Keysym::space => {
-                        if let Some(index) = self.language_focus {
-                            let language = Language::ALL[index.min(count - 1)];
-                            self.set_language(language);
-                            self.settings.save();
-                        }
+                    Keysym::Return | Keysym::KP_Enter | Keysym::space
+                        if let Some(index) = self.language_focus =>
+                    {
+                        let language = Language::ALL[index.min(count - 1)];
+                        self.set_language(language);
+                        self.settings.save();
                     }
                     _ => handled = false,
                 }
