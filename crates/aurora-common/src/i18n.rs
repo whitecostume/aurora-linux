@@ -3743,6 +3743,22 @@ pub fn t(key: TextKey) -> &'static str {
 }
 
 /// `key` with one `{}` replaced.
+/// Some Chinese AI chips use the shorter labels in the drawer prototype.
+/// Keep their full prompts available to the planner through `t`.
+pub fn ai_chip_label(prompt: TextKey) -> &'static str {
+    if language() == Language::ZhCn {
+        match prompt {
+            TextKey::AiSuggestionArchive => return "整理下载文件夹",
+            TextKey::AiSuggestionScreenshot => return "截屏并标注",
+            TextKey::AiSuggestionSummarize => return "总结文件夹",
+            TextKey::AiSuggestionDuplicates => return "查找重复文件",
+            TextKey::AiSuggestionOrganize => return "按类型整理",
+            _ => {}
+        }
+    }
+    t(prompt)
+}
+
 pub fn one(key: TextKey, value: impl std::fmt::Display) -> String {
     fill(key, &[value.to_string()])
 }

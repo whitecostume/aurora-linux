@@ -1,5 +1,15 @@
 # Aurora progress and environment state
 
+## 智能中心 AI 面板大字号与键盘（2026-12-10）
+
+- AI 面板即时跟随 125%／150% 字号。抽屉保持 402 px，页眉和历史按钮固定，
+  正文独立滚动。历史默认显示三条，可展开到八条。长提示词随光标滚动。
+- 键盘可操作发送、建议、进度、撤销、上下文和历史按钮。800×600 下焦点跟随
+  正文滚动。授权弹窗默认聚焦取消，关闭后回到触发控件。Esc 关闭抽屉并交还应用焦点。
+- `just ai-accessibility` 在 1440×900 与 800×600 驱动真实 Wayland 输入并验证布局。
+  设计基线在 `screens/ai-accessibility/`，原生截图在 `out/ai-accessibility/`。
+  接下来覆盖锁屏、其余设置页和第一方应用。
+
 ## 通知中心大字号与键盘（2026-12-10）
 
 - 通知中心支持即时 125%／150% 字号重排。勿扰行、通知和底部操作同步调整，
@@ -8,7 +18,7 @@
   可继续操作的焦点。通知标签使用未读徽标。Esc 关闭后焦点交回原应用。
 - `just notification-accessibility` 验收两种分辨率和历史持久化。
   设计基线位于 `screens/notification-accessibility/`，原生逐图对照位于
-  `out/notification-accessibility/comparison/`。智能中心的 AI 面板待继续。
+  `out/notification-accessibility/comparison/`。
 
 ## 快捷设置大字号与键盘（2026-12-10）
 
@@ -27,7 +37,7 @@
   搜索结果按整行滚动，焦点保持在可见区域。
 - `just launcher-accessibility` 覆盖实时字号、正反向 Tab、方向键、Home／End、
   Shift+F10 菜单、Escape 焦点恢复、末项打开文件及 AI 空结果入口。
-- 智能中心的 AI 面板、锁屏、其余设置页与第一方应用的字号重排和键盘验收仍待补齐。
+- 锁屏、其余设置页与第一方应用的字号重排和键盘验收仍待补齐。
 
 ## DRM 启动显卡选择（2026-12-10）
 

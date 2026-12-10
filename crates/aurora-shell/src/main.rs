@@ -1903,20 +1903,20 @@ enum DrawerAction {
 }
 
 /// The AI tab's three prompt chips, in the design's order.
-fn ai_suggestions() -> [&'static str; 3] {
+fn ai_suggestions() -> [TextKey; 3] {
     [
-        i18n::t(TextKey::AiSuggestionArchive),
-        i18n::t(TextKey::AiSuggestionDisplay),
-        i18n::t(TextKey::AiSuggestionScreenshot),
+        TextKey::AiSuggestionArchive,
+        TextKey::AiSuggestionDisplay,
+        TextKey::AiSuggestionScreenshot,
     ]
 }
 
 /// The context card's three prompts, in the design's order.
-fn ai_context_prompts() -> [&'static str; 3] {
+fn ai_context_prompts() -> [TextKey; 3] {
     [
-        i18n::t(TextKey::AiSuggestionSummarize),
-        i18n::t(TextKey::AiSuggestionDuplicates),
-        i18n::t(TextKey::AiSuggestionOrganize),
+        TextKey::AiSuggestionSummarize,
+        TextKey::AiSuggestionDuplicates,
+        TextKey::AiSuggestionOrganize,
     ]
 }
 
@@ -7713,7 +7713,18 @@ impl PointerHandler for Shell {
                 };
                 let scroll = (drawer.scrollable.scroll + delta).clamp(0, content.max_scroll);
                 if scroll != drawer.scrollable.scroll {
-                    drawer.focus = None;
+                    if drawer.tab != chrome::DrawerTab::Ai
+                        || !matches!(
+                            drawer.focus,
+                            Some(
+                                DrawerAction::Close
+                                    | DrawerAction::Tab(_)
+                                    | DrawerAction::AiShowHistory
+                            )
+                        )
+                    {
+                        drawer.focus = None;
+                    }
                     drawer.scrollable.scroll = scroll;
                     let _ = self.draw_drawer();
                 }
@@ -10718,18 +10729,14 @@ impl Shell {
                 );
                 // `.ai-scroll` ends above the pinned `.ai-footer`.
                 let footer_height = chrome::drawer_px(30, scale);
+                let footer_y = height - chrome::DRAWER_BOTTOM_PAD - footer_height;
                 let viewport_height =
-                    (pane.height as i32 - footer_height - chrome::drawer_px(10, scale)).max(0);
+                    (footer_y - pane.y as i32 - chrome::drawer_px(10, scale)).max(0);
                 let viewport =
                     Region::from_floats(pane.x, pane.y, pane.width, f64::from(viewport_height));
                 let content_pane =
                     Region::from_floats(pane.x, pane.y - f64::from(body_scroll), pane.width, 0.0);
-                let footer = Region::new(
-                    pane.x as i32,
-                    (pane.y + pane.height) as i32 - footer_height,
-                    pane.width as i32,
-                    footer_height,
-                );
+                let footer = Region::new(pane.x as i32, footer_y, pane.width as i32, footer_height);
                 let mut clipped = Canvas::new_transparent(width, height);
                 let mut controls = Vec::new();
                 let bottom = self.paint_drawer_ai(
@@ -10744,15 +10751,32 @@ impl Shell {
                 let mut scroll = body_scroll.min(max_scroll);
                 let mut revised_focus = focus;
                 if let Some((region, action)) = focused {
-                    let reveal = if *action == DrawerAction::AiUndo {
-                        Region::from_floats(
+                    let reveal = match action {
+                        DrawerAction::AiUndo => Region::from_floats(
                             region.x,
                             region.y - f64::from(chrome::drawer_px(4, scale)),
                             region.width,
                             f64::from(chrome::drawer_px(chrome::DRAWER_HISTORY_H, scale)),
-                        )
-                    } else {
-                        *region
+                        ),
+                        DrawerAction::AiPrompt(index) if *index >= ai_suggestions().len() => {
+                            // `.ctx-card` keeps its padding visible below the focused chip.
+                            Region::from_floats(
+                                region.x,
+                                region.y,
+                                region.width,
+                                region.height + f64::from(chrome::drawer_px(9, scale)),
+                            )
+                        }
+                        DrawerAction::AiCancelRun | DrawerAction::AiBackgroundRun => {
+                            // `.ai-run-actions` sits 14 px above the end of the card.
+                            Region::from_floats(
+                                region.x,
+                                region.y,
+                                region.width,
+                                region.height + f64::from(chrome::drawer_px(14, scale)),
+                            )
+                        }
+                        _ => *region,
                     };
                     scroll = drawer_reveal(reveal, viewport, body_scroll, max_scroll);
                 } else if focus.is_some_and(|action| {
@@ -11070,7 +11094,7 @@ impl Shell {
         let chips_y = input.y as i32 + px(44) + px(8);
         let (chips, chips_bottom) = self.ai_chip_regions(
             Region::new(x + pad, chips_y, width - 2 * pad, 0),
-            ai_suggestions(),
+            ai_suggestions().map(i18n::ai_chip_label),
             AiChipStyle::Suggestion,
             scale,
         );
@@ -11093,13 +11117,14 @@ impl Shell {
                 }
             },
         );
+        let [r, g, b, _] = palette.launcher_bg.as_rgba();
         canvas.fill_rounded_rect(
             card.x as f32 + 1.0,
             card.y as f32 + 1.0,
             card.width as f32 - 2.0,
             card.height as f32 - 2.0,
             13.0,
-            palette.panel_bg,
+            TextColor::rgba(r, g, b, 255),
         );
 
         // Title row: 28 px orb, "你好，aurora", "需要我做什么？".
@@ -11639,7 +11664,7 @@ impl Shell {
                     width - 2 * px(10),
                     0,
                 ),
-                ai_context_prompts(),
+                ai_context_prompts().map(i18n::ai_chip_label),
                 AiChipStyle::Context,
                 scale,
             );
@@ -13827,16 +13852,16 @@ impl Shell {
             }
             DrawerAction::AiPrompt(index) => {
                 let suggestions = ai_suggestions();
-                let prompt = if let Some(text) = suggestions.get(index) {
-                    Some((*text).to_string())
+                let prompt = if let Some(key) = suggestions.get(index) {
+                    Some(*key)
                 } else {
                     ai_context_prompts()
                         .get(index.saturating_sub(suggestions.len()))
-                        .map(|text| (*text).to_string())
+                        .copied()
                 };
-                if let Some(prompt) = prompt {
+                if let Some(key) = prompt {
                     self.ai.show_all_history = false;
-                    self.submit_ai(prompt);
+                    self.submit_ai(i18n::t(key).to_string());
                 }
             }
             DrawerAction::AiShowHistory => {

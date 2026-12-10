@@ -1,5 +1,18 @@
 # Aurora Studio UI 重制开发方案
 
+### 2026-12-10 智能中心 AI 面板大字号与键盘
+
+- 对照设计库 `prototype.html` 的 `.ai-scroll`、`.ai-card`、`.ai-input`、`.ai-chips`、
+  `.ai-progress`、`.ai-history-row`、`.ctx-card` 和 `.ai-footer`。
+  两种参考尺寸下都保留 402 px 右侧全高抽屉。125%／150% 输入高 55／66 px，
+  历史行高 53／63 px，固定页脚底距 14 px。
+- `just ai-accessibility` 检查实时字号、键盘和滚轮滚动、三条和八条历史、上下文末项、
+  进度操作、错误态、授权默认取消与焦点恢复，并纳入 `verify-all`。
+  `just ai-ui` 继续覆盖 520 px 弹窗、审批、执行、撤销和后台运行。
+- 设计 `screens/ai-accessibility/` 与原生 `out/ai-accessibility/` 对照覆盖深浅主题、
+  四种强调色、高对比、减少动效和减少透明度。原生尺寸按逻辑像素取整。
+  图标来自 PNG 主题，渐变边框与焦点色走原生主题，历史、时间、进度、通知未读数和上下文取实际数据。
+
 ### 2026-12-10 通知中心大字号与键盘
 
 - 实现对照设计仓库 `prototype.html` 的 `.notif-scroll`、`.dnd-row`、

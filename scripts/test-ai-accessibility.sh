@@ -152,12 +152,16 @@ if sys.argv[4] == "context":
         assert max(int(n) for n in re.findall(r"ai focus AiPrompt\(5\) scroll=(\d+)", log)) > 0
         focus = rect("focus")
         assert top <= focus[1] and focus[1] + focus[3] <= top + viewport[3], focus
+        context = rect("context")
+        assert context[1] + context[3] <= top + viewport[3], context
 elif sys.argv[4] == "history":
     first, last = rect("history.row.0"), rect("history.row.7")
     assert last[1] - first[1] == 7 * px(42)
     assert top <= last[1] and last[1] + last[3] <= top + viewport[3], last
 elif sys.argv[4] == "progress":
-    assert rect("progress")[3] == px(134)
+    progress = rect("progress")
+    assert progress[3] == px(134)
+    assert progress[1] + progress[3] <= top + viewport[3], progress
 PY
 }
 
@@ -228,6 +232,7 @@ focus Close
 tab 6
 focus 'AiPrompt(0)'
 
+write_settings 150 '"dark":true'
 for file in notes.md plan.txt quote.pdf screenshot.png; do
     printf 'AI accessibility fixture\n' >"$HOME/Downloads/$file"
 done
