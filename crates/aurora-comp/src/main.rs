@@ -68,9 +68,9 @@ use anyhow::{Context, Result};
 use aurora_common::{
     init_tracing,
     ipc::{
-        CONTROL_SOCKET_NAME, ControlRequest, ControlResponse, MediaKey, NOTIFY_SOCKET_NAME,
-        NotifyMessage, OutputInfo, SHELL_SOCKET_NAME, ShellCommand, ShellEvent, WindowInfo,
-        WorkArea,
+        CONTROL_SOCKET_NAME, ControlRequest, ControlResponse, DisplayMode, MediaKey,
+        NOTIFY_SOCKET_NAME, NotifyMessage, OutputInfo, SHELL_SOCKET_NAME, ShellCommand, ShellEvent,
+        WindowInfo, WorkArea,
     },
     settings::{DisplaySetting, Settings},
     theme::{METRICS, Theme},
@@ -2434,9 +2434,6 @@ struct App {
     wallpaper_key: Option<WallpaperKey>,
     /// Native DRM state; `None` for the winit/headless backends.
     drm: crate::drm::DrmHandle,
-    /// A control request changed a mode; the DRM backend applies it on its next
-    /// poll, where the connector handles are available.
-    pending_modes: bool,
     window_texture_cache: HashMap<u64, GlesTexture>,
     /// Four window-control glyphs in the three design colours, rebuilt only
     /// when the theme or scale changes.
@@ -6864,7 +6861,7 @@ impl App {
                     model: "Aurora Virtual Output".to_string(),
                     subpixel: Subpixel::Unknown,
                 };
-                match self.attach_output(&spec) {
+                match self.attach_output(&spec, true) {
                     Ok(index) => respond_control_data(
                         &mut stream,
                         true,
@@ -6983,7 +6980,8 @@ impl App {
         self.layout
             .outputs
             .iter()
-            .map(|output| OutputInfo {
+            .enumerate()
+            .map(|(index, output)| OutputInfo {
                 name: output.name.clone(),
                 x: output.position.x,
                 y: output.position.y,
@@ -6993,6 +6991,29 @@ impl App {
                 mode_height: output.mode_size.h,
                 refresh_mhz: output.refresh_mhz,
                 scale: output.scale,
+                available_modes: if output.synthetic_mode {
+                    let mut sizes = vec![
+                        (1920, 1080),
+                        (1600, 900),
+                        (1440, 900),
+                        (1280, 800),
+                        (1024, 768),
+                        (800, 600),
+                    ];
+                    sizes.push((output.mode_size.w, output.mode_size.h));
+                    sizes.sort_unstable_by(|a, b| b.cmp(a));
+                    sizes.dedup();
+                    sizes
+                        .into_iter()
+                        .map(|(width, height)| DisplayMode {
+                            width,
+                            height,
+                            refresh_mhz: output.refresh_mhz,
+                        })
+                        .collect()
+                } else {
+                    self.drm_available_modes(index)
+                },
             })
             .collect()
     }
@@ -7002,10 +7023,11 @@ impl App {
     /// This is the same path a hot-plugged monitor takes on DRM: the layout,
     /// the `wl_output` global and every surface's `enter` bookkeeping are set
     /// up here, so the backend only has to decide *when* to call it.
-    fn attach_output(&mut self, spec: &OutputSpec) -> Result<usize> {
+    fn attach_output(&mut self, spec: &OutputSpec, synthetic: bool) -> Result<usize> {
         let remembered = Settings::load();
         let remembered = remembered.display(&spec.name).cloned();
-        let state = make_output(&self.display_handle, spec, remembered.as_ref());
+        let mut state = prepare_output(spec, remembered.as_ref(), synthetic);
+        register_output(&self.display_handle, &mut state, remembered.is_some());
         let name = state.name.clone();
         let position = spec.position;
         let index = self.layout.push(state, Some(position));
@@ -7288,19 +7310,27 @@ impl App {
         Ok(())
     }
 
-    /// Change the mode size of one output. On the virtual backends this resizes
-    /// the framebuffer; on DRM it is a request the backend may refuse.
+    /// Publish and remember a real mode only after the connector accepts it.
     fn apply_output_mode(&mut self, name: &str, width: i32, height: i32) -> Result<()> {
         let index = self.output_index_by_name(name)?;
-        if width < 320 || height < 240 {
-            anyhow::bail!("mode {width}x{height} is too small");
+        if !(320..=i32::from(u16::MAX)).contains(&width)
+            || !(240..=i32::from(u16::MAX)).contains(&height)
+        {
+            anyhow::bail!("mode {width}x{height} is outside the supported size range");
         }
-        let output = &mut self.layout.outputs[index];
+        let output = &self.layout.outputs[index];
         let mode_size: Size<i32, Physical> = Size::from((width, height));
         if output.mode_size == mode_size {
             return Ok(());
         }
+        let refresh_mhz = if output.synthetic_mode {
+            output.refresh_mhz
+        } else {
+            self.drm_apply_mode(index, mode_size)?
+        };
+        let output = &mut self.layout.outputs[index];
         output.set_mode_size(mode_size);
+        output.refresh_mhz = refresh_mhz;
         output.apply();
         let name = output.name.clone();
         info!(output = %name, width, height, "display mode changed");
@@ -7308,11 +7338,6 @@ impl App {
             entry.mode_width = Some(width);
             entry.mode_height = Some(height);
         });
-        // The virtual backends resize their framebuffer from the layout on the
-        // next frame; DRM has to modeset the connector first.
-        if self.drm.borrow().is_some() {
-            self.pending_modes = true;
-        }
         self.relayout_outputs();
         self.reflow_windows();
         Ok(())
@@ -11058,17 +11083,11 @@ fn virtual_output_specs(args: &Args) -> Result<Vec<OutputSpec>> {
 /// command line defaults, so a scale chosen in the Display tab survives a
 /// restart. Command-line flags still win over the remembered value: an explicit
 /// `--output-scale` is a deliberate one-off.
-fn make_output(
-    dh: &DisplayHandle,
+fn prepare_output(
     spec: &OutputSpec,
     remembered: Option<&DisplaySetting>,
+    synthetic: bool,
 ) -> OutputState {
-    let mut state = prepare_output(spec, remembered);
-    register_output(dh, &mut state, remembered.is_some());
-    state
-}
-
-fn prepare_output(spec: &OutputSpec, remembered: Option<&DisplaySetting>) -> OutputState {
     let output = Output::new(
         spec.name.clone(),
         PhysicalProperties {
@@ -11079,15 +11098,17 @@ fn prepare_output(spec: &OutputSpec, remembered: Option<&DisplaySetting>) -> Out
         },
     );
     let mut state = OutputState::new(output, None, spec.mode_size, spec.scale, spec.refresh_mhz);
+    state.synthetic_mode = synthetic;
     state.position = spec.position;
     if let Some(remembered) = remembered {
         if let Some(scale) = remembered.scale {
             state.set_scale(scale);
         }
-        if let (Some(width), Some(height)) = (remembered.mode_width, remembered.mode_height) {
-            // A virtual output has no fixed mode list, so the remembered size
-            // is always usable. DRM validates it against the connector later,
-            // in `apply_modes`, and rolls back if the mode does not exist.
+        if synthetic
+            && let (Some(width), Some(height)) = (remembered.mode_width, remembered.mode_height)
+        {
+            // DRM resolves the remembered size against the connector before
+            // creating the presenter. Synthetic outputs have no mode list.
             state.set_mode_size(Size::from((width, height)));
         }
         if let (Some(x), Some(y)) = (remembered.x, remembered.y) {
@@ -11115,7 +11136,7 @@ fn setup_session(args: &Args, output_specs: &[OutputSpec]) -> Result<Session> {
     let outputs = output_specs.iter().map(|spec| {
         let remembered = settings.display(&spec.name);
         (
-            prepare_output(spec, remembered),
+            prepare_output(spec, remembered, true),
             spec.position,
             remembered.is_some(),
         )
@@ -11489,7 +11510,6 @@ fn setup_session_with_outputs(
         wallpaper: None,
         wallpaper_key: None,
         drm: crate::drm::empty_handle(),
-        pending_modes: false,
         window_texture_cache: HashMap::new(),
         control_glyphs: None,
         x11_texture_cache: HashMap::new(),

@@ -2783,6 +2783,7 @@ mod tests {
                 mode_height: 720,
                 refresh_mhz: 60_000,
                 scale: 1.0,
+                available_modes: Vec::new(),
             },
             OutputInfo {
                 name: "DP-2".to_string(),
@@ -2794,6 +2795,7 @@ mod tests {
                 mode_height: 1440,
                 refresh_mhz: 60_000,
                 scale: 2.0,
+                available_modes: Vec::new(),
             },
         ];
         let data = serde_json::to_string(&outputs).expect("outputs");
@@ -2853,6 +2855,7 @@ mod tests {
             mode_height: 720,
             refresh_mhz: 60_000,
             scale: 1.0,
+            available_modes: Vec::new(),
         }];
         let data = serde_json::to_string(&outputs).expect("outputs");
         let server = std::thread::spawn(move || {

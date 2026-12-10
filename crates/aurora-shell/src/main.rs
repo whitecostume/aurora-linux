@@ -11694,14 +11694,19 @@ impl Shell {
                 palette.text,
             );
         }
+        let knob_x = (switch_x + if self.dnd { 13 } else { 2 }) as f32;
+        let knob_y = (switch_y + 2) as f32;
         canvas.fill_rounded_rect(
-            (switch_x + if self.dnd { 13 } else { 2 }) as f32,
-            (switch_y + 2) as f32,
+            knob_x,
+            knob_y,
             11.0,
             11.0,
             5.5,
             TextColor::rgba(255, 255, 255, 255),
         );
+        if self.settings.high_contrast && !self.settings.dark {
+            canvas.stroke_rounded_rect(knob_x, knob_y, 11.0, 11.0, 5.5, palette.text);
+        }
 
         for (group, indices) in groups.iter().enumerate() {
             let Some(heading) = layout.headings[group] else {
@@ -13547,6 +13552,7 @@ impl Shell {
                 {
                     if drawer.tab != *tab {
                         drawer.scrollable = DrawerScroll::default();
+                        drawer.pointer = None;
                     }
                     drawer.tab = *tab;
                     if *tab == chrome::DrawerTab::Ai {

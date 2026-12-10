@@ -14,7 +14,7 @@
 use std::{
     cell::RefCell,
     cmp::Reverse,
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     os::fd::AsFd,
     path::{Path, PathBuf},
     rc::Rc,
@@ -22,7 +22,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use aurora_common::settings::Settings;
+use aurora_common::{ipc::DisplayMode, settings::Settings};
 use drm_fourcc::DrmFourcc;
 use rustix::fs::OFlags;
 use smithay::{
@@ -190,12 +190,12 @@ fn initialize_drm_device(
     // Prepare the same Output objects the session will publish. A failed KMS
     // or EGL setup leaves no sockets or clients behind for this card.
     for (index, output) in selected.into_iter().enumerate() {
-        let mut spec = output_spec(&output.connector, output.mode, scale);
+        let mode = remembered_mode(&output, settings);
+        let mut spec = output_spec(&output.connector, mode, scale);
         spec.position = Point::from((next_x, 0));
         next_x += spec.size.w;
         let remembered = settings.display(&spec.name);
-        let output_state = prepare_output(&spec, remembered);
-        let mode = output.mode;
+        let output_state = prepare_output(&spec, remembered, false);
         let physical: Size<i32, Physical> = mode_size(mode);
         let buffer_size = physical.to_logical(1).to_buffer(1, Transform::Normal);
         let target = renderer
@@ -667,6 +667,42 @@ fn mode_size(mode: DrmMode) -> Size<i32, Physical> {
     Size::from((i32::from(width), i32::from(height)))
 }
 
+fn mode_refresh_mhz(mode: DrmMode) -> i32 {
+    mode.vrefresh().saturating_mul(1000).max(1000) as i32
+}
+
+fn mode_for_size(modes: &[DrmMode], size: (u16, u16), current: DrmMode) -> Option<DrmMode> {
+    if current.size() == size {
+        return Some(current);
+    }
+    modes
+        .iter()
+        .copied()
+        .filter(|mode| mode.size() == size)
+        .max_by_key(|mode| {
+            (
+                mode.vrefresh() == current.vrefresh(),
+                mode.mode_type().contains(ModeTypeFlags::PREFERRED),
+                mode.vrefresh(),
+            )
+        })
+}
+
+fn remembered_mode(output: &SelectedOutput, settings: &Settings) -> DrmMode {
+    let Some(size) = settings
+        .display(&connector_name(&output.connector))
+        .and_then(|entry| {
+            Some((
+                u16::try_from(entry.mode_width?).ok()?,
+                u16::try_from(entry.mode_height?).ok()?,
+            ))
+        })
+    else {
+        return output.mode;
+    };
+    mode_for_size(output.connector.modes(), size, output.mode).unwrap_or(output.mode)
+}
+
 /// The stable name a connector is published under, e.g. `eDP-1`.
 fn connector_name(connector: &connector::Info) -> String {
     format!(
@@ -693,7 +729,7 @@ fn output_spec(connector: &connector::Info, mode: DrmMode, scale: f64) -> Output
         // Overwritten by the caller, which knows the desktop arrangement.
         position: Point::from((0, 0)),
         scale,
-        refresh_mhz: mode.vrefresh().saturating_mul(1000).max(1000) as i32,
+        refresh_mhz: mode_refresh_mhz(mode),
         physical_mm,
         make: "Aurora".to_string(),
         model: format!("{} connector", connector.interface().as_str()),
@@ -1071,63 +1107,43 @@ impl DrmRuntime {
     /// when the desktop or the scale changed. A refused mode leaves the
     /// connector untouched and is reported to the caller so the layout can be
     /// rolled back rather than advertising a size the CRTC does not drive.
-    fn apply_modes(&mut self, modes: &[(usize, Size<i32, Physical>, i32)]) -> Result<()> {
+    fn apply_mode(&mut self, index: usize, size: Size<i32, Physical>) -> Result<i32> {
         let elements = DrmOutputRenderElements::<GlesRenderer, Element>::new();
         let DrmRuntime {
             renderer, devices, ..
         } = self;
-        for device in devices.values_mut() {
-            for surface in &mut device.surfaces {
-                let Some((_, size, refresh_mhz)) = modes
-                    .iter()
-                    .find(|(index, _, _)| *index == surface.output_index)
-                else {
-                    continue;
-                };
-                let (width, height) = (size.w as u16, size.h as u16);
-                let refresh = (*refresh_mhz / 1000).max(1) as u32;
-                let Some(mode) = surface
-                    .available_modes
-                    .iter()
-                    .copied()
-                    .find(|mode| mode.size() == (width, height) && mode.vrefresh() == refresh)
-                    .or_else(|| {
-                        surface
-                            .available_modes
-                            .iter()
-                            .copied()
-                            .find(|mode| mode.size() == (width, height))
-                    })
-                else {
-                    anyhow::bail!("the connector does not support {width}x{height}@{refresh}");
-                };
-                if surface.mode == mode {
-                    continue;
-                }
-                surface
-                    .presenter
-                    .use_mode(mode, renderer, &elements)
-                    .map_err(|err| anyhow::anyhow!("switching to {width}x{height}: {err}"))?;
-                surface.mode = mode;
-                surface.physical = mode_size(mode);
-                let buffer_size = surface
-                    .physical
-                    .to_logical(1)
-                    .to_buffer(1, Transform::Normal);
-                surface.target = renderer
-                    .create_buffer(DrmFourcc::Argb8888, buffer_size)
-                    .map_err(|err| anyhow::anyhow!("recreating the connector target: {err:?}"))?;
-                surface.frame_pending = false;
-                surface.pending_since = None;
-                surface.frame_interval =
-                    Duration::from_secs_f64(1.0 / f64::from(mode.vrefresh().max(1)));
-                info!(
-                    output = surface.output_index,
-                    width, height, "DRM mode applied"
-                );
-            }
+        let surface = devices
+            .values_mut()
+            .flat_map(|device| &mut device.surfaces)
+            .find(|surface| surface.output_index == index)
+            .context("the DRM output is no longer connected")?;
+        let (width, height) = (u16::try_from(size.w)?, u16::try_from(size.h)?);
+        let mode = mode_for_size(&surface.available_modes, (width, height), surface.mode)
+            .with_context(|| format!("the connector does not support {width}x{height}"))?;
+        if surface.mode == mode {
+            return Ok(mode_refresh_mhz(mode));
         }
-        Ok(())
+        // Allocate before modesetting so a failed allocation leaves scanout intact.
+        let physical = mode_size(mode);
+        let buffer_size = physical.to_logical(1).to_buffer(1, Transform::Normal);
+        let target = renderer
+            .create_buffer(DrmFourcc::Argb8888, buffer_size)
+            .map_err(|err| anyhow::anyhow!("recreating the connector target: {err:?}"))?;
+        surface
+            .presenter
+            .use_mode(mode, renderer, &elements)
+            .map_err(|err| anyhow::anyhow!("switching to {width}x{height}: {err}"))?;
+        surface.mode = mode;
+        surface.physical = physical;
+        surface.target = target;
+        surface.frame_pending = false;
+        surface.pending_since = None;
+        surface.frame_interval = Duration::from_secs_f64(1.0 / f64::from(mode.vrefresh().max(1)));
+        info!(
+            output = surface.output_index,
+            width, height, "DRM mode applied"
+        );
+        Ok(mode_refresh_mhz(mode))
     }
 
     /// Connector names that are currently lit, for diffing against a probe.
@@ -1150,10 +1166,20 @@ impl DrmRuntime {
         let Some(node) = self.primary else {
             return Ok((Vec::new(), Vec::new()));
         };
-        let Some(device) = self.devices.get(&node) else {
+        let Some(device) = self.devices.get_mut(&node) else {
             return Ok((Vec::new(), Vec::new()));
         };
         let available = probe_outputs(device.manager.device(), self.requested_mode)?;
+        for selected in &available {
+            let name = connector_name(&selected.connector);
+            if let Some(surface) = device
+                .surfaces
+                .iter_mut()
+                .find(|surface| surface.connector == name)
+            {
+                surface.available_modes = selected.connector.modes().to_vec();
+            }
+        }
         let lit = self.lit_connectors();
         let added = available
             .iter()
@@ -1343,14 +1369,16 @@ impl App {
             "DRM connector change"
         );
 
-        for selected in &added {
+        let settings = Settings::load();
+        for mut selected in added {
             let name = connector_name(&selected.connector);
+            selected.mode = remembered_mode(&selected, &settings);
             let mut spec = output_spec(&selected.connector, selected.mode, self.hotplug_scale());
             let next_x = self.layout.desktop_size.w;
             spec.position = Point::from((next_x, 0));
-            match self.attach_output(&spec) {
+            match self.attach_output(&spec, false) {
                 Ok(index) => {
-                    if let Err(err) = self.drm_add_presenter(index, selected) {
+                    if let Err(err) = self.drm_add_presenter(index, &selected) {
                         warn!(%err, output = %name, "initializing the new connector failed");
                         let _ = self.detach_output(&name);
                     }
@@ -1381,7 +1409,6 @@ impl App {
         let Some(output_state) = self.layout.outputs.get_mut(index) else {
             anyhow::bail!("layout has no output at index {index}");
         };
-        output_state.synthetic_mode = false;
         let elements = DrmOutputRenderElements::<GlesRenderer, Element>::new();
         let handle = self.drm.clone();
         let mut guard = handle.borrow_mut();
@@ -1469,60 +1496,48 @@ impl App {
         }
     }
 
-    /// Push `layout` mode changes into the connectors.
-    ///
-    /// A `use_mode` failure is rolled back in the layout: clients were never
-    /// told about the new size (the global is only updated after a successful
-    /// modeset), so rolling back keeps the advertised state truthful.
-    fn apply_pending_modes(&mut self) {
-        let requested: Vec<(usize, Size<i32, Physical>, i32)> = self
-            .layout
-            .outputs
-            .iter()
-            .enumerate()
-            .map(|(index, output)| (index, output.mode_size, output.refresh_mhz))
-            .collect();
-        let handle = self.drm.clone();
-        let mut guard = handle.borrow_mut();
-        let Some(runtime) = guard.as_mut() else {
-            return;
+    pub(crate) fn drm_available_modes(&self, index: usize) -> Vec<DisplayMode> {
+        let drm = self.drm.borrow();
+        let Some(surface) = drm.as_ref().and_then(|runtime| {
+            runtime
+                .devices
+                .values()
+                .flat_map(|device| &device.surfaces)
+                .find(|surface| surface.output_index == index)
+        }) else {
+            return Vec::new();
         };
-        if let Err(err) = runtime.apply_modes(&requested) {
-            warn!(%err, "applying a DRM mode failed; reverting the layout entry");
-            drop(guard);
-            self.revert_modes();
-        }
+        let mut sizes: BTreeSet<_> = surface
+            .available_modes
+            .iter()
+            .map(|mode| mode.size())
+            .collect();
+        sizes.insert(surface.mode.size());
+        sizes
+            .into_iter()
+            .rev()
+            .filter_map(|(width, height)| {
+                let mode = mode_for_size(&surface.available_modes, (width, height), surface.mode)?;
+                Some(DisplayMode {
+                    width: i32::from(width),
+                    height: i32::from(height),
+                    refresh_mhz: mode_refresh_mhz(mode),
+                })
+            })
+            .collect()
     }
 
-    /// Undo a mode change that the connector refused. The surface keeps its
-    /// current mode, so the layout entry is reset to it.
-    fn revert_modes(&mut self) {
-        let applied: Vec<(usize, DrmMode)> = self
-            .drm
-            .borrow()
-            .as_ref()
-            .map(|runtime| {
-                runtime
-                    .devices
-                    .values()
-                    .flat_map(|device| device.surfaces.iter())
-                    .map(|surface| (surface.output_index, surface.mode))
-                    .collect()
-            })
-            .unwrap_or_default();
-        for (index, mode) in applied {
-            if let Some(output) = self.layout.outputs.get_mut(index) {
-                let size = mode_size(mode);
-                let refresh_mhz = mode.vrefresh().saturating_mul(1000).max(1000) as i32;
-                if output.mode_size == size && output.refresh_mhz == refresh_mhz {
-                    continue;
-                }
-                output.set_mode_size(size);
-                output.refresh_mhz = refresh_mhz;
-                output.apply();
-            }
+    pub(crate) fn drm_apply_mode(
+        &mut self,
+        index: usize,
+        size: Size<i32, Physical>,
+    ) -> Result<i32> {
+        let mut drm = self.drm.borrow_mut();
+        let runtime = drm.as_mut().context("the DRM backend is unavailable")?;
+        if runtime.paused {
+            bail!("the DRM session is inactive");
         }
-        self.reflow_windows();
+        runtime.apply_mode(index, size)
     }
 
     fn drm_poll(&mut self) {
@@ -1530,11 +1545,6 @@ impl App {
         self.poll_notifications();
         self.poll_control();
         self.inject_test_input();
-        // Control requests only touch `layout`; the backend applies them here,
-        // where the presenter and the connector handle are available.
-        if std::mem::take(&mut self.pending_modes) {
-            self.apply_pending_modes();
-        }
         // Keep a wall-clock paced render loop alive. Some virtual GPUs
         // complete page flips without a real 60 Hz vblank clock, so relying on
         // vblank alone would spin at render speed; render_if_idle applies the

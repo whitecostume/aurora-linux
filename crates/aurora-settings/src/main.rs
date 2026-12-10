@@ -7,6 +7,7 @@
 //! page rather than pushing its last row out of reach.
 
 mod accessibility;
+mod display;
 mod layout;
 mod machine;
 mod widgets;
@@ -21,7 +22,9 @@ use anyhow::{Context, Result};
 use aurora_appd::{AppId, AppPolicy, AuditLog};
 use aurora_common::i18n::{self, Language, TextKey};
 use aurora_common::i18n_apps::settings as tr;
-use aurora_common::ipc::{CONTROL_SOCKET_NAME, ControlRequest, ControlResponse};
+use aurora_common::ipc::{
+    CONTROL_SOCKET_NAME, ControlRequest, ControlResponse, DisplayMode, OutputInfo,
+};
 use aurora_common::pages;
 use aurora_common::settings::Settings;
 use aurora_net::nm::{NetworkManager, Status as NetworkStatus};
@@ -190,6 +193,7 @@ struct DisplayInfo {
     position: Option<(i32, i32)>,
     /// Pixel size of the current mode, if the compositor advertised modes.
     mode: Option<(i32, i32, i32)>,
+    available_modes: Vec<DisplayMode>,
     scale: i32,
 }
 
@@ -602,15 +606,7 @@ fn format_refresh(refresh: i32) -> String {
 
 /// Read the compositor's current layout for `--list-displays`.
 fn list_displays() -> anyhow::Result<String> {
-    let reply = control_request(ControlRequest {
-        kind: "display.list".to_string(),
-        ..ControlRequest::default()
-    })?;
-    if !reply.ok {
-        anyhow::bail!("{}", reply.error);
-    }
-    let outputs: Vec<aurora_common::ipc::OutputInfo> =
-        serde_json::from_str(&reply.data).context("parsing display.list")?;
+    let outputs = display_layout()?;
     Ok(outputs
         .into_iter()
         .map(|output| {
@@ -628,10 +624,18 @@ fn list_displays() -> anyhow::Result<String> {
             )
         })
         .collect::<Vec<_>>()
-        .join(
-            "
-",
-        ))
+        .join("\n"))
+}
+
+fn display_layout() -> anyhow::Result<Vec<OutputInfo>> {
+    let reply = control_request(ControlRequest {
+        kind: "display.list".to_string(),
+        ..ControlRequest::default()
+    })?;
+    if !reply.ok {
+        anyhow::bail!("{}", reply.error);
+    }
+    serde_json::from_str(&reply.data).context("parsing display.list")
 }
 
 /// One control-socket round trip.
@@ -908,6 +912,7 @@ fn collect_outputs(output_state: &OutputState) -> Vec<DisplayInfo> {
                 logical: info.logical_size,
                 position: info.logical_position.or(Some(info.location)),
                 mode: mode.map(|mode| (mode.dimensions.0, mode.dimensions.1, mode.refresh_rate)),
+                available_modes: Vec::new(),
                 scale: info.scale_factor.max(1),
             })
         })
@@ -988,6 +993,9 @@ enum Action {
     SelectScale(f64),
     /// Send the pending scale to the compositor.
     ApplyScale,
+    ToggleResolution,
+    SetResolution(DisplayMode),
+    CloseResolution,
     /// Move the pointer speed slider to this step (0..=20).
     PointerStep(i32),
     /// Pick a wallpaper (Auto / Studio Dark / Studio Light).
@@ -1979,6 +1987,7 @@ fn main() -> Result<()> {
         // Filled in after the first roundtrip, once wl_output info arrives.
         outputs: Vec::new(),
         pending_scale: None,
+        resolution: display::ResolutionMenu::default(),
         display_status: String::new(),
         display_failed: false,
         pointer_status: String::new(),
@@ -2008,7 +2017,7 @@ fn main() -> Result<()> {
     // wl_output geometry only arrives on the wire; one roundtrip fills in the
     // OutputState before any frame is drawn.
     event_queue.roundtrip(&mut app)?;
-    app.outputs = collect_outputs(&app.output_state);
+    app.refresh_display_outputs();
 
     WaylandSource::new(conn.clone(), event_queue).insert(loop_handle)?;
 
@@ -2148,6 +2157,7 @@ struct App {
     outputs: Vec<DisplayInfo>,
     /// Scale the user selected but has not applied yet.
     pending_scale: Option<f64>,
+    resolution: display::ResolutionMenu,
     /// Result of the last apply, shown under the selector.
     display_status: String,
     /// Whether `display_status` is an error; the page paints it in `danger`.
@@ -2202,11 +2212,29 @@ impl App {
             self.accessibility.reset(from_keyboard);
         }
         self.tab = tab;
+        self.resolution = display::ResolutionMenu::default();
+        if tab == Tab::Display {
+            self.refresh_display_outputs();
+        }
         self.nav_query.clear();
         self.nav_focused = false;
         self.language_hover = None;
         self.language_focus = None;
         self.keyboard_focus = from_keyboard.then_some(Action::Tab(tab));
+    }
+
+    fn refresh_display_outputs(&mut self) {
+        self.outputs = collect_outputs(&self.output_state);
+        if self.tab == Tab::Display
+            && let Ok(outputs) = display_layout()
+        {
+            for output in &mut self.outputs {
+                if let Some(live) = outputs.iter().find(|live| live.name == output.name) {
+                    output.mode = Some((live.mode_width, live.mode_height, live.refresh_mhz));
+                    output.available_modes.clone_from(&live.available_modes);
+                }
+            }
+        }
     }
 
     fn accessibility_action(&mut self, action: accessibility::Action, from_keyboard: bool) {
@@ -2247,11 +2275,12 @@ impl App {
             .iter()
             .map(|(_, action)| action)
             .filter(|action| {
-                !modal
-                    || matches!(
-                        action,
-                        Action::NetworkPromptField | Action::NetworkPromptSubmit
-                    )
+                !matches!(action, Action::SetResolution(_) | Action::CloseResolution)
+                    && (!modal
+                        || matches!(
+                            action,
+                            Action::NetworkPromptField | Action::NetworkPromptSubmit
+                        ))
             })
             .collect();
         if actions.is_empty() {
@@ -3588,14 +3617,20 @@ impl App {
                 // The display's own rows, under the preview. The last one is a
                 // fact rather than a control, which is why it renders as a
                 // badge: there is no HDR toggle to offer.
-                let mode_detail = match outputs.first().and_then(|output| output.mode) {
+                let current_mode = outputs.first().and_then(|output| output.mode);
+                let modes = outputs
+                    .first()
+                    .map_or(&[][..], |output| output.available_modes.as_slice());
+                let mode_detail = match current_mode {
+                    _ if self.resolution.failed => tr::t(tr::Key::ResolutionFailed).to_string(),
+                    Some(_) if modes.len() < 2 => tr::t(tr::Key::ResolutionUnavailable).to_string(),
                     Some((w, h, refresh)) => {
                         tr::three(tr::Key::CurrentMode, w, h, format_refresh(refresh))
                     }
                     None => tr::t(tr::Key::NoMode).to_string(),
                 };
-                let mode_value = match outputs.first().and_then(|output| output.mode) {
-                    Some((w, h, refresh)) => format!("{w} × {h} ({})", format_refresh(refresh)),
+                let mode_value = match current_mode {
+                    Some((w, h, refresh)) => display::mode_label(w, h, refresh),
                     None => tr::t(tr::Key::Unavailable).to_string(),
                 };
                 let scale_now = outputs
@@ -3624,6 +3659,7 @@ impl App {
                 // offsetting the card's own row geometry rather than by a
                 // second layout: `layout::row` still owns the columns.
                 let rows_top = monitor.rows_top + MONITOR_H + 8;
+                let mut resolution_trigger = None;
                 for (index, (label, detail, value)) in rows.iter().enumerate() {
                     let base = layout::row(monitor, index as i32);
                     let top = rows_top + index as i32 * layout::ROW_H;
@@ -3643,6 +3679,44 @@ impl App {
                     };
                     if index > 0 {
                         page.row_rule(&mut canvas, row);
+                    }
+                    if index == 0 {
+                        page.label(&mut canvas, &mut self.text, row, label);
+                        self.text.draw_styled(
+                            &mut canvas,
+                            detail,
+                            row.text.x,
+                            row.text.y + 23,
+                            row.text.width as f32,
+                            TextStyle::new(8.5, 11.5, "Inter"),
+                            if self.resolution.failed {
+                                danger
+                            } else {
+                                tertiary
+                            },
+                        );
+                        let rect = layout::Rect {
+                            x: row.control.x + row.control.width - display::TRIGGER_WIDTH,
+                            y: row.control.y,
+                            width: display::TRIGGER_WIDTH,
+                            height: widgets::SELECT_H,
+                        };
+                        page.select(&mut canvas, &mut self.text, rect, value);
+                        if modes.len() > 1 {
+                            self.regions
+                                .push((Region::from_layout(rect), Action::ToggleResolution));
+                            resolution_trigger = Some(rect);
+                        } else {
+                            canvas.fill_rounded_rect(
+                                rect.x as f32,
+                                rect.y as f32,
+                                rect.width as f32,
+                                rect.height as f32,
+                                6.0,
+                                TextColor::rgba(card.r(), card.g(), card.b(), 128),
+                            );
+                        }
+                        continue;
                     }
                     page.row(&mut canvas, &mut self.text, row, label, detail);
                     if index == rows.len() - 1 {
@@ -3761,6 +3835,28 @@ impl App {
                         tertiary
                     },
                 );
+                if let Some(trigger) = resolution_trigger
+                    && self.resolution.focus.is_some()
+                {
+                    let [r, g, b, a] = theme.card_hover();
+                    self.resolution.draw(
+                        &mut canvas,
+                        &mut self.text,
+                        display::MenuPaint {
+                            trigger,
+                            modes,
+                            current: current_mode,
+                            keyboard_focus: self.keyboard_focus == Some(Action::ToggleResolution),
+                            background,
+                            border: divider,
+                            text,
+                            hover: TextColor::rgba(r, g, b, a),
+                            accent,
+                            accent_soft,
+                        },
+                        &mut self.regions,
+                    );
+                }
             }
             Tab::Network => {
                 // While the tab is open, re-read the devices at most once per
@@ -6146,6 +6242,24 @@ impl PointerHandler for App {
                     let zoom = layout::zoom(width, height);
                     let (origin_x, origin_y) = layout::page_origin(width, height, zoom);
                     let (x, y) = layout::to_page(x - origin_x as f64, y - origin_y as f64, zoom);
+                    if self.resolution.focus.is_some() {
+                        let hovered =
+                            self.regions
+                                .iter()
+                                .find_map(|(region, action)| match action {
+                                    Action::SetResolution(mode) if region.contains(x, y) => {
+                                        Some(*mode)
+                                    }
+                                    _ => None,
+                                });
+                        if self.resolution.hovered != hovered {
+                            self.resolution.hovered = hovered;
+                            if let Err(err) = self.draw(qh) {
+                                eprintln!("settings redraw failed: {err:?}");
+                            }
+                        }
+                        continue;
+                    }
                     let hovered = if self.tab == Tab::Language {
                         self.regions
                             .iter()
@@ -6167,10 +6281,41 @@ impl PointerHandler for App {
                     continue;
                 }
                 PointerEventKind::Leave { .. } => {
-                    if self.language_hover.take().is_some()
+                    if (self.language_hover.take().is_some()
+                        || self.resolution.hovered.take().is_some())
                         && let Err(err) = self.draw(qh)
                     {
                         eprintln!("settings redraw failed: {err:?}");
+                    }
+                    continue;
+                }
+                PointerEventKind::Axis { vertical, .. } if self.resolution.focus.is_some() => {
+                    let width = self.width.max(1) as i32;
+                    let height = self.height.max(1) as i32;
+                    let zoom = layout::zoom(width, height);
+                    let (origin_x, origin_y) = layout::page_origin(width, height, zoom);
+                    let (x, y) = layout::to_page(
+                        event.position.0 - origin_x as f64,
+                        event.position.1 - origin_y as f64,
+                        zoom,
+                    );
+                    if self.regions.iter().any(|(region, action)| {
+                        *action == Action::CloseResolution && region.contains(x, y)
+                    }) {
+                        let delta = if vertical.discrete != 0 {
+                            vertical.discrete as isize
+                        } else {
+                            vertical.absolute.signum() as isize
+                        };
+                        let count = self
+                            .outputs
+                            .first()
+                            .map_or(0, |output| output.available_modes.len());
+                        if self.resolution.scroll(delta, count)
+                            && let Err(err) = self.draw(qh)
+                        {
+                            eprintln!("settings redraw failed: {err:?}");
+                        }
                     }
                     continue;
                 }
@@ -6197,6 +6342,19 @@ impl PointerHandler for App {
                 .iter()
                 .find(|(region, _)| region.contains(x, y))
                 .map(|(_, action)| action.clone());
+            if self.resolution.focus.is_some()
+                && !matches!(
+                    action,
+                    Some(Action::ToggleResolution | Action::SetResolution(_))
+                )
+            {
+                self.resolution.close();
+                self.keyboard_focus = None;
+                if let Err(err) = self.draw(qh) {
+                    eprintln!("settings redraw failed: {err:?}");
+                }
+                continue;
+            }
             let Some(action) = action else {
                 continue;
             };
@@ -6266,6 +6424,56 @@ impl App {
                 self.update = UpdateInfo::request("rollback");
             }
             Action::SelectScale(scale) => self.pending_scale = Some(scale),
+            Action::ToggleResolution => {
+                if self.resolution.focus.is_some() {
+                    self.resolution.close();
+                } else {
+                    self.refresh_display_outputs();
+                    if let Some(output) = self.outputs.first()
+                        && output.available_modes.len() > 1
+                    {
+                        let index = output
+                            .available_modes
+                            .iter()
+                            .position(|mode| {
+                                Some((mode.width, mode.height, mode.refresh_mhz)) == output.mode
+                            })
+                            .unwrap_or(0);
+                        self.resolution.focus(index);
+                    }
+                }
+                return;
+            }
+            Action::SetResolution(mode) => {
+                self.resolution.close();
+                if let Some(output) = self.outputs.first() {
+                    let reply = control_request(ControlRequest {
+                        kind: "display.mode".to_string(),
+                        output: output.name.clone(),
+                        width: Some(mode.width),
+                        height: Some(mode.height),
+                        ..ControlRequest::default()
+                    })
+                    .and_then(|response| {
+                        if !response.ok {
+                            anyhow::bail!("{}", response.error);
+                        }
+                        Ok(())
+                    });
+                    self.resolution.failed = reply.is_err();
+                    if let Err(err) = reply {
+                        eprintln!("changing display resolution failed: {err:#}");
+                    } else {
+                        // The compositor owns display persistence. A later Settings
+                        // write must use the new file, including this mode.
+                        self.settings = Settings::load();
+                        self.settings_mtime = Settings::mtime();
+                    }
+                    self.refresh_display_outputs();
+                }
+                return;
+            }
+            Action::CloseResolution => return,
             Action::ApplyScale => {
                 let scale = self
                     .pending_scale
@@ -6281,7 +6489,9 @@ impl App {
                         self.display_status =
                             tr::two(tr::Key::AppliedScale, format!("{scale}"), name);
                         self.display_failed = false;
-                        self.outputs = collect_outputs(&self.output_state);
+                        self.refresh_display_outputs();
+                        self.settings = Settings::load();
+                        self.settings_mtime = Settings::mtime();
                         self.pending_scale = None;
                     }
                     Err(err) => {
@@ -6289,6 +6499,7 @@ impl App {
                         self.display_failed = true;
                     }
                 }
+                return;
             }
             Action::AppNetwork(index) => {
                 if let Some(app) = self.sandbox.apps.get(index)
@@ -6386,6 +6597,45 @@ impl KeyboardHandler for App {
         _: u32,
         event: KeyEvent,
     ) {
+        if let Some(index) = self.resolution.focus {
+            let modes = self
+                .outputs
+                .first()
+                .map_or(&[][..], |output| output.available_modes.as_slice());
+            self.keyboard_focus = Some(Action::ToggleResolution);
+            match event.keysym {
+                Keysym::Escape => self.resolution.close(),
+                Keysym::Tab | Keysym::ISO_Left_Tab => {
+                    self.resolution.close();
+                    self.next_focus(self.modifiers.shift || event.keysym == Keysym::ISO_Left_Tab);
+                }
+                Keysym::Up => self.resolution.focus(index.saturating_sub(1)),
+                Keysym::Down => self
+                    .resolution
+                    .focus((index + 1).min(modes.len().saturating_sub(1))),
+                Keysym::Home => self.resolution.focus(0),
+                Keysym::End => self.resolution.focus(modes.len().saturating_sub(1)),
+                Keysym::Return | Keysym::KP_Enter | Keysym::space => {
+                    if let Some(mode) = modes.get(index).copied() {
+                        self.activate_action(Action::SetResolution(mode), true);
+                    }
+                }
+                _ => return,
+            }
+            if let Err(err) = self.draw(qh) {
+                eprintln!("settings redraw failed: {err:?}");
+            }
+            return;
+        }
+        if self.keyboard_focus == Some(Action::ToggleResolution)
+            && matches!(event.keysym, Keysym::Up | Keysym::Down)
+        {
+            self.activate_action(Action::ToggleResolution, true);
+            if let Err(err) = self.draw(qh) {
+                eprintln!("settings redraw failed: {err:?}");
+            }
+            return;
+        }
         if self.tab == Tab::Accessibility {
             if let Some(action) =
                 self.accessibility

@@ -81,6 +81,16 @@ pub struct OutputInfo {
     pub mode_height: i32,
     pub refresh_mhz: i32,
     pub scale: f64,
+    /// One timing per selectable pixel size, in descending size order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub available_modes: Vec<DisplayMode>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DisplayMode {
+    pub width: i32,
+    pub height: i32,
+    pub refresh_mhz: i32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

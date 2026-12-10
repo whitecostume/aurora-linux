@@ -211,14 +211,19 @@ import sys
 notices = json.load(open(sys.argv[1]))["notices"]
 assert notices[-1]["read"] and not notices[-2]["read"]
 PY
+tab 2
+focus 'Notice(2)'
+key 28
+modified 42 15
+modified 42 15
+focus 'Notice(3)'
+capture all-read-150
 key 15
 focus 'DismissNotice(3)'
 key 28
 focus 'DismissNotice(2)'
 modified 42 15
 focus 'Notice(2)'
-key 28
-capture all-read-150
 python3 - "$history" <<'PY'
 import json
 import sys
@@ -261,11 +266,16 @@ import subprocess
 import sys
 from pathlib import Path
 out = Path(sys.argv[1])
-for name, anchor, dark in (("compact-long-150", 398, False), ("dark-high-contrast-150", 1038, True)):
-    pattern = f"8x1+{anchor + 361}+154"
+def luminance(rgb):
+    channels = [channel / 255 for channel in rgb]
+    linear = [value / 12.92 if value <= .04045 else ((value + .055) / 1.055) ** 2.4 for value in channels]
+    return sum(value * weight for value, weight in zip(linear, (.2126,.7152,.0722)))
+for name, anchor in (("compact-long-150", 398), ("dark-high-contrast-150", 1038)):
+    pattern = f"8x2+{anchor + 361}+153"
     pixels = subprocess.check_output(["convert", str(out / f"{name}.png"), "-crop", pattern, "-depth", "8", "rgb:-"])
-    edge = [pixels[i:i+3] for i in range(0, len(pixels), 3)]
-    assert sum((min(rgb) > 180) if dark else (max(rgb) < 100) for rgb in edge) >= 6, (name, edge)
+    samples = [luminance(pixels[i:i+3]) for i in range(0, len(pixels), 3)]
+    ratios = [(max(a,b)+.05)/(min(a,b)+.05) for a,b in zip(samples[:8],samples[8:])]
+    assert sum(ratio >= 3 for ratio in ratios) >= 6, (name, ratios)
 PY
 key 107
 focus OpenSettings

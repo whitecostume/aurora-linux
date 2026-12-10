@@ -516,6 +516,12 @@ catalogue! {
             "El compositor no anunció ningún modo.",
             "Композитор не сообщил режим.", "O compositor não anunciou nenhum modo.",
         ),
+        ResolutionUnavailable => (
+            "此显示器只有一种可用分辨率。", "This display has only one available resolution.", "このディスプレイで使える解像度は1つです。", "Questo schermo ha una sola risoluzione disponibile.", "Für diesen Bildschirm ist nur eine Auflösung verfügbar.", "Une seule résolution est disponible pour cet écran.", "Esta pantalla solo tiene una resolución disponible.", "Для этого экрана доступно только одно разрешение.", "Esta tela só tem uma resolução disponível."
+        ),
+        ResolutionFailed => (
+            "无法切换分辨率，已保留当前设置。", "Could not change the resolution. The current setting was kept.", "解像度を変更できませんでした。現在の設定を保持しました。", "Impossibile cambiare la risoluzione. L’impostazione attuale è stata mantenuta.", "Die Auflösung konnte nicht geändert werden. Die aktuelle Einstellung bleibt erhalten.", "Impossible de changer la résolution. Le réglage actuel a été conservé.", "No se pudo cambiar la resolución. Se conservó el ajuste actual.", "Не удалось изменить разрешение. Текущая настройка сохранена.", "Não foi possível mudar a resolução. A configuração atual foi mantida."
+        ),
         Resolution => (
             "分辨率", "Resolution", "解像度", "Risoluzione", "Auflösung",
             "Résolution", "Resolución", "Разрешение", "Resolução",
