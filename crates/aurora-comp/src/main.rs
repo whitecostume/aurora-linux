@@ -234,7 +234,7 @@ struct Args {
     #[arg(long, value_enum, default_value_t = Backend::Winit)]
     backend: Backend,
 
-    /// Explicit DRM card node (default: the seat's primary GPU).
+    /// Force a DRM card node (default: try the seat's primary GPU first).
     #[arg(long)]
     drm_device: Option<PathBuf>,
 
@@ -11063,6 +11063,12 @@ fn make_output(
     spec: &OutputSpec,
     remembered: Option<&DisplaySetting>,
 ) -> OutputState {
+    let mut state = prepare_output(spec, remembered);
+    register_output(dh, &mut state, remembered.is_some());
+    state
+}
+
+fn prepare_output(spec: &OutputSpec, remembered: Option<&DisplaySetting>) -> OutputState {
     let output = Output::new(
         spec.name.clone(),
         PhysicalProperties {
@@ -11072,14 +11078,7 @@ fn make_output(
             model: spec.model.clone(),
         },
     );
-    let global = output.create_global::<App>(dh);
-    let mut state = OutputState::new(
-        output,
-        Some(global),
-        spec.mode_size,
-        spec.scale,
-        spec.refresh_mhz,
-    );
+    let mut state = OutputState::new(output, None, spec.mode_size, spec.scale, spec.refresh_mhz);
     state.position = spec.position;
     if let Some(remembered) = remembered {
         if let Some(scale) = remembered.scale {
@@ -11096,18 +11095,38 @@ fn make_output(
         }
     }
     state.apply();
+    state
+}
+
+fn register_output(dh: &DisplayHandle, state: &mut OutputState, remembered: bool) {
+    state.global = Some(state.output.create_global::<App>(dh));
     info!(
         output = %state.name,
         scale = state.scale,
         mode = ?state.mode_size,
         position = ?state.position,
-        remembered = remembered.is_some(),
+        remembered,
         "output configured"
     );
-    state
 }
 
 fn setup_session(args: &Args, output_specs: &[OutputSpec]) -> Result<Session> {
+    let settings = Settings::load();
+    let outputs = output_specs.iter().map(|spec| {
+        let remembered = settings.display(&spec.name);
+        (
+            prepare_output(spec, remembered),
+            spec.position,
+            remembered.is_some(),
+        )
+    });
+    setup_session_with_outputs(args, outputs)
+}
+
+fn setup_session_with_outputs(
+    args: &Args,
+    outputs: impl IntoIterator<Item = (OutputState, Point<i32, Logical>, bool)>,
+) -> Result<Session> {
     let display: Display<App> = Display::new().context("creating Wayland display")?;
     let dh = display.handle();
 
@@ -11137,21 +11156,17 @@ fn setup_session(args: &Args, output_specs: &[OutputSpec]) -> Result<Session> {
     let _acrylic_global = dh.create_global::<App, OrgAuroraAcrylicManagerV1, ()>(2, ());
     let xdg_shell_state = XdgShellState::new::<App>(&dh);
     let xdg_decoration_state = XdgDecorationState::new::<App>(&dh);
-    let primary_spec = output_specs
-        .first()
+    let mut outputs = outputs.into_iter();
+    let (mut primary, _, remembered) = outputs
+        .next()
         .context("a session needs at least one output")?;
-    let settings_snapshot = Settings::load();
-    let mut layout = OutputLayout::new(make_output(
-        &dh,
-        primary_spec,
-        settings_snapshot.display(&primary_spec.name),
-    ));
-    // Remaining outputs are placed along the desktop. `OutputSpec` carries the
-    // logical offset so the DRM backend can mirror what the probe found.
-    for spec in output_specs.iter().skip(1) {
-        let state = make_output(&dh, spec, settings_snapshot.display(&spec.name));
-        layout.push(state, Some(spec.position));
-        info!(output = %spec.name, position = ?spec.position, "registered output");
+    register_output(&dh, &mut primary, remembered);
+    let mut layout = OutputLayout::new(primary);
+    for (mut state, position, remembered) in outputs {
+        register_output(&dh, &mut state, remembered);
+        // Use the backend's original placement, even when settings override the state.
+        info!(output = %state.name, ?position, "registered output");
+        layout.push(state, Some(position));
     }
     let scene_scale = layout
         .outputs

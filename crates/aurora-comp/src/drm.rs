@@ -16,12 +16,13 @@ use std::{
     cmp::Reverse,
     collections::{HashMap, HashSet},
     os::fd::AsFd,
-    path::PathBuf,
+    path::{Path, PathBuf},
     rc::Rc,
     time::Duration,
 };
 
 use anyhow::{Context, Result, bail};
+use aurora_common::settings::Settings;
 use drm_fourcc::DrmFourcc;
 use rustix::fs::OFlags;
 use smithay::{
@@ -60,13 +61,13 @@ use smithay::{
         drm::control::{Mode as DrmMode, ModeTypeFlags, connector, crtc},
         input::Libinput,
     },
-    utils::{DeviceFd, Physical, Point, Rectangle, Size, Transform},
+    utils::{DeviceFd, Logical, Physical, Point, Rectangle, Size, Transform},
 };
 use tracing::{info, warn};
 
 use crate::{
-    App, Args, OutputSpec, Session as AuroraSession, render_headless, setup_session,
-    spawn_demo_clients,
+    App, Args, OutputSpec, Session as AuroraSession, output::OutputState, prepare_output,
+    render_headless, setup_session_with_outputs, spawn_demo_clients,
 };
 
 type OutputManager = DrmOutputManager<
@@ -85,80 +86,63 @@ pub(crate) fn empty_handle() -> DrmHandle {
     Rc::new(RefCell::new(None))
 }
 
-pub(crate) fn run(args: Args) -> Result<()> {
-    if args.list_devices {
-        return list_devices();
-    }
+struct InitializedDevice {
+    node: DrmNode,
+    notifier: DrmDeviceNotifier,
+    renderer: GlesRenderer,
+    manager: OutputManager,
+    surfaces: Vec<SurfaceState>,
+    outputs: Vec<(OutputState, Point<i32, Logical>, bool)>,
+}
 
-    let (mut session, session_notifier) = LibSeatSession::new()
-        .map_err(|err| anyhow::anyhow!("initializing a libseat session: {err:?}"))?;
-    let seat = session.seat();
-    let device_path = match &args.drm_device {
-        Some(path) => path.clone(),
-        None => primary_gpu_path(&seat)?,
-    };
-    let node = DrmNode::from_path(&device_path)
+fn open_drm_device(
+    session: &mut LibSeatSession,
+    device_path: &Path,
+    requested_mode: Option<ModeRequest>,
+    scale: f64,
+    settings: &Settings,
+) -> Result<InitializedDevice> {
+    let node = DrmNode::from_path(device_path)
         .with_context(|| format!("resolving DRM node {}", device_path.display()))?;
     info!(node = ?node, path = %device_path.display(), "opening DRM device");
 
     let fd = session
         .open(
-            &device_path,
+            device_path,
             OFlags::RDWR | OFlags::CLOEXEC | OFlags::NOCTTY | OFlags::NONBLOCK,
         )
         .map_err(|err| {
             anyhow::anyhow!("opening {} through libseat: {err:?}", device_path.display())
         })?;
-    let fd = DrmDeviceFd::new(DeviceFd::from(fd));
+    let fd = DeviceFd::from(fd);
+    let result = initialize_drm_device(node, fd.clone(), requested_mode, scale, settings);
+    if result.is_err() {
+        // Dropping the fd alone leaves libseat's device registration active.
+        // Release it before the next attempt can reuse the same fd number.
+        match fd.try_into() {
+            Ok(fd) => {
+                if let Err(err) = session.close(fd) {
+                    warn!(%err, path = %device_path.display(), "releasing failed DRM device");
+                }
+            }
+            Err(_) => warn!(path = %device_path.display(), "failed DRM device still in use"),
+        }
+    }
+    result
+}
 
+fn initialize_drm_device(
+    node: DrmNode,
+    fd: DeviceFd,
+    requested_mode: Option<ModeRequest>,
+    scale: f64,
+    settings: &Settings,
+) -> Result<InitializedDevice> {
+    let fd = DrmDeviceFd::new(fd);
     let (drm, drm_notifier) = DrmDevice::new(fd.clone(), true)
         .map_err(|err| anyhow::anyhow!("initializing DRM device: {err:?}"))?;
-    let gbm = GbmDevice::new(fd).map_err(|err| anyhow::anyhow!("creating GBM device: {err:?}"))?;
-    let requested_mode = args
-        .drm_mode
-        .as_deref()
-        .map(parse_mode_request)
-        .transpose()?;
     let selected = probe_outputs(&drm, requested_mode)?;
-    let mut specs = Vec::with_capacity(selected.len());
-    let mut next_x = 0;
-    for output in &selected {
-        let mut spec = output_spec(&output.connector, output.mode, args.output_scale);
-        spec.position = Point::from((next_x, 0));
-        next_x += spec.size.w;
-        info!(
-            output = %spec.name,
-            crtc = ?output.crtc,
-            size = ?spec.size,
-            position = ?spec.position,
-            refresh_mhz = spec.refresh_mhz,
-            "selected DRM output"
-        );
-        specs.push(spec);
-    }
-
-    let AuroraSession {
-        display,
-        mut state,
-        listener,
-        runtime_dir,
-        socket_path: _,
-        x11: mut session_x11,
-    } = setup_session(&args, &specs)?;
-    // The DRM loop drives the event loop itself, so it keeps the display in
-    // `App` and flushes it from the timer and the input path. Without that,
-    // outgoing events (keys, pointer, frame callbacks) wait for the next
-    // client request and the desktop feels seconds behind.
-    state.display = Some(display);
-    if args.spawn_demo {
-        spawn_demo_clients(&args.socket, &runtime_dir, args.demo_clients);
-    }
-    if args.spawn_firstrun {
-        crate::spawn_firstrun(&args.socket, &runtime_dir);
-    }
-    if args.spawn_installer {
-        crate::spawn_installer(&args.socket, &runtime_dir);
-    }
+    let gbm = GbmDevice::new(fd).map_err(|err| anyhow::anyhow!("creating GBM device: {err:?}"))?;
 
     // EGL/GLES on the same device GBM allocates from.
     let egl_display = unsafe { EGLDisplay::new(gbm.clone()) }
@@ -178,7 +162,6 @@ pub(crate) fn run(args: Args) -> Result<()> {
     .map_err(|err| anyhow::anyhow!("creating EGL context on the DRM device: {err:?}"))?;
     let mut renderer = unsafe { GlesRenderer::new(context) }
         .map_err(|err| anyhow::anyhow!("creating GLES renderer: {err:?}"))?;
-    state.enable_dmabuf(&renderer);
     let render_formats = renderer
         .egl_context()
         .dmabuf_render_formats()
@@ -202,16 +185,16 @@ pub(crate) fn run(args: Args) -> Result<()> {
 
     let elements = DrmOutputRenderElements::<GlesRenderer, Element>::new();
     let mut surfaces = Vec::with_capacity(selected.len());
-    // One presenter per connector. `state.layout` already holds the matching
-    // Output globals in the same order.
-    for (index, output) in selected.iter().enumerate() {
-        let Some(output_state) = state.layout.outputs.get(index) else {
-            warn!(
-                index,
-                "layout has no output for this connector; skipping it"
-            );
-            continue;
-        };
+    let mut outputs = Vec::with_capacity(selected.len());
+    let mut next_x = 0;
+    // Prepare the same Output objects the session will publish. A failed KMS
+    // or EGL setup leaves no sockets or clients behind for this card.
+    for (index, output) in selected.into_iter().enumerate() {
+        let mut spec = output_spec(&output.connector, output.mode, scale);
+        spec.position = Point::from((next_x, 0));
+        next_x += spec.size.w;
+        let remembered = settings.display(&spec.name);
+        let output_state = prepare_output(&spec, remembered);
         let mode = output.mode;
         let physical: Size<i32, Physical> = mode_size(mode);
         let buffer_size = physical.to_logical(1).to_buffer(1, Transform::Normal);
@@ -228,11 +211,11 @@ pub(crate) fn run(args: Args) -> Result<()> {
                 &mut renderer,
                 &elements,
             )
-            .map_err(|err| anyhow::anyhow!("initializing the DRM output: {err:?}"))?;
+            .map_err(|err| anyhow::anyhow!("initializing DRM output {}: {err:?}", spec.name))?;
         surfaces.push(SurfaceState {
             crtc: output.crtc,
             output_index: index,
-            connector: connector_name(&output.connector),
+            connector: spec.name,
             mode,
             available_modes: output.connector.modes().to_vec(),
             physical,
@@ -243,9 +226,87 @@ pub(crate) fn run(args: Args) -> Result<()> {
             frame_interval: Duration::from_secs_f64(1.0 / f64::from(mode.vrefresh().max(1))),
             last_render_at: None,
         });
+        outputs.push((output_state, spec.position, remembered.is_some()));
     }
-    if surfaces.is_empty() {
-        bail!("no DRM connector could be initialised");
+
+    Ok(InitializedDevice {
+        node,
+        notifier: drm_notifier,
+        renderer,
+        manager,
+        surfaces,
+        outputs,
+    })
+}
+
+pub(crate) fn run(args: Args) -> Result<()> {
+    if args.list_devices {
+        return list_devices();
+    }
+
+    let requested_mode = args
+        .drm_mode
+        .as_deref()
+        .map(parse_mode_request)
+        .transpose()?;
+    let (mut session, session_notifier) = LibSeatSession::new()
+        .map_err(|err| anyhow::anyhow!("initializing a libseat session: {err:?}"))?;
+    let seat = session.seat();
+    let candidates = match &args.drm_device {
+        Some(path) => vec![path.clone()],
+        None => gpu_candidates(&seat)?,
+    };
+    let settings = Settings::load();
+    let (device_path, device) = try_drm_devices(candidates, |path| {
+        open_drm_device(
+            &mut session,
+            path,
+            requested_mode,
+            args.output_scale,
+            &settings,
+        )
+    })?;
+    let InitializedDevice {
+        node,
+        notifier,
+        renderer,
+        manager,
+        surfaces,
+        outputs,
+    } = device;
+    info!(?node, path = %device_path.display(), "selected DRM device");
+    for surface in &surfaces {
+        info!(
+            output = %surface.connector,
+            crtc = ?surface.crtc,
+            size = ?surface.physical,
+            refresh_mhz = surface.mode.vrefresh() * 1000,
+            "selected DRM output"
+        );
+    }
+
+    let AuroraSession {
+        display,
+        mut state,
+        listener,
+        runtime_dir,
+        socket_path: _,
+        x11: mut session_x11,
+    } = setup_session_with_outputs(&args, outputs)?;
+    // The DRM loop drives the event loop itself, so it keeps the display in
+    // `App` and flushes it from the timer and the input path. Without that,
+    // outgoing events (keys, pointer, frame callbacks) wait for the next
+    // client request and the desktop feels seconds behind.
+    state.display = Some(display);
+    state.enable_dmabuf(&renderer);
+    if args.spawn_demo {
+        spawn_demo_clients(&args.socket, &runtime_dir, args.demo_clients);
+    }
+    if args.spawn_firstrun {
+        crate::spawn_firstrun(&args.socket, &runtime_dir);
+    }
+    if args.spawn_installer {
+        crate::spawn_installer(&args.socket, &runtime_dir);
     }
 
     let mut event_loop: EventLoop<'static, App> = EventLoop::try_new()?;
@@ -270,7 +331,7 @@ pub(crate) fn run(args: Args) -> Result<()> {
     state.drm = Rc::new(RefCell::new(Some(runtime)));
 
     // Device notifier (vblank/error) for the primary node.
-    let notifier_token = insert_drm_notifier(&loop_handle, drm_notifier, node)?;
+    let notifier_token = insert_drm_notifier(&loop_handle, notifier, node)?;
     // Register the manager/scanner/presenter/surface state under the node.
     {
         let handle = state.drm.clone();
@@ -653,17 +714,34 @@ fn subpixel(subpixel: connector::SubPixel) -> smithay::output::Subpixel {
     }
 }
 
-fn primary_gpu_path(seat: &str) -> Result<PathBuf> {
-    if let Some(path) = smithay::backend::udev::primary_gpu(seat)
-        .map_err(|err| anyhow::anyhow!("querying the primary GPU: {err}"))?
-    {
-        return Ok(path);
+fn gpu_candidates(seat: &str) -> Result<Vec<PathBuf>> {
+    let primary = smithay::backend::udev::primary_gpu(seat).context("querying the primary GPU")?;
+    let mut candidates = smithay::backend::udev::all_gpus(seat).context("enumerating GPUs")?;
+    if let Some(primary) = primary {
+        candidates.retain(|path| path != &primary);
+        candidates.insert(0, primary);
     }
-    smithay::backend::udev::all_gpus(seat)
-        .map_err(|err| anyhow::anyhow!("enumerating GPUs: {err}"))?
-        .into_iter()
-        .next()
-        .context("no DRM device found for this seat")
+    Ok(candidates)
+}
+
+fn try_drm_devices<T>(
+    candidates: Vec<PathBuf>,
+    mut initialize: impl FnMut(&Path) -> Result<T>,
+) -> Result<(PathBuf, T)> {
+    if candidates.is_empty() {
+        bail!("no DRM device found for this seat");
+    }
+    let mut failures = Vec::new();
+    for path in candidates {
+        match initialize(&path) {
+            Ok(device) => return Ok((path, device)),
+            Err(err) => {
+                warn!(path = %path.display(), error = %format_args!("{err:#}"), "DRM device initialization failed");
+                failures.push(format!("{}: {err:#}", path.display()));
+            }
+        }
+    }
+    bail!("no usable DRM device found: {}", failures.join("; "))
 }
 
 pub(crate) fn list_devices() -> Result<()> {
@@ -1607,6 +1685,50 @@ mod tests {
     use super::*;
     use smithay::output::Subpixel;
     use smithay::reexports::drm::control::{connector::SubPixel, from_u32};
+
+    #[test]
+    fn drm_selection_tries_the_next_card_until_an_output_initializes() {
+        let candidates = [
+            "/dev/dri/card2",
+            "/dev/dri/card0",
+            "/dev/dri/card1",
+            "/dev/dri/card3",
+        ];
+        let mut attempted = Vec::new();
+        let (path, device) = try_drm_devices(candidates.map(PathBuf::from).into(), |path| {
+            attempted.push(path.to_path_buf());
+            match attempted.len() {
+                1 => bail!("no connected DRM connector"),
+                2 => bail!("initializing DRM output HDMI-A-1 failed"),
+                _ => Ok("ready"),
+            }
+        })
+        .unwrap();
+        assert_eq!(
+            attempted,
+            candidates[..3]
+                .iter()
+                .map(PathBuf::from)
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(path, Path::new(candidates[2]));
+        assert_eq!(device, "ready");
+    }
+
+    #[test]
+    fn drm_selection_keeps_failure_details_for_every_card() {
+        let candidates = ["/dev/dri/card0", "/dev/dri/card1"].map(PathBuf::from);
+        let err = try_drm_devices::<()>(candidates.into(), |path| {
+            if path.ends_with("card0") {
+                bail!("no connected DRM connector");
+            }
+            bail!("creating EGL context failed");
+        })
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("/dev/dri/card0: no connected DRM connector"));
+        assert!(err.contains("/dev/dri/card1: creating EGL context failed"));
+    }
 
     #[test]
     fn crtc_assignment_respects_encoder_routes() {

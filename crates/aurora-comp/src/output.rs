@@ -30,8 +30,8 @@ use smithay::utils::{Logical, Point, Rectangle, Size, Transform};
 pub(crate) struct OutputState {
     pub output: Output,
     /// The `wl_output` global. Removing the output removes this, which is how
-    /// an unplugged monitor disappears for clients without restarting. `None`
-    /// only in layout-only test fixtures.
+    /// an unplugged monitor disappears for clients without restarting. This
+    /// is `None` until the output is published, and in layout-only tests.
     pub global: Option<GlobalId>,
     /// Connector name, kept for logs and the future display-settings UI.
     #[allow(dead_code)]
