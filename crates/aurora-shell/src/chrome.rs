@@ -1414,30 +1414,29 @@ pub struct AiProgressLayout {
 
 /// Lay out the progress card at `top` inside `pane`.
 ///
-/// Vertical anchors come from the delivered PNG, measured from the card's top
-/// edge: heading glyphs at 17, count glyphs at 33, bar at 50, the two file
-/// lines at 63 and 77, and the buttons at 94 (26 px tall, 14 px above the
-/// card's bottom edge).
-pub fn ai_progress_layout(pane: Region, top: i32) -> AiProgressLayout {
+/// Scale the anchors in `prototype.html .ai-progress` while the pane and the
+/// 8 px gap between the two buttons keep their widths.
+pub fn ai_progress_layout(pane: Region, top: i32, scale: f32) -> AiProgressLayout {
     let x = pane.x as i32;
     let width = pane.width as i32;
+    let px = |value| drawer_px(value, scale);
     let button_width = (width - 8) / 2;
     AiProgressLayout {
-        card: Region::new(x, top, width, AI_PROGRESS_H),
-        orb: Region::new(x, top + 16, 22, 22),
-        heading: Region::new(x + 29, top + 14, width - 29, 12),
-        count: Region::new(x + 29, top + 30, width - 29, 11),
-        bar: Region::new(x, top + 50, width, 3),
-        completed_icon: Region::new(x, top + 62, 12, 12),
-        completed: Region::new(x + 13, top + 60, width - 13, 14),
-        current_icon: Region::new(x, top + 76, 12, 12),
-        current: Region::new(x + 13, top + 74, width - 13, 14),
-        cancel: Region::new(x, top + 94, button_width, AI_PROGRESS_BUTTON_H),
+        card: Region::new(x, top, width, px(AI_PROGRESS_H)),
+        orb: Region::new(x, top + px(16), px(22), px(22)),
+        heading: Region::new(x + px(29), top + px(14), width - px(29), px(12)),
+        count: Region::new(x + px(29), top + px(30), width - px(29), px(11)),
+        bar: Region::new(x, top + px(50), width, px(3)),
+        completed_icon: Region::new(x, top + px(62), px(12), px(12)),
+        completed: Region::new(x + px(13), top + px(60), width - px(13), px(14)),
+        current_icon: Region::new(x, top + px(76), px(12), px(12)),
+        current: Region::new(x + px(13), top + px(74), width - px(13), px(14)),
+        cancel: Region::new(x, top + px(94), button_width, px(AI_PROGRESS_BUTTON_H)),
         background: Region::new(
             x + button_width + 8,
-            top + 94,
+            top + px(94),
             width - button_width - 8,
-            AI_PROGRESS_BUTTON_H,
+            px(AI_PROGRESS_BUTTON_H),
         ),
     }
 }
@@ -2088,7 +2087,7 @@ mod drawer_tests {
     #[test]
     fn the_progress_card_is_the_pane_width_and_134_tall() {
         let layout = drawer_layout(DRAWER_W, 900, 1.0);
-        let progress = ai_progress_layout(layout.pane, 260);
+        let progress = ai_progress_layout(layout.pane, 260, 1.0);
         // The delivered `ai-progress-dark.png` is 402x134: 370 px of card plus
         // the drawer's 16 px padding on each side.
         assert_eq!(progress.card.width as i32, 370);
@@ -2106,7 +2105,7 @@ mod drawer_tests {
     #[test]
     fn the_progress_buttons_are_equal_and_inside_the_card() {
         let layout = drawer_layout(DRAWER_W, 900, 1.0);
-        let progress = ai_progress_layout(layout.pane, 260);
+        let progress = ai_progress_layout(layout.pane, 260, 1.0);
         assert_eq!(progress.cancel.width as i32, 181);
         assert_eq!(progress.background.width as i32, 181);
         assert_eq!(progress.cancel.width, progress.background.width);
@@ -2131,7 +2130,7 @@ mod drawer_tests {
     #[test]
     fn the_progress_lines_sit_between_the_bar_and_the_buttons() {
         let layout = drawer_layout(DRAWER_W, 900, 1.0);
-        let progress = ai_progress_layout(layout.pane, 260);
+        let progress = ai_progress_layout(layout.pane, 260, 1.0);
         assert_eq!(progress.completed_icon.y, 322.0);
         assert_eq!(progress.current_icon.y, 336.0);
         // A 14 px line pitch, and the current line clears the completed one.

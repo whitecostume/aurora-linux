@@ -1836,6 +1836,7 @@ struct AiModal {
     regions: Vec<(Region, AiModalAction)>,
     /// The card rectangle; a click on the scrim outside it cancels.
     card: Region,
+    focus: AiModalAction,
     configured: bool,
 }
 
@@ -1917,6 +1918,22 @@ fn ai_context_prompts() -> [&'static str; 3] {
         i18n::t(TextKey::AiSuggestionDuplicates),
         i18n::t(TextKey::AiSuggestionOrganize),
     ]
+}
+
+#[derive(Clone, Copy)]
+enum AiChipStyle {
+    Suggestion,
+    Context,
+}
+
+impl AiChipStyle {
+    // `.ai-chips button` and `.ctx-card .ai-chips button`.
+    fn metrics(self) -> (i32, i32, f32, f32) {
+        match self {
+            Self::Suggestion => (22, 7, 8.5, 6.0),
+            Self::Context => (20, 6, 8.0, 5.0),
+        }
+    }
 }
 
 /// Which footer promise the permission modal makes.
@@ -7885,6 +7902,12 @@ impl PointerHandler for Shell {
                         .find_map(|(region, action)| region.contains(x, y).then_some(*action))
                 });
                 let had_focus = drawer.focus.take().is_some();
+                if matches!(
+                    action,
+                    Some(DrawerAction::AiFocus | DrawerAction::AiSend | DrawerAction::AiPrompt(_))
+                ) {
+                    drawer.focus = action;
+                }
                 if let Some(DrawerAction::Slider(kind)) = action {
                     if let Some(tracks) = content.and_then(|content| content.tracks) {
                         let track = tracks[usize::from(kind == SliderKind::Volume)];
@@ -9602,7 +9625,7 @@ impl Shell {
             if drawer.tab != tab || drawer.closing {
                 drawer.scrollable = DrawerScroll::default();
                 drawer.pointer = None;
-                drawer.focus = None;
+                drawer.focus = (tab == chrome::DrawerTab::Ai).then_some(DrawerAction::AiFocus);
             }
             drawer.tab = tab;
             drawer.closing = false;
@@ -9613,6 +9636,10 @@ impl Shell {
             if let Some(veil) = self.veil.as_mut() {
                 veil.closing = false;
                 veil.appear.set_target(1.0);
+            }
+            if tab == chrome::DrawerTab::Ai {
+                self.ai.history_requested = false;
+                self.request_ai_history();
             }
             return self.draw_drawer();
         }
@@ -9698,7 +9725,7 @@ impl Shell {
             tab,
             chrome_regions: Vec::new(),
             pane_regions: Vec::new(),
-            focus: None,
+            focus: (tab == chrome::DrawerTab::Ai).then_some(DrawerAction::AiFocus),
             scrollable: DrawerScroll::default(),
             pointer: None,
             acrylic,
@@ -10489,11 +10516,7 @@ impl Shell {
         let mut canvas = Canvas::new_transparent(width, height);
         let quick = tab == chrome::DrawerTab::Quick;
         let notifications = tab == chrome::DrawerTab::Notifications;
-        let scale = if quick || notifications {
-            self.settings.text_size.factor()
-        } else {
-            1.0
-        };
+        let scale = self.settings.text_size.factor();
         let focus = drawer.focus;
         let mut body_scroll = drawer.scrollable.scroll;
         let pointer = drawer.pointer;
@@ -10683,10 +10706,88 @@ impl Shell {
 
         // The active pane.
         let pane = shift(layout.pane);
-        let mut body_content = None;
-        match tab {
+        let body_content = match tab {
             chrome::DrawerTab::Ai => {
-                self.paint_drawer_ai(&mut canvas, pane, &palette, &mut pane_regions)
+                // The bordered prototype takes one pixel from the left padding.
+                let inset = i32::from(scale > 1.0);
+                let pane = Region::new(
+                    pane.x as i32 + inset,
+                    pane.y as i32,
+                    pane.width as i32 - inset,
+                    pane.height as i32,
+                );
+                // `.ai-scroll` ends above the pinned `.ai-footer`.
+                let footer_height = chrome::drawer_px(30, scale);
+                let viewport_height =
+                    (pane.height as i32 - footer_height - chrome::drawer_px(10, scale)).max(0);
+                let viewport =
+                    Region::from_floats(pane.x, pane.y, pane.width, f64::from(viewport_height));
+                let content_pane =
+                    Region::from_floats(pane.x, pane.y - f64::from(body_scroll), pane.width, 0.0);
+                let footer = Region::new(
+                    pane.x as i32,
+                    (pane.y + pane.height) as i32 - footer_height,
+                    pane.width as i32,
+                    footer_height,
+                );
+                let mut clipped = Canvas::new_transparent(width, height);
+                let mut controls = Vec::new();
+                let bottom = self.paint_drawer_ai(
+                    &mut clipped,
+                    content_pane,
+                    &palette,
+                    &mut controls,
+                    scale,
+                );
+                let max_scroll = (bottom - content_pane.y as i32 - viewport_height).max(0);
+                let focused = controls.iter().find(|(_, action)| Some(*action) == focus);
+                let mut scroll = body_scroll.min(max_scroll);
+                let mut revised_focus = focus;
+                if let Some((region, action)) = focused {
+                    let reveal = if *action == DrawerAction::AiUndo {
+                        Region::from_floats(
+                            region.x,
+                            region.y - f64::from(chrome::drawer_px(4, scale)),
+                            region.width,
+                            f64::from(chrome::drawer_px(chrome::DRAWER_HISTORY_H, scale)),
+                        )
+                    } else {
+                        *region
+                    };
+                    scroll = drawer_reveal(reveal, viewport, body_scroll, max_scroll);
+                } else if focus.is_some_and(|action| {
+                    !matches!(
+                        action,
+                        DrawerAction::Close | DrawerAction::Tab(_) | DrawerAction::AiShowHistory
+                    )
+                }) {
+                    // A completed run or an expired undo can remove the focused control.
+                    revised_focus = Some(DrawerAction::AiFocus);
+                    scroll = 0;
+                }
+                if scroll != body_scroll || focus != revised_focus {
+                    let drawer = self.drawer.as_mut().expect("drawer is open");
+                    drawer.focus = revised_focus;
+                    drawer.scrollable.scroll = scroll;
+                    return self.draw_drawer();
+                }
+                if let Some((region, action)) = focused {
+                    self.drawer_focus_ring(&mut clipped, *region, *action, &palette);
+                    dump_region("ai.focus", *region);
+                    if aurora_text::LayoutDump::from_env().enabled() {
+                        eprintln!("ai focus {action:?} scroll={body_scroll}");
+                    }
+                }
+                blend_drawer_body(&mut canvas, clipped, width, height, viewport);
+                self.paint_ai_footer(&mut canvas, footer, &palette, &mut pane_regions, scale);
+                dump_region("ai.viewport", viewport);
+                dump_region("ai.footer", footer);
+                DrawerScrollContent {
+                    viewport,
+                    max_scroll,
+                    tracks: None,
+                    controls,
+                }
             }
             chrome::DrawerTab::Notifications => {
                 let now = std::time::SystemTime::now()
@@ -10773,7 +10874,7 @@ impl Shell {
                 );
                 dump_region("notifications.viewport", viewport);
                 dump_region("notifications.footer", layout.footer);
-                body_content = Some(content);
+                content
             }
             chrome::DrawerTab::Quick => {
                 let layout = chrome::quick_layout(
@@ -10822,14 +10923,14 @@ impl Shell {
                 );
                 dump_region("quick.viewport", viewport);
                 dump_region("quick.footer", layout.footer);
-                body_content = Some(DrawerScrollContent {
+                DrawerScrollContent {
                     viewport,
                     max_scroll: layout.max_scroll,
                     tracks: Some(layout.tracks),
                     controls: body,
-                });
+                }
             }
-        }
+        };
         if let Some((region, action)) = chrome_regions
             .iter()
             .chain(&pane_regions)
@@ -10844,7 +10945,8 @@ impl Shell {
                     eprintln!("notifications focus {action:?} scroll={body_scroll}");
                     dump_region("notifications.focus", *region);
                 } else {
-                    eprintln!("drawer focus {action:?}");
+                    eprintln!("ai focus {action:?} scroll={body_scroll}");
+                    dump_region("ai.focus", *region);
                 }
             }
         }
@@ -10870,7 +10972,7 @@ impl Shell {
         }
         drawer.chrome_regions = chrome_regions;
         drawer.pane_regions = pane_regions;
-        drawer.scrollable.data = body_content;
+        drawer.scrollable.data = Some(body_content);
         drawer.scrollable.scroll = body_scroll;
         Shell::submit_pixels(
             &drawer.surface,
@@ -10909,9 +11011,14 @@ impl Shell {
             DrawerAction::OpenSettings | DrawerAction::Lock => 8.0,
             DrawerAction::Notice(_) => 8.0,
             DrawerAction::DismissNotice(_) | DrawerAction::ClearAll => 5.0,
+            DrawerAction::AiFocus => 10.0,
+            DrawerAction::AiSend => 7.0,
+            DrawerAction::AiShowHistory => 9.0,
             _ => 6.0,
         };
-        let focus = if self.settings.high_contrast {
+        let focus = if action == DrawerAction::AiSend {
+            TextColor::rgba(255, 255, 255, 255)
+        } else if self.settings.high_contrast {
             palette.text
         } else {
             TextColor::rgba(r, g, b, a)
@@ -10938,26 +11045,38 @@ impl Shell {
         }
     }
 
-    /// The AI pane: the gradient-bordered prompt card, a short history and the
-    /// context block.
-    ///
-    /// The AI itself is not implemented; the design's card is what makes the
-    /// pane legible, and the button says explicitly that this is an input that
-    /// will be answered later rather than pretending to work.
-    /// The design's AI pane: the graded prompt card, execution progress, the
-    /// real service history and the current window as context.
+    /// Paint the scrollable AI content and return its bottom in drawer coordinates.
     fn paint_drawer_ai(
         &mut self,
         canvas: &mut Canvas,
         pane: Region,
         palette: &ShellPalette,
         regions: &mut Vec<(Region, DrawerAction)>,
-    ) {
+        scale: f32,
+    ) -> i32 {
         let (x, y, width) = (pane.x as i32, pane.y as i32, pane.width as i32);
         let accent = palette.accent;
+        let px = |value| chrome::drawer_px(value, scale);
+        let style = |size, line| TextStyle::new(size * scale, line * scale, "Inter");
+        let focused = self
+            .drawer
+            .as_ref()
+            .is_some_and(|drawer| drawer.focus == Some(DrawerAction::AiFocus));
 
-        // Gradient-bordered prompt card, 151 px tall.
-        let card = Region::new(x, y, width, 151);
+        // `.ai-card`, `.ai-title`, `.ai-input` and `.ai-chips` flow inside 11 px padding.
+        let pad = px(11);
+        let title_y = y + pad;
+        let input = Region::new(x + pad, title_y + px(28) + px(9), width - 2 * pad, px(44));
+        let chips_y = input.y as i32 + px(44) + px(8);
+        let (chips, chips_bottom) = self.ai_chip_regions(
+            Region::new(x + pad, chips_y, width - 2 * pad, 0),
+            ai_suggestions(),
+            AiChipStyle::Suggestion,
+            scale,
+        );
+        let note_y = chips_bottom + px(8);
+        let card = Region::new(x, y, width, note_y + px(10) + pad - y);
+        dump_region("ai.card", card);
         canvas.fill_rounded_rect_with(
             card.x as f32,
             card.y as f32,
@@ -10967,7 +11086,11 @@ impl Shell {
             |px, _| {
                 let t = ((px - card.x as f32) / card.width as f32).clamp(0.0, 1.0);
                 let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * t).round() as u8;
-                TextColor::rgba(mix(0x40, 0x22), mix(0x6E, 0xC5), mix(0xFF, 0x8A), 150)
+                if self.settings.high_contrast {
+                    palette.hairline
+                } else {
+                    TextColor::rgba(mix(0x40, 0x22), mix(0x6E, 0xC5), mix(0xFF, 0x8A), 150)
+                }
             },
         );
         canvas.fill_rounded_rect(
@@ -10980,7 +11103,7 @@ impl Shell {
         );
 
         // Title row: 28 px orb, "你好，aurora", "需要我做什么？".
-        let orb = Region::new(x + 11, y + 11, 28, 28);
+        let orb = Region::new(x + pad, title_y, px(28), px(28));
         canvas.fill_rounded_rect_with(
             orb.x as f32,
             orb.y as f32,
@@ -10988,7 +11111,8 @@ impl Shell {
             orb.height as f32,
             9.0,
             |px, py| {
-                let t = ((px - orb.x as f32 + py - orb.y as f32) / 56.0).clamp(0.0, 1.0);
+                let t = ((px - orb.x as f32 + py - orb.y as f32) / (2.0 * orb.width as f32))
+                    .clamp(0.0, 1.0);
                 let (a, b, u) = if t < 0.55 {
                     ((0x40u8, 0x6Eu8, 0xFFu8), (0x8Bu8, 0x5Cu8, 0xF6u8), t / 0.55)
                 } else {
@@ -11005,26 +11129,27 @@ impl Shell {
         self.paint_system_icon(
             canvas,
             "aurora",
-            Region::new(orb.x as i32 + 7, orb.y as i32 + 7, 14, 14),
+            Region::new(orb.x as i32 + px(7), title_y + px(7), px(14), px(14)),
             TextColor::rgba(255, 255, 255, 255),
         );
         let title = self.text.rasterize_styled(
             i18n::t(TextKey::AiGreeting),
-            TextStyle::new(10.5, 14.0, "Inter").weight(WEIGHT_TITLE),
+            style(10.5, 14.0).weight(WEIGHT_TITLE),
             palette.text.as_rgba(),
-            200.0,
+            (width - pad - px(36) - pad) as f32,
         );
-        canvas.blend_bitmap(&title, x + 47, y + 11);
+        let title_x = x + pad + px(28) + px(8);
+        canvas.blend_bitmap(&title, title_x, title_y);
         let subtitle = self.text.rasterize_styled(
             i18n::t(TextKey::AiQuestion),
-            TextStyle::new(8.5, 11.0, "Inter"),
+            style(8.5, 11.0),
             palette.tertiary.as_rgba(),
-            200.0,
+            (x + width - pad - title_x) as f32,
         );
-        canvas.blend_bitmap(&subtitle, x + 47, y + 26);
+        canvas.blend_bitmap(&subtitle, title_x, title_y + px(15));
 
         // 44 px input with the gradient send button.
-        let input = Region::new(x + 11, y + 48, width - 22, 44);
+        dump_region("ai.input", input);
         canvas.fill_rounded_rect(
             input.x as f32,
             input.y as f32,
@@ -11041,25 +11166,28 @@ impl Shell {
             10.0,
             palette.hairline,
         );
+        let text_x = input.x as i32 + px(10);
+        let send_size = px(26);
+        let send_x = (input.x + input.width) as i32 - px(8) - send_size;
         let text_rect = InputRect::new(
-            input.x as i32 + 10,
-            input.y as i32 + 15,
-            input.width as i32 - 60,
-            14,
+            text_x,
+            input.y as i32 + (px(44) - px(14)) / 2,
+            send_x - px(7) - text_x,
+            px(14),
         );
         let input_style = InputStyle {
-            font_size: 9.5,
-            line_height: 14.0,
+            font_size: 9.5 * scale,
+            line_height: 14.0 * scale,
             family: "Inter",
             text: palette.text,
             placeholder: palette.tertiary,
             background: TextColor::rgba(0, 0, 0, 0),
             border: TextColor::rgba(0, 0, 0, 0),
-            accent: TextColor::rgba(0, 0, 0, 0),
+            accent,
             radius: 0.0,
             padding: 0.0,
         };
-        draw_text_input(
+        let caret_x = draw_text_input(
             canvas,
             &mut self.text,
             &mut self.ai.input,
@@ -11068,11 +11196,20 @@ impl Shell {
             false,
             i18n::t(TextKey::AiPlaceholder),
         );
+        if focused {
+            canvas.fill_rect(
+                caret_x.min(text_rect.x + text_rect.width - 2),
+                text_rect.y + px(2),
+                2,
+                px(10),
+                palette.text,
+            );
+        }
         let send = Region::new(
-            input.x as i32 + input.width as i32 - 34,
-            input.y as i32 + 9,
-            26,
-            26,
+            send_x,
+            input.y as i32 + (px(44) - send_size) / 2,
+            send_size,
+            send_size,
         );
         canvas.fill_rounded_rect_with(
             send.x as f32,
@@ -11086,64 +11223,58 @@ impl Shell {
                 TextColor::rgba(mix(0x40, 0x8B), mix(0x6E, 0x5C), mix(0xFF, 0xF6), 255)
             },
         );
-        let arrow = self
-            .text
-            .rasterize("→", 12.0, 14.0, "Inter", [255, 255, 255, 255], 20.0);
-        canvas.blend_bitmap(&arrow, send.x as i32 + 7, send.y as i32 + 6);
+        let arrow_size = px(12);
+        self.paint_system_icon(
+            canvas,
+            "arrow-right",
+            Region::new(
+                send_x + (send_size - arrow_size) / 2,
+                send.y as i32 + (send_size - arrow_size) / 2,
+                arrow_size,
+                arrow_size,
+            ),
+            TextColor::rgba(255, 255, 255, 255),
+        );
         regions.push((input, DrawerAction::AiFocus));
         regions.push((send, DrawerAction::AiSend));
 
-        // Three 22 px suggestion chips.
-        let chip_style = TextStyle::new(8.5, 11.0, "Inter");
-        let mut chip_x = x + 11;
-        let suggestions = ai_suggestions();
-        for (index, text) in suggestions.iter().enumerate() {
-            let text_width = self.text.measure_styled(text, chip_style).ceil() as i32;
-            let chip = Region::new(chip_x, y + 100, text_width + 14, 22);
-            canvas.fill_rounded_rect(
-                chip.x as f32,
-                chip.y as f32,
-                chip.width as f32,
-                chip.height as f32,
-                6.0,
-                palette.card,
-            );
-            canvas.stroke_rounded_rect(
-                chip.x as f32,
-                chip.y as f32,
-                chip.width as f32,
-                chip.height as f32,
-                6.0,
-                palette.hairline,
-            );
-            let bitmap =
-                self.text
-                    .rasterize_styled(text, chip_style, palette.secondary.as_rgba(), 220.0);
-            canvas.blend_bitmap(&bitmap, chip_x + 7, y + 105);
-            regions.push((chip, DrawerAction::AiPrompt(index)));
-            chip_x += chip.width as i32 + 4;
-        }
+        self.paint_ai_chips(canvas, &chips, palette, AiChipStyle::Suggestion, scale);
+        regions.extend(
+            chips
+                .iter()
+                .enumerate()
+                .map(|(index, (region, _))| (*region, DrawerAction::AiPrompt(index))),
+        );
 
         self.paint_system_icon(
             canvas,
             "shield",
-            Region::new(x + 11, y + 130, 10, 10),
+            Region::new(x + pad, note_y, px(10), px(10)),
             accent,
         );
         let note = self.text.rasterize_styled(
             i18n::t(TextKey::AiPreviewNote),
-            TextStyle::new(8.0, 10.0, "Inter"),
+            style(8.0, 10.0),
             palette.tertiary.as_rgba(),
-            width as f32 - 34.0,
+            (width - 2 * pad - px(13)) as f32,
         );
-        canvas.blend_bitmap(&note, x + 24, y + 128);
+        canvas.blend_bitmap(&note, x + pad + px(13), note_y);
 
-        let mut next_y = y + 161;
+        let mut next_y = (card.y + card.height) as i32 + px(10);
 
         // Progress card. An error replaces the bar with its reason rather than
         // pretending the plan succeeded.
-        if let Some(error) = self.ai.error.clone() {
-            let error_card = Region::new(x, next_y, width, 58);
+        if let Some(error) = self.ai.error.as_deref() {
+            let (detail, lines) = self.text.rasterize_wrapped_styled(
+                error,
+                style(8.5, 11.0),
+                palette.tertiary.as_rgba(),
+                (width - 2 * px(10)) as f32,
+                4,
+            );
+            let error_height = (px(26) + px(11) * lines as i32 + px(9)).max(px(58));
+            let error_card = Region::new(x, next_y, width, error_height);
+            dump_region("ai.error", error_card);
             canvas.fill_rounded_rect(
                 error_card.x as f32,
                 error_card.y as f32,
@@ -11152,21 +11283,23 @@ impl Shell {
                 10.0,
                 palette.card,
             );
+            canvas.stroke_rounded_rect(
+                error_card.x as f32,
+                error_card.y as f32,
+                error_card.width as f32,
+                error_card.height as f32,
+                10.0,
+                palette.hairline,
+            );
             let heading = self.text.rasterize_styled(
                 i18n::t(TextKey::AiErrorHeading),
-                TextStyle::new(9.5, 12.0, "Inter").weight(WEIGHT_LABEL),
+                style(9.5, 12.0).weight(WEIGHT_LABEL),
                 palette.danger.as_rgba(),
-                100.0,
+                (width - 2 * px(10)) as f32,
             );
-            canvas.blend_bitmap(&heading, x + 10, next_y + 9);
-            let detail = self.text.rasterize_styled(
-                &error,
-                TextStyle::new(8.5, 11.0, "Inter"),
-                palette.tertiary.as_rgba(),
-                width as f32 - 20.0,
-            );
-            canvas.blend_bitmap(&detail, x + 10, next_y + 26);
-            next_y += 68;
+            canvas.blend_bitmap(&heading, x + px(10), next_y + px(9));
+            canvas.blend_bitmap(&detail, x + px(10), next_y + px(26));
+            next_y += error_height + px(10);
         } else if let Some((summary, count_line, completed, current, ratio)) = self
             .ai
             .run
@@ -11201,7 +11334,8 @@ impl Shell {
                 )
             })
         {
-            let layout = chrome::ai_progress_layout(pane, next_y);
+            let layout = chrome::ai_progress_layout(pane, next_y, scale);
+            dump_region("ai.progress", layout.card);
             canvas.fill_rounded_rect(
                 layout.card.x as f32,
                 layout.card.y as f32,
@@ -11228,7 +11362,8 @@ impl Shell {
                 layout.orb.height as f32,
                 6.0,
                 |px, py| {
-                    let t = ((px - layout.orb.x as f32 + py - layout.orb.y as f32) / 44.0)
+                    let t = ((px - layout.orb.x as f32 + py - layout.orb.y as f32)
+                        / (2.0 * layout.orb.width as f32))
                         .clamp(0.0, 1.0);
                     let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * t).round() as u8;
                     TextColor::rgba(mix(0x7C, 0x46), mix(0x5E, 0x67), mix(0xF7, 0xF0), 0xFF)
@@ -11236,14 +11371,14 @@ impl Shell {
             );
             let heading = self.text.rasterize_styled(
                 &i18n::one(TextKey::AiRunning, summary),
-                TextStyle::new(9.5, 12.0, "Inter").weight(WEIGHT_LABEL),
+                style(9.5, 12.0).weight(WEIGHT_LABEL),
                 palette.text.as_rgba(),
                 layout.heading.width as f32,
             );
             canvas.blend_bitmap(&heading, layout.heading.x as i32, layout.heading.y as i32);
             let count = self.text.rasterize_styled(
                 &count_line,
-                TextStyle::new(8.5, 11.0, "Inter"),
+                style(8.5, 11.0),
                 palette.tertiary.as_rgba(),
                 layout.count.width as f32,
             );
@@ -11271,7 +11406,7 @@ impl Shell {
                 self.paint_system_icon(canvas, "check", layout.completed_icon, accent);
                 let line = self.text.rasterize_styled(
                     &completed,
-                    TextStyle::new(8.5, 14.0, "Inter"),
+                    style(8.5, 14.0),
                     palette.secondary.as_rgba(),
                     layout.completed.width as f32,
                 );
@@ -11282,8 +11417,8 @@ impl Shell {
             if let Some(current) = current {
                 for dot in 0..3 {
                     canvas.fill_rounded_rect(
-                        layout.current_icon.x as f32 + dot as f32 * 4.0,
-                        layout.current_icon.y as f32 + 8.0,
+                        layout.current_icon.x as f32 + dot as f32 * 4.0 * scale,
+                        layout.current_icon.y as f32 + 8.0 * scale,
                         2.0,
                         2.0,
                         1.0,
@@ -11292,13 +11427,13 @@ impl Shell {
                 }
                 let line = self.text.rasterize_styled(
                     &current,
-                    TextStyle::new(8.5, 14.0, "Inter"),
+                    style(8.5, 14.0),
                     palette.secondary.as_rgba(),
                     layout.current.width as f32,
                 );
                 canvas.blend_bitmap(&line, layout.current.x as i32, layout.current.y as i32);
             }
-            let button_style = TextStyle::new(8.5, 11.0, "Inter").weight(WEIGHT_LABEL);
+            let button_style = style(8.5, 11.0).weight(WEIGHT_LABEL);
             for (button, label, action) in [
                 (
                     layout.cancel,
@@ -11327,7 +11462,8 @@ impl Shell {
                     8.0,
                     palette.hairline,
                 );
-                let label_width = self.text.measure_styled(label, button_style).ceil() as i32;
+                let label_width = (self.text.measure_styled(label, button_style).ceil() as i32)
+                    .min(button.width as i32);
                 let bitmap = self.text.rasterize_styled(
                     label,
                     button_style,
@@ -11337,18 +11473,18 @@ impl Shell {
                 canvas.blend_bitmap(
                     &bitmap,
                     button.x as i32 + (button.width as i32 - label_width) / 2,
-                    button.y as i32 + 7,
+                    button.y as i32 + (button.height as i32 - px(11)) / 2,
                 );
                 regions.push((button, action));
             }
-            next_y += chrome::AI_PROGRESS_H + chrome::AI_PROGRESS_GAP;
+            next_y += px(chrome::AI_PROGRESS_H) + px(chrome::AI_PROGRESS_GAP);
         }
 
         // History: the service's real completed plans, newest first.
-        let section_y = next_y + 15;
+        let section_y = next_y + px(15);
         let heading = self.text.rasterize_styled(
             i18n::t(TextKey::AiRecent),
-            TextStyle::new(10.0, 13.0, "Inter").weight(WEIGHT_TITLE),
+            style(10.0, 13.0).weight(WEIGHT_TITLE),
             palette.text.as_rgba(),
             200.0,
         );
@@ -11358,106 +11494,115 @@ impl Shell {
         } else {
             i18n::t(TextKey::Today)
         };
-        let count_style = TextStyle::new(8.5, 13.0, "Inter");
+        let count_style = style(8.5, 13.0);
         let count_width = self.text.measure_styled(count_text, count_style).ceil() as i32;
-        let count =
-            self.text
-                .rasterize_styled(count_text, count_style, palette.tertiary.as_rgba(), 40.0);
+        let count = self.text.rasterize_styled(
+            count_text,
+            count_style,
+            palette.tertiary.as_rgba(),
+            count_width as f32 + 2.0,
+        );
         canvas.blend_bitmap(&count, x + width - count_width - 2, section_y);
 
         let limit = if self.ai.show_all_history { 8 } else { 3 };
-        let rows_available = ((pane.y + pane.height) as i32 - 42 - (section_y + 20)).max(0) / 42;
-        let rows: Vec<AiHistoryEntry> = self
-            .ai
-            .history
-            .iter()
-            .take(limit.min(rows_available.max(1) as usize))
-            .cloned()
-            .collect();
-        let mut row_y = section_y + 20;
+        let rows: Vec<AiHistoryEntry> = self.ai.history.iter().take(limit).cloned().collect();
+        let mut row_y = section_y + px(13) + px(7);
         if rows.is_empty() {
             let empty = self.text.rasterize_styled(
                 i18n::t(TextKey::AiEmpty),
-                TextStyle::new(8.5, 12.0, "Inter"),
+                style(8.5, 12.0),
                 palette.tertiary.as_rgba(),
                 width as f32 - 4.0,
             );
-            canvas.blend_bitmap(&empty, x + 2, row_y + 4);
-            row_y += 26;
+            canvas.blend_bitmap(&empty, x + 2, row_y + px(4));
+            dump_region(
+                "ai.history.empty",
+                Region::new(x + 2, row_y, width - 4, px(26)),
+            );
+            row_y += px(26);
         }
         // Only the newest `Done` with a service undo offer gets the control,
-        // and only for five minutes. The delivered design has no completed
-        // state for this, so it replaces the row's time exactly as the drawer's
-        // small text buttons do.
+        // and only for five minutes. The trailing column fits either time or undo.
         let undo_plan_id = self.ai_undo_row().map(|entry| entry.plan_id.clone());
-        for entry in &rows {
-            let row = Region::new(x + 2, row_y, width - 4, chrome::DRAWER_HISTORY_H);
+        for (index, entry) in rows.iter().enumerate() {
+            let row_height = px(chrome::DRAWER_HISTORY_H);
+            let row = Region::new(x + 2, row_y, width - 4, row_height);
+            if aurora_text::LayoutDump::from_env().enabled() {
+                dump_region(&format!("ai.history.row.{index}"), row);
+            }
+            let undo = undo_plan_id.as_deref() == Some(entry.plan_id.as_str());
+            let meta = if undo {
+                i18n::t(TextKey::AiUndo).to_owned()
+            } else {
+                ai_age_label(entry.time)
+            };
+            let meta_style = if undo {
+                style(8.5, 10.0).weight(WEIGHT_LABEL)
+            } else {
+                style(7.5, 10.0)
+            };
+            let meta_width =
+                (self.text.measure_styled(&meta, meta_style).ceil() as i32 + 2).min(px(80));
+            let meta_x = (row.x + row.width) as i32 - meta_width - px(4);
+            let text_x = row.x as i32 + px(20);
+            let text_width = (meta_x - px(8) - text_x) as f32;
             self.paint_system_icon(
                 canvas,
                 "check",
-                Region::new(row.x as i32 + 4, row.y as i32 + 8, 12, 12),
+                Region::new(
+                    row.x as i32 + px(4),
+                    row_y + (row_height - px(12)) / 2,
+                    px(12),
+                    px(12),
+                ),
                 accent,
             );
             let title = self.text.rasterize_styled(
                 &entry.summary,
-                TextStyle::new(9.5, 12.0, "Inter").weight(WEIGHT_LABEL),
+                style(9.5, 12.0).weight(WEIGHT_LABEL),
                 palette.text.as_rgba(),
-                width as f32 - 80.0,
+                text_width,
             );
-            canvas.blend_bitmap(&title, row.x as i32 + 20, row.y as i32 + 7);
+            let text_y = row_y + (row_height - px(24)) / 2;
+            canvas.blend_bitmap(&title, text_x, text_y);
             let detail = self.text.rasterize_styled(
                 if entry.detail.is_empty() {
                     &entry.status
                 } else {
                     &entry.detail
                 },
-                TextStyle::new(8.0, 11.0, "Inter"),
+                style(8.0, 11.0),
                 palette.tertiary.as_rgba(),
-                width as f32 - 80.0,
+                text_width,
             );
-            canvas.blend_bitmap(&detail, row.x as i32 + 20, row.y as i32 + 21);
-            if undo_plan_id.as_deref() == Some(entry.plan_id.as_str()) {
-                let label = i18n::t(TextKey::AiUndo);
-                let style = TextStyle::new(8.5, 10.0, "Inter").weight(WEIGHT_LABEL);
-                let text_width = self.text.measure_styled(label, style).ceil() as i32;
+            canvas.blend_bitmap(&detail, text_x, text_y + px(13));
+            let meta_bitmap = self.text.rasterize_styled(
+                &meta,
+                meta_style,
+                if undo { accent } else { palette.tertiary }.as_rgba(),
+                meta_width as f32,
+            );
+            canvas.blend_bitmap(&meta_bitmap, meta_x, row_y + px(6));
+            if undo {
                 let button = Region::new(
-                    (row.x + row.width) as i32 - text_width - 8,
-                    row.y as i32 + 4,
-                    text_width + 8,
-                    18,
+                    meta_x - px(4),
+                    row_y + px(4),
+                    meta_width + 2 * px(4),
+                    px(18),
                 );
-                let bitmap = self.text.rasterize_styled(
-                    label,
-                    style,
-                    accent.as_rgba(),
-                    text_width as f32 + 2.0,
-                );
-                canvas.blend_bitmap(&bitmap, button.x as i32, button.y as i32 + 1);
                 regions.push((button, DrawerAction::AiUndo));
-            } else {
-                let time = ai_age_label(entry.time);
-                let time_style = TextStyle::new(7.5, 10.0, "Inter");
-                let time_width = self.text.measure_styled(&time, time_style).ceil() as i32;
-                let time_bitmap =
-                    self.text
-                        .rasterize_styled(&time, time_style, palette.tertiary.as_rgba(), 60.0);
-                canvas.blend_bitmap(
-                    &time_bitmap,
-                    (row.x + row.width) as i32 - time_width - 4,
-                    row.y as i32 + 6,
-                );
             }
-            row_y += chrome::DRAWER_HISTORY_H;
+            row_y += row_height;
         }
 
         // Context card: the focused window, which is the real local context
         // this shell has (the design's Files folder comes through the same
         // window title).
         if !self.ai.show_all_history {
-            let context_section = row_y + 15;
+            let context_section = row_y + px(15);
             let context_heading = self.text.rasterize_styled(
                 i18n::t(TextKey::AiContext),
-                TextStyle::new(10.0, 13.0, "Inter").weight(WEIGHT_TITLE),
+                style(10.0, 13.0).weight(WEIGHT_TITLE),
                 palette.text.as_rgba(),
                 200.0,
             );
@@ -11477,14 +11622,30 @@ impl Shell {
                         window.app_id.clone(),
                     )
                 });
-            let (ctx_title, ctx_sub, ctx_app) = focused.clone().unwrap_or_else(|| {
+            let (ctx_title, ctx_sub, ctx_app) = focused.unwrap_or_else(|| {
                 (
                     i18n::t(TextKey::AiDesktop).to_string(),
                     i18n::t(TextKey::AiNoFocusedWindow).to_string(),
                     String::new(),
                 )
             });
-            let context = Region::new(x, context_section + 18, width, 71);
+            let context_top = context_section + px(13) + px(7);
+            let context_left = x + px(10);
+            let context_title_y = context_top + px(9);
+            let (chips, chips_bottom) = self.ai_chip_regions(
+                Region::new(
+                    context_left,
+                    context_title_y + px(28) + px(1),
+                    width - 2 * px(10),
+                    0,
+                ),
+                ai_context_prompts(),
+                AiChipStyle::Context,
+                scale,
+            );
+            row_y = chips_bottom + px(9);
+            let context = Region::new(x, context_top, width, row_y - context_top);
+            dump_region("ai.context", context);
             canvas.fill_rounded_rect(
                 context.x as f32,
                 context.y as f32,
@@ -11501,7 +11662,13 @@ impl Shell {
                 11.0,
                 palette.hairline,
             );
-            let tile = Region::new(x + 10, context_section + 27, 24, 24);
+            let side = px(24);
+            let tile = Region::new(
+                context_left,
+                context_title_y + (px(28) - side) / 2,
+                side,
+                side,
+            );
             let entry_index = self
                 .apps
                 .entries()
@@ -11510,15 +11677,15 @@ impl Shell {
             let icon = entry_index.and_then(|index| self.app_icon(LauncherAction::Desktop(index)));
             match icon {
                 Some(icon) => {
-                    let icon = resize_icon(&icon, 24, 24);
-                    blit_rgba(canvas, &icon, tile.x as i32, tile.y as i32, 24, 24);
+                    let icon = resize_icon(&icon, side, side);
+                    blit_rgba(canvas, &icon, tile.x as i32, tile.y as i32, side, side);
                 }
                 None => {
                     canvas.fill_rounded_rect(
                         tile.x as f32,
                         tile.y as f32,
-                        24.0,
-                        24.0,
+                        side as f32,
+                        side as f32,
                         7.0,
                         palette.accent,
                     );
@@ -11529,52 +11696,50 @@ impl Shell {
                             .unwrap_or('A')
                             .to_uppercase()
                             .to_string(),
-                        TextStyle::new(10.0, 12.0, "Inter").weight(WEIGHT_LABEL),
-                        [255, 255, 255, 255],
-                        24.0,
+                        style(10.0, 12.0).weight(WEIGHT_LABEL),
+                        palette.on_accent.as_rgba(),
+                        side as f32,
                     );
-                    canvas.blend_bitmap(&initial, tile.x as i32 + 8, tile.y as i32 + 6);
+                    canvas.blend_bitmap(&initial, tile.x as i32 + px(8), tile.y as i32 + px(6));
                 }
             }
+            let context_text_x = context_left + side + px(9);
+            let context_text_w = (x + width - px(10) - context_text_x) as f32;
             let title = self.text.rasterize_styled(
                 &ctx_title,
-                TextStyle::new(9.5, 12.0, "Inter").weight(WEIGHT_LABEL),
+                style(9.5, 12.0).weight(WEIGHT_LABEL),
                 palette.text.as_rgba(),
-                width as f32 - 60.0,
+                context_text_w,
             );
-            canvas.blend_bitmap(&title, x + 43, context_section + 25);
+            canvas.blend_bitmap(&title, context_text_x, context_title_y);
             let sub = self.text.rasterize_styled(
                 &ctx_sub,
-                TextStyle::new(8.0, 11.0, "Inter"),
+                style(8.0, 11.0),
                 palette.tertiary.as_rgba(),
-                width as f32 - 60.0,
+                context_text_w,
             );
-            canvas.blend_bitmap(&sub, x + 43, context_section + 39);
+            canvas.blend_bitmap(&sub, context_text_x, context_title_y + px(13));
 
-            let mut chip_x = x + 10;
-            for (index, text) in ai_context_prompts().iter().enumerate() {
-                let style = TextStyle::new(8.0, 11.0, "Inter");
-                let text_width = self.text.measure_styled(text, style).ceil() as i32;
-                let chip = Region::new(chip_x, context_section + 56, text_width + 12, 20);
-                canvas.fill_rounded_rect(
-                    chip.x as f32,
-                    chip.y as f32,
-                    chip.width as f32,
-                    chip.height as f32,
-                    5.0,
-                    palette.button_dim,
-                );
-                let bitmap =
-                    self.text
-                        .rasterize_styled(text, style, palette.secondary.as_rgba(), 120.0);
-                canvas.blend_bitmap(&bitmap, chip_x + 6, context_section + 61);
-                regions.push((chip, DrawerAction::AiPrompt(ai_suggestions().len() + index)));
-                chip_x += chip.width as i32 + 4;
-            }
+            self.paint_ai_chips(canvas, &chips, palette, AiChipStyle::Context, scale);
+            regions.extend(chips.iter().enumerate().map(|(index, (region, _))| {
+                (
+                    *region,
+                    DrawerAction::AiPrompt(ai_suggestions().len() + index),
+                )
+            }));
         }
+        row_y
+    }
 
-        // Footer button at the bottom of the pane.
-        let foot = Region::new(x, (pane.y + pane.height) as i32 - 30, width, 30);
+    fn paint_ai_footer(
+        &mut self,
+        canvas: &mut Canvas,
+        foot: Region,
+        palette: &ShellPalette,
+        regions: &mut Vec<(Region, DrawerAction)>,
+        scale: f32,
+    ) {
+        let px = |value| chrome::drawer_px(value, scale);
         canvas.fill_rounded_rect(
             foot.x as f32,
             foot.y as f32,
@@ -11596,17 +11761,19 @@ impl Shell {
         } else {
             i18n::t(TextKey::AiShowHistory)
         };
-        let label_style = TextStyle::new(9.5, 14.0, "Inter").weight(WEIGHT_LABEL);
-        let label_width = self.text.measure_styled(label, label_style).ceil() as i32;
-        let group_width = label_width + 20;
+        let label_style = TextStyle::new(9.5 * scale, 14.0 * scale, "Inter").weight(WEIGHT_LABEL);
+        let max_label_width = foot.width as i32 - px(20) - 8;
+        let label_width =
+            (self.text.measure_styled(label, label_style).ceil() as i32).min(max_label_width);
+        let group_width = label_width + px(20);
         self.paint_system_icon(
             canvas,
             "clock",
             Region::new(
                 foot.x as i32 + (foot.width as i32 - group_width) / 2,
-                foot.y as i32 + 9,
-                12,
-                12,
+                foot.y as i32 + (foot.height as i32 - px(12)) / 2,
+                px(12),
+                px(12),
             ),
             palette.secondary,
         );
@@ -11618,10 +11785,73 @@ impl Shell {
         );
         canvas.blend_bitmap(
             &bitmap,
-            foot.x as i32 + (foot.width as i32 - group_width) / 2 + 20,
-            foot.y as i32 + 8,
+            foot.x as i32 + (foot.width as i32 - group_width) / 2 + px(20),
+            foot.y as i32 + (foot.height as i32 - px(14)) / 2,
         );
         regions.push((foot, DrawerAction::AiShowHistory));
+    }
+
+    fn ai_chip_regions(
+        &mut self,
+        area: Region,
+        labels: [&'static str; 3],
+        kind: AiChipStyle,
+        scale: f32,
+    ) -> ([(Region, &'static str); 3], i32) {
+        let px = |value| chrome::drawer_px(value, scale);
+        let (height, pad, font, _) = kind.metrics();
+        let style = TextStyle::new(font * scale, 11.0 * scale, "Inter");
+        let left = area.x as i32;
+        let (mut x, mut y) = (left, area.y as i32);
+        let height = px(height);
+        let gap = px(4);
+        let chips = labels.map(|label| {
+            let width = (self.text.measure_styled(label, style).ceil() as i32 + 2 * px(pad))
+                .min(area.width as i32);
+            if x != left && x + width > left + area.width as i32 {
+                x = left;
+                y += height + gap;
+            }
+            let region = Region::new(x, y, width, height);
+            x += width + gap;
+            (region, label)
+        });
+        (chips, y + height)
+    }
+
+    fn paint_ai_chips(
+        &mut self,
+        canvas: &mut Canvas,
+        chips: &[(Region, &'static str); 3],
+        palette: &ShellPalette,
+        kind: AiChipStyle,
+        scale: f32,
+    ) {
+        let (_, pad, font, radius) = kind.metrics();
+        let pad = chrome::drawer_px(pad, scale);
+        let line = chrome::drawer_px(11, scale);
+        let style = TextStyle::new(font * scale, 11.0 * scale, "Inter");
+        for (region, label) in chips {
+            let (x, y, width, height) = (
+                region.x as f32,
+                region.y as f32,
+                region.width as f32,
+                region.height as f32,
+            );
+            canvas.fill_rounded_rect(x, y, width, height, radius, palette.card);
+            canvas.stroke_rounded_rect(x, y, width, height, radius, palette.hairline);
+            let bitmap = self.text.rasterize_styled(
+                label,
+                style,
+                palette.secondary.as_rgba(),
+                width - 2.0 * pad as f32,
+            );
+            canvas.blend_bitmap(
+                &bitmap,
+                x as i32 + pad,
+                y as i32 + (height as i32 - line) / 2,
+            );
+        }
     }
 
     fn paint_drawer_notifications(
@@ -12662,6 +12892,7 @@ impl Shell {
         }
         let Some(client) = self.ai.client.as_ref() else {
             self.ai.error = Some(i18n::t(TextKey::AiNotRunning).to_string());
+            let _ = self.draw_drawer();
             return;
         };
         match client.send(&AiRequest::Plan { prompt }) {
@@ -12933,6 +13164,7 @@ impl Shell {
             plan,
             regions: Vec::new(),
             card,
+            focus: AiModalAction::Cancel,
             configured: false,
         });
         eprintln!("ai modal open");
@@ -13081,6 +13313,7 @@ impl Shell {
         };
         let (width, height) = (modal.width as i32, modal.height as i32);
         let card = modal.card;
+        let focus = modal.focus;
         let plan = modal.plan.clone();
         let theme = aurora_common::theme::Theme::from(&self.settings);
         let palette = self.palette();
@@ -13320,6 +13553,20 @@ impl Shell {
         );
         regions.push((cancel, AiModalAction::Cancel));
 
+        if let Some((region, _)) = regions.iter().find(|(_, action)| *action == focus) {
+            let [r, g, b, a] = theme.focus;
+            let ring = if focus == AiModalAction::Allow {
+                palette.on_accent
+            } else {
+                TextColor::rgba(r, g, b, a)
+            };
+            paint_control_highlight(&mut canvas, *region, 8.0, false, true, ring, &palette);
+            dump_region("ai.modal.focus", *region);
+            if aurora_text::LayoutDump::from_env().enabled() {
+                eprintln!("ai modal focus {focus:?}");
+            }
+        }
+
         let stride = width * 4;
         let pixels = canvas.into_pixels();
         let Some(modal) = self.ai.modal.as_mut() else {
@@ -13408,9 +13655,7 @@ impl Shell {
                     .iter()
                     .flat_map(|body| &body.controls),
             )
-            .chain(drawer.pane_regions.iter().filter(|(_, action)| {
-                drawer.tab != chrome::DrawerTab::Ai || *action == DrawerAction::AiFocus
-            }))
+            .chain(&drawer.pane_regions)
             .map(|(_, action)| *action)
             .collect();
         if controls.is_empty() {
@@ -13556,6 +13801,9 @@ impl Shell {
                     }
                     drawer.tab = *tab;
                     if *tab == chrome::DrawerTab::Ai {
+                        if drawer.focus.is_none() {
+                            drawer.focus = Some(DrawerAction::AiFocus);
+                        }
                         self.ai.history_requested = false;
                     }
                     if let Err(err) = self.draw_drawer() {
@@ -13566,7 +13814,13 @@ impl Shell {
                     self.request_ai_history();
                 }
             }
-            DrawerAction::AiFocus => self.request_ai_history(),
+            DrawerAction::AiFocus => {
+                if let Some(drawer) = self.drawer.as_mut() {
+                    drawer.focus = Some(DrawerAction::AiFocus);
+                }
+                self.request_ai_history();
+                let _ = self.draw_drawer();
+            }
             DrawerAction::AiSend => {
                 let prompt = self.ai.input.text().to_string();
                 self.submit_ai(prompt);
@@ -14346,12 +14600,35 @@ impl KeyboardHandler for Shell {
             self.session_menu_key(event.keysym, qh);
             return;
         }
-        // The AI permission modal is the topmost surface: Escape cancels the
-        // plan, Return approves it, and no other key reaches the drawer.
-        if self.ai.modal.is_some() {
+        // Keep focus in the topmost permission surface until it is dismissed.
+        if let Some(modal) = &mut self.ai.modal {
+            let order = [
+                AiModalAction::Close,
+                AiModalAction::Cancel,
+                AiModalAction::Allow,
+            ];
             match event.keysym {
                 Keysym::Escape => self.cancel_ai(),
-                Keysym::Return => self.allow_ai(),
+                Keysym::Return | Keysym::KP_Enter | Keysym::space => {
+                    if modal.focus == AiModalAction::Allow {
+                        self.allow_ai();
+                    } else {
+                        self.cancel_ai();
+                    }
+                }
+                Keysym::Tab | Keysym::ISO_Left_Tab => {
+                    let index = order
+                        .iter()
+                        .position(|action| *action == modal.focus)
+                        .unwrap_or(1);
+                    let step = if self.modifiers.shift || event.keysym == Keysym::ISO_Left_Tab {
+                        2
+                    } else {
+                        1
+                    };
+                    modal.focus = order[(index + step) % order.len()];
+                    let _ = self.draw_ai_modal();
+                }
                 _ => {}
             }
             return;
@@ -14399,35 +14676,47 @@ impl KeyboardHandler for Shell {
                 return;
             }
             if drawer.tab != chrome::DrawerTab::Ai
-                || drawer
-                    .focus
-                    .is_some_and(|action| action != DrawerAction::AiFocus)
-                || matches!(event.keysym, Keysym::Tab | Keysym::ISO_Left_Tab)
+                || drawer.focus != Some(DrawerAction::AiFocus)
+                || matches!(
+                    event.keysym,
+                    Keysym::Tab | Keysym::ISO_Left_Tab | Keysym::Up | Keysym::Down
+                )
             {
                 self.drawer_key(event.keysym, qh);
                 return;
             }
-            let mut redraw = false;
-            match event.keysym {
-                Keysym::Return => {
+            use aurora_text::Movement;
+            let redraw = match event.keysym {
+                Keysym::Return | Keysym::KP_Enter => {
                     let prompt = self.ai.input.text().to_string();
                     self.submit_ai(prompt);
                     return;
                 }
-                Keysym::BackSpace => {
-                    redraw = self.ai.input.backspace();
+                Keysym::BackSpace => self.ai.input.backspace(),
+                Keysym::Delete => self.ai.input.delete_forward(),
+                Keysym::Left | Keysym::Right | Keysym::Home | Keysym::End => {
+                    let movement = match event.keysym {
+                        Keysym::Left => Movement::Left,
+                        Keysym::Right => Movement::Right,
+                        Keysym::Home => Movement::Home,
+                        _ => Movement::End,
+                    };
+                    self.ai.input.move_caret(movement, self.modifiers.shift);
+                    true
                 }
-                _ => {
-                    if !self.modifiers.ctrl
-                        && !self.modifiers.alt
-                        && let Some(text) = event.utf8
-                        && !text.is_empty()
-                        && text.chars().all(|character| !character.is_control())
-                    {
-                        redraw = self.ai.input.insert_str(&text);
-                    }
+                Keysym::a | Keysym::A if self.modifiers.ctrl => {
+                    self.ai.input.select_all();
+                    true
                 }
-            }
+                _ if !self.modifiers.ctrl && !self.modifiers.alt && !self.modifiers.logo => {
+                    event.utf8.as_deref().is_some_and(|text| {
+                        !text.is_empty()
+                            && text.chars().all(|character| !character.is_control())
+                            && self.ai.input.insert_str(text)
+                    })
+                }
+                _ => false,
+            };
             if redraw {
                 self.request_ai_history();
                 if let Err(error) = self.draw_drawer() {

@@ -1315,8 +1315,9 @@ pub fn draw_text_input(
     // input so successive keystrokes do not jump around.
     let caret_x = metrics.caret_x.get(caret_index).copied().unwrap_or(0.0);
     let mut scroll = input.scroll();
-    if caret_x - scroll > avail {
-        scroll = (caret_x - avail + 1.0).max(0.0);
+    let caret_limit = (avail - 2.0).max(0.0);
+    if caret_x - scroll > caret_limit {
+        scroll = (caret_x - caret_limit).max(0.0);
     } else if caret_x < scroll {
         scroll = caret_x;
     }
@@ -1354,7 +1355,7 @@ pub fn draw_text_input(
             style.line_height,
             style.family,
             style.text.as_rgba(),
-            avail,
+            metrics.width.ceil().max(avail) + 1.0,
         );
         field.blend_bitmap(
             &bitmap,
@@ -2057,6 +2058,14 @@ mod tests {
                 }
             }
             assert_eq!(outside, 0, "text leaked {outside} px outside the field");
+            let glyph_pixels = (17..39)
+                .flat_map(|y| (22..116).map(move |x| (y * 400 + x) * 4))
+                .filter(|&index| pixels[index] > 160 && pixels[index + 1] > 160)
+                .count();
+            assert!(
+                glyph_pixels > 20,
+                "the scrolled suffix was clipped before painting"
+            );
         }
         assert!(
             input.scroll() > 0.0,
