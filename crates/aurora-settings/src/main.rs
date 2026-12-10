@@ -10,6 +10,7 @@ mod accessibility;
 mod display;
 mod layout;
 mod machine;
+mod reflow;
 mod widgets;
 
 use std::{
@@ -194,7 +195,7 @@ struct DisplayInfo {
     /// Pixel size of the current mode, if the compositor advertised modes.
     mode: Option<(i32, i32, i32)>,
     available_modes: Vec<DisplayMode>,
-    scale: i32,
+    scale: f64,
 }
 
 /// The network page's model: what NetworkManager reports, or why it could not
@@ -913,7 +914,7 @@ fn collect_outputs(output_state: &OutputState) -> Vec<DisplayInfo> {
                 position: info.logical_position.or(Some(info.location)),
                 mode: mode.map(|mode| (mode.dimensions.0, mode.dimensions.1, mode.refresh_rate)),
                 available_modes: Vec::new(),
-                scale: info.scale_factor.max(1),
+                scale: f64::from(info.scale_factor.max(1)),
             })
         })
         .collect();
@@ -1939,11 +1940,7 @@ fn main() -> Result<()> {
     // the compositor chooses — so this only stops the window shrinking past
     // the point the design's rule can keep readable; below 760×520 the whole
     // page scales, and this is where that stops being acceptable.
-    if tab == Tab::Accessibility {
-        window.set_min_size(Some((360, 300)));
-    } else {
-        window.set_min_size(Some((760, 520)));
-    }
+    window.set_min_size(Some(settings_min_size(tab, settings.text_size)));
     window.commit();
 
     let pool = SlotPool::new(1600 * 1000 * 4, &shm).context("creating shm pool")?;
@@ -2010,6 +2007,7 @@ fn main() -> Result<()> {
         language_hover,
         language_focus,
         accessibility: accessibility::View::default(),
+        reflow: reflow::View::default(),
         keyboard_focus: None,
         previous_tab: Tab::Appearance,
     };
@@ -2113,6 +2111,17 @@ fn main() -> Result<()> {
                 if let Some(language) = language_from_disk(app.settings.language, &disk) {
                     app.set_language(language);
                 }
+                if disk.text_size != app.settings.text_size {
+                    app.window
+                        .set_min_size(Some(settings_min_size(app.tab, disk.text_size)));
+                    app.reflow.reveal = true;
+                    if app.tab == Tab::Language
+                        && reflow::enabled(app.tab, disk.text_size)
+                        && let Some(index) = app.language_focus.take()
+                    {
+                        app.keyboard_focus = Some(Action::Language(Language::ALL[index]));
+                    }
+                }
                 app.settings = disk;
                 app.draw(&qh)?;
             }
@@ -2130,6 +2139,16 @@ fn main() -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn settings_min_size(tab: Tab, size: aurora_common::settings::TextSize) -> (u32, u32) {
+    if tab == Tab::Accessibility {
+        (360, 300)
+    } else if reflow::enabled(tab, size) {
+        (640, 360)
+    } else {
+        (760, 520)
+    }
 }
 
 struct App {
@@ -2201,6 +2220,7 @@ struct App {
     language_hover: Option<usize>,
     language_focus: Option<usize>,
     accessibility: accessibility::View,
+    reflow: reflow::View,
     keyboard_focus: Option<Action>,
     previous_tab: Tab,
 }
@@ -2212,6 +2232,10 @@ impl App {
             self.accessibility.reset(from_keyboard);
         }
         self.tab = tab;
+        self.window
+            .set_min_size(Some(settings_min_size(tab, self.settings.text_size)));
+        self.reflow = reflow::View::default();
+        self.reflow.reveal = from_keyboard;
         self.resolution = display::ResolutionMenu::default();
         if tab == Tab::Display {
             self.refresh_display_outputs();
@@ -2231,6 +2255,7 @@ impl App {
             for output in &mut self.outputs {
                 if let Some(live) = outputs.iter().find(|live| live.name == output.name) {
                     output.mode = Some((live.mode_width, live.mode_height, live.refresh_mhz));
+                    output.scale = live.scale;
                     output.available_modes.clone_from(&live.available_modes);
                 }
             }
@@ -2299,6 +2324,7 @@ impl App {
         self.keyboard_focus = Some(actions[index].clone());
         self.nav_focused = matches!(actions[index], Action::NavFocus);
         self.language_focus = None;
+        self.reflow.reveal = true;
     }
 
     /// Write the chosen application as the default for a page row.
@@ -2408,6 +2434,10 @@ impl App {
             theme.surface[2],
             theme.surface[3],
         );
+        if reflow::enabled(self.tab, self.settings.text_size) {
+            let canvas = self.reflow_canvas(width, height, &theme);
+            return self.commit_page(canvas, 1.0, background, width, height);
+        }
         let sidebar = TextColor::rgba(
             theme.sidebar[0],
             theme.sidebar[1],
@@ -3633,16 +3663,14 @@ impl App {
                     Some((w, h, refresh)) => display::mode_label(w, h, refresh),
                     None => tr::t(tr::Key::Unavailable).to_string(),
                 };
-                let scale_now = outputs
-                    .first()
-                    .map_or(1.0, |output| f64::from(output.scale));
+                let scale_now = outputs.first().map_or(1.0, |output| output.scale);
                 let direction = tr::t(tr::Key::Landscape);
                 let rows: [(&str, &str, String); 4] = [
                     (tr::t(tr::Key::Resolution), &mode_detail, mode_value),
                     (
                         tr::t(tr::Key::Scale),
                         tr::t(tr::Key::ScaleDetail),
-                        format!("{scale_now:.0}%"),
+                        format!("{:.0}%", scale_now * 100.0),
                     ),
                     (
                         tr::t(tr::Key::Orientation),
@@ -3756,7 +3784,7 @@ impl App {
                 );
                 let active_scale = self
                     .pending_scale
-                    .or_else(|| outputs.first().map(|output| f64::from(output.scale)))
+                    .or_else(|| outputs.first().map(|output| output.scale))
                     .unwrap_or(1.0);
                 let presets = [1.0_f64, 1.25, 1.5, 2.0];
                 let chip_w = 64;
@@ -3844,6 +3872,8 @@ impl App {
                         &mut self.text,
                         display::MenuPaint {
                             trigger,
+                            scale: 1.0,
+                            focus: accent,
                             modes,
                             current: current_mode,
                             keyboard_focus: self.keyboard_focus == Some(Action::ToggleResolution),
@@ -6060,8 +6090,10 @@ impl WindowHandler for App {
         configure: WindowConfigure,
         _serial: u32,
     ) {
+        let reflow =
+            self.tab == Tab::Accessibility || reflow::enabled(self.tab, self.settings.text_size);
         if !self.configured
-            && self.tab == Tab::Accessibility
+            && reflow
             && let Some(size) = collect_outputs(&self.output_state)
                 .into_iter()
                 .next()
@@ -6072,15 +6104,15 @@ impl WindowHandler for App {
                         .or_else(|| {
                             let (width, height, _) = output.mode?;
                             Some((
-                                (width / output.scale) as u32,
-                                (height / output.scale) as u32,
+                                (f64::from(width) / output.scale) as u32,
+                                (f64::from(height) / output.scale) as u32,
                             ))
                         })
                 })
         {
             (self.width, self.height) = accessibility::initial_size(size);
         } else if let (Some(width), Some(height)) = (configure.new_size.0, configure.new_size.1)
-            && (self.tab != Tab::Accessibility
+            && (!reflow
                 || configure.is_resizing()
                 || configure.is_tiled()
                 || configure.is_maximized()
@@ -6089,6 +6121,7 @@ impl WindowHandler for App {
         {
             self.width = width.get();
             self.height = height.get();
+            self.reflow.reveal = true;
         }
         self.configured = true;
         if let Err(err) = self.draw(qh) {
@@ -6234,14 +6267,9 @@ impl PointerHandler for App {
             // row under the cursor and repaint only when it changes. The
             // screenshot harness sets the same field through
             // AURORA_SETTINGS_HOVER.
+            let (x, y) = self.page_pointer(event.position);
             match &event.kind {
                 PointerEventKind::Motion { .. } => {
-                    let (x, y) = event.position;
-                    let width = self.width.max(1) as i32;
-                    let height = self.height.max(1) as i32;
-                    let zoom = layout::zoom(width, height);
-                    let (origin_x, origin_y) = layout::page_origin(width, height, zoom);
-                    let (x, y) = layout::to_page(x - origin_x as f64, y - origin_y as f64, zoom);
                     if self.resolution.focus.is_some() {
                         let hovered =
                             self.regions
@@ -6289,19 +6317,12 @@ impl PointerHandler for App {
                     }
                     continue;
                 }
-                PointerEventKind::Axis { vertical, .. } if self.resolution.focus.is_some() => {
-                    let width = self.width.max(1) as i32;
-                    let height = self.height.max(1) as i32;
-                    let zoom = layout::zoom(width, height);
-                    let (origin_x, origin_y) = layout::page_origin(width, height, zoom);
-                    let (x, y) = layout::to_page(
-                        event.position.0 - origin_x as f64,
-                        event.position.1 - origin_y as f64,
-                        zoom,
-                    );
-                    if self.regions.iter().any(|(region, action)| {
-                        *action == Action::CloseResolution && region.contains(x, y)
-                    }) {
+                PointerEventKind::Axis { vertical, .. } => {
+                    let over_menu = self.resolution.focus.is_some()
+                        && self.regions.iter().any(|(region, action)| {
+                            *action == Action::CloseResolution && region.contains(x, y)
+                        });
+                    let changed = if over_menu {
                         let delta = if vertical.discrete != 0 {
                             vertical.discrete as isize
                         } else {
@@ -6311,11 +6332,19 @@ impl PointerHandler for App {
                             .outputs
                             .first()
                             .map_or(0, |output| output.available_modes.len());
-                        if self.resolution.scroll(delta, count)
-                            && let Err(err) = self.draw(qh)
-                        {
-                            eprintln!("settings redraw failed: {err:?}");
-                        }
+                        self.resolution.scroll(delta, count)
+                    } else if reflow::enabled(self.tab, self.settings.text_size) {
+                        let delta = if vertical.absolute == 0.0 {
+                            vertical.discrete * 36
+                        } else {
+                            vertical.absolute.round() as i32
+                        };
+                        self.reflow.scroll(x, self.width as i32, delta)
+                    } else {
+                        false
+                    };
+                    if changed && let Err(err) = self.draw(qh) {
+                        eprintln!("settings redraw failed: {err:?}");
                     }
                     continue;
                 }
@@ -6327,16 +6356,6 @@ impl PointerHandler for App {
             if button != 0x110 {
                 continue;
             }
-            let (x, y) = event.position;
-            // The page is composed at 1120×720 and scaled into the window, so
-            // a pointer position has to be mapped back into page space before
-            // it is tested against `regions` — which are page coordinates. The
-            // letterbox origin is subtracted first.
-            let width = self.width.max(1) as i32;
-            let height = self.height.max(1) as i32;
-            let zoom = layout::zoom(width, height);
-            let (origin_x, origin_y) = layout::page_origin(width, height, zoom);
-            let (x, y) = layout::to_page(x - origin_x as f64, y - origin_y as f64, zoom);
             let action = self
                 .regions
                 .iter()
@@ -6368,6 +6387,17 @@ impl PointerHandler for App {
 }
 
 impl App {
+    fn page_pointer(&self, (x, y): (f64, f64)) -> (f64, f64) {
+        if reflow::enabled(self.tab, self.settings.text_size) {
+            return (x, y);
+        }
+        let width = self.width.max(1) as i32;
+        let height = self.height.max(1) as i32;
+        let zoom = layout::zoom(width, height);
+        let (origin_x, origin_y) = layout::page_origin(width, height, zoom);
+        layout::to_page(x - f64::from(origin_x), y - f64::from(origin_y), zoom)
+    }
+
     fn activate_action(&mut self, action: Action, keyboard: bool) {
         match action {
             Action::Tab(tab) => self.open_tab(tab, keyboard),
@@ -6477,7 +6507,7 @@ impl App {
             Action::ApplyScale => {
                 let scale = self
                     .pending_scale
-                    .or_else(|| self.outputs.first().map(|output| f64::from(output.scale)))
+                    .or_else(|| self.outputs.first().map(|output| output.scale))
                     .unwrap_or(1.0);
                 let name = self
                     .outputs
@@ -6603,6 +6633,7 @@ impl KeyboardHandler for App {
                 .first()
                 .map_or(&[][..], |output| output.available_modes.as_slice());
             self.keyboard_focus = Some(Action::ToggleResolution);
+            self.reflow.reveal = true;
             match event.keysym {
                 Keysym::Escape => self.resolution.close(),
                 Keysym::Tab | Keysym::ISO_Left_Tab => {
@@ -6747,34 +6778,56 @@ impl KeyboardHandler for App {
         // rule; design-spec §3.4 requires the 2 px ring and §9 forbids losing
         // it, so the window supplies the arrows and the keyboard activation.
         if self.tab == Tab::Language {
-            let count = Language::ALL.len();
-            let selected = self.settings.language.index();
-            let mut handled = true;
-            match event.keysym {
-                Keysym::Down => {
-                    let current = self.language_focus.unwrap_or(selected);
-                    self.language_focus = Some((current + 1).min(count - 1));
-                }
-                Keysym::Up => {
-                    let current = self.language_focus.unwrap_or(selected);
-                    self.language_focus = Some(current.saturating_sub(1));
-                }
-                Keysym::Home => self.language_focus = Some(0),
-                Keysym::End => self.language_focus = Some(count - 1),
-                Keysym::Return | Keysym::KP_Enter | Keysym::space => {
-                    if let Some(index) = self.language_focus {
-                        let language = Language::ALL[index.min(count - 1)];
-                        self.set_language(language);
-                        self.settings.save();
+            if reflow::enabled(self.tab, self.settings.text_size) {
+                if let Some(Action::Language(language)) = self.keyboard_focus {
+                    let index = language.index();
+                    let last = Language::ALL.len() - 1;
+                    let target = match event.keysym {
+                        Keysym::Up => Some(index.saturating_sub(1)),
+                        Keysym::Down => Some((index + 1).min(last)),
+                        Keysym::Home => Some(0),
+                        Keysym::End => Some(last),
+                        _ => None,
+                    };
+                    if let Some(target) = target {
+                        self.keyboard_focus = Some(Action::Language(Language::ALL[target]));
+                        self.reflow.reveal = true;
+                        if let Err(err) = self.draw(qh) {
+                            eprintln!("settings redraw failed: {err:?}");
+                        }
+                        return;
                     }
                 }
-                _ => handled = false,
-            }
-            if handled {
-                if let Err(err) = self.draw(qh) {
-                    eprintln!("settings redraw failed: {err:?}");
+            } else {
+                let count = Language::ALL.len();
+                let selected = self.settings.language.index();
+                let mut handled = true;
+                match event.keysym {
+                    Keysym::Down => {
+                        let current = self.language_focus.unwrap_or(selected);
+                        self.language_focus = Some((current + 1).min(count - 1));
+                    }
+                    Keysym::Up => {
+                        let current = self.language_focus.unwrap_or(selected);
+                        self.language_focus = Some(current.saturating_sub(1));
+                    }
+                    Keysym::Home => self.language_focus = Some(0),
+                    Keysym::End => self.language_focus = Some(count - 1),
+                    Keysym::Return | Keysym::KP_Enter | Keysym::space => {
+                        if let Some(index) = self.language_focus {
+                            let language = Language::ALL[index.min(count - 1)];
+                            self.set_language(language);
+                            self.settings.save();
+                        }
+                    }
+                    _ => handled = false,
                 }
-                return;
+                if handled {
+                    if let Err(err) = self.draw(qh) {
+                        eprintln!("settings redraw failed: {err:?}");
+                    }
+                    return;
+                }
             }
         }
         if event.keysym == Keysym::Escape {

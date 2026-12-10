@@ -128,6 +128,9 @@ calendar-app:
 accessibility:
     dbus-run-session -- bash scripts/test-accessibility.sh
 
+settings-accessibility:
+    dbus-run-session -- bash scripts/test-settings-accessibility.sh
+
 # The clipboard history popover: rows, kinds, the empty state, and the
 # history file's 0600 mode (the store's rules are unit tested).
 clipboard:

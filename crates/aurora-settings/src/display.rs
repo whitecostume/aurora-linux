@@ -48,12 +48,13 @@ impl ResolutionMenu {
         changed
     }
 
-    pub fn bounds(trigger: Rect, count: usize) -> Rect {
+    pub fn bounds(trigger: Rect, count: usize, scale: f32) -> Rect {
+        let px = |base: i32| (base as f32 * scale).round() as i32;
         Rect {
-            x: trigger.x + trigger.width - MENU_WIDTH,
-            y: trigger.y + trigger.height + MENU_GAP,
-            width: MENU_WIDTH,
-            height: 2 * MENU_INSET + OPTION_HEIGHT * count.min(VISIBLE_OPTIONS) as i32,
+            x: trigger.x + trigger.width - px(MENU_WIDTH),
+            y: trigger.y + trigger.height + px(MENU_GAP),
+            width: px(MENU_WIDTH),
+            height: px(2 * MENU_INSET + OPTION_HEIGHT * count.min(VISIBLE_OPTIONS) as i32),
         }
     }
 
@@ -64,7 +65,10 @@ impl ResolutionMenu {
         paint: MenuPaint<'_>,
         regions: &mut Vec<(Region, Action)>,
     ) {
-        let bounds = Self::bounds(paint.trigger, paint.modes.len());
+        let scale = paint.scale;
+        let px = |base: i32| (base as f32 * scale).round() as i32;
+        let inset = px(MENU_INSET);
+        let bounds = Self::bounds(paint.trigger, paint.modes.len(), scale);
         let Rect {
             x,
             y,
@@ -96,11 +100,12 @@ impl ResolutionMenu {
             .skip(self.first)
             .take(VISIBLE_OPTIONS)
         {
+            let top = (index - self.first) as i32 * OPTION_HEIGHT;
             let rect = Rect {
-                x: x + MENU_INSET,
-                y: y + MENU_INSET + (index - self.first) as i32 * OPTION_HEIGHT,
-                width: width - 2 * MENU_INSET,
-                height: OPTION_HEIGHT,
+                x: x + inset,
+                y: y + inset + px(top),
+                width: width - 2 * inset,
+                height: px(top + OPTION_HEIGHT) - px(top),
             };
             let selected = Some((mode.width, mode.height, mode.refresh_mhz)) == paint.current;
             let focused = self.focus == Some(index) && paint.keyboard_focus;
@@ -119,17 +124,19 @@ impl ResolutionMenu {
                 );
             }
             if focused {
-                canvas.stroke_rounded_rect(
-                    rect.x as f32,
-                    rect.y as f32,
-                    rect.width as f32,
-                    rect.height as f32,
-                    5.0,
-                    paint.accent,
-                );
+                for edge in 0..if scale > 1.0 { 2 } else { 1 } {
+                    canvas.stroke_rounded_rect(
+                        (rect.x + edge) as f32,
+                        (rect.y + edge) as f32,
+                        (rect.width - 2 * edge) as f32,
+                        (rect.height - 2 * edge) as f32,
+                        (5 - edge) as f32,
+                        paint.focus,
+                    );
+                }
             }
             let label = mode_label(mode.width, mode.height, mode.refresh_mhz);
-            let style = TextStyle::new(9.0, 13.0, "Inter").weight(if selected {
+            let style = TextStyle::new(9.0 * scale, 13.0 * scale, "Inter").weight(if selected {
                 WEIGHT_LABEL
             } else {
                 WEIGHT_BODY
@@ -137,17 +144,17 @@ impl ResolutionMenu {
             text.draw_styled(
                 canvas,
                 &label,
-                rect.x + OPTION_PADDING,
-                rect.y + (OPTION_HEIGHT - 13) / 2,
-                (rect.width - 2 * OPTION_PADDING - 10) as f32,
+                rect.x + px(OPTION_PADDING),
+                rect.y + (rect.height - px(13)) / 2,
+                (rect.width - 2 * px(OPTION_PADDING) - 10) as f32,
                 style,
                 if selected { paint.accent } else { paint.text },
             );
             if selected {
                 draw_check(
                     canvas,
-                    rect.x + rect.width - OPTION_PADDING - 10,
-                    rect.y + (OPTION_HEIGHT - 10) / 2,
+                    rect.x + rect.width - px(OPTION_PADDING) - 10,
+                    rect.y + (rect.height - 10) / 2,
                     10,
                     paint.accent,
                 );
@@ -155,17 +162,11 @@ impl ResolutionMenu {
             targets.push((Region::from_layout(rect), Action::SetResolution(mode)));
         }
         if paint.modes.len() > VISIBLE_OPTIONS {
-            let track = height - 2 * MENU_INSET;
+            let track = height - 2 * inset;
             let thumb = (track * VISIBLE_OPTIONS as i32 / paint.modes.len() as i32).max(8);
             let offset =
                 (track - thumb) * self.first as i32 / (paint.modes.len() - VISIBLE_OPTIONS) as i32;
-            canvas.fill_rect(
-                x + width - 3,
-                y + MENU_INSET + offset,
-                2,
-                thumb,
-                paint.border,
-            );
+            canvas.fill_rect(x + width - 3, y + inset + offset, 2, thumb, paint.border);
         }
         targets.push((Region::from_layout(bounds), Action::CloseResolution));
         // The overlay gets the pointer before the rows it covers.
@@ -175,6 +176,8 @@ impl ResolutionMenu {
 
 pub struct MenuPaint<'a> {
     pub trigger: Rect,
+    pub scale: f32,
+    pub focus: TextColor,
     pub modes: &'a [DisplayMode],
     pub current: Option<(i32, i32, i32)>,
     pub keyboard_focus: bool,

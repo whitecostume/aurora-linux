@@ -151,7 +151,7 @@ COPY store /usr/lib/store
 # repository. The full delivery (screenshots, videos, reference pages) is
 # design reference material and is not part of the build.
 COPY resources/assets /usr/lib/aurora/resources/assets
-COPY LICENSE-MIT LICENSE-APACHE THIRD_PARTY_NOTICES.md resources/assets/ARTWORK-LICENSE.md resources/assets/fonts/OFL-*.txt /usr/share/licenses/aurora/
+COPY LICENSE THIRD_PARTY_NOTICES.md resources/assets/ARTWORK-LICENSE.md resources/assets/fonts/OFL-*.txt /usr/share/licenses/aurora/
 COPY scripts/install-assets.sh /usr/lib/aurora/install-assets.sh
 COPY scripts/lib-design.sh /usr/lib/aurora/lib-design.sh
 # These run directly during the image build/install. A Windows checkout can

@@ -56,7 +56,11 @@ locked reduced-motion-150 1440x900 '"text_size":150,"reduce_motion":true'
 locked reduced-transparency-150 1440x900 '"text_size":150,"reduce_transparency":true'
 locked dark-high-contrast-150 1440x900 '"text_size":150,"high_contrast":true'
 locked compact-dark-125 800x600 '"text_size":125,"dark":true'
-locked compact-no-media-150 800x600 '"text_size":150'
+scene compact-no-media-150 800x600 '"text_size":150' \
+    --test-lock-keys +42,15,-42,15 --screenshot-frame 145 --exit-after-frames 155
+grep -q 'media card: none' "$out/compact-no-media-150.log"
+[[ $(grep '^lock focus ' "$out/compact-no-media-150.log" | paste -sd '|') == \
+    'lock focus Power(2)|lock focus Password' ]]
 
 # Caps Lock, a bad password and Return, with the settled error visible.
 scene compact-wrong-150 800x600 '"text_size":150,"dark":false,"high_contrast":true,"reduce_motion":true' \
@@ -95,7 +99,7 @@ wait_for_log "$tmp/media.log" 'ready name='
 scene compact-media-150 800x600 '"text_size":150' \
     --test-lock-keys +42,15,15,-42,57 --screenshot-frame 175 --exit-after-frames 185
 grep -q 'lock focus Media(PlayPause)' "$out/compact-media-150.log"
-wait_for_log "$tmp/media.log" 'method PlayPause'
+wait_for_log "$tmp/media.log" 'control play-pause status=Playing'
 
 python3 - "$out" <<'PY'
 import re

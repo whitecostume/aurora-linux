@@ -1,0 +1,963 @@
+//! Scrollable settings pages at enlarged text sizes. Each column keeps its own
+//! scroll position, and controls keep their identity when their geometry moves.
+use aurora_common::{settings::TextSize, theme::Theme};
+use aurora_text::{
+    Canvas, InputRect, TextColor, TextRenderer, TextStyle, WEIGHT_BODY, WEIGHT_LABEL,
+    WEIGHT_MEDIUM, WEIGHT_TITLE,
+};
+
+use crate::{
+    Action, App, DisplayInfo, Language, Region, Tab, TextKey, accessibility, display, display_tag,
+    draw_check, draw_globe, draw_polyline, draw_search_icon, format_refresh, i18n,
+    layout::{self, Rect},
+    tr,
+};
+
+pub fn enabled(tab: Tab, size: TextSize) -> bool {
+    matches!(tab, Tab::Display | Tab::Language) && size.factor() > 1.0
+}
+
+// settings-accessibility.css: .nav, @media (max-width: 940px), .content.
+const NAV_WIDTH: i32 = 224;
+const COMPACT_NAV_WIDTH: i32 = 176;
+const COMPACT_WIDTH: i32 = 940;
+const SCROLL_GUTTER: i32 = 10;
+const FOCUS_MARGIN: i32 = 6;
+
+pub struct View {
+    nav: Scroll,
+    body: Scroll,
+    pub reveal: bool,
+}
+
+impl Default for View {
+    fn default() -> Self {
+        Self {
+            nav: Scroll::default(),
+            body: Scroll::default(),
+            reveal: true,
+        }
+    }
+}
+
+#[derive(Default)]
+struct Scroll {
+    offset: i32,
+    max: i32,
+}
+
+impl Scroll {
+    fn move_by(&mut self, delta: i32) -> bool {
+        let next = self.offset.saturating_add(delta).clamp(0, self.max);
+        let changed = self.offset != next;
+        self.offset = next;
+        changed
+    }
+
+    fn fit(&mut self, extent: i32, height: i32, target: Option<Rect>) {
+        self.max = (extent - height).max(0);
+        if let Some(target) = target {
+            let below = target.y + target.height + FOCUS_MARGIN - height;
+            let above = target.y - FOCUS_MARGIN;
+            self.offset = self.offset.max(below).min(above);
+        }
+        self.offset = self.offset.clamp(0, self.max);
+    }
+}
+
+fn nav_width(width: i32) -> i32 {
+    if width + 2 <= COMPACT_WIDTH {
+        COMPACT_NAV_WIDTH
+    } else {
+        NAV_WIDTH
+    }
+}
+
+impl View {
+    pub fn scroll(&mut self, x: f64, width: i32, delta: i32) -> bool {
+        if x < f64::from(nav_width(width)) {
+            self.nav.move_by(delta)
+        } else {
+            self.body.move_by(delta)
+        }
+    }
+}
+
+struct Column {
+    canvas: Canvas,
+    controls: Vec<(Rect, Action)>,
+    width: i32,
+    extent: i32,
+}
+
+impl Column {
+    fn new(width: i32, height: i32) -> Self {
+        Self {
+            canvas: Canvas::new_transparent(width, height),
+            controls: Vec::new(),
+            width,
+            extent: 0,
+        }
+    }
+
+    fn control(&mut self, rect: Rect, action: Action) {
+        self.controls.push((rect, action));
+    }
+
+    fn bounds(&self, action: &Action) -> Option<Rect> {
+        self.controls
+            .iter()
+            .find_map(|(rect, control)| (control == action).then_some(*rect))
+    }
+
+    fn display(self, frame: &mut Frame<'_>, scroll: &Scroll, divider: TextColor) {
+        frame
+            .canvas
+            .blend_canvas(&self.canvas, frame.x, -scroll.offset);
+        if scroll.max > 0 {
+            let track = frame.height - 12;
+            let thumb = (track * frame.height / (frame.height + scroll.max)).max(12);
+            frame.canvas.fill_rounded_rect(
+                (frame.x + self.width - 6) as f32,
+                (6 + (track - thumb) * scroll.offset / scroll.max) as f32,
+                5.0,
+                thumb as f32,
+                3.0,
+                divider,
+            );
+        }
+        for (mut rect, action) in self.controls {
+            rect.x += frame.x;
+            rect.y -= scroll.offset;
+            frame.regions.push((Region::from_layout(rect), action));
+        }
+    }
+}
+
+struct Frame<'a> {
+    canvas: &'a mut Canvas,
+    regions: &'a mut Vec<(Region, Action)>,
+    x: i32,
+    height: i32,
+}
+
+fn color(rgba: [u8; 4]) -> TextColor {
+    let [r, g, b, a] = rgba;
+    TextColor::rgba(r, g, b, a)
+}
+
+fn rect(x: i32, y: i32, width: i32, height: i32) -> Rect {
+    Rect {
+        x,
+        y,
+        width,
+        height,
+    }
+}
+
+fn fill(canvas: &mut Canvas, rect: Rect, radius: f32, paint: TextColor) {
+    canvas.fill_rounded_rect(
+        rect.x as f32,
+        rect.y as f32,
+        rect.width as f32,
+        rect.height as f32,
+        radius,
+        paint,
+    );
+}
+
+fn stroke(canvas: &mut Canvas, rect: Rect, radius: f32, paint: TextColor) {
+    canvas.stroke_rounded_rect(
+        rect.x as f32,
+        rect.y as f32,
+        rect.width as f32,
+        rect.height as f32,
+        radius,
+        paint,
+    );
+}
+
+fn ring(canvas: &mut Canvas, rect: Rect, theme: &Theme) {
+    accessibility::focus_ring(
+        canvas,
+        InputRect::new(rect.x, rect.y, rect.width, rect.height),
+        theme.focus,
+    );
+}
+
+struct Paint<'a> {
+    text: &'a mut TextRenderer,
+    theme: &'a Theme,
+    scale: f32,
+}
+
+impl Paint<'_> {
+    fn px(&self, base: i32) -> i32 {
+        (base as f32 * self.scale).round() as i32
+    }
+
+    fn style(&self, size: f32, line: f32) -> TextStyle {
+        TextStyle::new(size * self.scale, line * self.scale, "Inter")
+    }
+
+    fn text(
+        &mut self,
+        col: &mut Column,
+        value: &str,
+        at: Rect,
+        style: TextStyle,
+        ink: [u8; 4],
+    ) -> i32 {
+        self.text.draw_styled(
+            &mut col.canvas,
+            value,
+            at.x,
+            at.y,
+            at.width.max(1) as f32,
+            style,
+            color(ink),
+        )
+    }
+
+    fn center(&mut self, col: &mut Column, value: &str, at: Rect, style: TextStyle, ink: [u8; 4]) {
+        let width = self.text.measure_styled(value, style).ceil() as i32;
+        self.text(
+            col,
+            value,
+            rect(
+                at.x + (at.width - width) / 2,
+                at.y + (at.height - style.line_height.ceil() as i32) / 2,
+                width + 2,
+                0,
+            ),
+            style,
+            ink,
+        );
+    }
+
+    fn card(&self, col: &mut Column, bounds: Rect, radius: f32) {
+        fill(&mut col.canvas, bounds, radius, color(self.theme.card()));
+        stroke(&mut col.canvas, bounds, radius, color(self.theme.hairline));
+    }
+
+    fn card_header(&mut self, col: &mut Column, bounds: Rect, title: &str, note: &str) {
+        let style = self.style(8.5, 12.0);
+        let note_width = self.text.measure_styled(note, style).ceil() as i32 + 1;
+        self.text(
+            col,
+            title,
+            rect(
+                bounds.x,
+                bounds.y,
+                bounds.width - note_width - self.px(8),
+                0,
+            ),
+            self.style(11.5, 16.0).weight(WEIGHT_TITLE),
+            self.theme.text,
+        );
+        self.text(
+            col,
+            note,
+            rect(
+                bounds.x + bounds.width - note_width,
+                bounds.y + self.px(3),
+                note_width,
+                0,
+            ),
+            style,
+            self.theme.text_3,
+        );
+    }
+
+    fn nav(&mut self, col: &mut Column, current: Tab, query: &str) {
+        let mut y = layout::NAV_PAD_Y;
+        let x = layout::NAV_PAD_X;
+        let width = col.width - 2 * x - SCROLL_GUTTER;
+        let search = rect(x, y, width, self.px(layout::SEARCH_H));
+        self.card(col, search, layout::SEARCH_RADIUS);
+        draw_search_icon(
+            &mut col.canvas,
+            x + 9,
+            y + (search.height - 12) / 2,
+            color(self.theme.text_3),
+        );
+        let style = self.style(10.0, 14.0);
+        let (label, ink) = if query.is_empty() {
+            (i18n::t(TextKey::NavSearch), self.theme.text_3)
+        } else {
+            (query, self.theme.text)
+        };
+        self.text(
+            col,
+            label,
+            rect(x + 28, y + (search.height - self.px(14)) / 2, width - 37, 0),
+            style,
+            ink,
+        );
+        col.control(search, Action::NavFocus);
+        y += search.height + 11;
+
+        let shown = layout::filter(query);
+        if shown.is_empty() {
+            y += self.text(
+                col,
+                i18n::t(TextKey::NavNoMatches),
+                rect(x + 8, y + 8, width - 16, 0),
+                self.style(9.5, 13.0),
+                self.theme.text_2,
+            ) + 8;
+        }
+        for row in layout::nav_rows(&shown) {
+            let page = &layout::PAGES[row.page];
+            if row.heading.is_some() {
+                self.text(
+                    col,
+                    i18n::group_label(page.info.group),
+                    rect(x + 8, y + 9, width - 16, 0),
+                    self.style(8.5, 12.0).weight(WEIGHT_TITLE).tracking(0.11),
+                    self.theme.text_3,
+                );
+                y += 13 + self.px(12);
+            }
+            let bounds = rect(x, y, width, self.px(layout::ITEM_H));
+            let active = current == page.tab;
+            if active {
+                fill(
+                    &mut col.canvas,
+                    bounds,
+                    layout::ITEM_RADIUS,
+                    color(self.theme.accent_soft),
+                );
+            }
+            let ink = if active {
+                self.theme.accent
+            } else {
+                self.theme.text_2
+            };
+            crate::draw_nav_icon(
+                &mut col.canvas,
+                page.tab,
+                x + 8,
+                y + (bounds.height - 14) / 2,
+                color(ink),
+            );
+            let weight = if active { WEIGHT_LABEL } else { WEIGHT_BODY };
+            self.text(
+                col,
+                i18n::page_label(page.info.id),
+                rect(x + 31, y + (bounds.height - self.px(14)) / 2, width - 39, 0),
+                self.style(10.5, 14.0).weight(weight),
+                ink,
+            );
+            col.control(bounds, Action::Tab(page.tab));
+            y += bounds.height;
+        }
+        col.extent = y + layout::NAV_PAD_Y;
+    }
+
+    fn heading(&mut self, col: &mut Column, page: Tab, width: i32, x: i32) -> Rect {
+        let page = layout::PAGES
+            .iter()
+            .find(|entry| entry.tab == page)
+            .expect("settings page")
+            .info
+            .id;
+        let mut y = self.px(layout::CONTENT_PAD_Y);
+        y += self.text(
+            col,
+            i18n::page_title(page),
+            rect(x, y, width, 0),
+            self.style(23.0, 34.0).weight(WEIGHT_TITLE).tracking(-0.01),
+            self.theme.text,
+        ) + self.px(4);
+        let subtitle = if page == aurora_common::pages::PageId::Language {
+            tr::t(tr::Key::LanguageSubtitle)
+        } else {
+            i18n::page_subtitle(page)
+        };
+        y += self.text(
+            col,
+            subtitle,
+            rect(x, y, width, 0),
+            self.style(10.0, 15.0),
+            self.theme.text_3,
+        ) + self.px(16);
+        rect(x, y, width, 0)
+    }
+
+    fn language(
+        &mut self,
+        col: &mut Column,
+        mut bounds: Rect,
+        current: Language,
+        hover: Option<usize>,
+    ) {
+        // .lang-list / .lang-row, including the fixed 1 px row gap.
+        let pad_x = self.px(layout::LANG_CARD_PAD_X) + 1;
+        let pad_y = self.px(layout::LANG_CARD_PAD_Y) + 1;
+        let row_h = self.px(layout::LANG_ROW_H);
+        let gap = layout::LANG_LIST_GAP;
+        let head_h = self.px(16) + self.px(8) + layout::LANG_LIST_MARGIN;
+        bounds.height = 2 * pad_y + head_h + (row_h + gap) * Language::ALL.len() as i32 - gap;
+        self.card(col, bounds, layout::LANG_CARD_RADIUS);
+        let x = bounds.x + pad_x;
+        let width = bounds.width - 2 * pad_x;
+        self.card_header(
+            col,
+            rect(x, bounds.y + pad_y, width, 0),
+            tr::t(tr::Key::LanguageCardTitle),
+            tr::t(tr::Key::LanguageCardSummary),
+        );
+        let name_style = self.style(11.0, 16.0).weight(WEIGHT_LABEL);
+        let code_style = TextStyle::new(8.5 * self.scale, 12.0 * self.scale, "JetBrains Mono");
+        let tag_style = self.style(8.0, 11.0);
+        let row_pad = self.px(layout::LANG_ROW_PAD_X) + 1;
+        let tick = self.px(layout::LANG_TICK);
+        for (index, language) in Language::ALL.into_iter().enumerate() {
+            let y = bounds.y + pad_y + head_h + index as i32 * (row_h + gap);
+            let row = rect(x, y, width, row_h);
+            let selected = language == current;
+            if selected || hover == Some(index) {
+                let (fill_color, edge) = if selected {
+                    (self.theme.accent_soft, self.theme.accent)
+                } else {
+                    (self.theme.card_hover(), self.theme.hairline)
+                };
+                fill(
+                    &mut col.canvas,
+                    row,
+                    layout::LANG_ROW_RADIUS,
+                    color(fill_color),
+                );
+                stroke(&mut col.canvas, row, layout::LANG_ROW_RADIUS, color(edge));
+            }
+            let label = language.label();
+            let name_width = self.text.measure_styled(label, name_style).ceil() as i32 + 2;
+            self.text(
+                col,
+                label,
+                rect(x + row_pad, y + (row_h - self.px(16)) / 2, name_width, 0),
+                name_style,
+                self.theme.text,
+            );
+            let code_x = x + row_pad + name_width + self.px(layout::LANG_ROW_GAP);
+            self.text(
+                col,
+                display_tag(language),
+                rect(code_x, y + (row_h - self.px(12)) / 2, self.px(55), 0),
+                code_style,
+                self.theme.text_3,
+            );
+            let tick_x = x + width - row_pad - tick;
+            if index == 0 {
+                let label = tr::t(tr::Key::DefaultTag);
+                let label_width = self.text.measure_styled(label, tag_style).ceil() as i32 + 2;
+                self.text(
+                    col,
+                    label,
+                    rect(
+                        tick_x - label_width - 8,
+                        y + (row_h - self.px(11)) / 2,
+                        label_width,
+                        0,
+                    ),
+                    tag_style,
+                    self.theme.text_3,
+                );
+            }
+            if selected {
+                draw_check(
+                    &mut col.canvas,
+                    tick_x,
+                    y + (row_h - tick) / 2,
+                    tick,
+                    color(self.theme.accent),
+                );
+            }
+            col.control(row, Action::Language(language));
+        }
+        let y = bounds.y + bounds.height + self.px(layout::LANG_HINT_MARGIN);
+        let hint = tr::t(tr::Key::LanguageHint)
+            .replace('`', "")
+            .replace("**", "");
+        let style = self.style(8.5, 13.0);
+        let hint_pad = self.px(layout::LANG_HINT_PAD_X) + 1;
+        let hint_y = self.px(layout::LANG_HINT_PAD_Y) + 1;
+        let inset = hint_pad + layout::LANG_HINT_ICON + layout::LANG_HINT_GAP;
+        let width = bounds.width - inset - hint_pad;
+        let height = self.text.measure_wrapped_styled(&hint, style, width as f32) + 2 * hint_y;
+        self.card(
+            col,
+            rect(bounds.x, y, bounds.width, height),
+            layout::LANG_HINT_RADIUS,
+        );
+        draw_globe(
+            &mut col.canvas,
+            bounds.x + hint_pad,
+            y + hint_y + 2,
+            layout::LANG_HINT_ICON,
+            color(self.theme.info),
+        );
+        self.text(
+            col,
+            &hint,
+            rect(bounds.x + inset, y + hint_y, width, 0),
+            style,
+            self.theme.text_3,
+        );
+        col.extent = y + height + self.px(layout::CONTENT_PAD_Y);
+    }
+}
+
+struct Display<'a> {
+    output: Option<&'a DisplayInfo>,
+    menu: &'a display::ResolutionMenu,
+    pending_scale: Option<f64>,
+    status: &'a str,
+    failed: bool,
+}
+
+impl Paint<'_> {
+    fn monitor(&mut self, col: &mut Column, at: Rect, mode: Option<(i32, i32, i32)>) {
+        // .monitor, .screenbox and .stand retain their own pixel geometry.
+        let base = self.theme.surface;
+        let tint = self.theme.info;
+        let accent = self.theme.accent;
+        col.canvas.fill_rounded_rect_with(
+            at.x as f32,
+            at.y as f32,
+            at.width as f32,
+            at.height as f32,
+            10.0,
+            |x, y| {
+                let position = (x - at.x as f32) / at.width as f32 * 0.6
+                    + (y - at.y as f32) / at.height as f32 * 0.4;
+                let wash = |i: usize| {
+                    ((1.0 - position) * (f32::from(base[i]) * 0.82 + f32::from(tint[i]) * 0.18)
+                        + position * (f32::from(base[i]) * 0.92 + f32::from(accent[i]) * 0.08))
+                        .round() as u8
+                };
+                TextColor::rgb(wash(0), wash(1), wash(2))
+            },
+        );
+        stroke(&mut col.canvas, at, 10.0, color(self.theme.hairline));
+        let screen_w = 230.min(at.width - 32).max(20);
+        let screen = rect(at.x + (at.width - screen_w) / 2, at.y + 14, screen_w, 112);
+        fill(
+            &mut col.canvas,
+            screen,
+            6.0,
+            color(Theme::from(&aurora_common::settings::Settings::default()).sidebar),
+        );
+        stroke(
+            &mut col.canvas,
+            screen,
+            6.0,
+            TextColor::rgba(255, 255, 255, 46),
+        );
+        fill(
+            &mut col.canvas,
+            rect(screen.x + 8, screen.y + 8, screen.width - 16, 6),
+            3.0,
+            TextColor::rgba(255, 255, 255, 30),
+        );
+        fill(
+            &mut col.canvas,
+            rect(at.x + (at.width - 70) / 2, at.y + at.height - 13, 70, 5),
+            3.0,
+            TextColor::rgba(255, 255, 255, 50),
+        );
+        if let Some((w, h, _)) = mode {
+            let style = TextStyle::new(9.0 * self.scale, 13.0 * self.scale, "JetBrains Mono");
+            self.center(
+                col,
+                &format!("{w} × {h}"),
+                screen,
+                style,
+                [255, 255, 255, 152],
+            );
+        }
+    }
+
+    fn display_body(&mut self, col: &mut Column, mut card: Rect, display: &Display<'_>) {
+        let mode = display.output.and_then(|output| output.mode);
+        let count = display
+            .output
+            .map_or(0, |output| output.available_modes.len());
+        let mode_detail = match mode {
+            _ if display.menu.failed => tr::t(tr::Key::ResolutionFailed).to_string(),
+            Some(_) if count < 2 => tr::t(tr::Key::ResolutionUnavailable).to_string(),
+            Some((w, h, refresh)) => tr::three(tr::Key::CurrentMode, w, h, format_refresh(refresh)),
+            None => tr::t(tr::Key::NoMode).to_string(),
+        };
+        let mode_label = mode.map_or_else(
+            || tr::t(tr::Key::Unavailable).to_string(),
+            |(w, h, refresh)| display::mode_label(w, h, refresh),
+        );
+        let scale = display.output.map_or(1.0, |output| output.scale);
+        let output_name = display
+            .output
+            .map_or(tr::t(tr::Key::NoOutputs), |output| output.name.as_str());
+        let rows = [
+            (tr::t(tr::Key::Resolution), mode_detail.as_str(), mode_label),
+            (
+                tr::t(tr::Key::Scale),
+                tr::t(tr::Key::ScaleDetail),
+                format!("{:.0}%", scale * 100.0),
+            ),
+            (
+                tr::t(tr::Key::Orientation),
+                tr::t(tr::Key::OrientationDetail),
+                tr::t(tr::Key::Landscape).to_string(),
+            ),
+            (
+                "HDR",
+                tr::t(tr::Key::HdrDetail),
+                tr::t(tr::Key::Unavailable).to_string(),
+            ),
+        ];
+        let pad_x = self.px(16) + 1;
+        let pad_y = self.px(14) + 1;
+        let head_h = self.px(16) + self.px(8);
+        let x = card.x + pad_x;
+        let width = card.width - 2 * pad_x;
+        let preview = rect(x, card.y + pad_y + head_h, width, crate::MONITOR_H);
+        let start = preview.y + preview.height + self.px(8);
+        let label_style = self.style(10.5, 14.0).weight(WEIGHT_LABEL);
+        let detail_style = self.style(8.5, 12.0);
+        let sizes: Vec<_> = rows
+            .iter()
+            .enumerate()
+            .map(|(index, (label, detail, _))| {
+                let control_width = self.px(if index == 0 {
+                    display::TRIGGER_WIDTH
+                } else {
+                    96
+                });
+                let text_width = (width - control_width - self.px(12)).max(1);
+                let label_h =
+                    self.text
+                        .measure_wrapped_styled(label, label_style, text_width as f32);
+                let detail_h =
+                    self.text
+                        .measure_wrapped_styled(detail, detail_style, text_width as f32);
+                let height = self
+                    .px(layout::ROW_H)
+                    .max(label_h + detail_h + 1 + 2 * self.px(6));
+                (height, control_width, text_width, label_h, detail_h)
+            })
+            .collect();
+        card.height = start - card.y + sizes.iter().map(|size| size.0).sum::<i32>() + pad_y;
+        self.card(col, card, layout::CARD_RADIUS);
+        self.card_header(
+            col,
+            rect(x, card.y + pad_y, width, 0),
+            tr::t(tr::Key::Displays),
+            output_name,
+        );
+        self.monitor(col, preview, mode);
+
+        let mut y = start;
+        for (index, ((label, detail, value), (height, control_w, text_w, label_h, detail_h))) in
+            rows.iter().zip(sizes).enumerate()
+        {
+            col.canvas
+                .fill_rect(x, y, width, 1, color(self.theme.hairline));
+            let top = y + (height - label_h - detail_h - 1) / 2;
+            let title_ink = if index == 3 {
+                self.theme.text_3
+            } else {
+                self.theme.text
+            };
+            let detail_ink = if index == 0 && display.menu.failed {
+                self.theme.danger
+            } else {
+                self.theme.text_3
+            };
+            self.text(col, label, rect(x, top, text_w, 0), label_style, title_ink);
+            self.text(
+                col,
+                detail,
+                rect(x, top + label_h + 1, text_w, 0),
+                detail_style,
+                detail_ink,
+            );
+            let control_h = self.px(26);
+            let control = rect(
+                x + width - control_w,
+                y + (height - control_h) / 2,
+                control_w,
+                control_h,
+            );
+            if index == 3 {
+                let style = self.style(8.0, 11.0).weight(WEIGHT_LABEL);
+                self.center(col, value, control, style, self.theme.text_3);
+            } else {
+                self.card(col, control, 6.0);
+                let style = self.style(9.0, 13.0);
+                self.text(
+                    col,
+                    value,
+                    rect(
+                        control.x + 8,
+                        control.y + (control.height - self.px(13)) / 2,
+                        control.width - 24,
+                        0,
+                    ),
+                    style,
+                    self.theme.text_2,
+                );
+                let arrow_x = control.x + control.width - 14;
+                let arrow_y = control.y + control.height / 2;
+                draw_polyline(
+                    &mut col.canvas,
+                    &[
+                        (arrow_x - 3, arrow_y - 1),
+                        (arrow_x, arrow_y + 2),
+                        (arrow_x + 3, arrow_y - 1),
+                    ],
+                    color(self.theme.text_3),
+                );
+                if index == 0 && count > 1 {
+                    col.control(control, Action::ToggleResolution);
+                }
+            }
+            y += height;
+        }
+        let y = card.y + card.height + self.px(16);
+        self.scale_card(col, rect(card.x, y, card.width, 0), display, scale);
+    }
+
+    fn scale_card(&mut self, col: &mut Column, mut card: Rect, display: &Display<'_>, scale: f64) {
+        // .scale-presets stays grouped. .scale-apply wraps below it as needed.
+        let pad_x = self.px(16) + 1;
+        let pad_y = self.px(14) + 1;
+        let x = card.x + pad_x;
+        let y = card.y + pad_y + self.px(16) + self.px(8);
+        let width = card.width - 2 * pad_x;
+        let gap = self.px(10);
+        let height = self.px(32);
+        let preset_w = self.px(64);
+        let apply_w = self.px(96);
+        let group_width = 4 * preset_w + 3 * gap;
+        let per_row = ((width + gap) / (preset_w + gap)).clamp(1, 4);
+        let apply = if group_width + gap + apply_w <= width {
+            rect(x + group_width + gap, y, apply_w, height)
+        } else {
+            rect(x, y + (3 / per_row + 1) * (height + gap), apply_w, height)
+        };
+        let status_y = apply.y + height + self.px(6);
+        let status = if display.status.is_empty() {
+            tr::t(tr::Key::ApplyToPrimary)
+        } else {
+            display.status
+        };
+        let status_style = self.style(8.5, 12.0);
+        let status_h = self
+            .text
+            .measure_wrapped_styled(status, status_style, width as f32);
+        card.height = status_y - card.y + status_h + pad_y;
+        self.card(col, card, layout::CARD_RADIUS);
+        self.text(
+            col,
+            tr::t(tr::Key::Scale),
+            rect(x, card.y + pad_y, width, 0),
+            self.style(11.5, 16.0).weight(WEIGHT_TITLE),
+            self.theme.text,
+        );
+        let active_scale = display.pending_scale.unwrap_or(scale);
+        let style = self.style(12.0, 16.0).weight(WEIGHT_MEDIUM);
+        for (index, preset) in [1.0_f64, 1.25, 1.5, 2.0].into_iter().enumerate() {
+            let index = index as i32;
+            let bounds = rect(
+                x + index % per_row * (preset_w + gap),
+                y + index / per_row * (height + gap),
+                preset_w,
+                height,
+            );
+            let selected = (preset - active_scale).abs() < 0.001;
+            let (fill_color, edge) = if selected {
+                (self.theme.accent_soft, self.theme.focus)
+            } else {
+                (self.theme.card_hover(), self.theme.hairline)
+            };
+            fill(&mut col.canvas, bounds, 8.0, color(fill_color));
+            stroke(&mut col.canvas, bounds, 8.0, color(edge));
+            self.center(col, &format!("{preset}x"), bounds, style, self.theme.text);
+            col.control(bounds, Action::SelectScale(preset));
+        }
+        fill(&mut col.canvas, apply, 8.0, color(self.theme.accent));
+        self.center(
+            col,
+            tr::t(tr::Key::Apply),
+            apply,
+            style,
+            self.theme.on_accent,
+        );
+        col.control(apply, Action::ApplyScale);
+        let ink = if display.failed {
+            self.theme.danger
+        } else {
+            self.theme.text_3
+        };
+        self.text(col, status, rect(x, status_y, width, 0), status_style, ink);
+        col.extent = card.y + card.height + self.px(layout::CONTENT_PAD_Y);
+    }
+}
+
+impl App {
+    pub(super) fn reflow_canvas(&mut self, width: i32, height: i32, theme: &Theme) -> Canvas {
+        let scale = self.settings.text_size.factor();
+        let mut paint = Paint {
+            text: &mut self.text,
+            theme,
+            scale,
+        };
+        let nav_w = nav_width(width);
+        let body_w = (width - nav_w).max(1);
+        let side_pad = paint.px(if width + 2 <= COMPACT_WIDTH {
+            18
+        } else {
+            layout::CONTENT_PAD_X
+        });
+        let display = Display {
+            output: self.outputs.first(),
+            menu: &self.resolution,
+            pending_scale: self.pending_scale,
+            status: &self.display_status,
+            failed: self.display_failed,
+        };
+        let mut nav = Column::new(nav_w, paint.px(720));
+        let mut body = Column::new(body_w, paint.px(900));
+        paint.nav(&mut nav, self.tab, &self.nav_query);
+        let bounds = paint.heading(
+            &mut body,
+            self.tab,
+            (body_w - 2 * side_pad - SCROLL_GUTTER).max(1),
+            side_pad,
+        );
+        if self.tab == Tab::Language {
+            paint.language(
+                &mut body,
+                bounds,
+                self.settings.language,
+                self.language_hover,
+            );
+        } else {
+            paint.display_body(&mut body, bounds, &display);
+        }
+
+        let mode_list = display
+            .output
+            .map_or(&[][..], |output| output.available_modes.as_slice());
+        let trigger = body.bounds(&Action::ToggleResolution);
+        let popup = trigger
+            .filter(|_| display.menu.focus.is_some())
+            .map(|trigger| display::ResolutionMenu::bounds(trigger, mode_list.len(), scale));
+        let focus = self.keyboard_focus.clone().or_else(|| {
+            (self.tab == Tab::Language)
+                .then_some(self.language_focus)
+                .flatten()
+                .map(|index| Action::Language(Language::ALL[index]))
+        });
+        let nav_focus = focus.as_ref().and_then(|action| nav.bounds(action));
+        let body_focus = focus.as_ref().and_then(|action| body.bounds(action));
+        let reveal = std::mem::take(&mut self.reflow.reveal);
+        self.reflow
+            .nav
+            .fit(nav.extent, height, nav_focus.filter(|_| reveal));
+        let popup_extent = popup.map_or(0, |bounds| bounds.y + bounds.height + FOCUS_MARGIN);
+        let scroll_target = if let (Some(trigger), Some(popup)) = (trigger, popup) {
+            Some(rect(
+                trigger.x,
+                trigger.y,
+                trigger.width,
+                popup.y + popup.height - trigger.y,
+            ))
+        } else {
+            body_focus.filter(|_| reveal)
+        };
+        self.reflow
+            .body
+            .fit(body.extent.max(popup_extent), height, scroll_target);
+
+        if let Some(focus) = nav_focus {
+            ring(&mut nav.canvas, focus, theme);
+        }
+        if let Some(focus) = body_focus.filter(|_| popup.is_none()) {
+            ring(&mut body.canvas, focus, theme);
+        }
+        if std::env::var_os("AURORA_LAYOUT_DUMP").is_some() {
+            let focused_visible = if let Some(panel) = popup {
+                panel.y >= self.reflow.body.offset
+                    && panel.y + panel.height <= self.reflow.body.offset + height
+            } else if let Some(target) = body_focus {
+                target.y >= self.reflow.body.offset
+                    && target.y + target.height <= self.reflow.body.offset + height
+            } else {
+                false
+            };
+            let trigger_height = trigger.map_or(0, |bounds| bounds.height);
+            let popup_height = popup.map_or(0, |bounds| bounds.height);
+            eprintln!(
+                "settings-reflow page={:?} width={width} height={height} nav={nav_w} scale={scale} scroll={} max={} rows={} row_height={} display_rows={} trigger_height={trigger_height} popup_height={popup_height} visible={focused_visible} focus={}",
+                self.tab,
+                self.reflow.body.offset,
+                self.reflow.body.max,
+                if self.tab == Tab::Language {
+                    Language::ALL.len()
+                } else {
+                    0
+                },
+                paint.px(layout::LANG_ROW_H),
+                if self.tab == Tab::Display { 4 } else { 0 },
+                focus.as_ref().map_or(String::new(), |action| match action {
+                    Action::Language(language) => format!("language-{}", display_tag(*language)),
+                    Action::ToggleResolution if display.menu.focus.is_some() =>
+                        format!("resolution-{}", display.menu.focus.unwrap_or_default()),
+                    Action::ToggleResolution => "resolution".into(),
+                    Action::SelectScale(scale) => format!("scale-{scale}"),
+                    Action::ApplyScale => "apply".into(),
+                    _ => "nav".into(),
+                })
+            );
+        }
+        let mut canvas = Canvas::new_transparent(width, height);
+        canvas.fill_rect(0, 0, width, height, color(theme.surface));
+        canvas.fill_rect(0, 0, nav_w, height, color(theme.sidebar));
+        let mut frame = Frame {
+            canvas: &mut canvas,
+            regions: &mut self.regions,
+            x: 0,
+            height,
+        };
+        nav.display(&mut frame, &self.reflow.nav, color(theme.hairline));
+        frame.x = nav_w;
+        body.display(&mut frame, &self.reflow.body, color(theme.hairline));
+        canvas.fill_rect(nav_w, 0, 1, height, color(theme.hairline));
+        if let Some(mut trigger) = trigger.filter(|_| popup.is_some()) {
+            trigger.x += nav_w;
+            trigger.y -= self.reflow.body.offset;
+            display.menu.draw(
+                &mut canvas,
+                &mut self.text,
+                display::MenuPaint {
+                    trigger,
+                    scale,
+                    focus: color(theme.focus),
+                    modes: mode_list,
+                    current: display.output.and_then(|output| output.mode),
+                    keyboard_focus: self.keyboard_focus == Some(Action::ToggleResolution),
+                    background: color(theme.surface),
+                    border: color(theme.hairline),
+                    text: color(theme.text),
+                    hover: color(theme.card_hover()),
+                    accent: color(theme.accent),
+                    accent_soft: color(theme.accent_soft),
+                },
+                &mut self.regions,
+            );
+        }
+        canvas
+    }
+}

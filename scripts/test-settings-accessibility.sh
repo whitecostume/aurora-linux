@@ -1,0 +1,215 @@
+#!/usr/bin/env bash
+# Reference sizes and Wayland keyboard navigation for the Display and Language pages.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+source scripts/lib-wait.sh
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
+bin="$CARGO_TARGET_DIR/debug"
+cargo build --quiet -p aurora-comp -p aurora-portal -p aurora-settings
+
+tmp=$(mktemp -d /tmp/aurora-settings-a11y.XXXXXX)
+out="$PWD/out/settings-accessibility"
+export XDG_RUNTIME_DIR="$tmp/run" XDG_CONFIG_HOME="$tmp/config"
+export XDG_DATA_HOME="$tmp/data" XDG_STATE_HOME="$tmp/state"
+export AURORA_LAYOUT_DUMP=1 AURORA_PORTAL_AUTO_APPROVE=1
+export AURORA_ASSET_DIR="$PWD/resources/assets"
+export RUST_LOG=aurora_comp=info,smithay=error
+mkdir -m 700 "$XDG_RUNTIME_DIR"
+mkdir -p "$XDG_CONFIG_HOME/aurora" "$out"
+settings="$XDG_CONFIG_HOME/aurora/settings.json"
+pids=()
+stop_scene() {
+    for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done
+    for pid in "${pids[@]}"; do wait "$pid" 2>/dev/null || true; done
+    pids=()
+}
+cleanup() {
+    if (($? != 0)); then tail -n 20 -- "$tmp/"*.log >&2; fi
+    stop_scene
+    rm -rf "$tmp"
+}
+trap cleanup EXIT
+
+configure() {
+    python3 - "$settings" "$1" <<'PY'
+import json, pathlib, sys
+path = pathlib.Path(sys.argv[1])
+stage = path.with_suffix(".tmp")
+stage.write_text(json.dumps(dict(dark=True, accent=2, language="zh-CN") | json.loads(sys.argv[2])))
+stage.replace(path)
+PY
+}
+
+control() {
+    python3 - "$XDG_RUNTIME_DIR/aurora-control.sock" "$1" <<'PY'
+import json, socket, sys
+with socket.socket(socket.AF_UNIX) as conn:
+    conn.settimeout(8)
+    conn.connect(sys.argv[1])
+    conn.sendall(sys.argv[2].encode() + b"\n")
+    reply = json.loads(conn.makefile().readline())
+    assert reply["ok"], reply
+    if reply.get("data"):
+        print(reply["data"])
+PY
+}
+
+service=org.freedesktop.impl.portal.desktop.aurora
+object=/org/freedesktop/portal/desktop
+session="$object/session/settings/a11y"
+call() {
+    gdbus call --session --dest "$service" --object-path "$object" \
+        --method "org.freedesktop.impl.portal.RemoteDesktop.$1" -- "${@:2}"
+}
+key() {
+    call NotifyKeyboardKeycode "$session" '{}' "$1" 1 >/dev/null
+    call NotifyKeyboardKeycode "$session" '{}' "$1" 0 >/dev/null
+}
+backtab() {
+    call NotifyKeyboardKeycode "$session" '{}' 42 1 >/dev/null
+    for ((i=0; i<$1; i++)); do key 15; done
+    call NotifyKeyboardKeycode "$session" '{}' 42 0 >/dev/null
+}
+
+scene() {
+    local page="$1" size="$2" label="$3"
+    export WAYLAND_DISPLAY="aurora-settings-$label"
+    export AURORA_SESSION_FILE="$tmp/$label-session.json"
+    app_log="$tmp/$label.log"
+    "$bin/aurora-comp" --backend headless --no-xwayland --size "$size" \
+        --socket "$WAYLAND_DISPLAY" >"$tmp/$label-comp.log" 2>&1 &
+    pids+=("$!")
+    wait_for_socket "$WAYLAND_DISPLAY"
+    "$bin/aurora-settings" "--$page" >"$app_log" 2>&1 &
+    pids+=("$!")
+    "$bin/aurora-portal" >"$tmp/$label-portal.log" 2>&1 &
+    pids+=("$!")
+    wait_for_log "$tmp/$label-portal.log" 'aurora-portal ready'
+    wait_for_log "$app_log" 'settings-reflow page='
+    wait_for_log "$tmp/$label-comp.log" 'mapped window'
+    [[ $(call CreateSession "$object/request/settings/one" "$session" org.aurora.TestClient '{}') == *'uint32 0'* ]]
+    [[ $(call SelectDevices "$object/request/settings/two" "$session" org.aurora.TestClient "{'types': <uint32 1>}") == *'uint32 0'* ]]
+    [[ $(call Start "$object/request/settings/three" "$session" org.aurora.TestClient '' '{}') == *'uint32 0'* ]]
+}
+
+capture() {
+    sleep .15
+    control "{\"kind\":\"screenshot\",\"path\":\"$out/$1.png\"}"
+    test -s "$out/$1.png"
+}
+
+expect_layout() {
+    local previous="$1" pattern="$2"
+    for ((attempt=0; attempt<60; attempt++)); do
+        if tail -n "+$((previous + 1))" "$app_log" | grep -E "$pattern" >/dev/null; then
+            return
+        fi
+        sleep .1
+    done
+    echo "Missing layout after line $previous: $pattern" >&2
+    return 1
+}
+
+configure '{"text_size":125}'
+scene language 1280x800 language-wide
+expect_layout 0 'page=Language width=1118 height=684 nav=224 scale=1.25 .*rows=9 row_height=53'
+backtab 1
+key 102
+expect_layout 0 'focus=language-zh-Hans'
+capture language-dark-125
+for variant in dark light blue violet amber reduced-motion reduced-transparency; do
+    before=$(wc -l <"$app_log")
+    case "$variant" in
+        dark) extras='' ;;
+        light) extras=',"dark":false' ;;
+        blue) extras=',"accent":0' ;;
+        violet) extras=',"accent":1' ;;
+        amber) extras=',"accent":3' ;;
+        reduced-motion) extras=',"reduce_motion":true' ;;
+        reduced-transparency) extras=',"reduce_transparency":true' ;;
+    esac
+    configure "{\"text_size\":150$extras}"
+    expect_layout "$before" 'scale=1.5 .*rows=9 row_height=63 .*focus=language-zh-Hans'
+    capture "language-$variant-150"
+done
+stop_scene
+
+configure '{"text_size":150,"dark":false,"high_contrast":true}'
+scene language 800x600 language-compact
+expect_layout 0 'page=Language width=698 height=520 nav=176 scale=1.5 .*rows=9 row_height=63'
+backtab 1
+key 102
+expect_layout 0 'focus=language-zh-Hans'
+before=$(wc -l <"$app_log")
+key 107
+expect_layout "$before" 'scroll=[1-9][0-9]* .*visible=true focus=language-pt-BR'
+capture language-compact-150
+key 28
+python3 - "$settings" <<'PY'
+import json, sys, time
+for attempt in range(50):
+    data = json.load(open(sys.argv[1]))
+    if data["language"] == "pt-BR":
+        break
+    time.sleep(.1)
+else:
+    raise AssertionError(data)
+PY
+before=$(wc -l <"$app_log")
+backtab 1
+expect_layout "$before" 'focus=language-ru'
+stop_scene
+
+configure '{"text_size":125}'
+scene display 1280x800 display-wide
+expect_layout 0 'page=Display width=1118 height=684 nav=224 scale=1.25 .*display_rows=4 trigger_height=33'
+backtab 6
+expect_layout 0 'focus=resolution$'
+key 28
+expect_layout 0 'popup_height=208 visible=true focus=resolution-[0-9]+'
+capture display-dark-125
+for variant in dark light blue violet amber reduced-motion reduced-transparency; do
+    before=$(wc -l <"$app_log")
+    case "$variant" in
+        dark) extras='' ;;
+        light) extras=',"dark":false' ;;
+        blue) extras=',"accent":0' ;;
+        violet) extras=',"accent":1' ;;
+        amber) extras=',"accent":3' ;;
+        reduced-motion) extras=',"reduce_motion":true' ;;
+        reduced-transparency) extras=',"reduce_transparency":true' ;;
+    esac
+    configure "{\"text_size\":150$extras}"
+    expect_layout "$before" 'scale=1.5 .*display_rows=4 .*focus=resolution-[0-9]+'
+    capture "display-$variant-150"
+done
+stop_scene
+
+configure '{"text_size":150,"dark":false,"high_contrast":true}'
+scene display 800x600 display-compact
+expect_layout 0 'page=Display width=698 height=520 nav=176 scale=1.5 .*display_rows=4 trigger_height=39'
+backtab 6
+key 108
+key 107
+expect_layout 0 'scroll=[1-9][0-9]* .*popup_height=249 visible=true focus=resolution-5'
+capture display-compact-150
+before=$(wc -l <"$app_log")
+key 1
+expect_layout "$before" 'focus=resolution$'
+key 15
+expect_layout "$before" 'focus=scale-1$'
+for _ in 1 2 3 4; do key 15; done
+expect_layout "$before" 'scroll=[1-9][0-9]* .*visible=true focus=apply$'
+capture display-compact-scale-150
+backtab 5
+key 28
+key 102
+expect_layout "$before" 'focus=resolution-0'
+key 28
+for _ in {1..30}; do
+    mode=$(control '{"kind":"display.list"}' | jq -r '.[0].mode_width')
+    [[ "$mode" == 1920 ]] && break
+    sleep .1
+done
+[[ "$mode" == 1920 ]]
+echo "Display and Language accessibility scenes passed: $out"

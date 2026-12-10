@@ -1,36 +1,30 @@
-# Aurora / 极光 Linux
+# Aurora Linux
 
-Aurora 是一款实验性的 Linux 桌面发行版，基于 **Fedora Linux 44 bootc**。桌面使用 Rust 和 Smithay 构建，围绕流畅的动效、清晰的排版和应用权限设计。
+[简体中文](README.zh-CN.md) · [Releases](https://github.com/whitecostume/aurora-linux/releases) · [Wiki](https://github.com/whitecostume/aurora-linux/wiki)
 
-[下载发行版](https://github.com/whitecostume/aurora-linux/releases) · [GitHub Wiki](https://github.com/whitecostume/aurora-linux/wiki)
+Aurora is an experimental Linux desktop distribution built on **Fedora Linux 44 bootc**. Its Wayland compositor is written in Rust with Smithay, and the desktop shell and apps run as separate processes.
 
-- **用户安装**涵盖 Live ISO 下载、校验、虚拟机与实机安装，以及更新和回滚。 [仓库文档](docs/install.md) · [Wiki 页面](https://github.com/whitecostume/aurora-linux/wiki/安装指南)
-- **开发者指南**涵盖 Ubuntu 与 WSL2 环境、运行测试、构建镜像和参与贡献。 [仓库文档](docs/developing.md) · [Wiki 页面](https://github.com/whitecostume/aurora-linux/wiki/开发指南)
+- **A quiet, keyboard-first desktop.** A slim workspace bar, a left-side Dock, and a unified launcher keep apps, files, and settings within reach. Clear typography and interruptible animations help you follow changes as you work. Aurora includes reduced motion and reduced transparency settings.
+- **Explicit permissions.** Sandboxed apps use desktop portals to request access to files and capabilities. Aurora's assistant presents a plan for supported system actions, asks for approval before making changes, and records the outcome.
+- **Recoverable system updates.** Aurora verifies signed system images and uses bootc to stage updates, switch to them on reboot, and roll back to the previous deployment.
 
-## 桌面截图
+## Screenshots
 
-<img src="docs/screenshots/files-dark.png" alt="Aurora 文件管理器，深色主题" width="800">
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/desktop-light.png">
+  <img src="docs/screenshots/desktop-dark.png" alt="Aurora desktop with the workspace bar, Dock, Files, and Terminal" width="900">
+</picture>
 
-<img src="docs/screenshots/files-light.png" alt="Aurora 文件管理器，浅色主题" width="800">
+[Dark theme](docs/screenshots/desktop-dark.png) · [Light theme](docs/screenshots/desktop-light.png)
 
-## 从源码开发
+## Get started
 
-在 Ubuntu 24.04 或 Ubuntu 24.04 WSL2 中，从仓库根目录运行以下命令。
+- **Try Aurora.** The installation guide covers the x86-64 Live ISO, verification, VM and hardware installation, and rollback. [Installation guide (Chinese)](docs/install.md)
+- **Build from source.** The developer guide covers Ubuntu 24.04 and WSL2, local testing, and image builds. Use `just demo-session` to try the desktop in a nested session. [Developer guide (Chinese)](docs/developing.md)
+- **Explore the project.** Read about app isolation, desktop portals, and updates, or follow current development. [Security model](docs/security-model.md) · [Project status](docs/status.md)
 
-```bash
-bash scripts/setup-dev.sh
-source "$HOME/.cargo/env"
-export LIBCLANG_PATH=/usr/lib/llvm-18/lib
-just check
-just headless
-```
+## License
 
-镜像和 Live ISO 的构建步骤见 [开发者指南](docs/developing.md)。系统安全边界与更新流程见 [安全模型](docs/security-model.md)。
+Aurora's source code is licensed under **Apache-2.0**. Bundled fonts, artwork, and third-party components are distributed under their respective licenses. [Apache License 2.0](LICENSE) · [Third-party notices and acknowledgments](THIRD_PARTY_NOTICES.md)
 
-## 第三方项目与鸣谢
-
-感谢 Fedora 和 bootc 社区提供系统底座及原子更新，感谢 Smithay 和 Wayland 社区提供桌面协议与合成器基础，也感谢 Mesa、PipeWire、Flatpak 和 Flathub 社区维护图形、多媒体和应用分发组件。 [Fedora bootc](https://quay.io/repository/fedora/fedora-bootc) · [bootc](https://bootc.dev/) · [Smithay](https://github.com/Smithay/smithay) · [Wayland](https://wayland.freedesktop.org/) · [Mesa](https://mesa3d.org/) · [PipeWire](https://pipewire.org/) · [Flatpak](https://flatpak.org/) · [Flathub](https://flathub.org/)
-
-## 许可证
-
-Aurora 自有源码按 MIT 或 Apache-2.0 双许可提供。随附字体、素材和第三方组件依各自许可证分发。 [MIT](LICENSE-MIT) · [Apache-2.0](LICENSE-APACHE) · [第三方来源及许可声明](THIRD_PARTY_NOTICES.md)
+Copyright © 2026 Aurora contributors.
