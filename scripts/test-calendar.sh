@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The ribbon's calendar flyout.
 #
-#   bash scripts/test-calendar.sh
+#   just calendar
 #
 # The design (`prototype.html`'s `.cal`) is a 324 px popover under the ribbon's
 # clock: a month grid with the current day filled in the accent, a dot on days
@@ -25,9 +25,11 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
+source scripts/lib-wait.sh
 
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
-cargo build --quiet -p aurora-comp -p aurora-shell
+cargo build --quiet -p aurora-comp -p aurora-shell -p aurora-calendar -p aurora-portal
+bin="$CARGO_TARGET_DIR/debug"
 
 OPEN="${1:-out/frame-calendar.png}"
 EMPTY="${2:-out/frame-calendar-empty.png}"
@@ -35,21 +37,21 @@ ICS="${3:-out/frame-calendar-ics.png}"
 mkdir -p "$(dirname "$OPEN")" "$(dirname "$EMPTY")" "$(dirname "$ICS")"
 rm -f "$OPEN" "$EMPTY" "$ICS"
 
-if [[ -n "${XDG_RUNTIME_DIR:-}" && -d "${XDG_RUNTIME_DIR}" ]]; then
-    RUNTIME_DIR="$XDG_RUNTIME_DIR"
-else
-    RUNTIME_DIR="$(mktemp -d /tmp/aurora-test.XXXXXX)"
-    chmod 700 "$RUNTIME_DIR"
-    export XDG_RUNTIME_DIR="$RUNTIME_DIR"
-fi
-
 TMP="$(mktemp -d /tmp/aurora-calendar.XXXXXX)"
+export XDG_RUNTIME_DIR="$TMP/run"
+mkdir -m 700 "$XDG_RUNTIME_DIR"
 COMP_PID=""
 SHELL_PID=""
+PORTAL_PID=""
+APP_PID=""
 
 cleanup() {
-    [[ -n "$SHELL_PID" ]] && kill "$SHELL_PID" 2>/dev/null || true
-    [[ -n "$COMP_PID" ]] && kill "$COMP_PID" 2>/dev/null || true
+    for pid in "$APP_PID" "$PORTAL_PID" "$SHELL_PID" "$COMP_PID"; do
+        if [[ -n "$pid" ]]; then
+            kill "$pid" 2>/dev/null || true
+            wait "$pid" 2>/dev/null || true
+        fi
+    done
     rm -rf "$TMP"
     return 0
 }
@@ -114,7 +116,7 @@ END:VCALENDAR
         "${@:4}" \
         >"$TMP/comp.log" 2>&1 &
     COMP_PID=$!
-    sleep 0.5
+    wait_for_socket "$socket"
     env -u XDG_CONFIG_HOME HOME="$home" WAYLAND_DISPLAY="$socket" \
         AURORA_CALENDAR_OPEN=1 \
         "$CARGO_TARGET_DIR/debug/aurora-shell" >>"$TMP/shell.log" 2>&1 &
@@ -194,3 +196,175 @@ ics_ink="$(ink "$ICS" 300x90+946+250 300)"
 
 echo "Calendar test passed: $OPEN (grid + events), $EMPTY (empty calendar," \
     "grid=$empty_ink px), $ICS (events from .ics, $ics_ink px)"
+
+out="$ROOT/out/ribbon-calendar"
+export XDG_CONFIG_HOME="$TMP/config" XDG_DATA_HOME="$TMP/data" XDG_STATE_HOME="$TMP/state"
+export AURORA_LAYOUT_DUMP=1 AURORA_ASSET_DIR="$ROOT/resources/assets"
+mkdir -p "$out" "$XDG_CONFIG_HOME/aurora" "$XDG_DATA_HOME"
+settings="$XDG_CONFIG_HOME/aurora/settings.json"
+write_settings() {
+    python3 - "$settings" "$TODAY" "$1" <<'PY'
+import json, os, sys
+path, today, patch = sys.argv[1:]
+titles = ["设计评审", "版本冻结", "与设计团队核对 150% 字号、当前日期和键盘焦点的显示", "阅读", "记录待办"]
+events = [{"title":title,"date":today,"start":f"{16 + index}:00"} for index, title in enumerate(titles)]
+config = {"language":"zh-CN", "calendar":events, **json.loads(patch)}
+if not config.pop("many", False):
+    config["calendar"] = events[:2]
+with open(path + ".next","w") as stream:
+    json.dump(config, stream)
+os.replace(path + ".next", path)
+PY
+}
+desktop() {
+    local size="$1" name="$2"
+    export WAYLAND_DISPLAY="wayland-ribbon-calendar-$name"
+    export AURORA_SESSION_FILE="$TMP/session-$name.json"
+    "$bin/aurora-comp" --backend headless --no-xwayland --size "$size" \
+        --socket "$WAYLAND_DISPLAY" >"$TMP/comp.log" 2>&1 &
+    COMP_PID=$!
+    wait_for_socket "$WAYLAND_DISPLAY"
+    "$bin/aurora-shell" >"$TMP/shell.log" 2>&1 &
+    SHELL_PID=$!
+    wait_for_log "$TMP/shell.log" 'ribbon created'
+}
+capture() {
+    sleep .25
+    python3 - "$XDG_RUNTIME_DIR/aurora-control.sock" "$out/$1.png" <<'PY'
+import json, socket, sys
+with socket.socket(socket.AF_UNIX) as connection:
+    connection.settimeout(8)
+    connection.connect(sys.argv[1])
+    connection.sendall(json.dumps({"kind":"screenshot", "path":sys.argv[2]}).encode() + b"\n")
+    assert json.loads(connection.makefile().readline())["ok"]
+PY
+}
+
+write_settings '{"text_size":125}'
+desktop 1440x900 wide
+AURORA_PORTAL_AUTO_APPROVE=1 "$bin/aurora-portal" >"$TMP/portal.log" 2>&1 &
+PORTAL_PID=$!
+wait_for_log "$TMP/portal.log" 'aurora-portal ready' || fail "RemoteDesktop did not start"
+service=org.freedesktop.impl.portal.desktop.aurora
+object=/org/freedesktop/portal/desktop
+session="$object/session/ribbon/calendar"
+call() {
+    gdbus call --session --dest "$service" --object-path "$object" \
+        --method "org.freedesktop.impl.portal.RemoteDesktop.$1" -- "${@:2}"
+}
+[[ $(call CreateSession "$object/request/ribbon/one" "$session" org.aurora.TestClient '{}') == *'uint32 0'* ]]
+[[ $(call SelectDevices "$object/request/ribbon/two" "$session" org.aurora.TestClient "{'types': <uint32 1>}") == *'uint32 0'* ]]
+[[ $(call Start "$object/request/ribbon/three" "$session" org.aurora.TestClient '' '{}') == *'uint32 0'* ]]
+key_state() { call NotifyKeyboardKeycode "$session" '{}' "$1" "$2" >/dev/null; }
+key() { key_state "$1" 1; key_state "$1" 0; sleep .08; }
+toggle() {
+    key_state 125 1
+    key_state 56 1
+    key 32
+    key_state 56 0
+    key_state 125 0
+}
+reverse_tab() { key_state 42 1; key 15; key_state 42 0; }
+today=$((10#${TODAY##*-}))
+expect_focus() {
+    local focus="$1"
+    wait_for_log "$TMP/shell.log" "layout name=calendar.flyout.focus.$focus" \
+        || fail "the flyout never focused $focus"
+    grep 'layout name=calendar.flyout.focus' "$TMP/shell.log" | tail -1 | grep -Fq "focus.$focus " \
+        || fail "the flyout did not retain $focus"
+}
+geometry() {
+    python3 - "$TMP/shell.log" "$1" "$2" "$3" <<'PY'
+import re, sys
+log = open(sys.argv[1]).read()
+screen_w, screen_h = map(int, sys.argv[2].split("x"))
+day, nav = map(int, sys.argv[3:])
+def rect(name):
+    return tuple(map(int, re.findall(rf"layout name={re.escape(name)} x=(-?\d+) y=(-?\d+) w=(\d+) h=(\d+)", log)[-1]))
+x, y, w, h = rect("calendar.flyout.panel")
+assert (x, y, w) == (screen_w - 190 - 324, 38, 324), (x,y,w,h)
+assert y + h <= screen_h - 8
+gx, gy, gw, gh = rect("calendar.flyout.grid")
+assert (gh + 1) % (day + 1) == 0
+assert 4 <= (gh + 1) // (day + 1) <= 6
+assert rect("calendar.flyout.previous")[2:] == (nav, nav)
+events = rect("calendar.flyout.events")
+footer = rect("calendar.footer_open")
+assert gy + gh < events[1] < events[1] + events[3] < footer[1] < y + h
+assert x < gx < gx + gw < x + w
+PY
+}
+
+key_state 125 1
+key 47
+key_state 125 0
+wait_for_log "$TMP/shell.log" 'clipboard open' || fail "clipboard did not open for the focus handoff"
+toggle
+wait_for_log "$TMP/shell.log" 'layout name=calendar.flyout.panel' || fail "Super+Alt+D did not open the calendar"
+for control in Previous Next "Day($today)"; do
+    key 15
+    expect_focus "$control"
+done
+capture dark-125
+geometry 1440x900 35 28
+write_settings '{"text_size":150}'
+capture dark-150
+geometry 1440x900 42 33
+expect_focus "Day($today)"
+for size in 125 150; do
+    write_settings "{\"text_size\":$size,\"dark\":false}"
+    capture "light-$size"
+done
+for appearance in blue violet amber reduced-motion reduced-transparency; do
+    case "$appearance" in
+        blue) variation='"accent":0,"high_contrast":true' ;;
+        violet) variation='"accent":1,"high_contrast":true' ;;
+        amber) variation='"accent":3,"high_contrast":true' ;;
+        reduced-motion) variation='"reduce_motion":true' ;;
+        reduced-transparency) variation='"reduce_transparency":true' ;;
+    esac
+    write_settings "{\"text_size\":150,$variation}"
+    capture "$appearance-150"
+done
+for ((i=0; i<=(today-1)/7; i++)); do key 103; done
+previous_month="$(date -d "$(date +%Y-%m-01) -1 day" +%Y-%m)"
+wait_for_log "$TMP/shell.log" "calendar month $previous_month" || fail "Up did not cross the month"
+capture cross-month-150
+reverse_tab
+expect_focus Next
+key 28
+wait_for_log "$TMP/shell.log" "calendar month ${TODAY%-*}" || fail "Enter did not advance the month"
+key 1
+wait_for_log "$TMP/shell.log" 'calendar closed' || fail "Escape did not dismiss the calendar"
+kill "$SHELL_PID" "$COMP_PID"
+wait "$SHELL_PID" "$COMP_PID" 2>/dev/null || true
+
+write_settings '{"text_size":150,"dark":false,"high_contrast":true,"reduce_motion":true,"many":true}'
+desktop 800x600 narrow
+"$bin/aurora-calendar" "$TODAY" >"$TMP/app.log" 2>&1 &
+APP_PID=$!
+wait_for_log "$TMP/app.log" 'layout name=calendar.last_day' || fail "no previously focused application"
+toggle
+wait_for_log "$TMP/shell.log" 'layout name=calendar.flyout.panel' || fail "no narrow flyout"
+for control in Previous Next "Day($today)" Events; do
+    key 15
+    expect_focus "$control"
+done
+capture scroll-start-800x600
+key 107
+capture scroll-800x600
+geometry 800x600 42 33
+different="$(compare -metric AE "$out/scroll-start-800x600.png" "$out/scroll-800x600.png" null: 2>&1 || true)"
+(( different > 100 )) || fail "End did not scroll to the final event"
+key 1
+wait_for_log "$TMP/shell.log" 'calendar closed' || fail "Escape did not close the narrow flyout"
+key 15
+wait_for_log "$TMP/app.log" 'layout name=calendar.focus.Previous' || fail "Escape did not restore application focus"
+toggle
+reverse_tab
+expect_focus Open
+key 28
+key 15
+wait_for_log "$TMP/app.log" 'layout name=calendar.focus.Next' || fail "Enter did not activate the calendar app"
+
+echo "Ribbon calendar scenes passed: $out (live text size, scrolling and keyboard focus)"

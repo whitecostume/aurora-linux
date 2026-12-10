@@ -120,7 +120,7 @@ quick-settings:
 # The ribbon's calendar flyout: month grid, event dots, and the selected
 # day's events from the shared settings file.
 calendar:
-    ./scripts/test-calendar.sh
+    dbus-run-session -- bash scripts/test-calendar.sh
 
 calendar-app:
     dbus-run-session -- bash scripts/test-calendar-app.sh

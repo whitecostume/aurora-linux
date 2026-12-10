@@ -1,5 +1,19 @@
 # Aurora Studio UI 重制开发方案
 
+### 2026-12-10 丝带日历大字号与键盘
+
+- 对照设计仓库 `prototype.html` 的 `.cal[data-text-size]`、`.cal-head`、
+  `.cal-grid`、`.cal-events` 和 `.cal-foot`，以及 `screens/shell/cal-text-*.png`。
+  面板宽 324 px，1440×900 下锚点为 (926, 38)。125%／150% 日期格高 35／42 px，
+  日程行高 45／54 px。日程区限制高度并滚动，页脚保留「打开日历」。
+- Super+Alt+D 开关弹层。Tab／Shift+Tab 遍历翻月、选中日期、可滚动日程和页脚。
+  日期方向键可跨月，Esc 把键盘焦点交回原应用，Enter 从页脚打开独立日历。
+  场景 `just calendar` 也检查剪贴板历史退场时的焦点交接、实时字号和滚动，
+  截图在 `out/ribbon-calendar/`。
+- 原生 125% 布局将半像素的内边距和翻月按钮取整为 18／28 px。
+  桌面原型在 800×600 以等比桌面加留边呈现，原生使用整个输出，日程能多显示一部分内容。
+  原生用系统日期和共享主题，高对比颜色及所选日期可能与固定日期稿有差异。
+
 ### 2026-12-10 剪贴板历史大字号与键盘
 
 - 对照 `prototype.html` 的 `.clip[data-text-size]`、`.clip-head`、

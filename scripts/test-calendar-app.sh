@@ -216,6 +216,7 @@ wait "$app" 2>/dev/null || true
 # exercises the real Shell launch path, including sibling binary discovery.
 click 1234 16
 wait_for_log "$tmp/shell.log" 'calendar open'
+wait_for_log "$tmp/shell.log" 'layout name=calendar.footer_open'
 read -r footer_x footer_y < <(python3 - "$tmp/shell.log" <<'PY'
 import re, sys
 rows = re.findall(r"layout name=calendar\.footer_open\s+x=([\d.]+) y=([\d.]+) w=([\d.]+) h=([\d.]+)", open(sys.argv[1]).read())

@@ -22,17 +22,17 @@ pub const RADIUS: f32 = 16.0;
 /// The design's `.cal-day { height:28px }` and its 1 px grid gap.
 pub const DAY_H: i32 = 28;
 pub const DAY_GAP: i32 = 1;
-/// `.cal-week` is one 8 px line plus a 4 px margin.
-pub const WEEK_H: i32 = 15;
-/// `.cal-head` is a 22 px arrow row with a 9 px bottom margin.
-pub const HEAD_H: i32 = 31;
-/// `.cal-events` is 10 px above the first event, then 36 px rows 6 px apart.
-pub const EVENTS_TOP: i32 = 10;
-pub const EVENT_H: i32 = 36;
-pub const EVENT_GAP: i32 = 6;
-/// `.cal-foot` is 8 px below the last event.
-pub const FOOT_TOP: i32 = 8;
-pub const FOOT_H: i32 = 12;
+pub const TOP: i32 = 38;
+pub const NAV: i32 = 22;
+pub const NAV_GAP: i32 = 2;
+const HEAD_MARGIN: i32 = 9;
+const WEEK_LINE: i32 = 11;
+const WEEK_MARGIN: i32 = 4;
+const EVENT_MARGIN: i32 = 6;
+const EVENT_H: i32 = 36;
+const EVENT_GAP: i32 = 6;
+const EVENT_MAX: i32 = 96;
+const FOOT_TOP: i32 = 8;
 
 /// How the panel is positioned under the ribbon.
 ///
@@ -47,7 +47,7 @@ pub fn panel_origin(anchor: Region, output_width: i32) -> (i32, i32) {
     // Clamp to the output: a 324 px panel on a narrow output must not run off
     // the left edge, and the design's right offset assumes a wide one.
     let x = x.clamp(8, (output_width - WIDTH - 8).max(8));
-    (x, 38)
+    (x, TOP)
 }
 
 /// A day cell in the grid.
@@ -161,19 +161,67 @@ pub fn step(year: i32, month: u32, delta: i32) -> (i32, u32) {
     (zero.div_euclid(12), (zero.rem_euclid(12) + 1) as u32)
 }
 
-/// The panel's height for `rows` grid rows and `events` event rows.
-///
-/// The events section is part of the panel's height, so a day with four events
-/// gets a taller panel instead of clipping the last one. The design's own
-/// screenshot has two.
-pub fn panel_height(rows: i32, events: i32) -> i32 {
-    let grid = rows * DAY_H + (rows - 1).max(0) * DAY_GAP;
-    let events = if events > 0 {
-        EVENTS_TOP + events * EVENT_H + (events - 1).max(0) * EVENT_GAP
-    } else {
-        0
-    };
-    2 * PAD + HEAD_H + WEEK_H + grid + events + FOOT_TOP + FOOT_H
+/// Panel-local geometry from prototype.html's .cal, .cal-events and .cal-foot.
+pub struct Layout {
+    pub pad: i32,
+    pub nav: i32,
+    pub week_y: i32,
+    pub grid_y: i32,
+    pub day: i32,
+    pub event_y: i32,
+    pub event_row: i32,
+    pub event_gap: i32,
+    pub event_height: i32,
+    pub event_scroll_max: i32,
+    pub footer_y: i32,
+    pub footer_height: i32,
+    pub height: i32,
+}
+
+impl Layout {
+    pub fn new(
+        scale: f32,
+        rows: i32,
+        entries: usize,
+        empty_height: i32,
+        output_height: i32,
+    ) -> Self {
+        let px = |value| (value as f32 * scale).round() as i32;
+        let large = scale > 1.0;
+        let pad = px(PAD);
+        let nav = px(NAV);
+        let week_y = pad + nav + px(HEAD_MARGIN) + i32::from(large);
+        let grid_y = week_y + px(WEEK_LINE) + px(WEEK_MARGIN);
+        let day = px(DAY_H);
+        let event_y = grid_y + rows * (day + DAY_GAP) - DAY_GAP + px(EVENT_MARGIN);
+        let event_row = px(EVENT_H);
+        let event_gap = px(EVENT_GAP);
+        let event_content = if entries == 0 {
+            empty_height + 17
+        } else {
+            1 + entries as i32 * (event_row + event_gap)
+        };
+        let footer_height = if large { px(20) } else { 12 };
+        let footer_gap = px(FOOT_TOP);
+        let available = output_height - TOP - 8 - event_y - footer_gap - footer_height - pad;
+        let event_height = event_content.min(px(EVENT_MAX)).min(available.max(1));
+        let footer_y = event_y + event_height + footer_gap;
+        Self {
+            pad,
+            nav,
+            week_y,
+            grid_y,
+            day,
+            event_y,
+            event_row,
+            event_gap,
+            event_height,
+            event_scroll_max: event_content - event_height,
+            footer_y,
+            footer_height,
+            height: footer_y + footer_height + pad,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -188,11 +236,10 @@ mod tests {
         // Two events — the design's own screenshot — is the reference height.
         let rows = month_grid(2026, 12, None, &[]).days.len() as i32 / 7;
         assert_eq!(rows, 5);
-        let height = panel_height(rows, 2);
-        // 2×14 + 31 + 15 + (5×28 + 4×1) + (10 + 2×36 + 6) + 8 + 12 = 326.
-        // The design's own capture measures ~322 at this content, which is the
-        // same sum with a 4 px footer line instead of a 12 px one.
-        assert_eq!(height, 326);
+        let layout = Layout::new(1.0, rows, 2, 13, 900);
+        assert_eq!(layout.grid_y, 60);
+        assert_eq!(layout.event_height, 85);
+        assert_eq!(layout.height, 329);
     }
 
     #[test]

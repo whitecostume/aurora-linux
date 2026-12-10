@@ -16,6 +16,7 @@ mod session_menu;
 use aurora_ai::{AiAction, AiHistoryEntry, AiPlan, AiRequest, AiResponse};
 use aurora_mpris::Control as MediaControl;
 use chrome::{Region, TOOLTIP_SPACE, ribbon_layout};
+use chrono::Datelike;
 // The launcher's chips are the registry's categories: the shell paints them and
 // `aurora-apps` decides what they contain, so both name the same enum.
 use aurora_apps::launcher::Category;
@@ -930,7 +931,7 @@ impl ClipPopover {
     }
 }
 
-fn paint_clip_highlight(
+fn paint_control_highlight(
     canvas: &mut Canvas,
     region: Region,
     radius: f32,
@@ -1356,6 +1357,7 @@ fn main() -> Result<()> {
     #[cfg(debug_assertions)]
     let mut debug_ai_undo_sent = false;
 
+    let mut open_calendar_fixture = std::env::var_os("AURORA_CALENDAR_OPEN").is_some();
     let mut open_clipboard_fixture = std::env::var_os("AURORA_CLIPBOARD_OPEN").is_some();
     while !shell.exit {
         let animating = shell
@@ -1453,12 +1455,11 @@ fn main() -> Result<()> {
         // `AURORA_CALENDAR_OPEN=1` opens the flyout before the first frame,
         // which is how the scene test captures it: the ribbon's clock is a
         // pointer target, and a headless compositor has no pointer to press.
-        if shell.calendar.is_none()
-            && shell.configured
-            && std::env::var_os("AURORA_CALENDAR_OPEN").is_some()
-            && let Err(err) = shell.open_calendar(&qh)
-        {
-            eprintln!("calendar open failed: {err:?}");
+        if open_calendar_fixture && shell.configured && !shell.clip_locked {
+            open_calendar_fixture = false;
+            if let Err(err) = shell.open_calendar(&qh) {
+                eprintln!("calendar open failed: {err:?}");
+            }
         }
         // `AURORA_CLIPBOARD_OPEN=1` opens the popover before the first frame.
         // A headless compositor has no Super+V, so this is how the scene test
@@ -2413,6 +2414,7 @@ impl Shell {
                     self.defer_app_crash();
                     self.close_session_menu();
                     self.close_app_menu();
+                    self.calendar = None;
                     self.clip_popover = None;
                     self.clip_locked = true;
                     self.update_clipboard_capture();
@@ -2592,6 +2594,11 @@ impl Shell {
         launcher.appear.set_target(0.0);
         if reduce_motion {
             launcher.appear.snap_to(0.0);
+        } else {
+            launcher
+                .surface
+                .set_keyboard_interactivity(KeyboardInteractivity::None);
+            launcher.surface.commit();
         }
         if reduce_motion && let Some(launcher) = self.launcher.take() {
             Shell::destroy_overlay_acrylic(launcher.acrylic);
@@ -3614,6 +3621,7 @@ impl Shell {
         qh: &QueueHandle<Self>,
     ) -> Result<()> {
         self.close_app_menu();
+        self.close_calendar();
         let output_size = output
             .as_ref()
             .and_then(|output| self.docks.iter().find(|dock| &dock.output == output))
@@ -7226,28 +7234,30 @@ impl PointerHandler for Shell {
                 .as_ref()
                 .is_some_and(|calendar| &event.surface == calendar.surface.wl_surface());
             if on_calendar && let Some(calendar) = self.calendar.as_ref() {
-                if let PointerEventKind::Press { button, .. } = event.kind
-                    && button == 0x110
+                if let PointerEventKind::Axis { vertical, .. } = event.kind
+                    && calendar.events.contains(x, y)
                 {
-                    if calendar.open_app.contains(x, y) {
-                        self.close_calendar();
-                        self.launch_app_id(aurora_common::calendar::APP_ID);
-                        continue;
-                    }
-                    let mut action = None;
-                    if calendar.previous.contains(x, y) {
-                        action = Some(CalendarClick::Previous);
+                    let delta = if vertical.discrete == 0 {
+                        vertical.absolute.round() as i32
+                    } else {
+                        vertical.discrete * 24
+                    };
+                    self.scroll_calendar_events(delta);
+                } else if matches!(event.kind, PointerEventKind::Press { button: 0x110, .. }) {
+                    let action = if calendar.open_app.contains(x, y) {
+                        Some(CalendarControl::Open)
+                    } else if calendar.previous.contains(x, y) {
+                        Some(CalendarControl::Previous)
                     } else if calendar.next.contains(x, y) {
-                        action = Some(CalendarClick::Next);
-                    } else if let Some((_, Some(day))) = calendar
-                        .days
-                        .iter()
-                        .find(|(region, _)| region.contains(x, y))
-                    {
-                        action = Some(CalendarClick::Day(*day));
-                    }
+                        Some(CalendarControl::Next)
+                    } else {
+                        calendar.days.iter().find_map(|(region, day)| {
+                            day.filter(|_| region.contains(x, y))
+                                .map(CalendarControl::Day)
+                        })
+                    };
                     if let Some(action) = action {
-                        self.activate_calendar(action);
+                        self.activate_calendar(action, false);
                     }
                 }
                 // The shadow ring is outside the panel and outside the input
@@ -8100,6 +8110,9 @@ impl Shell {
         if let Some(existing) = self.clip_popover.as_mut() {
             existing.closing = false;
             existing.appear.set_target(1.0);
+            existing
+                .surface
+                .set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
             return self.draw_clipboard();
         }
         let surface = self.compositor_state.create_surface(qh);
@@ -8166,6 +8179,11 @@ impl Shell {
             popover.appear.set_target(0.0);
             if reduce_motion {
                 popover.appear.snap_to(0.0);
+            } else {
+                popover
+                    .surface
+                    .set_keyboard_interactivity(KeyboardInteractivity::None);
+                popover.surface.commit();
             }
         }
         if reduce_motion {
@@ -8576,7 +8594,7 @@ impl Shell {
             }
             if enabled {
                 *hit = region;
-                paint_clip_highlight(
+                paint_control_highlight(
                     &mut canvas,
                     region,
                     5.0,
@@ -8688,7 +8706,7 @@ impl Shell {
             rows.push(row);
             let action = ClipAction::Entry(index + first);
             let interactive = available && !copying;
-            paint_clip_highlight(
+            paint_control_highlight(
                 &mut canvas,
                 row,
                 8.0,
@@ -8879,29 +8897,29 @@ impl Shell {
     /// closes the launcher and the drawer: a 324 px popover under a full-height
     /// drawer would be painting on a surface it cannot reach.
     fn open_calendar(&mut self, qh: &QueueHandle<Self>) -> Result<()> {
+        if self.clip_locked || self.showing_app_crash() {
+            return Ok(());
+        }
+        self.close_app_menu();
+        self.close_session_menu();
         self.close_launcher();
+        self.close_clipboard();
         if self.drawer.is_some() {
             self.close_drawer();
         }
         if let Some(existing) = self.calendar.as_mut() {
             existing.closing = false;
             existing.appear.set_target(1.0);
+            existing
+                .surface
+                .set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
             return self.draw_calendar();
         }
         let now = chrono::Local::now();
-        let year: i32 = now.format("%Y").to_string().parse().unwrap_or(2026);
-        let month: u32 = now.format("%m").to_string().parse().unwrap_or(1);
-        let today: u32 = now.format("%d").to_string().parse().unwrap_or(1);
-        let marked = self.calendar_events_month(year, month);
-        let rows = (calendar_month_grid(year, month, Some((year, month, today)), &marked)
-            .days
-            .len()
-            / 7) as i32;
-        let event_rows = self.events_on(year, month, today).len() as i32;
-        let card_height = calendar::panel_height(rows, event_rows);
+        let (year, month, today) = (now.year(), now.month(), now.day());
         // A 12 px ring for the design's `--shadow-panel`.
         let shadow = CALENDAR_SHADOW;
-        let surface_height = card_height + shadow * 2;
+        let surface_height = 1 + shadow * 2;
         let screen_w = self.screen_size.0 as i32;
         // The design hangs the panel from the clock, not the tray at the far
         // right (`right:190px` at 1440). Anchoring to the avatar put it under
@@ -8931,17 +8949,7 @@ impl Shell {
         let right_margin = (screen_w - x - calendar::WIDTH - shadow).max(8);
         layer.set_margin((top - shadow).max(0), right_margin, 0, 0);
         layer.set_exclusive_zone(0);
-        layer.set_keyboard_interactivity(KeyboardInteractivity::OnDemand);
-        // Only the panel takes input; the shadow ring is transparent.
-        match smithay_client_toolkit::compositor::Region::new(&self.compositor_state) {
-            Ok(region) => {
-                region.add(shadow, shadow, calendar::WIDTH, card_height);
-                layer
-                    .wl_surface()
-                    .set_input_region(Some(region.wl_region()));
-            }
-            Err(err) => eprintln!("could not restrict the calendar input region: {err:?}"),
-        }
+        layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
         layer.commit();
 
         let pool_size = ((calendar::WIDTH + shadow * 2) * surface_height * 4) as usize;
@@ -8958,11 +8966,15 @@ impl Shell {
             height: surface_height as u32,
             year,
             month,
-            selected: Some(today),
+            selected: today,
             days: Vec::new(),
             previous: Region::new(0, 0, 0, 0),
             next: Region::new(0, 0, 0, 0),
             open_app: Region::new(0, 0, 0, 0),
+            events: Region::new(0, 0, 0, 0),
+            event_scroll: 0,
+            event_scroll_max: 0,
+            focus: None,
             appear,
             closing: false,
             configured: false,
@@ -8971,130 +8983,160 @@ impl Shell {
         Ok(())
     }
 
-    /// The days of `month` that have at least one event, for the grid's dots.
-    fn calendar_events_month(&self, year: i32, month: u32) -> Vec<u32> {
-        let agenda = aurora_ics::Agenda::load(&self.settings);
-        (1..=calendar::days_in_month(year, month))
-            .filter(|&day| {
-                chrono::NaiveDate::from_ymd_opt(year, month, day)
-                    .is_some_and(|date| !agenda.on(date).is_empty())
-            })
-            .collect()
-    }
-
-    /// The events on one day, in start-time order.
-    ///
-    /// Returns owned copies rather than borrows: the caller paints them while
-    /// holding `&mut self.text`, and a borrow of `self.settings` would conflict
-    /// with that. A day's events are at most a handful.
-    fn events_on(
-        &self,
-        year: i32,
-        month: u32,
-        day: u32,
-    ) -> Vec<aurora_common::settings::CalendarEvent> {
-        let Some(date) = chrono::NaiveDate::from_ymd_opt(year, month, day) else {
-            return Vec::new();
+    fn activate_calendar(&mut self, control: CalendarControl, keyboard: bool) {
+        if control == CalendarControl::Open {
+            self.close_calendar();
+            self.launch_app_id(aurora_common::calendar::APP_ID);
+            return;
+        }
+        let Some(panel) = self.calendar.as_mut().filter(|panel| !panel.closing) else {
+            return;
         };
-        aurora_ics::Agenda::load(&self.settings)
-            .on(date)
-            .into_iter()
-            .map(|entry| entry.event.clone())
-            .collect()
-    }
-
-    /// Run a click in the calendar flyout.
-    fn activate_calendar(&mut self, action: CalendarClick) {
-        // The clock's own reading is taken before the borrow of `self.calendar`
-        // because a month step needs to know whether it landed on today, and
-        // that answer comes from chrono rather than from the flyout.
-        let now = chrono::Local::now();
-        let this_year: i32 = now.format("%Y").to_string().parse().unwrap_or(2026);
-        let this_month: u32 = now.format("%m").to_string().parse().unwrap_or(1);
-        let this_day: u32 = now.format("%d").to_string().parse().unwrap_or(1);
-        // The new month and selection are computed in a short borrow, then the
-        // height is worked out from `self` — the event lookup borrows
-        // `self.settings`, which cannot overlap a `&mut self.calendar`.
-        let (year, month, selected) = {
-            let Some(calendar) = self.calendar.as_mut() else {
-                return;
-            };
-            match action {
-                CalendarClick::Previous | CalendarClick::Next => {
-                    let delta = if action == CalendarClick::Previous {
-                        -1
-                    } else {
-                        1
-                    };
-                    let (year, month) = calendar::step(calendar.year, calendar.month, delta);
-                    calendar.year = year;
-                    calendar.month = month;
-                    // A month that is not the current one has no today, so the
-                    // selection moves to the 1st: the event list stays a fact
-                    // about the day it says it is.
-                    calendar.selected = Some(if (year, month) == (this_year, this_month) {
-                        this_day
-                    } else {
-                        1
-                    });
-                    eprintln!("calendar month {year}-{month:02}");
-                }
-                CalendarClick::Day(day) => {
-                    calendar.selected = Some(day);
-                    eprintln!("calendar selected day {day}");
-                }
+        panel.focus = keyboard.then_some(control);
+        match control {
+            CalendarControl::Previous | CalendarControl::Next => {
+                let delta = if control == CalendarControl::Previous {
+                    -1
+                } else {
+                    1
+                };
+                let (year, month) = calendar::step(panel.year, panel.month, delta);
+                let today = chrono::Local::now().date_naive();
+                let day = if (year, month) == (today.year(), today.month()) {
+                    today.day()
+                } else {
+                    1
+                };
+                Self::select_calendar_date(panel, year, month, day);
             }
-            (calendar.year, calendar.month, calendar.selected)
-        };
-        // The panel's height depends on the selected day's event count. The
-        // layer is resized in place rather than recreated: destroying it would
-        // drop the input region and flicker the popover.
-        let marked = self.calendar_events_month(year, month);
-        let today = ((year, month) == (this_year, this_month)).then_some((year, month, this_day));
-        let rows = (calendar_month_grid(year, month, today, &marked).days.len() / 7) as i32;
-        let events = selected.map_or(0, |day| self.events_on(year, month, day).len()) as i32;
-        let height = (calendar::panel_height(rows, events) + CALENDAR_SHADOW * 2) as u32;
-        if let Some(calendar) = self.calendar.as_mut()
-            && calendar.height != height
-        {
-            calendar.height = height;
-            calendar.surface.set_size(calendar.width, height);
-            let region = smithay_client_toolkit::compositor::Region::new(&self.compositor_state);
-            if let Ok(region) = region {
-                region.add(
-                    CALENDAR_SHADOW,
-                    CALENDAR_SHADOW,
-                    calendar::WIDTH,
-                    height as i32 - 2 * CALENDAR_SHADOW,
-                );
-                calendar
-                    .surface
-                    .wl_surface()
-                    .set_input_region(Some(region.wl_region()));
+            CalendarControl::Day(day) => {
+                Self::select_calendar_date(panel, panel.year, panel.month, day)
             }
-            calendar.surface.commit();
+            CalendarControl::Events | CalendarControl::Open => {}
         }
         if let Err(err) = self.draw_calendar() {
             eprintln!("calendar draw failed: {err:?}");
         }
     }
 
-    fn close_calendar(&mut self) {
-        let reduce_motion = self.settings.reduce_motion;
-        if let Some(calendar) = self.calendar.as_mut() {
-            if calendar.closing {
-                return;
-            }
-            calendar.closing = true;
-            calendar.appear.set_target(0.0);
-            if reduce_motion {
-                calendar.appear.snap_to(0.0);
-            }
+    fn select_calendar_date(panel: &mut CalendarFlyout, year: i32, month: u32, day: u32) {
+        if (panel.year, panel.month) != (year, month) {
+            eprintln!("calendar month {year}-{month:02}");
         }
-        if reduce_motion {
+        eprintln!("calendar selected day {day}");
+        panel.year = year;
+        panel.month = month;
+        panel.selected = day;
+        panel.event_scroll = 0;
+    }
+
+    fn scroll_calendar_events(&mut self, delta: i32) {
+        if let Some(panel) = self.calendar.as_mut() {
+            panel.event_scroll = panel
+                .event_scroll
+                .saturating_add(delta)
+                .clamp(0, panel.event_scroll_max);
+        }
+        if let Err(err) = self.draw_calendar() {
+            eprintln!("calendar draw failed: {err:?}");
+        }
+    }
+
+    fn calendar_key(&mut self, key: Keysym) {
+        let Some(panel) = self.calendar.as_ref().filter(|panel| !panel.closing) else {
+            return;
+        };
+        let focus = panel.focus;
+        match key {
+            Keysym::Escape => self.close_calendar(),
+            Keysym::Return | Keysym::KP_Enter | Keysym::space => {
+                if let Some(control) = focus {
+                    self.activate_calendar(control, true);
+                }
+            }
+            Keysym::Tab | Keysym::ISO_Left_Tab => {
+                let reverse = self.modifiers.shift || key == Keysym::ISO_Left_Tab;
+                let controls = [
+                    CalendarControl::Previous,
+                    CalendarControl::Next,
+                    CalendarControl::Day(panel.selected),
+                    CalendarControl::Events,
+                    CalendarControl::Open,
+                ];
+                let controls: Vec<_> = controls
+                    .into_iter()
+                    .filter(|control| {
+                        *control != CalendarControl::Events || panel.event_scroll_max > 0
+                    })
+                    .collect();
+                let index =
+                    focus.and_then(|control| controls.iter().position(|item| *item == control));
+                let len = controls.len();
+                let next = match (index, reverse) {
+                    (Some(index), true) => (index + len - 1) % len,
+                    (Some(index), false) => (index + 1) % len,
+                    (None, true) => len - 1,
+                    (None, false) => 0,
+                };
+                if let Some(panel) = self.calendar.as_mut() {
+                    panel.focus = Some(controls[next]);
+                }
+                if let Err(err) = self.draw_calendar() {
+                    eprintln!("calendar draw failed: {err:?}");
+                }
+            }
+            _ if focus == Some(CalendarControl::Events) => {
+                let delta = match key {
+                    Keysym::Up => -24,
+                    Keysym::Down => 24,
+                    Keysym::Page_Up => -(panel.events.height as i32),
+                    Keysym::Page_Down => panel.events.height as i32,
+                    Keysym::Home => -panel.event_scroll_max,
+                    Keysym::End => panel.event_scroll_max,
+                    _ => return,
+                };
+                self.scroll_calendar_events(delta);
+            }
+            _ if matches!(focus, Some(CalendarControl::Day(_))) => {
+                let delta = match key {
+                    Keysym::Left => -1,
+                    Keysym::Right => 1,
+                    Keysym::Up => -7,
+                    Keysym::Down => 7,
+                    _ => return,
+                };
+                if let Some(date) =
+                    chrono::NaiveDate::from_ymd_opt(panel.year, panel.month, panel.selected)
+                        .and_then(|date| date.checked_add_signed(chrono::TimeDelta::days(delta)))
+                    && let Some(panel) = self.calendar.as_mut()
+                {
+                    Self::select_calendar_date(panel, date.year(), date.month(), date.day());
+                    panel.focus = Some(CalendarControl::Day(date.day()));
+                    if let Err(err) = self.draw_calendar() {
+                        eprintln!("calendar draw failed: {err:?}");
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn close_calendar(&mut self) {
+        let Some(calendar) = self.calendar.as_mut().filter(|panel| !panel.closing) else {
+            return;
+        };
+        if self.settings.reduce_motion {
             self.calendar = None;
             eprintln!("calendar closed");
+            return;
         }
+        calendar.closing = true;
+        calendar.appear.set_target(0.0);
+        // A closing frame must not take focus back from the next overlay.
+        calendar
+            .surface
+            .set_keyboard_interactivity(KeyboardInteractivity::None);
+        calendar.surface.commit();
     }
 
     /// Step the flyout's spring and drop it once a close has finished.
@@ -9126,6 +9168,7 @@ impl Shell {
     fn open_drawer(&mut self, tab: chrome::DrawerTab, qh: &QueueHandle<Self>) -> Result<()> {
         self.close_app_menu();
         self.close_launcher();
+        self.close_calendar();
         // The design says "opening the drawer closes the other popups". The
         // stack is the one that matters: it floats over the right-hand side,
         // exactly where the drawer goes, so leaving it up would paint
@@ -9140,6 +9183,9 @@ impl Shell {
             drawer.tab = tab;
             drawer.closing = false;
             drawer.appear.set_target(1.0);
+            drawer
+                .surface
+                .set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
             if let Some(veil) = self.veil.as_mut() {
                 veil.closing = false;
                 veil.appear.set_target(1.0);
@@ -9451,6 +9497,11 @@ impl Shell {
             drawer.appear.set_target(0.0);
             if reduce_motion {
                 drawer.appear.snap_to(0.0);
+            } else {
+                drawer
+                    .surface
+                    .set_keyboard_interactivity(KeyboardInteractivity::None);
+                drawer.surface.commit();
             }
         }
         if let Some(veil) = self.veil.as_mut() {
@@ -9546,49 +9597,65 @@ impl Shell {
     /// shadow.
     fn draw_calendar(&mut self) -> Result<()> {
         let palette = self.palette();
-        let Some(calendar) = self.calendar.as_ref() else {
+        let Some(panel) = self.calendar.as_ref().filter(|panel| panel.configured) else {
             return Ok(());
         };
-        if !calendar.configured {
-            return Ok(());
-        }
-        let width = calendar.width.max(1) as i32;
-        let height = calendar.height.max(1) as i32;
-        let (year, month, selected) = (calendar.year, calendar.month, calendar.selected);
-        let appear = calendar.appear.position().clamp(0.0, 1.0);
+        let width = panel.width as i32;
+        let (year, month, selected) = (panel.year, panel.month, panel.selected);
+        let appear = panel.appear.position().clamp(0.0, 1.0);
         let shadow = CALENDAR_SHADOW;
+        let scale = self.settings.text_size.factor();
+        let px = |value| (value as f32 * scale).round() as i32;
+        let style = |font, line| TextStyle::new(font * scale, line * scale, "Inter");
+        let [r, g, b, a] = aurora_common::theme::Theme::from(&self.settings).focus;
+        let focus_ink = TextColor::rgba(r, g, b, a);
 
-        let marked = self.calendar_events_month(year, month);
-        let today = chrono::Local::now();
-        let is_current = today.format("%Y").to_string().parse::<i32>() == Ok(year)
-            && today.format("%m").to_string().parse::<u32>() == Ok(month);
-        let today_day = if is_current {
-            today.format("%d").to_string().parse::<u32>().ok()
-        } else {
-            None
-        };
+        let today = chrono::Local::now().date_naive();
+        let agenda = aurora_ics::Agenda::load(&self.settings);
+        let marked: Vec<_> = (1..=calendar::days_in_month(year, month))
+            .filter(|&day| {
+                chrono::NaiveDate::from_ymd_opt(year, month, day)
+                    .is_some_and(|date| !agenda.on(date).is_empty())
+            })
+            .collect();
         let grid = calendar_month_grid(
             year,
             month,
-            today_day.map(|day| (year, month, day)),
+            Some((today.year(), today.month(), today.day())),
             &marked,
         );
         let rows = (grid.days.len() / 7) as i32;
-        let events = selected
-            .map(|day| self.events_on(year, month, day))
+        let entries = chrono::NaiveDate::from_ymd_opt(year, month, selected)
+            .map(|date| agenda.on(date))
             .unwrap_or_default();
-        let card_height = calendar::panel_height(rows, events.len() as i32);
-
-        let mut canvas = Canvas::new_transparent(width, height);
-        // The panel fades and drops 6 px as it opens, as `.cal`'s transition
-        // does. Clamped so a closing window never paints above the surface.
-        let offset = ((1.0 - appear) * -6.0).round() as i32;
-        let panel = Region::new(
-            shadow,
-            shadow + offset.max(-shadow),
-            calendar::WIDTH,
-            card_height,
+        let content_w = calendar::WIDTH - 2 * px(calendar::PAD);
+        let empty =
+            aurora_common::i18n_apps::calendar::t(aurora_common::i18n_apps::calendar::Key::Empty);
+        let empty_height = if entries.is_empty() {
+            self.text
+                .measure_wrapped_styled(empty, style(9.5, 13.0), (content_w - 12) as f32)
+        } else {
+            0
+        };
+        let layout = calendar::Layout::new(
+            scale,
+            rows,
+            entries.len(),
+            empty_height,
+            self.screen_size.1 as i32,
         );
+        let focus = match panel.focus {
+            Some(CalendarControl::Events) if layout.event_scroll_max == 0 => {
+                Some(CalendarControl::Open)
+            }
+            focus => focus,
+        };
+        let event_scroll = panel.event_scroll.clamp(0, layout.event_scroll_max);
+        let height = layout.height + shadow * 2;
+        let resize = panel.height != height as u32;
+        let mut canvas = Canvas::new_transparent(width, height);
+        let offset = ((1.0 - appear) * -6.0).round() as i32;
+        let panel = Region::new(shadow, shadow + offset, calendar::WIDTH, layout.height);
         // A soft shadow under the panel: three stacked rounded rects with
         // decreasing alpha, which is the cheapest thing that reads as the
         // design's `0 20px 60px`.
@@ -9623,270 +9690,338 @@ impl Shell {
             palette.glass_border,
         );
 
-        let content_x = panel.x as i32 + calendar::PAD;
-        let content_w = calendar::WIDTH - 2 * calendar::PAD;
-        // Heading: "2026 年 12 月" on the left, two arrows on the right.
-        let heading = i18n::month_year(year, month);
+        let content_x = panel.x as i32 + layout.pad;
+        let top = panel.y as i32;
+        let nav_y = top + layout.pad + i32::from(scale == 1.0);
+        let next = Region::new(
+            content_x + content_w - layout.nav,
+            nav_y,
+            layout.nav,
+            layout.nav,
+        );
+        let previous = Region::new(
+            next.x as i32 - layout.nav - calendar::NAV_GAP,
+            nav_y,
+            layout.nav,
+            layout.nav,
+        );
         self.text.draw_styled(
             &mut canvas,
-            &heading,
+            &i18n::month_year(year, month),
             content_x,
-            panel.y as i32 + calendar::PAD + 2,
-            (content_w - 60) as f32,
-            TextStyle::new(11.5, 16.0, "Inter").weight(WEIGHT_TITLE),
+            nav_y + (layout.nav - px(16)) / 2,
+            (previous.x as i32 - content_x - 8) as f32,
+            style(11.5, 16.0).weight(WEIGHT_TITLE),
             palette.text,
         );
-        let arrows_y = panel.y as i32 + calendar::PAD + 1;
-        let next = Region::new(content_x + content_w - 22, arrows_y, 22, 22);
-        let previous = Region::new(next.x as i32 - 24, arrows_y, 22, 22);
-        for (region, glyph) in [(previous, "‹"), (next, "›")] {
-            canvas.fill_rounded_rect(
-                region.x as f32,
-                region.y as f32,
-                region.width as f32,
-                region.height as f32,
-                5.0,
-                palette.button_dim,
-            );
-            let label = self.text.rasterize(
+        for (control, region, glyph) in [
+            (CalendarControl::Previous, previous, "‹"),
+            (CalendarControl::Next, next, "›"),
+        ] {
+            if scale == 1.0 {
+                canvas.fill_rounded_rect(
+                    region.x as f32,
+                    region.y as f32,
+                    region.width as f32,
+                    region.height as f32,
+                    5.0,
+                    palette.button_dim,
+                );
+            }
+            let arrow = style(13.0, 16.0);
+            let label_w = self.text.measure_styled(glyph, arrow).ceil() as i32;
+            self.text.draw_styled(
+                &mut canvas,
                 glyph,
-                13.0,
-                16.0,
-                "Inter",
-                palette.secondary.as_rgba(),
-                18.0,
+                region.x as i32 + (layout.nav - label_w) / 2,
+                nav_y + (layout.nav - px(16)) / 2,
+                layout.nav as f32,
+                arrow,
+                palette.secondary,
             );
-            canvas.blend_bitmap(&label, region.x as i32 + 7, region.y as i32 + 3);
-        }
-        if let Some(calendar) = self.calendar.as_mut() {
-            calendar.previous = previous;
-            calendar.next = next;
-            calendar.days.clear();
+            if focus == Some(control) {
+                paint_control_highlight(&mut canvas, region, 5.0, false, true, focus_ink, &palette);
+            }
         }
 
-        // The week row follows localization.md §5: Monday first for
-        // zh/it/de/fr/es/ru, Sunday first for en/ja/pt-BR.
-        let week_y = panel.y as i32 + calendar::PAD + calendar::HEAD_H;
-        let column_w = (content_w - 6 * calendar::DAY_GAP) / 7;
         let week_start = usize::from(week_starts_sunday(i18n::language())) * 6;
+        let usable = content_w - 6 * calendar::DAY_GAP;
+        let column = |index| {
+            let left = index * usable / 7;
+            (
+                content_x + left + index * calendar::DAY_GAP,
+                (index + 1) * usable / 7 - left,
+            )
+        };
+        let week_style = style(8.0, 11.0);
         for index in 0..7 {
             let label = i18n::weekday_short((week_start + index) % 7);
-            let bitmap =
-                self.text
-                    .rasterize(label, 8.0, 11.0, "Inter", palette.tertiary.as_rgba(), 30.0);
-            let width = self.text.measure(label, 8.0, "Inter").ceil() as i32;
-            canvas.blend_bitmap(
-                &bitmap,
-                content_x + index as i32 * (column_w + calendar::DAY_GAP) + (column_w - width) / 2,
-                week_y,
+            let label = label.strip_prefix('周').unwrap_or(label);
+            let (x, width) = column(index as i32);
+            let label_width = self.text.measure_styled(label, week_style).ceil() as i32;
+            self.text.draw_styled(
+                &mut canvas,
+                label,
+                x + (width - label_width) / 2,
+                top + layout.week_y,
+                width as f32,
+                week_style,
+                palette.tertiary,
             );
         }
 
-        // Day cells.
-        let grid_top = week_y + calendar::WEEK_H;
-        let mut day_hits: Vec<(Region, Option<u32>)> = Vec::new();
+        let mut day_hits = Vec::with_capacity(grid.days.len());
         for (index, day) in grid.days.iter().enumerate() {
-            let column = (index % 7) as i32;
-            let row = (index / 7) as i32;
-            let cell = Region::new(
-                content_x + column * (column_w + calendar::DAY_GAP),
-                grid_top + row * (calendar::DAY_H + calendar::DAY_GAP),
-                column_w,
-                calendar::DAY_H,
-            );
+            let (x, width) = column((index % 7) as i32);
+            let y = top + layout.grid_y + (index / 7) as i32 * (layout.day + calendar::DAY_GAP);
+            let cell = Region::new(x, y, width, layout.day);
             day_hits.push((cell, day.day));
             let Some(number) = day.day else {
                 continue;
             };
-            // The selected day is filled with the accent, as `.cal-day.today`.
-            let active = day.today;
-            let selected = selected == Some(number);
-            if active {
+            let ink = if day.today {
                 canvas.fill_rounded_rect(
-                    cell.x as f32,
-                    cell.y as f32,
-                    cell.width as f32,
-                    cell.height as f32,
+                    x as f32,
+                    y as f32,
+                    width as f32,
+                    layout.day as f32,
                     5.0,
                     palette.accent,
                 );
-            } else if selected {
-                // shell-states.html .cal-day.sel
+                palette.on_accent
+            } else if selected == number {
                 canvas.stroke_rounded_rect(
-                    cell.x as f32,
-                    cell.y as f32,
-                    cell.width as f32,
-                    cell.height as f32,
+                    x as f32,
+                    y as f32,
+                    width as f32,
+                    layout.day as f32,
                     5.0,
-                    palette.accent,
+                    focus_ink,
                 );
+                focus_ink
+            } else {
+                palette.secondary
+            };
+            let label = number.to_string();
+            let mut day_style = style(9.5, 13.0);
+            if day.today {
+                day_style = day_style.weight(WEIGHT_STRONG);
+            } else if selected == number {
+                day_style = day_style.weight(WEIGHT_LABEL);
             }
-            let label = format!("{number}");
-            let label_width = self.text.measure(&label, 9.5, "Inter").ceil() as i32;
-            self.text.draw(
+            let label_w = self.text.measure_styled(&label, day_style).ceil() as i32;
+            self.text.draw_styled(
                 &mut canvas,
                 &label,
-                cell.x as i32 + (column_w - label_width) / 2,
-                cell.y as i32 + 7,
-                column_w as f32,
-                9.5,
-                13.0,
-                "Inter",
-                if active {
-                    TextWeight::BOLD
-                } else {
-                    TextWeight::NORMAL
-                },
-                if active {
-                    palette.on_accent
-                } else if selected {
-                    palette.accent
-                } else {
-                    palette.secondary
-                },
+                x + (width - label_w) / 2,
+                y + (layout.day - px(13)) / 2,
+                width as f32,
+                day_style,
+                ink,
             );
-            // The event dot, in the accent — or the on-accent colour on a
-            // filled cell, which is the one place the design inverts it.
             if day.has_event {
-                let dot = if active {
-                    palette.on_accent
-                } else {
-                    palette.accent
-                };
                 canvas.fill_rounded_rect(
                     (cell.x + cell.width / 2.0) as f32 - 1.5,
-                    (cell.y + cell.height) as f32 - 7.0,
+                    (y + layout.day - 7) as f32,
                     3.0,
                     3.0,
                     1.5,
-                    dot,
+                    if day.today {
+                        palette.on_accent
+                    } else {
+                        palette.accent
+                    },
                 );
             }
-        }
-        if let Some(calendar) = self.calendar.as_mut() {
-            calendar.days = day_hits;
-        }
-
-        // The selected day's events, under a hairline.
-        let grid_bottom =
-            grid_top + rows * (calendar::DAY_H + calendar::DAY_GAP) - calendar::DAY_GAP;
-        if !events.is_empty() {
-            canvas.fill_rect(
-                content_x,
-                grid_bottom + calendar::EVENTS_TOP - 4,
-                content_w,
-                1,
-                palette.hairline,
-            );
-            for (index, event) in events.iter().enumerate() {
-                let y = grid_bottom
-                    + calendar::EVENTS_TOP
-                    + index as i32 * (calendar::EVENT_H + calendar::EVENT_GAP);
-                // The design's 3 px bar, accent for the first event and info
-                // blue for the second.
-                let bar = if index == 0 {
-                    palette.accent
+            if focus == Some(CalendarControl::Day(number)) {
+                let focus_ink = if day.today {
+                    palette.on_accent
                 } else {
-                    TextColor::rgba(0x6F, 0xA8, 0xFF, 255)
+                    focus_ink
                 };
-                canvas.fill_rounded_rect(
-                    (content_x + 6) as f32,
-                    (y + 7) as f32,
-                    3.0,
-                    22.0,
-                    2.0,
-                    bar,
-                );
-                self.text.draw_styled(
-                    &mut canvas,
-                    &event.title,
-                    content_x + 17,
-                    y + 5,
-                    (content_w - 24) as f32,
-                    TextStyle::new(9.5, 13.0, "Inter").weight(WEIGHT_LABEL),
-                    palette.text,
-                );
-                // A point-in-time event shows its start alone. The old
-                // fallback appended the date, which read like an end time
-                // ("18:00 · 2026-12-05") under a title that already sits on
-                // that day.
-                let time = event.time_label();
-                self.text.draw(
-                    &mut canvas,
-                    &time,
-                    content_x + 17,
-                    y + 20,
-                    (content_w - 24) as f32,
-                    8.0,
-                    11.0,
-                    "Inter",
-                    TextWeight::NORMAL,
-                    palette.tertiary,
-                );
+                paint_control_highlight(&mut canvas, cell, 5.0, false, true, focus_ink, &palette);
             }
         }
 
-        // Footer: today, and the way to the calendar app.
-        let foot_y = panel.y as i32 + card_height - calendar::PAD - calendar::FOOT_H + 1;
-        let today_month = today.format("%-m").to_string().parse::<u32>().unwrap_or(1);
-        let today_day = today.format("%-d").to_string().parse::<u32>().unwrap_or(1);
-        let today_label = i18n::today_date(today_month, today_day);
-        self.text.draw(
-            &mut canvas,
-            &today_label,
+        let events = Region::new(
             content_x,
-            foot_y,
-            (content_w / 2) as f32,
-            8.5,
-            12.0,
-            "Inter",
-            TextWeight::NORMAL,
+            top + layout.event_y,
+            content_w,
+            layout.event_height,
+        );
+        let mut list = Canvas::new_transparent(content_w, layout.event_height);
+        list.fill_rect(0, -event_scroll, content_w, 1, palette.hairline);
+        if entries.is_empty() {
+            self.text.draw_styled(
+                &mut list,
+                empty,
+                6,
+                9 - event_scroll,
+                (content_w - 12) as f32,
+                style(9.5, 13.0),
+                palette.tertiary,
+            );
+        }
+        let title = style(9.5, 13.0).weight(WEIGHT_LABEL);
+        let time = style(8.0, 11.0);
+        let text_x = px(6) + 3 + px(8);
+        let right_pad = px(6) + i32::from(layout.event_scroll_max > 0) * 6;
+        let text_w = (content_w - text_x - right_pad) as f32;
+        for (index, entry) in entries.iter().enumerate() {
+            let y = 1 + layout.event_gap + index as i32 * (layout.event_row + layout.event_gap)
+                - event_scroll;
+            if y + layout.event_row <= 0 {
+                continue;
+            }
+            if y >= layout.event_height {
+                break;
+            }
+            let bar = if index == 1 {
+                TextColor::rgba(0x6F, 0xA8, 0xFF, 255)
+            } else {
+                palette.accent
+            };
+            list.fill_rounded_rect(
+                px(6) as f32,
+                (y + (layout.event_row - 22) / 2) as f32,
+                3.0,
+                22.0,
+                2.0,
+                bar,
+            );
+            let text_y = y + (layout.event_row - px(13) - px(11) - 1) / 2;
+            let label = self.text.rasterize_styled(
+                &entry.event.title,
+                title,
+                palette.text.as_rgba(),
+                text_w,
+            );
+            list.blend_bitmap(&label, text_x, text_y);
+            self.text.draw_styled(
+                &mut list,
+                &entry.event.time_label(),
+                text_x,
+                text_y + px(13) + 1,
+                text_w,
+                time,
+                palette.tertiary,
+            );
+        }
+        if layout.event_scroll_max > 0 {
+            let h = layout.event_height;
+            let thumb = (h * h / (h + layout.event_scroll_max)).clamp(h.min(8), h);
+            let y = (h - thumb) * event_scroll / layout.event_scroll_max;
+            list.fill_rect(content_w - 3, y, 3, thumb, palette.hairline);
+        }
+        canvas.blend_canvas(&list, content_x, events.y as i32);
+        if focus == Some(CalendarControl::Events) {
+            paint_control_highlight(&mut canvas, events, 2.0, false, true, focus_ink, &palette);
+        }
+
+        let foot_style = style(8.5, 12.0);
+        let foot_y = top + layout.footer_y;
+        let open_label = i18n::t(TextKey::CalendarOpen);
+        let open_w = self.text.measure_styled(open_label, foot_style).ceil() as i32;
+        let open = Region::new(
+            content_x + content_w - open_w - 16,
+            foot_y - (20 - layout.footer_height).max(0) / 2,
+            open_w + 16,
+            layout.footer_height.max(20),
+        );
+        let label_y = foot_y + (layout.footer_height - px(12)) / 2;
+        self.text.draw_styled(
+            &mut canvas,
+            &i18n::today_date(today.month(), today.day()),
+            content_x,
+            label_y,
+            (open.x as i32 - content_x - 8) as f32,
+            foot_style,
             palette.tertiary,
         );
-        let open_label = i18n::t(TextKey::CalendarOpen);
-        let open_width = self.text.measure(open_label, 8.5, "Inter").ceil() as i32;
-        let layout_dump = aurora_text::LayoutDump::from_env();
-        if layout_dump.enabled() {
+        self.text.draw_styled(
+            &mut canvas,
+            open_label,
+            open.x as i32 + 8,
+            label_y,
+            (open_w + 1) as f32,
+            foot_style,
+            palette.secondary,
+        );
+        if focus == Some(CalendarControl::Open) {
+            paint_control_highlight(&mut canvas, open, 5.0, false, true, focus_ink, &palette);
+        }
+
+        let dump = aurora_text::LayoutDump::from_env();
+        if dump.enabled() {
             let screen_w = self.screen_size.0 as i32;
             let clock = chrome::ribbon_layout(screen_w, 4).clock;
             let (x, top) = calendar::panel_origin(
-                Region::new((clock.x + clock.width) as i32, clock.y as i32, 0, 0),
+                Region::new((clock.x + clock.width) as i32, 0, 0, 0),
                 screen_w,
             );
-            layout_dump.rect(
-                "calendar.footer_open",
-                aurora_text::layout::Rect::new(
-                    (x - shadow + content_x + content_w - open_width - 8) as f32,
-                    ((top - shadow).max(0) + foot_y - 4) as f32,
-                    (open_width + 12) as f32,
-                    (calendar::FOOT_H + 8) as f32,
+            let place = |name, region: Region| {
+                dump.rect(
+                    name,
+                    aurora_text::layout::Rect::new(
+                        (x as f64 + region.x - f64::from(shadow)) as f32,
+                        (top as f64 + region.y - f64::from(shadow)) as f32,
+                        region.width as f32,
+                        region.height as f32,
+                    ),
+                );
+            };
+            place("calendar.flyout.panel", panel);
+            place("calendar.flyout.previous", previous);
+            place("calendar.flyout.events", events);
+            place("calendar.footer_open", open);
+            place(
+                "calendar.flyout.grid",
+                Region::new(
+                    content_x,
+                    panel.y as i32 + layout.grid_y,
+                    content_w,
+                    rows * (layout.day + calendar::DAY_GAP) - calendar::DAY_GAP,
                 ),
             );
+            if let Some(control) = focus {
+                let rect = match control {
+                    CalendarControl::Previous => Some(previous),
+                    CalendarControl::Next => Some(next),
+                    CalendarControl::Events => Some(events),
+                    CalendarControl::Open => Some(open),
+                    CalendarControl::Day(day) => day_hits
+                        .iter()
+                        .find_map(|(rect, number)| (*number == Some(day)).then_some(*rect)),
+                };
+                if let Some(rect) = rect {
+                    place(&format!("calendar.flyout.focus.{control:?}"), rect);
+                }
+            }
         }
-        self.text.draw(
-            &mut canvas,
-            open_label,
-            content_x + content_w - open_width,
-            foot_y,
-            (open_width + 4) as f32,
-            8.5,
-            12.0,
-            "Inter",
-            TextWeight::NORMAL,
-            palette.secondary,
-        );
 
         let stride = width * 4;
         let pixels = canvas.into_pixels();
         let Some(calendar) = self.calendar.as_mut() else {
             return Ok(());
         };
-        calendar.open_app = Region::new(
-            content_x + content_w - open_width - 8,
-            foot_y - 4,
-            open_width + 12,
-            calendar::FOOT_H + 8,
-        );
+        if resize {
+            calendar.height = height as u32;
+            calendar.surface.set_size(calendar.width, calendar.height);
+            let region = smithay_client_toolkit::compositor::Region::new(&self.compositor_state)?;
+            region.add(shadow, shadow, calendar::WIDTH, layout.height);
+            calendar
+                .surface
+                .wl_surface()
+                .set_input_region(Some(region.wl_region()));
+        }
+        calendar.days = day_hits;
+        calendar.previous = previous;
+        calendar.next = next;
+        calendar.open_app = open;
+        calendar.events = events;
+        calendar.event_scroll = event_scroll;
+        calendar.event_scroll_max = layout.event_scroll_max;
+        calendar.focus = focus;
         let (buffer, shm_canvas) = calendar
             .pool
             .create_buffer(width, height, stride, wl_shm::Format::Argb8888)
@@ -9894,11 +10029,11 @@ impl Shell {
         let dst = shm_canvas.as_chunks_mut::<4>().0;
         let src = pixels.as_chunks::<4>().0;
         for (dst, src) in dst.iter_mut().zip(src.iter()) {
-            let alpha = src[3] as u32;
+            let alpha = (f32::from(src[3]) * appear).round() as u32;
             dst[0] = (src[2] as u32 * alpha / 255) as u8;
             dst[1] = (src[1] as u32 * alpha / 255) as u8;
             dst[2] = (src[0] as u32 * alpha / 255) as u8;
-            dst[3] = src[3];
+            dst[3] = alpha as u8;
         }
         calendar
             .surface
@@ -13209,7 +13344,11 @@ impl KeyboardHandler for Shell {
         }
         // The clipboard popover takes the keyboard while it is up: Escape
         // closes, and the numbered shortcuts pick an entry by position.
-        if self.clip_popover.is_some() {
+        if self
+            .clip_popover
+            .as_ref()
+            .is_some_and(|panel| !panel.closing)
+        {
             match event.keysym {
                 Keysym::Escape => self.close_clipboard(),
                 Keysym::Up | Keysym::ISO_Left_Tab => self.move_clipboard_focus(-1),
@@ -13229,11 +13368,8 @@ impl KeyboardHandler for Shell {
             }
             return;
         }
-        // The calendar flyout is next: Escape closes it, nothing else is bound.
-        if self.calendar.is_some() {
-            if event.keysym == Keysym::Escape {
-                self.close_calendar();
-            }
+        if self.calendar.as_ref().is_some_and(|panel| !panel.closing) {
+            self.calendar_key(event.keysym);
             return;
         }
         // The drawer takes Escape before the launcher: it is the newer surface
