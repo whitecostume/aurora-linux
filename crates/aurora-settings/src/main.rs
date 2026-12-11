@@ -757,6 +757,61 @@ impl UpdateInfo {
         }
     }
 
+    fn headline(&self) -> (String, String) {
+        let (headline, detail) = match self.phase.as_str() {
+            "idle" if self.update_available => (
+                tr::t(tr::Key::UpdateAvailable).to_string(),
+                self.message.clone(),
+            ),
+            "checking" => (tr::t(tr::Key::Checking).to_string(), self.message.clone()),
+            "downloading" => (
+                tr::one(
+                    tr::Key::DownloadingProgress,
+                    format!("{:.0}", self.progress * 100.0),
+                ),
+                self.message.clone(),
+            ),
+            "applying" => (
+                tr::t(tr::Key::ApplyingApps).to_string(),
+                self.message.clone(),
+            ),
+            "staged" => (
+                tr::t(tr::Key::Ready).to_string(),
+                tr::t(tr::Key::RebootToImage).to_string(),
+            ),
+            "rebooting" => (tr::t(tr::Key::Rebooting).to_string(), self.message.clone()),
+            "failed" => (
+                tr::t(tr::Key::UpdateFailed).to_string(),
+                self.message.clone(),
+            ),
+            _ if self.flatpak_updates > 0 => (
+                tr::one(tr::Key::AppsUpdatable, self.flatpak_updates),
+                tr::t(tr::Key::ImageUpToDate).to_string(),
+            ),
+            _ => (
+                tr::t(tr::Key::SystemUpToDate).to_string(),
+                tr::one(
+                    tr::Key::CurrentImageIs,
+                    self.current.as_deref().unwrap_or(tr::t(tr::Key::Unknown)),
+                ),
+            ),
+        };
+        // Surface why Flatpak could not be queried (missing binary, no
+        // remotes) without disturbing the OS headline.
+        let detail = if self.flatpak_updates == 0
+            && self.phase != "applying"
+            && !self.flatpak_message.is_empty()
+        {
+            format!(
+                "{detail} · {}",
+                tr::one(tr::Key::AppsLabel, &self.flatpak_message)
+            )
+        } else {
+            detail
+        };
+        (headline, detail)
+    }
+
     /// Read the current status. `dbus-send` keeps the settings app free of a
     /// D-Bus dependency; the service is queried at startup, after every
     /// button press, and every 500 ms while an operation is in flight.
@@ -5535,60 +5590,7 @@ impl App {
                 // headline and the detail come from `org.aurora.Update1`, so
                 // the page never claims an update that the service did not
                 // report.
-                let (headline, detail) = match update.phase.as_str() {
-                    "idle" if update.update_available => (
-                        tr::t(tr::Key::UpdateAvailable).to_string(),
-                        update.message.clone(),
-                    ),
-                    "checking" => (tr::t(tr::Key::Checking).to_string(), update.message.clone()),
-                    "downloading" => (
-                        tr::one(
-                            tr::Key::DownloadingProgress,
-                            format!("{:.0}", update.progress * 100.0),
-                        ),
-                        update.message.clone(),
-                    ),
-                    "applying" => (
-                        tr::t(tr::Key::ApplyingApps).to_string(),
-                        update.message.clone(),
-                    ),
-                    "staged" => (
-                        tr::t(tr::Key::Ready).to_string(),
-                        tr::t(tr::Key::RebootToImage).to_string(),
-                    ),
-                    "rebooting" => (
-                        tr::t(tr::Key::Rebooting).to_string(),
-                        update.message.clone(),
-                    ),
-                    "failed" => (
-                        tr::t(tr::Key::UpdateFailed).to_string(),
-                        update.message.clone(),
-                    ),
-                    _ if update.flatpak_updates > 0 => (
-                        tr::one(tr::Key::AppsUpdatable, update.flatpak_updates),
-                        tr::t(tr::Key::ImageUpToDate).to_string(),
-                    ),
-                    _ => (
-                        tr::t(tr::Key::SystemUpToDate).to_string(),
-                        tr::one(
-                            tr::Key::CurrentImageIs,
-                            update.current.as_deref().unwrap_or(tr::t(tr::Key::Unknown)),
-                        ),
-                    ),
-                };
-                // Surface why Flatpak could not be queried (missing binary, no
-                // remotes) without disturbing the OS headline.
-                let detail = if update.flatpak_updates == 0
-                    && update.phase != "applying"
-                    && !update.flatpak_message.is_empty()
-                {
-                    format!(
-                        "{detail} · {}",
-                        tr::one(tr::Key::AppsLabel, &update.flatpak_message)
-                    )
-                } else {
-                    detail
-                };
+                let (headline, detail) = update.headline();
 
                 // The current system.
                 let current = layout::card(0, 0, layout::card_height(1));
@@ -6495,9 +6497,27 @@ impl App {
             Action::LockAuto => self.open_tab(Tab::Power, keyboard),
             Action::UpdateCheck => {
                 self.update = UpdateInfo::request("check");
+                if keyboard
+                    && self.update.phase == "checking"
+                    && reflow::enabled(self.tab, self.settings.text_size)
+                {
+                    self.keyboard_focus = Some(Action::Tab(Tab::Updates));
+                    self.reflow.reveal = true;
+                }
             }
             Action::UpdateDownload => {
                 self.update = UpdateInfo::request("download");
+                if keyboard
+                    && self.update.phase != "idle"
+                    && reflow::enabled(self.tab, self.settings.text_size)
+                {
+                    self.keyboard_focus = Some(if self.update.phase == "staged" {
+                        Action::UpdateApply
+                    } else {
+                        Action::UpdateCheck
+                    });
+                    self.reflow.reveal = true;
+                }
             }
             Action::UpdateApply => {
                 // The same button installs a staged OS image or pending
@@ -6507,6 +6527,14 @@ impl App {
                 } else {
                     UpdateInfo::request("apply_apps")
                 };
+                if keyboard
+                    && self.update.phase != "staged"
+                    && self.update.flatpak_updates == 0
+                    && reflow::enabled(self.tab, self.settings.text_size)
+                {
+                    self.keyboard_focus = Some(Action::UpdateCheck);
+                    self.reflow.reveal = true;
+                }
             }
             Action::UpdateRollback => {
                 self.update = UpdateInfo::request("rollback");

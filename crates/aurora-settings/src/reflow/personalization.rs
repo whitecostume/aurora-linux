@@ -47,7 +47,7 @@ impl WallpaperPreviews {
                 return TextColor::rgb(pixel[0], pixel[1], pixel[2]);
             }
         }
-        let (from, to) = if dark {
+        let (from, to): ([u8; 3], [u8; 3]) = if dark {
             ([5, 9, 11], [30, 75, 60])
         } else {
             ([244, 248, 246], [200, 222, 214])

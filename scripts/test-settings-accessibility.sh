@@ -25,7 +25,7 @@ stop_scene() {
     pids=()
 }
 cleanup() {
-    if (($? != 0)); then tail -n 20 -- "$tmp/"*.log >&2; fi
+    if (($? != 0)); then tail -n 25 -- "$app_log" "$comp_log" "$portal_log" 2>/dev/null >&2 || true; fi
     stop_scene
     for pid in "${daemon_pids[@]}"; do kill "$pid" 2>/dev/null || true; done
     for pid in "${daemon_pids[@]}"; do wait "$pid" 2>/dev/null || true; done
@@ -47,7 +47,7 @@ control() {
     python3 - "$XDG_RUNTIME_DIR/aurora-control.sock" "$1" <<'PY'
 import json, socket, sys
 with socket.socket(socket.AF_UNIX) as conn:
-    conn.settimeout(8)
+    conn.settimeout(20)
     conn.connect(sys.argv[1])
     conn.sendall(sys.argv[2].encode() + b"\n")
     reply = json.loads(conn.makefile().readline())
@@ -79,17 +79,19 @@ scene() {
     export WAYLAND_DISPLAY="aurora-settings-$label"
     export AURORA_SESSION_FILE="$tmp/$label-session.json"
     app_log="$tmp/$label.log"
+    comp_log="$tmp/$label-comp.log"
+    portal_log="$tmp/$label-portal.log"
     "$bin/aurora-comp" --backend headless --no-xwayland --size "$size" \
-        --socket "$WAYLAND_DISPLAY" >"$tmp/$label-comp.log" 2>&1 &
+        --socket "$WAYLAND_DISPLAY" >"$comp_log" 2>&1 &
     pids+=("$!")
     wait_for_socket "$WAYLAND_DISPLAY"
     "$bin/aurora-settings" "--$page" >"$app_log" 2>&1 &
     pids+=("$!")
-    "$bin/aurora-portal" >"$tmp/$label-portal.log" 2>&1 &
+    "$bin/aurora-portal" >"$portal_log" 2>&1 &
     pids+=("$!")
-    wait_for_log "$tmp/$label-portal.log" 'aurora-portal ready'
+    wait_for_log "$portal_log" 'aurora-portal ready'
     wait_for_log "$app_log" 'settings-reflow page='
-    wait_for_log "$tmp/$label-comp.log" 'mapped window'
+    wait_for_log "$comp_log" 'mapped window'
     [[ $(call CreateSession "$object/request/settings/one" "$session" org.aurora.TestClient '{}') == *'uint32 0'* ]]
     [[ $(call SelectDevices "$object/request/settings/two" "$session" org.aurora.TestClient "{'types': <uint32 1>}") == *'uint32 0'* ]]
     [[ $(call Start "$object/request/settings/three" "$session" org.aurora.TestClient '' '{}') == *'uint32 0'* ]]
@@ -97,7 +99,9 @@ scene() {
 
 capture() {
     sleep .15
+    rm -f -- "$out/$1.png"
     control "{\"kind\":\"screenshot\",\"path\":\"$out/$1.png\"}"
+    wait_for_log "$comp_log" "portal screenshot written .*$1.png"
     test -s "$out/$1.png"
 }
 
@@ -675,4 +679,173 @@ expect_settings '.lock.users == false'
 key 15
 key 28
 expect_layout "$before" 'page=Power width=698 height=520 nav=176 scale=1.5'
+stop_scene
+
+test_path=$PATH
+mkdir -p "$tmp/commands"
+cat >"$tmp/commands/pactl" <<'EOF'
+#!/usr/bin/env sh
+[ "${AURORA_TEST_NO_MIXER:-}" != 1 ] || exit 1
+case "$1" in
+    get-default-sink) echo 'Studio Audio · Speakers and Headphones' ;;
+    get-sink-volume) echo 'Volume: front-left: 40632 / 62% / -12.45 dB' ;;
+    get-sink-mute) echo 'Mute: no' ;;
+    *) exit 1 ;;
+esac
+EOF
+chmod +x "$tmp/commands/pactl"
+export PATH="$tmp/commands:$PATH"
+
+for page in sound about; do
+    configure '{"text_size":125}'
+    scene "$page" 1440x900 "$page-wide"
+    if [[ "$page" == sound ]]; then
+        expect_layout 0 'settings-sound .*sink_volume=Some\(62\)'
+    else
+        expect_layout 0 'settings-about facts=10 columns=2'
+    fi
+    expect_layout 0 'width=1118 height=684 nav=224 scale=1.25 .*body_stops=0'
+    capture "$page-dark-125"
+    for variant in light-125 dark-150 light-150 blue-150 violet-150 amber-150 reduced-motion-150 reduced-transparency-150; do
+        before=$(wc -l <"$app_log")
+        case "$variant" in
+            light-*) extra=',"dark":false' ;;
+            blue-*) extra=',"accent":0' ;;
+            violet-*) extra=',"accent":1' ;;
+            amber-*) extra=',"accent":3' ;;
+            reduced-motion-*) extra=',"reduce_motion":true' ;;
+            reduced-transparency-*) extra=',"reduce_transparency":true' ;;
+            *) extra='' ;;
+        esac
+        configure "{\"text_size\":${variant##*-}$extra}"
+        expect_layout "$before" 'body_stops=0'
+        capture "$page-$variant"
+    done
+    stop_scene
+
+    configure '{"text_size":125,"dark":false,"high_contrast":true}'
+    scene "$page" 800x600 "$page-compact"
+    expect_layout 0 'width=698 height=520 nav=176 scale=1.25 .*body_stops=0'
+    if [[ "$page" == about ]]; then
+        expect_layout 0 'settings-about facts=10 columns=1'
+    fi
+    key 109
+    capture "$page-compact-125"
+    before=$(wc -l <"$app_log")
+    configure '{"text_size":150,"dark":false,"high_contrast":true}'
+    expect_layout "$before" 'scale=1.5 .*body_stops=0'
+    key 109
+    expect_layout "$before" 'scroll=[1-9][0-9]* .*body_stops=0'
+    capture "$page-compact-150"
+    before=$(wc -l <"$app_log")
+    key 104
+    expect_layout "$before" 'scroll=0 .*body_stops=0'
+    stop_scene
+done
+
+export AURORA_TEST_NO_MIXER=1
+configure '{"text_size":150}'
+scene sound 1440x900 sound-unavailable
+expect_layout 0 'settings-sound .*sink_volume=None'
+capture sound-unavailable-150
+stop_scene
+unset AURORA_TEST_NO_MIXER
+export PATH=$test_path
+
+configure '{"text_size":150}'
+scene permissions 1440x900 permissions-empty
+expect_layout 0 'settings-permissions spaces=0 launches=0'
+expect_layout 0 'page=Permissions .*body_stops=0'
+capture permissions-empty-150
+stop_scene
+
+for id in Files Store VeryLongApplicationSpaceName; do
+    mkdir -p "$XDG_DATA_HOME/aurora/apps/org.aurora.$id/home"
+done
+mkdir -p "$XDG_CONFIG_HOME/aurora/policies" "$XDG_STATE_HOME/aurora/audit"
+printf '{"network":true}\n' >"$XDG_CONFIG_HOME/aurora/policies/org.aurora.Store.json"
+device_reference permissions 3 'body_stops=3 stop_height=34 .*visible=true focus=app-network-0$'
+stop_scene
+
+configure '{"text_size":125,"dark":false,"high_contrast":true}'
+scene permissions 800x600 permissions-compact
+backtab 1
+expect_layout 0 'page=Permissions width=698 height=520 nav=176 scale=1.25 scroll=[1-9][0-9]* .*body_stops=3 stop_height=34 .*visible=true focus=app-network-2$'
+capture permissions-compact-125
+before=$(wc -l <"$app_log")
+configure '{"text_size":150,"dark":false,"high_contrast":true}'
+expect_layout "$before" 'scale=1.5 .*stop_height=39 .*visible=true focus=app-network-2$'
+capture permissions-compact-150
+key 57
+policy="$XDG_CONFIG_HOME/aurora/policies/org.aurora.VeryLongApplicationSpaceName.json"
+audit="$XDG_STATE_HOME/aurora/audit/apps.log"
+for _ in {1..40}; do
+    if jq -e '.network == true' "$policy" >/dev/null 2>&1 && grep -q '"event":"policy"' "$audit"; then break; fi
+    sleep .1
+done
+jq -e '.network == true' "$policy" >/dev/null
+[[ $(stat -c %a "$policy") == 600 ]]
+grep -q '"event":"policy"' "$audit"
+stop_scene
+
+# Exercise UI transitions against a controlled status fixture. The normal
+# settings-updates scene independently exercises the real D-Bus service.
+export AURORA_TEST_UPDATES="$tmp/update-fixture.json"
+cat >"$tmp/commands/dbus-send" <<'EOF'
+#!/usr/bin/env sh
+set -eu
+for arg do method=$arg; done
+case "$method" in
+    org.aurora.Update1.GetStatus) cat "$AURORA_TEST_UPDATES" ;;
+    org.aurora.Update1.Check)
+        printf '{"phase":"idle","update_available":true,"current":"ghcr.io/whitecostume/aurora:latest"}\n' >"$AURORA_TEST_UPDATES" ;;
+    org.aurora.Update1.Download)
+        printf '{"phase":"downloading","progress":0.62,"current":"ghcr.io/whitecostume/aurora:latest"}\n' >"$AURORA_TEST_UPDATES" ;;
+    org.aurora.Update1.Apply)
+        printf '{"phase":"rebooting","current":"ghcr.io/whitecostume/aurora:latest"}\n' >"$AURORA_TEST_UPDATES" ;;
+    *) exit 1 ;;
+esac
+EOF
+chmod +x "$tmp/commands/dbus-send"
+export PATH="$tmp/commands:$PATH"
+printf '{"phase":"idle","update_available":true,"current":"ghcr.io/whitecostume/aurora:latest","message":"Signed image available"}\n' >"$AURORA_TEST_UPDATES"
+device_reference updates 3 'body_stops=3 stop_height=34 .*visible=true focus=update-check$'
+stop_scene
+
+configure '{"text_size":125,"dark":false,"high_contrast":true}'
+scene updates 800x600 updates-compact
+backtab 1
+expect_layout 0 'page=Updates width=698 height=520 nav=176 scale=1.25 .*body_stops=3 stop_height=34 .*visible=true focus=update-rollback$'
+capture updates-compact-125
+before=$(wc -l <"$app_log")
+configure '{"text_size":150,"dark":false,"high_contrast":true}'
+expect_layout "$before" 'scale=1.5 scroll=[1-9][0-9]* .*stop_height=39 .*visible=true focus=update-rollback$'
+capture updates-compact-150
+backtab 2
+key 28
+jq -e '.phase == "idle" and .update_available' "$AURORA_TEST_UPDATES" >/dev/null
+key 15
+before=$(wc -l <"$app_log")
+key 28
+expect_layout "$before" 'settings-updates phase=downloading progress=0.62'
+expect_layout "$before" 'body_stops=2 .*visible=true focus=update-check$'
+capture updates-downloading-150
+before=$(wc -l <"$app_log")
+printf '{"phase":"staged","staged":"aurora:latest@sha256:3b9a6b2621c8b762f4dc48225a297715"}\n' >"$AURORA_TEST_UPDATES"
+expect_layout "$before" 'settings-updates phase=staged'
+key 15
+expect_layout "$before" 'body_stops=3 .*visible=true focus=update-install$'
+capture updates-staged-150
+before=$(wc -l <"$app_log")
+key 57
+expect_layout "$before" 'settings-updates phase=rebooting'
+stop_scene
+
+configure '{"text_size":150}'
+printf 'Update service unavailable\n' >"$AURORA_TEST_UPDATES"
+scene updates 1440x900 updates-unavailable
+expect_layout 0 'settings-updates phase=unknown'
+capture updates-unavailable-150
+stop_scene
+export PATH=$test_path
 echo "Settings accessibility scenes passed: $out"

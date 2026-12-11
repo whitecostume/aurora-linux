@@ -9,6 +9,9 @@ use crate::{
     bt_device_detail, bt_kind_label, layout, net_device_detail, security_label, tr,
 };
 
+mod system;
+pub(super) use system::SystemPage;
+
 // settings-accessibility.css .connection-row, .connection-button, .connection-prompt.
 const ROW_GAP: i32 = 12;
 const BUTTON_HEIGHT: i32 = 26;
@@ -20,10 +23,11 @@ const DEVICE_ICON: i32 = 24;
 pub(super) struct ConnectionPage {
     card: Card,
     title: &'static str,
-    indicator: &'static str,
+    indicator: Cow<'static, str>,
     rows: Vec<Entry>,
     note: String,
     footer: Rect,
+    progress: Option<u8>,
     access_points: usize,
 }
 
@@ -51,15 +55,21 @@ impl Icon {
 
 struct Control {
     label: &'static str,
-    on: Option<bool>,
+    kind: ControlKind,
     action: Option<Action>,
+}
+
+enum ControlKind {
+    Button { primary: bool },
+    Toggle(bool),
+    Value,
 }
 
 impl Control {
     fn button(label: tr::Key, action: Option<Action>) -> Self {
         Self {
             label: tr::t(label),
-            on: None,
+            kind: ControlKind::Button { primary: false },
             action,
         }
     }
@@ -67,8 +77,23 @@ impl Control {
     fn toggle(on: bool, action: Action) -> Self {
         Self {
             label: "",
-            on: Some(on),
+            kind: ControlKind::Toggle(on),
             action: Some(action),
+        }
+    }
+
+    fn primary(label: tr::Key, action: Option<Action>) -> Self {
+        Self {
+            kind: ControlKind::Button { primary: true },
+            ..Self::button(label, action)
+        }
+    }
+
+    fn value(label: tr::Key) -> Self {
+        Self {
+            label: tr::t(label),
+            kind: ControlKind::Value,
+            action: None,
         }
     }
 }
@@ -86,7 +111,7 @@ impl ConnectionPage {
         let enabled = status.is_some_and(|status| status.wireless_enabled);
         let wifi = status.and_then(|status| status.wifi_device());
         if status.is_some() {
-            page.indicator = tr::t(if enabled { tr::Key::On } else { tr::Key::Off });
+            page.indicator = tr::t(if enabled { tr::Key::On } else { tr::Key::Off }).into();
         }
         page.row(
             paint,
@@ -191,7 +216,7 @@ impl ConnectionPage {
         let devices = status.map_or(&[][..], |status| status.devices.as_slice());
         if let Some(adapter) = adapter {
             let powered = adapter.powered;
-            page.indicator = tr::t(if powered { tr::Key::On } else { tr::Key::Off });
+            page.indicator = tr::t(if powered { tr::Key::On } else { tr::Key::Off }).into();
             page.row(
                 paint,
                 tr::t(tr::Key::BluetoothLabel),
@@ -258,10 +283,11 @@ impl ConnectionPage {
         Self {
             card: Card::new(paint, bounds),
             title,
-            indicator: "",
+            indicator: "".into(),
             rows: Vec::new(),
             note: String::new(),
             footer: bounds,
+            progress: None,
             access_points: 0,
         }
     }
@@ -284,10 +310,15 @@ impl ConnectionPage {
         let mut controls: Vec<_> = controls
             .into_iter()
             .map(|control| {
-                let width = if control.on.is_some() {
-                    paint.px(36)
-                } else {
-                    button_width(paint, control.label)
+                let (width, height) = match control.kind {
+                    ControlKind::Toggle(_) => paint.toggle_size(),
+                    ControlKind::Button { .. } => (button_width(paint, control.label), height),
+                    ControlKind::Value => {
+                        let style = paint.style(8.0, 11.0);
+                        let width = paint.text.measure_styled(control.label, style).ceil() as i32
+                            + 2 * paint.px(6);
+                        (width, paint.px(11) + 2 * paint.px(3))
+                    }
                 };
                 (rect(0, 0, width, height), control)
             })
@@ -312,15 +343,24 @@ impl ConnectionPage {
     }
 
     fn finish(&mut self, paint: &mut Paint<'_>, column: &mut Column, note: &str) {
-        let height = self.rows.iter().map(|entry| entry.bounds.height).sum();
-        self.card.finish(height);
+        let meter_height = self.progress.map_or(0, |_| paint.px(34));
+        let height = self
+            .rows
+            .iter()
+            .map(|entry| entry.bounds.height)
+            .sum::<i32>();
+        self.card.finish(height + meter_height);
         self.note = note.to_owned();
         self.footer = self.card.next(paint.px(10));
-        self.footer.height = paint.text.measure_wrapped_styled(
-            note,
-            paint.style(8.5, 13.0),
-            self.footer.width.max(1) as f32,
-        );
+        self.footer.height = if note.is_empty() {
+            0
+        } else {
+            paint.text.measure_wrapped_styled(
+                note,
+                paint.style(8.5, 13.0),
+                self.footer.width.max(1) as f32,
+            )
+        };
         column.extent = self.footer.y + self.footer.height + paint.px(layout::CONTENT_PAD_Y);
         for entry in &self.rows {
             for (at, control) in &entry.controls {
@@ -343,6 +383,10 @@ impl ConnectionPage {
         height: i32,
     ) {
         column.clip_to_viewport(offset, height);
+        self.draw_card(paint, column, offset, height);
+    }
+
+    fn draw_card(&self, paint: &mut Paint<'_>, column: &mut Column, offset: i32, height: i32) {
         paint.card(
             column,
             translate(self.card.outer, offset),
@@ -350,7 +394,7 @@ impl ConnectionPage {
         );
         let header = translate(self.card.header(), offset);
         if header.y + paint.px(16) > 0 {
-            paint.card_header(column, header, self.title, self.indicator);
+            paint.card_header(column, header, self.title, &self.indicator);
         }
         for (index, entry) in self.rows.iter().enumerate() {
             let at = translate(entry.bounds, offset);
@@ -403,22 +447,57 @@ impl ConnectionPage {
             entry.row.draw(paint, column, label, false);
             for (control_at, control) in &entry.controls {
                 let control_at = translate(*control_at, offset);
-                if let Some(on) = control.on {
-                    paint.appearance_toggle(&mut column.canvas, control_at, on);
-                } else {
-                    draw_button(
+                match control.kind {
+                    ControlKind::Toggle(on) => {
+                        paint.appearance_toggle(&mut column.canvas, control_at, on)
+                    }
+                    ControlKind::Button { primary } => draw_button(
                         paint,
                         column,
                         control_at,
                         control.label,
                         control.action.is_some(),
-                        false,
-                    );
+                        primary && control.action.is_some(),
+                    ),
+                    ControlKind::Value => {
+                        fill(
+                            &mut column.canvas,
+                            control_at,
+                            5.0,
+                            color(paint.theme.accent_soft),
+                        );
+                        paint.center(
+                            column,
+                            control.label,
+                            control_at,
+                            paint.style(8.0, 11.0),
+                            paint.theme.focus,
+                        );
+                    }
                 }
             }
         }
+        if let Some(progress) = self.progress {
+            let band = paint.px(34);
+            let height = paint.px(4);
+            let y = self.card.outer.y + self.card.outer.height - self.card.pad_y - band - offset;
+            let at = rect(
+                self.card.inner.x,
+                y + (band - height) / 2,
+                self.card.inner.width,
+                height,
+            );
+            fill(&mut column.canvas, at, 6.0, color(paint.theme.hairline));
+            let filled = rect(
+                at.x,
+                at.y,
+                at.width * i32::from(progress.min(100)) / 100,
+                at.height,
+            );
+            fill(&mut column.canvas, filled, 6.0, color(paint.theme.focus));
+        }
         let footer = translate(self.footer, offset);
-        if footer.y < height && footer.y + footer.height > 0 {
+        if footer.height > 0 && footer.y < height && footer.y + footer.height > 0 {
             paint.text(
                 column,
                 &self.note,

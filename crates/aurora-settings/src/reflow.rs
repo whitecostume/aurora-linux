@@ -20,22 +20,11 @@ mod connections;
 mod defaults;
 mod devices;
 mod personalization;
+mod readouts;
 pub use devices::device_key;
 
 pub fn enabled(tab: Tab, size: TextSize) -> bool {
-    matches!(
-        tab,
-        Tab::Appearance
-            | Tab::Bluetooth
-            | Tab::Defaults
-            | Tab::Display
-            | Tab::Language
-            | Tab::Lock
-            | Tab::Network
-            | Tab::Pointer
-            | Tab::Power
-            | Tab::Wallpaper
-    ) && size.factor() > 1.0
+    tab != Tab::Accessibility && size.factor() > 1.0
 }
 
 // settings-accessibility.css: .nav, @media (max-width: 940px), .content.
@@ -992,10 +981,18 @@ impl App {
         let mut nav = Column::new(nav_w, paint.px(720));
         let mut body = Column::new(
             body_w,
-            if matches!(self.tab, Tab::Bluetooth | Tab::Defaults | Tab::Network) {
+            if matches!(
+                self.tab,
+                Tab::Bluetooth | Tab::Defaults | Tab::Network | Tab::Permissions | Tab::Updates
+            ) {
                 height
             } else {
-                paint.px(900)
+                let sound_rows = if self.tab == Tab::Sound {
+                    self.sound_cache.len() as i32
+                } else {
+                    0
+                };
+                paint.px(900 + sound_rows * layout::ROW_H)
             },
         );
         paint.nav(&mut nav, self.tab, &self.nav_query);
@@ -1034,9 +1031,32 @@ impl App {
             )),
             _ => None,
         };
+        let system = match self.tab {
+            Tab::Permissions => Some(connections::SystemPage::permissions(
+                &mut paint,
+                &mut body,
+                bounds,
+                &self.sandbox,
+                &self.launches,
+            )),
+            Tab::Updates => Some(connections::SystemPage::updates(
+                &mut paint,
+                &mut body,
+                bounds,
+                &self.update,
+            )),
+            _ => None,
+        };
         match self.tab {
+            Tab::About => paint.about_page(
+                &mut body,
+                bounds,
+                &self.machine,
+                self.sandbox.total,
+                width + 2 <= COMPACT_WIDTH,
+            ),
             Tab::Appearance => paint.appearance(&mut body, bounds, &self.settings),
-            Tab::Bluetooth | Tab::Defaults | Tab::Network => {}
+            Tab::Bluetooth | Tab::Defaults | Tab::Network | Tab::Permissions | Tab::Updates => {}
             Tab::Language => paint.language(
                 &mut body,
                 bounds,
@@ -1051,6 +1071,12 @@ impl App {
                 &self.pointer_status,
             ),
             Tab::Power => paint.power_page(&mut body, bounds, &self.settings.power),
+            Tab::Sound => paint.sound_page(
+                &mut body,
+                bounds,
+                self.sink_cache.as_ref(),
+                &self.sound_cache,
+            ),
             Tab::Wallpaper => paint.wallpaper(
                 &mut body,
                 bounds,
@@ -1059,7 +1085,8 @@ impl App {
                     .wallpaper
                     .get_or_insert_with(personalization::WallpaperPreviews::load),
             ),
-            _ => paint.display_body(&mut body, bounds, &display),
+            Tab::Display => paint.display_body(&mut body, bounds, &display),
+            Tab::Accessibility => unreachable!("accessibility has its own layout"),
         };
 
         let mode_list = display
@@ -1103,6 +1130,9 @@ impl App {
         if let Some(connections) = &connections {
             connections.draw(&mut paint, &mut body, self.reflow.body.offset, height);
         }
+        if let Some(system) = &system {
+            system.draw(&mut paint, &mut body, self.reflow.body.offset, height);
+        }
 
         if let Some(focus) = nav_focus {
             ring(&mut nav.canvas, focus, theme);
@@ -1129,6 +1159,27 @@ impl App {
                 .iter()
                 .filter(|(_, action)| !matches!(action, Action::PointerStep(_)))
                 .count();
+            match self.tab {
+                Tab::Sound => eprintln!(
+                    "settings-sound hardware={} sink_volume={:?}",
+                    self.sound_cache.len(),
+                    self.sink_cache.as_ref().map(|(_, volume, _)| *volume)
+                ),
+                Tab::About => eprintln!(
+                    "settings-about facts=10 columns={}",
+                    if width + 2 <= COMPACT_WIDTH { 1 } else { 2 }
+                ),
+                Tab::Permissions => eprintln!(
+                    "settings-permissions spaces={} launches={}",
+                    self.sandbox.apps.len(),
+                    self.launches.len()
+                ),
+                Tab::Updates => eprintln!(
+                    "settings-updates phase={} progress={:.2} available={}",
+                    self.update.phase, self.update.progress, self.update.update_available
+                ),
+                _ => {}
+            }
             eprintln!(
                 "settings-reflow page={:?} width={width} height={height} nav={nav_w} scale={scale} scroll={} max={} body_stops={body_stops} stop_height={stop_height} rows={} row_height={} defaults_rows={} access_points={} display_rows={} trigger_height={trigger_height} popup_height={popup_height} visible={focused_visible} focus={}",
                 self.tab,
@@ -1182,6 +1233,11 @@ impl App {
                     Action::LockNotifications => "lock-notifications".into(),
                     Action::LockUsers => "lock-users".into(),
                     Action::LockAuto => "lock-power".into(),
+                    Action::AppNetwork(index) => format!("app-network-{index}"),
+                    Action::UpdateCheck => "update-check".into(),
+                    Action::UpdateDownload => "update-download".into(),
+                    Action::UpdateApply => "update-install".into(),
+                    Action::UpdateRollback => "update-rollback".into(),
                     Action::PointerSpeed => "speed".into(),
                     Action::PointerAcceleration(true) => "adaptive".into(),
                     Action::PointerAcceleration(false) => "flat".into(),
