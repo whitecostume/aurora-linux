@@ -236,6 +236,14 @@ impl NetworkPage {
         NetworkManager::connect(None)
     }
 
+    fn refresh_if_due(&mut self) {
+        if self.prompt_ssid.is_none()
+            && self.last_read.is_none_or(|last| last.elapsed() > Duration::from_secs(1))
+        {
+            self.refresh();
+        }
+    }
+
     /// Read the devices. A missing NetworkManager is not an error the user can
     /// act on here, so it becomes the page's explanatory line rather than a
     /// failed window.
@@ -2334,6 +2342,15 @@ impl App {
         self.reflow.reveal = true;
     }
 
+    fn load_defaults(&mut self) {
+        // Scanning the application directories is only needed on this page.
+        if self.defaults.is_none() {
+            let registry = aurora_apps::Registry::load();
+            let rows = aurora_apps::default_rows(&registry);
+            self.defaults = Some((registry, rows));
+        }
+    }
+
     /// Write the chosen application as the default for a page row.
     ///
     /// Re-scans the registry afterwards rather than patching the rows in
@@ -3899,14 +3916,7 @@ impl App {
                 // While the tab is open, re-read the devices at most once per
                 // second: a link can come up in another window and the page
                 // should notice without a D-Bus round trip per frame.
-                if self
-                    .network
-                    .last_read
-                    .is_none_or(|last| last.elapsed() > Duration::from_secs(1))
-                    && self.network.prompt_ssid.is_none()
-                {
-                    self.network.refresh();
-                }
+                self.network.refresh_if_due();
                 let status = self.network.status.clone();
                 let devices: &[aurora_net::DeviceSummary] = status
                     .as_ref()
@@ -4711,14 +4721,7 @@ impl App {
                 // every default can actually be changed; app icons need an
                 // image decoder and restore-default needs an aurora-apps reset
                 // API, neither of which this window has.
-                // Load once, on first visit: a full scan of every data
-                // directory is not worth doing for a window that may never
-                // show this tab.
-                if self.defaults.is_none() {
-                    let registry = aurora_apps::Registry::load();
-                    let rows = aurora_apps::default_rows(&registry);
-                    self.defaults = Some((registry, rows));
-                }
+                self.load_defaults();
                 let rows: Vec<aurora_apps::DefaultRow> = self
                     .defaults
                     .as_ref()
@@ -6386,7 +6389,8 @@ impl PointerHandler for App {
             let Some(action) = action else {
                 continue;
             };
-            self.keyboard_focus = None;
+            self.keyboard_focus = matches!(action, Action::NetworkPromptField | Action::NetworkPromptSubmit)
+                .then(|| action.clone());
             self.activate_action(action, false);
             if let Err(err) = self.draw(qh) {
                 eprintln!("settings redraw failed: {err:?}");
@@ -6572,6 +6576,13 @@ impl App {
             }
             Action::DefaultPick(index, candidate) => {
                 self.pick_default(index, candidate);
+                if keyboard
+                    && self.defaults_open.is_none()
+                    && reflow::enabled(self.tab, self.settings.text_size)
+                {
+                    self.keyboard_focus = Some(Action::DefaultOpen(index));
+                    self.reflow.reveal = true;
+                }
             }
             Action::PointerStep(step) => {
                 self.settings.pointer.set_speed_step(step);
@@ -6588,10 +6599,16 @@ impl App {
             Action::NetworkToggleRadio => self.network.toggle_radio(),
             Action::NetworkScan => self.network.scan(),
             Action::NetworkDisconnect => self.network.disconnect(),
-            Action::NetworkConnect(ssid) => self.network.connect(&ssid),
+            Action::NetworkConnect(ssid) => {
+                self.network.connect(&ssid);
+                if self.network.prompt_ssid.is_some() && reflow::enabled(self.tab, self.settings.text_size) {
+                    self.keyboard_focus = Some(Action::NetworkPromptField);
+                    self.nav_focused = false;
+                }
+            }
             Action::NetworkForget(ssid) => self.network.forget(&ssid),
             Action::NetworkPromptField => {}
-            Action::NetworkPromptSubmit => self.network.submit_prompt(),
+            Action::NetworkPromptSubmit => self.submit_network_prompt(),
             Action::BluetoothTogglePower => self.bluetooth.toggle_power(),
             Action::BluetoothScan => self.bluetooth.scan(),
             Action::BluetoothPair(name) => self.bluetooth.pair(&name),
@@ -6843,8 +6860,7 @@ impl KeyboardHandler for App {
                 }
             }
         }
-        if matches!(self.tab, Tab::Pointer | Tab::Power)
-            && reflow::enabled(self.tab, self.settings.text_size)
+        if reflow::enabled(self.tab, self.settings.text_size)
             && matches!(event.keysym, Keysym::Page_Up | Keysym::Page_Down)
         {
             let page = self.height.saturating_sub(32) as i32;
@@ -6869,6 +6885,18 @@ impl KeyboardHandler for App {
         {
             self.reflow.reveal = true;
             self.activate_action(action, true);
+            if let Err(err) = self.draw(qh) {
+                eprintln!("settings redraw failed: {err:?}");
+            }
+            return;
+        }
+        if event.keysym == Keysym::Escape
+            && self.tab == Tab::Defaults
+            && reflow::enabled(self.tab, self.settings.text_size)
+            && let Some(index) = self.defaults_open.take()
+        {
+            self.keyboard_focus = Some(Action::DefaultOpen(index));
+            self.reflow.reveal = true;
             if let Err(err) = self.draw(qh) {
                 eprintln!("settings redraw failed: {err:?}");
             }

@@ -5,7 +5,7 @@ use aurora_common::{
 use aurora_text::WEIGHT_MEDIUM;
 use smithay_client_toolkit::seat::keyboard::Keysym;
 
-use super::{Column, Paint, Rect, color, fill, rect, stroke};
+use super::{Card, Column, Paint, Rect, Row, color, fill, rect, stroke};
 use crate::{
     Action, TextColor, TextKey, WEIGHT_LABEL, WEIGHT_TITLE, draw_polyline, i18n, layout,
     timer_label, tr,
@@ -49,107 +49,6 @@ const STEPPER_W: i32 = 24;
 const STEPPER_GAP: i32 = 5;
 const TIMER_W: i32 = 78;
 const INHIBIT_W: i32 = 64;
-
-struct Card {
-    outer: Rect,
-    inner: Rect,
-    title_y: i32,
-    pad_y: i32,
-}
-
-impl Card {
-    fn new(paint: &Paint<'_>, bounds: Rect) -> Self {
-        // .card and .card-h keep the shared border, scaled padding and title.
-        let pad_x = paint.px(16) + 1;
-        let pad_y = paint.px(14) + 1;
-        let title_y = bounds.y + pad_y;
-        Self {
-            outer: bounds,
-            inner: rect(
-                bounds.x + pad_x,
-                title_y + paint.px(16) + paint.px(8),
-                bounds.width - 2 * pad_x,
-                0,
-            ),
-            title_y,
-            pad_y,
-        }
-    }
-
-    fn finish(&mut self, height: i32) {
-        self.outer.height = self.inner.y - self.outer.y + height + self.pad_y;
-    }
-
-    fn header(&self) -> Rect {
-        rect(self.inner.x, self.title_y, self.inner.width, 0)
-    }
-
-    fn next(&self, gap: i32) -> Rect {
-        rect(
-            self.outer.x,
-            self.outer.y + self.outer.height + gap,
-            self.outer.width,
-            0,
-        )
-    }
-}
-
-struct Row {
-    label: &'static str,
-    detail: &'static str,
-    width: i32,
-    label_h: i32,
-    detail_h: i32,
-    height: i32,
-}
-
-impl Row {
-    fn new(paint: &mut Paint<'_>, width: i32, label: tr::Key, detail: tr::Key) -> Self {
-        // .row and .row .txt. Measure wraps before reserving the control column.
-        let label = tr::t(label);
-        let detail = tr::t(detail);
-        let label_style = paint.style(10.5, 14.0).weight(WEIGHT_LABEL);
-        let detail_style = paint.style(8.5, 12.0);
-        let label_h = paint
-            .text
-            .measure_wrapped_styled(label, label_style, width as f32);
-        let detail_h = paint
-            .text
-            .measure_wrapped_styled(detail, detail_style, width as f32);
-        Self {
-            label,
-            detail,
-            width,
-            label_h,
-            detail_h,
-            height: paint
-                .px(layout::ROW_H)
-                .max(label_h + detail_h + 1 + 2 * paint.px(6)),
-        }
-    }
-
-    fn draw(&self, paint: &mut Paint<'_>, col: &mut Column, at: Rect, rule: bool) {
-        if rule {
-            col.canvas
-                .fill_rect(at.x, at.y, at.width, 1, color(paint.theme.hairline));
-        }
-        let y = at.y + (self.height - self.label_h - self.detail_h) / 2;
-        paint.text(
-            col,
-            self.label,
-            rect(at.x, y, self.width, 0),
-            paint.style(10.5, 14.0).weight(WEIGHT_LABEL),
-            paint.theme.text,
-        );
-        paint.text(
-            col,
-            self.detail,
-            rect(at.x, y + self.label_h + 1, self.width, 0),
-            paint.style(8.5, 12.0),
-            paint.theme.text_2,
-        );
-    }
-}
 
 impl Paint<'_> {
     fn device_button(&mut self, col: &mut Column, at: Rect, label: &str, selected: bool) {

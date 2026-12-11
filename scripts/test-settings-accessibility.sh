@@ -374,4 +374,146 @@ key 109
 capture power-compact-changed-150
 key 28
 expect_settings '.power.inhibit == false'
-echo "Display, Language, Pointer and Power accessibility scenes passed: $out"
+stop_scene
+
+configure '{"text_size":125}'
+scene appearance 1440x900 appearance-wide
+backtab 8
+expect_layout 0 'page=Appearance width=1118 height=684 nav=224 scale=1.25 .*body_stops=9 .*visible=true focus=theme-dark$'
+capture appearance-dark-125
+backtab 1
+key 28
+expect_settings '.dark == false'
+capture appearance-light-125
+before=$(wc -l <"$app_log")
+configure '{"text_size":150,"dark":false}'
+expect_layout "$before" 'scale=1.5 .*body_stops=9 .*visible=true focus=theme-light$'
+capture appearance-light-150
+key 15
+key 57
+expect_settings '.dark == true'
+capture appearance-dark-150
+key 15
+expect_layout "$before" 'stop_height=36 .*visible=true focus=accent-2$'
+for variant in blue violet amber; do
+    case "$variant" in
+        blue) index=0 ;;
+        violet) index=1 ;;
+        amber) index=3 ;;
+    esac
+    key 15
+    expect_layout "$before" "stop_height=36 .*visible=true focus=accent-$index$"
+    key 28
+    expect_settings ".accent == $index"
+    capture "appearance-$variant-150"
+done
+before=$(wc -l <"$app_log")
+configure '{"text_size":150}'
+expect_layout "$before" 'visible=true focus=accent-3$'
+key 15
+key 57
+expect_settings '.reduce_motion == true'
+expect_layout "$before" 'stop_height=39 .*visible=true focus=motion$'
+capture appearance-reduced-motion-150
+key 57
+key 15
+key 28
+expect_settings '.reduce_transparency == true and .reduce_motion == false'
+expect_layout "$before" 'stop_height=39 .*visible=true focus=transparency$'
+capture appearance-reduced-transparency-150
+stop_scene
+
+configure '{"text_size":125,"dark":false,"high_contrast":true}'
+scene appearance 800x600 appearance-compact
+backtab 1
+expect_layout 0 'page=Appearance width=698 height=520 nav=176 scale=1.25 scroll=[1-9][0-9]* .*body_stops=9 stop_height=34 .*visible=true focus=dock$'
+capture appearance-compact-125
+before=$(wc -l <"$app_log")
+configure '{"text_size":150,"dark":false,"high_contrast":true}'
+expect_layout "$before" 'scale=1.5 scroll=[1-9][0-9]* .*stop_height=39 .*visible=true focus=dock$'
+capture appearance-compact-150
+key 57
+expect_settings '.hide_dock_on_maximize == false'
+before=$(wc -l <"$app_log")
+key 104
+expect_layout "$before" 'scroll=0 .*visible=false focus=dock$'
+key 109
+expect_layout "$before" 'scroll=[1-9][0-9]* .*visible=true focus=dock$'
+key 28
+expect_settings '.hide_dock_on_maximize == true'
+stop_scene
+
+# Keep the registry and MIME defaults independent of the builder's desktop.
+export XDG_DATA_DIRS="$tmp/system-data"
+export AURORA_MIMEAPPS="$XDG_CONFIG_HOME/mimeapps.list"
+mkdir -p "$XDG_DATA_HOME/applications" "$XDG_DATA_DIRS"
+desktop_fixture() {
+    local id="$1" name="$2" types="$3"
+    cat >"$XDG_DATA_HOME/applications/org.aurora.Test$id.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=$name
+Exec=/usr/bin/true %f
+MimeType=$types
+EOF
+}
+desktop_fixture Browser Chromium 'text/html;'
+desktop_fixture Firefox Firefox 'text/html;'
+desktop_fixture Editor 'Aurora Editor' 'text/plain;application/json;application/x-shellscript;'
+desktop_fixture Viewer 'Example Viewer' 'text/plain;application/octet-stream;'
+desktop_fixture Studio 'Studio Text Editor' 'text/plain;'
+desktop_fixture Pdf 'Document Viewer' 'application/pdf;'
+desktop_fixture Photos 'Photos (Loupe)' 'image/png;image/jpeg;'
+desktop_fixture Audio 'Audio Player' 'audio/mpeg;'
+desktop_fixture Video 'Video Player' 'video/mp4;'
+desktop_fixture Files 'Aurora Files' 'inode/directory;'
+cat >"$AURORA_MIMEAPPS" <<'EOF'
+[Default Applications]
+text/plain=org.aurora.TestEditor.desktop;
+inode/directory=org.aurora.TestFiles.desktop;
+EOF
+
+device_reference defaults 11 'body_stops=11 stop_height=34 .*defaults_rows=14 .*visible=true focus=default-0$'
+before=$(wc -l <"$app_log")
+configure '{"text_size":150}'
+expect_layout "$before" 'stop_height=39 .*defaults_rows=14 .*visible=true focus=default-0$'
+key 15
+key 28
+expect_layout "$before" 'body_stops=14 .*focus=default-1$'
+for _ in {1..3}; do key 15; done
+expect_layout "$before" 'visible=true focus=default-1-candidate-2$'
+capture defaults-expanded-150
+key 1
+expect_layout "$before" 'body_stops=11 .*focus=default-1$'
+key 28
+key 15
+key 15
+key 57
+for _ in {1..40}; do
+    grep -Fxq 'text/plain=org.aurora.TestViewer.desktop;' "$AURORA_MIMEAPPS" && break
+    sleep .1
+done
+grep -Fxq 'text/plain=org.aurora.TestViewer.desktop;' "$AURORA_MIMEAPPS"
+stop_scene
+
+for index in {01..36}; do desktop_fixture "Candidate$index" "ZZ Candidate $index" 'text/plain;'; done
+configure '{"text_size":125,"dark":false,"high_contrast":true}'
+scene defaults 800x600 defaults-compact
+backtab 1
+expect_layout 0 'page=Defaults width=698 height=520 nav=176 scale=1.25 scroll=[1-9][0-9]* .*body_stops=11 stop_height=34 .*defaults_rows=14 .*visible=true focus=default-13$'
+capture defaults-compact-125
+before=$(wc -l <"$app_log")
+configure '{"text_size":150,"dark":false,"high_contrast":true}'
+expect_layout "$before" 'scale=1.5 .*stop_height=39 .*visible=true focus=default-13$'
+capture defaults-compact-150
+backtab 9
+key 28
+expect_layout "$before" 'body_stops=50 .*focus=default-1$'
+for _ in {1..39}; do key 15; done
+expect_layout "$before" 'scroll=[1-9][0-9]{3} .*visible=true focus=default-1-candidate-38$'
+capture defaults-compact-long-150
+before=$(wc -l <"$app_log")
+key 28
+expect_layout "$before" 'body_stops=11 .*visible=true focus=default-1$'
+grep -Fxq 'text/plain=org.aurora.TestCandidate36.desktop;' "$AURORA_MIMEAPPS"
+echo "Appearance, Defaults, Display, Language, Pointer and Power accessibility scenes passed: $out"

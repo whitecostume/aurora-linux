@@ -1,5 +1,7 @@
 //! Scrollable settings pages at enlarged text sizes. Each column keeps its own
 //! scroll position, and controls keep their identity when their geometry moves.
+use std::borrow::Cow;
+
 use aurora_common::{settings::TextSize, theme::Theme};
 use aurora_text::{
     Canvas, InputRect, TextColor, TextRenderer, TextStyle, WEIGHT_BODY, WEIGHT_LABEL,
@@ -13,13 +15,16 @@ use crate::{
     tr,
 };
 
+mod appearance;
+mod defaults;
 mod devices;
+mod network;
 pub use devices::device_key;
 
 pub fn enabled(tab: Tab, size: TextSize) -> bool {
     matches!(
         tab,
-        Tab::Display | Tab::Language | Tab::Pointer | Tab::Power
+        Tab::Appearance | Tab::Defaults | Tab::Display | Tab::Language | Tab::Network | Tab::Pointer | Tab::Power
     ) && size.factor() > 1.0
 }
 
@@ -95,6 +100,7 @@ impl View {
 
 struct Column {
     canvas: Canvas,
+    canvas_y: i32,
     controls: Vec<(Rect, Action)>,
     width: i32,
     extent: i32,
@@ -104,6 +110,7 @@ impl Column {
     fn new(width: i32, height: i32) -> Self {
         Self {
             canvas: Canvas::new_transparent(width, height),
+            canvas_y: 0,
             controls: Vec::new(),
             width,
             extent: 0,
@@ -120,10 +127,19 @@ impl Column {
             .find_map(|(rect, control)| (control == action).then_some(*rect))
     }
 
+    fn clip_to_viewport(&mut self, offset: i32, height: i32) {
+        // Long lists paint after scrolling is known. Carry the heading into
+        // the viewport while retaining document coordinates for the controls.
+        let mut viewport = Canvas::new_transparent(self.width, height);
+        viewport.blend_canvas(&self.canvas, 0, -offset);
+        self.canvas = viewport;
+        self.canvas_y = offset;
+    }
+
     fn display(self, frame: &mut Frame<'_>, scroll: &Scroll, divider: TextColor) {
         frame
             .canvas
-            .blend_canvas(&self.canvas, frame.x, -scroll.offset);
+            .blend_canvas(&self.canvas, frame.x, self.canvas_y - scroll.offset);
         if scroll.max > 0 {
             let track = frame.height - 12;
             let thumb = (track * frame.height / (frame.height + scroll.max)).max(12);
@@ -526,6 +542,114 @@ impl Paint<'_> {
     }
 }
 
+struct Card {
+    outer: Rect,
+    inner: Rect,
+    title_y: i32,
+    pad_y: i32,
+}
+
+impl Card {
+    fn new(paint: &Paint<'_>, bounds: Rect) -> Self {
+        // .card and .card-h keep the shared border, scaled padding and title.
+        let pad_x = paint.px(16) + 1;
+        let pad_y = paint.px(14) + 1;
+        let title_y = bounds.y + pad_y;
+        Self {
+            outer: bounds,
+            inner: rect(
+                bounds.x + pad_x,
+                title_y + paint.px(16) + paint.px(8),
+                bounds.width - 2 * pad_x,
+                0,
+            ),
+            title_y,
+            pad_y,
+        }
+    }
+
+    fn finish(&mut self, height: i32) {
+        self.outer.height = self.inner.y - self.outer.y + height + self.pad_y;
+    }
+
+    fn header(&self) -> Rect {
+        rect(self.inner.x, self.title_y, self.inner.width, 0)
+    }
+
+    fn next(&self, gap: i32) -> Rect {
+        rect(
+            self.outer.x,
+            self.outer.y + self.outer.height + gap,
+            self.outer.width,
+            0,
+        )
+    }
+}
+
+struct Row {
+    label: Cow<'static, str>,
+    detail: Cow<'static, str>,
+    width: i32,
+    label_h: i32,
+    detail_h: i32,
+    height: i32,
+}
+
+impl Row {
+    fn new(paint: &mut Paint<'_>, width: i32, label: tr::Key, detail: tr::Key) -> Self {
+        Self::with_text(paint, width, tr::t(label).into(), tr::t(detail).into())
+    }
+
+    fn with_text(
+        paint: &mut Paint<'_>,
+        width: i32,
+        label: Cow<'static, str>,
+        detail: Cow<'static, str>,
+    ) -> Self {
+        // .row and .row .txt. Measure wraps before reserving the control column.
+        let label_style = paint.style(10.5, 14.0).weight(WEIGHT_LABEL);
+        let detail_style = paint.style(8.5, 12.0);
+        let label_h = paint
+            .text
+            .measure_wrapped_styled(&label, label_style, width as f32);
+        let detail_h = paint
+            .text
+            .measure_wrapped_styled(&detail, detail_style, width as f32);
+        Self {
+            label,
+            detail,
+            width,
+            label_h,
+            detail_h,
+            height: paint
+                .px(layout::ROW_H)
+                .max(label_h + detail_h + 1 + 2 * paint.px(6)),
+        }
+    }
+
+    fn draw(&self, paint: &mut Paint<'_>, col: &mut Column, at: Rect, rule: bool) {
+        if rule {
+            col.canvas
+                .fill_rect(at.x, at.y, at.width, 1, color(paint.theme.hairline));
+        }
+        let y = at.y + (self.height - self.label_h - self.detail_h) / 2;
+        paint.text(
+            col,
+            &self.label,
+            rect(at.x, y, self.width, 0),
+            paint.style(10.5, 14.0).weight(WEIGHT_LABEL),
+            paint.theme.text,
+        );
+        paint.text(
+            col,
+            &self.detail,
+            rect(at.x, y + self.label_h + 1, self.width, 0),
+            paint.style(8.5, 12.0),
+            paint.theme.text_2,
+        );
+    }
+}
+
 struct Display<'a> {
     output: Option<&'a DisplayInfo>,
     menu: &'a display::ResolutionMenu,
@@ -824,6 +948,12 @@ impl Paint<'_> {
 
 impl App {
     pub(super) fn reflow_canvas(&mut self, width: i32, height: i32, theme: &Theme) -> Canvas {
+        if self.tab == Tab::Defaults {
+            self.load_defaults();
+        }
+        if self.tab == Tab::Network {
+            self.network.refresh_if_due();
+        }
         let scale = self.settings.text_size.factor();
         let mut paint = Paint {
             text: &mut self.text,
@@ -845,7 +975,14 @@ impl App {
             failed: self.display_failed,
         };
         let mut nav = Column::new(nav_w, paint.px(720));
-        let mut body = Column::new(body_w, paint.px(900));
+        let mut body = Column::new(
+            body_w,
+            if matches!(self.tab, Tab::Defaults | Tab::Network) {
+                height
+            } else {
+                paint.px(900)
+            },
+        );
         paint.nav(&mut nav, self.tab, &self.nav_query);
         let bounds = paint.heading(
             &mut body,
@@ -853,7 +990,25 @@ impl App {
             (body_w - 2 * side_pad - SCROLL_GUTTER).max(1),
             side_pad,
         );
+        let defaults = (self.tab == Tab::Defaults).then(|| {
+            let rows = self
+                .defaults
+                .as_ref()
+                .map_or(&[][..], |(_, rows)| rows.as_slice());
+            defaults::DefaultsPage::new(
+                &mut paint,
+                &mut body,
+                bounds,
+                rows,
+                self.defaults_open,
+                &self.defaults_status,
+            )
+        });
+        let network = (self.tab == Tab::Network)
+            .then(|| network::ConnectionPage::network(&mut paint, &mut body, bounds, &self.network));
         match self.tab {
+            Tab::Appearance => paint.appearance(&mut body, bounds, &self.settings),
+            Tab::Defaults | Tab::Network => {}
             Tab::Language => paint.language(
                 &mut body,
                 bounds,
@@ -905,10 +1060,18 @@ impl App {
             .body
             .fit(body.extent.max(popup_extent), height, scroll_target);
 
+        if let Some(defaults) = &defaults {
+            defaults.draw(&mut paint, &mut body, self.reflow.body.offset, height);
+        }
+        if let Some(network) = &network {
+            network.draw(&mut paint, &mut body, self.reflow.body.offset, height);
+        }
+
         if let Some(focus) = nav_focus {
             ring(&mut nav.canvas, focus, theme);
         }
-        if let Some(focus) = body_focus.filter(|_| popup.is_none()) {
+        if let Some(mut focus) = body_focus.filter(|_| popup.is_none()) {
+            focus.y -= body.canvas_y;
             ring(&mut body.canvas, focus, theme);
         }
         if std::env::var_os("AURORA_LAYOUT_DUMP").is_some() {
@@ -930,7 +1093,7 @@ impl App {
                 .filter(|(_, action)| !matches!(action, Action::PointerStep(_)))
                 .count();
             eprintln!(
-                "settings-reflow page={:?} width={width} height={height} nav={nav_w} scale={scale} scroll={} max={} body_stops={body_stops} stop_height={stop_height} rows={} row_height={} display_rows={} trigger_height={trigger_height} popup_height={popup_height} visible={focused_visible} focus={}",
+                "settings-reflow page={:?} width={width} height={height} nav={nav_w} scale={scale} scroll={} max={} body_stops={body_stops} stop_height={stop_height} rows={} row_height={} defaults_rows={} access_points={} display_rows={} trigger_height={trigger_height} popup_height={popup_height} visible={focused_visible} focus={}",
                 self.tab,
                 self.reflow.body.offset,
                 self.reflow.body.max,
@@ -940,6 +1103,10 @@ impl App {
                     0
                 },
                 paint.px(layout::LANG_ROW_H),
+                defaults
+                    .as_ref()
+                    .map_or(0, defaults::DefaultsPage::row_count),
+                network.as_ref().map_or(0, network::ConnectionPage::access_points),
                 if self.tab == Tab::Display { 4 } else { 0 },
                 focus.as_ref().map_or(String::new(), |action| match action {
                     Action::Language(language) => format!("language-{}", display_tag(*language)),
@@ -948,6 +1115,22 @@ impl App {
                     Action::ToggleResolution => "resolution".into(),
                     Action::SelectScale(scale) => format!("scale-{scale}"),
                     Action::ApplyScale => "apply".into(),
+                    Action::ToggleDarkIf(false) => "theme-light".into(),
+                    Action::ToggleDarkIf(true) => "theme-dark".into(),
+                    Action::Accent(index) => format!("accent-{index}"),
+                    Action::ToggleMotion => "motion".into(),
+                    Action::ToggleTransparency => "transparency".into(),
+                    Action::ToggleDockAutoHide => "dock".into(),
+                    Action::DefaultOpen(index) => format!("default-{index}"),
+                    Action::DefaultPick(index, choice) =>
+                        format!("default-{index}-candidate-{choice}"),
+                    Action::NetworkToggleRadio => "wifi".into(),
+                    Action::NetworkScan => "scan".into(),
+                    Action::NetworkConnect(ssid) => format!("connect-{ssid}"),
+                    Action::NetworkForget(ssid) => format!("forget-{ssid}"),
+                    Action::NetworkDisconnect => "disconnect".into(),
+                    Action::NetworkPromptField => "password".into(),
+                    Action::NetworkPromptSubmit => "submit".into(),
                     Action::PointerSpeed => "speed".into(),
                     Action::PointerAcceleration(true) => "adaptive".into(),
                     Action::PointerAcceleration(false) => "flat".into(),
@@ -995,6 +1178,10 @@ impl App {
                 },
                 &mut self.regions,
             );
+        }
+        if self.tab == Tab::Network && self.network.prompt_ssid.is_some() {
+            network::draw_prompt(&mut paint, &mut canvas, &mut self.regions,
+                rect(nav_w + bounds.x, 0, bounds.width, height), &mut self.network, self.keyboard_focus.as_ref());
         }
         canvas
     }
