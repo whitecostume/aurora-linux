@@ -25,9 +25,9 @@ umask 077
 select_variant() {
     local variant="$1" suffix=""
     case "$variant" in
-        generic) variant_title='通用版（Intel、AMD 和 Nouveau）' ;;
-        nvidia-580) variant_title='NVIDIA 580 版（GTX 10 系列 Pascal）'; suffix=-nvidia-580 ;;
-        nvidia-open) variant_title='NVIDIA Open 版（Turing 及更新架构）'; suffix=-nvidia-open ;;
+        generic) variant_title='Generic (Intel, AMD, and Nouveau)' ;;
+        nvidia-580) variant_title='NVIDIA R580 (Pascal-based GTX 10 Series)'; suffix=-nvidia-580 ;;
+        nvidia-open) variant_title='NVIDIA Open (Turing and newer)'; suffix=-nvidia-open ;;
         *) echo "Unknown image variant: $variant" >&2; return 2 ;;
     esac
     channel="$track$suffix"
@@ -192,11 +192,11 @@ publish)
     jq -er .notes "releases/$version.json" > "$scratch/release.md"
     cat >> "$scratch/release.md" <<EOF
 
-## 下载与校验
+## Download and Verify
 
-安装 [ORAS](https://oras.land/docs/installation/)，选择与你的显卡匹配的 ISO，将它和本页的 SHA256SUMS.txt 放在同一目录。
+Install [ORAS](https://oras.land/docs/installation/) and choose the ISO that matches your GPU. Put the ISO and the attached \`SHA256SUMS.txt\` in the same directory.
 
-- 源码提交 \`$source_commit\`
+- Source commit \`$source_commit\`
 EOF
     image_digests=()
     for variant in "${variants[@]}"; do
@@ -226,11 +226,11 @@ sha256sum --ignore-missing -c SHA256SUMS.txt
 \`\`\`
 
 - ISO SHA-256 \`$iso_sha\`
-- bootc 镜像 \`$bootc_repo@$image_digest\`
-- 已安装系统的更新源 \`$bootc_repo:$channel\`
+- bootc image \`$bootc_repo@$image_digest\`
+- Update channel for installed systems \`$bootc_repo:$channel\`
 EOF
         if [[ "$variant" != generic ]]; then
-            printf '%s\n' '- 安装前请关闭 Secure Boot。' >> "$scratch/release.md"
+            printf '%s\n' '- Disable Secure Boot before installation.' >> "$scratch/release.md"
         fi
     done
 

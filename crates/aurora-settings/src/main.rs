@@ -238,7 +238,9 @@ impl NetworkPage {
 
     fn refresh_if_due(&mut self) {
         if self.prompt_ssid.is_none()
-            && self.last_read.is_none_or(|last| last.elapsed() > Duration::from_secs(1))
+            && self
+                .last_read
+                .is_none_or(|last| last.elapsed() > Duration::from_secs(1))
         {
             self.refresh();
         }
@@ -479,6 +481,15 @@ impl BluetoothPage {
                 // the page says it in the body instead.
                 self.error = format!("{err:#}");
             }
+        }
+    }
+
+    fn refresh_if_due(&mut self) {
+        if self
+            .last_read
+            .is_none_or(|last| last.elapsed() > Duration::from_secs(1))
+        {
+            self.refresh();
         }
     }
 
@@ -1011,6 +1022,7 @@ enum Action {
     PointerSpeed,
     /// Pick a wallpaper (Auto / Studio Dark / Studio Light).
     Wallpaper(aurora_common::settings::Wallpaper),
+    ToggleWallpaperAuto,
     /// Toggle the lock screen's media card.
     LockMedia,
     /// Toggle the lock screen's notification summary.
@@ -1847,6 +1859,27 @@ fn bt_device_detail(device: &aurora_bt::BtDevice) -> String {
     }
 }
 
+fn bluetooth_device_action(device: &aurora_bt::BtDevice) -> (tr::Key, Action) {
+    if device.can_disconnect() {
+        (
+            tr::Key::Disconnect,
+            Action::BluetoothDisconnect(device.name.clone()),
+        )
+    } else if device.can_connect() {
+        (
+            tr::Key::Connect,
+            Action::BluetoothConnect(device.name.clone()),
+        )
+    } else if device.can_pair() {
+        (tr::Key::Pair, Action::BluetoothPair(device.name.clone()))
+    } else {
+        (
+            tr::Key::Forget,
+            Action::BluetoothForget(device.name.clone()),
+        )
+    }
+}
+
 /// An adapter's detail: its short name and on/off/scanning state.
 fn bt_adapter_detail(adapter: &aurora_bt::Adapter) -> String {
     let state = if adapter.powered {
@@ -2340,6 +2373,18 @@ impl App {
         self.nav_focused = matches!(actions[index], Action::NavFocus);
         self.language_focus = None;
         self.reflow.reveal = true;
+    }
+
+    fn submit_network_prompt(&mut self) {
+        self.network.submit_prompt();
+        if reflow::enabled(self.tab, self.settings.text_size) {
+            self.keyboard_focus = Some(if self.network.prompt_ssid.is_some() {
+                Action::NetworkPromptField
+            } else {
+                Action::NetworkScan
+            });
+            self.reflow.reveal = true;
+        }
     }
 
     fn load_defaults(&mut self) {
@@ -4975,13 +5020,7 @@ impl App {
                 // Same rate limit as the network page: read at most once a
                 // second so a paired phone dropping out shows up without a
                 // D-Bus poll per frame.
-                if self
-                    .bluetooth
-                    .last_read
-                    .is_none_or(|last| last.elapsed() > Duration::from_secs(1))
-                {
-                    self.bluetooth.refresh();
-                }
+                self.bluetooth.refresh_if_due();
                 let status = self.bluetooth.status.clone();
                 let powered = status.as_ref().is_some_and(|status| status.powered());
                 let adapter = status.as_ref().and_then(|status| status.adapter()).cloned();
@@ -5132,27 +5171,8 @@ impl App {
                     // The state badge, then the verb. A connected device needs
                     // only 断开; a paired one needs 连接 and 忘记.
                     let right = row.control.x + row.control.width;
-                    let (label, action) = if device.can_disconnect() {
-                        (
-                            tr::t(tr::Key::Disconnect),
-                            Action::BluetoothDisconnect(device.name.clone()),
-                        )
-                    } else if device.can_connect() {
-                        (
-                            tr::t(tr::Key::Connect),
-                            Action::BluetoothConnect(device.name.clone()),
-                        )
-                    } else if device.can_pair() {
-                        (
-                            tr::t(tr::Key::Pair),
-                            Action::BluetoothPair(device.name.clone()),
-                        )
-                    } else {
-                        (
-                            tr::t(tr::Key::Forget),
-                            Action::BluetoothForget(device.name.clone()),
-                        )
-                    };
+                    let (label, action) = bluetooth_device_action(device);
+                    let label = tr::t(label);
                     let verb_width = widgets::button_width(&mut self.text, label);
                     let verb = layout::Rect {
                         x: right - verb_width,
@@ -6389,8 +6409,11 @@ impl PointerHandler for App {
             let Some(action) = action else {
                 continue;
             };
-            self.keyboard_focus = matches!(action, Action::NetworkPromptField | Action::NetworkPromptSubmit)
-                .then(|| action.clone());
+            self.keyboard_focus = matches!(
+                action,
+                Action::NetworkPromptField | Action::NetworkPromptSubmit
+            )
+            .then(|| action.clone());
             self.activate_action(action, false);
             if let Err(err) = self.draw(qh) {
                 eprintln!("settings redraw failed: {err:?}");
@@ -6412,6 +6435,20 @@ impl App {
     }
 
     fn activate_action(&mut self, action: Action, keyboard: bool) {
+        let device_to_refocus = if keyboard
+            && self.tab == Tab::Bluetooth
+            && reflow::enabled(self.tab, self.settings.text_size)
+        {
+            match &action {
+                Action::BluetoothPair(name)
+                | Action::BluetoothConnect(name)
+                | Action::BluetoothDisconnect(name)
+                | Action::BluetoothForget(name) => Some(name.clone()),
+                _ => None,
+            }
+        } else {
+            None
+        };
         match action {
             Action::Tab(tab) => self.open_tab(tab, keyboard),
             Action::NavFocus => self.nav_focused = true,
@@ -6439,6 +6476,14 @@ impl App {
                 self.set_language(language);
             }
             Action::Wallpaper(choice) => self.settings.wallpaper = choice,
+            Action::ToggleWallpaperAuto => {
+                use aurora_common::settings::Wallpaper;
+                self.settings.wallpaper = match self.settings.wallpaper {
+                    Wallpaper::Auto if self.settings.dark => Wallpaper::Dark,
+                    Wallpaper::Auto => Wallpaper::Light,
+                    _ => Wallpaper::Auto,
+                };
+            }
             Action::LockMedia => self.settings.lock.media = !self.settings.lock.media,
             Action::LockNotifications => {
                 self.settings.lock.notifications = !self.settings.lock.notifications;
@@ -6601,7 +6646,9 @@ impl App {
             Action::NetworkDisconnect => self.network.disconnect(),
             Action::NetworkConnect(ssid) => {
                 self.network.connect(&ssid);
-                if self.network.prompt_ssid.is_some() && reflow::enabled(self.tab, self.settings.text_size) {
+                if self.network.prompt_ssid.is_some()
+                    && reflow::enabled(self.tab, self.settings.text_size)
+                {
                     self.keyboard_focus = Some(Action::NetworkPromptField);
                     self.nav_focused = false;
                 }
@@ -6615,6 +6662,18 @@ impl App {
             Action::BluetoothConnect(name) => self.bluetooth.connect(&name),
             Action::BluetoothDisconnect(name) => self.bluetooth.disconnect(&name),
             Action::BluetoothForget(name) => self.bluetooth.forget(&name),
+        }
+        if let Some(name) = device_to_refocus {
+            let action = self
+                .bluetooth
+                .status
+                .as_ref()
+                .and_then(|status| status.devices.iter().find(|device| device.name == name))
+                .map_or(Action::BluetoothScan, |device| {
+                    bluetooth_device_action(device).1
+                });
+            self.keyboard_focus = Some(action);
+            self.reflow.reveal = true;
         }
         self.settings.save();
     }
@@ -6731,10 +6790,19 @@ impl KeyboardHandler for App {
         if self.network.prompt_ssid.is_some() {
             match event.keysym {
                 Keysym::Escape => {
-                    self.network.prompt_ssid = None;
+                    let ssid = self.network.prompt_ssid.take();
                     self.network.prompt.clear();
+                    if reflow::enabled(self.tab, self.settings.text_size) {
+                        self.network.message.clear();
+                        self.keyboard_focus = ssid.map(Action::NetworkConnect);
+                        self.reflow.reveal = true;
+                    }
                 }
-                Keysym::Return | Keysym::KP_Enter => self.network.submit_prompt(),
+                Keysym::Return | Keysym::KP_Enter => self.submit_network_prompt(),
+                Keysym::space if self.keyboard_focus == Some(Action::NetworkPromptSubmit) => {
+                    self.submit_network_prompt();
+                }
+                _ if self.keyboard_focus == Some(Action::NetworkPromptSubmit) => return,
                 Keysym::BackSpace => {
                     self.network.prompt.backspace();
                 }

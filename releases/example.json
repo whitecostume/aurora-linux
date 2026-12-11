@@ -1,4 +1,4 @@
 {
   "variants": ["generic", "nvidia-580", "nvidia-open"],
-  "notes": "## 更新内容\n\n- 写入本版本的改动及已知问题。"
+  "notes": "## What's New\n\n- Describe the changes in this release.\n\n## Known Issues\n\n- List any known issues."
 }

@@ -194,10 +194,6 @@ impl Paint<'_> {
     }
 
     fn appearance_switches(&mut self, col: &mut Column, bounds: Rect, settings: &Settings) {
-        let mut card = Card::new(self, bounds);
-        let width = self.px(SWITCH_WIDTH);
-        let height = self.px(SWITCH_HEIGHT).max(MIN_TARGET);
-        let text_width = (card.inner.width - width - self.px(12)).max(1);
         let controls = [
             (
                 tr::Key::ReduceMotion,
@@ -218,12 +214,33 @@ impl Paint<'_> {
                 Action::ToggleDockAutoHide,
             ),
         ];
+        let card = self.toggle_card(col, bounds, tr::Key::MotionTransparency, controls);
+        col.extent = card.outer.y + card.outer.height + self.px(layout::CONTENT_PAD_Y);
+    }
+
+    pub(super) fn toggle_size(&self) -> (i32, i32) {
+        (
+            self.px(SWITCH_WIDTH),
+            self.px(SWITCH_HEIGHT).max(MIN_TARGET),
+        )
+    }
+
+    pub(super) fn toggle_card<const N: usize>(
+        &mut self,
+        col: &mut Column,
+        bounds: Rect,
+        heading: tr::Key,
+        controls: [(tr::Key, tr::Key, bool, Action); N],
+    ) -> Card {
+        let mut card = Card::new(self, bounds);
+        let (width, height) = self.toggle_size();
+        let text_width = (card.inner.width - width - self.px(12)).max(1);
         let rows = controls.map(|(label, detail, on, action)| {
             (Row::new(self, text_width, label, detail), on, action)
         });
         card.finish(rows.iter().map(|(row, _, _)| row.height).sum());
         self.card(col, card.outer, layout::CARD_RADIUS);
-        self.card_header(col, card.header(), tr::t(tr::Key::MotionTransparency), "");
+        self.card_header(col, card.header(), tr::t(heading), "");
         let mut y = card.inner.y;
         for (index, (row, on, action)) in rows.into_iter().enumerate() {
             row.draw(
@@ -242,7 +259,7 @@ impl Paint<'_> {
             col.control(at, action);
             y += row.height;
         }
-        col.extent = card.outer.y + card.outer.height + self.px(layout::CONTENT_PAD_Y);
+        card
     }
 
     pub(super) fn appearance_toggle(&self, canvas: &mut aurora_text::Canvas, at: Rect, on: bool) {

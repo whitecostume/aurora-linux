@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 source scripts/lib-wait.sh
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
 bin="$CARGO_TARGET_DIR/debug"
-cargo build --quiet -p aurora-comp -p aurora-portal -p aurora-settings
+cargo build --quiet -p aurora-comp -p aurora-portal -p aurora-settings -p aurora-net -p aurora-bt
 
 tmp=$(mktemp -d /tmp/aurora-settings-a11y.XXXXXX)
 out="$PWD/out/settings-accessibility"
@@ -18,6 +18,7 @@ mkdir -m 700 "$XDG_RUNTIME_DIR"
 mkdir -p "$XDG_CONFIG_HOME/aurora" "$out"
 settings="$XDG_CONFIG_HOME/aurora/settings.json"
 pids=()
+daemon_pids=()
 stop_scene() {
     for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done
     for pid in "${pids[@]}"; do wait "$pid" 2>/dev/null || true; done
@@ -26,6 +27,8 @@ stop_scene() {
 cleanup() {
     if (($? != 0)); then tail -n 20 -- "$tmp/"*.log >&2; fi
     stop_scene
+    for pid in "${daemon_pids[@]}"; do kill "$pid" 2>/dev/null || true; done
+    for pid in "${daemon_pids[@]}"; do wait "$pid" 2>/dev/null || true; done
     rm -rf "$tmp"
 }
 trap cleanup EXIT
@@ -516,4 +519,160 @@ before=$(wc -l <"$app_log")
 key 28
 expect_layout "$before" 'body_stops=11 .*visible=true focus=default-1$'
 grep -Fxq 'text/plain=org.aurora.TestCandidate36.desktop;' "$AURORA_MIMEAPPS"
-echo "Appearance, Defaults, Display, Language, Pointer and Power accessibility scenes passed: $out"
+stop_scene
+
+export DBUS_SYSTEM_BUS_ADDRESS="$DBUS_SESSION_BUS_ADDRESS"
+configure '{"text_size":150}'
+scene network 1440x900 network-unavailable
+expect_layout 0 'page=Network width=1118 height=684 nav=224 scale=1.5 .*body_stops=0 .*access_points=0'
+capture network-unavailable-150
+stop_scene
+
+"$bin/aurora-net-mock" "$DBUS_SYSTEM_BUS_ADDRESS" >"$tmp/network-mock.log" 2>&1 &
+daemon_pids+=("$!")
+wait_for_log "$tmp/network-mock.log" ready
+device_reference network 2 'body_stops=2 stop_height=34 .*access_points=0 .*visible=true focus=wifi$'
+before=$(wc -l <"$app_log")
+key 57
+expect_layout "$before" 'body_stops=1 .*focus=wifi$'
+capture network-off-150
+before=$(wc -l <"$app_log")
+key 57
+expect_layout "$before" 'body_stops=2 .*focus=wifi$'
+stop_scene
+
+configure '{"text_size":125,"dark":false,"high_contrast":true}'
+scene network 800x600 network-compact
+backtab 1
+key 28
+expect_layout 0 'page=Network width=698 height=520 nav=176 scale=1.25 .*body_stops=5 .*access_points=3 .*visible=true focus=scan$'
+key 15
+key 15
+key 15
+expect_layout 0 'scroll=[1-9][0-9]* .*access_points=3 .*visible=true focus=connect-OfficeWPA3$'
+capture network-compact-125
+before=$(wc -l <"$app_log")
+configure '{"text_size":150,"dark":false,"high_contrast":true}'
+expect_layout "$before" 'scale=1.5 .*stop_height=39 .*access_points=3 .*visible=true focus=connect-OfficeWPA3$'
+capture network-compact-150
+backtab 2
+before=$(wc -l <"$app_log")
+key 28
+expect_layout "$before" 'focus=password$'
+capture network-compact-prompt-150
+before=$(wc -l <"$app_log")
+key 15
+expect_layout "$before" 'focus=submit$'
+before=$(wc -l <"$app_log")
+key 1
+expect_layout "$before" 'visible=true focus=connect-HomeWPA2$'
+key 28
+for code in 35 22 49 20 18 19 3 3; do key "$code"; done
+before=$(wc -l <"$app_log")
+key 28
+expect_layout "$before" 'body_stops=6 .*visible=true focus=scan$'
+busctl --address="$DBUS_SYSTEM_BUS_ADDRESS" get-property org.freedesktop.NetworkManager \
+    /org/freedesktop/NetworkManager/Devices/2 org.freedesktop.NetworkManager.Device.Wireless ActiveAccessPoint |
+    grep -q 'AccessPoint/2'
+stop_scene
+
+export AURORA_BT_BUS="$DBUS_SESSION_BUS_ADDRESS"
+configure '{"text_size":150}'
+scene bluetooth 1440x900 bluetooth-unavailable
+expect_layout 0 'page=Bluetooth width=1118 height=684 nav=224 scale=1.5 .*body_stops=0'
+capture bluetooth-unavailable-150
+stop_scene
+
+"$bin/aurora-bt-mock" "$AURORA_BT_BUS" >"$tmp/bluetooth-mock.log" 2>&1 &
+daemon_pids+=("$!")
+wait_for_log "$tmp/bluetooth-mock.log" ready
+configure '{"text_size":150}'
+scene bluetooth 1440x900 bluetooth-off
+backtab 1
+expect_layout 0 'body_stops=1 stop_height=39 .*visible=true focus=bluetooth$'
+capture bluetooth-off-150
+before=$(wc -l <"$app_log")
+key 57
+expect_layout "$before" 'body_stops=4 .*focus=bluetooth$'
+stop_scene
+
+device_reference bluetooth 4 'body_stops=4 stop_height=34 .*visible=true focus=bluetooth$'
+stop_scene
+
+configure '{"text_size":125,"dark":false,"high_contrast":true}'
+scene bluetooth 800x600 bluetooth-compact
+backtab 1
+expect_layout 0 'page=Bluetooth width=698 height=520 nav=176 scale=1.25 .*body_stops=4 stop_height=34 .*visible=true focus=pair-Aurora Keyboard$'
+capture bluetooth-compact-125
+before=$(wc -l <"$app_log")
+configure '{"text_size":150,"dark":false,"high_contrast":true}'
+expect_layout "$before" 'scale=1.5 .*stop_height=39 .*visible=true focus=pair-Aurora Keyboard$'
+capture bluetooth-compact-150
+backtab 2
+expect_layout "$before" 'visible=true focus=bluetooth-scan$'
+key 28
+key 15
+before=$(wc -l <"$app_log")
+key 28
+expect_layout "$before" 'visible=true focus=bt-disconnect-Aurora Buds$'
+key 57
+expect_layout "$before" 'visible=true focus=bt-connect-Aurora Buds$'
+capture bluetooth-paired-150
+before=$(wc -l <"$app_log")
+key 28
+expect_layout "$before" 'visible=true focus=bt-disconnect-Aurora Buds$'
+"$bin/aurora-bt" status --json |
+    jq -e '.devices[] | select(.name == "Aurora Buds") | .paired and .connected' >/dev/null
+stop_scene
+
+mkdir -p "$XDG_DATA_HOME/aurora/backgrounds"
+for wallpaper in dark light; do
+    ln -s "$AURORA_ASSET_DIR/wallpapers/studio-$wallpaper-3840x2160.png" "$XDG_DATA_HOME/aurora/backgrounds/"
+done
+device_reference wallpaper 3 'body_stops=3 stop_height=138 .*visible=true focus=Studio Dark$'
+stop_scene
+
+configure '{"text_size":125,"dark":false,"high_contrast":true}'
+scene wallpaper 800x600 wallpaper-compact
+backtab 1
+expect_layout 0 'page=Wallpaper width=698 height=520 nav=176 scale=1.25 .*body_stops=3 stop_height=34 .*visible=true focus=wallpaper-auto$'
+capture wallpaper-compact-125
+before=$(wc -l <"$app_log")
+configure '{"text_size":150,"dark":false,"high_contrast":true}'
+expect_layout "$before" 'scale=1.5 .*stop_height=39 .*visible=true focus=wallpaper-auto$'
+capture wallpaper-compact-150
+backtab 1
+key 28
+expect_settings '.wallpaper == "light"'
+key 15
+key 57
+expect_settings '.wallpaper == "auto"'
+key 57
+expect_settings '.wallpaper == "light"'
+stop_scene
+
+device_reference lock 4 'body_stops=4 stop_height=34 .*visible=true focus=lock-media$'
+stop_scene
+
+configure '{"text_size":125,"dark":false,"high_contrast":true}'
+scene lock 800x600 lock-settings-compact
+backtab 1
+expect_layout 0 'page=Lock width=698 height=520 nav=176 scale=1.25 scroll=[1-9][0-9]* .*body_stops=4 stop_height=34 .*visible=true focus=lock-power$'
+capture lock-compact-125
+before=$(wc -l <"$app_log")
+configure '{"text_size":150,"dark":false,"high_contrast":true}'
+expect_layout "$before" 'scale=1.5 .*stop_height=39 .*visible=true focus=lock-power$'
+capture lock-compact-150
+backtab 3
+key 57
+expect_settings '.lock.media == false'
+key 15
+key 28
+expect_settings '.lock.notifications == false'
+key 15
+key 57
+expect_settings '.lock.users == false'
+key 15
+key 28
+expect_layout "$before" 'page=Power width=698 height=520 nav=176 scale=1.5'
+echo "Settings accessibility scenes passed: $out"

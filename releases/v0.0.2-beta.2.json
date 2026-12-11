@@ -1,4 +1,4 @@
 {
   "variants": ["generic", "nvidia-580", "nvidia-open"],
-  "notes": "## 更新内容\n\n- 新增两种 NVIDIA Live ISO。NVIDIA R580 版面向 GTX 10 系列 Pascal 显卡，NVIDIA Open 版面向 Turing 及更新架构。通用版继续使用 Fedora 内核驱动和 Mesa。\n- 三种 Beta 镜像跟踪各自的签名更新渠道。NVIDIA 驱动和内核随系统部署一起更新，遇到启动问题可在 GRUB 选择上一部署。\n- 改进了剪贴板界面的布局回归测试。\n\n## 已知限制\n\n- 两种 NVIDIA 驱动均已在 Fedora 44 构建环境验证模块版本和 initramfs。对应显卡的安装、升级和回滚仍待真机验证。"
+  "notes": "## What's New\n\n- Added two NVIDIA Live ISOs. NVIDIA R580 supports Pascal-based GTX 10 Series GPUs. NVIDIA Open supports Turing and newer GPUs. The Generic image continues to use Fedora's kernel drivers and Mesa.\n- Each of the three beta images follows its own signed update channel. The NVIDIA drivers and kernel are updated together in each system deployment. If the system fails to boot, select the previous deployment in GRUB.\n- Improved layout regression tests for the clipboard interface.\n\n## Known Limitations\n\n- The kernel module versions and initramfs for both NVIDIA drivers have been verified in the Fedora 44 build environment. Installation, updates, and rollback still need to be tested on the corresponding hardware."
 }

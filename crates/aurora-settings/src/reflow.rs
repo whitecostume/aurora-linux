@@ -16,15 +16,25 @@ use crate::{
 };
 
 mod appearance;
+mod connections;
 mod defaults;
 mod devices;
-mod network;
+mod personalization;
 pub use devices::device_key;
 
 pub fn enabled(tab: Tab, size: TextSize) -> bool {
     matches!(
         tab,
-        Tab::Appearance | Tab::Defaults | Tab::Display | Tab::Language | Tab::Network | Tab::Pointer | Tab::Power
+        Tab::Appearance
+            | Tab::Bluetooth
+            | Tab::Defaults
+            | Tab::Display
+            | Tab::Language
+            | Tab::Lock
+            | Tab::Network
+            | Tab::Pointer
+            | Tab::Power
+            | Tab::Wallpaper
     ) && size.factor() > 1.0
 }
 
@@ -39,6 +49,7 @@ pub struct View {
     nav: Scroll,
     body: Scroll,
     pub reveal: bool,
+    wallpaper: Option<personalization::WallpaperPreviews>,
 }
 
 impl Default for View {
@@ -47,6 +58,7 @@ impl Default for View {
             nav: Scroll::default(),
             body: Scroll::default(),
             reveal: true,
+            wallpaper: None,
         }
     }
 }
@@ -954,6 +966,9 @@ impl App {
         if self.tab == Tab::Network {
             self.network.refresh_if_due();
         }
+        if self.tab == Tab::Bluetooth {
+            self.bluetooth.refresh_if_due();
+        }
         let scale = self.settings.text_size.factor();
         let mut paint = Paint {
             text: &mut self.text,
@@ -977,7 +992,7 @@ impl App {
         let mut nav = Column::new(nav_w, paint.px(720));
         let mut body = Column::new(
             body_w,
-            if matches!(self.tab, Tab::Defaults | Tab::Network) {
+            if matches!(self.tab, Tab::Bluetooth | Tab::Defaults | Tab::Network) {
                 height
             } else {
                 paint.px(900)
@@ -1004,17 +1019,31 @@ impl App {
                 &self.defaults_status,
             )
         });
-        let network = (self.tab == Tab::Network)
-            .then(|| network::ConnectionPage::network(&mut paint, &mut body, bounds, &self.network));
+        let connections = match self.tab {
+            Tab::Bluetooth => Some(connections::ConnectionPage::bluetooth(
+                &mut paint,
+                &mut body,
+                bounds,
+                &self.bluetooth,
+            )),
+            Tab::Network => Some(connections::ConnectionPage::network(
+                &mut paint,
+                &mut body,
+                bounds,
+                &self.network,
+            )),
+            _ => None,
+        };
         match self.tab {
             Tab::Appearance => paint.appearance(&mut body, bounds, &self.settings),
-            Tab::Defaults | Tab::Network => {}
+            Tab::Bluetooth | Tab::Defaults | Tab::Network => {}
             Tab::Language => paint.language(
                 &mut body,
                 bounds,
                 self.settings.language,
                 self.language_hover,
             ),
+            Tab::Lock => paint.lock_settings(&mut body, bounds, &self.settings),
             Tab::Pointer => paint.pointer_page(
                 &mut body,
                 bounds,
@@ -1022,6 +1051,14 @@ impl App {
                 &self.pointer_status,
             ),
             Tab::Power => paint.power_page(&mut body, bounds, &self.settings.power),
+            Tab::Wallpaper => paint.wallpaper(
+                &mut body,
+                bounds,
+                &self.settings,
+                self.reflow
+                    .wallpaper
+                    .get_or_insert_with(personalization::WallpaperPreviews::load),
+            ),
             _ => paint.display_body(&mut body, bounds, &display),
         };
 
@@ -1063,8 +1100,8 @@ impl App {
         if let Some(defaults) = &defaults {
             defaults.draw(&mut paint, &mut body, self.reflow.body.offset, height);
         }
-        if let Some(network) = &network {
-            network.draw(&mut paint, &mut body, self.reflow.body.offset, height);
+        if let Some(connections) = &connections {
+            connections.draw(&mut paint, &mut body, self.reflow.body.offset, height);
         }
 
         if let Some(focus) = nav_focus {
@@ -1106,7 +1143,9 @@ impl App {
                 defaults
                     .as_ref()
                     .map_or(0, defaults::DefaultsPage::row_count),
-                network.as_ref().map_or(0, network::ConnectionPage::access_points),
+                connections
+                    .as_ref()
+                    .map_or(0, connections::ConnectionPage::access_points),
                 if self.tab == Tab::Display { 4 } else { 0 },
                 focus.as_ref().map_or(String::new(), |action| match action {
                     Action::Language(language) => format!("language-{}", display_tag(*language)),
@@ -1131,6 +1170,18 @@ impl App {
                     Action::NetworkDisconnect => "disconnect".into(),
                     Action::NetworkPromptField => "password".into(),
                     Action::NetworkPromptSubmit => "submit".into(),
+                    Action::BluetoothTogglePower => "bluetooth".into(),
+                    Action::BluetoothScan => "bluetooth-scan".into(),
+                    Action::BluetoothPair(name) => format!("pair-{name}"),
+                    Action::BluetoothConnect(name) => format!("bt-connect-{name}"),
+                    Action::BluetoothDisconnect(name) => format!("bt-disconnect-{name}"),
+                    Action::BluetoothForget(name) => format!("bt-forget-{name}"),
+                    Action::Wallpaper(choice) => choice.label().into(),
+                    Action::ToggleWallpaperAuto => "wallpaper-auto".into(),
+                    Action::LockMedia => "lock-media".into(),
+                    Action::LockNotifications => "lock-notifications".into(),
+                    Action::LockUsers => "lock-users".into(),
+                    Action::LockAuto => "lock-power".into(),
                     Action::PointerSpeed => "speed".into(),
                     Action::PointerAcceleration(true) => "adaptive".into(),
                     Action::PointerAcceleration(false) => "flat".into(),
@@ -1161,7 +1212,7 @@ impl App {
             trigger.y -= self.reflow.body.offset;
             display.menu.draw(
                 &mut canvas,
-                &mut self.text,
+                paint.text,
                 display::MenuPaint {
                     trigger,
                     scale,
@@ -1180,8 +1231,14 @@ impl App {
             );
         }
         if self.tab == Tab::Network && self.network.prompt_ssid.is_some() {
-            network::draw_prompt(&mut paint, &mut canvas, &mut self.regions,
-                rect(nav_w + bounds.x, 0, bounds.width, height), &mut self.network, self.keyboard_focus.as_ref());
+            connections::draw_prompt(
+                &mut paint,
+                &mut canvas,
+                &mut self.regions,
+                rect(nav_w + bounds.x, 0, bounds.width, height),
+                &mut self.network,
+                self.keyboard_focus.as_ref(),
+            );
         }
         canvas
     }
