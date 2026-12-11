@@ -22,9 +22,21 @@ Aurora is an experimental Linux desktop distribution built on **Fedora Linux 44 
 - **Try Aurora.** The installation guide covers the x86-64 Live ISO, verification, VM and hardware installation, and rollback. [Installation guide](docs/install.md)
 - **Build from source.** The developer guide covers Ubuntu 24.04 and WSL2, local testing, and image builds. Use `just demo-session` to try the desktop in a nested session. [Developer guide](docs/developing.md)
 
+### Choose a Live ISO
+
+| Your graphics hardware | Image | Included graphics drivers |
+| --- | --- | --- |
+| Intel or AMD graphics, a virtual machine, or an unknown GPU model | `generic` (default) | Fedora kernel drivers and Mesa, including Nouveau for NVIDIA GPUs |
+| NVIDIA Pascal, including the GeForce GTX 10 series such as the GTX 1080 Ti | `nvidia-580` | NVIDIA's proprietary R580 driver, packaged by RPM Fusion |
+| NVIDIA Turing or newer, including the GeForce GTX 16 and RTX 20 series | `nvidia-open` | NVIDIA's open kernel modules and userspace driver |
+
+Both NVIDIA variants include the driver in the Live ISO and the installed system. Disable Secure Boot before booting either NVIDIA variant. [Releases](https://github.com/whitecostume/aurora-linux/releases) · [Image variants](image/README.md#nvidia-image-variants)
+
 ## Acknowledgments
 
 Thanks to whitecostume for the Aurora Studio icons and wallpapers, and to everyone who contributed code, tested Aurora, or shared feedback. [whitecostume](https://github.com/whitecostume) · [Contributors](https://github.com/whitecostume/aurora-linux/graphs/contributors)
+
+Thanks to NVIDIA for its Linux graphics drivers and to the RPM Fusion maintainers for packaging and maintaining the R580 driver for Fedora. [NVIDIA Unix drivers](https://www.nvidia.com/en-us/drivers/unix/) · [RPM Fusion](https://rpmfusion.org/)
 
 ## License
 

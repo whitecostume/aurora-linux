@@ -22,9 +22,21 @@
 - **体验极光。** 安装指南涵盖 x86-64 Live ISO 下载与校验、虚拟机与实机安装，以及系统回滚。 [安装指南](docs/install.zh-CN.md)
 - **从源码开发。** 开发者指南涵盖 Ubuntu 24.04 与 WSL2 环境、运行测试和构建镜像。可用 `just demo-session` 在嵌套会话中体验桌面。 [开发者指南](docs/developing.zh-CN.md)
 
+### 选择 Live ISO
+
+| 你的显卡或运行环境 | 选择的镜像 | 内置显卡驱动 |
+| --- | --- | --- |
+| Intel 或 AMD 显卡、虚拟机，或不确定显卡型号 | `generic`（通用版） | Fedora 内核驱动和 Mesa，含适用于 NVIDIA 显卡的 Nouveau |
+| NVIDIA Pascal，如 GeForce GTX 10 系列的 GTX 1080 Ti | `nvidia-580` | NVIDIA R580 闭源驱动，由 RPM Fusion 打包 |
+| NVIDIA Turing 及更新架构，如 GeForce GTX 16 或 RTX 20 系列 | `nvidia-open` | NVIDIA 开源内核模块和用户态驱动 |
+
+两种 NVIDIA 镜像的 Live ISO 和安装后的系统均内置对应驱动。启动这两种 NVIDIA 镜像前需关闭 Secure Boot。 [下载发行版](https://github.com/whitecostume/aurora-linux/releases) · [镜像版本说明](image/README.md#nvidia-image-variants)
+
 ## 鸣谢
 
 感谢 whitecostume 创作 Aurora Studio 的图标与壁纸，也感谢每一位贡献代码、测试极光和反馈问题的人。 [whitecostume](https://github.com/whitecostume) · [贡献者](https://github.com/whitecostume/aurora-linux/graphs/contributors)
+
+感谢 NVIDIA 提供 Linux 显卡驱动，以及 RPM Fusion 维护者为 Fedora 打包和维护 R580 驱动。 [NVIDIA Unix 驱动](https://www.nvidia.com/en-us/drivers/unix/) · [RPM Fusion](https://rpmfusion.org/)
 
 ## 许可证
 
