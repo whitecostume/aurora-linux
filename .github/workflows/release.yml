@@ -1,0 +1,124 @@
+name: Aurora release
+
+on:
+  push:
+    tags: ['v*']
+
+concurrency:
+  group: aurora-release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  BOOTC_REPO: ghcr.io/whitecostume/aurora
+  ISO_REPO: ghcr.io/whitecostume/aurora-iso
+  LIBCLANG_PATH: /usr/lib/llvm-18/lib
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      variants: ${{ steps.release.outputs.variants }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check release eligibility
+        id: release
+        shell: bash
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git merge-base --is-ancestor HEAD "origin/$DEFAULT_BRANCH"
+          bash scripts/publish.sh preflight "$GITHUB_REF_NAME"
+          descriptor="releases/$GITHUB_REF_NAME.json"
+          printf 'variants=%s\n' "$(jq -c '(.variants // ["generic"])' "$descriptor")" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: ${{ fromJSON(needs.plan.outputs.variants) }}
+    runs-on: ${{ vars.AURORA_RELEASE_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 240
+    environment: release
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+
+      - name: Prepare release workspace
+        run: bash scripts/prepare-runner.sh
+
+      - name: Stage tagged source on the build volume
+        run: |
+          git clone --no-tags --no-hardlinks -- "$GITHUB_WORKSPACE" "$AURORA_RELEASE_WORK_DIR/aurora-source"
+
+      - name: Install build tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$RUNNER_ENVIRONMENT" == github-hosted ]]; then
+            sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+              /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+            sudo docker image prune -af || true
+          fi
+          bash scripts/setup-dev.sh
+          sudo apt-get install -y podman skopeo grub-pc-bin grub-efi-amd64-bin \
+            xorriso squashfs-tools mtools dosfstools
+          sudo apt-get clean
+          df -h -- "$RUNNER_TEMP" "$AURORA_RELEASE_WORK_DIR"
+
+      - name: Install registry tools
+        run: bash scripts/install-registry-tools.sh
+
+      - name: Build and verify artifacts
+        shell: bash
+        env:
+          PACKAGE_TOKEN: ${{ github.token }}
+          COSIGN_PRIVATE_KEY: ${{ secrets.AURORA_COSIGN_PRIVATE_KEY }}
+          COSIGN_PASSPHRASE: ${{ secrets.AURORA_COSIGN_PASSPHRASE }}
+          TRUST_SEED: ${{ secrets.AURORA_TRUST_SEED }}
+          IMAGE_VARIANT: ${{ matrix.variant }}
+        run: |
+          cd "$AURORA_RELEASE_WORK_DIR/aurora-source"
+          bash scripts/publish.sh build "$GITHUB_REF_NAME" "$IMAGE_VARIANT"
+
+      - name: Clean release workspace
+        if: always()
+        shell: bash
+        run: |
+          case "${AURORA_RELEASE_WORK_DIR:-}" in
+            "$RUNNER_TEMP"/aurora-release.*|/mnt/aurora-release.*)
+              df -h -- "$RUNNER_TEMP" "$AURORA_RELEASE_WORK_DIR"
+              sudo rm -rf --one-file-system -- "$AURORA_RELEASE_WORK_DIR"
+              ;;
+          esac
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    environment: release
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install registry tools
+        run: bash scripts/install-registry-tools.sh
+      - name: Publish release and promote channels
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PACKAGE_TOKEN: ${{ github.token }}
+        run: bash scripts/publish.sh publish "$GITHUB_REF_NAME"
