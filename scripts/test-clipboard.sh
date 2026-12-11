@@ -111,26 +111,33 @@ run_scene() {
     grep -q "clipboard open entries=" "$TMP/shell.log" \
         || fail "the popover never opened ($name)"
     if [[ "$name" == text-* && "$name" != text-off ]]; then
-        python3 - "$TMP/shell.log" "$size" "$name" <<'PY'
+        python3 - "$TMP/shell.log" "$size" "$name" <<'PY' || fail "layout checks for $name"
 import re, sys
 log = open(sys.argv[1]).read()
 width, height = map(int, sys.argv[2].split("x"))
 name = sys.argv[3]
 scale = 1.25 if name.endswith("-125") else 1.5
+
+completed, end, _ = log.rpartition("layout name=clipboard.footer ")
+_, start, layout = completed.rpartition("layout name=clipboard.card ")
+assert start and end, f"{name}: no completed clipboard layout"
+layout = start + layout
+
 def rects(name):
     return [tuple(map(int, r)) for r in re.findall(
-        rf"layout name=clipboard\.{name} x=(-?\d+) y=(-?\d+) w=(\d+) h=(\d+)", log)]
-x, y, w, h = rects("card")[-1]
-assert (x, w) == ((width - 460) // 2, 460)
-assert y >= 16 and abs(2 * y + h - height) <= 1
-rows = rects("row")[-4:]
-assert len(rows) == 4
-assert all(row[3] == 52 * scale for row in rows), rows
-assert all(b[1] - a[1] == a[3] for a, b in zip(rows, rows[1:]))
-hx, hy, hw, hh = rects("heading")[-1]
-ax, ay, aw, ah = rects("actions")[-1]
-assert hx + hw <= ax or hy + hh <= ay
-assert ay + ah < rows[0][1]
+        rf"layout name=clipboard\.{name} x=(-?\d+) y=(-?\d+) w=(\d+) h=(\d+)", layout)]
+
+(x, y, w, h), = rects("card")
+assert (x, w) == ((width - 460) // 2, 460), (name, x, w)
+assert y >= 16 and abs(2 * y + h - height) <= 1, (name, y, h)
+rows = rects("row")
+assert len(rows) == 4, (name, rows)
+assert all(row[3] == 52 * scale for row in rows), (name, rows)
+assert all(b[1] - a[1] == a[3] for a, b in zip(rows, rows[1:])), (name, rows)
+(hx, hy, hw, hh), = rects("heading")
+(ax, ay, aw, ah), = rects("actions")
+assert hx + hw <= ax or hy + hh <= ay, (name, (hx, hy, hw, hh), (ax, ay, aw, ah))
+assert ay + ah < rows[0][1], (name, (ax, ay, aw, ah), rows[0])
 PY
     fi
 }
@@ -377,7 +384,7 @@ key_state 42 0
 wait_for_log "$TMP/shell.log" 'layout name=clipboard.focus.Entry(9)' || fail "reverse Tab did not reach entry 10"
 capture_keyboard_scene() {
     sleep .20
-    python3 - "$TMP/shell.log" "$RUNTIME_DIR/aurora-control.sock" "$PWD/out/$1.png" "$2" <<'PY'
+    python3 - "$TMP/shell.log" "$RUNTIME_DIR/aurora-control.sock" "$PWD/out/$1.png" "$2" <<'PY' || fail "keyboard scene $1"
 import json, re, socket, sys
 log = open(sys.argv[1]).read()
 def rect(name):
@@ -392,7 +399,8 @@ with socket.socket(socket.AF_UNIX) as connection:
     connection.connect(sys.argv[2])
     request = {"kind":"screenshot", "path":sys.argv[3]}
     connection.sendall(json.dumps(request).encode() + b"\n")
-    assert json.loads(connection.makefile().readline())["ok"]
+    response = json.loads(connection.makefile().readline())
+    assert response["ok"], response
 PY
 }
 capture_keyboard_scene clipboard-text-scroll-800x600 24

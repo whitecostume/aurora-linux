@@ -9339,6 +9339,12 @@ impl Shell {
             .attach_to(popover.surface.wl_surface())
             .context("attaching clipboard buffer")?;
         popover.surface.commit();
+        // A scene test may stop the shell mid-draw. The footer marks the end
+        // of this layout dump once its buffer has been committed.
+        dump_region(
+            "clipboard.footer",
+            Region::new(x + inset, foot_y, inner, privacy_h),
+        );
         Ok(())
     }
 
