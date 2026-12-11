@@ -68,6 +68,24 @@ That test checks the manifest, runs the real install script against the
 host-built binaries, and asserts the resulting tree (permissions, unit wiring,
 Containerfile references, missing-binary failure).
 
+## NVIDIA image variants
+
+| `AURORA_IMAGE_VARIANT` | Graphics stack | Stable channel | Beta channel |
+| --- | --- | --- | --- |
+| `generic` (default) | Fedora kernel graphics drivers and Mesa, including Nouveau | `latest` | `beta` |
+| `nvidia-580` | NVIDIA R580 proprietary driver packaged by RPM Fusion for Pascal GeForce GTX 10 series | `latest-nvidia-580` | `beta-nvidia-580` |
+| `nvidia-open` | NVIDIA Fedora `nvidia-open` packages for Turing and newer GPUs, including GTX 16 and RTX 20 series | `latest-nvidia-open` | `beta-nvidia-open` |
+
+Build a local image with the same variant selector used by the release workflow.
+
+```bash
+AURORA_IMAGE_VARIANT=nvidia-580 AURORA_IMAGE=localhost/aurora:nvidia-580 just image
+```
+
+For a signed ISO, use the variant selector with `scripts/release.sh --push --iso --channel latest` or `--channel beta`. The ISO installs the corresponding update reference and the updater requires the matching channel signature on every deployment. Keep the last known-good image on that channel until the replacement passes validation. Use separate `AURORA_ISO_DIR` paths for local builds to retain multiple ISOs.
+
+The NVIDIA image builds the kernel modules against the exact Fedora kernel it ships. If the base kernel's headers have rotated out, the build replaces the kernel and headers together. The Live ISO and installed deployment both carry the modules in their initramfs and load NVIDIA DRM early. Verify startup, update and boot-menu rollback on supported GPU hardware for each NVIDIA variant. To recover from a black screen after an update, press Esc at startup to open GRUB and select the previous deployment. The NVIDIA modules have no key enrolled for Secure Boot. Test these images with Secure Boot disabled.
+
 ## Signing
 
 The image is signed with cosign; `aurora-updated` verifies it against the

@@ -9,6 +9,7 @@
 #   AURORA_IMAGE=ghcr.io/whitecostume/aurora:dev ./scripts/build-image.sh
 #   AURORA_DNF_MIRROR=https://mirrors.aliyun.com ./scripts/build-image.sh
 #   ./scripts/build-image.sh --development=true
+#   AURORA_IMAGE=localhost/aurora:nvidia-open AURORA_IMAGE_VARIANT=nvidia-open ./scripts/build-image.sh
 #
 # Signing is a separate, explicit step so a build can be inspected before it is
 # published with a signature clients will accept:
@@ -29,6 +30,21 @@ fi
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
+# shellcheck source=scripts/lib-image-variant.sh
+source "$ROOT/scripts/lib-image-variant.sh"
+variant="${AURORA_IMAGE_VARIANT:-generic}"
+aurora_image_variant_valid "$variant"
+UPDATE_REF="${AURORA_RELEASE_UPDATE_REF:-}"
+if [[ -n "$UPDATE_REF" ]]; then
+    track=latest
+    if [[ "$development" == true ]]; then track=beta; fi
+    channel="$(aurora_image_channel "$track" "$variant")"
+    if [[ "$UPDATE_REF" != *:"$channel" ]]; then
+        echo "The release update reference must use the $channel channel" >&2
+        exit 2
+    fi
+fi
+
 # Windows tools can rewrite a checked-out script with CRLF even though
 # .gitattributes asks for LF. A CRLF shebang is unexecutable in the image, so
 # normalize before staging rather than relying on the checkout.
@@ -36,13 +52,6 @@ cd "$ROOT"
 
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
 IMAGE="${AURORA_IMAGE:-ghcr.io/whitecostume/aurora:dev}"
-UPDATE_REF="${AURORA_RELEASE_UPDATE_REF:-}"
-if [[ -n "$UPDATE_REF" ]]; then
-    case "$development:${UPDATE_REF##*:}" in
-        false:latest|true:beta) ;;
-        *) echo "The release update channel must match the development image mode" >&2; exit 2 ;;
-    esac
-fi
 TRUST_SEED="${AURORA_TRUST_SEED:-$HOME/.config/aurora-release/trust.seed}"
 if [[ "${AURORA_REQUIRE_TRUST:-0}" == 1 && ! -s "$TRUST_SEED" ]]; then
     echo "A release image requires a content-trust signing seed" >&2
@@ -180,6 +189,7 @@ fi
 # instead of letting dnf's metalink pick a slow one; see the Containerfile.
 build_args=()
 build_args+=(--build-arg "AURORA_DEVELOPMENT_IMAGE=$development")
+build_args+=(--build-arg "AURORA_IMAGE_VARIANT=$variant")
 if [[ "${AURORA_EPHEMERAL_RELEASE:-0}" == 1 ]]; then
     build_args+=(--layers=false)
     df -h -- "$ROOT"

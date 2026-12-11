@@ -1203,18 +1203,31 @@ impl ReleaseUpdate {
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(err) => return Err(err).context("reading the installed release update source"),
         };
-        let reference = reference.trim();
+        Self::from_reference(reference.trim()).map(Some)
+    }
+
+    fn from_reference(reference: &str) -> Result<Self> {
         let (repository, channel) = reference
             .rsplit_once(':')
             .context("installed release update source is missing a channel")?;
-        if repository.is_empty() || !matches!(channel, "latest" | "beta") {
+        if repository.is_empty()
+            || !matches!(
+                channel,
+                "latest"
+                    | "beta"
+                    | "latest-nvidia-580"
+                    | "beta-nvidia-580"
+                    | "latest-nvidia-open"
+                    | "beta-nvidia-open"
+            )
+        {
             bail!("unsupported installed release update source: {reference}");
         }
-        Ok(Some(Self {
+        Ok(Self {
             reference: reference.to_string(),
             repository: repository.to_string(),
             channel: channel.to_string(),
-        }))
+        })
     }
 
     fn check_origin(&self, output: &std::process::Output) -> Result<serde_json::Value> {
@@ -1780,13 +1793,18 @@ mod tests {
     fn release_updates_require_the_installed_channel_and_a_staged_digest() {
         use std::os::unix::process::ExitStatusExt;
 
-        for (channel, other) in [("beta", "latest"), ("latest", "beta")] {
-            let repository = "ghcr.io/whitecostume/aurora";
-            let update = ReleaseUpdate {
-                reference: format!("{repository}:{channel}"),
-                repository: repository.to_string(),
-                channel: channel.to_string(),
-            };
+        let repository = "ghcr.io/whitecostume/aurora";
+        let channels = [
+            "latest",
+            "beta",
+            "latest-nvidia-580",
+            "beta-nvidia-580",
+            "latest-nvidia-open",
+            "beta-nvidia-open",
+        ];
+        for channel in channels {
+            let update = ReleaseUpdate::from_reference(&format!("{repository}:{channel}")).unwrap();
+            assert_eq!(update.channel, channel);
             let digest = format!("sha256:{}", "a".repeat(64));
             let mut status = serde_json::json!({
                 "spec": { "image": { "image": update.reference, "transport": "registry" } },
@@ -1806,8 +1824,10 @@ mod tests {
                 update.staged_image(&data).unwrap(),
                 Some(format!("{repository}@{digest}"))
             );
-            status["spec"]["image"]["image"] = format!("{repository}:{other}").into();
-            assert!(update.check_origin(&output(&status)).is_err());
+            for other in channels.into_iter().filter(|other| *other != channel) {
+                status["spec"]["image"]["image"] = format!("{repository}:{other}").into();
+                assert!(update.check_origin(&output(&status)).is_err());
+            }
             status["spec"]["image"]["image"] = update.reference.clone().into();
             status["spec"]["image"]["transport"] = "oci".into();
             assert!(update.check_origin(&output(&status)).is_err());
@@ -1816,6 +1836,9 @@ mod tests {
             status["status"]["staged"] = serde_json::Value::Null;
             assert_eq!(update.staged_image(&status).unwrap(), None);
         }
+        assert!(
+            ReleaseUpdate::from_reference(&format!("{repository}:latest-nvidia-unknown")).is_err()
+        );
     }
 
     #[test]
@@ -2136,10 +2159,11 @@ mod tests {
             cosign: fixture.record_args.clone(),
             insecure: true,
         };
-        check.run().unwrap();
+        check.run_with_channel(Some("latest-nvidia-580")).unwrap();
         let args = fs::read_to_string(&fixture.args).unwrap();
         assert!(args.contains("--allow-http-registry"), "{args}");
         assert!(args.contains("--allow-insecure-registry"), "{args}");
+        assert!(args.contains("org.aurora.update-channel=latest-nvidia-580"));
         assert!(args.contains("example.invalid/aurora:test"), "{args}");
 
         check.insecure = false;
@@ -2147,6 +2171,7 @@ mod tests {
         let args = fs::read_to_string(&fixture.args).unwrap();
         assert!(!args.contains("--allow-http-registry"), "{args}");
         assert!(!args.contains("--allow-insecure-registry"), "{args}");
+        assert!(!args.contains("org.aurora.update-channel="));
     }
 
     #[test]

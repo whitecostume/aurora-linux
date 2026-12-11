@@ -24,11 +24,13 @@
 #                image is copied into rootful podman storage first).
 #   --record DIR write a JSON record (tag, digest, time, ISO sha256) to DIR;
 #                defaults to out/release.
-#   --channel latest|beta sets the installed update source and signs the
-#                channel. Beta builds enable the development-image feature.
+#   --channel latest|beta sets the release track. Beta builds enable the
+#                development-image feature. The signature and update source
+#                use the driver's channel on that track.
 #
 # Environment:
 #   AURORA_RELEASE_IMAGE  image reference to build (default ghcr.io/.../aurora:dev)
+#   AURORA_IMAGE_VARIANT  generic (default), nvidia-580, or nvidia-open
 #   AURORA_COSIGN_KEY     private key (default ~/.config/aurora-release/cosign.key)
 #   AURORA_COSIGN_PUB     public key to verify with (default image/cosign.pub)
 #   AURORA_COSIGN_PASSWORD_FILE  password file (default <key dir>/password)
@@ -39,6 +41,11 @@ trap 'echo "release.sh failed at line $LINENO" >&2' ERR
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
+
+# shellcheck source=scripts/lib-image-variant.sh
+source "$ROOT/scripts/lib-image-variant.sh"
+variant="${AURORA_IMAGE_VARIANT:-generic}"
+aurora_image_variant_valid "$variant"
 
 IMAGE="${AURORA_RELEASE_IMAGE:-${AURORA_IMAGE:-ghcr.io/whitecostume/aurora:dev}}"
 repository="${IMAGE%@*}"
@@ -89,13 +96,14 @@ channel_flags=()
 case "$channel" in
     '') ;;
     latest|beta)
+        if [[ "$channel" == beta ]]; then development=true; fi
+        channel="$(aurora_image_channel "$channel" "$variant")"
         update_ref="$repository:$channel"
         target_ref="${AURORA_TARGET_IMGREF:-$update_ref}"
         if [[ "$target_ref" != "$update_ref" ]]; then
             echo "The installer target must match $update_ref" >&2
             exit 2
         fi
-        if [[ "$channel" == beta ]]; then development=true; fi
         channel_flags=(-a "org.aurora.update-channel=$channel")
         ;;
     *) echo "Unknown update channel: $channel" >&2; exit 2 ;;
@@ -144,6 +152,11 @@ if (( NOBUILD )); then
 else
     AURORA_IMAGE="$IMAGE" AURORA_RELEASE_UPDATE_REF="$update_ref" \
         "$ROOT/scripts/build-image.sh" "--development=$development"
+fi
+image_variant="$(podman image inspect --format '{{with index .Labels "org.aurora.image-variant"}}{{.}}{{end}}' "$IMAGE")"
+if [[ "${image_variant:-generic}" != "$variant" ]]; then
+    echo "release requires org.aurora.image-variant=$variant on $IMAGE" >&2
+    exit 1
 fi
 mode="$(podman image inspect --format '{{index .Labels "org.aurora.development"}}' "$IMAGE")"
 if [[ "$mode" != "$development" ]]; then

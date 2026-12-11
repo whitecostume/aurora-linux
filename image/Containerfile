@@ -13,10 +13,12 @@
 FROM quay.io/fedora/fedora-bootc:44
 
 ARG AURORA_DEVELOPMENT_IMAGE=false
+ARG AURORA_IMAGE_VARIANT=generic
 LABEL org.opencontainers.image.title="Aurora Desktop" \
       org.opencontainers.image.description="Aurora, a Wayland desktop distribution" \
       org.aurora.desktop="1" \
-      org.aurora.development="${AURORA_DEVELOPMENT_IMAGE}"
+      org.aurora.development="${AURORA_DEVELOPMENT_IMAGE}" \
+      org.aurora.image-variant="${AURORA_IMAGE_VARIANT}"
 
 # X5: the update service's `bootc upgrade --check` contract is verified
 # against this exact bootc version. 1.17.1 exits 0 for both "update
@@ -115,7 +117,14 @@ RUN reposdir=""; \
         plymouth \
         plymouth-plugin-two-step \
         plymouth-theme-spinner \
-    && dnf clean all \
+    && dnf clean all
+
+RUN --mount=type=bind,source=image/install-nvidia.sh,target=/run/install-nvidia.sh \
+    case "$AURORA_IMAGE_VARIANT" in \
+        generic) ;; \
+        nvidia-580|nvidia-open) bash /run/install-nvidia.sh "$AURORA_IMAGE_VARIANT" || exit 1 ;; \
+        *) echo "Unknown image variant: $AURORA_IMAGE_VARIANT" >&2; exit 2 ;; \
+    esac \
     && rm -rf /etc/aurora-build-repos
 
 # `aurora-updated` verifies a downloaded image with cosign before staging it.
@@ -251,13 +260,20 @@ RUN install -d /usr/lib/bootc/kargs.d \
 
 # bootc deploys the initramfs baked into the image. Regenerate it after
 # installing the theme so the initial root and the real root agree.
-RUN install -d /etc/dracut.conf.d \
+RUN --mount=type=bind,source=scripts/lib-image-variant.sh,target=/run/lib-image-variant.sh \
+    install -d /etc/dracut.conf.d \
     && printf 'add_dracutmodules+=" plymouth "\nadd_drivers+=" bochs virtio_gpu vboxvideo vmwgfx "\n' \
         >/etc/dracut.conf.d/10-aurora-plymouth.conf \
     && for kernel in /usr/lib/modules/*/vmlinuz; do \
         test -f "$kernel" || exit 1; \
         modules_dir="${kernel%/vmlinuz}"; \
-        dracut --force --no-hostonly "$modules_dir/initramfs.img" "${modules_dir##*/}" || exit 1; \
+        kver="${modules_dir##*/}"; \
+        dracut --force --no-hostonly "$modules_dir/initramfs.img" "$kver" || exit 1; \
+        if [ "$AURORA_IMAGE_VARIANT" != generic ]; then \
+            lsinitrd "$modules_dir/initramfs.img" \
+                | bash -c 'source /run/lib-image-variant.sh; aurora_check_nvidia_initramfs "$1"' _ "$AURORA_IMAGE_VARIANT" \
+                || exit 1; \
+        fi; \
     done
 
 # A bootc image must not carry a machine-id or a root password hash from the

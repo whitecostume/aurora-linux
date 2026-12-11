@@ -16,11 +16,12 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=scripts/lib-image-variant.sh
+source "$ROOT/scripts/lib-image-variant.sh"
 IMAGE="${AURORA_IMAGE:-ghcr.io/whitecostume/aurora:dev}"
 BUILD="${AURORA_LIVE_BUILD:-/tmp/aurora-live}"
 OUT_DIR="${AURORA_ISO_DIR:-$ROOT/out/iso}"
 LABEL="${AURORA_LIVE_LABEL:-AURORA}"
-KVER=""
 # A serial console is a debugging aid, not a release feature: it keeps the
 # kernel talking to ttyS0, which can steal the console from Plymouth.
 if [[ "${AURORA_LIVE_SERIAL_CONSOLE:-0}" == "1" ]]; then
@@ -47,6 +48,7 @@ if ! podman image exists "$IMAGE" >/dev/null 2>&1; then
     exit 1
 fi
 release_update_ref="$(podman image inspect --format '{{with index .Labels "org.aurora.update-ref"}}{{.}}{{end}}' "$IMAGE")"
+image_variant="$(podman image inspect --format '{{with index .Labels "org.aurora.image-variant"}}{{.}}{{end}}' "$IMAGE")"
 TARGET_IMAGE="${AURORA_TARGET_IMGREF:-${release_update_ref:-$IMAGE}}"
 if [[ -n "$release_update_ref" && "$TARGET_IMAGE" != "$release_update_ref" ]]; then
     echo "The installer target must match the image update source: $release_update_ref" >&2
@@ -135,7 +137,13 @@ cp "$BUILD/dracut-live.rpm" "$BUILD/rootfs/tmp/dracut-live.rpm"
 chroot "$BUILD/rootfs" rpm -i --nodeps /tmp/dracut-live.rpm
 rm -f "$BUILD/rootfs/tmp/dracut-live.rpm"
 
-KVER="$(ls "$BUILD/rootfs/usr/lib/modules" | head -1)"
+kernels=("$BUILD/rootfs"/usr/lib/modules/*/vmlinuz)
+if (( ${#kernels[@]} != 1 )) || [[ ! -f "${kernels[0]}" ]]; then
+    echo "Expected one bootable kernel in the Live ISO root" >&2
+    exit 1
+fi
+kernel_dir="${kernels[0]%/vmlinuz}"
+KVER="${kernel_dir##*/}"
 echo "building the initramfs for $KVER"
 mkdir -p "$BUILD/rootfs/boot" "$BUILD/rootfs/run"
 mount --bind /dev "$BUILD/rootfs/dev"
@@ -149,6 +157,9 @@ TMPDIR=/tmp chroot "$BUILD/rootfs" dracut --force --no-hostonly \
 if [[ ! -s "$BUILD/rootfs/boot/initramfs-live.img" ]]; then
     echo "dracut did not produce /boot/initramfs-live.img" >&2
     exit 1
+fi
+if [[ "$image_variant" == nvidia-* ]]; then
+    chroot "$BUILD/rootfs" lsinitrd /boot/initramfs-live.img | aurora_check_nvidia_initramfs "$image_variant"
 fi
 cp "$BUILD/rootfs/boot/initramfs-live.img" "$BUILD/iso/images/initramfs.img"
 rm -f "$BUILD/rootfs/boot/initramfs-live.img"
