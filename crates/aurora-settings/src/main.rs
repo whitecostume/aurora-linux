@@ -825,15 +825,19 @@ impl UpdateInfo {
         let (headline, detail) = match self.phase.as_str() {
             "idle" if self.update_available => (
                 tr::t(tr::Key::UpdateAvailable).to_string(),
-                self.message
-                    .strip_prefix("Update available for: ")
-                    .map(|reference| reference.strip_prefix("docker://").unwrap_or(reference))
-                    .unwrap_or_else(|| {
-                        self.message
-                            .strip_prefix("Update available")
-                            .unwrap_or(&self.message)
-                    })
-                    .to_owned(),
+                if self.message == "Update available" {
+                    String::new()
+                } else {
+                    let reference = self
+                        .message
+                        .strip_prefix("Update available for: ")
+                        .or_else(|| self.message.strip_prefix("Update available: "))
+                        .unwrap_or(&self.message);
+                    reference
+                        .strip_prefix("docker://")
+                        .unwrap_or(reference)
+                        .to_owned()
+                },
             ),
             "checking" => (tr::t(tr::Key::Checking).to_string(), self.message.clone()),
             "downloading" => (
@@ -7263,6 +7267,26 @@ mod tests {
         assert_eq!(headline, tr::t(tr::Key::UpdateFailed));
         assert_eq!(detail, update.error);
         assert!(update.update_available);
+    }
+
+    #[test]
+    fn a_partial_app_check_preserves_the_localized_system_result() {
+        let _language = LANGUAGE_LOCK.lock().unwrap();
+        let mut update = UpdateInfo::empty();
+        update.phase = "idle".into();
+        update.update_available = true;
+        update.flatpak_updates = 1;
+        update.flatpak_check_failed = true;
+        update.message = "Update available for: docker://ghcr.io/whitecostume/aurora:beta".into();
+        let (headline, detail) = update.headline();
+        assert_eq!(headline, tr::t(tr::Key::UpdateAvailable));
+        assert_eq!(
+            detail,
+            format!(
+                "ghcr.io/whitecostume/aurora:beta · {}",
+                tr::t(tr::Key::AppsCheckFailed)
+            )
+        );
     }
 
     #[test]

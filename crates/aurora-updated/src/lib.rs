@@ -795,66 +795,47 @@ impl Inner {
                     .output()
                     .await?,
             )
-        }
-        .await;
-        let result = match output {
-            Ok(output) => match check_verdict(&output) {
-                Some(available) => {
-                    let message = first_line(&output.stdout).unwrap_or_else(|| {
-                        if available {
-                            "Update available".into()
-                        } else {
-                            "System is up to date".into()
-                        }
-                    });
-                    self.set_status(|status| {
-                        status.phase = Phase::Idle;
-                        status.update_available = available;
-                        status.last_checked = Some(now_seconds());
-                        status.message = message;
-                    });
-                    Ok(())
-                }
-                None => {
-                    let message = first_line(&output.stderr)
-                        .unwrap_or_else(|| format!("bootc exited with {}", output.status));
-                    self.set_status(|status| {
-                        status.phase = Phase::Failed;
-                        status.message = message.clone();
-                    });
-                    Err(fdo::Error::Failed(message))
-                }
-            },
-            Err(err) => {
-                self.set_status(|status| {
-                    status.phase = Phase::Failed;
-                    status.message = format!("cannot check for updates: {err}");
-                });
-                Err(fdo::Error::Failed(format!(
-                    "cannot check for updates: {err}"
-                )))
-            }
         };
-        // Flatpak is a second source of updates. Its failures are recorded in
-        // `flatpak_message`; they must not mask the OS update state.
-        let (flatpak_updates, flatpak_check_failed, flatpak_message) =
-            self.count_flatpak_updates().await;
+        let (output, (flatpak_updates, flatpak_check_failed, flatpak_message)) =
+            futures_lite::future::zip(output, self.count_flatpak_updates()).await;
+        let result = output
+            .map_err(|err| format!("cannot check for updates: {err}"))
+            .and_then(|output| {
+                let available = check_verdict(&output).ok_or_else(|| {
+                    first_line(&output.stderr)
+                        .unwrap_or_else(|| format!("bootc exited with {}", output.status))
+                })?;
+                let message = first_line(&output.stdout).unwrap_or_else(|| {
+                    if available {
+                        "Update available".into()
+                    } else {
+                        "System is up to date".into()
+                    }
+                });
+                Ok((available, message))
+            });
+        // Keep Checking visible until both checks finish, even when bootc
+        // finishes first. Settings uses the phase to enable the action buttons.
         self.set_status(|status| {
             status.flatpak_updates = flatpak_updates;
             status.flatpak_check_failed = flatpak_check_failed;
             status.flatpak_message = flatpak_message;
+            match &result {
+                Ok((available, message)) => {
+                    status.phase = Phase::Idle;
+                    status.update_available = *available;
+                    status.last_checked = Some(now_seconds());
+                    status.message = message.clone();
+                }
+                Err(message) => {
+                    status.phase = Phase::Failed;
+                    status.message = message.clone();
+                }
+            }
         });
         self.busy.store(false, Ordering::SeqCst);
         self.emit_state();
-        // A failed check should still return the state to the caller, not
-        // leave it wedged in `checking`.
-        match result {
-            Ok(()) => Ok(()),
-            Err(err) => {
-                self.set_status(|status| status.phase = Phase::Failed);
-                Err(err)
-            }
-        }
+        result.map(|_| ()).map_err(fdo::Error::Failed)
     }
 
     fn start_download(self: &Arc<Self>) -> fdo::Result<()> {

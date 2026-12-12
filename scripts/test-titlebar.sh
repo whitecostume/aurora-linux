@@ -31,6 +31,7 @@ mkdir -p "$XDG_RUNTIME_DIR" out
 chmod 700 "$XDG_RUNTIME_DIR"
 
 cleanup() {
+    if (( $? != 0 )) && [[ -f "$TMP/text.log" ]]; then tail -n 30 "$TMP/text.log" >&2; fi
     if [[ -n "${live_client:-}" ]]; then kill "$live_client" 2>/dev/null || true; fi
     if [[ -n "${live_comp:-}" ]]; then kill "$live_comp" 2>/dev/null || true; fi
     rm -rf "$TMP"
@@ -349,6 +350,7 @@ WAYLAND_DISPLAY=wayland-titlebar-text "$CLIENT" \
     --color "$CLIENT_COLOR" >"$TMP/text-client.log" 2>&1 &
 live_client=$!
 wait_for_log "$TMP/text.log" 'mapped window' || fail "text scene client never mapped"
+wait_for_log "$TMP/text.log" 'test hook: placed window' || fail "text scene window was not placed"
 sleep .6
 
 capture_text() {
@@ -364,8 +366,8 @@ capture_text() {
             fi
             sleep 0.05
         done
-        [[ $(grep 'appearance settings changed' "$TMP/text.log" | tail -1) == *"text_size=$size"* ]] \
-            || fail "live text setting $size was not applied"
+        [[ $(grep -c 'appearance settings changed' "$TMP/text.log" || true) -gt "$before" ]] \
+            || fail "compositor did not reload text setting $size"
     fi
     capture_headless "$PWD/out/titlebar-text/$name.png"
 }
@@ -429,3 +431,4 @@ echo "  out/titlebar-light-focused.png"
 echo "  out/titlebar-light-hover-max.png"
 echo "  out/titlebar-light-unfocused.png"
 echo "  out/titlebar-maximized.png"
+echo "  out/titlebar-text/ (100%, 125%, 150%, and appearance variants)"

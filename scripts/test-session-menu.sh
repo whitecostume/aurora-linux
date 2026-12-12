@@ -13,7 +13,7 @@ OUT="${1:-out/session-menu}"
 mkdir -p "$OUT" "$TMP/config/aurora"
 mkdir -m 700 "$TMP/runtime"
 export XDG_CONFIG_HOME="$TMP/config" XDG_RUNTIME_DIR="$TMP/runtime"
-export AURORA_SESSION_FILE="$TMP/session.json"
+export AURORA_SESSION_FILE="$TMP/session.json" AURORA_LAYOUT_DUMP=1
 bash scripts/install-assets.sh --destdir "$TMP/data" >/dev/null
 export XDG_DATA_DIRS="$TMP/data/usr/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
 
@@ -36,40 +36,107 @@ scene() {
     local name="$1" settings="$2"
     shift 2
     local socket="wayland-menu-$name"
+    local frames=(--screenshot "$OUT/$name.png" --screenshot-frame 155)
+    if [[ "$name" == *-live ]]; then frames=(); fi
     printf '%s\n' "$settings" >"$XDG_CONFIG_HOME/aurora/settings.json"
     rm -f "$OUT/$name.png"
     NO_COLOR=1 RUST_LOG=aurora_comp=info,smithay=error \
         "$CARGO_TARGET_DIR/debug/aurora-comp" --backend headless --no-xwayland \
-        --size 1440x900 --socket "$socket" --screenshot "$OUT/$name.png" \
-        --screenshot-frame 155 --exit-after-ms 20000 --test-click-frame 60 \
+        --size 1440x900 --socket "$socket" "${frames[@]}" \
+        --exit-after-ms 20000 --test-click-frame 60 \
         --test-click 1416,16 "$@" >"$TMP/comp.log" 2>&1 &
     COMP_PID=$!
     wait_for_socket "$socket" || fail "Wayland didn't start"
     WAYLAND_DISPLAY="$socket" "$CARGO_TARGET_DIR/debug/aurora-shell" >"$TMP/shell.log" 2>&1 &
     SHELL_PID=$!
-    wait "$COMP_PID" || fail "the compositor exited during $name"
+    if [[ "$name" == *-live ]]; then
+        live_sizes "${name%-live}"
+        kill "$COMP_PID" 2>/dev/null || true
+        wait "$COMP_PID" 2>/dev/null || true
+    else
+        wait "$COMP_PID" || fail "the compositor exited during $name"
+        [[ -s "$OUT/$name.png" ]] || fail "no screenshot for $name"
+        [[ "$(identify -format '%wx%h' "$OUT/$name.png")" == 1440x900 ]] || fail "wrong reference size"
+    fi
     COMP_PID=""
     kill "$SHELL_PID" 2>/dev/null || true
     wait "$SHELL_PID" 2>/dev/null || true
     SHELL_PID=""
-    [[ -s "$OUT/$name.png" ]] || fail "no screenshot for $name"
-    [[ "$(identify -format '%wx%h' "$OUT/$name.png")" == 1440x900 ]] || fail "wrong reference size"
     grep -q '"aurora-session-menu"' "$TMP/comp.log" || fail "the ribbon click did not open the menu"
     if grep -qE 'power action .* requested' "$TMP/shell.log"; then
         fail "a power action was submitted during an open/cancel scene"
     fi
 }
 
-scene user-menu-dark '{"dark":true}'
-scene user-menu-light '{"dark":false}'
-for accent in 1 2 3; do
-    scene "user-menu-accent-$accent" "{\"dark\":true,\"accent\":$accent}"
-done
-scene user-menu-reduced-motion '{"reduce_motion":true}'
-scene user-menu-opaque '{"reduce_transparency":true}'
-scene power-off-dark '{"dark":true}' --test-click 1270,268
-scene restart-light '{"dark":false}' --test-click 1270,238
-scene cancelled '{"dark":true}' --test-click 1270,268 --test-click 737,494
+# Resize an already open surface. The compositor exits before the 30 s deadline.
+live_sizes() {
+    local kind="$1" variant patch size
+    wait_for_log "$TMP/shell.log" "layout name=session.$kind " || fail "no $kind surface"
+    sleep .35
+    for variant in dark-125 dark-150 light-125 blue violet amber reduced-motion opaque; do
+        size=125
+        case "$variant" in
+            dark-125) patch='"dark":true' ;;
+            dark-150) patch='"dark":true'; size=150 ;;
+            light-125) patch='"dark":false' ;;
+            blue) patch='"accent":0' ;;
+            violet) patch='"accent":1' ;;
+            amber) patch='"accent":3' ;;
+            reduced-motion) patch='"reduce_motion":true' ;;
+            opaque) patch='"reduce_transparency":true' ;;
+        esac
+        printf '{"language":"zh-CN","text_size":%d,%s}\n' "$size" "$patch" >"$TMP/next"
+        mv "$TMP/next" "$XDG_CONFIG_HOME/aurora/settings.json"
+        sleep .3
+        capture_headless "$(realpath "$OUT")/$kind-$variant.png"
+    done
+    python3 - "$TMP/shell.log" "$OUT" "$kind" <<'PY'
+import re, sys
+from PIL import Image
+log, out, kind = sys.argv[1:]
+data = open(log).read()
+def rects(tag):
+    return [tuple(map(int, item)) for item in re.findall(
+        rf"layout name=session\.{kind}{tag} x=(\d+) y=(\d+) w=(\d+) h=(\d+)", data)]
+ink_widths = []
+for percent in (125, 150):
+    def px(n):
+        return (n * percent + 50) // 100
+    img = Image.open(f"{out}/{kind}-dark-{percent}.png").convert("RGB")
+    assert img.size == (1440, 900)
+    if kind == "menu":
+        w, h = px(210), px(253)
+        x, y = 1430 - w, 36
+        assert (x, y, w, h) in rects("")
+        rows = rects(r"\.row")
+        for i in range(6):
+            t = 58 + 30*i + (9 if i >= 3 else 0)
+            assert (x + px(6), y + px(t), w - 2*px(6), px(t+30)-px(t)) in rows
+        # Exclude the leading icon and trailing keyboard shortcut.
+        ink = img.crop((x+px(34), y+px(58), x+px(140), y+px(88))).convert("L")
+        box = ink.point(lambda v: 255 if v > 100 else 0).getbbox()
+    else:
+        w, h = px(250), px(128)
+        x, y = (1440 - w)//2, (900 - h)//2
+        assert (x, y, w, h) in rects("")
+        buttons = sorted(set(r for r in rects(r"\.button") if r[3] == px(20)))
+        assert len(buttons) == 3 and all(r[1] == y + px(98) for r in buttons), buttons
+        assert x < buttons[0][0] and buttons[-1][0] + buttons[-1][2] == x+w-px(10)
+        assert all(a[0]+a[2]+px(4) == b[0] for a,b in zip(buttons, buttons[1:]))
+        ink = img.crop((x, y+px(40), x+px(80), y+px(77)))
+        box = ink.getchannel("R").point(lambda v: 255 if v > 160 else 0).getbbox()
+    assert box, (kind, percent)
+    ink_widths.append(box[2]-box[0])
+assert ink_widths[1] > ink_widths[0], (kind, ink_widths)
+PY
+}
+
+scene user-menu-dark '{"dark":true,"text_size":100}'
+scene power-off-dark '{"dark":true,"text_size":100}' --test-click 1270,268
+scene restart-light '{"dark":false,"text_size":100}' --test-click 1270,238
+scene cancelled '{"dark":true,"text_size":100}' --test-click 1270,268 --test-click 737,494
+scene menu-live '{"text_size":125}'
+scene power-live '{"text_size":125}' --test-click 1270,326
 
 crop() {
     convert "$OUT/$1.png" -crop "$2" +repage "$TMP/$1-crop.png"

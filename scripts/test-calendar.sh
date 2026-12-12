@@ -241,7 +241,35 @@ with socket.socket(socket.AF_UNIX) as connection:
 PY
 }
 
-write_settings '{"text_size":125}'
+# prototype.html .c-time: the localized date and time share one line in a
+# 22 px button. Check the ink at both ends as well as the clickable bounds.
+check_clock() {
+    python3 - "$TMP/shell.log" "$out/$1.png" "$2" <<'PY'
+import math, re, sys
+from PIL import Image
+log = open(sys.argv[1]).read()
+frame = Image.open(sys.argv[2]).convert("L")
+size = int(sys.argv[3])
+def rect(name):
+    return tuple(map(int, re.findall(rf"layout name=ribbon\.{name} x=(\d+) y=(\d+) w=(\d+) h=(\d+)", log)[-1]))
+x, y, w, h = rect("clock")
+left, top, width, height = rect(r"clock\.line")
+assert (x + w, y, h) == (frame.width - 188, 5, 22), (x, y, w, h)
+assert (left, width, height) == (x + 7, w - 14, math.ceil(13 * size / 100))
+assert abs(2 * top + height - 32) <= 1
+ox, _, ow, _ = rect("overview")
+assert ox + ow + 9 <= x
+# The high-contrast theme adds a full-width hairline on the last row.
+stripe = frame.crop((x, 0, x + w, 31))
+background = stripe.getpixel((0, 16))
+box = stripe.point(lambda p: 255 if abs(p - background) > 50 else 0).getbbox()
+assert box and abs(box[0] - 7) <= 3 and abs(box[2] - (w - 7)) <= 3, (box, w)
+assert top - 1 <= box[1] < box[3] <= top + height + 1, (box, top, height)
+print(f"Ribbon {size}%: clock {w}x{h}, ink {box}")
+PY
+}
+
+write_settings '{"text_size":100}'
 desktop 1440x900 wide
 AURORA_PORTAL_AUTO_APPROVE=1 "$bin/aurora-portal" >"$TMP/portal.log" 2>&1 &
 PORTAL_PID=$!
@@ -296,6 +324,12 @@ assert x < gx < gx + gw < x + w
 PY
 }
 
+capture dark-100
+check_clock dark-100 100
+write_settings '{"text_size":150,"language":"pt-BR"}'
+capture pt-BR-150
+check_clock pt-BR-150 150
+write_settings '{"text_size":125}'
 key_state 125 1
 key 47
 key_state 125 0
@@ -307,14 +341,17 @@ for control in Previous Next "Day($today)"; do
     expect_focus "$control"
 done
 capture dark-125
+check_clock dark-125 125
 geometry 1440x900 35 28
 write_settings '{"text_size":150}'
 capture dark-150
+check_clock dark-150 150
 geometry 1440x900 42 33
 expect_focus "Day($today)"
 for size in 125 150; do
     write_settings "{\"text_size\":$size,\"dark\":false}"
     capture "light-$size"
+    check_clock "light-$size" "$size"
 done
 for appearance in blue violet amber reduced-motion reduced-transparency; do
     case "$appearance" in
@@ -352,6 +389,7 @@ for control in Previous Next "Day($today)" Events; do
     expect_focus "$control"
 done
 capture scroll-start-800x600
+check_clock scroll-start-800x600 150
 key 107
 capture scroll-800x600
 geometry 800x600 42 33

@@ -152,5 +152,5 @@ sudo systemctl daemon-reload && sudo systemctl restart aurora-updated
 Then `sudo aurora-update check`, `sudo aurora-update download`, and
 `sudo aurora-update apply`. To exercise rollback, boot the new deployment,
 verify it, then `sudo aurora-update rollback`. The service runs cosign with
-`HOME=/var/cache/aurora` because its `ProtectHome=read-only` sandbox would
+`HOME=/var/cache/aurora` because its unit mounts `/root` read-only and would
 otherwise block cosign's `.sigstore` trusted-root cache.

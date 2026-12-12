@@ -300,7 +300,12 @@ esac
 case "${1:-}" in
     remote-ls)
         if [[ "$install" == user ]]; then
-            printf 'app/org.example.One/x86_64/stable\napp/org.example.Two/x86_64/stable\n'
+            if [[ -e "$FAKE_FLATPAK_LOG.fail-user" ]]; then
+                printf 'error: user remote unavailable\n' >&2
+                exit 1
+            fi
+            # Exceed the capacity of a Linux pipe while writing refs.
+            printf 'app/org.example.App%d/x86_64/stable\n' {1..3000}
         else
             printf 'runtime/org.example.Platform/x86_64/stable\n'
         fi
@@ -321,7 +326,7 @@ set -euo pipefail
 export AURORA_UPDATE_ALLOW_DEV=1
 export AURORA_UPDATE_STATE="$APPS_STATE/status.json"
 export AURORA_FLATPAK="$APPS_DIR/flatpak"
-export AURORA_UPDATE_USER="${USER:-aurora}"
+export AURORA_UPDATE_USER="$(id -un)"
 export FAKE_FLATPAK_LOG="$APPS_DIR/log"
 : >"$FAKE_FLATPAK_LOG"
 "$UPDATED" >"$APPS_STATE/service.log" 2>&1 &
@@ -330,15 +335,24 @@ trap 'kill "$pid" 2>/dev/null || true' EXIT
 for _ in $(seq 1 100); do "$UPDATE" status >/dev/null 2>&1 && break; sleep 0.02; done
 
 checked=$("$UPDATE" check --json)
-grep -q '"flatpak_updates":3' <<<"$checked"
-grep -q '"flatpak_message":"3 application updates"' <<<"$checked"
+grep -q '"flatpak_updates":3001' <<<"$checked"
+grep -q '"flatpak_check_failed":false' <<<"$checked"
+
+touch "$FAKE_FLATPAK_LOG.fail-user"
+checked=$("$UPDATE" check --json)
+grep -q '"update_available":true' <<<"$checked"
+grep -q '"flatpak_updates":1' <<<"$checked"
+grep -q '"flatpak_check_failed":true' <<<"$checked"
+grep -q '"flatpak_message":"user: error: user remote unavailable"' <<<"$checked"
 
 apps=$("$UPDATE" apps --timeout 20 --json)
 grep -q '"phase":"idle"' <<<"$apps"
 grep -q '"flatpak_updates":0' <<<"$apps"
 grep -q '"message":"Applications updated"' <<<"$apps"
 grep -q -- "--user update -y --noninteractive" "$FAKE_FLATPAK_LOG"
-if grep -q -- "--system update" "$FAKE_FLATPAK_LOG"; then
+if [[ "$(id -u)" == 0 ]]; then
+    grep -q -- "--system update -y --noninteractive" "$FAKE_FLATPAK_LOG"
+elif grep -q -- "--system update" "$FAKE_FLATPAK_LOG"; then
     echo "a non-root service updated the system installation" >&2
     exit 1
 fi

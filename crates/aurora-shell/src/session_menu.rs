@@ -256,6 +256,42 @@ fn labels(language: i18n::Language) -> MenuLabels {
     }
 }
 
+// Scale the authored metrics, not a finished bitmap. Rounding row boundaries
+// instead of a repeated row height keeps the final row inside the menu at 125%.
+#[derive(Clone, Copy)]
+struct SessionScale(f32);
+
+impl SessionScale {
+    fn px(self, value: i32) -> i32 {
+        (value as f32 * self.0).round() as i32
+    }
+
+    fn style(self, size: f32, line: f32) -> TextStyle {
+        TextStyle::new(size * self.0, line * self.0, "Inter")
+    }
+
+    fn menu(self, width: i32, offset_y: i32) -> Region {
+        let w = self.px(MENU_WIDTH);
+        Region::new(
+            (width - MENU_RIGHT - w).max(0),
+            MENU_TOP + offset_y,
+            w,
+            self.px(MENU_HEIGHT),
+        )
+    }
+
+    fn row(self, rect: Region, index: usize) -> Region {
+        let top = FIRST_ROW + index as i32 * ROW_HEIGHT + if index >= 3 { SEPARATOR } else { 0 };
+        let inset = self.px(MENU_INSET);
+        Region::new(
+            rect.x as i32 + inset,
+            rect.y as i32 + self.px(top),
+            rect.width as i32 - 2 * inset,
+            self.px(top + ROW_HEIGHT) - self.px(top),
+        )
+    }
+}
+
 fn color([r, g, b, a]: [u8; 4]) -> TextColor {
     TextColor::rgba(r, g, b, a)
 }
@@ -436,12 +472,7 @@ impl Shell {
         let rect = if menu.confirm.is_some() {
             Region::new(0, 0, width, height)
         } else {
-            Region::new(
-                (width - MENU_RIGHT - MENU_WIDTH).max(0),
-                MENU_TOP + offset_y,
-                MENU_WIDTH,
-                MENU_HEIGHT,
-            )
+            SessionScale(self.settings.text_size.factor()).menu(width, offset_y)
         };
         if menu.acrylic.is_none() {
             menu.acrylic = self.create_acrylic(
@@ -501,20 +532,24 @@ impl Shell {
     ) {
         let x = rect.x as i32;
         let y = rect.y as i32;
+        let scale = SessionScale(self.settings.text_size.factor());
+        let px = |value| scale.px(value);
+        let dump = aurora_text::LayoutDump::from_env();
+        dump.rect("session.menu", rect.rect());
         let tint = color(theme.text_2);
         canvas.fill_rounded_rect(
             x as f32,
             y as f32,
-            MENU_WIDTH as f32,
-            MENU_HEIGHT as f32,
+            rect.width as f32,
+            rect.height as f32,
             12.0,
             color(theme.glass_strong),
         );
         canvas.stroke_rounded_rect(
             x as f32,
             y as f32,
-            MENU_WIDTH as f32,
-            MENU_HEIGHT as f32,
+            rect.width as f32,
+            rect.height as f32,
             12.0,
             color(theme.glass_border),
         );
@@ -522,67 +557,61 @@ impl Shell {
         // .menu-head .ava is a 28 px circle with the local user's initial.
         let name = self.user_name();
         let initial: String = name.chars().take(1).flat_map(char::to_uppercase).collect();
+        let avatar = Region::new(x + px(13), y + px(16), px(28), px(28));
         canvas.fill_rounded_rect_with(
-            (x + 13) as f32,
-            (y + 16) as f32,
-            28.0,
-            28.0,
-            14.0,
-            |px, py| {
-                let progress =
-                    ((px - (x + 13) as f32 + py - (y + 16) as f32) / 56.0).clamp(0.0, 1.0);
+            avatar.x as f32,
+            avatar.y as f32,
+            avatar.width as f32,
+            avatar.height as f32,
+            avatar.width as f32 / 2.0,
+            |ax, ay| {
+                let progress = ((ax - avatar.x as f32 + ay - avatar.y as f32)
+                    / (2.0 * avatar.width as f32))
+                    .clamp(0.0, 1.0);
                 let mix = |start: f32, end: f32| (start + (end - start) * progress).round() as u8;
                 TextColor::rgb(mix(74.0, 34.0), mix(123.0, 197.0), mix(255.0, 138.0))
             },
         );
-        let initial_style = TextStyle::new(9.5, 14.0, "Inter").weight(WEIGHT_STRONG);
-        let initial_width = self.text.measure_styled(&initial, initial_style);
-        self.text.draw_styled(
+        aurora_text::layout::draw_styled_aligned(
+            &mut self.text,
             canvas,
             &initial,
-            x + 27 - (initial_width / 2.0).round() as i32,
-            y + 23,
-            28.0,
-            initial_style,
+            scale.style(9.5, 14.0).weight(WEIGHT_STRONG),
             TextColor::rgb(255, 255, 255),
+            avatar.rect(),
+            aurora_text::layout::Align::Center,
         );
-        self.text.draw_styled(
-            canvas,
+        // The account name can be longer than the header, even at 100%.
+        let name = self.text.rasterize_styled(
             &name,
-            x + 49,
-            y + 15,
-            145.0,
-            TextStyle::new(10.5, 15.0, "Inter").weight(WEIGHT_LABEL),
-            color(theme.text),
+            scale.style(10.5, 15.0).weight(WEIGHT_LABEL),
+            theme.text,
+            px(145) as f32,
         );
+        canvas.blend_bitmap(&name, x + px(49), y + px(15));
         self.text.draw_styled(
             canvas,
             copy.account,
-            x + 49,
-            y + 32,
-            145.0,
-            TextStyle::new(8.5, 12.0, "Inter"),
+            x + px(49),
+            y + px(32),
+            px(145) as f32,
+            scale.style(8.5, 12.0),
             color(theme.text_3),
         );
-        canvas.fill_rect(
-            x + MENU_INSET,
-            y + 53,
-            MENU_WIDTH - 2 * MENU_INSET,
-            1,
-            color(theme.hairline),
-        );
-        canvas.fill_rect(
-            x + MENU_INSET + 2,
-            y + 152,
-            MENU_WIDTH - 2 * MENU_INSET - 4,
-            1,
-            color(theme.hairline),
-        );
+        for (inset, top) in [(MENU_INSET, 53), (MENU_INSET + 2, 152)] {
+            canvas.fill_rect(
+                x + px(inset),
+                y + px(top),
+                rect.width as i32 - 2 * px(inset),
+                1,
+                color(theme.hairline),
+            );
+        }
         menu.regions.clear();
         for (index, (action, glyph, shortcut)) in MENU.into_iter().enumerate() {
-            let top =
-                y + FIRST_ROW + index as i32 * ROW_HEIGHT + if index >= 3 { SEPARATOR } else { 0 };
-            let row = Region::new(x + MENU_INSET, top, MENU_WIDTH - 2 * MENU_INSET, ROW_HEIGHT);
+            let row = scale.row(rect, index);
+            let top = row.y as i32;
+            dump.rect("session.menu.row", row.rect());
             let hovered = menu.selection == Some(index);
             if hovered {
                 canvas.fill_rounded_rect(
@@ -604,27 +633,27 @@ impl Shell {
             self.paint_status_icon(
                 canvas,
                 glyph,
-                Region::new(x + 14, top, GLYPH_SIZE, ROW_HEIGHT),
-                GLYPH_SIZE,
+                Region::new(x + px(14), top, px(GLYPH_SIZE), row.height as i32),
+                px(GLYPH_SIZE),
                 ink,
             );
             self.text.draw_styled(
                 canvas,
                 copy.rows[index],
-                x + 35,
-                top + 8,
-                150.0,
-                TextStyle::new(9.5, 14.0, "Inter"),
+                x + px(35),
+                top + px(8),
+                px(150) as f32,
+                scale.style(9.5, 14.0),
                 ink,
             );
-            let style = TextStyle::new(8.0, 12.0, "Inter");
+            let style = scale.style(8.0, 12.0);
             let shortcut_width = self.text.measure_styled(shortcut, style).ceil() as i32;
             self.text.draw_styled(
                 canvas,
                 shortcut,
-                x + 196 - shortcut_width,
-                top + 9,
-                20.0,
+                x + px(196) - shortcut_width,
+                top + px(9),
+                shortcut_width.max(1) as f32,
                 style,
                 color(theme.text_3),
             );
@@ -869,46 +898,61 @@ impl Shell {
             TextColor::rgba(11, 26, 22, 46)
         };
         canvas.fill_rect(0, 0, width, height, scrim);
-        let x = (width - DIALOG_WIDTH) / 2;
-        let y = (height - DIALOG_HEIGHT) / 2;
+        let scale = SessionScale(self.settings.text_size.factor());
+        let px = |value| scale.px(value);
+        let w = px(DIALOG_WIDTH);
+        let h = px(DIALOG_HEIGHT);
+        let x = (width - w) / 2;
+        let y = (height - h) / 2;
+        let dump = aurora_text::LayoutDump::from_env();
+        dump.rect("session.power", Region::new(x, y, w, h).rect());
+        let content_width = (w - 2 * px(10)) as f32;
         canvas.fill_rounded_rect(
             x as f32,
             y as f32,
-            DIALOG_WIDTH as f32,
-            DIALOG_HEIGHT as f32,
+            w as f32,
+            h as f32,
             8.0,
             color(theme.surface),
         );
         canvas.stroke_rounded_rect(
             x as f32,
             y as f32,
-            DIALOG_WIDTH as f32,
-            DIALOG_HEIGHT as f32,
+            w as f32,
+            h as f32,
             8.0,
             color(theme.hairline),
         );
         let index = usize::from(action == Action::Restart);
-        let title = TextStyle::new(9.0, 13.0, "Inter").weight(WEIGHT_TITLE);
-        let body = TextStyle::new(7.0, 11.2, "Inter");
+        let title = scale.style(9.0, 13.0).weight(WEIGHT_TITLE);
+        let body = scale.style(7.0, 11.2);
         let muted = color(theme.text_3);
         self.text.draw_styled(
             canvas,
             copy.titles[index],
-            x + 10,
-            y + 10,
-            230.0,
+            x + px(10),
+            y + px(10),
+            content_width,
             title,
             color(theme.text),
         );
-        self.text
-            .draw_styled(canvas, copy.warning, x + 10, y + 25, 230.0, body, muted);
+        self.text.draw_styled(
+            canvas,
+            copy.warning,
+            x + px(10),
+            y + px(25),
+            content_width,
+            body,
+            muted,
+        );
         self.text.draw_styled(
             canvas,
             &menu.seconds.to_string(),
-            x + 10,
-            y + 40,
-            230.0,
-            TextStyle::new(24.0, 32.0, "Inter")
+            x + px(10),
+            y + px(40),
+            content_width,
+            scale
+                .style(24.0, 32.0)
                 .weight(aurora_text::WEIGHT_LIGHT)
                 .tracking(-0.03)
                 .tabular(true),
@@ -917,15 +961,15 @@ impl Shell {
         self.text.draw_styled(
             canvas,
             copy.hints[index],
-            x + 10,
-            y + 77,
-            230.0,
+            x + px(10),
+            y + px(77),
+            content_width,
             body,
             muted,
         );
 
         menu.regions.clear();
-        let mut right = x + DIALOG_WIDTH - 10;
+        let mut right = x + w - px(10);
         for (index, (label, action)) in [
             (copy.cancel, Action::Cancel),
             (copy.rows[4], Action::Restart),
@@ -935,9 +979,9 @@ impl Shell {
         .enumerate()
         .rev()
         {
-            let size = self.text.measure_styled(label, body).ceil() as i32 + 16;
+            let size = self.text.measure_styled(label, body).ceil() as i32 + 2 * px(8);
             let left = right - size;
-            let top = y + 98;
+            let top = y + px(98);
             let fill = if menu.selection == Some(index) {
                 theme.accent_soft
             } else {
@@ -947,7 +991,7 @@ impl Shell {
                 left as f32,
                 top as f32,
                 size as f32,
-                BUTTON_HEIGHT as f32,
+                px(BUTTON_HEIGHT) as f32,
                 4.0,
                 color(fill),
             );
@@ -955,7 +999,7 @@ impl Shell {
                 left as f32,
                 top as f32,
                 size as f32,
-                BUTTON_HEIGHT as f32,
+                px(BUTTON_HEIGHT) as f32,
                 4.0,
                 color(theme.hairline),
             );
@@ -967,15 +1011,16 @@ impl Shell {
             self.text.draw_styled(
                 canvas,
                 label,
-                left + 8,
-                top + 4,
-                (size - 16) as f32 + 1.0,
+                left + px(8),
+                top + px(4),
+                (size - 2 * px(8)) as f32 + 1.0,
                 body,
                 color(ink),
             );
-            menu.regions
-                .push((Region::new(left, top, size, BUTTON_HEIGHT), action));
-            right = left - 4;
+            let button = Region::new(left, top, size, px(BUTTON_HEIGHT));
+            dump.rect("session.power.button", button.rect());
+            menu.regions.push((button, action));
+            right = left - px(4);
         }
         menu.regions.reverse();
     }
@@ -1016,13 +1061,9 @@ impl Shell {
                     self.activate_session_action(action, qh);
                 } else if menu.confirm.is_none()
                     && menu.crashed_app.is_none()
-                    && !Region::new(
-                        (menu.size.0 as i32 - MENU_RIGHT - MENU_WIDTH).max(0),
-                        MENU_TOP,
-                        MENU_WIDTH,
-                        MENU_HEIGHT,
-                    )
-                    .contains(x, y)
+                    && !SessionScale(self.settings.text_size.factor())
+                        .menu(menu.size.0 as i32, 0)
+                        .contains(x, y)
                 {
                     self.close_session_menu();
                 }
