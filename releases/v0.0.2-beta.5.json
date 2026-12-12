@@ -1,0 +1,4 @@
+{
+  "variants": ["generic", "nvidia-580", "nvidia-open"],
+  "notes": "## What's New\n\n- Each display now has its own active workspace. You can switch workspaces or open the overview on one display while keeping the other displays in place. Aurora remembers the selected workspace when a display reconnects.\n- Windows now animate toward their Dock icon when minimized and back from the icon when restored, including XWayland windows.\n- Added hover and press feedback across the desktop and built-in apps. Dock icons and toggle switches in Settings and Quick Settings now animate. These transitions respect the Reduce Motion setting.\n\n## Known Limitations\n\n- Installation, updates, and rollback still need verification on the corresponding NVIDIA hardware."
+}
