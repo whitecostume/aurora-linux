@@ -13,6 +13,12 @@ use smithay_client_toolkit::seat::pointer::PointerEventKind;
 pub use aurora_text::InputRect as PixelRect;
 pub use aurora_text::layout::{self, Rect};
 
+/// Preserve the source alpha of glass and accent tokens during a fade.
+pub fn fade_color(color:TextColor,opacity:f32)->TextColor {
+    let [r,g,b,a]=color.as_rgba();
+    TextColor::rgba(r,g,b,(a as f32*opacity.clamp(0.,1.)).round() as u8)
+}
+
 /// A trailing action row (.actions) with measured button widths. Drawing,
 /// keyboard focus and pointer feedback use the same pixel-rounded boxes.
 /// On narrow surfaces the flex solver shrinks both buttons before clipping.
@@ -83,8 +89,8 @@ impl Region {
         Self::from_floats(
             x,
             y,
-            (self.x + self.width).min(clip.x + clip.width) - x,
-            (self.y + self.height).min(clip.y + clip.height) - y,
+            ((self.x + self.width).min(clip.x + clip.width) - x).max(0.),
+            ((self.y + self.height).min(clip.y + clip.height) - y).max(0.),
         )
     }
 
@@ -189,6 +195,7 @@ pub struct Feedback {
     last: Option<Instant>,
     dirty: bool,
     reduced: bool,
+    sampled: bool,
 }
 
 impl Feedback {
@@ -293,7 +300,6 @@ impl Feedback {
     ) {
         let opacity = self.opacity(region);
         if opacity > 0. {
-            let [r, g, b, a] = color.as_rgba();
             let rect = region.rect();
             canvas.fill_rounded_rect(
                 rect.x,
@@ -301,16 +307,20 @@ impl Feedback {
                 rect.width,
                 rect.height,
                 radius,
-                TextColor::rgba(r, g, b, (a as f32 * opacity).round() as u8),
+                fade_color(color,opacity),
             );
         }
     }
 
+    /// Use an externally applied state (for example a keyboard selection)
+    /// only when the pointer has no active transition for this control.
+    pub fn hover_amount(&self, region:Region, selected:bool) -> f32 {
+        self.active.iter().find(|t|t.control.bounds==region)
+            .map_or(f32::from(selected),|t|t.fade.value())
+    }
+
     pub fn opacity(&self, region: Region) -> f32 {
-        self.active
-            .iter()
-            .find(|t| t.control.bounds == region)
-            .map_or(0., |t| t.fade.value())
+        self.hover_amount(region,false)
     }
 
     /// Lift for the Dock icon only. The cell itself never moves.
@@ -323,6 +333,7 @@ impl Feedback {
 
     /// Sample before painting controls that draw their own hover layer.
     pub fn sample(&mut self, reduce_motion: bool) {
+        self.sampled=true;
         let now = Instant::now();
         let dt = self
             .last
@@ -348,7 +359,12 @@ impl Feedback {
             self.pressed = None;
         }
         self.retarget();
-        self.sample(theme.reduce_motion);
+        // A custom background was sampled before drawing. Advancing it
+        // again here could retire a transition before its last frame.
+        if !self.sampled {
+            self.sample(theme.reduce_motion);
+        }
+        self.sampled=false;
 
         for t in &self.active {
             let r = t.control.bounds.rect();

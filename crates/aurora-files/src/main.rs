@@ -2818,6 +2818,7 @@ impl App {
         self.drawn_once = true;
         let width = self.width.max(1) as i32;
         let height = self.height.max(1) as i32;
+        self.feedback.sample(self.theme.reduce_motion);
         self.regions.clear();
         let toolbar = self.px(TOOLBAR);
         let column_header = self.px(COLUMN_HEADER);
@@ -2971,6 +2972,7 @@ impl App {
                 }
             };
             let hovered = self.hover == Some(Hover::Place(place));
+                let amount=self.feedback.hover_amount(Region::from(row.rect),hovered);
             if active {
                 canvas.fill_rounded_rect(
                     row.rect.x,
@@ -2980,7 +2982,7 @@ impl App {
                     sidebar::ITEM_RADIUS,
                     accent_soft,
                 );
-            } else if hovered {
+            } else if amount>0. {
                 // `.side-item:hover{background:var(--card);color:var(--text)}`.
                 canvas.fill_rounded_rect(
                     row.rect.x,
@@ -2988,7 +2990,7 @@ impl App {
                     row.rect.width,
                     row.rect.height,
                     sidebar::ITEM_RADIUS,
-                    card,
+                    aurora_ui::fade_color(card,amount),
                 );
             }
             let label_color = if active {
@@ -3415,6 +3417,7 @@ impl App {
                 }
                 let selected = self.browser.selection().contains(index);
                 let hovered = self.hover == Some(Hover::Row(index));
+                let amount=self.feedback.hover_amount(Region::new(x,y,grid_item,grid_item),hovered);
                 if selected {
                     canvas.fill_rounded_rect(
                         x as f32,
@@ -3424,15 +3427,15 @@ impl App {
                         8.0,
                         accent_soft,
                     );
-                } else if hovered {
+                } else if amount>0. {
                     canvas.fill_rounded_rect(
                         x as f32,
                         y as f32,
                         grid_item as f32,
                         grid_item as f32,
                         8.0,
-                        card,
-                    );
+                        aurora_ui::fade_color(card,amount),
+                );
                 }
                 // A folder gets the design's amber folder tint; a file gets
                 // its decoded preview when it is an image, else a coloured
@@ -3571,6 +3574,7 @@ impl App {
                 let selected = self.browser.selection().contains(index);
                 let primary = self.browser.selection().primary() == Some(index);
                 let hovered = self.hover == Some(Hover::Row(index));
+                let amount=self.feedback.hover_amount(Region::new(content_x+ROWS_INSET,y,content_width-ROWS_INSET*2,row_height-2),hovered);
                 if selected {
                     canvas.fill_rounded_rect(
                         (content_x + ROWS_INSET) as f32,
@@ -3580,7 +3584,7 @@ impl App {
                         6.0,
                         accent_soft,
                     );
-                } else if hovered {
+                } else if amount>0. {
                     // `.frow:hover{background:var(--card)}`.
                     canvas.fill_rounded_rect(
                         (content_x + ROWS_INSET) as f32,
@@ -3588,8 +3592,8 @@ impl App {
                         (content_width - ROWS_INSET * 2) as f32,
                         (row_height - 2) as f32,
                         6.0,
-                        card,
-                    );
+                        aurora_ui::fade_color(card,amount),
+                );
                 }
                 if primary && collection.is_none() {
                     canvas.fill_rounded_rect(
@@ -4038,9 +4042,8 @@ impl App {
                 return None;
             }
             Some(match action {
-                Action::Place(_) | Action::Row(_) | Action::State(_) | Action::Menu(_) => {
-                    r.custom()
-                }
+                Action::Place(_) | Action::Row(_) | Action::Menu(_) => r.background(),
+                Action::State(_) => r.custom(),
                 _ => r.rounded(6.),
             })
         });
@@ -4125,7 +4128,8 @@ impl App {
             let row_y = y + pad + index as i32 * row;
             let destructive = menu_destructive(action);
             let hovered = self.hover == Some(Hover::Menu(action));
-            if hovered {
+                let amount=self.feedback.hover_amount(Region::new(x+pad,row_y,width_menu-pad*2,row),hovered);
+            if amount>0. {
                 let background = if destructive {
                     TextColor::rgba(danger.r(), danger.g(), danger.b(), 26)
                 } else {
@@ -4137,7 +4141,7 @@ impl App {
                     (width_menu - pad * 2) as f32,
                     row as f32,
                     6.0,
-                    background,
+                    aurora_ui::fade_color(background,amount),
                 );
             }
             let colour = if destructive {

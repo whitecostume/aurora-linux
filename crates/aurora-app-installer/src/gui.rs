@@ -716,6 +716,7 @@ impl App {
                 color(self.theme.accent),
             );
         }
+        self.feedback.sample(self.theme.reduce_motion);
         let mut controls = Vec::with_capacity(2);
         for (index, button) in buttons().into_iter().enumerate() {
             if index < self.first_action() {
@@ -723,7 +724,7 @@ impl App {
             }
             let enabled = self.enabled(index);
             if enabled {
-                controls.push(aurora_ui::Region::from(button).custom());
+                controls.push(aurora_ui::Region::from(button).background());
             }
             let danger = index == 1 && self.state == State::CancelConfirm;
             let mut fill = if danger {
@@ -743,9 +744,10 @@ impl App {
             if !enabled {
                 fill = blend(fill, self.theme.surface, 0.5);
                 ink = blend(ink, self.theme.surface, 0.5);
-            } else if self.hover == Some(index) {
+            } else {
+                let amount=self.feedback.hover_amount(button.into(),self.hover==Some(index));
                 for channel in &mut fill[..3] {
-                    *channel = (*channel as f32 * 1.12).min(255.0) as u8;
+                    *channel = (*channel as f32 * (1.0+0.12*amount)).min(255.0) as u8;
                 }
             }
             canvas.fill_rounded_rect(

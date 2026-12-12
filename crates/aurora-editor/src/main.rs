@@ -922,6 +922,7 @@ impl App {
     /// Draw the design's `.ed-rail`: a headed tree of the current
     /// directory, with the open document highlighted.
     fn draw_rail(&mut self, canvas: &mut Canvas, height: i32) {
+        self.feedback.sample(self.palette.tokens.reduce_motion);
         let palette = self.palette;
         let toolbar = self.chrome_px(TOOLBAR);
         let head = self.chrome_px(RAIL_HEAD);
@@ -996,23 +997,21 @@ impl App {
             // `.ed-item:hover` paints `--card`; `.ed-item.on` paints the 14 %
             // `--accent-soft`. Hover follows the delivery's later rule, so it
             // wins when the pointer is over the current row.
-            if is_hovered {
+            let amount=self.feedback.hover_amount(rect.into(),is_hovered);
+            if is_current {
                 canvas.fill_rounded_rect(
-                    rect.x as f32,
-                    rect.y as f32,
-                    rect.width as f32,
-                    rect.height as f32,
-                    6.0,
-                    palette.card,
+                    rect.x as f32, rect.y as f32, rect.width as f32, rect.height as f32,
+                    6.0, palette.accent_soft,
                 );
-            } else if is_current {
+            }
+            if amount>0. {
                 canvas.fill_rounded_rect(
                     rect.x as f32,
                     rect.y as f32,
                     rect.width as f32,
                     rect.height as f32,
                     6.0,
-                    palette.accent_soft,
+                    aurora_ui::fade_color(palette.card,amount),
                 );
             }
             let inset = 4 + row.depth * 14;
@@ -1766,7 +1765,7 @@ impl App {
             .chain(
                 self.rail_hits
                     .iter()
-                    .map(|(r, _)| aurora_ui::Region::from(*r).custom()),
+                    .map(|(r, _)| aurora_ui::Region::from(*r).background()),
             )
             .filter(|_| interactive);
         self.feedback
