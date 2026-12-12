@@ -48,7 +48,9 @@ export XDG_DATA_HOME="$TMP/home/.local/share"
 export XDG_STATE_HOME="$TMP/home/.local/state"
 export XDG_CONFIG_HOME="$TMP/home/.config"
 export XDG_DATA_DIRS="$TMP/share"
-mkdir -p "$XDG_DATA_HOME/applications" "$XDG_CONFIG_HOME" "$XDG_DATA_DIRS/applications"
+mkdir -p "$XDG_DATA_HOME/applications" "$XDG_CONFIG_HOME/aurora" "$XDG_DATA_DIRS/applications"
+# The compositor's scripted drag targets the 100% slider geometry.
+printf '{"text_size":100}\n' >"$XDG_CONFIG_HOME/aurora/settings.json"
 
 # The Dock's icons, so the capture is representative of the image.
 DATA_ROOT="$TMP/assets"

@@ -77,7 +77,8 @@ run_scene() {
     if [[ "$name" == click ]]; then frame=175; fi
     local home="$TMP/home-$name"
     mkdir -p "$home/.config/aurora"
-    printf '{"calendar":%s}' "$calendar" >"$home/.config/aurora/settings.json"
+    # The reference grid and scripted date click use 100% text size.
+    printf '{"calendar":%s,"text_size":100}' "$calendar" >"$home/.config/aurora/settings.json"
     # The third scene supplies its events as `.ics` files instead, which is how
     # a real calendar application writes them. `XDG_DATA_HOME` is per scene so
     # one scene's calendar cannot leak into another.

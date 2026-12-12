@@ -34,9 +34,13 @@ export XDG_CONFIG_HOME="$TMP/home/.config"
 export XDG_DATA_DIRS="$TMP/share"
 export XDG_RUNTIME_DIR="$TMP/runtime"
 mkdir -p "$XDG_DATA_HOME/applications" "$XDG_STATE_HOME/aurora" \
-    "$XDG_CONFIG_HOME" "$XDG_DATA_DIRS/applications" "$XDG_RUNTIME_DIR"
+    "$XDG_CONFIG_HOME/aurora" "$XDG_DATA_DIRS/applications" "$XDG_RUNTIME_DIR"
 chmod 700 "$XDG_RUNTIME_DIR"
 mkdir -p out
+
+# The reference screenshots and input coordinates use the 100% layout.
+SETTINGS_FILE="$XDG_CONFIG_HOME/aurora/settings.json"
+printf '{"text_size":100}\n' >"$SETTINGS_FILE"
 
 DATA_ROOT="$TMP/assets"
 if bash "$ROOT/scripts/install-assets.sh" --destdir "$DATA_ROOT" >/dev/null 2>&1; then
@@ -300,13 +304,13 @@ grep -q "ai modal open" "$TMP/shell2.log" || fail "the permission modal did not 
 # 3. Allowing writes the real setting and records history.
 run_scene out/frame-ai-allow.png 260 340 "$TMP/shell3.log" \
     AURORA_AI_TAB=1 AURORA_AI_PROMPT="切换到浅色主题" AURORA_AI_ALLOW=1
-grep -q '"dark": false' "$XDG_CONFIG_HOME/aurora/settings.json" 2>/dev/null \
+grep -q '"dark": false' "$SETTINGS_FILE" 2>/dev/null \
     || fail "the approved plan did not write the setting"
 grep -q '"status": "done"' "$XDG_STATE_HOME/aurora/ai-history.json" 2>/dev/null \
     || fail "the completed plan is missing from history"
 
 # 4. The tidy plan's four real steps, counts and paths in the 520 px modal.
-rm -f "$XDG_CONFIG_HOME/aurora/settings.json"
+printf '{"text_size":100}\n' >"$SETTINGS_FILE"
 reset_ai_session
 seed_downloads
 run_scene out/frame-ai-tidy-modal.png 200 280 "$TMP/shell-tidy-modal.log" \
@@ -438,8 +442,7 @@ finish_control_scene
 
 # 9. The same card in the light theme (design ai-progress-light.png). The
 #    accent bar and labels must still read on the light glass.
-mkdir -p "$XDG_CONFIG_HOME/aurora"
-printf '{"dark": false}\n' >"$XDG_CONFIG_HOME/aurora/settings.json"
+printf '{"dark":false,"text_size":100}\n' >"$SETTINGS_FILE"
 AURORA_AI_TEST_RESUME_FILE="$AI_RESUME_FILE" reset_ai_session 800
 seed_downloads
 run_control_scene "$TMP/shell-progress-light.log" \
@@ -463,7 +466,6 @@ left="$(count_accent out/frame-ai-progress-light.png "181x26+1054+354")"
 right="$(count_accent out/frame-ai-progress-light.png "181x26+1243+354")"
 [[ "$left" -gt 20 ]] || fail "the light 撤销 button is not painted"
 [[ "$right" -gt 20 ]] || fail "the light 后台运行 button is not painted"
-rm -f "$XDG_CONFIG_HOME/aurora/settings.json"
 
 if [[ "${AURORA_DEBUG:-0}" == "1" ]]; then
     echo "--- AI service ---"

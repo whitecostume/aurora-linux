@@ -1,0 +1,4 @@
+{
+  "variants": ["generic", "nvidia-580", "nvidia-open"],
+  "notes": "## What's New\n\n- Fixed authorization for system updates. Settings stays responsive while an update request or authentication prompt is pending, and the Updates page shows the service's error details when an operation fails.\n- Aurora now defaults to 125% text size on first use. Saved text sizes are preserved. The Accessibility page uses the same responsive layout as other Settings pages, and its text-size menu works with the keyboard and pointer.\n- Oracle VirtualBox guests now use 1920×1080 by default in the desktop session and live installer.\n\n## Known Limitations\n\n- Installation, updates, and rollback still need verification on the corresponding NVIDIA hardware."
+}

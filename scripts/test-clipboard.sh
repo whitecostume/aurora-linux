@@ -78,7 +78,7 @@ fail() {
 run_scene() {
     local out="$1" entries="$2" name="$3" settings="${4:-}"
     local size="${5:-1440x900}"
-    [[ -n "$settings" ]] || settings='{"clipboard_history":true}'
+    [[ -n "$settings" ]] || settings='{"clipboard_history":true,"text_size":100}'
     local home="$TMP/home-$name"
     mkdir -p "$home/.local/state/aurora" "$home/.config/aurora"
     printf '%s\n' "$settings" >"$home/.config/aurora/settings.json"
@@ -147,7 +147,7 @@ PNG="$(base64 -w0 resources/assets/icons/png/apps/files-24.png)"
 ENTRIES="[{\"text\":\"aurora@aurora ~ % git status\",\"at\":$((NOW - 5))},{\"text\":\"https://aurora.design/studio\",\"at\":$((NOW - 125))},{\"text\":\"设计评审 16:00 – 17:00\",\"at\":$((NOW - 600))},{\"png\":\"$PNG\",\"at\":$((NOW - 3700))}]"
 run_scene "$FILLED" "$ENTRIES" filled
 run_scene "$EMPTY" "[]" empty
-run_scene out/frame-clipboard-off.png '[]' off '{}'
+run_scene out/frame-clipboard-off.png '[]' off '{"text_size":100}'
 for appearance in light blue violet amber reduced-motion reduced-transparency; do
     case "$appearance" in
         light) variation='"dark":false' ;;
@@ -157,7 +157,8 @@ for appearance in light blue violet amber reduced-motion reduced-transparency; d
         reduced-motion) variation='"reduce_motion":true' ;;
         reduced-transparency) variation='"reduce_transparency":true' ;;
     esac
-    run_scene "out/frame-clipboard-$appearance.png" "$ENTRIES" "$appearance" "{\"clipboard_history\":true,$variation}"
+    run_scene "out/frame-clipboard-$appearance.png" "$ENTRIES" "$appearance" \
+        "{\"clipboard_history\":true,\"text_size\":100,$variation}"
 done
 
 for size in 125 150; do
@@ -224,7 +225,7 @@ socket="wayland-clipboard-$$-read"
 state="$TMP/read-state"
 config="$TMP/read-config"
 mkdir -p "$config/aurora"
-printf '{"clipboard_history":true,"reduce_motion":true}' >"$config/aurora/settings.json"
+printf '{"clipboard_history":true,"reduce_motion":true,"text_size":100}' >"$config/aurora/settings.json"
 expected="$TMP/expected.txt"
 printf 'Wayland · 剪贴板 · %024576d\nsecond line' 42 >"$expected"
 history="$state/aurora/clipboard.json"
@@ -291,7 +292,7 @@ config="$TMP/png-config"
 history="$state/aurora/clipboard.json"
 fixture="resources/assets/icons/png/apps/files-24.png"
 mkdir -p "$config/aurora"
-printf '{"reduce_motion":true}' >"$config/aurora/settings.json"
+printf '{"reduce_motion":true,"text_size":100}' >"$config/aurora/settings.json"
 XDG_CONFIG_HOME="$config" "$CARGO_TARGET_DIR/debug/aurora-comp" \
     --backend headless --socket "$socket" --no-xwayland --size 1440x900 \
     --test-click 720,456 --test-click 700,460 --test-click-frame 70 \
