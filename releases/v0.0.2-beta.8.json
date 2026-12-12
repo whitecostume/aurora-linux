@@ -1,0 +1,4 @@
+{
+  "variants": ["generic", "nvidia-580", "nvidia-open"],
+  "notes": "## What's New\n\n- Click a running app in the Dock to return to its most recently used window, including a minimized window or one on another workspace. Hover over the icon to choose a specific window.\n- Close windows individually from the Dock. Apps can keep windows with unsaved changes open so you can return to them and save your work.\n- Aurora Terminal can run commands such as `sudo` and prompt for authentication.\n\n## Known Limitations\n\n- Installation, updates, and rollback still need verification on the corresponding NVIDIA hardware."
+}
