@@ -47,3 +47,20 @@ wait_for_log() {
     done
     return 1
 }
+
+# Capture the current frame after the scene has reached its expected state.
+capture_headless() {
+    python3 - "$XDG_RUNTIME_DIR/aurora-control.sock" "$1" <<'PY'
+import json
+import socket
+import sys
+
+with socket.socket(socket.AF_UNIX) as connection:
+    connection.settimeout(20)
+    connection.connect(sys.argv[1])
+    request = {"kind": "screenshot", "path": sys.argv[2]}
+    connection.sendall(json.dumps(request).encode() + b"\n")
+    reply = json.loads(connection.makefile().readline())
+    assert reply["ok"], reply
+PY
+}

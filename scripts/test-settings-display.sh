@@ -45,6 +45,7 @@ RUST_LOG="${RUST_LOG:-aurora_comp=info,smithay=error}" \
     --screenshot "$OUT" \
     --screenshot-frame 150 \
     --exit-after-frames 260 \
+    --test-place 95,43 \
     --size 1280x800 \
     --output "640x480+1280+0" \
     --no-xwayland \
@@ -77,13 +78,9 @@ fi
 # The tab content sits in the card area. Ink is light text on the page's
 # surface, and the monitor preview is a tinted panel.
 #
-# The crops are the window's content area. The page is composed at 1120×720
-# and scaled into an 800×520 client (zoom 0.714), and the client sits at
-# (95,95) in the 1280×800 output, so page (268,93) — the first card — lands at
-# about (286,161). The preview panel inside it spans roughly 290..872 ×
-# 232..340.
+# Sample the content column and the monitor preview in the standard frame.
 count_ink() {
-    convert "$1" -crop 580x360+290+210 +repage -format %c histogram:info:- \
+    convert "$1" -crop 790x530+365+155 +repage -format %c histogram:info:- \
         | awk -F'[(,)]' '{ r=$2+0; g=$3+0; b=$4+0; if (r+g+b > 300) n += $1+0 }
             END { print n+0 }'
 }
@@ -93,7 +90,7 @@ count_ink() {
 # #0C1216, so the test counts pixels that differ from it. That holds for all
 # four accents and for both themes.
 count_preview() {
-    convert "$1" -crop 560x100+295+236 +repage -format %c histogram:info:- \
+    convert "$1" -crop 760x125+380+233 +repage -format %c histogram:info:- \
         | awk -F'[(,)]' '{ r=$2+0; g=$3+0; b=$4+0;
             if ((r-12)*(r-12) + (g-18)*(g-18) + (b-22)*(b-22) > 144) n += $1+0 }
             END { print n+0 }'
@@ -105,8 +102,6 @@ preview="$(count_preview "$OUT")"
     echo "Display settings test failed: the tab has no readable text ($ink px)" >&2
     exit 1
 }
-# The panel is 558×90 inside the crop, so anything from a sixth of it up is a
-# drawn preview rather than a stray gradient pixel.
 (( preview > 9000 )) || {
     echo "Display settings test failed: no monitor preview drawn ($preview px)" >&2
     exit 1

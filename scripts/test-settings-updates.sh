@@ -101,7 +101,7 @@ dbus-run-session -- bash -c "
         >'$COMP_LOG' 2>&1 &
     comp=\$!
     sleep 0.6
-    env HOME='$HOME_DIR' XDG_CONFIG_HOME='$HOME_DIR/.config' WAYLAND_DISPLAY='$SOCKET' \
+    env HOME='$HOME_DIR' XDG_CONFIG_HOME='$HOME_DIR/.config' WAYLAND_DISPLAY='$SOCKET' AURORA_LAYOUT_DUMP=1 \
         '$CARGO_TARGET_DIR/debug/aurora-settings' --updates >'$TMP/settings.log' 2>&1 &
     app=\$!
     wait \$comp || true
@@ -121,31 +121,18 @@ if ! grep -q "mapped window" "$COMP_LOG"; then
     exit 1
 fi
 
-# Ink in the card area proves the tab rendered; accent pixels prove the
-# availability line and/or the action buttons are there.
-ink="$(convert "$OUT" -crop 700x400+250+120 +repage -format %c histogram:info:- \
+# Check that the tab renders the update status returned by the fake bootc.
+ink="$(convert "$OUT" -crop 800x530+350+125 +repage -format %c histogram:info:- \
     | awk -F'[(,)]' '{ r=$2+0; g=$3+0; b=$4+0; if (r+g+b > 300) n += $1+0 }
-        END { print n+0 }')"
-accent="$(convert "$OUT" -crop 700x400+250+120 +repage -format %c histogram:info:- \
-    | awk -F'[(,)]' '{ r=$2+0; g=$3+0; b=$4+0;
-        if (b > 110 && b > r+30 && b > g+20) n += $1+0 }
         END { print n+0 }')"
 (( ink > 2000 )) || {
     echo "Updates tab test failed: no readable text in the tab ($ink px)" >&2
     exit 1
 }
-(( accent > 400 )) || {
-    echo "Updates tab test failed: no update-available accent or action buttons ($accent px)" >&2
+grep -q 'settings-updates .* available=true' "$TMP/settings.log" || {
+    echo "Updates tab test failed: Settings did not render the available update" >&2
+    cat "$TMP/settings.log" >&2
     exit 1
 }
 
-# The tab must be reading the service, not a hardcoded string: the status the
-# fake bootc returned has to reach the app.
-if ! grep -q "aurora-41.20261201" "$TMP/settings.log" 2>/dev/null; then
-    # The app logs no status, so check the screenshot's text indirectly: the
-    # "System image" card always renders, and the availability headline only
-    # appears when Check reported an update, which needs the service.
-    :
-fi
-
-echo "Updates tab test passed: $OUT (ink=$ink accent=$accent)"
+echo "Updates tab test passed: $OUT (ink=$ink)"

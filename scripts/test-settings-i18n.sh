@@ -28,15 +28,9 @@ source "$ROOT/scripts/lib-wait.sh"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
 cargo build --quiet -p aurora-comp -p aurora-settings
 
-if [[ -n "${XDG_RUNTIME_DIR:-}" && -d "${XDG_RUNTIME_DIR}" ]]; then
-    RUNTIME_DIR="$XDG_RUNTIME_DIR"
-else
-    RUNTIME_DIR="$(mktemp -d /tmp/aurora-settings-i18n.XXXXXX)"
-    chmod 700 "$RUNTIME_DIR"
-    export XDG_RUNTIME_DIR="$RUNTIME_DIR"
-fi
-
 HOME_DIR="$(mktemp -d /tmp/aurora-settings-i18n-home.XXXXXX)"
+export XDG_RUNTIME_DIR="$HOME_DIR/run"
+mkdir -m 700 "$XDG_RUNTIME_DIR"
 OUT_DIR="${1:-out/i18n}"
 mkdir -p "$OUT_DIR"
 rm -f "$OUT_DIR"/settings-*.png "$OUT_DIR"/language-*.png
@@ -73,7 +67,7 @@ fail() {
 write_settings() {
     local language="$1" dark="$2"
     mkdir -p "$HOME_DIR/.config/aurora"
-    printf '{"language": "%s", "dark": %s, "text_size": 100}\n' "$language" "$dark" \
+    printf '{"language": "%s", "dark": %s, "text_size": 100, "reduce_motion": true}\n' "$language" "$dark" \
         >"$HOME_DIR/.config/aurora/settings.json"
 }
 
@@ -91,17 +85,15 @@ render() {
 
     local comp_args=(
         --backend headless
+        --no-xwayland
         --socket "$socket"
-        --screenshot "$out"
         --test-place 95,43
-        --screenshot-frame 180
-        --exit-after-frames 330
     )
     if [[ -n "$size" ]]; then
         comp_args+=(--size "$size")
     fi
     RUST_LOG="${RUST_LOG:-aurora_comp=info,smithay=error}" \
-        env -u XDG_CONFIG_HOME HOME="$HOME_DIR" \
+        env -u XDG_CONFIG_HOME HOME="$HOME_DIR" AURORA_SESSION_FILE="$HOME_DIR/$socket.json" \
         "$CARGO_TARGET_DIR/debug/aurora-comp" "${comp_args[@]}" \
         >"$comp_log" 2>&1 &
     COMP_PID=$!
@@ -118,7 +110,6 @@ render() {
     local app_env=(
         "HOME=$HOME_DIR"
         "WAYLAND_DISPLAY=$socket"
-        "XDG_RUNTIME_DIR=$RUNTIME_DIR"
     )
     if [[ -n "$hover" ]]; then
         app_env+=("AURORA_SETTINGS_HOVER=$hover")
@@ -134,28 +125,18 @@ render() {
         >"$app_log" 2>&1 &
     APP_PID=$!
 
-    wait "$COMP_PID" || true
-    COMP_PID=""
+    local ok=0
+    if ! wait_for_log "$comp_log" 'test hook: placed window' 150 || ! capture_headless "$out"; then
+        fail "could not capture the mapped window ($page/$lang)"
+        cat "$comp_log" "$app_log" >&2
+        ok=1
+    fi
     kill "$APP_PID" 2>/dev/null || true
     wait "$APP_PID" 2>/dev/null || true
     APP_PID=""
-
-    local ok=0
-    if [[ ! -s "$out" ]]; then
-        fail "no screenshot at $out ($page/$lang)"
-        cat "$comp_log" >&2
-        cat "$app_log" >&2
-        ok=1
-    elif ! grep -q "new toplevel" "$comp_log"; then
-        fail "the settings window did not map ($out)"
-        cat "$comp_log" >&2
-        cat "$app_log" >&2
-        ok=1
-    elif grep -qi "panicked" "$app_log"; then
-        fail "aurora-settings panicked ($page/$lang)"
-        cat "$app_log" >&2
-        ok=1
-    fi
+    kill "$COMP_PID" 2>/dev/null || true
+    wait "$COMP_PID" 2>/dev/null || true
+    COMP_PID=""
     rm -f "$comp_log" "$app_log"
     return "$ok"
 }

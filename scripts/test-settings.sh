@@ -5,6 +5,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
+source scripts/lib-wait.sh
 
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
 cargo build --quiet -p aurora-comp -p aurora-settings
@@ -42,19 +43,18 @@ RUST_LOG="${RUST_LOG:-aurora_comp=info,smithay=error}" \
     "$CARGO_TARGET_DIR/debug/aurora-comp" \
     --backend headless \
     --socket "$SOCKET" \
-    --screenshot "$OUT" \
-    --screenshot-frame 120 \
-    --exit-after-frames 240 \
+    --no-xwayland \
     >"$COMP_LOG" 2>&1 &
 COMP_PID=$!
 
-sleep 0.4
+wait_for_socket "$SOCKET"
 WAYLAND_DISPLAY="$SOCKET" "$CARGO_TARGET_DIR/debug/aurora-settings" \
     >"$APP_LOG" 2>&1 &
 APP_PID=$!
 
-wait "$COMP_PID" || true
-COMP_PID=""
+wait_for_log "$COMP_LOG" 'mapped window' 150
+sleep .30
+capture_headless "$OUT"
 kill "$APP_PID" 2>/dev/null || true
 wait "$APP_PID" 2>/dev/null || true
 APP_PID=""
