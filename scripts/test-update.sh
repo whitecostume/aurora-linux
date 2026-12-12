@@ -2,7 +2,7 @@
 # Unified update interface: the service exposes org.aurora.Update1, read-only
 # queries work, every mutating call is authorization-gated, nothing is staged or
 # rebooted when authorization fails, and an unsigned image cannot start an
-# upgrade.
+# upgrade. A private systemd fixture provides transfer counts during download.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -198,8 +198,41 @@ SCRIPT
 FAKE_STATE="$TMP/state" UPDATED="$UPDATED" UPDATE="$UPDATE" \
     dbus-run-session -- bash "$TMP/authorized.sh"
 
-# Phase 3: a single in-flight operation and cancellation.
+# Phase 3: a single in-flight operation, transfer speed and cancellation.
 mkdir -p "$TMP/cancel-state"
+cat >"$TMP/mock-systemd.py" <<'PY'
+from pathlib import Path
+import sys
+
+from gi.repository import Gio, GLib
+
+state = Path(sys.argv[1])
+interface = Gio.DBusNodeInfo.new_for_xml("""
+<node>
+  <interface name="org.freedesktop.systemd1.Service">
+    <property name="IPIngressBytes" type="t" access="read"/>
+  </interface>
+</node>
+""").interfaces[0]
+
+
+def read_count(_connection, _sender, _path, _interface, _property):
+    count = (state / "ingress-count").read_text()
+    return GLib.Variant("t", int(count))
+
+
+def ready(_connection, _name):
+    (state / "meter-ready").touch()
+
+
+bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+bus.register_object("/org/freedesktop/systemd1/unit/aurora_2dupdated_2eservice",
+                    interface, None, read_count, None)
+Gio.bus_own_name_on_connection(bus, "org.freedesktop.systemd1",
+                               Gio.BusNameOwnerFlags.NONE, ready, None)
+GLib.MainLoop().run()
+PY
+
 cat >"$TMP/cancel.sh" <<'SCRIPT'
 set -euo pipefail
 export AURORA_UPDATE_ALLOW_DEV=1
@@ -207,7 +240,52 @@ export AURORA_UPDATE_STATE="$FAKE_STATE/cancel-status.json"
 mkfifo "$FAKE_STATE/download-gate"
 "$UPDATED" >"$FAKE_STATE/cancel-service.log" 2>&1 &
 pid=$!
-trap 'kill "$pid" 2>/dev/null || true' EXIT
+meter_pid=
+cleanup() {
+    timeout 2 "$UPDATE" cancel >/dev/null 2>&1 || true
+    kill "$pid" ${meter_pid:+"$meter_pid"} 2>/dev/null || true
+    wait "$pid" ${meter_pid:+"$meter_pid"} 2>/dev/null || true
+}
+trap cleanup EXIT
+
+set_count() {
+    printf '%s' "$1" >"$FAKE_STATE/ingress-next"
+    mv "$FAKE_STATE/ingress-next" "$FAKE_STATE/ingress-count"
+}
+
+wait_for_speed() {
+    local predicate="$1" snapshot
+    for _ in {1..50}; do
+        snapshot=$("$UPDATE" status --json)
+        if jq -e ".phase == \"downloading\" and ($predicate)" <<<"$snapshot" >/dev/null; then
+            return 0
+        fi
+        sleep 0.1
+    done
+    echo "download speed test timed out waiting for $predicate" >&2
+    printf '%s\n' "$snapshot" >&2
+    cat "$FAKE_STATE/cancel-service.log" "$FAKE_STATE/systemd.log" >&2
+    return 1
+}
+
+positive_speed='(.download_bytes_per_second | type) == "number" and .download_bytes_per_second > 0'
+zero_speed='.download_bytes_per_second == 0'
+
+if command -v jq >/dev/null && /usr/bin/python3 -c 'from gi.repository import Gio, GLib' 2>/dev/null; then
+    set_count 10000
+    /usr/bin/python3 "$MOCK_SYSTEMD" "$FAKE_STATE" >"$FAKE_STATE/systemd.log" 2>&1 &
+    meter_pid=$!
+    for _ in {1..100}; do
+        [[ -e "$FAKE_STATE/meter-ready" ]] && break
+        sleep 0.02
+    done
+    if [[ ! -e "$FAKE_STATE/meter-ready" ]]; then
+        cat "$FAKE_STATE/systemd.log" >&2
+        exit 1
+    fi
+else
+    echo "Skipping transfer speed fixture: jq or Python GIO is unavailable" >&2
+fi
 for _ in $(seq 1 100); do "$UPDATE" status >/dev/null 2>&1 && break; sleep 0.02; done
 
 "$UPDATE" download --timeout 20 --json >"$FAKE_STATE/download.out" 2>&1 &
@@ -234,6 +312,15 @@ if ! grep -qi "another update operation" "$FAKE_STATE/second.out"; then
     exit 1
 fi
 diff -u <(printf 'bootc upgrade\n') "$FAKE_STATE/update-calls"
+if [[ -n "$meter_pid" ]]; then
+    # An unchanged count yields a zero rate, which also proves the baseline
+    # is available before advancing the counter.
+    wait_for_speed "$zero_speed"
+    set_count 3146728
+    wait_for_speed "$positive_speed"
+    jq -e '.download_bytes_per_second == null' "$AURORA_UPDATE_STATE" >/dev/null
+    wait_for_speed "$zero_speed"
+fi
 "$UPDATE" cancel >/dev/null
 if ! wait "$download_pid"; then
     cat "$FAKE_STATE/download.out" >&2
@@ -242,14 +329,31 @@ fi
 grep -q '"phase":"idle"' "$FAKE_STATE/download.out"
 grep -q '"message":"Update cancelled"' "$FAKE_STATE/download.out"
 [[ ! -f "$FAKE_STATE/staged" ]]
+if [[ -n "$meter_pid" ]]; then
+    jq -e '.download_bytes_per_second == null' "$FAKE_STATE/download.out" >/dev/null
+fi
 
-rm "$FAKE_STATE/download-gate"
-retried=$("$UPDATE" download --timeout 20 --json)
+if [[ -n "$meter_pid" ]]; then
+    "$UPDATE" download --timeout 20 --json >"$FAKE_STATE/retry.out" 2>&1 &
+    retry_pid=$!
+    wait_for_speed "$zero_speed"
+    set_count 6292456
+    wait_for_speed "$positive_speed"
+    timeout 5 bash -c 'printf "done\n" >"$1"' _ "$FAKE_STATE/download-gate"
+    wait "$retry_pid"
+    retried=$(cat "$FAKE_STATE/retry.out")
+    jq -e '.download_bytes_per_second == null' <<<"$retried" >/dev/null
+    jq -e '.download_bytes_per_second == null' "$AURORA_UPDATE_STATE" >/dev/null
+    echo "Download speed tracked transfer, stalled and cleared on cancel and success"
+else
+    rm "$FAKE_STATE/download-gate"
+    retried=$("$UPDATE" download --timeout 20 --json)
+fi
 grep -q '"phase":"staged"' <<<"$retried"
 grep -q '"staged":"v2"' <<<"$retried"
 diff -u <(printf 'bootc upgrade\nbootc upgrade\n') "$FAKE_STATE/update-calls"
 SCRIPT
-FAKE_STATE="$TMP/cancel-state" UPDATED="$UPDATED" UPDATE="$UPDATE" \
+FAKE_STATE="$TMP/cancel-state" UPDATED="$UPDATED" UPDATE="$UPDATE" MOCK_SYSTEMD="$TMP/mock-systemd.py" \
     dbus-run-session -- bash "$TMP/cancel.sh"
 
 # Phase 4: signature gating. Without the debug bypass, an unsigned image must

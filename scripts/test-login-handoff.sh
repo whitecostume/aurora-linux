@@ -59,6 +59,7 @@ cleanup() {
     fi
 }
 trap cleanup EXIT
+trap 'echo "Login handoff test failed at line $LINENO." >&2' ERR
 
 unset AURORA_TEST_GREETER AURORA_LOCK_DEV_PASSWORD WAYLAND_SOCKET AURORA_MULTI_USER
 export XDG_RUNTIME_DIR="$tmp/runtime" XDG_CONFIG_HOME="$tmp/config"
@@ -77,6 +78,7 @@ dbus-daemon --session --nofork --print-address=1 >"$tmp/bus.address" &
 bus_pid=$!
 wait_for_log "$tmp/bus.address" '^unix:'
 DBUS_SYSTEM_BUS_ADDRESS="$(<"$tmp/bus.address")"
+export DBUS_SESSION_BUS_ADDRESS="$DBUS_SYSTEM_BUS_ADDRESS"
 
 scene() {
     local mode="$1" expected="$2"
@@ -86,7 +88,7 @@ scene() {
     export WAYLAND_DISPLAY="wayland-handoff-$mode" AURORA_SESSION_FILE="$dir/session.json"
     export GREETD_SOCK="$dir/greetd.sock"
     local -a lock=(--greeter)
-    if [[ "$mode" == switch ]]; then
+    if [[ "$mode" == switch-* ]]; then
         export AURORA_MULTI_USER=1
         lock=()
     fi
@@ -103,7 +105,11 @@ scene() {
     local lock_pid=$!
     pids+=("$lock_pid")
     wait_for_log "$dir/comp.log" 'session lock confirmed'
-    wait_for_log "$dir/services.log" "$expected" 120
+    if [[ "$mode" == inactive ]]; then
+        wait_for_log "$dir/client.log" "$expected" 120
+    else
+        wait_for_log "$dir/services.log" "$expected" 120
+    fi
     if [[ "$mode" == accept ]]; then
         for _ in {1..30}; do
             if ! kill -0 "$lock_pid" 2>/dev/null; then break; fi
@@ -124,13 +130,13 @@ scene() {
             ! grep -q '^greetd start_session' "$dir/services.log" || return 1
             wait_for_log "$dir/client.log" 'greeter rejected 0'
             ;;
-        switch)
+        switch-*)
             # Verify that the desktop reports itself locked before logind
             # receives the request to switch to the greeter.
-            [[ "$(grep -E '^logind (locked|vt)' "$dir/services.log")" == $'logind locked true\nlogind vt 2' ]]
+            [[ "$(grep '^logind ' "$dir/services.log")" == $'logind locked true\nlogind idle false\nlogind idle true\nlogind vt 2' ]]
             ! grep -q '^greetd connected' "$dir/services.log" || return 1
             ;;
-        back|resume)
+        back|resume|inactive)
             ! grep -q '^greetd connected' "$dir/services.log" || return 1
             ;;
     esac
@@ -139,10 +145,12 @@ scene() {
 
 scene reject '^greetd cancel_session$' --test-lock-password demo
 scene accept '^greetd start_session$' --test-lock-password demo
+scene inactive 'greeter rejected 0' --test-lock-password demo
 scene back '^logind vt 1$' --test-click-frame 120 --test-click 80,565
 # When resuming, Bob is selected initially because Alice already has a
 # locked session. Move to Alice in the chooser and activate her account.
 scene resume '^logind vt 1$' --test-click-frame 120 --test-click 709,562
-scene switch '^logind vt 2$' --test-click-frame 120 --test-click 720,565
+scene switch-existing '^logind vt 2$' --test-click-frame 120 --test-click 720,565
+scene switch-new '^logind vt 2$' --test-click-frame 120 --test-click 720,565
 
 echo "Login handoff passed: fixed authenticated command, rejection, lock before switch, return and resume."

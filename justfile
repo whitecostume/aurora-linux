@@ -583,6 +583,10 @@ lock:
 greeter:
     bash ./scripts/test-greeter.sh
 
+# A private mount namespace, test bus and mock greetd. No host logins.
+login-handoff:
+    bash ./scripts/test-login-handoff.sh
+
 lock-accessibility:
     bash ./scripts/test-lock-accessibility.sh
 

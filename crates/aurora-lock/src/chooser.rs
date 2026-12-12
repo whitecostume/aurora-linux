@@ -11,6 +11,7 @@ const PAGE: usize = 5;
 pub struct Chooser {
     pub greeter: bool,
     pub switch: bool,
+    pub interacted: bool,
     pub back: bool,
     locked: Vec<u32>,
     pub accounts: Vec<LocalLoginAccount>,
@@ -44,6 +45,7 @@ impl Chooser {
         let chooser = Self {
             greeter,
             switch,
+            interacted: false,
             back,
             locked,
             accounts,
@@ -62,6 +64,7 @@ impl Chooser {
             chooser.greeter = mode != "lock";
             chooser.switch = mode == "lock";
             chooser.back = mode == "switch";
+            chooser.selected = usize::from(chooser.back);
             let count = match mode.as_str() {
                 "empty" => 0,
                 "overflow" => 7,
@@ -330,6 +333,7 @@ impl Lock {
             return;
         }
         self.password.zeroize();
+        self.chooser.interacted = false;
         self.error.clear();
         self.shake_at = None;
         self.chooser.status = i18n::t(if matches!(action, Action::Login(..)) {

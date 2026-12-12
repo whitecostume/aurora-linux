@@ -29,15 +29,16 @@ def log(message):
 
 
 class Session(dbus.service.Object):
-    def __init__(self, bus_name, path, *, vt, role, locked):
+    def __init__(self, bus_name, path, *, vt, role, locked, active=False):
         super().__init__(bus_name, path)
         service = "greetd" if role == "user" else "greetd-greeter"
         self.values = {
             "VTNr": dbus.UInt32(vt),
-            "Active": dbus.Boolean(path == SELF_PATH),
+            "Active": dbus.Boolean(active),
             "Class": dbus.String(role),
             "Service": dbus.String(service),
             "LockedHint": dbus.Boolean(locked),
+            "IdleSinceHintMonotonic": dbus.UInt64(3000 if vt == 1 else 1000),
             "Seat": dbus.Struct(("seat0", dbus.ObjectPath(SEAT_PATH))),
         }
 
@@ -55,6 +56,10 @@ class Session(dbus.service.Object):
     def SetLockedHint(self, locked):
         self.values["LockedHint"] = dbus.Boolean(locked)
         log(f"logind locked {str(bool(locked)).lower()}")
+
+    @dbus.service.method(SESSION, in_signature="b")
+    def SetIdleHint(self, idle):
+        log(f"logind idle {str(bool(idle)).lower()}")
 
 
 class Manager(dbus.service.Object):
@@ -123,19 +128,27 @@ def main():
     mode, greetd_socket = sys.argv[1:]
     DBusGMainLoop(set_as_default=True)
     bus_name = dbus.service.BusName(LOGIN, bus=dbus.SystemBus())
-    desktop = mode == "switch"
-    greeter_vt = 2 if mode in ("switch", "back", "resume") else 1
+    desktop = mode.startswith("switch-")
+    greeter_vt = 2 if desktop or mode in ("back", "resume") else 1
     greeter = ("greeter", 998, "greetd", "seat0", GREETER_PATH)
     alice = ("alice", 1000, "alice", "seat0", ALICE_PATH)
-    rows = [greeter, alice] if mode in ("switch", "back", "resume") else [greeter]
+    rows = [] if mode == "switch-new" else [greeter]
+    if desktop or mode in ("back", "resume"):
+        rows.append(alice)
     objects = [
         Manager(bus_name, rows),
         Seat(bus_name, SEAT_PATH),
         Session(bus_name, SELF_PATH, vt=1 if desktop else greeter_vt,
-                role="user" if desktop else "greeter", locked=False),
+                role="user" if desktop else "greeter", locked=False,
+                active=mode != "inactive"),
         Session(bus_name, GREETER_PATH, vt=greeter_vt, role="greeter", locked=False),
         Session(bus_name, ALICE_PATH, vt=1, role="user", locked=not desktop),
     ]
+    if mode == "back":
+        # The lower-numbered VT was the last one to hand over to the chooser.
+        bob_path = OBJECT + "/session/bob"
+        rows.append(("bob", 1001, "bob", "seat0", bob_path))
+        objects.append(Session(bus_name, bob_path, vt=3, role="user", locked=True))
     with socket.socket(socket.AF_UNIX) as listener:
         listener.bind(greetd_socket)
         listener.listen()

@@ -133,6 +133,19 @@ impl SystemPage {
         );
         if update.phase == "downloading" {
             available.progress = Some((update.progress.clamp(0.0, 1.0) * 100.0).round() as u8);
+            if update.download_bytes_per_second.is_some()
+                && update.error.is_empty()
+                && std::env::var_os("AURORA_LAYOUT_DUMP").is_some()
+            {
+                let row = &available.rows[0].row;
+                eprintln!(
+                    "settings-download row={} detail_height={} meter_height={} rate={}",
+                    row.height,
+                    row.detail_h,
+                    paint.px(4),
+                    row.detail,
+                );
+            }
         }
         if let Some(staged) = &update.staged {
             available.row(paint, tr::one(tr::Key::StagedImage, staged), "", None, None);

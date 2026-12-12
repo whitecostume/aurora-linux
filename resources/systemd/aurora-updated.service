@@ -13,6 +13,9 @@ RestartSec=2
 # file. It runs as root because bootc itself requires it.
 User=root
 NoNewPrivileges=yes
+# Image pulls and their helpers run in this unit's cgroup. Use its ingress
+# counter to measure transfer speed independently of bootc's progress output.
+IPAccounting=yes
 # Flatpak runs as the session user in this mount namespace and writes to
 # their home. On bootc /home resolves to /var/home. ProtectHome would
 # make that mount read-only even with a same-path ReadWritePaths entry.

@@ -32,6 +32,9 @@ use zbus::{
     zvariant::{Structure, Value},
 };
 
+mod download_rate;
+use download_rate::DownloadRate;
+
 pub const SERVICE_NAME: &str = "org.aurora.Update1";
 pub const OBJECT_PATH: &str = "/org/aurora/Update1";
 pub const INTERFACE: &str = "org.aurora.Update1";
@@ -74,6 +77,8 @@ pub struct UpdateStatus {
     /// Detail for the Flatpak half: how many updates, or why the query failed.
     pub flatpak_message: String,
     pub progress: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub download_bytes_per_second: Option<u64>,
     pub message: String,
     pub last_checked: Option<u64>,
 }
@@ -89,6 +94,7 @@ impl Default for UpdateStatus {
             flatpak_check_failed: false,
             flatpak_message: String::new(),
             progress: 0.0,
+            download_bytes_per_second: None,
             message: "Idle".to_string(),
             last_checked: None,
         }
@@ -209,10 +215,12 @@ struct Inner {
 struct UpdateChild {
     process: Child,
     own_group: bool,
+    download_rate: Option<DownloadRate>,
 }
 
 impl UpdateChild {
     fn kill(&mut self) {
+        self.download_rate = None;
         if self.own_group {
             // bootc can run skopeo or a Podman API server. Stop those
             // descendants as well while the leader's PID is still reserved.
@@ -297,7 +305,7 @@ impl UpdateService {
     }
 
     pub fn status(&self) -> UpdateStatus {
-        self.inner.status.lock().unwrap().clone()
+        self.inner.status_snapshot()
     }
 
     pub fn status_json(&self) -> String {
@@ -565,6 +573,7 @@ impl Inner {
         *self.child.lock().unwrap() = Some(UpdateChild {
             process: child,
             own_group: false,
+            download_rate: None,
         });
         std::thread::scope(|threads| {
             threads.spawn(move || {
@@ -647,6 +656,7 @@ impl Inner {
         *self.child.lock().unwrap() = Some(UpdateChild {
             process: child,
             own_group: false,
+            download_rate: None,
         });
         self.wait_flatpak()
     }
@@ -693,11 +703,25 @@ impl Inner {
     }
 
     fn status_json(&self) -> String {
-        self.status.lock().unwrap().json()
+        self.status_snapshot().json()
+    }
+
+    fn status_snapshot(&self) -> UpdateStatus {
+        let mut status = self.status.lock().unwrap().clone();
+        if status.phase == Phase::Downloading {
+            status.download_bytes_per_second = self
+                .child
+                .lock()
+                .unwrap()
+                .as_ref()
+                .and_then(|child| child.download_rate.as_ref())
+                .and_then(DownloadRate::bytes_per_second);
+        }
+        status
     }
 
     fn status_json_for(&self, uid: u32) -> String {
-        let mut status = self.status.lock().unwrap().clone();
+        let mut status = self.status_snapshot();
         self.flatpak_checks
             .lock()
             .unwrap()
@@ -950,6 +974,7 @@ impl Inner {
                     &update.reference,
                 ],
                 "checking bootc image storage",
+                false,
                 |line| present |= line == update.reference,
             )?;
             if !present {
@@ -960,6 +985,7 @@ impl Inner {
                 self.run_download_command(
                     &["image", "cmd", "pull", &update.reference],
                     "pulling image into bootc storage",
+                    true,
                     |_| {},
                 )?;
             }
@@ -970,7 +996,7 @@ impl Inner {
             &["upgrade"]
         };
         let mut progress = 0.02f64;
-        self.run_download_command(args, "running bootc upgrade", |line| {
+        self.run_download_command(args, "running bootc upgrade", true, |line| {
             let next = parse_progress(line).unwrap_or_else(|| (progress + 0.03).min(0.95));
             progress = progress.max(next.min(0.99));
             self.report_download_progress(progress, line);
@@ -990,6 +1016,7 @@ impl Inner {
         &self,
         args: &[&str],
         operation: &str,
+        measure_rate: bool,
         mut on_stdout: impl FnMut(&str),
     ) -> Result<()> {
         let (stdout, stderr) = {
@@ -1012,6 +1039,11 @@ impl Inner {
             *slot = Some(UpdateChild {
                 process: child,
                 own_group: true,
+                download_rate: if measure_rate {
+                    self.connection.lock().unwrap().clone().map(DownloadRate::start)
+                } else {
+                    None
+                },
             });
             (stdout, stderr)
         };
@@ -1624,6 +1656,7 @@ fn load_status(path: &Path) -> Option<UpdateStatus> {
     status.flatpak_updates = 0;
     status.flatpak_check_failed = false;
     status.flatpak_message.clear();
+    status.download_bytes_per_second = None;
     Some(status)
 }
 
@@ -1905,6 +1938,7 @@ mod tests {
             flatpak_check_failed: true,
             flatpak_message: "2 application updates".to_string(),
             progress: 1.0,
+            download_bytes_per_second: None,
             message: "Update staged".to_string(),
             last_checked: Some(42),
         };

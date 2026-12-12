@@ -792,9 +792,27 @@ struct UpdateInfo {
     flatpak_updates: u32,
     flatpak_check_failed: bool,
     progress: f64,
+    download_bytes_per_second: Option<u64>,
     message: String,
     /// Why the last query or request failed, if it did.
     error: String,
+}
+
+fn download_rate(bytes: u64) -> String {
+    // Round before promoting units so 999.99 KB/s displays as 1.0 MB/s.
+    if bytes < 1_000 {
+        return format!("{bytes} B/s");
+    }
+    let mut rate = bytes as f64 / 1_000.0;
+    let mut unit = "KB/s";
+    for next in ["MB/s", "GB/s", "TB/s"] {
+        if rate < 999.95 {
+            break;
+        }
+        rate /= 1_000.0;
+        unit = next;
+    }
+    format!("{rate:.1} {unit}")
 }
 
 impl UpdateInfo {
@@ -807,6 +825,7 @@ impl UpdateInfo {
             flatpak_updates: 0,
             flatpak_check_failed: false,
             progress: 0.0,
+            download_bytes_per_second: None,
             message: tr::t(tr::Key::UpdateServiceUnreachable).to_string(),
             error: String::new(),
         }
@@ -845,7 +864,11 @@ impl UpdateInfo {
                     tr::Key::DownloadingProgress,
                     format!("{:.0}", self.progress * 100.0),
                 ),
-                self.message.clone(),
+                // settings.html .update-row .txt span is the live detail
+                // line. Keep the status message until a rate is available.
+                self.download_bytes_per_second
+                    .map(download_rate)
+                    .unwrap_or_else(|| self.message.clone()),
             ),
             "applying" => (
                 tr::t(tr::Key::ApplyingApps).to_string(),
@@ -1016,6 +1039,9 @@ impl UpdateInfo {
                 .get("progress")
                 .and_then(|value| value.as_f64())
                 .unwrap_or(0.0),
+            download_bytes_per_second: value
+                .get("download_bytes_per_second")
+                .and_then(serde_json::Value::as_u64),
             message: value
                 .get("message")
                 .and_then(|value| value.as_str())
@@ -7254,6 +7280,33 @@ mod tests {
         let session_test = UpdateRequest::Download.command(true, true);
         assert_eq!(session_test.get_program(), "dbus-send");
         assert_eq!(session_test.get_args().next().unwrap(), "--session");
+    }
+
+    #[test]
+    fn update_speed_uses_the_download_detail_without_changing_the_progress_label() {
+        let _language = LANGUAGE_LOCK.lock().unwrap();
+        let mut update = UpdateInfo::empty();
+        update.phase = "downloading".into();
+        update.progress = 0.62;
+        update.message = "Starting download".into();
+        let (label, detail) = update.headline();
+        assert_eq!(detail, update.message);
+        for (bytes, expected) in [
+            (0, "0 B/s"),
+            (963, "963 B/s"),
+            (1_000, "1.0 KB/s"),
+            (128_500, "128.5 KB/s"),
+            (999_999, "1.0 MB/s"),
+            (12_500_000, "12.5 MB/s"),
+            (1_500_000_000, "1.5 GB/s"),
+        ] {
+            update.download_bytes_per_second = Some(bytes);
+            assert_eq!(update.headline(), (label.clone(), expected.into()));
+        }
+        for phase in ["idle", "staged", "checking", "failed", "applying"] {
+            update.phase = phase.into();
+            assert!(!update.headline().1.contains("GB/s"));
+        }
     }
 
     #[test]

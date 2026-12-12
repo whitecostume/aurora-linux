@@ -344,6 +344,11 @@ device_reference() {
     backtab "$tabs"
     expect_layout 0 "width=1118 height=684 nav=224 scale=1.25 .*$pattern"
     capture "$page-dark-125"
+    device_variants "$page"
+}
+
+device_variants() {
+    local page="$1" before variant extra
     for variant in light-125 dark-150 light-150 blue-150 violet-150 amber-150 reduced-motion-150 reduced-transparency-150; do
         before=$(wc -l <"$app_log")
         case "$variant" in
@@ -859,7 +864,7 @@ case "$method" in
     org.aurora.Update1.Check)
         printf '{"phase":"idle","update_available":true,"current":"ghcr.io/whitecostume/aurora:latest"}\n' >"$AURORA_TEST_UPDATES" ;;
     org.aurora.Update1.Download)
-        printf '{"phase":"downloading","progress":0.62,"current":"ghcr.io/whitecostume/aurora:latest"}\n' >"$AURORA_TEST_UPDATES" ;;
+        printf '{"phase":"downloading","progress":0.62,"download_bytes_per_second":12500000,"current":"ghcr.io/whitecostume/aurora:latest"}\n' >"$AURORA_TEST_UPDATES" ;;
     org.aurora.Update1.Apply)
         [ "$reboot" = boolean:true ]
         printf '{"phase":"rebooting","current":"ghcr.io/whitecostume/aurora:latest"}\n' >"$AURORA_TEST_UPDATES" ;;
@@ -870,8 +875,23 @@ chmod +x "$tmp/commands/dbus-send"
 export PATH="$tmp/commands:$PATH"
 printf '{"phase":"idle","update_available":true,"current":"ghcr.io/whitecostume/aurora:latest","message":"Signed image available"}\n' >"$AURORA_TEST_UPDATES"
 device_reference updates 3 'body_stops=3 stop_height=34 .*visible=true focus=update-check$'
+# At the reference window size, activate Download and change only the
+# service's rate. The same row and meter must survive each 500 ms poll.
+key 15
+before=$(wc -l <"$app_log")
+key 28
+expect_layout "$before" 'settings-download row=66 detail_height=18 meter_height=6 rate=12.5 MB/s$'
+expect_layout "$before" 'page=Updates width=1118 height=684 nav=224 scale=1.5 .*body_stops=2 .*visible=true focus=update-check$'
+device_variants updates-speed
+for sample in '512000 512.0 KB/s' '0 0 B/s'; do
+    before=$(wc -l <"$app_log")
+    jq ".download_bytes_per_second = ${sample%% *}" "$AURORA_TEST_UPDATES" >"$tmp/next.json"
+    mv "$tmp/next.json" "$AURORA_TEST_UPDATES"
+    expect_layout "$before" "settings-download row=66 detail_height=18 meter_height=6 rate=${sample#* }$"
+done
 stop_scene
 
+printf '{"phase":"idle","update_available":true,"current":"ghcr.io/whitecostume/aurora:latest"}\n' >"$AURORA_TEST_UPDATES"
 configure '{"text_size":125,"dark":false,"high_contrast":true}'
 scene updates 800x600 updates-compact
 backtab 1
@@ -882,12 +902,19 @@ configure '{"text_size":150,"dark":false,"high_contrast":true}'
 expect_layout "$before" 'scale=1.5 scroll=[1-9][0-9]* .*stop_height=39 .*visible=true focus=update-rollback$'
 capture updates-compact-150
 backtab 2
+expect_layout "$before" 'focus=update-check$'
+before=$(wc -l <"$app_log")
 key 28
+expect_layout "$before" 'settings-updates phase=checking'
+expect_layout "$before" 'settings-updates phase=idle .*available=true'
 jq -e '.phase == "idle" and .update_available' "$AURORA_TEST_UPDATES" >/dev/null
+before=$(wc -l <"$app_log")
 key 15
+expect_layout "$before" 'focus=update-download$'
 before=$(wc -l <"$app_log")
 key 28
 expect_layout "$before" 'settings-updates phase=downloading progress=0.62'
+expect_layout "$before" 'settings-download row=66 detail_height=18 meter_height=6 rate=12.5 MB/s$'
 expect_layout "$before" 'body_stops=2 .*visible=true focus=update-check$'
 capture updates-downloading-150
 before=$(wc -l <"$app_log")

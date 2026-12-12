@@ -441,6 +441,7 @@ struct Lock {
 impl Lock {
     fn password_caret(&self) -> Option<bool> {
         (!self.chooser.empty()
+            && (self.chooser.interacted || !(self.chooser.greeter || self.chooser.switch))
             && self.chooser.pending.is_none()
             && self.focus == Focus::Password
             && !self.power.confirming()
@@ -1119,6 +1120,7 @@ fn draw_surface(
             },
         );
         if caret.is_some()
+            && error.is_empty()
             && (scale > 1.0 || settings.high_contrast || chooser.greeter || chooser.switch)
         {
             paint_focus(&mut canvas, field, layout::FIELD_RADIUS, ring);
@@ -1640,6 +1642,7 @@ impl KeyboardHandler for Lock {
             return;
         }
         self.caret_epoch = Instant::now();
+        self.chooser.interacted = true;
         let key = event.keysym;
         if self.chooser.empty() {
             if self.chooser.back
@@ -1873,6 +1876,9 @@ impl PointerHandler for Lock {
             return;
         }
         for event in events {
+            if self.chooser.pending.is_some() || self.unlocking_at.is_some() {
+                break;
+            }
             if let Some(output) = self
                 .surfaces
                 .iter_mut()
@@ -1904,6 +1910,7 @@ impl PointerHandler for Lock {
                 );
                 let (x, y) = event.position;
                 self.caret_epoch = Instant::now();
+                self.chooser.interacted = true;
                 if self.power.confirming() {
                     self.power.click_confirmation(width as i32, scale, x, y);
                     let _ = self.redraw_all();

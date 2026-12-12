@@ -42,6 +42,7 @@ struct Session {
     vt: u32,
     class: String,
     locked: bool,
+    idle_since: u64,
     service: String,
 }
 
@@ -58,7 +59,7 @@ fn target(sessions: &[Session], action: &Action) -> Result<Option<u32>> {
         Action::Back => sessions
             .iter()
             .filter(desktop)
-            .max_by_key(|s| s.vt)
+            .max_by_key(|s| s.idle_since)
             .map(|s| Some(s.vt))
             .context("no locked session"),
         Action::Resume(uid) => sessions
@@ -104,6 +105,7 @@ fn sessions(bus: &Connection) -> Result<Vec<Session>> {
                 vt,
                 class: s.get_property("Class")?,
                 locked: s.get_property("LockedHint")?,
+                idle_since: s.get_property("IdleSinceHintMonotonic")?,
                 service: s.get_property("Service")?,
             });
         }
@@ -124,7 +126,9 @@ pub fn locked_users() -> Vec<u32> {
 
 pub fn clear_hint() -> Result<()> {
     let bus = Connection::system()?;
-    Proxy::new(&bus, LOGIN, SELF, SESSION)?.call::<_, _, ()>("SetLockedHint", &(false,))?;
+    let here = Proxy::new(&bus, LOGIN, SELF, SESSION)?;
+    here.call::<_, _, ()>("SetLockedHint", &(false,))?;
+    here.call::<_, _, ()>("SetIdleHint", &(false,))?;
     Ok(())
 }
 
@@ -147,7 +151,19 @@ pub fn run(action: Action) -> Result<Outcome> {
     let list = sessions(&bus)?;
     if let Some(vt) = target(&list, &action)? {
         let seat = Proxy::new(&bus, LOGIN, path, "org.freedesktop.login1.Seat")?;
-        seat.call::<_, _, ()>("SwitchTo", &(vt,))?;
+        if switch {
+            // A person can switch again without unlocking. Record a fresh
+            // idle transition so Back follows the last departure even when
+            // a lower-numbered VT was used more recently.
+            here.call::<_, _, ()>("SetIdleHint", &(false,))?;
+            here.call::<_, _, ()>("SetIdleHint", &(true,))?;
+        }
+        if let Err(err) = seat.call::<_, _, ()>("SwitchTo", &(vt,)) {
+            if switch {
+                let _ = here.call::<_, _, ()>("SetIdleHint", &(false,));
+            }
+            return Err(err.into());
+        }
         return Ok(Outcome::Switched);
     }
     let Action::Login(uid, username, password) = action else {
@@ -234,6 +250,7 @@ mod tests {
             class: "user".into(),
             service: "greetd".into(),
             locked: true,
+            idle_since: u64::from(vt),
         }
     }
     fn login(uid: u32) -> Action {
@@ -245,6 +262,8 @@ mod tests {
         let mut list = vec![desktop(1000, 1), desktop(1001, 2)];
         assert_eq!(target(&list, &Action::Switch).unwrap(), Some(3));
         assert_eq!(target(&list, &Action::Back).unwrap(), Some(2));
+        list[0].idle_since = 42;
+        assert_eq!(target(&list, &Action::Back).unwrap(), Some(1));
         assert_eq!(target(&list, &login(1000)).unwrap(), Some(1));
         assert_eq!(target(&list, &login(1002)).unwrap(), None);
         list[0].locked = false;
