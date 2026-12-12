@@ -2584,9 +2584,10 @@ impl Shell {
                     output_workspaces,
                     maximized_outputs,
                 }) => {
+                    let windows_changed = windows != self.windows;
                     let changed = maximized_outputs != self.maximized_outputs
                         || output_workspaces != self.output_workspaces
-                        || windows != self.windows
+                        || windows_changed
                         || active != self.active
                         || workspace != self.workspace
                         || workspace_count != self.workspace_count;
@@ -2600,6 +2601,9 @@ impl Shell {
                             minimized,
                             output_workspaces
                         );
+                        if windows_changed {
+                            self.invalidate_dock_window_rows();
+                        }
                         self.windows = windows;
                         self.active = active;
                         self.workspace = workspace;
@@ -3853,6 +3857,7 @@ impl Shell {
         let apps = aurora_apps::Registry::load();
         if apps.entries() != self.apps.entries() {
             self.apps = apps;
+            self.invalidate_dock_window_rows();
             self.icon_cache.clear();
             self.dirty = true;
         }

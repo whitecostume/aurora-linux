@@ -248,9 +248,8 @@ grep -q 'chrome input disabled' "$tmp/shell.log"
 grep -q 'chrome input enabled' "$tmp/shell.log"
 
 files_snapshot() {
-    python3 - "$XDG_RUNTIME_DIR/aurora-control.sock" "$@" <<'PY'
+    python3 - "$XDG_RUNTIME_DIR/aurora-control.sock" <<'PY'
 import json
-import os
 import socket
 import sys
 
@@ -263,14 +262,8 @@ with socket.socket(socket.AF_UNIX) as control:
     snapshot = json.loads(reply['data'])
     windows = sorted((w for w in snapshot['windows'] if w['app_id'] == 'org.aurora.Files'),
                      key=lambda w: w['id'])
-    if len(sys.argv) == 3 and sys.argv[2] == 'geometry':
-        with open(os.environ['AURORA_SESSION_FILE']) as session_file:
-            saved = json.load(session_file)
-        window = next(w for w in saved['windows'] if w['app_id'] == 'org.aurora.Files')
-        print(*(window[k] for k in ('x', 'y', 'width', 'height')))
-    else:
-        print(' '.join(f"{w['id']}:{int(w['active'])}:{int(w['minimized'])}:{w['workspace']}"
-                       for w in windows))
+    print(' '.join(f"{w['id']}:{int(w['active'])}:{int(w['minimized'])}:{w['workspace']}"
+                   for w in windows))
 PY
 }
 expect_files() {
@@ -284,23 +277,41 @@ expect_files() {
     return 1
 }
 
-# Place the other Files instance and a focus fixture on workspace 2. This
-# distinguishes the active-workspace preference from recent use globally.
+# Start another real Files instance through the two-row Dock menu.
 [[ $(files_snapshot) =~ ^([0-9]+):1:0:0$ ]]
 first=${BASH_REMATCH[1]}
-read -r first_left first_top first_width _ <<<"$(files_snapshot geometry)"
-click 54 16
-expect_files "^$first:0:0:0$"
+read -r first_left first_top first_width _ <<<"$(geometry)"
 click 45 164 273
 capture dock-running-before-new-instance
 click 120 187
-expect_files "^$first:0:0:0 ([0-9]+):1:0:1$"
-[[ $(files_snapshot) =~ ^$first:0:0:0\ ([0-9]+):1:0:1$ ]]
+expect_files "^$first:0:0:0 ([0-9]+):1:0:0$"
+[[ $(files_snapshot) =~ ^$first:0:0:0\ ([0-9]+):1:0:0$ ]]
 second=${BASH_REMATCH[1]}
 
-# .dock-window-list aligns to the grid cell at y=147 and begins at
+# Session restore initially places both Files windows on workspace 1.
+# The newly raised window is the last miniature in the first overview column.
+# During the earlier installer scene its window may still be mapped. Derive
+# the slot from the displayed count, using overview.rs sizing.
+key 125 1; key 15 1; key 15 0; key 125 0
+wait_for_log "$tmp/comp.log" 'opening overview'
+overview_count=$(sed -n 's/.*opening overview windows=\([23]\).*/\1/p' "$tmp/comp.log" | tail -1)
+case "$overview_count" in
+    2) last_miniature_y=470 ;;
+    3) last_miniature_y=625 ;;
+    *) echo "Unexpected overview window count '$overview_count'" >&2; exit 1 ;;
+esac
+move 260 "$last_miniature_y"
+button 272 1
+move 595 "$last_miniature_y"
+button 272 0
+wait_for_log "$tmp/comp.log" "moving window to workspace.*id=$second"
+key 1 1; key 1 0
+click 54 16
+expect_files "^$first:0:0:0 $second:1:0:1$"
+
+# .dock-window-list aligns to the grid cell at y=144 and begins at
 # x=14+(62+44)/2+4. Two 28 px rows and the two 5 px insets give a height of 66.
-# The child menu starts at x=71+172+4 and aligns to the second row at y=180.
+# The child menu starts at x=71+172+4 and aligns to the second row at y=177.
 settings true 2 true false
 for variant in dark light mint blue violet amber reduce-motion reduce-transparency; do
     case "$variant" in
@@ -350,14 +361,14 @@ for variant in ('dark', 'light', 'mint', 'blue', 'violet', 'amber',
     list_delta = ImageChops.difference(listing, baseline)
     # Sample the middle of the panel borders, away from corner radii,
     # pointer sprite, and any Dock tooltip or active window change.
-    assert list_delta.crop((96, 147, 128, 149)).getbbox(), variant
-    assert list_delta.crop((96, 211, 128, 213)).getbbox(), variant
-    assert not list_delta.crop((96, 214, 128, 216)).getbbox(), variant
+    assert list_delta.crop((96, 144, 128, 146)).getbbox(), variant
+    assert list_delta.crop((96, 208, 128, 210)).getbbox(), variant
+    assert not list_delta.crop((96, 211, 128, 213)).getbbox(), variant
     # The child is a single row, aligned to the second row of the list.
     child_delta = ImageChops.difference(close, listing)
-    assert child_delta.crop((295, 180, 327, 183)).getbbox(), variant
-    assert child_delta.crop((295, 215, 327, 218)).getbbox(), variant
-    assert not child_delta.crop((295, 219, 327, 221)).getbbox(), variant
+    assert child_delta.crop((295, 177, 327, 180)).getbbox(), variant
+    assert child_delta.crop((295, 212, 327, 215)).getbbox(), variant
+    assert not child_delta.crop((295, 216, 327, 218)).getbbox(), variant
 PY
 
 # Select the older window through the list after moving across the 4 px gap.

@@ -4308,6 +4308,13 @@ impl App {
         let restored = if newly_mapped {
             metadata_app_id
                 .as_deref()
+                // Saved placement belongs to an app's first window. Later
+                // windows cascade on the workspace where they were opened.
+                .filter(|app_id| {
+                    !self.windows.iter().any(|window| {
+                        window.mapped && !window.closing && window.app_id == *app_id
+                    })
+                })
                 .and_then(|app_id| self.session.lookup(app_id))
                 .map(|saved| {
                     let output = self

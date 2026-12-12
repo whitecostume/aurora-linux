@@ -75,6 +75,7 @@ pub(super) struct DockWindows {
     cell: Region,
     size: (u32, u32),
     rows: Vec<WindowRow>,
+    rows_dirty: bool,
     list: WindowPanel,
     close: Option<(u64, WindowPanel)>,
     offset: usize,
@@ -311,6 +312,7 @@ impl Shell {
             cell,
             size,
             rows,
+            rows_dirty: false,
             list,
             close: None,
             offset: 0,
@@ -322,6 +324,12 @@ impl Shell {
         });
         self.dirty = true;
         Ok(())
+    }
+
+    pub(super) fn invalidate_dock_window_rows(&mut self) {
+        if let Some(menu) = self.dock_windows.as_mut() {
+            menu.rows_dirty = true;
+        }
     }
 
     pub(super) fn tick_dock_windows(&mut self, now: Instant, qh: &QueueHandle<Self>) -> Result<()> {
@@ -352,10 +360,16 @@ impl Shell {
             self.close_dock_windows();
             return Ok(());
         }
-        if !self.dirty {
+        if !menu.rows_dirty {
             return Ok(());
         }
         let rows = self.dock_window_rows(&menu.app_id);
+        if let Some(menu) = self.dock_windows.as_mut() {
+            menu.rows_dirty = false;
+        }
+        let Some(menu) = self.dock_windows.as_ref() else {
+            return Ok(());
+        };
         if rows.is_empty() {
             self.close_dock_windows();
         } else if rows != menu.rows {
@@ -590,7 +604,12 @@ impl Shell {
             .and_then(|menu| menu.close.take())
         {
             self.queue_command(ShellCommand::Close { id });
-            self.leave_dock_windows();
+            if let Some(menu) = self.dock_windows.as_mut().filter(|menu| menu.keyboard) {
+                menu.keyboard_selection = true;
+                menu.list.surface.commit();
+            } else {
+                self.leave_dock_windows();
+            }
             self.redraw_dock_windows();
         }
     }
