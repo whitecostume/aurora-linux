@@ -1,0 +1,4 @@
+{
+  "variants": ["generic", "nvidia-580", "nvidia-open"],
+  "notes": "## What's New\n\n- System actions now wait for authentication to finish. The authentication dialog follows the desktop theme, language, and text size, and shows clearer status when submitting a password or retrying.\n- Settings checks system and user Flatpak updates in parallel and reports failures with clearer status.\n- The top bar, window titles, account menu, and power dialogs follow the system text size. Files keeps the current folder visible in the toolbar when the path is too long to fit.\n- Dock minimize and restore animations stay anchored when reversed. Dock and hover feedback recover when Reduce Motion is turned off, and the Quick Settings Do Not Disturb tile keeps its rounded corners when hovered.\n\n## Known Limitations\n- Installation, updates, and rollback still need verification on the corresponding NVIDIA hardware."
+}
