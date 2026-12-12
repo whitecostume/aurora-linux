@@ -13,14 +13,13 @@ RestartSec=2
 # file. It runs as root because bootc itself requires it.
 User=root
 NoNewPrivileges=yes
-ProtectHome=read-only
-# A Flatpak --user update writes ~/.local/share/flatpak and ~/.cache/flatpak.
-# The service drops to the session user with runuser but stays in this mount
-# namespace, so /home needs an explicit writable exception.
-ReadWritePaths=/home
+# Flatpak runs as the session user in this mount namespace and writes to
+# their home. On bootc /home resolves to /var/home. ProtectHome would
+# make that mount read-only even with a same-path ReadWritePaths entry.
+ReadOnlyPaths=/root -/run/user
 PrivateTmp=yes
 # cosign creates its TUF/trusted-root cache under $HOME/.sigstore even for a
-# key-based verify. ProtectHome makes /root read-only, so point HOME at a
+# key-based verify. Point HOME at a
 # service-owned cache directory instead of allowing writes to the real home.
 CacheDirectory=aurora
 Environment=HOME=/var/cache/aurora

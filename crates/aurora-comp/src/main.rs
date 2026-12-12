@@ -5107,8 +5107,7 @@ impl App {
         let window = &self.windows[index];
         let available = window.titlebar_layout().title.width.max(1.0);
         let color = Theme::from(&self.settings).text;
-        let style = TextStyle::new(titlebar::TITLE_SIZE, titlebar::TITLE_LINE, "Inter")
-            .weight(titlebar::TITLE_WEIGHT);
+        let style = titlebar::text_style(self.settings.text_size);
         let bitmap = self
             .text_renderer
             .rasterize_styled(&title, style, color, available);
@@ -5126,10 +5125,9 @@ impl App {
             return;
         }
         let frame_width = self.x11_windows[index].geometry.size.w + 2 * BORDER;
-        let available = (frame_width - 188).max(1) as f32;
+        let available = titlebar::layout(0, 0, frame_width).title.width.max(1.0);
         let color = Theme::from(&self.settings).text;
-        let style = TextStyle::new(titlebar::TITLE_SIZE, titlebar::TITLE_LINE, "Inter")
-            .weight(titlebar::TITLE_WEIGHT);
+        let style = titlebar::text_style(self.settings.text_size);
         let bitmap = self
             .text_renderer
             .rasterize_styled(&title, style, color, available);
@@ -8946,6 +8944,7 @@ impl App {
         info!(
             dark = self.settings.dark,
             accent = self.settings.accent,
+            text_size = u16::from(self.settings.text_size),
             reduce_motion = self.settings.reduce_motion,
             pointer_speed = self.settings.pointer.clamped_speed(),
             pointer_acceleration = self.settings.pointer.acceleration,
@@ -13164,9 +13163,10 @@ fn draw_titlebar_content_at<F: Frame<TextureId = GlesTexture>>(
         // Only the title text dims on focus loss; the icon and controls keep
         // their colour.
         let title_alpha = alpha * if focused { 1.0 } else { 0.8 };
+        let top = titlebar::text_top(layout, title.size().h);
         frame.render_texture_at(
             title,
-            Point::<i32, Logical>::from((layout.title.x as i32, layout.title.y as i32))
+            Point::<i32, Logical>::from((layout.title.x as i32, top))
                 .to_physical_precise_round(scale),
             scale.ceil() as i32,
             1.0,

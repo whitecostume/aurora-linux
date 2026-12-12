@@ -49,11 +49,12 @@ pub struct Identity {
     pub username: String,
 }
 
-/// Pick the `unix-user` identity out of a `BeginAuthentication` request.
+/// Prefer the desktop account when polkit offers it as an eligible identity.
 pub fn identity_from_request(
     identities: &[(String, HashMap<String, OwnedValue>)],
+    desktop_uid: u32,
 ) -> Option<Identity> {
-    identities.iter().find_map(|(kind, details)| {
+    let mut eligible = identities.iter().filter_map(|(kind, details)| {
         if kind != "unix-user" {
             return None;
         }
@@ -62,7 +63,12 @@ pub fn identity_from_request(
             uid,
             username: username_for_uid(uid)?,
         })
-    })
+    });
+    let first = eligible.next()?;
+    if first.uid == desktop_uid {
+        return Some(first);
+    }
+    eligible.find(|identity| identity.uid == desktop_uid).or(Some(first))
 }
 
 /// Resolve a uid through `getpwuid_r` rather than the non-reentrant
@@ -153,7 +159,7 @@ impl Helper {
             .arg(username)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::inherit())
             .spawn()
             .map_err(|err| format!("could not run {}: {err}", path.display()))?;
         let mut stdin = child
@@ -276,15 +282,29 @@ mod tests {
             HashMap::from([("uid".to_string(), value)]),
         )];
         assert_eq!(
-            identity_from_request(&identities),
+            identity_from_request(&identities, 1000),
             Some(Identity {
                 uid: 0,
                 username: root
             })
         );
         // Unknown identity kinds and requests without a uid are skipped.
-        assert!(identity_from_request(&[("unix-group".to_string(), HashMap::new())]).is_none());
-        assert!(identity_from_request(&[("unix-user".to_string(), HashMap::new())]).is_none());
+        assert!(identity_from_request(&[("unix-group".to_string(), HashMap::new())], 0).is_none());
+        assert!(identity_from_request(&[("unix-user".to_string(), HashMap::new())], 0).is_none());
+    }
+
+    #[test]
+    fn the_desktop_account_wins_over_another_admin_if_offered() {
+        let identities = ["nobody", "root"].map(|name| {
+            let uid = if name == "root" { 0 } else { 65534 };
+            assert_eq!(username_for_uid(uid).as_deref(), Some(name));
+            (
+                "unix-user".to_string(),
+                HashMap::from([("uid".to_string(), OwnedValue::from(uid))]),
+            )
+        });
+        assert_eq!(identity_from_request(&identities, 0).unwrap().uid, 0);
+        assert_eq!(identity_from_request(&identities, 1000).unwrap().uid, 65534);
     }
 
     /// The real helper is setuid and talks to polkitd; a fake one proves the

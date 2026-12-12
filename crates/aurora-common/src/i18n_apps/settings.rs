@@ -1766,10 +1766,15 @@ catalogue! {
             "Unbekanntes Image", "Image inconnue", "Imagen desconocida",
             "Неизвестный образ", "Imagem desconhecida",
         ),
-        AppsLabel => (
-            "应用：{}", "Apps: {}", "アプリ：{}", "App: {}",
-            "Apps: {}", "Applications : {}", "Aplicaciones: {}",
-            "Приложения: {}", "Apps: {}",
+        AppsCheckFailed => (
+            "部分应用更新未能检查，请重试。", "Some app updates could not be checked. Try again.",
+            "一部のアプリの更新を確認できませんでした。再試行してください。",
+            "Impossibile verificare alcuni aggiornamenti delle app. Riprova.",
+            "Einige App-Updates konnten nicht geprüft werden. Erneut versuchen.",
+            "Certaines mises à jour d’applications n’ont pas pu être vérifiées. Réessayez.",
+            "No se pudieron buscar algunas actualizaciones de aplicaciones. Inténtalo de nuevo.",
+            "Не удалось проверить обновления некоторых приложений. Повторите попытку.",
+            "Não foi possível verificar algumas atualizações de aplicativos. Tente novamente.",
         ),
         CurrentSystem => (
             "当前系统", "Current system", "現在のシステム", "Sistema attuale",

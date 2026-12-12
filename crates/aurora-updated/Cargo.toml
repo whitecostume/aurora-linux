@@ -22,6 +22,7 @@ aurora-apps = { path = "../aurora-apps" }
 async-io = "2"
 async-process = "2"
 clap.workspace = true
+futures-lite.workspace = true
 libc.workspace = true
 serde.workspace = true
 serde_json.workspace = true

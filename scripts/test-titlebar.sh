@@ -14,6 +14,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
+source scripts/lib-wait.sh
 
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
 export LIBGL_ALWAYS_SOFTWARE=1
@@ -30,6 +31,8 @@ mkdir -p "$XDG_RUNTIME_DIR" out
 chmod 700 "$XDG_RUNTIME_DIR"
 
 cleanup() {
+    if [[ -n "${live_client:-}" ]]; then kill "$live_client" 2>/dev/null || true; fi
+    if [[ -n "${live_comp:-}" ]]; then kill "$live_comp" 2>/dev/null || true; fi
     rm -rf "$TMP"
 }
 trap cleanup EXIT
@@ -49,9 +52,11 @@ run_scene() {
     mkdir -p "$config/aurora"
     # Pin the visible Dock for the (88,32) maximized work-area reference.
     if [[ "$name" == "maximized" ]]; then
-        printf '{"hide_dock_on_maximize":false}\n' >"$config/aurora/settings.json"
+        printf '{"hide_dock_on_maximize":false,"text_size":100}\n' >"$config/aurora/settings.json"
     elif [[ "$theme" == "light" ]]; then
-        printf '{"dark": false}\n' >"$config/aurora/settings.json"
+        printf '{"dark":false,"text_size":100}\n' >"$config/aurora/settings.json"
+    else
+        printf '{"text_size":100}\n' >"$config/aurora/settings.json"
     fi
     local socket="wayland-titlebar-$name"
     local out="out/titlebar-$name.png"
@@ -326,6 +331,94 @@ read_pixel "$MAX" 89 33
 # last pixel is the neutral border, not the accent.
 read_pixel "$MAX" 1439 500
 (( g - r < 15 )) || fail "the maximised right edge kept an accent ring at x=1439"
+
+# Change the same mapped window from 100 to 125 and 150 and back to 100.
+# Match the title's ink against the opaque background and compare the whole
+# control cluster, since a larger title must fit the existing titlebar.
+settings_dir="$TMP/config-text/aurora"
+mkdir -p "$settings_dir" out/titlebar-text
+printf '%s\n' '{"text_size":100}' >"$settings_dir/settings.json"
+XDG_CONFIG_HOME="$TMP/config-text" AURORA_SESSION_FILE="$TMP/session-text.json" \
+    RUST_LOG="aurora_comp=info,smithay=error" \
+    "$COMP" --backend headless --no-xwayland --size 1440x900 \
+    --socket wayland-titlebar-text --test-place "$PLACE" >"$TMP/text.log" 2>&1 &
+live_comp=$!
+wait_for_socket wayland-titlebar-text || fail "text scene compositor never listened"
+WAYLAND_DISPLAY=wayland-titlebar-text "$CLIENT" \
+    --app-id org.aurora.Files --width "$CLIENT_W" --height "$CLIENT_H" \
+    --color "$CLIENT_COLOR" >"$TMP/text-client.log" 2>&1 &
+live_client=$!
+wait_for_log "$TMP/text.log" 'mapped window' || fail "text scene client never mapped"
+sleep .6
+
+capture_text() {
+    local name="$1"
+    if [[ $# -gt 1 ]]; then
+        local size="$2" before
+        before="$(grep -c 'appearance settings changed' "$TMP/text.log" || true)"
+        printf '{"text_size":%s%s}\n' "$size" "${3:-}" >"$settings_dir/next.json"
+        mv -- "$settings_dir/next.json" "$settings_dir/settings.json"
+        for _ in $(seq 1 100); do
+            if [[ $(grep -c 'appearance settings changed' "$TMP/text.log" || true) -gt "$before" ]]; then
+                break
+            fi
+            sleep 0.05
+        done
+        [[ $(grep 'appearance settings changed' "$TMP/text.log" | tail -1) == *"text_size=$size"* ]] \
+            || fail "live text setting $size was not applied"
+    fi
+    capture_headless "$PWD/out/titlebar-text/$name.png"
+}
+
+capture_text dark-100
+capture_text dark-125 125
+capture_text dark-150 150
+capture_text dark-100-restored 100
+capture_text light-125 125 ',"dark":false'
+for accent in 0 1 2 3; do
+    capture_text "accent-$accent-125" 125 ",\"accent\":$accent"
+done
+capture_text reduced-motion-125 125 ',"reduce_motion":true'
+capture_text reduced-transparency-125 125 ',"reduce_transparency":true'
+
+python3 - <<'PY'
+from pathlib import Path
+from PIL import Image, ImageChops
+
+out = Path("out/titlebar-text")
+
+def title(name):
+    image = Image.open(out / f"{name}.png").convert("RGB")
+    assert image.size == (1440, 900), (name, image.size)
+    return image
+
+def ink_box(image):
+    # Crop from the title's left edge to the control gap, excluding the icon.
+    crop = image.crop((165, 151, 779, 184)).convert("L")
+    background = image.convert("L").getpixel((400, 152))
+    return ImageChops.difference(crop, Image.new("L", crop.size, background)).point(
+        lambda p: 255 if p >= 30 else 0
+    ).getbbox()
+
+names = [f"dark-{size}" for size in (100, 125, 150)]
+base = title(names[0])
+controls = (787, 151, 923, 184)
+boxes = []
+for name in names:
+    image = title(name)
+    box = ink_box(image)
+    assert box, (name, "missing title ink")
+    assert abs((box[1] + box[3]) / 2 - 16.5) <= 3, (name, box)
+    assert not ImageChops.difference(base.crop(controls), image.crop(controls)).getbbox(), name
+    assert image.getpixel((132, 185)) == base.getpixel((132, 185)), name
+    boxes.append((box[2] - box[0], box[3] - box[1]))
+for (w1, h1), (w2, h2) in zip(boxes, boxes[1:]):
+    assert w1 < w2 and h1 < h2, boxes
+assert not ImageChops.difference(
+    base.crop((165, 151, 779, 184)), title("dark-100-restored").crop((165, 151, 779, 184))
+).getbbox(), "restored size did not reproduce the title"
+print(f"Title ink at 100, 125 and 150%: {boxes}")
+PY
 
 echo "Titlebar test passed:"
 echo "  out/titlebar-dark-focused.png (802x556 frame; 700x470 pinned by unit test)"

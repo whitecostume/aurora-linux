@@ -790,7 +790,7 @@ struct UpdateInfo {
     staged: Option<String>,
     update_available: bool,
     flatpak_updates: u32,
-    flatpak_message: String,
+    flatpak_check_failed: bool,
     progress: f64,
     message: String,
     /// Why the last query or request failed, if it did.
@@ -805,7 +805,7 @@ impl UpdateInfo {
             staged: None,
             update_available: false,
             flatpak_updates: 0,
-            flatpak_message: String::new(),
+            flatpak_check_failed: false,
             progress: 0.0,
             message: tr::t(tr::Key::UpdateServiceUnreachable).to_string(),
             error: String::new(),
@@ -825,7 +825,11 @@ impl UpdateInfo {
         let (headline, detail) = match self.phase.as_str() {
             "idle" if self.update_available => (
                 tr::t(tr::Key::UpdateAvailable).to_string(),
-                self.message.clone(),
+                self.message
+                    .strip_prefix("Update available for: ")
+                    .map(|reference| reference.strip_prefix("docker://").unwrap_or(reference))
+                    .unwrap_or_else(|| self.message.strip_prefix("Update available").unwrap_or(&self.message))
+                    .to_owned(),
             ),
             "checking" => (tr::t(tr::Key::Checking).to_string(), self.message.clone()),
             "downloading" => (
@@ -860,16 +864,12 @@ impl UpdateInfo {
                 ),
             ),
         };
-        // Surface why Flatpak could not be queried (missing binary, no
-        // remotes) without disturbing the OS headline.
-        let detail = if self.flatpak_updates == 0
-            && self.phase != "applying"
-            && !self.flatpak_message.is_empty()
-        {
-            format!(
-                "{detail} · {}",
-                tr::one(tr::Key::AppsLabel, &self.flatpak_message)
-            )
+        let detail = if self.flatpak_check_failed && matches!(self.phase.as_str(), "idle" | "failed") {
+            [detail.as_str(), tr::t(tr::Key::AppsCheckFailed)]
+                .into_iter()
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join(" · ")
         } else {
             detail
         };
@@ -992,11 +992,13 @@ impl UpdateInfo {
                 .get("flatpak_updates")
                 .and_then(|value| value.as_u64())
                 .unwrap_or(0) as u32,
-            flatpak_message: value
-                .get("flatpak_message")
-                .and_then(|value| value.as_str())
-                .unwrap_or("")
-                .to_string(),
+            flatpak_check_failed: value
+                .get("flatpak_check_failed")
+                .and_then(|value| value.as_bool())
+                .unwrap_or_else(|| {
+                    value.get("flatpak_message").and_then(|message| message.as_str())
+                        .is_some_and(|message| message.starts_with("system: ") || message.starts_with("user: "))
+                }),
             progress: value
                 .get("progress")
                 .and_then(|value| value.as_f64())

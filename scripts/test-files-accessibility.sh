@@ -56,7 +56,7 @@ scene() {
     pids+=("$!")
     wait_for_socket "$WAYLAND_DISPLAY"
     "$bin/aurora-portal" >"$tmp/portal.log" 2>&1 & pids+=("$!")
-    local args=("$directory")
+    local args=("${3:-$directory}")
     if [[ "$1" == chooser ]]; then
         args=(--choose-app 'Design notes.txt' text/plain org.aurora.Editor org.aurora.Editor org.aurora.Files)
     fi
@@ -70,6 +70,51 @@ scene() {
 
 expect_layout() {
     wait_for_log "$tmp/files.log" "$1" 70
+}
+
+assert_toolbar() {
+    expect_layout "layout name=files.toolbar.new .* h=$(($2 * 3 / 5))$"
+    python3 - "$tmp/files.log" "$@" <<'PY'
+import re
+import sys
+
+log = open(sys.argv[1]).read()
+window_w, toolbar_h, cell_w, cell_h, crumb_h = map(int, sys.argv[2:7])
+def rect(name):
+    # Filter repaint logs by the expected geometry after a settings change.
+    return [tuple(map(int, m)) for m in re.findall(
+        rf"^layout name=files\.toolbar\.{name} x=(\d+) y=(\d+) w=(\d+) h=(\d+)$",
+        log, re.M)]
+
+cells = []
+for mode in ("list", "grid"):
+    cx, cy, cw, ch = next(row for row in reversed(rect(mode))
+                          if row[2:] == (cell_w, cell_h))
+    ix, iy, iw, ih = next(row for row in reversed(rect(mode + r"\.icon"))
+                         if row[1] == cy + (cell_h - 11) // 2)
+    assert (iw, ih) == (11, 11), (mode, (iw, ih))
+    assert ix == cx + (cw - iw) // 2 and iy == cy + (ch - ih) // 2, mode
+    assert cy == (toolbar_h - ch) // 2, mode
+    cells.append((cx, cw))
+
+list_x, _ = cells[0]
+grid_x, _ = cells[1]
+assert grid_x == list_x + cell_w + 1, cells
+button_h = toolbar_h * 3 // 5
+new_x, new_y, new_w, _ = next(row for row in reversed(rect("new"))
+                             if row[3] == button_h)
+assert new_y == (toolbar_h - button_h) // 2
+assert new_x == grid_x + cell_w + 2 + 7
+assert new_x + new_w == window_w - 12
+crumb_x, crumb_y, crumb_w, _ = next(row for row in reversed(rect("current"))
+                                    if row[3] == crumb_h)
+assert crumb_y == (toolbar_h - crumb_h) // 2 and crumb_w > 0
+assert crumb_x + crumb_w <= list_x - 2 - 9
+if len(sys.argv) > 7:
+    # The long parent used to consume the breadcrumb lane, hiding this
+    # short current directory from the toolbar altogether.
+    assert crumb_w < 110, (crumb_x, crumb_w)
+PY
 }
 
 capture() {
@@ -90,12 +135,14 @@ PY
 configure 125 true 2
 scene wide 1440x900
 expect_layout 'width=800 height=520 text_size=125 sidebar=178 toolbar=50 header=36 row=46 status=30 compact=false view=list'
+assert_toolbar 800 50 30 28 20
 capture dark-125
 configure 125 false 2
 sleep .25
 capture light-125
 configure 150 true 2
 expect_layout 'width=800 height=520 text_size=150 sidebar=178 toolbar=60 header=44 row=56 status=36 compact=false view=list'
+assert_toolbar 800 60 36 33 24
 capture dark-150
 for variant in light blue violet amber reduced-motion reduced-transparency; do
     case "$variant" in
@@ -111,12 +158,15 @@ for variant in light blue violet amber reduced-motion reduced-transparency; do
 done
 configure 100 true 2
 expect_layout 'width=800 height=520 text_size=100 sidebar=178 toolbar=40 header=29 row=37 status=24 compact=false view=list'
+assert_toolbar 800 40 24 21 16
+capture dark-100
 stop_scene
 
 configure 125 false 2 true
 scene compact 800x600
 key 102
 expect_layout 'width=698 height=520 text_size=125 .* compact=true view=list selected=Some(0)'
+assert_toolbar 698 50 30 28 20
 capture compact-125
 configure 150 false 2 true
 expect_layout 'width=698 height=520 text_size=150 .* compact=true view=list'
@@ -127,6 +177,15 @@ key 60
 expect_layout 'files-prompt field_height=51'
 capture rename-150
 key 1
+stop_scene
+
+long_name='设计系统交付与工程参考文档设计系统交付与工程参考文档设计系统交付与工程参考文档'
+nested="$tmp/Project notes for visual accessibility and internationalization/$long_name/当前目录"
+mkdir -p "$nested"
+configure 125 true 2
+scene path 800x600 "$nested"
+assert_toolbar 698 50 30 28 20 long-parent
+capture long-path-125
 stop_scene
 
 export AURORA_FILES_GRID=1

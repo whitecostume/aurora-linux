@@ -16,6 +16,7 @@ path = "src/main.rs"
 aurora-ui.workspace = true
 aurora-common.workspace = true
 anyhow.workspace = true
+async-channel.workspace = true
 aurora-text = { path = "../aurora-text" }
 libc.workspace = true
 smithay-client-toolkit.workspace = true

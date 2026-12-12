@@ -13,7 +13,10 @@
 use std::{
     collections::HashMap,
     env,
-    sync::{Arc, Mutex, mpsc},
+    sync::{
+        Arc, Mutex, mpsc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -66,19 +69,46 @@ struct Prompt {
     message: String,
     cookie: String,
     identity: Identity,
+    cancelled: Arc<AtomicBool>,
+    completed: Option<async_channel::Sender<Outcome>>,
 }
 
 /// The `org.freedesktop.PolicyKit1.AuthenticationAgent` object.
 struct Agent {
     requests: mpsc::Sender<Prompt>,
-    cancelled: Arc<Mutex<Option<String>>>,
+    pending: Mutex<HashMap<String, Arc<AtomicBool>>>,
+}
+
+#[derive(Debug, zbus::DBusError)]
+#[zbus(prefix = "org.freedesktop.PolicyKit1.Error")]
+enum AuthenticationError {
+    Cancelled(String),
+    Failed(String),
+    #[zbus(error)]
+    ZBus(zbus::Error),
+}
+
+async fn require_authority(
+    connection: &zbus::Connection,
+    header: &zbus::message::Header<'_>,
+) -> Result<(), AuthenticationError> {
+    let bus = zbus::fdo::DBusProxy::new(connection).await?;
+    let authority = bus
+        .get_name_owner(SERVICE.try_into().expect("valid polkit bus name"))
+        .await
+        .map_err(|err| AuthenticationError::Failed(err.to_string()))?;
+    if header.sender() != Some(&authority) {
+        return Err(AuthenticationError::Failed("caller is not polkit".into()));
+    }
+    Ok(())
 }
 
 #[zbus::interface(name = "org.freedesktop.PolicyKit1.AuthenticationAgent")]
 impl Agent {
-    /// polkit calls this and expects it to return promptly; the dialog and the
-    /// helper run on the UI thread, and the helper reports back to polkitd.
-    fn begin_authentication(
+    // polkit ends the authorization request as soon as this method replies.
+    // Only reply after the dialog finishes and PAM has reported its verdict.
+    #[allow(clippy::too_many_arguments)]
+    async fn begin_authentication(
         &self,
         action_id: String,
         message: String,
@@ -86,28 +116,51 @@ impl Agent {
         _details: HashMap<String, String>,
         cookie: String,
         identities: Vec<(String, HashMap<String, OwnedValue>)>,
-    ) {
-        let Some(identity) = identity_from_request(&identities) else {
-            eprintln!("aurora-polkit-agent: {action_id}: no unix-user identity to authenticate");
-            return;
+        #[zbus(connection)] connection: &zbus::Connection,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+    ) -> Result<(), AuthenticationError> {
+        require_authority(connection, &header).await?;
+        let desktop_uid = unsafe { libc::getuid() };
+        let Some(identity) = identity_from_request(&identities, desktop_uid) else {
+            return Err(AuthenticationError::Failed("no eligible local account".into()));
         };
+        let (completed, outcome) = async_channel::bounded(1);
+        let cancelled = Arc::new(AtomicBool::new(false));
+        self.pending.lock().unwrap().insert(cookie.clone(), cancelled.clone());
         let prompt = Prompt {
             action_id,
             message,
-            cookie,
+            cookie: cookie.clone(),
             identity,
+            cancelled,
+            completed: Some(completed),
         };
-        if self.requests.send(prompt).is_err() {
-            eprintln!("aurora-polkit-agent: the UI thread is gone; dropping the request");
+        let result = if self.requests.send(prompt).is_ok() {
+            outcome.recv().await.ok()
+        } else {
+            None
+        };
+        self.pending.lock().unwrap().remove(&cookie);
+        match result {
+            Some(Outcome::Success) => Ok(()),
+            Some(Outcome::Cancelled) => {
+                Err(AuthenticationError::Cancelled("authentication cancelled".into()))
+            }
+            _ => Err(AuthenticationError::Failed("authentication failed".into())),
         }
     }
 
-    /// polkit cancels a request when the caller disappears or the action is
-    /// resolved another way. The dialog polls this and closes itself.
-    fn cancel_authentication(&self, cookie: String) {
-        if let Ok(mut current) = self.cancelled.lock() {
-            *current = Some(cookie);
+    async fn cancel_authentication(
+        &self,
+        cookie: String,
+        #[zbus(connection)] connection: &zbus::Connection,
+        #[zbus(header)] header: zbus::message::Header<'_>,
+    ) -> Result<(), AuthenticationError> {
+        require_authority(connection, &header).await?;
+        if let Some(cancelled) = self.pending.lock().unwrap().get(&cookie) {
+            cancelled.store(true, Ordering::Relaxed);
         }
+        Ok(())
     }
 }
 
@@ -127,7 +180,6 @@ fn main() -> Result<()> {
     let preview = env::args().any(|argument| argument == "--preview");
 
     let (requests, receiver) = mpsc::channel();
-    let cancelled = Arc::new(Mutex::new(None));
     let _connection = if preview {
         let uid = unsafe { libc::getuid() };
         requests
@@ -139,21 +191,35 @@ fn main() -> Result<()> {
                     uid,
                     username: username_for_uid(uid).unwrap_or_else(|| "user".to_string()),
                 },
+                cancelled: Arc::new(AtomicBool::new(false)),
+                completed: None,
             })
             .expect("the preview channel is open");
         None
     } else {
         Some(register_agent(Agent {
             requests,
-            cancelled: cancelled.clone(),
+            pending: Mutex::new(HashMap::new()),
         })?)
     };
 
-    for prompt in receiver {
+    for mut prompt in receiver {
         let action = prompt.action_id.clone();
-        match show_dialog(prompt, &cancelled, preview) {
-            Ok(outcome) => eprintln!("aurora-polkit-agent: {action}: {outcome}"),
-            Err(err) => eprintln!("aurora-polkit-agent: {action}: dialog failed: {err:?}"),
+        let completed = prompt.completed.take();
+        let outcome = if prompt.cancelled.load(Ordering::Relaxed) {
+            Outcome::Cancelled
+        } else {
+            match show_dialog(prompt, preview) {
+                Ok(outcome) => outcome,
+                Err(err) => {
+                    eprintln!("aurora-polkit-agent: {action}: dialog failed: {err:?}");
+                    Outcome::Failed
+                }
+            }
+        };
+        eprintln!("aurora-polkit-agent: {action}: {outcome}");
+        if let Some(completed) = completed {
+            let _ = completed.try_send(outcome);
         }
         if preview {
             break;
@@ -214,11 +280,7 @@ fn subject() -> (&'static str, HashMap<String, OwnedValue>) {
     )
 }
 
-fn show_dialog(
-    prompt: Prompt,
-    cancelled: &Arc<Mutex<Option<String>>>,
-    preview: bool,
-) -> Result<Outcome> {
+fn show_dialog(prompt: Prompt, preview: bool) -> Result<Outcome> {
     let connection = Connection::connect_to_env().context("connecting to Wayland")?;
     let (globals, event_queue) = registry_queue_init(&connection)?;
     let qh = event_queue.handle();
@@ -277,7 +339,6 @@ fn show_dialog(
         pointer: None,
         keyboard: None,
         modifiers: Modifiers::default(),
-        cancelled: cancelled.clone(),
         preview,
         outcome: Outcome::Cancelled,
     };
@@ -355,25 +416,13 @@ struct Dialog {
     pointer: Option<wl_pointer::WlPointer>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
     modifiers: Modifiers,
-    cancelled: Arc<Mutex<Option<String>>>,
     preview: bool,
     outcome: Outcome,
 }
 
 impl Dialog {
     fn poll(&mut self) {
-        let cancelled = match self.cancelled.lock() {
-            Ok(mut current) => {
-                if current.as_deref() == Some(self.prompt.cookie.as_str()) {
-                    *current = None;
-                    true
-                } else {
-                    false
-                }
-            }
-            Err(_) => false,
-        };
-        if cancelled {
+        if self.prompt.cancelled.load(Ordering::Relaxed) {
             self.cancel();
             return;
         }

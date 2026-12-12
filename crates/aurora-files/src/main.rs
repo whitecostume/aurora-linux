@@ -91,6 +91,16 @@ use smithay_client_toolkit::{
 // hit regions read one layout.
 const SIDEBAR: i32 = sidebar::WIDTH;
 const TOOLBAR: i32 = 40;
+// prototype.html: .files-toolbar, .crumbs, .viewseg and .newbtn.
+const TOOLBAR_PAD: i32 = 12;
+const TOOLBAR_GAP: i32 = 9;
+const CRUMB_GAP: i32 = 5;
+const VIEW_CELL_WIDTH: i32 = 24;
+const VIEW_CELL_HEIGHT: i32 = 21;
+const VIEW_CELL_HEIGHT_LARGE_TEXT: i32 = 22;
+const VIEW_PAD: i32 = 2;
+const VIEW_GAP: i32 = 1;
+const VIEW_ICON: i32 = 11;
 const COLUMN_HEADER: i32 = 29;
 const ROW_HEIGHT: i32 = 37;
 const GRID_ITEM: i32 = 112;
@@ -3092,16 +3102,13 @@ impl App {
                     Action::Place(place),
                 ));
             }
-            self.text.draw(
+            self.draw_centered_line(
                 &mut canvas,
                 glyph,
-                x + 6,
-                9,
-                16.0,
-                13.0,
-                18.0,
-                "Inter",
-                TextWeight::BOLD,
+                x + self.px(20) / 2,
+                (toolbar - self.px(18)) / 2,
+                self.px(20) as f32,
+                self.style(13.0, 18.0, "Inter").weight(TextWeight::BOLD),
                 if can { secondary } else { tertiary },
             );
         }
@@ -3116,21 +3123,24 @@ impl App {
         } else {
             collection
         };
-        let crumbs = if location_label.is_none() {
-            self.browser.history().crumbs()
-        } else {
-            Vec::new()
-        };
         let mut crumb_x = content_x + self.px(62);
         let crumb_y = (toolbar - self.px(16)) / 2;
-        let crumb_end = if location_label.is_none() && scale > 1.0 {
-            width - self.px(120)
+        let cell_w = self.px(VIEW_CELL_WIDTH);
+        let cell_h = if scale > 1.0 {
+            self.px(VIEW_CELL_HEIGHT_LARGE_TEXT)
         } else {
-            width
+            VIEW_CELL_HEIGHT
         };
+        let seg_w = 2 * (VIEW_PAD + cell_w) + VIEW_GAP;
+        let new_style = self.style(10.0, 15.0, "Inter").weight(WEIGHT_TITLE);
+        let new_label = files::t(files::Key::ToolbarNew);
+        let new_label_width = self.text.measure_styled(new_label, new_style).ceil() as i32;
+        let new_w = new_button_width(new_label_width);
+        let new_x = width - TOOLBAR_PAD - new_w;
+        let seg_x = new_x - TOOLBAR_ACTION_GAP - seg_w;
 
         if let Some(label) = location_label {
-            let width = (content_width - 74).max(1) as f32;
+            let width = (width - TOOLBAR_PAD - crumb_x).max(1) as f32;
             let style = self.style(11.0, 16.0, "Inter").weight(WEIGHT_LABEL);
             self.draw_line(
                 &mut canvas,
@@ -3144,58 +3154,93 @@ impl App {
             if in_trash {
                 dump.rect(
                     "files.trash.crumb",
-                    aurora_text::layout::Rect::new(crumb_x as f32, 12.0, width, 16.0),
+                    aurora_text::layout::Rect::new(
+                        crumb_x as f32,
+                        crumb_y as f32,
+                        width,
+                        style.line_height,
+                    ),
                 );
             }
-        }
-        for (index, (label, path)) in crumbs.iter().enumerate() {
-            let last = index + 1 == crumbs.len();
-            let label_width = (label.chars().count() as i32 * 8 + 4)
-                .clamp(24, 180)
-                .min(crumb_end - crumb_x);
-            if label_width < 16 {
-                break;
-            }
-            self.draw_line(
-                &mut canvas,
-                label,
-                crumb_x,
-                crumb_y,
-                label_width as f32,
-                self.style(11.0, 16.0, "Inter").weight(if last {
+        } else {
+            let crumbs = self.browser.history().crumbs();
+            let crumb_end = seg_x - TOOLBAR_GAP;
+            let style = self.style(11.0, 16.0, "Inter");
+            let sep_w = self.text.measure_styled("/", style).ceil() as i32;
+            let available = (crumb_end - crumb_x).max(0);
+            // Fit from the current directory back toward the root. The first
+            // visible ancestor can ellipsize without hiding the current path.
+            let mut remaining = available;
+            let mut visible = Vec::new();
+            for (index, (label, path)) in crumbs.iter().enumerate().rev() {
+                let current = index + 1 == crumbs.len();
+                let style = style.weight(if current {
                     WEIGHT_LABEL
                 } else {
                     TextWeight::MEDIUM
-                }),
-                if last { text } else { secondary },
-            );
-            self.regions.push((
-                Region::new(
-                    crumb_x,
-                    (toolbar - self.px(28)) / 2,
-                    label_width,
-                    self.px(28),
-                ),
-                Action::Navigate(path.clone()),
-            ));
-            crumb_x += label_width;
-            if !last {
-                self.text.draw(
-                    &mut canvas,
-                    "/",
-                    crumb_x + 2,
-                    12,
-                    12.0,
-                    11.0,
-                    16.0,
-                    "Inter",
-                    TextWeight::NORMAL,
-                    tertiary,
-                );
-                crumb_x += 14;
+                });
+                let width = self.text.measure_styled(label, style).ceil() as i32;
+                let after = if current {
+                    0
+                } else if label == "/" {
+                    CRUMB_GAP
+                } else {
+                    2 * CRUMB_GAP + sep_w
+                };
+                let available = remaining - after;
+                if available <= 0 || (!current && available < width.min(self.px(16))) {
+                    break;
+                }
+                let width = width.min(available);
+                remaining -= width + after;
+                visible.push((label, path, style, width, after, current));
             }
-            if crumb_x > width - 240 {
-                break;
+            for (label, path, label_style, label_width, after, current) in visible.into_iter().rev()
+            {
+                self.draw_line(
+                    &mut canvas,
+                    label,
+                    crumb_x,
+                    crumb_y,
+                    label_width as f32,
+                    label_style,
+                    if current { text } else { secondary },
+                );
+                self.regions.push((
+                    Region::new(
+                        crumb_x,
+                        (toolbar - self.px(28)) / 2,
+                        label_width,
+                        self.px(28),
+                    ),
+                    Action::Navigate(path.clone()),
+                ));
+                dump.rect(
+                    if current {
+                        "files.toolbar.current"
+                    } else {
+                        "files.toolbar.ancestor"
+                    },
+                    aurora_text::layout::Rect::new(
+                        crumb_x as f32,
+                        crumb_y as f32,
+                        label_width as f32,
+                        label_style.line_height,
+                    ),
+                );
+                crumb_x += label_width;
+                if after > CRUMB_GAP {
+                    self.draw_line(
+                        &mut canvas,
+                        "/",
+                        crumb_x + CRUMB_GAP,
+                        crumb_y,
+                        sep_w as f32,
+                        style,
+                        aurora_ui::fade_color(tertiary, 0.5),
+                    );
+                }
+                crumb_x += after;
             }
         }
 
@@ -3205,31 +3250,26 @@ impl App {
         // 24, so a short label does not sit in a 64 px box.
         if location_label.is_none() {
             let grid_selected = self.browser.mode() == ViewMode::Grid;
-            let seg_w = self.px(52);
-            let new_style = self.style(10.0, 15.0, "Inter").weight(WEIGHT_TITLE);
-            let new_label = files::t(files::Key::ToolbarNew);
-            let new_label_width = self.text.measure_styled(new_label, new_style).ceil() as i32;
-            let new_w = new_button_width(new_label_width);
-            let new_x = width - 12 - new_w;
-            let seg_x = new_x - TOOLBAR_ACTION_GAP - seg_w;
+            let seg_h = cell_h + 2 * VIEW_PAD;
             canvas.fill_rounded_rect(
                 seg_x as f32,
-                ((toolbar - self.px(26)) / 2) as f32,
+                ((toolbar - seg_h) / 2) as f32,
                 seg_w as f32,
-                self.px(26) as f32,
+                seg_h as f32,
                 6.0,
                 card,
             );
-            for (index, (label, mode)) in [("≡", ViewMode::List), ("▦", ViewMode::Grid)]
-                .into_iter()
-                .enumerate()
+            for (index, (icon, fallback, mode)) in
+                [("list", "≡", ViewMode::List), ("grid", "▦", ViewMode::Grid)]
+                    .into_iter()
+                    .enumerate()
             {
                 let active = (mode == ViewMode::Grid) == grid_selected;
                 let cell = layout_rect(
-                    seg_x + self.px(2) + index as i32 * self.px(24),
-                    (toolbar - self.px(22)) / 2,
-                    self.px(24),
-                    self.px(22),
+                    seg_x + VIEW_PAD + index as i32 * (cell_w + VIEW_GAP),
+                    (toolbar - cell_h) / 2,
+                    cell_w,
+                    cell_h,
                 );
                 if active {
                     canvas.fill_rounded_rect(
@@ -3241,18 +3281,44 @@ impl App {
                         background,
                     );
                 }
-                self.text.draw(
-                    &mut canvas,
-                    label,
-                    cell.x + 7,
-                    cell.y + 4,
-                    18.0,
-                    12.0,
-                    16.0,
-                    "Inter",
-                    TextWeight::BOLD,
-                    if active { text } else { tertiary },
-                );
+                let ink = if active { text } else { tertiary };
+                let icon_x = cell.x + (cell.width - VIEW_ICON) / 2;
+                let icon_y = cell.y + (cell.height - VIEW_ICON) / 2;
+                if let Some(mask) =
+                    load_sidebar_icon(&mut self.sidebar_icons, icon, theme.dark, VIEW_ICON)
+                {
+                    blend_sidebar_icon(&mut canvas, &mask, icon_x, icon_y, ink, 1.0);
+                } else {
+                    self.draw_centered_line(
+                        &mut canvas,
+                        fallback,
+                        cell.x + cell.width / 2,
+                        cell.y + (cell.height - 16) / 2,
+                        cell.width as f32,
+                        TextStyle::new(12.0, 16.0, "Inter").weight(TextWeight::BOLD),
+                        ink,
+                    );
+                }
+                if dump.enabled() {
+                    dump.rect(
+                        &format!("files.toolbar.{icon}"),
+                        aurora_text::layout::Rect::new(
+                            cell.x as f32,
+                            cell.y as f32,
+                            cell.width as f32,
+                            cell.height as f32,
+                        ),
+                    );
+                    dump.rect(
+                        &format!("files.toolbar.{icon}.icon"),
+                        aurora_text::layout::Rect::new(
+                            icon_x as f32,
+                            icon_y as f32,
+                            VIEW_ICON as f32,
+                            VIEW_ICON as f32,
+                        ),
+                    );
+                }
                 self.regions.push((
                     Region::new(cell.x, cell.y, cell.width, cell.height),
                     Action::Mode(mode),
@@ -3279,6 +3345,15 @@ impl App {
                 Region::new(new_x, toolbar_y, new_w, toolbar_button),
                 Action::Menu(MenuAction::NewFolder),
             ));
+            dump.rect(
+                "files.toolbar.new",
+                aurora_text::layout::Rect::new(
+                    new_x as f32,
+                    toolbar_y as f32,
+                    new_w as f32,
+                    toolbar_button as f32,
+                ),
+            );
         }
 
         // ---- list / grid --------------------------------------------------

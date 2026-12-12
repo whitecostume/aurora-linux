@@ -70,6 +70,7 @@ pub struct UpdateStatus {
     /// Pending Flatpak application/runtime updates, across the system and the
     /// session user's installation.
     pub flatpak_updates: u32,
+    pub flatpak_check_failed: bool,
     /// Detail for the Flatpak half: how many updates, or why the query failed.
     pub flatpak_message: String,
     pub progress: f64,
@@ -85,6 +86,7 @@ impl Default for UpdateStatus {
             staged: None,
             update_available: false,
             flatpak_updates: 0,
+            flatpak_check_failed: false,
             flatpak_message: String::new(),
             progress: 0.0,
             message: "Idle".to_string(),
@@ -383,10 +385,6 @@ impl Inner {
         user_install: bool,
         user: Option<&SessionUser>,
     ) -> Result<u32> {
-        // `remote-ls` refreshes the remote metadata first, which can block for
-        // minutes on a slow or unreachable remote and keep the service's
-        // single-operation gate closed. Bound it so the OS update result is
-        // never held hostage by an app remote.
         let (program, args) = self
             .flatpak_invocation(
                 &["remote-ls", "--updates", "--columns=ref"],
@@ -394,32 +392,20 @@ impl Inner {
                 user,
             )
             .context("no Flatpak user installation to query")?;
-        let mut child = async_process::Command::new(&program)
+        // Drain both pipes during the query. Waiting for exit first can block
+        // a process with more refs or diagnostics than fit in a pipe. Bound
+        // the whole invocation, including the child started by runuser.
+        let output = async_process::Command::new("/usr/bin/timeout")
+            .args(["--kill-after=5s", "60s"])
+            .arg(&program)
             .args(&args)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .with_context(|| format!("running {}", program.display()))?;
-        let started = std::time::Instant::now();
-        loop {
-            if child
-                .try_status()
-                .with_context(|| format!("waiting for {}", program.display()))?
-                .is_some()
-            {
-                break;
-            }
-            if started.elapsed() >= Duration::from_secs(20) {
-                let _ = child.kill();
-                let _ = child.output().await;
-                bail!("{} timed out after 20 seconds", program.display());
-            }
-            async_io::Timer::after(Duration::from_millis(100)).await;
-        }
-        let output = child
+            .kill_on_drop(true)
             .output()
             .await
             .with_context(|| format!("running {}", program.display()))?;
+        if matches!(output.status.code(), Some(124 | 137)) {
+            bail!("Flatpak metadata check timed out after 60 seconds");
+        }
         if !output.status.success() {
             bail!(
                 "{}",
@@ -435,23 +421,26 @@ impl Inner {
 
     /// Pending application/runtime updates across both installations.
     /// Failures are reported in the message instead of failing the OS check.
-    async fn count_flatpak_updates(&self) -> (u32, String) {
+    async fn count_flatpak_updates(&self) -> (u32, bool, String) {
         let user = session_user();
+        let (system, user) = futures_lite::future::zip(
+            self.flatpak_list_count(false, None),
+            self.flatpak_list_count(true, user.as_ref()),
+        )
+        .await;
         let mut total = 0u32;
         let mut notes = Vec::new();
-        for (label, user_install, user_ref) in
-            [("system", false, None), ("user", true, user.as_ref())]
-        {
-            if user_install && effective_uid() == 0 && user_ref.is_none() {
-                notes.push("user: no session user".to_string());
-                continue;
-            }
-            match self.flatpak_list_count(user_install, user_ref).await {
+        for (label, result) in [("system", system), ("user", user)] {
+            match result {
                 Ok(count) => total += count,
-                Err(err) => notes.push(format!("{label}: {err}")),
+                Err(err) => {
+                    eprintln!("Flatpak update check ({label}): {err:#}");
+                    notes.push(format!("{label}: {err}"));
+                }
             }
         }
-        let message = if notes.is_empty() {
+        let failed = !notes.is_empty();
+        let message = if !failed {
             if total == 0 {
                 String::new()
             } else {
@@ -463,7 +452,7 @@ impl Inner {
         } else {
             notes.join("; ")
         };
-        (total, message)
+        (total, failed, message)
     }
 
     fn start_apps(self: &Arc<Self>) -> fdo::Result<()> {
@@ -608,6 +597,7 @@ impl Inner {
                 Ok(()) => self.set_status(|status| {
                     status.phase = Phase::Idle;
                     status.flatpak_updates = 0;
+                    status.flatpak_check_failed = false;
                     status.flatpak_message = String::new();
                     status.last_checked = Some(now_seconds());
                     status.message = "Applications updated".to_string();
@@ -847,9 +837,11 @@ impl Inner {
         };
         // Flatpak is a second source of updates. Its failures are recorded in
         // `flatpak_message`; they must not mask the OS update state.
-        let (flatpak_updates, flatpak_message) = self.count_flatpak_updates().await;
+        let (flatpak_updates, flatpak_check_failed, flatpak_message) =
+            self.count_flatpak_updates().await;
         self.set_status(|status| {
             status.flatpak_updates = flatpak_updates;
+            status.flatpak_check_failed = flatpak_check_failed;
             status.flatpak_message = flatpak_message;
         });
         self.busy.store(false, Ordering::SeqCst);
@@ -1822,6 +1814,7 @@ mod tests {
             staged: Some("v2".to_string()),
             update_available: true,
             flatpak_updates: 2,
+            flatpak_check_failed: true,
             flatpak_message: "2 application updates".to_string(),
             progress: 1.0,
             message: "Update staged".to_string(),
@@ -1834,12 +1827,14 @@ mod tests {
         assert_eq!(parsed.staged.as_deref(), Some("v2"));
         assert_eq!(parsed.last_checked, Some(42));
         assert_eq!(parsed.flatpak_updates, 2);
+        assert!(parsed.flatpak_check_failed);
     }
 
     #[test]
     fn older_status_json_defaults_the_flatpak_fields() {
         let parsed: UpdateStatus = serde_json::from_str(r#"{"phase":"idle"}"#).unwrap();
         assert_eq!(parsed.flatpak_updates, 0);
+        assert!(!parsed.flatpak_check_failed);
         assert_eq!(parsed.flatpak_message, "");
     }
 

@@ -45,6 +45,7 @@
 pub mod calendar;
 pub mod editor;
 pub mod files;
+pub mod polkit;
 pub mod settings;
 pub mod store;
 pub mod term;
@@ -223,6 +224,7 @@ mod tests {
     fn every_surface_key_has_nine_languages() {
         check_surface!("calendar", calendar);
         check_surface!("files", files);
+        check_surface!("polkit", polkit);
         check_surface!("editor", editor);
         check_surface!("term", term);
         check_surface!("store", store);

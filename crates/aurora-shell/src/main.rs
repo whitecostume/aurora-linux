@@ -6271,8 +6271,46 @@ impl Shell {
             return Ok(());
         };
         let height = METRICS.topbar_h;
-        let layout = ribbon_layout(width, self.workspace_count);
         let workspace = self.workspace_on(output);
+        // The focused window's name. `app_display_name` is the same answer the
+        // rest of the shell uses; an empty title falls back to it.
+        let app_name = self
+            .windows
+            .iter()
+            .rev()
+            .filter(|window| {
+                window.output == output && window.workspace == workspace && !window.minimized
+            })
+            .min_by_key(|window| !window.active)
+            .map(|window| {
+                if window.title.is_empty() {
+                    chrome::app_display_name(&window.app_id)
+                } else {
+                    window.title.clone()
+                }
+            })
+            .unwrap_or_default();
+        // prototype.html .ws-chip, .c-app, .c-time and .ai-chip share the
+        // fixed 32 px ribbon. Scale line boxes, keeping controls stationary.
+        let scale = self.settings.text_size.factor();
+        let number_style = TextStyle::new(9.5 * scale, 12.0 * scale, "JetBrains Mono");
+        let app_style = TextStyle::new(11.5 * scale, 16.0 * scale, "Inter").weight(WEIGHT_LABEL);
+        let clock_style = TextStyle::new(10.5 * scale, 13.0 * scale, "Inter").tabular(true);
+        let ai_style = TextStyle::new(9.5 * scale, 12.0 * scale, "Inter").weight(WEIGHT_TITLE);
+        let now = chrono::Local::now();
+        let date = i18n::month_day(
+            now.month(),
+            now.day(),
+            now.weekday().num_days_from_monday() as usize,
+        );
+        let clock = format!("{date} · {}", now.format("%H:%M"));
+        let layout = ribbon_layout(
+            width,
+            self.workspace_count,
+            self.text.measure_styled(&app_name, app_style).ceil() as i32,
+            self.text.measure_styled(&clock, clock_style).ceil() as i32,
+        );
+        let line_y = |style: TextStyle| (height - style.line_height.ceil() as i32) / 2;
         let mut canvas = Canvas::new_transparent(width, height);
         let mut ribbon_regions: Vec<(Region, RibbonAction)> = Vec::new();
         let mut workspace_regions: Vec<(Region, u32)> = Vec::new();
@@ -6367,7 +6405,6 @@ impl Shell {
             };
             // With the dot present the number starts after it (6 + 4 + 4 px
             // gap); without one it is centred in the 26 px chip.
-            let number_style = TextStyle::new(9.5, 12.0, "JetBrains Mono");
             let number_text = number.to_string();
             let number_width = self.text.measure_styled(&number_text, number_style).ceil() as i32;
             let bitmap =
@@ -6378,41 +6415,19 @@ impl Shell {
             } else {
                 region.x as i32 + (region.width as i32 - number_width) / 2
             };
-            canvas.blend_bitmap(&bitmap, number_x, region.y as i32 + 5);
+            canvas.blend_bitmap(&bitmap, number_x, line_y(number_style));
             workspace_regions.push((*region, index as u32));
             ribbon_regions.push((*region, RibbonAction::Workspace(index as u32)));
         }
 
-        // The focused window's name. `app_display_name` is the same answer the
-        // rest of the shell uses; an empty title falls back to it.
-        let app_name = self
-            .windows
-            .iter()
-            .rev()
-            .filter(|window| {
-                window.output == output && window.workspace == workspace && !window.minimized
-            })
-            .min_by_key(|window| !window.active)
-            .map(|window| {
-                if window.title.is_empty() {
-                    chrome::app_display_name(&window.app_id)
-                } else {
-                    window.title.clone()
-                }
-            })
-            .unwrap_or_default();
-        if !app_name.is_empty() {
+        if layout.app_name.width > 0.0 {
             let bitmap = self.text.rasterize_styled(
                 &app_name,
-                TextStyle::new(11.5, 16.0, "Inter").weight(WEIGHT_LABEL),
+                app_style,
                 palette.text.as_rgba(),
                 layout.app_name.width as f32,
             );
-            canvas.blend_bitmap(
-                &bitmap,
-                layout.app_name.x as i32,
-                layout.app_name.y as i32 + 2,
-            );
+            canvas.blend_bitmap(&bitmap, layout.app_name.x as i32, line_y(app_style));
         }
 
         // Search and overview, drawn as glyph buttons because the icon theme's
@@ -6433,26 +6448,26 @@ impl Shell {
             ribbon_regions.push((region, action));
         }
 
-        // Right group. The clock is text, the AI chip is the design's gradient
-        // rounded rectangle, and the four status buttons are icons.
-        // The design stacks the date and the time in one 22 px button with the
-        // date on top in tertiary and the time below in secondary. The time is
-        // the larger of the two, so it wins the bottom line.
-        let (date, time) = self.clock_lines();
-        let bitmap = self.text.rasterize_styled(
-            &date,
-            TextStyle::new(9.0, 11.0, "Inter"),
-            palette.tertiary.as_rgba(),
-            layout.clock.width as f32,
+        // #clockBtn is one tabular line and one hit target, including both
+        // ends of the date even when a longer locale pushes it to the left.
+        let clock_line = Region::new(
+            layout.clock.x as i32 + chrome::CLOCK_PAD,
+            line_y(clock_style),
+            layout.clock.width as i32 - 2 * chrome::CLOCK_PAD,
+            clock_style.line_height.ceil() as i32,
         );
-        canvas.blend_bitmap(&bitmap, layout.clock.x as i32, layout.clock.y as i32);
         let bitmap = self.text.rasterize_styled(
-            &time,
-            TextStyle::new(10.5, 13.0, "Inter").tabular(true),
+            &clock,
+            clock_style,
             palette.secondary.as_rgba(),
-            layout.clock.width as f32,
+            clock_line.width as f32,
         );
-        canvas.blend_bitmap(&bitmap, layout.clock.x as i32, layout.clock.y as i32 + 9);
+        canvas.blend_bitmap(&bitmap, clock_line.x as i32, clock_line.y as i32);
+        let dump = aurora_text::LayoutDump::from_env();
+        dump.rect("ribbon.clock", layout.clock.rect());
+        dump.rect("ribbon.clock.line", clock_line.rect());
+        dump.rect("ribbon.app", layout.app_name.rect());
+        dump.rect("ribbon.overview", layout.overview.rect());
         ribbon_regions.push((layout.clock, RibbonAction::Clock));
 
         let ai = layout.ai;
@@ -6475,14 +6490,16 @@ impl Shell {
                 )
             },
         );
-        self.paint_system_icon(&mut canvas, "sparkle", layout.ai, palette.text);
+        // .ai-chip: 7 px inset, 11 px sparkle and a 5 px gap before AI.
+        let sparkle = Region::new(ai.x as i32 + 7, ai.y as i32, 11, ai.height as i32);
+        self.paint_system_icon(&mut canvas, "sparkle", sparkle, palette.text);
         let label = self.text.rasterize_styled(
             "AI",
-            TextStyle::new(9.5, 12.0, "Inter").weight(WEIGHT_TITLE),
+            ai_style,
             palette.text.as_rgba(),
-            20.0,
+            ai.width as f32 - 23.0 - 7.0,
         );
-        canvas.blend_bitmap(&label, ai.x as i32 + 26, ai.y as i32 + 6);
+        canvas.blend_bitmap(&label, ai.x as i32 + 23, line_y(ai_style));
         ribbon_regions.push((layout.ai, RibbonAction::Ai));
 
         let battery = battery_state();
@@ -6518,11 +6535,12 @@ impl Shell {
         // is in the drawer.
         let unread = self.history.unread().min(9);
         if unread > 0 {
+            let diameter = (11.0 * scale).round();
             let badge = Region::from_floats(
-                layout.bell.x + layout.bell.width - 12.0,
+                layout.bell.x + layout.bell.width - 1.0 - f64::from(diameter),
                 layout.bell.y + 2.0,
-                11.0,
-                11.0,
+                diameter.into(),
+                diameter.into(),
             );
             canvas.fill_rounded_rect(
                 badge.x as f32,
@@ -6532,15 +6550,15 @@ impl Shell {
                 badge.height as f32 * 0.5,
                 palette.accent,
             );
-            let text = self.text.rasterize(
+            aurora_text::layout::draw_styled_aligned(
+                &mut self.text,
+                &mut canvas,
                 &unread.to_string(),
-                7.0,
-                9.0,
-                "Inter",
-                palette.on_accent.as_rgba(),
-                11.0,
+                TextStyle::new(7.0 * scale, 9.0 * scale, "Inter").weight(WEIGHT_STRONG),
+                palette.on_accent,
+                badge.rect(),
+                aurora_text::layout::Align::Center,
             );
-            canvas.blend_bitmap(&text, badge.x as i32 + 3, badge.y as i32 + 1);
         }
         ribbon_regions.push((layout.bell, RibbonAction::Notifications));
 
@@ -6566,15 +6584,15 @@ impl Shell {
             .next()
             .map(|c| c.to_uppercase().to_string())
             .unwrap_or_else(|| "A".to_string());
-        let bitmap = self.text.rasterize(
+        aurora_text::layout::draw_styled_aligned(
+            &mut self.text,
+            &mut canvas,
             &initial,
-            9.5,
-            12.0,
-            "Inter",
-            TextColor::rgba(255, 255, 255, 255).as_rgba(),
-            12.0,
+            TextStyle::new(9.5 * scale, 12.0 * scale, "Inter").weight(WEIGHT_STRONG),
+            TextColor::rgba(255, 255, 255, 255),
+            avatar.rect(),
+            aurora_text::layout::Align::Center,
         );
-        canvas.blend_bitmap(&bitmap, avatar.x as i32 + 9, avatar.y as i32 + 6);
         ribbon_regions.push((layout.avatar, RibbonAction::Avatar));
 
         // The fade applies to the fullscreen output only: the design keeps the
@@ -7110,28 +7128,6 @@ impl Shell {
             .context("attaching chrome buffer")?;
         surface.commit();
         Ok(())
-    }
-
-    /// Two clock lines: the date and the time. The ribbon shows both, the
-    /// design's "12月4日 周五 · 15:08" split so the date can be tertiary.
-    ///
-    /// The weekday comes from the catalogue rather than `%a`, which would use
-    /// whatever locale the process happens to have; the ribbon follows the
-    /// chosen interface language, not the system locale.
-    fn clock_lines(&self) -> (String, String) {
-        let now = chrono::Local::now();
-        let month = now.format("%-m").to_string().parse::<u32>().unwrap_or(1);
-        let day = now.format("%-d").to_string().parse::<u32>().unwrap_or(1);
-        let weekday = now
-            .format("%u")
-            .to_string()
-            .parse::<usize>()
-            .unwrap_or(1)
-            .saturating_sub(1);
-        (
-            i18n::month_day(month, day, weekday),
-            now.format("%H:%M").to_string(),
-        )
     }
 
     /// The current user's display name, for the avatar initial.
@@ -9694,17 +9690,7 @@ impl Shell {
         let shadow = CALENDAR_SHADOW;
         let surface_height = 1 + shadow * 2;
         let screen_w = self.screen_size.0 as i32;
-        // The design hangs the panel from the clock, not the tray at the far
-        // right (`right:190px` at 1440). Anchoring to the avatar put it under
-        // the tray, which is what the first render did.
-        let layout = chrome::ribbon_layout(screen_w, 4);
-        let anchor = chrome::Region::new(
-            (layout.clock.x + layout.clock.width) as i32,
-            layout.clock.y as i32,
-            0,
-            0,
-        );
-        let (x, top) = calendar::panel_origin(anchor, screen_w);
+        let (x, top) = calendar::panel_origin(screen_w);
 
         let surface = self.compositor_state.create_surface(qh);
         let layer = self.layer_shell.create_layer_surface(
@@ -10739,11 +10725,7 @@ impl Shell {
         let dump = aurora_text::LayoutDump::from_env();
         if dump.enabled() {
             let screen_w = self.screen_size.0 as i32;
-            let clock = chrome::ribbon_layout(screen_w, 4).clock;
-            let (x, top) = calendar::panel_origin(
-                Region::new((clock.x + clock.width) as i32, 0, 0, 0),
-                screen_w,
-            );
+            let (x, top) = calendar::panel_origin(screen_w);
             let place = |name, region: Region| {
                 dump.rect(
                     name,

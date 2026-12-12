@@ -28,16 +28,22 @@ SOCKET="wayland-ssd-$$"
 COMP_LOG="$(mktemp)"
 CLIENT_LOG="$(mktemp)"
 COMP_PID=""
+TEST_CONFIG="$(mktemp -d /tmp/aurora-ssd-config.XXXXXX)"
+mkdir -p "$TEST_CONFIG/aurora"
+# The SSD golden predates text scaling. Pin its typography independently
+# of the user's saved settings and the current default.
+printf '%s\n' '{"text_size":100}' >"$TEST_CONFIG/aurora/settings.json"
 
 cleanup() {
     if [[ -n "$COMP_PID" ]]; then
         kill "$COMP_PID" 2>/dev/null || true
     fi
     rm -f "$COMP_LOG" "$CLIENT_LOG"
+    rm -rf "$TEST_CONFIG"
 }
 trap cleanup EXIT
 
-RUST_LOG="${RUST_LOG:-aurora_comp=info,smithay=error}" \
+XDG_CONFIG_HOME="$TEST_CONFIG" RUST_LOG="${RUST_LOG:-aurora_comp=info,smithay=error}" \
     "$CARGO_TARGET_DIR/debug/aurora-comp" \
     --backend headless \
     --socket "$SOCKET" \

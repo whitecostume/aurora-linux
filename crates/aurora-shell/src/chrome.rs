@@ -34,13 +34,9 @@ const TRAY_W: i32 = 25;
 /// The AI chip is the only ribbon control wider than it is tall.
 const AI_W: i32 = 46;
 const AI_H: i32 = 23;
-/// Wide enough for "12月4日 周五 · 15:08" at 10.5 px. Fixed because the layout
-/// must not depend on a font measurement that the draw pass does differently.
-const CLOCK_W: i32 = 124;
+/// prototype.html .c-time has 7 px of padding at each end of a single line.
+pub const CLOCK_PAD: i32 = 7;
 const AVATAR_W: i32 = 24;
-/// The app name between the chips and the tool buttons.
-const APP_NAME_W: i32 = 140;
-
 /// The ribbon's controls, in surface-local coordinates.
 ///
 /// `width` is the surface width the compositor assigned, which for an
@@ -59,7 +55,12 @@ pub struct RibbonLayout {
     pub avatar: Region,
 }
 
-pub fn ribbon_layout(width: i32, workspace_count: u32) -> RibbonLayout {
+pub fn ribbon_layout(
+    width: i32,
+    workspace_count: u32,
+    app_width: i32,
+    clock_width: i32,
+) -> RibbonLayout {
     let count = workspace_count.clamp(1, 9) as i32;
     let mut chips = Vec::with_capacity(count as usize);
     let mut x = RIBBON_PAD;
@@ -68,14 +69,8 @@ pub fn ribbon_layout(width: i32, workspace_count: u32) -> RibbonLayout {
         x += CHIP_W + CHIP_GAP;
     }
     let app_x = x + 9 - CHIP_GAP;
-    let app_name = Region::new(app_x, 6, APP_NAME_W, CHIP_H);
-    let search = Region::new(app_x + APP_NAME_W + 3, 5, TOOL_W, 22);
-    let overview = Region::new(search.x as i32 + TOOL_W + 2, 5, TOOL_W, 22);
 
-    // The right-hand group is laid out from the right edge inwards. At the
-    // design's 1440 width it leaves a wide gap after the overview button; on a
-    // narrower output the gap closes first, then the app name is what a
-    // future change would have to truncate.
+    // .c-right grows leftwards as the localized date or text size changes.
     let right = width - RIBBON_PAD;
     let avatar = Region::new(right - AVATAR_W, 4, AVATAR_W, 24);
     let bell = Region::new(avatar.x as i32 - 2 - TRAY_W, 4, TRAY_W, 24);
@@ -83,7 +78,16 @@ pub fn ribbon_layout(width: i32, workspace_count: u32) -> RibbonLayout {
     let volume = Region::new(battery.x as i32 - TRAY_W, 4, TRAY_W, 24);
     let wifi = Region::new(volume.x as i32 - TRAY_W, 4, TRAY_W, 24);
     let ai = Region::new(wifi.x as i32 - 2 - AI_W, 4, AI_W, AI_H);
-    let clock = Region::new(ai.x as i32 - 2 - CLOCK_W, 5, CLOCK_W, 22);
+    let clock_w = clock_width + 2 * CLOCK_PAD;
+    let clock = Region::new(ai.x as i32 - 2 - clock_w, 5, clock_w, 22);
+
+    // .c-topbar has 9 px gaps. Let a long window title give way to the
+    // clock before it can overlap either group of buttons.
+    let available = clock.x as i32 - app_x - 2 * TOOL_W - 3 * 9;
+    let app_w = app_width.min(available.max(0));
+    let app_name = Region::new(app_x, 6, app_w, CHIP_H);
+    let search = Region::new(app_x + app_w + 9, 5, TOOL_W, 22);
+    let overview = Region::new(search.x as i32 + TOOL_W + 9, 5, TOOL_W, 22);
 
     RibbonLayout {
         chips,
@@ -312,7 +316,7 @@ mod tests {
 
     #[test]
     fn the_ribbon_left_group_starts_at_the_padding_and_the_chips_do_not_overlap() {
-        let layout = ribbon_layout(1440, 4);
+        let layout = ribbon_layout(1440, 4, 32, 104);
         assert_eq!(layout.chips.len(), 4);
         assert_eq!(layout.chips[0], Region::new(12, 6, 26, 20));
         for pair in layout.chips.windows(2) {
@@ -327,14 +331,14 @@ mod tests {
         // two tool buttons.
         let last_chip = layout.chips.last().unwrap();
         assert_eq!(layout.app_name.x, last_chip.x + last_chip.width + 9.0);
-        assert_eq!(layout.search.x, layout.app_name.x + 140.0 + 3.0);
-        assert_eq!(layout.overview.x, layout.search.x + 24.0 + 2.0);
+        assert_eq!(layout.search.x, layout.app_name.x + 32.0 + 9.0);
+        assert_eq!(layout.overview.x, layout.search.x + 24.0 + 9.0);
     }
 
     #[test]
     fn the_right_hand_group_is_pinned_to_the_right_edge_at_any_width() {
         for width in [1280, 1440, 1920, 3840] {
-            let layout = ribbon_layout(width, 4);
+            let layout = ribbon_layout(width, 4, 32, 104);
             assert_eq!(
                 layout.avatar.x + layout.avatar.width,
                 width as f64 - 12.0,
@@ -361,12 +365,18 @@ mod tests {
 
     #[test]
     fn a_narrow_output_keeps_the_right_group_on_screen() {
-        // 800 px is narrower than anything Aurora targets, but the layout must
-        // not produce negative coordinates: the right group is measured from
-        // the edge, so it stays anchored and the app name is what collides.
-        let layout = ribbon_layout(800, 4);
-        assert!(layout.clock.x >= 0.0, "the clock ran off the left edge");
-        assert!(layout.overview.x + layout.overview.width <= 800.0);
+        let layout = ribbon_layout(800, 4, 900, 230);
+        assert_eq!(layout.clock.width, 244.0);
+        assert_eq!(layout.clock.x + layout.clock.width, 800.0 - 188.0);
+        assert_eq!(
+            layout.overview.x + layout.overview.width + 9.0,
+            layout.clock.x
+        );
+        assert!(layout.app_name.width > 0.0);
+        assert_eq!(
+            layout.app_name.x + layout.app_name.width + 9.0,
+            layout.search.x
+        );
         assert!(layout.clock.y >= 0.0 && layout.clock.y + layout.clock.height <= 32.0);
         for region in [
             layout.ai,

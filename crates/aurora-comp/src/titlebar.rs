@@ -15,8 +15,9 @@
 //! unit-tested at the two reference widths (700 px normal, 1352 px maximised)
 //! without a compositor, and the renderer only consumes the rectangles.
 
+use aurora_common::settings::TextSize;
 use aurora_common::theme::METRICS;
-use aurora_text::{Canvas, TextBitmap, TextColor};
+use aurora_text::{Canvas, TextBitmap, TextColor, TextStyle};
 
 /// Layer 1 of the window frame: the outer border.
 pub const BORDER: i32 = 1;
@@ -36,6 +37,19 @@ pub const TITLE_SIZE: f32 = 11.5;
 /// ratio the first pass assumed.
 pub const TITLE_LINE: f32 = 17.0;
 pub const TITLE_WEIGHT: aurora_text::TextWeight = aurora_text::WEIGHT_LABEL;
+/// Both native and X11 frames use the `.win-app` text metrics.
+pub fn text_style(size: TextSize) -> TextStyle {
+    let factor = size.factor();
+    TextStyle::new(TITLE_SIZE * factor, TITLE_LINE * factor, "Inter").weight(TITLE_WEIGHT)
+}
+
+/// Keep a rasterized line centered in the fixed-height titlebar content row.
+pub fn text_top(layout: &Layout, bitmap_height: i32) -> i32 {
+    // rasterize_styled adds four transparent pixels below the line box.
+    let line_height = bitmap_height - 4;
+    layout.titlebar.y as i32 + (CONTENT_HEIGHT - line_height) / 2
+}
+
 /// Top of the title's 17 px line box, measured from the frame's outer top
 /// edge: `screens/maximized.png` puts the title ink at y=44 for a frame at
 /// y=32.

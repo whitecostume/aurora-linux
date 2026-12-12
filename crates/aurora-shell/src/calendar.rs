@@ -34,16 +34,10 @@ const EVENT_GAP: i32 = 6;
 const EVENT_MAX: i32 = 96;
 const FOOT_TOP: i32 = 8;
 
-/// How the panel is positioned under the ribbon.
-///
-/// The design pins it to `top:38px; right:190px`: the panel sits under the
-/// clock, not under the tray. `anchor` is the clock's right edge at 1440, which
-/// is what makes the design's fixed right offset mean the same thing at any
-/// output width.
-pub fn panel_origin(anchor: Region, output_width: i32) -> (i32, i32) {
-    // The design's `.cal { right:190px }` at 1440 puts the panel's right edge
-    // 2 px inside the clock's. The anchor is the clock's right edge.
-    let x = (anchor.x + anchor.width - 2.0 - WIDTH as f64).round() as i32;
+/// prototype.html .cal fixes the right inset independently of how much
+/// space the current language and font size need for the clock.
+pub fn panel_origin(output_width: i32) -> (i32, i32) {
+    let x = output_width - 190 - WIDTH;
     // Clamp to the output: a 324 px panel on a narrow output must not run off
     // the left edge, and the design's right offset assumes a wide one.
     let x = x.clamp(8, (output_width - WIDTH - 8).max(8));
@@ -322,18 +316,19 @@ mod tests {
     fn the_panel_hangs_from_the_clock_and_stays_on_the_output() {
         // The design's calendar sits under the clock (`right:190px`), not under
         // the tray at the far right. At 1440 that is x = 926..1250.
-        let clock = Region::new(1128, 5, 124, 22);
-        let (x, y) = panel_origin(clock, 1440);
+        let clock = super::super::chrome::ribbon_layout(1440, 4, 32, 156).clock;
+        let (x, y) = panel_origin(1440);
         assert_eq!(x, 926);
         assert_eq!(x + WIDTH, 1250);
+        assert_eq!(clock.x + clock.width, f64::from(x + WIDTH + 2));
         assert_eq!(y, 38);
         // The clock above it stays readable: the panel starts below it.
         assert!(f64::from(y) > clock.y + clock.height);
         // The tray to the right stays uncovered.
         assert!(x + WIDTH < 1400);
         // On a narrow output the panel is pulled in rather than overhanging.
-        let (x, _) = panel_origin(clock, 900);
+        let (x, _) = panel_origin(450);
         assert!(x >= 8);
-        assert!(x + WIDTH <= 900 - 8 + 1);
+        assert!(x + WIDTH <= 450 - 8);
     }
 }

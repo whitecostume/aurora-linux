@@ -666,6 +666,7 @@ name = "aurora-polkit-agent"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-channel",
  "aurora-common",
  "aurora-text",
  "aurora-ui",
@@ -851,6 +852,7 @@ dependencies = [
  "async-process",
  "aurora-apps",
  "clap",
+ "futures-lite",
  "libc",
  "serde",
  "serde_json",
