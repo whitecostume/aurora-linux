@@ -89,9 +89,9 @@ PY
     test -s "$target"
 }
 
-configure 125 true 2
+printf '%s\n' '{"language":"zh-CN","dark":true,"accent":2}' >"$XDG_CONFIG_HOME/aurora/settings.json"
 scene wide 1440x900
-expect_layout 'width=800 height=520 text_size=125 rows=14 row_height=29 toolbar=45 gutter=55 status=31 find=false'
+expect_layout 'width=800 height=520 text_size=125 rows=14 row_height=29 toolbar=45 gutter=55 status=31 find=false font_size=15'
 capture dark-125
 configure 125 false 2
 sleep .25
@@ -112,7 +112,8 @@ for variant in light blue violet amber reduced-motion reduced-transparency; do
     capture "$variant-150"
 done
 configure 100 true 2
-expect_layout 'width=800 height=520 text_size=100 rows=18 row_height=23 toolbar=36 gutter=44 status=25 find=false'
+expect_layout 'width=800 height=520 text_size=100 rows=18 row_height=23 toolbar=36 gutter=44 status=25 find=false font_size=12'
+capture dark-100
 stop_scene
 
 configure 125 false 2 true

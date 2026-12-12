@@ -70,12 +70,12 @@ pub struct Settings {
     pub dock_pins: Option<Vec<String>>,
 }
 
-/// UI text size as a percentage of the design's default layout.
+/// UI text size as a percentage of the unscaled layout.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(from = "u16", into = "u16")]
 pub enum TextSize {
-    #[default]
     Normal,
+    #[default]
     Large,
     Larger,
 }
@@ -399,7 +399,7 @@ impl Default for Settings {
             hide_dock_on_maximize: true,
             reduce_transparency: false,
             high_contrast: false,
-            text_size: TextSize::Normal,
+            text_size: TextSize::default(),
             clipboard_history: false,
             wallpaper: Wallpaper::default(),
             dnd: false,
@@ -626,7 +626,7 @@ mod tests {
     #[test]
     fn accessibility_preferences_default_and_round_trip_as_percentages() {
         let old: Settings = serde_json::from_str("{}").unwrap();
-        assert_eq!(old.text_size, TextSize::Normal);
+        assert_eq!(old.text_size, TextSize::Large);
         assert!(!old.high_contrast);
         assert!(!old.opaque_panels());
         for size in TextSize::ALL {

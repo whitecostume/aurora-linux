@@ -42,27 +42,19 @@ cleanup() {
 trap cleanup EXIT
 
 mkdir -p "$HOME_DIR/.local/share/aurora/apps/$APP_ID/home"
+mkdir -p "$HOME_DIR/.config/aurora"
+printf '%s\n' '{"text_size":100}' >"$HOME_DIR/.config/aurora/settings.json"
 
-# The policy switch is at output (851, 403), measured from the page this test
-# asserts on. It is *not* a page coordinate: the page is composed at 1120×720
-# and scaled into the client, and the client sits at (95,95) with the page
-# centred in it, so page (1058, 431) lands at (851, 403).
-#
-# The switch belongs to the 应用 card's first row, not to the App Space card
-# above it — that card is the sandbox's guarantees and has badges, not
-# switches. The old 843,331 measured the pre-P4 page, where the app list sat
-# higher and the sandbox card was shorter.
-#
-# What this test is about is the policy switch, not the layout; `layout`'s
-# unit tests pin the scale.
+# At 100% the first app row's toggle is at (1131, 438) when the
+# 1120×720 frame is placed at (95, 43).
 RUST_LOG="${RUST_LOG:-aurora_comp=info,smithay=error}" \
     "$CARGO_TARGET_DIR/debug/aurora-comp" \
     --backend headless \
     --socket "$SOCKET" \
     --screenshot "$OUT" \
-    --screenshot-frame 150 \
-    --exit-after-frames 240 \
-    --test-click 851,403 --test-click-frame 100 \
+    --screenshot-frame 290 \
+    --exit-after-frames 330 \
+    --test-place 95,43 --test-click 1131,438 --test-click-frame 240 \
     >"$COMP_LOG" 2>&1 &
 COMP_PID=$!
 

@@ -23,6 +23,20 @@ use crate::Tab;
 /// The design's window, which every page is composed against.
 pub const REFERENCE: (i32, i32) = (1120, 720);
 
+/// The delivered frame includes the SSD titlebar and the two window borders.
+pub fn initial_size(output: (u32, u32)) -> (u32, u32) {
+    use aurora_common::theme::METRICS;
+    const MARGIN: u32 = 12;
+    let width =
+        (REFERENCE.0 as u32).min(output.0.saturating_sub(METRICS.work_left as u32 + MARGIN));
+    let height =
+        (REFERENCE.1 as u32).min(output.1.saturating_sub(METRICS.topbar_h as u32 + MARGIN));
+    (
+        width.saturating_sub(2).max(1),
+        height.saturating_sub(METRICS.titlebar_h as u32 + 2).max(1),
+    )
+}
+
 /// The window's own 1 px border. The design's 1120 px window is 1118 px
 /// inside it; this app paints the client area, so the page starts one pixel
 /// inside the nav divider and is two pixels narrower than the outer window.
@@ -482,12 +496,9 @@ pub fn row(card: Card, index: i32) -> Row {
 /// the page at its natural size rather than blowing the text up, and a 4K
 /// display already gets its scaling from the compositor's output scale.
 ///
-/// Known deviation at 800×600: only this canvas is scaled. The compositor's
-/// SSD titlebar sits outside it and is painted at 1×, so the 800×600 capture
-/// shows an 800×520 client rather than the delivery's whole-window
-/// 800×514.3 zoom. The page content itself follows the design's
-/// `zoom = min(1, vw/W, vh/H)` rule and never scrolls; the screenshot is a
-/// fit check, not a window-geometry baseline.
+/// The 100% page fits the client area. The compositor draws the titlebar
+/// at its own scale, and on an 800×600 output the Dock and ribbon leave a
+/// 698×520 client for a newly opened Settings window.
 pub fn zoom(width: i32, height: i32) -> f32 {
     let width = width.max(1) as f32 / REFERENCE.0 as f32;
     let height = height.max(1) as f32 / REFERENCE.1 as f32;

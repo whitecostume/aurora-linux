@@ -76,13 +76,14 @@ backtab() {
 
 scene() {
     local page="$1" size="$2" label="$3"
+    shift 3
     export WAYLAND_DISPLAY="aurora-settings-$label"
     export AURORA_SESSION_FILE="$tmp/$label-session.json"
     app_log="$tmp/$label.log"
     comp_log="$tmp/$label-comp.log"
     portal_log="$tmp/$label-portal.log"
     "$bin/aurora-comp" --backend headless --no-xwayland --size "$size" \
-        --socket "$WAYLAND_DISPLAY" >"$comp_log" 2>&1 &
+        --socket "$WAYLAND_DISPLAY" "$@" >"$comp_log" 2>&1 &
     pids+=("$!")
     wait_for_socket "$WAYLAND_DISPLAY"
     "$bin/aurora-settings" "--$page" >"$app_log" 2>&1 &
@@ -90,10 +91,10 @@ scene() {
     "$bin/aurora-portal" >"$portal_log" 2>&1 &
     pids+=("$!")
     wait_for_log "$portal_log" 'aurora-portal ready'
-    wait_for_log "$app_log" 'settings-reflow page='
+    wait_for_log "$app_log" 'settings-.* page='
     wait_for_log "$comp_log" 'mapped window'
     [[ $(call CreateSession "$object/request/settings/one" "$session" org.aurora.TestClient '{}') == *'uint32 0'* ]]
-    [[ $(call SelectDevices "$object/request/settings/two" "$session" org.aurora.TestClient "{'types': <uint32 1>}") == *'uint32 0'* ]]
+    [[ $(call SelectDevices "$object/request/settings/two" "$session" org.aurora.TestClient "{'types': <uint32 3>}") == *'uint32 0'* ]]
     [[ $(call Start "$object/request/settings/three" "$session" org.aurora.TestClient '' '{}') == *'uint32 0'* ]]
 }
 
@@ -116,6 +117,57 @@ expect_layout() {
     echo "Missing layout after line $previous: $pattern" >&2
     return 1
 }
+
+# Click real sidebar rows in one window. At either text size, the renderer,
+# viewport and sidebar geometry must match before and after each selection.
+click_nav() {
+    local y="$1"
+    call NotifyPointerMotion "$session" '{}' -10000.0 -10000.0 >/dev/null
+    call NotifyPointerMotion "$session" '{}' 125.0 "$((43 + 35 + y)).0" >/dev/null
+    call NotifyPointerButton "$session" '{}' 272 1 >/dev/null
+    call NotifyPointerButton "$session" '{}' 272 0 >/dev/null
+}
+
+switch_pages() {
+    local mode="$1" geometry="$2" label="$3" appearance_y="$4" sound_y="$5" accessibility_y="$6"
+    expect_layout 0 "settings-$mode page=Appearance $geometry"
+    capture "$label-appearance"
+    local before
+    before=$(wc -l <"$app_log")
+    click_nav "$accessibility_y"
+    expect_layout "$before" "settings-$mode page=Accessibility $geometry"
+    expect_layout "$before" 'name=accessibility.transparency'
+    capture "$label-accessibility"
+    before=$(wc -l <"$app_log")
+    click_nav "$sound_y"
+    expect_layout "$before" "settings-$mode page=Sound $geometry"
+    capture "$label-sound"
+    before=$(wc -l <"$app_log")
+    click_nav "$appearance_y"
+    expect_layout "$before" "settings-$mode page=Appearance $geometry"
+}
+
+configure '{"reduce_motion":true}'
+scene appearance 1440x900 switching-wide --test-place 95,43
+wait_for_log "$comp_log" 'test hook: placed window'
+switch_pages reflow 'width=1118 height=684 nav=224 scale=1.25' wide-125 108 326 478
+jq -e 'has("text_size") | not' "$settings" >/dev/null
+stop_scene
+
+configure '{"reduce_motion":true}'
+scene appearance 800x600 switching-compact-125 --test-place 95,43
+wait_for_log "$comp_log" 'test hook: placed window'
+call NotifyPointerMotion "$session" '{}' -10000.0 -10000.0 >/dev/null
+call NotifyPointerMotion "$session" '{}' 125.0 180.0 >/dev/null
+call NotifyPointerAxis "$session" '{}' 0.0 40.0 >/dev/null
+switch_pages reflow 'width=698 height=520 nav=176 scale=1.25' compact-125 68 286 438
+stop_scene
+
+configure '{"text_size":100,"reduce_motion":true}'
+scene appearance 800x600 switching-compact --test-place 95,43
+wait_for_log "$comp_log" 'test hook: placed window'
+switch_pages standard 'width=698 height=520 nav=240 zoom=0.623' compact-100 94 211 291
+stop_scene
 
 configure '{"text_size":125}'
 scene language 1440x900 language-wide

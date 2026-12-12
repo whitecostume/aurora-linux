@@ -23,8 +23,8 @@ mod personalization;
 mod readouts;
 pub use devices::device_key;
 
-pub fn enabled(tab: Tab, size: TextSize) -> bool {
-    tab != Tab::Accessibility && size.factor() > 1.0
+pub fn enabled(size: TextSize) -> bool {
+    size != TextSize::Normal
 }
 
 // settings-accessibility.css: .nav, @media (max-width: 940px), .content.
@@ -86,6 +86,11 @@ fn nav_width(width: i32) -> i32 {
 }
 
 impl View {
+    pub fn reset_body(&mut self) {
+        self.body = Scroll::default();
+        self.reveal = true;
+    }
+
     pub fn scroll_body(&mut self, delta: i32) -> bool {
         self.body.move_by(delta)
     }
@@ -1047,6 +1052,18 @@ impl App {
             )),
             _ => None,
         };
+        let accessibility_layout = (self.tab == Tab::Accessibility).then(|| {
+            let layout =
+                accessibility::draw(&mut body.canvas, paint.text, &self.settings, theme, bounds);
+            body.extent = layout.extent;
+            for (at, control) in &layout.controls {
+                body.control(
+                    rect(at.x, at.y, at.width, at.height),
+                    Action::Accessibility(*control),
+                );
+            }
+            layout
+        });
         match self.tab {
             Tab::About => paint.about_page(
                 &mut body,
@@ -1056,7 +1073,12 @@ impl App {
                 width + 2 <= COMPACT_WIDTH,
             ),
             Tab::Appearance => paint.appearance(&mut body, bounds, &self.settings),
-            Tab::Bluetooth | Tab::Defaults | Tab::Network | Tab::Permissions | Tab::Updates => {}
+            Tab::Accessibility
+            | Tab::Bluetooth
+            | Tab::Defaults
+            | Tab::Network
+            | Tab::Permissions
+            | Tab::Updates => {}
             Tab::Language => paint.language(
                 &mut body,
                 bounds,
@@ -1086,7 +1108,6 @@ impl App {
                     .get_or_insert_with(personalization::WallpaperPreviews::load),
             ),
             Tab::Display => paint.display_body(&mut body, bounds, &display),
-            Tab::Accessibility => unreachable!("accessibility has its own layout"),
         };
 
         let mode_list = display
@@ -1124,6 +1145,9 @@ impl App {
             .body
             .fit(body.extent.max(popup_extent), height, scroll_target);
 
+        if let Some(layout) = &accessibility_layout {
+            layout.dump(nav_w, height, nav_w, self.reflow.body.offset);
+        }
         if let Some(defaults) = &defaults {
             defaults.draw(&mut paint, &mut body, self.reflow.body.offset, height);
         }

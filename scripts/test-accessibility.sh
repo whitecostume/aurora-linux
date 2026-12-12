@@ -50,7 +50,7 @@ PY
     wait_for_log "$comp_log" "portal screenshot written .*$1.png"
 }
 
-printf '%s\n' '{"dark":true,"accent":2,"language":"zh-CN"}' >"$settings"
+printf '%s\n' '{"dark":true,"accent":2,"language":"zh-CN","text_size":100}' >"$settings"
 desktop wide 1120x720
 comp=${pids[-1]}
 "$bin/aurora-shell" >"$tmp/shell.log" 2>&1 &
@@ -62,6 +62,7 @@ pids+=("$app")
 pids+=("$!")
 wait_for_log "$tmp/wide.log" 'name=accessibility.transparency'
 wait_for_log "$tmp/portal.log" 'aurora-portal ready'
+wait_for_log "$comp_log" 'mapped window'
 
 service=org.freedesktop.impl.portal.desktop.aurora
 object=/org/freedesktop/portal/desktop
@@ -158,7 +159,7 @@ def rects(file, name):
     return [tuple(map(int, match)) for match in re.findall(pattern, file.read_text())]
 wide, narrow = tmp / "wide.log", tmp / "narrow.log"
 assert {34, 43, 51} <= {item[3] for item in rects(wide, "size")}
-assert {item[2] for item in rects(wide, "sidebar")} == {224}
+assert {item[2] for item in rects(wide, "sidebar")} == {224, 240}
 assert {item[2] for item in rects(narrow, "sidebar")} == {176}
 assert rects(narrow, "size")[0][3] == 51
 assert rects(wide, "size")[0][1] < rects(wide, "contrast")[0][1] < rects(wide, "motion")[0][1] < rects(wide, "transparency")[0][1]

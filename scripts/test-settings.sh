@@ -80,17 +80,8 @@ if [[ "${AURORA_DEBUG:-0}" == "1" ]]; then
     cat "$APP_LOG"
 fi
 
-# --- the page is scaled, not reflowed ------------------------------------
-# The compositor gives a new toplevel 800×520, which is smaller than the
-# design's 1120×720 reference, so the whole page is scaled by
-# min(1, 800/1120, 520/720) = 0.714 and centred. That is the design's rule,
-# and it is what makes "a page never overflows" true by construction rather
-# than by checking every page at every size.
-#
-# The window's position is not pinned by this test, so the checks are
-# structural: the page is a rectangle of `--ink` with near-white text on it.
-# A page that had reflowed against a 520 px height would have dropped its
-# last card; a page that had failed to draw would have neither.
+# The window's position may be restored from the session. Check for the
+# window background and legible text without assuming a fixed position.
 ink_pixels="$(convert "$OUT" -format %c histogram:info:- |
     awk -F'[(,)]' '{ r=$2+0; g=$3+0; b=$4+0;
         if (r < 12 && g >= 4 && g <= 18 && b >= 8 && b <= 24) total += $1+0 }
@@ -104,14 +95,10 @@ ink_pixels="$(convert "$OUT" -format %c histogram:info:- |
 text_pixels="$(convert "$OUT" -format %c histogram:info:- |
     awk -F'[(,)]' '{ if ($2+0 > 170 && $3+0 > 170 && $4+0 > 170) total += $1+0 }
         END { print total + 0 }')"
-# A scaled page's text is anti-aliased down to sub-pixel coverage, so the count
-# is far lower than the composed page's: the measured value is ~1280 px. The
-# threshold is set below that but well above a blank window (a few hundred).
 (( text_pixels > 800 )) || {
     echo "Settings test failed: the settings page has almost no text ($text_pixels px)" >&2
     cat "$APP_LOG" >&2
     exit 1
 }
 
-echo "Settings test passed: $OUT (page composed at 1120x720, scaled to fit," \
-    "ink=$ink_pixels text=$text_pixels)"
+echo "Settings test passed: $OUT (ink=$ink_pixels text=$text_pixels)"

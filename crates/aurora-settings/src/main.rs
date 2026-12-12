@@ -27,7 +27,7 @@ use aurora_common::ipc::{
     CONTROL_SOCKET_NAME, ControlRequest, ControlResponse, DisplayMode, OutputInfo,
 };
 use aurora_common::pages;
-use aurora_common::settings::Settings;
+use aurora_common::settings::{Settings, TextSize};
 use aurora_net::nm::{NetworkManager, Status as NetworkStatus};
 use aurora_text::{
     Canvas, InputRect, InputStyle, TextColor, TextInput, TextRenderer, TextStyle, TextWeight,
@@ -1042,6 +1042,8 @@ pub(crate) fn tab_for(id: pages::PageId) -> Tab {
 #[derive(Clone, PartialEq)]
 enum Action {
     Tab(Tab),
+    Accessibility(accessibility::Control),
+    SetTextSize(TextSize),
     /// Focus the nav's search field.
     NavFocus,
     ToggleDark,
@@ -2034,11 +2036,7 @@ fn main() -> Result<()> {
     // only way to show it there is the xdg title.
     window.set_title(i18n::t(TextKey::SettingsTitle));
     window.set_app_id("org.aurora.Settings");
-    // The design's minimum. There is no "initial size" request in xdg-shell —
-    // the compositor chooses — so this only stops the window shrinking past
-    // the point the design's rule can keep readable; below 760×520 the whole
-    // page scales, and this is where that stops being acceptable.
-    window.set_min_size(Some(settings_min_size(tab, settings.text_size)));
+    window.set_min_size(Some((640, 360)));
     window.commit();
 
     let pool = SlotPool::new(1600 * 1000 * 4, &shm).context("creating shm pool")?;
@@ -2104,7 +2102,7 @@ fn main() -> Result<()> {
         settings_mtime: Settings::mtime(),
         language_hover,
         language_focus,
-        accessibility: accessibility::View::default(),
+        text_size_menu: None,
         reflow: reflow::View::default(),
         keyboard_focus: None,
         previous_tab: Tab::Appearance,
@@ -2210,11 +2208,9 @@ fn main() -> Result<()> {
                     app.set_language(language);
                 }
                 if disk.text_size != app.settings.text_size {
-                    app.window
-                        .set_min_size(Some(settings_min_size(app.tab, disk.text_size)));
                     app.reflow.reveal = true;
                     if app.tab == Tab::Language {
-                        if reflow::enabled(app.tab, disk.text_size) {
+                        if reflow::enabled(disk.text_size) {
                             if let Some(index) = app.language_focus.take() {
                                 app.keyboard_focus = Some(Action::Language(Language::ALL[index]));
                             }
@@ -2240,16 +2236,6 @@ fn main() -> Result<()> {
         }
     }
     Ok(())
-}
-
-fn settings_min_size(tab: Tab, size: aurora_common::settings::TextSize) -> (u32, u32) {
-    if tab == Tab::Accessibility {
-        (360, 300)
-    } else if reflow::enabled(tab, size) {
-        (640, 360)
-    } else {
-        (760, 520)
-    }
 }
 
 struct App {
@@ -2320,7 +2306,7 @@ struct App {
     /// focus ring. Both are indices into [`Language::ALL`].
     language_hover: Option<usize>,
     language_focus: Option<usize>,
-    accessibility: accessibility::View,
+    text_size_menu: Option<usize>,
     reflow: reflow::View,
     keyboard_focus: Option<Action>,
     previous_tab: Tab,
@@ -2330,12 +2316,10 @@ impl App {
     fn open_tab(&mut self, tab: Tab, from_keyboard: bool) {
         if tab == Tab::Accessibility && self.tab != tab {
             self.previous_tab = self.tab;
-            self.accessibility.reset(from_keyboard);
         }
         self.tab = tab;
-        self.window
-            .set_min_size(Some(settings_min_size(tab, self.settings.text_size)));
-        self.reflow = reflow::View::default();
+        self.reflow.reset_body();
+        self.text_size_menu = None;
         self.resolution = display::ResolutionMenu::default();
         if tab == Tab::Display {
             self.refresh_display_outputs();
@@ -2344,7 +2328,11 @@ impl App {
         self.nav_focused = false;
         self.language_hover = None;
         self.language_focus = None;
-        self.keyboard_focus = from_keyboard.then_some(Action::Tab(tab));
+        self.keyboard_focus = from_keyboard.then_some(if tab == Tab::Accessibility {
+            Action::Accessibility(accessibility::Control::TextSize)
+        } else {
+            Action::Tab(tab)
+        });
     }
 
     fn refresh_display_outputs(&mut self) {
@@ -2362,48 +2350,42 @@ impl App {
         }
     }
 
-    fn accessibility_action(&mut self, action: accessibility::Action, from_keyboard: bool) {
-        match action {
-            accessibility::Action::Page(tab) => self.open_tab(tab, from_keyboard),
-            accessibility::Action::SetSize(size) => {
-                if let Err(error) = Settings::set_text_size(size) {
-                    eprintln!("could not save text size: {error}");
-                } else {
-                    self.settings.text_size = size;
-                }
-            }
-            accessibility::Action::Contrast => {
-                let enabled = !self.settings.high_contrast;
-                if let Err(error) = Settings::set_high_contrast(enabled) {
-                    eprintln!("could not save high contrast: {error}");
-                } else {
-                    self.settings.high_contrast = enabled;
-                }
-            }
-            accessibility::Action::Motion => {
-                self.settings.reduce_motion = !self.settings.reduce_motion;
-                self.settings.save();
-            }
-            accessibility::Action::Transparency => {
-                self.settings.reduce_transparency = !self.settings.reduce_transparency;
-                self.settings.save();
-            }
-            accessibility::Action::Redraw => {}
+    fn draw_text_size_menu(&mut self, canvas: &mut Canvas, theme: &aurora_common::theme::Theme) {
+        if let Some(selected) = self.text_size_menu
+            && let Some((anchor, _)) = self.regions.iter().find(|(_, action)| {
+                *action == Action::Accessibility(accessibility::Control::TextSize)
+            })
+        {
+            let anchor = InputRect::new(
+                anchor.x as i32,
+                anchor.y as i32,
+                anchor.width as i32,
+                anchor.height as i32,
+            );
+            let options = accessibility::draw_menu(
+                canvas,
+                &mut self.text,
+                &self.settings,
+                theme,
+                anchor,
+                selected,
+            );
+            self.regions.splice(..0, options);
         }
-        self.settings_mtime = Settings::mtime();
     }
 
     fn next_focus(&mut self, reverse: bool) {
-        let modal = self.network.prompt_ssid.is_some();
-        let pointer_slider =
-            self.tab == Tab::Pointer && reflow::enabled(self.tab, self.settings.text_size);
+        let modal = self.tab == Tab::Network && self.network.prompt_ssid.is_some();
+        let pointer_slider = self.tab == Tab::Pointer && reflow::enabled(self.settings.text_size);
         let actions: Vec<_> = self
             .regions
             .iter()
             .map(|(_, action)| action)
             .filter(|action| {
-                !matches!(action, Action::SetResolution(_) | Action::CloseResolution)
-                    && !(pointer_slider && matches!(action, Action::PointerStep(_)))
+                !matches!(
+                    action,
+                    Action::SetResolution(_) | Action::CloseResolution | Action::SetTextSize(_)
+                ) && !(pointer_slider && matches!(action, Action::PointerStep(_)))
                     && (!modal
                         || matches!(
                             action,
@@ -2422,6 +2404,12 @@ impl App {
             (Some(index), true) => (index + actions.len() - 1) % actions.len(),
             (Some(index), false) => (index + 1) % actions.len(),
             (None, true) => actions.len() - 1,
+            (None, false) if self.tab == Tab::Accessibility => actions
+                .iter()
+                .position(|action| {
+                    **action == Action::Accessibility(accessibility::Control::TextSize)
+                })
+                .unwrap_or(0),
             (None, false) => 0,
         };
         self.keyboard_focus = Some(actions[index].clone());
@@ -2432,7 +2420,7 @@ impl App {
 
     fn submit_network_prompt(&mut self) {
         self.network.submit_prompt();
-        if reflow::enabled(self.tab, self.settings.text_size) {
+        if reflow::enabled(self.settings.text_size) {
             self.keyboard_focus = Some(if self.network.prompt_ssid.is_some() {
                 Action::NetworkPromptField
             } else {
@@ -2531,35 +2519,15 @@ impl App {
         // window is an opaque surface, and `settings.html` paints `--win`
         // behind the nav and cards), with its sidebar one step deeper.
         let theme = aurora_common::theme::Theme::from(&self.settings);
-        if self.tab == Tab::Accessibility {
-            let canvas = self.accessibility.draw(
-                &mut self.text,
-                &self.settings,
-                width,
-                height,
-                &self.nav_query,
-            );
-            return self.commit_page(
-                canvas,
-                1.0,
-                TextColor::rgba(
-                    theme.surface[0],
-                    theme.surface[1],
-                    theme.surface[2],
-                    theme.surface[3],
-                ),
-                width,
-                height,
-            );
-        }
         let background = TextColor::rgba(
             theme.surface[0],
             theme.surface[1],
             theme.surface[2],
             theme.surface[3],
         );
-        if reflow::enabled(self.tab, self.settings.text_size) {
-            let canvas = self.reflow_canvas(width, height, &theme);
+        if reflow::enabled(self.settings.text_size) {
+            let mut canvas = self.reflow_canvas(width, height, &theme);
+            self.draw_text_size_menu(&mut canvas, &theme);
             return self.commit_page(canvas, 1.0, background, width, height);
         }
         let sidebar = TextColor::rgba(
@@ -2641,6 +2609,12 @@ impl App {
         // instead of depending on every page's arithmetic.
         let zoom = layout::zoom(width, height);
         let (page_w, page_h) = layout::REFERENCE;
+        if env::var_os("AURORA_LAYOUT_DUMP").is_some() {
+            eprintln!(
+                "settings-standard page={:?} width={width} height={height} nav={SIDEBAR} zoom={zoom}",
+                self.tab
+            );
+        }
         let mut canvas = Canvas::new_transparent(page_w, page_h);
         canvas.fill_rect(0, 0, page_w, page_h, background);
         canvas.fill_rect(0, 0, SIDEBAR, page_h, sidebar);
@@ -2856,7 +2830,26 @@ impl App {
         });
 
         match self.tab {
-            Tab::Accessibility => unreachable!("accessibility uses reflow layout"),
+            Tab::Accessibility => {
+                let body = accessibility::draw(
+                    &mut canvas,
+                    &mut self.text,
+                    &self.settings,
+                    &theme,
+                    layout::Rect {
+                        y: content.y + layout::PAGE_HEADING_H,
+                        ..content
+                    },
+                );
+                body.dump(SIDEBAR, page_h, 0, 0);
+                self.regions
+                    .extend(body.controls.into_iter().map(|(at, control)| {
+                        (
+                            Region::new(at.x, at.y, at.width, at.height),
+                            Action::Accessibility(control),
+                        )
+                    }));
+            }
             Tab::Appearance => {
                 // The design's 外观 page: three theme previews, a row of accent
                 // swatches, then the motion/transparency switches. The previews
@@ -5980,6 +5973,7 @@ impl App {
                 theme.focus,
             );
         }
+        self.draw_text_size_menu(&mut canvas, &theme);
         self.commit_page(canvas, zoom, background, page_w, page_h)
     }
 
@@ -6124,10 +6118,21 @@ impl WindowHandler for App {
         configure: WindowConfigure,
         _serial: u32,
     ) {
-        let reflow =
-            self.tab == Tab::Accessibility || reflow::enabled(self.tab, self.settings.text_size);
+        // Floating activation can repeat the compositor's suggested size.
+        // Keep the client size unless the configure carries a real resize.
+        const COMPOSITOR_DEFAULT: (u32, u32) = (800, 520);
+        let requested = configure
+            .new_size
+            .0
+            .zip(configure.new_size.1)
+            .map(|(width, height)| (width.get(), height.get()));
+        let constrained = configure.is_resizing()
+            || configure.is_tiled()
+            || configure.is_maximized()
+            || configure.is_fullscreen();
         if !self.configured
-            && reflow
+            && !constrained
+            && requested.is_none_or(|size| size == COMPOSITOR_DEFAULT)
             && let Some(size) = collect_outputs(&self.output_state)
                 .into_iter()
                 .next()
@@ -6144,17 +6149,11 @@ impl WindowHandler for App {
                         })
                 })
         {
-            (self.width, self.height) = accessibility::initial_size(size);
-        } else if let (Some(width), Some(height)) = (configure.new_size.0, configure.new_size.1)
-            && (!reflow
-                || configure.is_resizing()
-                || configure.is_tiled()
-                || configure.is_maximized()
-                || configure.is_fullscreen()
-                || (width.get(), height.get()) != (800, 520))
+            (self.width, self.height) = layout::initial_size(size);
+        } else if let Some(size) = requested
+            && (!self.configured || constrained || size != COMPOSITOR_DEFAULT)
         {
-            self.width = width.get();
-            self.height = height.get();
+            (self.width, self.height) = size;
             self.reflow.reveal = true;
         }
         self.configured = true;
@@ -6271,32 +6270,6 @@ impl PointerHandler for App {
             if &event.surface != self.window.wl_surface() {
                 continue;
             }
-            if self.tab == Tab::Accessibility {
-                let (x, y) = event.position;
-                let action = match event.kind {
-                    PointerEventKind::Press { button: 0x110, .. } => {
-                        Some(self.accessibility.press(x, y, self.settings.text_size))
-                    }
-                    PointerEventKind::Axis { vertical, .. } => {
-                        let delta = if vertical.absolute == 0.0 {
-                            vertical.discrete * 36
-                        } else {
-                            vertical.absolute.round() as i32
-                        };
-                        self.accessibility
-                            .scroll(x, delta)
-                            .then_some(accessibility::Action::Redraw)
-                    }
-                    _ => None,
-                };
-                if let Some(action) = action {
-                    self.accessibility_action(action, false);
-                    if let Err(err) = self.draw(qh) {
-                        eprintln!("settings redraw failed: {err:?}");
-                    }
-                }
-                continue;
-            }
             // `.lang-row:hover` is pointer state, not a static class: track the
             // row under the cursor and repaint only when it changes. The
             // screenshot harness sets the same field through
@@ -6356,7 +6329,9 @@ impl PointerHandler for App {
                         && self.regions.iter().any(|(region, action)| {
                             *action == Action::CloseResolution && region.contains(x, y)
                         });
-                    let changed = if over_menu {
+                    let changed = if self.text_size_menu.is_some() {
+                        false
+                    } else if over_menu {
                         let delta = if vertical.discrete != 0 {
                             vertical.discrete as isize
                         } else {
@@ -6367,7 +6342,7 @@ impl PointerHandler for App {
                             .first()
                             .map_or(0, |output| output.available_modes.len());
                         self.resolution.scroll(delta, count)
-                    } else if reflow::enabled(self.tab, self.settings.text_size) {
+                    } else if reflow::enabled(self.settings.text_size) {
                         let delta = if vertical.absolute == 0.0 {
                             vertical.discrete * 36
                         } else {
@@ -6395,6 +6370,13 @@ impl PointerHandler for App {
                 .iter()
                 .find(|(region, _)| region.contains(x, y))
                 .map(|(_, action)| action.clone());
+            if self.text_size_menu.is_some() && !matches!(action, Some(Action::SetTextSize(_))) {
+                self.text_size_menu = None;
+                if let Err(err) = self.draw(qh) {
+                    eprintln!("settings redraw failed: {err:?}");
+                }
+                continue;
+            }
             if self.resolution.focus.is_some()
                 && !matches!(
                     action,
@@ -6411,6 +6393,7 @@ impl PointerHandler for App {
             let Some(action) = action else {
                 continue;
             };
+            self.nav_focused = false;
             self.keyboard_focus = matches!(
                 action,
                 Action::NetworkPromptField | Action::NetworkPromptSubmit
@@ -6426,7 +6409,7 @@ impl PointerHandler for App {
 
 impl App {
     fn page_pointer(&self, (x, y): (f64, f64)) -> (f64, f64) {
-        if reflow::enabled(self.tab, self.settings.text_size) {
+        if reflow::enabled(self.settings.text_size) {
             return (x, y);
         }
         let width = self.width.max(1) as i32;
@@ -6437,23 +6420,59 @@ impl App {
     }
 
     fn activate_action(&mut self, action: Action, keyboard: bool) {
-        let device_to_refocus = if keyboard
-            && self.tab == Tab::Bluetooth
-            && reflow::enabled(self.tab, self.settings.text_size)
-        {
-            match &action {
-                Action::BluetoothPair(name)
-                | Action::BluetoothConnect(name)
-                | Action::BluetoothDisconnect(name)
-                | Action::BluetoothForget(name) => Some(name.clone()),
-                _ => None,
-            }
-        } else {
-            None
-        };
+        let device_to_refocus =
+            if keyboard && self.tab == Tab::Bluetooth && reflow::enabled(self.settings.text_size) {
+                match &action {
+                    Action::BluetoothPair(name)
+                    | Action::BluetoothConnect(name)
+                    | Action::BluetoothDisconnect(name)
+                    | Action::BluetoothForget(name) => Some(name.clone()),
+                    _ => None,
+                }
+            } else {
+                None
+            };
         match action {
-            Action::Tab(tab) => self.open_tab(tab, keyboard),
-            Action::NavFocus => self.nav_focused = true,
+            Action::Tab(tab) => {
+                self.open_tab(tab, keyboard);
+                return;
+            }
+            Action::NavFocus => {
+                self.nav_focused = true;
+                return;
+            }
+            Action::Accessibility(accessibility::Control::TextSize) => {
+                self.text_size_menu = TextSize::ALL
+                    .iter()
+                    .position(|size| *size == self.settings.text_size);
+                self.reflow.reveal |= keyboard;
+                return;
+            }
+            Action::SetTextSize(size) => {
+                self.text_size_menu = None;
+                if let Err(error) = Settings::set_text_size(size) {
+                    eprintln!("could not save text size: {error}");
+                } else {
+                    self.settings.text_size = size;
+                    self.reflow.reveal = true;
+                }
+                return;
+            }
+            Action::Accessibility(accessibility::Control::Contrast) => {
+                let enabled = !self.settings.high_contrast;
+                if let Err(error) = Settings::set_high_contrast(enabled) {
+                    eprintln!("could not save high contrast: {error}");
+                } else {
+                    self.settings.high_contrast = enabled;
+                }
+                return;
+            }
+            Action::Accessibility(accessibility::Control::Motion) => {
+                self.settings.reduce_motion = !self.settings.reduce_motion;
+            }
+            Action::Accessibility(accessibility::Control::Transparency) => {
+                self.settings.reduce_transparency = !self.settings.reduce_transparency;
+            }
             Action::ToggleDark => self.settings.dark = !self.settings.dark,
             Action::ToggleDarkIf(dark) => self.settings.dark = dark,
             Action::ToggleMotion => {
@@ -6499,7 +6518,7 @@ impl App {
                 self.update = UpdateInfo::request("check");
                 if keyboard
                     && self.update.phase == "checking"
-                    && reflow::enabled(self.tab, self.settings.text_size)
+                    && reflow::enabled(self.settings.text_size)
                 {
                     self.keyboard_focus = Some(Action::Tab(Tab::Updates));
                     self.reflow.reveal = true;
@@ -6509,7 +6528,7 @@ impl App {
                 self.update = UpdateInfo::request("download");
                 if keyboard
                     && self.update.phase != "idle"
-                    && reflow::enabled(self.tab, self.settings.text_size)
+                    && reflow::enabled(self.settings.text_size)
                 {
                     self.keyboard_focus = Some(if self.update.phase == "staged" {
                         Action::UpdateApply
@@ -6530,7 +6549,7 @@ impl App {
                 if keyboard
                     && self.update.phase != "staged"
                     && self.update.flatpak_updates == 0
-                    && reflow::enabled(self.tab, self.settings.text_size)
+                    && reflow::enabled(self.settings.text_size)
                 {
                     self.keyboard_focus = Some(Action::UpdateCheck);
                     self.reflow.reveal = true;
@@ -6651,7 +6670,7 @@ impl App {
                 self.pick_default(index, candidate);
                 if keyboard
                     && self.defaults_open.is_none()
-                    && reflow::enabled(self.tab, self.settings.text_size)
+                    && reflow::enabled(self.settings.text_size)
                 {
                     self.keyboard_focus = Some(Action::DefaultOpen(index));
                     self.reflow.reveal = true;
@@ -6674,9 +6693,7 @@ impl App {
             Action::NetworkDisconnect => self.network.disconnect(),
             Action::NetworkConnect(ssid) => {
                 self.network.connect(&ssid);
-                if self.network.prompt_ssid.is_some()
-                    && reflow::enabled(self.tab, self.settings.text_size)
-                {
+                if self.network.prompt_ssid.is_some() && reflow::enabled(self.settings.text_size) {
                     self.keyboard_focus = Some(Action::NetworkPromptField);
                     self.nav_focused = false;
                 }
@@ -6728,11 +6745,14 @@ impl KeyboardHandler for App {
         _: &wl_surface::WlSurface,
         _: u32,
     ) {
-        if self.tab == Tab::Accessibility
-            && self.accessibility.unfocus()
-            && let Err(err) = self.draw(qh)
-        {
-            eprintln!("settings redraw failed: {err:?}");
+        if self.tab == Tab::Accessibility {
+            let menu = self.text_size_menu.take().is_some();
+            let focus = self.keyboard_focus.take().is_some();
+            if (menu || focus)
+                && let Err(err) = self.draw(qh)
+            {
+                eprintln!("settings redraw failed: {err:?}");
+            }
         }
     }
 
@@ -6784,21 +6804,36 @@ impl KeyboardHandler for App {
             }
             return;
         }
-        if self.tab == Tab::Accessibility {
-            if let Some(action) =
-                self.accessibility
-                    .key(event.keysym, self.modifiers.shift, self.settings.text_size)
-            {
-                self.accessibility_action(action, true);
-            } else if matches!(event.keysym, Keysym::Escape | Keysym::slash) {
-                self.open_tab(self.previous_tab, true);
-                if event.keysym == Keysym::slash {
-                    self.nav_focused = true;
-                    self.keyboard_focus = Some(Action::NavFocus);
+        if let Some(index) = self.text_size_menu {
+            let count = TextSize::ALL.len();
+            self.keyboard_focus = Some(Action::Accessibility(accessibility::Control::TextSize));
+            match event.keysym {
+                Keysym::Escape => self.text_size_menu = None,
+                Keysym::Up => self.text_size_menu = Some((index + count - 1) % count),
+                Keysym::Down => self.text_size_menu = Some((index + 1) % count),
+                Keysym::Home => self.text_size_menu = Some(0),
+                Keysym::End => self.text_size_menu = Some(count - 1),
+                Keysym::Return | Keysym::KP_Enter | Keysym::space => {
+                    self.activate_action(Action::SetTextSize(TextSize::ALL[index]), true);
                 }
-            } else {
-                return;
+                Keysym::Tab | Keysym::ISO_Left_Tab => {
+                    self.text_size_menu = None;
+                    self.next_focus(self.modifiers.shift || event.keysym == Keysym::ISO_Left_Tab);
+                }
+                _ => return,
             }
+            if let Err(err) = self.draw(qh) {
+                eprintln!("settings redraw failed: {err:?}");
+            }
+            return;
+        }
+        if self.keyboard_focus == Some(Action::Accessibility(accessibility::Control::TextSize))
+            && matches!(event.keysym, Keysym::Up | Keysym::Down)
+        {
+            self.activate_action(
+                Action::Accessibility(accessibility::Control::TextSize),
+                true,
+            );
             if let Err(err) = self.draw(qh) {
                 eprintln!("settings redraw failed: {err:?}");
             }
@@ -6815,12 +6850,12 @@ impl KeyboardHandler for App {
         // closes the prompt (not the window), Enter submits, and everything
         // else types. A window that quits on Escape mid-password would lose
         // the connection the user was about to make.
-        if self.network.prompt_ssid.is_some() {
+        if self.tab == Tab::Network && self.network.prompt_ssid.is_some() {
             match event.keysym {
                 Keysym::Escape => {
                     let ssid = self.network.prompt_ssid.take();
                     self.network.prompt.clear();
-                    if reflow::enabled(self.tab, self.settings.text_size) {
+                    if reflow::enabled(self.settings.text_size) {
                         self.network.message.clear();
                         self.keyboard_focus = ssid.map(Action::NetworkConnect);
                         self.reflow.reveal = true;
@@ -6904,7 +6939,7 @@ impl KeyboardHandler for App {
         // rule; design-spec §3.4 requires the 2 px ring and §9 forbids losing
         // it, so the window supplies the arrows and the keyboard activation.
         if self.tab == Tab::Language {
-            if reflow::enabled(self.tab, self.settings.text_size) {
+            if reflow::enabled(self.settings.text_size) {
                 if let Some(Action::Language(language)) = self.keyboard_focus {
                     let index = language.index();
                     let last = Language::ALL.len() - 1;
@@ -6956,7 +6991,7 @@ impl KeyboardHandler for App {
                 }
             }
         }
-        if reflow::enabled(self.tab, self.settings.text_size)
+        if reflow::enabled(self.settings.text_size)
             && matches!(event.keysym, Keysym::Page_Up | Keysym::Page_Down)
         {
             let page = self.height.saturating_sub(32) as i32;
@@ -6972,7 +7007,7 @@ impl KeyboardHandler for App {
             }
             return;
         }
-        if reflow::enabled(self.tab, self.settings.text_size)
+        if reflow::enabled(self.settings.text_size)
             && let Some(action) = reflow::device_key(
                 self.keyboard_focus.as_ref(),
                 event.keysym,
@@ -6988,7 +7023,7 @@ impl KeyboardHandler for App {
         }
         if event.keysym == Keysym::Escape
             && self.tab == Tab::Defaults
-            && reflow::enabled(self.tab, self.settings.text_size)
+            && reflow::enabled(self.settings.text_size)
             && let Some(index) = self.defaults_open.take()
         {
             self.keyboard_focus = Some(Action::DefaultOpen(index));
@@ -6999,7 +7034,14 @@ impl KeyboardHandler for App {
             return;
         }
         if event.keysym == Keysym::Escape {
-            self.exit = true;
+            if self.tab == Tab::Accessibility {
+                self.open_tab(self.previous_tab, true);
+                if let Err(err) = self.draw(qh) {
+                    eprintln!("settings redraw failed: {err:?}");
+                }
+            } else {
+                self.exit = true;
+            }
         }
         // "/" focuses the search, the shortcut every settings app has.
         if event.keysym == Keysym::slash {

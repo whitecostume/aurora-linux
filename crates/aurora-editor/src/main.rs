@@ -1094,7 +1094,7 @@ impl App {
         };
         if std::env::var_os("AURORA_LAYOUT_DUMP").is_some() {
             eprintln!(
-                "editor-layout width={width} height={height} text_size={} rows={} row_height={row_height} toolbar={toolbar} gutter={gutter} status={status_height} find={}",
+                "editor-layout width={width} height={height} text_size={} rows={} row_height={row_height} toolbar={toolbar} gutter={gutter} status={status_height} find={} font_size={font_size}",
                 u16::from(self.text_size),
                 self.visible_rows(),
                 self.prompt

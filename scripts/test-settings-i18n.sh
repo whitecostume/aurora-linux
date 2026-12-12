@@ -3,12 +3,9 @@
 # acceptance languages, plus the delivered language page's states (dark/light,
 # selected/hover/focus, 800x600 and en-XA).
 #
-# The Settings window composes at the design's 1120x720 reference and scales
-# into the client the headless compositor creates (800x520), so each PNG shows
-# the whole reference composition, not a reflowed page. Whether a page's last
-# card fits 720 is pinned by `layout`'s unit tests; this script proves that the
-# translated body text is actually painted (and that the window did not crash
-# or lose a row).
+# The 100% setting captures the whole reference composition. The layout unit
+# tests cover the page geometry, and the screenshots check the localized text
+# and the visible final row of the defaults page.
 #
 # Languages come from the same `settings.json` field the shell and lock screen
 # read. en-XA writes English and turns on AURORA_PSEUDO_LOCALE, exactly like the
@@ -76,7 +73,7 @@ fail() {
 write_settings() {
     local language="$1" dark="$2"
     mkdir -p "$HOME_DIR/.config/aurora"
-    printf '{"language": "%s", "dark": %s}\n' "$language" "$dark" \
+    printf '{"language": "%s", "dark": %s, "text_size": 100}\n' "$language" "$dark" \
         >"$HOME_DIR/.config/aurora/settings.json"
 }
 
@@ -96,6 +93,7 @@ render() {
         --backend headless
         --socket "$socket"
         --screenshot "$out"
+        --test-place 95,43
         --screenshot-frame 180
         --exit-after-frames 330
     )
@@ -178,7 +176,7 @@ image_size() {
 # The defaults table's last row, cropped from the 1280x800 frame. A page that
 # clipped the last two types (the old 44 px rows) leaves this band empty.
 defaults_last_row_pixels() {
-    convert "$1" -crop 600x45+300+555 -format %c histogram:info:- |
+    convert "$1" -crop 600x30+360+651 -format %c histogram:info:- |
         awk -F'[(,)]' '{ if ($2+0 > 70 && $3+0 > 70 && $4+0 > 70) total += $1+0 }
             END { print total + 0 }'
 }
@@ -288,9 +286,8 @@ if [[ ! "$theme_diff" =~ ^[0-9]+$ ]] || (( theme_diff < 5000 )); then
     fail "the light and dark language pages are the same image ($theme_diff px)"
 fi
 
-# The zh-Hans row is the first `.lang-row`, centred at y=245 in the 1280x800
-# frame. The old hard-coded 14 % accent-soft read ~#D3E7E0 there.
-read -r soft_r soft_g soft_b <<<"$(pixel_rgb "$OUT_DIR/language-light-selected.png" 700 245)"
+# Sample the unlabelled centre of the zh-Hans row in the standard frame.
+read -r soft_r soft_g soft_b <<<"$(pixel_rgb "$OUT_DIR/language-light-selected.png" 700 225)"
 if (( soft_r < 216 || soft_r > 224 || soft_g < 232 || soft_g > 240 || soft_b < 227 || soft_b > 235 )); then
     fail "light selected row is $soft_r,$soft_g,$soft_b, not the delivered #DCECE7"
 fi
@@ -305,14 +302,8 @@ for state in dark light; do
     if [[ "$size" != "800x600" ]]; then
         fail "$out is $size, not 800x600"
     fi
-    # The whole page is scaled (zoom = 800/1120), so the nine rows and the hint
-    # are still inside the frame rather than scrolled out. This is a page-fit
-    # check, not a pixel baseline of the delivery's 800x514.3 window: the
-    # compositor always creates an 800x520 client and paints the SSD titlebar
-    # at 1x outside the app canvas, so the app cannot scale the whole window
-    # including its frame. The dark capture's text count is the same check the
-    # page matrix uses; the light capture is covered by the light
-    # selected/hover/focus diffs above.
+    # At 100% the renderer fits the nine rows and the hint into the narrow
+    # client. The server draws the titlebar at its own scale.
     if [[ "$state" == dark ]]; then
         narrow_text="$(text_pixels "$out")"
         (( narrow_text > 200 )) || fail "$out has almost no text ($narrow_text px)"
