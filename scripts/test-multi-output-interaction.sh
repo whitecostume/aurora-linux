@@ -63,10 +63,9 @@ move() {
 }
 button() { call NotifyPointerButton "$session" '{}' "${2:-272}" "$1" >/dev/null; }
 click() { move "$1" "$2"; button 1 "${3:-272}"; button 0 "${3:-272}"; }
-escape() {
-    call NotifyKeyboardKeycode "$session" '{}' 1 1 >/dev/null
-    call NotifyKeyboardKeycode "$session" '{}' 1 0 >/dev/null
-}
+key() { call NotifyKeyboardKeycode "$session" '{}' "$1" "$2" >/dev/null; }
+escape() { key 1 1; key 1 0; }
+super_digit() { key 125 1; key "$1" 1; key "$1" 0; key 125 0; }
 control() {
     python3 - "$XDG_RUNTIME_DIR/aurora-control.sock" "$1" "$2" <<'PY'
 import json, socket, sys
@@ -89,11 +88,16 @@ geometry() {
 import json, sys
 items = json.load(open(sys.argv[1]))["windows"]
 window = next(item for item in items if item["app_id"] == "org.aurora.SceneMoved")
-print(*(window[key] for key in ("x", "y", "width", "height")))
+print(*(window[key] for key in ("x", "y", "width", "height", "workspace")))
 PY
 }
 
 capture before
+# Match the dual-none reference: the primary stays on 1 while the secondary
+# selects 2. The window starts on the primary and must remain visible.
+click 1494 144
+wait_for_log "$tmp/shell.log" 'output_workspaces=\[0, 1\]'
+capture workspace-split-before-drag
 # The pointer has crossed the seam, but the window's left edge is still on
 # the first output. Local work area on the right starts at (1440+88,128+32).
 move 500 167
@@ -102,12 +106,12 @@ move 1550 300
 button 0
 for _ in {1..40}; do
     if [[ -s "$AURORA_SESSION_FILE" ]]; then
-        read -r x y w h <<<"$(geometry)"
+        read -r x y w h workspace <<<"$(geometry)"
         [[ "$x" == 1528 ]] && break
     fi
     sleep .08
 done
-[[ "$x $y $w $h" == '1528 283 800 520' ]]
+[[ "$x $y $w $h $workspace" == '1528 283 800 520 1' ]]
 capture after-drag
 
 # Right-click and open the launcher from the actual secondary Dock.
@@ -128,6 +132,7 @@ capture secondary-fullscreen
 
 # The capsule times out. The same y-relative edge on the primary must not
 # reveal it, and y=129 on the vertically offset secondary must reveal it.
+move 1400 1
 "$bin/aurora-test-client" --app-id org.aurora.ScenePrimary --color 285DEC >"$tmp/primary.log" 2>&1 &
 pids+=("$!")
 wait_for_log "$tmp/shell.log" "fullscreen chip hidden"
@@ -140,7 +145,7 @@ capture secondary-resummoned
 click 2775 153
 wait_for_log "$tmp/shell.log" "fullscreen output=1 active=false app=org.aurora.SceneMoved"
 capture secondary-restored
-[[ "$(geometry)" == "$x $y $w $h" ]]
+[[ "$(geometry)" == "$x $y $w $h 1" ]]
 
 # The maximized secondary window covers the released band while its Dock
 # stays hidden. Revealing it must not resize the window or affect output 0.
@@ -149,14 +154,14 @@ wait_for_log "$tmp/comp.log" 'toggling maximize'
 move 2220 580
 sleep .45
 capture secondary-dock-hidden
-read -r max_x max_y max_w max_h <<<"$(geometry)"
+read -r max_x max_y max_w max_h max_workspace <<<"$(geometry)"
 [[ "$max_x $max_y" == '1440 160' ]]
 move 1441 386
 sleep .12
 capture secondary-dock-before-dwell
 sleep .5
 capture secondary-dock-revealed
-[[ "$(geometry)" == "$max_x $max_y $max_w $max_h" ]]
+[[ "$(geometry)" == "$max_x $max_y $max_w $max_h $max_workspace" ]]
 move 2220 580
 sleep .45
 capture secondary-dock-hidden-again
@@ -185,7 +190,7 @@ dock_boundary 475 474
 settings true 2 true false
 move 2220 580
 sleep .45
-[[ "$(geometry)" == "$max_x $max_y $max_w $max_h" ]]
+[[ "$(geometry)" == "$max_x $max_y $max_w $max_h $max_workspace" ]]
 
 for variant in dark light blue violet amber reduce-transparency; do
     case "$variant" in
@@ -209,11 +214,11 @@ move 2150 177
 button 1; button 0; button 1; button 0
 for _ in {1..30}; do
     restored="$(geometry)"
-    [[ "$restored" == "$x $y $w $h" ]] && break
+    [[ "$restored" == "$x $y $w $h 1" ]] && break
     sleep .08
 done
-[[ "$restored" == "$x $y $w $h" ]] || {
-    echo "maximized window restored to $restored, expected $x $y $w $h" >&2
+[[ "$restored" == "$x $y $w $h 1" ]] || {
+    echo "maximized window restored to $restored, expected $x $y $w $h 1" >&2
     exit 1
 }
 
@@ -234,6 +239,93 @@ for variant in light blue violet amber reduce-transparency; do
     sleep .65
 done
 
+# Capture each delivered theme state with distinct chips and visible clients on
+# both screens. The position of the other screen's client stays constant.
+for variant in dark light blue violet amber reduce-motion reduce-transparency; do
+    case "$variant" in
+        dark) settings true 2 false false ;;
+        light) settings false 2 false false ;;
+        blue) settings true 0 false false ;;
+        violet) settings true 1 false false ;;
+        amber) settings true 3 false false ;;
+        reduce-motion) settings true 2 true false ;;
+        reduce-transparency) settings true 2 false true ;;
+    esac
+    sleep .45
+    capture "workspace-split-$variant"
+done
+
+# A pointer click and a keyboard shortcut change only the targeted output.
+settings true 2 true false
+sleep .45
+click 1465 144
+sleep .22
+wait_for_log "$tmp/shell.log" 'output_workspaces=\[0, 0\]'
+capture workspace-secondary-empty
+move 2150 504
+super_digit 3
+sleep .22
+capture workspace-secondary-returned
+move 600 400
+super_digit 4
+wait_for_log "$tmp/shell.log" 'output_workspaces=\[2, 1\]'
+capture workspace-primary-empty
+super_digit 2
+sleep .22
+capture workspace-primary-returned
+
+# The four overview columns belong to the selected screen. Clicking a column
+# on the offset output uses global pointer coordinates and local layout.
+click 1749 144
+wait_for_log "$tmp/comp.log" 'opening overview'
+capture workspace-secondary-overview
+click 2240 340
+wait_for_log "$tmp/shell.log" 'output_workspaces=\[0, 2\]'
+capture workspace-secondary-column-selected
+click 1494 144
+
+# A sliding secondary window and its wallpaper may never draw on the primary
+# side of the seam, even when switching toward the right.
+settings true 2 false false
+sleep .45
+capture workspace-animation-before
+click 1465 144
+capture workspace-animation-during
+sleep .65
+click 1494 144
+sleep .65
+
+fullscreen_entries=$(grep -c 'fullscreen output=1 active=true' "$tmp/shell.log")
+click "$((x+w-125))" "$((y+17))"
+for _ in {1..50}; do
+    [[ $(grep -c 'fullscreen output=1 active=true' "$tmp/shell.log") -gt "$fullscreen_entries" ]] && break
+    sleep .1
+done
+[[ $(grep -c 'fullscreen output=1 active=true' "$tmp/shell.log") -gt "$fullscreen_entries" ]]
+
+# Leaving a fullscreen workspace restores that screen's ribbon. Returning
+# restores its fullscreen presentation without changing the primary.
+move 2150 504
+super_digit 2
+sleep .65
+capture workspace-fullscreen-hidden
+super_digit 3
+sleep .65
+capture workspace-fullscreen-returnedcontrol display.detach '{"output":"Aurora-1"}' >/dev/null
+control screenshot "{\"path\":\"$out/detached.png\"}" >/dev/null
+[[ $(identify -format '%wx%h' "$out/detached.png") == 1440x900 ]]
+read -r detached_x detached_y detached_w detached_h detached_workspace <<<"$(geometry)"
+[[ "$detached_workspace" == 0 ]]
+(( detached_x >= 88 && detached_x + detached_w + 2 <= 1440 ))
+(( detached_y >= 32 && detached_y + detached_h + 36 <= 900 ))
+control display.attach '{"spec":"1440x900+1440+128"}' >/dev/null
+for _ in {1..50}; do
+    [[ $(grep -c 'dock created for output 1' "$tmp/shell.log") == 2 ]] && break
+    sleep .1
+done
+[[ $(grep -c 'dock created for output 1' "$tmp/shell.log") == 2 ]]
+kill -0 "$shell"
+capture reattached
 python3 - "$out" <<'PY'
 import os, subprocess, sys
 folder = sys.argv[1]
@@ -273,27 +365,49 @@ for variant in ("dark", "light", "blue", "violet", "amber", "reduce-transparency
     assert crop(before, *dock) != crop(after, *dock), f"{variant}: bottom-edge dwell did not reveal the Dock"
     for y in (203, 781):
         assert crop(before, 1485, y) == crop(after, 1485, y), f"{variant}: Dock extends outside its height at y={y}"
-PY
+# prototype.html .c-topbar and .ws-chip.on::before. Four original ribbon
+# slots, each with a 4px dot only for that output's selected workspace.
+def chip(scene, screen, index):
+    return crop(scene, 20 + index * 29 + screen * 1440, 16 + screen * 128)
 
-fullscreen_entries=$(grep -c 'fullscreen output=1 active=true' "$tmp/shell.log")
-click "$((x+w-125))" "$((y+17))"
-for _ in {1..50}; do
-    [[ $(grep -c 'fullscreen output=1 active=true' "$tmp/shell.log") -gt "$fullscreen_entries" ]] && break
-    sleep .1
-done
-[[ $(grep -c 'fullscreen output=1 active=true' "$tmp/shell.log") -gt "$fullscreen_entries" ]]
-control display.detach '{"output":"Aurora-1"}' >/dev/null
-control screenshot "{\"path\":\"$out/detached.png\"}" >/dev/null
-[[ $(identify -format '%wx%h' "$out/detached.png") == 1440x900 ]]
-read -r detached_x detached_y detached_w detached_h <<<"$(geometry)"
-(( detached_x >= 88 && detached_x + detached_w + 2 <= 1440 ))
-(( detached_y >= 32 && detached_y + detached_h + 36 <= 900 ))
-control display.attach '{"spec":"1440x900+1440+128"}' >/dev/null
-for _ in {1..50}; do
-    [[ $(grep -c 'dock created for output 1' "$tmp/shell.log") == 2 ]] && break
-    sleep .1
-done
-[[ $(grep -c 'dock created for output 1' "$tmp/shell.log") == 2 ]]
-kill -0 "$shell"
-capture reattached
+for variant in ("dark", "light", "blue", "violet", "amber", "reduce-motion", "reduce-transparency"):
+    scene = f"workspace-split-{variant}"
+    primary_dot = chip(scene, 0, 0)
+    secondary_dot = chip(scene, 1, 1)
+    assert primary_dot == secondary_dot, f"{variant}: the two active dots do not use the same accent"
+    assert all(chip(scene, screen, index) != primary_dot
+               for screen, selected in ((0, 0), (1, 1))
+               for index in range(4) if index != selected), f"{variant}: inactive chip is highlighted"
+    assert crop(scene, 0, 32) != crop(scene, 0, 31), f"{variant}: missing 32px ribbon boundary"
+
+baseline = "workspace-split-reduce-motion"
+primary_client = (555, 444)
+secondary_client = (1810, 444)
+primary_pixel = crop(baseline, *primary_client)
+secondary_pixel = crop(baseline, *secondary_client)
+assert primary_pixel != secondary_pixel, "expected distinctive client colours"
+assert crop("workspace-secondary-empty", *primary_client) == primary_pixel
+assert crop("workspace-secondary-empty", *secondary_client) != secondary_pixel
+assert crop("workspace-secondary-returned", *secondary_client) == secondary_pixel
+assert crop("workspace-primary-empty", *primary_client) != primary_pixel
+assert crop("workspace-primary-empty", *secondary_client) == secondary_pixel
+assert crop("workspace-primary-returned", *primary_client) == primary_pixel
+assert crop("workspace-secondary-overview", *primary_client) == primary_pixel
+
+# The four 560px columns start at local y=176. Check the header and the lower
+# half of every column on the offset secondary, away from its test client.
+for cx in (1560, 1890, 2220, 2555):
+    for cy in (320, 850):
+        assert crop("workspace-secondary-overview", cx, cy) != crop(baseline, cx, cy)
+assert chip("workspace-secondary-column-selected", 1, 2) == chip(baseline, 1, 1)
+assert crop("workspace-animation-during", 1335, 310, 96, 330) == crop(
+    "workspace-animation-before", 1335, 310, 96, 330
+), "the secondary workspace animation leaked onto the primary"
+
+hidden, returned = "workspace-fullscreen-hidden", "workspace-fullscreen-returned"
+assert crop(hidden, 17, 4, 107, 24) == crop(returned, 17, 4, 107, 24)
+assert crop(hidden, 1457, 132, 107, 24) != crop(returned, 1457, 132, 107, 24)
+assert crop(returned, 1457, 132, 107, 24) == crop(returned, 1657, 132, 107, 24)
+assert chip("reattached", 0, 0) == chip("reattached", 1, 1), "secondary selection was lost on reconnect"
+PY
 echo "Multi-output interaction passed at 1440x900 per display ($out)"

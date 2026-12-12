@@ -79,7 +79,7 @@ impl App {
             .rev()
             .filter(|window| {
                 window.output == output
-                    && window.workspace == self.active_workspace
+                    && window.workspace == self.active_workspace(output)
                     && window.mapped
                     && !window.closing
             })
@@ -137,7 +137,7 @@ impl App {
                 ids,
                 selected,
                 output,
-                workspace: self.active_workspace,
+                workspace: self.active_workspace(output),
                 opened: Instant::now(),
             });
             self.send_shell_event(ShellEvent::DismissOverlays);
@@ -154,7 +154,8 @@ impl App {
             return;
         };
         self.note_scene_change();
-        if !activate || self.locked || switcher.workspace != self.active_workspace {
+        if !activate || self.locked || switcher.workspace != self.active_workspace(switcher.output)
+        {
             return;
         }
         let id = switcher.selected();
@@ -194,7 +195,7 @@ impl App {
         let Some(switcher) = self.switcher.as_ref() else {
             return;
         };
-        if switcher.workspace != self.active_workspace
+        if switcher.workspace != self.active_workspace(switcher.output)
             || switcher.output >= self.layout.outputs.len()
         {
             self.finish_switcher(false);

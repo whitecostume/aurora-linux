@@ -1205,6 +1205,7 @@ fn main() -> Result<()> {
         active: None,
         workspace: 0,
         workspace_count: 1,
+        output_workspaces: Vec::new(),
         work_areas: Vec::new(),
         published_work_areas: Vec::new(),
         fullscreen: None,
@@ -2142,6 +2143,7 @@ struct Shell {
     active: Option<u64>,
     workspace: u32,
     workspace_count: u32,
+    output_workspaces: Vec<u32>,
     /// The usable area of each output, published to the compositor because
     /// only the shell knows the ribbon and Dock geometry.
     work_areas: Vec<aurora_common::ipc::WorkArea>,
@@ -2462,26 +2464,31 @@ impl Shell {
                     active,
                     workspace,
                     workspace_count,
+                    output_workspaces,
                     maximized_outputs,
                 }) => {
-                    self.maximized_outputs = maximized_outputs;
-                    let changed = windows != self.windows
+                    let changed = maximized_outputs != self.maximized_outputs
+                        || output_workspaces != self.output_workspaces
+                        || windows != self.windows
                         || active != self.active
                         || workspace != self.workspace
                         || workspace_count != self.workspace_count;
                     if changed {
                         let minimized = windows.iter().filter(|window| window.minimized).count();
                         eprintln!(
-                            "snapshot windows={} active={:?} workspace={} minimized={}",
+                            "snapshot windows={} active={:?} workspace={} minimized={} output_workspaces={:?}",
                             windows.len(),
                             active,
                             workspace,
-                            minimized
+                            minimized,
+                            output_workspaces
                         );
                         self.windows = windows;
                         self.active = active;
                         self.workspace = workspace;
                         self.workspace_count = workspace_count;
+                        self.output_workspaces = output_workspaces;
+                        self.maximized_outputs = maximized_outputs;
                         self.dirty = true;
                     }
                 }
@@ -5272,6 +5279,13 @@ impl Shell {
             .unwrap_or(0) as u32
     }
 
+    fn workspace_on(&self, output: u32) -> u32 {
+        self.output_workspaces
+            .get(output as usize)
+            .copied()
+            .unwrap_or(self.workspace)
+    }
+
     fn launcher_result_count(&self) -> usize {
         let Some(launcher) = self.launcher.as_ref() else {
             return 0;
@@ -5509,6 +5523,12 @@ impl Shell {
             return self.draw_app_grid();
         }
         let palette = self.palette();
+        let output = self
+            .launcher
+            .as_ref()
+            .and_then(|launcher| launcher.output.as_ref())
+            .map_or(0, |output| self.output_index(output));
+        let workspace = self.workspace_on(output);
         let Some(launcher) = self.launcher.as_mut() else {
             return Ok(());
         };
@@ -5563,7 +5583,7 @@ impl Shell {
             let windows = self
                 .windows
                 .iter()
-                .filter(|window| window.workspace == self.workspace)
+                .filter(|window| window.output == output && window.workspace == workspace)
                 .take(3)
                 .collect::<Vec<_>>();
             if windows.is_empty() {
@@ -5743,7 +5763,7 @@ impl Shell {
         self.app_windows(id).min_by_key(|window| {
             (
                 !window.active,
-                window.workspace != self.workspace,
+                window.workspace != self.workspace_on(window.output),
                 window.minimized,
             )
         })
@@ -6054,15 +6074,17 @@ impl Shell {
         let theme = aurora_common::theme::Theme::from(&self.settings);
         // Copy the two values out before any `&mut self` call: the drawing
         // helpers below all need `&mut self`.
-        let Some(width) = self
-            .ribbons
-            .get(index)
-            .map(|ribbon| ribbon.width.max(1) as i32)
-        else {
+        let Some((width, output)) = self.ribbons.get(index).map(|ribbon| {
+            (
+                ribbon.width.max(1) as i32,
+                self.output_index(&ribbon.output),
+            )
+        }) else {
             return Ok(());
         };
         let height = METRICS.topbar_h;
         let layout = ribbon_layout(width, self.workspace_count);
+        let workspace = self.workspace_on(output);
         let mut canvas = Canvas::new_transparent(width, height);
         let mut ribbon_regions: Vec<(Region, RibbonAction)> = Vec::new();
         let mut workspace_regions: Vec<(Region, u32)> = Vec::new();
@@ -6111,10 +6133,10 @@ impl Shell {
         // row never reflows when the workspace changes.
         for (index, region) in layout.chips.iter().enumerate() {
             let number = index + 1;
-            // `self.workspace` is the compositor's 0-based index; the chip
+            // The compositor sends a 0-based index; the chip
             // shows the 1-based label. Comparing the label instead would
             // highlight the wrong chip for every workspace.
-            let active = index as u32 == self.workspace;
+            let active = index as u32 == workspace;
             if active {
                 canvas.fill_rounded_rect(
                     region.x as f32,
@@ -6178,7 +6200,11 @@ impl Shell {
         let app_name = self
             .windows
             .iter()
-            .find(|window| Some(window.id) == self.active)
+            .rev()
+            .filter(|window| {
+                window.output == output && window.workspace == workspace && !window.minimized
+            })
+            .min_by_key(|window| !window.active)
             .map(|window| {
                 if window.title.is_empty() {
                     chrome::app_display_name(&window.app_id)
@@ -8383,7 +8409,10 @@ impl Shell {
                     eprintln!("overlay toggle failed: {err:?}");
                 }
             }
-            DockAction::App(index) => self.launch_dock_app(index),
+            DockAction::App(app) => {
+                let output = self.output_index(&self.docks[index].output);
+                self.launch_dock_app(app, output);
+            }
             DockAction::Settings => self.launch_action(LauncherAction::Settings),
             DockAction::Trash => {
                 // The file manager owns the trash; open it straight into the
@@ -8399,11 +8428,26 @@ impl Shell {
     /// minimized". A window that is already focused and not minimized gets a
     /// second click that does nothing (the prototype does the same); minimising
     /// on re-click is the alternative the spec leaves open.
-    fn launch_dock_app(&mut self, index: usize) {
+    fn launch_dock_app(&mut self, index: usize, output: u32) {
         let Some(app_id) = self.dock_apps.get(index).cloned() else {
             return;
         };
-        self.launch_app_id(&app_id);
+        let local = self
+            .app_windows(&app_id)
+            .filter(|window| window.output == output)
+            .min_by_key(|window| {
+                (
+                    window.workspace != self.workspace_on(output),
+                    !window.active,
+                    window.minimized,
+                )
+            })
+            .map(|window| window.id);
+        if let Some(id) = local {
+            self.queue_command(ShellCommand::Activate { id });
+        } else {
+            self.launch_app_id(&app_id);
+        }
     }
 
     fn launch_app_id(&mut self, app_id: &str) {
@@ -8481,8 +8525,12 @@ impl Shell {
     /// the drawer lands, only these three arms change.
     fn activate_ribbon(&mut self, action: RibbonAction, index: usize, qh: &QueueHandle<Self>) {
         match action {
-            RibbonAction::Workspace(index) => {
-                self.queue_command(ShellCommand::SwitchWorkspace { index });
+            RibbonAction::Workspace(workspace) => {
+                let output = Some(self.output_index(&self.ribbons[index].output));
+                self.queue_command(ShellCommand::SwitchWorkspace {
+                    index: workspace,
+                    output,
+                });
             }
             RibbonAction::Search => {
                 let output = self.ribbons[index].output.clone();
@@ -8490,7 +8538,10 @@ impl Shell {
                     eprintln!("overlay toggle failed: {err:?}");
                 }
             }
-            RibbonAction::Overview => self.queue_command(ShellCommand::ToggleOverview),
+            RibbonAction::Overview => {
+                let output = Some(self.output_index(&self.ribbons[index].output));
+                self.queue_command(ShellCommand::ToggleOverview { output });
+            }
             RibbonAction::Ai => {
                 if let Err(err) = self.open_drawer(chrome::DrawerTab::Ai, qh) {
                     eprintln!("drawer open failed: {err:?}");

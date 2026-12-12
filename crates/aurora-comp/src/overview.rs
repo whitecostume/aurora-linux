@@ -49,6 +49,11 @@ pub struct Rect {
 }
 
 impl Rect {
+    fn translate(&mut self, x: i32, y: i32) {
+        self.x += x;
+        self.y += y;
+    }
+
     pub fn new(x: i32, y: i32, width: i32, height: i32) -> Self {
         Self {
             x,
@@ -114,6 +119,21 @@ pub struct Layout {
     pub title: Rect,
     pub columns: Vec<Column>,
     pub footer: Rect,
+}
+
+impl Layout {
+    pub fn translate(&mut self, x: i32, y: i32) {
+        self.title.translate(x, y);
+        self.footer.translate(x, y);
+        for column in &mut self.columns {
+            column.rect.translate(x, y);
+            column.header.translate(x, y);
+            column.content_top += y;
+            if let Some(empty) = column.empty.as_mut() {
+                empty.translate(x, y);
+            }
+        }
+    }
 }
 
 /// Lay out the overview for `width` × `height`.

@@ -1363,7 +1363,33 @@ struct WorkspaceTransition {
     progress: Spring,
 }
 
+fn workspace_motion(
+    transition: Option<&WorkspaceTransition>,
+    gesture: Option<&WorkspaceGesture>,
+) -> Option<(u32, u32, i32, f32)> {
+    if let Some(transition) = transition {
+        // Keep the projection bounded even if the spring overshoots.
+        return Some((
+            transition.from,
+            transition.to,
+            transition.direction,
+            transition.progress.position().clamp(0.0, 1.0),
+        ));
+    }
+    gesture
+        .filter(|gesture| gesture.direction != 0 && gesture.progress > 0.0)
+        .map(|gesture| {
+            (
+                gesture.from,
+                gesture.to,
+                gesture.direction,
+                gesture.progress,
+            )
+        })
+}
+
 struct WorkspaceGesture {
+    output: usize,
     from: u32,
     to: u32,
     direction: i32,
@@ -1388,6 +1414,7 @@ struct CaughtSwitch {
 /// A libinput touchpad swipe. Swipes with three or more fingers belong to the
 /// compositor; the axis is chosen once travel passes a threshold.
 struct TouchpadSwipe {
+    output: usize,
     fingers: u32,
     /// Signed displacement from the start of the gesture.
     dx: f64,
@@ -1556,8 +1583,8 @@ struct OverviewCard {
 
 /// An in-progress drag of an overview thumbnail to another column.
 struct OverviewDrag {
-    /// The window being dragged.
-    index: usize,
+    /// Another output can raise or close a window during the drag.
+    id: u64,
     /// The column it started in: dropping it back there is a no-op, and the
     /// column is only highlighted as a target when it differs.
     column: usize,
@@ -2168,9 +2195,8 @@ struct App {
     /// `active` (which is the Wayland surface used for xdg-toplevel state).
     active_x11: Option<u64>,
     layer_keyboard_focus: Option<WlSurface>,
-    active_workspace: u32,
     workspace_count: u32,
-    workspace_transition: Option<WorkspaceTransition>,
+    disconnected_workspaces: HashMap<String, u32>,
     workspace_gesture: Option<WorkspaceGesture>,
     touchpad_swipe: Option<TouchpadSwipe>,
     /// Pointer velocity during a move/resize, handed to the snap spring on
@@ -2409,6 +2435,7 @@ struct App {
     lock_confirmed_frame: Option<u64>,
     overview: bool,
     overview_progress: Spring,
+    overview_output: usize,
     switcher: Option<switcher::Switcher>,
     switcher_mru: std::collections::VecDeque<u64>,
     switcher_keys: HashSet<u32>,
@@ -2493,10 +2520,11 @@ impl XdgShellHandler for App {
         let id = self.next_window_id;
         self.next_window_id = self.next_window_id.wrapping_add(1);
         let mut window = Window::new(surface, id);
-        window.workspace = self.active_workspace;
-        window.output = self.layout.primary;
+        let output = self.workspace_input_output();
+        window.workspace = self.active_workspace(output);
+        window.output = output;
         self.windows.push(window);
-        self.announce_surface_output(&wl_surface, self.layout.primary);
+        self.announce_surface_output(&wl_surface, output);
         self.shell_dirty = true;
         // While locked, the lock surface keeps the keyboard and pointer; a
         // client that maps now must not steal focus.
@@ -2560,7 +2588,9 @@ impl XdgShellHandler for App {
         if let Some(index) = self.index_of(&wl_surface) {
             // A fullscreen toplevel is pinned to its output; moving it would
             // only leave a hole in the fullscreen presentation.
-            if self.windows[index].fullscreen {
+            if self.windows[index].fullscreen
+                || !self.window_on_active_workspace(&self.windows[index])
+            {
                 return;
             }
             let index = self.focus_window_at(index);
@@ -2685,25 +2715,21 @@ impl XdgShellHandler for App {
         let id = surface.wl_surface().id();
         // Persist the final geometry before the window disappears, so a
         // compositor restart reopens it where the user left it.
-        if let Some(index) = self
-            .windows
-            .iter()
-            .position(|window| window.surface().id() == id)
-        {
-            self.persist_window(index);
-            if self.windows[index].fullscreen {
-                self.publish_fullscreen(index, false);
-            }
+        let Some(index) = self.index_of(surface.wl_surface()) else {
+            return;
+        };
+        let output = self.windows[index].output;
+        let was_focused = self.active.as_ref().is_some_and(|active| active.id() == id);
+        self.persist_window(index);
+        if self.windows[index].fullscreen {
+            self.publish_fullscreen(index, false);
         }
-        self.windows.retain(|window| window.surface().id() != id);
+        self.windows.remove(index);
         self.shell_dirty = true;
-        if self.active.as_ref().is_some_and(|active| active.id() == id) {
-            self.active = None;
+        if was_focused {
+            self.focus_workspace(output);
         }
-        if let Some(last) = self.windows.last() {
-            let surface = last.surface().clone();
-            self.focus(&surface);
-        }
+        self.sync_workspace_fullscreen(output);
         self.session.flush();
     }
 }
@@ -3510,7 +3536,8 @@ impl App {
     fn hit_test(&self, location: Point<f64, Logical>) -> Option<(usize, Hit)> {
         let point = Point::from((location.x.floor() as i32, location.y.floor() as i32));
         for (index, window) in self.windows.iter().enumerate().rev() {
-            if window.workspace != self.active_workspace
+            if !self.window_on_active_workspace(window)
+                || !self.layout.outputs[window.output].contains(location)
                 || !window.mapped
                 || !window.render_visible
                 || window.minimizing
@@ -3532,7 +3559,12 @@ impl App {
         location: Point<f64, Logical>,
     ) -> Option<(WlSurface, Point<f64, Logical>)> {
         for window in self.windows.iter().rev() {
-            if !window.mapped || !window.render_visible || window.minimizing {
+            if !self.window_on_active_workspace(window)
+                || !self.layout.outputs[window.output].contains(location)
+                || !window.mapped
+                || !window.render_visible
+                || window.minimizing
+            {
                 continue;
             }
             for (popup, offset) in PopupManager::popups_for_surface(window.surface()) {
@@ -4016,7 +4048,7 @@ impl App {
     }
 
     fn initial_position(&self, index: usize, size: Size<i32, Logical>) -> Point<i32, Logical> {
-        let output = self.layout.primary().rect();
+        let output = self.layout.outputs[self.windows[index].output].rect();
         let frame_w = size.w + 2 * BORDER;
         let frame_h = size.h + FRAME_TOP + BORDER;
         let step = (index as i32 % 6) * 40;
@@ -4170,7 +4202,7 @@ impl App {
                     if calendar {
                         // stage-three.html centers the standalone window. Keep
                         // the ribbon clear on outputs shorter than the baseline.
-                        let output = self.layout.primary().rect();
+                        let output = self.layout.outputs[self.windows[index].output].rect();
                         let frame = frame_size_for(size, self.windows[index].chrome());
                         output.loc
                             + Point::from((
@@ -4292,7 +4324,7 @@ impl App {
                 }
             }
             if window.fullscreen {
-                if let Some(saved) = restored {
+                if let Some(saved) = restored.as_ref() {
                     window.fullscreen_restore = Some(FullscreenRestore {
                         position: Point::from((saved.x, saved.y)),
                         size: Size::from((saved.width, saved.height)),
@@ -4300,7 +4332,7 @@ impl App {
                     });
                     window.workspace = saved.workspace.min(self.workspace_count.saturating_sub(1));
                 }
-            } else if let Some(saved) = restored {
+            } else if let Some(saved) = restored.as_ref() {
                 window.workspace = saved.workspace.min(self.workspace_count.saturating_sub(1));
                 window.maximized = saved.maximized;
                 // Restore the client size too. The client picked its own size
@@ -4364,9 +4396,17 @@ impl App {
             let output = self
                 .layout
                 .output_for_position(self.windows[index].position);
-            self.windows[index].output = output;
+            if restored.is_none() && self.windows[index].output != output {
+                self.windows[index].workspace = self.active_workspace(output);
+            }
+            let previous_output = std::mem::replace(&mut self.windows[index].output, output);
             let surface = self.windows[index].surface().clone();
+            if output != previous_output {
+                self.layout.outputs[previous_output].output.leave(&surface);
+            }
             self.announce_surface_output(&surface, output);
+            self.update_workspace_projection();
+            self.shell_dirty = true;
         }
 
         if newly_mapped {
@@ -4375,7 +4415,13 @@ impl App {
                 self.fit_maximized(index, self.maximized_area(output), reduce_motion);
             }
             let surface = self.windows[index].surface().clone();
-            self.focus(&surface);
+            if !self.locked {
+                if self.window_on_active_workspace(&self.windows[index]) {
+                    self.focus(&surface);
+                } else if self.active.as_ref() == Some(&surface) {
+                    self.focus_workspace(self.windows[index].output);
+                }
+            }
             self.persist_window(index);
         }
     }
@@ -4541,6 +4587,7 @@ impl App {
                 title: window.title.clone(),
                 app_id: window.app_id.clone(),
                 workspace: window.workspace,
+                output: window.output as u32,
                 active: Some(window.id) == wayland_active_id,
                 minimized: window.minimized,
             })
@@ -4552,7 +4599,8 @@ impl App {
                 id: window.id,
                 title: window.title.clone(),
                 app_id: window.app_id.clone(),
-                workspace: self.active_workspace,
+                workspace: self.active_workspace(window.output),
+                output: window.output as u32,
                 active: self.active_x11 == Some(window.id),
                 minimized: window.x11.is_minimized(),
             });
@@ -4562,8 +4610,14 @@ impl App {
         ShellEvent::Snapshot {
             windows,
             active: active_id,
-            workspace: self.active_workspace,
+            workspace: self.active_workspace(self.workspace_input_output()),
             workspace_count: self.workspace_count,
+            output_workspaces: self
+                .layout
+                .outputs
+                .iter()
+                .map(|output| output.workspace)
+                .collect(),
             maximized_outputs: (0..self.layout.outputs.len())
                 .filter(|output| {
                     if let Some(window) = self
@@ -4579,7 +4633,7 @@ impl App {
                         .rev()
                         .find(|window| {
                             window.output == *output
-                                && window.workspace == self.active_workspace
+                                && self.window_on_active_workspace(window)
                                 && window.mapped
                                 && !window.closing
                                 && !window.minimized
@@ -4598,10 +4652,8 @@ impl App {
         match command {
             ShellCommand::Activate { id } => {
                 if let Some(index) = self.windows.iter().position(|window| window.id == id) {
-                    let workspace = self.windows[index].workspace;
-                    if workspace != self.active_workspace {
-                        self.switch_workspace(workspace);
-                    }
+                    let window = &self.windows[index];
+                    self.switch_workspace_on(window.output, window.workspace);
                     if self.windows[index].minimized || self.windows[index].minimizing {
                         let index = self.raise_window(index);
                         self.restore_window(index);
@@ -4625,7 +4677,12 @@ impl App {
                 }
             }
             ShellCommand::ForceClose { ids } => self.force_close_windows(&ids),
-            ShellCommand::SwitchWorkspace { index } => self.switch_workspace(index),
+            ShellCommand::SwitchWorkspace { index, output } => {
+                self.switch_workspace_on(
+                    output.map_or_else(|| self.workspace_input_output(), |output| output as usize),
+                    index,
+                );
+            }
             ShellCommand::SetWorkArea(area) => {
                 // Grow the vector to the output index; anything between is
                 // "no published area" and the accessor derives a default.
@@ -4656,7 +4713,11 @@ impl App {
                     self.fit_maximized(index, work, true);
                 }
             }
-            ShellCommand::ToggleOverview => self.toggle_overview(),
+            ShellCommand::ToggleOverview { output } => {
+                self.toggle_overview_on(
+                    output.map_or_else(|| self.workspace_input_output(), |output| output as usize),
+                );
+            }
             ShellCommand::LockSession => self.request_session_lock(),
             ShellCommand::SessionPower { action } => {
                 // A process in the active logind session has different power
@@ -4702,16 +4763,11 @@ impl App {
             } => {
                 if let Some(index) = self.windows.iter().position(|window| window.id == id) {
                     let workspace = workspace.min(self.workspace_count.saturating_sub(1));
-                    self.windows[index].workspace = workspace;
-                    self.persist_window(index);
-                    self.shell_dirty = true;
+                    self.move_window_to_workspace(index, workspace);
                 }
             }
             ShellCommand::FocusWindow { id } => {
-                if let Some(index) = self.windows.iter().position(|window| window.id == id) {
-                    let surface = self.windows[index].surface().clone();
-                    self.focus(&surface);
-                }
+                self.apply_shell_command(ShellCommand::Activate { id });
             }
         }
     }
@@ -5156,7 +5212,10 @@ impl App {
         let window = &self.windows[index];
         let id = window.id;
         let output = if active {
-            self.layout.output_for_position(window.position)
+            if !self.window_on_active_workspace(window) {
+                return;
+            }
+            window.output
         } else if let Some(published) = &self.fullscreen_published
             && published.id == id
         {
@@ -5458,7 +5517,11 @@ impl App {
             return;
         }
 
-        if self.overview {
+        if self.overview
+            && (self.overview_drag.is_some()
+                || self.layout.outputs[self.overview_output].contains(location))
+            && self.grab.is_none()
+        {
             // A drag in progress follows the pointer; otherwise hovering a
             // thumbnail selects it, which is what the accent border tracks.
             if let Some(drag) = self.overview_drag.as_mut() {
@@ -5494,11 +5557,6 @@ impl App {
                 self.windows[index].position = Point::from((x, y));
                 self.windows[index].pos_x.snap_to(x as f32);
                 self.windows[index].pos_y.snap_to(y as f32);
-                if output != self.windows[index].output {
-                    self.windows[index].output = output;
-                    let surface = self.windows[index].surface().clone();
-                    self.announce_surface_output(&surface, output);
-                }
             } else if let Some(index) = self.x11_index_of(&surface) {
                 // X11 windows have no springs: move them with a configure so
                 // the client and the compositor agree on the position.
@@ -5661,9 +5719,12 @@ impl App {
     /// displacement that corresponds to that progress, so both touch and
     /// touchpad deltas can be anchored without a jump. The transition is
     /// consumed because the gesture now owns the projection.
-    fn workspace_gesture_seed(&mut self) -> (u32, u32, i32, f32, f32, Option<CaughtSwitch>) {
-        let width = self.output_size().w.max(1) as f32;
-        if let Some(transition) = self.workspace_transition.take() {
+    fn workspace_gesture_seed(
+        &mut self,
+        output: usize,
+    ) -> (u32, u32, i32, f32, f32, Option<CaughtSwitch>) {
+        let width = self.layout.outputs[output].logical_size.w.max(1) as f32;
+        if let Some(transition) = self.layout.outputs[output].workspace_transition.take() {
             let progress = transition.progress.position().clamp(0.0, 1.0);
             let direction = transition.direction;
             (
@@ -5678,7 +5739,7 @@ impl App {
                 }),
             )
         } else {
-            let active = self.active_workspace;
+            let active = self.active_workspace(output);
             (active, active, 0, 0.0, 0.0, None)
         }
     }
@@ -5703,11 +5764,11 @@ impl App {
     /// displacement, negative toward the next workspace, measured from the
     /// anchoring point chosen when the gesture began.
     fn workspace_gesture_motion(&mut self, delta: f32, time: u32) {
-        let width = self.output_size().w.max(1) as f32;
         let count = self.workspace_count as i32;
         let Some(gesture) = self.workspace_gesture.as_mut() else {
             return;
         };
+        let width = self.layout.outputs[gesture.output].logical_size.w.max(1) as f32;
         // Instantaneous velocity, not displacement over the whole gesture:
         // a gesture that catches an in-flight switch starts with non-zero
         // progress but zero speed.
@@ -5767,8 +5828,13 @@ impl App {
             self.touch_client_active = false;
             self.interrupt_pointer_grab();
             let average = self.average_touch_x().unwrap_or(location.x as f32);
-            let (from, to, direction, progress, seed, caught) = self.workspace_gesture_seed();
+            let output = self
+                .layout
+                .output_at(location)
+                .unwrap_or(self.layout.primary);
+            let (from, to, direction, progress, seed, caught) = self.workspace_gesture_seed(output);
             self.workspace_gesture = Some(WorkspaceGesture {
+                output,
                 from,
                 to,
                 direction,
@@ -5878,7 +5944,8 @@ impl App {
         // The gesture owns the workspace; no drag preview survives it.
         self.snap_preview = None;
         self.grab = None;
-        let width = self.output_size().w.max(1) as f32;
+        let output = gesture.output;
+        let width = self.layout.outputs[output].logical_size.w.max(1) as f32;
         // The gesture's velocity along the direction it is travelling, in
         // logical pixels per second. A finger that stopped before lifting
         // has no momentum left, even though the last update did.
@@ -5896,25 +5963,8 @@ impl App {
         // `active_workspace` was already advanced to the target, and the
         // gesture is what decides whether it stays there.
         let target_workspace = if commit { gesture.to } else { gesture.from };
-        let previous = self.active_workspace;
-        if target_workspace != previous {
-            self.active_workspace = target_workspace;
-            self.shell_dirty = true;
-            let target = self
-                .windows
-                .iter()
-                .rev()
-                .find(|window| window.workspace == target_workspace && !window.minimized)
-                .map(|window| window.surface().clone());
-            let keyboard = self.keyboard.clone();
-            if let Some(surface) = target {
-                self.focus(&surface);
-            } else {
-                let serial = self.next_serial();
-                keyboard.set_focus(self, None::<WlSurface>, serial);
-                set_data_device_focus(&self.display_handle, &self.seat, None);
-                self.active = None;
-            }
+        if target_workspace != self.active_workspace(output) {
+            self.select_workspace(output, target_workspace);
         }
         info!(
             from = gesture.from,
@@ -5925,7 +5975,7 @@ impl App {
             "workspace touch gesture"
         );
         if self.settings.reduce_motion || gesture.direction == 0 {
-            self.workspace_transition = None;
+            self.layout.outputs[output].workspace_transition = None;
         } else {
             // Hand the gesture's momentum to the settle: a flick keeps its
             // speed and a catch-up from an in-flight switch continues from
@@ -5933,7 +5983,7 @@ impl App {
             let mut progress = Spring::new(SpringConfig::GENTLE, gesture.progress);
             progress.set_velocity(directed_velocity / width);
             progress.set_target(if commit { 1.0 } else { 0.0 });
-            self.workspace_transition = Some(WorkspaceTransition {
+            self.layout.outputs[output].workspace_transition = Some(WorkspaceTransition {
                 from: gesture.from,
                 to: gesture.to,
                 direction: gesture.direction,
@@ -6054,6 +6104,7 @@ impl App {
             }
             self.interrupt_pointer_grab();
             self.touchpad_swipe = Some(TouchpadSwipe {
+                output: self.workspace_input_output(),
                 fingers,
                 dx: 0.0,
                 dy: 0.0,
@@ -6109,12 +6160,17 @@ impl App {
         }
         let started = self.workspace_gesture.is_none();
         if started {
-            let (from, to, direction, progress, seed, caught) = self.workspace_gesture_seed();
+            let output = self
+                .touchpad_swipe
+                .as_ref()
+                .map_or(self.layout.primary, |swipe| swipe.output);
+            let (from, to, direction, progress, seed, caught) = self.workspace_gesture_seed(output);
             horizontal += seed as f64;
             if let Some(swipe) = self.touchpad_swipe.as_mut() {
                 swipe.dx = horizontal;
             }
             self.workspace_gesture = Some(WorkspaceGesture {
+                output,
                 from,
                 to,
                 direction,
@@ -6162,7 +6218,11 @@ impl App {
                     let open = swipe.dy <= -TOUCHPAD_SWIPE_COMMIT && !self.overview;
                     let close = swipe.dy >= TOUCHPAD_SWIPE_COMMIT && self.overview;
                     if open || close {
-                        self.toggle_overview();
+                        self.toggle_overview_on(if close {
+                            self.overview_output
+                        } else {
+                            swipe.output
+                        });
                     }
                 }
                 _ => {}
@@ -6265,7 +6325,12 @@ impl App {
             return;
         }
 
-        if self.overview && button == BTN_LEFT {
+        if self.overview
+            && button == BTN_LEFT
+            && (self.overview_drag.is_some()
+                || self.layout.outputs[self.overview_output].contains(location))
+            && self.grab.is_none()
+        {
             match state {
                 ButtonState::Pressed => {
                     // A press on a miniature starts a drag; the release decides
@@ -6282,7 +6347,7 @@ impl App {
                                 location.y - f64::from(card.card.loc.y),
                             ));
                             self.overview_drag = Some(OverviewDrag {
-                                index: card.index,
+                                id: self.windows[card.index].id,
                                 column: card.column,
                                 offset,
                                 at: location,
@@ -6290,14 +6355,14 @@ impl App {
                             });
                         }
                     } else if let Some(column) = self.overview_column_at(location) {
-                        self.switch_workspace(column as u32);
+                        self.switch_workspace_on(self.overview_output, column as u32);
                         self.overview = false;
                         self.overview_progress.set_target(0.0);
                         if self.settings.reduce_motion {
                             self.overview_progress.snap_to(0.0);
                         }
                     } else {
-                        self.toggle_overview();
+                        self.toggle_overview_on(self.overview_output);
                     }
                 }
                 ButtonState::Released => {
@@ -6305,8 +6370,11 @@ impl App {
                         if drag.moved {
                             // The drop column is the one under the pointer at
                             // release, not the one it started in.
-                            if let Some(target) = self.overview_column_at(location) {
-                                self.move_window_to_workspace(drag.index, target as u32);
+                            if let Some(target) = self.overview_column_at(location)
+                                && let Some(index) =
+                                    self.windows.iter().position(|window| window.id == drag.id)
+                            {
+                                self.move_window_to_workspace(index, target as u32);
                             }
                         } else {
                             self.activate_overview_selection();
@@ -6586,13 +6654,17 @@ impl App {
                     self.work_area_for_output(output)
                 };
                 let zone = self.snap_zone_at(location);
+                let workspace = self.active_workspace(output);
                 let window = &mut self.windows[index];
                 let position = session::clamp_frame(window.position, window.frame_size(), area);
                 window.position = position;
                 window.work_top = area.loc.y;
                 if window.output != output {
+                    self.layout.outputs[window.output].output.leave(&surface);
                     window.output = output;
+                    window.workspace = workspace;
                     self.announce_surface_output(&surface, output);
+                    self.shell_dirty = true;
                 }
                 if let Some(zone) = zone {
                     // The snap continues at the velocity of the drag.
@@ -7035,6 +7107,9 @@ impl App {
         register_output(&self.display_handle, &mut state, remembered.is_some());
         let name = state.name.clone();
         let position = spec.position;
+        if let Some(workspace) = self.disconnected_workspaces.remove(&name) {
+            state.workspace = workspace;
+        }
         let index = self.layout.push(state, Some(position));
         // Re-normalise: the new output may sit left of or above the old ones.
         self.relayout_outputs();
@@ -7070,6 +7145,19 @@ impl App {
                 self.set_fullscreen(window, false);
             }
         }
+        self.finish_switcher(false);
+        self.interrupt_pointer_grab();
+        self.workspace_gesture = None;
+        self.touchpad_swipe = None;
+        if self.overview_output == index {
+            self.overview = false;
+            self.overview_progress.snap_to(0.0);
+            self.overview_drag = None;
+            self.overview_text = None;
+            self.overview_output = 0;
+        } else if self.overview_output > index {
+            self.overview_output -= 1;
+        }
         if let Some(fullscreen) = self.fullscreen_published.as_mut()
             && fullscreen.output > index
         {
@@ -7079,6 +7167,8 @@ impl App {
             self.work_areas.remove(index);
         }
         let state = self.layout.outputs.remove(index);
+        self.disconnected_workspaces
+            .insert(name.to_owned(), state.workspace);
         if let Some(global) = &state.global {
             self.display_handle.remove_global::<App>(global.clone());
         }
@@ -7090,9 +7180,18 @@ impl App {
             self.layout.primary = 0;
         }
         let primary = self.layout.primary;
+        let primary_workspace = self.active_workspace(primary);
         for window in &mut self.windows {
             if window.output == index {
+                state.output.leave(window.surface());
                 window.output = primary;
+                // Keep visible windows visible and preserve the hidden group
+                // that would otherwise collide with the primary's selection.
+                if window.workspace == state.workspace {
+                    window.workspace = primary_workspace;
+                } else if window.workspace == primary_workspace {
+                    window.workspace = state.workspace;
+                }
             } else if window.output > index {
                 window.output -= 1;
             }
@@ -7113,7 +7212,10 @@ impl App {
         }
         self.relayout_outputs();
         self.reflow_windows();
+        self.refresh_surface_outputs();
         self.reconfigure_layers();
+        self.update_workspace_projection();
+        self.persist_all_windows();
         info!(output = %name, "output detached");
         Ok(())
     }
@@ -7393,25 +7495,19 @@ impl App {
     /// output shrank is clamped into the nearest valid position; its client
     /// size is left alone so the app decides how to reflow.
     fn reflow_windows(&mut self) {
-        let desktop = self.layout.desktop_size;
         let reduce_motion = self.settings.reduce_motion;
         let mut changed = false;
         for index in 0..self.windows.len() {
-            let frame = self.windows[index].frame_size();
-            let max_x = (desktop.w - frame.w).max(0);
-            let max_y = (desktop.h - frame.h).max(0);
-            let old = self.windows[index].position;
-            let position = Point::from((old.x.clamp(0, max_x), old.y.clamp(0, max_y)));
-            let output = self.layout.output_for_position(position);
-            let top = self.work_area_for_output(output).loc.y;
+            let output = self.windows[index].output;
+            let area = self.work_area_for_output(output);
             let window = &mut self.windows[index];
-            window.work_top = top;
-            let x = position.x;
-            let y = if window.fullscreen {
-                position.y
+            window.work_top = area.loc.y;
+            let position = if window.fullscreen {
+                self.layout.outputs[output].position
             } else {
-                position.y.max(top)
+                session::clamp_frame(window.position, window.frame_size(), area)
             };
+            let (x, y) = (position.x, position.y);
             if (x, y) != (window.position.x, window.position.y) {
                 window.position = Point::from((x, y));
                 if reduce_motion {
@@ -7611,10 +7707,15 @@ impl App {
         let x = x.clamp(0, (desktop.w - frame.w).max(0));
         let y = y.clamp(0, (desktop.h - frame.h).max(0));
         let output = self.layout.output_for_position(Point::from((x, y)));
+        let workspace = self.active_workspace(output);
         let window = &mut self.windows[index];
+        if window.output != output {
+            window.workspace = workspace;
+        }
         window.position = Point::from((x, y));
         window.output = output;
         window.snap_geometry();
+        self.shell_dirty = true;
         self.note_scene_change();
     }
 
@@ -8559,7 +8660,7 @@ impl App {
             }
             if key_state == KeyState::Pressed && state.overview {
                 match code {
-                    9 => state.toggle_overview(),
+                    9 => state.toggle_overview_on(state.overview_output),
                     36 => state.activate_overview_selection(),
                     113 | 111 => state.move_overview_selection(-1),
                     114 | 116 => state.move_overview_selection(1),
@@ -8585,6 +8686,21 @@ impl App {
                 && let Some(index) = state.fullscreen_window()
             {
                 state.set_fullscreen(index, false);
+                return FilterResult::Intercept(());
+            }
+            if key_state == KeyState::Pressed
+                && mods.ctrl
+                && (mods.alt || mods.logo)
+                && matches!(code, 113 | 114)
+            {
+                let output = state.workspace_input_output();
+                let index = state.active_workspace(output);
+                let index = if code == 113 {
+                    index.saturating_sub(1)
+                } else {
+                    index + 1
+                };
+                state.switch_workspace_on(output, index);
                 return FilterResult::Intercept(());
             }
             if key_state == KeyState::Pressed && mods.logo {
@@ -8692,7 +8808,9 @@ impl App {
                 window.size_h.snap_to(window.size_h.target());
                 window.chrome.snap_to(window.chrome.target());
             }
-            self.workspace_transition = None;
+            for output in &mut self.layout.outputs {
+                output.workspace_transition = None;
+            }
             self.update_workspace_projection();
         }
         for window in &mut self.windows {
@@ -8883,9 +9001,7 @@ impl App {
 
     /// Desktop rectangle of the output a window is currently on.
     fn window_output(&self, index: usize) -> Rectangle<i32, Logical> {
-        let position = self.windows[index].position;
-        let output = self.layout.output_for_position(position);
-        self.layout.outputs[output].rect()
+        self.layout.outputs[self.windows[index].output].rect()
     }
 
     /// The usable area of the output holding this window.
@@ -8895,9 +9011,7 @@ impl App {
     /// covering the output hides both. The shell owns the numbers and
     /// publishes them; until it has, the design's defaults apply.
     fn work_area_for_window(&self, index: usize) -> Rectangle<i32, Logical> {
-        let position = self.windows[index].position;
-        let output = self.layout.output_for_position(position);
-        self.work_area_for_output(output)
+        self.work_area_for_output(self.windows[index].output)
     }
 
     /// The usable area of output `index`.
@@ -8940,9 +9054,7 @@ impl App {
     /// the primary output.
     fn output_for_surface(&self, surface: &WlSurface) -> usize {
         if let Some(index) = self.index_of(surface) {
-            return self
-                .layout
-                .output_for_position(self.windows[index].position);
+            return self.windows[index].output;
         }
         if let Some(layer) = self
             .layers
@@ -8975,8 +9087,7 @@ impl App {
     fn refresh_surface_outputs(&mut self) {
         let mut entries: Vec<(WlSurface, usize)> = Vec::new();
         for window in &self.windows {
-            let output = self.layout.output_for_position(window.position);
-            entries.push((window.surface().clone(), output));
+            entries.push((window.surface().clone(), window.output));
         }
         for layer in &self.layers {
             entries.push((layer.surface.wl_surface().clone(), layer.output));
@@ -9115,55 +9226,58 @@ impl App {
         }
     }
 
-    fn workspace_motion(&self) -> Option<(u32, u32, i32, f32)> {
-        if let Some(transition) = &self.workspace_transition {
-            // Springs may overshoot slightly; the projection cannot, and
-            // clamping also keeps the last frame before the transition is
-            // dropped identical to the settled workspace.
-            let progress = transition.progress.position().clamp(0.0, 1.0);
-            return Some((
-                transition.from,
-                transition.to,
-                transition.direction,
-                progress,
-            ));
-        }
-        self.workspace_gesture
-            .as_ref()
-            .filter(|gesture| gesture.direction != 0 && gesture.progress > 0.0)
-            .map(|gesture| {
-                (
-                    gesture.from,
-                    gesture.to,
-                    gesture.direction,
-                    gesture.progress,
-                )
-            })
+    fn workspace_input_output(&self) -> usize {
+        self.layout
+            .output_at(self.pointer_location)
+            .unwrap_or(self.layout.primary)
+    }
+
+    fn active_workspace(&self, output: usize) -> u32 {
+        self.layout
+            .outputs
+            .get(output)
+            .unwrap_or_else(|| self.layout.primary())
+            .workspace
+    }
+
+    fn window_on_active_workspace(&self, window: &Window) -> bool {
+        window.workspace == self.active_workspace(window.output)
+    }
+
+    fn workspace_motion(&self, output: usize) -> Option<(u32, u32, i32, f32)> {
+        workspace_motion(
+            self.layout.outputs[output].workspace_transition.as_ref(),
+            self.workspace_gesture
+                .as_ref()
+                .filter(|gesture| gesture.output == output),
+        )
     }
 
     fn update_workspace_projection(&mut self) {
-        let width = self.output_size().w;
-        let motion = self.workspace_motion();
-
+        if self.windows.is_empty() {
+            return;
+        }
         for window in &mut self.windows {
-            match motion {
+            let output = &self.layout.outputs[window.output];
+            let gesture = self
+                .workspace_gesture
+                .as_ref()
+                .filter(|gesture| gesture.output == window.output);
+            let motion = workspace_motion(output.workspace_transition.as_ref(), gesture);
+            let (visible, offset) = match motion {
                 Some((from, to, direction, progress)) => {
-                    window.render_visible = (window.workspace == from
-                        || (to != from && window.workspace == to))
-                        && !window.minimized;
-                    let shift = (progress.clamp(0.0, 1.0) * width as f32) as i32;
-                    window.render_offset = if window.workspace == from {
-                        Point::from((-direction * shift, 0))
+                    let width = output.logical_size.w;
+                    let shift = (progress * width as f32) as i32;
+                    if window.workspace == from {
+                        (true, -direction * shift)
                     } else {
-                        Point::from((direction * (width - shift), 0))
-                    };
+                        (window.workspace == to, direction * (width - shift))
+                    }
                 }
-                None => {
-                    window.render_visible =
-                        window.workspace == self.active_workspace && !window.minimized;
-                    window.render_offset = Point::from((0, 0));
-                }
-            }
+                None => (window.workspace == output.workspace, 0),
+            };
+            window.render_visible = visible && !window.minimized;
+            window.render_offset = Point::from((offset, 0));
         }
     }
 
@@ -9173,7 +9287,8 @@ impl App {
             .iter()
             .enumerate()
             .filter(|(_, window)| {
-                window.workspace == workspace
+                window.output == self.overview_output
+                    && window.workspace == workspace
                     && window.mapped
                     && !window.minimized
                     && !window.closing
@@ -9191,8 +9306,10 @@ impl App {
 
     /// The overview's column geometry for this output.
     fn overview_layout(&self) -> overview::Layout {
-        let size = self.output_size();
-        overview::layout(size.w, size.h)
+        let output = self.layout.outputs[self.overview_output].rect();
+        let mut layout = overview::layout(output.size.w, output.size.h);
+        layout.translate(output.loc.x, output.loc.y);
+        layout
     }
 
     /// The thumbnails, in column order.
@@ -9243,7 +9360,18 @@ impl App {
     }
 
     fn toggle_overview(&mut self) {
-        self.overview = !self.overview;
+        self.toggle_overview_on(self.workspace_input_output());
+    }
+
+    fn toggle_overview_on(&mut self, output: usize) {
+        if self.locked || output >= self.layout.outputs.len() {
+            return;
+        }
+        self.overview = !self.overview || self.overview_output != output;
+        if self.overview {
+            self.overview_output = output;
+            self.overview_drag = None;
+        }
         let target = if self.overview { 1.0 } else { 0.0 };
         self.overview_progress.set_target(target);
         if self.settings.reduce_motion {
@@ -9310,7 +9438,7 @@ impl App {
             420.0,
         );
         let counts = self.overview_counts();
-        let active = self.active_workspace;
+        let active = self.active_workspace(self.overview_output);
         let columns = (0..overview::COLUMNS)
             .map(|index| {
                 // The design shows the number and a status: "当前" on the
@@ -9393,6 +9521,16 @@ impl App {
             "moving window to workspace"
         );
         self.windows[index].workspace = workspace;
+        if self.active.as_ref() == Some(self.windows[index].surface())
+            && !self.window_on_active_workspace(&self.windows[index])
+        {
+            self.focus_workspace(self.windows[index].output);
+        }
+        self.update_workspace_projection();
+        self.sync_workspace_fullscreen(self.windows[index].output);
+        if self.overview && self.windows[index].output == self.overview_output {
+            self.rasterize_overview_text();
+        }
         self.persist_window(index);
         self.shell_dirty = true;
         self.note_scene_change();
@@ -9411,7 +9549,7 @@ impl App {
     fn activate_overview_selection(&mut self) {
         let cards = self.overview_cards();
         let Some(card) = cards.get(self.overview_selected) else {
-            self.toggle_overview();
+            self.toggle_overview_on(self.overview_output);
             return;
         };
         let index = card.index;
@@ -9424,60 +9562,130 @@ impl App {
         self.overview_drag = None;
         // The thumbnail may be on another workspace; showing the window means
         // switching there first.
-        if workspace != self.active_workspace {
-            self.switch_workspace(workspace);
-        }
-        let surface = self.windows[index].surface().clone();
-        self.focus(&surface);
+        self.switch_workspace_on(self.overview_output, workspace);
+        self.focus_window_at(index);
     }
 
     fn switch_workspace(&mut self, index: u32) {
-        if index >= self.workspace_count || index == self.active_workspace {
+        self.switch_workspace_on(self.workspace_input_output(), index);
+    }
+
+    fn switch_workspace_on(&mut self, output: usize, index: u32) {
+        if self.locked || index >= self.workspace_count || output >= self.layout.outputs.len() {
             return;
         }
-        let from = self.active_workspace;
+        let from = self.active_workspace(output);
+        if from == index {
+            return;
+        }
         let direction = if index > from { 1 } else { -1 };
         info!(
+            output,
             from,
             to = index,
-            // The offset the wallpaper reaches at the end of the switch, which
-            // is what the scene test asserts; `workspace_parallax` is the same
-            // function both render paths call each frame.
             parallax = workspace_parallax(direction, 1.0),
             "switching workspace"
         );
-        self.active_workspace = index;
-        if self.settings.reduce_motion {
-            self.workspace_transition = None;
-        } else {
-            let mut progress = Spring::new(SpringConfig::SNAPPY, 0.0);
-            progress.set_target(1.0);
-            self.workspace_transition = Some(WorkspaceTransition {
-                from,
-                to: index,
-                direction: if index > from { 1 } else { -1 },
-                progress,
-            });
+        if self
+            .workspace_gesture
+            .as_ref()
+            .is_some_and(|gesture| gesture.output == output)
+        {
+            self.workspace_gesture = None;
+            self.touchpad_swipe = None;
         }
-        self.shell_dirty = true;
-        self.snap_preview = None;
-        self.grab = None;
+        self.layout.outputs[output].workspace_transition =
+            (!self.settings.reduce_motion).then(|| {
+                let mut progress = Spring::new(SpringConfig::GENTLE, 0.0);
+                progress.set_target(1.0);
+                WorkspaceTransition {
+                    from,
+                    to: index,
+                    direction,
+                    progress,
+                }
+            });
+        self.interrupt_pointer_grab();
+        self.select_workspace(output, index);
         self.update_workspace_projection();
+    }
 
-        let target = self
+    fn select_workspace(&mut self, output: usize, index: u32) {
+        self.layout.outputs[output].workspace = index;
+        self.shell_dirty = true;
+        self.note_scene_change();
+        self.focus_workspace(output);
+        self.sync_workspace_fullscreen(output);
+    }
+
+    fn sync_workspace_fullscreen(&mut self, output: usize) {
+        if let Some(published) = self.fullscreen_published.as_ref()
+            && published.output == output
+            && let Some(index) = self
+                .windows
+                .iter()
+                .position(|window| window.id == published.id)
+            && (!self.window_on_active_workspace(&self.windows[index])
+                || self.windows[index].minimized
+                || self.windows[index].minimizing)
+        {
+            self.publish_fullscreen(index, false);
+        }
+        if let Some(index) = self.windows.iter().rposition(|window| {
+            window.output == output
+                && window.fullscreen
+                && self.window_on_active_workspace(window)
+                && !window.minimized
+                && !window.minimizing
+                && !window.closing
+        }) && self
+            .fullscreen_published
+            .as_ref()
+            .is_none_or(|published| published.id != self.windows[index].id)
+        {
+            self.publish_fullscreen(index, true);
+        }
+    }
+
+    fn focus_workspace(&mut self, output: usize) {
+        if self.locked {
+            return;
+        }
+        if let Some(surface) = self
             .windows
             .iter()
             .rev()
-            .find(|window| window.workspace == index && !window.minimized)
-            .map(|window| window.surface().clone());
-        let keyboard = self.keyboard.clone();
-        if let Some(surface) = target {
+            .find(|window| {
+                window.output == output
+                    && self.window_on_active_workspace(window)
+                    && window.mapped
+                    && !window.closing
+                    && !window.minimized
+                    && !window.minimizing
+            })
+            .map(|window| window.surface().clone())
+        {
             self.focus(&surface);
-        } else {
-            let serial = self.next_serial();
-            keyboard.set_focus(self, None::<WlSurface>, serial);
-            set_data_device_focus(&self.display_handle, &self.seat, None);
+        } else if let Some(active) = self.active.as_ref() {
+            if let Some(index) = self.index_of(active) {
+                let window = &self.windows[index];
+                if window.output != output {
+                    return;
+                }
+                window.toplevel.with_pending_state(|state| {
+                    state.states.unset(xdg_toplevel::State::Activated);
+                });
+                window.toplevel.send_configure();
+            }
             self.active = None;
+            if self.layer_keyboard_focus.is_none() {
+                let serial = self.next_serial();
+                self.keyboard
+                    .clone()
+                    .set_focus(self, None::<WlSurface>, serial);
+                set_data_device_focus(&self.display_handle, &self.seat, None);
+            }
+            self.shell_dirty = true;
         }
     }
 
@@ -9505,10 +9713,12 @@ impl App {
                     .switcher
                     .as_ref()
                     .is_some_and(switcher::Switcher::entering))
-            || self
-                .workspace_transition
-                .as_ref()
-                .is_some_and(|transition| !transition.progress.is_settled())
+            || self.layout.outputs.iter().any(|output| {
+                output
+                    .workspace_transition
+                    .as_ref()
+                    .is_some_and(|transition| !transition.progress.is_settled())
+            })
             || self.windows.iter().any(|window| {
                 !window.opacity.is_settled()
                     || !window.slide.is_settled()
@@ -9646,16 +9856,15 @@ impl App {
             self.note_scene_change();
         }
 
-        let mut finished = false;
-        if let Some(transition) = self.workspace_transition.as_mut() {
-            transition.progress.step(dt);
-            finished = transition.progress.is_settled();
+        for output in &mut self.layout.outputs {
+            if let Some(transition) = output.workspace_transition.as_mut() {
+                transition.progress.step(dt);
+                if transition.progress.is_settled() {
+                    output.workspace_transition = None;
+                }
+            }
         }
         self.update_workspace_projection();
-        if finished {
-            self.workspace_transition = None;
-            self.update_workspace_projection();
-        }
     }
 
     fn begin_close(&mut self, index: usize) {
@@ -9692,23 +9901,10 @@ impl App {
         }
         self.shell_dirty = true;
 
-        let target = self
-            .windows
-            .iter()
-            .rev()
-            .find(|window| {
-                window.workspace == self.active_workspace && !window.minimized && !window.minimizing
-            })
-            .map(|window| window.surface().clone());
-        let keyboard = self.keyboard.clone();
-        if let Some(surface) = target {
-            self.focus(&surface);
-        } else {
-            let serial = self.next_serial();
-            keyboard.set_focus(self, None::<WlSurface>, serial);
-            set_data_device_focus(&self.display_handle, &self.seat, None);
-            self.active = None;
+        if self.active.as_ref() == Some(self.windows[index].surface()) {
+            self.focus_workspace(self.windows[index].output);
         }
+        self.sync_workspace_fullscreen(self.windows[index].output);
     }
 
     fn restore_window(&mut self, index: usize) {
@@ -9731,6 +9927,7 @@ impl App {
         self.shell_dirty = true;
         self.update_workspace_projection();
         self.focus(&surface);
+        self.sync_workspace_fullscreen(self.windows[index].output);
     }
 
     /// While the session is locked the only thing that may reach the screen is
@@ -9874,19 +10071,15 @@ impl App {
             let overview = self.overview;
             let theme = Theme::from(&self.settings);
             self.ensure_control_glyphs(renderer, scale, theme);
-            let x11_textures = if overview {
-                vec![None; self.x11_windows.len()]
-            } else {
-                render_x11_window_textures(
-                    renderer,
-                    &mut self.x11_windows,
-                    self.active_x11,
-                    theme,
-                    self.control_glyphs.as_ref(),
-                    &mut self.x11_texture_cache,
-                    scale,
-                )?
-            };
+            let x11_textures = render_x11_window_textures(
+                renderer,
+                &mut self.x11_windows,
+                self.active_x11,
+                theme,
+                self.control_glyphs.as_ref(),
+                &mut self.x11_texture_cache,
+                scale,
+            )?;
             let overview_cards = if overview {
                 self.overview_cards()
             } else {
@@ -9900,28 +10093,23 @@ impl App {
             } else {
                 Vec::new()
             };
-            let overview_workspace = self.active_workspace;
+            let overview_workspace = self.active_workspace(self.overview_output);
             ensure_rounded_program(self, renderer);
             ensure_shadow_program(self, renderer);
             // Build the four glyphs after the program setup (both take
             // `&mut self`); the cache is keyed by theme colour and scale, so a
             // hover or a repaint never re-runs the PNG resize.
             let control_glyphs = self.control_glyphs.as_ref();
-            let window_textures = if overview {
-                vec![None; self.windows.len()]
-            } else {
-                render_window_textures(
-                    renderer,
-                    &self.windows,
-                    self.active.as_ref(),
-                    theme,
-                    control_glyphs,
-                    &mut self.window_texture_cache,
-                    scale,
-                )?
-            };
+            let window_textures = render_window_textures(
+                renderer,
+                &self.windows,
+                self.active.as_ref(),
+                theme,
+                control_glyphs,
+                &mut self.window_texture_cache,
+                scale,
+            )?;
             let mut switcher_frame = switcher::Frame::prepare(self, renderer)?;
-            let control_glyphs = self.control_glyphs.as_ref();
             let rounded_program = self.rounded_program.as_ref();
             let shadow_program = self.shadow_program.as_ref();
 
@@ -9935,122 +10123,24 @@ impl App {
                 frame
                     .clear(background, &[damage])
                     .map_err(|err| anyhow::anyhow!("clearing frame: {err}"))?;
-                if let Some(wallpaper) = self.wallpaper.as_ref() {
-                    // The wallpaper trails the workspace slide by 30 px. The
-                    // texture is exactly the output size, so sliding it would
-                    // uncover a strip at the leading edge; the frame was
-                    // cleared to the theme background first, and the strip is
-                    // one row of that colour rather than the black of a
-                    // missing texture. The trailing 30 px is clipped by the
-                    // output, so only the leading edge is ever visible.
-                    let parallax = self
-                        .workspace_motion()
-                        .map(|(_, _, direction, progress)| workspace_parallax(direction, progress))
-                        .unwrap_or(0);
-                    frame
-                        .render_texture_at(
-                            wallpaper,
-                            Point::<i32, Logical>::from((parallax, 0))
-                                .to_physical_precise_round(scale),
-                            1,
-                            1.0,
-                            Transform::Normal,
-                            &[damage],
-                            &[],
-                            1.0,
-                        )
-                        .map_err(|err| anyhow::anyhow!("drawing wallpaper: {err}"))?;
-                }
+                draw_workspace_wallpaper(&mut frame, self, size, scale, damage)?;
                 if let Some(preview) = self.snap_preview {
                     draw_snap_preview(&mut frame, preview, scale, &[damage])
                         .map_err(|err| anyhow::anyhow!("drawing snap preview: {err}"))?;
                 }
-                for (index, window) in self.windows.iter().enumerate() {
-                    if !window.render_visible || overview {
-                        continue;
-                    }
-                    let focused = self
-                        .active
-                        .as_ref()
-                        .is_some_and(|active| active.id() == window.surface().id());
-                    draw_window_shadow(
-                        &mut frame,
-                        window,
-                        window.alpha(),
-                        dark,
-                        shadow_program,
-                        self.shadow_texture.as_ref(),
-                        scale,
-                        &[damage],
-                    )
-                    .map_err(|err| anyhow::anyhow!("drawing window shadow: {err}"))?;
-                    if window.decorated() {
-                        draw_focus_ring(
-                            &mut frame,
-                            Rectangle::new(window.visual_position(), window.visual_frame_size()),
-                            focused,
-                            window.alpha(),
-                            theme,
-                            scale,
-                            &[damage],
-                        )
-                        .map_err(|err| anyhow::anyhow!("drawing the focus ring: {err}"))?;
-                    }
-                    if let Some(texture) =
-                        window_textures[index].and_then(|id| self.window_texture_cache.get(&id))
-                    {
-                        let destination =
-                            Rectangle::new(window.visual_position(), window.visual_frame_size())
-                                .to_physical_precise_round(scale);
-                        let source = Rectangle::from_size(texture.size()).to_f64();
-                        let local_damage = [Rectangle::from_size(destination.size)];
-                        let uniforms = [
-                            Uniform::new(
-                                "size",
-                                (destination.size.w as f32, destination.size.h as f32),
-                            ),
-                            Uniform::new("radius", window.radius()),
-                        ];
-                        frame
-                            .render_texture_from_to(
-                                texture,
-                                source,
-                                destination,
-                                &local_damage,
-                                &[],
-                                Transform::Normal,
-                                window.alpha(),
-                                rounded_program,
-                                if rounded_program.is_some() {
-                                    &uniforms
-                                } else {
-                                    &[]
-                                },
-                            )
-                            .map_err(|err| anyhow::anyhow!("compositing window: {err:?}"))?;
-                    } else {
-                        draw_window_frame(
-                            &mut frame,
-                            window,
-                            window.alpha(),
-                            theme,
-                            control_glyphs,
-                            window.visual_position(),
-                            scale,
-                            &[damage],
-                        )
-                        .map_err(|err| anyhow::anyhow!("drawing decorations: {err}"))?;
-                        draw_window_title(&mut frame, window, focused, scale, &[damage])
-                            .map_err(|err| anyhow::anyhow!("drawing title: {err}"))?;
-                        draw_render_elements(&mut frame, 1.0, &window_elements[index], &[damage])
-                            .map_err(|err| anyhow::anyhow!("drawing clients: {err}"))?;
-                    }
-                    draw_render_elements(&mut frame, 1.0, &xdg_popup_elements[index], &[damage])
-                        .map_err(|err| anyhow::anyhow!("drawing xdg popups: {err}"))?;
-                }
-
+                draw_workspace_windows(
+                    &mut frame,
+                    self,
+                    &window_elements,
+                    &window_textures,
+                    &xdg_popup_elements,
+                    theme,
+                    size,
+                    scale,
+                    damage,
+                )?;
                 for (index, window) in self.x11_windows.iter().enumerate() {
-                    if overview {
+                    if overview && window.output == self.overview_output {
                         continue;
                     }
                     let frame_rect = self.x11_frame_rect(window);
@@ -10123,24 +10213,27 @@ impl App {
                 }
 
                 if overview && let Some(layout) = overview_layout.as_ref() {
-                    draw_overview(
-                        &mut frame,
-                        &self.windows,
-                        &window_elements,
-                        &overview_cards,
-                        layout,
-                        &overview_counts,
-                        overview_workspace,
-                        self.overview_drag.as_ref(),
-                        self.overview_textures.as_ref(),
-                        self.output_size(),
-                        scale,
-                        overview_progress,
-                        overview_selected,
-                        accent,
-                        &[damage],
-                    )
-                    .map_err(|err| anyhow::anyhow!("drawing overview: {err}"))?;
+                    let overview_rect = self.layout.outputs[self.overview_output].rect();
+                    let clip = Some(overview_rect.to_physical_precise_round(scale));
+                    with_scene_clip(&mut frame, size, clip, |frame| {
+                        draw_overview(
+                            frame,
+                            &self.windows,
+                            &window_elements,
+                            &overview_cards,
+                            layout,
+                            &overview_counts,
+                            overview_workspace,
+                            self.overview_drag.as_ref(),
+                            self.overview_textures.as_ref(),
+                            overview_rect,
+                            scale,
+                            overview_progress,
+                            overview_selected,
+                            accent,
+                            &[damage],
+                        )
+                    })?;
                 }
 
                 if !ime_popup_elements.is_empty() {
@@ -10341,7 +10434,9 @@ impl SessionLockHandler for App {
         // half-finished switch is dropped behind the lock screen.
         self.touchpad_swipe = None;
         self.workspace_gesture = None;
-        self.workspace_transition = None;
+        for output in &mut self.layout.outputs {
+            output.workspace_transition = None;
+        }
         self.update_workspace_projection();
         self.pending_lock_confirmation = Some(confirmation);
         self.lock_started = Some(Instant::now());
@@ -11356,9 +11451,8 @@ fn setup_session_with_outputs(
         active: None,
         active_x11: None,
         layer_keyboard_focus: None,
-        active_workspace: 0,
         workspace_count: 4,
-        workspace_transition: None,
+        disconnected_workspaces: HashMap::new(),
         workspace_gesture: None,
         touchpad_swipe: None,
         drag_velocity: Point::from((0.0, 0.0)),
@@ -11517,6 +11611,7 @@ fn setup_session_with_outputs(
         lock_confirmed_frame: None,
         overview: false,
         overview_progress: Spring::new(SpringConfig::SNAPPY, 0.0),
+        overview_output: 0,
         switcher: None,
         switcher_mru: std::collections::VecDeque::new(),
         switcher_keys: HashSet::new(),
@@ -12148,19 +12243,15 @@ fn render_headless(
     let overview = state.overview;
     let theme = Theme::from(&state.settings);
     state.ensure_control_glyphs(renderer, scale, theme);
-    let x11_textures = if overview {
-        vec![None; state.x11_windows.len()]
-    } else {
-        render_x11_window_textures(
-            renderer,
-            &mut state.x11_windows,
-            state.active_x11,
-            theme,
-            state.control_glyphs.as_ref(),
-            &mut state.x11_texture_cache,
-            scale,
-        )?
-    };
+    let x11_textures = render_x11_window_textures(
+        renderer,
+        &mut state.x11_windows,
+        state.active_x11,
+        theme,
+        state.control_glyphs.as_ref(),
+        &mut state.x11_texture_cache,
+        scale,
+    )?;
     let overview_cards = if overview {
         state.overview_cards()
     } else {
@@ -12174,25 +12265,20 @@ fn render_headless(
     } else {
         Vec::new()
     };
-    let overview_workspace = state.active_workspace;
+    let overview_workspace = state.active_workspace(state.overview_output);
     ensure_rounded_program(state, renderer);
     ensure_shadow_program(state, renderer);
     let control_glyphs = state.control_glyphs.as_ref();
-    let window_textures = if overview {
-        vec![None; state.windows.len()]
-    } else {
-        render_window_textures(
-            renderer,
-            &state.windows,
-            state.active.as_ref(),
-            theme,
-            control_glyphs,
-            &mut state.window_texture_cache,
-            scale,
-        )?
-    };
+    let window_textures = render_window_textures(
+        renderer,
+        &state.windows,
+        state.active.as_ref(),
+        theme,
+        control_glyphs,
+        &mut state.window_texture_cache,
+        scale,
+    )?;
     let mut switcher_frame = switcher::Frame::prepare(state, renderer)?;
-    let control_glyphs = state.control_glyphs.as_ref();
     let rounded_program = state.rounded_program.as_ref();
     let shadow_program = state.shadow_program.as_ref();
 
@@ -12206,117 +12292,24 @@ fn render_headless(
         frame
             .clear(background, &[damage])
             .map_err(|err| anyhow::anyhow!("clearing offscreen frame: {err}"))?;
-        if let Some(wallpaper) = state.wallpaper.as_ref() {
-            // The same 30 px parallax as the winit path; see the comment there
-            // for why the leading strip is the theme background rather than a
-            // hole.
-            let parallax = state
-                .workspace_motion()
-                .map(|(_, _, direction, progress)| workspace_parallax(direction, progress))
-                .unwrap_or(0);
-            frame
-                .render_texture_at(
-                    wallpaper,
-                    Point::<i32, Logical>::from((parallax, 0)).to_physical_precise_round(scale),
-                    1,
-                    1.0,
-                    Transform::Normal,
-                    &[damage],
-                    &[],
-                    1.0,
-                )
-                .map_err(|err| anyhow::anyhow!("drawing offscreen wallpaper: {err}"))?;
-        }
+        draw_workspace_wallpaper(&mut frame, state, output_size, scale, damage)?;
         if let Some(preview) = state.snap_preview {
             draw_snap_preview(&mut frame, preview, scale, &[damage])
                 .map_err(|err| anyhow::anyhow!("drawing offscreen snap preview: {err}"))?;
         }
-        for (index, window) in state.windows.iter().enumerate() {
-            if !window.render_visible || overview {
-                continue;
-            }
-            let focused = state
-                .active
-                .as_ref()
-                .is_some_and(|active| active.id() == window.surface().id());
-            draw_window_shadow(
-                &mut frame,
-                window,
-                window.alpha(),
-                dark,
-                shadow_program,
-                state.shadow_texture.as_ref(),
-                scale,
-                &[damage],
-            )
-            .map_err(|err| anyhow::anyhow!("drawing offscreen shadow: {err}"))?;
-            if window.decorated() {
-                draw_focus_ring(
-                    &mut frame,
-                    Rectangle::new(window.visual_position(), window.visual_frame_size()),
-                    focused,
-                    window.alpha(),
-                    theme,
-                    scale,
-                    &[damage],
-                )
-                .map_err(|err| anyhow::anyhow!("drawing the offscreen focus ring: {err}"))?;
-            }
-            if let Some(texture) =
-                window_textures[index].and_then(|id| state.window_texture_cache.get(&id))
-            {
-                let destination =
-                    Rectangle::new(window.visual_position(), window.visual_frame_size())
-                        .to_physical_precise_round(scale);
-                let source = Rectangle::from_size(texture.size()).to_f64();
-                let local_damage = [Rectangle::from_size(destination.size)];
-                let uniforms = [
-                    Uniform::new(
-                        "size",
-                        (destination.size.w as f32, destination.size.h as f32),
-                    ),
-                    Uniform::new("radius", window.radius()),
-                ];
-                frame
-                    .render_texture_from_to(
-                        texture,
-                        source,
-                        destination,
-                        &local_damage,
-                        &[],
-                        Transform::Normal,
-                        window.alpha(),
-                        rounded_program,
-                        if rounded_program.is_some() {
-                            &uniforms
-                        } else {
-                            &[]
-                        },
-                    )
-                    .map_err(|err| anyhow::anyhow!("compositing offscreen window: {err:?}"))?;
-            } else {
-                draw_window_frame(
-                    &mut frame,
-                    window,
-                    window.alpha(),
-                    theme,
-                    control_glyphs,
-                    window.visual_position(),
-                    scale,
-                    &[damage],
-                )
-                .map_err(|err| anyhow::anyhow!("drawing offscreen decorations: {err}"))?;
-                draw_window_title(&mut frame, window, focused, scale, &[damage])
-                    .map_err(|err| anyhow::anyhow!("drawing offscreen title: {err}"))?;
-                draw_render_elements(&mut frame, 1.0, &window_elements[index], &[damage])
-                    .map_err(|err| anyhow::anyhow!("drawing offscreen clients: {err}"))?;
-            }
-            draw_render_elements(&mut frame, 1.0, &xdg_popup_elements[index], &[damage])
-                .map_err(|err| anyhow::anyhow!("drawing offscreen xdg popups: {err}"))?;
-        }
-
+        draw_workspace_windows(
+            &mut frame,
+            state,
+            &window_elements,
+            &window_textures,
+            &xdg_popup_elements,
+            theme,
+            output_size,
+            scale,
+            damage,
+        )?;
         for (index, window) in state.x11_windows.iter().enumerate() {
-            if overview {
+            if overview && window.output == state.overview_output {
                 continue;
             }
             let frame_rect = state.x11_frame_rect(window);
@@ -12388,24 +12381,27 @@ fn render_headless(
         }
 
         if overview && let Some(layout) = overview_layout.as_ref() {
-            draw_overview(
-                &mut frame,
-                &state.windows,
-                &window_elements,
-                &overview_cards,
-                layout,
-                &overview_counts,
-                overview_workspace,
-                state.overview_drag.as_ref(),
-                state.overview_textures.as_ref(),
-                state.output_size(),
-                scale,
-                overview_progress,
-                overview_selected,
-                accent,
-                &[damage],
-            )
-            .map_err(|err| anyhow::anyhow!("drawing offscreen overview: {err}"))?;
+            let overview_rect = state.layout.outputs[state.overview_output].rect();
+            let clip = Some(overview_rect.to_physical_precise_round(scale));
+            with_scene_clip(&mut frame, output_size, clip, |frame| {
+                draw_overview(
+                    frame,
+                    &state.windows,
+                    &window_elements,
+                    &overview_cards,
+                    layout,
+                    &overview_counts,
+                    overview_workspace,
+                    state.overview_drag.as_ref(),
+                    state.overview_textures.as_ref(),
+                    overview_rect,
+                    scale,
+                    overview_progress,
+                    overview_selected,
+                    accent,
+                    &[damage],
+                )
+            })?;
         }
 
         if !ime_popup_elements.is_empty() {
@@ -13094,6 +13090,167 @@ fn draw_titlebar_content_at<F: Frame<TextureId = GlesTexture>>(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn draw_workspace_windows(
+    frame: &mut GlesFrame<'_, '_>,
+    state: &App,
+    window_elements: &[Vec<WaylandSurfaceRenderElement<GlesRenderer>>],
+    window_textures: &[Option<u64>],
+    popup_elements: &[Vec<WaylandSurfaceRenderElement<GlesRenderer>>],
+    theme: Theme,
+    size: Size<i32, Physical>,
+    scale: f64,
+    damage: Rectangle<i32, Physical>,
+) -> Result<()> {
+    for (index, window) in state.windows.iter().enumerate() {
+        if !window.render_visible || (state.overview && window.output == state.overview_output) {
+            continue;
+        }
+        let moving =
+            matches!(&state.grab, Some(Grab::Move { surface, .. }) if surface == window.surface());
+        let clip = (state.layout.outputs.len() > 1 && !moving).then(|| {
+            state.layout.outputs[window.output]
+                .rect()
+                .to_physical_precise_round(scale)
+        });
+        with_scene_clip(frame, size, clip, |frame| {
+            let focused = state.active.as_ref() == Some(window.surface());
+            draw_window_shadow(
+                frame,
+                window,
+                window.alpha(),
+                theme.dark,
+                state.shadow_program.as_ref(),
+                state.shadow_texture.as_ref(),
+                scale,
+                &[damage],
+            )?;
+            let geometry = Rectangle::new(window.visual_position(), window.visual_frame_size());
+            if window.decorated() {
+                draw_focus_ring(
+                    frame,
+                    geometry,
+                    focused,
+                    window.alpha(),
+                    theme,
+                    scale,
+                    &[damage],
+                )?;
+            }
+            if let Some(texture) =
+                window_textures[index].and_then(|id| state.window_texture_cache.get(&id))
+            {
+                let destination = geometry.to_physical_precise_round(scale);
+                let source = Rectangle::from_size(texture.size()).to_f64();
+                let uniforms = [
+                    Uniform::new(
+                        "size",
+                        (destination.size.w as f32, destination.size.h as f32),
+                    ),
+                    Uniform::new("radius", window.radius()),
+                ];
+                frame.render_texture_from_to(
+                    texture,
+                    source,
+                    destination,
+                    &[Rectangle::from_size(destination.size)],
+                    &[],
+                    Transform::Normal,
+                    window.alpha(),
+                    state.rounded_program.as_ref(),
+                    if state.rounded_program.is_some() {
+                        &uniforms
+                    } else {
+                        &[]
+                    },
+                )?;
+            } else {
+                draw_window_frame(
+                    frame,
+                    window,
+                    window.alpha(),
+                    theme,
+                    state.control_glyphs.as_ref(),
+                    window.visual_position(),
+                    scale,
+                    &[damage],
+                )?;
+                draw_window_title(frame, window, focused, scale, &[damage])?;
+                draw_render_elements(frame, 1.0, &window_elements[index], &[damage])?;
+            }
+            draw_render_elements(frame, 1.0, &popup_elements[index], &[damage])?;
+            Ok(())
+        })
+        .context("drawing a workspace window")?;
+    }
+    Ok(())
+}
+
+/// Both scene paths render an untransformed framebuffer. Smithay enables
+/// scissoring at frame start and maps scene coordinates directly to GL here.
+fn with_scene_clip(
+    frame: &mut GlesFrame<'_, '_>,
+    size: Size<i32, Physical>,
+    clip: Option<Rectangle<i32, Physical>>,
+    draw: impl FnOnce(&mut GlesFrame<'_, '_>) -> Result<()>,
+) -> Result<()> {
+    let Some(clip) = clip else {
+        return draw(frame);
+    };
+    // SAFETY: The frame owns the current GL context and the scissor is
+    // restored to the full framebuffer on every return from the draw.
+    frame.with_context(|gl| unsafe {
+        gl.Scissor(clip.loc.x, clip.loc.y, clip.size.w, clip.size.h);
+    })?;
+    let result = draw(frame);
+    frame.with_context(|gl| unsafe { gl.Scissor(0, 0, size.w, size.h) })?;
+    result
+}
+
+fn draw_workspace_wallpaper(
+    frame: &mut GlesFrame<'_, '_>,
+    state: &App,
+    size: Size<i32, Physical>,
+    scale: f64,
+    damage: Rectangle<i32, Physical>,
+) -> Result<()> {
+    let Some(wallpaper) = state.wallpaper.as_ref() else {
+        return Ok(());
+    };
+    let draw = |frame: &mut GlesFrame<'_, '_>, offset| {
+        frame.render_texture_at(
+            wallpaper,
+            Point::<i32, Logical>::from((offset, 0)).to_physical_precise_round(scale),
+            1,
+            1.0,
+            Transform::Normal,
+            &[damage],
+            &[],
+            1.0,
+        )?;
+        Ok(())
+    };
+    if !state
+        .layout
+        .outputs
+        .iter()
+        .enumerate()
+        .any(|(index, _)| state.workspace_motion(index).is_some())
+    {
+        return draw(frame, 0);
+    }
+    for (index, output) in state.layout.outputs.iter().enumerate() {
+        let clip = output.rect().to_physical_precise_round(scale);
+        let offset = state
+            .workspace_motion(index)
+            .map_or(0, |(_, _, direction, progress)| {
+                workspace_parallax(direction, progress)
+            });
+        with_scene_clip(frame, size, Some(clip), |frame| draw(frame, offset))?;
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
 fn draw_overview(
     frame: &mut GlesFrame<'_, '_>,
     windows: &[Window],
@@ -13104,7 +13261,7 @@ fn draw_overview(
     active_workspace: u32,
     drag: Option<&OverviewDrag>,
     text: Option<&OverviewTextures>,
-    output_size: Size<i32, Logical>,
+    output_rect: Rectangle<i32, Logical>,
     scale: f64,
     progress: f32,
     selected: usize,
@@ -13114,7 +13271,7 @@ fn draw_overview(
     if progress <= 0.001 {
         return Ok(());
     }
-    let full = Rectangle::from_size(output_size).to_physical_precise_round(scale);
+    let full = output_rect.to_physical_precise_round(scale);
     frame
         .draw_solid(full, damage, premul(0.02, 0.025, 0.035, 0.58 * progress))
         .map_err(|err| anyhow::anyhow!("drawing overview backdrop: {err:?}"))?;
@@ -13279,7 +13436,7 @@ fn draw_overview(
         let window = &windows[card.index];
         // The thumbnail being dragged is drawn as a ghost under the pointer at
         // 40 % instead of in its slot, like the design's `.dragging` class.
-        let dragging = drag.is_some_and(|drag| drag.index == card.index && drag.moved);
+        let dragging = drag.is_some_and(|drag| drag.id == window.id && drag.moved);
         let card_rect = if dragging {
             let drag = drag.expect("checked above");
             let origin = Point::from((

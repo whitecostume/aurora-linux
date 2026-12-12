@@ -50,6 +50,8 @@ pub(crate) struct OutputState {
     pub scale: f64,
     pub refresh_mhz: i32,
     pub transform: Transform,
+    pub workspace: u32,
+    pub(super) workspace_transition: Option<super::WorkspaceTransition>,
 }
 
 impl OutputState {
@@ -66,6 +68,8 @@ impl OutputState {
             position: Point::from((0, 0)),
             mode_size,
             synthetic_mode: true,
+            workspace: 0,
+            workspace_transition: None,
             logical_size: logical_from_mode(mode_size, scale),
             scale,
             refresh_mhz,
@@ -90,6 +94,8 @@ impl OutputState {
             position: Point::from((0, 0)),
             mode_size,
             synthetic_mode: true,
+            workspace: 0,
+            workspace_transition: None,
             logical_size: logical_from_mode(mode_size, scale),
             scale,
             refresh_mhz,

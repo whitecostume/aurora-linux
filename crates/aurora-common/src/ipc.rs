@@ -217,6 +217,9 @@ pub struct WindowInfo {
     pub title: String,
     pub app_id: String,
     pub workspace: u32,
+    /// Index of the output whose workspace contains this window.
+    #[serde(default)]
+    pub output: u32,
     pub active: bool,
     pub minimized: bool,
 }
@@ -288,6 +291,9 @@ pub enum ShellEvent {
         active: Option<u64>,
         workspace: u32,
         workspace_count: u32,
+        /// Active workspace for each output, in the same order as WorkArea.
+        #[serde(default)]
+        output_workspaces: Vec<u32>,
         #[serde(default)]
         maximized_outputs: Vec<u32>,
     },
@@ -392,6 +398,8 @@ pub enum ShellCommand {
     },
     SwitchWorkspace {
         index: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output: Option<u32>,
     },
     /// The shell publishes the usable area for an output: at startup, on a
     /// display change, and whenever the Dock shows or hides.
@@ -402,7 +410,10 @@ pub enum ShellCommand {
     /// mistake, and sending it the other way would make the compositor guess
     /// the very numbers the redesign exists to centralise.
     SetWorkArea(WorkArea),
-    ToggleOverview,
+    ToggleOverview {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output: Option<u32>,
+    },
     LockSession,
     SessionPower {
         action: crate::power::SessionPowerAction,
@@ -503,7 +514,12 @@ mod tests {
         );
         let commands = [
             ShellCommand::SetWorkArea(WorkArea::for_output(0, 0, 0, 1440, 900, true)),
-            ShellCommand::ToggleOverview,
+            ShellCommand::ToggleOverview { output: None },
+            ShellCommand::ToggleOverview { output: Some(1) },
+            ShellCommand::SwitchWorkspace {
+                index: 2,
+                output: Some(1),
+            },
             ShellCommand::SetFullscreen {
                 id: 7,
                 fullscreen: true,
@@ -537,7 +553,13 @@ mod tests {
         assert!(matches!(event, ShellEvent::Snapshot { .. }));
         let json = r#"{"type":"switch_workspace","index":1}"#;
         let command: ShellCommand = serde_json::from_str(json).expect("old command parses");
-        assert_eq!(command, ShellCommand::SwitchWorkspace { index: 1 });
+        assert_eq!(
+            command,
+            ShellCommand::SwitchWorkspace {
+                index: 1,
+                output: None
+            }
+        );
     }
 
     #[test]

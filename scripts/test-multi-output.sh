@@ -120,23 +120,20 @@ dims="$(identify -format '%wx%h' "$DUAL_OUT")"
     exit 1
 }
 
-# Every output gets its own 32 px ribbon (design spec §7.1).
-#
-# Brightness alone cannot identify a ribbon: it is a gradient over glass, so on
-# a dark wallpaper it is *lighter* than the band below it, and the light theme
-# inverts that. What does identify it is structure — a ribbon carries chips,
-# text and controls, so its strip has a far higher standard deviation than the
-# smooth wallpaper gradient under it. That holds in both themes.
-band_sd() {
-    convert "$DUAL_OUT" -crop "300x24+$1+$2" +repage -colorspace gray \
-        -format "%[fx:standard_deviation]" info:
+# The .c-topbar is 32 px tall and the first .ws-chip starts at x=12.
+# The active chip's 4 px dot sits at (20,16) on each output. An empty
+# secondary ribbon has no app title, so its text contrast need not match
+# the primary's or exceed the wallpaper's variance.
+pixel() {
+    convert "$DUAL_OUT" -crop "1x1+$1+$2" +repage -depth 8 \
+        -format "%[pixel:p{0,0}]" info:
 }
+accent="$(pixel 20 16)"
 for origin in 0 1280; do
-    ribbon="$(band_sd "$origin" 4)"
-    below="$(band_sd "$origin" 60)"
-    awk -v a="$ribbon" -v b="$below" 'BEGIN { exit !(a > b * 2) }' || {
-        echo "Multi-output test failed: no ribbon band on the output at x=$origin" \
-            "(ribbon sd $ribbon, wallpaper sd $below)" >&2
+    [[ "$(pixel "$((origin + 20))" 16)" == "$accent" \
+        && "$(pixel "$((origin + 49))" 16)" != "$accent" \
+        && "$(pixel "$((origin + 60))" 31)" != "$(pixel "$((origin + 60))" 32)" ]] || {
+        echo "Multi-output test failed: ribbon or active workspace chip is missing at x=$origin" >&2
         exit 1
     }
 done

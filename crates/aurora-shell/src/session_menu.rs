@@ -1150,7 +1150,7 @@ impl Shell {
         match action {
             Action::Lock => self.start_lock_client(),
             Action::Settings => self.open_settings(None),
-            Action::Overview => self.queue_command(ShellCommand::ToggleOverview),
+            Action::Overview => self.queue_command(ShellCommand::ToggleOverview { output: None }),
             Action::Sleep => self.request_power(aurora_common::power::SessionPowerAction::Sleep),
             Action::Restart => {
                 self.request_power(aurora_common::power::SessionPowerAction::Restart)
