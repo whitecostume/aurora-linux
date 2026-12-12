@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Restore test: minimize via the SSD button, then click the taskbar button.
+# Minimize via the SSD button and restore from the matching Dock icon.
+# Use the visible-Dock work area and the Studio .window.minimized scale.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -38,10 +39,14 @@ cleanup() {
         kill "$COMP_PID" 2>/dev/null || true
     fi
     rm -f "$COMP_LOG" "$SHELL_LOG"
+    rm -rf "$config"
 }
+config="$(mktemp -d)"
+export XDG_CONFIG_HOME="$config"
 trap cleanup EXIT
-
-NO_COLOR=1 RUST_LOG="${RUST_LOG:-aurora_comp=info,smithay=error}" \
+mkdir -p "$XDG_CONFIG_HOME/aurora"
+printf '{"hide_dock_on_maximize":false,"dock_pins":["org.aurora.Files"]}\n' >"$XDG_CONFIG_HOME/aurora/settings.json"
+AURORA_LAYOUT_DUMP=1 NO_COLOR=1 RUST_LOG="${RUST_LOG:-aurora_comp=info,smithay=error}" \
     "$CARGO_TARGET_DIR/debug/aurora-comp" \
     --backend headless \
     --socket "$SOCKET" \
@@ -87,6 +92,27 @@ if ! grep -q "minimizing window" "$COMP_LOG" || ! grep -q "restoring window" "$C
     cat "$SHELL_LOG" >&2
     exit 1
 fi
+
+python3 - "$COMP_LOG" <<'PY'
+from pathlib import Path
+import sys
+log = Path(sys.argv[1]).read_text()
+frames = [dict(field.split('=') for field in line.split()[1:])
+          for line in log.splitlines() if line.startswith('dock-motion ')]
+for minimizing in ['true','false']:
+    samples = [f for f in frames if f['minimizing'] == minimizing]
+    assert any(0 < float(f['progress']) < 1 for f in samples), samples
+    for f in samples:
+        p = float(f['progress'])
+        x,y,w,h = (int(f[key]) for key in ('x','y','w','h'))
+        # dock_top 76 + 9 pad + 44 orb + 7 gap + 1 separator + 7 gap + 22.
+        assert abs(x+w/2 - (764*(1-p)+45*p)) <= 1, f
+        assert abs(y+h/2 - (466*(1-p)+166*p)) <= 1, f
+        assert abs(w - 1352*(1-.8*p)) <= 1, f
+        assert abs(h - 868*(1-.8*p)) <= 1, f
+        assert abs(float(f['opacity'])-(1-p)) < .001, f
+print('Verified Dock shrink and reverse path', len(frames), 'samples')
+PY
 
 if [[ "${AURORA_DEBUG:-0}" == "1" ]]; then
     echo "--- compositor ---"

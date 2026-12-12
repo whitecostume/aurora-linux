@@ -224,6 +224,16 @@ pub struct WindowInfo {
     pub minimized: bool,
 }
 
+/// Centre of the matching icon, in logical pixels relative to its output.
+/// The shell resolves desktop aliases, scroll offsets and the Settings group.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DockTarget {
+    pub id: u64,
+    pub output: u32,
+    pub x: i32,
+    pub y: i32,
+}
+
 /// A snap position. Mirrors the compositor's own enum over the wire.
 ///
 /// Kept as a separate type so `aurora-common` does not depend on the
@@ -410,6 +420,10 @@ pub enum ShellCommand {
     /// mistake, and sending it the other way would make the compositor guess
     /// the very numbers the redesign exists to centralise.
     SetWorkArea(WorkArea),
+    /// A replacement snapshot. Missing windows have no visible Dock cell.
+    SetDockTargets {
+        targets: Vec<DockTarget>,
+    },
     ToggleOverview {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         output: Option<u32>,
@@ -514,6 +528,14 @@ mod tests {
         );
         let commands = [
             ShellCommand::SetWorkArea(WorkArea::for_output(0, 0, 0, 1440, 900, true)),
+            ShellCommand::SetDockTargets {
+                targets: vec![DockTarget {
+                    id: 42,
+                    output: 1,
+                    x: 45,
+                    y: 217,
+                }],
+            },
             ShellCommand::ToggleOverview { output: None },
             ShellCommand::ToggleOverview { output: Some(1) },
             ShellCommand::SwitchWorkspace {

@@ -14,9 +14,9 @@ pub use aurora_text::InputRect as PixelRect;
 pub use aurora_text::layout::{self, Rect};
 
 /// Preserve the source alpha of glass and accent tokens during a fade.
-pub fn fade_color(color:TextColor,opacity:f32)->TextColor {
-    let [r,g,b,a]=color.as_rgba();
-    TextColor::rgba(r,g,b,(a as f32*opacity.clamp(0.,1.)).round() as u8)
+pub fn fade_color(color: TextColor, opacity: f32) -> TextColor {
+    let [r, g, b, a] = color.as_rgba();
+    TextColor::rgba(r, g, b, (a as f32 * opacity.clamp(0., 1.)).round() as u8)
 }
 
 /// A trailing action row (.actions) with measured button widths. Drawing,
@@ -307,20 +307,22 @@ impl Feedback {
                 rect.width,
                 rect.height,
                 radius,
-                fade_color(color,opacity),
+                fade_color(color, opacity),
             );
         }
     }
 
     /// Use an externally applied state (for example a keyboard selection)
     /// only when the pointer has no active transition for this control.
-    pub fn hover_amount(&self, region:Region, selected:bool) -> f32 {
-        self.active.iter().find(|t|t.control.bounds==region)
-            .map_or(f32::from(selected),|t|t.fade.value())
+    pub fn hover_amount(&self, region: Region, selected: bool) -> f32 {
+        self.active
+            .iter()
+            .find(|t| t.control.bounds == region)
+            .map_or(f32::from(selected), |t| t.fade.value())
     }
 
     pub fn opacity(&self, region: Region) -> f32 {
-        self.hover_amount(region,false)
+        self.hover_amount(region, false)
     }
 
     /// Lift for the Dock icon only. The cell itself never moves.
@@ -333,7 +335,7 @@ impl Feedback {
 
     /// Sample before painting controls that draw their own hover layer.
     pub fn sample(&mut self, reduce_motion: bool) {
-        self.sampled=true;
+        self.sampled = true;
         let now = Instant::now();
         let dt = self
             .last
@@ -364,7 +366,7 @@ impl Feedback {
         if !self.sampled {
             self.sample(theme.reduce_motion);
         }
-        self.sampled=false;
+        self.sampled = false;
 
         for t in &self.active {
             let r = t.control.bounds.rect();

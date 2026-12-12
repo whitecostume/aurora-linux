@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Minimize test: click the SSD minimize button; the window fades out and the
-# taskbar keeps a dimmed button.
+# Minimize via SSD at the Studio reference size. Keep the Dock running indicator.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -44,7 +43,7 @@ trap cleanup EXIT
 
 RUST_LOG="${RUST_LOG:-aurora_comp=info,smithay=error}" \
     "$CARGO_TARGET_DIR/debug/aurora-comp" \
-    --backend headless \
+    --backend headless --size 1440x900 \
     --socket "$SOCKET" \
     --screenshot "$OUT" \
     --screenshot-frame 120 \

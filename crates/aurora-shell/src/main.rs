@@ -1214,6 +1214,7 @@ fn main() -> Result<()> {
         output_workspaces: Vec::new(),
         work_areas: Vec::new(),
         published_work_areas: Vec::new(),
+        dock_targets: Vec::new(),
         fullscreen: None,
         dirty: false,
         dock_icons: DockIconCache::default(),
@@ -2198,6 +2199,7 @@ struct Shell {
     /// The areas last handed to the compositor, so an unchanged set is not
     /// re-sent on every output event.
     published_work_areas: Vec<aurora_common::ipc::WorkArea>,
+    dock_targets: Vec<aurora_common::ipc::DockTarget>,
     /// The window and output targeted by the fullscreen capsule.
     fullscreen: Option<FullscreenWindow>,
     dirty: bool,
@@ -2529,6 +2531,8 @@ impl Shell {
         if let Ok(stream) = UnixStream::connect(path) {
             let _ = stream.set_nonblocking(true);
             self.socket = Some(stream);
+            self.dock_targets.clear();
+            self.dirty = true;
         }
     }
 
@@ -6647,10 +6651,46 @@ impl Shell {
             dock.offset = dock.offset.min(self.dock_apps.len() - count);
             dock.layout = layout;
         }
+        self.publish_dock_targets();
         if self.app_menu.as_ref().is_some_and(|menu| menu.configured) {
             self.draw_app_menu()?;
         }
         Ok(())
+    }
+
+    /// Use the same window matching and visible cells as draw_dock.
+    /// The icon centre stays fixed while the pointer lifts the artwork.
+    fn publish_dock_targets(&mut self) {
+        let mut targets = Vec::with_capacity(self.windows.len());
+        for dock in &self.docks {
+            let apps = dock
+                .layout
+                .apps
+                .iter()
+                .zip(self.dock_apps.iter().skip(dock.offset))
+                .map(|(cell, id)| (cell, id.as_str()));
+            let settings = (dock.layout.bottom.len() == 2)
+                .then(|| (&dock.layout.bottom[0], chrome::DOCK_SETTINGS_ID));
+            for (cell, id) in apps.chain(settings) {
+                let icon = cell.icon.rect();
+                for window in self
+                    .app_windows(id)
+                    .filter(|w| w.output == dock.output_index)
+                {
+                    targets.push(aurora_common::ipc::DockTarget {
+                        id: window.id,
+                        output: dock.output_index,
+                        x: METRICS.dock_left + icon.center_x().round() as i32,
+                        y: METRICS.dock_top + icon.center_y().round() as i32,
+                    });
+                }
+            }
+        }
+        targets.sort_unstable_by_key(|entry| entry.id);
+        if self.dock_targets != targets {
+            self.dock_targets.clone_from(&targets);
+            self.queue_command(ShellCommand::SetDockTargets { targets });
+        }
     }
 
     fn dock_app_name(&self, id: &str) -> String {

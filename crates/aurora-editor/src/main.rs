@@ -997,21 +997,25 @@ impl App {
             // `.ed-item:hover` paints `--card`; `.ed-item.on` paints the 14 %
             // `--accent-soft`. Hover follows the delivery's later rule, so it
             // wins when the pointer is over the current row.
-            let amount=self.feedback.hover_amount(rect.into(),is_hovered);
+            let amount = self.feedback.hover_amount(rect.into(), is_hovered);
             if is_current {
-                canvas.fill_rounded_rect(
-                    rect.x as f32, rect.y as f32, rect.width as f32, rect.height as f32,
-                    6.0, palette.accent_soft,
-                );
-            }
-            if amount>0. {
                 canvas.fill_rounded_rect(
                     rect.x as f32,
                     rect.y as f32,
                     rect.width as f32,
                     rect.height as f32,
                     6.0,
-                    aurora_ui::fade_color(palette.card,amount),
+                    palette.accent_soft,
+                );
+            }
+            if amount > 0. {
+                canvas.fill_rounded_rect(
+                    rect.x as f32,
+                    rect.y as f32,
+                    rect.width as f32,
+                    rect.height as f32,
+                    6.0,
+                    aurora_ui::fade_color(palette.card, amount),
                 );
             }
             let inset = 4 + row.depth * 14;

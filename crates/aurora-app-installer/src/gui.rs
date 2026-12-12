@@ -745,9 +745,11 @@ impl App {
                 fill = blend(fill, self.theme.surface, 0.5);
                 ink = blend(ink, self.theme.surface, 0.5);
             } else {
-                let amount=self.feedback.hover_amount(button.into(),self.hover==Some(index));
+                let amount = self
+                    .feedback
+                    .hover_amount(button.into(), self.hover == Some(index));
                 for channel in &mut fill[..3] {
-                    *channel = (*channel as f32 * (1.0+0.12*amount)).min(255.0) as u8;
+                    *channel = (*channel as f32 * (1.0 + 0.12 * amount)).min(255.0) as u8;
                 }
             }
             canvas.fill_rounded_rect(

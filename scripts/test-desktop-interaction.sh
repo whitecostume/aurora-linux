@@ -78,13 +78,16 @@ with socket.socket(socket.AF_UNIX) as control:
 PY
     [[ $(identify -format '%wx%h' "$out/$1.png") == 1440x900 ]]
 }
-sleep 1
+source scripts/lib-wait.sh
+wait_for_log "$tmp/comp.log" "test hook: placed window"
+wait_for_log "$tmp/files.log" "files-layout .*row=37"
 rows() {
     for row in "$@"; do grep -q "name=files.selected .*y=$row " "$tmp/files.log"; done
 }
 # `.files-head` ends at surface y=69. The first three .frow baselines
 # are 37 px apart, and the window's content starts at (131,185).
 click 460 268
+wait_for_log "$tmp/files.log" "name=files.selected .*y=69 "
 sleep .55
 rows 69
 ! grep -q 'state=confirm' "$tmp/files.log"
@@ -106,7 +109,6 @@ button 272 0
 # No registered MIME handler opens the existing Files dialog. Escape returns
 # to the listing. Only the following genuine double-click opens the installer.
 move 460 342; button 272 1; button 272 0; button 272 1; button 272 0
-source scripts/lib-wait.sh
 wait_for_log "$tmp/files.log" "name=files.no-handler"
 capture no-handler
 grep -q 'name=files.no-handler .*w=420 h=130' "$tmp/files.log"

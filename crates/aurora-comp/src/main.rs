@@ -1633,6 +1633,7 @@ struct OverviewTextures {
 /// XWayland server; the compositor only needs to draw their Wayland surface and
 /// keep a stable id for the taskbar.
 struct X11Window {
+    dock: DockMotion,
     /// Stable compositor-side id, shared with the Wayland window id space so
     /// the taskbar can address either kind with one number.
     id: u64,
@@ -1755,6 +1756,7 @@ struct Window {
     render_visible: bool,
     minimized: bool,
     minimizing: bool,
+    dock: DockMotion,
     closing: bool,
     close_sent: bool,
 
@@ -1773,6 +1775,98 @@ struct Window {
     /// A restored size configure was already sent; a client that ignores it
     /// must not be asked again on every commit.
     restore_sent: bool,
+}
+
+/// A presentation transform shared by XWayland and xdg toplevels.
+/// Never send a configure or overwrite the window's restore rectangle.
+struct DockMotion {
+    just_started: bool,
+    progress: Spring,
+    center: Option<Point<i32, Logical>>,
+}
+
+impl Default for DockMotion {
+    fn default() -> Self {
+        Self {
+            just_started: false,
+            progress: Spring::new(SpringConfig::SNAPPY, 0.0),
+            center: None,
+        }
+    }
+}
+
+impl DockMotion {
+    fn retarget(&mut self, minimize: bool, center: Option<Point<i32, Logical>>, reduced: bool) {
+        // A new transition picks up a moved icon. Reversing in flight
+        // preserves the endpoint and velocity even after a Dock reorder.
+        if self.progress.is_settled() {
+            self.center = center;
+        }
+        self.just_started = !reduced;
+        let target = f32::from(minimize);
+        if reduced {
+            self.progress.snap_to(target);
+        } else {
+            self.progress.set_target(target);
+        }
+    }
+
+    fn step(&mut self, dt: f32, reduced: bool) {
+        // A slow render or idle wait *before* the click is not elapsed
+        // animation time. Bound only the first sample after retargeting.
+        if reduced {
+            self.progress.snap_to(self.progress.target());
+        } else if !self.progress.is_settled() {
+            self.progress.step(if self.just_started {
+                dt.min(1. / 60.)
+            } else {
+                dt
+            });
+        }
+        self.just_started = false;
+    }
+
+    fn alpha(&self) -> f32 {
+        1.0 - self.progress.position().clamp(0., 1.)
+    }
+
+    fn frame(&self, frame: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
+        dock_frame(frame, self.center, self.progress.position())
+    }
+}
+
+/// prototype.html .window.minimized ends at 20% scale. When the shell
+/// supplies a visible icon, centre the shrinking frame there. Without one
+/// use the prototype's translateX(-120px) about the left centre.
+fn dock_frame(
+    frame: Rectangle<i32, Logical>,
+    icon: Option<Point<i32, Logical>>,
+    progress: f32,
+) -> Rectangle<i32, Logical> {
+    let p = progress.clamp(0.0, 1.0);
+    if p == 0.0 {
+        return frame;
+    }
+    let scale = 1.0 - 0.8 * p;
+    let size = Size::from((
+        (frame.size.w as f32 * scale).round().max(1.) as i32,
+        (frame.size.h as f32 * scale).round().max(1.) as i32,
+    ));
+    let (dx, dy) = if let Some(icon) = icon {
+        (
+            (icon.x - frame.loc.x) as f32 - frame.size.w as f32 * 0.1,
+            (icon.y - frame.loc.y) as f32 - frame.size.h as f32 * 0.1,
+        )
+    } else {
+        (-120.0, frame.size.h as f32 * 0.4)
+    };
+    Rectangle::new(
+        Point::from((
+            frame.loc.x + (dx * p).round() as i32,
+            frame.loc.y + (dy * p).round() as i32,
+        )),
+        size,
+    )
 }
 
 impl Window {
@@ -1808,6 +1902,7 @@ impl Window {
             render_visible: true,
             minimized: false,
             minimizing: false,
+            dock: DockMotion::default(),
             closing: false,
             close_sent: false,
             title_bitmap: None,
@@ -1822,16 +1917,20 @@ impl Window {
     }
 
     fn alpha(&self) -> f32 {
-        self.opacity.position().clamp(0.0, 1.0)
+        self.opacity.position().clamp(0.0, 1.0) * self.dock.alpha()
     }
 
     // Normal geometry springs track the configured content. The map/close
     // transform affects only the destination, never a client configure.
     fn appearance(&self) -> aurora_motion::Transform2D {
-        aurora_motion::Transform2D::window(self.alpha(), self.closing)
+        aurora_motion::Transform2D::window(self.opacity.position(), self.closing)
     }
 
     fn visual_position(&self) -> Point<i32, Logical> {
+        self.visual_rect().loc
+    }
+
+    fn visual_rect(&self) -> Rectangle<i32, Logical> {
         let y = self.pos_y.position().round() as i32 + self.slide.position().round() as i32;
         let y = if self.fullscreen {
             y
@@ -1842,10 +1941,15 @@ impl Window {
             self.size_w.position().round() as i32,
             self.size_h.position().round() as i32,
         );
-        Point::from((
-            self.pos_x.position().round() as i32 + self.render_offset.x + dx.round() as i32,
-            y + self.render_offset.y + dy.round() as i32,
-        ))
+        let position = Point::from((
+            self.pos_x.position().round() as i32 + dx.round() as i32,
+            y + dy.round() as i32,
+        ));
+        let size = frame_size_for(self.visual_content_size(), self.chrome());
+        let mut frame = self.dock.frame(Rectangle::new(position, size));
+        // Workspace motion translates both endpoints on the owning output.
+        frame.loc += self.render_offset;
+        frame
     }
 
     /// True when Aurora draws the frame and titlebar. Fullscreen windows are
@@ -1892,7 +1996,7 @@ impl Window {
     /// While entering fullscreen the inset shrinks towards zero, so the
     /// titlebar closes up as the content grows into the output.
     fn visual_frame_size(&self) -> Size<i32, Logical> {
-        frame_size_for(self.visual_content_size(), self.chrome())
+        self.visual_rect().size
     }
 
     fn visual_content_origin(&self) -> Point<i32, Logical> {
@@ -2319,6 +2423,7 @@ struct App {
     /// the design's default so the compositor is correct before the
     /// shell connects and after it dies.
     work_areas: Vec<WorkArea>,
+    dock_targets: Vec<aurora_common::ipc::DockTarget>,
     settings_mtime: Option<SystemTime>,
     /// Last input of any kind. The idle policy is measured from here.
     last_input_at: Instant,
@@ -3825,6 +3930,7 @@ impl App {
         self.next_window_id = self.next_window_id.wrapping_add(1);
         info!(id, %title, %app_id, "X11 window mapped");
         self.x11_windows.push(X11Window {
+            dock: DockMotion::default(),
             id,
             output,
             surface: wl_surface.clone(),
@@ -4710,6 +4816,9 @@ impl App {
                     output.map_or_else(|| self.workspace_input_output(), |output| output as usize),
                     index,
                 );
+            }
+            ShellCommand::SetDockTargets { targets } => {
+                self.dock_targets = targets;
             }
             ShellCommand::SetWorkArea(area) => {
                 // Grow the vector to the output index; anything between is
@@ -7201,6 +7310,9 @@ impl App {
         if index < self.work_areas.len() {
             self.work_areas.remove(index);
         }
+        // Output indices are compacted after a detach. Wait for the new
+        // per-output icon map before using any of the old indices.
+        self.dock_targets.clear();
         let state = self.layout.outputs.remove(index);
         self.disconnected_workspaces
             .insert(name.to_owned(), state.workspace);
@@ -7219,6 +7331,7 @@ impl App {
         for window in &mut self.windows {
             if window.output == index {
                 state.output.leave(window.surface());
+                window.dock.center = None;
                 window.output = primary;
                 // Keep visible windows visible and preserve the hidden group
                 // that would otherwise collide with the primary's selection.
@@ -7233,6 +7346,7 @@ impl App {
         }
         for window in &mut self.x11_windows {
             if window.output == index {
+                window.dock.center = None;
                 window.output = primary;
             } else if window.output > index {
                 window.output -= 1;
@@ -8840,6 +8954,7 @@ impl App {
         self.apply_pointer_settings();
         if self.settings.reduce_motion {
             for window in &mut self.windows {
+                window.dock.progress.snap_to(window.dock.progress.target());
                 window.opacity.snap_to(window.opacity.target());
                 window.slide.snap_to(window.slide.target());
                 window.pos_x.snap_to(window.pos_x.target());
@@ -9762,8 +9877,13 @@ impl App {
                     .as_ref()
                     .is_some_and(|transition| !transition.progress.is_settled())
             })
+            || self.x11_windows.iter().any(|window| {
+                !window.dock.progress.is_settled()
+                    || window.dock.progress.target() != f32::from(window.x11.is_minimized())
+            })
             || self.windows.iter().any(|window| {
                 window.control_fades.iter().any(|fade| !fade.is_settled())
+                    || !window.dock.progress.is_settled()
                     || !window.opacity.is_settled()
                     || !window.slide.is_settled()
                     || !window.pos_x.is_settled()
@@ -9865,10 +9985,45 @@ impl App {
         }
         self.tick_power(now);
         self.overview_progress.step(dt);
+        // XWayland can also set _NET_WM_STATE_HIDDEN on the client's
+        // request. Sample the WM state instead of relying on an SSD click.
+        for index in 0..self.x11_windows.len() {
+            let window = &self.x11_windows[index];
+            let minimized = window.x11.is_minimized();
+            if window.dock.progress.target() != f32::from(minimized) {
+                let center = self.dock_center(window.id, window.output);
+                info!(id=window.id,minimized,target=?center,"X11 Dock transition");
+                self.x11_windows[index].dock.retarget(
+                    minimized,
+                    center,
+                    self.settings.reduce_motion,
+                );
+            }
+            self.x11_windows[index]
+                .dock
+                .step(dt, self.settings.reduce_motion);
+        }
         let mut minimized_changed = false;
         for window in &mut self.windows {
             for fade in &mut window.control_fades {
                 fade.step(dt, self.settings.reduce_motion);
+            }
+            let was_moving = !window.dock.progress.is_settled();
+            window.dock.step(dt, self.settings.reduce_motion);
+            if was_moving && std::env::var_os("AURORA_LAYOUT_DUMP").is_some() {
+                let frame = window.visual_rect();
+                eprintln!(
+                    "dock-motion id={} output={} minimizing={} progress={:.4} x={} y={} w={} h={} opacity={:.4}",
+                    window.id,
+                    window.output,
+                    window.minimizing,
+                    window.dock.progress.position().clamp(0., 1.),
+                    frame.loc.x,
+                    frame.loc.y,
+                    frame.size.w,
+                    frame.size.h,
+                    window.alpha()
+                );
             }
             window.opacity.step(dt);
             window.slide.step(dt);
@@ -9887,11 +10042,7 @@ impl App {
                 window.close_sent = true;
             }
 
-            if window.minimizing
-                && !window.minimized
-                && window.opacity.is_settled()
-                && window.slide.is_settled()
-            {
+            if window.minimizing && !window.minimized && window.dock.progress.is_settled() {
                 window.minimizing = false;
                 window.minimized = true;
                 window.render_visible = false;
@@ -9929,21 +10080,34 @@ impl App {
         }
     }
 
+    fn dock_center(&self, id: u64, output_index: usize) -> Option<Point<i32, Logical>> {
+        self.shell_stream.as_ref()?;
+        let output = self.layout.outputs.get(output_index)?.rect();
+        let target = self
+            .dock_targets
+            .iter()
+            .find(|t| t.id == id && t.output as usize == output_index)?;
+        if !(0..output.size.w).contains(&target.x) || !(0..output.size.h).contains(&target.y) {
+            return None;
+        }
+        Some(output.loc + Point::from((target.x, target.y)))
+    }
+
     fn begin_minimize(&mut self, index: usize) {
+        let center = self.dock_center(self.windows[index].id, self.windows[index].output);
         {
             let window = &mut self.windows[index];
-            if window.minimized || window.minimizing {
+            if window.minimized || window.minimizing || window.closing {
                 return;
             }
-            info!(id = window.id, "minimizing window");
+            window
+                .dock
+                .retarget(true, center, self.settings.reduce_motion);
+            info!(id = window.id, target=?window.dock.center, "minimizing window");
+            window.minimizing = !self.settings.reduce_motion;
             if self.settings.reduce_motion {
-                window.minimizing = false;
                 window.minimized = true;
                 window.render_visible = false;
-            } else {
-                window.minimizing = true;
-                window.opacity.set_target(0.0);
-                window.slide.set_target(40.0);
             }
         }
         self.shell_dirty = true;
@@ -9955,20 +10119,16 @@ impl App {
     }
 
     fn restore_window(&mut self, index: usize) {
-        info!(id = self.windows[index].id, "restoring window");
+        let center = self.dock_center(self.windows[index].id, self.windows[index].output);
         let surface = {
-            let reduce_motion = self.settings.reduce_motion;
             let window = &mut self.windows[index];
+            window
+                .dock
+                .retarget(false, center, self.settings.reduce_motion);
+            info!(id = window.id, target=?window.dock.center, "restoring window");
             window.minimized = false;
             window.minimizing = false;
             window.render_visible = true;
-            if reduce_motion {
-                window.opacity.snap_to(1.0);
-                window.slide.snap_to(0.0);
-            } else {
-                window.opacity.set_target(1.0);
-                window.slide.set_target(0.0);
-            }
             window.surface().clone()
         };
         self.shell_dirty = true;
@@ -10157,8 +10317,6 @@ impl App {
                 scale,
             )?;
             let mut switcher_frame = switcher::Frame::prepare(self, renderer)?;
-            let rounded_program = self.rounded_program.as_ref();
-            let shadow_program = self.shadow_program.as_ref();
 
             {
                 let mut bound = renderer
@@ -10186,68 +10344,7 @@ impl App {
                     scale,
                     damage,
                 )?;
-                for (index, window) in self.x11_windows.iter().enumerate() {
-                    if overview && window.output == self.overview_output {
-                        continue;
-                    }
-                    let frame_rect = self.x11_frame_rect(window);
-                    let focused = self.active_x11 == Some(window.id);
-                    draw_shadow_rect(
-                        &mut frame,
-                        frame_rect,
-                        1.0,
-                        dark,
-                        shadow_program,
-                        self.shadow_texture.as_ref(),
-                        window.radius(),
-                        scale,
-                        &[damage],
-                    )
-                    .map_err(|err| anyhow::anyhow!("drawing an X11 shadow: {err}"))?;
-                    if !window.x11.is_fullscreen() {
-                        draw_focus_ring(
-                            &mut frame,
-                            frame_rect,
-                            focused,
-                            1.0,
-                            theme,
-                            scale,
-                            &[damage],
-                        )
-                        .map_err(|err| anyhow::anyhow!("drawing an X11 focus ring: {err}"))?;
-                    }
-                    if let Some(texture) =
-                        x11_textures[index].and_then(|id| self.x11_texture_cache.get(&id))
-                    {
-                        let destination = frame_rect.to_physical_precise_round(scale);
-                        let source = Rectangle::from_size(texture.size()).to_f64();
-                        let local_damage = [Rectangle::from_size(destination.size)];
-                        let uniforms = [
-                            Uniform::new(
-                                "size",
-                                (destination.size.w as f32, destination.size.h as f32),
-                            ),
-                            Uniform::new("radius", window.radius()),
-                        ];
-                        frame
-                            .render_texture_from_to(
-                                texture,
-                                source,
-                                destination,
-                                &local_damage,
-                                &[],
-                                Transform::Normal,
-                                1.0,
-                                rounded_program,
-                                if rounded_program.is_some() {
-                                    &uniforms
-                                } else {
-                                    &[]
-                                },
-                            )
-                            .map_err(|err| anyhow::anyhow!("compositing an X11 window: {err:?}"))?;
-                    }
-                }
+                draw_x11_windows(&mut frame, self, &x11_textures, theme, size, scale, damage)?;
 
                 // Menus, tooltips and combo popups sit above every toplevel
                 // but below the shell's layer surfaces and the cursor, which
@@ -11560,6 +11657,7 @@ fn setup_session_with_outputs(
         // Empty until the shell publishes one; the accessors derive the
         // design's default until then.
         work_areas: Vec::new(),
+        dock_targets: Vec::new(),
         last_input_at: test_idle
             .map(|seconds| {
                 Instant::now()
@@ -12326,8 +12424,6 @@ fn render_headless(
         scale,
     )?;
     let mut switcher_frame = switcher::Frame::prepare(state, renderer)?;
-    let rounded_program = state.rounded_program.as_ref();
-    let shadow_program = state.shadow_program.as_ref();
 
     {
         let mut framebuffer = renderer
@@ -12355,68 +12451,15 @@ fn render_headless(
             scale,
             damage,
         )?;
-        for (index, window) in state.x11_windows.iter().enumerate() {
-            if overview && window.output == state.overview_output {
-                continue;
-            }
-            let frame_rect = state.x11_frame_rect(window);
-            let focused = state.active_x11 == Some(window.id);
-            draw_shadow_rect(
-                &mut frame,
-                frame_rect,
-                1.0,
-                dark,
-                shadow_program,
-                state.shadow_texture.as_ref(),
-                window.radius(),
-                scale,
-                &[damage],
-            )
-            .map_err(|err| anyhow::anyhow!("drawing an X11 shadow: {err}"))?;
-            if !window.x11.is_fullscreen() {
-                draw_focus_ring(
-                    &mut frame,
-                    frame_rect,
-                    focused,
-                    1.0,
-                    theme,
-                    scale,
-                    &[damage],
-                )
-                .map_err(|err| anyhow::anyhow!("drawing an X11 focus ring: {err}"))?;
-            }
-            if let Some(texture) =
-                x11_textures[index].and_then(|id| state.x11_texture_cache.get(&id))
-            {
-                let destination = frame_rect.to_physical_precise_round(scale);
-                let source = Rectangle::from_size(texture.size()).to_f64();
-                let local_damage = [Rectangle::from_size(destination.size)];
-                let uniforms = [
-                    Uniform::new(
-                        "size",
-                        (destination.size.w as f32, destination.size.h as f32),
-                    ),
-                    Uniform::new("radius", window.radius()),
-                ];
-                frame
-                    .render_texture_from_to(
-                        texture,
-                        source,
-                        destination,
-                        &local_damage,
-                        &[],
-                        Transform::Normal,
-                        1.0,
-                        rounded_program,
-                        if rounded_program.is_some() {
-                            &uniforms
-                        } else {
-                            &[]
-                        },
-                    )
-                    .map_err(|err| anyhow::anyhow!("compositing an X11 window: {err:?}"))?;
-            }
-        }
+        draw_x11_windows(
+            &mut frame,
+            state,
+            &x11_textures,
+            theme,
+            output_size,
+            scale,
+            damage,
+        )?;
 
         // Same z-order as the winit path: popups above X11 toplevels, below
         // the shell layers, the drag icon and the cursor.
@@ -13132,6 +13175,90 @@ fn draw_titlebar_content_at<F: Frame<TextureId = GlesTexture>>(
             &[],
             title_alpha,
         )?;
+    }
+    Ok(())
+}
+
+/// XWayland keeps its own stacking order, but shares the Dock transform
+/// and output clip with native windows on every renderer.
+fn draw_x11_windows(
+    frame: &mut GlesFrame<'_, '_>,
+    state: &App,
+    x11_textures: &[Option<u64>],
+    theme: Theme,
+    size: Size<i32, Physical>,
+    scale: f64,
+    damage: Rectangle<i32, Physical>,
+) -> Result<()> {
+    let rounded_program = state.rounded_program.as_ref();
+    let shadow_program = state.shadow_program.as_ref();
+    for (index, window) in state.x11_windows.iter().enumerate() {
+        if state.overview && window.output == state.overview_output {
+            continue;
+        }
+        let alpha = window.dock.alpha();
+        if alpha <= 0.0 {
+            continue;
+        }
+        let frame_rect = window.dock.frame(state.x11_frame_rect(window));
+        let clip =
+            (state.layout.outputs.len() > 1 && !window.dock.progress.is_settled()).then(|| {
+                state.layout.outputs[window.output]
+                    .rect()
+                    .to_physical_precise_round(scale)
+            });
+        with_scene_clip(frame, size, clip, |frame| {
+            let focused = state.active_x11 == Some(window.id);
+            draw_shadow_rect(
+                frame,
+                frame_rect,
+                alpha,
+                theme.dark,
+                shadow_program,
+                state.shadow_texture.as_ref(),
+                window.radius(),
+                scale,
+                &[damage],
+            )
+            .map_err(|err| anyhow::anyhow!("drawing an X11 shadow: {err}"))?;
+            if !window.x11.is_fullscreen() {
+                draw_focus_ring(frame, frame_rect, focused, alpha, theme, scale, &[damage])
+                    .map_err(|err| anyhow::anyhow!("drawing an X11 focus ring: {err}"))?;
+            }
+            if let Some(texture) =
+                x11_textures[index].and_then(|id| state.x11_texture_cache.get(&id))
+            {
+                let destination = frame_rect.to_physical_precise_round(scale);
+                let source = Rectangle::from_size(texture.size()).to_f64();
+                let local_damage = [Rectangle::from_size(destination.size)];
+                let uniforms = [
+                    Uniform::new(
+                        "size",
+                        (destination.size.w as f32, destination.size.h as f32),
+                    ),
+                    Uniform::new("radius", window.radius()),
+                ];
+                frame
+                    .render_texture_from_to(
+                        texture,
+                        source,
+                        destination,
+                        &local_damage,
+                        &[],
+                        Transform::Normal,
+                        alpha,
+                        rounded_program,
+                        if rounded_program.is_some() {
+                            &uniforms
+                        } else {
+                            &[]
+                        },
+                    )
+                    .map_err(|err| anyhow::anyhow!("compositing an X11 window: {err:?}"))?;
+            }
+
+            Ok(())
+        })?;
     }
     Ok(())
 }
@@ -14264,7 +14391,7 @@ fn render_x11_window_textures(
     let mut ids = Vec::with_capacity(windows.len());
     let mut live = HashSet::new();
     for window in windows.iter_mut() {
-        if window.x11.is_minimized() {
+        if window.x11.is_minimized() && window.dock.progress.is_settled() {
             ids.push(None);
             continue;
         }
@@ -15605,6 +15732,45 @@ mod work_area_tests {
                 })
                 .collect(),
         }
+    }
+
+    #[test]
+    fn restore_does_not_consume_the_preceding_idle_interval() {
+        let mut dock = DockMotion::default();
+        let center = Point::from((45, 166));
+        dock.retarget(true, Some(center), true);
+        assert_eq!(dock.alpha(), 0.);
+        dock.retarget(false, Some(center), false);
+        dock.step(2., false);
+        assert!(dock.alpha() > 0. && dock.alpha() < 0.1);
+        let velocity = dock.progress.velocity();
+        dock.retarget(true, Some(Point::from((45, 217))), false);
+        assert_eq!(dock.progress.velocity(), velocity);
+        assert_eq!(dock.center, Some(center));
+        dock.step(0.01, true);
+        assert!(dock.progress.is_settled());
+        assert_eq!(dock.alpha(), 0.);
+    }
+
+    #[test]
+    fn minimizing_tracks_the_output_local_icon_and_reverses_without_a_jump() {
+        let frame = output(1580, 250, 800, 500);
+        let icon = Point::from((1485, 317));
+        assert_eq!(dock_frame(frame, Some(icon), 0.), frame);
+        assert_eq!(
+            dock_frame(frame, Some(icon), 1.),
+            output(1405, 267, 160, 100)
+        );
+        assert_eq!(dock_frame(frame, None, 1.), output(1460, 450, 160, 100));
+        let mut p = Spring::new(SpringConfig::SNAPPY, 0.);
+        p.set_target(1.);
+        let mid = dock_frame(frame, Some(icon), p.step(0.06));
+        assert!(mid.loc.x < 1580 && mid.size.w < 800 && mid.size.w > 160);
+        let velocity = p.velocity();
+        p.set_target(0.);
+        assert_eq!(velocity, p.velocity());
+        assert_eq!(dock_frame(frame, Some(icon), p.position()), mid);
+        assert_eq!(dock_frame(frame, Some(icon), p.step(1.)), frame);
     }
 
     #[test]
