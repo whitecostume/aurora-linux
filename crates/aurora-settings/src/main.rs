@@ -15,7 +15,10 @@ mod widgets;
 
 use std::{
     env, fs,
+    os::unix::fs::FileTypeExt,
     path::PathBuf,
+    process::Command,
+    thread::JoinHandle,
     time::{Duration, Instant},
 };
 
@@ -726,6 +729,58 @@ fn apply_pointer(pointer: &aurora_common::settings::PointerSettings) -> anyhow::
     Ok(devices)
 }
 
+#[derive(Clone, Copy)]
+enum UpdateRequest {
+    Check,
+    Download,
+    Apply,
+    ApplyApps,
+    Rollback,
+}
+
+impl UpdateRequest {
+    fn command(self, session_bus: bool, user_manager: bool) -> Command {
+        let mut command = if user_manager && !session_bus && !matches!(self, Self::Check) {
+            // The system shell unit is outside the logind user session.
+            // Run the D-Bus client in the desktop user's manager so polkit
+            // can resolve its active session and reach the password agent.
+            let mut command = Command::new("systemd-run");
+            command.args([
+                "--user",
+                "--quiet",
+                "--pipe",
+                "--wait",
+                "--collect",
+                "--property=NoNewPrivileges=yes",
+                "--property=PartOf=aurora-session.target",
+                "--",
+                "/usr/bin/dbus-send",
+            ]);
+            command
+        } else {
+            Command::new("dbus-send")
+        };
+        command.args([
+            if session_bus { "--session" } else { "--system" },
+            "--print-reply",
+            "--reply-timeout=180000",
+            "--dest=org.aurora.Update1",
+            "/org/aurora/Update1",
+            match self {
+                Self::Check => "org.aurora.Update1.Check",
+                Self::Download => "org.aurora.Update1.Download",
+                Self::Apply => "org.aurora.Update1.Apply",
+                Self::ApplyApps => "org.aurora.Update1.ApplyApps",
+                Self::Rollback => "org.aurora.Update1.Rollback",
+            },
+        ]);
+        if matches!(self, Self::Apply) {
+            command.arg("boolean:true");
+        }
+        command
+    }
+}
+
 /// What the Updates tab shows. It comes from `org.aurora.Update1`; when the
 /// service is missing (a development session without a system bus) the tab
 /// still renders and explains why.
@@ -758,6 +813,15 @@ impl UpdateInfo {
     }
 
     fn headline(&self) -> (String, String) {
+        if self.phase == "unknown" {
+            return (
+                tr::t(tr::Key::UpdateServiceUnreachable).into(),
+                String::new(),
+            );
+        }
+        if !self.error.is_empty() {
+            return (tr::t(tr::Key::UpdateFailed).into(), self.error.clone());
+        }
         let (headline, detail) = match self.phase.as_str() {
             "idle" if self.update_available => (
                 tr::t(tr::Key::UpdateAvailable).to_string(),
@@ -819,39 +883,35 @@ impl UpdateInfo {
         Self::request_status()
     }
 
-    /// Run one mutating method, then read the resulting status back.
-    fn request(method: &str) -> Self {
-        let bus = std::env::var("AURORA_UPDATE_BUS").unwrap_or_else(|_| "system".to_string());
-        let flag = if bus == "session" {
-            "--session"
-        } else {
-            "--system"
-        };
-        let output = std::process::Command::new("dbus-send")
-            .args([
-                flag,
-                "--print-reply",
-                "--dest=org.aurora.Update1",
-                "/org/aurora/Update1",
-                &format!("org.aurora.Update1.{}", capitalize(method)),
-            ])
-            .output();
-        match output {
+    fn request(request: UpdateRequest) -> Self {
+        let session_bus = env::var("AURORA_UPDATE_BUS").as_deref() == Ok("session");
+        let user_manager = env::var_os("XDG_RUNTIME_DIR").is_some_and(|runtime| {
+            fs::metadata(PathBuf::from(runtime).join("systemd/private"))
+                .is_ok_and(|metadata| metadata.file_type().is_socket())
+        });
+        match request.command(session_bus, user_manager).output() {
             Ok(output) if output.status.success() => Self::request_status(),
             Ok(output) => {
                 let stderr = String::from_utf8_lossy(&output.stderr);
                 let mut info = Self::request_status();
                 info.error = stderr
                     .lines()
-                    .find(|line| !line.trim().is_empty())
-                    .map(|line| line.trim().to_string())
-                    .unwrap_or_else(|| format!("{method} failed"));
+                    .map(str::trim)
+                    .find(|line| !line.is_empty())
+                    .map(|line| {
+                        line.strip_prefix("Error org.freedesktop.DBus.Error.")
+                            .and_then(|error| error.split_once(": "))
+                            .map_or(line, |(_, detail)| detail)
+                            .to_owned()
+                    })
+                    .unwrap_or_else(|| output.status.to_string());
                 info
             }
-            Err(err) => Self {
-                error: format!("cannot run dbus-send: {err}"),
-                ..Self::empty()
-            },
+            Err(err) => {
+                let mut info = Self::request_status();
+                info.error = err.to_string();
+                info
+            }
         }
     }
 
@@ -949,21 +1009,6 @@ impl UpdateInfo {
             error: String::new(),
         }
     }
-}
-
-/// `check` -> `Check`, for the D-Bus method name.
-fn capitalize(value: &str) -> String {
-    // D-Bus methods are PascalCase: `apply_apps` -> `ApplyApps`.
-    value
-        .split('_')
-        .map(|part| {
-            let mut characters = part.chars();
-            match characters.next() {
-                Some(first) => first.to_uppercase().collect::<String>() + characters.as_str(),
-                None => String::new(),
-            }
-        })
-        .collect()
 }
 
 /// Read every advertised output into a snapshot the Display tab can draw.
@@ -2085,6 +2130,7 @@ fn main() -> Result<()> {
         display_failed: false,
         pointer_status: String::new(),
         update: UpdateInfo::load(),
+        update_request: None,
         last_update_poll: Instant::now(),
         network: NetworkPage::load(),
         bluetooth: BluetoothPage::load(),
@@ -2226,8 +2272,14 @@ fn main() -> Result<()> {
         // The update service runs downloads and Flatpak applies on a worker
         // thread; refresh the tab while one is in flight so progress and the
         // final state appear without another button press.
-        if app.tab == Tab::Updates
-            && matches!(app.update.phase.as_str(), "downloading" | "applying")
+        if app.finish_update_request() {
+            app.draw(&qh)?;
+        } else if app.tab == Tab::Updates
+            && app.update_request.is_none()
+            && matches!(
+                app.update.phase.as_str(),
+                "checking" | "downloading" | "applying"
+            )
             && app.last_update_poll.elapsed() >= Duration::from_millis(500)
         {
             app.update = UpdateInfo::request_status();
@@ -2273,6 +2325,8 @@ struct App {
     pointer_status: String,
     /// Snapshot of `org.aurora.Update1`, refreshed after every action.
     update: UpdateInfo,
+    /// PolicyKit can wait for a password. Keep dispatching Wayland events.
+    update_request: Option<(UpdateRequest, bool, JoinHandle<UpdateInfo>)>,
     /// Rate limit for refreshing the Updates tab while a service operation
     /// (download or Flatpak apply) is running.
     last_update_poll: Instant,
@@ -5732,26 +5786,14 @@ impl App {
                     }
                 }
 
-                // The service's own error and the staged image, in the card's
-                // note line rather than as extra rows: they are diagnostic,
-                // not settings.
-                let diagnostics = if !update.error.is_empty() {
-                    // The raw error is D-Bus stderr in English; show the
-                    // localized summary instead of mixing it into the page.
-                    tr::t(tr::Key::UpdateServiceUnreachable).to_string()
-                } else if let Some(staged) = &update.staged {
-                    tr::one(tr::Key::StagedImage, staged)
-                } else {
-                    String::new()
-                };
-                if !diagnostics.is_empty() {
+                if let Some(staged) = &update.staged {
                     page.note(
                         &mut canvas,
                         &mut self.text,
                         available.rect.x + layout::CARD_PAD,
                         available.rect.y + available.rect.height - 16,
                         available.rect.width - 2 * layout::CARD_PAD,
-                        &diagnostics,
+                        &tr::one(tr::Key::StagedImage, staged),
                     );
                 }
 
@@ -6419,6 +6461,54 @@ impl App {
         layout::to_page(x - f64::from(origin_x), y - f64::from(origin_y), zoom)
     }
 
+    fn start_update_request(&mut self, request: UpdateRequest, keyboard: bool) {
+        if self.update_request.is_some() {
+            return;
+        }
+        self.update.error.clear();
+        if matches!(request, UpdateRequest::Check) {
+            self.update.phase = "checking".into();
+            self.update.message.clear();
+        }
+        let worker = std::thread::spawn(move || UpdateInfo::request(request));
+        self.update_request = Some((request, keyboard, worker));
+    }
+
+    fn finish_update_request(&mut self) -> bool {
+        let Some((request, keyboard, worker)) = self
+            .update_request
+            .take_if(|(_, _, worker)| worker.is_finished())
+        else {
+            return false;
+        };
+        self.update = worker
+            .join()
+            .unwrap_or_else(|_| UpdateInfo::request_status());
+        self.last_update_poll = Instant::now();
+        if keyboard && self.tab == Tab::Updates && reflow::enabled(self.settings.text_size) {
+            let focus = match request {
+                UpdateRequest::Check if self.update.phase == "checking" => {
+                    Some(Action::Tab(Tab::Updates))
+                }
+                UpdateRequest::Download if self.update.phase == "staged" => {
+                    Some(Action::UpdateApply)
+                }
+                UpdateRequest::Download if self.update.phase != "idle" => Some(Action::UpdateCheck),
+                UpdateRequest::Apply | UpdateRequest::ApplyApps
+                    if self.update.phase != "staged" && self.update.flatpak_updates == 0 =>
+                {
+                    Some(Action::UpdateCheck)
+                }
+                _ => None,
+            };
+            if let Some(focus) = focus {
+                self.keyboard_focus = Some(focus);
+                self.reflow.reveal = true;
+            }
+        }
+        self.tab == Tab::Updates
+    }
+
     fn activate_action(&mut self, action: Action, keyboard: bool) {
         let device_to_refocus =
             if keyboard && self.tab == Tab::Bluetooth && reflow::enabled(self.settings.text_size) {
@@ -6515,48 +6605,23 @@ impl App {
             // it here.
             Action::LockAuto => self.open_tab(Tab::Power, keyboard),
             Action::UpdateCheck => {
-                self.update = UpdateInfo::request("check");
-                if keyboard
-                    && self.update.phase == "checking"
-                    && reflow::enabled(self.settings.text_size)
-                {
-                    self.keyboard_focus = Some(Action::Tab(Tab::Updates));
-                    self.reflow.reveal = true;
-                }
+                self.start_update_request(UpdateRequest::Check, keyboard);
             }
             Action::UpdateDownload => {
-                self.update = UpdateInfo::request("download");
-                if keyboard
-                    && self.update.phase != "idle"
-                    && reflow::enabled(self.settings.text_size)
-                {
-                    self.keyboard_focus = Some(if self.update.phase == "staged" {
-                        Action::UpdateApply
-                    } else {
-                        Action::UpdateCheck
-                    });
-                    self.reflow.reveal = true;
-                }
+                self.start_update_request(UpdateRequest::Download, keyboard);
             }
             Action::UpdateApply => {
                 // The same button installs a staged OS image or pending
                 // Flatpak apps; they never need the same operation.
-                self.update = if self.update.phase == "staged" {
-                    UpdateInfo::request("apply")
+                let request = if self.update.phase == "staged" {
+                    UpdateRequest::Apply
                 } else {
-                    UpdateInfo::request("apply_apps")
+                    UpdateRequest::ApplyApps
                 };
-                if keyboard
-                    && self.update.phase != "staged"
-                    && self.update.flatpak_updates == 0
-                    && reflow::enabled(self.settings.text_size)
-                {
-                    self.keyboard_focus = Some(Action::UpdateCheck);
-                    self.reflow.reveal = true;
-                }
+                self.start_update_request(request, keyboard);
             }
             Action::UpdateRollback => {
-                self.update = UpdateInfo::request("rollback");
+                self.start_update_request(UpdateRequest::Rollback, keyboard);
             }
             Action::SelectScale(scale) => self.pending_scale = Some(scale),
             Action::ToggleResolution => {
@@ -7118,6 +7183,37 @@ mod tests {
     /// The process language is global; the tests that change it take this lock
     /// so they cannot observe each other's language.
     static LANGUAGE_LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn update_commands_use_the_user_session_and_send_the_reboot_flag() {
+        let apply = UpdateRequest::Apply.command(false, true);
+        assert_eq!(apply.get_program(), "systemd-run");
+        let args: Vec<_> = apply.get_args().collect();
+        assert_eq!(args[0], "--user");
+        assert!(args.contains(&std::ffi::OsStr::new("--property=NoNewPrivileges=yes")));
+        assert!(args.ends_with(&[
+            std::ffi::OsStr::new("org.aurora.Update1.Apply"),
+            std::ffi::OsStr::new("boolean:true"),
+        ]));
+        let check = UpdateRequest::Check.command(false, true);
+        assert_eq!(check.get_program(), "dbus-send");
+        let session_test = UpdateRequest::Download.command(true, true);
+        assert_eq!(session_test.get_program(), "dbus-send");
+        assert_eq!(session_test.get_args().next().unwrap(), "--session");
+    }
+
+    #[test]
+    fn update_authorization_error_is_visible_and_the_update_can_be_retried() {
+        let _language = LANGUAGE_LOCK.lock().unwrap();
+        let mut update = UpdateInfo::empty();
+        update.phase = "idle".into();
+        update.update_available = true;
+        update.error = "download was not authorized by polkit".into();
+        let (headline, detail) = update.headline();
+        assert_eq!(headline, tr::t(tr::Key::UpdateFailed));
+        assert_eq!(detail, update.error);
+        assert!(update.update_available);
+    }
 
     #[test]
     fn the_picker_shows_zh_hans_but_persists_zh_cn() {

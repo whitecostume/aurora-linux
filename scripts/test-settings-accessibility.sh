@@ -846,7 +846,14 @@ export AURORA_TEST_UPDATES="$tmp/update-fixture.json"
 cat >"$tmp/commands/dbus-send" <<'EOF'
 #!/usr/bin/env sh
 set -eu
-for arg do method=$arg; done
+method=
+reboot=
+for arg do
+    case "$arg" in
+        org.aurora.Update1.*) method=$arg ;;
+        boolean:true) reboot=$arg ;;
+    esac
+done
 case "$method" in
     org.aurora.Update1.GetStatus) cat "$AURORA_TEST_UPDATES" ;;
     org.aurora.Update1.Check)
@@ -854,6 +861,7 @@ case "$method" in
     org.aurora.Update1.Download)
         printf '{"phase":"downloading","progress":0.62,"current":"ghcr.io/whitecostume/aurora:latest"}\n' >"$AURORA_TEST_UPDATES" ;;
     org.aurora.Update1.Apply)
+        [ "$reboot" = boolean:true ]
         printf '{"phase":"rebooting","current":"ghcr.io/whitecostume/aurora:latest"}\n' >"$AURORA_TEST_UPDATES" ;;
     *) exit 1 ;;
 esac

@@ -740,14 +740,9 @@ impl Inner {
         let sender = header
             .sender()
             .ok_or_else(|| fdo::Error::AccessDenied("no caller identity".to_string()))?;
-        let pid = caller_pid(connection, sender.as_str()).await?;
-        let start_time = process_start_time(pid).map_err(|err| {
-            fdo::Error::AccessDenied(format!("cannot verify caller start time: {err}"))
-        })?;
-
-        let mut process: HashMap<&str, Value<'_>> = HashMap::new();
-        process.insert("pid", Value::U32(pid));
-        process.insert("start-time", Value::U64(start_time));
+        // The bus assigns this unique name. Let polkit resolve its credentials
+        // and session from the live connection, avoiding a PID lookup race.
+        let subject = HashMap::from([("name", Value::from(sender.as_str()))]);
         let details: HashMap<&str, &str> = HashMap::new();
         let reply = connection
             .call_method(
@@ -755,7 +750,7 @@ impl Inner {
                 "/org/freedesktop/PolicyKit1/Authority",
                 Some("org.freedesktop.PolicyKit1.Authority"),
                 "CheckAuthorization",
-                &(("unix-process", process), ACTION_ID, details, 1u32, method),
+                &(("system-bus-name", subject), ACTION_ID, details, 1u32, ""),
             )
             .await
             .map_err(|err| fdo::Error::AccessDenied(format!("polkit is not available: {err}")))?;
@@ -1510,23 +1505,6 @@ fn finalize_staged() -> Result<()> {
     bail!("{message}");
 }
 
-async fn caller_pid(connection: &Connection, sender: &str) -> fdo::Result<u32> {
-    let reply = connection
-        .call_method(
-            Some("org.freedesktop.DBus"),
-            "/org/freedesktop/DBus",
-            Some("org.freedesktop.DBus"),
-            "GetConnectionUnixProcessID",
-            &(sender,),
-        )
-        .await
-        .map_err(|err| fdo::Error::AccessDenied(format!("cannot resolve caller pid: {err}")))?;
-    reply
-        .body()
-        .deserialize()
-        .map_err(|err| fdo::Error::AccessDenied(format!("invalid pid reply: {err}")))
-}
-
 async fn caller_uid(connection: &Connection, header: &Header<'_>) -> fdo::Result<u32> {
     let sender = header
         .sender()
@@ -1545,19 +1523,6 @@ async fn caller_uid(connection: &Connection, header: &Header<'_>) -> fdo::Result
         .body()
         .deserialize()
         .map_err(|err| fdo::Error::AccessDenied(format!("invalid uid reply: {err}")))
-}
-
-fn process_start_time(pid: u32) -> Result<u64> {
-    let stat = fs::read_to_string(format!("/proc/{pid}/stat"))
-        .with_context(|| format!("reading /proc/{pid}/stat"))?;
-    let (_, rest) = stat
-        .rsplit_once(')')
-        .context("unexpected /proc stat format")?;
-    // Fields after the comm field: state is field 3, starttime field 22.
-    rest.split_whitespace()
-        .nth(19)
-        .and_then(|value| value.parse().ok())
-        .context("missing starttime field")
 }
 
 fn first_line(bytes: &[u8]) -> Option<String> {

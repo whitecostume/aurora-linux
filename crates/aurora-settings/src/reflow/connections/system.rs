@@ -109,14 +109,7 @@ impl SystemPage {
 
         let bounds = current.card.next(paint.px(16));
         let mut available = ConnectionPage::new(paint, bounds, tr::t(tr::Key::AvailableUpdate));
-        let (headline, detail) = if update.phase == "unknown" && !update.error.is_empty() {
-            (
-                tr::t(tr::Key::UpdateServiceUnreachable).into(),
-                String::new(),
-            )
-        } else {
-            update.headline()
-        };
+        let (headline, detail) = update.headline();
         if update.update_available && update.phase == "idle" {
             available.indicator = tr::t(tr::Key::RebootTonight).into();
         }

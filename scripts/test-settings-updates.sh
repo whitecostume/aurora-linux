@@ -92,7 +92,7 @@ dbus-run-session -- bash -c "
     RUST_LOG='aurora_comp=info,smithay=error' \
         env HOME='$HOME_DIR' XDG_CONFIG_HOME='$HOME_DIR/.config' \
         '$CARGO_TARGET_DIR/debug/aurora-comp' \
-        --backend headless \
+        --backend headless --size 1440x900 \
         --socket '$SOCKET' \
         --screenshot '$OUT' \
         --screenshot-frame 150 \
@@ -131,6 +131,11 @@ ink="$(convert "$OUT" -crop 800x530+350+125 +repage -format %c histogram:info:- 
 }
 grep -q 'settings-updates .* available=true' "$TMP/settings.log" || {
     echo "Updates tab test failed: Settings did not render the available update" >&2
+    cat "$TMP/settings.log" >&2
+    exit 1
+}
+grep -q 'page=Updates width=1118 height=684 nav=224 scale=1.25 .*body_stops=3' "$TMP/settings.log" || {
+    echo "Updates tab test failed: reference window or enabled controls differ" >&2
     cat "$TMP/settings.log" >&2
     exit 1
 }
