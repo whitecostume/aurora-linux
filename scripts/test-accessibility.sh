@@ -27,24 +27,27 @@ trap cleanup EXIT
 
 desktop() {
     export WAYLAND_DISPLAY="aurora-a11y-$1"
+    comp_log="$tmp/comp-$1.log"
     "$bin/aurora-comp" --backend headless --no-xwayland --size "$2" \
-        --socket "$WAYLAND_DISPLAY" >"$tmp/comp-$1.log" 2>&1 &
+        --socket "$WAYLAND_DISPLAY" >"$comp_log" 2>&1 &
     pids+=("$!")
     wait_for_socket "$WAYLAND_DISPLAY"
 }
 
 capture() {
     sleep .20
+    rm -f -- "$out/$1.png"
     python3 - "$XDG_RUNTIME_DIR/aurora-control.sock" "$out/$1.png" <<'PY'
 import json, socket, sys
 with socket.socket(socket.AF_UNIX) as connection:
-    connection.settimeout(8)
+    connection.settimeout(20)
     connection.connect(sys.argv[1])
     request = {"kind": "screenshot", "path": sys.argv[2]}
     connection.sendall(json.dumps(request).encode() + b"\n")
     reply = json.loads(connection.makefile().readline())
     assert reply["ok"], reply
 PY
+    wait_for_log "$comp_log" "portal screenshot written .*$1.png"
 }
 
 printf '%s\n' '{"dark":true,"accent":2,"language":"zh-CN"}' >"$settings"
@@ -141,6 +144,7 @@ desktop narrow 800x600
 "$bin/aurora-settings" --accessibility >"$tmp/narrow.log" 2>&1 &
 pids+=("$!")
 wait_for_log "$tmp/narrow.log" 'name=accessibility.transparency'
+wait_for_log "$comp_log" 'mapped window'
 capture narrow-contrast
 
 python3 - "$out" "$tmp" <<'PY'

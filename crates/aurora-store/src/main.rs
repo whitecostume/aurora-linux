@@ -36,7 +36,12 @@ use std::{
 
 use anyhow::{Context, Result};
 use aurora_apps::store::{self, Catalog, Loaded, Scope, Source, StoreApp};
-use aurora_common::{i18n, i18n_apps::store as text, settings::Settings, theme::Theme};
+use aurora_common::{
+    i18n,
+    i18n_apps::store as text,
+    settings::{Settings, TextSize},
+    theme::Theme,
+};
 use aurora_text::{
     Canvas, InputRect, InputStyle, Movement, TextColor, TextInput, TextRenderer, TextStyle,
     TextWeight, WEIGHT_BODY, WEIGHT_LABEL, WEIGHT_TITLE, draw_text_input, layout::Rect,
@@ -166,6 +171,7 @@ fn main() -> Result<()> {
         library: library::Library::default(),
         media: media::Media::default(),
         ui: ui::State::from_args(),
+        text_size: settings.text_size,
         jobs: Vec::new(),
         queued: Vec::new(),
         failures: HashMap::new(),
@@ -218,6 +224,11 @@ fn main() -> Result<()> {
             let settings = Settings::load();
             apply_settings(&settings);
             app.theme = Theme::from(&settings);
+            if app.text_size != settings.text_size {
+                app.text_size = settings.text_size;
+                app.ime_cursor = None;
+                app.reset_text_scroll();
+            }
             app.reduce_motion = settings.reduce_motion;
             app.window.set_title(text::t(text::Key::WindowTitle));
             app.draw(&qh)?;
@@ -591,6 +602,7 @@ struct App {
     library: library::Library,
     media: media::Media,
     ui: ui::State,
+    text_size: TextSize,
     jobs: Vec<Job>,
     queued: Vec<QueuedJob>,
     failures: HashMap<String, String>,

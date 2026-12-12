@@ -27,7 +27,7 @@ use anyhow::{Context, Result};
 use aurora_common::{
     i18n::{self, Language},
     i18n_apps::files,
-    settings::Settings,
+    settings::{Settings, TextSize},
     theme::Theme,
 };
 use aurora_files_core::{
@@ -303,6 +303,8 @@ fn main() -> Result<()> {
         settings_mtime: Settings::mtime(),
         sidebar_icons: HashMap::new(),
         sidebar_dump_height: None,
+        text_size: settings.text_size,
+        sidebar_scroll: 0,
     };
     app.reload();
     let requested: Vec<_> = args.collect();
@@ -401,6 +403,12 @@ fn main() -> Result<()> {
             app.settings_mtime = Settings::mtime();
             let settings = Settings::load();
             app.theme = Theme::from(&settings);
+            if app.text_size != settings.text_size {
+                app.text_size = settings.text_size;
+                app.sidebar_dump_height = None;
+                app.sidebar_scroll = 0;
+                app.ensure_visible(app.visible_rows());
+            }
             if settings.language != app.language {
                 // Same live path as the shell: a language picked in Settings
                 // repaints an open window instead of waiting for a restart.
@@ -734,6 +742,8 @@ struct App {
     /// The last height whose sidebar rects were dumped, so `AURORA_LAYOUT_DUMP`
     /// prints one table instead of one per frame.
     sidebar_dump_height: Option<i32>,
+    text_size: TextSize,
+    sidebar_scroll: i32,
 }
 
 /// A decoded alpha-only icon mask. The source PNG's RGB is deliberately
@@ -1693,10 +1703,42 @@ impl App {
         }
     }
 
+    // prototype.html .files-toolbar, .files-head, .frow and .files-status.
+    fn px(&self, value: i32) -> i32 {
+        (value as f32 * self.text_size.factor()).round() as i32
+    }
+
+    fn style(&self, font: f32, line: f32, family: &'static str) -> TextStyle {
+        let factor = self.text_size.factor();
+        TextStyle::new(font * factor, line * factor, family)
+    }
+
+    fn large_grid(&self) -> bool {
+        self.text_size != TextSize::Normal
+            && self.trash_view.is_none()
+            && self.collection_label().is_none()
+            && self.browser.mode() == ViewMode::Grid
+    }
+
+    fn grid_columns(&self) -> usize {
+        ((self.width as i32 - SIDEBAR - 48 + GRID_GAP) / (self.px(GRID_ITEM) + GRID_GAP))
+            .clamp(1, 12) as usize
+    }
+
     fn ensure_visible(&mut self, visible_rows: usize) {
         let Some(primary) = self.browser.selection().primary() else {
             return;
         };
+        if self.large_grid() {
+            let columns = self.grid_columns();
+            let selected_row = primary / columns;
+            let first = self.offset / columns;
+            let row = first
+                .min(selected_row)
+                .max(selected_row.saturating_add(1).saturating_sub(visible_rows));
+            self.offset = row * columns;
+            return;
+        }
         if primary < self.offset {
             self.offset = primary;
         }
@@ -1705,9 +1747,22 @@ impl App {
         }
     }
 
-    /// Visible rows in list mode (the column header and status bar excluded).
+    /// Visible rows in the current view, excluding the header and status bar.
     fn visible_rows(&self) -> usize {
-        ((self.height as i32 - TOOLBAR - COLUMN_HEADER - STATUS_BAR) / ROW_HEIGHT).max(1) as usize
+        let available = self.height as i32 - self.px(TOOLBAR) - self.px(STATUS_BAR);
+        if self.large_grid() {
+            return ((available - 20 + GRID_GAP) / (self.px(GRID_ITEM) + GRID_GAP)).max(1) as usize;
+        }
+        ((available - self.px(COLUMN_HEADER)) / self.px(ROW_HEIGHT)).max(1) as usize
+    }
+
+    fn visible_page(&self) -> isize {
+        let columns = if self.large_grid() {
+            self.grid_columns()
+        } else {
+            1
+        };
+        (columns * self.visible_rows()) as isize
     }
 
     /// Copy or cut the current selection into the browser's clipboard.
@@ -2119,9 +2174,9 @@ impl App {
     /// The y of the first list/grid item, mirroring the draw code.
     fn list_top(&self) -> i32 {
         if self.browser.mode() == ViewMode::Grid {
-            TOOLBAR + 8
+            self.px(TOOLBAR) + 8
         } else {
-            TOOLBAR + COLUMN_HEADER
+            self.px(TOOLBAR) + self.px(COLUMN_HEADER)
         }
     }
 
@@ -2165,7 +2220,7 @@ impl App {
         let list_top = self.list_top();
         if x >= f64::from(SIDEBAR)
             && y >= f64::from(list_top)
-            && y < f64::from((height - STATUS_BAR).max(list_top))
+            && y < f64::from((height - self.px(STATUS_BAR)).max(list_top))
         {
             Some(ExternalTarget::Current)
         } else {
@@ -2802,6 +2857,15 @@ impl App {
         let width = self.width.max(1) as i32;
         let height = self.height.max(1) as i32;
         self.regions.clear();
+        let toolbar = self.px(TOOLBAR);
+        let column_header = self.px(COLUMN_HEADER);
+        let row_height = self.px(ROW_HEIGHT);
+        let grid_item = self.px(GRID_ITEM);
+        let status_bar = self.px(STATUS_BAR);
+        let toolbar_button = self.px(24);
+        let toolbar_y = (toolbar - toolbar_button) / 2;
+        let scale = self.text_size.factor();
+        let compact = scale > 1.0 && width <= 720;
 
         // The shared appearance tokens. Every colour on this window comes from
         // here, so switching to the light theme repaints the file manager
@@ -2832,8 +2896,31 @@ impl App {
         // `.files-side`: 178 px, three headed groups (收藏 / 位置 / 其他),
         // then the current path pinned 31 px above the bottom. The geometry
         // and the hit regions come from the same `sidebar::layout`.
-        let sidebar_layout = sidebar::layout(height);
+        let unscrolled = sidebar::layout(height, scale, 0);
+        let sidebar_extent = unscrolled
+            .items
+            .last()
+            .map_or(0, |row| (row.rect.y + row.rect.height) as i32);
+        let max_scroll = (sidebar_extent + 6 - unscrolled.foot.y as i32).max(0);
+        self.sidebar_scroll = self.sidebar_scroll.clamp(0, max_scroll);
+        let sidebar_layout = if self.sidebar_scroll == 0 {
+            unscrolled
+        } else {
+            sidebar::layout(height, scale, self.sidebar_scroll)
+        };
         let dump = LayoutDump::from_env();
+        if dump.enabled() {
+            eprintln!(
+                "files-layout width={width} height={height} text_size={} sidebar={SIDEBAR} toolbar={toolbar} header={column_header} row={row_height} status={status_bar} compact={compact} view={} selected={:?}",
+                u16::from(self.text_size),
+                if self.browser.mode() == ViewMode::Grid {
+                    "grid"
+                } else {
+                    "list"
+                },
+                self.browser.selection().primary()
+            );
+        }
         if dump.enabled() && self.sidebar_dump_height != Some(height) {
             sidebar_layout.dump(&dump);
             self.sidebar_dump_height = Some(height);
@@ -2873,6 +2960,11 @@ impl App {
             files::Key::GroupOther,
         ];
         for (title, key) in sidebar_layout.titles.iter().zip(group_keys) {
+            if scale > 1.0
+                && (title.text.y < 0.0 || title.text.y + title.text.height > sidebar_layout.foot.y)
+            {
+                continue;
+            }
             // `.side-title` is uppercase; Latin and Cyrillic rows change, CJK
             // rows are already caseless. The type stays 8.5/650 with 0.12em.
             let heading_text = files::t(key).to_uppercase();
@@ -2882,7 +2974,7 @@ impl App {
                 title.text.x as i32,
                 title.text.y as i32,
                 title.text.width,
-                TextStyle::new(8.5, sidebar::TITLE_LINE, "Inter")
+                self.style(8.5, sidebar::TITLE_LINE, "Inter")
                     .weight(WEIGHT_TITLE)
                     .tracking(0.12),
                 tertiary,
@@ -2892,6 +2984,11 @@ impl App {
         let collection = self.collection_label();
         for (item, label, place) in SIDEBAR_ENTRIES {
             let row = sidebar_layout.items[item.index()];
+            if scale > 1.0
+                && (row.rect.y < 0.0 || row.rect.y + row.rect.height > sidebar_layout.foot.y)
+            {
+                continue;
+            }
             debug_assert_eq!(row.item, item);
             // The active place is the current directory, not the last click:
             // after navigating by breadcrumb or keyboard the sidebar must
@@ -2955,7 +3052,7 @@ impl App {
                 row.label.x as i32,
                 row.label.y as i32,
                 row.label.width,
-                TextStyle::new(11.0, 16.0, "Inter").weight(WEIGHT_BODY),
+                self.style(11.0, 16.0, "Inter").weight(WEIGHT_BODY),
                 label_color,
             );
             self.regions.push((
@@ -2983,17 +3080,17 @@ impl App {
             sidebar_layout.foot.x as i32,
             sidebar_layout.foot.y as i32,
             sidebar_layout.foot.width,
-            TextStyle::new(8.5, 12.0, "JetBrains Mono"),
+            self.style(8.5, 12.0, "JetBrains Mono"),
             tertiary,
         );
 
         // ---- toolbar: breadcrumbs, view switch, new -----------------------
         let content_x = SIDEBAR;
         let content_width = width - SIDEBAR;
-        canvas.fill_rect(content_x, 0, content_width, TOOLBAR, background);
+        canvas.fill_rect(content_x, 0, content_width, toolbar, background);
         canvas.fill_rect(
             content_x,
-            TOOLBAR - 1,
+            toolbar - 1,
             content_width,
             1,
             colour(theme.hairline),
@@ -3016,11 +3113,20 @@ impl App {
         .into_iter()
         .enumerate()
         {
-            let x = content_x + 10 + index as i32 * 24;
+            let x = content_x + 10 + index as i32 * self.px(24);
             if can {
-                canvas.fill_rounded_rect(x as f32, 8.0, 20.0, 24.0, 5.0, card);
-                self.regions
-                    .push((Region::new(x, 8, 20, 24), Action::Place(place)));
+                canvas.fill_rounded_rect(
+                    x as f32,
+                    toolbar_y as f32,
+                    self.px(20) as f32,
+                    toolbar_button as f32,
+                    5.0,
+                    card,
+                );
+                self.regions.push((
+                    Region::new(x, toolbar_y, self.px(20), toolbar_button),
+                    Action::Place(place),
+                ));
             }
             self.text.draw(
                 &mut canvas,
@@ -3051,15 +3157,22 @@ impl App {
         } else {
             Vec::new()
         };
-        let mut crumb_x = content_x + 62;
+        let mut crumb_x = content_x + self.px(62);
+        let crumb_y = (toolbar - self.px(16)) / 2;
+        let crumb_end = if location_label.is_none() && scale > 1.0 {
+            width - self.px(120)
+        } else {
+            width
+        };
+
         if let Some(label) = location_label {
             let width = (content_width - 74).max(1) as f32;
-            let style = TextStyle::new(11.0, 16.0, "Inter").weight(WEIGHT_LABEL);
+            let style = self.style(11.0, 16.0, "Inter").weight(WEIGHT_LABEL);
             self.draw_line(
                 &mut canvas,
                 files::t(label),
                 crumb_x,
-                12,
+                crumb_y,
                 width,
                 style,
                 text,
@@ -3073,14 +3186,19 @@ impl App {
         }
         for (index, (label, path)) in crumbs.iter().enumerate() {
             let last = index + 1 == crumbs.len();
-            let label_width = (label.chars().count() as i32 * 8 + 4).clamp(24, 180);
+            let label_width = (label.chars().count() as i32 * 8 + 4)
+                .clamp(24, 180)
+                .min(crumb_end - crumb_x);
+            if label_width < 16 {
+                break;
+            }
             self.draw_line(
                 &mut canvas,
                 label,
                 crumb_x,
-                12,
+                crumb_y,
                 label_width as f32,
-                TextStyle::new(11.0, 16.0, "Inter").weight(if last {
+                self.style(11.0, 16.0, "Inter").weight(if last {
                     WEIGHT_LABEL
                 } else {
                     TextWeight::MEDIUM
@@ -3088,7 +3206,12 @@ impl App {
                 if last { text } else { secondary },
             );
             self.regions.push((
-                Region::new(crumb_x, 6, label_width, 28),
+                Region::new(
+                    crumb_x,
+                    (toolbar - self.px(28)) / 2,
+                    label_width,
+                    self.px(28),
+                ),
                 Action::Navigate(path.clone()),
             ));
             crumb_x += label_width;
@@ -3118,20 +3241,32 @@ impl App {
         // 24, so a short label does not sit in a 64 px box.
         if location_label.is_none() {
             let grid_selected = self.browser.mode() == ViewMode::Grid;
-            let seg_w = 52;
-            let new_style = TextStyle::new(10.0, 15.0, "Inter").weight(WEIGHT_TITLE);
+            let seg_w = self.px(52);
+            let new_style = self.style(10.0, 15.0, "Inter").weight(WEIGHT_TITLE);
             let new_label = files::t(files::Key::ToolbarNew);
             let new_label_width = self.text.measure_styled(new_label, new_style).ceil() as i32;
             let new_w = new_button_width(new_label_width);
             let new_x = width - 12 - new_w;
             let seg_x = new_x - TOOLBAR_ACTION_GAP - seg_w;
-            canvas.fill_rounded_rect(seg_x as f32, 7.0, seg_w as f32, 26.0, 6.0, card);
+            canvas.fill_rounded_rect(
+                seg_x as f32,
+                ((toolbar - self.px(26)) / 2) as f32,
+                seg_w as f32,
+                self.px(26) as f32,
+                6.0,
+                card,
+            );
             for (index, (label, mode)) in [("≡", ViewMode::List), ("▦", ViewMode::Grid)]
                 .into_iter()
                 .enumerate()
             {
                 let active = (mode == ViewMode::Grid) == grid_selected;
-                let cell = layout_rect(seg_x + 2 + index as i32 * 24, 9, 24, 22);
+                let cell = layout_rect(
+                    seg_x + self.px(2) + index as i32 * self.px(24),
+                    (toolbar - self.px(22)) / 2,
+                    self.px(24),
+                    self.px(22),
+                );
                 if active {
                     canvas.fill_rounded_rect(
                         cell.x as f32,
@@ -3159,18 +3294,25 @@ impl App {
                     Action::Mode(mode),
                 ));
             }
-            canvas.fill_rounded_rect(new_x as f32, 8.0, new_w as f32, 24.0, 6.0, accent);
+            canvas.fill_rounded_rect(
+                new_x as f32,
+                toolbar_y as f32,
+                new_w as f32,
+                toolbar_button as f32,
+                6.0,
+                accent,
+            );
             self.draw_centered_line(
                 &mut canvas,
                 new_label,
                 new_x + new_w / 2,
-                12,
+                (toolbar - self.px(15)) / 2,
                 (new_w - 8) as f32,
                 new_style,
                 on_accent,
             );
             self.regions.push((
-                Region::new(new_x, 8, new_w, 24),
+                Region::new(new_x, toolbar_y, new_w, toolbar_button),
                 Action::Menu(MenuAction::NewFolder),
             ));
         }
@@ -3188,14 +3330,14 @@ impl App {
         let show_columns =
             !grid && !load_failed && (collection.is_none() || !self.browser.items().is_empty());
         let list_top = if load_failed || (!grid && !show_columns) {
-            TOOLBAR
+            toolbar
         } else if grid {
-            TOOLBAR + 8
+            toolbar + 8
         } else {
             // `prototype.html .files-rows` adds 3 px before the first row.
-            TOOLBAR + COLUMN_HEADER + if collection.is_some() { 3 } else { 0 }
+            toolbar + column_header + if collection.is_some() { 3 } else { 0 }
         };
-        let list_height = height - list_top - STATUS_BAR;
+        let list_height = height - list_top - status_bar;
         if dump.enabled() && collection.is_some() {
             let rect = aurora_text::layout::Rect::new(
                 content_x as f32,
@@ -3211,10 +3353,10 @@ impl App {
             dump.rect(name, rect);
         }
         if show_columns {
-            canvas.fill_rect(content_x, TOOLBAR, content_width, COLUMN_HEADER, background);
+            canvas.fill_rect(content_x, toolbar, content_width, column_header, background);
             canvas.fill_rect(
                 content_x,
-                TOOLBAR + COLUMN_HEADER - 1,
+                toolbar + column_header - 1,
                 content_width,
                 1,
                 colour(theme.hairline),
@@ -3225,13 +3367,14 @@ impl App {
         // 14 px header padding and 8 px row padding (prototype.html:190,192).
         // The old right-anchored offsets made the name column ~60 px narrower
         // than the design at the 800 px reference width.
-        let header_columns = list_columns(content_x, content_width, HEADER_PADDING);
+        let header_columns = list_columns(content_x, content_width, HEADER_PADDING, compact);
         // `.files-rows` adds 6 px and `.frow` 8 px, so the row columns land on
         // the same content+14 as the header instead of 6 px to the left.
         let row_columns = list_columns(
             content_x + ROWS_INSET,
             content_width - ROWS_INSET * 2,
             ROW_PADDING,
+            compact,
         );
         // Only the list draws the header. The trash rows show the parked
         // item's DeletionDate, so that column is "Deleted", not "Modified".
@@ -3254,6 +3397,9 @@ impl App {
                 SortKey::Type,
             ];
             for (index, (x, width)) in header_columns.iter().copied().enumerate() {
+                if width == 0 {
+                    continue;
+                }
                 let key = keys[index];
                 let sort_key = sort_keys[index];
                 let label = if collection != Some(files::Key::PlaceRecent) && sort.key == sort_key {
@@ -3272,14 +3418,14 @@ impl App {
                     &mut canvas,
                     &label,
                     x,
-                    TOOLBAR + 8,
+                    toolbar + (column_header - self.px(13)) / 2,
                     width as f32,
-                    TextStyle::new(9.5, 13.0, "Inter"),
+                    self.style(9.5, 13.0, "Inter"),
                     tertiary,
                 );
                 if collection != Some(files::Key::PlaceRecent) {
                     self.regions.push((
-                        Region::new(x, TOOLBAR, width, COLUMN_HEADER),
+                        Region::new(x, toolbar, width, column_header),
                         Action::Sort(sort_key),
                     ));
                 }
@@ -3291,13 +3437,18 @@ impl App {
         // cannot keep the browser's slice alive across the calls.
         let items = self.browser.items().to_vec();
         if grid {
-            let columns = ((content_width - 48) / (GRID_ITEM + GRID_GAP)).clamp(2, 12) as usize;
-            for (index, item) in items.iter().enumerate() {
-                let column = index % columns;
-                let row = index / columns;
-                let x = content_x + 24 + (column as i32) * (GRID_ITEM + GRID_GAP);
-                let y = list_top + 12 + (row as i32) * (GRID_ITEM + GRID_GAP);
-                if y + GRID_ITEM > list_top + list_height {
+            let columns = if self.large_grid() {
+                self.grid_columns()
+            } else {
+                ((content_width - 48) / (grid_item + GRID_GAP)).clamp(2, 12) as usize
+            };
+            let start = if self.large_grid() { self.offset } else { 0 };
+            for (index, item) in items.iter().enumerate().skip(start) {
+                let column = (index - start) % columns;
+                let row = (index - start) / columns;
+                let x = content_x + 24 + (column as i32) * (grid_item + GRID_GAP);
+                let y = list_top + 12 + (row as i32) * (grid_item + GRID_GAP);
+                if y + grid_item > list_top + list_height {
                     break;
                 }
                 let selected = self.browser.selection().contains(index);
@@ -3306,8 +3457,8 @@ impl App {
                     canvas.fill_rounded_rect(
                         x as f32,
                         y as f32,
-                        GRID_ITEM as f32,
-                        GRID_ITEM as f32,
+                        grid_item as f32,
+                        grid_item as f32,
                         8.0,
                         accent_soft,
                     );
@@ -3315,8 +3466,8 @@ impl App {
                     canvas.fill_rounded_rect(
                         x as f32,
                         y as f32,
-                        GRID_ITEM as f32,
-                        GRID_ITEM as f32,
+                        grid_item as f32,
+                        grid_item as f32,
                         8.0,
                         card,
                     );
@@ -3392,19 +3543,31 @@ impl App {
                     );
                     canvas.blend_bitmap(&glyph_bitmap, x + 40, y + 26);
                 }
-                let label = self.text.rasterize(
-                    &item.name,
-                    10.0,
-                    13.0,
-                    "Inter",
-                    if selected {
-                        text.as_rgba()
-                    } else {
-                        secondary.as_rgba()
-                    },
-                    (GRID_ITEM - 12) as f32,
-                );
-                canvas.blend_bitmap(&label, x + 6, y + 64);
+                if self.large_grid() {
+                    self.draw_centered_line(
+                        &mut canvas,
+                        &item.name,
+                        x + grid_item / 2,
+                        y + grid_item * 57 / 100,
+                        (grid_item - 16) as f32,
+                        self.style(11.0, 16.0, "Inter"),
+                        if selected { text } else { secondary },
+                    );
+                } else {
+                    let label = self.text.rasterize(
+                        &item.name,
+                        10.0,
+                        13.0,
+                        "Inter",
+                        if selected {
+                            text.as_rgba()
+                        } else {
+                            secondary.as_rgba()
+                        },
+                        (grid_item - 12) as f32,
+                    );
+                    canvas.blend_bitmap(&label, x + 6, y + 64);
+                }
                 if self.keyboard_focus && self.browser.selection().primary() == Some(index) {
                     // design-spec §3.4/§9: a 2 px accent ring with a 2 px
                     // offset, never removed. The grid tile is the keyboard
@@ -3412,22 +3575,22 @@ impl App {
                     canvas.stroke_rounded_rect(
                         (x - 3) as f32,
                         (y - 3) as f32,
-                        (GRID_ITEM + 6) as f32,
-                        (GRID_ITEM + 6) as f32,
+                        (grid_item + 6) as f32,
+                        (grid_item + 6) as f32,
                         10.0,
                         accent,
                     );
                     canvas.stroke_rounded_rect(
                         (x - 2) as f32,
                         (y - 2) as f32,
-                        (GRID_ITEM + 4) as f32,
-                        (GRID_ITEM + 4) as f32,
+                        (grid_item + 4) as f32,
+                        (grid_item + 4) as f32,
                         9.0,
                         accent,
                     );
                 }
                 self.regions
-                    .push((Region::new(x, y, GRID_ITEM, GRID_ITEM), Action::Row(index)));
+                    .push((Region::new(x, y, grid_item, grid_item), Action::Row(index)));
             }
         } else {
             // List rows: the design's `.frow` is 37 px with a 6 px radius
@@ -3442,7 +3605,7 @@ impl App {
             let now = SystemTime::now();
             for (row, index) in (self.offset..items.len()).take(visible).enumerate() {
                 let item = &items[index];
-                let y = list_top + row as i32 * ROW_HEIGHT;
+                let y = list_top + row as i32 * row_height;
                 let selected = self.browser.selection().contains(index);
                 let primary = self.browser.selection().primary() == Some(index);
                 let hovered = self.hover == Some(Hover::Row(index));
@@ -3451,7 +3614,7 @@ impl App {
                         (content_x + ROWS_INSET) as f32,
                         y as f32,
                         (content_width - ROWS_INSET * 2) as f32,
-                        (ROW_HEIGHT - 2) as f32,
+                        (row_height - 2) as f32,
                         6.0,
                         accent_soft,
                     );
@@ -3461,7 +3624,7 @@ impl App {
                         (content_x + ROWS_INSET) as f32,
                         y as f32,
                         (content_width - ROWS_INSET * 2) as f32,
-                        (ROW_HEIGHT - 2) as f32,
+                        (row_height - 2) as f32,
                         6.0,
                         card,
                     );
@@ -3471,7 +3634,7 @@ impl App {
                         (content_x + ROWS_INSET + 2) as f32,
                         (y + 6) as f32,
                         3.0,
-                        (ROW_HEIGHT - 14) as f32,
+                        (row_height - 14) as f32,
                         1.5,
                         accent,
                     );
@@ -3510,9 +3673,13 @@ impl App {
                     &mut canvas,
                     &item.name,
                     name_x + 23,
-                    y + if collection.is_some() { 4 } else { 10 },
+                    y + if collection.is_some() {
+                        self.px(4)
+                    } else {
+                        (row_height - self.px(16)) / 2
+                    },
                     (name_w - 23).max(40) as f32,
-                    TextStyle::new(11.0, 16.0, "Inter").weight(TextWeight::MEDIUM),
+                    self.style(11.0, 16.0, "Inter").weight(TextWeight::MEDIUM),
                     text,
                 );
                 if collection.is_some()
@@ -3524,9 +3691,9 @@ impl App {
                         &mut canvas,
                         &parent.to_string_lossy(),
                         name_x + 23,
-                        y + 20,
+                        y + self.px(20),
                         (name_w - 23).max(1) as f32,
-                        TextStyle::new(8.5, 12.0, "Inter"),
+                        self.style(8.5, 12.0, "Inter"),
                         tertiary,
                     );
                 }
@@ -3539,9 +3706,9 @@ impl App {
                     &mut canvas,
                     &size,
                     size_x,
-                    y + 10,
+                    y + (row_height - self.px(14)) / 2,
                     size_w as f32,
-                    TextStyle::new(9.5, 14.0, "Inter"),
+                    self.style(9.5, 14.0, "Inter"),
                     tertiary,
                 );
                 let modified = item
@@ -3554,9 +3721,9 @@ impl App {
                     &mut canvas,
                     &modified,
                     modified_x,
-                    y + 10,
+                    y + (row_height - self.px(14)) / 2,
                     modified_w as f32,
-                    TextStyle::new(9.5, 14.0, "Inter"),
+                    self.style(9.5, 14.0, "Inter"),
                     tertiary,
                 );
                 let kind = item_kind(item);
@@ -3564,9 +3731,9 @@ impl App {
                     &mut canvas,
                     &kind,
                     type_x,
-                    y + 10,
+                    y + (row_height - self.px(14)) / 2,
                     type_w as f32,
-                    TextStyle::new(9.5, 14.0, "Inter"),
+                    self.style(9.5, 14.0, "Inter"),
                     tertiary,
                 );
                 self.regions.push((
@@ -3574,7 +3741,7 @@ impl App {
                         content_x + ROWS_INSET,
                         y,
                         content_width - ROWS_INSET * 2,
-                        ROW_HEIGHT - 2,
+                        row_height - 2,
                     ),
                     Action::Row(index),
                 ));
@@ -3585,7 +3752,7 @@ impl App {
                             (content_x + ROWS_INSET) as f32,
                             y as f32,
                             (content_width - ROWS_INSET * 2) as f32,
-                            ROW_HEIGHT as f32,
+                            row_height as f32,
                         ),
                     );
                 }
@@ -3599,10 +3766,10 @@ impl App {
                 && primary >= self.offset
                 && primary < self.offset + visible
             {
-                let y = list_top + (primary - self.offset) as i32 * ROW_HEIGHT;
+                let y = list_top + (primary - self.offset) as i32 * row_height;
                 let x = content_x + ROWS_INSET;
                 let w = content_width - ROWS_INSET * 2;
-                let h = ROW_HEIGHT - 2;
+                let h = row_height - 2;
                 canvas.stroke_rounded_rect(
                     (x - 3) as f32,
                     (y - 3) as f32,
@@ -3689,7 +3856,7 @@ impl App {
                     label_x + DRAG_CARD_PADDING,
                     label_y + 5,
                     label_width - 2.0 * DRAG_CARD_PADDING as f32,
-                    TextStyle::new(11.0, 16.0, "Inter").weight(TextWeight::MEDIUM),
+                    self.style(11.0, 16.0, "Inter").weight(TextWeight::MEDIUM),
                     text,
                 );
             }
@@ -3789,7 +3956,7 @@ impl App {
                 }
             }
         }
-        let status_y = height - STATUS_BAR;
+        let status_y = height - status_bar;
         if collection.is_some() {
             canvas.fill_rect(
                 content_x,
@@ -3799,7 +3966,7 @@ impl App {
                 colour(theme.hairline),
             );
         } else {
-            canvas.fill_rect(content_x, status_y, content_width, STATUS_BAR, card);
+            canvas.fill_rect(content_x, status_y, content_width, status_bar, card);
         }
         let selected = self.browser.selection().len();
         // The design's `.files-status`: "5 个项目 · 已选择 1 项 · 124.8 GB
@@ -3841,12 +4008,12 @@ impl App {
         };
         // Centred, as the design's status bar is. `.files-status` is
         // `color:var(--text-3)`, so the summary uses text_3, not text_2.
-        let summary_style = TextStyle::new(9.5, 13.0, "Inter");
+        let summary_style = self.style(9.5, 13.0, "Inter");
         self.draw_centered_line(
             &mut canvas,
             &summary,
             content_x + content_width / 2,
-            status_y + 6,
+            status_y + (status_bar - self.px(13)) / 2,
             content_width as f32,
             summary_style,
             tertiary,
@@ -3859,9 +4026,9 @@ impl App {
                 &mut canvas,
                 &status,
                 content_x + content_width - 12,
-                status_y + 6,
+                status_y + (status_bar - self.px(13)) / 2,
                 (content_width - 24) as f32,
-                TextStyle::new(9.5, 13.0, "Inter"),
+                self.style(9.5, 13.0, "Inter"),
                 accent,
             );
         }
@@ -3877,7 +4044,7 @@ impl App {
                 content_x + 16,
                 status_y - 22,
                 (content_width - 32) as f32,
-                TextStyle::new(11.0, 16.0, "Inter"),
+                self.style(11.0, 16.0, "Inter"),
                 danger,
             );
         }
@@ -4021,6 +4188,15 @@ impl App {
 
     /// The rename / new-folder prompt.
     fn draw_prompt(&mut self, canvas: &mut Canvas, width: i32, height: i32) {
+        // prototype.html .app-size-card keeps the margins and grows the field.
+        let scale = self.text_size.factor();
+        let field_height = self.px(34);
+        let field_offset = if self.text_size == TextSize::Normal {
+            46
+        } else {
+            16 + self.px(18) + 12
+        };
+        let hint_offset = field_offset + field_height + 12;
         let theme = self.theme;
         let colour = |rgba: [u8; 4]| TextColor::rgba(rgba[0], rgba[1], rgba[2], rgba[3]);
         let card = colour(theme.glass_strong);
@@ -4030,13 +4206,17 @@ impl App {
         let accent = colour(theme.accent);
         canvas.fill_rect(
             0,
-            TOOLBAR,
+            self.px(TOOLBAR),
             width,
-            height - TOOLBAR,
+            height - self.px(TOOLBAR),
             TextColor::rgba(0, 0, 0, 130),
         );
         let card_width = (width - 120).clamp(300, 520);
-        let card_height = 130;
+        let card_height = if self.text_size == TextSize::Normal {
+            130
+        } else {
+            hint_offset + self.px(14) + 16
+        };
         let x = (width - card_width) / 2;
         let y = (height - card_height) / 2;
         canvas.fill_rounded_rect(
@@ -4072,12 +4252,12 @@ impl App {
             x + 20,
             y + 16,
             (card_width - 40) as f32,
-            TextStyle::new(13.0, 18.0, "Inter").weight(WEIGHT_TITLE),
+            self.style(13.0, 18.0, "Inter").weight(WEIGHT_TITLE),
             text,
         );
         let style = InputStyle {
-            font_size: 13.0,
-            line_height: 18.0,
+            font_size: 13.0 * scale,
+            line_height: 18.0 * scale,
             family: "Inter",
             text,
             placeholder: tertiary,
@@ -4090,22 +4270,43 @@ impl App {
         let Some(prompt) = self.prompt.as_mut() else {
             return;
         };
+        let field = InputRect::new(x + 20, y + field_offset, card_width - 40, field_height);
         draw_text_input(
             canvas,
             &mut self.text,
             &mut prompt.input,
-            InputRect::new(x + 20, y + 46, card_width - 40, 34),
+            field,
             &style,
             true,
             files::t(files::Key::PromptName),
         );
+        if self.text_size != TextSize::Normal {
+            let focus = colour(theme.focus);
+            for margin in [3, 4] {
+                canvas.stroke_rounded_rect(
+                    (field.x - margin) as f32,
+                    (field.y - margin) as f32,
+                    (field.width + 2 * margin) as f32,
+                    (field.height + 2 * margin) as f32,
+                    (9 + margin) as f32,
+                    focus,
+                );
+            }
+            if std::env::var_os("AURORA_LAYOUT_DUMP").is_some() {
+                eprintln!("files-prompt field_height={field_height}");
+            }
+        }
         self.draw_line(
             canvas,
             files::t(files::Key::PromptHint),
             x + 20,
-            y + 94,
+            y + if self.text_size == TextSize::Normal {
+                94
+            } else {
+                hint_offset
+            },
             (card_width - 40) as f32,
-            TextStyle::new(10.0, 14.0, "Inter"),
+            self.style(10.0, 14.0, "Inter"),
             tertiary,
         );
     }
@@ -4128,9 +4329,17 @@ impl App {
             return;
         };
         let enabled = !picker.candidates.is_empty();
-        let card_width = 420.min(width - 80);
+        let large = self.text_size != TextSize::Normal;
+        let field_scale = self.text_size.factor();
+        let px = |base: i32| (base as f32 * field_scale).round() as i32;
+        // prototype.html .app-size-picker retains fixed margins on narrow outputs.
+        let card_width = if large {
+            540.min((width - 40).max(1))
+        } else {
+            420.min(width - 80)
+        };
         // With no choices, reuse the 130 px height of the short Files prompt.
-        let card_height = (if enabled { 260 } else { 130 }).min(height - 80);
+        let card_height = px(if enabled { 260 } else { 130 }).min((height - 80).max(1));
         let x = (width - card_width) / 2;
         let y = (height - card_height) / 2;
         if !enabled {
@@ -4166,7 +4375,7 @@ impl App {
             x + 24,
             y + 20,
             (card_width - 48) as f32,
-            TextStyle::new(13.0, 18.0, "Inter").weight(WEIGHT_TITLE),
+            self.style(13.0, 18.0, "Inter").weight(WEIGHT_TITLE),
             text,
         );
         let subject = files::two(
@@ -4182,19 +4391,32 @@ impl App {
             canvas,
             &subject,
             x + 24,
-            y + 48,
+            y + if large { 20 + px(18) + 12 } else { 48 },
             (card_width - 48) as f32,
-            TextStyle::new(11.0, 16.0, "Inter"),
+            self.style(11.0, 16.0, "Inter"),
             secondary,
         );
 
-        let row_height = 38;
-        let list_y = y + 76;
-        let visible = ((card_height - 76 - 56 + 4) / (row_height + 4)).max(1) as usize;
+        let row_height = px(38);
+        let button_h = px(32);
+        let content_top = if large {
+            20 + px(18) + 12 + px(16) + 12
+        } else {
+            76
+        };
+        let list_y = y + content_top;
+        let list_bottom = y + card_height - button_h - 24;
+        let visible = ((list_bottom - list_y + 4) / (row_height + 4)).max(1) as usize;
+        if large && std::env::var_os("AURORA_LAYOUT_DUMP").is_some() {
+            eprintln!(
+                "files-picker row_height={row_height} button_height={button_h} candidates={}",
+                picker.candidates.len()
+            );
+        }
         let first = picker.selected.saturating_sub(visible - 1);
         for (index, (_, name)) in picker.candidates.iter().enumerate().skip(first) {
             let row_y = list_y + (index - first) as i32 * (row_height + 4);
-            if row_y + row_height > y + card_height - 56 {
+            if row_y + row_height > list_bottom {
                 break;
             }
             let selected = index == picker.selected;
@@ -4214,11 +4436,24 @@ impl App {
                 canvas,
                 name,
                 x + 32,
-                row_y + 10,
+                row_y + if large { (row_height - px(15)) / 2 } else { 10 },
                 (card_width - 64) as f32,
-                TextStyle::new(10.5, 15.0, "Inter").weight(WEIGHT_BODY),
+                self.style(10.5, 15.0, "Inter").weight(WEIGHT_BODY),
                 text,
             );
+            if selected && large {
+                let focus = colour(theme.focus);
+                for margin in [0, 1] {
+                    canvas.stroke_rounded_rect(
+                        (x + 16 + margin) as f32,
+                        (row_y + margin) as f32,
+                        (card_width - 32 - 2 * margin) as f32,
+                        (row_height - 2 * margin) as f32,
+                        10.0,
+                        focus,
+                    );
+                }
+            }
             self.regions.push((
                 Region::new(x + 16, row_y, card_width - 32, row_height),
                 Action::Picker(PickerAction::Choose(index)),
@@ -4226,10 +4461,10 @@ impl App {
         }
 
         // Buttons.
-        let button_y = y + card_height - 44;
-        let open_width = 96;
-        let always_width = 132;
-        let cancel_width = 88;
+        let button_y = y + card_height - button_h - 12;
+        let open_width = px(96);
+        let always_width = px(132);
+        let cancel_width = px(88);
         let open_x = x + card_width - 24 - open_width;
         let always_x = open_x - 8 - always_width;
         let cancel_x = if self.chooser_only { open_x } else { always_x } - 8 - cancel_width;
@@ -4269,7 +4504,7 @@ impl App {
                 button_x as f32,
                 button_y as f32,
                 button_width as f32,
-                32.0,
+                button_h as f32,
                 9.0,
                 if primary && enabled {
                     accent
@@ -4281,9 +4516,9 @@ impl App {
                 canvas,
                 label,
                 button_x + 14,
-                button_y + 8,
+                button_y + if large { (button_h - px(14)) / 2 } else { 8 },
                 (button_width - 20) as f32,
-                TextStyle::new(10.0, 14.0, "Inter").weight(if primary {
+                self.style(10.0, 14.0, "Inter").weight(if primary {
                     WEIGHT_TITLE
                 } else {
                     WEIGHT_BODY
@@ -4292,7 +4527,7 @@ impl App {
             );
             if enabled || matches!(action, PickerAction::Cancel) {
                 self.regions.push((
-                    Region::new(button_x, button_y, button_width, 32),
+                    Region::new(button_x, button_y, button_width, button_h),
                     Action::Picker(action),
                 ));
             }
@@ -4442,20 +4677,27 @@ fn layout_rect(x: i32, y: i32, width: i32, height: i32) -> Rect {
 /// what the right-anchored offsets used to shrink by ~60 px at the 800 px
 /// reference width; sizing it from the grid keeps the header and the design
 /// identical.
-fn list_columns(content_x: i32, content_width: i32, padding: i32) -> [(i32, i32); 4] {
+fn list_columns(
+    content_x: i32,
+    content_width: i32,
+    padding: i32,
+    compact: bool,
+) -> [(i32, i32); 4] {
     const GAP: i32 = 9;
     const SIZE: i32 = 64;
     const MODIFIED: i32 = 116;
     const TYPE: i32 = 72;
-    let name = (content_width - padding * 2 - SIZE - MODIFIED - TYPE - GAP * 3).max(40);
+    let modified = if compact { 0 } else { MODIFIED };
+    let gaps = if compact { 2 } else { 3 };
+    let name = (content_width - padding * 2 - SIZE - modified - TYPE - GAP * gaps).max(40);
     let name_x = content_x + padding;
     let size_x = name_x + name + GAP;
     let modified_x = size_x + SIZE + GAP;
-    let type_x = modified_x + MODIFIED + GAP;
+    let type_x = modified_x + modified + if compact { 0 } else { GAP };
     [
         (name_x, name),
         (size_x, SIZE),
-        (modified_x, MODIFIED),
+        (modified_x, modified),
         (type_x, TYPE),
     ]
 }
@@ -5021,6 +5263,21 @@ impl PointerHandler for App {
             }
             let (x, y) = event.position;
             let (button, press_serial) = match event.kind {
+                PointerEventKind::Axis { vertical, .. }
+                    if self.text_size != TextSize::Normal
+                        && x < f64::from(SIDEBAR)
+                        && self.prompt.is_none()
+                        && self.picker.is_none() =>
+                {
+                    let delta = if vertical.discrete != 0 {
+                        vertical.discrete * 28
+                    } else {
+                        vertical.absolute.round() as i32
+                    };
+                    self.sidebar_scroll = self.sidebar_scroll.saturating_add(delta);
+                    self.redraw(qh);
+                    continue;
+                }
                 PointerEventKind::Leave { .. } => {
                     self.last_click = None;
                     if self.marquee.take().is_some() {
@@ -5346,7 +5603,7 @@ impl App {
 
     fn list_region(&self) -> Option<Region> {
         let top = self.list_top();
-        let height = self.height as i32 - STATUS_BAR - top;
+        let height = self.height as i32 - self.px(STATUS_BAR) - top;
         (self.load_error.is_none() && height > 0)
             .then(|| Region::new(SIDEBAR, top, (self.width as i32 - SIDEBAR).max(0), height))
     }
@@ -6031,11 +6288,27 @@ impl KeyboardHandler for App {
                 }
             }
             Keysym::Up => {
-                self.browser.selection_mut().step(-1, count);
+                let step = if self.large_grid() {
+                    self.grid_columns() as isize
+                } else {
+                    1
+                };
+                self.browser.selection_mut().step(-step, count);
                 self.ensure_visible(self.visible_rows());
             }
             Keysym::Down => {
-                self.browser.selection_mut().step(1, count);
+                let step = if self.large_grid() {
+                    self.grid_columns() as isize
+                } else {
+                    1
+                };
+                self.browser.selection_mut().step(step, count);
+                self.ensure_visible(self.visible_rows());
+            }
+            Keysym::Left | Keysym::Right if self.large_grid() => {
+                self.browser
+                    .selection_mut()
+                    .step(if event.keysym == Keysym::Left { -1 } else { 1 }, count);
                 self.ensure_visible(self.visible_rows());
             }
             Keysym::Home => {
@@ -6060,12 +6333,12 @@ impl KeyboardHandler for App {
             }
             Keysym::F5 => self.needs_reload = true,
             Keysym::Page_Up => {
-                let page = self.visible_rows() as isize;
+                let page = self.visible_page();
                 self.browser.selection_mut().step(-page, count);
                 self.ensure_visible(self.visible_rows());
             }
             Keysym::Page_Down => {
-                let page = self.visible_rows() as isize;
+                let page = self.visible_page();
                 self.browser.selection_mut().step(page, count);
                 self.ensure_visible(self.visible_rows());
             }
@@ -6513,9 +6786,9 @@ mod tests {
     /// content+14 columns as the header.
     #[test]
     fn the_list_grid_matches_the_prototype_columns() {
-        let header = list_columns(0, 622, HEADER_PADDING);
+        let header = list_columns(0, 622, HEADER_PADDING, false);
         assert_eq!(header, [(14, 315), (338, 64), (411, 116), (536, 72)]);
-        let row = list_columns(ROWS_INSET, 622 - ROWS_INSET * 2, ROW_PADDING);
+        let row = list_columns(ROWS_INSET, 622 - ROWS_INSET * 2, ROW_PADDING, false);
         assert_eq!(row, header, "row and header columns must align");
         // The name column is the `1fr`; the three fixed columns and gaps must
         // fit inside the padding.

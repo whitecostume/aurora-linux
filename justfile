@@ -140,6 +140,9 @@ clipboard:
 files:
     ./scripts/test-files.sh
 
+files-accessibility:
+    dbus-run-session -- bash scripts/test-files-accessibility.sh
+
 files-collections:
     bash ./scripts/test-files-collections.sh
 
@@ -191,6 +194,9 @@ defaults:
 # the cache.
 store:
     ./scripts/test-store.sh
+
+store-accessibility:
+    dbus-run-session -- bash scripts/test-store-accessibility.sh
 
 # PolicyKit authentication agent: renders the password dialog headlessly. The
 # helper conversation and identity parsing are unit tested; polkit
@@ -442,6 +448,9 @@ desktop-interaction:
 editor:
     ./scripts/test-editor.sh
 
+editor-accessibility:
+    dbus-run-session -- bash scripts/test-editor-accessibility.sh
+
 # Flatpak installer (N10): .flatpakref/.flatpak summary, permissions, progress.
 flatpak-installer:
     ./scripts/test-flatpak-installer.sh
@@ -614,6 +623,10 @@ term:
 term-input:
     ./scripts/test-term-input.sh
 
+# Terminal font and PTY reflow at 125% and 150%.
+term-accessibility:
+    dbus-run-session -- bash scripts/test-term-accessibility.sh
+
 # Scaled-window overview (Exposé) test.
 overview:
     ./scripts/test-overview.sh
@@ -641,7 +654,7 @@ smoke: golden mica acrylic drm term-input dnd mpris files-drop shell sandbox lay
 # Full regression before a release. `golden` already runs the SSD scene, and
 # the portal/picker/notify/terminal smoke scenes are covered by the focused
 # tests above, so those duplicates are intentionally not listed.
-verify-all: check golden mica drm csd resize double-click titlebar cursor cursor-resize portal portal-file portal-fuse remote-desktop clipboard-portal screencast save-file doc-lifecycle desktop-app pointer snap shell launcher app-grid open-with appimage appimage-ui editor flatpak-installer flatpak-fonts flatpak-local workspace launcher-keyboard launcher-search launcher-global launcher-accessibility ai-protocol ai-ui ai-accessibility minimize restore switcher settings settings-live accessibility settings-accessibility settings-permissions settings-policy lock lock-accessibility osd files files-collections files-ops files-drop network settings-network session xwayland x11-popups xdg-popups settings-system settings-display multi-output multi-output-interaction display-config hotplug settings-updates image-layout firstrun installer fullscreen text-input boot-splash ime ime-fcitx capability-gate policy-signature flatpak update term-input dnd mpris quick-switches quick-accessibility notification-accessibility overview calendar calendar-app clipboard sandbox sandbox-gui layer-trust touch-swipe touchpad-gestures perf frame-skip trust-signature audit-chain ime-sandbox polkit-agent
+verify-all: check golden mica drm csd resize double-click titlebar cursor cursor-resize portal portal-file portal-fuse remote-desktop clipboard-portal screencast save-file doc-lifecycle desktop-app pointer snap shell launcher app-grid open-with appimage appimage-ui editor editor-accessibility flatpak-installer flatpak-fonts flatpak-local workspace launcher-keyboard launcher-search launcher-global launcher-accessibility ai-protocol ai-ui ai-accessibility minimize restore switcher settings settings-live accessibility settings-accessibility settings-permissions settings-policy lock lock-accessibility osd files files-accessibility files-collections files-ops files-drop network settings-network session xwayland x11-popups xdg-popups settings-system settings-display multi-output multi-output-interaction display-config hotplug settings-updates store-accessibility image-layout firstrun installer fullscreen text-input boot-splash ime ime-fcitx capability-gate policy-signature flatpak update term-input term-accessibility dnd mpris quick-switches quick-accessibility notification-accessibility overview calendar calendar-app clipboard sandbox sandbox-gui layer-trust touch-swipe touchpad-gestures perf frame-skip trust-signature audit-chain ime-sandbox polkit-agent
 
 # Render typography specimens at 1x/1.5x/2x.
 type:

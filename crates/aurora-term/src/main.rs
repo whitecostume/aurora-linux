@@ -21,7 +21,11 @@ use alacritty_terminal::{
     vte::ansi::{Color as AnsiColor, CursorShape, NamedColor, Processor, Rgb},
 };
 use anyhow::{Context, Result};
-use aurora_common::{i18n, i18n_apps::term, settings::Settings};
+use aurora_common::{
+    i18n,
+    i18n_apps::term,
+    settings::{Settings, TextSize},
+};
 use aurora_text::{
     Canvas, RowSpan, TextColor, TextRenderer, TextStyle, TextWeight, WaylandClipboard,
 };
@@ -81,7 +85,6 @@ const PADDING_Y: f32 = 13.0;
 const MENU_WIDTH: i32 = 172;
 const MENU_ROW: i32 = 28;
 const MENU_INSET: i32 = 5;
-const MENU_HEIGHT: i32 = MENU_INSET * 2 + MENU_ROW * 2;
 
 /// Resolved RGB used while painting the grid.
 type Rgba = Rgb;
@@ -450,6 +453,7 @@ fn main() -> Result<()> {
         dirty: true,
         title,
         last_title: term::t(term::Key::WindowTitle).to_string(),
+        text_size: settings.text_size,
         cell_width: FONT_SIZE * 0.6,
         cell_height: LINE_HEIGHT,
         pointer: None,
@@ -527,6 +531,7 @@ struct App {
     dirty: bool,
     title: Arc<Mutex<Option<String>>>,
     last_title: String,
+    text_size: TextSize,
     cell_width: f32,
     cell_height: f32,
     pointer: Option<wl_pointer::WlPointer>,
@@ -557,14 +562,24 @@ impl App {
         self.settings_mtime = Settings::mtime();
         i18n::set_language(settings.language);
         self.theme = Theme::from_settings(&settings);
+        if self.text_size != settings.text_size {
+            self.text_size = settings.text_size;
+            self.ime_cursor = None;
+            self.menu = None;
+            self.recompute_cell_metrics();
+            self.resize_terminal();
+        }
         // The next `pump_pty` notices the localized default title differs
         // from `last_title` and updates the window.
         self.dirty = true;
     }
 
     fn recompute_cell_metrics(&mut self) {
-        self.cell_width = self.text.monospace_advance(FONT_SIZE, FONT_FAMILY);
-        self.cell_height = LINE_HEIGHT;
+        // prototype.html .win-term[data-text-size] .term-body. Keep the same
+        // measurements for the PTY, the renderer and pointer/IME coordinates.
+        let factor = self.text_size.factor();
+        self.cell_width = self.text.monospace_advance(FONT_SIZE * factor, FONT_FAMILY);
+        self.cell_height = LINE_HEIGHT * factor;
     }
 
     fn grid_columns(&self) -> usize {
@@ -654,25 +669,30 @@ impl App {
             return;
         };
         let tokens = self.theme.tokens;
+        let factor = self.text_size.factor();
+        let (width, row_height, inset) = self.menu_metrics();
+        let height = 2 * (inset + row_height);
+        let padding = (8.0 * factor).round() as i32;
+        let baseline = (6.0 * factor).round() as i32;
         let colour = |[r, g, b, a]: [u8; 4]| TextColor::rgba(r, g, b, a);
         canvas.fill_rounded_rect(
             x as f32,
             y as f32,
-            MENU_WIDTH as f32,
-            MENU_HEIGHT as f32,
+            width as f32,
+            height as f32,
             10.0,
             colour(tokens.surface),
         );
         canvas.stroke_rounded_rect(
             x as f32,
             y as f32,
-            MENU_WIDTH as f32,
-            MENU_HEIGHT as f32,
+            width as f32,
+            height as f32,
             10.0,
             colour(tokens.glass_border),
         );
-        let font = TextStyle::new(11.0, 16.0, "Inter");
-        let shortcut_style = TextStyle::new(9.0, 16.0, FONT_FAMILY);
+        let font = TextStyle::new(11.0 * factor, 16.0 * factor, "Inter");
+        let shortcut_style = TextStyle::new(9.0 * factor, 16.0 * factor, FONT_FAMILY);
         for (row, (label, shortcut)) in [
             (term::Key::Copy, "Ctrl+Shift+C"),
             (term::Key::Paste, "Ctrl+Shift+V"),
@@ -680,13 +700,13 @@ impl App {
         .into_iter()
         .enumerate()
         {
-            let row_y = y + MENU_INSET + row as i32 * MENU_ROW;
+            let row_y = y + inset + row as i32 * row_height;
             if hover == Some(row) {
                 canvas.fill_rounded_rect(
-                    (x + MENU_INSET) as f32,
+                    (x + inset) as f32,
                     row_y as f32,
-                    (MENU_WIDTH - 2 * MENU_INSET) as f32,
-                    MENU_ROW as f32,
+                    (width - 2 * inset) as f32,
+                    row_height as f32,
                     6.0,
                     colour(tokens.accent_soft),
                 );
@@ -697,26 +717,31 @@ impl App {
             } else {
                 tokens.text_3
             };
-            self.text.draw_styled(
-                canvas,
-                term::t(label),
-                x + MENU_INSET + 8,
-                row_y + 6,
-                83.0,
-                font,
-                colour(label_colour),
-            );
             let shortcut_width = self.text.measure_styled(shortcut, shortcut_style).ceil() as i32;
             self.text.draw_styled(
                 canvas,
+                term::t(label),
+                x + inset + padding,
+                row_y + baseline,
+                (width - 2 * (inset + padding) - shortcut_width - 5).max(1) as f32,
+                font,
+                colour(label_colour),
+            );
+            self.text.draw_styled(
+                canvas,
                 shortcut,
-                x + MENU_WIDTH - MENU_INSET - 8 - shortcut_width,
-                row_y + 6,
+                x + width - inset - padding - shortcut_width,
+                row_y + baseline,
                 (shortcut_width + 2) as f32,
                 shortcut_style,
                 colour(tokens.text_3),
             );
         }
+    }
+
+    fn menu_metrics(&self) -> (i32, i32, i32) {
+        let scale = |px| (px as f32 * self.text_size.factor()).round() as i32;
+        (scale(MENU_WIDTH), scale(MENU_ROW), scale(MENU_INSET))
     }
 
     /// Apply one finished drop, if the background reader produced it.
@@ -855,6 +880,13 @@ impl App {
         let height = self.height.max(1) as i32;
         let cols = self.dims.cols.max(1);
         let rows = self.dims.rows.max(1);
+        if std::env::var_os("AURORA_LAYOUT_DUMP").is_some() {
+            eprintln!(
+                "terminal-layout width={width} height={height} text_size={} rows={rows} cols={cols} cell_height={:.3}",
+                u16::from(self.text_size),
+                self.cell_height
+            );
+        }
 
         let blank = CellView {
             character: ' ',
@@ -1130,8 +1162,8 @@ impl App {
             }],
             x,
             y,
-            FONT_SIZE,
-            LINE_HEIGHT,
+            FONT_SIZE * self.text_size.factor(),
+            self.cell_height,
             FONT_FAMILY,
         );
     }
@@ -1518,9 +1550,10 @@ impl PointerHandler for App {
                 continue;
             }
             let (x, y) = event.position;
+            let (menu_width, menu_row, menu_inset) = self.menu_metrics();
             if let Some((menu_x, menu_y, _)) = self.menu {
-                let row = (y as i32 - menu_y - MENU_INSET).div_euclid(MENU_ROW);
-                let hit = ((menu_x + MENU_INSET..menu_x + MENU_WIDTH - MENU_INSET)
+                let row = (y as i32 - menu_y - menu_inset).div_euclid(menu_row);
+                let hit = ((menu_x + menu_inset..menu_x + menu_width - menu_inset)
                     .contains(&(x as i32))
                     && (0..2).contains(&row))
                 .then_some(row as usize);
@@ -1552,8 +1585,9 @@ impl PointerHandler for App {
                     self.dirty = true;
                 }
                 PointerEventKind::Press { button: 0x111, .. } => {
-                    let x = (x as i32).clamp(0, (self.width as i32 - MENU_WIDTH).max(0));
-                    let y = (y as i32).clamp(0, (self.height as i32 - MENU_HEIGHT).max(0));
+                    let x = (x as i32).clamp(0, (self.width as i32 - menu_width).max(0));
+                    let y = (y as i32)
+                        .clamp(0, (self.height as i32 - 2 * (menu_inset + menu_row)).max(0));
                     self.selecting = false;
                     self.menu = Some((x, y, None));
                     self.dirty = true;

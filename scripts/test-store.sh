@@ -173,7 +173,7 @@ render() {
     rm -f "$frame"
     AURORA_SESSION_FILE="$TMP/session-$scene" "$CARGO_TARGET_DIR/debug/aurora-comp" \
         --backend headless --socket "$socket" --size "$size" --test-maximize \
-        --test-click-frame 62 --screenshot-frame "${CAPTURE_FRAME:-110}" --exit-after-frames "${END_FRAME:-130}" \
+        --test-click-frame "${CLICK_FRAME:-62}" --screenshot-frame "${CAPTURE_FRAME:-110}" --exit-after-frames "${END_FRAME:-130}" \
         --no-xwayland --screenshot "$frame" "${options[@]}" > "$TMP/comp.log" 2>&1 &
     COMP=$!
     wait_for_socket "$socket" || fail 'compositor socket missing'
@@ -243,7 +243,8 @@ render empty-search '' reference AURORA_STORE_SEARCH=missing
 expect 'state=empty'
 render detail-with-screenshots-dark '' reference AURORA_STORE_SELECT=org.gnome.Loupe
 expect 'toolbar=58 .*gallery_y=232 tile=356x200.25 .*shots=2 about_y=452.25'
-render screenshot-viewer-dark '440,424 1018,700' reference AURORA_STORE_SELECT=org.gnome.Loupe
+CLICK_FRAME=100 CAPTURE_FRAME=160 END_FRAME=185 \
+    render screenshot-viewer-dark '440,424 1018,700' reference AURORA_STORE_SELECT=org.gnome.Loupe
 expect 'shots=2 .*viewer=1'
 expect 'shots=2 .*viewer=2'
 render detail-without-screenshots-dark '' reference AURORA_STORE_SELECT=org.gnome.TextEditor
@@ -290,7 +291,8 @@ grep -Fxq -- "--system update -y --noninteractive --app -- $editor" "$TMP/flatpa
 render install-dark '' reference AURORA_STORE_SELECT=org.gnome.Loupe AURORA_STORE_INSTALL=org.gnome.Loupe
 expect 'id=org.gnome.Loupe shots=2 .*installed=true'
 grep -Fxq -- "--user install -y --noninteractive --or-update flathub app/org.gnome.Loupe/$arch/stable" "$TMP/flatpak.log" || fail 'install did not use the current account'
-render remove-dark '1058,185 803,426' reference AURORA_STORE_SELECT=org.gnome.Loupe
+CAPTURE_FRAME=165 END_FRAME=195 \
+    render remove-dark '1058,185 803,426' reference AURORA_STORE_SELECT=org.gnome.Loupe
 expect 'id=org.gnome.Loupe shots=2 .*installed=false'
 grep -Fxq -- "--user uninstall -y --noninteractive app/org.gnome.Loupe/$arch/stable" "$TMP/flatpak.log" || fail 'removal did not target the selected ref'
 grep -Fxq -- '--user uninstall -y --noninteractive --unused' "$TMP/flatpak.log" || fail 'removal did not prune unused runtimes'

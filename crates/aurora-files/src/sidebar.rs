@@ -23,7 +23,6 @@ pub const PADDING_Y: i32 = 11;
 pub const PADDING_X: i32 = 9;
 pub const GAP: i32 = 2;
 /// `.side-title{padding:9px 8px 5px}` + a 12 px line box.
-pub const TITLE_BLOCK: i32 = 26;
 pub const TITLE_PAD_TOP: i32 = 9;
 pub const TITLE_PAD_X: i32 = 8;
 pub const TITLE_LINE: f32 = 12.0;
@@ -150,7 +149,7 @@ pub struct Layout {
 }
 
 /// Lay the sidebar out at the application surface height `height`.
-pub fn layout(height: i32) -> Layout {
+pub fn layout(height: i32, scale: f32, scroll: i32) -> Layout {
     let height = height.max(1);
     let groups: [(&str, &[Item]); 3] = [
         ("favorites", &[Item::Home, Item::Recent, Item::Starred]),
@@ -163,14 +162,12 @@ pub fn layout(height: i32) -> Layout {
 
     let mut titles = Vec::with_capacity(3);
     let mut items = Vec::with_capacity(Item::ALL.len());
-    let mut flow = PADDING_Y as f32;
+    let mut flow = PADDING_Y as f32 - scroll as f32;
+    let line_height = TITLE_LINE * scale;
+    let title_height = TITLE_PAD_TOP as f32 + 5.0 + line_height;
+    let row_height = (ITEM as f32 * scale).round();
     for (id, group) in groups {
-        let block = Rect::new(
-            ITEM_X as f32,
-            flow.round(),
-            ITEM_WIDTH as f32,
-            TITLE_BLOCK as f32,
-        );
+        let block = Rect::new(ITEM_X as f32, flow.round(), ITEM_WIDTH as f32, title_height);
         titles.push(Title {
             id,
             block,
@@ -183,18 +180,18 @@ pub fn layout(height: i32) -> Layout {
                 TITLE_PAD_X as f32,
             )),
         });
-        flow += TITLE_ADVANCE + GAP as f32;
+        flow += TITLE_ADVANCE + TITLE_LINE * (scale - 1.0) + GAP as f32;
 
         // The items are a real flex column: fixed 28 px rows, 2 px gap. Its
         // rounded starts are the y values in the measured table.
         let start = flow;
         let count = group.len();
-        let inner_height = (count as i32 * ITEM + (count as i32 - 1) * GAP) as f32;
+        let inner_height = count as f32 * row_height + (count as i32 - 1) as f32 * GAP as f32;
         let rects = column(
             Rect::new(ITEM_X as f32, start, ITEM_WIDTH as f32, inner_height),
             Edges::default(),
             GAP as f32,
-            &vec![aurora_text::layout::Item::fixed(ITEM as f32); count],
+            &vec![aurora_text::layout::Item::fixed(row_height); count],
             Align::Stretch,
             Justify::Start,
         );
@@ -203,12 +200,18 @@ pub fn layout(height: i32) -> Layout {
             items.push(ItemRow {
                 item: *item,
                 rect,
-                icon: Rect::new(ICON_X as f32, y + ICON_TOP as f32, ICON as f32, ICON as f32),
+                icon: Rect::new(
+                    ICON_X as f32,
+                    y + ICON_TOP as f32 + ((row_height - ITEM as f32) / 2.0).floor(),
+                    ICON as f32,
+                    ICON as f32,
+                ),
                 label: Rect::new(
                     LABEL_X as f32,
-                    y + LABEL_TOP as f32,
+                    y + LABEL_TOP as f32
+                        + ((row_height - ITEM as f32 - LABEL_LINE * (scale - 1.0)) / 2.0).floor(),
                     LABEL_WIDTH as f32,
-                    LABEL_LINE,
+                    LABEL_LINE * scale,
                 ),
             });
         }
@@ -222,9 +225,10 @@ pub fn layout(height: i32) -> Layout {
         items: items.try_into().expect("seven sidebar entries"),
         foot: Rect::new(
             FOOT_X as f32,
-            (height - FOOT_FROM_BOTTOM).max(0) as f32,
+            (height - FOOT_FROM_BOTTOM - (FOOT_LINE as f32 * (scale - 1.0)).ceil() as i32).max(0)
+                as f32,
             FOOT_WIDTH as f32,
-            FOOT_LINE as f32,
+            FOOT_LINE as f32 * scale,
         ),
         height,
     }
@@ -293,7 +297,7 @@ mod tests {
 
     #[test]
     fn the_sidebar_is_178_wide_with_a_rule_at_177() {
-        let layout = layout(H);
+        let layout = layout(H, 1.0, 0);
         assert_eq!(layout.sidebar, Rect::new(0.0, 0.0, 178.0, 434.0));
         assert_eq!(layout.rule, Rect::new(177.0, 0.0, 1.0, 434.0));
         assert_eq!(layout.height, H);
@@ -301,7 +305,7 @@ mod tests {
 
     #[test]
     fn headings_are_26_high_at_the_measured_tops() {
-        let layout = layout(H);
+        let layout = layout(H, 1.0, 0);
         let expected = [("favorites", 11), ("locations", 129), ("other", 248)];
         for (title, (id, y)) in layout.titles.iter().zip(expected) {
             assert_eq!(title.id, id);
@@ -312,7 +316,7 @@ mod tests {
 
     #[test]
     fn items_are_28_high_and_follow_the_measured_table() {
-        let layout = layout(H);
+        let layout = layout(H, 1.0, 0);
         let expected = [
             (Item::Home, 39),
             (Item::Recent, 69),
@@ -342,7 +346,7 @@ mod tests {
 
     #[test]
     fn icons_and_labels_sit_on_the_measured_columns() {
-        let layout = layout(H);
+        let layout = layout(H, 1.0, 0);
         for row in &layout.items {
             assert_eq!(
                 row.icon,
@@ -363,7 +367,7 @@ mod tests {
 
     #[test]
     fn home_active_pill_is_the_designed_rect() {
-        let layout = layout(H);
+        let layout = layout(H, 1.0, 0);
         let home = item(&layout, Item::Home);
         assert_eq!(home.rect, Rect::new(9.0, 39.0, 160.0, 28.0));
         assert_eq!((home.rect.width, home.rect.height), (160.0, 28.0));
@@ -381,11 +385,14 @@ mod tests {
 
     #[test]
     fn the_path_is_pinned_31_px_above_the_bottom() {
-        assert_eq!(layout(H).foot, Rect::new(17.0, 403.0, 144.0, 12.0));
-        assert_eq!(layout(832).foot, Rect::new(17.0, 801.0, 144.0, 12.0));
+        assert_eq!(layout(H, 1.0, 0).foot, Rect::new(17.0, 403.0, 144.0, 12.0));
+        assert_eq!(
+            layout(832, 1.0, 0).foot,
+            Rect::new(17.0, 801.0, 144.0, 12.0)
+        );
         // The footer never moves the rows above it; it is margin-top:auto.
-        let short = layout(434);
-        let tall = layout(832);
+        let short = layout(434, 1.0, 0);
+        let tall = layout(832, 1.0, 0);
         assert_eq!(short.items, tall.items);
         assert_eq!(short.titles, tall.titles);
     }
@@ -394,7 +401,7 @@ mod tests {
     fn the_measured_table_does_not_depend_on_the_window_width() {
         // The module has no width input, which is the point: a narrow window
         // cannot move the sidebar rows, and the 178 px column stays fixed.
-        let layout = layout(620);
+        let layout = layout(620, 1.0, 0);
         assert_eq!(layout.items[0].rect.x, 9.0);
         assert_eq!(layout.sidebar.width, 178.0);
     }

@@ -36,9 +36,6 @@ fn col(rgba: [u8; 4]) -> TextColor {
 fn alpha(rgba: [u8; 4], opacity: u8) -> TextColor {
     TextColor::rgba(rgba[0], rgba[1], rgba[2], opacity)
 }
-fn style(size: f32, height: f32, weight: TextWeight) -> TextStyle {
-    TextStyle::new(size, height, "Inter").weight(weight)
-}
 fn palette_line(theme: Theme, strong: bool) -> TextColor {
     let opacity = match (theme.dark, strong) {
         (true, false) => 22,
@@ -144,6 +141,8 @@ pub(super) struct State {
     extent: f32,
     top: f32,
     controls: Vec<(Rect, Control)>,
+    focus_controls: Vec<(Rect, Control)>,
+    fixed_controls: usize,
     focus: Option<Control>,
     hover_fixture: Option<Control>,
     pointer: Option<(f64, f64)>,
@@ -289,6 +288,20 @@ pub(super) fn contain_image(canvas: &mut Canvas, image: &image::RgbaImage, r: Re
 }
 
 impl App {
+    // store-v2.html :root[data-text-size] uses shared scale for type and rows,
+    // while the sidebar and page margins stay in logical pixels.
+    fn px(&self, value: f32) -> f32 {
+        value * self.text_size.factor()
+    }
+
+    fn store_style(&self, size: f32, height: f32, weight: TextWeight) -> TextStyle {
+        TextStyle::new(self.px(size), self.px(height), "Inter").weight(weight)
+    }
+
+    pub(super) fn reset_text_scroll(&mut self) {
+        self.ui.scroll = 0.0;
+    }
+
     pub(super) fn show_running_queue(&mut self) {
         if self.queue_counts() != (0, 0) {
             self.ui.page = Page::Queue;
@@ -477,6 +490,9 @@ impl App {
     }
 
     fn add_control(&mut self, r: Rect, action: Control) {
+        if self.text_size != TextSize::Normal && r.width <= 0.0 {
+            return;
+        }
         self.ui.controls.push((r, action));
     }
 
@@ -501,7 +517,7 @@ impl App {
 
     fn button_width(&mut self, label: &str) -> f32 {
         self.text
-            .measure_styled(label, style(12.0, 18.0, WEIGHT_TITLE))
+            .measure_styled(label, self.store_style(12.0, 18.0, WEIGHT_TITLE))
             .ceil()
             + 26.0
     }
@@ -554,7 +570,7 @@ impl App {
             canvas,
             label,
             label_rect,
-            style(12.0, 18.0, WEIGHT_TITLE),
+            self.store_style(12.0, 18.0, WEIGHT_TITLE),
             ink,
         );
         if let Some(action) = action {
@@ -630,11 +646,12 @@ impl App {
         let end = self.width as f32 - gutter;
         let search_width = (end - x) * 0.55;
         let search_width = search_width.min(286.0);
+        let search_height = self.px(38.0);
         let search = rect(
             end - search_width,
-            (header - 38.0) / 2.0,
+            (header - search_height) / 2.0,
             search_width,
-            38.0,
+            search_height,
         );
         self.ui.search = search;
         let query = self.search.text().trim();
@@ -695,7 +712,7 @@ impl App {
                 canvas,
                 &label,
                 rect(r.x + 8.0, r.y + 7.0, r.width - 16.0, 18.0),
-                style(12.0, 18.0, WEIGHT_MEDIUM),
+                self.store_style(12.0, 18.0, WEIGHT_MEDIUM),
                 col(self.theme.text_2),
             );
             self.ring(canvas, r, &Control::Back);
@@ -706,14 +723,14 @@ impl App {
                 canvas,
                 title,
                 rect(x, 12.0, width, 36.0),
-                style(28.0, 36.0, WEIGHT_TITLE).tracking(-0.025),
+                self.store_style(28.0, 36.0, WEIGHT_TITLE).tracking(-0.025),
                 col(self.theme.text),
             );
             self.store_line(
                 canvas,
                 &subtitle,
-                rect(x, 49.0, width, 18.0),
-                style(12.0, 18.0, WEIGHT_BODY),
+                rect(x, 12.0 + self.px(37.0), width, self.px(18.0)),
+                self.store_style(12.0, 18.0, WEIGHT_BODY),
                 col(self.theme.text_2),
             );
         }
@@ -731,37 +748,46 @@ impl App {
         self.glyph(
             canvas,
             "search",
-            rect(search.x + 10.0, search.y + 11.0, 16.0, 16.0),
+            rect(search.x + 10.0, search.center_y() - 8.0, 16.0, 16.0),
         );
-        let hint = rect(search.right() - 49.0, search.y + 9.0, 40.0, 20.0);
-        box_at(
-            canvas,
-            hint,
-            4.0,
-            panel_fill(self.theme, false),
-            Some(palette_line(self.theme, true)),
-        );
-        self.store_centered(
-            canvas,
-            "Ctrl K",
-            hint,
-            style(10.0, 16.0, WEIGHT_BODY),
-            col(self.theme.text_2),
-        );
+        if self.text_size == TextSize::Normal {
+            let hint = rect(search.right() - 49.0, search.y + 9.0, 40.0, 20.0);
+            box_at(
+                canvas,
+                hint,
+                4.0,
+                panel_fill(self.theme, false),
+                Some(palette_line(self.theme, true)),
+            );
+            self.store_centered(
+                canvas,
+                "Ctrl K",
+                hint,
+                self.store_style(10.0, 16.0, WEIGHT_BODY),
+                col(self.theme.text_2),
+            );
+        }
+        let reserve = if self.text_size == TextSize::Normal {
+            91.0
+        } else {
+            47.0
+        };
         let input = InputRect::new(
             (search.x + 35.0) as i32,
             search.y as i32,
-            (search.width - 91.0) as i32,
-            38,
+            (search.width - reserve).max(1.0) as i32,
+            search.height.round() as i32,
         );
+        let font_size = self.px(12.0);
+        let line_height = self.px(18.0);
         let caret = draw_text_input(
             canvas,
             &mut self.text,
             &mut self.search,
             input,
             &InputStyle {
-                font_size: 12.0,
-                line_height: 18.0,
+                font_size,
+                line_height,
                 family: "Inter",
                 text: col(self.theme.text),
                 placeholder: col(self.theme.text_2),
@@ -811,9 +837,9 @@ impl App {
         for (index, page) in pages.into_iter().enumerate() {
             let r = rect(
                 12.0,
-                PAGE_TOP + index as f32 * NAV_PITCH,
+                PAGE_TOP + index as f32 * self.px(NAV_PITCH),
                 side - 24.0,
-                NAV_HEIGHT,
+                self.px(NAV_HEIGHT),
             );
             let active = page == self.ui.page;
             if active {
@@ -844,7 +870,7 @@ impl App {
                     canvas,
                     &count.to_string(),
                     badge,
-                    style(11.0, 14.0, WEIGHT_TITLE),
+                    self.store_style(11.0, 14.0, WEIGHT_TITLE),
                     readable_accent(self.theme),
                 );
                 badge.x - 6.0
@@ -855,7 +881,7 @@ impl App {
                 canvas,
                 text::t(page.label()),
                 rect(r.x + 37.0, r.y + 12.0, right - r.x - 37.0, 18.0),
-                style(
+                self.store_style(
                     13.0,
                     18.0,
                     if active { WEIGHT_TITLE } else { WEIGHT_MEDIUM },
@@ -878,12 +904,12 @@ impl App {
         area: Rect,
         choices: &[(&str, Control, bool)],
         right: bool,
-    ) {
+    ) -> f32 {
         let widths: Vec<_> = choices
             .iter()
             .map(|(label, _, _)| {
                 self.text
-                    .measure_styled(label, style(12.0, 18.0, WEIGHT_LABEL))
+                    .measure_styled(label, self.store_style(12.0, 18.0, WEIGHT_LABEL))
                     .ceil()
                     + 20.0
             })
@@ -894,8 +920,14 @@ impl App {
             area.x
         };
         x = x.max(area.x);
+        let mut y = area.y;
+        let height = self.px(28.0);
         for ((label, action, selected), width) in choices.iter().zip(widths) {
-            let r = rect(x, area.y, width.min(area.right() - x), 28.0);
+            if self.text_size != TextSize::Normal && x > area.x && x + width > area.right() {
+                x = area.x;
+                y += height + 5.0;
+            }
+            let r = rect(x, y, width.min(area.right() - x), height);
             if r.width < 12.0 {
                 break;
             }
@@ -912,7 +944,7 @@ impl App {
                 canvas,
                 label,
                 r,
-                style(12.0, 18.0, WEIGHT_LABEL),
+                self.store_style(12.0, 18.0, WEIGHT_LABEL),
                 col(if *selected {
                     self.theme.text
                 } else {
@@ -923,6 +955,7 @@ impl App {
             self.add_control(r, action.clone());
             x += width + 5.0;
         }
+        y + height
     }
 
     fn hero(&mut self, canvas: &mut Canvas, r: Rect, entry: &Entry) {
@@ -970,38 +1003,43 @@ impl App {
         );
         let left = r.x + 26.0;
         let max = r.width * 0.49 - 26.0;
-        let y = r.center_y() - 70.0;
+        let y = r.center_y() - self.px(70.0);
         let pale = TextColor::rgb(227, 244, 237);
         self.store_line(
             canvas,
             text::t(Key::FeaturedApp),
             rect(left, y, max, 16.0),
-            style(11.0, 16.0, WEIGHT_TITLE),
+            self.store_style(11.0, 16.0, WEIGHT_TITLE),
             TextColor::rgb(163, 221, 201),
         );
         self.store_line(
             canvas,
             entry.name(),
-            rect(left, y + 24.0, max, 38.0),
-            style(34.0, 38.0, WEIGHT_TITLE).tracking(-0.035),
+            rect(left, y + self.px(24.0), max, 38.0),
+            self.store_style(34.0, 38.0, WEIGHT_TITLE).tracking(-0.035),
             pale,
         );
         self.store_line(
             canvas,
             entry.summary(),
-            rect(left, y + 68.0, max, 18.0),
-            style(12.0, 18.0, WEIGHT_BODY),
+            rect(left, y + self.px(68.0), max, 18.0),
+            self.store_style(12.0, 18.0, WEIGHT_BODY),
             TextColor::rgb(199, 225, 216),
         );
         let label = text::t(Key::ViewDetails);
-        let button = rect(left, y + 102.0, self.button_width(label), BUTTON_HEIGHT);
+        let button = rect(
+            left,
+            y + self.px(102.0),
+            self.button_width(label),
+            self.px(BUTTON_HEIGHT),
+        );
         let action = Control::Detail(entry.selection());
         box_at(canvas, button, 8.0, pale, None);
         self.store_centered(
             canvas,
             label,
             button,
-            style(12.0, 18.0, WEIGHT_TITLE),
+            self.store_style(12.0, 18.0, WEIGHT_TITLE),
             TextColor::rgb(9, 37, 27),
         );
         self.ring(canvas, button, &action);
@@ -1058,15 +1096,15 @@ impl App {
         self.store_line(
             canvas,
             entry.name(),
-            rect(x, r.center_y() - 17.0, limit - x, 19.0),
-            style(13.0, 19.0, WEIGHT_TITLE),
+            rect(x, r.center_y() - self.px(17.0), limit - x, 19.0),
+            self.store_style(13.0, 19.0, WEIGHT_TITLE),
             col(self.theme.text),
         );
         self.store_line(
             canvas,
             subtitle,
-            rect(x, r.center_y() + 2.0, limit - x, 16.0),
-            style(if update { 12.0 } else { 11.0 }, 16.0, WEIGHT_BODY),
+            rect(x, r.center_y() + self.px(2.0), limit - x, 16.0),
+            self.store_style(if update { 12.0 } else { 11.0 }, 16.0, WEIGHT_BODY),
             col(self.theme.text_2),
         );
     }
@@ -1097,21 +1135,26 @@ impl App {
             canvas,
             text::t(title),
             rect(r.x + 20.0, center - 8.0, r.width - 40.0, 24.0),
-            style(16.0, 24.0, WEIGHT_TITLE),
+            self.store_style(16.0, 24.0, WEIGHT_TITLE),
             col(self.theme.text),
         );
         self.store_centered(
             canvas,
             text::t(note),
             rect(r.x + 20.0, center + 22.0, r.width - 40.0, 18.0),
-            style(12.0, 18.0, WEIGHT_BODY),
+            self.store_style(12.0, 18.0, WEIGHT_BODY),
             col(self.theme.text_2),
         );
         if let Some((label, action)) = button {
             let w = self.button_width(text::t(label));
             self.store_button(
                 canvas,
-                rect(r.center_x() - w / 2.0, center + 48.0, w, BUTTON_HEIGHT),
+                rect(
+                    r.center_x() - w / 2.0,
+                    center + 48.0,
+                    w,
+                    self.px(BUTTON_HEIGHT),
+                ),
                 text::t(label),
                 Some(action),
                 true,
@@ -1174,9 +1217,9 @@ impl App {
                 y,
                 body.width,
                 if self.width <= 900 {
-                    190.0
+                    self.px(190.0)
                 } else {
-                    HERO_HEIGHT
+                    self.px(HERO_HEIGHT)
                 },
             );
             self.hero(canvas, hero, featured);
@@ -1198,7 +1241,7 @@ impl App {
             .iter()
             .map(|(label, _, _)| self.button_width(label) - 1.0)
             .sum();
-        let stacked = browsing && filter_w + 160.0 > body.width;
+        let stacked = browsing && filter_w + self.px(160.0) > body.width;
         self.store_line(
             canvas,
             text::t(Key::BrowseApps),
@@ -1212,21 +1255,22 @@ impl App {
                 },
                 24.0,
             ),
-            style(16.0, 24.0, WEIGHT_TITLE),
+            self.store_style(16.0, 24.0, WEIGHT_TITLE),
             col(self.theme.text),
         );
         if browsing {
             if stacked {
-                y += 29.0;
+                y += self.px(29.0);
             }
-            self.filters(
+            let bottom = self.filters(
                 canvas,
                 rect(body.x, y, body.width, 28.0),
                 &choices,
                 !stacked,
             );
+            y = bottom - self.px(28.0);
         }
-        y += 38.0;
+        y += self.px(38.0);
         if ranked.is_empty() {
             let title = if self.loaded.is_none() {
                 Key::CatalogueCouldNotLoad
@@ -1244,16 +1288,25 @@ impl App {
             dump.push("state=empty".into());
             return y + 235.0;
         }
-        let width = (body.width - LIST_GAP) / 2.0;
+        let columns = if self.text_size != TextSize::Normal && self.width <= 900 {
+            1
+        } else {
+            2
+        };
+        let width = (body.width - (columns - 1) as f32 * LIST_GAP) / columns as f32;
+        let card_h = self.px(CARD_HEIGHT);
         let mut visible = 0;
         for (i, entry) in ranked.iter().enumerate() {
             let r = rect(
-                body.x + (i % 2) as f32 * (width + LIST_GAP),
-                y + (i / 2) as f32 * (CARD_HEIGHT + LIST_GAP),
+                body.x + (i % columns) as f32 * (width + LIST_GAP),
+                y + (i / columns) as f32 * (card_h + LIST_GAP),
                 width,
-                CARD_HEIGHT,
+                card_h,
             );
             if r.bottom() <= self.ui.top || r.y >= self.height as f32 {
+                if self.text_size != TextSize::Normal {
+                    self.add_control(r, Control::Detail(entry.selection()));
+                }
                 continue;
             }
             visible += 1;
@@ -1283,8 +1336,9 @@ impl App {
             Some(Source::Builtin) => "builtin",
             None => "none",
         };
-        dump.push(format!("state=grid grid_y={} card_h={} columns=2 rows={} visible={visible} apps={} source={source}",y+self.ui.scroll,CARD_HEIGHT,ranked.len().div_ceil(2),ranked.len()));
-        y + list_height(ranked.len().div_ceil(2), CARD_HEIGHT)
+        let rows = ranked.len().div_ceil(columns);
+        dump.push(format!("state=grid grid_y={} card_h={card_h} columns={columns} rows={rows} visible={visible} apps={} source={source}", y+self.ui.scroll, ranked.len()));
+        y + list_height(rows, card_h)
     }
 
     fn progress(&mut self, canvas: &mut Canvas, r: Rect, progress: Option<u8>) {
@@ -1305,7 +1359,7 @@ impl App {
                 canvas,
                 &format!("{percent}%"),
                 rect(bar.right() + 8.0, r.center_y() - 8.0, r.width - 92.0, 16.0),
-                style(11.0, 16.0, WEIGHT_BODY),
+                self.store_style(11.0, 16.0, WEIGHT_BODY),
                 col(self.theme.text_2),
             );
         }
@@ -1330,7 +1384,7 @@ impl App {
             canvas,
             message,
             rect(r.x + 38.0, r.center_y() - 9.0, r.width - 50.0, 18.0),
-            style(12.0, 18.0, WEIGHT_BODY),
+            self.store_style(12.0, 18.0, WEIGHT_BODY),
             col(if error {
                 self.theme.danger
             } else {
@@ -1357,7 +1411,7 @@ impl App {
                 let w = self.button_width(label);
                 self.store_button(
                     canvas,
-                    rect(right - w, y, w, BUTTON_HEIGHT),
+                    rect(right - w, y, w, self.px(BUTTON_HEIGHT)),
                     label,
                     (!active && !checking).then_some(Control::UpdateAll),
                     true,
@@ -1372,12 +1426,12 @@ impl App {
             let w = self.button_width(label) + if !active && !checking { 23.0 } else { 0.0 };
             self.store_button(
                 canvas,
-                rect(right - w, y, w, BUTTON_HEIGHT),
+                rect(right - w, y, w, self.px(BUTTON_HEIGHT)),
                 label,
                 (!active && !checking).then_some(Control::Check),
                 false,
             );
-            y += BUTTON_HEIGHT + 12.0;
+            y += self.px(BUTTON_HEIGHT) + 12.0;
             let message = self
                 .library
                 .check_error
@@ -1418,7 +1472,7 @@ impl App {
             "state={} list_y={} row_h={} rows={} pending={} active={} failed={}",
             if updates { "updates" } else { "installed" },
             y + self.ui.scroll,
-            ROW_HEIGHT,
+            self.px(ROW_HEIGHT),
             entries.len(),
             self.library.updates.len(),
             self.library.active.len(),
@@ -1466,11 +1520,12 @@ impl App {
         for (i, entry) in entries.drain(..).enumerate() {
             let r = rect(
                 body.x,
-                y + i as f32 * (ROW_HEIGHT + LIST_GAP),
+                y + i as f32 * (self.px(ROW_HEIGHT) + LIST_GAP),
                 body.width,
-                ROW_HEIGHT,
+                self.px(ROW_HEIGHT),
             );
-            if r.bottom() <= self.ui.top || r.y >= self.height as f32 {
+            let outside = r.bottom() <= self.ui.top || r.y >= self.height as f32;
+            if outside && self.text_size == TextSize::Normal {
                 continue;
             }
             let installed = entry.installed.as_ref().expect("inventory row");
@@ -1490,15 +1545,38 @@ impl App {
             let btn_width = self.button_width(text::t(button_key));
             let btn = rect(
                 r.right() - 12.0 - btn_width,
-                r.center_y() - 17.0,
+                r.center_y() - self.px(BUTTON_HEIGHT) / 2.0,
                 btn_width,
-                BUTTON_HEIGHT,
+                self.px(BUTTON_HEIGHT),
             );
             let action = if !updates {
                 Some(Control::Open(installed.clone()))
             } else {
                 (!checking && !active).then_some(Control::Update(target.clone()))
             };
+            if outside {
+                if let Some(action) = action {
+                    self.add_control(btn, action);
+                }
+                let mut right = btn.x;
+                if !updates && store::can_remove(installed) {
+                    let width = self.button_width(text::t(Key::Remove));
+                    right -= width + 12.0;
+                    if !self.jobs.iter().any(|job| job.id == entry.app.id)
+                        && !self.queued.iter().any(|job| job.app.id == entry.app.id)
+                    {
+                        self.add_control(
+                            rect(right, btn.y, width, btn.height),
+                            Control::Remove(entry.selection()),
+                        );
+                    }
+                }
+                self.add_control(
+                    rect(r.x, r.y, right - r.x, r.height),
+                    Control::Detail(entry.selection()),
+                );
+                continue;
+            }
             box_at(
                 canvas,
                 r,
@@ -1514,7 +1592,7 @@ impl App {
                 action_left -= width + 12.0;
                 self.store_button(
                     canvas,
-                    rect(action_left, btn.y, width, BUTTON_HEIGHT),
+                    rect(action_left, btn.y, width, self.px(BUTTON_HEIGHT)),
                     label,
                     (!self.jobs.iter().any(|job| job.id == entry.app.id)
                         && !self.queued.iter().any(|job| job.app.id == entry.app.id))
@@ -1543,7 +1621,7 @@ impl App {
                         canvas,
                         label,
                         rect(limit - w, r.center_y() - 9.0, w, 18.0),
-                        style(11.0, 18.0, WEIGHT_TITLE),
+                        self.store_style(11.0, 18.0, WEIGHT_TITLE),
                         readable_accent(self.theme),
                     );
                     limit -= w + 10.0;
@@ -1551,14 +1629,17 @@ impl App {
                 if !installed.version.is_empty() {
                     let w = self
                         .text
-                        .measure_styled(&installed.version, style(11.0, 16.0, WEIGHT_BODY))
+                        .measure_styled(
+                            &installed.version,
+                            self.store_style(11.0, 16.0, WEIGHT_BODY),
+                        )
                         .ceil()
                         + 4.0;
                     self.store_line(
                         canvas,
                         &installed.version,
                         rect(limit - w, r.center_y() - 8.0, w, 16.0),
-                        style(11.0, 16.0, WEIGHT_BODY),
+                        self.store_style(11.0, 16.0, WEIGHT_BODY),
                         col(self.theme.text_2),
                     );
                     limit -= w + 10.0;
@@ -1588,7 +1669,7 @@ impl App {
             self.ring(canvas, hit, &detail);
             self.add_control(hit, detail);
         }
-        y + list_height(count, ROW_HEIGHT)
+        y + list_height(count, self.px(ROW_HEIGHT))
     }
 
     fn queue_counts(&self) -> (usize, usize) {
@@ -1620,9 +1701,10 @@ impl App {
             .filter(|(app, ..)| query.is_empty() || app.search_haystack().contains(&query))
             .collect();
         dump.push(format!(
-            "state=queue active={active} waiting={waiting} rows={} list_y={} row_h={ROW_HEIGHT}",
+            "state=queue active={active} waiting={waiting} rows={} list_y={} row_h={}",
             rows.len(),
             body.y + self.ui.scroll,
+            self.px(ROW_HEIGHT),
         ));
         if rows.is_empty() {
             let (title, note, icon, button) = if active + waiting == 0 {
@@ -1657,11 +1739,12 @@ impl App {
         for (index, (app, status, progress, cancelling)) in rows.into_iter().enumerate() {
             let r = rect(
                 body.x,
-                body.y + index as f32 * (ROW_HEIGHT + LIST_GAP),
+                body.y + index as f32 * (self.px(ROW_HEIGHT) + LIST_GAP),
                 body.width,
-                ROW_HEIGHT,
+                self.px(ROW_HEIGHT),
             );
-            if r.bottom() <= self.ui.top || r.y >= self.height as f32 {
+            let outside = r.bottom() <= self.ui.top || r.y >= self.height as f32;
+            if outside && self.text_size == TextSize::Normal {
                 continue;
             }
             box_at(
@@ -1679,10 +1762,26 @@ impl App {
             let width = self.button_width(label);
             let btn = rect(
                 r.right() - 12.0 - width,
-                r.center_y() - 17.0,
+                r.center_y() - self.px(BUTTON_HEIGHT) / 2.0,
                 width,
-                BUTTON_HEIGHT,
+                self.px(BUTTON_HEIGHT),
             );
+            if outside {
+                if !cancelling {
+                    self.add_control(btn, Control::Cancel(app.id.clone()));
+                }
+                self.add_control(
+                    rect(r.x, r.y, btn.x - r.x, r.height),
+                    Control::Detail(
+                        Entry {
+                            app,
+                            installed: None,
+                        }
+                        .selection(),
+                    ),
+                );
+                continue;
+            }
             self.store_button(
                 canvas,
                 btn,
@@ -1706,7 +1805,7 @@ impl App {
             self.ring(canvas, row, &detail);
             self.add_control(row, detail);
         }
-        body.y + list_height(count, ROW_HEIGHT)
+        body.y + list_height(count, self.px(ROW_HEIGHT))
     }
 
     fn detail_view(
@@ -1803,19 +1902,32 @@ impl App {
                 true,
             ));
         }
+        let stacked = self.text_size != TextSize::Normal && self.width <= 900;
         let mut right = body.right();
-        for (label, action, primary) in buttons.into_iter().rev() {
+        let button_y = body.y
+            + if stacked {
+                self.px(84.0)
+            } else {
+                self.px(21.0)
+            };
+        let mut left = x;
+        if !stacked {
+            buttons.reverse();
+        }
+        for (label, action, primary) in buttons {
             let w = self
                 .button_width(text::t(label))
                 .max(if primary { 82.0 } else { 0.0 });
+            let button_x = if stacked { left } else { right - w };
             self.store_button(
                 canvas,
-                rect(right - w, body.y + 21.0, w, BUTTON_HEIGHT),
+                rect(button_x, button_y, w, self.px(BUTTON_HEIGHT)),
                 text::t(label),
                 action,
                 primary,
             );
             right -= w + 8.0;
+            left += w + 8.0;
         }
         let remote = entry
             .installed
@@ -1833,29 +1945,33 @@ impl App {
         if let Some(installed) = &entry.installed {
             meta.push(scope_name(installed.scope));
         }
-        let width = (right - x - 8.0).max(0.0);
+        let width = ((if stacked { body.right() } else { right }) - x - 8.0).max(0.0);
         self.store_line(
             canvas,
             entry.name(),
             rect(x, body.y, width, 36.0),
-            style(28.0, 36.0, WEIGHT_TITLE).tracking(-0.025),
+            self.store_style(28.0, 36.0, WEIGHT_TITLE).tracking(-0.025),
             col(self.theme.text),
         );
         self.store_line(
             canvas,
             &meta.join(" · "),
-            rect(x, body.y + 36.0, width, 18.0),
-            style(12.0, 18.0, WEIGHT_BODY),
+            rect(x, body.y + self.px(36.0), width, 18.0),
+            self.store_style(12.0, 18.0, WEIGHT_BODY),
             col(self.theme.text_2),
         );
         self.store_line(
             canvas,
             entry.summary(),
-            rect(x, body.y + 59.0, width, 18.0),
-            style(12.0, 18.0, WEIGHT_BODY),
+            rect(x, body.y + self.px(59.0), width, 18.0),
+            self.store_style(12.0, 18.0, WEIGHT_BODY),
             col(self.theme.text_2),
         );
-        let mut y = body.y + DETAIL_ICON + 20.0;
+        let mut y = if stacked {
+            button_y + self.px(BUTTON_HEIGHT) + 20.0
+        } else {
+            body.y + self.px(DETAIL_ICON) + 20.0
+        };
         fill(
             canvas,
             rect(body.x, y, body.width, 1.0),
@@ -1900,20 +2016,20 @@ impl App {
                 canvas,
                 text::t(Key::Screenshots),
                 rect(body.x, y, gallery_width - 80.0, 24.0),
-                style(16.0, 24.0, WEIGHT_TITLE),
+                self.store_style(16.0, 24.0, WEIGHT_TITLE),
                 col(self.theme.text),
             );
             let count = text::one(Key::ScreenshotCount, shots);
             let w = self
                 .text
-                .measure_styled(&count, style(11.0, 16.0, WEIGHT_BODY))
+                .measure_styled(&count, self.store_style(11.0, 16.0, WEIGHT_BODY))
                 .ceil()
                 + 3.0;
             self.store_line(
                 canvas,
                 &count,
                 rect(body.x + gallery_width - w, y + 4.0, w, 16.0),
-                style(11.0, 16.0, WEIGHT_BODY),
+                self.store_style(11.0, 16.0, WEIGHT_BODY),
                 col(self.theme.text_2),
             );
             y += 34.0;
@@ -1951,12 +2067,13 @@ impl App {
             canvas,
             text::t(Key::AboutApp),
             rect(body.x, y, width, 24.0),
-            style(16.0, 24.0, WEIGHT_TITLE),
+            self.store_style(16.0, 24.0, WEIGHT_TITLE),
             col(self.theme.text),
         );
         y += 30.0;
         if !about.is_empty() {
-            let lines = self.wrap_centered(about, style(13.0, 21.45, WEIGHT_BODY), width, 12);
+            let lines =
+                self.wrap_centered(about, self.store_style(13.0, 21.45, WEIGHT_BODY), width, 12);
             let bitmap = self.text.rasterize_wrapped(
                 about,
                 13.0,
@@ -2018,7 +2135,7 @@ impl App {
             let label = text::t(key);
             let cell = (self
                 .text
-                .measure_styled(label, style(11.0, 16.0, WEIGHT_BODY))
+                .measure_styled(label, self.store_style(11.0, 16.0, WEIGHT_BODY))
                 .ceil()
                 + 4.0)
                 .clamp(100.0, 180.0);
@@ -2030,14 +2147,14 @@ impl App {
                 canvas,
                 label,
                 rect(fx, y, cell, 16.0),
-                style(11.0, 16.0, WEIGHT_BODY),
+                self.store_style(11.0, 16.0, WEIGHT_BODY),
                 col(self.theme.text_2),
             );
             self.store_line(
                 canvas,
                 &value,
                 rect(fx, y + 18.0, cell, 18.0),
-                style(12.0, 18.0, WEIGHT_MEDIUM),
+                self.store_style(12.0, 18.0, WEIGHT_MEDIUM),
                 col(self.theme.text),
             );
             fx += cell + 24.0;
@@ -2107,7 +2224,7 @@ impl App {
             canvas,
             &title,
             rect(r.x + 14.0, r.y + 20.0, r.width - 100.0, 23.0),
-            style(15.0, 23.0, WEIGHT_TITLE),
+            self.store_style(15.0, 23.0, WEIGHT_TITLE),
             col(self.theme.text),
         );
         self.store_button(
@@ -2145,7 +2262,7 @@ impl App {
             canvas,
             &format!("{} / {}", index + 1, details.shots.len()),
             rect(r.x, r.bottom() - 47.0, r.width, 34.0),
-            style(12.0, 18.0, WEIGHT_BODY),
+            self.store_style(12.0, 18.0, WEIGHT_BODY),
             col(self.theme.text_2),
         );
     }
@@ -2181,9 +2298,9 @@ impl App {
             .as_ref()
             .and_then(|selection| self.entry(selection));
         let top = if detail.is_some() {
-            DETAIL_HEADER
+            self.px(DETAIL_HEADER)
         } else {
-            HEADER
+            self.px(HEADER)
         };
         self.ui.top = top;
         let body = rect(
@@ -2195,8 +2312,11 @@ impl App {
         self.ui.controls.clear();
         let mut dump = vec![format!(
             "window={}x{} page={:?} sidebar={side} toolbar={top}",
-            self.width, self.height, self.ui.page
+            self.width, self.height, self.ui.page,
         )];
+        if self.text_size != TextSize::Normal {
+            dump.push(format!("text_size={}", u16::from(self.text_size)));
+        }
         let end = if let Some(entry) = &detail {
             self.detail_view(&mut canvas, body, entry, &mut dump)
         } else {
@@ -2215,6 +2335,15 @@ impl App {
         if self.ui.scroll > 0.0 {
             dump.push(format!("scroll={}", self.ui.scroll));
         }
+        if self.text_size != TextSize::Normal && self.keyboard_focused {
+            let visible = self.ui.focus.as_ref().is_some_and(|focus| {
+                self.ui.controls.iter().any(|(bounds, action)| {
+                    action == focus && bounds.bottom() > top && bounds.y < h
+                })
+            });
+            dump.push(format!("focus-visible={visible}"));
+        }
+        let content_focus = (self.text_size != TextSize::Normal).then(|| self.ui.controls.clone());
         self.ui.controls.retain_mut(|(r, _)| {
             let bottom = r.bottom().min(h);
             r.y = r.y.max(top);
@@ -2224,6 +2353,11 @@ impl App {
         let content_controls = std::mem::take(&mut self.ui.controls);
         self.sidebar(&mut canvas, side);
         self.frame_head(&mut canvas, side, gutter, top, detail.is_some());
+        if let Some(content_focus) = content_focus {
+            self.ui.focus_controls.clone_from(&self.ui.controls);
+            self.ui.fixed_controls = self.ui.controls.len();
+            self.ui.focus_controls.extend(content_focus);
+        }
         self.ui.controls.extend(content_controls);
         if let Some(index) = self.ui.shot
             && let Some(entry) = &detail
@@ -2267,14 +2401,14 @@ impl App {
                 &mut canvas,
                 &text::one(Key::RemoveTitle, entry.name()),
                 rect(panel.x + 20.0, panel.y + 20.0, 360.0, 24.0),
-                style(18.0, 24.0, WEIGHT_TITLE),
+                self.store_style(18.0, 24.0, WEIGHT_TITLE),
                 col(self.theme.text),
             );
             self.store_line(
                 &mut canvas,
                 text::t(Key::RemoveKeepsData),
                 rect(panel.x + 20.0, panel.y + 52.0, 360.0, 18.0),
-                style(12.0, 18.0, WEIGHT_BODY),
+                self.store_style(12.0, 18.0, WEIGHT_BODY),
                 col(self.theme.text_2),
             );
             let mut right = panel.right() - 20.0;
@@ -2287,7 +2421,7 @@ impl App {
                 right -= width;
                 self.store_button(
                     &mut canvas,
-                    rect(right, panel.y + 90.0, width, BUTTON_HEIGHT),
+                    rect(right, panel.y + 90.0, width, self.px(BUTTON_HEIGHT)),
                     label,
                     Some(control),
                     false,
@@ -2457,10 +2591,15 @@ impl App {
                     if action == Control::Search {
                         let metrics = self.text.measure_input(
                             self.search.text(),
-                            12.0,
-                            18.0,
+                            self.px(12.0),
+                            self.px(18.0),
                             "Inter",
-                            self.ui.search.width - 91.0,
+                            self.ui.search.width
+                                - if self.text_size == TextSize::Normal {
+                                    91.0
+                                } else {
+                                    47.0
+                                },
                         );
                         let offset =
                             (point.0 as f32 - self.ui.search.x - 35.0) + self.search.scroll();
@@ -2498,7 +2637,9 @@ impl App {
         if self.ui.removal.is_some() {
             match event.keysym {
                 Keysym::Escape => self.fire_store(Control::CancelRemove),
-                Keysym::Tab => self.tab_store(),
+                Keysym::Tab | Keysym::ISO_Left_Tab => {
+                    self.tab_store(event.keysym == Keysym::ISO_Left_Tab)
+                }
                 Keysym::Return | Keysym::KP_Enter | Keysym::space => self.fire_focused(),
                 _ => {}
             }
@@ -2509,7 +2650,9 @@ impl App {
                 Keysym::Escape => self.fire_store(Control::CloseGallery),
                 Keysym::Left => self.fire_store(Control::MoveShot(-1)),
                 Keysym::Right => self.fire_store(Control::MoveShot(1)),
-                Keysym::Tab => self.tab_store(),
+                Keysym::Tab | Keysym::ISO_Left_Tab => {
+                    self.tab_store(event.keysym == Keysym::ISO_Left_Tab)
+                }
                 Keysym::Return | Keysym::KP_Enter | Keysym::space => self.fire_focused(),
                 _ => {}
             }
@@ -2528,7 +2671,9 @@ impl App {
                 self.refresh();
                 self.library.check(false);
             }
-            Keysym::Tab => self.tab_store(),
+            Keysym::Tab | Keysym::ISO_Left_Tab => {
+                self.tab_store(event.keysym == Keysym::ISO_Left_Tab)
+            }
             Keysym::Up | Keysym::Down | Keysym::Page_Up | Keysym::Page_Down => {
                 let offset = match event.keysym {
                     Keysym::Up => -48.0,
@@ -2585,24 +2730,40 @@ impl App {
         }
     }
 
-    fn tab_store(&mut self) {
-        let total = self.ui.controls.len();
+    fn tab_store(&mut self, reverse: bool) {
+        let reveal = self.text_size != TextSize::Normal
+            && self.ui.removal.is_none()
+            && self.ui.shot.is_none();
+        let controls = if reveal {
+            &self.ui.focus_controls
+        } else {
+            &self.ui.controls
+        };
+        let total = controls.len();
         if total == 0 {
             return;
         }
-        let index = self.ui.focus.as_ref().and_then(|focus| {
-            self.ui
-                .controls
-                .iter()
-                .position(|(_, action)| action == focus)
-        });
-        let next = match (index, self.modifiers.shift) {
+        let index = self
+            .ui
+            .focus
+            .as_ref()
+            .and_then(|focus| controls.iter().position(|(_, action)| action == focus));
+        let next = match (index, reverse || self.modifiers.shift) {
             (Some(i), true) => (i + total - 1) % total,
             (Some(i), false) => (i + 1) % total,
             (None, true) => total - 1,
             (None, false) => 0,
         };
-        let action = self.ui.controls[next].1.clone();
+        let (bounds, action) = controls[next].clone();
+        if reveal && next >= self.ui.fixed_controls {
+            let bottom = self.height as f32 - 4.0;
+            let top = self.ui.top + 4.0;
+            if bounds.y < top {
+                self.scroll_store(bounds.y - top);
+            } else if bounds.bottom() > bottom {
+                self.scroll_store(bounds.bottom() - bottom);
+            }
+        }
         self.set_search_focus(action == Control::Search);
         self.ui.focus = Some(action);
     }

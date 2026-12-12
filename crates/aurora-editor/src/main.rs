@@ -32,7 +32,12 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use aurora_common::{i18n, i18n_apps::editor, settings::Settings, theme::Theme};
+use aurora_common::{
+    i18n,
+    i18n_apps::editor,
+    settings::{Settings, TextSize},
+    theme::Theme,
+};
 use aurora_text::{
     Canvas, Document, Move as CaretMove, Position, RowSpan, TextColor, TextInput, TextRenderer,
     TextStyle, TextWeight, WEIGHT_BODY, WEIGHT_TITLE, WaylandClipboard, draw_text_input,
@@ -242,6 +247,8 @@ fn main() -> Result<()> {
         ime_commit: String::new(),
         needs_redraw: true,
         palette: Palette::from_settings(&settings),
+        text_size: settings.text_size,
+        rail_scroll: 0,
         settings_mtime,
         rail_root,
         rail_expanded: Vec::new(),
@@ -249,7 +256,7 @@ fn main() -> Result<()> {
         hovered_rail: None,
         tab_close: None,
     };
-    app.cell_width = app.text.monospace_advance(FONT_SIZE, FONT_FAMILY);
+    app.update_text_metrics();
 
     while !app.exit {
         // Poll the shared settings file, so a theme or language switch repaints
@@ -260,6 +267,12 @@ fn main() -> Result<()> {
             let (settings, mtime) = load_settings();
             app.settings_mtime = mtime;
             app.palette = Palette::from_settings(&settings);
+            if app.text_size != settings.text_size {
+                app.text_size = settings.text_size;
+                app.update_text_metrics();
+                app.ime_cursor = None;
+                app.ensure_caret_visible();
+            }
             app.refresh_title();
             app.needs_redraw = true;
         }
@@ -448,6 +461,8 @@ struct App {
     needs_redraw: bool,
     /// The appearance snapshot, re-read when the shared settings file changes.
     palette: Palette,
+    text_size: TextSize,
+    rail_scroll: usize,
     settings_mtime: Option<SystemTime>,
     /// The rail's root: the open document's directory, or the working
     /// directory when the buffer has never been saved.
@@ -484,12 +499,53 @@ impl App {
         }
     }
 
+    // prototype.html .ed-code, .ed-gutter, .ed-tabs, .ed-status and .ed-size-find.
+    fn update_text_metrics(&mut self) {
+        self.cell_width = self.text.monospace_advance(self.font_size(), FONT_FAMILY);
+    }
+
+    fn font_size(&self) -> f32 {
+        FONT_SIZE * self.text_size.factor()
+    }
+
+    fn line_height(&self) -> i32 {
+        (LINE_HEIGHT * self.text_size.factor()).floor() as i32
+    }
+
+    fn chrome_px(&self, base: i32) -> i32 {
+        (base as f32 * self.text_size.factor()).round() as i32
+    }
+
+    fn chrome_style(&self, font: f32, line: f32, family: &'static str) -> TextStyle {
+        let factor = self.text_size.factor();
+        TextStyle::new(font * factor, line * factor, family)
+    }
+
     fn visible_rows(&self) -> usize {
-        ((self.height as i32 - TOOLBAR - STATUS - PADDING * 2) / LINE_HEIGHT as i32).max(1) as usize
+        let find = self
+            .prompt
+            .as_ref()
+            .is_some_and(|prompt| prompt.kind == PromptKind::Find);
+        let find_height = if find && self.text_size != TextSize::Normal {
+            self.chrome_px(FIND_HEIGHT)
+        } else {
+            0
+        };
+        let available = self.height as i32
+            - self.chrome_px(TOOLBAR)
+            - self.chrome_px(STATUS)
+            - PADDING * 2
+            - find_height;
+        (available / self.line_height()).max(1) as usize
     }
 
     fn visible_columns(&self) -> usize {
-        let width = self.width as i32 - GUTTER - PADDING;
+        let rail = if self.text_size == TextSize::Normal {
+            0
+        } else {
+            RAIL
+        };
+        let width = self.width as i32 - rail - self.chrome_px(GUTTER) - PADDING;
         if self.cell_width <= 0.0 {
             return 1;
         }
@@ -505,7 +561,12 @@ impl App {
             .skip(self.scroll_column)
             .collect();
         self.text
-            .measure_row(&prefix, FONT_SIZE, LINE_HEIGHT, FONT_FAMILY)
+            .measure_row(
+                &prefix,
+                self.font_size(),
+                LINE_HEIGHT * self.text_size.factor(),
+                FONT_FAMILY,
+            )
             .round() as i32
     }
 
@@ -856,11 +917,14 @@ impl App {
     /// directory, with the open document highlighted.
     fn draw_rail(&mut self, canvas: &mut Canvas, height: i32) {
         let palette = self.palette;
+        let toolbar = self.chrome_px(TOOLBAR);
+        let head = self.chrome_px(RAIL_HEAD);
+        let row_height = self.chrome_px(RAIL_ROW);
         let rail = Rect {
             x: 0,
-            y: TOOLBAR,
+            y: toolbar,
             width: RAIL,
-            height: height - TOOLBAR,
+            height: height - toolbar,
         };
         canvas.fill_rect(rail.x, rail.y, rail.width, rail.height, palette.gutter);
         canvas.fill_rect(
@@ -874,9 +938,10 @@ impl App {
         // The heading is `.ed-rail-head`: text left, the design's `more` icon
         // right. The root name used to sit in that right slot at 8 px, below
         // the localization minimum, so it is gone rather than shrunk further.
-        canvas.fill_rect(rail.x, rail.y, rail.width, RAIL_HEAD, palette.gutter);
-        canvas.fill_rect(rail.x, rail.y + RAIL_HEAD, rail.width, 1, palette.card);
-        let heading_style = TextStyle::new(8.5, 12.0, "Inter")
+        canvas.fill_rect(rail.x, rail.y, rail.width, head, palette.gutter);
+        canvas.fill_rect(rail.x, rail.y + head, rail.width, 1, palette.card);
+        let heading_style = self
+            .chrome_style(8.5, 12.0, "Inter")
             .weight(WEIGHT_TITLE)
             .tracking(0.12);
         self.text.draw_styled(
@@ -904,15 +969,21 @@ impl App {
 
         let rows = rail_rows(&self.rail_root, &self.rail_expanded);
         self.rail_hits.clear();
-        let capacity = ((rail.height - RAIL_HEAD - 4) / RAIL_ROW).max(0) as usize;
+        let capacity = ((rail.height - head - 4) / row_height).max(0) as usize;
         let current = self.document.path().map(Path::to_path_buf);
-        for (index, row) in rows.iter().take(capacity).enumerate() {
-            let y = rail.y + RAIL_HEAD + 4 + index as i32 * RAIL_ROW;
+        self.rail_scroll = self.rail_scroll.min(rows.len().saturating_sub(capacity));
+        for (index, row) in rows
+            .iter()
+            .skip(self.rail_scroll)
+            .take(capacity)
+            .enumerate()
+        {
+            let y = rail.y + head + 4 + index as i32 * row_height;
             let rect = Rect {
                 x: rail.x + 6,
                 y,
                 width: rail.width - 12,
-                height: RAIL_ROW,
+                height: row_height,
             };
             let is_current = !row.is_dir && current.as_deref() == Some(row.path.as_path());
             let is_hovered = self.hovered_rail.as_deref() == Some(row.path.as_path());
@@ -967,7 +1038,7 @@ impl App {
                     palette.gutter_text,
                 );
             }
-            let row_style = TextStyle::new(10.0, 14.0, "Inter").weight(WEIGHT_BODY);
+            let row_style = self.chrome_style(10.0, 14.0, "Inter").weight(WEIGHT_BODY);
             let row_width = (rect.width - inset - 22) as f32;
             // `.ed-item` is nowrap: a long translated folder name ellipsizes
             // instead of wrapping into the next row's 27 px band.
@@ -996,7 +1067,7 @@ impl App {
                 canvas,
                 editor::t(editor::Key::EmptyFolder),
                 rail.x + 15,
-                rail.y + RAIL_HEAD + 12,
+                rail.y + head + 12,
                 (rail.width - 30) as f32,
                 9.0,
                 13.0,
@@ -1010,6 +1081,28 @@ impl App {
     fn draw(&mut self, _qh: &QueueHandle<Self>) -> Result<()> {
         let width = self.width.max(1) as i32;
         let height = self.height.max(1) as i32;
+        let toolbar = self.chrome_px(TOOLBAR);
+        let tab_height = self.chrome_px(TAB_HEIGHT);
+        let gutter = self.chrome_px(GUTTER);
+        let status_height = self.chrome_px(STATUS);
+        let font_size = self.font_size();
+        let row_height = self.line_height();
+        let line_height = if self.text_size == TextSize::Normal {
+            LINE_HEIGHT
+        } else {
+            row_height as f32
+        };
+        if std::env::var_os("AURORA_LAYOUT_DUMP").is_some() {
+            eprintln!(
+                "editor-layout width={width} height={height} text_size={} rows={} row_height={row_height} toolbar={toolbar} gutter={gutter} status={status_height} find={}",
+                u16::from(self.text_size),
+                self.visible_rows(),
+                self.prompt
+                    .as_ref()
+                    .is_some_and(|prompt| prompt.kind == PromptKind::Find)
+            );
+        }
+
         let palette = self.palette;
         let mut canvas = Canvas::new_transparent(width, height);
         canvas.fill_rect(0, 0, width, height, palette.background);
@@ -1018,8 +1111,8 @@ impl App {
         // The tab strip is the design's `.ed-tabs`: it spans the whole client
         // above `.ed-main`, so the rail starts below it instead of leaving a
         // 178 x 36 surface-coloured hole at the top-left of the window.
-        canvas.fill_rect(0, 0, width, TOOLBAR, palette.toolbar);
-        canvas.fill_rect(0, TOOLBAR - 1, width, 1, palette.card);
+        canvas.fill_rect(0, 0, width, toolbar, palette.toolbar);
+        canvas.fill_rect(0, toolbar - 1, width, 1, palette.card);
         let name = self
             .document
             .path()
@@ -1030,11 +1123,11 @@ impl App {
         // 6 px top radius in `--win`, a 14 px app icon, the name, a close ×
         // and a 2 px accent border along its bottom. The panel is inset from
         // the 36 px strip's top by (36 - 27) / 2.
-        let tab_style = TextStyle::new(10.0, 15.0, "Inter").weight(WEIGHT_BODY);
-        let close_style = TextStyle::new(10.0, 13.0, "Inter").weight(WEIGHT_BODY);
+        let tab_style = self.chrome_style(10.0, 15.0, "Inter").weight(WEIGHT_BODY);
+        let close_style = self.chrome_style(10.0, 13.0, "Inter").weight(WEIGHT_BODY);
         let close_width = self.text.measure_styled("×", close_style).ceil() as i32;
         let tab_x = TABS_PADDING;
-        let tab_y = (TOOLBAR - TAB_HEIGHT) / 2;
+        let tab_y = (toolbar - tab_height) / 2;
         let icon_x = tab_x + TAB_PADDING;
         let text_x = icon_x + TAB_ICON + TAB_GAP;
         // A tab label is single-line user data: ellipsize before drawing so a
@@ -1059,10 +1152,10 @@ impl App {
             tab_x,
             tab_y + 6,
             tab_width,
-            TAB_HEIGHT - 6,
+            tab_height - 6,
             palette.background,
         );
-        let icon_y = tab_y + (TAB_HEIGHT - TAB_ICON) / 2;
+        let icon_y = tab_y + (tab_height - TAB_ICON) / 2;
         canvas.fill_rounded_rect(
             icon_x as f32,
             icon_y as f32,
@@ -1087,7 +1180,7 @@ impl App {
             &mut canvas,
             &name,
             text_x,
-            tab_y + (TAB_HEIGHT - 15) / 2,
+            tab_y + (tab_height - self.chrome_px(15)) / 2,
             tab_room,
             tab_style,
             palette.text,
@@ -1096,19 +1189,19 @@ impl App {
             &mut canvas,
             "×",
             close_x,
-            tab_y + (TAB_HEIGHT - 13) / 2,
+            tab_y + (tab_height - self.chrome_px(13)) / 2,
             (close_width + 4) as f32,
             close_style,
             palette.muted,
         );
         // `.ed-tab.on { border-bottom-color: var(--accent) }` runs along the
         // tab's own bottom, not the 36 px strip's.
-        canvas.fill_rect(tab_x, tab_y + TAB_HEIGHT - 2, tab_width, 2, palette.accent);
+        canvas.fill_rect(tab_x, tab_y + tab_height - 2, tab_width, 2, palette.accent);
         self.tab_close = Some(Rect {
             x: close_x - 2,
             y: tab_y,
             width: close_width + 4,
-            height: TAB_HEIGHT,
+            height: tab_height,
         });
         let state = if self.document.modified() {
             editor::t(editor::Key::Unsaved)
@@ -1122,7 +1215,7 @@ impl App {
             // token as the status band.
             palette.gutter_text
         };
-        let state_style = TextStyle::new(8.5, 13.0, "Inter").weight(WEIGHT_BODY);
+        let state_style = self.chrome_style(8.5, 13.0, "Inter").weight(WEIGHT_BODY);
         let state_width = self.text.measure_styled(state, state_style).ceil() as i32;
         self.text.draw_styled(
             &mut canvas,
@@ -1140,7 +1233,7 @@ impl App {
         self.draw_rail(&mut canvas, height);
 
         // Text area.
-        let text_top = TOOLBAR + PADDING;
+        let text_top = toolbar + PADDING;
         let rows = self.visible_rows();
         let line_count = self.document.line_count();
         let selection = self.document.selection();
@@ -1153,9 +1246,9 @@ impl App {
         // Gutter. It sits at the left edge of the pane, not of the window.
         canvas.fill_rect(
             pane_x,
-            TOOLBAR,
-            GUTTER,
-            height - TOOLBAR - STATUS,
+            toolbar,
+            gutter,
+            height - toolbar - status_height,
             palette.gutter,
         );
         for row in 0..rows {
@@ -1164,14 +1257,14 @@ impl App {
                 break;
             }
             let label = format!("{}", line_index + 1);
-            let style = TextStyle::new(11.5, LINE_HEIGHT, FONT_FAMILY);
+            let style = TextStyle::new(11.5 * self.text_size.factor(), line_height, FONT_FAMILY);
             let label_width = self.text.measure_styled(&label, style).ceil() as i32;
-            let x = pane_x + GUTTER - 12 - label_width;
+            let x = pane_x + gutter - 12 - label_width;
             self.text.draw_styled(
                 &mut canvas,
                 &label,
                 x,
-                text_top + (row as i32) * LINE_HEIGHT as i32 + 1,
+                text_top + (row as i32) * row_height + 1,
                 48.0,
                 style.tabular(true),
                 palette.gutter_text,
@@ -1185,8 +1278,8 @@ impl App {
             }
             let line = self.document.line(line_index);
             let chars: Vec<char> = line.chars().collect();
-            let y = text_top + (row as i32) * LINE_HEIGHT as i32;
-            let x = pane_x + GUTTER + PADDING;
+            let y = text_top + (row as i32) * row_height;
+            let x = pane_x + gutter + PADDING;
 
             // Selection highlight for this line.
             if let Some((start, end)) = selection
@@ -1210,7 +1303,7 @@ impl App {
                         x + (from as f32 * self.cell_width) as i32,
                         y,
                         ((to - from) as f32 * self.cell_width) as i32,
-                        LINE_HEIGHT as i32,
+                        row_height,
                         palette.accent_soft,
                     );
                 }
@@ -1225,7 +1318,7 @@ impl App {
                         x + (from as f32 * self.cell_width) as i32,
                         y,
                         ((to - from) as f32 * self.cell_width) as i32,
-                        LINE_HEIGHT as i32,
+                        row_height,
                         if is_current {
                             palette.find_current
                         } else {
@@ -1251,8 +1344,8 @@ impl App {
                     }],
                     x,
                     y,
-                    FONT_SIZE,
-                    LINE_HEIGHT,
+                    font_size,
+                    line_height,
                     FONT_FAMILY,
                 );
             }
@@ -1263,11 +1356,11 @@ impl App {
             let cursor = self.document.cursor();
             if cursor.line >= self.scroll_line && cursor.line < self.scroll_line + rows {
                 let row = cursor.line - self.scroll_line;
-                let x = pane_x + GUTTER + PADDING + self.line_caret_x(cursor.line, cursor.column);
-                let y = text_top + (row as i32) * LINE_HEIGHT as i32;
-                self.ime_cursor(x, y, LINE_HEIGHT as i32);
+                let x = pane_x + gutter + PADDING + self.line_caret_x(cursor.line, cursor.column);
+                let y = text_top + (row as i32) * row_height;
+                self.ime_cursor(x, y, row_height);
                 if self.caret_visible {
-                    canvas.fill_rect(x, y + 2, 2, LINE_HEIGHT as i32 - 4, palette.caret);
+                    canvas.fill_rect(x, y + 2, 2, row_height - 4, palette.caret);
                 }
             }
         }
@@ -1275,9 +1368,9 @@ impl App {
         // Status bar.
         canvas.fill_rect(
             pane_x,
-            height - STATUS,
+            height - status_height,
             width - pane_x,
-            STATUS,
+            status_height,
             palette.status,
         );
         let (line, column) = self.document.caret_line_column();
@@ -1295,12 +1388,12 @@ impl App {
                 self.document.line_count()
             )
         );
-        let status_style = TextStyle::new(8.5, 14.0, "JetBrains Mono").tabular(true);
+        let status_style = self.chrome_style(8.5, 14.0, "JetBrains Mono").tabular(true);
         // `.ed-status` sits inside the pane and has 13 px horizontal padding:
         // the left text starts at RAIL + 13, not at the window's 12 px page
         // margin (which would paint it over the rail).
         let status_left = pane_x + STATUS_PADDING;
-        let status_y = height - STATUS + 6;
+        let status_y = height - status_height + self.chrome_px(6);
         // The delivery's metadata slot: Markdown/Text, UTF-8, LF, each 15 px
         // apart. This editor always decodes UTF-8 and stores LF, so the two
         // technical tokens are facts rather than placeholders.
@@ -1404,9 +1497,9 @@ impl App {
         // a measurement.
         if self.drop_active {
             let frame_x = pane_x + 1;
-            let frame_y = TOOLBAR + 1;
+            let frame_y = toolbar + 1;
             let frame_w = width - pane_x - 2;
-            let frame_h = height - TOOLBAR - STATUS - 2;
+            let frame_h = height - toolbar - status_height - 2;
             canvas.stroke_rect(frame_x, frame_y, frame_w, frame_h, palette.accent);
             canvas.stroke_rect(
                 frame_x + 1,
@@ -1421,8 +1514,19 @@ impl App {
         if let Some(prompt) = self.prompt.as_ref()
             && prompt.kind == PromptKind::Find
         {
-            let y = height - STATUS - FIND_HEIGHT;
-            canvas.fill_rect(0, y, width, FIND_HEIGHT, palette.toolbar);
+            let y = height - status_height - self.chrome_px(FIND_HEIGHT);
+            let from = if self.text_size == TextSize::Normal {
+                0
+            } else {
+                pane_x
+            };
+            canvas.fill_rect(
+                from,
+                y,
+                width - from,
+                self.chrome_px(FIND_HEIGHT),
+                palette.toolbar,
+            );
             let count = self.document.find_matches().len();
             let label = if count == 0 {
                 if self.document.find_query().is_empty() {
@@ -1457,6 +1561,60 @@ impl App {
     fn draw_prompt(&mut self, mut canvas: Canvas, width: i32, y: i32, label: &str) -> Result<()> {
         let height = self.height.max(1) as i32;
         let palette = self.palette;
+        if self.text_size != TextSize::Normal {
+            let field_height = self.chrome_px(26);
+            let find_height = self.chrome_px(FIND_HEIGHT);
+            let field_y = y + (find_height - field_height) / 2;
+            let field_x = RAIL + PADDING;
+            let label_style = self.chrome_style(10.0, 14.0, "Inter");
+            let label_width = (self.text.measure_styled(label, label_style).ceil() as i32 + 2)
+                .min((width - field_x).max(1) / 3);
+            let label_x = width - PADDING - label_width;
+            let field = aurora_text::InputRect::new(
+                field_x,
+                field_y,
+                (label_x - 12 - field_x).max(1),
+                field_height,
+            );
+            let mut style = input_style(palette.accent, palette.text, palette.secondary);
+            style.font_size = 11.0 * self.text_size.factor();
+            style.line_height = 16.0 * self.text_size.factor();
+            style.radius = 7.0;
+            style.padding = 8.0;
+            let Some(prompt) = &mut self.prompt else {
+                return Ok(());
+            };
+            let caret = draw_text_input(
+                &mut canvas,
+                &mut self.text,
+                &mut prompt.input,
+                field,
+                &style,
+                true,
+                editor::t(editor::Key::SearchPlaceholder),
+            );
+            for pad in [3, 4] {
+                canvas.stroke_rounded_rect(
+                    (field.x - pad) as f32,
+                    (field.y - pad) as f32,
+                    (field.width + 2 * pad) as f32,
+                    (field.height + 2 * pad) as f32,
+                    (6 + pad) as f32,
+                    palette.accent,
+                );
+            }
+            self.text.draw_styled(
+                &mut canvas,
+                label,
+                label_x,
+                y + (find_height - label_style.line_height.ceil() as i32) / 2,
+                label_width.max(1) as f32,
+                label_style,
+                palette.secondary,
+            );
+            self.ime_cursor(caret, field_y, field_height);
+            return self.commit(canvas, width, height);
+        }
         let label_x = PADDING;
         // The label's container follows the translation ("Aucune
         // correspondance" is three times "查找") instead of clipping it or
@@ -1492,16 +1650,37 @@ impl App {
     }
 
     fn draw_path_prompt(&mut self, canvas: &mut Canvas, width: i32, height: i32) {
+        // prototype.html .app-size-card uses scaled field and text metrics.
         let palette = self.palette;
+        let large = self.text_size != TextSize::Normal;
+        let scale = self.text_size.factor();
+        let field_offset = if large {
+            16 + self.chrome_px(18) + 12
+        } else {
+            52
+        };
+        let field_height = self.chrome_px(34);
+        let hint_offset = if large {
+            field_offset + field_height + 12
+        } else {
+            100
+        };
+        let hint_style = self.chrome_style(9.5, 13.0, "Inter").weight(WEIGHT_BODY);
+        let title_style = self.chrome_style(13.0, 18.0, "Inter").weight(WEIGHT_TITLE);
+        let toolbar = self.chrome_px(TOOLBAR);
         canvas.fill_rect(
             0,
-            TOOLBAR,
+            toolbar,
             width,
-            height - TOOLBAR,
+            height - toolbar,
             TextColor::rgba(0, 0, 0, 140),
         );
-        let card_width = (width - 120).clamp(320, 620);
-        let card_height = 150;
+        let card_width = (width - 120).clamp(320, if large { 520 } else { 620 });
+        let card_height = if large {
+            hint_offset + self.chrome_px(14) + 16
+        } else {
+            150
+        };
         let x = (width - card_width) / 2;
         let y = (height - card_height) / 2;
         canvas.fill_rounded_rect(
@@ -1526,28 +1705,47 @@ impl App {
             x + 20,
             y + 18,
             (card_width - 40) as f32,
-            TextStyle::new(13.0, 18.0, "Inter").weight(WEIGHT_TITLE),
+            title_style,
             palette.text,
         );
-        let style = input_style(palette.accent, palette.text, palette.secondary);
+        let mut style = input_style(palette.accent, palette.text, palette.secondary);
+        style.font_size *= scale;
+        style.line_height *= scale;
+        let field =
+            aurora_text::InputRect::new(x + 20, y + field_offset, card_width - 40, field_height);
         let caret = draw_text_input(
             canvas,
             &mut self.text,
             &mut prompt.input,
-            aurora_text::InputRect::new(x + 20, y + 52, card_width - 40, 34),
+            field,
             &style,
             true,
             editor::t(editor::Key::PathPlaceholder),
         );
-        self.ime_cursor(caret, y + 52, 34);
+        self.ime_cursor(caret, field.y, field.height);
+        if large {
+            for margin in [3, 4] {
+                canvas.stroke_rounded_rect(
+                    (field.x - margin) as f32,
+                    (field.y - margin) as f32,
+                    (field.width + 2 * margin) as f32,
+                    (field.height + 2 * margin) as f32,
+                    (9 + margin) as f32,
+                    palette.accent,
+                );
+            }
+            if std::env::var_os("AURORA_LAYOUT_DUMP").is_some() {
+                eprintln!("editor-path-prompt field_height={field_height}");
+            }
+        }
         let hint = editor::t(editor::Key::ConfirmHint);
         self.text.draw_styled(
             canvas,
             hint,
             x + 20,
-            y + 100,
+            y + hint_offset,
             (card_width - 40) as f32,
-            TextStyle::new(9.5, 13.0, "Inter").weight(WEIGHT_BODY),
+            hint_style,
             palette.secondary,
         );
     }
@@ -1822,6 +2020,9 @@ impl WindowHandler for App {
             self.height = u32::from(height).max(1);
         }
         self.configured = true;
+        if self.text_size != TextSize::Normal {
+            self.ensure_caret_visible();
+        }
         if let Err(err) = self.draw(qh) {
             eprintln!("editor draw failed: {err:?}");
         }
@@ -1990,7 +2191,7 @@ impl KeyboardHandler for App {
                 self.document.newline();
                 self.document.refresh_find();
             }
-            Keysym::s if ctrl && shift => {
+            Keysym::s | Keysym::S if ctrl && shift => {
                 let directory = self.default_directory();
                 self.open_prompt(PromptKind::SaveAs, &format!("{}/", directory.display()));
             }
@@ -2077,6 +2278,18 @@ impl PointerHandler for App {
                     self.hover_rail(x, y);
                     continue;
                 }
+                PointerEventKind::Axis { vertical, .. }
+                    if x < f64::from(RAIL) && self.text_size != TextSize::Normal =>
+                {
+                    let delta = if vertical.discrete != 0 {
+                        vertical.discrete
+                    } else {
+                        vertical.absolute.signum() as i32
+                    };
+                    self.rail_scroll = self.rail_scroll.saturating_add_signed(delta as isize);
+                    self.needs_redraw = true;
+                    continue;
+                }
                 PointerEventKind::Leave { .. } => {
                     self.hover_rail(f64::from(RAIL), 0.0);
                     continue;
@@ -2138,12 +2351,12 @@ impl PointerHandler for App {
                 }
                 continue;
             }
-            let text_top = (TOOLBAR + PADDING) as f64;
-            let text_left = (RAIL + GUTTER + PADDING) as f64;
+            let text_top = f64::from(self.chrome_px(TOOLBAR) + PADDING);
+            let text_left = f64::from(RAIL + self.chrome_px(GUTTER) + PADDING);
             if y < text_top {
                 continue;
             }
-            let row = ((y - text_top) / LINE_HEIGHT as f64).floor() as usize;
+            let row = ((y - text_top) / f64::from(self.line_height())).floor() as usize;
             let column = if x < text_left {
                 0
             } else {
