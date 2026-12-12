@@ -98,6 +98,7 @@ RESOURCES=(
     "resources/systemd/aurora-updated.service:/usr/lib/systemd/system/aurora-updated.service"
     "resources/systemd/aurora-session@.service:/usr/lib/systemd/system/aurora-session@.service"
     "resources/systemd/aurora-shell@.service:/usr/lib/systemd/system/aurora-shell@.service"
+    "resources/systemd/aurora-login@.service:/usr/lib/systemd/system/aurora-login@.service"
     "resources/systemd/aurora-installer.service:/usr/lib/systemd/system/aurora-installer.service"
     "resources/systemd/aurora-flatpak-fonts.service:/usr/lib/systemd/system/aurora-flatpak-fonts.service"
     "resources/systemd/aurora-flatpak-preinstall.service:/usr/lib/systemd/system/aurora-flatpak-preinstall.service"
@@ -108,6 +109,7 @@ RESOURCES=(
     "resources/portals/aurora.portal:/usr/share/xdg-desktop-portal/portals/aurora.portal"
     "resources/portals/aurora-portals.conf:/usr/share/xdg-desktop-portal/aurora-portals.conf"
     "resources/systemd/user/aurora-session.target:/usr/lib/systemd/user/aurora-session.target"
+    "resources/systemd/user/aurora-shell.service:/usr/lib/systemd/user/aurora-shell.service"
     "resources/systemd/user/aurora-ime.service:/usr/lib/systemd/user/aurora-ime.service"
     "resources/systemd/user/aurora-polkit-agent.service:/usr/lib/systemd/user/aurora-polkit-agent.service"
     "resources/systemd/user/aurora-store-transactions.service:/usr/lib/systemd/user/aurora-store-transactions.service"
@@ -115,6 +117,7 @@ RESOURCES=(
     "resources/dbus/org.freedesktop.impl.portal.desktop.aurora.service:/usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.aurora.service"
     "resources/dbus/org.freedesktop.FileManager1.service:/usr/share/dbus-1/services/org.freedesktop.FileManager1.service"
     "resources/aurora-session.sh:/usr/bin/aurora-session"
+    "resources/aurora-greeter.sh:/usr/bin/aurora-greeter"
     "resources/aurora-flatpak-fonts.sh:/usr/bin/aurora-flatpak-fonts"
     "resources/aurora-flatpak-preinstall.sh:/usr/bin/aurora-flatpak-preinstall"
     "image/install-to-disk.sh:/usr/bin/aurora-install"
@@ -204,14 +207,32 @@ for entry in "${RESOURCES[@]}"; do
 done
 # The session launcher and the installer are scripts.
 chmod 0755 "$DESTDIR/usr/bin/aurora-session" "$DESTDIR/usr/bin/aurora-install" \
+    "$DESTDIR/usr/bin/aurora-greeter" \
     "$DESTDIR/usr/bin/aurora-flatpak-fonts" \
     "$DESTDIR/usr/bin/aurora-flatpak-preinstall"
 
-# The desktop session is a template instance: the installer enables
-# `aurora-session@<account>.service` on the target after creating the account.
-# A static wants link here would start a unit for a user that does not exist
-# yet. The live medium enables `aurora-installer.service` instead (see
-# scripts/build-iso.sh); both units conflict, so only one runs per boot.
+# The installer enables this service on its target. Live media use the
+# installer service and existing installations may still use the old entry.
+install -d "$DESTDIR/etc/greetd"
+for vt in 1 2 3 4 5; do
+    switch=false
+    if [[ "$vt" == 1 ]]; then
+        switch=true
+    fi
+    cat >"$DESTDIR/etc/greetd/aurora-tty$vt.toml" <<EOF
+[terminal]
+vt = $vt
+switch = $switch
+
+[general]
+source_profile = false
+runfile = "/var/lib/greetd/aurora-tty$vt.run"
+
+[default_session]
+command = "/usr/bin/aurora-greeter"
+user = "greetd"
+EOF
+done
 #
 # tty1 belongs to the compositor. A getty on the same VT becomes the active
 # logind session and revokes the compositor's DRM seat; the first live VM boot

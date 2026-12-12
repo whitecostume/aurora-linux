@@ -217,6 +217,9 @@ session:
 xwayland:
     ./scripts/test-xwayland.sh
 
+x11-workspaces:
+    dbus-run-session -- bash ./scripts/test-x11-workspaces.sh
+
 # X11 override-redirect popups: position, stacking and input.
 x11-popups:
     ./scripts/test-x11-popups.sh
@@ -577,6 +580,9 @@ mpris:
 lock:
     ./scripts/test-lock.sh
 
+greeter:
+    bash ./scripts/test-greeter.sh
+
 lock-accessibility:
     bash ./scripts/test-lock-accessibility.sh
 
@@ -661,12 +667,12 @@ verify: check smoke
 
 # High-value smoke scenes: animation/typography, terminal input, shell,
 # sandbox, trusted capabilities, document portal, input method.
-smoke: golden mica acrylic drm term-input dnd mpris files-drop shell sandbox layer-trust portal-fuse remote-desktop clipboard-portal screencast ime capability-gate policy-signature flatpak update touch-swipe touchpad-gestures lock osd session xwayland x11-popups xdg-popups settings-system settings-display multi-output display-config hotplug settings-updates image-layout firstrun installer fullscreen text-input boot-splash app-grid open-with appimage appimage-ui editor flatpak-installer flatpak-fonts flatpak-local perf frame-skip trust-signature audit-chain ime-sandbox
+smoke: golden mica acrylic drm term-input dnd mpris files-drop shell sandbox layer-trust portal-fuse remote-desktop clipboard-portal screencast ime capability-gate policy-signature flatpak update touch-swipe touchpad-gestures lock osd session xwayland x11-workspaces x11-popups xdg-popups settings-system settings-display multi-output display-config hotplug settings-updates image-layout firstrun installer fullscreen text-input boot-splash app-grid open-with appimage appimage-ui editor flatpak-installer flatpak-fonts flatpak-local perf frame-skip trust-signature audit-chain ime-sandbox
 
 # Full regression before a release. `golden` already runs the SSD scene, and
 # the portal/picker/notify/terminal smoke scenes are covered by the focused
 # tests above, so those duplicates are intentionally not listed.
-verify-all: check ui-feedback golden mica drm csd resize double-click titlebar cursor cursor-resize portal portal-file portal-fuse remote-desktop clipboard-portal screencast save-file doc-lifecycle desktop-app pointer snap shell launcher app-grid open-with appimage appimage-ui editor editor-accessibility flatpak-installer flatpak-fonts flatpak-local workspace launcher-keyboard launcher-search launcher-global launcher-accessibility ai-protocol ai-ui ai-accessibility minimize restore dock-motion switcher settings settings-live accessibility settings-accessibility settings-permissions settings-policy lock lock-accessibility osd files files-accessibility files-collections files-ops files-drop network settings-network session xwayland x11-popups xdg-popups settings-system settings-display multi-output multi-output-interaction display-config hotplug settings-updates store-accessibility image-layout firstrun installer fullscreen text-input boot-splash ime ime-fcitx capability-gate policy-signature flatpak update term-input term-accessibility dnd mpris quick-switches quick-accessibility notification-accessibility overview calendar calendar-app clipboard sandbox sandbox-gui layer-trust touch-swipe touchpad-gestures perf frame-skip trust-signature audit-chain ime-sandbox polkit-agent
+verify-all: check ui-feedback golden mica drm csd resize double-click titlebar cursor cursor-resize portal portal-file portal-fuse remote-desktop clipboard-portal screencast save-file doc-lifecycle desktop-app pointer snap shell launcher app-grid open-with appimage appimage-ui editor editor-accessibility flatpak-installer flatpak-fonts flatpak-local workspace launcher-keyboard launcher-search launcher-global launcher-accessibility ai-protocol ai-ui ai-accessibility minimize restore dock-motion desktop-interaction dock-unsaved switcher settings settings-live accessibility settings-accessibility settings-permissions settings-policy lock lock-accessibility greeter osd files files-accessibility files-collections files-ops files-drop network settings-network session xwayland x11-popups xdg-popups settings-system settings-display multi-output multi-output-interaction display-config hotplug settings-updates store-accessibility image-layout firstrun installer fullscreen text-input boot-splash ime ime-fcitx capability-gate policy-signature flatpak update term-input term-accessibility dnd mpris quick-switches quick-accessibility notification-accessibility overview calendar calendar-app clipboard sandbox sandbox-gui layer-trust touch-swipe touchpad-gestures perf frame-skip trust-signature audit-chain ime-sandbox polkit-agent
 
 # Render typography specimens at 1x/1.5x/2x.
 type:

@@ -1,0 +1,418 @@
+//! Account selection is local to the greeter. An existing desktop offers only
+//! a handoff button, never a second account in its PAM conversation.
+use super::*;
+use aurora_common::accounts::{LocalLoginAccount, local_login_accounts};
+use layout::Rect;
+use login::Action;
+use zeroize::Zeroizing;
+
+const PAGE: usize = 5;
+
+pub struct Chooser {
+    pub greeter: bool,
+    pub switch: bool,
+    pub back: bool,
+    pub accounts: Vec<LocalLoginAccount>,
+    pub selected: usize,
+    page: usize,
+    pub status: &'static str,
+    pub pending: Option<std::thread::JoinHandle<Result<login::Outcome>>>,
+    pub started: bool,
+    #[cfg(debug_assertions)]
+    pub fixture: bool,
+}
+
+impl Chooser {
+    pub fn new(settings: &Settings) -> Self {
+        let greeter = env::args().any(|arg| arg == "--greeter");
+        let accounts = local_login_accounts().unwrap_or_default();
+        let switch = !greeter
+            && settings.lock.users
+            && accounts.len() > 1
+            && env::var("AURORA_MULTI_USER").as_deref() == Ok("1");
+        let back = greeter && login::has_locked_session();
+        let chooser = Self {
+            greeter,
+            switch,
+            back,
+            accounts,
+            selected: 0,
+            page: 0,
+            status: "",
+            pending: None,
+            started: false,
+            #[cfg(debug_assertions)]
+            fixture: false,
+        };
+        #[cfg(debug_assertions)]
+        if let Ok(mode) = env::var("AURORA_TEST_GREETER") {
+            let mut chooser = chooser;
+            chooser.fixture = true;
+            chooser.greeter = mode != "lock";
+            chooser.switch = mode == "lock";
+            chooser.back = mode == "switch";
+            let count = match mode.as_str() {
+                "empty" => 0,
+                "overflow" => 7,
+                "single" => 1,
+                _ => 3,
+            };
+            chooser.accounts = [
+                ("陈屿", "chenyu"),
+                ("林澈", "linche"),
+                ("Mira", "mira"),
+                ("Jun", "jun"),
+                ("Yun", "yun"),
+                ("Sora", "sora"),
+                ("Anna", "anna"),
+            ]
+            .into_iter()
+            .take(count)
+            .enumerate()
+            .map(|(i, (name, user))| LocalLoginAccount {
+                username: user.into(),
+                display_name: name.into(),
+                uid: 1000 + i as u32,
+            })
+            .collect();
+            return chooser;
+        }
+        chooser
+    }
+
+    pub fn empty(&self) -> bool {
+        self.greeter && self.accounts.is_empty()
+    }
+    pub fn current(&self) -> Option<&LocalLoginAccount> {
+        if self.greeter {
+            self.accounts.get(self.selected)
+        } else if self.switch {
+            self.accounts.iter().find(|a| a.username == username())
+        } else {
+            None
+        }
+    }
+    pub fn order(&self) -> Vec<Focus> {
+        let mut order = Vec::new();
+        if !self.empty() {
+            order.extend([Focus::Password, Focus::Submit]);
+        }
+        if self.greeter && self.accounts.len() > 1 {
+            if self.page > 0 {
+                order.push(Focus::Previous);
+            }
+            order.push(Focus::Account(if self.selected / PAGE == self.page {
+                self.selected
+            } else {
+                self.page * PAGE
+            }));
+            if (self.page + 1) * PAGE < self.accounts.len() {
+                order.push(Focus::Next);
+            }
+        }
+        if self.back || self.switch {
+            order.push(Focus::Handoff);
+        }
+        order
+    }
+
+    // greeter.css .greeter-accounts, .greeter-page, .greeter-switch and
+    // .greeter-cancel. Use the same hit targets for rendering and pointer input.
+    pub fn controls(
+        &self,
+        width: i32,
+        height: i32,
+        scale: f32,
+        text: &mut TextRenderer,
+    ) -> Vec<(Focus, Rect)> {
+        let mut result = Vec::new();
+        let count = self.accounts.len();
+        if self.greeter && count > 1 {
+            let start = self.page * PAGE;
+            let end = (start + PAGE).min(count);
+            let pages = count > PAGE;
+            let mut x = width - 26 - (end - start) as i32 * 45 + 5 - if pages { 39 } else { 0 };
+            if pages {
+                result.push((Focus::Previous, Rect::new(x - 39, height - 55, 34, 34)));
+            }
+            for i in start..end {
+                result.push((Focus::Account(i), Rect::new(x, height - 58, 40, 40)));
+                x += 45;
+            }
+            if pages {
+                result.push((Focus::Next, Rect::new(x, height - 55, 34, 34)));
+            }
+        }
+        if self.switch || self.back {
+            let style = TextStyle::new(11. * scale, 16. * scale, "Inter").weight(WEIGHT_LABEL);
+            let w = layout::scaled(110, scale).max(
+                text.measure_styled(self.label(), style).ceil() as i32
+                    + layout::scaled(20, scale)
+                    + 2,
+            );
+            let h = layout::scaled(34, scale);
+            result.push((
+                Focus::Handoff,
+                Rect::new(
+                    if self.back { 26 } else { width - 26 - w },
+                    height - 18 - h,
+                    w,
+                    h,
+                ),
+            ));
+        }
+        result
+    }
+
+    fn label(&self) -> &'static str {
+        i18n::t(if self.switch {
+            TextKey::LockSwitchUser
+        } else {
+            TextKey::LockBack
+        })
+    }
+    pub fn navigate(&self, i: usize, key: Keysym) -> usize {
+        let first = self.page * PAGE;
+        let last = ((self.page + 1) * PAGE).min(self.accounts.len()) - 1;
+        match key {
+            Keysym::Home => first,
+            Keysym::End => last,
+            Keysym::Right => {
+                if i == last {
+                    first
+                } else {
+                    i + 1
+                }
+            }
+            _ => {
+                if i == first {
+                    last
+                } else {
+                    i - 1
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn paint(
+        &self,
+        canvas: &mut Canvas,
+        text: &mut TextRenderer,
+        controls: &[(Focus, Rect)],
+        focus: Focus,
+        scale: f32,
+        theme: Theme,
+        opaque: bool,
+    ) {
+        let color = |[r, g, b, a]: [u8; 4]| TextColor::rgba(r, g, b, a);
+        let fg = color(theme.text);
+        for &(key, r) in controls {
+            let (x, y, w, h) = (r.x as f32, r.y as f32, r.width as f32, r.height as f32);
+            let (label, size, line) = match key {
+                Focus::Account(i) => {
+                    dump_rect(&format!("greeter.account.{i}"), r);
+                    let selected = i == self.selected;
+                    if selected {
+                        canvas.fill_rounded_rect_with(x + 10., y + 10., 20., 20., 10., |cx, cy| {
+                            let t = ((cx - x - 10.) + (cy - y - 10.)) / 40.;
+                            let mix = |a: u8, b: u8| {
+                                (f32::from(a) + (f32::from(b) - f32::from(a)) * t) as u8
+                            };
+                            TextColor::rgb(mix(74, 34), mix(123, 197), mix(255, 138))
+                        });
+                    } else {
+                        canvas.fill_rounded_rect(
+                            x + 10.,
+                            y + 10.,
+                            20.,
+                            20.,
+                            10.,
+                            color(theme.glass_border),
+                        );
+                        canvas.stroke_rounded_rect(
+                            x + 10.,
+                            y + 10.,
+                            20.,
+                            20.,
+                            10.,
+                            color(theme.glass_border),
+                        );
+                    }
+                    let initial = self.accounts[i]
+                        .display_name
+                        .chars()
+                        .next()
+                        .unwrap_or(' ')
+                        .to_uppercase()
+                        .to_string();
+                    draw_centered(
+                        text,
+                        canvas,
+                        &initial,
+                        (x + 20.) as i32,
+                        (y + 15.) as i32,
+                        TextStyle::new(10., 10., "Inter").weight(WEIGHT_LABEL),
+                        if selected {
+                            TextColor::rgb(255, 255, 255)
+                        } else {
+                            fg
+                        },
+                        20.,
+                    );
+                    if focus == key {
+                        paint_focus(canvas, r, 20., color(theme.focus));
+                    }
+                    continue;
+                }
+                Focus::Handoff => {
+                    dump_rect(
+                        if self.back {
+                            "greeter.cancel"
+                        } else {
+                            "greeter.switch"
+                        },
+                        r,
+                    );
+                    (self.label(), 11. * scale, 16. * scale)
+                }
+                Focus::Previous => {
+                    dump_rect("greeter.previous", r);
+                    ("‹", 13., 16.)
+                }
+                Focus::Next => {
+                    dump_rect("greeter.next", r);
+                    ("›", 13., 16.)
+                }
+                _ => continue,
+            };
+            let mut bg = theme.surface;
+            if !opaque {
+                bg[3] = 242;
+            }
+            canvas.fill_rounded_rect(x, y, w, h, 9., color(bg));
+            canvas.stroke_rounded_rect(x, y, w, h, 9., color(theme.glass_border));
+            draw_centered(
+                text,
+                canvas,
+                label,
+                (x + w / 2.) as i32,
+                (y + (h - line) / 2.) as i32,
+                TextStyle::new(size, line, "Inter").weight(WEIGHT_LABEL),
+                fg,
+                w - 12.,
+            );
+            if focus == key {
+                paint_focus(canvas, r, 9., color(theme.focus));
+            }
+        }
+    }
+}
+
+impl Lock {
+    pub fn handoff(&mut self, action: Action) {
+        if self.chooser.pending.is_some() {
+            return;
+        }
+        self.password.zeroize();
+        self.error.clear();
+        self.shake_at = None;
+        self.chooser.status = i18n::t(if matches!(action, Action::Login(..)) {
+            TextKey::LockSigningIn
+        } else {
+            TextKey::LockSwitching
+        });
+        #[cfg(debug_assertions)]
+        let fixture = self.chooser.fixture;
+        self.chooser.pending = Some(std::thread::spawn(move || {
+            #[cfg(debug_assertions)]
+            if fixture {
+                return Ok(login::Outcome::Rejected);
+            }
+            login::run(action)
+        }));
+    }
+
+    pub fn poll_handoff(&mut self) -> Result<()> {
+        if !self
+            .chooser
+            .pending
+            .as_ref()
+            .is_some_and(|thread| thread.is_finished())
+        {
+            return Ok(());
+        }
+        let Some(thread) = self.chooser.pending.take() else {
+            return Ok(());
+        };
+        self.chooser.status = "";
+        match thread.join() {
+            Ok(Ok(login::Outcome::Started)) => {
+                // The greeter compositor must exit still locked. Only greetd
+                // may open the new PAM session on this VT.
+                self.chooser.started = true;
+                self.exit = true;
+                return Ok(());
+            }
+            Ok(Ok(login::Outcome::Switched)) => {
+                self.focus(if self.chooser.switch {
+                    Focus::Handoff
+                } else {
+                    Focus::Password
+                });
+            }
+            _ => {
+                if aurora_text::LayoutDump::from_env().enabled() {
+                    eprintln!("greeter rejected {}", self.chooser.selected);
+                }
+                self.error = i18n::t(if self.chooser.greeter && self.focus != Focus::Handoff {
+                    TextKey::LockLoginFailed
+                } else {
+                    TextKey::LockSwitchFailed
+                })
+                .into();
+                self.shake_at = (!self.settings.reduce_motion).then(Instant::now);
+                self.focus(Focus::Password);
+            }
+        }
+        self.redraw_all()
+    }
+
+    pub fn choose(&mut self, focus: Focus) {
+        match focus {
+            Focus::Account(i) if i < self.chooser.accounts.len() => {
+                self.password.zeroize();
+                self.error.clear();
+                self.shake_at = None;
+                self.chooser.selected = i;
+                if aurora_text::LayoutDump::from_env().enabled() {
+                    eprintln!("greeter selected {i}");
+                }
+                self.focus(Focus::Password);
+            }
+            Focus::Next | Focus::Previous if self.chooser.order().contains(&focus) => {
+                self.chooser.page = if focus == Focus::Next {
+                    self.chooser.page + 1
+                } else {
+                    self.chooser.page - 1
+                };
+                self.focus(Focus::Account(self.chooser.page * PAGE));
+            }
+            Focus::Handoff if self.chooser.switch => self.handoff(Action::Switch),
+            Focus::Handoff if self.chooser.back => self.handoff(Action::Back),
+            _ => {}
+        }
+    }
+
+    pub fn login(&mut self) {
+        let Some(account) = self.chooser.current() else {
+            return;
+        };
+        let action = Action::Login(
+            account.uid,
+            account.username.clone(),
+            Zeroizing::new(std::mem::take(&mut self.password)),
+        );
+        self.handoff(action);
+    }
+}

@@ -101,6 +101,7 @@ wayland-protocols-misc = "0.3"
 wayland-protocols-wlr = { version = "0.3", default-features = false }
 winit = "0.30"
 zbus = "5"
+zeroize = "1"
 async-io = "2"
 
 [profile.dev]

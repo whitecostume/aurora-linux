@@ -3,8 +3,8 @@
 #
 # This is the bootc install path: the running image is deployed onto a target
 # block device, the installer's chosen account is created in the target's
-# /etc, and the desktop session is enabled for that account. The first boot
-# then runs the setup wizard as the new user.
+# /etc, and the Aurora login screen is enabled. The setup wizard runs after
+# the new user logs in.
 #
 #   install-to-disk.sh --target /dev/nvme0n1 --hostname aurora \
 #       --account alice --password-file /run/aurora-password
@@ -163,9 +163,8 @@ elif [[ -n "$PASSWORD_FILE" ]]; then
     exit 1
 fi
 
-# Create the account in a root directory and point graphical.target at its
-# session instance. The live medium enables the installer unit; the installed
-# system must mask it and start the desktop instead.
+# Create the initial account and enable the login screen in the installed
+# root. The installer is only used by the live medium.
 create_account() {
     local root="$1"
     local group hash
@@ -191,18 +190,12 @@ create_account() {
         return 1
     fi
 
-    # Supplementary groups that actually exist in the target. wheel is the
-    # admin group; the device groups let the session open DRM/input even when
-    # logind's uaccess rules are unavailable.
-    local groups=()
-    for group in wheel video render input seat; do
-        if grep -q "^${group}:" "$root/etc/group"; then
-            groups+=("$group")
-        fi
-    done
+    # The first user can administer the installation. logind grants device
+    # access to the active session. Persistent input and seat group access
+    # would also let a background account read input during another login.
     local group_args=()
-    if (( ${#groups[@]} > 0 )); then
-        group_args=(--groups "$(IFS=,; echo "${groups[*]}")")
+    if grep -q '^wheel:' "$root/etc/group"; then
+        group_args=(--groups wheel)
     fi
 
     # Create the home explicitly, in the persistent /var the caller passes in.
@@ -247,9 +240,16 @@ create_account() {
     # unit, so the installed system cannot boot back into the installer.
     rm -f "$root/etc/systemd/system/graphical.target.wants/aurora-installer.service"
     ln -sfn /dev/null "$root/etc/systemd/system/aurora-installer.service"
-    ln -sfn /usr/lib/systemd/system/aurora-session@.service \
-        "$root/etc/systemd/system/graphical.target.wants/aurora-session@${ACCOUNT}.service"
-    echo "created account $ACCOUNT and enabled aurora-session@$ACCOUNT.service"
+    local login_unit=/usr/lib/systemd/system/aurora-login@.service
+    ln -sfn "$login_unit" \
+        "$root/etc/systemd/system/graphical.target.wants/aurora-login@tty1.service"
+    # logind starts the corresponding autovt unit when a spare VT becomes
+    # active. Keep tty6 available for recovery through the default getty.
+    local vt
+    for vt in 2 3 4 5; do
+        ln -sfn "$login_unit" "$root/etc/systemd/system/autovt@tty$vt.service"
+    done
+    echo "created account $ACCOUNT and enabled the Aurora login screen"
 }
 
 # bootc uses the Discoverable Partitions Specification root GUID on both

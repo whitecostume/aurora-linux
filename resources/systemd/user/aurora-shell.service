@@ -1,0 +1,14 @@
+[Unit]
+Description=Aurora desktop shell
+PartOf=aurora-session.target
+After=aurora-session.target
+
+[Service]
+ExecStart=/usr/bin/aurora-shell
+Restart=on-failure
+RestartSec=1s
+NoNewPrivileges=yes
+# User managers need their own user namespace to set up the private /tmp.
+PrivateUsers=yes
+PrivateTmp=yes
+BindReadOnlyPaths=-/tmp/.X11-unix

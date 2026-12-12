@@ -17,6 +17,9 @@ aurora-text = { path = "../aurora-text" }
 chrono.workspace = true
 image.workspace = true
 pam.workspace = true
+serde_json.workspace = true
+zbus.workspace = true
+zeroize.workspace = true
 smithay-client-toolkit.workspace = true
 wayland-backend.workspace = true
 wayland-client.workspace = true

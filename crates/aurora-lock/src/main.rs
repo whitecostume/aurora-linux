@@ -16,9 +16,12 @@
 //! The exit status is the launcher's signal: 0 means authenticated, anything
 //! else means the session must not be handed to the desktop.
 
+mod chooser;
 mod layout;
+mod login;
 mod media;
 mod power;
+use zeroize::Zeroize;
 
 use std::{
     env,
@@ -85,11 +88,17 @@ fn main() -> Result<ExitCode> {
         println!("boot lock requested");
     }
 
-    let settings = Settings::load();
+    let mut settings = Settings::load();
+    let chooser = chooser::Chooser::new(&settings);
+    if chooser.greeter || chooser.switch {
+        settings.lock.media = false;
+        settings.lock.notifications = false;
+    }
     // The lock screen paints before the session's other surfaces, so it has
     // to pick up the same saved language on its own.
     i18n::set_language(settings.language);
     let mut lock = Lock {
+        chooser,
         registry_state: RegistryState::new(&globals),
         compositor_state: compositor,
         output_state,
@@ -134,12 +143,17 @@ fn main() -> Result<ExitCode> {
                     lock.handle_media(snapshot);
                 }
             });
-    match media::spawn(media_tx) {
-        Ok(handle) => lock.media.set_handle(handle),
-        Err(err) => eprintln!("MPRIS poller not started: {err:#}"),
+    if !lock.chooser.greeter && !lock.chooser.switch {
+        match media::spawn(media_tx) {
+            Ok(handle) => lock.media.set_handle(handle),
+            Err(err) => eprintln!("MPRIS poller not started: {err:#}"),
+        }
     }
-
     while !lock.exit {
+        lock.poll_handoff()?;
+        if lock.exit {
+            break;
+        }
         // A shake needs 60 Hz frames while it runs; otherwise this idles at the
         // clock's cadence. The design's shake is 350 ms, so it must finish
         // before the timeout would let it settle to its last offset.
@@ -152,14 +166,17 @@ fn main() -> Result<ExitCode> {
         let unlocking = lock
             .unlocking_at
             .is_some_and(|at| at.elapsed() < Duration::from_millis(u64::from(unlock_duration)));
-        let timeout =
-            if shaking || unlocking || lock.surfaces.iter().any(|s| s.feedback.animating()) {
-                16
-            } else if lock.password.is_empty() {
-                250
-            } else {
-                50
-            };
+        let timeout = if lock.chooser.pending.is_some()
+            || shaking
+            || unlocking
+            || lock.surfaces.iter().any(|s| s.feedback.animating())
+        {
+            16
+        } else if lock.password.is_empty() {
+            250
+        } else {
+            50
+        };
         // Losing the connection (compositor shutdown, protocol error) is a
         // failed lock, not a crash: fall through to the failure exit status so
         // the boot-time launcher refuses to start the desktop.
@@ -224,7 +241,7 @@ fn main() -> Result<ExitCode> {
     // was destroyed from under us (compositor shutdown, protocol error) must
     // never read as success, because the boot-time launcher keys the desktop
     // start on this status.
-    Ok(if lock.unlocked {
+    Ok(if lock.unlocked || lock.chooser.started {
         ExitCode::SUCCESS
     } else {
         println!("lock exited without authentication");
@@ -247,41 +264,6 @@ fn username() -> String {
     env::var("USER")
         .or_else(|_| env::var("LOGNAME"))
         .unwrap_or_else(|_| "user".to_string())
-}
-
-/// How many local accounts the user dots represent.
-///
-/// The design's mockup shows three; the real answer is the accounts with a
-/// normal login shell in `/etc/passwd`, capped at five so the dots fit the
-/// bottom right. A host with only the current user shows one dot, which is
-/// honest: switching to a second account is not implemented yet, and drawing
-/// three dots that do nothing would be a promise the lock screen cannot keep.
-fn user_count() -> usize {
-    let Ok(passwd) = std::fs::read_to_string("/etc/passwd") else {
-        return 1;
-    };
-    passwd
-        .lines()
-        .filter(|line| {
-            let mut fields = line.split(':');
-            // user:x:uid:gid:gecos:home:shell
-            let _user = fields.next();
-            let _pass = fields.next();
-            let uid = fields.next().and_then(|uid| uid.parse::<u32>().ok());
-            let _gid = fields.next();
-            let _gecos = fields.next();
-            let _home = fields.next();
-            let shell = fields.next().unwrap_or_default();
-            // Uid 0 is root (not an account to offer on a lock screen) and
-            // system accounts have nologin/false shells.
-            uid.is_some_and(|uid| uid >= 1000)
-                && !shell.ends_with("nologin")
-                && !shell.ends_with("false")
-                && !shell.is_empty()
-        })
-        .take(5)
-        .count()
-        .max(1)
 }
 
 /// Authenticate the current user. `AURORA_LOCK_DEV_PASSWORD` is a test hook and
@@ -371,6 +353,10 @@ enum Focus {
     Submit,
     Power(usize),
     Media(MediaControl),
+    Account(usize),
+    Handoff,
+    Previous,
+    Next,
 }
 
 const MEDIA_BUTTONS: [MediaControl; 3] = [
@@ -399,6 +385,7 @@ fn focusable(media: Option<&MediaSnapshot>) -> Vec<Focus> {
 }
 
 struct Lock {
+    chooser: chooser::Chooser,
     registry_state: RegistryState,
     /// Kept alive for the compositor's surfaces.
     #[allow(dead_code)]
@@ -450,10 +437,12 @@ struct Lock {
 
 impl Lock {
     fn password_caret(&self) -> Option<bool> {
-        (self.focus == Focus::Password && !self.power.confirming() && self.unlocking_at.is_none())
-            .then(|| {
-                self.settings.reduce_motion || self.caret_epoch.elapsed().as_millis() % 1100 < 550
-            })
+        (!self.chooser.empty()
+            && self.chooser.pending.is_none()
+            && self.focus == Focus::Password
+            && !self.power.confirming()
+            && self.unlocking_at.is_none())
+        .then(|| self.settings.reduce_motion || self.caret_epoch.elapsed().as_millis() % 1100 < 550)
     }
 
     fn focus(&mut self, focus: Focus) {
@@ -464,6 +453,9 @@ impl Lock {
     }
 
     fn focus_order(&self) -> Vec<Focus> {
+        if self.chooser.greeter || self.chooser.switch {
+            return self.chooser.order();
+        }
         focusable(
             self.media
                 .snapshot
@@ -474,15 +466,24 @@ impl Lock {
 
     fn move_focus(&mut self, step: isize) {
         let order = self.focus_order();
+        if order.is_empty() {
+            return;
+        }
         let index = order
             .iter()
-            .position(|focus| *focus == self.focus)
+            .position(|focus| {
+                *focus == self.focus
+                    || matches!((focus, self.focus), (Focus::Account(_), Focus::Account(_)))
+            })
             .unwrap_or(0);
         self.focus(order[(index as isize + step).rem_euclid(order.len() as isize) as usize]);
     }
 
     fn activate(&mut self) {
         match self.focus {
+            focus @ (Focus::Handoff | Focus::Account(_) | Focus::Previous | Focus::Next) => {
+                self.choose(focus)
+            }
             Focus::Password | Focus::Submit => {
                 self.focus(Focus::Password);
                 self.submit_password();
@@ -507,14 +508,6 @@ impl Lock {
             .map(|at| at.elapsed().as_millis() as u32)
             .filter(|ms| *ms <= 350);
         let unlock_ms = self.unlocking_at.map(|at| at.elapsed().as_millis() as u32);
-        // The design's 锁屏 page can turn each card off. The count is resolved
-        // here rather than inside `draw_surface` so the painter stays a pure
-        // function of its arguments.
-        let users = if self.settings.lock.users {
-            user_count()
-        } else {
-            0
-        };
         let caret = self.password_caret();
         for surface in &mut self.surfaces {
             if surface.background.is_some() {
@@ -529,7 +522,7 @@ impl Lock {
                     self.caps,
                     shake_ms,
                     unlock_ms,
-                    users,
+                    &self.chooser,
                     self.media.snapshot.as_ref(),
                     &mut self.media_icons,
                     &self.power,
@@ -578,7 +571,13 @@ impl Lock {
         if self.unlocking_at.is_some() || layout::submission_is_empty(&self.password) {
             return;
         }
-        match authenticate(&self.password) {
+        if self.chooser.greeter {
+            self.login();
+            return;
+        }
+        let result = authenticate(&self.password);
+        self.password.zeroize();
+        match result {
             Ok(()) => {
                 // The design's exit animation runs for 420 ms: the card rises
                 // 22 px and fades while the desktop comes back underneath. The
@@ -590,7 +589,7 @@ impl Lock {
             }
             Err(message) => {
                 self.error = message;
-                self.password.clear();
+                self.password.zeroize();
                 // The design shakes the card for 350 ms on a rejection. The
                 // main loop samples `shake_at` and redraws while it runs.
                 self.shake_at = (!self.settings.reduce_motion).then(Instant::now);
@@ -605,6 +604,9 @@ impl Lock {
     /// only a queued request and the round-trip that actually delivers it has
     /// to happen after dispatch returns.
     fn finish_unlock(&mut self) {
+        if self.chooser.switch {
+            let _ = login::clear_hint();
+        }
         if let Some(lock) = self.session_lock.as_ref() {
             lock.unlock();
         }
@@ -759,7 +761,7 @@ fn draw_surface(
     caps: bool,
     shake_ms: Option<u32>,
     unlock_ms: Option<u32>,
-    users: usize,
+    chooser: &chooser::Chooser,
     media: Option<&MediaSnapshot>,
     icons: &mut media::MediaIcons,
     power: &power::Power,
@@ -811,13 +813,15 @@ fn draw_surface(
     let layout = layout::layout(
         width,
         height,
-        users,
+        usize::from(settings.lock.users && !chooser.greeter && !chooser.switch),
         settings.lock.media,
         settings.lock.notifications,
         scale,
     );
     dump_rect("lock.card", layout.card);
-    dump_rect("lock.password", layout.field);
+    if !chooser.empty() {
+        dump_rect("lock.password", layout.field);
+    }
     dump_rect(
         "lock.clock",
         layout::Rect::new(0, layout.clock_baseline_y, width, layout.clock_line),
@@ -995,7 +999,15 @@ fn draw_surface(
             TextColor::rgba(mix(0x4A, 0x7B), mix(0x7B, 0xC5), mix(0xFF, 0x8A), 255)
         },
     );
-    let initial = username()
+    let account = chooser.current();
+    let (name, sub) = if let Some(user) = account {
+        (user.display_name.clone(), user.username.clone())
+    } else if chooser.empty() {
+        (i18n::t(TextKey::LockAccounts).into(), String::new())
+    } else {
+        (username(), i18n::t(TextKey::LockLocalAccount).into())
+    };
+    let initial = if chooser.empty() { "—" } else { &name }
         .chars()
         .next()
         .map(|c| c.to_uppercase().to_string())
@@ -1014,7 +1026,7 @@ fn draw_surface(
     draw_centered(
         text,
         &mut canvas,
-        &username(),
+        &name,
         (card.x + card.width / 2.0) as i32,
         layout.name_y + (shake as i32),
         style(11.5, 16.0).weight(WEIGHT_LABEL),
@@ -1024,7 +1036,7 @@ fn draw_surface(
     draw_centered(
         text,
         &mut canvas,
-        i18n::t(TextKey::LockLocalAccount),
+        &sub,
         (card.x + card.width / 2.0) as i32,
         layout.sub_y + (shake as i32),
         style(8.5, 12.0).weight(WEIGHT_BODY),
@@ -1039,133 +1051,140 @@ fn draw_surface(
         width: layout.field.width,
         height: layout.field.height,
     };
-    canvas.fill_rounded_rect(
-        field.x as f32,
-        field.y as f32,
-        field.width as f32,
-        field.height as f32,
-        layout::FIELD_RADIUS,
-        if dark {
-            TextColor::rgba(255, 255, 255, 20)
-        } else {
-            TextColor::rgba(11, 26, 22, 13)
-        },
-    );
-    // prototype.html .lock-input:focus-within: 1 px accent border and
-    // 3 px accent-soft halo. The native password input uses currentColor.
-    if caret.is_some() && scale == 1.0 && !settings.high_contrast {
-        for inset in 1..=3 {
-            canvas.stroke_rounded_rect(
-                field.x as f32 - inset as f32,
-                field.y as f32 - inset as f32,
-                field.width as f32 + 2.0 * inset as f32,
-                field.height as f32 + 2.0 * inset as f32,
-                layout::FIELD_RADIUS + inset as f32,
-                TextColor::rgba(
-                    theme.accent_soft[0],
-                    theme.accent_soft[1],
-                    theme.accent_soft[2],
-                    theme.accent_soft[3],
-                ),
-            );
-        }
-    }
-    canvas.stroke_rounded_rect(
-        field.x as f32,
-        field.y as f32,
-        field.width as f32,
-        field.height as f32,
-        layout::FIELD_RADIUS,
-        if !error.is_empty() {
-            TextColor::rgba(theme.danger[0], theme.danger[1], theme.danger[2], 255)
-        } else if caret.is_some() && scale == 1.0 && !settings.high_contrast {
-            TextColor::rgba(theme.accent[0], theme.accent[1], theme.accent[2], 255)
-        } else if settings.high_contrast {
-            border
-        } else if dark {
-            TextColor::rgba(255, 255, 255, 36)
-        } else {
-            TextColor::rgba(11, 26, 22, 31)
-        },
-    );
-    if caret.is_some() && (scale > 1.0 || settings.high_contrast) {
-        paint_focus(&mut canvas, field, layout::FIELD_RADIUS, ring);
-    }
-    let glyph_color = if settings.high_contrast {
-        secondary
-    } else if dark {
-        TextColor::rgba(232, 241, 238, 115)
-    } else {
-        TextColor::rgba(11, 26, 22, 115)
-    };
     let submit = layout::submit_button(field, scale);
-    dump_rect("lock.submit", submit);
-    if focus == Focus::Submit && !power.confirming() {
-        paint_focus(&mut canvas, submit, 6.0, ring);
-    }
-    for (name, center_x) in [
-        (
-            "lock",
-            field.x + f64::from(px(layout::FIELD_PAD)) + f64::from(px(layout::FIELD_ICON)) / 2.0,
-        ),
-        ("arrow-right", submit.x + submit.width / 2.0),
-    ] {
-        if let Some(glyph) = icons.glyph(name, px(layout::FIELD_ICON)) {
-            media::paint_glyph(
-                &mut canvas,
-                &glyph,
-                center_x,
-                field.y + field.height / 2.0,
-                glyph_color,
+    if !chooser.empty() {
+        canvas.fill_rounded_rect(
+            field.x as f32,
+            field.y as f32,
+            field.width as f32,
+            field.height as f32,
+            layout::FIELD_RADIUS,
+            if dark {
+                TextColor::rgba(255, 255, 255, 20)
+            } else {
+                TextColor::rgba(11, 26, 22, 13)
+            },
+        );
+        // prototype.html .lock-input:focus-within: 1 px accent border and
+        // 3 px accent-soft halo. The native password input uses currentColor.
+        if caret.is_some() && scale == 1.0 && !settings.high_contrast {
+            for inset in 1..=3 {
+                canvas.stroke_rounded_rect(
+                    field.x as f32 - inset as f32,
+                    field.y as f32 - inset as f32,
+                    field.width as f32 + 2.0 * inset as f32,
+                    field.height as f32 + 2.0 * inset as f32,
+                    layout::FIELD_RADIUS + inset as f32,
+                    TextColor::rgba(
+                        theme.accent_soft[0],
+                        theme.accent_soft[1],
+                        theme.accent_soft[2],
+                        theme.accent_soft[3],
+                    ),
+                );
+            }
+        }
+        canvas.stroke_rounded_rect(
+            field.x as f32,
+            field.y as f32,
+            field.width as f32,
+            field.height as f32,
+            layout::FIELD_RADIUS,
+            if !error.is_empty() {
+                TextColor::rgba(theme.danger[0], theme.danger[1], theme.danger[2], 255)
+            } else if caret.is_some() && scale == 1.0 && !settings.high_contrast {
+                TextColor::rgba(theme.accent[0], theme.accent[1], theme.accent[2], 255)
+            } else if settings.high_contrast {
+                border
+            } else if dark {
+                TextColor::rgba(255, 255, 255, 36)
+            } else {
+                TextColor::rgba(11, 26, 22, 31)
+            },
+        );
+        if caret.is_some() && (scale > 1.0 || settings.high_contrast) {
+            paint_focus(&mut canvas, field, layout::FIELD_RADIUS, ring);
+        }
+        let glyph_color = if settings.high_contrast {
+            secondary
+        } else if dark {
+            TextColor::rgba(232, 241, 238, 115)
+        } else {
+            TextColor::rgba(11, 26, 22, 115)
+        };
+        dump_rect("lock.submit", submit);
+        if focus == Focus::Submit && !power.confirming() {
+            paint_focus(&mut canvas, submit, 6.0, ring);
+        }
+        for (name, center_x) in [
+            (
+                "lock",
+                field.x
+                    + f64::from(px(layout::FIELD_PAD))
+                    + f64::from(px(layout::FIELD_ICON)) / 2.0,
+            ),
+            ("arrow-right", submit.x + submit.width / 2.0),
+        ] {
+            if let Some(glyph) = icons.glyph(name, px(layout::FIELD_ICON)) {
+                media::paint_glyph(
+                    &mut canvas,
+                    &glyph,
+                    center_x,
+                    field.y + field.height / 2.0,
+                    glyph_color,
+                );
+            }
+        }
+        let text_x = field.x as i32 + px(layout::FIELD_PAD) + px(layout::FIELD_ICON) + 8;
+        let text_width = (submit.x as i32 - 8 - text_x).max(1) as f32;
+        let field_style = style(11.0, 16.0);
+        let field_text_y = (field.y + (field.height - f64::from(px(16))) / 2.0) as i32;
+        let mut caret_x = text_x;
+        if password.is_empty() {
+            let placeholder = text.rasterize(
+                i18n::t(TextKey::LockPasswordPrompt),
+                field_style.font_size,
+                field_style.line_height,
+                "Inter",
+                if settings.high_contrast || scale > 1.0 {
+                    secondary
+                } else if dark {
+                    TextColor::rgba(232, 241, 238, 102)
+                } else {
+                    TextColor::rgba(11, 26, 22, 102)
+                }
+                .as_rgba(),
+                text_width,
+            );
+            canvas.blend_bitmap(&placeholder, text_x, field_text_y);
+        } else {
+            // One bullet per character, capped: a 400-character paste must not
+            // spend a frame rasterizing a bitmap wider than the field.
+            let dots = "•".repeat(password.chars().count().min(40));
+            caret_x += text.measure_styled(&dots, field_style).ceil() as i32;
+            let dots_bitmap =
+                text.rasterize_styled(&dots, field_style, text_color.as_rgba(), text_width);
+            canvas.blend_bitmap(&dots_bitmap, text_x, field_text_y);
+        }
+
+        if caret == Some(true) {
+            canvas.fill_rect(
+                caret_x.min(text_x + text_width as i32 - 1),
+                field_text_y,
+                1,
+                px(16),
+                text_color,
             );
         }
     }
-    let text_x = field.x as i32 + px(layout::FIELD_PAD) + px(layout::FIELD_ICON) + 8;
-    let text_width = (submit.x as i32 - 8 - text_x).max(1) as f32;
-    let field_style = style(11.0, 16.0);
-    let field_text_y = (field.y + (field.height - f64::from(px(16))) / 2.0) as i32;
-    let mut caret_x = text_x;
-    if password.is_empty() {
-        let placeholder = text.rasterize(
-            i18n::t(TextKey::LockPasswordPrompt),
-            field_style.font_size,
-            field_style.line_height,
-            "Inter",
-            if settings.high_contrast || scale > 1.0 {
-                secondary
-            } else if dark {
-                TextColor::rgba(232, 241, 238, 102)
-            } else {
-                TextColor::rgba(11, 26, 22, 102)
-            }
-            .as_rgba(),
-            text_width,
-        );
-        canvas.blend_bitmap(&placeholder, text_x, field_text_y);
-    } else {
-        // One bullet per character, capped: a 400-character paste must not
-        // spend a frame rasterizing a bitmap wider than the field.
-        let dots = "•".repeat(password.chars().count().min(40));
-        caret_x += text.measure_styled(&dots, field_style).ceil() as i32;
-        let dots_bitmap =
-            text.rasterize_styled(&dots, field_style, text_color.as_rgba(), text_width);
-        canvas.blend_bitmap(&dots_bitmap, text_x, field_text_y);
-    }
-
-    if caret == Some(true) {
-        canvas.fill_rect(
-            caret_x.min(text_x + text_width as i32 - 1),
-            field_text_y,
-            1,
-            px(16),
-            text_color,
-        );
-    }
-
     // The error line, then the Caps Lock banner. Both live inside the card so
     // they cannot overlap the field, and both are centred: the card is the
     // only thing the user is looking at.
-    let error_y = layout.error_y + shake as i32;
+    let error_y = if chooser.empty() {
+        layout.field.y as i32
+    } else {
+        layout.error_y + shake as i32
+    };
     if !error.is_empty() {
         draw_centered(
             text,
@@ -1181,7 +1200,13 @@ fn draw_surface(
         draw_centered(
             text,
             &mut canvas,
-            i18n::t(TextKey::LockEnterToUnlock),
+            if chooser.empty() {
+                i18n::t(TextKey::LockNoAccounts)
+            } else if chooser.greeter || chooser.switch {
+                chooser.status
+            } else {
+                i18n::t(TextKey::LockEnterToUnlock)
+            },
             (card.x + card.width / 2.0) as i32,
             error_y,
             style(8.0, 14.0),
@@ -1207,7 +1232,10 @@ fn draw_surface(
     // radius, `padding:0 10px`, a 32 px gradient `.album` and the same `.mctrl`
     // strip as the quick-settings card. MPRIS supplies the track; with no
     // player the design's empty copy stays and the controls are disabled.
-    let mut feedback = vec![submit.rounded(submit.height as f32 / 2.)];
+    let mut feedback = Vec::new();
+    if !chooser.empty() {
+        feedback.push(submit.rounded(submit.height as f32 / 2.));
+    }
     if let Some(card) = layout.media {
         dump_rect("lock.media", card);
         canvas.fill_rounded_rect(
@@ -1416,12 +1444,35 @@ fn draw_surface(
     } else {
         None
     };
-    power.draw(&mut canvas, text, theme, icons, width, scale, power_focus);
-    if power.confirming() {
-        feedback.clear();
-        feedback.extend(power::confirmation(width, scale).1.map(|r| r.rounded(8.)));
+    if chooser.greeter || chooser.switch {
+        let controls = chooser.controls(width, height, scale, text);
+        chooser.paint(
+            &mut canvas,
+            text,
+            &controls,
+            focus,
+            scale,
+            theme,
+            settings.opaque_panels(),
+        );
+        feedback.extend(controls.iter().map(|(key, r)| {
+            r.rounded(if matches!(key, Focus::Account(_)) {
+                20.
+            } else {
+                9.
+            })
+        }));
+        if chooser.pending.is_some() {
+            feedback.clear();
+        }
     } else {
-        feedback.extend(power::buttons(width, scale).map(|r| r.rounded(r.height as f32 / 2.)));
+        power.draw(&mut canvas, text, theme, icons, width, scale, power_focus);
+        if power.confirming() {
+            feedback.clear();
+            feedback.extend(power::confirmation(width, scale).1.map(|r| r.rounded(8.)));
+        } else {
+            feedback.extend(power::buttons(width, scale).map(|r| r.rounded(r.height as f32 / 2.)));
+        }
     }
     surface.feedback.paint(&mut canvas, &theme, feedback);
     let pixels = canvas.into_pixels();
@@ -1524,11 +1575,7 @@ impl SessionLockHandler for Lock {
             self.caps,
             shake_ms,
             unlock_ms,
-            if self.settings.lock.users {
-                user_count()
-            } else {
-                0
-            },
+            &self.chooser,
             self.media.snapshot.as_ref(),
             &mut self.media_icons,
             &self.power,
@@ -1571,11 +1618,36 @@ impl KeyboardHandler for Lock {
         _: u32,
         event: KeyEvent,
     ) {
-        if self.unlocking_at.is_some() || self.unlocked {
+        if self.chooser.pending.is_some() || self.unlocking_at.is_some() || self.unlocked {
             return;
         }
         self.caret_epoch = Instant::now();
         let key = event.keysym;
+        if self.chooser.empty() {
+            if self.chooser.back
+                && matches!(key, Keysym::Escape | Keysym::Return | Keysym::KP_Enter)
+            {
+                self.choose(Focus::Handoff);
+                let _ = self.redraw_all();
+            }
+            return;
+        }
+        if let Focus::Account(i) = self.focus
+            && matches!(
+                key,
+                Keysym::Home | Keysym::End | Keysym::Left | Keysym::Right
+            )
+        {
+            self.focus(Focus::Account(self.chooser.navigate(i, key)));
+            let _ = self.redraw_all();
+            return;
+        }
+        if key == Keysym::Escape && self.chooser.back {
+            self.focus(Focus::Handoff);
+            self.activate();
+            let _ = self.redraw_all();
+            return;
+        }
         if self.power.confirming() {
             match key {
                 Keysym::Tab
@@ -1626,7 +1698,7 @@ impl KeyboardHandler for Lock {
                 Keysym::Escape => {
                     self.power.cancel();
                     if self.focus == Focus::Password {
-                        self.password.clear();
+                        self.password.zeroize();
                         self.error.clear();
                     }
                     self.focus(Focus::Password);
@@ -1779,7 +1851,7 @@ impl PointerHandler for Lock {
         _: &wl_pointer::WlPointer,
         events: &[PointerEvent],
     ) {
-        if self.unlocking_at.is_some() || self.unlocked {
+        if self.chooser.pending.is_some() || self.unlocking_at.is_some() || self.unlocked {
             return;
         }
         for event in events {
@@ -1819,9 +1891,24 @@ impl PointerHandler for Lock {
                     let _ = self.redraw_all();
                     continue;
                 }
-                if let Some(index) = power::buttons(width as i32, scale)
-                    .iter()
-                    .position(|rect| rect.contains(x, y))
+                if let Some((key, _)) = self
+                    .chooser
+                    .controls(width as i32, height as i32, scale, &mut self.text)
+                    .into_iter()
+                    .find(|(_, r)| r.contains(x, y))
+                {
+                    self.choose(key);
+                    let _ = self.redraw_all();
+                    continue;
+                }
+                if self.chooser.empty() {
+                    continue;
+                }
+                if !self.chooser.greeter
+                    && !self.chooser.switch
+                    && let Some(index) = power::buttons(width as i32, scale)
+                        .iter()
+                        .position(|rect| rect.contains(x, y))
                 {
                     self.focus(Focus::Power(index));
                     self.activate();

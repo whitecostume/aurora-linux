@@ -22,7 +22,7 @@ echo "=== image manifest ==="
 
 # Entries that are shell scripts shipped by the install script itself, not
 # compiled workspace binaries.
-SCRIPT_BINARIES=(aurora-session aurora-install aurora-flatpak-fonts aurora-flatpak-preinstall)
+SCRIPT_BINARIES=(aurora-session aurora-greeter aurora-install aurora-flatpak-fonts aurora-flatpak-preinstall)
 
 is_script_binary() {
     local name="$1"
@@ -116,7 +116,9 @@ for path in \
     "$DEST/usr/lib/systemd/system/aurora-updated.service" \
     "$DEST/usr/lib/systemd/system/aurora-session@.service" \
     "$DEST/usr/lib/systemd/system/aurora-shell@.service" \
+    "$DEST/usr/lib/systemd/system/aurora-login@.service" \
     "$DEST/usr/lib/systemd/user/aurora-session.target" \
+    "$DEST/usr/lib/systemd/user/aurora-shell.service" \
     "$DEST/usr/lib/systemd/user/aurora-ime.service" \
     "$DEST/usr/lib/systemd/user/aurora-polkit-agent.service" \
     "$DEST/usr/lib/systemd/user/aurora-store-transactions.service" \
@@ -146,9 +148,7 @@ for path in "$DEST/etc/aurora/policies" "$DEST/usr/lib/aurora/trust"; do
     fi
 done
 
-# 4) The session is a template instance. The installer creates the account and
-#    enables `aurora-session@<user>.service`; a static link here would start a
-#    unit for a user that does not exist yet.
+# 4) Existing installations still start their legacy per-user session.
 if grep -q '^User=aurora' "$DEST/usr/lib/systemd/system/aurora-session@.service"; then
     echo "Image test failed: the session unit hardcodes the account name" >&2
     exit 1
@@ -272,6 +272,34 @@ if [[ -e "$DEST/usr/lib/systemd/system/graphical.target.wants/aurora-session.ser
     echo "Image test failed: the image enables a session for a user it does not have" >&2
     exit 1
 fi
+
+# New installations enable the per-VT greetd template. Its account can
+# present the chooser but cannot launch an authenticated desktop on its own.
+grep -qE '^[[:space:]]+greetd[[:space:]]+\\$' image/Containerfile
+login_unit="$DEST/usr/lib/systemd/system/aurora-login@.service"
+grep -qx 'ExecStart=/usr/bin/greetd --config /etc/greetd/aurora-%i.toml' "$login_unit"
+grep -qx 'UMask=0077' "$login_unit"
+grep -qx 'Conflicts=getty@%i.service aurora-installer.service' "$login_unit"
+[[ ! -L "$DEST/etc/systemd/system/graphical.target.wants/aurora-login@tty1.service" ]]
+for vt in 1 2 3 4 5; do
+    config="$DEST/etc/greetd/aurora-tty$vt.toml"
+    grep -qx "vt = $vt" "$config"
+    switch=false
+    if [[ "$vt" == 1 ]]; then switch=true; fi
+    grep -qx "switch = $switch" "$config"
+    grep -qx 'source_profile = false' "$config"
+    grep -qx 'command = "/usr/bin/aurora-greeter"' "$config"
+    grep -qx 'user = "greetd"' "$config"
+    ! grep -q 'initial_session' "$config"
+done
+grep -qx 'NoNewPrivileges=yes' "$DEST/usr/lib/systemd/user/aurora-shell.service"
+sh -n "$DEST/usr/bin/aurora-session"
+bash -n "$DEST/usr/bin/aurora-greeter"
+if "$DEST/usr/bin/aurora-session" --authenticated >"$ROOT_DIR/unprivileged-session.log" 2>&1; then
+    echo "Image test failed: the desktop started without a greetd PAM session" >&2
+    exit 1
+fi
+grep -q 'requires an authenticated local greetd session' "$ROOT_DIR/unprivileged-session.log"
 
 # 5) The update service is the only root-owned writer of system state.
 grep -q '^User=root' "$DEST/usr/lib/systemd/system/aurora-updated.service" || {
@@ -449,8 +477,8 @@ grep -q "firstrun.json" resources/aurora-session.sh || {
     exit 1
 }
 
-# 10) Account creation: the installer writes the user into the target root,
-#     enables the matching session instance and masks the installer there.
+# 10) Account creation: the installer writes the account into the target,
+#     enables greetd and masks the installer in the installed root.
 #     `useradd --root` needs root; sudo is used when the test is not run as root.
 DRY="$("$ROOT/image/install-to-disk.sh" --target /dev/sdb --dry-run)"
 [[ "$DRY" == "bootc install to-disk --wipe --filesystem xfs /dev/sdb" ]] || {
@@ -499,26 +527,31 @@ if (( ${#as_root[@]} > 0 )) || [[ "$(id -u)" -eq 0 ]]; then
         echo "Image test failed: alice has no hashed password" >&2
         exit 1
     }
-    for group in wheel video render input; do
-        grep -q "^${group}:.*alice" "$ACCOUNT_ROOT/etc/group" || {
-            echo "Image test failed: alice is not in the $group group" >&2
-            cat "$ACCOUNT_ROOT/etc/group" >&2
+    grep -q '^wheel:.*alice' "$ACCOUNT_ROOT/etc/group"
+    for group in video render input seat; do
+        if grep -q "^${group}:.*alice" "$ACCOUNT_ROOT/etc/group"; then
+            echo "Image test failed: alice has persistent access to $group devices" >&2
             exit 1
-        }
+        fi
     done
     [[ -d "$ACCOUNT_ROOT/home/alice" ]] || {
         echo "Image test failed: alice has no home directory" >&2
         exit 1
     }
-    SESSION_LINK="$ACCOUNT_ROOT/etc/systemd/system/graphical.target.wants/aurora-session@alice.service"
-    [[ -L "$SESSION_LINK" ]] || {
-        echo "Image test failed: the session instance was not enabled" >&2
+    units="$ACCOUNT_ROOT/etc/systemd/system"
+    expected=/usr/lib/systemd/system/aurora-login@.service
+    [[ "$(readlink "$units/graphical.target.wants/aurora-login@tty1.service")" == "$expected" ]] || {
+        echo "Image test failed: the login screen is not enabled on tty1" >&2
         exit 1
     }
-    [[ "$(readlink "$SESSION_LINK")" == "/usr/lib/systemd/system/aurora-session@.service" ]] || {
-        echo "Image test failed: the session link points at the wrong unit" >&2
-        exit 1
-    }
+    for vt in 2 3 4 5; do
+        [[ "$(readlink "$units/autovt@tty$vt.service")" == "$expected" ]] || {
+            echo "Image test failed: tty$vt does not start a greeter on demand" >&2
+            exit 1
+        }
+    done
+    [[ ! -L "$units/autovt@tty6.service" ]]
+    [[ ! -L "$units/graphical.target.wants/aurora-session@alice.service" ]]
     [[ "$(readlink "$ACCOUNT_ROOT/etc/systemd/system/aurora-installer.service")" == "/dev/null" ]] || {
         echo "Image test failed: the installer is not masked in the installed root" >&2
         exit 1

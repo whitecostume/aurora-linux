@@ -342,6 +342,14 @@ pub enum TextKey {
     // Lock screen.
     Locked,
     LockLocalAccount,
+    LockSwitchUser,
+    LockBack,
+    LockAccounts,
+    LockSwitching,
+    LockSigningIn,
+    LockLoginFailed,
+    LockSwitchFailed,
+    LockNoAccounts,
     LockPasswordPrompt,
     LockEnterToUnlock,
     LockCapsOn,
@@ -615,6 +623,14 @@ pub const ALL_KEYS: &[TextKey] = &[
     TextKey::AiCancel,
     TextKey::Locked,
     TextKey::LockLocalAccount,
+    TextKey::LockSwitchUser,
+    TextKey::LockBack,
+    TextKey::LockAccounts,
+    TextKey::LockSwitching,
+    TextKey::LockSigningIn,
+    TextKey::LockLoginFailed,
+    TextKey::LockSwitchFailed,
+    TextKey::LockNoAccounts,
     TextKey::LockPasswordPrompt,
     TextKey::LockEnterToUnlock,
     TextKey::LockCapsOn,
@@ -987,6 +1003,17 @@ pub fn pair(key: TextKey) -> (&'static str, &'static str) {
 
         TextKey::Locked => ("已锁定", "Locked"),
         TextKey::LockLocalAccount => ("本地账户 · 已锁定", "Local account · Locked"),
+        TextKey::LockSwitchUser => ("切换用户", "Switch user"),
+        TextKey::LockBack => ("返回锁屏", "Back to lock screen"),
+        TextKey::LockAccounts => ("本地账户", "Local accounts"),
+        TextKey::LockSwitching => ("正在切换用户…", "Switching user…"),
+        TextKey::LockSigningIn => ("正在登录…", "Signing in…"),
+        TextKey::LockLoginFailed => (
+            "无法登录，请检查密码后重试",
+            "Could not sign in. Check your password and try again.",
+        ),
+        TextKey::LockSwitchFailed => ("无法切换用户，请重试", "Could not switch users. Try again."),
+        TextKey::LockNoAccounts => ("没有可用的本地账户", "No local accounts available"),
         TextKey::LockPasswordPrompt => ("输入密码", "Enter password"),
         TextKey::LockEnterToUnlock => ("按 Enter 解锁", "Press Enter to unlock"),
         TextKey::LockCapsOn => ("大写锁定已开启", "Caps Lock is on"),
@@ -1620,6 +1647,78 @@ fn extra(key: TextKey) -> [Option<&'static str>; 7] {
             "Bloqueado",
             "Заблокировано",
             "Bloqueado"
+        ),
+        TextKey::LockSwitchUser => t7!(
+            "ユーザーの切り替え",
+            "Cambia utente",
+            "Benutzer wechseln",
+            "Changer d’utilisateur",
+            "Cambiar de usuario",
+            "Сменить пользователя",
+            "Trocar de usuário"
+        ),
+        TextKey::LockBack => t7!(
+            "ロック画面に戻る",
+            "Torna alla schermata di blocco",
+            "Zurück zum Sperrbildschirm",
+            "Retour à l’écran verrouillé",
+            "Volver a la pantalla de bloqueo",
+            "Вернуться к экрану блокировки",
+            "Voltar à tela de bloqueio"
+        ),
+        TextKey::LockAccounts => t7!(
+            "ローカルアカウント",
+            "Account locali",
+            "Lokale Konten",
+            "Comptes locaux",
+            "Cuentas locales",
+            "Локальные учётные записи",
+            "Contas locais"
+        ),
+        TextKey::LockSwitching => t7!(
+            "ユーザーを切り替えています…",
+            "Cambio utente in corso…",
+            "Benutzerwechsel läuft…",
+            "Changement d’utilisateur…",
+            "Cambiando de usuario…",
+            "Смена пользователя…",
+            "Trocando de usuário…"
+        ),
+        TextKey::LockSigningIn => t7!(
+            "ログインしています…",
+            "Accesso in corso…",
+            "Anmeldung läuft…",
+            "Connexion en cours…",
+            "Iniciando sesión…",
+            "Выполняется вход…",
+            "Entrando…"
+        ),
+        TextKey::LockLoginFailed => t7!(
+            "ログインできません。パスワードを確認して再試行してください。",
+            "Accesso non riuscito. Controlla la password e riprova.",
+            "Anmeldung fehlgeschlagen. Überprüfen Sie Ihr Passwort und versuchen Sie es erneut.",
+            "Connexion impossible. Vérifiez le mot de passe et réessayez.",
+            "No se pudo iniciar sesión. Comprueba la contraseña e inténtalo de nuevo.",
+            "Не удалось войти. Проверьте пароль и повторите попытку.",
+            "Não foi possível entrar. Confira a senha e tente novamente."
+        ),
+        TextKey::LockSwitchFailed => t7!(
+            "ユーザーを切り替えられません。もう一度お試しください。",
+            "Impossibile cambiare utente. Riprova.",
+            "Benutzerwechsel fehlgeschlagen. Versuchen Sie es erneut.",
+            "Changement d’utilisateur impossible. Réessayez.",
+            "No se pudo cambiar de usuario. Inténtalo de nuevo.",
+            "Не удалось сменить пользователя. Повторите попытку.",
+            "Não foi possível trocar de usuário. Tente novamente."
+        ),
+        TextKey::LockNoAccounts => t7!(
+            "利用できるローカルアカウントがありません",
+            "Nessun account locale disponibile",
+            "Keine lokalen Konten verfügbar",
+            "Aucun compte local disponible",
+            "No hay cuentas locales disponibles",
+            "Нет доступных локальных учётных записей",
+            "Nenhuma conta local disponível"
         ),
         TextKey::LockLocalAccount => t7!(
             "ローカルアカウント · ロック中",

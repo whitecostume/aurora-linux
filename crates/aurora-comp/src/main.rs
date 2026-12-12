@@ -1388,6 +1388,23 @@ fn workspace_motion(
         })
 }
 
+fn workspace_offset(
+    workspace: u32,
+    active: u32,
+    width: i32,
+    motion: Option<(u32, u32, i32, f32)>,
+) -> Option<i32> {
+    let Some((from, to, direction, progress)) = motion else {
+        return (workspace == active).then_some(0);
+    };
+    let shift = (progress * width as f32) as i32;
+    if workspace == from {
+        Some(-direction * shift)
+    } else {
+        (workspace == to).then_some(direction * (width - shift))
+    }
+}
+
 struct WorkspaceGesture {
     output: usize,
     from: u32,
@@ -1568,8 +1585,15 @@ struct LayerWindow {
     configured: bool,
 }
 
+#[derive(Clone, Copy)]
+enum OverviewWindow {
+    Wayland(usize),
+    X11(usize),
+}
+
 struct OverviewCard {
-    index: usize,
+    window: OverviewWindow,
+    id: u64,
     /// The workspace column this card is drawn in.
     column: usize,
     /// Which miniature this is inside that column, so a hit test can name the
@@ -1638,6 +1662,7 @@ struct X11Window {
     /// the taskbar can address either kind with one number.
     id: u64,
     output: usize,
+    workspace: u32,
     surface: WlSurface,
     /// The X11 handle: focus state, geometry, maximize/fullscreen and close
     /// requests go through it.
@@ -1696,6 +1721,8 @@ struct X11Popup {
     /// X11 mapped state. A wl_surface can keep its last buffer after the X11
     /// window unmaps, so this — not buffer presence — gates drawing.
     mapped: bool,
+    owner: Option<u64>,
+    workspace: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -3743,6 +3770,16 @@ impl App {
         Rectangle::new(window.position, size)
     }
 
+    fn x11_workspace_offset(&self, window: &X11Window) -> Option<i32> {
+        let output = &self.layout.outputs[window.output];
+        workspace_offset(
+            window.workspace,
+            output.workspace,
+            output.logical_size.w,
+            self.workspace_motion(window.output),
+        )
+    }
+
     /// Topmost X11 window under `location`. X11 surfaces are composited above
     /// Wayland windows, so they are tested first.
     fn x11_hit_test(&self, location: Point<f64, Logical>) -> Option<usize> {
@@ -3752,7 +3789,15 @@ impl App {
             .enumerate()
             .rev()
             .find(|(_, window)| {
-                !window.x11.is_minimized() && self.x11_frame_rect(window).contains(point)
+                self.x11_on_active_workspace(window)
+                    && self.layout.outputs[window.output].contains(location)
+                    && !window.x11.is_minimized()
+                    && self.x11_workspace_offset(window).is_some_and(|offset| {
+                        // Until the workspace slide settles, X11 still hit
+                        // tests in root coordinates. Keep clicks away from a
+                        // client whose displayed geometry is in flight.
+                        offset == 0 && self.x11_frame_rect(window).contains(point)
+                    })
             })
             .map(|(index, _)| index)
     }
@@ -3786,7 +3831,7 @@ impl App {
             .enumerate()
             .rev()
             .find(|(_, popup)| {
-                popup.mapped
+                self.x11_popup_visible(popup)
                     && popup.geometry.contains(point)
                     && popup
                         .surface
@@ -3794,6 +3839,26 @@ impl App {
                         .is_some_and(|surface| surface.is_alive())
             })
             .map(|(index, _)| index)
+    }
+
+    fn x11_popup_visible(&self, popup: &X11Popup) -> bool {
+        if !popup.mapped {
+            return false;
+        }
+        if let Some(id) = popup.owner {
+            return self.x11_windows.iter().any(|window| {
+                window.id == id
+                    && self.x11_on_active_workspace(window)
+                    && !window.x11.is_minimized()
+                    && !self.overview_on_output(window.output)
+            });
+        }
+        let output = self.layout.output_for_position(popup.geometry.loc);
+        popup.workspace == self.active_workspace(output) && !self.overview_on_output(output)
+    }
+
+    fn overview_on_output(&self, output: usize) -> bool {
+        self.overview && self.overview_output == output
     }
 
     /// Create or refresh the popup record for an override-redirect X11
@@ -3811,6 +3876,18 @@ impl App {
         let window = x11.window_id();
         let geometry = x11.geometry();
         let output = self.layout.output_for_position(geometry.loc);
+        let workspace = self.active_workspace(output);
+        // Many override-redirect menus omit WM_TRANSIENT_FOR. Capture the
+        // active X11 owner on map, before a workspace switch loses its focus.
+        let owner = x11
+            .is_transient_for()
+            .and_then(|parent| {
+                self.x11_windows
+                    .iter()
+                    .find(|w| w.x11.window_id() == parent)
+            })
+            .map(|window| window.id)
+            .or(self.active_x11);
         let index = match self.x11_popup_index(window) {
             Some(index) => {
                 let popup = &mut self.x11_popups[index];
@@ -3821,6 +3898,10 @@ impl App {
                 }
                 if let Some(mapped) = mapped {
                     popup.mapped = mapped;
+                    if mapped {
+                        popup.owner = owner;
+                        popup.workspace = workspace;
+                    }
                 }
                 index
             }
@@ -3831,6 +3912,8 @@ impl App {
                     surface,
                     geometry,
                     mapped: mapped.unwrap_or(false),
+                    owner,
+                    workspace,
                 });
                 self.x11_popups.len() - 1
             }
@@ -3902,14 +3985,35 @@ impl App {
         let class = surface.class();
         let instance = surface.instance();
         let app_id = if class.is_empty() { instance } else { class };
-        let geometry = self.constrain_x11_content(&surface, surface.geometry());
+        let mut geometry = self.constrain_x11_content(&surface, surface.geometry());
+        let position = x11_frame_position(&surface, geometry.loc);
+        let requested_output = self.layout.output_for_position(position);
+        // A dialog opened by a background application belongs with its
+        // parent, even if its requested root coordinates lie on another
+        // monitor or a different workspace is selected.
+        let (output, workspace) = surface
+            .is_transient_for()
+            .and_then(|parent| {
+                self.x11_windows
+                    .iter()
+                    .find(|w| w.x11.window_id() == parent)
+            })
+            .map_or_else(
+                || (requested_output, self.active_workspace(requested_output)),
+                |p| (p.output, p.workspace),
+            );
+        if output != requested_output {
+            let area = self.work_area_for_output(output);
+            let frame_size = geometry.size + Size::from((2 * BORDER, FRAME_TOP + BORDER));
+            geometry.loc =
+                session::clamp_frame(position, frame_size, area) + Point::from((BORDER, FRAME_TOP));
+        }
         if geometry != surface.geometry()
             && let Err(error) = surface.configure(geometry)
         {
-            warn!(%error, "placing X11 window below the ribbon failed");
+            warn!(%error, "placing X11 window in its work area failed");
         }
         let position = x11_frame_position(&surface, geometry.loc);
-        let output = self.layout.output_for_position(position);
         if let Some(index) = self.x11_index_of(&wl_surface) {
             // MapRequest promoted the window before the association arrived;
             // refresh in place instead of adding a second entry.
@@ -3934,6 +4038,7 @@ impl App {
             dock: DockMotion::default(),
             id,
             output,
+            workspace,
             surface: wl_surface.clone(),
             x11: surface,
             title,
@@ -3960,6 +4065,9 @@ impl App {
 
     /// Focus an X11 window: keyboard, pointer and `_NET_ACTIVE_WINDOW`.
     fn focus_x11(&mut self, index: usize) {
+        if self.locked || !self.x11_on_active_workspace(&self.x11_windows[index]) {
+            return;
+        }
         let _ = self.x11_windows[index].x11.set_suspended(false);
         // Deactivate the Wayland side.
         self.layer_keyboard_focus = None;
@@ -4037,20 +4145,30 @@ impl App {
             .iter()
             .position(|window| window.id == id)
             .expect("raised X11 window is in the stack");
-        self.focus_x11(if focus_dialog {
+        let focus = if focus_dialog {
             self.x11_windows.len() - 1
         } else {
             index
-        });
+        };
+        self.focus_x11(focus);
         index
     }
 
     fn sync_x11_stack(&mut self) {
         // XWayland delivers the Wayland pointer coordinates through the X
         // server's own hit test. It must see the same stacking as the renderer.
+        let visible = |window: &X11Window| {
+            window.workspace == self.layout.outputs[window.output].workspace
+                && !window.x11.is_minimized()
+        };
+        let order = self
+            .x11_windows
+            .iter()
+            .filter(|window| !visible(window))
+            .chain(self.x11_windows.iter().filter(|window| visible(window)))
+            .map(|window| &window.x11);
         if let Some(wm) = self.x11_wm.as_mut()
-            && let Err(err) =
-                wm.update_stacking_order_upwards(self.x11_windows.iter().map(|window| &window.x11))
+            && let Err(err) = wm.update_stacking_order_upwards(order)
         {
             warn!(%err, "restacking X11 windows failed");
         }
@@ -4743,14 +4861,12 @@ impl App {
                 mru_rank: focus_ranks.get(&window.id).copied(),
             })
             .collect();
-        // X11 windows live outside the workspace model and are always on
-        // screen, so the taskbar lists them on the current workspace.
         for window in &self.x11_windows {
             windows.push(WindowInfo {
                 id: window.id,
                 title: window.title.clone(),
                 app_id: window.app_id.clone(),
-                workspace: self.active_workspace(window.output),
+                workspace: window.workspace,
                 output: window.output as u32,
                 active: self.active_x11 == Some(window.id),
                 minimized: window.x11.is_minimized(),
@@ -4772,12 +4888,11 @@ impl App {
                 .collect(),
             maximized_outputs: (0..self.layout.outputs.len())
                 .filter(|output| {
-                    if let Some(window) = self
-                        .x11_windows
-                        .iter()
-                        .rev()
-                        .find(|window| window.output == *output)
-                    {
+                    if let Some(window) = self.x11_windows.iter().rev().find(|window| {
+                        window.output == *output
+                            && self.x11_on_active_workspace(window)
+                            && !window.x11.is_minimized()
+                    }) {
                         return window.maximized && !window.x11.is_fullscreen();
                     }
                     self.windows
@@ -4815,7 +4930,13 @@ impl App {
                 } else if let Some(index) =
                     self.x11_windows.iter().position(|window| window.id == id)
                 {
-                    self.raise_x11_window(index, true);
+                    let window = &self.x11_windows[index];
+                    self.switch_workspace_on(window.output, window.workspace);
+                    // Restoring workspace focus may change the stacking order.
+                    if let Some(index) = self.x11_windows.iter().position(|window| window.id == id)
+                    {
+                        self.raise_x11_window(index, true);
+                    }
                 }
             }
             ShellCommand::Close { id } => {
@@ -4918,10 +5039,8 @@ impl App {
                 id,
                 index: workspace,
             } => {
-                if let Some(index) = self.windows.iter().position(|window| window.id == id) {
-                    let workspace = workspace.min(self.workspace_count.saturating_sub(1));
-                    self.move_window_to_workspace(index, workspace);
-                }
+                let workspace = workspace.min(self.workspace_count.saturating_sub(1));
+                self.move_window_by_id_to_workspace(id, workspace);
             }
             ShellCommand::FocusWindow { id } => {
                 self.apply_shell_command(ShellCommand::Activate { id });
@@ -5737,11 +5856,6 @@ impl App {
                     window.position = position;
                     window.geometry = geometry;
                 }
-                if output != self.x11_windows[index].output {
-                    self.x11_windows[index].output = output;
-                    let surface = self.x11_windows[index].surface.clone();
-                    self.announce_surface_output(&surface, output);
-                }
                 self.note_scene_change();
             }
             self.snap_preview = self.snap_zone_at(location).map(|zone| {
@@ -6509,7 +6623,7 @@ impl App {
                                 location.y - f64::from(card.card.loc.y),
                             ));
                             self.overview_drag = Some(OverviewDrag {
-                                id: self.windows[card.index].id,
+                                id: card.id,
                                 column: card.column,
                                 offset,
                                 at: location,
@@ -6532,11 +6646,8 @@ impl App {
                         if drag.moved {
                             // The drop column is the one under the pointer at
                             // release, not the one it started in.
-                            if let Some(target) = self.overview_column_at(location)
-                                && let Some(index) =
-                                    self.windows.iter().position(|window| window.id == drag.id)
-                            {
-                                self.move_window_to_workspace(index, target as u32);
+                            if let Some(target) = self.overview_column_at(location) {
+                                self.move_window_by_id_to_workspace(drag.id, target as u32);
                             }
                         } else {
                             self.activate_overview_selection();
@@ -6827,6 +6938,8 @@ impl App {
                     window.output = output;
                     window.workspace = workspace;
                     self.announce_surface_output(&surface, output);
+                    self.sync_x11_stack();
+                    self.shell_dirty = true;
                     self.shell_dirty = true;
                 }
                 if let Some(zone) = zone {
@@ -6843,6 +6956,7 @@ impl App {
                 && let Some(output) = self.layout.output_at(location)
             {
                 let area = self.work_area_for_output(output);
+                let workspace = self.active_workspace(output);
                 let frame = self.x11_frame_rect(&self.x11_windows[index]);
                 let position = session::clamp_frame(frame.loc, frame.size, area);
                 let window = &mut self.x11_windows[index];
@@ -6852,6 +6966,7 @@ impl App {
                     window.position = position;
                     window.geometry = geometry;
                     window.output = output;
+                    window.workspace = workspace;
                     self.announce_surface_output(&surface, output);
                 }
             }
@@ -7367,6 +7482,11 @@ impl App {
             if window.output == index {
                 window.dock.center = None;
                 window.output = primary;
+                if window.workspace == state.workspace {
+                    window.workspace = primary_workspace;
+                } else if window.workspace == primary_workspace {
+                    window.workspace = state.workspace;
+                }
             } else if window.output > index {
                 window.output -= 1;
             }
@@ -7686,6 +7806,35 @@ impl App {
                     window.pos_y.set_target(y as f32);
                 }
                 changed = true;
+            }
+        }
+        for index in 0..self.x11_windows.len() {
+            let window = &self.x11_windows[index];
+            let area = self.work_area_for_output(window.output);
+            let frame = self.x11_frame_rect(window);
+            let geometry = if window.x11.is_fullscreen() {
+                self.layout.outputs[window.output].rect()
+            } else if window.maximized {
+                let area = self.maximized_area(window.output);
+                Rectangle::new(
+                    area.loc + Point::from((BORDER, FRAME_TOP)),
+                    Size::from((
+                        (area.size.w - 2 * BORDER).max(1),
+                        (area.size.h - FRAME_TOP - BORDER).max(1),
+                    )),
+                )
+            } else {
+                let position = session::clamp_frame(frame.loc, frame.size, area);
+                Rectangle::new(
+                    position + Point::from((BORDER, FRAME_TOP)),
+                    window.geometry.size,
+                )
+            };
+            let window = &mut self.x11_windows[index];
+            if window.geometry != geometry && window.x11.configure(geometry).is_ok() {
+                window.geometry = geometry;
+                window.position = x11_frame_position(&window.x11, geometry.loc);
+                self.note_scene_change();
             }
         }
         // Layers are positioned per output, so a new desktop box alone does not
@@ -9419,6 +9568,10 @@ impl App {
         window.workspace == self.active_workspace(window.output)
     }
 
+    fn x11_on_active_workspace(&self, window: &X11Window) -> bool {
+        window.workspace == self.active_workspace(window.output)
+    }
+
     fn workspace_motion(&self, output: usize) -> Option<(u32, u32, i32, f32)> {
         workspace_motion(
             self.layout.outputs[output].workspace_transition.as_ref(),
@@ -9439,43 +9592,47 @@ impl App {
                 .as_ref()
                 .filter(|gesture| gesture.output == window.output);
             let motion = workspace_motion(output.workspace_transition.as_ref(), gesture);
-            let (visible, offset) = match motion {
-                Some((from, to, direction, progress)) => {
-                    let width = output.logical_size.w;
-                    let shift = (progress * width as f32) as i32;
-                    if window.workspace == from {
-                        (true, -direction * shift)
-                    } else {
-                        (window.workspace == to, direction * (width - shift))
-                    }
-                }
-                None => (window.workspace == output.workspace, 0),
-            };
-            window.render_visible = visible && !window.minimized;
-            window.render_offset = Point::from((offset, 0));
+            let offset = workspace_offset(
+                window.workspace,
+                output.workspace,
+                output.logical_size.w,
+                motion,
+            );
+            window.render_visible = offset.is_some() && !window.minimized;
+            window.render_offset = Point::from((offset.unwrap_or(0), 0));
         }
     }
 
     /// Every mapped, non-minimized window on `workspace`.
-    fn workspace_windows(&self, workspace: u32) -> Vec<usize> {
+    fn workspace_windows(&self, workspace: u32) -> impl Iterator<Item = OverviewWindow> {
         self.windows
             .iter()
             .enumerate()
-            .filter(|(_, window)| {
+            .filter(move |(_, window)| {
                 window.output == self.overview_output
                     && window.workspace == workspace
                     && window.mapped
                     && !window.minimized
                     && !window.closing
             })
-            .map(|(index, _)| index)
-            .collect()
+            .map(|(index, _)| OverviewWindow::Wayland(index))
+            .chain(
+                self.x11_windows
+                    .iter()
+                    .enumerate()
+                    .filter(move |(_, window)| {
+                        window.output == self.overview_output
+                            && window.workspace == workspace
+                            && !window.x11.is_minimized()
+                    })
+                    .map(|(index, _)| OverviewWindow::X11(index)),
+            )
     }
 
     /// How many thumbnails each of the four columns holds.
     fn overview_counts(&self) -> Vec<usize> {
         (0..overview::COLUMNS as u32)
-            .map(|workspace| self.workspace_windows(workspace).len())
+            .map(|workspace| self.workspace_windows(workspace).count())
             .collect()
     }
 
@@ -9497,15 +9654,23 @@ impl App {
         let layout = self.overview_layout();
         let mut cards = Vec::new();
         for (column, geometry) in layout.columns.iter().enumerate() {
-            let windows = self.workspace_windows(column as u32);
-            for (slot_index, (slot, window_index)) in overview::slots(geometry, windows.len())
+            let windows: Vec<_> = self.workspace_windows(column as u32).collect();
+            for (slot_index, (slot, window)) in overview::slots(geometry, windows.len())
                 .into_iter()
                 .zip(windows)
                 .enumerate()
             {
-                let window = &self.windows[window_index];
-                let (content_w, content_h) =
-                    (window.content_size.w.max(1), window.content_size.h.max(1));
+                let (id, content_size) = match window {
+                    OverviewWindow::Wayland(index) => {
+                        let window = &self.windows[index];
+                        (window.id, window.content_size)
+                    }
+                    OverviewWindow::X11(index) => {
+                        let window = &self.x11_windows[index];
+                        (window.id, window.geometry.size)
+                    }
+                };
+                let (content_w, content_h) = (content_size.w.max(1), content_size.h.max(1));
                 let scale =
                     overview::fit_scale(slot.mini.width, slot.mini.height, (content_w, content_h));
                 let thumb_w = (content_w as f32 * scale).round() as i32;
@@ -9522,7 +9687,8 @@ impl App {
                     Size::from((thumb_w, thumb_h)),
                 );
                 cards.push(OverviewCard {
-                    index: window_index,
+                    window,
+                    id,
                     column,
                     slot: slot_index,
                     card,
@@ -9556,10 +9722,15 @@ impl App {
         self.grab = None;
         if self.overview {
             let cards = self.overview_cards();
-            let active_id = self.active.as_ref().map(|surface| surface.id());
+            let active_id = self
+                .active
+                .as_ref()
+                .and_then(|surface| self.index_of(surface))
+                .map(|index| self.windows[index].id)
+                .or(self.active_x11);
             self.overview_selected = cards
                 .iter()
-                .position(|card| Some(self.windows[card.index].surface().id()) == active_id)
+                .position(|card| Some(card.id) == active_id)
                 .unwrap_or(0);
             self.rasterize_overview_text();
             info!(windows = cards.len(), "opening overview");
@@ -9711,6 +9882,36 @@ impl App {
         self.note_scene_change();
     }
 
+    fn move_window_by_id_to_workspace(&mut self, id: u64, workspace: u32) {
+        if workspace >= self.workspace_count {
+            return;
+        }
+        if let Some(index) = self.windows.iter().position(|window| window.id == id) {
+            self.move_window_to_workspace(index, workspace);
+        } else if let Some(index) = self.x11_windows.iter().position(|window| window.id == id) {
+            let (output, from) = {
+                let window = &mut self.x11_windows[index];
+                (
+                    window.output,
+                    std::mem::replace(&mut window.workspace, workspace),
+                )
+            };
+            if from == workspace {
+                return;
+            }
+            info!(id, from, to = workspace, "moving X11 window to workspace");
+            if self.active_x11 == Some(id) && workspace != self.active_workspace(output) {
+                self.focus_workspace(output);
+            }
+            self.sync_x11_stack();
+            if self.overview_on_output(output) {
+                self.rasterize_overview_text();
+            }
+            self.shell_dirty = true;
+            self.note_scene_change();
+        }
+    }
+
     fn move_overview_selection(&mut self, delta: i32) {
         let count = self.overview_cards().len();
         if count == 0 {
@@ -9727,8 +9928,7 @@ impl App {
             self.toggle_overview_on(self.overview_output);
             return;
         };
-        let index = card.index;
-        let workspace = card.column as u32;
+        let id = card.id;
         self.overview = false;
         self.overview_progress.set_target(0.0);
         if self.settings.reduce_motion {
@@ -9737,8 +9937,7 @@ impl App {
         self.overview_drag = None;
         // The thumbnail may be on another workspace; showing the window means
         // switching there first.
-        self.switch_workspace_on(self.overview_output, workspace);
-        self.focus_window_at(index);
+        self.apply_shell_command(ShellCommand::Activate { id });
     }
 
     fn switch_workspace(&mut self, index: u32) {
@@ -9792,6 +9991,7 @@ impl App {
         self.layout.outputs[output].workspace = index;
         self.shell_dirty = true;
         self.note_scene_change();
+        self.sync_x11_stack();
         self.focus_workspace(output);
         self.sync_workspace_fullscreen(output);
     }
@@ -9829,7 +10029,15 @@ impl App {
         if self.locked {
             return;
         }
-        if let Some(surface) = self
+        // X11 is composited above Wayland, so use the same order for the
+        // initial focus after switching to a workspace.
+        if let Some(index) = self.x11_windows.iter().rposition(|window| {
+            window.output == output
+                && self.x11_on_active_workspace(window)
+                && !window.x11.is_minimized()
+        }) {
+            self.focus_x11(index);
+        } else if let Some(surface) = self
             .windows
             .iter()
             .rev()
@@ -9844,8 +10052,12 @@ impl App {
             .map(|window| window.surface().clone())
         {
             self.focus(&surface);
-        } else if let Some(active) = self.active.as_ref() {
-            if let Some(index) = self.index_of(active) {
+        } else {
+            if let Some(index) = self
+                .active
+                .as_ref()
+                .and_then(|active| self.index_of(active))
+            {
                 let window = &self.windows[index];
                 if window.output != output {
                     return;
@@ -9855,6 +10067,17 @@ impl App {
                 });
                 window.toplevel.send_configure();
             }
+            if let Some(window) = self
+                .x11_windows
+                .iter()
+                .find(|window| Some(window.id) == self.active_x11)
+            {
+                if window.output != output {
+                    return;
+                }
+                let _ = window.x11.set_activated(false);
+            }
+            self.active_x11 = None;
             self.active = None;
             if self.layer_keyboard_focus.is_none() {
                 let serial = self.next_serial();
@@ -9940,7 +10163,9 @@ impl App {
         if let Some(target) = self.dnd_focus_target.take() {
             if let Some(index) = self.index_of(&target) {
                 self.focus_window_at(index);
-            } else if let Some(index) = self.x11_index_of(&target) {
+            } else if let Some(index) = self.x11_index_of(&target)
+                && self.x11_on_active_workspace(&self.x11_windows[index])
+            {
                 self.focus_x11(index);
             }
         }
@@ -9986,7 +10211,11 @@ impl App {
         for window in &self.x11_windows {
             send_frames_surface_tree(&window.surface, time);
         }
-        for popup in self.x11_popups.iter().filter(|popup| popup.mapped) {
+        for popup in self
+            .x11_popups
+            .iter()
+            .filter(|popup| self.x11_popup_visible(popup))
+        {
             if let Some(surface) = popup.surface.as_ref().filter(|surface| surface.is_alive()) {
                 send_frames_surface_tree(surface, time);
             }
@@ -10280,7 +10509,7 @@ impl App {
             let ime_popup_elements =
                 collect_ime_popup_elements(renderer, &self.ime_popups, &self.windows, scale);
             let layer_elements = collect_layer_elements(renderer, &self.layers, scale);
-            let x11_popup_elements = collect_x11_popup_elements(renderer, &self.x11_popups, scale);
+            let x11_popup_elements = collect_x11_popup_elements(renderer, self, scale);
             // The drag icon is a client surface with the `dnd_icon` role; it
             // is not a window, so nothing else paints it. Collect it with the
             // other surfaces, then draw it above the layers in the overlay
@@ -10369,11 +10598,9 @@ impl App {
                 // Menus, tooltips and combo popups sit above every toplevel
                 // but below the shell's layer surfaces and the cursor, which
                 // are composited in the overlay pass after this scene.
-                if !overview {
-                    for elements in &x11_popup_elements {
-                        draw_render_elements(&mut frame, 1.0, elements, &[damage])
-                            .map_err(|err| anyhow::anyhow!("drawing an X11 popup: {err}"))?;
-                    }
+                for elements in &x11_popup_elements {
+                    draw_render_elements(&mut frame, 1.0, elements, &[damage])
+                        .map_err(|err| anyhow::anyhow!("drawing an X11 popup: {err}"))?;
                 }
 
                 if overview && let Some(layout) = overview_layout.as_ref() {
@@ -10382,7 +10609,7 @@ impl App {
                     with_scene_clip(&mut frame, size, clip, |frame| {
                         draw_overview(
                             frame,
-                            &self.windows,
+                            self,
                             &window_elements,
                             &overview_cards,
                             layout,
@@ -10547,7 +10774,11 @@ impl App {
         for window in &self.x11_windows {
             send_frames_surface_tree(&window.surface, time);
         }
-        for popup in self.x11_popups.iter().filter(|popup| popup.mapped) {
+        for popup in self
+            .x11_popups
+            .iter()
+            .filter(|popup| self.x11_popup_visible(popup))
+        {
             if let Some(surface) = popup.surface.as_ref().filter(|surface| surface.is_alive()) {
                 send_frames_surface_tree(surface, time);
             }
@@ -10839,12 +11070,17 @@ impl XwmHandler for App {
         if let Some(index) = self.x11_index_of(&surface) {
             let position = x11_frame_position(&window, constrained.loc);
             let output = self.layout.output_for_position(position);
+            let workspace = self.active_workspace(output);
+            let moving = matches!(&self.grab, Some(Grab::Move { surface: grabbed, .. }) if grabbed == &surface);
             let entry = &mut self.x11_windows[index];
             entry.geometry = constrained;
             entry.position = position;
-            if entry.output != output {
+            if entry.output != output && !moving {
                 entry.output = output;
+                entry.workspace = workspace;
                 self.announce_surface_output(&surface, output);
+                self.sync_x11_stack();
+                self.shell_dirty = true;
             }
             self.note_scene_change();
         }
@@ -12392,7 +12628,7 @@ fn render_headless(
     let ime_popup_elements =
         collect_ime_popup_elements(renderer, &state.ime_popups, &state.windows, scale);
     let layer_elements = collect_layer_elements(renderer, &state.layers, scale);
-    let x11_popup_elements = collect_x11_popup_elements(renderer, &state.x11_popups, scale);
+    let x11_popup_elements = collect_x11_popup_elements(renderer, state, scale);
     // Same role as in the winit path: the icon is a client surface, drawn
     // above the layers and below the cursor.
     let dnd_icon_elements = collect_dnd_icon_elements(
@@ -12483,11 +12719,9 @@ fn render_headless(
 
         // Same z-order as the winit path: popups above X11 toplevels, below
         // the shell layers, the drag icon and the cursor.
-        if !overview {
-            for elements in &x11_popup_elements {
-                draw_render_elements(&mut frame, 1.0, elements, &[damage])
-                    .map_err(|err| anyhow::anyhow!("drawing an X11 popup: {err}"))?;
-            }
+        for elements in &x11_popup_elements {
+            draw_render_elements(&mut frame, 1.0, elements, &[damage])
+                .map_err(|err| anyhow::anyhow!("drawing an X11 popup: {err}"))?;
         }
 
         if overview && let Some(layout) = overview_layout.as_ref() {
@@ -12496,7 +12730,7 @@ fn render_headless(
             with_scene_clip(&mut frame, output_size, clip, |frame| {
                 draw_overview(
                     frame,
-                    &state.windows,
+                    state,
                     &window_elements,
                     &overview_cards,
                     layout,
@@ -12913,26 +13147,26 @@ fn collect_layer_elements(
 /// after the X11 toplevels, so popups are above the windows that own them.
 fn collect_x11_popup_elements(
     renderer: &mut GlesRenderer,
-    popups: &[X11Popup],
+    state: &App,
     scale: f64,
 ) -> Vec<Vec<WaylandSurfaceRenderElement<GlesRenderer>>> {
-    popups
+    state
+        .x11_popups
         .iter()
-        .map(|popup| {
-            if !popup.mapped {
-                return Vec::new();
-            }
-            let Some(surface) = popup.surface.as_ref().filter(|surface| surface.is_alive()) else {
-                return Vec::new();
-            };
-            render_elements_from_surface_tree(
+        .filter(|popup| state.x11_popup_visible(popup))
+        .filter_map(|popup| {
+            let surface = popup
+                .surface
+                .as_ref()
+                .filter(|surface| surface.is_alive())?;
+            Some(render_elements_from_surface_tree(
                 renderer,
                 surface,
                 popup.geometry.loc.to_physical_precise_round(scale),
                 scale,
                 1.0,
                 Kind::Unspecified,
-            )
+            ))
         })
         .collect()
 }
@@ -13221,13 +13455,20 @@ fn draw_x11_windows(
         if alpha <= 0.0 {
             continue;
         }
-        let frame_rect = window.dock.frame(state.x11_frame_rect(window));
-        let clip =
-            (state.layout.outputs.len() > 1 && !window.dock.progress.is_settled()).then(|| {
-                state.layout.outputs[window.output]
-                    .rect()
-                    .to_physical_precise_round(scale)
-            });
+        let output = &state.layout.outputs[window.output];
+        let moving =
+            matches!(&state.grab, Some(Grab::Move { surface, .. }) if surface == &window.surface);
+        let offset = if moving {
+            0
+        } else if let Some(offset) = state.x11_workspace_offset(window) {
+            offset
+        } else {
+            continue;
+        };
+        let mut frame_rect = window.dock.frame(state.x11_frame_rect(window));
+        frame_rect.loc.x += offset;
+        let clip = (state.layout.outputs.len() > 1 && !moving)
+            .then(|| output.rect().to_physical_precise_round(scale));
         with_scene_clip(frame, size, clip, |frame| {
             let focused = state.active_x11 == Some(window.id);
             draw_shadow_rect(
@@ -13448,7 +13689,7 @@ fn draw_workspace_wallpaper(
 #[allow(clippy::too_many_arguments)]
 fn draw_overview(
     frame: &mut GlesFrame<'_, '_>,
-    windows: &[Window],
+    state: &App,
     window_elements: &[Vec<WaylandSurfaceRenderElement<GlesRenderer>>],
     cards: &[OverviewCard],
     layout: &overview::Layout,
@@ -13628,10 +13869,9 @@ fn draw_overview(
 
     let grow = 0.92 + 0.08 * progress;
     for (slot, card) in cards.iter().enumerate() {
-        let window = &windows[card.index];
         // The thumbnail being dragged is drawn as a ghost under the pointer at
         // 40 % instead of in its slot, like the design's `.dragging` class.
-        let dragging = drag.is_some_and(|drag| drag.id == window.id && drag.moved);
+        let dragging = drag.is_some_and(|drag| drag.id == card.id && drag.moved);
         let card_rect = if dragging {
             let drag = drag.expect("checked above");
             let origin = Point::from((
@@ -13681,36 +13921,84 @@ fn draw_overview(
         let thumb_h = (card.thumb.size.h as f32 * grow).round().max(1.0) as i32;
         let thumb_x = card_rect.loc.x + (card_rect.size.w - thumb_w) / 2;
         let thumb_y = card_rect.loc.y + (card_rect.size.h - thumb_h) / 2;
-        let origin: Point<i32, Physical> = window
-            .visual_content_origin()
-            .to_physical_precise_round(scale);
         let thumb_scale = card.scale * grow;
         let card_alpha = if dragging { 0.40 } else { 1.0 };
 
-        for element in &window_elements[card.index] {
-            let base = element.geometry(Scale::from(scale));
-            let relative_x: i32 = base.loc.x - origin.x;
-            let relative_y: i32 = base.loc.y - origin.y;
-            if base.size.w <= 0 || base.size.h <= 0 {
-                continue;
+        let title_texture = match card.window {
+            OverviewWindow::Wayland(index) => {
+                let window = &state.windows[index];
+                let origin: Point<i32, Physical> = window
+                    .visual_content_origin()
+                    .to_physical_precise_round(scale);
+                for element in &window_elements[index] {
+                    let base = element.geometry(Scale::from(scale));
+                    let relative_x: i32 = base.loc.x - origin.x;
+                    let relative_y: i32 = base.loc.y - origin.y;
+                    if base.size.w <= 0 || base.size.h <= 0 {
+                        continue;
+                    }
+                    let destination = Rectangle::new(
+                        Point::from((
+                            thumb_x + (relative_x as f32 * thumb_scale).round() as i32,
+                            thumb_y + (relative_y as f32 * thumb_scale).round() as i32,
+                        )),
+                        Size::from((
+                            (base.size.w as f32 * thumb_scale).round().max(1.0) as i32,
+                            (base.size.h as f32 * thumb_scale).round().max(1.0) as i32,
+                        )),
+                    );
+                    let local_damage = [Rectangle::from_size(destination.size)];
+                    element
+                        .draw(frame, element.src(), destination, &local_damage, &[])
+                        .map_err(|err| anyhow::anyhow!("drawing overview thumbnail: {err:?}"))?;
+                }
+                window.title_texture.as_ref()
             }
-            let destination = Rectangle::new(
-                Point::from((
-                    thumb_x + (relative_x as f32 * thumb_scale).round() as i32,
-                    thumb_y + (relative_y as f32 * thumb_scale).round() as i32,
-                )),
-                Size::from((
-                    (base.size.w as f32 * thumb_scale).round().max(1.0) as i32,
-                    (base.size.h as f32 * thumb_scale).round().max(1.0) as i32,
-                )),
-            );
-            let local_damage = [Rectangle::from_size(destination.size)];
-            element
-                .draw(frame, element.src(), destination, &local_damage, &[])
-                .map_err(|err| anyhow::anyhow!("drawing overview thumbnail: {err:?}"))?;
-        }
+            OverviewWindow::X11(index) => {
+                let window = &state.x11_windows[index];
+                if let Some(texture) = state.x11_texture_cache.get(&card.id) {
+                    // The cached X11 texture includes the Aurora chrome. Use
+                    // its content rectangle to match native miniatures.
+                    let source = if window.x11.is_fullscreen() {
+                        Rectangle::from_size(texture.size()).to_f64()
+                    } else {
+                        let pixels = texture.size();
+                        Rectangle::new(
+                            (f64::from(BORDER) * scale, f64::from(FRAME_TOP) * scale).into(),
+                            (
+                                (f64::from(pixels.w) - f64::from(2 * BORDER) * scale).max(1.0),
+                                (f64::from(pixels.h) - f64::from(FRAME_TOP + BORDER) * scale)
+                                    .max(1.0),
+                            )
+                                .into(),
+                        )
+                    };
+                    let destination = Rectangle::new(
+                        Point::from((thumb_x, thumb_y)),
+                        Size::from((thumb_w, thumb_h)),
+                    );
+                    let local_damage = [Rectangle::from_size(destination.size)];
+                    frame
+                        .render_texture_from_to(
+                            texture,
+                            source,
+                            destination,
+                            &local_damage,
+                            &[],
+                            Transform::Normal,
+                            progress * card_alpha,
+                            None,
+                            &[],
+                        )
+                        .map_err(|err| {
+                            anyhow::anyhow!("drawing X11 overview thumbnail: {err:?}")
+                        })?;
+                }
+                window.title_texture.as_ref()
+            }
+        };
 
-        if let Some(texture) = window.title_texture.as_ref() {
+        if let Some(texture) = title_texture {
             // The title goes *inside* the miniature's bottom edge, not above
             // the card: above it would collide with the column header, which
             // sits exactly there in the design's layout.

@@ -77,12 +77,12 @@ if ! grep -qx -- "--share=network" "$FAKE_ARGS" \
 fi
 
 WAYLAND_DISPLAY=wayland-test "$CARGO_TARGET_DIR/debug/aurora-appd" flatpak --id com.visualstudio.code
-if [[ "$(tail -2 "$FAKE_ARGS")" != $'com.visualstudio.code\n--ozone-platform=wayland' ]]; then
-    echo "Flatpak test failed: VS Code did not select Wayland" >&2
+if [[ "$(tail -3 "$FAKE_ARGS")" != $'com.visualstudio.code\n--wait\n--ozone-platform=wayland' ]]; then
+    echo "Flatpak test failed: VS Code must wait for the Wayland window" >&2
     exit 1
 fi
 WAYLAND_DISPLAY=wayland-test "$CARGO_TARGET_DIR/debug/aurora-appd" flatpak --id com.visualstudio.code -- --ozone-platform=x11
-if grep -qx -- "--ozone-platform=wayland" "$FAKE_ARGS"; then
+if [[ "$(tail -3 "$FAKE_ARGS")" != $'com.visualstudio.code\n--wait\n--ozone-platform=x11' ]]; then
     echo "Flatpak test failed: VS Code ignored an explicit platform option" >&2
     exit 1
 fi

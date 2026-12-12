@@ -1,17 +1,50 @@
 #!/bin/sh
 # Start the Aurora desktop session.
 #
-# systemd runs this on the graphical target. It hands the only DRM seat to the
-# compositor, shows the boot lock screen, and only after PAM authenticates the
-# account does the desktop appear. Everything else (apps, portals, the update
-# service) is independent of the session and keeps running across a compositor
-# restart.
+# greetd runs this after PAM authenticates a user. Existing installations
+# may still start it through the systemd template and show the boot lock.
 set -eu
 
-RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
-mkdir -p "$RUNTIME_DIR"
-chmod 700 "$RUNTIME_DIR"
+PATH="/usr/bin:/usr/sbin:/usr/local/bin"
+export PATH
+SESSION_UID=$(id -u)
+AUTHENTICATED=0
+case "$#:${1:-}" in
+    0:) ;;
+    1:--authenticated)
+        AUTHENTICATED=1
+        ;;
+    *)
+        echo "usage: aurora-session [--authenticated]" >&2
+        exit 2
+        ;;
+esac
+
+if [ "$AUTHENTICATED" = 1 ]; then
+    RUNTIME_DIR="/run/user/$SESSION_UID"
+    if [ "$SESSION_UID" = 0 ] || [ "${XDG_RUNTIME_DIR:-}" != "$RUNTIME_DIR" ] ||
+        [ ! -d "$RUNTIME_DIR" ] || [ "${XDG_SEAT:-}" != seat0 ] ||
+        [ "$(loginctl show-session self --property=Service --value)" != greetd ]; then
+        echo "Aurora requires an authenticated local greetd session" >&2
+        exit 1
+    fi
+    # The Wayland sockets and the systemd user manager are shared by a UID.
+    # Refuse a second graphical session before touching either one.
+    umask 077
+    exec 9>"$RUNTIME_DIR/aurora-session.lock"
+    if ! flock -n 9; then
+        echo "Aurora is already running for this account" >&2
+        exit 1
+    fi
+    export AURORA_MULTI_USER=1 LIBSEAT_BACKEND=logind
+    unset GREETD_SOCK
+else
+    RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+    mkdir -p "$RUNTIME_DIR"
+    chmod 700 "$RUNTIME_DIR"
+fi
 export XDG_RUNTIME_DIR="$RUNTIME_DIR"
+export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
 
 # The shell, lock client and IME are started by the compositor-adjacent units
 # and resolve their sockets from XDG_RUNTIME_DIR, so the variable must survive
@@ -70,10 +103,6 @@ mkdir -p "$ENV_DIR"
 printf 'LANG=%s\nLANGUAGE=%s\n' "$LANG" "$LANGUAGE" \
     >"$ENV_DIR/50-aurora-locale.conf"
 
-# Allow the compositor to find its trusted sibling binaries, and the session
-# helpers (dbus-update-activation-environment) that live in sbin.
-export PATH="/usr/bin:/usr/sbin:/usr/local/bin"
-
 # Hand the session environment to the user manager and start the portal
 # target once the compositor socket exists. `graphical-session.target` refuses
 # manual starts, and xdg-desktop-portal requires it (Requisite=), so a unit
@@ -89,21 +118,19 @@ start_portals() {
     if command -v dbus-update-activation-environment >/dev/null 2>&1; then
         dbus-update-activation-environment --systemd \
             WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_RUNTIME_DIR \
-            XDG_DATA_DIRS LANG LANGUAGE AURORA_NETWORK_PROMPTS ${XDG_SESSION_ID:+XDG_SESSION_ID} || true
+            XDG_DATA_DIRS LANG LANGUAGE AURORA_NETWORK_PROMPTS ${XDG_SESSION_ID:+XDG_SESSION_ID} \
+            ${AURORA_XWAYLAND_DISPLAY_FILE:+AURORA_XWAYLAND_DISPLAY_FILE} || true
     else
         systemctl --user import-environment \
             WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_RUNTIME_DIR \
-            XDG_DATA_DIRS LANG LANGUAGE AURORA_NETWORK_PROMPTS ${XDG_SESSION_ID:+XDG_SESSION_ID} 2>/dev/null || true
+            XDG_DATA_DIRS LANG LANGUAGE AURORA_NETWORK_PROMPTS ${XDG_SESSION_ID:+XDG_SESSION_ID} \
+            ${AURORA_XWAYLAND_DISPLAY_FILE:+AURORA_XWAYLAND_DISPLAY_FILE} 2>/dev/null || true
     fi
     systemctl --user start aurora-session.target 2>/dev/null || true
     # Second transaction: the frontend's Requisite=graphical-session.target is
     # satisfied only after the target above has started.
     systemctl --user start xdg-desktop-portal.service xdg-document-portal.service 2>/dev/null || true
 }
-if command -v systemctl >/dev/null 2>&1; then
-    start_portals &
-fi
-
 # Keep software rendering costs down on other hypervisors.
 DRM_ARGS=""
 if VM=$(systemd-detect-virt --vm 2>/dev/null); then
@@ -124,15 +151,21 @@ fi
 
 # The X11 display number is allocated by XWayland. Discard the previous
 # session's ready marker before this compositor can publish its own.
-AURORA_XWAYLAND_DISPLAY_FILE="${AURORA_RUNTIME_DIR:-/run/aurora}/xwayland-display-$(id -u)"
+if [ "$AUTHENTICATED" = 1 ]; then
+    AURORA_XWAYLAND_DISPLAY_FILE="$RUNTIME_DIR/xwayland-display"
+else
+    AURORA_XWAYLAND_DISPLAY_FILE="${AURORA_RUNTIME_DIR:-/run/aurora}/xwayland-display-$(id -u)"
+fi
 export AURORA_XWAYLAND_DISPLAY_FILE
 rm -f "$AURORA_XWAYLAND_DISPLAY_FILE"
 
-# The compositor is the unit's real workload but it cannot own the foreground
-# here: the boot lock client must run first, and it needs the compositor's
-# socket. Run the compositor in the background, then wait on it so the unit
-# stays alive for exactly as long as the compositor does.
-/usr/bin/aurora-comp --backend drm $DRM_ARGS &
+if [ "$AUTHENTICATED" = 0 ] && command -v systemctl >/dev/null 2>&1; then
+    start_portals &
+fi
+
+# Smithay creates a filesystem X11 socket with no abstract listener. Mode
+# 0700 keeps other UIDs off the display while apps in this session can connect.
+(umask 077; exec /usr/bin/aurora-comp --backend drm $DRM_ARGS) &
 COMPOSITOR_PID=$!
 COMPOSITOR_STATUS=0
 
@@ -144,9 +177,15 @@ trap forward_term TERM INT HUP
 
 i=0
 while [ ! -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ] && [ "$i" -lt 300 ]; do
+    kill -0 "$COMPOSITOR_PID" 2>/dev/null || exit 1
     i=$((i + 1))
     sleep 0.1
 done
+if [ ! -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]; then
+    forward_term
+    wait "$COMPOSITOR_PID" 2>/dev/null || true
+    exit 1
+fi
 
 # The shell is a systemd unit (`aurora-shell@%i.service`) so it keeps its
 # sandboxing and restart policy, but it must not appear before the lock screen.
@@ -159,21 +198,24 @@ done
 # user's runtime dir (`user_tmp_t`), which killed the compositor at exactly the
 # moment the lock screen was unlocked. `RuntimeDirectory=aurora` in the unit
 # creates a var_run_t directory both services may use.
-UNLOCK_DIR="${AURORA_RUNTIME_DIR:-/run/aurora}"
-UNLOCK_MARKER="$UNLOCK_DIR/aurora-unlocked-$(id -u)"
-mkdir -p "$UNLOCK_DIR"
-rm -f "$UNLOCK_MARKER"
+if [ "$AUTHENTICATED" = 0 ]; then
+    UNLOCK_DIR="${AURORA_RUNTIME_DIR:-/run/aurora}"
+    UNLOCK_MARKER="$UNLOCK_DIR/aurora-unlocked-$(id -u)"
+    mkdir -p "$UNLOCK_DIR"
+    rm -f "$UNLOCK_MARKER"
+fi
 
 # N1: the machine boots into the lock screen. The desktop is not started until
 # PAM authenticates the account; a lock client that dies without a successful
 # unlock means the session is handed back to systemd, which restarts the unit
 # and locks again. Set AURORA_SKIP_BOOT_LOCK=1 for a kiosk-style session that
 # must come up without a password (development and recovery only).
-if [ "${AURORA_SKIP_BOOT_LOCK:-0}" != "1" ] && command -v aurora-lock >/dev/null 2>&1; then
+if [ "$AUTHENTICATED" = 0 ] && [ "${AURORA_SKIP_BOOT_LOCK:-0}" != 1 ] &&
+    command -v aurora-lock >/dev/null 2>&1; then
     if ! aurora-lock --boot; then
         echo "boot lock failed; the desktop stays locked" >&2
         forward_term
-        wait "$COMPOSITOR_PID" 2>/dev/null
+        wait "$COMPOSITOR_PID" 2>/dev/null || true
         exit 1
     fi
 fi
@@ -184,10 +226,18 @@ while [ ! -s "$AURORA_XWAYLAND_DISPLAY_FILE" ] && [ "$i" -lt 30 ]; do
     i=$((i + 1))
     sleep 0.1
 done
-if ! : >"$UNLOCK_MARKER"; then
+if [ "$AUTHENTICATED" = 1 ]; then
+    start_portals
+    if ! systemctl --user start aurora-shell.service; then
+        forward_term
+        wait "$COMPOSITOR_PID" 2>/dev/null || true
+        systemctl --user stop aurora-session.target 2>/dev/null || true
+        exit 1
+    fi
+elif ! : >"$UNLOCK_MARKER"; then
     echo "cannot write unlock marker $UNLOCK_MARKER" >&2
     forward_term
-    wait "$COMPOSITOR_PID" 2>/dev/null
+    wait "$COMPOSITOR_PID" 2>/dev/null || true
     exit 1
 fi
 
@@ -201,10 +251,14 @@ if [ ! -f "$FIRSTRUN_MARKER" ] && command -v aurora-firstrun >/dev/null 2>&1; th
 fi
 
 wait "$COMPOSITOR_PID" || COMPOSITOR_STATUS=$?
-rm -f "$UNLOCK_MARKER" "$AURORA_XWAYLAND_DISPLAY_FILE"
+if [ "$AUTHENTICATED" = 0 ]; then
+    rm -f "$UNLOCK_MARKER"
+fi
+rm -f "$AURORA_XWAYLAND_DISPLAY_FILE"
 # A deliberate desktop stop ends its transactions. Leave them running if the
 # compositor failed and the system unit will immediately restart it.
-if [ "${SESSION_STOPPING:-0}" = 1 ] || [ "$COMPOSITOR_STATUS" -eq 0 ]; then
+if [ "$AUTHENTICATED" = 1 ] || [ "${SESSION_STOPPING:-0}" = 1 ] ||
+    [ "$COMPOSITOR_STATUS" -eq 0 ]; then
     systemctl --user stop aurora-session.target 2>/dev/null || true
 fi
 exit "$COMPOSITOR_STATUS"

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Unified update interface: the service exposes org.aurora.Update1, read-only
 # queries work, every mutating call is authorization-gated, nothing is staged or
-# rebooted when authorization fails, and an unsigned image is refused before
-# bootc is ever invoked.
+# rebooted when authorization fails, and an unsigned image cannot start an
+# upgrade.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -34,6 +34,12 @@ case "${1:-} ${2:-}" in
         exit 0
         ;;
     "upgrade "*)
+        printf 'bootc %s\n' "$*" >>"$state/update-calls"
+        if [[ -p "$state/download-gate" ]]; then
+            # Hold the child in the download until the test cancels it. The
+            # timeout also bounds its lifetime if the harness exits early.
+            read -r -t 25 _ <>"$state/download-gate"
+        fi
         for percent in 10 35 60 85; do
             echo "Downloading $percent%"
             sleep 0.12
@@ -188,24 +194,28 @@ FAKE_STATE="$TMP/state" UPDATED="$UPDATED" UPDATE="$UPDATE" \
     dbus-run-session -- bash "$TMP/authorized.sh"
 
 # Phase 3: a single in-flight operation and cancellation.
+mkdir -p "$TMP/cancel-state"
 cat >"$TMP/cancel.sh" <<'SCRIPT'
 set -euo pipefail
 export AURORA_UPDATE_ALLOW_DEV=1
 export AURORA_UPDATE_STATE="$FAKE_STATE/cancel-status.json"
-rm -f "$FAKE_STATE/staged"
+mkfifo "$FAKE_STATE/download-gate"
 "$UPDATED" >"$FAKE_STATE/cancel-service.log" 2>&1 &
 pid=$!
 trap 'kill "$pid" 2>/dev/null || true' EXIT
 for _ in $(seq 1 100); do "$UPDATE" status >/dev/null 2>&1 && break; sleep 0.02; done
 
-"$UPDATE" download --timeout 20 >"$FAKE_STATE/download.out" 2>&1 &
+"$UPDATE" download --timeout 20 --json >"$FAKE_STATE/download.out" 2>&1 &
 download_pid=$!
 for _ in $(seq 1 100); do
-    "$UPDATE" status --json 2>/dev/null | grep -q '"phase":"downloading"' && break
-    sleep 0.01
+    [[ -s "$FAKE_STATE/update-calls" ]] && break
+    sleep 0.02
 done
+diff -u <(printf 'bootc upgrade\n') "$FAKE_STATE/update-calls"
+status=$("$UPDATE" status --json)
+grep -q '"phase":"downloading"' <<<"$status"
 # A second mutating operation must be refused while the first is running.
-if gdbus call --session --dest org.aurora.Update1 \
+if gdbus call --session --timeout 5 --dest org.aurora.Update1 \
     --object-path /org/aurora/Update1 \
     --method org.aurora.Update1.Download \
     >"$FAKE_STATE/second.out" 2>&1; then
@@ -218,14 +228,23 @@ if ! grep -qi "another update operation" "$FAKE_STATE/second.out"; then
     cat "$FAKE_STATE/second.out" >&2
     exit 1
 fi
+diff -u <(printf 'bootc upgrade\n') "$FAKE_STATE/update-calls"
 "$UPDATE" cancel >/dev/null
-wait "$download_pid" || true
-status=$("$UPDATE" status --json)
-grep -q '"phase":"idle"' <<<"$status"
-grep -qi '"message":"Update cancelled"' <<<"$status"
+if ! wait "$download_pid"; then
+    cat "$FAKE_STATE/download.out" >&2
+    exit 1
+fi
+grep -q '"phase":"idle"' "$FAKE_STATE/download.out"
+grep -q '"message":"Update cancelled"' "$FAKE_STATE/download.out"
 [[ ! -f "$FAKE_STATE/staged" ]]
+
+rm "$FAKE_STATE/download-gate"
+retried=$("$UPDATE" download --timeout 20 --json)
+grep -q '"phase":"staged"' <<<"$retried"
+grep -q '"staged":"v2"' <<<"$retried"
+diff -u <(printf 'bootc upgrade\nbootc upgrade\n') "$FAKE_STATE/update-calls"
 SCRIPT
-FAKE_STATE="$TMP/state" UPDATED="$UPDATED" UPDATE="$UPDATE" \
+FAKE_STATE="$TMP/cancel-state" UPDATED="$UPDATED" UPDATE="$UPDATE" \
     dbus-run-session -- bash "$TMP/cancel.sh"
 
 # Phase 4: signature gating. Without the debug bypass, an unsigned image must
@@ -237,50 +256,49 @@ export AURORA_COSIGN="$SIGN_DIR/cosign"
 export AURORA_COSIGN_KEY="$SIGN_DIR/cosign.pub"
 export AURORA_IMAGE_REF="example.invalid/aurora:test"
 export AURORA_UPDATE_ALLOW_DEV=1
-export AURORA_UPDATE_STATE="$SIGN_STATE/status.json"
-rm -rf "$SIGN_STATE"
-mkdir -p "$SIGN_STATE" "$SIGN_DIR"
-printf 'test key
-' >"$SIGN_DIR/cosign.pub"
+export AURORA_UPDATE_STATE="$FAKE_STATE/status.json"
+mkdir -p "$FAKE_STATE" "$SIGN_DIR"
+printf 'test key\n' >"$SIGN_DIR/cosign.pub"
 
-# First: cosign rejects the image.
-printf '#!/bin/sh
-echo "no matching signatures" >&2
-exit 1
-' >"$SIGN_DIR/cosign"
+# Record the verification in the same log as the bootc upgrade to check
+# which backend calls occur and their order.
+cat >"$SIGN_DIR/cosign" <<'FAKE'
+#!/usr/bin/env bash
+set -eu
+printf 'cosign %s\n' "${1:?}" >>"${FAKE_STATE:?}/update-calls"
+if [[ ! -f "$FAKE_STATE/signature-valid" ]]; then
+    echo "no matching signatures" >&2
+    exit 1
+fi
+FAKE
 chmod +x "$SIGN_DIR/cosign"
-"$UPDATED" >"$SIGN_STATE/service.log" 2>&1 &
+"$UPDATED" >"$FAKE_STATE/service.log" 2>&1 &
 pid=$!
 trap 'kill "$pid" 2>/dev/null || true' EXIT
 for _ in $(seq 1 100); do "$UPDATE" status >/dev/null 2>&1 && break; sleep 0.02; done
-if "$UPDATE" download --timeout 5 >"$SIGN_STATE/denied.out" 2>&1; then
+if "$UPDATE" download --timeout 5 >"$FAKE_STATE/denied.out" 2>&1; then
     echo "an unsigned image was downloaded" >&2
-    cat "$SIGN_STATE/denied.out" >&2
+    cat "$FAKE_STATE/denied.out" >&2
     exit 1
 fi
-if ! grep -qi "signature verification failed" "$SIGN_STATE/denied.out"; then
+if ! grep -qi "signature verification failed" "$FAKE_STATE/denied.out"; then
     echo "the download failed for a reason other than the signature" >&2
-    cat "$SIGN_STATE/denied.out" >&2
+    cat "$FAKE_STATE/denied.out" >&2
     exit 1
 fi
-# bootc must not have been asked to stage anything.
-if [[ -f "$FAKE_STATE/staged-signed" ]]; then
-    echo "bootc ran despite the signature failure" >&2
-    exit 1
-fi
+diff -u <(printf 'cosign verify\n') "$FAKE_STATE/update-calls"
+[[ ! -f "$FAKE_STATE/staged" ]]
 status=$("$UPDATE" status --json)
 grep -q '"phase":"failed"' <<<"$status"
 grep -qi 'signature verification failed' <<<"$status"
 
 # Then: cosign accepts it and the normal flow completes.
-printf '#!/bin/sh
-exit 0
-' >"$SIGN_DIR/cosign"
-chmod +x "$SIGN_DIR/cosign"
+touch "$FAKE_STATE/signature-valid"
 downloaded=$("$UPDATE" download --timeout 20 --json)
 grep -q '"phase":"staged"' <<<"$downloaded"
+diff -u <(printf 'cosign verify\ncosign verify\nbootc upgrade\n') "$FAKE_STATE/update-calls"
 SCRIPT
-SIGN_DIR="$TMP/sign" SIGN_STATE="$TMP/sign-state" FAKE_STATE="$TMP/state" \
+SIGN_DIR="$TMP/sign" FAKE_STATE="$TMP/sign-state" \
     UPDATED="$UPDATED" UPDATE="$UPDATE" \
     dbus-run-session -- bash "$TMP/signature.sh"
 
@@ -326,7 +344,6 @@ set -euo pipefail
 export AURORA_UPDATE_ALLOW_DEV=1
 export AURORA_UPDATE_STATE="$APPS_STATE/status.json"
 export AURORA_FLATPAK="$APPS_DIR/flatpak"
-export AURORA_UPDATE_USER="$(id -un)"
 export FAKE_FLATPAK_LOG="$APPS_DIR/log"
 : >"$FAKE_FLATPAK_LOG"
 "$UPDATED" >"$APPS_STATE/service.log" 2>&1 &
@@ -368,7 +385,6 @@ set -euo pipefail
 export AURORA_UPDATE_ALLOW_DEV=1
 export AURORA_UPDATE_STATE="$APPS_STATE/status.json"
 export AURORA_FLATPAK="$APPS_DIR/flatpak"
-export AURORA_UPDATE_USER="${USER:-aurora}"
 export FAKE_FLATPAK_LOG="$APPS_DIR/cancel-log"
 export FAKE_FLATPAK_SLEEP=10
 : >"$FAKE_FLATPAK_LOG"
@@ -393,6 +409,101 @@ APPS_DIR="$TMP/flatpak" APPS_STATE="$TMP/apps-state" \
     UPDATED="$UPDATED" UPDATE="$UPDATE" \
     dbus-run-session -- bash "$TMP/apps-cancel.sh"
 
+# Phase 7: two authenticated caller UIDs on an isolated bus. This needs
+# runuser, but creates no accounts and runs only the fake update backends.
+if [[ "$(id -u)" == 0 ]]; then
+    chmod 0755 "$TMP"
+    install -d -m 0755 "$TMP/multi"
+    install -d -o nobody -m 0700 "$TMP/multi/user"
+    cat >"$TMP/multi/bus.conf" <<BUS
+<busconfig>
+  <type>session</type>
+  <listen>unix:path=$TMP/multi/bus</listen>
+  <auth>EXTERNAL</auth>
+  <policy context="default">
+    <allow user="root"/>
+    <allow user="nobody"/>
+    <allow own="*"/>
+    <allow send_destination="*"/>
+    <allow receive_sender="*"/>
+  </policy>
+</busconfig>
+BUS
+    cat >"$TMP/multi/flatpak" <<'FAKE'
+#!/usr/bin/env bash
+set -euo pipefail
+case "$1 $2" in
+    "--system remote-ls") echo "runtime/org.example.Platform/x86_64/stable" ;;
+    "--user remote-ls")
+        if [[ "$EUID" == 0 ]]; then
+            echo "root-only remote diagnostic" >&2
+            exit 1
+        fi
+        [[ "$EUID" == "$(id -u nobody)" ]]
+        printf 'app/org.example.App%d/x86_64/stable\n' {1..2}
+        ;;
+    "--system update") [[ "$EUID" == 0 ]] ;;
+    "--user update")
+        [[ "$EUID" == "$(id -u nobody)" ]]
+        [[ ! -v FLATPAK_USER_DIR ]]
+        touch "${0%/*}/user/updated"
+        ;;
+    *) exit 2 ;;
+esac
+FAKE
+    chmod +x "$TMP/multi/flatpak"
+    (
+        address="unix:path=$TMP/multi/bus"
+        dbus-daemon --config-file="$TMP/multi/bus.conf" --nofork &
+        bus_pid=$!
+        trap 'kill "${pid:-$bus_pid}" "$bus_pid" 2>/dev/null || true' EXIT
+        for _ in $(seq 1 100); do [[ -S "$TMP/multi/bus" ]] && break; sleep 0.02; done
+        export DBUS_SESSION_BUS_ADDRESS="$address"
+        export AURORA_UPDATE_ALLOW_DEV=1
+        export AURORA_UPDATE_STATE="$TMP/multi/state/status.json"
+        export AURORA_FLATPAK="$TMP/multi/flatpak"
+        export FLATPAK_USER_DIR="$TMP/multi/service-installation"
+        "$UPDATED" >"$TMP/multi/service.log" 2>&1 &
+        pid=$!
+        wait_ready
+
+        as_nobody() {
+            runuser --user nobody -- busctl --address="$address" --json=short call \
+                org.aurora.Update1 /org/aurora/Update1 org.aurora.Update1 "$@" |
+                python3 -c 'import json, sys; print(json.load(sys.stdin)["data"][0])'
+        }
+
+        checked=$("$UPDATE" check --json)
+        grep -q 'root-only remote diagnostic' <<<"$checked"
+        before=$(as_nobody GetStatus)
+        grep -q '"flatpak_updates":1' <<<"$before"
+        grep -q '"flatpak_check_failed":false' <<<"$before"
+
+        checked=$(as_nobody Check)
+        grep -q '"flatpak_updates":3' <<<"$checked"
+        root_status=$("$UPDATE" status --json)
+        grep -q '"flatpak_updates":1' <<<"$root_status"
+        grep -q 'root-only remote diagnostic' <<<"$root_status"
+        if grep -q 'root-only remote diagnostic' "$AURORA_UPDATE_STATE"; then
+            echo "a private Flatpak diagnostic was persisted in the shared status" >&2
+            exit 1
+        fi
+
+        as_nobody ApplyApps >/dev/null
+        for _ in $(seq 1 100); do
+            applied=$(as_nobody GetStatus)
+            grep -q '"phase":"applying"' <<<"$applied" || break
+            sleep 0.02
+        done
+        grep -q '"message":"Applications updated"' <<<"$applied"
+        grep -q '"flatpak_updates":0' <<<"$applied"
+        [[ -f "$TMP/multi/user/updated" ]]
+        root_status=$("$UPDATE" status --json)
+        grep -q 'root-only remote diagnostic' <<<"$root_status"
+    )
+    echo "Flatpak caller isolation passed for two UIDs on a private bus"
+fi
+
 echo "Update service test passed: denied without auth, check/download/apply/rollback," \
-    "cancel, an unsigned image refused before bootc runs, and Flatpak app updates" \
-    "counted, applied in place and cancelled"
+    "overlapping download refused, cancel and retry, signature checked before download," \
+    "and Flatpak app updates counted, applied in place and cancelled"

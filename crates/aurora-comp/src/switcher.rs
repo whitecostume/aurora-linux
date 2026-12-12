@@ -88,7 +88,11 @@ impl App {
                 self.x11_windows
                     .iter()
                     .rev()
-                    .filter(|window| window.output == output && window.x11.is_mapped())
+                    .filter(|window| {
+                        window.output == output
+                            && self.x11_on_active_workspace(window)
+                            && window.x11.is_mapped()
+                    })
                     .map(|window| window.id),
             )
             .collect();

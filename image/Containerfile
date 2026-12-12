@@ -111,6 +111,7 @@ RUN reposdir=""; \
         woff2-tools \
         python3-fonttools \
         seatd \
+        greetd \
         pam \
         openssl \
         shadow-utils \

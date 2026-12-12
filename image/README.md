@@ -13,21 +13,24 @@ configuration:
 | Path | Contents |
 |---|---|
 | `/usr/bin/aurora-*` | compositor, shell, settings, files, terminal, lock, notify, IME, picker, portal, appd, update CLI + service |
-| `/usr/bin/aurora-session` | session launcher (sets `XDG_*`, execs the compositor) |
-| `/usr/lib/systemd/system/aurora-session@.service` | per-user session template (`User=%i`); the installer enables one instance |
-| `/usr/lib/systemd/system/aurora-shell@.service` | panel/launcher/lock for `%i`, bound to the session |
-| `/etc/pam.d/aurora` | registers the session with systemd-logind (`pam_systemd.so`) |
+| `/usr/bin/aurora-session` | starts the compositor, user services and first-run wizard after PAM authentication |
+| `/usr/bin/aurora-greeter` | starts the login screen under the Fedora greetd account |
+| `/usr/lib/systemd/system/aurora-login@.service` | greetd template for tty1 through tty5 |
+| `/usr/lib/systemd/user/aurora-shell.service` | desktop shell in the authenticated user's systemd manager |
+| `/usr/lib/systemd/system/aurora-session@.service` | legacy session template used by existing installations |
+| `/etc/pam.d/aurora` | registers the legacy session and live installer with logind |
 | `/usr/lib/systemd/system/aurora-updated.service` | the only root-owned writer of system state |
 | `/usr/share/dbus-1/system.d/org.aurora.Update1.conf` | system-bus ownership and call policy |
 | `/usr/share/polkit-1/actions/org.aurora.update.policy` | `org.aurora.update.apply` |
 | `/usr/share/xdg-desktop-portal/portals/aurora.portal` | portal backend registration |
 | `/usr/share/aurora/cosign.pub` | pinned release key used to verify updates |
 
-Boot wiring: the image enables no desktop session by itself. `install-to-disk`
-creates the account in the target's `/etc`, enables
-`aurora-session@<account>.service` for `graphical.target`, and masks the
-installer there. The session template pulls in `aurora-shell@<account>.service`,
-and the compositor and shell never run as root.
+`install-to-disk` creates the initial account, enables `aurora-login@tty1.service`
+and masks the installer in the installed system. Logind starts additional greeters
+on demand on tty2 through tty5. tty6 remains available for text recovery. The
+compositor and shell run as the authenticated user with an owner-only runtime
+directory. Systems updated from older installations retain their existing
+`aurora-session@<account>.service` startup.
 
 `build-iso.sh` currently uses bootc-image-builder's `--type iso`, which is a
 Fedora **Anaconda installer** (Anaconda in `images/install.img`, the Aurora

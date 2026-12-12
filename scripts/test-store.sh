@@ -117,7 +117,6 @@ chmod +x "$TMP/bin/flatpak"
 
 export AURORA_UPDATE_BUS=session AURORA_UPDATE_ALLOW_DEV=1 AURORA_UPDATE_STATE="$TMP/state/update.json"
 export AURORA_FLATPAK="$TMP/bin/flatpak"
-export AURORA_UPDATE_USER="$(id -un)"
 # The service uses an absolute Flatpak executable. This read-only fixture
 # lives in the current user's temporary directory for the whole test.
 "$CARGO_TARGET_DIR/debug/aurora-updated" > "$TMP/service.log" 2>&1 &

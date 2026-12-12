@@ -68,7 +68,7 @@ pub struct UpdateStatus {
     pub staged: Option<String>,
     pub update_available: bool,
     /// Pending Flatpak application/runtime updates, across the system and the
-    /// session user's installation.
+    /// caller's installation.
     pub flatpak_updates: u32,
     pub flatpak_check_failed: bool,
     /// Detail for the Flatpak half: how many updates, or why the query failed.
@@ -195,6 +195,7 @@ struct Inner {
     bootc: PathBuf,
     flatpak: PathBuf,
     status: Mutex<UpdateStatus>,
+    flatpak_checks: Mutex<FlatpakChecks>,
     /// One mutating operation at a time.
     busy: AtomicBool,
     /// Set by `Cancel` so the worker reports a cancellation, not a failure.
@@ -213,6 +214,42 @@ struct AppUpdate {
     error: String,
 }
 
+#[derive(Default)]
+struct FlatpakChecks {
+    system: Option<Result<u32, String>>,
+    users: HashMap<u32, Result<u32, String>>,
+}
+
+impl FlatpakChecks {
+    fn add_to_status(&self, status: &mut UpdateStatus, uid: u32) {
+        let entries = [
+            ("system", self.system.as_ref()),
+            ("user", self.users.get(&uid)),
+        ];
+        let mut notes = Vec::new();
+        let mut total = 0u32;
+        for (label, result) in entries {
+            match result {
+                Some(Ok(count)) => total += count,
+                Some(Err(error)) => notes.push(format!("{label}: {error}")),
+                None => {}
+            }
+        }
+        status.flatpak_updates = total;
+        status.flatpak_check_failed = !notes.is_empty();
+        status.flatpak_message = if status.flatpak_check_failed {
+            notes.join("; ")
+        } else if total > 0 {
+            format!(
+                "{total} application update{}",
+                if total == 1 { "" } else { "s" }
+            )
+        } else {
+            String::new()
+        };
+    }
+}
+
 impl UpdateService {
     pub fn new(bus: BusKind) -> Self {
         let state_path = default_state_path();
@@ -224,6 +261,7 @@ impl UpdateService {
                 bootc: bootc_command(),
                 flatpak: flatpak_command(),
                 status: Mutex::new(status),
+                flatpak_checks: Mutex::new(FlatpakChecks::default()),
                 busy: AtomicBool::new(false),
                 cancelled: AtomicBool::new(false),
                 child: Mutex::new(None),
@@ -247,7 +285,7 @@ impl UpdateService {
     }
 }
 
-/// The session user whose per-user Flatpak installation should be updated.
+/// The caller whose per-user Flatpak installation should be updated.
 /// The system service runs as root and switches to this user for
 /// `flatpak --user`; a development instance runs as the user already.
 #[derive(Clone, Debug)]
@@ -261,8 +299,7 @@ fn effective_uid() -> u32 {
     unsafe { libc::geteuid() }
 }
 
-/// `(uid, home)` for a local account, from `/etc/passwd`.
-fn local_account(matches: impl Fn(&str, u32) -> bool) -> Option<SessionUser> {
+fn local_account(requested_uid: u32) -> Option<SessionUser> {
     fs::read_to_string("/etc/passwd")
         .ok()?
         .lines()
@@ -274,7 +311,7 @@ fn local_account(matches: impl Fn(&str, u32) -> bool) -> Option<SessionUser> {
             let _gid = fields.next()?;
             let _gecos = fields.next()?;
             let home = fields.next()?;
-            matches(user, uid).then(|| SessionUser {
+            (uid == requested_uid).then(|| SessionUser {
                 name: user.to_string(),
                 uid,
                 home: PathBuf::from(home),
@@ -282,61 +319,20 @@ fn local_account(matches: impl Fn(&str, u32) -> bool) -> Option<SessionUser> {
         })
 }
 
-fn user_entry(name: &str) -> Option<(u32, PathBuf)> {
-    local_account(|user, _| user == name).map(|user| (user.uid, user.home))
-}
-
-fn session_user() -> Option<SessionUser> {
-    if let Some(name) = env::var_os("AURORA_UPDATE_USER") {
-        let name = name.to_string_lossy().into_owned();
-        let (uid, home) = user_entry(&name).unwrap_or_else(|| {
-            (
-                effective_uid(),
-                env::var_os("HOME").map(PathBuf::from).unwrap_or_default(),
-            )
-        });
-        return Some(SessionUser { name, uid, home });
+fn flatpak_user(uid: u32) -> fdo::Result<Option<SessionUser>> {
+    let service_uid = effective_uid();
+    if service_uid == 0 {
+        local_account(uid)
+            .map(Some)
+            .ok_or_else(|| fdo::Error::AccessDenied("no local account for caller".into()))
+    } else if service_uid == uid {
+        // Development services already have the caller's identity and home.
+        Ok(None)
+    } else {
+        Err(fdo::Error::AccessDenied(
+            "cannot access a different user's Flatpak installation".into(),
+        ))
     }
-    if effective_uid() != 0 {
-        let name = env::var("USER").ok()?;
-        let home = user_entry(&name)
-            .map(|(_, home)| home)
-            .or_else(|| env::var_os("HOME").map(PathBuf::from))
-            .unwrap_or_default();
-        return Some(SessionUser {
-            name,
-            uid: effective_uid(),
-            home,
-        });
-    }
-    login_session_user()
-}
-
-/// Ask logind for a user session; prefer one that owns a seat.
-fn login_session_user() -> Option<SessionUser> {
-    let connection = async_io::block_on(Connection::system()).ok()?;
-    let reply = async_io::block_on(connection.call_method(
-        Some("org.freedesktop.login1"),
-        "/org/freedesktop/login1",
-        Some("org.freedesktop.login1.Manager"),
-        "ListSessions",
-        &(),
-    ))
-    .ok()?;
-    let sessions: Vec<(String, u32, String, String, zbus::zvariant::OwnedObjectPath)> =
-        reply.body().deserialize().ok()?;
-    sessions
-        .iter()
-        .filter(|(_, uid, _, _, _)| *uid >= 1000)
-        .max_by_key(|(_, _, _, seat, _)| usize::from(!seat.is_empty()))
-        .map(|(_, uid, name, _, _)| {
-            let home = user_entry(name).map(|(_, home)| home).unwrap_or_default();
-            SessionUser {
-                name: name.clone(),
-                uid: *uid,
-                home,
-            }
-        })
 }
 
 impl Inner {
@@ -363,6 +359,12 @@ impl Inner {
                 std::ffi::OsString::from(&user.name),
                 std::ffi::OsString::from("--"),
                 std::ffi::OsString::from("env"),
+                // Never inherit the service's user-installation paths.
+                std::ffi::OsString::from("--unset=FLATPAK_USER_DIR"),
+                std::ffi::OsString::from("--unset=XDG_CACHE_HOME"),
+                std::ffi::OsString::from("--unset=XDG_CONFIG_HOME"),
+                std::ffi::OsString::from("--unset=XDG_DATA_HOME"),
+                std::ffi::OsString::from("--unset=XDG_STATE_HOME"),
                 std::ffi::OsString::from(format!("HOME={}", user.home.display())),
                 std::ffi::OsString::from(format!("XDG_RUNTIME_DIR=/run/user/{}", user.uid)),
                 std::ffi::OsString::from(format!(
@@ -419,43 +421,29 @@ impl Inner {
             .count() as u32)
     }
 
-    /// Pending application/runtime updates across both installations.
-    /// Failures are reported in the message instead of failing the OS check.
-    async fn count_flatpak_updates(&self) -> (u32, bool, String) {
-        let user = session_user();
-        let (system, user) = futures_lite::future::zip(
-            self.flatpak_list_count(false, None),
-            self.flatpak_list_count(true, user.as_ref()),
-        )
-        .await;
-        let mut total = 0u32;
-        let mut notes = Vec::new();
-        for (label, result) in [("system", system), ("user", user)] {
-            match result {
-                Ok(count) => total += count,
-                Err(err) => {
-                    eprintln!("Flatpak update check ({label}): {err:#}");
-                    notes.push(format!("{label}: {err}"));
-                }
-            }
-        }
-        let failed = !notes.is_empty();
-        let message = if !failed {
-            if total == 0 {
-                String::new()
-            } else {
-                format!(
-                    "{total} application update{}",
-                    if total == 1 { "" } else { "s" }
-                )
-            }
-        } else {
-            notes.join("; ")
+    /// Probe both installations, keeping the caller's result off the public
+    /// status record and signal. A failure in either probe leaves the OS
+    /// check and the other installation's count available.
+    async fn check_flatpak_updates(&self, uid: u32) {
+        let (system, user) =
+            futures_lite::future::zip(self.flatpak_list_count(false, None), async {
+                let user = flatpak_user(uid)?;
+                self.flatpak_list_count(true, user.as_ref()).await
+            })
+            .await;
+        let report_error = |label, error: anyhow::Error| {
+            eprintln!("Flatpak update check ({label}): {error:#}");
+            error.to_string()
         };
-        (total, failed, message)
+        let mut checks = self.flatpak_checks.lock().unwrap();
+        checks.system = Some(system.map_err(|error| report_error("system", error)));
+        checks
+            .users
+            .insert(uid, user.map_err(|error| report_error("user", error)));
     }
 
-    fn start_apps(self: &Arc<Self>) -> fdo::Result<()> {
+    fn start_apps(self: &Arc<Self>, uid: u32) -> fdo::Result<()> {
+        let user = flatpak_user(uid)?;
         if self
             .busy
             .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
@@ -473,7 +461,7 @@ impl Inner {
         });
         self.emit_state();
         let inner = Arc::clone(self);
-        std::thread::spawn(move || inner.apps_worker());
+        std::thread::spawn(move || inner.apps_worker(uid, user.as_ref()));
         Ok(())
     }
 
@@ -483,12 +471,8 @@ impl Inner {
         user_install: bool,
         reference: String,
     ) -> fdo::Result<u64> {
-        let user = if user_install && effective_uid() == 0 {
-            Some(
-                local_account(|_, candidate| candidate == uid).ok_or_else(|| {
-                    fdo::Error::AccessDenied("no local account for caller".into())
-                })?,
-            )
+        let user = if user_install {
+            flatpak_user(uid)?
         } else {
             None
         };
@@ -584,8 +568,8 @@ impl Inner {
         })
     }
 
-    fn apps_worker(self: Arc<Self>) {
-        let result = self.run_flatpak_updates();
+    fn apps_worker(self: Arc<Self>, uid: u32, user: Option<&SessionUser>) {
+        let result = self.run_flatpak_updates(uid, user);
         if self.cancelled.load(Ordering::SeqCst) {
             self.set_status(|status| {
                 status.phase = Phase::Idle;
@@ -596,9 +580,6 @@ impl Inner {
             match result {
                 Ok(()) => self.set_status(|status| {
                     status.phase = Phase::Idle;
-                    status.flatpak_updates = 0;
-                    status.flatpak_check_failed = false;
-                    status.flatpak_message = String::new();
                     status.last_checked = Some(now_seconds());
                     status.message = "Applications updated".to_string();
                 }),
@@ -608,25 +589,21 @@ impl Inner {
                 }),
             }
         }
-        self.busy.store(false, Ordering::SeqCst);
         *self.child.lock().unwrap() = None;
+        self.busy.store(false, Ordering::SeqCst);
         self.emit_state();
     }
 
-    fn run_flatpak_updates(&self) -> Result<()> {
-        let user = session_user();
-        let mut ran = false;
+    fn run_flatpak_updates(&self, uid: u32, user: Option<&SessionUser>) -> Result<()> {
         if effective_uid() == 0 {
             self.run_flatpak_update(false, None)?;
-            ran = true;
+            self.flatpak_checks.lock().unwrap().system = None;
+            if self.cancelled.load(Ordering::SeqCst) {
+                bail!("flatpak update cancelled");
+            }
         }
-        if let Some(user) = user.as_ref() {
-            self.run_flatpak_update(true, Some(user))?;
-            ran = true;
-        }
-        if !ran {
-            bail!("no Flatpak installation available");
-        }
+        self.run_flatpak_update(true, user)?;
+        self.flatpak_checks.lock().unwrap().users.remove(&uid);
         Ok(())
     }
 
@@ -634,11 +611,9 @@ impl Inner {
     /// `Cancel` can stop it. Output goes to the journal (stdout discarded)
     /// rather than a pipe that could fill while we poll.
     fn run_flatpak_update(&self, user_install: bool, user: Option<&SessionUser>) -> Result<()> {
-        let Some((program, args)) =
-            self.flatpak_invocation(&["update", "-y", "--noninteractive"], user_install, user)
-        else {
-            return Ok(());
-        };
+        let (program, args) = self
+            .flatpak_invocation(&["update", "-y", "--noninteractive"], user_install, user)
+            .context("no Flatpak user installation to update")?;
         let child = Command::new(&program)
             .args(&args)
             .stdin(Stdio::null())
@@ -693,6 +668,15 @@ impl Inner {
 
     fn status_json(&self) -> String {
         self.status.lock().unwrap().json()
+    }
+
+    fn status_json_for(&self, uid: u32) -> String {
+        let mut status = self.status.lock().unwrap().clone();
+        self.flatpak_checks
+            .lock()
+            .unwrap()
+            .add_to_status(&mut status, uid);
+        status.json()
     }
 
     fn emit_state(&self) {
@@ -766,7 +750,7 @@ impl Inner {
         }
     }
 
-    async fn check(&self) -> fdo::Result<()> {
+    async fn check(&self, uid: u32) -> fdo::Result<()> {
         if self
             .busy
             .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
@@ -796,8 +780,7 @@ impl Inner {
                     .await?,
             )
         };
-        let (output, (flatpak_updates, flatpak_check_failed, flatpak_message)) =
-            futures_lite::future::zip(output, self.count_flatpak_updates()).await;
+        let (output, ()) = futures_lite::future::zip(output, self.check_flatpak_updates(uid)).await;
         let result = output
             .map_err(|err| format!("cannot check for updates: {err}"))
             .and_then(|output| {
@@ -816,21 +799,16 @@ impl Inner {
             });
         // Keep Checking visible until both checks finish, even when bootc
         // finishes first. Settings uses the phase to enable the action buttons.
-        self.set_status(|status| {
-            status.flatpak_updates = flatpak_updates;
-            status.flatpak_check_failed = flatpak_check_failed;
-            status.flatpak_message = flatpak_message;
-            match &result {
-                Ok((available, message)) => {
-                    status.phase = Phase::Idle;
-                    status.update_available = *available;
-                    status.last_checked = Some(now_seconds());
-                    status.message = message.clone();
-                }
-                Err(message) => {
-                    status.phase = Phase::Failed;
-                    status.message = message.clone();
-                }
+        self.set_status(|status| match &result {
+            Ok((available, message)) => {
+                status.phase = Phase::Idle;
+                status.update_available = *available;
+                status.last_checked = Some(now_seconds());
+                status.message = message.clone();
+            }
+            Err(message) => {
+                status.phase = Phase::Failed;
+                status.message = message.clone();
             }
         });
         self.busy.store(false, Ordering::SeqCst);
@@ -1533,7 +1511,13 @@ fn check_verdict(output: &std::process::Output) -> Option<bool> {
 
 fn load_status(path: &Path) -> Option<UpdateStatus> {
     let text = fs::read_to_string(path).ok()?;
-    serde_json::from_str(&text).ok()
+    let mut status: UpdateStatus = serde_json::from_str(&text).ok()?;
+    // Earlier releases stored a merged Flatpak result from whichever user
+    // logind selected. Its owner is unknown, so keep only the OS state.
+    status.flatpak_updates = 0;
+    status.flatpak_check_failed = false;
+    status.flatpak_message.clear();
+    Some(status)
 }
 
 fn persist(path: &Path, status: &UpdateStatus) {
@@ -1590,14 +1574,24 @@ pub async fn wait_for_completion(
 #[zbus::interface(name = "org.aurora.Update1")]
 impl UpdateService {
     /// Read-only snapshot as JSON.
-    fn get_status(&self) -> String {
-        self.inner.status_json()
+    async fn get_status(
+        &self,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] connection: &Connection,
+    ) -> fdo::Result<String> {
+        let uid = caller_uid(connection, &header).await?;
+        Ok(self.inner.status_json_for(uid))
     }
 
     /// Ask bootc whether a newer image is available. Read-only.
-    async fn check(&self) -> fdo::Result<String> {
-        self.inner.check().await?;
-        Ok(self.inner.status_json())
+    async fn check(
+        &self,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] connection: &Connection,
+    ) -> fdo::Result<String> {
+        let uid = caller_uid(connection, &header).await?;
+        self.inner.check(uid).await?;
+        Ok(self.inner.status_json_for(uid))
     }
 
     async fn download(
@@ -1608,8 +1602,9 @@ impl UpdateService {
         self.inner
             .authorize(connection, &header, "download")
             .await?;
+        let uid = caller_uid(connection, &header).await?;
         self.inner.start_download()?;
-        Ok(self.inner.status_json())
+        Ok(self.inner.status_json_for(uid))
     }
 
     async fn stage(
@@ -1618,9 +1613,10 @@ impl UpdateService {
         #[zbus(connection)] connection: &Connection,
     ) -> fdo::Result<String> {
         self.inner.authorize(connection, &header, "stage").await?;
-        let status = self.inner.status.lock().unwrap();
-        match status.phase {
-            Phase::Staged => Ok(status.json()),
+        let uid = caller_uid(connection, &header).await?;
+        let phase = self.inner.status.lock().unwrap().phase;
+        match phase {
+            Phase::Staged => Ok(self.inner.status_json_for(uid)),
             Phase::Downloading => Err(fdo::Error::Failed("download is still running".to_string())),
             _ => Err(fdo::Error::Failed(
                 "no downloaded update to stage".to_string(),
@@ -1635,8 +1631,9 @@ impl UpdateService {
         #[zbus(connection)] connection: &Connection,
     ) -> fdo::Result<String> {
         self.inner.authorize(connection, &header, "apply").await?;
+        let uid = caller_uid(connection, &header).await?;
         self.inner.apply(reboot)?;
-        Ok(self.inner.status_json())
+        Ok(self.inner.status_json_for(uid))
     }
 
     /// Update Flatpak applications and runtimes in place. This is separate from
@@ -1649,8 +1646,9 @@ impl UpdateService {
         self.inner
             .authorize(connection, &header, "apply-apps")
             .await?;
-        self.inner.start_apps()?;
-        Ok(self.inner.status_json())
+        let uid = caller_uid(connection, &header).await?;
+        self.inner.start_apps(uid)?;
+        Ok(self.inner.status_json_for(uid))
     }
 
     /// Start a transaction for one exact app ref. A user ref belongs to the
@@ -1697,8 +1695,9 @@ impl UpdateService {
         self.inner
             .authorize(connection, &header, "rollback")
             .await?;
+        let uid = caller_uid(connection, &header).await?;
         self.inner.rollback()?;
-        Ok(self.inner.status_json())
+        Ok(self.inner.status_json_for(uid))
     }
 
     async fn cancel(
@@ -1707,8 +1706,9 @@ impl UpdateService {
         #[zbus(connection)] connection: &Connection,
     ) -> fdo::Result<String> {
         self.inner.authorize(connection, &header, "cancel").await?;
+        let uid = caller_uid(connection, &header).await?;
         self.inner.cancel()?;
-        Ok(self.inner.status_json())
+        Ok(self.inner.status_json_for(uid))
     }
 
     #[zbus(signal)]
@@ -1817,6 +1817,65 @@ mod tests {
         assert_eq!(parsed.flatpak_updates, 0);
         assert!(!parsed.flatpak_check_failed);
         assert_eq!(parsed.flatpak_message, "");
+    }
+
+    #[test]
+    fn flatpak_check_counts_and_errors_belong_to_the_authenticated_uid() {
+        let service = UpdateService::new(BusKind::Session);
+        *service.inner.status.lock().unwrap() = UpdateStatus {
+            current: Some("v1".into()),
+            ..UpdateStatus::default()
+        };
+        let mut checks = service.inner.flatpak_checks.lock().unwrap();
+        checks.system = Some(Ok(2));
+        checks.users.insert(1000, Ok(4));
+        checks.users.insert(1001, Err("private remote name".into()));
+        drop(checks);
+
+        let status_for = |uid| -> UpdateStatus {
+            serde_json::from_str(&service.inner.status_json_for(uid)).unwrap()
+        };
+        assert_eq!(status_for(1000).flatpak_updates, 6);
+        let failed = status_for(1001);
+        assert_eq!(failed.flatpak_updates, 2);
+        assert!(failed.flatpak_check_failed);
+        assert_eq!(failed.flatpak_message, "user: private remote name");
+        let unfamiliar = status_for(1002);
+        assert_eq!(unfamiliar.current.as_deref(), Some("v1"));
+        assert_eq!(unfamiliar.flatpak_updates, 2);
+        assert!(!unfamiliar.flatpak_check_failed);
+
+        let broadcast = service.inner.status_json();
+        let public: UpdateStatus = serde_json::from_str(&broadcast).unwrap();
+        assert_eq!(public.current.as_deref(), Some("v1"));
+        assert_eq!(public.flatpak_updates, 0);
+        assert!(!public.flatpak_check_failed);
+        assert!(public.flatpak_message.is_empty());
+    }
+
+    #[test]
+    fn a_legacy_status_keeps_os_state_and_drops_unattributed_flatpak_results() {
+        let directory =
+            std::env::temp_dir().join(format!("aurora-update-state-{}", std::process::id()));
+        fs::create_dir(&directory).unwrap();
+        let path = directory.join("status.json");
+        let legacy = UpdateStatus {
+            staged: Some("v2".into()),
+            phase: Phase::Staged,
+            flatpak_updates: 2,
+            flatpak_check_failed: true,
+            flatpak_message: "previous user diagnostics".into(),
+            ..UpdateStatus::default()
+        };
+        persist(&path, &legacy);
+        let status = load_status(&path).unwrap();
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(directory).unwrap();
+        assert_eq!(status.phase, Phase::Staged);
+        assert_eq!(status.staged.as_deref(), Some("v2"));
+        assert_eq!(status.flatpak_updates, 0);
+        assert!(!status.flatpak_check_failed);
+        assert!(status.flatpak_message.is_empty());
     }
 
     #[test]
@@ -1986,6 +2045,19 @@ mod tests {
                 .as_deref(),
             Some("--system")
         );
+    }
+
+    #[test]
+    fn flatpak_user_installation_is_resolved_from_the_supplied_uid() {
+        assert!(flatpak_user(u32::MAX).is_err());
+        match flatpak_user(effective_uid()).unwrap() {
+            Some(user) => {
+                assert_eq!(user.uid, effective_uid());
+                assert!(!user.name.is_empty());
+                assert!(user.home.is_absolute());
+            }
+            None => assert_ne!(effective_uid(), 0),
+        }
     }
 
     /// The fake `cosign` programs the signature tests execute.

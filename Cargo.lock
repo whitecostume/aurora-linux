@@ -598,9 +598,12 @@ dependencies = [
  "chrono",
  "image",
  "pam",
+ "serde_json",
  "smithay-client-toolkit",
  "wayland-backend",
  "wayland-client",
+ "zbus",
+ "zeroize",
 ]
 
 [[package]]
