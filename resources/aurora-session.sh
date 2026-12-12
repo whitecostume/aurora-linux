@@ -104,11 +104,13 @@ if command -v systemctl >/dev/null 2>&1; then
     start_portals &
 fi
 
-# Request a smaller mode in VMs to reduce work for software rendering.
+# Keep software rendering costs down on other hypervisors.
 DRM_ARGS=""
-if command -v systemd-detect-virt >/dev/null 2>&1 &&
-    systemd-detect-virt --vm >/dev/null 2>&1; then
-    DRM_ARGS="--drm-mode 1280x800"
+if VM=$(systemd-detect-virt --vm 2>/dev/null); then
+    case "$VM" in
+        oracle) DRM_ARGS="--drm-mode 1920x1080" ;;
+        *) DRM_ARGS="--drm-mode 1280x800" ;;
+    esac
 fi
 
 # The keyboard chosen in the wizard. The compositor reads XKB_DEFAULT_* from

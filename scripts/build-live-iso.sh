@@ -113,9 +113,9 @@ cat >"$BUILD/rootfs/etc/systemd/system/aurora-installer.service.d/live.conf" <<E
 Environment=AURORA_SOURCE_IMGREF=oci:/var/lib/aurora-oci:$IMAGE
 Environment=AURORA_TARGET_IMGREF=$TARGET_IMAGE
 Environment=AURORA_ROOTFS=xfs
-# The installer fits at 1280x800, which keeps rendering costs down on VMs.
+# Keep the smaller installer mode for software-rendered guests elsewhere.
 ExecStart=
-ExecStart=/usr/bin/aurora-comp --backend drm --drm-mode 1280x800 --spawn-installer
+ExecStart=:/usr/bin/sh -c 'mode=1280x800; if [ "\$(systemd-detect-virt --vm)" = oracle ]; then mode=1920x1080; fi; exec /usr/bin/aurora-comp --backend drm --drm-mode "\$mode" --spawn-installer'
 EOF
 rm -f "$BUILD/rootfs/etc/systemd/system/multi-user.target.wants/aurora-updated.service"
 # The installer uses its embedded OCI payload. Defer the offline Flatpaks to
