@@ -1173,12 +1173,6 @@ enum Action {
 
 use aurora_ui::Region;
 
-impl From<layout::Rect> for Region {
-    fn from(rect: layout::Rect) -> Self {
-        Self::new(rect.x, rect.y, rect.width, rect.height)
-    }
-}
-
 /// The language this window should adopt after another client wrote
 /// `settings.json`, or `None` when the file still names the current language.
 ///
@@ -3407,6 +3401,7 @@ impl App {
                         row.control.y,
                         *on,
                         accent,
+                        self.switches.position(action.clone(), *on),
                     );
                     self.regions
                         .push((Region::from(row.control), action.clone()));
@@ -6166,7 +6161,7 @@ impl App {
     }
 }
 
-fn draw_toggle(canvas: &mut Canvas, x: i32, y: i32, on: bool, accent: TextColor) {
+fn draw_toggle(canvas: &mut Canvas, x: i32, y: i32, on: bool, accent: TextColor, progress: f32) {
     canvas.fill_rounded_rect(
         x as f32,
         y as f32,
@@ -6179,7 +6174,7 @@ fn draw_toggle(canvas: &mut Canvas, x: i32, y: i32, on: bool, accent: TextColor)
             TextColor::rgba(0x78, 0x7E, 0x8C, 255)
         },
     );
-    let knob_x = if on { x + 23 } else { x + 3 };
+    let knob_x = aurora_ui::switch_thumb(Region::new(x, y, 44, 24), 18, 3, progress).x;
     canvas.fill_rounded_rect(
         knob_x as f32,
         (y + 3) as f32,

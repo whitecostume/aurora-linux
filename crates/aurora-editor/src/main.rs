@@ -1762,11 +1762,11 @@ impl App {
         let controls = self
             .tab_close
             .iter()
-            .map(|r| aurora_ui::Region::new(r.x, r.y, r.width, r.height).rounded(4.))
+            .map(|r| aurora_ui::Region::from(*r).rounded(4.))
             .chain(
                 self.rail_hits
                     .iter()
-                    .map(|(r, _)| aurora_ui::Region::new(r.x, r.y, r.width, r.height).custom()),
+                    .map(|(r, _)| aurora_ui::Region::from(*r).custom()),
             )
             .filter(|_| interactive);
         self.feedback
@@ -1874,23 +1874,7 @@ fn input_style(
     }
 }
 
-/// An integer-pixel rectangle for the rail's hit regions.
-#[derive(Clone, Copy, Debug)]
-struct Rect {
-    x: i32,
-    y: i32,
-    width: i32,
-    height: i32,
-}
-
-impl Rect {
-    fn contains(&self, x: f64, y: f64) -> bool {
-        x >= f64::from(self.x)
-            && y >= f64::from(self.y)
-            && x < f64::from(self.x + self.width)
-            && y < f64::from(self.y + self.height)
-    }
-}
+use aurora_ui::PixelRect as Rect;
 
 /// One visible row in the editor's resource rail.
 ///

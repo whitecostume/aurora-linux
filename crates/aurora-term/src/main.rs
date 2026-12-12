@@ -704,7 +704,8 @@ impl App {
         .enumerate()
         {
             let row_y = y + inset + row as i32 * row_height;
-            if hover == Some(row) {
+            let available = row != 0 || self.term.selection_to_string().is_some();
+            if available && hover == Some(row) {
                 canvas.fill_rounded_rect(
                     (x + inset) as f32,
                     row_y as f32,
@@ -714,7 +715,6 @@ impl App {
                     colour(tokens.accent_soft),
                 );
             }
-            let available = row != 0 || self.term.selection_to_string().is_some();
             let label_colour = if available {
                 tokens.text
             } else {
@@ -1115,8 +1115,9 @@ impl App {
 
         self.draw_menu(&mut canvas);
         let (menu_width, row_height, inset) = self.menu_metrics();
+        let copy_enabled = self.menu.is_some() && self.term.selection_to_string().is_some();
         let controls = self.menu.into_iter().flat_map(|(x, y, _)| {
-            (0..2).map(move |row| {
+            (i32::from(!copy_enabled)..2).map(move |row| {
                 aurora_ui::Region::new(
                     x + inset,
                     y + inset + row * row_height,
@@ -1578,6 +1579,10 @@ impl PointerHandler for App {
                 match event.kind {
                     PointerEventKind::Motion { .. } => {
                         self.menu = Some((menu_x, menu_y, hit));
+                        self.dirty = true;
+                    }
+                    PointerEventKind::Leave { .. } => {
+                        self.menu = Some((menu_x, menu_y, None));
                         self.dirty = true;
                     }
                     PointerEventKind::Press { button, serial, .. } => {

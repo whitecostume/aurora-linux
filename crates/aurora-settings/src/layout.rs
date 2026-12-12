@@ -171,13 +171,7 @@ pub struct NavRow {
     pub heading: Option<Rect>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Rect {
-    pub x: i32,
-    pub y: i32,
-    pub width: i32,
-    pub height: i32,
-}
+pub use aurora_ui::PixelRect as Rect;
 
 /// The nav's search field.
 pub fn search_rect() -> Rect {

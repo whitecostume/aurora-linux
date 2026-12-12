@@ -33,7 +33,7 @@ settings() {
 settings true 2 false false
 "$bin/aurora-comp" --backend headless --no-xwayland --size 1440x900 --socket "$WAYLAND_DISPLAY" \
     --test-place 130,80 > "$tmp/comp.log" 2>&1 & pids+=("$!")
-for _ in {1..100}; do [[ ! -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]] || break; sleep .03; done
+wait_for_socket "$WAYLAND_DISPLAY"
 "$bin/aurora-shell" > "$tmp/shell.log" 2>&1 & pids+=("$!")
 "$bin/aurora-portal" > "$tmp/portal.log" 2>&1 & pids+=("$!")
 service=org.freedesktop.impl.portal.desktop.aurora
@@ -63,19 +63,38 @@ button() { call NotifyPointerButton "$session" '{}' "$1" "$2" >/dev/null; }
 wait_for_log "$tmp/settings.log" "settings-standard"
 wait_for_log "$tmp/shell.log" "ribbon created"
 capture() {
-    sleep .42
+    sleep .55
     capture_headless "$out/$1.png"
 }
+# The output contains the 1120 x 720 outer Settings window. The
+# compositor owns the 34 px titlebar and border. The client fits the
+# design to the remaining 1118 x 684 at 95% zoom.
+grep -q 'settings-standard page=Appearance width=1118 height=684 nav=240 zoom=0.95' "$tmp/settings.log"
 move 600 850
 capture idle
 move 43 171
 capture dock
+# settings.html .nav-item, first row. Clicking the current page
+# keeps its contents stable, isolating the animation from navigation.
 move 220 204
 capture hover
 button 272 1
 capture press
 button 272 0
-capture release
+# Software rendering can still be presenting the previous buffer when
+# the analytical spring settles. Wait for the original pixels, not a frame count.
+for _ in {1..6}; do
+    capture release
+    if python3 - "$out" <<'PY'
+import sys
+from PIL import Image
+from pathlib import Path
+def row(name):
+    return Image.open(Path(sys.argv[1]) / (name + '.png')).crop((155,185,390,223)).tobytes()
+sys.exit(row('release') != row('hover'))
+PY
+    then break; fi
+done
 for variant in light mint blue violet amber reduce-motion reduce-transparency; do
     case "$variant" in
         light) settings false 2 false false ;;
@@ -93,4 +112,52 @@ for variant in light mint blue violet amber reduce-motion reduce-transparency; d
         button 272 0
     fi
 done
-grep 'settings-standard' "$tmp/settings.log" | tail -1
+settings true 2 false false
+sleep .3
+move 720 800
+key() { call NotifyKeyboardKeycode "$session" '{}' "$1" "$2" >/dev/null; }
+key 125 1
+key 30 1
+key 30 0
+key 125 0
+wait_for_log "$tmp/shell.log" 'quick.tile.wifi'
+capture quick
+python3 - "$out" "$tmp/shell.log" <<'PY'
+from pathlib import Path
+from PIL import Image, ImageChops
+import re
+import sys
+
+root = Path(sys.argv[1])
+def crop(name, box):
+    with Image.open(root / (name + '.png')) as image:
+        assert image.size == (1440, 900)
+        return image.crop(box).convert('RGB')
+
+def diff(a, b, box):
+    return ImageChops.difference(crop(a, box), crop(b, box)).getbbox()
+
+# Exclude the cursor and text. The hover tint reaches the right edge,
+# which retreats on press and returns exactly when released.
+row = (155, 185, 390, 223)
+edge = (350, 195, 384, 216)
+assert diff('idle', 'hover', edge), 'missing hover background'
+assert diff('hover', 'press', edge), 'missing press transform'
+assert not diff('release', 'hover', row), 'release did not settle'
+assert not diff('reduce-motion', 'reduced-press', row), 'reduced motion moved'
+assert not diff('hover', 'press', (170, 225, 377, 249)), 'adjacent item moved'
+assert diff('idle', 'dock', (23, 144, 65, 167)), 'Dock did not lift'
+assert not diff('idle', 'dock', (23, 90, 65, 125)), 'Dock orb moved'
+for name in ['light','mint','blue','violet','amber','reduce-transparency']:
+    crop(name, row)
+log = Path(sys.argv[2]).read_text()
+def rect(name):
+    pattern = rf'layout name=quick\.{name} x=(-?\d+) y=(-?\d+) w=(\d+) h=(\d+)'
+    return tuple(map(int, re.findall(pattern, log)[-1]))
+tiles = [rect('tile.'+name) for name in ('wifi','bt','dnd','moon','cast','battery')]
+assert [t[0] for t in tiles] == [17, 142, 267] * 2, tiles
+assert [t[1] for t in tiles] == [rect('viewport')[1]+72*(n//3) for n in range(6)], tiles
+assert all(t[2:] == (119, 66) for t in tiles), tiles
+assert rect('footer') == (17, 856, 369, 30)
+print('UI feedback passed at 1440x900 with a 1120x720 Settings window')
+PY

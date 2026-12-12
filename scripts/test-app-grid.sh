@@ -57,6 +57,12 @@ export XDG_CONFIG_HOME="$TMP/home/.config"
 mkdir -p "$XDG_DATA_HOME/applications" "$XDG_DATA_DIRS/applications" \
     "$XDG_DATA_HOME/aurora/appimages" "$XDG_CONFIG_HOME"
 
+# The pixel and click assertions below use the Studio 54 px search
+# field and 44 px results. The default 125% layout has separate scenes
+# in test-launcher-accessibility.sh.
+mkdir -p "$XDG_CONFIG_HOME/aurora"
+printf '{"text_size":100}\n' > "$XDG_CONFIG_HOME/aurora/settings.json"
+
 write_entry() {
     local dir="$1" id="$2" name="$3" exec="$4" icon="$5"
     cat >"$dir/$id.desktop" <<ENTRY

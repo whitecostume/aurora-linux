@@ -60,7 +60,14 @@ const BODY_W: i32 = 512;
 const BUTTON_W: i32 = 128;
 const BUTTON_Y: i32 = 350;
 const BUTTON_H: i32 = 32;
-const BUTTON_X: [i32; 2] = [272, 408];
+// .appimage-actions, aligned to the content right inset.
+fn buttons() -> [aurora_ui::PixelRect; 2] {
+    aurora_ui::action_row(
+        aurora_ui::PixelRect::new(INSET, BUTTON_Y, BODY_W, BUTTON_H),
+        [BUTTON_W; 2],
+        8,
+    )
+}
 // appimage-installer.html .package-permissions, four 18 px rows.
 const PERMISSION_Y: i32 = 258;
 const PERMISSION_HEIGHT: i32 = 72;
@@ -262,12 +269,7 @@ fn color(value: [u8; 4]) -> TextColor {
     TextColor::rgba(value[0], value[1], value[2], value[3])
 }
 fn button_at(x: f64, y: f64) -> Option<usize> {
-    (0..2).find(|&index| {
-        x >= f64::from(BUTTON_X[index])
-            && x < f64::from(BUTTON_X[index] + BUTTON_W)
-            && y >= f64::from(BUTTON_Y)
-            && y < f64::from(BUTTON_Y + BUTTON_H)
-    })
+    buttons().iter().position(|r| r.contains(x, y))
 }
 
 impl App {
@@ -714,11 +716,15 @@ impl App {
                 color(self.theme.accent),
             );
         }
-        for index in 0..2 {
+        let mut controls = Vec::with_capacity(2);
+        for (index, button) in buttons().into_iter().enumerate() {
             if index < self.first_action() {
                 continue;
             }
             let enabled = self.enabled(index);
+            if enabled {
+                controls.push(aurora_ui::Region::from(button).custom());
+            }
             let danger = index == 1 && self.state == State::CancelConfirm;
             let mut fill = if danger {
                 self.theme.danger
@@ -742,14 +748,21 @@ impl App {
                     *channel = (*channel as f32 * 1.12).min(255.0) as u8;
                 }
             }
-            canvas.fill_rounded_rect(BUTTON_X[index] as f32, 350.0, 128.0, 32.0, 8.0, color(fill));
+            canvas.fill_rounded_rect(
+                button.x as f32,
+                button.y as f32,
+                button.width as f32,
+                button.height as f32,
+                8.0,
+                color(fill),
+            );
             if enabled && self.focus == Some(index) {
                 for expand in [3.0, 4.0] {
                     canvas.stroke_rounded_rect(
-                        BUTTON_X[index] as f32 - expand,
-                        350.0 - expand,
-                        128.0 + expand * 2.0,
-                        32.0 + expand * 2.0,
+                        button.x as f32 - expand,
+                        button.y as f32 - expand,
+                        button.width as f32 + expand * 2.0,
+                        button.height as f32 + expand * 2.0,
                         8.0 + expand,
                         color(self.theme.accent),
                     );
@@ -761,17 +774,13 @@ impl App {
             self.text.draw_styled(
                 &mut canvas,
                 label,
-                BUTTON_X[index] + ((128.0 - width) / 2.0).round() as i32,
-                358,
-                128.0,
+                button.x + ((button.width as f32 - width) / 2.0).round() as i32,
+                button.y + 8,
+                button.width as f32,
                 style,
                 color(ink),
             );
         }
-        let controls = (self.first_action()..2)
-            .filter(|&index| self.enabled(index))
-            .map(|i| aurora_ui::Region::new(BUTTON_X[i], BUTTON_Y, BUTTON_W, BUTTON_H).custom())
-            .collect::<Vec<_>>();
         self.feedback.paint(&mut canvas, &self.theme, controls);
         let (buffer, bytes) =
             self.pool

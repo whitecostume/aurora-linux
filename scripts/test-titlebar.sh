@@ -47,7 +47,10 @@ run_scene() {
     shift 2
     local config="$TMP/config-$name"
     mkdir -p "$config/aurora"
-    if [[ "$theme" == "light" ]]; then
+    # Pin the visible Dock for the (88,32) maximized work-area reference.
+    if [[ "$name" == "maximized" ]]; then
+        printf '{"hide_dock_on_maximize":false}\n' >"$config/aurora/settings.json"
+    elif [[ "$theme" == "light" ]]; then
         printf '{"dark": false}\n' >"$config/aurora/settings.json"
     fi
     local socket="wayland-titlebar-$name"

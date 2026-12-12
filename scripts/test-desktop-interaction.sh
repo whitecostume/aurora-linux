@@ -25,7 +25,9 @@ cp resources/applications/aurora-files.desktop "$XDG_DATA_DIRS/applications/"
 python3 scripts/make-test-appimage.py "$tmp/list/A.AppImage"
 touch "$tmp/list/B.aurora-unknown" "$tmp/list/C.aurora-unknown"
 settings() {
-    printf '{"dock_pins":["org.aurora.Files"],"language":"zh-CN","dark":%s,"accent":%s,"reduce_motion":%s,"reduce_transparency":%s}\n' \
+    # The selection fixture uses Studio's 37 px rows. The maximize
+    # assertion below targets the visible-Dock work area at (88,32).
+    printf '{"text_size":100,"hide_dock_on_maximize":false,"dock_pins":["org.aurora.Files"],"language":"zh-CN","dark":%s,"accent":%s,"reduce_motion":%s,"reduce_transparency":%s}\n' \
         "$@" > "$XDG_CONFIG_HOME/aurora/settings.json"
 }
 settings true 2 true false
@@ -104,6 +106,8 @@ button 272 0
 # No registered MIME handler opens the existing Files dialog. Escape returns
 # to the listing. Only the following genuine double-click opens the installer.
 move 460 342; button 272 1; button 272 0; button 272 1; button 272 0
+source scripts/lib-wait.sh
+wait_for_log "$tmp/files.log" "name=files.no-handler"
 capture no-handler
 grep -q 'name=files.no-handler .*w=420 h=130' "$tmp/files.log"
 click 671 481

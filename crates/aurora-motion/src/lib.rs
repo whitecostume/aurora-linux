@@ -194,6 +194,37 @@ impl Spring {
     }
 }
 
+/// Studio §8.2 transforms about the centre of the presented surface.
+/// Derive position and scale from the same spring sample as opacity.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Transform2D {
+    pub scale: f32,
+    pub y: f32,
+}
+
+impl Transform2D {
+    pub fn launcher(appearance: f32) -> Self {
+        let hidden = 1.0 - appearance.clamp(0.0, 1.0);
+        Self {
+            scale: 1.0 - 0.005 * hidden,
+            y: 10.0 * hidden,
+        }
+    }
+
+    pub fn window(appearance: f32, closing: bool) -> Self {
+        let hidden = 1.0 - appearance.clamp(0.0, 1.0);
+        Self {
+            scale: 1.0 - if closing { 0.04 } else { 0.06 } * hidden,
+            y: 0.0,
+        }
+    }
+
+    pub fn offset(self, width: i32, height: i32) -> (f32, f32) {
+        let inset = (1.0 - self.scale) * 0.5;
+        (width as f32 * inset, height as f32 * inset + self.y)
+    }
+}
+
 /// Reversible Studio FADE_FAST transition for colours and opacity.
 /// Reversals start at the current sample, including on a slow frame.
 #[derive(Clone, Copy, Debug)]
@@ -539,5 +570,33 @@ mod tests {
         assert!(timeline.is_done());
         timeline.reset();
         assert_close(timeline.progress(), 0.0, 0.0);
+    }
+
+    #[test]
+    fn hover_reversal_is_continuous_and_can_snap_mid_fade() {
+        let mut fade = HoverFade::default();
+        fade.retarget(true);
+        fade.step(0.02, false);
+        let before = fade.value();
+        assert!(before > 0. && before < 1.);
+        fade.retarget(false);
+        assert_eq!(fade.value(), before);
+        fade.step(0.01, false);
+        assert!(fade.value() < before);
+        fade.step(0., true);
+        assert_eq!(fade.value(), 0.);
+        assert!(fade.is_settled());
+    }
+
+    #[test]
+    fn studio_scale_and_translation_share_one_sample() {
+        assert_eq!(Transform2D::launcher(0.0).scale, 0.995);
+        assert_eq!(Transform2D::launcher(0.5).y, 5.0);
+        assert_eq!(Transform2D::window(0.0, false).scale, 0.94);
+        assert_eq!(Transform2D::window(0.0, true).scale, 0.96);
+        for transform in [Transform2D::launcher(1.01), Transform2D::window(1.0, false)] {
+            assert_eq!(transform.offset(1440, 900), (0.0, 0.0));
+            assert_eq!(transform.scale, 1.0);
+        }
     }
 }

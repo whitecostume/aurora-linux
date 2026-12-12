@@ -756,8 +756,14 @@ impl App {
             .max(BUTTON_W);
         let primary = (self.text.measure_styled(self.primary_label(), style).ceil() as i32 + 24)
             .max(BUTTON_W);
-        let primary_x = self.width as i32 - INSET - primary;
-        (primary_x - BUTTON_GAP - cancel, primary_x, cancel, primary)
+        let bounds = aurora_ui::PixelRect::new(
+            INSET,
+            self.action_y(),
+            self.width as i32 - 2 * INSET,
+            CONTROL_H,
+        );
+        let [cancel, primary] = aurora_ui::action_row(bounds, [cancel, primary], BUTTON_GAP);
+        (cancel.x, primary.x, cancel.width, primary.width)
     }
 
     fn panel(&self, canvas: &mut Canvas, x: i32, y: i32, w: i32, h: i32) {

@@ -2447,7 +2447,13 @@ impl App {
             .iter()
             .rev()
             .filter(|(_, action)| *action != Control::Search)
-            .map(|(r, _)| aurora_ui::Region::from(*r).custom());
+            .map(|(r, action)| {
+                let r = aurora_ui::Region::from(*r);
+                match action {
+                    Control::Detail(_) | Control::Page(_) => r.custom(),
+                    _ => r.rounded(6.),
+                }
+            });
         self.feedback.paint(&mut canvas, &self.theme, controls);
         canvas
     }

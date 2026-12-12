@@ -546,15 +546,7 @@ const SIDEBAR_ENTRIES: [(sidebar::Item, files::Key, Place); 7] = [
     (sidebar::Item::Trash, files::Key::PlaceTrash, Place::Trash),
 ];
 
-/// An integer-pixel layout rectangle, for the places the draw code needs the
-/// geometry back (the segmented view switch draws and hit-tests one cell).
-#[derive(Clone, Copy)]
-struct Rect {
-    x: i32,
-    y: i32,
-    width: i32,
-    height: i32,
-}
+use aurora_ui::PixelRect as Rect;
 
 use aurora_ui::Region;
 

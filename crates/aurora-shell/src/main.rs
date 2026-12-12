@@ -1387,7 +1387,9 @@ fn main() -> Result<()> {
         event_loop.dispatch(Duration::from_millis(timeout), &mut shell)?;
 
         let now = Instant::now();
+        // A newly opened surface must not inherit the preceding idle wait.
         let dt = (now - shell.last_tick).as_secs_f32();
+        let dt = if animating { dt } else { dt.min(1. / 60.) };
         shell.last_tick = now;
         let mut launcher_animating = shell
             .launcher
@@ -1447,6 +1449,7 @@ fn main() -> Result<()> {
         if settings_mtime_changed {
             let was_enabled = shell.settings.clipboard_history;
             shell.settings = Settings::load();
+            shell.dnd = shell.settings.dnd;
             shell.settings_mtime = settings_mtime;
             i18n::set_language(shell.settings.language);
             shell.update_acrylic();
@@ -4107,6 +4110,7 @@ impl Shell {
         let recent_count = recent_items.len().min(4);
         let per_page = self.launcher_layout(recent_count, 0, 0).page_size;
         let launcher = self.launcher.as_mut().expect("checked above");
+        launcher.feedback.sample(self.settings.reduce_motion);
         let focus = launcher.focus;
         if !search_mode {
             launcher.selected = launcher.selected.min(results.len().saturating_sub(1));
@@ -4390,6 +4394,12 @@ impl Shell {
                 };
                 let entry = &results[result];
                 let focused = focus == LauncherFocus::Result && result == selected;
+                // .app-tile:hover sits behind the brand-coloured icon.
+                if !focused && let Some(launcher) = &self.launcher {
+                    launcher
+                        .feedback
+                        .paint_background(&mut canvas, *tile, 16., palette.card);
+                }
                 if focused {
                     canvas.fill_rounded_rect(
                         tile.x as f32,
@@ -4586,6 +4596,7 @@ impl Shell {
         let Some(launcher) = self.launcher.as_mut() else {
             return Ok(());
         };
+        let tiles = tile_buttons.len();
         launcher.buttons = tile_buttons;
         launcher.buttons.extend(recent_buttons);
         launcher.buttons.extend(buttons);
@@ -4598,7 +4609,14 @@ impl Shell {
             launcher
                 .buttons
                 .iter()
-                .map(|(r, _)| r.rounded(10.))
+                .enumerate()
+                .map(|(index, (r, _))| {
+                    if index < tiles {
+                        r.background()
+                    } else {
+                        r.rounded(10.)
+                    }
+                })
                 .chain([launcher.close.rounded(6.)]),
         );
         let pixels = canvas.into_pixels();
@@ -4608,15 +4626,49 @@ impl Shell {
             .context("creating app grid buffer")?;
         let dst = shm_canvas.as_chunks_mut::<4>().0;
         let src = pixels.as_chunks::<4>().0;
+        // Studio §8.2. Move the content over a stationary scrim in the
+        // existing premultiplication pass. Avoid a second full-screen canvas.
         let appearance = launcher.appear.position().clamp(0.0, 1.0);
-        for (dst, src) in dst.iter_mut().zip(src.iter()) {
-            // The scrim already carries its own alpha; scale it by the open
-            // animation so the grid fades in.
+        let transform = aurora_motion::Transform2D::launcher(appearance);
+        let (dx, dy) = transform.offset(width, height);
+        let present = |dst: &mut [u8; 4], src: &[u8; 4]| {
             let alpha = ((src[3] as f32) * appearance).round() as u32;
             dst[0] = (src[2] as u32 * alpha / 255) as u8;
             dst[1] = (src[1] as u32 * alpha / 255) as u8;
             dst[2] = (src[0] as u32 * alpha / 255) as u8;
             dst[3] = alpha as u8;
+        };
+        if appearance >= 1.0 {
+            for (pixel, source) in dst.iter_mut().zip(src) {
+                present(pixel, source);
+            }
+        } else {
+            let columns: Vec<_> = (0..width)
+                .map(|x| {
+                    ((x as f32 - dx) / transform.scale)
+                        .round()
+                        .clamp(0., (width - 1) as f32) as usize
+                })
+                .collect();
+            for (y, row) in dst.chunks_mut(width as usize).enumerate() {
+                let sy = ((y as f32 - dy) / transform.scale)
+                    .round()
+                    .clamp(0., (height - 1) as f32) as usize;
+                for (pixel, &sx) in row.iter_mut().zip(&columns) {
+                    present(pixel, &src[sy * width as usize + sx]);
+                }
+            }
+            let project = |r: &mut Region| {
+                r.x = r.x * f64::from(transform.scale) + f64::from(dx);
+                r.y = r.y * f64::from(transform.scale) + f64::from(dy);
+                r.width *= f64::from(transform.scale);
+                r.height *= f64::from(transform.scale);
+            };
+            for (r, _) in &mut launcher.buttons {
+                project(r);
+            }
+            project(&mut launcher.close);
+            project(&mut launcher.search_region);
         }
         launcher
             .surface
@@ -6825,7 +6877,13 @@ impl Shell {
         dock.feedback.paint(
             &mut canvas,
             &aurora_common::theme::Theme::from(&self.settings),
-            dock.regions.iter().map(|(r, _)| r.dock_icon()),
+            dock.regions.iter().map(|(r, action)| {
+                if *action == DockAction::Launcher {
+                    r.rounded(13.)
+                } else {
+                    r.dock_icon()
+                }
+            }),
         );
         Shell::submit_pixels(&dock.surface, &mut dock.pool, width, height, canvas, fade)
     }
@@ -6847,19 +6905,7 @@ impl Shell {
         // prototype.html .dock-app:hover .app-ic, centred inside a
         // stationary cell. Request the cached icon at its original size.
         let lift = f64::from(feedback.lift(cell.region));
-        let opacity = feedback.opacity(cell.region);
-        if opacity > 0. {
-            let [r, g, b, a] = palette.card.as_rgba();
-            let cell = cell.region.rect();
-            canvas.fill_rounded_rect(
-                cell.x,
-                cell.y,
-                cell.width,
-                cell.height,
-                12.,
-                TextColor::rgba(r, g, b, (a as f32 * opacity).round() as u8),
-            );
-        }
+        feedback.paint_background(canvas, cell.region, 12., palette.card);
         let size = (cell.icon.width * (1. + 0.05 * lift)).round() as i32;
         let inset = (cell.icon.width - f64::from(size)) / 2.;
         let box_ = Region::from_floats(

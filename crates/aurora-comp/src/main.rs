@@ -1825,6 +1825,12 @@ impl Window {
         self.opacity.position().clamp(0.0, 1.0)
     }
 
+    // Normal geometry springs track the configured content. The map/close
+    // transform affects only the destination, never a client configure.
+    fn appearance(&self) -> aurora_motion::Transform2D {
+        aurora_motion::Transform2D::window(self.alpha(), self.closing)
+    }
+
     fn visual_position(&self) -> Point<i32, Logical> {
         let y = self.pos_y.position().round() as i32 + self.slide.position().round() as i32;
         let y = if self.fullscreen {
@@ -1832,9 +1838,13 @@ impl Window {
         } else {
             y.max(self.work_top)
         };
+        let (dx, dy) = self.appearance().offset(
+            self.size_w.position().round() as i32,
+            self.size_h.position().round() as i32,
+        );
         Point::from((
-            self.pos_x.position().round() as i32 + self.render_offset.x,
-            y + self.render_offset.y,
+            self.pos_x.position().round() as i32 + self.render_offset.x + dx.round() as i32,
+            y + self.render_offset.y + dy.round() as i32,
         ))
     }
 
@@ -1870,9 +1880,10 @@ impl Window {
 
     /// The animated content size.
     fn visual_content_size(&self) -> Size<i32, Logical> {
+        let scale = self.appearance().scale;
         Size::from((
-            self.size_w.position().round().max(1.0) as i32,
-            self.size_h.position().round().max(1.0) as i32,
+            (self.size_w.position() * scale).round().max(1.0) as i32,
+            (self.size_h.position() * scale).round().max(1.0) as i32,
         ))
     }
 
@@ -8255,7 +8266,12 @@ impl App {
 
         if let Some(control) = self.test_hover
             && !self.test_hover_done
-            && let Some(index) = self.windows.iter().position(|window| window.mapped)
+            // The hook targets the final cell centre. During opening it
+            // can still fall on the resize border or a different control.
+            && let Some(index) = self.windows.iter().position(|window| {
+                window.mapped && window.opacity.is_settled() && window.slide.is_settled()
+                    && window.pos_x.is_settled() && window.pos_y.is_settled()
+            })
         {
             let cell = self.windows[index].titlebar_layout().controls[control.index()].cell;
             self.test_hover_done = true;
@@ -9906,10 +9922,10 @@ impl App {
         window.closing = true;
         if self.settings.reduce_motion {
             window.opacity.snap_to(0.0);
-            window.slide.snap_to(14.0);
+            window.slide.snap_to(0.0);
         } else {
             window.opacity.set_target(0.0);
-            window.slide.set_target(14.0);
+            window.slide.set_target(0.0);
         }
     }
 
@@ -13056,7 +13072,7 @@ fn draw_window_title_at<F: Frame<TextureId = GlesTexture>>(
         frame,
         window.title_texture.as_ref(),
         window.icon_texture.as_ref(),
-        &titlebar::layout(origin.x, origin.y, window.visual_frame_size().w),
+        &titlebar::layout(origin.x, origin.y, window.frame_size().w),
         origin,
         alpha * window.chrome(),
         focused,
@@ -13585,7 +13601,9 @@ fn render_window_texture(
     glyphs: Option<&ControlGlyphs>,
     scale: f64,
 ) -> Result<()> {
-    let logical = window.visual_frame_size();
+    // The backing texture is allocated at the configured size. Using the
+    // animated destination as the viewport here cropped the client twice.
+    let logical = window.frame_size();
     let physical: Size<i32, Physical> = logical.to_physical_precise_round(scale);
 
     let local_content: Point<i32, Logical> = if window.decorated() {
@@ -13614,13 +13632,16 @@ fn render_window_texture(
         frame
             .clear(Color32F::TRANSPARENT, &damage)
             .map_err(|err| anyhow::anyhow!("clearing window texture: {err:?}"))?;
-        draw_window_frame(
+        draw_frame_rect(
             &mut frame,
-            window,
+            Rectangle::from_size(logical),
+            window.decorated(),
+            window.chrome(),
+            true,
+            window.control_fades.map(HoverFade::value),
             1.0,
             theme,
             glyphs,
-            Point::from((0, 0)),
             scale,
             &damage,
         )
