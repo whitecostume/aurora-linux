@@ -68,7 +68,9 @@ pub fn identity_from_request(
     if first.uid == desktop_uid {
         return Some(first);
     }
-    eligible.find(|identity| identity.uid == desktop_uid).or(Some(first))
+    eligible
+        .find(|identity| identity.uid == desktop_uid)
+        .or(Some(first))
 }
 
 /// Resolve a uid through `getpwuid_r` rather than the non-reentrant

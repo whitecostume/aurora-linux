@@ -114,6 +114,10 @@ if len(sys.argv) > 7:
     # The long parent used to consume the breadcrumb lane, hiding this
     # short current directory from the toolbar altogether.
     assert crumb_w < 110, (crumb_x, crumb_w)
+    parent_x, parent_y, parent_w, _ = next(
+        row for row in reversed(rect("ancestor")) if row[3] == crumb_h)
+    assert parent_y == crumb_y and parent_x + parent_w < crumb_x
+    assert crumb_x + crumb_w == list_x - 2 - 9
 PY
 }
 

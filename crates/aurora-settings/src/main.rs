@@ -828,7 +828,11 @@ impl UpdateInfo {
                 self.message
                     .strip_prefix("Update available for: ")
                     .map(|reference| reference.strip_prefix("docker://").unwrap_or(reference))
-                    .unwrap_or_else(|| self.message.strip_prefix("Update available").unwrap_or(&self.message))
+                    .unwrap_or_else(|| {
+                        self.message
+                            .strip_prefix("Update available")
+                            .unwrap_or(&self.message)
+                    })
                     .to_owned(),
             ),
             "checking" => (tr::t(tr::Key::Checking).to_string(), self.message.clone()),
@@ -864,15 +868,16 @@ impl UpdateInfo {
                 ),
             ),
         };
-        let detail = if self.flatpak_check_failed && matches!(self.phase.as_str(), "idle" | "failed") {
-            [detail.as_str(), tr::t(tr::Key::AppsCheckFailed)]
-                .into_iter()
-                .filter(|part| !part.is_empty())
-                .collect::<Vec<_>>()
-                .join(" · ")
-        } else {
-            detail
-        };
+        let detail =
+            if self.flatpak_check_failed && matches!(self.phase.as_str(), "idle" | "failed") {
+                [detail.as_str(), tr::t(tr::Key::AppsCheckFailed)]
+                    .into_iter()
+                    .filter(|part| !part.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(" · ")
+            } else {
+                detail
+            };
         (headline, detail)
     }
 
@@ -996,8 +1001,12 @@ impl UpdateInfo {
                 .get("flatpak_check_failed")
                 .and_then(|value| value.as_bool())
                 .unwrap_or_else(|| {
-                    value.get("flatpak_message").and_then(|message| message.as_str())
-                        .is_some_and(|message| message.starts_with("system: ") || message.starts_with("user: "))
+                    value
+                        .get("flatpak_message")
+                        .and_then(|message| message.as_str())
+                        .is_some_and(|message| {
+                            message.starts_with("system: ") || message.starts_with("user: ")
+                        })
                 }),
             progress: value
                 .get("progress")

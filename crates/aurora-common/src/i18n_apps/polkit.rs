@@ -52,6 +52,16 @@ catalogue! {
             "Échec de l’authentification. Réessayez.", "Error de autenticación. Inténtalo de nuevo.",
             "Не удалось выполнить аутентификацию. Повторите попытку.", "Falha na autenticação. Tente novamente.",
         ),
+        Failed => (
+            "身份验证失败，请关闭此窗口。", "Authentication failed. Close this window.",
+            "認証に失敗しました。このウィンドウを閉じてください。",
+            "Autenticazione non riuscita. Chiudi questa finestra.",
+            "Authentifizierung fehlgeschlagen. Schließe dieses Fenster.",
+            "Échec de l’authentification. Fermez cette fenêtre.",
+            "Error de autenticación. Cierra esta ventana.",
+            "Не удалось выполнить аутентификацию. Закройте это окно.",
+            "Falha na autenticação. Feche esta janela.",
+        ),
         Unavailable => (
             "无法启动身份验证服务。", "Could not start the authentication helper.", "認証サービスを起動できませんでした。",
             "Impossibile avviare il servizio di autenticazione.", "Der Authentifizierungsdienst konnte nicht gestartet werden.",

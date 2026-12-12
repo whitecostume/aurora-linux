@@ -14,20 +14,24 @@ use std::{
     collections::HashMap,
     env,
     sync::{
-        Arc, Mutex, mpsc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
+        mpsc,
     },
     time::Duration,
 };
 
 use anyhow::{Context, Result};
+use aurora_common::{i18n, i18n_apps::polkit as tr, settings::Settings};
 use aurora_polkit_agent::{
     AGENT_PATH, AUTHORITY_INTERFACE, AUTHORITY_PATH, Helper, HelperEvent, Identity, SERVICE,
     identity_from_request, process_start_time, username_for_uid,
 };
 use aurora_text::{
-    Canvas, InputRect, InputStyle, TextColor, TextInput, TextRenderer, TextWeight, draw_text_input,
+    Canvas, InputRect, InputStyle, TextColor, TextInput, TextRenderer, TextStyle, WEIGHT_LABEL,
+    WEIGHT_TITLE, draw_text_input,
 };
+use aurora_ui::Region;
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState},
     delegate_compositor, delegate_keyboard, delegate_output, delegate_pointer, delegate_registry,
@@ -62,6 +66,16 @@ use zbus::zvariant::{OwnedValue, Str};
 
 /// Attempts before the dialog closes; PAM's own retry limits still apply.
 const MAX_ATTEMPTS: u32 = 3;
+const UPDATE_ACTION: &str = "org.aurora.update.apply";
+
+// The standalone authentication dialog follows the hierarchy and trailing
+// actions in states.html (.dialog / .dialog .actions), at desktop size.
+const WIDTH: u32 = 460;
+const HEIGHT: u32 = 286;
+const INSET: i32 = 24;
+const BUTTON_GAP: i32 = 8;
+const BUTTON_RADIUS: f32 = 8.0;
+const FAMILY: &str = "Inter";
 
 /// One authentication request, handed from the D-Bus object to the UI thread.
 struct Prompt {
@@ -122,11 +136,16 @@ impl Agent {
         require_authority(connection, &header).await?;
         let desktop_uid = unsafe { libc::getuid() };
         let Some(identity) = identity_from_request(&identities, desktop_uid) else {
-            return Err(AuthenticationError::Failed("no eligible local account".into()));
+            return Err(AuthenticationError::Failed(
+                "no eligible local account".into(),
+            ));
         };
         let (completed, outcome) = async_channel::bounded(1);
         let cancelled = Arc::new(AtomicBool::new(false));
-        self.pending.lock().unwrap().insert(cookie.clone(), cancelled.clone());
+        self.pending
+            .lock()
+            .unwrap()
+            .insert(cookie.clone(), cancelled.clone());
         let prompt = Prompt {
             action_id,
             message,
@@ -143,9 +162,9 @@ impl Agent {
         self.pending.lock().unwrap().remove(&cookie);
         match result {
             Some(Outcome::Success) => Ok(()),
-            Some(Outcome::Cancelled) => {
-                Err(AuthenticationError::Cancelled("authentication cancelled".into()))
-            }
+            Some(Outcome::Cancelled) => Err(AuthenticationError::Cancelled(
+                "authentication cancelled".into(),
+            )),
             _ => Err(AuthenticationError::Failed("authentication failed".into())),
         }
     }
@@ -184,8 +203,8 @@ fn main() -> Result<()> {
         let uid = unsafe { libc::getuid() };
         requests
             .send(Prompt {
-                action_id: "org.aurora.update.apply".to_string(),
-                message: "Authentication is required to update the operating system".to_string(),
+                action_id: UPDATE_ACTION.to_string(),
+                message: String::new(),
                 cookie: "preview".to_string(),
                 identity: Identity {
                     uid,
@@ -281,6 +300,11 @@ fn subject() -> (&'static str, HashMap<String, OwnedValue>) {
 }
 
 fn show_dialog(prompt: Prompt, preview: bool) -> Result<Outcome> {
+    let settings = Settings::load();
+    i18n::set_language(settings.language);
+    let scale = settings.text_size.factor();
+    let width = WIDTH + ((scale - 1.0) * 200.0).round() as u32;
+    let height = HEIGHT + ((scale - 1.0) * 228.0).round() as u32;
     let connection = Connection::connect_to_env().context("connecting to Wayland")?;
     let (globals, event_queue) = registry_queue_init(&connection)?;
     let qh = event_queue.handle();
@@ -291,28 +315,30 @@ fn show_dialog(prompt: Prompt, preview: bool) -> Result<Outcome> {
     let shm = Shm::bind(&globals, &qh).context("wl_shm")?;
     let surface = compositor.create_surface(&qh);
     let window = xdg_shell.create_window(surface, WindowDecorations::RequestServer, &qh);
-    window.set_title("Authentication Required");
+    window.set_title(tr::t(tr::Key::Title));
     window.set_app_id("org.aurora.PolkitAgent");
-    window.set_min_size(Some((420, 280)));
+    window.set_min_size(Some((width, height)));
+    window.set_max_size(Some((width, height)));
     window.commit();
 
-    let pool = SlotPool::new(520 * 360 * 4, &shm).context("creating the shm pool")?;
+    let pool =
+        SlotPool::new((width * height * 4) as usize, &shm).context("creating the shm pool")?;
     let output_state = OutputState::new(&globals, &qh);
     let seat_state = SeatState::new(&globals, &qh);
 
     let (helper, helper_error) = if preview {
-        (None, String::new())
+        (None, None)
     } else {
         match Helper::start(&prompt.identity.username, &prompt.cookie) {
-            Ok(helper) => (Some(helper), String::new()),
+            Ok(helper) => (Some(helper), None),
             Err(err) => {
                 eprintln!("aurora-polkit-agent: {err}");
-                (None, err)
+                (None, Some(tr::Key::Unavailable))
             }
         }
     };
     let mut dialog = Dialog {
-        theme: aurora_common::theme::Theme::from(&aurora_common::settings::Settings::load()),
+        theme: aurora_common::theme::Theme::from(&settings),
         feedback: aurora_ui::Feedback::default(),
         registry_state: RegistryState::new(&globals),
         compositor_state: compositor,
@@ -321,8 +347,9 @@ fn show_dialog(prompt: Prompt, preview: bool) -> Result<Outcome> {
         shm,
         window,
         pool,
-        width: 460,
-        height: 300,
+        width,
+        height,
+        scale,
         configured: false,
         exit: false,
         dirty: true,
@@ -330,12 +357,13 @@ fn show_dialog(prompt: Prompt, preview: bool) -> Result<Outcome> {
         helper,
         error: helper_error,
         info: String::new(),
-        prompt_text: String::new(),
-        password_pending: None,
+        prompt_text: preview.then(String::new),
+        checking: false,
         attempts: 0,
         password: TextInput::new().with_masked(true).with_max_chars(256),
         text: TextRenderer::new(),
         regions: Vec::new(),
+        focus: Action::Cancel,
         pointer: None,
         keyboard: None,
         modifiers: Modifiers::default(),
@@ -376,13 +404,12 @@ impl std::fmt::Display for Outcome {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Action {
+    Password,
     Cancel,
     Authenticate,
 }
-
-use aurora_ui::Region;
 
 struct Dialog {
     theme: aurora_common::theme::Theme,
@@ -397,22 +424,22 @@ struct Dialog {
     pool: SlotPool,
     width: u32,
     height: u32,
+    scale: f32,
     configured: bool,
     exit: bool,
     dirty: bool,
     prompt: Prompt,
     helper: Option<Helper>,
-    /// PAM's current prompt (usually "Password: "), empty until the helper
-    /// asks for input.
-    prompt_text: String,
-    /// A submitted password waiting for the first PAM prompt.
-    password_pending: Option<String>,
+    /// An empty prompt string denotes the standard password prompt.
+    prompt_text: Option<String>,
+    checking: bool,
     attempts: u32,
-    error: String,
+    error: Option<tr::Key>,
     info: String,
     password: TextInput,
     text: TextRenderer,
     regions: Vec<(Region, Action)>,
+    focus: Action,
     pointer: Option<wl_pointer::WlPointer>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
     modifiers: Modifiers,
@@ -439,15 +466,20 @@ impl Dialog {
 
     fn handle(&mut self, event: HelperEvent) {
         match event {
-            HelperEvent::Prompt { text, .. } => {
-                self.prompt_text = text;
-                if let Some(password) = self.password_pending.take() {
-                    self.send_password(&password);
-                }
+            HelperEvent::Prompt { echo, text } => {
+                self.prompt_text =
+                    Some(if !echo && text.trim().eq_ignore_ascii_case("password:") {
+                        String::new()
+                    } else {
+                        text
+                    });
+                self.checking = false;
+                self.info.clear();
                 self.dirty = true;
             }
             HelperEvent::Error(text) => {
-                self.error = text;
+                eprintln!("aurora-polkit-agent: PAM: {text}");
+                self.error = Some(tr::Key::Retry);
                 self.dirty = true;
             }
             HelperEvent::Info(text) => {
@@ -465,57 +497,78 @@ impl Dialog {
     fn failure(&mut self) {
         self.attempts += 1;
         self.password.clear();
-        self.prompt_text.clear();
-        self.password_pending = None;
-        if self.preview || self.attempts >= MAX_ATTEMPTS {
-            self.error = "Authentication failed".to_string();
+        self.prompt_text = None;
+        self.checking = false;
+        self.error = Some(tr::Key::Retry);
+        self.info.clear();
+        self.focus = Action::Password;
+        if self.attempts >= MAX_ATTEMPTS {
+            // Keep the final failure visible while the user dismisses it.
+            self.helper = None;
             self.outcome = Outcome::Failed;
-            self.exit = true;
-            return;
+            self.error = Some(tr::Key::Failed);
+            self.focus = Action::Cancel;
+        } else {
+            self.helper = Helper::start(&self.prompt.identity.username, &self.prompt.cookie)
+                .inspect_err(|err| {
+                    eprintln!("aurora-polkit-agent: {err}");
+                    self.error = Some(tr::Key::Unavailable);
+                })
+                .ok();
         }
-        self.error = format!(
-            "Authentication failed; try again ({} of {MAX_ATTEMPTS})",
-            self.attempts + 1
-        );
-        self.helper = Helper::start(&self.prompt.identity.username, &self.prompt.cookie).ok();
         self.dirty = true;
     }
 
-    fn send_password(&mut self, password: &str) {
-        match self.helper.as_mut() {
-            Some(helper) => {
-                if let Err(err) = helper.send_password(password) {
-                    self.error = err;
-                }
-            }
-            None => self.error = "The authentication helper is not running".to_string(),
-        }
+    fn can_submit(&self) -> bool {
+        self.prompt_text.is_some() && !self.password.text().is_empty()
     }
 
     fn submit(&mut self) {
-        if self.preview || self.exit {
+        if self.preview || self.exit || !self.can_submit() {
             return;
         }
-        let password = self.password.text().to_string();
-        if password.is_empty() {
-            return;
-        }
+        let result = self
+            .helper
+            .as_mut()
+            .map(|helper| helper.send_password(self.password.text()));
         self.password.clear();
-        self.error.clear();
-        if self.prompt_text.is_empty() {
-            // The helper has not asked yet; send it when the prompt arrives.
-            self.password_pending = Some(password);
-        } else {
-            self.prompt_text.clear();
-            self.send_password(&password);
+        self.error = None;
+        self.prompt_text = None;
+        self.focus = Action::Password;
+        match result {
+            Some(Ok(())) => self.checking = true,
+            Some(Err(err)) => {
+                eprintln!("aurora-polkit-agent: {err}");
+                self.failure();
+            }
+            None => self.error = Some(tr::Key::Unavailable),
         }
         self.dirty = true;
     }
 
     fn cancel(&mut self) {
         self.helper = None;
-        self.outcome = Outcome::Cancelled;
         self.exit = true;
+    }
+
+    fn move_focus(&mut self, backwards: bool) {
+        let next = |focus| match (focus, backwards) {
+            (Action::Password, false) | (Action::Authenticate, true) => Action::Cancel,
+            (Action::Cancel, false) | (Action::Password, true) => Action::Authenticate,
+            _ => Action::Password,
+        };
+        self.focus = next(self.focus);
+        if self.focus == Action::Authenticate && !self.can_submit() {
+            self.focus = next(self.focus);
+        }
+        self.dirty = true;
+    }
+
+    fn activate(&mut self) {
+        match self.focus {
+            Action::Cancel => self.cancel(),
+            Action::Password | Action::Authenticate => self.submit(),
+        }
     }
 
     fn draw(&mut self, _qh: &QueueHandle<Self>) -> Result<()> {
@@ -523,163 +576,146 @@ impl Dialog {
         let height = self.height.max(1) as i32;
         self.regions.clear();
 
-        let background = TextColor::rgb(0x0F, 0x11, 0x16);
-        let text = TextColor::rgb(0xF0, 0xF2, 0xF8);
-        let secondary = TextColor::rgb(0x9A, 0xA1, 0xB2);
-        let accent = TextColor::rgb(0x40, 0x6E, 0xFF);
-        let danger = TextColor::rgb(0xF0, 0x7A, 0x7A);
+        let rgba = |[r, g, b, a]| TextColor::rgba(r, g, b, a);
+        let theme = &self.theme;
+        let scale = self.scale;
+        let px = |value: f32| (value * scale).round() as i32;
+        let body = TextStyle::new(13.0 * scale, px(19.0) as f32, FAMILY);
+        let label = TextStyle::new(12.0 * scale, px(18.0) as f32, FAMILY).weight(WEIGHT_LABEL);
+        let heading = TextStyle::new(20.0 * scale, px(26.0) as f32, FAMILY).weight(WEIGHT_TITLE);
+        let left = INSET;
+        let content_width = width - 2 * INSET;
+        let content = content_width as f32;
 
         let mut canvas = Canvas::new_transparent(width, height);
-        canvas.fill_rect(0, 0, width, height, background);
+        canvas.fill_rect(0, 0, width, height, rgba(theme.surface));
 
-        // Keep a dialog-like content width even when the compositor gives the
-        // window more room, and center the block vertically and horizontally.
-        let card_width = (width - 48).min(520);
-        let left = (width - card_width) / 2;
-        let top = ((height - 268) / 2).max(10);
-        self.text.draw(
-            &mut canvas,
-            "Authentication Required",
-            left,
-            top,
-            card_width as f32,
-            20.0,
-            26.0,
-            "Inter",
-            TextWeight::BOLD,
-            text,
-        );
-        self.text.draw(
-            &mut canvas,
-            &self.prompt.message,
-            left,
-            top + 36,
-            card_width as f32,
-            12.0,
-            18.0,
-            "Inter",
-            TextWeight::NORMAL,
-            text,
-        );
-
-        let label = if self.prompt_text.is_empty() {
-            format!("Password for {}", self.prompt.identity.username)
+        let (title, message) = if self.prompt.action_id == UPDATE_ACTION {
+            (tr::t(tr::Key::UpdateTitle), tr::t(tr::Key::UpdateMessage))
         } else {
-            self.prompt_text.clone()
+            (tr::t(tr::Key::Title), self.prompt.message.as_str())
         };
-        self.text.draw(
-            &mut canvas,
-            &label,
-            left,
-            top + 96,
-            card_width as f32,
-            11.0,
-            16.0,
-            "Inter",
-            TextWeight::MEDIUM,
-            secondary,
-        );
-        let field = InputRect::new(left, top + 116, card_width, 36);
-        let style = InputStyle {
-            font_size: 13.0,
-            line_height: 18.0,
-            family: "Inter",
-            text,
-            placeholder: secondary,
-            background: TextColor::rgba(255, 255, 255, 12),
-            border: TextColor::rgba(255, 255, 255, 24),
-            accent,
-            radius: 10.0,
-            padding: 12.0,
-        };
+        let (title, title_lines) = self
+            .text
+            .rasterize_wrapped_styled(title, heading, theme.text, content, 2);
+        canvas.blend_bitmap(&title, left, INSET);
+        let message_top = INSET + title_lines as i32 * px(26.0) + 8;
+        let (message, message_lines) =
+            self.text
+                .rasterize_wrapped_styled(message, body, theme.text_2, content, 2);
+        canvas.blend_bitmap(&message, left, message_top);
+
+        let account_top = message_top + message_lines as i32 * px(19.0) + 16;
+        let account = tr::one(tr::Key::Account, &self.prompt.identity.username);
+        let label_bitmap = self
+            .text
+            .rasterize_styled(&account, label, theme.text, content);
+        canvas.blend_bitmap(&label_bitmap, left, account_top);
+        let field = InputRect::new(left, account_top + px(18.0) + 6, content_width, px(38.0));
+        let placeholder = self
+            .prompt_text
+            .as_deref()
+            .filter(|text| !text.is_empty())
+            .unwrap_or_else(|| tr::t(tr::Key::Password));
         draw_text_input(
             &mut canvas,
             &mut self.text,
             &mut self.password,
             field,
-            &style,
-            true,
-            "Password",
+            &InputStyle {
+                font_size: body.font_size,
+                line_height: body.line_height,
+                family: FAMILY,
+                text: rgba(theme.text),
+                placeholder: rgba(theme.text_3),
+                background: rgba(theme.surface_2),
+                border: rgba(theme.hairline),
+                accent: rgba(theme.focus),
+                radius: BUTTON_RADIUS,
+                padding: 12.0,
+            },
+            self.focus == Action::Password,
+            placeholder,
         );
+        self.regions.push((Region::from(field), Action::Password));
 
-        let status = if !self.error.is_empty() {
-            (self.error.as_str(), danger)
+        let (status, status_color) = if let Some(error) = self.error {
+            (tr::t(error), theme.danger)
+        } else if self.checking {
+            (tr::t(tr::Key::Checking), theme.text_2)
         } else {
-            (self.info.as_str(), secondary)
+            (self.info.as_str(), theme.text_2)
         };
-        if !status.0.is_empty() {
-            self.text.draw(
-                &mut canvas,
-                status.0,
-                left,
-                top + 162,
-                card_width as f32,
-                11.0,
-                16.0,
-                "Inter",
-                TextWeight::NORMAL,
-                status.1,
-            );
+        if !status.is_empty() {
+            let bitmap = self
+                .text
+                .rasterize_styled(status, body, status_color, content);
+            canvas.blend_bitmap(&bitmap, left, field.y + field.height + 8);
         }
-        self.text.draw(
-            &mut canvas,
-            &self.prompt.action_id,
-            left,
-            top + 192,
-            card_width as f32,
-            10.0,
-            14.0,
-            "Inter",
-            TextWeight::NORMAL,
-            secondary,
-        );
 
-        let button_y = top + 220;
-        let cancel_width = 110;
-        let authenticate_width = 180;
-        for (x, button_width, label, color, action) in [
-            (left, cancel_width, "Cancel", secondary, Action::Cancel),
-            (
-                left + card_width - authenticate_width,
-                authenticate_width,
-                "Authenticate",
-                text,
-                Action::Authenticate,
-            ),
-        ] {
+        let button_height = px(34.0);
+        let button_y = height - INSET - button_height;
+        let buttons = [
+            (Action::Cancel, tr::t(tr::Key::Cancel)),
+            (Action::Authenticate, tr::t(tr::Key::Authenticate)),
+        ];
+        let widths = buttons
+            .map(|(_, title)| (self.text.measure_styled(title, label).ceil() as i32 + 32).max(84));
+        let cells = aurora_ui::action_row(
+            InputRect::new(left, button_y, content_width, button_height),
+            widths,
+            BUTTON_GAP,
+        );
+        let can_submit = self.can_submit();
+        for ((action, title), cell) in buttons.into_iter().zip(cells) {
+            let (fill, ink) = match action {
+                Action::Authenticate if can_submit => (theme.accent, theme.on_accent),
+                Action::Authenticate => (theme.surface_2, theme.text_3),
+                _ => (theme.surface_2, theme.text),
+            };
             canvas.fill_rounded_rect(
-                x as f32,
-                button_y as f32,
-                button_width as f32,
-                40.0,
-                12.0,
-                if matches!(action, Action::Authenticate) {
-                    TextColor::rgba(0x40, 0x6E, 0xFF, 96)
+                cell.x as f32,
+                cell.y as f32,
+                cell.width as f32,
+                cell.height as f32,
+                BUTTON_RADIUS,
+                rgba(fill),
+            );
+            canvas.stroke_rounded_rect(
+                cell.x as f32,
+                cell.y as f32,
+                cell.width as f32,
+                cell.height as f32,
+                BUTTON_RADIUS,
+                rgba(if self.focus == action {
+                    theme.focus
                 } else {
-                    TextColor::rgba(255, 255, 255, 12)
-                },
+                    theme.hairline
+                }),
             );
-            self.text.draw(
+            let text_width = self.text.measure_styled(title, label).ceil() as i32;
+            self.text.draw_styled(
                 &mut canvas,
+                title,
+                cell.x + (cell.width - text_width) / 2,
+                cell.y + (cell.height - px(18.0)) / 2,
+                cell.width as f32,
                 label,
-                x + 18,
-                button_y + 11,
-                (button_width - 28) as f32,
-                13.0,
-                18.0,
-                "Inter",
-                TextWeight::MEDIUM,
-                color,
+                rgba(ink),
             );
-            self.regions
-                .push((Region::new(x, button_y, button_width, 40), action));
+            if action != Action::Authenticate || can_submit {
+                self.regions.push((Region::from(cell), action));
+            }
         }
 
         let stride = width * 4;
         self.feedback.paint(
             &mut canvas,
             &self.theme,
-            self.regions.iter().map(|(r, _)| r.rounded(8.)),
+            self.regions
+                .iter()
+                .filter(|(_, action)| *action != Action::Password)
+                .map(|(r, _)| r.rounded(BUTTON_RADIUS)),
         );
         let pixels = canvas.into_pixels();
         let (buffer, shm_canvas) = self
@@ -836,11 +872,12 @@ impl PointerHandler for Dialog {
                 .regions
                 .iter()
                 .find(|(region, _)| region.contains(x, y))
-                .map(|(_, action)| action.clone());
-            match action {
-                Some(Action::Cancel) => self.cancel(),
-                Some(Action::Authenticate) => self.submit(),
-                None => {}
+                .map(|(_, action)| *action);
+            if let Some(action) = action {
+                self.focus = action;
+                if action != Action::Password {
+                    self.activate();
+                }
             }
             if !self.exit
                 && let Err(err) = self.draw(qh)
@@ -884,13 +921,17 @@ impl KeyboardHandler for Dialog {
     ) {
         match event.keysym {
             Keysym::Escape => self.cancel(),
-            Keysym::Return | Keysym::KP_Enter => self.submit(),
-            Keysym::BackSpace => {
+            Keysym::Tab | Keysym::ISO_Left_Tab => {
+                self.move_focus(self.modifiers.shift || event.keysym == Keysym::ISO_Left_Tab);
+            }
+            Keysym::Return | Keysym::KP_Enter => self.activate(),
+            Keysym::space if self.focus != Action::Password => self.activate(),
+            Keysym::BackSpace if self.focus == Action::Password => {
                 if self.password.backspace() {
                     self.dirty = true;
                 }
             }
-            _ => {
+            _ if self.focus == Action::Password => {
                 if let Some(character) = event.utf8.as_deref().and_then(|text| text.chars().next())
                     && !character.is_control()
                     && self.password.insert(character)
@@ -898,6 +939,7 @@ impl KeyboardHandler for Dialog {
                     self.dirty = true;
                 }
             }
+            _ => {}
         }
         if !self.exit
             && let Err(err) = self.draw(qh)
