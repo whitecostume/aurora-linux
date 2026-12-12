@@ -4323,6 +4323,29 @@ pub fn month_year(year: i32, month: u32) -> String {
     pseudo_string(&line)
 }
 
+/// greeter.html .greeter-date. Only the session owner's lock carries the
+/// locked suffix. The public login screen has no session to unlock yet.
+pub fn greeter_date(month: u32, day: u32, weekday: usize, locked: bool) -> String {
+    let locale = language();
+    let name = month_name(locale, month);
+    let week = weekday_long(weekday);
+    let mut date = match locale {
+        Language::ZhCn => format!("{month}月{day}日 {week}"),
+        Language::Ja => format!("{month}月{day}日（{}）", weekday_short(weekday)),
+        Language::En => format!("{week}, {name} {day}"),
+        Language::It => format!("{week} {day} {name}"),
+        Language::De => format!("{week}, {day}. {name}"),
+        Language::Fr => format!("{week} {day} {name}"),
+        Language::Es | Language::PtBr => format!("{week}, {day} de {name}"),
+        Language::Ru => format!("{week}, {day} {}", month_genitive(locale, month)),
+    };
+    if locked {
+        date.push_str(" · ");
+        date.push_str(t(TextKey::Locked));
+    }
+    pseudo_string(&date)
+}
+
 /// The lock screen's date line with the year:
 /// "2026年12月5日 星期六 · 已锁定" / "Saturday, December 5, 2026 · Locked".
 ///
@@ -4498,7 +4521,7 @@ mod tests {
         // The catalogue is small enough to count; this catches a key that was
         // added to `TextKey` but forgotten in `ALL_KEYS` (the exhaustive match
         // in `pair` cannot).
-        assert_eq!(ALL_KEYS.len(), 267, "a key is missing from ALL_KEYS");
+        assert_eq!(ALL_KEYS.len(), 275, "a key is missing from ALL_KEYS");
         // The nine-language contract: every key has its seven extra strings.
         for key in ALL_KEYS {
             for (index, text) in extra(*key).iter().enumerate() {

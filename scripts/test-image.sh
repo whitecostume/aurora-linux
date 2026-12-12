@@ -249,7 +249,7 @@ awk '
     echo "Image test failed: the shell's TimeoutStartSec is not in [Service]" >&2
     exit 1
 }
-grep -q 'aurora-firstrun &' "$DEST/usr/bin/aurora-session" || {
+grep -q 'aurora-firstrun 9>&- &' "$DEST/usr/bin/aurora-session" || {
     echo "Image test failed: the session launcher never starts the first-run wizard" >&2
     exit 1
 }
@@ -288,9 +288,12 @@ for vt in 1 2 3 4 5; do
     if [[ "$vt" == 1 ]]; then switch=true; fi
     grep -qx "switch = $switch" "$config"
     grep -qx 'source_profile = false' "$config"
-    grep -qx 'command = "/usr/bin/aurora-greeter"' "$config"
+    grep -qx 'command = "/usr/bin/systemd-cat --identifier=aurora-greeter /usr/bin/aurora-greeter"' "$config"
     grep -qx 'user = "greetd"' "$config"
-    ! grep -q 'initial_session' "$config"
+    if grep -q 'initial_session' "$config"; then
+        echo "Image test failed: tty$vt can start a session before PAM authentication" >&2
+        exit 1
+    fi
 done
 grep -qx 'NoNewPrivileges=yes' "$DEST/usr/lib/systemd/user/aurora-shell.service"
 sh -n "$DEST/usr/bin/aurora-session"

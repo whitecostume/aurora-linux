@@ -3877,8 +3877,9 @@ impl App {
         let geometry = x11.geometry();
         let output = self.layout.output_for_position(geometry.loc);
         let workspace = self.active_workspace(output);
-        // Many override-redirect menus omit WM_TRANSIENT_FOR. Capture the
-        // active X11 owner on map, before a workspace switch loses its focus.
+        // Many override-redirect menus omit WM_TRANSIENT_FOR. Capture an
+        // owner from the same X11 client on map, before a workspace switch
+        // changes the active window.
         let owner = x11
             .is_transient_for()
             .and_then(|parent| {
@@ -3887,7 +3888,14 @@ impl App {
                     .find(|w| w.x11.window_id() == parent)
             })
             .map(|window| window.id)
-            .or(self.active_x11);
+            .or_else(|| {
+                let pid = x11.get_client_pid().ok()?;
+                self.x11_windows
+                    .iter()
+                    .rev()
+                    .find(|window| window.x11.get_client_pid().ok() == Some(pid))
+                    .map(|window| window.id)
+            });
         let index = match self.x11_popup_index(window) {
             Some(index) => {
                 let popup = &mut self.x11_popups[index];

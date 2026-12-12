@@ -34,11 +34,16 @@ case "${1:-} ${2:-}" in
         exit 0
         ;;
     "upgrade "*)
-        printf 'bootc %s\n' "$*" >>"$state/update-calls"
+        gate_pid=
         if [[ -p "$state/download-gate" ]]; then
-            # Hold the child in the download until the test cancels it. The
-            # timeout also bounds its lifetime if the harness exits early.
-            read -r -t 25 _ <>"$state/download-gate"
+            # Model a downloader subprocess that keeps the bootc output
+            # pipes open until Cancel stops the whole process group.
+            (read -r -t 25 _ <>"$state/download-gate") &
+            gate_pid=$!
+        fi
+        printf 'bootc %s\n' "$*" >>"$state/update-calls"
+        if [[ -n "$gate_pid" ]]; then
+            wait "$gate_pid"
         fi
         for percent in 10 35 60 85; do
             echo "Downloading $percent%"

@@ -11,6 +11,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
+source scripts/lib-wait.sh
 
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
 cargo build --quiet -p aurora-comp -p aurora-shell -p aurora-lock -p aurora-test-client
@@ -118,6 +119,11 @@ run_scene() {
         ;;
     esac
 
+    # The 1x16 caret and titlebar click coordinates below use the 100% PNG.
+    # Large type has its own lock-accessibility suite.
+    local prefs="$config/aurora/settings.json"
+    [[ -f "$prefs" ]] || echo '{}' >"$prefs"
+    sed -i 's/^{/{"text_size":100,/;s/,}/}/' "$prefs"
     env AURORA_LOCK_DEV_PASSWORD=demo "${scene_env[@]}" \
         RUST_LOG="${RUST_LOG:-aurora_comp=info,smithay=error}" \
         "$CARGO_TARGET_DIR/debug/aurora-comp" "${args[@]}" \
@@ -125,7 +131,7 @@ run_scene() {
     ACTIVE_PID=$!
 
     # The shell connects at startup, so the compositor must be listening first.
-    sleep 0.4
+    wait_for_socket "$socket"
     env WAYLAND_DISPLAY="$socket" \
         RUST_LOG="aurora_shell=info" "${scene_env[@]}" \
         "$CARGO_TARGET_DIR/debug/aurora-shell" >>"$lock_log" 2>&1 &
@@ -333,7 +339,7 @@ run_boot_scene() {
         ${password:+--test-lock-password "$password"} \
         >"$COMP_LOG" 2>&1 &
     ACTIVE_PID=$!
-    sleep 0.4
+    wait_for_socket "$socket"
     # shellcheck disable=SC2086
     env AURORA_LOCK_DEV_PASSWORD=demo WAYLAND_DISPLAY="$socket" \
         $extra "$CARGO_TARGET_DIR/debug/aurora-lock" --boot >>"$log" 2>&1 &

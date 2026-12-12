@@ -2,7 +2,7 @@
 Description=Aurora graphical login on %I
 Documentation=man:greetd(1)
 Wants=systemd-logind.service
-After=systemd-logind.service systemd-user-sessions.service plymouth-quit.service getty@%i.service
+After=systemd-udevd.service systemd-logind.service systemd-user-sessions.service plymouth-quit.service getty@%i.service
 Conflicts=getty@%i.service aurora-installer.service
 ConditionPathExists=/etc/greetd/aurora-%i.toml
 StartLimitIntervalSec=30s
@@ -12,6 +12,8 @@ StartLimitBurst=5
 # greetd starts the chooser under its system account and uses PAM to start
 # the desktop under the authenticated UID.
 ExecStart=/usr/bin/greetd --config /etc/greetd/aurora-%i.toml
+StandardOutput=journal
+StandardError=journal
 UMask=0077
 KeyringMode=shared
 IgnoreSIGPIPE=no

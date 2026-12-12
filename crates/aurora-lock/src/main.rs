@@ -253,10 +253,13 @@ fn clock_string() -> String {
     chrono::Local::now().format("%H:%M").to_string()
 }
 
-fn weekday_string() -> String {
+fn weekday_string(chooser: &chooser::Chooser) -> String {
     use chrono::Datelike;
     let now = chrono::Local::now();
     let weekday = now.weekday().number_from_monday() as usize - 1;
+    if chooser.greeter || chooser.switch {
+        return i18n::greeter_date(now.month(), now.day(), weekday, chooser.switch);
+    }
     i18n::lock_date(now.year(), now.month(), now.day(), weekday)
 }
 
@@ -916,11 +919,15 @@ fn draw_surface(
     draw_centered(
         text,
         &mut canvas,
-        &weekday_string(),
+        &weekday_string(chooser),
         width / 2,
         layout.clock_baseline_y + layout.clock_line + layout::DATE_GAP,
         style(layout::DATE_FONT, layout::DATE_LINE as f32).tracking(0.02),
-        secondary,
+        if chooser.greeter || chooser.switch {
+            text_color
+        } else {
+            secondary
+        },
         (width as f32 - 120.0).max(200.0),
     );
 
@@ -968,7 +975,7 @@ fn draw_surface(
         card.width as f32,
         card.height as f32,
         layout::CARD_RADIUS,
-        if !error.is_empty() {
+        if !error.is_empty() && !chooser.greeter {
             danger
         } else if settings.high_contrast {
             border
@@ -996,7 +1003,11 @@ fn draw_surface(
             let t = ((x - avatar.x as f32) + (y - avatar.y as f32))
                 / (avatar.width as f32 + avatar.height as f32);
             let mix = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * t) as u8;
-            TextColor::rgba(mix(0x4A, 0x7B), mix(0x7B, 0xC5), mix(0xFF, 0x8A), 255)
+            if chooser.empty() {
+                border
+            } else {
+                TextColor::rgba(mix(0x4A, 0x22), mix(0x7B, 0xC5), mix(0xFF, 0x8A), 255)
+            }
         },
     );
     let account = chooser.current();
@@ -1067,7 +1078,12 @@ fn draw_surface(
         );
         // prototype.html .lock-input:focus-within: 1 px accent border and
         // 3 px accent-soft halo. The native password input uses currentColor.
-        if caret.is_some() && scale == 1.0 && !settings.high_contrast {
+        if !chooser.greeter
+            && !chooser.switch
+            && caret.is_some()
+            && scale == 1.0
+            && !settings.high_contrast
+        {
             for inset in 1..=3 {
                 canvas.stroke_rounded_rect(
                     field.x as f32 - inset as f32,
@@ -1102,7 +1118,9 @@ fn draw_surface(
                 TextColor::rgba(11, 26, 22, 31)
             },
         );
-        if caret.is_some() && (scale > 1.0 || settings.high_contrast) {
+        if caret.is_some()
+            && (scale > 1.0 || settings.high_contrast || chooser.greeter || chooser.switch)
+        {
             paint_focus(&mut canvas, field, layout::FIELD_RADIUS, ring);
         }
         let glyph_color = if settings.high_contrast {
@@ -1146,7 +1164,7 @@ fn draw_surface(
                 field_style.font_size,
                 field_style.line_height,
                 "Inter",
-                if settings.high_contrast || scale > 1.0 {
+                if settings.high_contrast || scale > 1.0 || chooser.greeter || chooser.switch {
                     secondary
                 } else if dark {
                     TextColor::rgba(232, 241, 238, 102)

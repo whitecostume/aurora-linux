@@ -4,6 +4,7 @@ PartOf=aurora-session.target
 After=aurora-session.target
 
 [Service]
+Type=exec
 ExecStart=/usr/bin/aurora-shell
 Restart=on-failure
 RestartSec=1s

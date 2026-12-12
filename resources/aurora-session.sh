@@ -115,18 +115,24 @@ start_portals() {
         i=$((i + 1))
         sleep 0.1
     done
+    environment_failed=0
     if command -v dbus-update-activation-environment >/dev/null 2>&1; then
         dbus-update-activation-environment --systemd \
-            WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_RUNTIME_DIR \
+            WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP XDG_SESSION_TYPE XDG_RUNTIME_DIR \
             XDG_DATA_DIRS LANG LANGUAGE AURORA_NETWORK_PROMPTS ${XDG_SESSION_ID:+XDG_SESSION_ID} \
-            ${AURORA_XWAYLAND_DISPLAY_FILE:+AURORA_XWAYLAND_DISPLAY_FILE} || true
+            AURORA_XWAYLAND_DISPLAY_FILE || environment_failed=1
     else
         systemctl --user import-environment \
-            WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_TYPE XDG_RUNTIME_DIR \
+            WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP XDG_SESSION_TYPE XDG_RUNTIME_DIR \
             XDG_DATA_DIRS LANG LANGUAGE AURORA_NETWORK_PROMPTS ${XDG_SESSION_ID:+XDG_SESSION_ID} \
-            ${AURORA_XWAYLAND_DISPLAY_FILE:+AURORA_XWAYLAND_DISPLAY_FILE} 2>/dev/null || true
+            AURORA_XWAYLAND_DISPLAY_FILE || environment_failed=1
     fi
-    systemctl --user start aurora-session.target 2>/dev/null || true
+    if [ "$AUTHENTICATED" = 1 ] && [ "$environment_failed" = 1 ]; then
+        return 1
+    fi
+    if ! systemctl --user start aurora-session.target && [ "$AUTHENTICATED" = 1 ]; then
+        return 1
+    fi
     # Second transaction: the frontend's Requisite=graphical-session.target is
     # satisfied only after the target above has started.
     systemctl --user start xdg-desktop-portal.service xdg-document-portal.service 2>/dev/null || true
@@ -165,7 +171,7 @@ fi
 
 # Smithay creates a filesystem X11 socket with no abstract listener. Mode
 # 0700 keeps other UIDs off the display while apps in this session can connect.
-(umask 077; exec /usr/bin/aurora-comp --backend drm $DRM_ARGS) &
+(umask 077; exec /usr/bin/aurora-comp --backend drm $DRM_ARGS) 9>&- &
 COMPOSITOR_PID=$!
 COMPOSITOR_STATUS=0
 
@@ -227,8 +233,8 @@ while [ ! -s "$AURORA_XWAYLAND_DISPLAY_FILE" ] && [ "$i" -lt 30 ]; do
     sleep 0.1
 done
 if [ "$AUTHENTICATED" = 1 ]; then
-    start_portals
-    if ! systemctl --user start aurora-shell.service; then
+    if ! start_portals || ! systemctl --user start aurora-shell.service; then
+        echo "Aurora could not start the user session services" >&2
         forward_term
         wait "$COMPOSITOR_PID" 2>/dev/null || true
         systemctl --user stop aurora-session.target 2>/dev/null || true
@@ -247,7 +253,7 @@ fi
 # marker absent and is offered it again next time.
 FIRSTRUN_MARKER="${XDG_CONFIG_HOME:-$HOME/.config}/aurora/firstrun.json"
 if [ ! -f "$FIRSTRUN_MARKER" ] && command -v aurora-firstrun >/dev/null 2>&1; then
-    aurora-firstrun &
+    aurora-firstrun 9>&- &
 fi
 
 wait "$COMPOSITOR_PID" || COMPOSITOR_STATUS=$?

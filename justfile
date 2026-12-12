@@ -629,6 +629,14 @@ network-consent:
 update:
     ./scripts/test-update.sh
 
+# Official update channel and staged digest checks in a private mount namespace.
+update-release:
+    bash ./scripts/test-update-release.sh
+
+# Measure overlapping layer requests with Podman and a loopback registry.
+update-parallel:
+    bash ./scripts/test-update-parallel.sh
+
 # Real fcitx5 pinyin integration (skipped when fcitx5 is not installed).
 ime-fcitx:
     ./scripts/test-ime-fcitx.sh

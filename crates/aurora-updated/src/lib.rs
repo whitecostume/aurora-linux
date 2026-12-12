@@ -12,8 +12,8 @@
 use std::{
     collections::{HashMap, VecDeque},
     env, fs,
-    io::{BufRead, BufReader, Read},
-    os::unix::fs::PermissionsExt,
+    io::{BufRead, BufReader},
+    os::unix::{fs::PermissionsExt, process::CommandExt},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
@@ -200,10 +200,30 @@ struct Inner {
     busy: AtomicBool,
     /// Set by `Cancel` so the worker reports a cancellation, not a failure.
     cancelled: AtomicBool,
-    child: Mutex<Option<Child>>,
+    child: Mutex<Option<UpdateChild>>,
     connection: Mutex<Option<Connection>>,
     app_serial: AtomicU64,
     app_results: Mutex<VecDeque<AppUpdate>>,
+}
+
+struct UpdateChild {
+    process: Child,
+    own_group: bool,
+}
+
+impl UpdateChild {
+    fn kill(&mut self) {
+        if self.own_group {
+            // bootc can run skopeo or a Podman API server. Stop those
+            // descendants as well while the leader's PID is still reserved.
+            let pid = self.process.id() as libc::pid_t;
+            // SAFETY: The leader is unreaped here, and started its own group.
+            if unsafe { libc::kill(-pid, libc::SIGKILL) } == 0 {
+                return;
+            }
+        }
+        let _ = self.process.kill();
+    }
 }
 
 struct AppUpdate {
@@ -542,7 +562,10 @@ impl Inner {
             .spawn()
             .context("starting flatpak")?;
         let stdout = child.stdout.take().context("reading flatpak progress")?;
-        *self.child.lock().unwrap() = Some(child);
+        *self.child.lock().unwrap() = Some(UpdateChild {
+            process: child,
+            own_group: false,
+        });
         std::thread::scope(|threads| {
             threads.spawn(move || {
                 let mut reader = BufReader::new(stdout);
@@ -621,7 +644,10 @@ impl Inner {
             .stderr(Stdio::inherit())
             .spawn()
             .with_context(|| format!("starting {}", program.display()))?;
-        *self.child.lock().unwrap() = Some(child);
+        *self.child.lock().unwrap() = Some(UpdateChild {
+            process: child,
+            own_group: false,
+        });
         self.wait_flatpak()
     }
 
@@ -632,7 +658,7 @@ impl Inner {
                 let Some(child) = guard.as_mut() else {
                     bail!("flatpak update cancelled");
                 };
-                match child.try_wait() {
+                match child.process.try_wait() {
                     Ok(Some(status)) => {
                         guard.take();
                         if !status.success() {
@@ -649,8 +675,8 @@ impl Inner {
             }
             if self.cancelled.load(Ordering::SeqCst) {
                 if let Some(mut child) = self.child.lock().unwrap().take() {
-                    let _ = child.kill();
-                    let _ = child.wait();
+                    child.kill();
+                    let _ = child.process.wait();
                 }
                 bail!("flatpak update cancelled");
             }
@@ -817,31 +843,34 @@ impl Inner {
     }
 
     fn start_download(self: &Arc<Self>) -> fdo::Result<()> {
-        if self
-            .busy
-            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-            .is_err()
         {
-            return Err(fdo::Error::Failed(
-                "another update operation is running".to_string(),
-            ));
+            let _guard = self.child.lock().unwrap();
+            if self
+                .busy
+                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                .is_err()
+            {
+                return Err(fdo::Error::Failed(
+                    "another update operation is running".to_string(),
+                ));
+            }
+            self.cancelled.store(false, Ordering::SeqCst);
         }
         let update = match verify_image_signature(&self.bootc) {
             Ok(update) => update,
             Err(err) => {
-                self.busy.store(false, Ordering::SeqCst);
                 self.set_status(|status| {
                     status.phase = Phase::Failed;
                     status.progress = 0.0;
                     status.message = format!("signature verification failed: {err}");
                 });
+                self.busy.store(false, Ordering::SeqCst);
                 self.emit_state();
                 return Err(fdo::Error::Failed(format!(
                     "signature verification failed: {err}"
                 )));
             }
         };
-        self.cancelled.store(false, Ordering::SeqCst);
         self.set_status(|status| {
             status.phase = Phase::Downloading;
             status.progress = 0.0;
@@ -849,20 +878,24 @@ impl Inner {
         });
         self.emit_state();
         let inner = Arc::clone(self);
-        std::thread::spawn(move || inner.download_worker(update));
+        let parallel = env::var_os("AURORA_UPDATE_PARALLEL").is_some_and(|value| value == "1");
+        std::thread::spawn(move || inner.download_worker(update, parallel));
         Ok(())
     }
 
-    fn download_worker(self: Arc<Self>, update: Option<ReleaseUpdate>) {
-        let result = run_bootc_upgrade(&self, update.is_some()).and_then(|()| {
-            if let Some(update) = update
-                && !self.cancelled.load(Ordering::SeqCst)
-            {
-                return update.unlock_verified_deployment(&self.bootc, &self.cancelled);
-            }
-            Ok(true)
-        });
-        if self.cancelled.load(Ordering::SeqCst) {
+    fn download_worker(self: Arc<Self>, update: Option<ReleaseUpdate>, parallel: bool) {
+        let result = self
+            .download_image(update.as_ref(), parallel)
+            .and_then(|()| {
+                if let Some(update) = update {
+                    if self.cancelled.load(Ordering::SeqCst) {
+                        return Ok(false);
+                    }
+                    return update.unlock_verified_deployment(&self.bootc, &self.cancelled);
+                }
+                Ok(true)
+            });
+        if !matches!(result, Ok(true)) && self.cancelled.load(Ordering::SeqCst) {
             self.set_status(|status| {
                 status.phase = Phase::Idle;
                 status.progress = 0.0;
@@ -890,23 +923,162 @@ impl Inner {
                 Err(err) => {
                     self.set_status(|status| {
                         status.phase = Phase::Failed;
-                        status.message = err.to_string();
+                        status.message = format!("{err:#}");
                     });
                 }
             }
         }
-        self.busy.store(false, Ordering::SeqCst);
-        *self.child.lock().unwrap() = None;
+        // Serialize releasing the gate with Cancel so a late request cannot
+        // accidentally mark the next download as cancelled.
+        {
+            let _guard = self.child.lock().unwrap();
+            self.busy.store(false, Ordering::SeqCst);
+        }
         self.emit_state();
     }
 
+    fn download_image(&self, update: Option<&ReleaseUpdate>, parallel: bool) -> Result<()> {
+        if let Some(update) = update.filter(|_| parallel) {
+            let mut present = false;
+            self.run_download_command(
+                &[
+                    "image",
+                    "cmd",
+                    "list",
+                    "--format",
+                    "{{.Repository}}:{{.Tag}}",
+                    &update.reference,
+                ],
+                "checking bootc image storage",
+                |line| present |= line == update.reference,
+            )?;
+            if !present {
+                // bootc auto-detects images in its own container store.
+                // Seed the update reference even on an offline ISO install,
+                // where the booted image can still refer to the ISO payload.
+                self.report_download_progress(0.02, "Downloading image layers");
+                self.run_download_command(
+                    &["image", "cmd", "pull", &update.reference],
+                    "pulling image into bootc storage",
+                    |_| {},
+                )?;
+            }
+        }
+        let args: &[_] = if update.is_some() {
+            &["upgrade", "--download-only"]
+        } else {
+            &["upgrade"]
+        };
+        let mut progress = 0.02f64;
+        self.run_download_command(args, "running bootc upgrade", |line| {
+            let next = parse_progress(line).unwrap_or_else(|| (progress + 0.03).min(0.95));
+            progress = progress.max(next.min(0.99));
+            self.report_download_progress(progress, line);
+        })
+    }
+
+    fn report_download_progress(&self, progress: f64, message: &str) {
+        self.set_status(|status| {
+            status.progress = progress;
+            status.message = message.to_string();
+        });
+        self.emit_progress(progress, message);
+        self.emit_state();
+    }
+
+    fn run_download_command(
+        &self,
+        args: &[&str],
+        operation: &str,
+        mut on_stdout: impl FnMut(&str),
+    ) -> Result<()> {
+        let (stdout, stderr) = {
+            let mut slot = self.child.lock().unwrap();
+            // Hold the slot across the check and spawn so Cancel either
+            // prevents this stage or finds its process group to kill.
+            if self.cancelled.load(Ordering::SeqCst) {
+                bail!("update cancelled");
+            }
+            let mut child = Command::new(&self.bootc)
+                .args(args)
+                .process_group(0)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .with_context(|| operation.to_string())?;
+            let stdout = child.stdout.take().expect("piped stdout");
+            let stderr = child.stderr.take().expect("piped stderr");
+            *slot = Some(UpdateChild {
+                process: child,
+                own_group: true,
+            });
+            (stdout, stderr)
+        };
+        let (stdout_result, last_error) = std::thread::scope(|threads| {
+            // Drain stderr while reading stdout. A full stderr pipe would
+            // otherwise block bootc, even if it is still producing progress.
+            let stderr_thread = threads.spawn(move || {
+                BufReader::new(stderr)
+                    .lines()
+                    .map_while(Result::ok)
+                    .filter(|line| !line.trim().is_empty())
+                    .last()
+            });
+            let stdout_result = BufReader::new(stdout).split(b'\n').try_for_each(|line| {
+                let line = line?;
+                let line = String::from_utf8_lossy(&line);
+                let line = line.trim();
+                if !line.is_empty() && !self.cancelled.load(Ordering::SeqCst) {
+                    on_stdout(line);
+                }
+                Ok::<(), std::io::Error>(())
+            });
+            if stdout_result.is_err()
+                && let Some(child) = self.child.lock().unwrap().as_mut()
+            {
+                child.kill();
+            }
+            (stdout_result, stderr_thread.join().unwrap_or(None))
+        });
+        let status = loop {
+            {
+                let mut slot = self.child.lock().unwrap();
+                let child = slot.as_mut().context("bootc process disappeared")?;
+                match child.process.try_wait() {
+                    Ok(Some(status)) => {
+                        slot.take();
+                        break status;
+                    }
+                    Ok(None) => {}
+                    Err(err) => {
+                        child.kill();
+                        let _ = child.process.wait();
+                        slot.take();
+                        return Err(err).with_context(|| operation.to_string());
+                    }
+                }
+            }
+            // Some subprocesses close both output streams before exiting.
+            // Keep the child available to Cancel while waiting for exit.
+            std::thread::sleep(Duration::from_millis(25));
+        };
+        stdout_result.with_context(|| operation.to_string())?;
+        if !status.success() {
+            let detail = last_error.unwrap_or_else(|| format!("bootc exited with {status}"));
+            bail!("{operation}: {detail}");
+        }
+        Ok(())
+    }
+
     fn cancel(&self) -> fdo::Result<()> {
+        let mut child = self.child.lock().unwrap();
         if !self.busy.load(Ordering::SeqCst) {
             return Ok(());
         }
         self.cancelled.store(true, Ordering::SeqCst);
-        if let Some(child) = self.child.lock().unwrap().as_mut() {
-            let _ = child.kill();
+        if let Some(child) = child.as_mut() {
+            child.kill();
         }
         Ok(())
     }
@@ -1004,72 +1176,6 @@ fn emit_progress_signal(connection: &Connection, progress: f64, message: &str) {
         return;
     };
     let _ = async_io::block_on(UpdateService::progress(&emitter, progress, message));
-}
-
-/// Run `bootc upgrade`, streaming output as progress.
-fn run_bootc_upgrade(inner: &Arc<Inner>, download_only: bool) -> Result<()> {
-    let mut command = Command::new(&inner.bootc);
-    command.arg("upgrade");
-    if download_only {
-        command.arg("--download-only");
-    }
-    let mut child = command
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .context("starting bootc upgrade")?;
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-    *inner.child.lock().unwrap() = Some(child);
-    // Drain stderr on its own thread: waiting for stdout while a full stderr
-    // pipe blocks the child would deadlock.
-    let stderr_thread = stderr.map(|mut stderr| {
-        std::thread::spawn(move || {
-            let mut buffer = Vec::new();
-            let _ = stderr.read_to_end(&mut buffer);
-            String::from_utf8_lossy(&buffer).into_owned()
-        })
-    });
-    let mut progress = 0.02f64;
-    if let Some(stdout) = stdout {
-        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-            if inner.cancelled.load(Ordering::SeqCst) {
-                break;
-            }
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            progress = parse_progress(trimmed).unwrap_or_else(|| (progress + 0.03).min(0.95));
-            inner.set_status(|status| {
-                status.phase = Phase::Downloading;
-                status.progress = progress;
-                status.message = trimmed.to_string();
-            });
-            inner.emit_progress(progress, trimmed);
-            inner.emit_state();
-        }
-    }
-    let status = {
-        let mut slot = inner.child.lock().unwrap();
-        match slot.take() {
-            Some(mut child) => child.wait().context("waiting for bootc upgrade")?,
-            None => bail!("bootc upgrade disappeared"),
-        }
-    };
-    if status.success() {
-        Ok(())
-    } else {
-        let stderr_text = stderr_thread
-            .and_then(|thread| thread.join().ok())
-            .unwrap_or_default();
-        let tail = stderr_text
-            .lines()
-            .last()
-            .map(str::to_string)
-            .unwrap_or_else(|| format!("bootc upgrade exited with {status}"));
-        bail!("{tail}")
-    }
 }
 
 fn parse_progress(line: &str) -> Option<f64> {
@@ -2075,6 +2181,7 @@ mod tests {
         reject: PathBuf,
         record_args: PathBuf,
         args: PathBuf,
+        bootc: PathBuf,
     }
 
     fn cosign_fixture() -> &'static CosignFixture {
@@ -2103,7 +2210,45 @@ mod tests {
                 ),
             )
             .unwrap();
-            for script in [&accept, &reject, &record_args] {
+            let bootc = directory.join("bootc");
+            fs::write(
+                &bootc,
+                r#"#!/bin/sh
+set -eu
+dir=${0%/*}
+printf '%s\n' "$*" >> "$dir/calls"
+case "$1 ${2:-} ${3:-}" in
+    'image cmd list')
+        case "$(cat "$dir/mode")" in
+            present) printf '%s\n' "$6";;
+            other-tag) printf '%s\n' "ghcr.io/whitecostume/aurora:latest";;
+            list-fails) echo 'cannot open storage' >&2; exit 1;;
+        esac
+        ;;
+    'image cmd pull')
+        case "$(cat "$dir/mode")" in
+            pull-fails) echo 'registry unavailable' >&2; exit 1;;
+            block)
+                sleep 10 &
+                touch "$dir/blocked"
+                wait
+                ;;
+            closed-pipes)
+                exec 1>&- 2>&-
+                touch "$dir/blocked"
+                exec sleep 10
+                ;;
+        esac
+        ;;
+    upgrade\ *)
+        printf '%s\n' 'Downloading 80%' 'Downloading 20%'
+        ;;
+    *) exit 2;;
+esac
+"#,
+            )
+            .unwrap();
+            for script in [&accept, &reject, &record_args, &bootc] {
                 fs::set_permissions(script, fs::Permissions::from_mode(0o755)).unwrap();
             }
             CosignFixture {
@@ -2112,8 +2257,139 @@ mod tests {
                 reject,
                 record_args,
                 args,
+                bootc,
             }
         })
+    }
+
+    fn download_fixture(name: &str) -> (Arc<Inner>, PathBuf) {
+        let fixture = cosign_fixture();
+        let directory = fixture
+            .bootc
+            .parent()
+            .unwrap()
+            .join(format!("{name}-{}", now_seconds()));
+        fs::create_dir(&directory).unwrap();
+        let bootc = directory.join("bootc");
+        fs::hard_link(&fixture.bootc, &bootc).unwrap();
+        let state_path = directory.join("status.json");
+        fs::write(directory.join("mode"), name).unwrap();
+        let mut service = UpdateService::new(BusKind::Session);
+        let inner = Arc::get_mut(&mut service.inner).unwrap();
+        inner.bootc = bootc;
+        inner.state_path = state_path;
+        *inner.status.get_mut().unwrap() = UpdateStatus {
+            phase: Phase::Downloading,
+            ..UpdateStatus::default()
+        };
+        inner.busy.store(true, Ordering::SeqCst);
+        (service.inner, directory)
+    }
+
+    const PARALLEL_TEST_REF: &str = "ghcr.io/whitecostume/aurora:beta-nvidia-580";
+    const LIST_PARALLEL_TEST_REF: &str = "image cmd list --format {{.Repository}}:{{.Tag}} ghcr.io/whitecostume/aurora:beta-nvidia-580";
+    const PULL_PARALLEL_TEST_REF: &str =
+        "image cmd pull ghcr.io/whitecostume/aurora:beta-nvidia-580";
+
+    #[test]
+    fn release_download_seeds_only_the_selected_tag_and_reuses_it_on_the_next_run() {
+        let update = ReleaseUpdate::from_reference(PARALLEL_TEST_REF).unwrap();
+        for (mode, expected) in [
+            (
+                "other-tag",
+                vec![
+                    LIST_PARALLEL_TEST_REF,
+                    PULL_PARALLEL_TEST_REF,
+                    "upgrade --download-only",
+                ],
+            ),
+            (
+                "present",
+                vec![LIST_PARALLEL_TEST_REF, "upgrade --download-only"],
+            ),
+        ] {
+            let (inner, directory) = download_fixture(mode);
+            inner.download_image(Some(&update), true).unwrap();
+            let calls = fs::read_to_string(directory.join("calls")).unwrap();
+            assert_eq!(calls.lines().collect::<Vec<_>>(), expected);
+            assert_eq!(inner.status.lock().unwrap().progress, 0.8);
+        }
+    }
+
+    #[test]
+    fn concurrent_layer_download_requires_both_an_opt_in_and_a_release_update() {
+        let update = ReleaseUpdate::from_reference(PARALLEL_TEST_REF).unwrap();
+        for (mode, update, parallel, expected) in [
+            (
+                "disabled",
+                Some(&update),
+                false,
+                "upgrade --download-only\n",
+            ),
+            ("unmanaged", None, true, "upgrade\n"),
+        ] {
+            let (inner, directory) = download_fixture(mode);
+            inner.download_image(update, parallel).unwrap();
+            assert_eq!(
+                fs::read_to_string(directory.join("calls")).unwrap(),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn failed_storage_query_or_parallel_pull_does_not_upgrade() {
+        let update = ReleaseUpdate::from_reference(PARALLEL_TEST_REF).unwrap();
+        for (mode, message, expected) in [
+            (
+                "list-fails",
+                "cannot open storage",
+                vec![LIST_PARALLEL_TEST_REF],
+            ),
+            (
+                "pull-fails",
+                "registry unavailable",
+                vec![LIST_PARALLEL_TEST_REF, PULL_PARALLEL_TEST_REF],
+            ),
+        ] {
+            let (inner, directory) = download_fixture(mode);
+            let error = inner.download_image(Some(&update), true).unwrap_err();
+            assert!(error.to_string().contains(message), "{error}");
+            let calls = fs::read_to_string(directory.join("calls")).unwrap();
+            assert_eq!(calls.lines().collect::<Vec<_>>(), expected);
+        }
+    }
+
+    #[test]
+    fn cancellation_stops_the_parallel_pull_and_prevents_staging() {
+        for mode in ["block", "closed-pipes"] {
+            let (inner, directory) = download_fixture(mode);
+            let worker = Arc::clone(&inner);
+            let thread = std::thread::spawn(move || {
+                let update = ReleaseUpdate::from_reference(PARALLEL_TEST_REF).unwrap();
+                worker.download_worker(Some(update), true);
+            });
+            let blocked = directory.join("blocked");
+            let deadline = std::time::Instant::now() + Duration::from_secs(3);
+            while !blocked.exists() && std::time::Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(blocked.exists(), "{mode}: pull did not start");
+            inner.cancel().unwrap();
+            let deadline = std::time::Instant::now() + Duration::from_secs(2);
+            while !thread.is_finished() && std::time::Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(thread.is_finished(), "{mode}: cancelled pull did not exit");
+            thread.join().unwrap();
+            assert_eq!(inner.status.lock().unwrap().phase, Phase::Idle);
+            assert!(!inner.busy.load(Ordering::SeqCst));
+            let calls = fs::read_to_string(directory.join("calls")).unwrap();
+            assert_eq!(
+                calls.lines().collect::<Vec<_>>(),
+                [LIST_PARALLEL_TEST_REF, PULL_PARALLEL_TEST_REF]
+            );
+        }
     }
 
     /// A verification without the pinned key must fail rather than trust

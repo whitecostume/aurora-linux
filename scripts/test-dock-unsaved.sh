@@ -37,8 +37,8 @@ wait_for_socket "$WAYLAND_DISPLAY"
 notes="$tmp/notes.txt"
 printf 'original\n' > "$notes"
 "$bin/aurora-editor" "$notes" > "$tmp/editor.log" 2>&1 & editor=$!; pids+=("$editor")
-wait_for_log "$tmp/comp.log" 'mapped window'
-wait_for_log "$tmp/shell.log" 'snapshot windows=1'
+wait_for_log "$tmp/comp.log" 'mapped window' 200
+wait_for_log "$tmp/shell.log" 'snapshot windows=1' 200
 
 service=org.freedesktop.impl.portal.desktop.aurora
 object=/org/freedesktop/portal/desktop

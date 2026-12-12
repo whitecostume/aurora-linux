@@ -26,7 +26,7 @@ grep -qx 'Theme=aurora' "$DEST/etc/plymouth/plymouthd.conf"
 grep -qx 'ShowDelay=0' "$DEST/etc/plymouth/plymouthd.conf"
 grep -qx 'ExecStart=-/usr/bin/plymouth quit --retain-splash' \
     "$DEST/usr/lib/systemd/system/plymouth-quit.service.d/aurora.conf"
-for unit in aurora-session@ aurora-installer; do
+for unit in aurora-session@ aurora-login@ aurora-installer; do
     grep -q '^After=.* plymouth-quit\.service' "$DEST/usr/lib/systemd/system/$unit.service"
     grep -qx 'StandardOutput=journal' "$DEST/usr/lib/systemd/system/$unit.service"
     grep -qx 'StandardError=journal' "$DEST/usr/lib/systemd/system/$unit.service"

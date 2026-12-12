@@ -226,10 +226,9 @@ switch = $switch
 
 [general]
 source_profile = false
-runfile = "/var/lib/greetd/aurora-tty$vt.run"
 
 [default_session]
-command = "/usr/bin/aurora-greeter"
+command = "/usr/bin/systemd-cat --identifier=aurora-greeter /usr/bin/aurora-greeter"
 user = "greetd"
 EOF
 done

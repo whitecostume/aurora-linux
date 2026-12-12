@@ -133,6 +133,43 @@ OCI-installed deployment its `image` field can report a synthetic
 `AURORA_COSIGN_INSECURE` (test-only: adds `--allow-http-registry
 --allow-insecure-registry` for a plain-HTTP local registry).
 
+### Parallel system downloads (experimental)
+
+Settings submits one system update at a time. On a standard OSTree install,
+bootc 1.17.1 fetches missing layers in sequence. Administrators can opt a
+signed release into [bootc unified storage](https://github.com/bootc-dev/bootc/blob/v1.17.1/docs/src/bootc-experimental-unified-storage.7.md).
+Podman can then fetch several different layers at once. Podman controls the
+limit. A single large layer still uses one download stream.
+
+Try this on a test installation with room for an extra copy of the image.
+The first pull can fetch the entire image even if OSTree already has most
+of it. Import into OSTree also takes time. Wait for any active update to
+finish before restarting the service.
+
+```bash
+sudo install -D -m 0644 /dev/stdin /etc/systemd/system/aurora-updated.service.d/parallel.conf <<'EOF'
+[Service]
+Environment=AURORA_UPDATE_PARALLEL=1
+EOF
+sudo systemctl daemon-reload
+sudo systemctl restart aurora-updated
+```
+
+The next **Download** verifies the installed channel and its signature. If
+the reference is missing from bootc's own store, the service seeds it with
+`bootc image cmd pull`. A failed pull stops the update. On both a cache hit
+and a fresh pull, `bootc upgrade --download-only` checks the registry again.
+The service verifies the staged digest before it allows activation.
+
+Removing the drop-in and reloading and restarting the service stops Aurora
+from seeding new references. **The storage choice persists for cached
+images.** bootc detects them automatically on subsequent upgrades. Cancellation
+can also leave cached layers. This setting has no effect on Flatpak updates.
+
+Run `just update-release` for the signed-channel flow with test backends
+and `just update-parallel` for a local Podman transfer test. Verify the
+complete upgrade on a booted test installation before rollout.
+
 ### Testing against a local registry
 
 A VM can update from the host's registry at `10.0.2.2:5000` (VirtualBox NAT)
