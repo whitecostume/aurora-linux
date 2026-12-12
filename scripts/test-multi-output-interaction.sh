@@ -30,12 +30,11 @@ settings() {
 }
 settings true 2 true false
 RUST_LOG=aurora_comp=info "$bin/aurora-comp" --backend headless --no-xwayland --size 1440x900 \
-    --output 1440x900+1440+128 --socket "$WAYLAND_DISPLAY" --test-place 130,150 >"$tmp/comp.log" 2>&1 &
+    --socket "$WAYLAND_DISPLAY" --test-place 130,150 >"$tmp/comp.log" 2>&1 &
 pids+=("$!")
 wait_for_socket "$WAYLAND_DISPLAY"
 "$bin/aurora-shell" >"$tmp/shell.log" 2>&1 & shell=$!; pids+=("$shell")
 "$bin/aurora-portal" >"$tmp/portal.log" 2>&1 & pids+=("$!")
-wait_for_log "$tmp/shell.log" "dock created for output 1"
 wait_for_log "$tmp/comp.log" "shell connected"
 "$bin/aurora-test-client" --app-id org.aurora.SceneMoved --color 1FC97A >"$tmp/moved.log" 2>&1 &
 pids+=("$!")
@@ -92,6 +91,9 @@ print(*(window[key] for key in ("x", "y", "width", "height", "workspace")))
 PY
 }
 
+# Use the same virtual connector name on both attachments, as on DRM.
+control display.attach '{"spec":"1440x900+1440+128"}' >/dev/null
+wait_for_log "$tmp/shell.log" "dock created for output 1"
 capture before
 # Match the dual-none reference: the primary stays on 1 while the secondary
 # selects 2. The window starts on the primary and must remain visible.
@@ -311,7 +313,8 @@ sleep .65
 capture workspace-fullscreen-hidden
 super_digit 3
 sleep .65
-capture workspace-fullscreen-returnedcontrol display.detach '{"output":"Aurora-1"}' >/dev/null
+capture workspace-fullscreen-returned
+control display.detach '{"output":"Aurora-virtual-1"}' >/dev/null
 control screenshot "{\"path\":\"$out/detached.png\"}" >/dev/null
 [[ $(identify -format '%wx%h' "$out/detached.png") == 1440x900 ]]
 read -r detached_x detached_y detached_w detached_h detached_workspace <<<"$(geometry)"

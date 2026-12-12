@@ -2616,7 +2616,8 @@ impl XdgShellHandler for App {
         let Some(index) = self.index_of(surface.wl_surface()) else {
             return;
         };
-        if self.windows[index].fullscreen {
+        if self.windows[index].fullscreen || !self.window_on_active_workspace(&self.windows[index])
+        {
             return;
         }
         let index = self.focus_window_at(index);
@@ -5394,7 +5395,11 @@ impl App {
             self.unblank_display();
             return;
         }
-        if self.overview || self.switcher.is_some() || self.grab.is_some() {
+        if (self.overview
+            && self.layout.outputs[self.overview_output].contains(self.pointer_location))
+            || self.switcher.is_some()
+            || self.grab.is_some()
+        {
             return;
         }
         let pointer = self.pointer.clone();
@@ -9608,6 +9613,9 @@ impl App {
         self.interrupt_pointer_grab();
         self.select_workspace(output, index);
         self.update_workspace_projection();
+        if !self.overview && !self.dnd_active {
+            self.update_pointer_focus(self.pointer_location, self.now_ms());
+        }
     }
 
     fn select_workspace(&mut self, output: usize, index: u32) {
