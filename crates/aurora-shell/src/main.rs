@@ -8,6 +8,7 @@ mod ai_client;
 mod calendar;
 mod chrome;
 mod clipboard_watch;
+mod dock_windows;
 mod media;
 mod probe;
 mod quick_settings;
@@ -175,7 +176,7 @@ struct AppMenu {
     acrylic: Option<OrgAuroraAcrylicV1>,
     id: String,
     launcher: bool,
-    can_close: bool,
+    dock_source: Option<(wl_output::WlOutput, DockAction, Region)>,
     removal: Option<String>,
     region: Region,
     size: (u32, u32),
@@ -187,7 +188,7 @@ struct AppMenu {
 
 impl AppMenu {
     fn row_count(&self) -> usize {
-        2 + usize::from(self.can_close || self.removal.is_some()) + usize::from(self.has_develop())
+        2 + usize::from(self.removal.is_some()) + usize::from(self.has_develop())
     }
 
     fn has_develop(&self) -> bool {
@@ -1173,6 +1174,7 @@ fn main() -> Result<()> {
             .map(|(id, _, _)| (*id).to_owned())
             .collect(),
         app_menu: None,
+        dock_windows: None,
         chrome_fade: Spring::new(SpringConfig::SNAPPY, 1.0),
         chrome_fade_output: None,
         maximized_outputs: Vec::new(),
@@ -1385,7 +1387,13 @@ fn main() -> Result<()> {
         } else {
             100
         };
-        event_loop.dispatch(Duration::from_millis(timeout), &mut shell)?;
+        let timeout = Duration::from_millis(timeout);
+        let timeout = shell
+            .dock_windows
+            .as_ref()
+            .and_then(|menu| menu.leave_delay(Instant::now()))
+            .map_or(timeout, |delay| timeout.min(delay));
+        event_loop.dispatch(timeout, &mut shell)?;
 
         let now = Instant::now();
         // A newly opened surface must not inherit the preceding idle wait.
@@ -1542,6 +1550,7 @@ fn main() -> Result<()> {
                 debug_ai_undo_sent = true;
             }
         }
+        shell.tick_dock_windows(now, &qh)?;
         // Advance the fullscreen chrome fade. The target is set where the
         // compositor's FullscreenChanged arrives; this only drives the spring.
         // The input regions are not touched here: they flip when fullscreen is
@@ -2134,6 +2143,7 @@ struct Shell {
     docks: Vec<Dock>,
     dock_apps: Vec<String>,
     app_menu: Option<AppMenu>,
+    dock_windows: Option<dock_windows::DockWindows>,
 
     /// 1.0 chrome visible, 0.0 hidden. A fullscreen app drives this to 0 so the
     /// ribbon and Dock fade over the design's 180 ms instead of disappearing.
@@ -2620,6 +2630,7 @@ impl Shell {
                     self.defer_app_crash();
                     self.close_session_menu();
                     self.close_app_menu();
+                    self.close_dock_windows();
                     self.calendar = None;
                     self.clip_popover = None;
                     self.clip_locked = true;
@@ -2661,6 +2672,7 @@ impl Shell {
                 Ok(ShellEvent::DismissOverlays) => {
                     self.overlay_request = None;
                     self.close_app_menu();
+                    self.close_dock_windows();
                     if !self.showing_app_crash() {
                         self.close_session_menu();
                     }
@@ -6251,6 +6263,7 @@ impl Shell {
             self.draw_ribbon(index)?;
         }
         self.refresh_dock()?;
+        self.draw_dock_windows()?;
         for index in 0..self.docks.len() {
             if self.docks[index].configured {
                 self.draw_dock(index)?;
@@ -6745,6 +6758,7 @@ impl Shell {
         let layout = dock.layout.clone();
         let offset = dock.offset;
         let hover = dock.hover;
+        let window_list_open = self.dock_windows_on(&dock.output);
         let mut regions = Vec::new();
 
         // The pill: glass 74 %, radius 20, hairline border, and the design's
@@ -6902,6 +6916,7 @@ impl Shell {
         // The tooltip lives in the transparent strip. It is drawn last so it
         // is on top, and never inside the pill's input region.
         if self.app_menu.is_none()
+            && !window_list_open
             && let Some(action) = hover
             && let Some(name) = self.dock_hover_label(action)
             && let Some((cell, _)) = regions.iter().find(|(_, target)| *target == action)
@@ -7177,6 +7192,12 @@ impl LayerShellHandler for Shell {
             .is_some_and(|menu| menu.surface.wl_surface() == layer.wl_surface())
         {
             self.close_app_menu();
+        } else if self
+            .dock_windows
+            .as_ref()
+            .is_some_and(|menu| menu.matches(layer.wl_surface()))
+        {
+            self.close_dock_windows();
         } else if let Some(index) = self
             .toasts
             .iter()
@@ -7276,6 +7297,10 @@ impl LayerShellHandler for Shell {
                 );
                 self.ribbons[index].acrylic = acrylic;
             }
+            return;
+        }
+
+        if self.configure_dock_windows(layer.wl_surface()) {
             return;
         }
 
@@ -7718,6 +7743,14 @@ impl PointerHandler for Shell {
                 self.app_menu_pointer(event);
                 continue;
             }
+            if self
+                .dock_windows
+                .as_ref()
+                .is_some_and(|menu| menu.matches(&event.surface))
+            {
+                self.dock_windows_pointer(event, qh);
+                continue;
+            }
             if let PointerEventKind::Axis { vertical, .. } = &event.kind
                 && self.launcher.as_ref().is_some_and(|launcher| {
                     launcher.mode == OverlayMode::Apps
@@ -7753,6 +7786,9 @@ impl PointerHandler for Shell {
                 .docks
                 .iter()
                 .position(|dock| dock.surface.wl_surface() == &event.surface);
+            if dock_index.is_none() && matches!(event.kind, PointerEventKind::Press { .. }) {
+                self.close_dock_windows();
+            }
             if let Some(index) = dock_index
                 && let PointerEventKind::Axis { vertical, .. } = &event.kind
             {
@@ -7761,6 +7797,7 @@ impl PointerHandler for Shell {
                 } else {
                     vertical.absolute.signum() as i32
                 };
+                self.close_dock_windows();
                 let dock = &mut self.docks[index];
                 let last = self.dock_apps.len().saturating_sub(dock.layout.apps.len());
                 let next = dock.offset.saturating_add_signed(delta as isize).min(last);
@@ -7902,11 +7939,11 @@ impl PointerHandler for Shell {
             if let Some(index) = dock_index {
                 match event.kind {
                     PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
-                        self.update_dock_hover(index, Some((x, y)));
+                        self.dock_window_hover(index, Some((x, y)), qh);
                         continue;
                     }
                     PointerEventKind::Leave { .. } => {
-                        self.update_dock_hover(index, None);
+                        self.dock_window_hover(index, None, qh);
                         continue;
                     }
                     _ => {}
@@ -8249,20 +8286,19 @@ impl PointerHandler for Shell {
                     .copied();
                 if let Some((region, action)) = hit {
                     match button {
-                        0x110 => self.activate_dock(action, index, qh),
+                        0x110 => {
+                            self.close_dock_windows();
+                            self.activate_dock(action, index, qh);
+                        }
                         0x111 => {
-                            let id = match action {
-                                DockAction::App(index) => self.dock_apps.get(index).cloned(),
-                                DockAction::Settings => Some(chrome::DOCK_SETTINGS_ID.to_owned()),
-                                _ => None,
-                            };
+                            let id = self.dock_app_id(action).map(str::to_owned);
                             if let Some(id) = id
                                 && let Err(error) = self.open_app_menu(
                                     id,
                                     false,
-                                    METRICS.dock_left + (region.x + region.width) as i32,
+                                    METRICS.dock_left + dock_windows::cell_right(region),
                                     METRICS.dock_top + y as i32,
-                                    Some(index),
+                                    Some((index, action, region)),
                                     qh,
                                 )
                             {
@@ -8333,11 +8369,12 @@ impl Shell {
         launcher: bool,
         x: i32,
         y: i32,
-        dock_index: Option<usize>,
+        dock_source: Option<(usize, DockAction, Region)>,
         qh: &QueueHandle<Self>,
     ) -> Result<()> {
         self.close_app_menu();
-        let dock = dock_index.map(|index| &self.docks[index]);
+        self.close_dock_windows();
+        let dock = dock_source.map(|(index, _, _)| &self.docks[index]);
         let (output, size) = if let Some(dock) = dock {
             (Some(&dock.output), dock.size)
         } else if let Some(launcher) = &self.launcher {
@@ -8345,7 +8382,8 @@ impl Shell {
         } else {
             (None, self.screen_size)
         };
-        let can_close = !launcher && self.running_app(&id).is_some();
+        let dock_source = dock_source
+            .map(|(index, action, region)| (self.docks[index].output.clone(), action, region));
         let removal = launcher.then(|| self.removable_launcher_ref(&id)).flatten();
         let scale = if launcher {
             self.settings.text_size.factor()
@@ -8357,7 +8395,7 @@ impl Shell {
             y,
             size.0 as i32,
             size.1 as i32,
-            2 + usize::from(can_close || removal.is_some())
+            2 + usize::from(removal.is_some())
                 + usize::from(launcher && aurora_common::DEVELOPMENT_IMAGE),
             scale,
         );
@@ -8392,7 +8430,7 @@ impl Shell {
             acrylic,
             id,
             launcher,
-            can_close,
+            dock_source,
             removal,
             region,
             size,
@@ -8453,14 +8491,9 @@ impl Shell {
         } else {
             TextKey::AppMenuPin
         };
-        let last = if menu.removal.is_some() {
-            TextKey::AppMenuRemove
-        } else {
-            TextKey::AppMenuForceClose
-        };
         for (index, label) in [TextKey::AppMenuOpen, pin]
             .into_iter()
-            .chain((menu.can_close || menu.removal.is_some()).then_some(last))
+            .chain(menu.removal.is_some().then_some(TextKey::AppMenuRemove))
             .chain(menu.has_develop().then_some(TextKey::AppMenuDevelop))
             .enumerate()
         {
@@ -8567,7 +8600,7 @@ impl Shell {
         let Some(menu) = self.app_menu.as_ref() else {
             return;
         };
-        let (id, launcher, can_close) = (menu.id.clone(), menu.launcher, menu.can_close);
+        let (id, launcher) = (menu.id.clone(), menu.launcher);
         let removal = menu.removal.clone();
         let develop = menu.has_develop() && row == Some(menu.row_count() - 1);
         self.close_app_menu();
@@ -8580,10 +8613,14 @@ impl Shell {
         }
         match row {
             Some(0) => {
-                if launcher && let Some(index) = self.app_index(&id) {
-                    self.launch_desktop(index);
+                if launcher {
+                    if let Some(index) = self.app_index(&id) {
+                        self.launch_desktop(index);
+                    } else {
+                        self.launch_app_id(&id);
+                    }
                 } else {
-                    self.launch_app_id(&id);
+                    self.spawn_app_id(&id);
                 }
                 if launcher {
                     self.close_launcher();
@@ -8602,12 +8639,6 @@ impl Shell {
                 settings.dock_pins = Some(pins);
                 settings.save();
                 self.settings = settings;
-            }
-            Some(2) if can_close => {
-                let ids: Vec<_> = self.app_windows(&id).map(|window| window.id).collect();
-                if !ids.is_empty() {
-                    self.queue_command(ShellCommand::ForceClose { ids });
-                }
             }
             Some(2) if let Some(reference) = removal => {
                 self.close_launcher();
@@ -8661,11 +8692,19 @@ impl Shell {
                     eprintln!("overlay toggle failed: {err:?}");
                 }
             }
-            DockAction::App(app) => {
-                let output = self.output_index(&self.docks[index].output);
-                self.launch_dock_app(app, output);
+            DockAction::App(_) | DockAction::Settings => {
+                if let Some(app_id) = self.dock_app_id(action).map(str::to_owned) {
+                    if let Some(id) = self
+                        .recent_app_windows(&app_id)
+                        .first()
+                        .map(|window| window.id)
+                    {
+                        self.queue_command(ShellCommand::Activate { id });
+                    } else {
+                        self.spawn_app_id(&app_id);
+                    }
+                }
             }
-            DockAction::Settings => self.launch_action(LauncherAction::Settings),
             DockAction::Trash => {
                 // The file manager owns the trash; open it straight into the
                 // trash view rather than spawning a second, divergent UI.
@@ -8674,39 +8713,15 @@ impl Shell {
         }
     }
 
-    /// A pinned Dock app: focus an existing window, or launch the app.
-    ///
-    /// The design's rule is "click an open app to switch to it, restore it if
-    /// minimized". A window that is already focused and not minimized gets a
-    /// second click that does nothing (the prototype does the same); minimising
-    /// on re-click is the alternative the spec leaves open.
-    fn launch_dock_app(&mut self, index: usize, output: u32) {
-        let Some(app_id) = self.dock_apps.get(index).cloned() else {
-            return;
-        };
-        let local = self
-            .app_windows(&app_id)
-            .filter(|window| window.output == output)
-            .min_by_key(|window| {
-                (
-                    window.workspace != self.workspace_on(output),
-                    !window.active,
-                    window.minimized,
-                )
-            })
-            .map(|window| window.id);
-        if let Some(id) = local {
-            self.queue_command(ShellCommand::Activate { id });
-        } else {
-            self.launch_app_id(&app_id);
-        }
-    }
-
     fn launch_app_id(&mut self, app_id: &str) {
         if let Some(id) = self.running_app(app_id).map(|window| window.id) {
             self.queue_command(ShellCommand::Activate { id });
             return;
         }
+        self.spawn_app_id(app_id);
+    }
+
+    fn spawn_app_id(&self, app_id: &str) {
         let program = match app_id {
             "org.aurora.Files" => Some("aurora-files"),
             "org.aurora.Terminal" => Some("aurora-term"),
@@ -8719,7 +8734,7 @@ impl Shell {
         if let Some(program) = program {
             Self::spawn_session_app(app_id, program, |_| {});
         } else if let Some(index) = self.app_index(app_id) {
-            self.launch_desktop(index);
+            Self::spawn_desktop(&self.apps.entries()[index], false);
         } else {
             eprintln!("{app_id} is not installed");
         }
@@ -14547,6 +14562,15 @@ impl Shell {
         let mut animating = false;
         for dock in &mut self.docks {
             let output = dock.output_index;
+            let menu_on_output = self
+                .dock_windows
+                .as_ref()
+                .is_some_and(|menu| menu.on_output(&dock.output))
+                || self
+                    .app_menu
+                    .as_ref()
+                    .and_then(|menu| menu.dock_source.as_ref())
+                    .is_some_and(|(source, _, _)| *source == dock.output);
             let hide = self.settings.hide_dock_on_maximize
                 && self.maximized_outputs.contains(&output)
                 && fullscreen != Some(output)
@@ -14560,7 +14584,7 @@ impl Shell {
             let dwell = dock.reveal_at.is_some_and(|deadline| now >= deadline);
             let stay = dock.auto_hidden
                 && dock.reveal.target() > 0.0
-                && self.dock_corridor == Some(output);
+                && (self.dock_corridor == Some(output) || menu_on_output);
             let target = if !hide || dwell || stay { 1.0 } else { 0.0 };
             if dock.auto_hidden != hide || dock.reveal.target() != target {
                 changed = true;
@@ -15039,8 +15063,26 @@ impl KeyboardHandler for Shell {
         _: u32,
         event: KeyEvent,
     ) {
+        if self.dock_windows_key(event.keysym, qh) {
+            return;
+        }
         if let Some(menu) = self.app_menu.as_mut() {
             match event.keysym {
+                Keysym::Right => {
+                    let source = menu.dock_source.clone();
+                    if let Some((output, action, cell)) = source
+                        && let Some(index) =
+                            self.docks.iter().position(|dock| dock.output == output)
+                        && self
+                            .dock_app_id(action)
+                            .is_some_and(|app_id| self.app_windows(app_id).next().is_some())
+                    {
+                        self.close_app_menu();
+                        if let Err(error) = self.open_dock_windows(index, action, cell, true, qh) {
+                            eprintln!("could not open Dock window list: {error:?}");
+                        }
+                    }
+                }
                 Keysym::Escape => self.close_app_menu(),
                 Keysym::Return | Keysym::KP_Enter => {
                     let row = menu.selected.or(Some(0));

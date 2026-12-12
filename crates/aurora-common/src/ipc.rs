@@ -222,6 +222,9 @@ pub struct WindowInfo {
     pub output: u32,
     pub active: bool,
     pub minimized: bool,
+    /// Position in the compositor's focus history, with zero most recent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mru_rank: Option<usize>,
 }
 
 /// Centre of the matching icon, in logical pixels relative to its output.
@@ -582,6 +585,22 @@ mod tests {
                 output: None
             }
         );
+    }
+
+    #[test]
+    fn window_focus_rank_is_optional_and_round_trips_zero() {
+        let legacy = r#"{"id":7,"title":"Editor","app_id":"aurora-editor","workspace":0,"active":false,"minimized":true}"#;
+        let mut window: WindowInfo = serde_json::from_str(legacy).unwrap();
+        assert_eq!(window.mru_rank, None);
+        assert!(
+            serde_json::to_value(&window)
+                .unwrap()
+                .get("mru_rank")
+                .is_none()
+        );
+        window.mru_rank = Some(0);
+        let json = serde_json::to_string(&window).unwrap();
+        assert_eq!(serde_json::from_str::<WindowInfo>(&json).unwrap(), window);
     }
 
     #[test]

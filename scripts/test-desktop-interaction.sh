@@ -118,8 +118,9 @@ for _ in {1..100}; do grep -q 'state=confirm' "$tmp/files.log" && break; sleep .
 grep -q 'state=confirm' "$tmp/files.log"
 key 1 1; key 1 0
 
-# Dock menu reuses the delivery's (5px, 28px) insets and rows, with an
-# extra 28px row when the window is running. Settings are reloaded live.
+# The prototype's .app-menu opens four pixels from the pointer and is
+# 172×66: two 28 px rows and five pixels of padding and border on each side.
+# Settings are reloaded live.
 for variant in dark light mint blue violet amber reduce-motion reduce-transparency; do
     case "$variant" in
         light) settings false 2 false false ;;
@@ -134,16 +135,31 @@ for variant in dark light mint blue violet amber reduce-motion reduce-transparen
     move 312 400; button 272 1; move 526 258
     capture "marquee-$variant"
     button 272 0
+    move 120 237
+    capture "dock-baseline-$variant"
     click 45 164 273
     move 120 237
     capture "dock-$variant"
-    if [[ "$variant" != reduce-transparency ]]; then key 1 1; key 1 0; fi
+    key 1 1; key 1 0
 done
-click 120 237
-timeout 6 tail --pid="$files" -f /dev/null
-code=0; wait "$files" || code=$?
-[[ "$code" == 137 ]]
-grep -q 'ForceClose { ids: \[1\] }' "$tmp/comp.log"
+python3 - "$out" <<'PY'
+from pathlib import Path
+import sys
+
+from PIL import Image, ImageChops
+
+out = Path(sys.argv[1])
+for variant in ('dark', 'light', 'mint', 'blue', 'violet', 'amber',
+                'reduce-motion', 'reduce-transparency'):
+    menu = Image.open(out / f'dock-{variant}.png').convert('RGB')
+    baseline = Image.open(out / f'dock-baseline-{variant}.png').convert('RGB')
+    diff = ImageChops.difference(menu, baseline)
+    for y in (178, 224):
+        assert diff.crop((98, y, 122, y + 1)).getbbox(), (variant, y)
+    assert not diff.crop((98, 241, 122, 250)).getbbox(), variant
+PY
+kill "$files"
+wait "$files" || true
 # The prototype's fullscreen exit restores the previous rectangle. The
 # desktop reference puts the ribbon in rows 0–31 and the work area at (88,32).
 AURORA_FILES_START="$tmp/list" "$bin/aurora-files" > "$tmp/fullscreen-files.log" 2>&1 &
@@ -230,4 +246,186 @@ read -r _ top _ _ _ <<<"$(geometry)"
 [[ $(grep -c 'fullscreen output=0 active=false app=org.aurora.Files' "$tmp/shell.log") == 9 ]]
 grep -q 'chrome input disabled' "$tmp/shell.log"
 grep -q 'chrome input enabled' "$tmp/shell.log"
+
+files_snapshot() {
+    python3 - "$XDG_RUNTIME_DIR/aurora-control.sock" "$@" <<'PY'
+import json
+import os
+import socket
+import sys
+
+with socket.socket(socket.AF_UNIX) as control:
+    control.settimeout(5)
+    control.connect(sys.argv[1])
+    control.sendall(b'{"kind":"snapshot"}\n')
+    reply = json.loads(control.makefile().readline())
+    assert reply['ok'], reply
+    snapshot = json.loads(reply['data'])
+    windows = sorted((w for w in snapshot['windows'] if w['app_id'] == 'org.aurora.Files'),
+                     key=lambda w: w['id'])
+    if len(sys.argv) == 3 and sys.argv[2] == 'geometry':
+        with open(os.environ['AURORA_SESSION_FILE']) as session_file:
+            saved = json.load(session_file)
+        window = next(w for w in saved['windows'] if w['app_id'] == 'org.aurora.Files')
+        print(*(window[k] for k in ('x', 'y', 'width', 'height')))
+    else:
+        print(' '.join(f"{w['id']}:{int(w['active'])}:{int(w['minimized'])}:{w['workspace']}"
+                       for w in windows))
+PY
+}
+expect_files() {
+    local expected=$1 observed
+    for _ in {1..60}; do
+        observed=$(files_snapshot)
+        [[ "$observed" =~ $expected ]] && return 0
+        sleep .08
+    done
+    echo "Files windows expected '$expected', got '$observed'" >&2
+    return 1
+}
+
+# Place the other Files instance and a focus fixture on workspace 2. This
+# distinguishes the active-workspace preference from recent use globally.
+[[ $(files_snapshot) =~ ^([0-9]+):1:0:0$ ]]
+first=${BASH_REMATCH[1]}
+read -r first_left first_top first_width _ <<<"$(files_snapshot geometry)"
+click 54 16
+expect_files "^$first:0:0:0$"
+click 45 164 273
+capture dock-running-before-new-instance
+click 120 187
+expect_files "^$first:0:0:0 ([0-9]+):1:0:1$"
+[[ $(files_snapshot) =~ ^$first:0:0:0\ ([0-9]+):1:0:1$ ]]
+second=${BASH_REMATCH[1]}
+
+# .dock-window-list aligns to the grid cell at y=147 and begins at
+# x=14+(62+44)/2+4. Two 28 px rows and the two 5 px insets give a height of 66.
+# The child menu starts at x=71+172+4 and aligns to the second row at y=180.
+settings true 2 true false
+for variant in dark light mint blue violet amber reduce-motion reduce-transparency; do
+    case "$variant" in
+        light) settings false 2 false false ;;
+        blue) settings true 0 false false ;;
+        violet) settings true 1 false false ;;
+        amber) settings true 3 false false ;;
+        reduce-motion) settings true 2 true false ;;
+        reduce-transparency) settings true 2 false true ;;
+        *) settings true 2 false false ;;
+    esac
+    sleep .28
+    move 65 190
+    move 69 190
+    move 120 190
+    move 270 190
+    sleep .28
+    capture "dock-windows-baseline-$variant"
+    move 65 190
+    sleep .10
+    move 69 190
+    move 120 190
+    capture "dock-windows-list-$variant"
+    click 120 190 273
+    move 245 190
+    move 270 190
+    capture "dock-windows-close-$variant"
+    # Wait past the 180 ms grace period before opening the list again.
+    move 560 210
+    sleep .25
+done
+python3 - "$out" <<'PY'
+from pathlib import Path
+import sys
+
+from PIL import Image, ImageChops
+
+out = Path(sys.argv[1])
+for variant in ('dark', 'light', 'mint', 'blue', 'violet', 'amber',
+                'reduce-motion', 'reduce-transparency'):
+    def frame(state):
+        return Image.open(out / f'dock-windows-{state}-{variant}.png').convert('RGB')
+
+    listing = frame('list')
+    baseline = frame('baseline')
+    close = frame('close')
+    list_delta = ImageChops.difference(listing, baseline)
+    # Sample the middle of the panel borders, away from corner radii,
+    # pointer sprite, and any Dock tooltip or active window change.
+    assert list_delta.crop((96, 147, 128, 149)).getbbox(), variant
+    assert list_delta.crop((96, 211, 128, 213)).getbbox(), variant
+    assert not list_delta.crop((96, 214, 128, 216)).getbbox(), variant
+    # The child is a single row, aligned to the second row of the list.
+    child_delta = ImageChops.difference(close, listing)
+    assert child_delta.crop((295, 180, 327, 183)).getbbox(), variant
+    assert child_delta.crop((295, 215, 327, 218)).getbbox(), variant
+    assert not child_delta.crop((295, 219, 327, 221)).getbbox(), variant
+PY
+
+# Select the older window through the list after moving across the 4 px gap.
+# The older instance becomes most recent, on workspace 1.
+move 65 190
+sleep .10
+move 69 190
+click 120 190
+expect_files "^$first:1:0:0 $second:0:0:1$"
+# Minimize the recent instance. With the other Files on workspace 2, focus
+# cannot fall back to it and replace the window's recent-use position.
+click "$((first_left + first_width - 90))" "$((first_top + 17))"
+expect_files "^$first:0:1:0 $second:0:0:1$"
+click 45 164
+expect_files "^$first:1:0:0 $second:0:0:1$"
+
+# The launcher still opens the existing application when Files is selected.
+click 45 98
+wait_for_log "$tmp/shell.log" 'launcher open'
+capture launcher-before-select
+activations=$(grep -c 'Activate { id:' "$tmp/comp.log")
+# Evdev F, I, L, E, S, Enter. Searching avoids dependence on recent cards.
+for code in 33 23 38 18 31 28; do key "$code" 1; key "$code" 0; done
+capture launcher-after-select
+[[ $(grep -c 'Activate { id:' "$tmp/comp.log") == "$((activations + 1))" ]]
+expect_files "^$first:1:0:0 $second:0:0:1$"
+
+# Only the selected window closes, even across workspaces.
+move 65 190
+sleep .10
+click 120 190 273
+move 245 190
+click 270 196
+expect_files "^$first:1:0:0$"
+grep -q "Close { id: $second }" "$tmp/comp.log"
+move 65 160
+sleep .10
+click 120 160 273
+click 270 166
+expect_files '^$'
+grep -q "Close { id: $first }" "$tmp/comp.log"
+move 560 210
+capture dock-windows-empty-base
+move 45 164
+capture dock-windows-empty
+python3 - "$out" <<'PY'
+from pathlib import Path
+import sys
+
+from PIL import Image, ImageChops
+
+out = Path(sys.argv[1])
+baseline = Image.open(out / 'dock-windows-empty-base.png').convert('RGB')
+hover = Image.open(out / 'dock-windows-empty.png').convert('RGB')
+assert not ImageChops.difference(baseline, hover).crop((96, 180, 128, 181)).getbbox()
+PY
+# A left click on this empty app now launches one window, and a repeat
+# selects it. Select the sole row and close it for session cleanup.
+click 45 164
+expect_files '^[0-9]+:1:0:0$'
+launched=$(files_snapshot)
+click 45 164
+capture dock-after-first-launch
+[[ $(files_snapshot) == "$launched" ]]
+move 85 120
+move 65 160
+sleep .12
+click 120 160 273
+click 270 166
+expect_files '^$'
 echo "Files, Dock and fullscreen interaction scenes passed at 1440×900 ($out)."

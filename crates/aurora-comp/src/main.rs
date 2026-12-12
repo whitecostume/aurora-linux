@@ -2857,7 +2857,8 @@ impl XdgShellHandler for App {
         if self.windows[index].fullscreen {
             self.publish_fullscreen(index, false);
         }
-        self.windows.remove(index);
+        let window = self.windows.remove(index);
+        self.switcher_mru.retain(|id| *id != window.id);
         self.shell_dirty = true;
         if was_focused {
             self.focus_workspace(output);
@@ -4069,6 +4070,7 @@ impl App {
         };
         self.x11_windows
             .retain(|entry| entry.surface.id() != surface.id());
+        self.switcher_mru.retain(|entry| *entry != id);
         if self.active_x11 == Some(id) {
             self.active_x11 = None;
             let serial = self.next_serial();
@@ -4706,6 +4708,12 @@ impl App {
     }
 
     fn shell_snapshot(&self) -> ShellEvent {
+        let focus_ranks: HashMap<_, _> = self
+            .switcher_mru
+            .iter()
+            .enumerate()
+            .map(|(rank, &id)| (id, rank))
+            .collect();
         let wayland_active_id = self.active.as_ref().and_then(|active| {
             self.windows
                 .iter()
@@ -4724,6 +4732,7 @@ impl App {
                 output: window.output as u32,
                 active: Some(window.id) == wayland_active_id,
                 minimized: window.minimized,
+                mru_rank: focus_ranks.get(&window.id).copied(),
             })
             .collect();
         // X11 windows live outside the workspace model and are always on
@@ -4737,6 +4746,7 @@ impl App {
                 output: window.output as u32,
                 active: self.active_x11 == Some(window.id),
                 minimized: window.x11.is_minimized(),
+                mru_rank: focus_ranks.get(&window.id).copied(),
             });
         }
         let active_id = wayland_active_id.or(self.active_x11);
@@ -4801,8 +4811,10 @@ impl App {
                 }
             }
             ShellCommand::Close { id } => {
-                if let Some(index) = self.windows.iter().position(|window| window.id == id) {
-                    self.begin_close(index);
+                if let Some(window) = self.windows.iter().find(|window| window.id == id) {
+                    // The client may keep its window open for unsaved work.
+                    // Leave it visible and let destruction remove it from the Dock.
+                    window.toplevel.send_close();
                 } else if let Some(index) =
                     self.x11_windows.iter().position(|window| window.id == id)
                     && let Err(err) = self.x11_windows[index].x11.close()
