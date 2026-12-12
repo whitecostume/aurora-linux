@@ -1,0 +1,11 @@
+[package]
+name = "aurora-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+aurora-text.workspace = true
+aurora-motion.workspace = true
+aurora-common.workspace = true
+smithay-client-toolkit.workspace = true

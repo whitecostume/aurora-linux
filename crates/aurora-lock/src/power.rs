@@ -35,7 +35,7 @@ pub fn buttons(width: i32, scale: f32) -> [Rect; 3] {
     })
 }
 
-fn confirmation(width: i32, scale: f32) -> (Rect, [Rect; 2]) {
+pub(super) fn confirmation(width: i32, scale: f32) -> (Rect, [Rect; 2]) {
     let px = |value| scaled(value, scale);
     let top = 30 + px(34);
     let right = width - 24 - px(12);

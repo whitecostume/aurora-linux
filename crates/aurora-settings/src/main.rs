@@ -1171,36 +1171,11 @@ enum Action {
     BluetoothForget(String),
 }
 
-#[derive(Clone, Copy)]
-struct Region {
-    x: f64,
-    y: f64,
-    width: f64,
-    height: f64,
-}
+use aurora_ui::Region;
 
-impl Region {
-    fn new(x: i32, y: i32, width: i32, height: i32) -> Self {
-        Self {
-            x: x as f64,
-            y: y as f64,
-            width: width as f64,
-            height: height as f64,
-        }
-    }
-
-    fn contains(&self, x: f64, y: f64) -> bool {
-        x >= self.x && y >= self.y && x < self.x + self.width && y < self.y + self.height
-    }
-
-    /// A layout rectangle, which is integer-pixel, as a hit region.
-    fn from_layout(rect: layout::Rect) -> Self {
-        Self {
-            x: f64::from(rect.x),
-            y: f64::from(rect.y),
-            width: f64::from(rect.width),
-            height: f64::from(rect.height),
-        }
+impl From<layout::Rect> for Region {
+    fn from(rect: layout::Rect) -> Self {
+        Self::new(rect.x, rect.y, rect.width, rect.height)
     }
 }
 
@@ -2103,6 +2078,7 @@ fn main() -> Result<()> {
     });
 
     let mut app = App {
+        feedback: aurora_ui::Feedback::default(),
         registry_state: RegistryState::new(&globals),
         compositor_state: compositor,
         output_state,
@@ -2233,7 +2209,10 @@ fn main() -> Result<()> {
     }
 
     while !app.exit {
-        event_loop.dispatch(Duration::from_millis(100), &mut app)?;
+        event_loop.dispatch(app.feedback.timeout(Duration::from_millis(100)), &mut app)?;
+        if !app.exit && app.feedback.animating() {
+            app.draw(&qh)?;
+        }
         // The shell and the first-run wizard can write the same settings file.
         // Follow their language change on the next tick, the same way the
         // compositor and shell follow `Settings::mtime`; a window that kept
@@ -2291,6 +2270,7 @@ fn main() -> Result<()> {
 }
 
 struct App {
+    feedback: aurora_ui::Feedback,
     registry_state: RegistryState,
     /// Kept alive for the surface.
     #[allow(dead_code)]
@@ -3030,7 +3010,7 @@ impl App {
                     // nothing is the one thing worse than a missing option.
                     if let Some(dark) = choice {
                         self.regions.push((
-                            Region::from_layout(outer),
+                            Region::from(outer),
                             if *dark {
                                 Action::ToggleDarkIf(true)
                             } else {
@@ -3137,10 +3117,7 @@ impl App {
                     let right = row.control.x + row.control.width;
                     page.switch(&mut canvas, right, row.rect.y + ROW_MID, *on);
                     self.regions.push((
-                        Region::from_layout(widgets::Painter::switch_region(
-                            right,
-                            row.rect.y + ROW_MID,
-                        )),
+                        Region::from(widgets::Painter::switch_region(right, row.rect.y + ROW_MID)),
                         action.clone(),
                     ));
                 }
@@ -3280,7 +3257,7 @@ impl App {
                 let right = follow.control.x + follow.control.width;
                 page.switch(&mut canvas, right, follow.rect.y + ROW_MID, following);
                 self.regions.push((
-                    Region::from_layout(widgets::Painter::switch_region(
+                    Region::from(widgets::Painter::switch_region(
                         right,
                         follow.rect.y + ROW_MID,
                     )),
@@ -3416,7 +3393,7 @@ impl App {
                         accent,
                     );
                     self.regions
-                        .push((Region::from_layout(row.control), action.clone()));
+                        .push((Region::from(row.control), action.clone()));
                 }
 
                 // The auto-lock row has no switch: the timer it follows is the
@@ -3486,7 +3463,7 @@ impl App {
                     row.control.y + 4,
                 );
                 self.regions
-                    .push((Region::from_layout(row.control), Action::LockAuto));
+                    .push((Region::from(row.control), Action::LockAuto));
             }
             Tab::Language => {
                 // settings.html?page=language. The delivered page is a `.card`
@@ -3680,7 +3657,7 @@ impl App {
                         }
                     }
                     self.regions
-                        .push((Region::from_layout(rect), Action::Language(*language)));
+                        .push((Region::from(rect), Action::Language(*language)));
                 }
 
                 // The delivered hint replaces the two old `.note` lines. It
@@ -3903,7 +3880,7 @@ impl App {
                         page.select(&mut canvas, &mut self.text, rect, value);
                         if modes.len() > 1 {
                             self.regions
-                                .push((Region::from_layout(rect), Action::ToggleResolution));
+                                .push((Region::from(rect), Action::ToggleResolution));
                             resolution_trigger = Some(rect);
                         } else {
                             canvas.fill_rounded_rect(
@@ -3995,7 +3972,7 @@ impl App {
                         if selected { text } else { secondary },
                     );
                     self.regions
-                        .push((Region::from_layout(rect), Action::SelectScale(preset)));
+                        .push((Region::from(rect), Action::SelectScale(preset)));
                     chip_x += chip_w + 10;
                 }
                 let apply = layout::Rect {
@@ -4011,8 +3988,7 @@ impl App {
                     tr::t(tr::Key::Apply),
                     true,
                 );
-                self.regions
-                    .push((Region::from_layout(apply), Action::ApplyScale));
+                self.regions.push((Region::from(apply), Action::ApplyScale));
                 let status = if self.display_status.is_empty() {
                     tr::t(tr::Key::ApplyToPrimary).to_string()
                 } else {
@@ -4124,7 +4100,7 @@ impl App {
                         if radio_on { Tone::Ok } else { Tone::Neutral },
                     );
                     self.regions.push((
-                        Region::from_layout(widgets::Painter::switch_region(right, switch_center)),
+                        Region::from(widgets::Painter::switch_region(right, switch_center)),
                         Action::NetworkToggleRadio,
                     ));
                 }
@@ -4192,7 +4168,7 @@ impl App {
                             height: widgets::BUTTON_H,
                         };
                         page.button(&mut canvas, &mut self.text, rect, label, true);
-                        self.regions.push((Region::from_layout(rect), action));
+                        self.regions.push((Region::from(rect), action));
                     } else {
                         page.badge(
                             &mut canvas,
@@ -4264,7 +4240,7 @@ impl App {
                     };
                     page.button(&mut canvas, &mut self.text, scan_rect, scan_label, true);
                     self.regions
-                        .push((Region::from_layout(scan_rect), Action::NetworkScan));
+                        .push((Region::from(scan_rect), Action::NetworkScan));
 
                     if self.network.access_points.is_empty() {
                         page.empty(
@@ -4343,7 +4319,7 @@ impl App {
                                 height: widgets::BUTTON_H,
                             };
                             page.button(&mut canvas, &mut self.text, rect, label, true);
-                            self.regions.push((Region::from_layout(rect), action));
+                            self.regions.push((Region::from(rect), action));
                         }
                     }
                 }
@@ -4420,7 +4396,7 @@ impl App {
                     };
                     page.primary_button(&mut canvas, &mut self.text, submit, connect_label, true);
                     self.regions
-                        .push((Region::from_layout(submit), Action::NetworkPromptSubmit));
+                        .push((Region::from(submit), Action::NetworkPromptSubmit));
                 }
 
                 // The last action's outcome, plus where per-app network
@@ -4534,10 +4510,8 @@ impl App {
                 let rects =
                     page.segmented(&mut canvas, &mut self.text, segmented, &options, selected);
                 for (index, rect) in rects.into_iter().enumerate() {
-                    self.regions.push((
-                        Region::from_layout(rect),
-                        Action::PointerAcceleration(index == 0),
-                    ));
+                    self.regions
+                        .push((Region::from(rect), Action::PointerAcceleration(index == 0)));
                 }
 
                 // Touchpad behaviours. The design lists three; two of them
@@ -4781,7 +4755,7 @@ impl App {
                     if index == rows.len() - 1 {
                         page.switch(&mut canvas, right, row.rect.y + ROW_MID, power.inhibit);
                         self.regions.push((
-                            Region::from_layout(widgets::Painter::switch_region(
+                            Region::from(widgets::Painter::switch_region(
                                 right,
                                 row.rect.y + ROW_MID,
                             )),
@@ -4831,7 +4805,7 @@ impl App {
                                 TextWeight::BOLD,
                                 accent,
                             );
-                            self.regions.push((Region::from_layout(arrow), action));
+                            self.regions.push((Region::from(arrow), action));
                         }
                     }
                 }
@@ -5009,7 +4983,7 @@ impl App {
                     page.button(&mut canvas, &mut self.text, change, change_label, enabled);
                     if enabled {
                         self.regions
-                            .push((Region::from_layout(change), Action::DefaultOpen(index)));
+                            .push((Region::from(change), Action::DefaultOpen(index)));
                     }
                     top += DEFAULTS_ROW_H;
 
@@ -5065,7 +5039,7 @@ impl App {
                                 );
                             }
                             self.regions.push((
-                                Region::from_layout(candidate_rect),
+                                Region::from(candidate_rect),
                                 Action::DefaultPick(index, candidate),
                             ));
                             top += DEFAULTS_CANDIDATE_H;
@@ -5147,7 +5121,7 @@ impl App {
                     let switch_center = adapter_card.title.y + 8;
                     page.switch(&mut canvas, right, switch_center, powered);
                     self.regions.push((
-                        Region::from_layout(widgets::Painter::switch_region(right, switch_center)),
+                        Region::from(widgets::Painter::switch_region(right, switch_center)),
                         Action::BluetoothTogglePower,
                     ));
                     // The scan button sits left of the switch, which is the
@@ -5163,7 +5137,7 @@ impl App {
                     page.button(&mut canvas, &mut self.text, scan, scan_label, powered);
                     if powered {
                         self.regions
-                            .push((Region::from_layout(scan), Action::BluetoothScan));
+                            .push((Region::from(scan), Action::BluetoothScan));
                     }
                     // The adapter's own row: what it is, and what it is
                     // discoverable as.
@@ -5284,7 +5258,7 @@ impl App {
                     };
                     page.button(&mut canvas, &mut self.text, verb, label, powered);
                     if powered {
-                        self.regions.push((Region::from_layout(verb), action));
+                        self.regions.push((Region::from(verb), action));
                     }
                     let badge_right = verb.x - 6;
                     let (state, tone) = if device.connected {
@@ -5567,7 +5541,7 @@ impl App {
                         let right = row.control.x + row.control.width;
                         page.switch(&mut canvas, right, row.rect.y + ROW_MID, app.network);
                         self.regions.push((
-                            Region::from_layout(widgets::Painter::switch_region(
+                            Region::from(widgets::Painter::switch_region(
                                 right,
                                 row.rect.y + ROW_MID,
                             )),
@@ -5685,7 +5659,7 @@ impl App {
                     update.phase != "checking",
                 );
                 self.regions
-                    .push((Region::from_layout(check), Action::UpdateCheck));
+                    .push((Region::from(check), Action::UpdateCheck));
 
                 // The available update, with its progress and actions.
                 let available_rows = if update.phase == "downloading" { 2 } else { 1 };
@@ -5732,7 +5706,7 @@ impl App {
                 );
                 if install_ready {
                     self.regions
-                        .push((Region::from_layout(install), Action::UpdateApply));
+                        .push((Region::from(install), Action::UpdateApply));
                 }
                 let download_label = tr::t(tr::Key::Download);
                 let download_width = widgets::button_width(&mut self.text, download_label);
@@ -5751,7 +5725,7 @@ impl App {
                 );
                 if update.update_available && update.phase == "idle" {
                     self.regions
-                        .push((Region::from_layout(download), Action::UpdateDownload));
+                        .push((Region::from(download), Action::UpdateDownload));
                 }
 
                 // The progress bar, only while downloading. It is a row of its
@@ -5860,7 +5834,7 @@ impl App {
                 };
                 page.button(&mut canvas, &mut self.text, rollback, rollback_label, true);
                 self.regions
-                    .push((Region::from_layout(rollback), Action::UpdateRollback));
+                    .push((Region::from(rollback), Action::UpdateRollback));
 
                 // The policy note: updates need authorization and the old
                 // image stays bootable.
@@ -6021,7 +5995,7 @@ impl App {
 
     fn commit_page(
         &mut self,
-        canvas: Canvas,
+        mut canvas: Canvas,
         zoom: f32,
         background: TextColor,
         page_w: i32,
@@ -6033,6 +6007,29 @@ impl App {
         // pass. The page canvas is straight-alpha (the text stack's
         // convention); wl_shm with Argb8888 wants premultiplied, so the two are
         // combined here rather than materialising an intermediate buffer.
+        // The page and its hit regions are both pre-zoom, including reflow.
+        let controls = self.regions.iter().filter_map(|(r, action)| {
+            if (self.text_size_menu.is_some() && !matches!(action, Action::SetTextSize(_)))
+                || (self.resolution.focus.is_some()
+                    && !matches!(action, Action::SetResolution(_) | Action::ToggleResolution))
+            {
+                return None;
+            }
+            match action {
+                Action::NavFocus
+                | Action::NetworkPromptField
+                | Action::CloseResolution
+                | Action::PointerSpeed => None,
+                Action::Language(_) | Action::SetResolution(_) => Some(r.custom()),
+                Action::Accent(_) => Some(r.rounded(r.height as f32 / 2.)),
+                _ => Some(r.rounded(6.)),
+            }
+        });
+        self.feedback.paint(
+            &mut canvas,
+            &aurora_common::theme::Theme::from(&self.settings),
+            controls,
+        );
         let pixels = canvas.into_pixels();
         let stride = width * 4;
         let (buffer, shm_canvas) = self
@@ -6317,6 +6314,7 @@ impl PointerHandler for App {
             // screenshot harness sets the same field through
             // AURORA_SETTINGS_HOVER.
             let (x, y) = self.page_pointer(event.position);
+            self.feedback.pointer(&event.kind, (x, y));
             match &event.kind {
                 PointerEventKind::Motion { .. } => {
                     if self.resolution.focus.is_some() {

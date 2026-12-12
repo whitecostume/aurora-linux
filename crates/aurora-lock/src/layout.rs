@@ -66,29 +66,7 @@ pub const USER_DOT: i32 = 20;
 pub const USER_GAP: i32 = 5;
 
 /// A rectangle in surface-local coordinates.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Rect {
-    pub x: f64,
-    pub y: f64,
-    pub width: f64,
-    pub height: f64,
-}
-
-impl Rect {
-    pub fn new(x: i32, y: i32, width: i32, height: i32) -> Self {
-        Self {
-            x: f64::from(x),
-            y: f64::from(y),
-            width: f64::from(width),
-            height: f64::from(height),
-        }
-    }
-
-    /// Whether a surface-local point is inside the rectangle.
-    pub fn contains(&self, x: f64, y: f64) -> bool {
-        x >= self.x && y >= self.y && x < self.x + self.width && y < self.y + self.height
-    }
-}
+pub use aurora_ui::Region as Rect;
 
 pub fn scaled(value: i32, scale: f32) -> i32 {
     (value as f32 * scale).round() as i32

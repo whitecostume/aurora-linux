@@ -369,6 +369,7 @@ dependencies = [
  "aurora-apps",
  "aurora-common",
  "aurora-text",
+ "aurora-ui",
  "image",
  "libc",
  "libflatpak",
@@ -432,6 +433,7 @@ dependencies = [
  "aurora-common",
  "aurora-ics",
  "aurora-text",
+ "aurora-ui",
  "chrono",
  "smithay-client-toolkit",
  "wayland-client",
@@ -501,6 +503,7 @@ dependencies = [
  "anyhow",
  "aurora-common",
  "aurora-text",
+ "aurora-ui",
  "smithay-client-toolkit",
  "wayland-backend",
  "wayland-client",
@@ -516,6 +519,7 @@ dependencies = [
  "aurora-common",
  "aurora-files-core",
  "aurora-text",
+ "aurora-ui",
  "image",
  "libc",
  "smithay-client-toolkit",
@@ -537,6 +541,7 @@ dependencies = [
  "anyhow",
  "aurora-common",
  "aurora-text",
+ "aurora-ui",
  "serde",
  "serde_json",
  "smithay-client-toolkit",
@@ -573,6 +578,7 @@ dependencies = [
  "anyhow",
  "aurora-common",
  "aurora-text",
+ "aurora-ui",
  "smithay-client-toolkit",
  "wayland-backend",
  "wayland-client",
@@ -587,6 +593,7 @@ dependencies = [
  "aurora-common",
  "aurora-mpris",
  "aurora-text",
+ "aurora-ui",
  "bindgen 0.69.5",
  "chrono",
  "image",
@@ -645,6 +652,7 @@ dependencies = [
  "anyhow",
  "aurora-common",
  "aurora-text",
+ "aurora-ui",
  "clap",
  "libc",
  "sha2",
@@ -658,7 +666,9 @@ name = "aurora-polkit-agent"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "aurora-common",
  "aurora-text",
+ "aurora-ui",
  "libc",
  "smithay-client-toolkit",
  "wayland-client",
@@ -723,6 +733,7 @@ dependencies = [
  "aurora-common",
  "aurora-net",
  "aurora-text",
+ "aurora-ui",
  "serde_json",
  "smithay-client-toolkit",
  "wayland-client",
@@ -745,6 +756,7 @@ dependencies = [
  "aurora-net",
  "aurora-search",
  "aurora-text",
+ "aurora-ui",
  "chrono",
  "image",
  "libc",
@@ -766,6 +778,7 @@ dependencies = [
  "aurora-apps",
  "aurora-common",
  "aurora-text",
+ "aurora-ui",
  "image",
  "serde",
  "serde_json",
@@ -783,6 +796,7 @@ dependencies = [
  "anyhow",
  "aurora-common",
  "aurora-text",
+ "aurora-ui",
  "portable-pty",
  "smithay-client-toolkit",
  "wayland-client",
@@ -816,6 +830,16 @@ dependencies = [
  "image",
  "smithay-client-toolkit",
  "zeroize",
+]
+
+[[package]]
+name = "aurora-ui"
+version = "0.1.0"
+dependencies = [
+ "aurora-common",
+ "aurora-motion",
+ "aurora-text",
+ "smithay-client-toolkit",
 ]
 
 [[package]]

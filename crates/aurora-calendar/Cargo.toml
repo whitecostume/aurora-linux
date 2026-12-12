@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+aurora-ui.workspace = true
 anyhow.workspace = true
 aurora-common = { path = "../aurora-common" }
 aurora-ics = { path = "../aurora-ics" }

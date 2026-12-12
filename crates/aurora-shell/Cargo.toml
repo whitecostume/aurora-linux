@@ -9,6 +9,7 @@ name = "aurora-shell"
 path = "src/main.rs"
 
 [dependencies]
+aurora-ui.workspace = true
 anyhow.workspace = true
 aurora-ai = { path = "../aurora-ai" }
 aurora-apps = { path = "../aurora-apps" }

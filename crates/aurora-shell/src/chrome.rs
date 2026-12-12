@@ -15,37 +15,7 @@ use aurora_common::i18n::{self, TextKey};
 use aurora_common::theme::{METRICS, Theme};
 
 /// Top-left rectangle in surface-local logical pixels.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Region {
-    pub x: f64,
-    pub y: f64,
-    pub width: f64,
-    pub height: f64,
-}
-
-impl Region {
-    pub fn new(x: i32, y: i32, width: i32, height: i32) -> Self {
-        Self {
-            x: x as f64,
-            y: y as f64,
-            width: width as f64,
-            height: height as f64,
-        }
-    }
-
-    pub fn from_floats(x: f64, y: f64, width: f64, height: f64) -> Self {
-        Self {
-            x,
-            y,
-            width,
-            height,
-        }
-    }
-
-    pub fn contains(&self, x: f64, y: f64) -> bool {
-        x >= self.x && y >= self.y && x < self.x + self.width && y < self.y + self.height
-    }
-}
+pub use aurora_ui::Region;
 
 // --- ribbon ---------------------------------------------------------------
 

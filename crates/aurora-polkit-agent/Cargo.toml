@@ -13,6 +13,8 @@ name = "aurora-polkit-agent"
 path = "src/main.rs"
 
 [dependencies]
+aurora-ui.workspace = true
+aurora-common.workspace = true
 anyhow.workspace = true
 aurora-text = { path = "../aurora-text" }
 libc.workspace = true

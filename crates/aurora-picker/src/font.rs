@@ -271,6 +271,14 @@ impl Installer {
                 true,
             );
         }
+        let actions = [self.can_install().then_some(CANCEL_X), Some(INSTALL_X)];
+        app.feedback.paint(
+            canvas,
+            &app.network_theme,
+            actions.into_iter().flatten().map(|x| {
+                aurora_ui::Region::new(x, BUTTON_Y, super::BUTTON_W, super::CONTROL_H).rounded(6.)
+            }),
+        );
     }
 }
 

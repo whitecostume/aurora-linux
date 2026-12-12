@@ -169,6 +169,7 @@ enum DockAction {
 }
 
 struct AppMenu {
+    feedback: aurora_ui::Feedback,
     surface: LayerSurface,
     pool: SlotPool,
     acrylic: Option<OrgAuroraAcrylicV1>,
@@ -755,6 +756,7 @@ fn search_action(hit: &aurora_search::Hit) -> LauncherAction {
 }
 
 struct Launcher {
+    feedback: aurora_ui::Feedback,
     output: Option<wl_output::WlOutput>,
     surface: LayerSurface,
     pool: SlotPool,
@@ -795,6 +797,7 @@ struct Launcher {
 /// position is a bottom margin, which layer-shell applies on every commit —
 /// that is also what lets the open animation move the whole card.
 struct Toast {
+    feedback: aurora_ui::Feedback,
     surface: LayerSurface,
     pool: SlotPool,
     width: u32,
@@ -839,6 +842,7 @@ enum CalendarControl {
 /// shows one month at a time and the events of the selected day; the events
 /// come from the same agenda as the standalone calendar.
 struct CalendarFlyout {
+    feedback: aurora_ui::Feedback,
     surface: LayerSurface,
     pool: SlotPool,
     width: u32,
@@ -870,6 +874,7 @@ struct CalendarFlyout {
 /// beneath it and take the keyboard (Escape closes, arrow keys move, Return
 /// puts an entry back on the clipboard).
 struct ClipPopover {
+    feedback: aurora_ui::Feedback,
     surface: LayerSurface,
     acrylic: Option<OrgAuroraAcrylicV1>,
     pool: SlotPool,
@@ -1357,6 +1362,13 @@ fn main() -> Result<()> {
             .as_ref()
             .is_some_and(|launcher| !launcher.appear.is_settled())
             || shell.toasts.iter().any(|toast| !toast.appear.is_settled())
+            || shell.drawer_animating()
+            || shell.chip_animating()
+            || !shell.chrome_fade.is_settled()
+            || shell.osd.as_ref().is_some_and(|o| !o.appear.is_settled())
+            || shell
+                .feedback_surfaces()
+                .any(|(_, feedback)| feedback.animating())
             || shell.clipboard_animating()
             || shell.session_menu_animating()
             || shell.calendar_animating()
@@ -1376,7 +1388,10 @@ fn main() -> Result<()> {
         let now = Instant::now();
         let dt = (now - shell.last_tick).as_secs_f32();
         shell.last_tick = now;
-        let mut launcher_animating = false;
+        let mut launcher_animating = shell
+            .launcher
+            .as_ref()
+            .is_some_and(|l| l.feedback.animating());
         let mut launcher_finished = false;
         if let Some(launcher) = shell.launcher.as_mut() {
             if !launcher.appear.is_settled() {
@@ -1540,6 +1555,30 @@ fn main() -> Result<()> {
         if clock_changed {
             shell.clock = clock;
         }
+        if shell
+            .session_menu
+            .as_ref()
+            .is_some_and(|p| p.feedback.animating())
+        {
+            shell.redraw_session_menu(&qh);
+        }
+        if shell
+            .app_menu
+            .as_ref()
+            .is_some_and(|p| p.feedback.animating())
+        {
+            shell.draw_app_menu()?;
+        }
+        if shell
+            .ai
+            .modal
+            .as_ref()
+            .is_some_and(|p| p.feedback.animating())
+        {
+            shell.draw_ai_modal()?;
+        }
+        shell.dirty |= shell.docks.iter().any(|p| p.feedback.animating())
+            || shell.ribbons.iter().any(|p| p.feedback.animating());
         if shell.configured && (shell.dirty || clock_changed || chrome_animating) {
             shell.dirty = false;
             if let Err(err) = shell.draw(&qh) {
@@ -1553,7 +1592,7 @@ fn main() -> Result<()> {
         // The capsule's own show/hide cycle. It runs even when the chrome is
         // fully faded out, because that is exactly when the capsule is the
         // only chrome left.
-        if shell.chip_animating()
+        if (shell.chip_animating() || shell.chip.as_ref().is_some_and(|p| p.feedback.animating()))
             && let Err(err) = shell.draw_chip()
         {
             eprintln!("chip draw failed: {err:?}");
@@ -1623,6 +1662,7 @@ fn main() -> Result<()> {
 
 /// The right-hand drawer from design-spec §7.5.
 struct SmartCentre {
+    feedback: aurora_ui::Feedback,
     surface: LayerSurface,
     pool: SlotPool,
     width: u32,
@@ -1829,6 +1869,7 @@ struct AiUndo {
 const AI_UNDO_WINDOW: Duration = Duration::from_secs(300);
 
 struct AiModal {
+    feedback: aurora_ui::Feedback,
     surface: LayerSurface,
     pool: SlotPool,
     width: u32,
@@ -2007,6 +2048,7 @@ struct SliderDrag {
 /// backdrop and hit regions, so pointer routing and the redraw of one output
 /// never touch another's.
 struct Ribbon {
+    feedback: aurora_ui::Feedback,
     /// The output this ribbon is anchored to, so a pointer event can be
     /// matched back to it.
     output: wl_output::WlOutput,
@@ -2028,6 +2070,7 @@ struct Ribbon {
 /// One .dock surface per wl_output. Pins and app status are shared, while
 /// scroll position, hover and input regions belong to the local surface.
 struct Dock {
+    feedback: aurora_ui::Feedback,
     output: wl_output::WlOutput,
     output_index: u32,
     size: (u32, u32),
@@ -2219,6 +2262,7 @@ struct Shell {
 /// seconds after the pointer last moved, so a fullscreen app gets the whole
 /// screen back.
 struct FullscreenChip {
+    feedback: aurora_ui::Feedback,
     surface: LayerSurface,
     pool: SlotPool,
     width: u32,
@@ -2267,6 +2311,57 @@ impl DockIconCache {
 }
 
 impl Shell {
+    // Keep animation state on the owning surface. A closed flyout or a
+    // disconnected output takes its pending pointer feedback with it.
+    fn feedback_surfaces(
+        &mut self,
+    ) -> impl Iterator<Item = (&wl_surface::WlSurface, &mut aurora_ui::Feedback)> {
+        [
+            self.launcher
+                .as_mut()
+                .map(|p| (p.surface.wl_surface(), &mut p.feedback)),
+            self.drawer
+                .as_mut()
+                .map(|p| (p.surface.wl_surface(), &mut p.feedback)),
+            self.calendar
+                .as_mut()
+                .map(|p| (p.surface.wl_surface(), &mut p.feedback)),
+            self.clip_popover
+                .as_mut()
+                .map(|p| (p.surface.wl_surface(), &mut p.feedback)),
+            self.chip
+                .as_mut()
+                .map(|p| (p.surface.wl_surface(), &mut p.feedback)),
+            self.ai
+                .modal
+                .as_mut()
+                .map(|p| (p.surface.wl_surface(), &mut p.feedback)),
+            self.session_menu
+                .as_mut()
+                .map(|p| (p.surface.wl_surface(), &mut p.feedback)),
+            self.app_menu
+                .as_mut()
+                .map(|p| (p.surface.wl_surface(), &mut p.feedback)),
+        ]
+        .into_iter()
+        .flatten()
+        .chain(
+            self.docks
+                .iter_mut()
+                .map(|p| (p.surface.wl_surface(), &mut p.feedback)),
+        )
+        .chain(
+            self.ribbons
+                .iter_mut()
+                .map(|p| (p.surface.wl_surface(), &mut p.feedback)),
+        )
+        .chain(
+            self.toasts
+                .iter_mut()
+                .map(|p| (p.surface.wl_surface(), &mut p.feedback)),
+        )
+    }
+
     /// Drop a launcher/toast surface and its acrylic object together.
     fn destroy_overlay_acrylic(acrylic: Option<OrgAuroraAcrylicV1>) {
         if let Some(acrylic) = acrylic {
@@ -2825,6 +2920,7 @@ impl Shell {
         );
 
         self.toasts.push(Toast {
+            feedback: aurora_ui::Feedback::default(),
             surface: layer,
             pool,
             width: (chrome::TOAST_W + TOAST_SHADOW * 2) as u32,
@@ -2890,12 +2986,12 @@ impl Shell {
         let heights: Vec<i32> = self.toasts.iter().map(|toast| toast.card_height).collect();
         let offsets = chrome::toast_stack(&heights);
         for (toast, bottom) in self.toasts.iter_mut().zip(offsets) {
-            // The enter animation is a 12 px rise: an animating card sits
+            // The enter animation is a 16 px rise: an animating card sits
             // lower than its resting slot and climbs into it, which is cheap
             // here because the offset is already a bottom margin. Moving the
             // card inside its own buffer would clip — the surface is only
             // TOAST_SHADOW px taller than the card.
-            let rise = ((1.0 - toast.appear.position().clamp(0.0, 1.0)) * 12.0).round() as i32;
+            let rise = ((1.0 - toast.appear.position().clamp(0.0, 1.0)) * 16.0).round() as i32;
             toast.surface.set_margin(
                 0,
                 chrome::TOAST_MARGIN - TOAST_SHADOW,
@@ -2924,6 +3020,7 @@ impl Shell {
         let mut moved = false;
 
         for (index, toast) in self.toasts.iter_mut().enumerate() {
+            redraw[index] |= toast.feedback.animating();
             if !toast.appear.is_settled() {
                 toast.appear.step(dt);
                 redraw[index] = true;
@@ -3233,11 +3330,16 @@ impl Shell {
             acrylic.set_enabled(if self.settings.opaque_panels() { 0 } else { 1 });
         }
 
-        let pixels = canvas.into_pixels();
         let stride = width * 4;
         let Some(toast) = self.toasts.get_mut(index) else {
             return Ok(());
         };
+        toast.feedback.paint(
+            &mut canvas,
+            &aurora_common::theme::Theme::from(&self.settings),
+            [close.rounded(4.)],
+        );
+        let pixels = canvas.into_pixels();
         let (buffer, shm_canvas) = toast
             .pool
             .create_buffer(width, height, stride, wl_shm::Format::Argb8888)
@@ -3401,6 +3503,9 @@ impl Shell {
         let Some(osd) = self.osd.as_mut() else {
             return Ok(());
         };
+        // Studio §8.2 moves the whole OSD up 10 px, including its backdrop.
+        osd.surface
+            .set_margin(0, 0, 96 - ((1. - opacity) * 10.).round() as i32, 0);
         let (buffer, shm_canvas) = osd
             .pool
             .create_buffer(width, height, stride, wl_shm::Format::Argb8888)
@@ -3684,12 +3789,17 @@ impl Shell {
             ));
         }
 
-        let pixels = canvas.into_pixels();
         let stride = width * 4;
         let Some(launcher) = self.launcher.as_mut() else {
             return Ok(());
         };
         launcher.buttons = buttons;
+        launcher.feedback.paint(
+            &mut canvas,
+            &aurora_common::theme::Theme::from(&self.settings),
+            launcher.buttons.iter().map(|(r, _)| r.rounded(8.)),
+        );
+        let pixels = canvas.into_pixels();
         let (buffer, shm_canvas) = launcher
             .pool
             .create_buffer(width, height, stride, wl_shm::Format::Argb8888)
@@ -3819,6 +3929,7 @@ impl Shell {
             20.0,
         );
         self.launcher = Some(Launcher {
+            feedback: aurora_ui::Feedback::default(),
             output,
             surface: layer,
             pool,
@@ -4470,7 +4581,6 @@ impl Shell {
 
         // Commit.
         let stride = width * 4;
-        let pixels = canvas.into_pixels();
         let Some(launcher) = self.launcher.as_mut() else {
             return Ok(());
         };
@@ -4480,6 +4590,16 @@ impl Shell {
         launcher.buttons.extend(page_buttons);
         launcher.close = layout.esc;
         launcher.search_region = layout.search;
+        launcher.feedback.paint(
+            &mut canvas,
+            &aurora_common::theme::Theme::from(&self.settings),
+            launcher
+                .buttons
+                .iter()
+                .map(|(r, _)| r.rounded(10.))
+                .chain([launcher.close.rounded(6.)]),
+        );
+        let pixels = canvas.into_pixels();
         let (buffer, shm_canvas) = launcher
             .pool
             .create_buffer(width, height, stride, wl_shm::Format::Argb8888)
@@ -5145,6 +5265,7 @@ impl Shell {
         self.set_dock_input_region(&surface, height, input_enabled)?;
         surface.commit();
         self.docks.push(Dock {
+            feedback: aurora_ui::Feedback::default(),
             output: output.clone(),
             output_index,
             size,
@@ -5253,6 +5374,7 @@ impl Shell {
         )
         .context("creating ribbon shm pool")?;
         self.ribbons.push(Ribbon {
+            feedback: aurora_ui::Feedback::default(),
             output: output.clone(),
             output_index: index,
             surface: layer,
@@ -5697,8 +5819,13 @@ impl Shell {
             }
         }
 
-        let pixels = canvas.into_pixels();
         let stride = width as i32 * 4;
+        launcher.feedback.paint(
+            &mut canvas,
+            &aurora_common::theme::Theme::from(&self.settings),
+            launcher.buttons.iter().map(|(r, _)| r.rounded(8.)),
+        );
+        let pixels = canvas.into_pixels();
         let (buffer, shm_canvas) = launcher
             .pool
             .create_buffer(
@@ -6402,6 +6529,12 @@ impl Shell {
         };
         ribbon.regions = ribbon_regions;
         ribbon.workspace_regions = workspace_regions;
+        let controls = ribbon
+            .regions
+            .iter()
+            .map(|(r, _)| r.rounded(6.))
+            .chain(ribbon.workspace_regions.iter().map(|(r, _)| r.rounded(6.)));
+        ribbon.feedback.paint(&mut canvas, &theme, controls);
         Shell::submit_pixels(
             &ribbon.surface,
             &mut ribbon.pool,
@@ -6597,21 +6730,15 @@ impl Shell {
                         .find(|(id, _, _)| *id == app_id)
                         .and_then(|(_, _, icon)| self.dock_icon(icon, cell.icon.width as i32))
                 });
-            let hovered = hover == Some(DockAction::App(index));
-            let lifted = if hovered && !self.settings.reduce_motion {
-                2.0
-            } else {
-                0.0
-            };
-            self.paint_dock_cell(
+            Self::paint_dock_cell(
+                &mut self.text,
                 &mut canvas,
                 cell,
                 icon,
                 &name,
                 running,
                 focused,
-                hovered,
-                lifted,
+                &self.docks[dock_index].feedback,
                 &palette,
             );
             regions.push((cell.region, DockAction::App(index)));
@@ -6634,17 +6761,17 @@ impl Shell {
                 && self
                     .app_windows(chrome::DOCK_SETTINGS_ID)
                     .any(|window| window.active);
-            let hovered = hover == Some(action);
+
             let icon = self.dock_icon(icon, cell.icon.width as i32);
-            self.paint_dock_cell(
+            Self::paint_dock_cell(
+                &mut self.text,
                 &mut canvas,
                 cell,
                 icon,
                 name,
                 running,
                 focused,
-                hovered,
-                0.0,
+                &self.docks[dock_index].feedback,
                 &palette,
             );
             regions.push((cell.region, action));
@@ -6690,6 +6817,11 @@ impl Shell {
         };
         let fade = fullscreen_fade * dock.reveal.position();
         dock.regions = regions;
+        dock.feedback.paint(
+            &mut canvas,
+            &aurora_common::theme::Theme::from(&self.settings),
+            dock.regions.iter().map(|(r, _)| r.dock_icon()),
+        );
         Shell::submit_pixels(&dock.surface, &mut dock.pool, width, height, canvas, fade)
     }
 
@@ -6697,36 +6829,47 @@ impl Shell {
     /// running dot.
     #[allow(clippy::too_many_arguments)]
     fn paint_dock_cell(
-        &mut self,
+        text: &mut TextRenderer,
         canvas: &mut Canvas,
         cell: &chrome::DockCell,
         icon: Option<IconImage>,
         name: &str,
         running: bool,
         focused: bool,
-        hovered: bool,
-        lift: f64,
+        feedback: &aurora_ui::Feedback,
         palette: &ShellPalette,
     ) {
-        if hovered {
+        // prototype.html .dock-app:hover .app-ic, centred inside a
+        // stationary cell. Request the cached icon at its original size.
+        let lift = f64::from(feedback.lift(cell.region));
+        let opacity = feedback.opacity(cell.region);
+        if opacity > 0. {
+            let [r, g, b, a] = palette.card.as_rgba();
+            let cell = cell.region.rect();
             canvas.fill_rounded_rect(
-                cell.region.x as f32,
-                cell.region.y as f32,
-                cell.region.width as f32,
-                cell.region.height as f32,
-                12.0,
-                palette.card,
+                cell.x,
+                cell.y,
+                cell.width,
+                cell.height,
+                12.,
+                TextColor::rgba(r, g, b, (a as f32 * opacity).round() as u8),
             );
         }
+        let size = (cell.icon.width * (1. + 0.05 * lift)).round() as i32;
+        let inset = (cell.icon.width - f64::from(size)) / 2.;
         let box_ = Region::from_floats(
-            cell.icon.x,
-            cell.icon.y - lift,
-            cell.icon.width,
-            cell.icon.height,
+            (cell.icon.x + inset).round(),
+            (cell.icon.y + inset - 2. * lift).round(),
+            size.into(),
+            size.into(),
         );
-        let size = cell.icon.width as i32;
         match icon {
             Some(image) => {
+                let image = if size == image.width && size == image.height {
+                    image
+                } else {
+                    resize_icon(&image, size, size)
+                };
                 blit_rgba(canvas, &image, box_.x as i32, box_.y as i32, size, size);
             }
             None => {
@@ -6745,7 +6888,7 @@ impl Shell {
                     .unwrap_or('?')
                     .to_uppercase()
                     .to_string();
-                let bitmap = self.text.rasterize(
+                let bitmap = text.rasterize(
                     &initial,
                     (size as f32 * 0.42).max(8.0),
                     size as f32 * 0.55,
@@ -7465,6 +7608,12 @@ impl PointerHandler for Shell {
             return;
         }
         for event in events {
+            if let Some((_, feedback)) = self
+                .feedback_surfaces()
+                .find(|(surface, _)| *surface == &event.surface)
+            {
+                feedback.pointer(&event.kind, event.position);
+            }
             let x = event.position.0;
             let y = event.position.1;
             if self
@@ -8143,6 +8292,7 @@ impl Shell {
         );
         surface.commit();
         self.app_menu = Some(AppMenu {
+            feedback: aurora_ui::Feedback::default(),
             surface,
             pool,
             acrylic,
@@ -8273,6 +8423,14 @@ impl Shell {
         if let Some(acrylic) = &menu.acrylic {
             acrylic.set_enabled(i32::from(!self.settings.opaque_panels()));
         }
+        let controls = (0..menu.row_count() as i32).map(|row| {
+            Region::new(x + inset, y + inset + row * row_h, w - 2 * inset, row_h).custom()
+        });
+        menu.feedback.paint(
+            &mut canvas,
+            &aurora_common::theme::Theme::from(&self.settings),
+            controls,
+        );
         Self::submit_pixels(
             &menu.surface,
             &mut menu.pool,
@@ -8643,6 +8801,7 @@ impl Shell {
             appear.snap_to(1.0);
         }
         self.clip_popover = Some(ClipPopover {
+            feedback: aurora_ui::Feedback::default(),
             acrylic: self.create_acrylic(
                 layer.wl_surface(),
                 qh,
@@ -9365,10 +9524,20 @@ impl Shell {
         }
 
         let stride = width * 4;
-        let pixels = canvas.into_pixels();
         let Some(popover) = self.clip_popover.as_mut() else {
             return Ok(());
         };
+        popover.feedback.paint(
+            &mut canvas,
+            &aurora_common::theme::Theme::from(&self.settings),
+            popover
+                .rows
+                .iter()
+                .copied()
+                .chain([popover.clear, popover.enable, popover.disable])
+                .map(|r| r.custom()),
+        );
+        let pixels = canvas.into_pixels();
         let (buffer, shm_canvas) = popover
             .pool
             .create_buffer(width, height, stride, wl_shm::Format::Argb8888)
@@ -9470,6 +9639,7 @@ impl Shell {
             appear.snap_to(1.0);
         }
         self.calendar = Some(CalendarFlyout {
+            feedback: aurora_ui::Feedback::default(),
             surface: layer,
             pool,
             width: (calendar::WIDTH + shadow * 2) as u32,
@@ -9780,12 +9950,13 @@ impl Shell {
             height as f64,
             0.0,
         );
-        let mut appear = Spring::new(SpringConfig::GENTLE, 0.0);
+        let mut appear = Spring::new(SpringConfig::SNAPPY, 0.0);
         appear.set_target(1.0);
         if self.settings.reduce_motion {
             appear.snap_to(1.0);
         }
         self.drawer = Some(SmartCentre {
+            feedback: aurora_ui::Feedback::default(),
             surface: layer,
             pool,
             width: chrome::DRAWER_W as u32,
@@ -10520,7 +10691,6 @@ impl Shell {
         }
 
         let stride = width * 4;
-        let pixels = canvas.into_pixels();
         let Some(calendar) = self.calendar.as_mut() else {
             return Ok(());
         };
@@ -10542,6 +10712,17 @@ impl Shell {
         calendar.event_scroll = event_scroll;
         calendar.event_scroll_max = layout.event_scroll_max;
         calendar.focus = focus;
+        calendar.feedback.paint(
+            &mut canvas,
+            &aurora_common::theme::Theme::from(&self.settings),
+            calendar
+                .days
+                .iter()
+                .filter(|(_, day)| day.is_some())
+                .map(|(r, _)| r.rounded(6.))
+                .chain([previous.rounded(6.), next.rounded(6.), open.rounded(6.)]),
+        );
+        let pixels = canvas.into_pixels();
         let (buffer, shm_canvas) = calendar
             .pool
             .create_buffer(width, height, stride, wl_shm::Format::Argb8888)
@@ -11051,6 +11232,31 @@ impl Shell {
                 acrylic.set_opacity(f64::from(appear));
             }
         }
+        let fixed = chrome_regions
+            .iter()
+            .chain(&pane_regions)
+            .map(|(r, a)| (*r, a));
+        let scrolling = body_content
+            .controls
+            .iter()
+            .rev()
+            .map(|(r, a)| (r.clipped(body_content.viewport), a));
+        let controls = fixed
+            .chain(scrolling)
+            .filter_map(|(r, action)| match action {
+                DrawerAction::Slider(_) | DrawerAction::AiFocus => None,
+                DrawerAction::Notice(_) => Some(r.custom()),
+                // prototype.html .q-tile and .mctrl button.
+                DrawerAction::Switch(_) | DrawerAction::Dark | DrawerAction::Miracast => {
+                    Some(r.rounded(11.))
+                }
+                _ => Some(r.rounded(6.)),
+            });
+        drawer.feedback.paint(
+            &mut canvas,
+            &aurora_common::theme::Theme::from(&self.settings),
+            controls,
+        );
         drawer.chrome_regions = chrome_regions;
         drawer.pane_regions = pane_regions;
         drawer.scrollable.data = Some(body_content);
@@ -13239,6 +13445,7 @@ impl Shell {
             card_height,
         );
         self.ai.modal = Some(AiModal {
+            feedback: aurora_ui::Feedback::default(),
             surface: layer,
             pool,
             width,
@@ -13650,11 +13857,16 @@ impl Shell {
         }
 
         let stride = width * 4;
-        let pixels = canvas.into_pixels();
         let Some(modal) = self.ai.modal.as_mut() else {
             return Ok(());
         };
         modal.regions = regions;
+        modal.feedback.paint(
+            &mut canvas,
+            &aurora_common::theme::Theme::from(&self.settings),
+            modal.regions.iter().map(|(r, _)| r.rounded(8.)),
+        );
+        let pixels = canvas.into_pixels();
         let (buffer, shm_canvas) = modal
             .pool
             .create_buffer(width, height, stride, wl_shm::Format::Argb8888)
@@ -14323,6 +14535,7 @@ impl Shell {
             appear.snap_to(1.0);
         }
         self.chip = Some(FullscreenChip {
+            feedback: aurora_ui::Feedback::default(),
             surface: layer,
             pool,
             width: layout.width as u32,
@@ -14512,6 +14725,11 @@ impl Shell {
             return Ok(());
         };
         chip.buttons = vec![(layout.exit, ChipAction::Exit), (layout.ai, ChipAction::Ai)];
+        chip.feedback.paint(
+            &mut canvas,
+            &aurora_common::theme::Theme::from(&self.settings),
+            chip.buttons.iter().map(|(r, _)| r.rounded(6.)),
+        );
         let surface = chip.surface.clone();
         Shell::submit_pixels(&surface, &mut chip.pool, width, height, canvas, 1.0)
     }
@@ -14522,6 +14740,7 @@ impl Shell {
         let Some(chip) = self.chip.as_mut() else {
             return Ok(());
         };
+        chip.feedback = aurora_ui::Feedback::default();
         let (width, height) = (chip.width.max(1) as i32, chip.height.max(1) as i32);
         let canvas = Canvas::new_transparent(width, height);
         let surface = chip.surface.clone();

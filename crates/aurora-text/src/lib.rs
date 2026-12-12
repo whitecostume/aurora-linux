@@ -91,6 +91,62 @@ impl Canvas {
         }
     }
 
+    /// Resample only the pressed control about its centre. Preserve the
+    /// surrounding surface and the untransformed layout used for input.
+    pub fn shrink_region(&mut self, rect: Rect, scale: f32) {
+        if !(0.0..1.0).contains(&scale) || scale == 0.0 {
+            return;
+        }
+        let x = (rect.x.round() as i32).max(0);
+        let y = (rect.y.round() as i32).max(0);
+        let w = (rect.right().round() as i32).min(self.width) - x;
+        let h = (rect.bottom().round() as i32).min(self.height) - y;
+        if w <= 1 || h <= 1 {
+            return;
+        }
+        let stride = self.width as usize * 4;
+        let start = y as usize * stride + x as usize * 4;
+        let (w, h) = (w as usize, h as usize);
+        let mut source = Vec::with_capacity(w * h * 4);
+        for row in self.pixels[start..].chunks(stride).take(h) {
+            source.extend_from_slice(&row[..w * 4]);
+        }
+        // Rounded controls expose their backdrop at the corners. Use the
+        // nearest corner outside the transformed box, never a neighbour's ink.
+        let axis = |i: usize, extent: usize| {
+            let centre = (extent - 1) as f32 * 0.5;
+            let pos = (i as f32 - centre) / scale + centre;
+            let base = pos.floor() as i32;
+            (base, pos - base as f32)
+        };
+        for (j, row) in self.pixels[start..].chunks_mut(stride).take(h).enumerate() {
+            let (iy, ty) = axis(j, h);
+            for (i, pixel) in row[..w * 4].as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                let (ix, tx) = axis(i, w);
+                let sample = |a: i32, b: i32| {
+                    let index = if (0..w as i32).contains(&a) && (0..h as i32).contains(&b) {
+                        b as usize * w + a as usize
+                    } else {
+                        (if j < h / 2 { 0 } else { (h - 1) * w })
+                            + if i < w / 2 { 0 } else { w - 1 }
+                    };
+                    &source[index * 4..index * 4 + 4]
+                };
+                let (tl, tr, bl, br) = (
+                    sample(ix, iy),
+                    sample(ix + 1, iy),
+                    sample(ix, iy + 1),
+                    sample(ix + 1, iy + 1),
+                );
+                for c in 0..4 {
+                    let lerp = |a: u8, b: u8| a as f32 * (1.0 - tx) + b as f32 * tx;
+                    pixel[c] =
+                        (lerp(tl[c], tr[c]) * (1.0 - ty) + lerp(bl[c], br[c]) * ty).round() as u8;
+                }
+            }
+        }
+    }
+
     pub fn into_pixels(self) -> Vec<u8> {
         self.pixels
     }

@@ -6,6 +6,7 @@ members = [
     "crates/aurora-ai",
     "crates/aurora-motion",
     "crates/aurora-text",
+    "crates/aurora-ui",
     "crates/aurora-comp",
     "crates/aurora-test-client",
     "crates/aurora-shell",
@@ -45,6 +46,10 @@ edition = "2024"
 license = "Apache-2.0"
 
 [workspace.dependencies]
+aurora-ui = { path = "crates/aurora-ui" }
+aurora-text = { path = "crates/aurora-text" }
+aurora-motion = { path = "crates/aurora-motion" }
+aurora-common = { path = "crates/aurora-common" }
 anyhow = "1"
 pipewire = "0.10"
 alacritty_terminal = { version = "0.26", default-features = false }

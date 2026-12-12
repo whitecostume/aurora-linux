@@ -243,7 +243,7 @@ fn list_height(count: usize, height: f32) -> f32 {
 }
 
 fn contains(rect: Rect, (x, y): (f64, f64)) -> bool {
-    x >= rect.x.into() && x < rect.right().into() && y >= rect.y.into() && y < rect.bottom().into()
+    aurora_ui::Region::from(rect).contains(x, y)
 }
 
 fn fill(canvas: &mut Canvas, r: Rect, color: TextColor) {
@@ -2441,6 +2441,14 @@ impl App {
                 self.last_state_dump = signature;
             }
         }
+        let controls = self
+            .ui
+            .controls
+            .iter()
+            .rev()
+            .filter(|(_, action)| *action != Control::Search)
+            .map(|(r, _)| aurora_ui::Region::from(*r).custom());
+        self.feedback.paint(&mut canvas, &self.theme, controls);
         canvas
     }
 

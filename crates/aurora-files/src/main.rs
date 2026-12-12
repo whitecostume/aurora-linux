@@ -239,6 +239,7 @@ fn main() -> Result<()> {
     let (drop_sender, drop_events) = mpsc::channel();
 
     let mut app = App {
+        feedback: aurora_ui::Feedback::default(),
         registry_state: RegistryState::new(&globals),
         compositor_state: compositor,
         output_state,
@@ -469,7 +470,10 @@ fn main() -> Result<()> {
         {
             app.redraw(&qh);
         }
-        event_loop.dispatch(Duration::from_millis(100), &mut app)?;
+        event_loop.dispatch(app.feedback.timeout(Duration::from_millis(100)), &mut app)?;
+        if !app.exit && app.feedback.animating() {
+            app.draw(&qh)?;
+        }
     }
     Ok(())
 }
@@ -552,42 +556,7 @@ struct Rect {
     height: i32,
 }
 
-#[derive(Clone, Copy)]
-struct Region {
-    x: f64,
-    y: f64,
-    width: f64,
-    height: f64,
-}
-
-impl Region {
-    fn new(x: i32, y: i32, width: i32, height: i32) -> Self {
-        Self {
-            x: x as f64,
-            y: y as f64,
-            width: width as f64,
-            height: height as f64,
-        }
-    }
-
-    fn contains(&self, x: f64, y: f64) -> bool {
-        x >= self.x && y >= self.y && x < self.x + self.width && y < self.y + self.height
-    }
-
-    fn intersects(&self, other: Self) -> bool {
-        self.x < other.x + other.width
-            && other.x < self.x + self.width
-            && self.y < other.y + other.height
-            && other.y < self.y + self.height
-    }
-
-    fn clamp(&self, (x, y): (f64, f64)) -> (f64, f64) {
-        (
-            x.clamp(self.x, self.x + self.width),
-            y.clamp(self.y, self.y + self.height),
-        )
-    }
-}
+use aurora_ui::Region;
 
 struct RowClick {
     index: usize,
@@ -603,6 +572,7 @@ struct Marquee {
 }
 
 struct App {
+    feedback: aurora_ui::Feedback,
     registry_state: RegistryState,
     /// Kept alive for the surface.
     #[allow(dead_code)]
@@ -4067,7 +4037,22 @@ impl App {
         self.present(canvas, width, height)
     }
 
-    fn present(&mut self, canvas: Canvas, width: i32, height: i32) -> Result<()> {
+    fn present(&mut self, mut canvas: Canvas, width: i32, height: i32) -> Result<()> {
+        let controls = self.regions.iter().filter_map(|(r, action)| {
+            if self.prompt.is_some()
+                || self.picker.is_some() != matches!(action, Action::Picker(_))
+                || self.context.is_some() != matches!(action, Action::Menu(_))
+            {
+                return None;
+            }
+            Some(match action {
+                Action::Place(_) | Action::Row(_) | Action::State(_) | Action::Menu(_) => {
+                    r.custom()
+                }
+                _ => r.rounded(6.),
+            })
+        });
+        self.feedback.paint(&mut canvas, &self.theme, controls);
         let stride = width * 4;
         let pixels = canvas.into_pixels();
         let (buffer, shm_canvas) = self
@@ -5261,6 +5246,7 @@ impl PointerHandler for App {
             if &event.surface != self.window.wl_surface() {
                 continue;
             }
+            self.feedback.pointer(&event.kind, event.position);
             let (x, y) = event.position;
             let (button, press_serial) = match event.kind {
                 PointerEventKind::Axis { vertical, .. }

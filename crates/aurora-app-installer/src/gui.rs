@@ -111,6 +111,7 @@ enum Event {
     Finished(Result<(Option<Launch>, Option<image::RgbaImage>)>),
 }
 struct App {
+    feedback: aurora_ui::Feedback,
     registry_state: RegistryState,
     _compositor_state: CompositorState,
     output_state: OutputState,
@@ -170,6 +171,7 @@ pub fn run(path: PathBuf, format: PackageInstaller) -> Result<()> {
     let pool = SlotPool::new((WIDTH * HEIGHT * 4) as usize, &shm)?;
     let (tx, rx) = mpsc::channel();
     let mut app = App {
+        feedback: aurora_ui::Feedback::default(),
         registry_state: RegistryState::new(&globals),
         _compositor_state: compositor_state,
         output_state: OutputState::new(&globals, &qh),
@@ -238,7 +240,8 @@ pub fn run(path: PathBuf, format: PackageInstaller) -> Result<()> {
     WaylandSource::new(conn, queue).insert(event_loop.handle())?;
     let mut mtime = Settings::mtime();
     while !app.exit {
-        event_loop.dispatch(Duration::from_millis(30), &mut app)?;
+        event_loop.dispatch(app.feedback.timeout(Duration::from_millis(30)), &mut app)?;
+        app.dirty |= app.feedback.animating();
         app.poll();
         if Settings::mtime() != mtime {
             mtime = Settings::mtime();
@@ -765,6 +768,11 @@ impl App {
                 color(ink),
             );
         }
+        let controls = (self.first_action()..2)
+            .filter(|&index| self.enabled(index))
+            .map(|i| aurora_ui::Region::new(BUTTON_X[i], BUTTON_Y, BUTTON_W, BUTTON_H).custom())
+            .collect::<Vec<_>>();
+        self.feedback.paint(&mut canvas, &self.theme, controls);
         let (buffer, bytes) =
             self.pool
                 .create_buffer(WIDTH, HEIGHT, WIDTH * 4, wl_shm::Format::Argb8888)?;
@@ -924,7 +932,9 @@ impl PointerHandler for App {
             if &event.surface != self.window.wl_surface() {
                 continue;
             }
-            let hovered = button_at(event.position.0, event.position.1);
+            self.feedback.pointer(&event.kind, event.position);
+            let hovered = button_at(event.position.0, event.position.1)
+                .filter(|&i| i >= self.first_action() && self.enabled(i));
             if hovered != self.hover {
                 self.hover = hovered;
                 self.dirty = true;

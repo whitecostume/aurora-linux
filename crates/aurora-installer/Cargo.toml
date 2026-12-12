@@ -9,6 +9,7 @@ name = "aurora-installer"
 path = "src/main.rs"
 
 [dependencies]
+aurora-ui.workspace = true
 anyhow.workspace = true
 aurora-common = { path = "../aurora-common" }
 aurora-text = { path = "../aurora-text" }

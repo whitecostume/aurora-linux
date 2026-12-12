@@ -9,6 +9,7 @@ name = "aurora-lock"
 path = "src/main.rs"
 
 [dependencies]
+aurora-ui.workspace = true
 anyhow.workspace = true
 aurora-common = { path = "../aurora-common", features = ["studio-wallpaper"] }
 aurora-mpris = { path = "../aurora-mpris" }

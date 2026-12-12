@@ -214,6 +214,7 @@ fn main() -> Result<()> {
     window.commit();
 
     let mut app = App {
+        feedback: aurora_ui::Feedback::default(),
         registry_state: RegistryState::new(&globals),
         compositor_state: compositor,
         output_state,
@@ -281,7 +282,11 @@ fn main() -> Result<()> {
         } else {
             120
         };
-        event_loop.dispatch(Duration::from_millis(timeout), &mut app)?;
+        event_loop.dispatch(
+            app.feedback.timeout(Duration::from_millis(timeout)),
+            &mut app,
+        )?;
+        app.needs_redraw |= app.feedback.animating();
         // A drop is read on a thread; apply it here, on the UI thread.
         app.poll_drop();
         if let Some(text) = app.clipboard.take_paste()
@@ -418,6 +423,7 @@ impl Status {
 }
 
 struct App {
+    feedback: aurora_ui::Feedback,
     registry_state: RegistryState,
     #[allow(dead_code)]
     compositor_state: CompositorState,
@@ -1750,8 +1756,21 @@ impl App {
         );
     }
 
-    fn commit(&mut self, canvas: Canvas, width: i32, height: i32) -> Result<()> {
+    fn commit(&mut self, mut canvas: Canvas, width: i32, height: i32) -> Result<()> {
         let stride = width * 4;
+        let interactive = self.prompt.is_none();
+        let controls = self
+            .tab_close
+            .iter()
+            .map(|r| aurora_ui::Region::new(r.x, r.y, r.width, r.height).rounded(4.))
+            .chain(
+                self.rail_hits
+                    .iter()
+                    .map(|(r, _)| aurora_ui::Region::new(r.x, r.y, r.width, r.height).custom()),
+            )
+            .filter(|_| interactive);
+        self.feedback
+            .paint(&mut canvas, &self.palette.tokens, controls);
         let pixels = canvas.into_pixels();
         let (buffer, shm_canvas) = self
             .pool
@@ -1777,6 +1796,7 @@ impl App {
 
 #[derive(Clone, Copy)]
 struct Palette {
+    tokens: Theme,
     background: TextColor,
     toolbar: TextColor,
     status: TextColor,
@@ -1811,6 +1831,7 @@ impl Palette {
         let [cr, cg, cb, _] = theme.card();
         let accent = colour(theme.accent);
         Self {
+            tokens: theme,
             background: colour(theme.surface),
             // The toolbar and the gutter are the design's `--titlebar` and
             // `--surface-2`, so the editor's chrome matches a window's.
@@ -2270,6 +2291,7 @@ impl PointerHandler for App {
             if &event.surface != self.window.wl_surface() {
                 continue;
             }
+            self.feedback.pointer(&event.kind, event.position);
             let (x, y) = event.position;
             // Motion without a button is what drives `.ed-item:hover`; the
             // press filter below must not swallow it.

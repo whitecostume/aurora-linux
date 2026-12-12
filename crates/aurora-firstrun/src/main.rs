@@ -348,6 +348,7 @@ fn run_wizard() -> Result<()> {
     let seat_state = SeatState::new(&globals, &qh);
 
     let mut app = App {
+        feedback: aurora_ui::Feedback::default(),
         registry_state: RegistryState::new(&globals),
         compositor_state: compositor,
         output_state,
@@ -372,7 +373,10 @@ fn run_wizard() -> Result<()> {
     };
 
     while !app.exit {
-        event_loop.dispatch(Duration::from_millis(100), &mut app)?;
+        event_loop.dispatch(app.feedback.timeout(Duration::from_millis(100)), &mut app)?;
+        if !app.exit && app.feedback.animating() {
+            draw(&mut app)?;
+        }
     }
     if app.finished {
         println!("firstrun finished");
@@ -401,30 +405,10 @@ fn return_action(step: Step) -> Action {
     }
 }
 
-#[derive(Clone, Copy)]
-struct Region {
-    x: f64,
-    y: f64,
-    width: f64,
-    height: f64,
-}
-
-impl Region {
-    fn new(x: i32, y: i32, width: i32, height: i32) -> Self {
-        Self {
-            x: x as f64,
-            y: y as f64,
-            width: width as f64,
-            height: height as f64,
-        }
-    }
-
-    fn contains(&self, x: f64, y: f64) -> bool {
-        x >= self.x && y >= self.y && x < self.x + self.width && y < self.y + self.height
-    }
-}
+use aurora_ui::Region;
 
 struct App {
+    feedback: aurora_ui::Feedback,
     registry_state: RegistryState,
     /// Kept alive for the surface.
     #[allow(dead_code)]
@@ -1045,6 +1029,17 @@ fn draw(app: &mut App) -> Result<()> {
         },
     ));
 
+    let theme = aurora_common::theme::Theme::from(&Settings {
+        dark: app.plan.dark,
+        reduce_motion: app.plan.reduce_motion,
+        accent: app.plan.accent,
+        ..Settings::default()
+    });
+    app.feedback.paint(
+        &mut canvas,
+        &theme,
+        app.regions.iter().rev().map(|(r, _)| r.rounded(8.)),
+    );
     let pixels = canvas.into_pixels();
     let stride = width * 4;
     let (buffer, shm_canvas) = app
@@ -1098,6 +1093,7 @@ impl PointerHandler for App {
             if &event.surface != self.window.wl_surface() {
                 continue;
             }
+            self.feedback.pointer(&event.kind, event.position);
             if let PointerEventKind::Axis { vertical, .. } = &event.kind
                 && self.step == Step::Language
                 && event.position.1 >= 124.0

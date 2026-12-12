@@ -194,6 +194,60 @@ impl Spring {
     }
 }
 
+/// Reversible Studio FADE_FAST transition for colours and opacity.
+/// Reversals start at the current sample, including on a slow frame.
+#[derive(Clone, Copy, Debug)]
+pub struct HoverFade {
+    from: f32,
+    target: f32,
+    elapsed: f32,
+}
+
+impl Default for HoverFade {
+    fn default() -> Self {
+        Self {
+            from: 0.0,
+            target: 0.0,
+            elapsed: Self::DURATION,
+        }
+    }
+}
+
+impl HoverFade {
+    pub const DURATION: f32 = 0.120;
+
+    pub fn retarget(&mut self, hovered: bool) {
+        let target = f32::from(hovered);
+        if target != self.target {
+            self.from = self.value();
+            self.target = target;
+            self.elapsed = 0.0;
+        }
+    }
+
+    pub fn step(&mut self, dt: f32, reduce_motion: bool) {
+        self.elapsed = if reduce_motion {
+            Self::DURATION
+        } else {
+            (self.elapsed + dt.max(0.0)).min(Self::DURATION)
+        };
+    }
+
+    pub fn is_settled(self) -> bool {
+        self.elapsed >= Self::DURATION
+    }
+
+    pub fn value(self) -> f32 {
+        if self.is_settled() {
+            self.target
+        } else {
+            self.from
+                + (self.target - self.from)
+                    * CubicBezier::EASE_OUT.ease(self.elapsed / Self::DURATION)
+        }
+    }
+}
+
 /// A cubic Bezier easing curve, using the same parameterisation as CSS.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CubicBezier {

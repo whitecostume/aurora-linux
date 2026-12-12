@@ -205,6 +205,7 @@ impl PointerHandler for App {
                 continue;
             }
             let (x, y) = event.position;
+            self.feedback.pointer(&event.kind, event.position);
             let hit = self.hit(x, y);
             match event.kind {
                 PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {

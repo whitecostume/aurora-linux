@@ -310,6 +310,7 @@ fn main() -> Result<()> {
     let seat_state = SeatState::new(&globals, &qh);
 
     let mut app = App {
+        feedback: aurora_ui::Feedback::default(),
         registry_state: RegistryState::new(&globals),
         compositor_state: compositor,
         output_state,
@@ -343,7 +344,10 @@ fn main() -> Result<()> {
     };
 
     while !app.exit {
-        event_loop.dispatch(Duration::from_millis(100), &mut app)?;
+        event_loop.dispatch(app.feedback.timeout(Duration::from_millis(100)), &mut app)?;
+        if !app.exit && app.feedback.animating() {
+            app.draw(&qh)?;
+        }
     }
     if permission_card {
         std::process::exit(app.network_result);
@@ -356,6 +360,7 @@ fn main() -> Result<()> {
 }
 
 struct App {
+    feedback: aurora_ui::Feedback,
     registry_state: RegistryState,
     #[allow(dead_code)]
     compositor_state: CompositorState,
@@ -509,6 +514,11 @@ impl App {
         );
 
         let control_y = INSET + HEADING_H + GAP;
+        let mut controls = Vec::new();
+        if self.current_dir.parent().is_some() {
+            controls
+                .push(aurora_ui::Region::new(INSET, control_y, CONTROL_H, CONTROL_H).rounded(6.));
+        }
         let path_x = INSET + CONTROL_H + BUTTON_GAP;
         self.button(
             &mut canvas,
@@ -586,6 +596,7 @@ impl App {
 
         for index in self.offset..(self.offset + self.visible_rows()).min(self.entries.len()) {
             let y = LIST_TOP + HEADER_H + (index - self.offset) as i32 * ROW_HEIGHT;
+            controls.push(aurora_ui::Region::new(INSET, y, area, ROW_HEIGHT).rounded(6.));
             let entry = &self.entries[index];
             let selected = index == self.selected;
             if selected {
@@ -680,6 +691,13 @@ impl App {
             self.can_submit(),
         );
 
+        controls.push(aurora_ui::Region::new(cancel_x, action_y, cancel_w, CONTROL_H).rounded(6.));
+        if self.can_submit() {
+            controls.push(
+                aurora_ui::Region::new(primary_x, action_y, primary_w, CONTROL_H).rounded(6.),
+            );
+        }
+        self.feedback.paint(&mut canvas, &theme, controls);
         self.commit_canvas(canvas, width, height)
     }
 
@@ -992,7 +1010,35 @@ impl App {
         self.present_consent(canvas, width, height)
     }
 
-    fn present_consent(&mut self, canvas: Canvas, width: i32, height: i32) -> Result<()> {
+    fn present_consent(&mut self, mut canvas: Canvas, width: i32, height: i32) -> Result<()> {
+        let options = self
+            .confirm
+            .as_ref()
+            .and_then(|(mode, _)| mode.permission_actions());
+        let count = options.map_or(2, |actions| actions.len());
+        self.feedback.paint(
+            &mut canvas,
+            &self.network_theme,
+            (0..count).map(|i| {
+                if options.is_some() {
+                    aurora_ui::Region::new(
+                        permission_button_x(i, count),
+                        NETWORK_BUTTON_Y,
+                        NETWORK_BUTTON_W,
+                        NETWORK_BUTTON_H,
+                    )
+                    .rounded(8.)
+                } else {
+                    aurora_ui::Region::new(
+                        confirm_button_x(i),
+                        confirm_button_y(height),
+                        CONFIRM_BUTTON_W,
+                        CONFIRM_BUTTON_H,
+                    )
+                    .rounded(10.)
+                }
+            }),
+        );
         let pixels = canvas.into_pixels();
         let stride = width * 4;
         let (buffer, shm_canvas) = self
@@ -1232,6 +1278,7 @@ impl PointerHandler for App {
             if &event.surface != self.window.wl_surface() {
                 continue;
             }
+            self.feedback.pointer(&event.kind, event.position);
             if let Some(installer) = self.font_installer.as_mut() {
                 if let PointerEventKind::Press { button: 0x110, .. } = event.kind {
                     self.exit = installer.click(event.position.0 as i32, event.position.1 as i32);

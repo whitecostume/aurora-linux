@@ -250,6 +250,8 @@ fn show_dialog(
         }
     };
     let mut dialog = Dialog {
+        theme: aurora_common::theme::Theme::from(&aurora_common::settings::Settings::load()),
+        feedback: aurora_ui::Feedback::default(),
         registry_state: RegistryState::new(&globals),
         compositor_state: compositor,
         output_state,
@@ -282,7 +284,11 @@ fn show_dialog(
 
     WaylandSource::new(connection.clone(), event_queue).insert(event_loop.handle())?;
     while !dialog.exit {
-        event_loop.dispatch(Duration::from_millis(100), &mut dialog)?;
+        event_loop.dispatch(
+            dialog.feedback.timeout(Duration::from_millis(100)),
+            &mut dialog,
+        )?;
+        dialog.dirty |= dialog.feedback.animating();
         dialog.poll();
         if dialog.dirty && dialog.configured {
             dialog.draw(&qh)?;
@@ -315,30 +321,11 @@ enum Action {
     Authenticate,
 }
 
-#[derive(Clone, Copy)]
-struct Region {
-    x: f64,
-    y: f64,
-    width: f64,
-    height: f64,
-}
-
-impl Region {
-    fn new(x: i32, y: i32, width: i32, height: i32) -> Self {
-        Self {
-            x: x as f64,
-            y: y as f64,
-            width: width as f64,
-            height: height as f64,
-        }
-    }
-
-    fn contains(&self, x: f64, y: f64) -> bool {
-        x >= self.x && y >= self.y && x < self.x + self.width && y < self.y + self.height
-    }
-}
+use aurora_ui::Region;
 
 struct Dialog {
+    theme: aurora_common::theme::Theme,
+    feedback: aurora_ui::Feedback,
     registry_state: RegistryState,
     #[allow(dead_code)]
     compositor_state: CompositorState,
@@ -640,6 +627,11 @@ impl Dialog {
         }
 
         let stride = width * 4;
+        self.feedback.paint(
+            &mut canvas,
+            &self.theme,
+            self.regions.iter().map(|(r, _)| r.rounded(8.)),
+        );
         let pixels = canvas.into_pixels();
         let (buffer, shm_canvas) = self
             .pool
@@ -786,6 +778,7 @@ impl PointerHandler for Dialog {
             if &event.surface != self.window.wl_surface() {
                 continue;
             }
+            self.feedback.pointer(&event.kind, event.position);
             let PointerEventKind::Press { button: 0x110, .. } = event.kind else {
                 continue;
             };

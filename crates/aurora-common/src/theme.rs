@@ -94,6 +94,7 @@ pub fn contrast_ratio(a: [u8; 3], b: [u8; 3]) -> f32 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Theme {
     pub dark: bool,
+    pub reduce_motion: bool,
     pub high_contrast: bool,
     /// The desktop backdrop under everything else.
     pub ink: [u8; 4],
@@ -153,6 +154,7 @@ impl Theme {
         let mut theme = if settings.dark {
             Self {
                 dark: true,
+                reduce_motion: settings.reduce_motion,
                 high_contrast: settings.high_contrast,
                 ink: [0x04, 0x07, 0x0A, 0xFF],
                 surface: [0x0C, 0x12, 0x16, 0xFF],
@@ -177,6 +179,7 @@ impl Theme {
         } else {
             Self {
                 dark: false,
+                reduce_motion: settings.reduce_motion,
                 high_contrast: settings.high_contrast,
                 ink: [0xF4, 0xF8, 0xF6, 0xFF],
                 surface: [0xFF, 0xFF, 0xFF, 0xFF],

@@ -83,6 +83,7 @@ fn main() -> Result<()> {
     window.commit();
     let pool = SlotPool::new((CLIENT_WIDTH * CLIENT_HEIGHT * 4) as usize, &shm)?;
     let mut app = App {
+        feedback: aurora_ui::Feedback::default(),
         registry: RegistryState::new(&globals),
         outputs,
         seats: SeatState::new(&globals, &qh),
@@ -125,7 +126,8 @@ fn main() -> Result<()> {
     };
     let mut refresh = Instant::now();
     while !app.exit {
-        events.dispatch(Duration::from_millis(150), &mut app)?;
+        events.dispatch(app.feedback.timeout(Duration::from_millis(150)), &mut app)?;
+        app.dirty |= app.feedback.animating();
         if app.exit {
             break;
         }
@@ -155,6 +157,7 @@ fn main() -> Result<()> {
 }
 
 struct App {
+    feedback: aurora_ui::Feedback,
     registry: RegistryState,
     outputs: OutputState,
     seats: SeatState,
@@ -209,7 +212,7 @@ impl App {
 
     fn draw(&mut self) -> Result<()> {
         let modal = self.form.is_some();
-        let frame = view::draw(
+        let mut frame = view::draw(
             &mut self.text,
             Scene {
                 width: self.width,
@@ -245,6 +248,22 @@ impl App {
             self.width * 4,
             wl_shm::Format::Xrgb8888,
         )?;
+        let controls = self.hits.iter().rev().filter_map(|hit| {
+            if matches!(hit.control, Control::Field(_)) {
+                return None;
+            }
+            let rect = aurora_ui::Region::from(hit.rect);
+            Some(
+                hit.clip
+                    .map_or(rect, |clip| rect.clipped(clip.into()))
+                    .custom(),
+            )
+        });
+        self.feedback.paint(
+            &mut frame.canvas,
+            &aurora_common::theme::Theme::from(&self.settings),
+            controls,
+        );
         let pixels = frame.canvas.into_pixels();
         for (dst, src) in output
             .as_chunks_mut::<4>()

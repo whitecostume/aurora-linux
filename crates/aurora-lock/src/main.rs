@@ -152,13 +152,14 @@ fn main() -> Result<ExitCode> {
         let unlocking = lock
             .unlocking_at
             .is_some_and(|at| at.elapsed() < Duration::from_millis(u64::from(unlock_duration)));
-        let timeout = if shaking || unlocking {
-            16
-        } else if lock.password.is_empty() {
-            250
-        } else {
-            50
-        };
+        let timeout =
+            if shaking || unlocking || lock.surfaces.iter().any(|s| s.feedback.animating()) {
+                16
+            } else if lock.password.is_empty() {
+                250
+            } else {
+                50
+            };
         // Losing the connection (compositor shutdown, protocol error) is a
         // failed lock, not a crash: fall through to the failure exit status so
         // the boot-time launcher refuses to start the desktop.
@@ -168,7 +169,10 @@ fn main() -> Result<ExitCode> {
             lock.exit = true;
             break;
         }
-        if caret_before != lock.password_caret() {
+        if !lock.unlocked
+            && (caret_before != lock.password_caret()
+                || lock.surfaces.iter().any(|s| s.feedback.animating()))
+        {
             lock.redraw_all()?;
         }
         if lock.power.poll() {
@@ -306,6 +310,7 @@ fn authenticate(password: &str) -> Result<(), String> {
 }
 
 struct LockSurfaceState {
+    feedback: aurora_ui::Feedback,
     surface: SessionLockSurface,
     pool: SlotPool,
     size: (u32, u32),
@@ -1202,6 +1207,7 @@ fn draw_surface(
     // radius, `padding:0 10px`, a 32 px gradient `.album` and the same `.mctrl`
     // strip as the quick-settings card. MPRIS supplies the track; with no
     // player the design's empty copy stays and the controls are disabled.
+    let mut feedback = vec![submit.rounded(submit.height as f32 / 2.)];
     if let Some(card) = layout.media {
         dump_rect("lock.media", card);
         canvas.fill_rounded_rect(
@@ -1300,6 +1306,9 @@ fn draw_surface(
         let playing = media.is_some_and(|snapshot| snapshot.status == PlaybackStatus::Playing);
         for (action, glyph, button) in actions {
             let allowed = media.is_some_and(|snapshot| snapshot.allows(action));
+            if allowed {
+                feedback.push(button.rounded(button.height as f32 / 2.));
+            }
             let center_x = button.x + button.width * 0.5;
             let center_y = button.y + button.height * 0.5;
             if action == MediaControl::PlayPause {
@@ -1408,6 +1417,13 @@ fn draw_surface(
         None
     };
     power.draw(&mut canvas, text, theme, icons, width, scale, power_focus);
+    if power.confirming() {
+        feedback.clear();
+        feedback.extend(power::confirmation(width, scale).1.map(|r| r.rounded(8.)));
+    } else {
+        feedback.extend(power::buttons(width, scale).map(|r| r.rounded(r.height as f32 / 2.)));
+    }
+    surface.feedback.paint(&mut canvas, &theme, feedback);
     let pixels = canvas.into_pixels();
     let stride = width * 4;
     let (buffer, shm_canvas) = surface
@@ -1454,6 +1470,7 @@ impl SessionLockHandler for Lock {
                 }
             };
             self.surfaces.push(LockSurfaceState {
+                feedback: aurora_ui::Feedback::default(),
                 surface: lock_surface,
                 pool,
                 size: (0, 0),
@@ -1766,6 +1783,13 @@ impl PointerHandler for Lock {
             return;
         }
         for event in events {
+            if let Some(output) = self
+                .surfaces
+                .iter_mut()
+                .find(|s| s.surface.wl_surface() == &event.surface)
+            {
+                output.feedback.pointer(&event.kind, event.position);
+            }
             if let PointerEventKind::Press { button: 0x110, .. } = event.kind {
                 // Layout uses the size of the output receiving the press.
                 let size = self

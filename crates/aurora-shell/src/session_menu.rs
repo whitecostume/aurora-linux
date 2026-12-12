@@ -261,6 +261,7 @@ fn color([r, g, b, a]: [u8; 4]) -> TextColor {
 }
 
 pub(super) struct SessionMenu {
+    pub(super) feedback: aurora_ui::Feedback,
     pub(super) surface: LayerSurface,
     pool: SlotPool,
     size: (u32, u32),
@@ -358,6 +359,7 @@ impl Shell {
         let pool = SlotPool::new(1, &self.shm)?;
         surface.commit();
         self.session_menu = Some(SessionMenu {
+            feedback: aurora_ui::Feedback::default(),
             surface,
             pool,
             size: (0, 0),
@@ -407,6 +409,11 @@ impl Shell {
         if let Some(mut stack) = menu.crashed_app.take() {
             self.paint_app_crash(&mut canvas, &mut menu, &theme, &mut stack);
             menu.crashed_app = Some(stack);
+            menu.feedback.paint(
+                &mut canvas,
+                &theme,
+                menu.regions.iter().map(|(r, _)| r.custom()),
+            );
             match Self::submit_pixels(&menu.surface, &mut menu.pool, width, height, canvas, 1.0) {
                 Ok(()) => self.session_menu = Some(menu),
                 Err(err) => eprintln!("app crash dialog draw failed: {err:?}"),
@@ -461,6 +468,11 @@ impl Shell {
         } else {
             self.paint_session_menu(&mut canvas, &mut menu, rect, &theme, &copy);
         }
+        menu.feedback.paint(
+            &mut canvas,
+            &theme,
+            menu.regions.iter().map(|(r, _)| r.custom()),
+        );
         if let Err(err) = Self::submit_pixels(
             &menu.surface,
             &mut menu.pool,

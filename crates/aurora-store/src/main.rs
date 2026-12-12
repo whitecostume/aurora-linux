@@ -141,6 +141,7 @@ fn main() -> Result<()> {
         search.set_text(query);
     }
     let mut app = App {
+        feedback: aurora_ui::Feedback::default(),
         registry_state: RegistryState::new(&globals),
         compositor_state: compositor,
         output_state,
@@ -239,7 +240,10 @@ fn main() -> Result<()> {
         } else {
             Duration::from_millis(100)
         };
-        event_loop.dispatch(timeout, &mut app)?;
+        event_loop.dispatch(app.feedback.timeout(timeout), &mut app)?;
+        if !app.exit && app.feedback.animating() {
+            app.draw(&qh)?;
+        }
 
         // The catalogue worker reports once. Apply the headless hooks on the
         // first frame that has a catalogue, exactly as the old synchronous
@@ -570,6 +574,7 @@ struct FlathubSearch {
 }
 
 struct App {
+    feedback: aurora_ui::Feedback,
     registry_state: RegistryState,
     #[allow(dead_code)]
     compositor_state: CompositorState,
@@ -1769,6 +1774,7 @@ impl PointerHandler for App {
         let mut redraw = false;
         for event in events {
             if event.surface == *self.window.wl_surface() {
+                self.feedback.pointer(&event.kind, event.position);
                 redraw |= self.redraw_store_pointer(event);
             }
         }

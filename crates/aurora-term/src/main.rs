@@ -425,6 +425,7 @@ fn main() -> Result<()> {
     let seat_state = SeatState::new(&globals, &qh);
 
     let mut app = App {
+        feedback: aurora_ui::Feedback::default(),
         registry_state: RegistryState::new(&globals),
         compositor_state: compositor,
         output_state,
@@ -473,7 +474,8 @@ fn main() -> Result<()> {
         if Settings::mtime() != app.settings_mtime {
             app.reload_settings();
         }
-        event_loop.dispatch(Duration::from_millis(16), &mut app)?;
+        event_loop.dispatch(app.feedback.timeout(Duration::from_millis(16)), &mut app)?;
+        app.dirty |= app.feedback.animating();
         app.pump_pty();
         app.poll_drop();
         if let Some(text) = app.clipboard.take_paste() {
@@ -497,6 +499,7 @@ fn main() -> Result<()> {
 }
 
 struct App {
+    feedback: aurora_ui::Feedback,
     registry_state: RegistryState,
     #[allow(dead_code)]
     compositor_state: CompositorState,
@@ -1111,6 +1114,20 @@ impl App {
         }
 
         self.draw_menu(&mut canvas);
+        let (menu_width, row_height, inset) = self.menu_metrics();
+        let controls = self.menu.into_iter().flat_map(|(x, y, _)| {
+            (0..2).map(move |row| {
+                aurora_ui::Region::new(
+                    x + inset,
+                    y + inset + row * row_height,
+                    menu_width - 2 * inset,
+                    row_height,
+                )
+                .custom()
+            })
+        });
+        self.feedback
+            .paint(&mut canvas, &self.theme.tokens, controls);
         let pixels = canvas.into_pixels();
         let stride = width * 4;
         let (buffer, shm_canvas) = self
@@ -1549,6 +1566,7 @@ impl PointerHandler for App {
             if &event.surface != self.window.wl_surface() {
                 continue;
             }
+            self.feedback.pointer(&event.kind, event.position);
             let (x, y) = event.position;
             let (menu_width, menu_row, menu_inset) = self.menu_metrics();
             if let Some((menu_x, menu_y, _)) = self.menu {

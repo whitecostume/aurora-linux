@@ -75,7 +75,7 @@ use aurora_common::{
     settings::{DisplaySetting, Settings},
     theme::{METRICS, Theme},
 };
-use aurora_motion::{Spring, SpringConfig};
+use aurora_motion::{HoverFade, Spring, SpringConfig};
 use aurora_text::{TextBitmap, TextRenderer, TextStyle};
 use clap::{Parser, ValueEnum};
 use drm_fourcc::DrmFourcc;
@@ -1769,6 +1769,7 @@ struct Window {
     /// Control under the pointer. Hover is a per-window property so the
     /// cached window texture and the direct path draw the same state.
     hovered_control: Option<titlebar::Control>,
+    control_fades: [HoverFade; 4],
     /// A restored size configure was already sent; a client that ignores it
     /// must not be asked again on every commit.
     restore_sent: bool,
@@ -1796,14 +1797,12 @@ impl Window {
             // `prototype.html` reserves the 32 px workspace ribbon.
             work_top: METRICS.work_top,
             opacity: Spring::new(SpringConfig::SNAPPY, 0.0),
-            slide: Spring::new(SpringConfig::SNAPPY, 18.0),
+            slide: Spring::new(SpringConfig::SNAPPY, 12.0),
             pos_x: Spring::new(SpringConfig::SNAPPY, 80.0),
             pos_y: Spring::new(SpringConfig::SNAPPY, 80.0),
-            // The design's geometry contract uses GENTLE for large-surface
-            // moves (fullscreen, maximise, snap); a window edge crossing the
-            // screen is the largest move there is.
-            size_w: Spring::new(SpringConfig::GENTLE, 800.0),
-            size_h: Spring::new(SpringConfig::GENTLE, 520.0),
+            // set_geometry selects the same preset for every axis.
+            size_w: Spring::new(SpringConfig::SNAPPY, 800.0),
+            size_h: Spring::new(SpringConfig::SNAPPY, 520.0),
             chrome: Spring::new(SpringConfig::GENTLE, 1.0),
             render_offset: Point::from((0, 0)),
             render_visible: true,
@@ -1817,6 +1816,7 @@ impl Window {
             icon_texture: None,
             icon_key: None,
             hovered_control: None,
+            control_fades: [HoverFade::default(); 4],
             restore_sent: false,
         }
     }
@@ -1924,6 +1924,22 @@ impl Window {
             self.size_h.snap_to(content_size.h as f32);
             self.chrome.snap_to(chrome);
         } else {
+            // Studio §8.2 requires the four edges and titlebar to travel
+            // together, including a reversal before fullscreen has settled.
+            let config = if self.fullscreen || self.chrome.target() != chrome {
+                SpringConfig::GENTLE
+            } else {
+                SpringConfig::SNAPPY
+            };
+            for spring in [
+                &mut self.pos_x,
+                &mut self.pos_y,
+                &mut self.size_w,
+                &mut self.size_h,
+                &mut self.chrome,
+            ] {
+                spring.set_config(config);
+            }
             self.pos_x.set_target(position.x as f32);
             self.pos_y.set_target(position.y as f32);
             self.size_w.set_target(content_size.w as f32);
@@ -5478,6 +5494,9 @@ impl App {
             };
             if window.hovered_control != value {
                 window.hovered_control = value;
+                for control in titlebar::Control::ALL {
+                    window.control_fades[control.index()].retarget(value == Some(control));
+                }
                 changed = true;
             }
         }
@@ -9728,7 +9747,8 @@ impl App {
                     .is_some_and(|transition| !transition.progress.is_settled())
             })
             || self.windows.iter().any(|window| {
-                !window.opacity.is_settled()
+                window.control_fades.iter().any(|fade| !fade.is_settled())
+                    || !window.opacity.is_settled()
                     || !window.slide.is_settled()
                     || !window.pos_x.is_settled()
                     || !window.pos_y.is_settled()
@@ -9831,6 +9851,9 @@ impl App {
         self.overview_progress.step(dt);
         let mut minimized_changed = false;
         for window in &mut self.windows {
+            for fade in &mut window.control_fades {
+                fade.step(dt, self.settings.reduce_motion);
+            }
             window.opacity.step(dt);
             window.slide.step(dt);
             window.pos_x.step(dt);
@@ -11618,7 +11641,7 @@ fn setup_session_with_outputs(
         dnd_icon_logged: false,
         lock_confirmed_frame: None,
         overview: false,
-        overview_progress: Spring::new(SpringConfig::SNAPPY, 0.0),
+        overview_progress: Spring::new(SpringConfig::GENTLE, 0.0),
         overview_output: 0,
         switcher: None,
         switcher_mru: std::collections::VecDeque::new(),
@@ -14340,7 +14363,7 @@ fn render_x11_window_texture(
             // own size, so the chrome is either fully there or absent.
             if fullscreen { 0.0 } else { 1.0 },
             !fullscreen,
-            None,
+            [0.; 4],
             1.0,
             theme,
             glyphs,
@@ -14727,7 +14750,7 @@ fn draw_window_frame<F: Frame<TextureId = GlesTexture>>(
         window.decorated(),
         window.chrome(),
         true,
-        window.hovered_control,
+        window.control_fades.map(HoverFade::value),
         alpha,
         theme,
         glyphs,
@@ -14818,7 +14841,7 @@ fn draw_frame_rect<F: Frame<TextureId = GlesTexture>>(
     decorated: bool,
     chrome: f32,
     buttons: bool,
-    hovered: Option<titlebar::Control>,
+    hovered: [f32; 4],
     alpha: f32,
     theme: Theme,
     glyphs: Option<&ControlGlyphs>,
@@ -14895,8 +14918,8 @@ fn draw_frame_rect<F: Frame<TextureId = GlesTexture>>(
             position.y + (titlebar::GLYPH_TOP as f32 * chrome).round() as i32 + ink_shift;
         for control in titlebar::Control::ALL {
             let rects = layout.controls[control.index()];
-            let is_hovered = hovered == Some(control);
-            if is_hovered && !control.is_close() && title_content > 1 {
+            let amount = hovered[control.index()];
+            if amount > 0. && !control.is_close() && title_content > 1 {
                 // `.win-controls button:hover{background:var(--card)}` is
                 // composited over the *titlebar* the cell sits on, not over
                 // `--win`; `card()` would be one step too dark (D2).
@@ -14907,37 +14930,39 @@ fn draw_frame_rect<F: Frame<TextureId = GlesTexture>>(
                     )
                     .to_physical_precise_round(scale),
                     damage,
-                    token(theme.titlebar_hover(), draw_alpha * chrome),
+                    token(theme.titlebar_hover(), draw_alpha * chrome * amount),
                 )?;
             }
             let Some(glyphs) = glyphs else {
                 continue;
             };
-            let texture = if is_hovered {
-                if control.is_close() {
-                    &glyphs.close_hot
-                } else {
-                    &glyphs.hot[control.index()]
-                }
+            let hot = if control.is_close() {
+                &glyphs.close_hot
             } else {
-                &glyphs.quiet[control.index()]
+                &glyphs.hot[control.index()]
             };
+            let quiet = &glyphs.quiet[control.index()];
             let glyph_rect = Rectangle::<i32, Logical>::new(
                 Point::from((rects.glyph.x as i32, glyph_top)),
                 Size::from((glyph_size, glyph_size)),
             )
             .to_physical_precise_round(scale);
-            let source = Rectangle::from_size(texture.size()).to_f64();
-            let local_damage = [Rectangle::from_size(glyph_rect.size)];
-            frame.render_texture_from_to(
-                texture,
-                source,
-                glyph_rect,
-                &local_damage,
-                &[],
-                Transform::Normal,
-                draw_alpha * chrome,
-            )?;
+            for (texture, weight) in [(quiet, 1. - amount), (hot, amount)] {
+                if weight <= 0. {
+                    continue;
+                }
+                let source = Rectangle::from_size(texture.size()).to_f64();
+                let local_damage = [Rectangle::from_size(glyph_rect.size)];
+                frame.render_texture_from_to(
+                    texture,
+                    source,
+                    glyph_rect,
+                    &local_damage,
+                    &[],
+                    Transform::Normal,
+                    draw_alpha * chrome * weight,
+                )?;
+            }
         }
     }
 

@@ -161,7 +161,7 @@ impl Column {
         for (mut rect, action) in self.controls {
             rect.x += frame.x;
             rect.y -= scroll.offset;
-            frame.regions.push((Region::from_layout(rect), action));
+            frame.regions.push((Region::from(rect), action));
         }
     }
 }

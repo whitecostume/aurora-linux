@@ -159,7 +159,7 @@ impl ResolutionMenu {
                     paint.accent,
                 );
             }
-            targets.push((Region::from_layout(rect), Action::SetResolution(mode)));
+            targets.push((Region::from(rect), Action::SetResolution(mode)));
         }
         if paint.modes.len() > VISIBLE_OPTIONS {
             let track = height - 2 * inset;
@@ -168,7 +168,7 @@ impl ResolutionMenu {
                 (track - thumb) * self.first as i32 / (paint.modes.len() - VISIBLE_OPTIONS) as i32;
             canvas.fill_rect(x + width - 3, y + inset + offset, 2, thumb, paint.border);
         }
-        targets.push((Region::from_layout(bounds), Action::CloseResolution));
+        targets.push((Region::from(bounds), Action::CloseResolution));
         // The overlay gets the pointer before the rows it covers.
         regions.splice(..0, targets);
     }
