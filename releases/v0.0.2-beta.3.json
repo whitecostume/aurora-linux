@@ -1,0 +1,4 @@
+{
+  "variants": ["generic", "nvidia-580", "nvidia-open"],
+  "notes": "## What's New\n\n- All 15 System Settings pages now adapt to 125% and 150% text sizes, including app permissions, system updates, and device settings. Keyboard focus stays visible when moving through longer pages.\n- Files, Terminal, Editor, and Store now follow text-size changes as you make them. Files and Store rearrange their content in narrow windows, Terminal adjusts the PTY rows and columns to match the visible grid, and Editor scales its code, line numbers, and search bar.\n- Added regression coverage for live text-size changes and keyboard navigation at standard and narrow window sizes.\n\n## Known Limitations\n\n- Installation, updates, and rollback still need verification on the corresponding NVIDIA hardware."
+}
