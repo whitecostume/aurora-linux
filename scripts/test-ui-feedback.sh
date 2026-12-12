@@ -95,16 +95,20 @@ sys.exit(row('release') != row('hover'))
 PY
     then break; fi
 done
-for variant in light mint blue violet amber reduce-motion reduce-transparency; do
-    case "$variant" in
+variants=(light mint blue violet amber reduce-motion reduce-transparency)
+apply_variant() {
+    case "$1" in
         light) settings false 2 false false ;;
         blue) settings true 0 false false ;;
         violet) settings true 1 false false ;;
         amber) settings true 3 false false ;;
         reduce-motion) settings true 2 true false ;;
         reduce-transparency) settings true 2 false true ;;
-        *) settings true 2 false false ;;
+        mint) settings true 2 false false ;;
     esac
+}
+for variant in "${variants[@]}"; do
+    apply_variant "$variant"
     capture "$variant"
     if [[ $variant == reduce-motion ]]; then
         button 272 1
@@ -121,14 +125,17 @@ key 30 1
 key 30 0
 key 125 0
 wait_for_log "$tmp/shell.log" 'quick.tile.wifi'
-capture quick
 # The 402 px drawer is flush right. Hover over the third tile in the first
-# row and move back to the empty desktop so the highlight can fade out.
-move 1364 134
-capture quick-hover
-move 720 800
-capture quick-leave
-python3 - "$out" "$tmp/shell.log" <<'PY'
+# row and move back outside the drawer so the highlight can fade out.
+for variant in "${variants[@]}"; do
+    apply_variant "$variant"
+    capture "quick-$variant"
+    move 1364 134
+    capture "quick-$variant-hover"
+    move 720 800
+    if [[ $variant == mint ]]; then capture quick; fi
+done
+python3 - "$out" "$tmp/shell.log" "${variants[@]}" <<'PY'
 from pathlib import Path
 from PIL import Image, ImageChops
 import re
@@ -154,7 +161,7 @@ assert not diff('reduce-motion', 'reduced-press', row), 'reduced motion moved'
 assert not diff('hover', 'press', (170, 225, 377, 249)), 'adjacent item moved'
 assert diff('idle', 'dock', (23, 144, 65, 167)), 'Dock did not lift'
 assert not diff('idle', 'dock', (23, 90, 65, 125)), 'Dock orb moved'
-for name in ['light','mint','blue','violet','amber','reduce-transparency']:
+for name in sys.argv[3:]:
     crop(name, row)
 log = Path(sys.argv[2]).read_text()
 def rect(name):
@@ -173,8 +180,11 @@ assert x <= 1364 < x + w and y <= 134 < y + h, tiles[2]
 # sample, while the .q-tile's 11 px tint leaves it clear.
 edge = (x + 10, y + 2, x + w - 10, y + 8)
 corner = (x + 2, y + 2, x + 3, y + 3)
-assert diff('quick', 'quick-hover', edge), 'DND tile did not highlight'
-assert not diff('quick', 'quick-hover', corner), 'DND hover extends beyond the tile radius'
-assert not diff('quick', 'quick-leave', edge), 'DND highlight did not fade out'
+for variant in sys.argv[3:]:
+    idle = 'quick-' + variant
+    hover = idle + '-hover'
+    assert diff(idle, hover, edge), f'{variant}: DND tile did not highlight'
+    assert not diff(idle, hover, corner), f'{variant}: DND hover extends beyond the tile radius'
+assert not diff('quick-mint', 'quick', edge), 'DND highlight did not fade out'
 print('UI feedback passed at 1440x900 with a 1120x720 Settings window')
 PY

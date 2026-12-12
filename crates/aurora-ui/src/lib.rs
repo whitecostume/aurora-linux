@@ -275,7 +275,8 @@ impl Feedback {
         }
         for t in &mut self.active {
             let over = hover == Some(t.control);
-            let down = f32::from(!self.reduced && over && self.pressed == hover);
+            let animate = over && !self.reduced;
+            let down = f32::from(animate && self.pressed == hover);
             if down != t.down.target() {
                 self.dirty = true;
                 t.down.set_target(down);
@@ -284,7 +285,7 @@ impl Feedback {
                 t.fade.retarget(over);
             }
             t.lift
-                .set_target(f32::from(!self.reduced && over && t.control.hover == Hover::Dock));
+                .set_target(f32::from(animate && t.control.hover == Hover::Dock));
         }
         if self.dirty && self.last.is_none() {
             self.last = Some(Instant::now());
@@ -391,14 +392,14 @@ impl Feedback {
     }
 
     fn advance(&mut self, dt: f32, reduced: bool) {
-        if self.reduced && !reduced {
+        let resume = self.reduced && !reduced;
+        self.reduced = reduced;
+        if resume {
             // The pointer can stay over a held control while the preference
             // changes. Restore its spring targets without another input event.
-            self.reduced = false;
             self.retarget();
         }
         self.dirty = false;
-        self.reduced = reduced;
         for t in &mut self.active {
             t.fade.step(dt, reduced);
             if reduced {

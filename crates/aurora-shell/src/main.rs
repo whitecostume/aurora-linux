@@ -1907,6 +1907,9 @@ struct Veil {
     configured: bool,
 }
 
+// prototype.html .q-tile uses the same outline for the card and its feedback.
+const QUICK_TILE_RADIUS: f32 = 11.0;
+
 /// A click in the smart centre or on its veil.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum DrawerAction {
@@ -11338,9 +11341,14 @@ impl Shell {
             .filter_map(|(r, action)| match action {
                 DrawerAction::Slider(_) | DrawerAction::AiFocus => None,
                 DrawerAction::Notice(_) => Some(r.custom()),
-                // prototype.html .q-tile and .mctrl button.
-                DrawerAction::Switch(_) | DrawerAction::Dark | DrawerAction::Miracast => {
-                    Some(r.rounded(11.))
+                // Notifications use Dnd for a switch instead of a tile.
+                DrawerAction::Switch(_)
+                | DrawerAction::Dnd
+                | DrawerAction::Dark
+                | DrawerAction::Miracast
+                    if quick =>
+                {
+                    Some(r.rounded(QUICK_TILE_RADIUS))
                 }
                 _ => Some(r.rounded(6.)),
             });
@@ -11386,7 +11394,7 @@ impl Shell {
             DrawerAction::Switch(_)
             | DrawerAction::Dnd
             | DrawerAction::Dark
-            | DrawerAction::Miracast => 11.0,
+            | DrawerAction::Miracast => QUICK_TILE_RADIUS,
             DrawerAction::Slider(_) => 2.0,
             DrawerAction::QuickConnection(_) => 7.0,
             DrawerAction::Media(_) => 5.0,
@@ -12720,7 +12728,7 @@ impl Shell {
                 tile.y as f32,
                 tile.width as f32,
                 tile.height as f32,
-                11.0,
+                QUICK_TILE_RADIUS,
                 tint(background),
             );
             if active {
@@ -12729,7 +12737,7 @@ impl Shell {
                     tile.y as f32,
                     tile.width as f32,
                     tile.height as f32,
-                    11.0,
+                    QUICK_TILE_RADIUS,
                     TextColor::rgba(
                         accessory_accent.r(),
                         accessory_accent.g(),
