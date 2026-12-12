@@ -6680,6 +6680,7 @@ impl App {
         }
 
         if !x11_click
+            && layer_under_pointer.is_none()
             && button == BTN_LEFT
             && state == ButtonState::Pressed
             && let Some((index, hit)) = self.hit_test(location)

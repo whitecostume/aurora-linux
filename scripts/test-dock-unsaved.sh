@@ -70,17 +70,16 @@ key() { call NotifyKeyboardKeycode "$session" '{}' "$1" "$2" >/dev/null; }
 press() { key "$1" 1; key "$1" 0; }
 
 open_close_menu() {
-    # The first Dock cell opens the list at x=71. Right-click the first
-    # 28 px row and confirm the focused submenu action with Enter.
+    # The first Dock cell opens the list at x=71. Right-click its first row.
     move 45 164
     sleep .12
     click 120 164 273
     sleep .12
-    press 28
 }
 
 press 30 # A inserts "a" at the start of the file.
 open_close_menu
+press 28
 wait_for_log "$tmp/comp.log" 'Close { id: 1 }'
 sleep .25
 kill -0 "$editor"
@@ -98,6 +97,10 @@ for _ in {1..50}; do
 done
 [[ $(cat "$notes") == aoriginal ]]
 open_close_menu
+# The menu overlaps the Editor title bar at this point. The click must
+# reach the menu instead of starting a title bar drag.
+click 270 166 272
 timeout 6 tail --pid="$editor" -f /dev/null
 wait "$editor"
-echo 'Editor kept unsaved work after Dock close and saved it after reactivation.'
+[[ $(grep -c 'Close { id: 1 }' "$tmp/comp.log") == 2 ]]
+echo 'Editor rejected Dock close with unsaved work, then saved and closed via the mouse.'

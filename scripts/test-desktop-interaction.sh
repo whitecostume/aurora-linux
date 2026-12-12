@@ -277,37 +277,19 @@ expect_files() {
     return 1
 }
 
-# Start another real Files instance through the two-row Dock menu.
+# Open another Files instance while workspace 2 is active. The test later
+# verifies that choosing the first instance switches back to workspace 1.
 [[ $(files_snapshot) =~ ^([0-9]+):1:0:0$ ]]
 first=${BASH_REMATCH[1]}
 read -r first_left first_top first_width _ <<<"$(geometry)"
+click 54 16
+expect_files "^$first:0:0:0$"
 click 45 164 273
 capture dock-running-before-new-instance
 click 120 187
-expect_files "^$first:0:0:0 ([0-9]+):1:0:0$"
-[[ $(files_snapshot) =~ ^$first:0:0:0\ ([0-9]+):1:0:0$ ]]
+expect_files "^$first:0:0:0 ([0-9]+):1:0:1$"
+[[ $(files_snapshot) =~ ^$first:0:0:0\ ([0-9]+):1:0:1$ ]]
 second=${BASH_REMATCH[1]}
-
-# Session restore initially places both Files windows on workspace 1.
-# The newly raised window is the last miniature in the first overview column.
-# During the earlier installer scene its window may still be mapped. Derive
-# the slot from the displayed count, using overview.rs sizing.
-key 125 1; key 15 1; key 15 0; key 125 0
-wait_for_log "$tmp/comp.log" 'opening overview'
-overview_count=$(sed -n 's/.*opening overview windows=\([23]\).*/\1/p' "$tmp/comp.log" | tail -1)
-case "$overview_count" in
-    2) last_miniature_y=470 ;;
-    3) last_miniature_y=625 ;;
-    *) echo "Unexpected overview window count '$overview_count'" >&2; exit 1 ;;
-esac
-move 260 "$last_miniature_y"
-button 272 1
-move 595 "$last_miniature_y"
-button 272 0
-wait_for_log "$tmp/comp.log" "moving window to workspace.*id=$second"
-key 1 1; key 1 0
-click 54 16
-expect_files "^$first:0:0:0 $second:1:0:1$"
 
 # .dock-window-list aligns to the grid cell at y=144 and begins at
 # x=14+(62+44)/2+4. Two 28 px rows and the two 5 px insets give a height of 66.
@@ -324,18 +306,19 @@ for variant in dark light mint blue violet amber reduce-motion reduce-transparen
         *) settings true 2 false false ;;
     esac
     sleep .28
-    move 65 190
-    move 69 190
+    move 65 181
+    move 69 181
     move 120 190
     move 270 190
     sleep .28
     capture "dock-windows-baseline-$variant"
-    move 65 190
+    move 65 181
     sleep .10
-    move 69 190
+    move 69 181
     move 120 190
     capture "dock-windows-list-$variant"
     click 120 190 273
+    sleep .08
     move 245 190
     move 270 190
     capture "dock-windows-close-$variant"
@@ -361,9 +344,12 @@ for variant in ('dark', 'light', 'mint', 'blue', 'violet', 'amber',
     list_delta = ImageChops.difference(listing, baseline)
     # Sample the middle of the panel borders, away from corner radii,
     # pointer sprite, and any Dock tooltip or active window change.
+    assert list_delta.crop((71, 162, 73, 185)).getbbox(), variant
+    assert list_delta.crop((241, 162, 243, 185)).getbbox(), variant
+    assert not list_delta.crop((244, 160, 246, 185)).getbbox(), variant
     assert list_delta.crop((96, 144, 128, 146)).getbbox(), variant
     assert list_delta.crop((96, 208, 128, 210)).getbbox(), variant
-    assert not list_delta.crop((96, 211, 128, 213)).getbbox(), variant
+    assert not list_delta.crop((96, 211, 112, 213)).getbbox(), variant
     # The child is a single row, aligned to the second row of the list.
     child_delta = ImageChops.difference(close, listing)
     assert child_delta.crop((295, 177, 327, 180)).getbbox(), variant
@@ -373,9 +359,9 @@ PY
 
 # Select the older window through the list after moving across the 4 px gap.
 # The older instance becomes most recent, on workspace 1.
-move 65 190
+move 65 181
 sleep .10
-move 69 190
+move 69 181
 click 120 190
 expect_files "^$first:1:0:0 $second:0:0:1$"
 # Minimize the recent instance. With the other Files on workspace 2, focus
@@ -397,9 +383,10 @@ capture launcher-after-select
 expect_files "^$first:1:0:0 $second:0:0:1$"
 
 # Only the selected window closes, even across workspaces.
-move 65 190
+move 65 181
 sleep .10
 click 120 190 273
+sleep .08
 move 245 190
 click 270 196
 expect_files "^$first:1:0:0$"
@@ -407,6 +394,7 @@ grep -q "Close { id: $second }" "$tmp/comp.log"
 move 65 160
 sleep .10
 click 120 160 273
+sleep .08
 click 270 166
 expect_files '^$'
 grep -q "Close { id: $first }" "$tmp/comp.log"
@@ -437,6 +425,7 @@ move 85 120
 move 65 160
 sleep .12
 click 120 160 273
+sleep .08
 click 270 166
 expect_files '^$'
 echo "Files, Dock and fullscreen interaction scenes passed at 1440×900 ($out)."

@@ -448,6 +448,10 @@ appimage-ui:
 desktop-interaction:
     dbus-run-session -- bash ./scripts/test-desktop-interaction.sh
 
+# Closing an Editor window through the Dock must preserve unsaved work.
+dock-unsaved:
+    dbus-run-session -- bash ./scripts/test-dock-unsaved.sh
+
 # Native text editor (N8): window, gutter, save round trip, text/plain default.
 editor:
     ./scripts/test-editor.sh
