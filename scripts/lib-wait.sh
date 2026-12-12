@@ -11,6 +11,18 @@
 # under test. `test-perf.sh` grew a wait for this reason; this is the same
 # logic in one place so the rest can use it.
 
+# Cargo may replace a running executable when a concurrent build unifies
+# different features. Pin all trusted siblings for the lifetime of a scene.
+stage_scene_binaries() {
+    local directory="$1" program
+    shift
+    mkdir "$directory"
+    for program in "$@"; do
+        ln "$CARGO_TARGET_DIR/debug/$program" "$directory/$program" 2>/dev/null ||
+            cp --reflink=auto "$CARGO_TARGET_DIR/debug/$program" "$directory/$program"
+    done
+}
+
 # Wait until $1 is a Unix socket, up to $2 tenths of a second (default 100 =
 # 10 s). Returns 0 on success, 1 on timeout.
 wait_for_socket() {

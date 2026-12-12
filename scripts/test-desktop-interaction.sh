@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
-bin="$CARGO_TARGET_DIR/debug"
+source scripts/lib-wait.sh
 cargo build --quiet -p aurora-comp -p aurora-shell -p aurora-files -p aurora-portal -p aurora-open -p aurora-app-installer
 tmp=$(mktemp -d /tmp/aurora-desktop-interaction.XXXXXX)
 out="$PWD/out/desktop-interaction"
@@ -21,6 +21,8 @@ cleanup() {
     rm -rf "$tmp"
 }
 trap cleanup EXIT
+bin="$tmp/bin"
+stage_scene_binaries "$bin" aurora-comp aurora-shell aurora-files aurora-portal aurora-open aurora-app-installer
 cp resources/applications/aurora-files.desktop "$XDG_DATA_DIRS/applications/"
 python3 scripts/make-test-appimage.py "$tmp/list/A.AppImage"
 touch "$tmp/list/B.aurora-unknown" "$tmp/list/C.aurora-unknown"

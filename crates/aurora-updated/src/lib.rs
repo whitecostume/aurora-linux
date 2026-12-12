@@ -1020,10 +1020,11 @@ impl Inner {
             // otherwise block bootc, even if it is still producing progress.
             let stderr_thread = threads.spawn(move || {
                 BufReader::new(stderr)
-                    .lines()
+                    .split(b'\n')
                     .map_while(Result::ok)
-                    .filter(|line| !line.trim().is_empty())
+                    .filter(|line| !line.trim_ascii().is_empty())
                     .last()
+                    .map(|line| String::from_utf8_lossy(&line).into_owned())
             });
             let stdout_result = BufReader::new(stdout).split(b'\n').try_for_each(|line| {
                 let line = line?;
@@ -2227,7 +2228,11 @@ case "$1 ${2:-} ${3:-}" in
         ;;
     'image cmd pull')
         case "$(cat "$dir/mode")" in
-            pull-fails) echo 'registry unavailable' >&2; exit 1;;
+            pull-fails)
+                # Invalid bytes in an earlier diagnostic must not close stderr.
+                printf '\377\nregistry unavailable\n' >&2
+                exit 1
+                ;;
             block)
                 sleep 10 &
                 touch "$dir/blocked"

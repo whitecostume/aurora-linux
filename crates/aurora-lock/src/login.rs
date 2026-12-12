@@ -32,6 +32,7 @@ pub enum Outcome {
 pub enum Action {
     Switch,
     Back,
+    Resume(u32),
     Login(u32, String, Zeroizing<String>),
 }
 
@@ -60,6 +61,12 @@ fn target(sessions: &[Session], action: &Action) -> Result<Option<u32>> {
             .max_by_key(|s| s.vt)
             .map(|s| Some(s.vt))
             .context("no locked session"),
+        Action::Resume(uid) => sessions
+            .iter()
+            .filter(desktop)
+            .find(|s| s.uid == *uid)
+            .map(|s| Some(s.vt))
+            .context("locked session disappeared"),
         Action::Login(uid, ..) => {
             if let Some(s) = sessions.iter().find(|s| s.uid == *uid) {
                 ensure!(desktop(&s), "account already has a session");
@@ -104,11 +111,15 @@ fn sessions(bus: &Connection) -> Result<Vec<Session>> {
     Ok(result)
 }
 
-pub fn has_locked_session() -> bool {
+pub fn locked_users() -> Vec<u32> {
     Connection::system()
         .ok()
         .and_then(|bus| sessions(&bus).ok())
-        .is_some_and(|list| target(&list, &Action::Back).is_ok())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|s| s.class == "user" && s.service == "greetd" && s.locked)
+        .map(|s| s.uid)
+        .collect()
 }
 
 pub fn clear_hint() -> Result<()> {
@@ -237,6 +248,9 @@ mod tests {
         assert_eq!(target(&list, &login(1000)).unwrap(), Some(1));
         assert_eq!(target(&list, &login(1002)).unwrap(), None);
         list[0].locked = false;
+        assert!(target(&list, &Action::Resume(1000)).is_err());
+        assert!(target(&list, &Action::Resume(1002)).is_err());
+        assert_eq!(target(&list, &Action::Resume(1001)).unwrap(), Some(2));
         assert!(target(&list, &login(1000)).is_err());
         list.extend([desktop(1002, 3), desktop(1003, 4)]);
         assert!(target(&list, &login(1004)).is_err());

@@ -12,6 +12,7 @@ pub struct Chooser {
     pub greeter: bool,
     pub switch: bool,
     pub back: bool,
+    locked: Vec<u32>,
     pub accounts: Vec<LocalLoginAccount>,
     pub selected: usize,
     page: usize,
@@ -30,14 +31,24 @@ impl Chooser {
             && settings.lock.users
             && accounts.len() > 1
             && env::var("AURORA_MULTI_USER").as_deref() == Ok("1");
-        let back = greeter && login::has_locked_session();
+        let locked = if greeter {
+            login::locked_users()
+        } else {
+            Vec::new()
+        };
+        let back = !locked.is_empty();
+        let selected = accounts
+            .iter()
+            .position(|account| !locked.contains(&account.uid))
+            .unwrap_or(0);
         let chooser = Self {
             greeter,
             switch,
             back,
+            locked,
             accounts,
-            selected: 0,
-            page: 0,
+            selected,
+            page: selected / PAGE,
             status: "",
             pending: None,
             started: false,
@@ -87,6 +98,10 @@ impl Chooser {
         if self.greeter {
             self.accounts.get(self.selected)
         } else if self.switch {
+            #[cfg(debug_assertions)]
+            if self.fixture {
+                return self.accounts.first();
+            }
             self.accounts.iter().find(|a| a.username == username())
         } else {
             None
@@ -355,6 +370,16 @@ impl Lock {
                 return Ok(());
             }
             Ok(Ok(login::Outcome::Switched)) => {
+                // A parked chooser is reused by logind. Do not leave an
+                // obsolete account selection behind for the next visitor.
+                if self.chooser.greeter {
+                    let accounts = &self.chooser.accounts;
+                    self.chooser.selected = accounts
+                        .iter()
+                        .position(|a| !self.chooser.locked.contains(&a.uid))
+                        .unwrap_or(0);
+                    self.chooser.page = self.chooser.selected / PAGE;
+                }
                 self.focus(if self.chooser.switch {
                     Focus::Handoff
                 } else {
@@ -385,6 +410,13 @@ impl Lock {
                 self.error.clear();
                 self.shake_at = None;
                 self.chooser.selected = i;
+                // Return to the owner's lock without collecting that
+                // account's password here. Re-check logind at handoff.
+                let uid = self.chooser.accounts[i].uid;
+                if self.chooser.locked.contains(&uid) {
+                    self.handoff(Action::Resume(uid));
+                    return;
+                }
                 if aurora_text::LayoutDump::from_env().enabled() {
                     eprintln!("greeter selected {i}");
                 }

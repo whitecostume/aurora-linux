@@ -5,7 +5,6 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/lib-wait.sh
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
-bin="$CARGO_TARGET_DIR/debug"
 cargo build --quiet -p aurora-comp -p aurora-shell -p aurora-portal -p aurora-test-client
 tmp=$(mktemp -d /tmp/aurora-multi-interaction.XXXXXX)
 out="$PWD/out/multi-output"
@@ -23,6 +22,8 @@ cleanup() {
     rm -rf "$tmp"
 }
 trap cleanup EXIT
+bin="$tmp/bin"
+stage_scene_binaries "$bin" aurora-comp aurora-shell aurora-portal aurora-test-client
 settings() {
     printf '{"dark":%s,"accent":%s,"reduce_motion":%s,"reduce_transparency":%s,"dock_pins":%s}\n' \
         "$1" "$2" "$3" "$4" "${5:-null}" \
@@ -124,6 +125,7 @@ click 1480 234
 wait_for_log "$tmp/shell.log" "launcher open"
 capture secondary-launcher
 escape
+wait_for_log "$tmp/shell.log" "launcher closed"
 
 click "$((x+w-125))" "$((y+17))"
 wait_for_log "$tmp/shell.log" "fullscreen output=1 active=true app=org.aurora.SceneMoved"

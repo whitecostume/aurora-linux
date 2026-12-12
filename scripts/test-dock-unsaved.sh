@@ -14,13 +14,8 @@ cleanup() {
     rm -rf "$tmp"
 }
 trap cleanup EXIT
-# Keep the trusted portal executable stable if another test rebuilds it
-# while this scene is verifying its pointer and keyboard events.
 bin="$tmp/bin"
-mkdir "$bin"
-for program in aurora-comp aurora-shell aurora-editor aurora-portal; do
-    cp --reflink=auto "$CARGO_TARGET_DIR/debug/$program" "$bin/$program"
-done
+stage_scene_binaries "$bin" aurora-comp aurora-shell aurora-editor aurora-portal
 export XDG_RUNTIME_DIR="$tmp/run" XDG_CONFIG_HOME="$tmp/config" XDG_DATA_HOME="$tmp/data"
 export XDG_DATA_DIRS="$tmp/share" XDG_STATE_HOME="$tmp/state"
 export WAYLAND_DISPLAY=aurora-dock-unsaved AURORA_SESSION_FILE="$tmp/session.json"

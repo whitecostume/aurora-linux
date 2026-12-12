@@ -9,7 +9,6 @@ for command in Xwayland xeyes python3 gdbus jq convert identify; do
     command -v "$command" >/dev/null || { echo "X11 workspace test requires $command" >&2; exit 1; }
 done
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
-bin="$CARGO_TARGET_DIR/debug"
 cargo build --quiet -p aurora-comp -p aurora-portal -p aurora-shell
 
 tmp=$(mktemp -d /tmp/aurora-x11-workspaces.XXXXXX)
@@ -30,6 +29,8 @@ cleanup() {
     rm -rf "$tmp"
 }
 trap cleanup EXIT
+bin="$tmp/bin"
+stage_scene_binaries "$bin" aurora-comp aurora-shell aurora-portal
 cat >"$XDG_DATA_DIRS/applications/xeyes.desktop" <<'EOF'
 [Desktop Entry]
 Type=Application
@@ -169,9 +170,9 @@ capture dual-hidden 2880x1028
 for variant in light mint blue violet amber motion transparency; do
     case "$variant" in
         light) settings false 2 true false ;;
-        mint) settings true 0 true false ;;
-        blue) settings true 1 true false ;;
-        violet) settings true 2 true false ;;
+        mint) settings true 2 true false ;;
+        blue) settings true 0 true false ;;
+        violet) settings true 1 true false ;;
         amber) settings true 3 true false ;;
         motion) settings true 2 false false ;;
         transparency) settings true 2 true true ;;
