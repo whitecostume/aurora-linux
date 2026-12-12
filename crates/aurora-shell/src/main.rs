@@ -48,7 +48,7 @@ use std::{
     env, fs,
     io::{Read, Write},
     os::unix::net::UnixStream,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::Command,
     time::{Duration, Instant},
 };
@@ -5994,7 +5994,11 @@ impl Shell {
                 .and_then(|exe| exe.parent().map(|directory| directory.join(program)))
                 .filter(|path| path.is_file())
                 .unwrap_or_else(|| PathBuf::from("/usr/bin").join(program));
-            let mut command = Command::new(program);
+            let mut command = if developer {
+                Command::new(program)
+            } else {
+                session_app_command(&program)
+            };
             let child = if developer {
                 Self::spawn_logged_app(&mut command, &app.name)
             } else {
@@ -8724,8 +8728,8 @@ impl Shell {
     /// Spawn a first-party program, preferring the one beside the shell so a
     /// test build runs the test build.
     fn spawn_session_app(app_id: &str, program: &str, configure: impl Fn(&mut Command)) {
-        let spawn = |path: &std::path::Path| {
-            let mut command = Command::new(path);
+        let spawn = |path: &Path| {
+            let mut command = session_app_command(path);
             configure(&mut command);
             command.spawn()
         };
@@ -8733,9 +8737,15 @@ impl Shell {
             .ok()
             .and_then(|exe| exe.parent().map(|dir| dir.join(program)))
             .filter(|path| path.is_file());
+        let fallback = if program == "aurora-term" && Path::new("/usr/bin/aurora-term").is_file() {
+            Path::new("/usr/bin/aurora-term")
+        } else {
+            Path::new(program)
+        };
         match local
+            .filter(|path| path != fallback)
             .and_then(|path| spawn(&path).ok())
-            .map_or_else(|| spawn(std::path::Path::new(program)), Ok)
+            .map_or_else(|| spawn(fallback), Ok)
         {
             Ok(child) => Self::watch_desktop_child(app_id, child),
             Err(err) => eprintln!("could not launch {program}: {err}"),
@@ -14945,6 +14955,56 @@ impl Shell {
             .wl_surface()
             .set_input_region(Some(region.wl_region()));
         chip.surface.commit();
+    }
+}
+
+fn session_app_command(path: &Path) -> Command {
+    if path != Path::new("/usr/bin/aurora-term") {
+        return Command::new(path);
+    }
+
+    // The desktop shell runs with NoNewPrivileges. Starting the packaged
+    // Terminal as a user-manager service gives its interactive PTY the same
+    // privilege rules as a login shell, including password-gated sudo.
+    let mut command = Command::new("/usr/bin/systemd-run");
+    command.args([
+        "--user",
+        "--quiet",
+        "--wait",
+        "--collect",
+        "--property=PartOf=aurora-session.target",
+        "--property=NoNewPrivileges=no",
+    ]);
+    if let Some(display) = env::var_os("WAYLAND_DISPLAY") {
+        command.arg("--setenv").arg({
+            let mut assignment = std::ffi::OsString::from("WAYLAND_DISPLAY=");
+            assignment.push(display);
+            assignment
+        });
+    }
+    command.arg("--").arg(path);
+    command
+}
+
+#[cfg(test)]
+#[test]
+fn only_the_packaged_terminal_launches_through_the_user_manager() {
+    let terminal = session_app_command(Path::new("/usr/bin/aurora-term"));
+    assert_eq!(terminal.get_program(), "/usr/bin/systemd-run");
+    let args: Vec<_> = terminal
+        .get_args()
+        .map(|arg| arg.to_str().unwrap())
+        .collect();
+    assert!(args.contains(&"--user"));
+    assert!(!args.contains(&"--scope"));
+    assert!(args.contains(&"--property=NoNewPrivileges=no"));
+    assert!(args.contains(&"--property=PartOf=aurora-session.target"));
+    assert!(args.ends_with(&["--", "/usr/bin/aurora-term"]));
+
+    for app in ["/usr/bin/aurora-files", "/tmp/development/aurora-term"] {
+        let command = session_app_command(Path::new(app));
+        assert_eq!(command.get_program(), app);
+        assert_eq!(command.get_args().len(), 0);
     }
 }
 
