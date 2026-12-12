@@ -26,6 +26,7 @@ cleanup() {
 }
 trap cleanup EXIT
 settings() {
+    appearance="dark=$1 accent=$2 reduce_motion=$3 reduce_transparency=$4"
     printf '{"dock_pins":["org.aurora.Files"],"language":"zh-CN","text_size":100,"dark":%s,"accent":%s,"reduce_motion":%s,"reduce_transparency":%s}\n' \
         "$@" > "$tmp/new-settings"
     mv "$tmp/new-settings" "$XDG_CONFIG_HOME/aurora/settings.json"
@@ -125,15 +126,29 @@ key 30 1
 key 30 0
 key 125 0
 wait_for_log "$tmp/shell.log" 'quick.tile.wifi'
+# Match the last settled frame. An earlier idle frame for the same theme
+# must not satisfy the wait when the pointer leaves the tile.
+capture_quick() {
+    local expected="quick feedback $appearance dnd_hover=$2"
+    for _ in {1..60}; do
+        if [[ $(grep '^quick feedback ' "$tmp/shell.log" | tail -1) == "$expected" ]]; then
+            capture "$1"
+            return
+        fi
+        sleep .1
+    done
+    echo "Timed out waiting for $expected" >&2
+    return 1
+}
 # The 402 px drawer is flush right. Hover over the third tile in the first
 # row and move back outside the drawer so the highlight can fade out.
 for variant in "${variants[@]}"; do
     apply_variant "$variant"
-    capture "quick-$variant"
+    capture_quick "quick-$variant" false
     move 1364 134
-    capture "quick-$variant-hover"
+    capture_quick "quick-$variant-hover" true
     move 720 800
-    if [[ $variant == mint ]]; then capture quick; fi
+    if [[ $variant == mint ]]; then capture_quick quick false; fi
 done
 python3 - "$out" "$tmp/shell.log" "${variants[@]}" <<'PY'
 from pathlib import Path

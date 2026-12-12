@@ -11357,6 +11357,26 @@ impl Shell {
             &aurora_common::theme::Theme::from(&self.settings),
             controls,
         );
+        // A theme reload can lag behind the compositor's pointer position.
+        // Report the settled drawer frame for the headless scene.
+        if quick
+            && aurora_text::LayoutDump::from_env().enabled()
+            && appear == 1.0
+            && !drawer.feedback.animating()
+            && let Some((tile, _)) = body_content
+                .controls
+                .iter()
+                .find(|(_, action)| *action == DrawerAction::Dnd)
+        {
+            eprintln!(
+                "quick feedback dark={} accent={} reduce_motion={} reduce_transparency={} dnd_hover={}",
+                self.settings.dark,
+                self.settings.accent,
+                self.settings.reduce_motion,
+                self.settings.reduce_transparency,
+                drawer.feedback.opacity(tile.clipped(body_content.viewport)) > 0.,
+            );
+        }
         if self.dnd_switch.animating() {
             drawer.feedback.request_frame();
         }
