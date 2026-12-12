@@ -275,7 +275,7 @@ impl Feedback {
         }
         for t in &mut self.active {
             let over = hover == Some(t.control);
-            let down = f32::from(over && self.pressed == hover);
+            let down = f32::from(!self.reduced && over && self.pressed == hover);
             if down != t.down.target() {
                 self.dirty = true;
                 t.down.set_target(down);
@@ -284,7 +284,7 @@ impl Feedback {
                 t.fade.retarget(over);
             }
             t.lift
-                .set_target(f32::from(over && t.control.hover == Hover::Dock));
+                .set_target(f32::from(!self.reduced && over && t.control.hover == Hover::Dock));
         }
         if self.dirty && self.last.is_none() {
             self.last = Some(Instant::now());
@@ -391,6 +391,12 @@ impl Feedback {
     }
 
     fn advance(&mut self, dt: f32, reduced: bool) {
+        if self.reduced && !reduced {
+            // The pointer can stay over a held control while the preference
+            // changes. Restore its spring targets without another input event.
+            self.reduced = false;
+            self.retarget();
+        }
         self.dirty = false;
         self.reduced = reduced;
         for t in &mut self.active {
@@ -566,6 +572,30 @@ mod tests {
         assert_eq!(ui.opacity(region), 1.);
         assert_eq!(ui.active[0].down.position(), 0.);
         assert!(!ui.animating());
+    }
+
+    #[test]
+    fn sampled_reduced_motion_paint_stays_idle_under_a_held_pointer() {
+        let region = Region::new(0, 0, 44, 44);
+        let control = region.dock_icon();
+        let mut ui = Feedback::default();
+        let mut canvas = Canvas::new_transparent(60, 60);
+        let theme = Theme::from(&Settings {
+            reduce_motion: true,
+            ..Settings::default()
+        });
+        ui.paint(&mut canvas, &theme, [control]);
+        ui.pointer(&button(true), (4., 7.));
+
+        ui.sample(true);
+        ui.paint(&mut canvas, &theme, [control]);
+        assert_eq!(ui.opacity(region), 1.);
+        assert_eq!(ui.lift(region), 0.);
+        assert!(!ui.animating());
+
+        ui.advance(0.04, false);
+        assert!(ui.lift(region) > 0.);
+        assert!(ui.active[0].down.position() > 0.);
     }
 
     #[test]

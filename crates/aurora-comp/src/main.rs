@@ -15753,7 +15753,7 @@ mod work_area_tests {
     }
 
     #[test]
-    fn minimizing_tracks_the_output_local_icon_and_reverses_without_a_jump() {
+    fn minimizing_tracks_the_output_local_icon() {
         let frame = output(1580, 250, 800, 500);
         let icon = Point::from((1485, 317));
         assert_eq!(dock_frame(frame, Some(icon), 0.), frame);
@@ -15762,15 +15762,53 @@ mod work_area_tests {
             output(1405, 267, 160, 100)
         );
         assert_eq!(dock_frame(frame, None, 1.), output(1460, 450, 160, 100));
-        let mut p = Spring::new(SpringConfig::SNAPPY, 0.);
-        p.set_target(1.);
-        let mid = dock_frame(frame, Some(icon), p.step(0.06));
+    }
+
+    #[test]
+    fn reversing_dock_motion_keeps_the_original_icon_until_it_settles() {
+        let frame = output(1580, 250, 800, 500);
+        let icon = Point::from((1485, 317));
+        let moved_icon = Point::from((1485, 361));
+        let mut motion = DockMotion::default();
+        motion.retarget(true, Some(icon), false);
+        motion.step(1. / 60., false);
+        motion.step(0.06, false);
+        let mid = motion.frame(frame);
         assert!(mid.loc.x < 1580 && mid.size.w < 800 && mid.size.w > 160);
-        let velocity = p.velocity();
-        p.set_target(0.);
-        assert_eq!(velocity, p.velocity());
-        assert_eq!(dock_frame(frame, Some(icon), p.position()), mid);
-        assert_eq!(dock_frame(frame, Some(icon), p.step(1.)), frame);
+        let velocity = motion.progress.velocity();
+        let alpha = motion.alpha();
+
+        motion.retarget(false, Some(moved_icon), false);
+        assert_eq!(motion.center, Some(icon));
+        assert_eq!(motion.progress.velocity(), velocity);
+        assert_eq!(motion.frame(frame), mid);
+        assert_eq!(motion.alpha(), alpha);
+        motion.step(1. / 60., false);
+        motion.step(1., false);
+        assert_eq!(motion.frame(frame), frame);
+
+        motion.retarget(true, Some(moved_icon), false);
+        assert_eq!(motion.center, Some(moved_icon));
+    }
+
+    #[test]
+    fn enabling_reduced_motion_settles_an_in_flight_dock_transition() {
+        let frame = output(1580, 250, 800, 500);
+        let icon = Point::from((1485, 317));
+        let mut motion = DockMotion::default();
+        motion.retarget(true, Some(icon), false);
+        motion.step(1. / 60., false);
+        assert!((0.0..1.0).contains(&motion.alpha()));
+
+        motion.step(0., true);
+        assert!(motion.progress.is_settled());
+        assert_eq!(motion.alpha(), 0.);
+        assert_eq!(motion.frame(frame), output(1405, 267, 160, 100));
+
+        motion.retarget(false, Some(icon), true);
+        assert!(motion.progress.is_settled());
+        assert_eq!(motion.alpha(), 1.);
+        assert_eq!(motion.frame(frame), frame);
     }
 
     #[test]

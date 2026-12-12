@@ -122,6 +122,12 @@ key 30 0
 key 125 0
 wait_for_log "$tmp/shell.log" 'quick.tile.wifi'
 capture quick
+# The 402 px drawer is flush right. Hover over the third tile in the first
+# row and move back to the empty desktop so the highlight can fade out.
+move 1364 134
+capture quick-hover
+move 720 800
+capture quick-leave
 python3 - "$out" "$tmp/shell.log" <<'PY'
 from pathlib import Path
 from PIL import Image, ImageChops
@@ -159,5 +165,16 @@ assert [t[0] for t in tiles] == [17, 142, 267] * 2, tiles
 assert [t[1] for t in tiles] == [rect('viewport')[1]+72*(n//3) for n in range(6)], tiles
 assert all(t[2:] == (119, 66) for t in tiles), tiles
 assert rect('footer') == (17, 856, 369, 30)
+
+x, y, w, h = tiles[2]
+x += 1440 - 402
+assert x <= 1364 < x + w and y <= 134 < y + h, tiles[2]
+# Keep the pointer outside the samples. A 6 px tint reaches the corner
+# sample, while the .q-tile's 11 px tint leaves it clear.
+edge = (x + 10, y + 2, x + w - 10, y + 8)
+corner = (x + 2, y + 2, x + 3, y + 3)
+assert diff('quick', 'quick-hover', edge), 'DND tile did not highlight'
+assert not diff('quick', 'quick-hover', corner), 'DND hover extends beyond the tile radius'
+assert not diff('quick', 'quick-leave', edge), 'DND highlight did not fade out'
 print('UI feedback passed at 1440x900 with a 1120x720 Settings window')
 PY
