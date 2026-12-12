@@ -35,7 +35,7 @@ case "${1:-} ${2:-}" in
         printf '{"status":{"booted":{"image":{"version":"aurora-41.20261201"}},"staged":null}}\n'
         ;;
     "upgrade --check")
-        echo "Update available: aurora-41.20261215"
+        echo "Update available for: docker://ghcr.io/whitecostume/aurora:beta"
         exit 0
         ;;
     *) exit 0 ;;
@@ -43,8 +43,21 @@ esac
 FAKE
 chmod +x "$TMP/bootc"
 
+cat >"$TMP/flatpak" <<'FAKE'
+#!/bin/sh
+if [ "$1" = --system ]; then
+    printf 'app/org.example.App/x86_64/stable\n'
+else
+    printf 'error: user remote unavailable\n' >&2
+    exit 1
+fi
+FAKE
+chmod +x "$TMP/flatpak"
+
 export AURORA_UPDATE_BUS=session
 export AURORA_BOOTC="$TMP/bootc"
+export AURORA_FLATPAK="$TMP/flatpak"
+export AURORA_UPDATE_USER="$(id -un)"
 export AURORA_UPDATE_STATE="$TMP/state/status.json"
 export AURORA_SKIP_SIGNATURE=1
 export AURORA_UPDATE_ALLOW_DEV=1
@@ -82,6 +95,10 @@ done
 # A check makes the tab show "Update available", the more interesting state.
 dbus-send --session --print-reply --dest=org.aurora.Update1 \
     /org/aurora/Update1 org.aurora.Update1.Check >/dev/null 2>&1
+status=$(dbus-send --session --print-reply=literal --dest=org.aurora.Update1 \
+    /org/aurora/Update1 org.aurora.Update1.GetStatus)
+grep -q '"flatpak_updates":1' <<<"$status"
+grep -q '"flatpak_check_failed":true' <<<"$status"
 SCENE
 
 export TMP CARGO_TARGET_DIR HOME_DIR COMP_LOG
@@ -134,7 +151,7 @@ grep -q 'settings-updates .* available=true' "$TMP/settings.log" || {
     cat "$TMP/settings.log" >&2
     exit 1
 }
-grep -q 'page=Updates width=1118 height=684 nav=224 scale=1.25 .*body_stops=3' "$TMP/settings.log" || {
+grep -q 'page=Updates width=1118 height=684 nav=224 scale=1.25 .*body_stops=4' "$TMP/settings.log" || {
     echo "Updates tab test failed: reference window or enabled controls differ" >&2
     cat "$TMP/settings.log" >&2
     exit 1

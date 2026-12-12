@@ -303,8 +303,7 @@ fn show_dialog(prompt: Prompt, preview: bool) -> Result<Outcome> {
     let settings = Settings::load();
     i18n::set_language(settings.language);
     let scale = settings.text_size.factor();
-    let width = WIDTH + ((scale - 1.0) * 200.0).round() as u32;
-    let height = HEIGHT + ((scale - 1.0) * 228.0).round() as u32;
+    let (width, height) = dialog_size(scale);
     let connection = Connection::connect_to_env().context("connecting to Wayland")?;
     let (globals, event_queue) = registry_queue_init(&connection)?;
     let qh = event_queue.handle();
@@ -385,6 +384,13 @@ fn show_dialog(prompt: Prompt, preview: bool) -> Result<Outcome> {
         }
     }
     Ok(dialog.outcome)
+}
+
+fn dialog_size(scale: f32) -> (u32, u32) {
+    (
+        WIDTH + ((scale - 1.0) * 200.0).round() as u32,
+        HEIGHT + ((scale - 1.0) * 228.0).round() as u32,
+    )
 }
 
 #[cfg(test)]
@@ -872,10 +878,17 @@ impl WindowHandler for Dialog {
         configure: WindowConfigure,
         _: u32,
     ) {
-        if let (Some(width), Some(height)) = (configure.new_size.0, configure.new_size.1) {
-            self.width = width.get();
-            self.height = height.get();
-        }
+        // Aurora's first floating configure suggests the normal application
+        // size. The dialog keeps its own size until tiled or maximized.
+        (self.width, self.height) =
+            if configure.is_tiled() || configure.is_maximized() || configure.is_fullscreen() {
+                configure.new_size.0.zip(configure.new_size.1).map_or_else(
+                    || dialog_size(self.scale),
+                    |(width, height)| (width.get(), height.get()),
+                )
+            } else {
+                dialog_size(self.scale)
+            };
         self.configured = true;
         self.dirty = true;
         if let Err(err) = self.draw(qh) {

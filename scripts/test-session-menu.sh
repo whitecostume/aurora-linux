@@ -28,7 +28,7 @@ trap cleanup EXIT
 
 fail() {
     echo "Session menu test failed: $1" >&2
-    tail -25 "$TMP/comp.log" "$TMP/shell.log" >&2 || true
+    tail -n 25 "$TMP/comp.log" "$TMP/shell.log" >&2 || true
     exit 1
 }
 
@@ -37,7 +37,9 @@ scene() {
     shift 2
     local socket="wayland-menu-$name"
     local frames=(--screenshot "$OUT/$name.png" --screenshot-frame 155)
-    if [[ "$name" == *-live ]]; then frames=(); fi
+    # Keep the compositor advancing to the synthetic click frames even
+    # when the desktop is idle and captures are requested over IPC.
+    if [[ "$name" == *-live ]]; then frames=(--exit-after-frames 1200); fi
     printf '%s\n' "$settings" >"$XDG_CONFIG_HOME/aurora/settings.json"
     rm -f "$OUT/$name.png"
     NO_COLOR=1 RUST_LOG=aurora_comp=info,smithay=error \
