@@ -364,6 +364,8 @@ sleep .10
 move 69 181
 click 120 190
 expect_files "^$first:1:0:0 $second:0:0:1$"
+# The snapshot reports focus immediately, while the titlebar is still sliding.
+sleep .7
 # Minimize the recent instance. With the other Files on workspace 2, focus
 # cannot fall back to it and replace the window's recent-use position.
 click "$((first_left + first_width - 90))" "$((first_top + 17))"
