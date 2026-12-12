@@ -257,6 +257,12 @@ if [ ! -f "$FIRSTRUN_MARKER" ] && command -v aurora-firstrun >/dev/null 2>&1; th
 fi
 
 wait "$COMPOSITOR_PID" || COMPOSITOR_STATUS=$?
+if [ "${SESSION_STOPPING:-0}" = 1 ]; then
+    # An interrupted wait returns before the child exits. Hold the session
+    # lock until the compositor has released its DRM devices and sockets.
+    trap '' TERM INT HUP
+    wait "$COMPOSITOR_PID" 2>/dev/null || true
+fi
 if [ "$AUTHENTICATED" = 0 ]; then
     rm -f "$UNLOCK_MARKER"
 fi

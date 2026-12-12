@@ -18,9 +18,9 @@ cd "$REPO" || exit 2
 
 script="${1:?usage: wsl-script.sh <script-name>}"
 shift
-pkill -f 'aurora-comp --backend headless' 2>/dev/null || true
-pkill -f aurora-shell 2>/dev/null || true
-pkill -f aurora-updated 2>/dev/null || true
+pkill -f '^([^ ]*/)?aurora-comp --backend headless( |$)' 2>/dev/null || true
+pkill -x aurora-shell 2>/dev/null || true
+pkill -x aurora-updated 2>/dev/null || true
 sleep 1
 eval "$(dbus-launch --sh-syntax)"
 echo "=== $script ==="

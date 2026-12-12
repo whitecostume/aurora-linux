@@ -105,7 +105,15 @@ scene() {
     local lock_pid=$!
     pids+=("$lock_pid")
     wait_for_log "$dir/comp.log" 'session lock confirmed'
-    if [[ "$mode" == inactive ]]; then
+    if [[ "$mode" == refresh ]]; then
+        wait_for_log "$dir/client.log" 'greeter.cancel'
+        # The greeter starts with Bob selected and Alice locked on a
+        # different VT. Retire that desktop and remove Bob while it runs.
+        printf 'root:x:0:0:root:/root:/bin/bash\nalice:x:1000:1000:Alice:/nonexistent:/bin/bash\n' >"$tmp/passwd"
+        touch "$dir/refresh"
+        wait_for_log "$dir/services.log" '^logind alice closing$'
+        wait_for_log "$dir/client.log" "$expected" 120
+    elif [[ "$mode" == inactive ]]; then
         wait_for_log "$dir/client.log" "$expected" 120
     else
         wait_for_log "$dir/services.log" "$expected" 120
@@ -133,10 +141,20 @@ scene() {
         switch-*)
             # Verify that the desktop reports itself locked before logind
             # receives the request to switch to the greeter.
-            [[ "$(grep '^logind ' "$dir/services.log")" == $'logind locked true\nlogind idle false\nlogind idle true\nlogind vt 2' ]]
+            local switch_message='logind activate greeter'
+            [[ "$mode" != switch-new ]] || switch_message='logind vt 2'
+            if [[ "$mode" == switch-fail ]]; then
+                switch_message+=$'\nlogind idle false'
+                wait_for_log "$dir/client.log" '^greeter rejected ' 120
+            fi
+            [[ "$(grep '^logind ' "$dir/services.log")" == $'logind locked true\nlogind idle false\nlogind idle true\n'"$switch_message" ]] || return 1
             ! grep -q '^greetd connected' "$dir/services.log" || return 1
             ;;
-        back|resume|inactive)
+        resume-stale)
+            wait_for_log "$dir/client.log" '^greeter rejected ' 120
+            ! grep -Eq '^logind vt|^greetd connected' "$dir/services.log" || return 1
+            ;;
+        back|resume|inactive|refresh)
             ! grep -q '^greetd connected' "$dir/services.log" || return 1
             ;;
     esac
@@ -146,11 +164,14 @@ scene() {
 scene reject '^greetd cancel_session$' --test-lock-password demo
 scene accept '^greetd start_session$' --test-lock-password demo
 scene inactive 'greeter rejected 0' --test-lock-password demo
-scene back '^logind vt 1$' --test-click-frame 120 --test-click 80,565
+scene back '^logind activate alice$' --test-click-frame 120 --test-click 80,565
 # When resuming, Bob is selected initially because Alice already has a
 # locked session. Move to Alice in the chooser and activate her account.
-scene resume '^logind vt 1$' --test-click-frame 120 --test-click 709,562
-scene switch-existing '^logind vt 2$' --test-click-frame 120 --test-click 720,565
+scene resume '^logind activate alice$' --test-click-frame 120 --test-click 709,562
+scene resume-stale '^logind activate alice$' --test-click-frame 120 --test-click 709,562
+scene switch-existing '^logind activate greeter$' --test-click-frame 120 --test-click 720,565
 scene switch-new '^logind vt 2$' --test-click-frame 120 --test-click 720,565
+scene switch-fail '^logind activate greeter$' --test-click-frame 120 --test-click 720,565
+scene refresh '^greeter inventory accounts=1 selected=0 back=false$'
 
-echo "Login handoff passed: fixed authenticated command, rejection, lock before switch, return and resume."
+echo "Login handoff passed: authentication, switching, recovery, return, resume and account refresh."

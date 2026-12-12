@@ -19,7 +19,8 @@ KeyringMode=shared
 IgnoreSIGPIPE=no
 SendSIGHUP=yes
 TimeoutStopSec=30s
-Restart=on-failure
+# greetd 0.10.3 can exit successfully after the greeter dies before login.
+Restart=always
 RestartSec=1s
 
 [Install]

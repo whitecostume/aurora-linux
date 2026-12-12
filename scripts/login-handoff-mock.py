@@ -6,6 +6,7 @@ import socket
 import struct
 import sys
 import threading
+from pathlib import Path
 
 import dbus
 import dbus.service
@@ -37,6 +38,7 @@ class Session(dbus.service.Object):
             "Active": dbus.Boolean(active),
             "Class": dbus.String(role),
             "Service": dbus.String(service),
+            "State": dbus.String("active" if active else "online"),
             "LockedHint": dbus.Boolean(locked),
             "IdleSinceHintMonotonic": dbus.UInt64(3000 if vt == 1 else 1000),
             "Seat": dbus.Struct(("seat0", dbus.ObjectPath(SEAT_PATH))),
@@ -73,9 +75,21 @@ class Manager(dbus.service.Object):
 
 
 class Seat(dbus.service.Object):
+    def __init__(self, bus_name, path, mode):
+        super().__init__(bus_name, path)
+        self.mode = mode
+
     @dbus.service.method(SEAT, in_signature="u")
     def SwitchTo(self, vt):
         log(f"logind vt {vt}")
+
+    @dbus.service.method(SEAT, in_signature="s")
+    def ActivateSession(self, session_id):
+        log(f"logind activate {session_id}")
+        if self.mode in ("switch-fail", "resume-stale"):
+            raise dbus.exceptions.DBusException(
+                "Test session disappeared", name=LOGIN + ".NoSuchSession"
+            )
 
 
 def read_message(stream):
@@ -129,21 +143,34 @@ def main():
     DBusGMainLoop(set_as_default=True)
     bus_name = dbus.service.BusName(LOGIN, bus=dbus.SystemBus())
     desktop = mode.startswith("switch-")
-    greeter_vt = 2 if desktop or mode in ("back", "resume") else 1
+    has_alice = mode in ("back", "resume", "resume-stale", "refresh")
+    greeter_vt = 2 if desktop or has_alice else 1
     greeter = ("greeter", 998, "greetd", "seat0", GREETER_PATH)
     alice = ("alice", 1000, "alice", "seat0", ALICE_PATH)
     rows = [] if mode == "switch-new" else [greeter]
-    if desktop or mode in ("back", "resume"):
+    if desktop or has_alice:
         rows.append(alice)
+    alice_session = Session(bus_name, ALICE_PATH, vt=1, role="user", locked=not desktop)
     objects = [
         Manager(bus_name, rows),
-        Seat(bus_name, SEAT_PATH),
+        Seat(bus_name, SEAT_PATH, mode),
         Session(bus_name, SELF_PATH, vt=1 if desktop else greeter_vt,
                 role="user" if desktop else "greeter", locked=False,
                 active=mode != "inactive"),
         Session(bus_name, GREETER_PATH, vt=greeter_vt, role="greeter", locked=False),
-        Session(bus_name, ALICE_PATH, vt=1, role="user", locked=not desktop),
+        alice_session,
     ]
+    if mode == "refresh":
+        refresh_path = Path(greetd_socket).with_name("refresh")
+
+        def close_desktop():
+            if not refresh_path.exists():
+                return True
+            alice_session.values["State"] = dbus.String("closing")
+            log("logind alice closing")
+            return False
+
+        GLib.timeout_add(100, close_desktop)
     if mode == "back":
         # The lower-numbered VT was the last one to hand over to the chooser.
         bob_path = OBJECT + "/session/bob"

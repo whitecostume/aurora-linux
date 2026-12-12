@@ -74,25 +74,15 @@ if ! command -v cosign >/dev/null 2>&1; then
 fi
 
 echo "building the workspace components"
-# The install script's manifest is the source of truth: a hardcoded list here
-# went stale when the first-run wizard and the live installer were added. The
-# two shell scripts in the manifest are installed from resources/ instead.
-mapfile -t names < <(./image/install-aurora.sh --list | sed -n 's|^  /usr/bin/||p')
-SCRIPT_BINARIES=(aurora-session aurora-install aurora-flatpak-fonts aurora-flatpak-preinstall)
-is_script_binary() {
-    local name="$1" script
-    for script in "${SCRIPT_BINARIES[@]}"; do
-        [[ "$name" == "$script" ]] && return 0
-    done
-    return 1
-}
+# Only compile Cargo targets. Executable scripts are installed from resources.
+mapfile -t names < <(./image/install-aurora.sh --list-binaries)
+(( ${#names[@]} > 0 )) || { echo "Empty image binary manifest" >&2; exit 1; }
 
 build_args=()
 if [[ "$development" == true ]]; then
     build_args+=(--features aurora-common/development-image)
 fi
 for name in "${names[@]}"; do
-    is_script_binary "$name" && continue
     build_args+=("--bin" "$name")
 done
 cargo build --locked --quiet --release "${build_args[@]}"
@@ -104,7 +94,6 @@ rm -rf "$STAGING"
 mkdir -p "$STAGING"
 staged=0
 for name in "${names[@]}"; do
-    is_script_binary "$name" && continue
     source="$CARGO_TARGET_DIR/release/$name"
     if [[ ! -x "$source" ]]; then
         echo "missing release binary: $source" >&2
@@ -202,6 +191,9 @@ if [[ "${AURORA_SKIP_FLATPAK_REPO:-0}" == "1" ]]; then
 fi
 if [[ -n "${AURORA_DNF_MIRROR:-}" ]]; then
     build_args+=(--build-arg "AURORA_DNF_MIRROR=$AURORA_DNF_MIRROR")
+fi
+if [[ -n "${AURORA_COSIGN_URL:-}" ]]; then
+    build_args+=(--build-arg "AURORA_COSIGN_URL=$AURORA_COSIGN_URL")
 fi
 # Rootless podman on WSL can resolve GitHub differently from the host and
 # hang on the cosign download. `AURORA_BUILD_NETWORK=host` lets the build use

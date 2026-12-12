@@ -8,6 +8,7 @@
 #
 #   install-aurora.sh --from <built-binaries-dir> --destdir <root> [--cosign-key <file>]
 #   install-aurora.sh --list
+#   install-aurora.sh --list-binaries   (Cargo targets only)
 #
 # Every Aurora executable is installed as `/usr/bin/<name>`, resources keep
 # their `resources/` subdirectory under `/usr/share/aurora/`, and the systemd,
@@ -41,6 +42,10 @@ while (( $# > 0 )); do
     --cosign-key)
         COSIGN_KEY="${2:?--cosign-key needs a file}"
         shift 2
+        ;;
+    --list-binaries)
+        LIST_ONLY=2
+        shift
         ;;
     --list)
         LIST_ONLY=1
@@ -144,6 +149,11 @@ RESOURCES=(
     "resources/flatpak/flathub.flatpakrepo:/usr/share/aurora/flathub.flatpakrepo"
     "resources/network-resolv.conf:/usr/share/aurora/network-resolv.conf"
 )
+
+if (( LIST_ONLY == 2 )); then
+    printf '%s\n' "${BINARIES[@]}"
+    exit 0
+fi
 
 if (( LIST_ONLY )); then
     echo "binaries:"

@@ -60,6 +60,7 @@ use smithay::{
         },
         drm::control::{Mode as DrmMode, ModeTypeFlags, connector, crtc},
         input::Libinput,
+        wayland_server::{Resource, backend::ObjectId},
     },
     utils::{DeviceFd, Logical, Physical, Point, Rectangle, Size, Transform},
 };
@@ -73,11 +74,15 @@ use crate::{
 type OutputManager = DrmOutputManager<
     GbmAllocator<DrmDeviceFd>,
     GbmFramebufferExporter<DrmDeviceFd>,
-    (),
+    Option<ObjectId>,
     DrmDeviceFd,
 >;
-type Presenter =
-    DrmOutput<GbmAllocator<DrmDeviceFd>, GbmFramebufferExporter<DrmDeviceFd>, (), DrmDeviceFd>;
+type Presenter = DrmOutput<
+    GbmAllocator<DrmDeviceFd>,
+    GbmFramebufferExporter<DrmDeviceFd>,
+    Option<ObjectId>,
+    DrmDeviceFd,
+>;
 type Element = TextureRenderElement<GlesTexture>;
 
 pub(crate) type DrmHandle = Rc<RefCell<Option<DrmRuntime>>>;
@@ -142,6 +147,11 @@ fn initialize_drm_device(
     let (drm, drm_notifier) = DrmDevice::new(fd.clone(), true)
         .map_err(|err| anyhow::anyhow!("initializing DRM device: {err:?}"))?;
     let selected = probe_outputs(&drm, requested_mode)?;
+    if selected.is_empty() {
+        bail!(
+            "no connected DRM connector with a CRTC (connect a display or use a VM with virtio-gpu)"
+        );
+    }
     let gbm = GbmDevice::new(fd).map_err(|err| anyhow::anyhow!("creating GBM device: {err:?}"))?;
 
     // EGL/GLES on the same device GBM allocates from.
@@ -222,6 +232,7 @@ fn initialize_drm_device(
             target,
             presenter,
             frame_pending: false,
+            lock_frame_presented: false,
             pending_since: None,
             frame_interval: Duration::from_secs_f64(1.0 / f64::from(mode.vrefresh().max(1))),
             last_render_at: None,
@@ -571,11 +582,6 @@ fn probe_outputs(
             mode,
         });
     }
-    if selected.is_empty() {
-        bail!(
-            "no connected DRM connector with a CRTC (connect a display or use a VM with virtio-gpu)"
-        );
-    }
     Ok(selected)
 }
 
@@ -844,6 +850,7 @@ struct SurfaceState {
     target: GlesTexture,
     presenter: Presenter,
     frame_pending: bool,
+    lock_frame_presented: bool,
     pending_since: Option<std::time::Instant>,
     /// Nominal frame interval of the selected mode. Some virtual displays
     /// deliver vblanks faster than the mode refresh; do not render more often
@@ -953,7 +960,17 @@ impl DrmRuntime {
         // sleep until input, a client commit or an animation deadline.
         let dispatched = std::mem::take(&mut app.client_requests_since_frame);
         let demand = app.frame_demand(dispatched);
-        if self.args.frame_skip_enabled() && !demand.wants_frame() {
+        let lock_request = app
+            .pending_lock_confirmation
+            .as_ref()
+            .map(|confirmation| confirmation.ext_session_lock().id());
+        // A slower output might have been busy when the first cleared frame
+        // was drawn. Keep rendering for it even if the desktop is idle.
+        let needs_lock_frame = lock_request.is_some()
+            && due
+                .iter()
+                .any(|&index| !device.surfaces[index].lock_frame_presented);
+        if self.args.frame_skip_enabled() && !demand.wants_frame() && !needs_lock_frame {
             return Ok(false);
         }
 
@@ -1073,7 +1090,7 @@ impl DrmRuntime {
                 }
                 surface
                     .presenter
-                    .queue_frame(())
+                    .queue_frame(lock_request.clone())
                     .map_err(|err| anyhow::anyhow!("DRM queue_frame: {err:?}"))?;
                 surface.frame_pending = true;
                 surface.pending_since = Some(std::time::Instant::now());
@@ -1137,6 +1154,7 @@ impl DrmRuntime {
         surface.physical = physical;
         surface.target = target;
         surface.frame_pending = false;
+        surface.lock_frame_presented = false;
         surface.pending_since = None;
         surface.frame_interval = Duration::from_secs_f64(1.0 / f64::from(mode.vrefresh().max(1)));
         info!(
@@ -1162,7 +1180,10 @@ impl DrmRuntime {
     /// currently being presented. Added and removed names are returned for the
     /// compositor to publish or withdraw through `attach_output` and
     /// `detach_output`.
-    fn scan_connectors(&mut self) -> Result<(Vec<SelectedOutput>, Vec<String>)> {
+    fn scan_connectors(
+        &mut self,
+        outputs: &[OutputState],
+    ) -> Result<(Vec<SelectedOutput>, Vec<String>)> {
         let Some(node) = self.primary else {
             return Ok((Vec::new(), Vec::new()));
         };
@@ -1197,24 +1218,44 @@ impl DrmRuntime {
             .iter()
             .map(|selected| connector_name(&selected.connector))
             .collect::<Vec<_>>();
-        let removed = lit
-            .into_iter()
-            .filter(|name| !present.contains(name))
+        let removed = outputs
+            .iter()
+            .filter(|output| !output.synthetic_mode && !present.contains(&output.name))
+            .map(|output| output.name.clone())
             .collect::<Vec<_>>();
         Ok((added, removed))
     }
 
-    fn submit_vblank(&mut self, node: DrmNode, crtc: crtc::Handle) {
+    fn submit_vblank(&mut self, node: DrmNode, crtc: crtc::Handle, lock_request: Option<ObjectId>) {
         if let Some(device) = self.devices.get_mut(&node)
             && let Some(surface) = device
                 .surfaces
                 .iter_mut()
                 .find(|surface| surface.crtc == crtc)
         {
-            let _ = surface.presenter.frame_submitted();
+            if let Ok(Some(request)) = surface.presenter.frame_submitted()
+                && request.is_some()
+                && request == lock_request
+            {
+                surface.lock_frame_presented = true;
+            }
             surface.frame_pending = false;
             surface.pending_since = None;
         }
+    }
+
+    fn lock_presented(&self) -> bool {
+        !self.paused
+            && self
+                .primary
+                .and_then(|node| self.devices.get(&node))
+                .is_some_and(|device| {
+                    !device.surfaces.is_empty()
+                        && device
+                            .surfaces
+                            .iter()
+                            .all(|surface| surface.lock_frame_presented)
+                })
     }
 
     fn pause(&mut self) {
@@ -1240,6 +1281,7 @@ impl DrmRuntime {
                 surface.presenter.reset_buffers();
                 surface.frame_pending = false;
                 surface.pending_since = None;
+                surface.lock_frame_presented = false;
             }
         }
     }
@@ -1303,6 +1345,9 @@ impl App {
         let Some(runtime) = guard.as_mut() else {
             return Ok(false);
         };
+        if self.pending_lock_confirmation.is_some() && runtime.lock_presented() {
+            self.confirm_lock_if_presented();
+        }
         runtime.render_if_idle(self)
     }
 
@@ -1313,7 +1358,11 @@ impl App {
             let Some(runtime) = guard.as_mut() else {
                 return;
             };
-            runtime.submit_vblank(node, crtc);
+            let lock_request = self
+                .pending_lock_confirmation
+                .as_ref()
+                .map(|confirmation| confirmation.ext_session_lock().id());
+            runtime.submit_vblank(node, crtc, lock_request);
         }
         let _ = self.drm_render_if_idle();
     }
@@ -1334,6 +1383,7 @@ impl App {
                 runtime.activate();
             }
         }
+        self.note_scene_change();
         let _ = self.drm_render_if_idle();
     }
 
@@ -1349,7 +1399,7 @@ impl App {
             let Some(runtime) = guard.as_mut() else {
                 return;
             };
-            match runtime.scan_connectors() {
+            match runtime.scan_connectors(&self.layout.outputs) {
                 Ok(result) => result,
                 Err(err) => {
                     // A transient probe failure during a modeset is normal;
@@ -1369,6 +1419,11 @@ impl App {
             "DRM connector change"
         );
 
+        // Free the CRTCs before bringing up new connectors. The last layout
+        // rectangle can stay as a placeholder until a display is available.
+        for name in &removed {
+            self.drm_remove_presenter(name);
+        }
         let settings = Settings::load();
         for mut selected in added {
             let name = connector_name(&selected.connector);
@@ -1376,11 +1431,29 @@ impl App {
             let mut spec = output_spec(&selected.connector, selected.mode, self.hotplug_scale());
             let next_x = self.layout.desktop_size.w;
             spec.position = Point::from((next_x, 0));
-            match self.attach_output(&spec, false) {
+            let existing = self
+                .layout
+                .outputs
+                .iter()
+                .position(|output| output.name == name);
+            let index = match existing {
+                Some(index) => Ok(index),
+                None => self.attach_output(&spec, false),
+            };
+            match index {
                 Ok(index) => {
                     if let Err(err) = self.drm_add_presenter(index, &selected) {
                         warn!(%err, output = %name, "initializing the new connector failed");
-                        let _ = self.detach_output(&name);
+                        if existing.is_none() {
+                            let _ = self.detach_output(&name);
+                        }
+                    } else if existing.is_some() {
+                        let output = &mut self.layout.outputs[index];
+                        output.set_mode_size(spec.mode_size);
+                        output.refresh_mhz = spec.refresh_mhz;
+                        output.apply();
+                        self.relayout_outputs();
+                        self.reflow_windows();
                     }
                 }
                 Err(err) => warn!(%err, output = %name, "attaching the new output failed"),
@@ -1388,13 +1461,13 @@ impl App {
         }
 
         for name in removed {
-            // Drop the presenter first so no page flip is queued for a
-            // connector that no longer exists.
-            self.drm_remove_presenter(&name);
-            if let Err(err) = self.detach_output(&name) {
+            if self.layout.outputs.len() > 1
+                && let Err(err) = self.detach_output(&name)
+            {
                 warn!(%err, output = %name, "detaching the removed output failed");
             }
         }
+        self.note_scene_change();
         let _ = self.drm_render_if_idle();
     }
 
@@ -1450,6 +1523,7 @@ impl App {
             target,
             presenter,
             frame_pending: false,
+            lock_frame_presented: false,
             pending_since: None,
             frame_interval: Duration::from_secs_f64(1.0 / f64::from(mode.vrefresh().max(1))),
             last_render_at: None,
@@ -1470,6 +1544,31 @@ impl App {
             device.surfaces.retain(|surface| surface.connector != name);
             if device.surfaces.len() != before {
                 info!(connector = name, "DRM connector presenter removed");
+            }
+        }
+    }
+
+    pub(crate) fn drm_reindex_after_detach(&mut self, index: usize) {
+        if let Some(runtime) = self.drm.borrow_mut().as_mut() {
+            for device in runtime.devices.values_mut() {
+                device
+                    .surfaces
+                    .retain(|surface| surface.output_index != index);
+                for surface in &mut device.surfaces {
+                    if surface.output_index > index {
+                        surface.output_index -= 1;
+                    }
+                }
+            }
+        }
+    }
+
+    pub(crate) fn drm_reset_lock_presentation(&mut self) {
+        if let Some(runtime) = self.drm.borrow_mut().as_mut() {
+            for device in runtime.devices.values_mut() {
+                for surface in &mut device.surfaces {
+                    surface.lock_frame_presented = false;
+                }
             }
         }
     }

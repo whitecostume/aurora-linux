@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/lib-wait.sh
 
-for command in Xwayland xeyes python3 gdbus jq convert identify; do
+for command in Xwayland xeyes xwininfo xprop cc python3 gdbus jq convert identify; do
     command -v "$command" >/dev/null || { echo "X11 workspace test requires $command" >&2; exit 1; }
 done
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
@@ -31,6 +31,40 @@ cleanup() {
 trap cleanup EXIT
 bin="$tmp/bin"
 stage_scene_binaries "$bin" aurora-comp aurora-shell aurora-portal
+cat >"$tmp/ewmh.c" <<'EOF'
+#include <stdlib.h>
+#include <string.h>
+#include <X11/Xatom.h>
+#include <X11/Xlib.h>
+
+int main(int argc, char **argv) {
+    if (argc != 4) return 1;
+    Display *display = XOpenDisplay(NULL);
+    if (!display) return 1;
+    Window window = strtoul(argv[1], NULL, 0);
+    if (strcmp(argv[2], "resize") == 0) {
+        XMoveResizeWindow(display, window, 300, 240, 200, 180);
+    } else {
+        XEvent event = {0};
+        event.xclient.type = ClientMessage;
+        event.xclient.display = display;
+        event.xclient.window = window;
+        event.xclient.message_type = XInternAtom(display, "_NET_WM_STATE", False);
+        event.xclient.format = 32;
+        event.xclient.data.l[0] = strtol(argv[2], NULL, 0);
+        event.xclient.data.l[1] = XInternAtom(display, argv[3], False);
+        if (strcmp(argv[3], "_NET_WM_STATE_MAXIMIZED_VERT") == 0) {
+            event.xclient.data.l[2] = XInternAtom(display, "_NET_WM_STATE_MAXIMIZED_HORZ", False);
+        }
+        event.xclient.data.l[3] = 1; // The request comes from a normal application.
+        XSendEvent(display, DefaultRootWindow(display), False,
+                   SubstructureRedirectMask | SubstructureNotifyMask, &event);
+    }
+    XCloseDisplay(display);
+    return 0;
+}
+EOF
+cc -O2 -Wall -Wextra -o "$tmp/ewmh" "$tmp/ewmh.c" -lX11
 cat >"$XDG_DATA_DIRS/applications/xeyes.desktop" <<'EOF'
 [Desktop Entry]
 Type=Application
@@ -103,8 +137,9 @@ snapshot() {
     return 1
 }
 
-xeyes -geometry 300x220+200+150 -title 'Workspace Eyes' >"$tmp/eyes.log" 2>&1 &
-pids+=("$!")
+xeyes +shape -geometry 300x220+200+150 -bg '#2a9a41' -title 'Workspace Eyes' >"$tmp/eyes.log" 2>&1 &
+eyes=$!
+pids+=("$eyes")
 wait_for_log "$tmp/comp.log" "X11 window mapped"
 id=$(control snapshot '{}' | jq -er '.windows[] | select(.title == "Workspace Eyes") | .id')
 snapshot '.active == $id and .windows[0].workspace == 0'
@@ -181,9 +216,223 @@ for variant in light mint blue violet amber motion transparency; do
     capture "dual-$variant" 2880x1028
     snapshot '.output_workspaces == [2, 0] and .windows[0].output == 1 and .windows[0].workspace == 1'
 done
+
+# A real EWMH request must get the same per-output ribbon and Dock behavior
+# as an xdg-toplevel. The offset output matches the Studio reference size
+# and catches use of y=0 as the summon edge on every screen.
+settings true 2 true false
+click 1491 144
+move 2230 610
+snapshot '.output_workspaces == [2, 1] and .active == $id'
+sleep .55
+capture x11-windowed 2880x1028
+xid=$(LC_ALL=C xwininfo -name 'Workspace Eyes' | awk '/Window id:/ {print $4}')
+x11_geometry() {
+    LC_ALL=C xwininfo -id "$xid" |
+        awk -F ': *' '/Absolute upper-left [XY]:|^[[:space:]]*(Width|Height):/ {
+            printf "%s%s", sep, $2
+            sep = " "
+        }'
+}
+expect_geometry() {
+    for _ in {1..80}; do
+        [[ $(x11_geometry) != "$1" ]] || return 0
+        sleep .05
+    done
+    echo "Expected X11 geometry $1, got $(x11_geometry)" >&2
+    return 1
+}
+checkpoint() { shell_log_start=$(($(wc -l <"$tmp/shell.log") + 1)); }
+since_checkpoint() { tail -n "+$shell_log_start" "$tmp/shell.log"; }
+wait_shell() {
+    local needle="$1"
+    for _ in {1..100}; do
+        if since_checkpoint | grep -Fq "$needle"; then return 0; fi
+        sleep .05
+    done
+    echo "Missing shell event: $needle" >&2
+    return 1
+}
+ewmh() { "$tmp/ewmh" "$xid" "$1" "_NET_WM_STATE_$2"; }
+enter_fullscreen() {
+    checkpoint
+    ewmh 1 FULLSCREEN
+    wait_shell "fullscreen output=1 active=true app=XEyes"
+    wait_shell "fullscreen chip opened"
+    wait_shell "chrome input disabled on output 1"
+    if [[ "${1:-}" != maximized ]]; then wait_shell "dock input disabled on output 1"; fi
+    if since_checkpoint | grep -q "input disabled on output 0"; then
+        echo "Fullscreen on the secondary output disabled primary input" >&2
+        return 1
+    fi
+    expect_geometry '1440 128 1440 900'
+    xprop -id "$xid" _NET_WM_STATE | grep -Fq '_NET_WM_STATE_FULLSCREEN'
+}
+leave_fullscreen() {
+    wait_shell "fullscreen output=1 active=false app=XEyes"
+    wait_shell "chrome input enabled on output 1"
+    expect_geometry "$1"
+    if xprop -id "$xid" _NET_WM_STATE | grep -Fq '_NET_WM_STATE_FULLSCREEN'; then
+        echo "X11 fullscreen state survived exit" >&2
+        return 1
+    fi
+}
+windowed_geometry=$(x11_geometry)
+enter_fullscreen
+capture x11-fullscreen-dark 2880x1028
+ewmh resize FULLSCREEN
+wait_shell 'fullscreen chip hidden'
+expect_geometry '1440 128 1440 900'
+
+# The capsule must exit its own X11 window while the focused window is
+# another application on the primary output.
+xeyes -geometry 200x140+500+200 -title 'Primary Eyes' >"$tmp/primary.log" 2>&1 &
+primary=$!
+pids+=("$primary")
+snapshot 'any(.windows[]; .title == "Primary Eyes" and .output == 0 and .active)'
+checkpoint
+move 1380 1
+sleep .2
+if since_checkpoint | grep -q 'fullscreen chip summoned'; then
+    echo "The primary output summoned the secondary fullscreen chip" >&2
+    exit 1
+fi
+move 2850 129
+wait_shell 'fullscreen chip summoned'
+capture x11-fullscreen-resummoned 2880x1028
+checkpoint
+click 2775 153
+leave_fullscreen "$windowed_geometry"
+wait_shell "dock input enabled on output 1"
+capture x11-fullscreen-restored 2880x1028
+kill "$primary"
+wait "$primary" || true
+unset 'pids[-1]'
+snapshot '.windows | length == 1'
+
+# Exit back to the maximal work area, then unmaximize back to the pre-max
+# rectangle. A client-originated request exercises the same state machine.
+ewmh 1 MAXIMIZED_VERT
+for _ in {1..80}; do
+    if xprop -id "$xid" _NET_WM_STATE | grep -Fq '_NET_WM_STATE_MAXIMIZED_VERT' &&
+        [[ $(x11_geometry) != "$windowed_geometry" ]]; then break; fi
+    sleep .05
+done
+maximized_geometry=$(x11_geometry)
+[[ "$maximized_geometry" != "$windowed_geometry" ]]
+enter_fullscreen maximized
+checkpoint
+ewmh 0 FULLSCREEN
+leave_fullscreen "$maximized_geometry"
+xprop -id "$xid" _NET_WM_STATE | grep -Fq '_NET_WM_STATE_MAXIMIZED_VERT'
+ewmh 0 MAXIMIZED_VERT
+expect_geometry "$windowed_geometry"
+
+# Reuse .app-fs-chip for both themes, every accent, normal motion and
+# reduced transparency. The client still paints its own content.
+for variant in light blue violet amber motion transparency; do
+    case "$variant" in
+        light) settings false 2 true false ;;
+        blue) settings true 0 true false ;;
+        violet) settings true 1 true false ;;
+        amber) settings true 3 true false ;;
+        motion) settings true 2 false false ;;
+        transparency) settings true 2 true true ;;
+    esac
+    sleep .55
+    enter_fullscreen
+    if [[ "$variant" == motion ]]; then sleep .6; fi
+    capture "x11-fullscreen-$variant" 2880x1028
+    checkpoint
+    ewmh 0 FULLSCREEN
+    leave_fullscreen "$windowed_geometry"
+done
+settings true 2 true false
+sleep .55
+enter_fullscreen
+move 2230 610
+super_digit() { key 125 1; key "$1" 1; key "$1" 0; key 125 0; }
+checkpoint
+super_digit 2
+snapshot '.output_workspaces == [2, 0] and .active == null'
+wait_shell 'chrome input enabled on output 1'
+wait_shell 'dock input enabled on output 1'
+capture x11-fullscreen-workspace-away 2880x1028
+xprop -id "$xid" _NET_WM_STATE | grep -Fq '_NET_WM_STATE_FULLSCREEN'
+checkpoint
+super_digit 3
+snapshot '.output_workspaces == [2, 1] and .active == $id'
+wait_shell 'chrome input disabled on output 1'
+wait_shell 'dock input disabled on output 1'
+capture x11-fullscreen-workspace-back 2880x1028
+checkpoint
+super_digit 2
+wait_shell 'chrome input enabled on output 1'
+
 control display.detach '{"output":"Aurora-virtual-1"}' >/dev/null
 snapshot '.output_workspaces == [2] and .windows[0].output == 0 and .windows[0].workspace == 1'
+if xprop -id "$xid" _NET_WM_STATE | grep -Fq '_NET_WM_STATE_FULLSCREEN'; then
+    echo "X11 fullscreen state survived output removal" >&2
+    exit 1
+fi
+# Detach clamps the pointer to the surviving output. Move against its edges
+# so the script and compositor agree on the origin before the next click.
+call NotifyPointerMotion "$session" '{}' -2880.0 -1028.0 >/dev/null
+px=0 py=0
 click 51 16
 snapshot '.output_workspaces == [1] and .active == $id'
 capture after-detach
+
+checkpoint
+ewmh 1 FULLSCREEN
+wait_shell 'fullscreen output=0 active=true app=XEyes'
+expect_geometry '0 0 1440 900'
+checkpoint
+kill "$eyes"
+snapshot '.windows | length == 0'
+wait_shell 'fullscreen output=0 active=false app=XEyes'
+wait_shell 'dock input enabled on output 0'
+
+python3 - "$out" <<'PY'
+import subprocess
+import sys
+from pathlib import Path
+
+folder = Path(sys.argv[1])
+
+
+def crop(scene, x, y, width=1, height=1):
+    return subprocess.check_output(
+        ["convert", str(folder / (scene + ".png")), "-crop",
+         f"{width}x{height}+{x}+{y}", "+repage", "-depth", "8", "rgb:-"]
+    )
+
+
+for region in ((5, 2, 115, 28), (24, 90, 45, 45)):
+    assert crop("x11-fullscreen-dark", *region) == crop("x11-windowed", *region), region
+
+# prototype.html .screen.app-fs and .app-fs-chip. XEyes fills the resized
+# background with black. It covers the ribbon and Dock positions and leaves
+# the white eyes visible. The 32 px chip sits 10 px from the top and 12 px
+# from the right of the secondary screen.
+background = b"\x00" * 3
+for variant in ("dark", "light", "blue", "violet", "amber", "motion", "transparency"):
+    scene = f"x11-fullscreen-{variant}"
+    for x, y in ((1458, 138), (1458, 245), (1458, 1015), (2869, 1015)):
+        assert crop(scene, x, y) == background, (variant, x, y)
+    assert crop(scene, 1700, 430) == b"\xff" * 3, variant
+    assert crop(scene, 2866, 153) != crop(scene, 2869, 153), variant
+    assert crop(scene, 2869, 153) == background, variant
+    assert crop(scene, 2750, 137) == crop(scene, 2750, 171) == background, variant
+    subprocess.run(
+        ["convert", str(folder / (scene + ".png")), "-crop", "1440x900+1440+128",
+         "+repage", str(folder / (scene + "-secondary.png"))],
+        check=True,
+    )
+
+assert crop("x11-fullscreen-resummoned", 2866, 153) != background
+assert crop("x11-fullscreen-restored", 1458, 138) != background
+assert crop("x11-fullscreen-workspace-away", 1458, 138) != background
+assert crop("x11-fullscreen-workspace-back", 1458, 138) == background
+PY
 echo "X11 workspace test passed: $out"

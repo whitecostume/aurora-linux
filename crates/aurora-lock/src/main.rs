@@ -149,6 +149,26 @@ fn main() -> Result<ExitCode> {
             Err(err) => eprintln!("MPRIS poller not started: {err:#}"),
         }
     }
+    if lock.chooser.greeter {
+        #[cfg(debug_assertions)]
+        let real_greeter = !lock.chooser.fixture;
+        #[cfg(not(debug_assertions))]
+        let real_greeter = true;
+        if real_greeter {
+            use smithay_client_toolkit::reexports::calloop::channel::{Event, channel};
+            let (inventory_tx, inventory_rx) = channel();
+            event_loop
+                .handle()
+                .insert_source(inventory_rx, |event, _, lock: &mut Lock| {
+                    if let Event::Msg(update) = event {
+                        lock.update_greeter(update);
+                    }
+                })
+                .map_err(|err| err.error)
+                .context("registering login account updates")?;
+            login::watch_inventory(inventory_tx)?;
+        }
+    }
     while !lock.exit {
         lock.poll_handoff()?;
         if lock.exit {
@@ -295,6 +315,7 @@ fn authenticate(password: &str) -> Result<(), String> {
 }
 
 struct LockSurfaceState {
+    output: wl_output::WlOutput,
     feedback: aurora_ui::Feedback,
     surface: SessionLockSurface,
     pool: SlotPool,
@@ -439,6 +460,33 @@ struct Lock {
 }
 
 impl Lock {
+    fn add_output(&mut self, qh: &QueueHandle<Self>, output: wl_output::WlOutput) {
+        let Some(session_lock) = self.session_lock.as_ref().filter(|lock| lock.is_locked()) else {
+            return;
+        };
+        if self.surfaces.iter().any(|state| state.output == output) {
+            return;
+        }
+        let pool = match SlotPool::new(1920 * 1080 * 4, &self.shm) {
+            Ok(pool) => pool,
+            Err(err) => {
+                eprintln!("lock pool failed: {err:?}");
+                self.exit = true;
+                return;
+            }
+        };
+        let surface = self.compositor_state.create_surface(qh);
+        let surface = session_lock.create_lock_surface(surface, &output, qh);
+        self.surfaces.push(LockSurfaceState {
+            output,
+            feedback: aurora_ui::Feedback::default(),
+            surface,
+            pool,
+            size: (0, 0),
+            background: None,
+        });
+    }
+
     fn password_caret(&self) -> Option<bool> {
         (!self.chooser.empty()
             && (self.chooser.interacted || !(self.chooser.greeter || self.chooser.switch))
@@ -608,7 +656,7 @@ impl Lock {
     /// only a queued request and the round-trip that actually delivers it has
     /// to happen after dispatch returns.
     fn finish_unlock(&mut self) {
-        if self.chooser.switch {
+        if env::var("AURORA_MULTI_USER").as_deref() == Ok("1") {
             let _ = login::clear_hint();
         }
         if let Some(lock) = self.session_lock.as_ref() {
@@ -1534,27 +1582,11 @@ fn draw_surface(
 
 impl SessionLockHandler for Lock {
     fn locked(&mut self, _: &Connection, qh: &QueueHandle<Self>, session_lock: SessionLock) {
+        self.session_lock = Some(session_lock);
         let outputs = self.output_state.outputs().collect::<Vec<_>>();
         for output in outputs {
-            let surface = self.compositor_state.create_surface(qh);
-            let lock_surface = session_lock.create_lock_surface(surface, &output, qh);
-            let pool = match SlotPool::new(1920 * 1080 * 4, &self.shm) {
-                Ok(pool) => pool,
-                Err(err) => {
-                    eprintln!("lock pool failed: {err:?}");
-                    self.exit = true;
-                    return;
-                }
-            };
-            self.surfaces.push(LockSurfaceState {
-                feedback: aurora_ui::Feedback::default(),
-                surface: lock_surface,
-                pool,
-                size: (0, 0),
-                background: None,
-            });
+            self.add_output(qh, output);
         }
-        self.session_lock = Some(session_lock);
         println!("locked outputs={}", self.surfaces.len());
     }
 
@@ -1581,6 +1613,7 @@ impl SessionLockHandler for Lock {
         };
         let (width, height) = configure.new_size;
         if state.size != (width, height) {
+            println!("lock output configured {width}x{height}");
             state.size = (width, height);
             state.background = (width > 0 && height > 0)
                 .then(|| lock_background(&self.settings, width as i32, height as i32));
@@ -1821,9 +1854,22 @@ impl OutputHandler for Lock {
         &mut self.output_state
     }
 
-    fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+    fn new_output(&mut self, _: &Connection, qh: &QueueHandle<Self>, output: wl_output::WlOutput) {
+        self.add_output(qh, output);
+    }
     fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
-    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+    fn output_destroyed(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        output: wl_output::WlOutput,
+    ) {
+        let previous = self.surfaces.len();
+        self.surfaces.retain(|state| state.output != output);
+        if self.surfaces.len() != previous {
+            println!("lock output removed, {} remaining", self.surfaces.len());
+        }
+    }
 }
 
 impl SeatHandler for Lock {

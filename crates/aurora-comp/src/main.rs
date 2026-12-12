@@ -111,6 +111,7 @@ use smithay::{
             element::{
                 Element, Kind, RenderElement,
                 surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree},
+                utils::CropRenderElement,
             },
             gles::{
                 GlesFrame, GlesMapping, GlesRenderer, GlesTarget, GlesTexProgram, GlesTexture,
@@ -198,6 +199,7 @@ use smithay::{
     },
 };
 use tracing::{debug, info, warn};
+use wayland_protocols::ext::session_lock::v1::server::ext_session_lock_v1::ExtSessionLockV1;
 use wayland_protocols::xdg::decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as DecorationMode;
 use wayland_protocols::xdg::shell::server::xdg_toplevel;
 use wayland_protocols_misc::{
@@ -1675,7 +1677,7 @@ struct X11Window {
     position: Point<i32, Logical>,
     /// Geometry to return to when leaving maximize.
     restore: Option<(Point<i32, Logical>, Size<i32, Logical>)>,
-    fullscreen_restore: Option<FullscreenRestore>,
+    fullscreen_restore: Option<(FullscreenRestore, Rectangle<i32, Logical>)>,
     /// True while `_NET_WM_STATE_MAXIMIZED_*` is set. The radius shader needs
     /// it: a maximised X11 window is square in the design, like a Wayland one.
     maximized: bool,
@@ -2290,11 +2292,9 @@ fn input_region_contains(region: Option<&RegionAttributes>, point: Point<i32, Lo
     }
 }
 
-/// A screencopy frame that has a client buffer attached and is waiting for
-/// the compositor to finish the current frame.
 /// What the shell was last told about fullscreen, so the compositor can
 /// re-announce it when a client's app id arrives late.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 struct FullscreenPublished {
     id: u64,
     output: usize,
@@ -2302,6 +2302,20 @@ struct FullscreenPublished {
     title: String,
 }
 
+impl FullscreenPublished {
+    fn event(&self, active: bool) -> ShellEvent {
+        ShellEvent::FullscreenChanged {
+            output: self.output as u32,
+            id: self.id,
+            active,
+            app_id: self.app_id.clone(),
+            title: self.title.clone(),
+        }
+    }
+}
+
+/// A frame with a client buffer that is waiting for the compositor to finish
+/// rendering the current frame.
 struct PendingScreencopy {
     frame: ZwlrScreencopyFrameV1,
     buffer: wl_buffer::WlBuffer,
@@ -2325,6 +2339,14 @@ struct ControlGlyphs {
     quiet: Vec<GlesTexture>,
     hot: Vec<GlesTexture>,
     close_hot: GlesTexture,
+}
+
+struct OutputLockSurface {
+    // Indices shift at hotplug. A detached connector must never lend its
+    // lock surface to a surviving output that inherited the index.
+    output: Output,
+    surface: LockSurface,
+    configured_size: Size<u32, Logical>,
 }
 
 struct App {
@@ -2414,13 +2436,12 @@ struct App {
     lock_client: Option<Child>,
     power_client: Option<Child>,
     wayland_socket: PathBuf,
-    lock_surfaces: Vec<LockSurface>,
+    lock_surfaces: Vec<OutputLockSurface>,
     /// The client is told the session is locked only after a cleared frame has
     /// been presented; until then the confirmation object is held here.
     pending_lock_confirmation: Option<SessionLocker>,
-    /// When the lock request arrived, used to give up if no lock surface ever
-    /// appears (for example a shell that crashed between request and commit).
-    lock_started: Option<Instant>,
+    /// Tracks the requesting client through confirmation and disconnect.
+    lock_owner: Option<ExtSessionLockV1>,
     /// True after a lock was released, until the next lock request. Drives
     /// `--screenshot-on-unlock` so a test does not depend on frame numbers.
     unlocked_after_lock: bool,
@@ -2589,9 +2610,9 @@ struct App {
     dnd_focus_target: Option<WlSurface>,
     /// The icon was drawn at least once in this drag; logs it a single time.
     dnd_icon_logged: bool,
-    /// Frame at which the lock was confirmed, so the password injection waits
-    /// for the lock client to be fully mapped.
-    lock_confirmed_frame: Option<u64>,
+    /// Lock confirmation precedes the first buffer. Start the test input clock
+    /// only once the lock client has a mapped surface and keyboard focus.
+    lock_mapped_frame: Option<u64>,
     overview: bool,
     overview_progress: Spring,
     overview_output: usize,
@@ -3649,6 +3670,9 @@ impl App {
     }
 
     fn focus(&mut self, surface: &WlSurface) {
+        if self.locked {
+            return;
+        }
         self.layer_keyboard_focus = None;
         self.active_x11 = None;
         for window in &self.x11_windows {
@@ -4159,6 +4183,9 @@ impl App {
             index
         };
         self.focus_x11(focus);
+        if self.x11_windows[index].x11.is_fullscreen() {
+            self.sync_workspace_fullscreen(self.x11_windows[index].output);
+        }
         index
     }
 
@@ -4190,8 +4217,8 @@ impl App {
             .x11_windows
             .iter()
             .find(|entry| entry.surface.id() == surface.id())
-            .map(|entry| entry.id);
-        let Some(id) = gone else {
+            .map(|entry| (entry.id, entry.output, entry.x11.is_fullscreen()));
+        let Some((id, output, fullscreen)) = gone else {
             return;
         };
         self.x11_windows
@@ -4203,6 +4230,9 @@ impl App {
             let keyboard = self.keyboard.clone();
             keyboard.set_focus(self, None::<WlSurface>, serial);
             set_data_device_focus(&self.display_handle, &self.seat, None);
+        }
+        if fullscreen {
+            self.sync_workspace_fullscreen(output);
         }
         self.note_scene_change();
         self.shell_dirty = true;
@@ -4224,15 +4254,10 @@ impl App {
                 window.restore = Some((window.position, window.geometry.size));
             }
             window.maximized = true;
-            let size = Size::from((
-                (output.size.w - 2 * BORDER).max(1),
-                (output.size.h - FRAME_TOP - BORDER).max(1),
-            ));
             if let Err(err) = window.x11.set_maximized(true) {
                 warn!(%err, "setting _NET_WM_STATE_MAXIMIZED failed");
             }
-            let content_loc = Point::from((output.loc.x + BORDER, output.loc.y + FRAME_TOP));
-            if let Err(err) = window.x11.configure(Rectangle::new(content_loc, size)) {
+            if let Err(err) = window.x11.configure(x11_maximized_geometry(output)) {
                 warn!(%err, "maximizing an X11 window failed");
             }
             window.position = output.loc;
@@ -4262,34 +4287,57 @@ impl App {
         let output_index = self.x11_windows[index].output;
         let output = self.layout.outputs[output_index].rect();
         let area = self.work_area_for_output(output_index);
+        let maximized_area = self.maximized_area(output_index);
         let window = &mut self.x11_windows[index];
         if let Err(error) = window.x11.set_fullscreen(fullscreen) {
             warn!(%error, "changing _NET_WM_STATE_FULLSCREEN failed");
             return;
         }
         if fullscreen {
-            window.fullscreen_restore = Some(FullscreenRestore {
-                position: window.position,
-                size: window.geometry.size,
-                maximized: window.maximized,
-            });
+            window.fullscreen_restore = Some((
+                FullscreenRestore {
+                    position: window.position,
+                    size: window.geometry.size,
+                    maximized: window.maximized,
+                },
+                output,
+            ));
             window.maximized = false;
             window.geometry = output;
             window.position = output.loc;
         } else {
-            let Some(restore) = window.fullscreen_restore.take() else {
-                return;
-            };
+            let (restore, old_output) = window.fullscreen_restore.take().unwrap_or((
+                FullscreenRestore {
+                    position: area.loc,
+                    size: window.geometry.size,
+                    maximized: window.x11.is_maximized(),
+                },
+                output,
+            ));
             window.maximized = restore.maximized;
-            window.position = Point::from((restore.position.x, restore.position.y.max(area.loc.y)));
-            window.geometry = Rectangle::new(
-                window.position + Point::from((BORDER, FRAME_TOP)),
-                restore.size,
-            );
+            if window.maximized {
+                // The output may have changed size while the app was fullscreen.
+                window.geometry = x11_maximized_geometry(maximized_area);
+                window.position = maximized_area.loc;
+            } else {
+                window.position = if output == old_output {
+                    restore.position
+                } else {
+                    let insets = Size::from((2 * BORDER, FRAME_TOP + BORDER));
+                    let position = restore.position - old_output.loc + output.loc;
+                    session::clamp_frame(position, restore.size + insets, area)
+                };
+                window.geometry = Rectangle::new(
+                    window.position + Point::from((BORDER, FRAME_TOP)),
+                    restore.size,
+                );
+            }
         }
         if let Err(error) = window.x11.configure(window.geometry) {
             warn!(%error, "configuring X11 fullscreen geometry failed");
         }
+        self.sync_workspace_fullscreen(output_index);
+        self.shell_dirty = true;
         self.note_scene_change();
     }
 
@@ -4797,7 +4845,8 @@ impl App {
             layer.surface.send_configure();
         }
 
-        if keyboard_interactivity == KeyboardInteractivity::Exclusive
+        if !self.locked
+            && keyboard_interactivity == KeyboardInteractivity::Exclusive
             && self
                 .layer_keyboard_focus
                 .as_ref()
@@ -5029,6 +5078,10 @@ impl App {
             ShellCommand::SetFullscreen { id, fullscreen } => {
                 if let Some(index) = self.windows.iter().position(|window| window.id == id) {
                     self.set_fullscreen(index, fullscreen);
+                } else if let Some(index) =
+                    self.x11_windows.iter().position(|window| window.id == id)
+                {
+                    self.set_x11_fullscreen(index, fullscreen);
                 }
             }
             ShellCommand::SetMaximized { id, maximized } => {
@@ -5134,13 +5187,8 @@ impl App {
                         } else {
                             ShellEvent::Unlock
                         });
-                        if let Some(fullscreen) = &self.fullscreen_published
-                            && let Some(index) = self
-                                .windows
-                                .iter()
-                                .position(|window| window.id == fullscreen.id)
-                        {
-                            self.publish_fullscreen(index, true);
+                        if let Some(fullscreen) = &self.fullscreen_published {
+                            self.send_shell_event(fullscreen.event(true));
                         }
                     }
                 }
@@ -5194,24 +5242,24 @@ impl App {
             self.lock_client = None;
         }
 
-        // Fail secure: once a lock surface existed, a dead lock client must
-        // not unlock the session — otherwise killing the lock process would
-        // be a universal bypass. Only the case where no surface ever appeared
-        // (the client crashed between request and mapping, so nothing was
-        // ever covered) is released, and only after a grace period.
-        if self.locked && self.lock_surfaces.is_empty() {
-            let lock_never_started = self
-                .lock_started
-                .is_some_and(|started| started.elapsed() > Duration::from_secs(3));
-            if lock_never_started {
-                warn!("no lock surface appeared; releasing the session");
+        if self
+            .lock_owner
+            .as_ref()
+            .is_some_and(|owner| !owner.is_alive())
+        {
+            if self.pending_lock_confirmation.is_some() {
+                // The client disconnected before the lock could be confirmed.
                 self.unlock_session();
+            } else {
+                self.lock_owner = None;
+                warn!("the lock client disappeared; keeping the session locked");
             }
-        } else if self.locked && !self.lock_surfaces.iter().any(|surface| surface.alive()) {
-            warn!(
-                "the lock client disappeared while locked; keeping the session locked \
-                 (log in on another VT and restart the session)"
-            );
+        }
+        let previous = self.lock_surfaces.len();
+        self.lock_surfaces.retain(|entry| entry.surface.alive());
+        if self.lock_surfaces.len() != previous {
+            self.update_locked_focus(self.now_ms());
+            self.note_scene_change();
         }
 
         if self.shell_dirty {
@@ -5487,47 +5535,49 @@ impl App {
         }
         self.persist_window(index);
         self.publish_fullscreen(index, fullscreen);
+        if !fullscreen {
+            self.sync_workspace_fullscreen(self.windows[index].output);
+        }
         self.shell_dirty = true;
     }
 
     fn publish_fullscreen(&mut self, index: usize, active: bool) {
         let window = &self.windows[index];
-        let id = window.id;
-        let output = if active {
-            if !self.window_on_active_workspace(window) {
-                return;
-            }
-            window.output
-        } else if let Some(published) = &self.fullscreen_published
-            && published.id == id
+        if active && self.window_on_active_workspace(window) {
+            self.publish_fullscreen_state(Some(FullscreenPublished {
+                id: window.id,
+                output: window.output,
+                app_id: window.app_id.clone(),
+                title: window.title.clone(),
+            }));
+        } else if !active
+            && self
+                .fullscreen_published
+                .as_ref()
+                .is_some_and(|published| published.id == window.id)
         {
-            published.output
-        } else {
+            self.publish_fullscreen_state(None);
+        }
+    }
+
+    fn publish_fullscreen_state(&mut self, next: Option<FullscreenPublished>) {
+        if self.fullscreen_published == next {
             return;
-        };
-        let app_id = window.app_id.clone();
-        let title = window.title.clone();
+        }
+        if let Some(next) = &next {
+            self.send_shell_event(next.event(true));
+        } else if let Some(published) = &self.fullscreen_published {
+            self.send_shell_event(published.event(false));
+        }
         if self
             .fullscreen_published
             .as_ref()
-            .is_none_or(|published| published.id != id || published.output != output)
-            || !active
+            .zip(next.as_ref())
+            .is_none_or(|(old, new)| old.id != new.id || old.output != new.output)
         {
             self.pointer_at_top = false;
         }
-        self.send_shell_event(ShellEvent::FullscreenChanged {
-            output: output as u32,
-            id,
-            active,
-            app_id: app_id.clone(),
-            title: title.clone(),
-        });
-        self.fullscreen_published = active.then_some(FullscreenPublished {
-            id,
-            output,
-            app_id,
-            title,
-        });
+        self.fullscreen_published = next;
     }
 
     /// Move the pointer to `location` and tell the surface underneath.
@@ -5777,7 +5827,7 @@ impl App {
         self.poll_dnd_source();
         self.pointer_location = location;
         self.pointer_visible = true;
-        self.last_input_at = Instant::now();
+        self.unblank_display();
         if self.switcher.is_some() {
             self.note_scene_change();
             return;
@@ -5785,24 +5835,7 @@ impl App {
         self.update_titlebar_hover(location);
 
         if self.locked {
-            let surface = self.lock_surfaces.first().map(|surface| {
-                (
-                    surface.wl_surface().clone(),
-                    Point::<f64, Logical>::from((0.0, 0.0)),
-                )
-            });
-            let serial = self.next_serial();
-            let pointer = self.pointer.clone();
-            pointer.motion(
-                self,
-                surface,
-                &MotionEvent {
-                    location,
-                    serial,
-                    time,
-                },
-            );
-            pointer.frame(self);
+            self.update_locked_focus(time);
             return;
         }
 
@@ -6554,6 +6587,7 @@ impl App {
         if self.locked {
             // The lock UI owns every button; nothing reaches a window, the
             // shell panel or the compositor's own grabs.
+            self.update_locked_focus(time);
             let serial = self.next_serial();
             let pointer = self.pointer.clone();
             pointer.button(
@@ -7211,7 +7245,15 @@ impl App {
                     respond_control(&mut stream, false, "spec must be WxH[+X+Y][@SCALE]");
                     return;
                 };
-                let name = format!("Aurora-virtual-{}", self.layout.outputs.len());
+                let name = (self.layout.outputs.len()..)
+                    .map(|index| format!("Aurora-virtual-{index}"))
+                    .find(|name| {
+                        self.layout
+                            .outputs
+                            .iter()
+                            .all(|output| output.name != *name)
+                    })
+                    .expect("available virtual output name");
                 let spec = OutputSpec {
                     name,
                     size,
@@ -7412,11 +7454,6 @@ impl App {
         if self.layout.outputs.len() <= 1 {
             anyhow::bail!("refusing to detach the only output");
         }
-        if self.locked {
-            // The lock screen covers every output; removing one mid-lock would
-            // leave a stale lock surface with nowhere to draw.
-            anyhow::bail!("refusing to detach an output while the session is locked");
-        }
         let index = self
             .layout
             .outputs
@@ -7429,6 +7466,13 @@ impl App {
         for window in 0..self.windows.len() {
             if self.windows[window].fullscreen && self.windows[window].output == index {
                 self.set_fullscreen(window, false);
+            }
+        }
+        for window in 0..self.x11_windows.len() {
+            if self.x11_windows[window].output == index
+                && self.x11_windows[window].x11.is_fullscreen()
+            {
+                self.set_x11_fullscreen(window, false);
             }
         }
         self.finish_switcher(false);
@@ -7458,6 +7502,15 @@ impl App {
         let state = self.layout.outputs.remove(index);
         self.disconnected_workspaces
             .insert(name.to_owned(), state.workspace);
+        self.lock_surfaces.retain(|entry| {
+            if entry.output == state.output {
+                state.output.leave(entry.surface.wl_surface());
+                false
+            } else {
+                true
+            }
+        });
+        self.drm_reindex_after_detach(index);
         if let Some(global) = &state.global {
             self.display_handle.remove_global::<App>(global.clone());
         }
@@ -7512,6 +7565,13 @@ impl App {
         self.reconfigure_layers();
         self.update_workspace_projection();
         self.persist_all_windows();
+        let desktop = self.output_size().to_f64();
+        self.pointer_location.x = self.pointer_location.x.clamp(0.0, desktop.w - 1.0);
+        self.pointer_location.y = self.pointer_location.y.clamp(0.0, desktop.h - 1.0);
+        if self.locked {
+            self.update_locked_focus(self.now_ms());
+        }
+        self.note_scene_change();
         info!(output = %name, "output detached");
         Ok(())
     }
@@ -7823,14 +7883,7 @@ impl App {
             let geometry = if window.x11.is_fullscreen() {
                 self.layout.outputs[window.output].rect()
             } else if window.maximized {
-                let area = self.maximized_area(window.output);
-                Rectangle::new(
-                    area.loc + Point::from((BORDER, FRAME_TOP)),
-                    Size::from((
-                        (area.size.w - 2 * BORDER).max(1),
-                        (area.size.h - FRAME_TOP - BORDER).max(1),
-                    )),
-                )
+                x11_maximized_geometry(self.maximized_area(window.output))
             } else {
                 let position = session::clamp_frame(frame.loc, frame.size, area);
                 Rectangle::new(
@@ -8398,7 +8451,7 @@ impl App {
             self.request_session_lock();
         }
         if let Some(index) = self
-            .lock_confirmed_frame
+            .lock_mapped_frame
             .and_then(|frame| self.frames.checked_sub(frame + 30))
             && let Some(&(keycode, state)) = self.test_lock_keys.get(index as usize)
         {
@@ -8412,11 +8465,11 @@ impl App {
         // gated on `--test-lock`: the boot lock (`aurora-lock --boot`) requests
         // the lock itself, and its test needs the same deterministic input.
         // Give the lock client time to connect, map and draw before typing.
-        if let (Some(password), Some(confirmed)) =
-            (self.test_lock_password.clone(), self.lock_confirmed_frame)
+        if let (Some(password), Some(mapped)) =
+            (self.test_lock_password.clone(), self.lock_mapped_frame)
         {
             let keys: Vec<u32> = password.chars().filter_map(evdev_keycode).collect();
-            let start = confirmed + 20;
+            let start = mapped + 20;
             let steps = (keys.len() * 2 + if self.test_lock_type_only { 0 } else { 2 }) as u64;
             if self.frames >= start && self.frames < start + steps {
                 let step = (self.frames - start) as usize;
@@ -8442,6 +8495,9 @@ impl App {
                     keyboard.input::<(), _>(self, keycode.into(), state, serial, 0, |_, _, _| {
                         FilterResult::Forward
                     });
+                if step as u64 + 1 == steps {
+                    info!("lock test input finished");
+                }
             }
         }
 
@@ -9249,20 +9305,31 @@ impl App {
     /// Drop the lock surfaces after the shell unlocked the session.
     fn release_session_lock(&mut self) {
         self.lock_surfaces.clear();
+        self.update_locked_focus(self.now_ms());
         self.pending_lock_confirmation = None;
-        self.lock_started = None;
+        self.lock_owner = None;
         self.locked = false;
         self.unlocked_after_lock = true;
         self.send_shell_event(ShellEvent::Unlock);
         self.note_session_change();
     }
 
-    /// Emergency unlock used when the lock client vanished: restore the
-    /// previous keyboard focus and drop every lock surface.
+    /// Restore the desktop after authentication or an unconfirmed request.
     fn unlock_session(&mut self) {
         self.release_session_lock();
         let serial = self.next_serial();
-        let active = self.active.clone();
+        let active = self
+            .active
+            .as_ref()
+            .filter(|surface| surface.is_alive())
+            .cloned()
+            .or_else(|| {
+                let id = self.active_x11?;
+                self.x11_windows
+                    .iter()
+                    .find(|window| window.id == id && window.surface.is_alive())
+                    .map(|window| window.surface.clone())
+            });
         self.keyboard
             .clone()
             .set_focus(self, active.clone(), serial);
@@ -9381,9 +9448,8 @@ impl App {
         window.geometry_configure = Some(window.toplevel.send_configure());
     }
 
-    /// The output a surface belongs to. Windows and layer surfaces carry their
-    /// own assignment; anything else (a popup, a lock surface) falls back to
-    /// the primary output.
+    /// The output a surface belongs to. Surfaces that carry no assignment
+    /// fall back to the primary output.
     fn output_for_surface(&self, surface: &WlSurface) -> usize {
         if let Some(index) = self.index_of(surface) {
             return self.windows[index].output;
@@ -9394,6 +9460,18 @@ impl App {
             .find(|layer| layer.surface.wl_surface().id() == surface.id())
         {
             return layer.output;
+        }
+        if let Some(lock) = self
+            .lock_surfaces
+            .iter()
+            .find(|entry| entry.surface.wl_surface() == surface)
+            && let Some(index) = self
+                .layout
+                .outputs
+                .iter()
+                .position(|output| output.output == lock.output)
+        {
+            return index;
         }
         self.layout.primary
     }
@@ -9435,12 +9513,89 @@ impl App {
             let output = self.layout.output_for_position(popup.geometry.loc);
             entries.push((surface.clone(), output));
         }
-        for surface in &self.lock_surfaces {
-            entries.push((surface.wl_surface().clone(), self.layout.primary));
-        }
         for (surface, output) in entries {
             self.announce_surface_output(&surface, output);
         }
+    }
+
+    fn refresh_lock_outputs(&mut self) {
+        for entry in &mut self.lock_surfaces {
+            if !entry.surface.alive() {
+                continue;
+            }
+            let Some(output) = self
+                .layout
+                .outputs
+                .iter()
+                .find(|out| out.output == entry.output)
+            else {
+                continue;
+            };
+            let size = lock_surface_size(output.logical_size);
+            if size != entry.configured_size {
+                entry.configured_size = size;
+                entry
+                    .surface
+                    .with_pending_state(|state| state.size = Some(size));
+                entry.surface.send_configure();
+            }
+            with_states(entry.surface.wl_surface(), |states| {
+                fractional_scale::with_fractional_scale(states, |fractional| {
+                    fractional.set_preferred_scale(output.scale);
+                });
+            });
+        }
+    }
+
+    fn update_locked_focus(&mut self, time: u32) {
+        let location = self.pointer_location;
+        let output_at_pointer = self.layout.output_at(location);
+        let mapped_surface = |index: usize| {
+            let output = &self.layout.outputs[index].output;
+            self.lock_surfaces
+                .iter()
+                .find(|entry| &entry.output == output && entry.surface.alive())
+                .map(|entry| entry.surface.wl_surface())
+                .filter(|surface| {
+                    with_states(surface, |states| {
+                        states
+                            .data_map
+                            .get::<RendererSurfaceStateUserData>()
+                            .is_some_and(|state| state.lock().unwrap().surface_size().is_some())
+                    })
+                })
+        };
+        let pointed = output_at_pointer.and_then(mapped_surface);
+        let keyboard_focus = pointed
+            .or_else(|| mapped_surface(self.layout.primary))
+            .or_else(|| (0..self.layout.outputs.len()).find_map(mapped_surface))
+            .cloned();
+        let focus = output_at_pointer.zip(pointed).and_then(|(index, surface)| {
+            let origin = self.layout.outputs[index].position;
+            under_from_surface_tree(surface, location, origin, WindowSurfaceType::ALL)
+                .map(|(surface, origin)| (surface, origin.to_f64()))
+        });
+        let keyboard = self.keyboard.clone();
+        if keyboard_focus.is_some() {
+            self.lock_mapped_frame.get_or_insert(self.frames);
+        }
+        if keyboard.current_focus() != keyboard_focus {
+            let serial = self.next_serial();
+            keyboard.set_focus(self, keyboard_focus, serial);
+        }
+
+        let serial = self.next_serial();
+        let pointer = self.pointer.clone();
+        pointer.motion(
+            self,
+            focus,
+            &MotionEvent {
+                location,
+                serial,
+                time,
+            },
+        );
+        pointer.frame(self);
     }
 
     /// Recompute the desktop box after an output was added, removed or moved,
@@ -9452,6 +9607,10 @@ impl App {
         self.finish_switcher(false);
         if self.layout.relayout() {
             self.refresh_surface_outputs();
+        }
+        if self.locked {
+            self.refresh_lock_outputs();
+            self.update_locked_focus(self.now_ms());
         }
         self.shell_dirty = true;
     }
@@ -9912,6 +10071,9 @@ impl App {
                 self.focus_workspace(output);
             }
             self.sync_x11_stack();
+            if self.x11_windows[index].x11.is_fullscreen() {
+                self.sync_workspace_fullscreen(output);
+            }
             if self.overview_on_output(output) {
                 self.rasterize_overview_text();
             }
@@ -10005,31 +10167,49 @@ impl App {
     }
 
     fn sync_workspace_fullscreen(&mut self, output: usize) {
-        if let Some(published) = self.fullscreen_published.as_ref()
-            && published.output == output
-            && let Some(index) = self
-                .windows
-                .iter()
-                .position(|window| window.id == published.id)
-            && (!self.window_on_active_workspace(&self.windows[index])
-                || self.windows[index].minimized
-                || self.windows[index].minimizing)
+        // Match the normal draw order when selecting the capsule target.
+        let next = self
+            .x11_windows
+            .iter()
+            .rev()
+            .find(|window| {
+                window.output == output
+                    && window.x11.is_fullscreen()
+                    && self.x11_on_active_workspace(window)
+                    && !window.x11.is_minimized()
+            })
+            .map(|window| FullscreenPublished {
+                id: window.id,
+                output,
+                app_id: window.app_id.clone(),
+                title: window.title.clone(),
+            })
+            .or_else(|| {
+                self.windows
+                    .iter()
+                    .rev()
+                    .find(|window| {
+                        window.output == output
+                            && window.fullscreen
+                            && self.window_on_active_workspace(window)
+                            && !window.minimized
+                            && !window.minimizing
+                            && !window.closing
+                    })
+                    .map(|window| FullscreenPublished {
+                        id: window.id,
+                        output,
+                        app_id: window.app_id.clone(),
+                        title: window.title.clone(),
+                    })
+            });
+        if next.is_some()
+            || self
+                .fullscreen_published
+                .as_ref()
+                .is_some_and(|published| published.output == output)
         {
-            self.publish_fullscreen(index, false);
-        }
-        if let Some(index) = self.windows.iter().rposition(|window| {
-            window.output == output
-                && window.fullscreen
-                && self.window_on_active_workspace(window)
-                && !window.minimized
-                && !window.minimizing
-                && !window.closing
-        }) && self
-            .fullscreen_published
-            .as_ref()
-            .is_none_or(|published| published.id != self.windows[index].id)
-        {
-            self.publish_fullscreen(index, true);
+            self.publish_fullscreen_state(next);
         }
     }
 
@@ -10202,8 +10382,8 @@ impl App {
         if self.locked {
             // While locked the desktop is covered; only the lock client may
             // keep animating.
-            for surface in &self.lock_surfaces {
-                send_frames_surface_tree(surface.wl_surface(), time);
+            for entry in &self.lock_surfaces {
+                send_frames_surface_tree(entry.surface.wl_surface(), time);
             }
             return;
         }
@@ -10404,11 +10584,16 @@ impl App {
     ) -> Result<bool> {
         let size = backend.window_size();
         let damage = Rectangle::from_size(size);
-        let scale = self.scene_scale;
-        if self.pointer_visible {
+        let scale = self.effective_scale(size);
+        self.scene_scale = scale;
+        if self.pointer_visible && !self.display_blanked {
             self.ensure_cursor(backend.renderer(), CursorShape::Arrow);
         }
-        let elements = collect_lock_elements(backend.renderer(), &self.lock_surfaces, scale);
+        let elements = if self.display_blanked {
+            Vec::new()
+        } else {
+            collect_lock_elements(backend.renderer(), self, scale)
+        };
         // A portal capture requested just before the lock must not hang.
         if let Some((_, mut stream)) = self.pending_screenshot.take() {
             respond_control(&mut stream, false, "session locked");
@@ -10417,7 +10602,7 @@ impl App {
             .screenshot
             .as_ref()
             .filter(|_| !args.screenshot_on_lock || !elements.is_empty())
-            .filter(|_| locked_screenshot_due(args, self.frames, self.lock_confirmed_frame));
+            .filter(|_| locked_screenshot_due(args, self.frames, self.lock_mapped_frame));
         {
             let (renderer, mut framebuffer) = backend
                 .bind()
@@ -10430,7 +10615,9 @@ impl App {
                 .map_err(|err| anyhow::anyhow!("clearing the lock frame: {err}"))?;
             draw_render_elements(&mut frame, 1.0, &elements, &[damage])
                 .map_err(|err| anyhow::anyhow!("drawing the lock surface: {err}"))?;
-            draw_pointer_cursor(&mut frame, self, CursorShape::Arrow, scale, &[damage])?;
+            if !self.display_blanked {
+                draw_pointer_cursor(&mut frame, self, CursorShape::Arrow, scale, &[damage])?;
+            }
             let _ = frame
                 .finish()
                 .map_err(|err| anyhow::anyhow!("finishing the lock frame: {err}"))?;
@@ -10444,10 +10631,7 @@ impl App {
             return Ok(true);
         }
 
-        let time = self.start.elapsed().as_millis() as u32;
-        for surface in &self.lock_surfaces {
-            send_frames_surface_tree(surface.wl_surface(), time);
-        }
+        self.send_frame_callbacks();
         backend
             .submit(Some(&[damage]))
             .map_err(|err| anyhow::anyhow!("submitting the lock frame: {err}"))?;
@@ -10459,7 +10643,7 @@ impl App {
     fn confirm_lock_if_presented(&mut self) {
         if let Some(confirmation) = self.pending_lock_confirmation.take() {
             info!("session lock confirmed");
-            self.lock_confirmed_frame = Some(self.frames);
+            self.lock_mapped_frame = None;
             confirmation.lock();
         }
     }
@@ -10814,8 +10998,10 @@ impl SessionLockHandler for App {
 
     fn lock(&mut self, confirmation: SessionLocker) {
         // Do not acknowledge yet: the next frame clears the output first, so
-        // no window content survives underneath the lock screen. Holding the
-        // confirmation here cancels the lock if the client disconnects.
+        // no window content survives underneath the lock screen.
+        if self.locked {
+            return;
+        }
         info!("session lock requested");
         self.overview = false;
         self.finish_switcher(false);
@@ -10830,9 +11016,13 @@ impl SessionLockHandler for App {
             grab.ungrab(PopupUngrabStrategy::All);
         }
         self.popup_grabs.clear();
+        self.layer_keyboard_focus = None;
         self.keyboard.clone().unset_grab(self);
         let serial = self.next_serial();
         self.pointer.clone().unset_grab(self, serial, self.now_ms());
+        self.touch.clone().cancel(self);
+        self.touch_client_active = false;
+        self.touch_points.clear();
         // A gesture that was in progress must not resume after unlock, and a
         // half-finished switch is dropped behind the lock screen.
         self.touchpad_swipe = None;
@@ -10841,8 +11031,9 @@ impl SessionLockHandler for App {
             output.workspace_transition = None;
         }
         self.update_workspace_projection();
+        self.lock_owner = Some(confirmation.ext_session_lock().clone());
         self.pending_lock_confirmation = Some(confirmation);
-        self.lock_started = Some(Instant::now());
+        self.drm_reset_lock_presentation();
         self.locked = true;
         self.unlocked_after_lock = false;
         self.note_session_change();
@@ -10852,51 +11043,51 @@ impl SessionLockHandler for App {
         for pending in self.pending_screencopies.drain(..) {
             pending.frame.failed();
         }
-        let serial = self.next_serial();
-        self.keyboard
-            .clone()
-            .set_focus(self, None::<WlSurface>, serial);
+        self.update_locked_focus(self.now_ms());
         set_data_device_focus(&self.display_handle, &self.seat, None);
     }
 
     fn unlock(&mut self) {
+        if !self.locked || self.pending_lock_confirmation.is_some() || self.lock_owner.is_none() {
+            return;
+        }
         info!("session unlocked");
-        self.release_session_lock();
-        let serial = self.next_serial();
-        let active = self.active.clone();
-        self.keyboard
-            .clone()
-            .set_focus(self, active.clone(), serial);
-        let client = active.as_ref().and_then(|surface| surface.client());
-        set_data_device_focus(&self.display_handle, &self.seat, client);
+        self.unlock_session();
     }
 
     fn new_surface(&mut self, surface: LockSurface, output: WlOutput) {
-        // The lock surface namespace has no separate trust check: the manager
-        // global is already filtered to the trusted shell.
-        info!("new session lock surface");
-        // Each output gets its own lock surface, sized to that output.
-        let output_index = Output::from_resource(&output)
-            .and_then(|requested| {
-                self.layout
-                    .outputs
-                    .iter()
-                    .position(|state| state.output == requested)
-            })
-            .unwrap_or(self.layout.primary);
-        let size = self.layout.outputs[output_index].logical_size;
-        surface.with_pending_state(|state| {
-            state.size = Some(Size::from((size.w.max(1) as u32, size.h.max(1) as u32)));
+        // A request for a recently removed output may still be in flight.
+        // Configure the protocol surface but never use it on another screen.
+        let output_index = Output::from_resource(&output).and_then(|requested| {
+            self.layout
+                .outputs
+                .iter()
+                .position(|state| state.output == requested)
         });
-        surface.send_configure();
-        let serial = self.next_serial();
-        self.keyboard
-            .clone()
-            .set_focus(self, Some(surface.wl_surface().clone()), serial);
-        let client = surface.wl_surface().client();
-        set_data_device_focus(&self.display_handle, &self.seat, client);
+        let client = self.lock_owner.as_ref().and_then(Resource::client);
+        let output_index = output_index.filter(|&index| {
+            client.is_some()
+                && client == surface.wl_surface().client()
+                && self.lock_surfaces.iter().all(|entry| {
+                    entry.output != self.layout.outputs[index].output || !entry.surface.alive()
+                })
+        });
+        let configured_size = output_index.map_or(Size::from((1, 1)), |index| {
+            lock_surface_size(self.layout.outputs[index].logical_size)
+        });
+        // Smithay sends the initial configure after this handler returns.
+        surface.with_pending_state(|state| state.size = Some(configured_size));
+        let Some(output_index) = output_index else {
+            return;
+        };
+        let output = &self.layout.outputs[output_index];
+        info!(output = %output.name, "new session lock surface");
         let wl_surface = surface.wl_surface().clone();
-        self.lock_surfaces.push(surface);
+        self.lock_surfaces.push(OutputLockSurface {
+            output: output.output.clone(),
+            surface,
+            configured_size,
+        });
         self.announce_surface_output(&wl_surface, output_index);
     }
 }
@@ -11020,6 +11211,12 @@ impl XwmHandler for App {
             // through the WM path (Smithay rejects it for OR windows).
             return;
         }
+        // Smithay sends the current configure after this callback. Allowing
+        // app geometry here would let a fullscreen client shrink or leave
+        // its output without going through the fullscreen state change.
+        if window.is_fullscreen() {
+            return;
+        }
         let geometry = window.geometry();
         let rect = Rectangle::new(
             (x.unwrap_or(geometry.loc.x), y.unwrap_or(geometry.loc.y)).into(),
@@ -11069,6 +11266,11 @@ impl XwmHandler for App {
         let Some(surface) = window.wl_surface() else {
             return;
         };
+        if window.is_fullscreen() {
+            // Fullscreen geometry follows the output. Notifications from an
+            // earlier configure can arrive after entering fullscreen.
+            return;
+        }
         let constrained = self.constrain_x11_content(&window, geometry);
         if constrained != geometry
             && let Err(error) = window.configure(constrained)
@@ -11120,6 +11322,14 @@ impl XwmHandler for App {
         }
         if let Some(index) = changed {
             self.rasterize_x11_title(index);
+            let window = &self.x11_windows[index];
+            if self
+                .fullscreen_published
+                .as_ref()
+                .is_some_and(|published| published.id == window.id)
+            {
+                self.sync_workspace_fullscreen(window.output);
+            }
             self.note_scene_change();
             self.shell_dirty = true;
         }
@@ -11178,6 +11388,16 @@ fn x11_frame_position(surface: &X11Surface, content: Point<i32, Logical>) -> Poi
     } else {
         content - Point::from((BORDER, FRAME_TOP))
     }
+}
+
+fn x11_maximized_geometry(area: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
+    Rectangle::new(
+        area.loc + Point::from((BORDER, FRAME_TOP)),
+        Size::from((
+            (area.size.w - 2 * BORDER).max(1),
+            (area.size.h - FRAME_TOP - BORDER).max(1),
+        )),
+    )
 }
 
 impl App {
@@ -11383,6 +11603,14 @@ impl CompositorHandler for App {
 
     fn commit(&mut self, surface: &WlSurface) {
         on_commit_buffer_handler::<Self>(surface);
+        if self.locked
+            && self
+                .lock_surfaces
+                .iter()
+                .any(|entry| entry.surface.wl_surface() == surface)
+        {
+            self.update_locked_focus(self.now_ms());
+        }
         self.popup_manager.commit(surface);
         self.popup_manager.cleanup();
         self.popup_grabs.retain(|grab| !grab.has_ended());
@@ -11890,7 +12118,7 @@ fn setup_session_with_outputs(
         wayland_socket: socket_path.clone(),
         lock_surfaces: Vec::new(),
         pending_lock_confirmation: None,
-        lock_started: None,
+        lock_owner: None,
         unlocked_after_lock: false,
         ime_popups: Vec::new(),
         popup_manager: PopupManager::default(),
@@ -12017,7 +12245,7 @@ fn setup_session_with_outputs(
         dnd_needs_focus: false,
         dnd_focus_target: None,
         dnd_icon_logged: false,
-        lock_confirmed_frame: None,
+        lock_mapped_frame: None,
         overview: false,
         overview_progress: Spring::new(SpringConfig::GENTLE, 0.0),
         overview_output: 0,
@@ -12453,10 +12681,10 @@ fn run_headless(args: Args) -> Result<()> {
 /// (the client needs one frame to draw the clock and prompt) regardless of
 /// absolute frame numbers, so the lock test does not depend on process
 /// startup timing. `--screenshot-on-unlock` never captures the lock screen.
-fn locked_screenshot_due(args: &Args, frames: u64, confirmed: Option<u64>) -> bool {
+fn locked_screenshot_due(args: &Args, frames: u64, mapped: Option<u64>) -> bool {
     args.screenshot.is_some()
         && if args.screenshot_on_lock {
-            confirmed.is_some_and(|at| frames >= at + 30)
+            mapped.is_some_and(|at| frames >= at + 30)
         } else if args.screenshot_on_unlock {
             false
         } else {
@@ -12488,10 +12716,15 @@ fn render_locked_offscreen(
 ) -> Result<bool> {
     let damage = Rectangle::from_size(output_size);
     let scale = state.effective_scale(output_size);
-    if state.pointer_visible {
+    state.scene_scale = scale;
+    if state.pointer_visible && !state.display_blanked {
         state.ensure_cursor(renderer, CursorShape::Arrow);
     }
-    let elements = collect_lock_elements(renderer, &state.lock_surfaces, scale);
+    let elements = if state.display_blanked {
+        Vec::new()
+    } else {
+        collect_lock_elements(renderer, state, scale)
+    };
     if let Some((_, mut stream)) = state.pending_screenshot.take() {
         respond_control(&mut stream, false, "session locked");
     }
@@ -12507,7 +12740,9 @@ fn render_locked_offscreen(
             .map_err(|err| anyhow::anyhow!("clearing offscreen lock frame: {err}"))?;
         draw_render_elements(&mut frame, 1.0, &elements, &[damage])
             .map_err(|err| anyhow::anyhow!("drawing offscreen lock surface: {err}"))?;
-        draw_pointer_cursor(&mut frame, state, CursorShape::Arrow, scale, &[damage])?;
+        if !state.display_blanked {
+            draw_pointer_cursor(&mut frame, state, CursorShape::Arrow, scale, &[damage])?;
+        }
         let _ = frame
             .finish()
             .map_err(|err| anyhow::anyhow!("finishing offscreen lock frame: {err}"))?;
@@ -12519,23 +12754,22 @@ fn render_locked_offscreen(
             .map_err(|err| anyhow::anyhow!("copying offscreen texture for screencopy: {err}"))
     })?;
 
-    let time = state.start.elapsed().as_millis() as u32;
-    for surface in &state.lock_surfaces {
-        send_frames_surface_tree(surface.wl_surface(), time);
-    }
+    state.send_frame_callbacks();
 
     let capture_due = args
         .screenshot
         .as_ref()
         .filter(|_| !args.screenshot_on_lock || !elements.is_empty())
-        .filter(|_| locked_screenshot_due(args, state.frames, state.lock_confirmed_frame));
+        .filter(|_| locked_screenshot_due(args, state.frames, state.lock_mapped_frame));
     if let Some(path) = capture_due {
         capture_offscreen(renderer, target, buffer_size, path)?;
         info!(path = %path.display(), "headless lock screenshot written");
         return Ok(true);
     }
 
-    state.confirm_lock_if_presented();
+    if !matches!(args.backend, Backend::Drm) {
+        state.confirm_lock_if_presented();
+    }
     Ok(false)
 }
 
@@ -12580,10 +12814,11 @@ fn render_blank_offscreen(
             .map_err(|err| anyhow::anyhow!("copying blank frame for screencopy: {err}"))
     })?;
 
-    let capture_due = args
-        .screenshot
-        .as_ref()
-        .filter(|_| !args.screenshot_on_unlock && state.frames == args.screenshot_frame);
+    let capture_due = args.screenshot.as_ref().filter(|_| {
+        !args.screenshot_on_unlock
+            && !args.screenshot_on_lock
+            && state.frames == args.screenshot_frame
+    });
     if let Some(path) = capture_due {
         capture_offscreen(renderer, target, buffer_size, path)?;
         info!(path = %path.display(), "headless blank screenshot written");
@@ -13069,22 +13304,41 @@ fn layer_rank(layer: Layer) -> u8 {
     }
 }
 
+fn lock_surface_size(size: Size<i32, Logical>) -> Size<u32, Logical> {
+    Size::from((size.w.max(1) as u32, size.h.max(1) as u32))
+}
+
 fn collect_lock_elements(
     renderer: &mut GlesRenderer,
-    surfaces: &[LockSurface],
+    state: &App,
     scale: f64,
-) -> Vec<WaylandSurfaceRenderElement<GlesRenderer>> {
-    surfaces
+) -> Vec<CropRenderElement<WaylandSurfaceRenderElement<GlesRenderer>>> {
+    state
+        .lock_surfaces
         .iter()
-        .flat_map(|surface| {
-            render_elements_from_surface_tree(
+        .filter(|entry| entry.surface.alive())
+        .filter_map(|entry| {
+            let index = state
+                .layout
+                .outputs
+                .iter()
+                .position(|out| out.output == entry.output)?;
+            let rect = state.layout.output_source(index, scale);
+            Some((entry.surface.wl_surface(), rect))
+        })
+        .flat_map(|(surface, rect)| {
+            // The previous buffer can be larger while a configure is in
+            // flight. Confine it to its own output throughout the resize.
+            render_elements_from_surface_tree::<_, WaylandSurfaceRenderElement<GlesRenderer>>(
                 renderer,
-                surface.wl_surface(),
-                Point::from((0, 0)),
+                surface,
+                rect.loc,
                 scale,
                 1.0,
                 Kind::Unspecified,
             )
+            .into_iter()
+            .filter_map(move |element| CropRenderElement::from_element(element, 1.0, rect))
         })
         .collect()
 }

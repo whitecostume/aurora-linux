@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Host staging cannot tell whether the Fedora image provides the same shared
+# libraries as the build host or whether RPM installed the greeter PAM stack.
+set -euo pipefail
+
+image="${AURORA_IMAGE:-ghcr.io/whitecostume/aurora:dev}"
+podman run --rm --pull=never --network none --read-only -i \
+    --entrypoint /usr/bin/bash "$image" -seu <<'CHECK'
+set -o pipefail
+bootc --version
+rpm -q greetd
+[[ $(id -u greetd) -ne 0 ]]
+for service in greetd greetd-greeter aurora; do
+    test -s "/etc/pam.d/$service"
+done
+for name in greetd systemd-cat loginctl flock aurora-greeter aurora-session; do
+    test -x "/usr/bin/$name"
+done
+for vt in {1..5}; do
+    test -s "/etc/greetd/aurora-tty$vt.toml"
+done
+[[ ! -e /etc/greetd/aurora-tty6.toml ]]
+systemd-analyze verify --man=no aurora-login@tty1.service aurora-login@tty5.service
+manifest=$(/usr/lib/aurora/install-aurora.sh --list-binaries)
+test -n "$manifest"
+count=0
+while read -r binary; do
+    test -x "/usr/bin/$binary"
+    deps=$(ldd "/usr/bin/$binary" 2>&1) || { echo "$binary: $deps" >&2; exit 1; }
+    if grep -Fq 'not found' <<<"$deps"; then
+        echo "$binary: $deps" >&2
+        exit 1
+    fi
+    ((++count))
+done <<<"$manifest"
+echo "Fedora image runtime passed: $count executables, login units, greeter account and PAM files"
+CHECK

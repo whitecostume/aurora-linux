@@ -31,25 +31,32 @@ def blob(kind, data):
     return {"mediaType": mime, "digest": digest(data), "size": len(data)}
 
 
-layers, diff_ids = [], []
-for i in range(4):
+def make_layer(i):
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w") as archive:
         archive.addfile(tarfile.TarInfo(f"layer-{i}"))
-    diff_ids.append(digest(buf.getvalue()))
-    layers.append(blob("layer.v1.tar+gzip", gzip.compress(buf.getvalue(), mtime=0)))
+    data = buf.getvalue()
+    return blob("layer.v1.tar+gzip", gzip.compress(data, mtime=0)), digest(data)
 
-config = {"architecture": "amd64", "os": "linux",
-          "rootfs": {"type": "layers", "diff_ids": diff_ids}}
-manifest = {"schemaVersion": 2, "mediaType": "application/vnd.oci.image.manifest.v1+json",
-            "config": blob("config.v1+json", json.dumps(config).encode()), "layers": layers}
-data = json.dumps(manifest).encode()
-for key in ("beta", digest(data)):
-    objects[repo + "/manifests/" + key] = (manifest["mediaType"], data)
+
+def publish(entries):
+    layers, diff_ids = zip(*entries)
+    config = {"architecture": "amd64", "os": "linux",
+              "rootfs": {"type": "layers", "diff_ids": diff_ids}}
+    manifest = {"schemaVersion": 2, "mediaType": "application/vnd.oci.image.manifest.v1+json",
+                "config": blob("config.v1+json", json.dumps(config).encode()), "layers": layers}
+    data = json.dumps(manifest).encode()
+    for key in ("beta", digest(data)):
+        objects[repo + "/manifests/" + key] = (manifest["mediaType"], data)
+    return digest(data)
+
 
 condition = threading.Condition()
 pending, requests = set(), []
 peak = 0
+layers = [make_layer(i) for i in range(4)]
+initial = publish(layers)
+unavailable = None
 
 
 class Registry(http.server.BaseHTTPRequestHandler):
@@ -76,6 +83,9 @@ class Registry(http.server.BaseHTTPRequestHandler):
                 condition.notify_all()
                 condition.wait_for(lambda: peak == len(layers), timeout=2)
                 pending.discard(self.path)
+            if self.path == unavailable:
+                self.send_error(404)
+                return
         self.send_response(200)
         self.send_header("Docker-Distribution-API-Version", "registry/2.0")
         self.send_header("Docker-Content-Digest", digest(value))
@@ -94,6 +104,11 @@ with tempfile.TemporaryDirectory(prefix="aurora-layers-") as tmp, \
               "--tmpdir", tmp + "/tmp", "--storage-driver=vfs"]
     pull = podman + ["pull", "--quiet", "--tls-verify=false", ref]
     listing = podman + ["image", "list", "--format", "{{.Repository}}:{{.Tag}}", ref]
+
+    def local_digest():
+        inspect = podman + ["image", "inspect", "--format", "{{.Digest}}", ref]
+        return subprocess.check_output(inspect, text=True, timeout=30).strip()
+
     try:
         subprocess.run(pull, check=True, timeout=60)
         if peak < 2 or len(set(requests)) != len(layers):
@@ -105,6 +120,22 @@ with tempfile.TemporaryDirectory(prefix="aurora-layers-") as tmp, \
         if len(requests) != count:
             raise SystemExit("Podman downloaded cached layers again")
         print(f"Podman fetched {len(layers)} layers, peak {peak} concurrent GETs, repeat pull fetched 0 layers")
+
+        # Move the channel tag, leaving three layers unchanged. A missing
+        # final layer must leave the previously complete image usable.
+        replacement = make_layer(4)
+        updated = publish(layers[:-1] + [replacement])
+        changed = repo + "/blobs/" + replacement[0]["digest"]
+        unavailable = changed
+        failed = subprocess.run(pull, capture_output=True, timeout=60)
+        if not failed.returncode or set(requests[count:]) != {changed} or local_digest() != initial:
+            raise SystemExit("An incomplete incremental pull must preserve the cached image")
+        count = len(requests)
+        unavailable = None
+        subprocess.run(pull, check=True, timeout=60)
+        if requests[count:] != [changed] or local_digest() != updated:
+            raise SystemExit("Incremental retry must fetch only the replacement layer and update the tag")
+        print("Incomplete pull preserved the previous image, retry fetched 1 changed layer")
     finally:
         server.shutdown()
 PY

@@ -44,6 +44,7 @@ unpacked OCI layout at `/var/lib/aurora-oci` is the `bootc install` source.
 
 ```bash
 just image                                  # build the OCI image (podman/buildah)
+just image-runtime                          # check Fedora libraries and login packages in local Podman storage
 sudo ./scripts/build-live-iso.sh            # true live installer ISO, out/iso/aurora-live.iso
 sudo ./scripts/build-iso.sh                 # Anaconda installer ISO, out/iso/install.iso
 ```

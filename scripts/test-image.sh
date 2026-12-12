@@ -20,19 +20,7 @@ source "$ROOT/scripts/lib-design.sh"
 echo "=== image manifest ==="
 ./image/install-aurora.sh --list
 
-# Entries that are shell scripts shipped by the install script itself, not
-# compiled workspace binaries.
-SCRIPT_BINARIES=(aurora-session aurora-greeter aurora-install aurora-flatpak-fonts aurora-flatpak-preinstall)
-
-is_script_binary() {
-    local name="$1"
-    local script
-    for script in "${SCRIPT_BINARIES[@]}"; do
-        [[ "$name" == "$script" ]] && return 0
-    done
-    return 1
-}
-
+mapfile -t names < <(./image/install-aurora.sh --list-binaries)
 mapfile -t binaries < <(./image/install-aurora.sh --list | awk '/^  \/usr\/bin\// { print $1 }')
 (( ${#binaries[@]} >= 13 )) || {
     echo "Image test failed: the manifest lists only ${#binaries[@]} binaries" >&2
@@ -43,11 +31,7 @@ mapfile -t binaries < <(./image/install-aurora.sh --list | awk '/^  \/usr\/bin\/
 # (`aurora-update` lives in aurora-updated), so build by binary name instead of
 # guessing a package per file.
 build_args=()
-for path in "${binaries[@]}"; do
-    name="${path##*/}"
-    if is_script_binary "$name"; then
-        continue
-    fi
+for name in "${names[@]}"; do
     build_args+=("--bin" "$name")
 done
 cargo build --quiet --workspace "${build_args[@]}"
@@ -62,11 +46,7 @@ trap cleanup EXIT
 # Stage the built binaries under one directory, as `just image` does.
 STAGING="$ROOT_DIR/staging"
 mkdir -p "$STAGING"
-for path in "${binaries[@]}"; do
-    name="${path##*/}"
-    if is_script_binary "$name"; then
-        continue
-    fi
+for name in "${names[@]}"; do
     cp "$CARGO_TARGET_DIR/debug/$name" "$STAGING/$name"
 done
 
@@ -279,6 +259,7 @@ grep -qE '^[[:space:]]+greetd[[:space:]]+\\$' image/Containerfile
 login_unit="$DEST/usr/lib/systemd/system/aurora-login@.service"
 grep -qx 'ExecStart=/usr/bin/greetd --config /etc/greetd/aurora-%i.toml' "$login_unit"
 grep -qx 'UMask=0077' "$login_unit"
+grep -qx 'Restart=always' "$login_unit"
 grep -qx 'Conflicts=getty@%i.service aurora-installer.service' "$login_unit"
 [[ ! -L "$DEST/etc/systemd/system/graphical.target.wants/aurora-login@tty1.service" ]]
 for vt in 1 2 3 4 5; do

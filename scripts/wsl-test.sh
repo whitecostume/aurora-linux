@@ -39,8 +39,8 @@ cd "$REPO" || exit 2
 
 # A killed test can leak a compositor; it would hold the shell socket and
 # poison the next run.
-pkill -f 'aurora-comp --backend headless' 2>/dev/null || true
-pkill -f 'aurora-shell' 2>/dev/null || true
+pkill -f '^([^ ]*/)?aurora-comp --backend headless( |$)' 2>/dev/null || true
+pkill -x aurora-shell 2>/dev/null || true
 
 # WSLg ships /tmp/.X11-unix as a read-only tmpfs. Xwayland needs to create its
 # socket there, so every test run (re)mounts it writable and clears sockets left

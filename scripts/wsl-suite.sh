@@ -12,10 +12,13 @@ cd "$REPO" || exit 2
 
 eval "$(dbus-launch --sh-syntax)"
 
+# An image build's Cargo arguments include --bin aurora-shell. Match the
+# executable name so cleanup cannot terminate a concurrent build.
+result=0
 for recipe in "$@"; do
     echo "########## $recipe ##########"
-    pkill -f 'aurora-comp --backend headless' 2>/dev/null || true
-    pkill -f aurora-shell 2>/dev/null || true
+    pkill -f '^([^ ]*/)?aurora-comp --backend headless( |$)' 2>/dev/null || true
+    pkill -x aurora-shell 2>/dev/null || true
     # WSLg ships /tmp/.X11-unix read-only; Xwayland needs to create its socket
     # there. Remount it writable and clear any socket left by an earlier run.
     if ! touch "/tmp/.X11-unix/.probe" 2>/dev/null; then
@@ -44,8 +47,10 @@ for recipe in "$@"; do
         echo "PASS $recipe"
     else
         echo "FAIL $recipe (exit $?)"
+        result=1
         tail -12 /tmp/recipe-$recipe.log
     fi
 done
 
 kill "$DBUS_SESSION_BUS_PID" 2>/dev/null || true
+exit "$result"

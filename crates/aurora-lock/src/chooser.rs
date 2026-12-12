@@ -17,11 +17,17 @@ pub struct Chooser {
     pub accounts: Vec<LocalLoginAccount>,
     pub selected: usize,
     page: usize,
+    active: bool,
     pub status: &'static str,
-    pub pending: Option<std::thread::JoinHandle<Result<login::Outcome>>>,
+    pub pending: Option<Handoff>,
     pub started: bool,
     #[cfg(debug_assertions)]
     pub fixture: bool,
+}
+
+pub struct Handoff {
+    signing_in: bool,
+    thread: std::thread::JoinHandle<Result<login::Outcome>>,
 }
 
 impl Chooser {
@@ -51,6 +57,7 @@ impl Chooser {
             accounts,
             selected,
             page: selected / PAGE,
+            active: true,
             status: "",
             pending: None,
             started: false,
@@ -92,6 +99,45 @@ impl Chooser {
             return chooser;
         }
         chooser
+    }
+
+    fn reset_selection(&mut self) {
+        self.selected = self
+            .accounts
+            .iter()
+            .position(|a| !self.locked.contains(&a.uid))
+            .unwrap_or(0);
+        self.page = self.selected / PAGE;
+    }
+
+    // Keep a pending selection bound to the original account when passwd
+    // changes. On removal, choose an available account and discard its input.
+    fn update_inventory(&mut self, inventory: login::Inventory) -> bool {
+        let selected = self.current().map(|a| (a.uid, &a.username));
+        let new_index = selected.and_then(|(uid, name)| {
+            inventory
+                .accounts
+                .iter()
+                .position(|a| a.uid == uid && &a.username == name)
+        });
+        let previous_locked = selected.is_some_and(|(uid, _)| self.locked.contains(&uid));
+        let same_account = new_index.is_some_and(|index| {
+            previous_locked == inventory.locked.contains(&inventory.accounts[index].uid)
+        });
+        let accounts_changed = self.accounts != inventory.accounts;
+        self.accounts = inventory.accounts;
+        self.locked = inventory.locked;
+        self.back = !self.locked.is_empty();
+        self.active = inventory.active;
+        if let Some(index) = new_index {
+            self.selected = index;
+            if accounts_changed {
+                self.page = index / PAGE;
+            }
+        } else {
+            self.reset_selection();
+        }
+        same_account
     }
 
     pub fn empty(&self) -> bool {
@@ -328,6 +374,38 @@ impl Chooser {
 }
 
 impl Lock {
+    pub fn update_greeter(&mut self, inventory: login::Inventory) {
+        if self.chooser.pending.is_some()
+            || (self.chooser.accounts == inventory.accounts
+                && self.chooser.locked == inventory.locked
+                && self.chooser.active == inventory.active)
+        {
+            return;
+        }
+        let accounts_changed = self.chooser.accounts != inventory.accounts;
+        if !self.chooser.update_inventory(inventory) || !self.chooser.active {
+            self.password.zeroize();
+            self.error.clear();
+            self.shake_at = None;
+            self.chooser.interacted = false;
+            self.focus(Focus::Password);
+        } else if (accounts_changed && matches!(self.focus, Focus::Account(_)))
+            || (!matches!(self.focus, Focus::Account(_))
+                && !self.focus_order().contains(&self.focus))
+        {
+            self.focus(Focus::Password);
+        }
+        if aurora_text::LayoutDump::from_env().enabled() {
+            eprintln!(
+                "greeter inventory accounts={} selected={} back={}",
+                self.chooser.accounts.len(),
+                self.chooser.selected,
+                self.chooser.back,
+            );
+        }
+        let _ = self.redraw_all();
+    }
+
     pub fn handoff(&mut self, action: Action) {
         if self.chooser.pending.is_some() {
             return;
@@ -336,20 +414,22 @@ impl Lock {
         self.chooser.interacted = false;
         self.error.clear();
         self.shake_at = None;
-        self.chooser.status = i18n::t(if matches!(action, Action::Login(..)) {
+        let signing_in = matches!(action, Action::Login(..));
+        self.chooser.status = i18n::t(if signing_in {
             TextKey::LockSigningIn
         } else {
             TextKey::LockSwitching
         });
         #[cfg(debug_assertions)]
         let fixture = self.chooser.fixture;
-        self.chooser.pending = Some(std::thread::spawn(move || {
+        let thread = std::thread::spawn(move || {
             #[cfg(debug_assertions)]
             if fixture {
                 return Ok(login::Outcome::Rejected);
             }
             login::run(action)
-        }));
+        });
+        self.chooser.pending = Some(Handoff { signing_in, thread });
     }
 
     pub fn poll_handoff(&mut self) -> Result<()> {
@@ -357,15 +437,15 @@ impl Lock {
             .chooser
             .pending
             .as_ref()
-            .is_some_and(|thread| thread.is_finished())
+            .is_some_and(|handoff| handoff.thread.is_finished())
         {
             return Ok(());
         }
-        let Some(thread) = self.chooser.pending.take() else {
+        let Some(handoff) = self.chooser.pending.take() else {
             return Ok(());
         };
         self.chooser.status = "";
-        match thread.join() {
+        match handoff.thread.join() {
             Ok(Ok(login::Outcome::Started)) => {
                 // The greeter compositor must exit still locked. Only greetd
                 // may open the new PAM session on this VT.
@@ -377,12 +457,7 @@ impl Lock {
                 // A parked chooser is reused by logind. Do not leave an
                 // obsolete account selection behind for the next visitor.
                 if self.chooser.greeter {
-                    let accounts = &self.chooser.accounts;
-                    self.chooser.selected = accounts
-                        .iter()
-                        .position(|a| !self.chooser.locked.contains(&a.uid))
-                        .unwrap_or(0);
-                    self.chooser.page = self.chooser.selected / PAGE;
+                    self.chooser.reset_selection();
                 }
                 self.focus(if self.chooser.switch {
                     Focus::Handoff
@@ -394,7 +469,7 @@ impl Lock {
                 if aurora_text::LayoutDump::from_env().enabled() {
                     eprintln!("greeter rejected {}", self.chooser.selected);
                 }
-                self.error = i18n::t(if self.chooser.greeter && self.focus != Focus::Handoff {
+                self.error = i18n::t(if handoff.signing_in {
                     TextKey::LockLoginFailed
                 } else {
                     TextKey::LockSwitchFailed
@@ -444,6 +519,10 @@ impl Lock {
         let Some(account) = self.chooser.current() else {
             return;
         };
+        if self.chooser.locked.contains(&account.uid) {
+            self.handoff(Action::Resume(account.uid));
+            return;
+        }
         let action = Action::Login(
             account.uid,
             account.username.clone(),
