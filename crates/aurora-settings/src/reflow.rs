@@ -1201,8 +1201,14 @@ impl App {
                     self.launches.len()
                 ),
                 Tab::Updates => eprintln!(
-                    "settings-updates phase={} progress={:.2} available={}",
-                    self.update.phase, self.update.progress, self.update.update_available
+                    "settings-updates phase={} progress={:.2} available={} dark={} accent={} reduce_motion={} reduce_transparency={}",
+                    self.update.phase,
+                    self.update.progress,
+                    self.update.update_available,
+                    self.settings.dark,
+                    self.settings.accent,
+                    self.settings.reduce_motion,
+                    self.settings.reduce_transparency
                 ),
                 _ => {}
             }

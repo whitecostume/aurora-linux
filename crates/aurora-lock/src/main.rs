@@ -804,7 +804,7 @@ fn draw_surface(
     let solid_panel = TextColor::rgba(r, g, b, a);
     // The design's error red and Caps amber are the same in both themes: they
     // are status colours, not accents, and must not follow the palette.
-    let danger = if !dark && scale > 1.0 {
+    let danger = if !dark && (scale > 1.0 || chooser.greeter || chooser.switch) {
         TextColor::rgb(0xA1, 0x28, 0x28)
     } else {
         TextColor::rgb(0xFF, 0x8A, 0x8A)
@@ -935,7 +935,13 @@ fn draw_surface(
     // The account card shakes on a wrong password. `shake_offset` is the
     // design's -5/+5/-3/+3 keyframes; the whole card moves, not just its
     // border, so the field moves under the finger that just typed into it.
-    let shake = shake_ms.map(layout::shake_offset).unwrap_or(0.0);
+    // greeter.css [data-state="failure"] animates just .greeter-field.
+    let field_shake = shake_ms.map(layout::shake_offset).unwrap_or(0.0);
+    let shake = if chooser.greeter || chooser.switch {
+        0.0
+    } else {
+        field_shake
+    };
     // The unlock animation moves the whole card up and fades it. It shares the
     // card rectangle with the shake, so a shake and an unlock can never both
     // be running (the shake only starts on a rejection, the unlock only on a
@@ -1058,7 +1064,7 @@ fn draw_surface(
 
     // The password field follows the prototype's lock glyph and submit arrow.
     let field = layout::Rect {
-        x: layout.field.x + shake,
+        x: layout.field.x + field_shake,
         y: layout.field.y,
         width: layout.field.width,
         height: layout.field.height,

@@ -3,7 +3,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use zbus::{Connection, Task, zvariant::OwnedValue};
+use zbus::{Connection, Proxy, Task, proxy::MethodFlags, zvariant::OwnedValue};
 
 const SAMPLE_INTERVAL: Duration = Duration::from_millis(500);
 const QUERY_TIMEOUT: Duration = Duration::from_millis(250);
@@ -21,9 +21,19 @@ impl DownloadRate {
         let executor = connection.executor().clone();
         let task = executor.spawn(
             async move {
+                let Ok(properties) = Proxy::new(
+                    &connection,
+                    "org.freedesktop.systemd1",
+                    "/org/freedesktop/systemd1/unit/aurora_2dupdated_2eservice",
+                    "org.freedesktop.DBus.Properties",
+                )
+                .await
+                else {
+                    return;
+                };
                 let mut previous = None;
                 loop {
-                    let current = ingress_bytes(&connection)
+                    let current = ingress_bytes(&properties)
                         .await
                         .map(|bytes| (Instant::now(), bytes));
                     *rate.lock().unwrap() = bytes_per_second(previous, current);
@@ -44,19 +54,17 @@ impl DownloadRate {
     }
 }
 
-async fn ingress_bytes(connection: &Connection) -> Option<u64> {
+async fn ingress_bytes(properties: &Proxy<'_>) -> Option<u64> {
     let query = async {
-        let reply = connection
-            .call_method(
-                Some("org.freedesktop.systemd1"),
-                "/org/freedesktop/systemd1/unit/aurora_2dupdated_2eservice",
-                Some("org.freedesktop.DBus.Properties"),
+        // Sampling is optional. Never start a manager on a development bus.
+        let value: OwnedValue = properties
+            .call_with_flags(
                 "Get",
+                MethodFlags::NoAutoStart.into(),
                 &("org.freedesktop.systemd1.Service", "IPIngressBytes"),
             )
             .await
-            .ok()?;
-        let value = reply.body().deserialize::<OwnedValue>().ok()?;
+            .ok()??;
         let bytes = u64::try_from(value).ok()?;
         // systemd returns UINT64_MAX when IP accounting is unavailable.
         (bytes != u64::MAX).then_some(bytes)
@@ -68,7 +76,10 @@ async fn ingress_bytes(connection: &Connection) -> Option<u64> {
     .await
 }
 
-fn bytes_per_second(previous: Option<(Instant, u64)>, current: Option<(Instant, u64)>) -> Option<u64> {
+fn bytes_per_second(
+    previous: Option<(Instant, u64)>,
+    current: Option<(Instant, u64)>,
+) -> Option<u64> {
     let (before, received_before) = previous?;
     let (now, received_now) = current?;
     let delta = received_now.checked_sub(received_before)?;

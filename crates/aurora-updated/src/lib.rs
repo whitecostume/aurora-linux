@@ -883,13 +883,11 @@ impl Inner {
         let update = match verify_image_signature(&self.bootc) {
             Ok(update) => update,
             Err(err) => {
-                self.set_status(|status| {
+                self.finish_download(|status| {
                     status.phase = Phase::Failed;
                     status.progress = 0.0;
                     status.message = format!("signature verification failed: {err}");
                 });
-                self.busy.store(false, Ordering::SeqCst);
-                self.emit_state();
                 return Err(fdo::Error::Failed(format!(
                     "signature verification failed: {err}"
                 )));
@@ -907,6 +905,19 @@ impl Inner {
         Ok(())
     }
 
+    fn finish_download(&self, update: impl FnOnce(&mut UpdateStatus)) {
+        {
+            // Serialize with Cancel. A poll must not see "staged" or "idle"
+            // until an immediate Apply or retry can acquire the gate.
+            let _child = self.child.lock().unwrap();
+            let mut status = self.status.lock().unwrap();
+            update(&mut status);
+            persist(&self.state_path, &status);
+            self.busy.store(false, Ordering::SeqCst);
+        }
+        self.emit_state();
+    }
+
     fn download_worker(self: Arc<Self>, update: Option<ReleaseUpdate>, parallel: bool) {
         let result = self
             .download_image(update.as_ref(), parallel)
@@ -920,7 +931,7 @@ impl Inner {
                 Ok(true)
             });
         if !matches!(result, Ok(true)) && self.cancelled.load(Ordering::SeqCst) {
-            self.set_status(|status| {
+            self.finish_download(|status| {
                 status.phase = Phase::Idle;
                 status.progress = 0.0;
                 status.message = "Update cancelled".to_string();
@@ -929,7 +940,7 @@ impl Inner {
             match result {
                 Ok(true) => {
                     let (current, staged) = bootc_identity(&self.bootc);
-                    self.set_status(|status| {
+                    self.finish_download(|status| {
                         status.phase = Phase::Staged;
                         status.progress = 1.0;
                         status.staged = staged.or(status.staged.clone());
@@ -937,7 +948,7 @@ impl Inner {
                         status.message = "Update staged; reboot to apply".to_string();
                     });
                 }
-                Ok(false) => self.set_status(|status| {
+                Ok(false) => self.finish_download(|status| {
                     status.phase = Phase::Idle;
                     status.update_available = false;
                     status.staged = None;
@@ -945,20 +956,13 @@ impl Inner {
                     status.message = "System is up to date".to_string();
                 }),
                 Err(err) => {
-                    self.set_status(|status| {
+                    self.finish_download(|status| {
                         status.phase = Phase::Failed;
                         status.message = format!("{err:#}");
                     });
                 }
             }
         }
-        // Serialize releasing the gate with Cancel so a late request cannot
-        // accidentally mark the next download as cancelled.
-        {
-            let _guard = self.child.lock().unwrap();
-            self.busy.store(false, Ordering::SeqCst);
-        }
-        self.emit_state();
     }
 
     fn download_image(&self, update: Option<&ReleaseUpdate>, parallel: bool) -> Result<()> {
@@ -1040,7 +1044,11 @@ impl Inner {
                 process: child,
                 own_group: true,
                 download_rate: if measure_rate {
-                    self.connection.lock().unwrap().clone().map(DownloadRate::start)
+                    self.connection
+                        .lock()
+                        .unwrap()
+                        .clone()
+                        .map(DownloadRate::start)
                 } else {
                     None
                 },

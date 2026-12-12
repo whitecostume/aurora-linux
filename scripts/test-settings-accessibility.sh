@@ -348,7 +348,7 @@ device_reference() {
 }
 
 device_variants() {
-    local page="$1" before variant extra
+    local page="$1" before variant extra expected
     for variant in light-125 dark-150 light-150 blue-150 violet-150 amber-150 reduced-motion-150 reduced-transparency-150; do
         before=$(wc -l <"$app_log")
         case "$variant" in
@@ -361,6 +361,12 @@ device_variants() {
             *) extra='' ;;
         esac
         configure "{\"text_size\":${variant##*-}$extra}"
+        if [[ "$page" == updates-speed ]]; then
+            # A speed poll can redraw the previous theme before the new
+            # settings arrive. Wait for the requested theme itself.
+            expected=$(jq -r '"dark=\(.dark) accent=\(.accent) reduce_motion=\(.reduce_motion // false) reduce_transparency=\(.reduce_transparency // false)"' "$settings")
+            expect_layout "$before" "settings-updates phase=downloading .* $expected$"
+        fi
         expect_layout "$before" 'visible=true focus='
         capture "$page-$variant"
     done

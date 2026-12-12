@@ -55,14 +55,17 @@ scene boot-light boot 1440x900 '"language":"zh-CN","text_size":100,"dark":false,
 scene accent-blue boot 1440x900 '"language":"zh-CN","text_size":100,"dark":true,"accent":0'
 scene accent-violet boot 1440x900 '"language":"zh-CN","text_size":100,"dark":true,"accent":1'
 scene accent-amber boot 1440x900 '"language":"zh-CN","text_size":100,"dark":true,"accent":3'
-scene reduced-motion boot 1440x900 '"language":"zh-CN","text_size":100,"reduce_motion":true'
-scene reduced-transparency boot 1440x900 '"language":"zh-CN","text_size":100,"reduce_transparency":true'
+scene reduced-motion boot 1440x900 '"language":"zh-CN","text_size":150,"reduce_motion":true' '15,15,106,28,32,18,50,24,28'
+grep -q 'greeter rejected 1' "$out/reduced-motion.log"
+scene reduced-transparency switch 1440x900 '"language":"zh-CN","text_size":150,"reduce_transparency":true'
 scene lock-dark lock 1440x900 '"language":"zh-CN","text_size":100'
 scene switch-light switch 1440x900 '"language":"zh-CN","text_size":100,"dark":false'
 scene overflow-dark overflow 1440x900 '"language":"zh-CN","text_size":100'
 scene single-dark single 1440x900 '"language":"zh-CN","text_size":100'
 scene empty-dark empty 1440x900 '"language":"zh-CN","text_size":100'
 scene compact-light-contrast switch 800x600 \
+    '"language":"zh-CN","text_size":150,"dark":false,"high_contrast":true'
+scene compact-long-label switch 800x600 \
     '"language":"de","text_size":150,"dark":false,"high_contrast":true'
 
 # Tab from Password to Submit and the account group. Move right, select the
@@ -108,7 +111,7 @@ def accounts(layout):
 
 for scene in (
     "boot-dark", "boot-light", "accent-blue", "accent-violet", "accent-amber",
-    "reduced-motion", "reduced-transparency", "switch-light", "failure-dark",
+    "switch-light", "failure-dark",
 ):
     layout = rects(scene)
     near(layout["lock.card"], (540, 391.5, 360, 197))
@@ -119,6 +122,12 @@ for scene in (
     assert "lock.media" not in layout, scene
     assert "greeter.switch" not in layout, scene
     assert ("greeter.cancel" in layout) == (scene == "switch-light"), scene
+
+for scene in ("reduced-motion", "reduced-transparency"):
+    layout = rects(scene)
+    near(layout["lock.card"], (520, 342.25, 400, 295.5))
+    near(layout["lock.password"], (544, 517.75, 352, 57))
+    assert ("greeter.cancel" in layout) == (scene == "reduced-transparency")
 
 overflow = rects("overflow-dark")
 assert len(accounts(overflow)) == 5, accounts(overflow)
@@ -149,6 +158,9 @@ assert accounts(compact) == [
 x, y, w, h = compact["greeter.cancel"]
 assert (x, y + h, h) == (26, 582, 51) and w >= 165, compact
 assert x + w < accounts(compact)[0][0], compact
+long_label = rects("compact-long-label")
+x, y, w, h = long_label["greeter.cancel"]
+assert x + w < accounts(long_label)[0][0], long_label
 PY
 
 echo "Greeter geometry and authentication rejection passed. Captures are in $out."
