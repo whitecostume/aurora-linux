@@ -225,7 +225,7 @@ impl Painter {
     }
 
     /// The design's 28×16 switch, right-aligned against `right`.
-    pub fn switch(&self, canvas: &mut Canvas, right: i32, center_y: i32, on: bool) {
+    pub fn switch(&self, canvas: &mut Canvas, right: i32, center_y: i32, on: bool, progress: f32) {
         let x = right - SWITCH_W;
         let y = center_y - SWITCH_H / 2;
         canvas.fill_rounded_rect(
@@ -241,10 +241,15 @@ impl Painter {
             },
         );
         let knob = 12;
-        let knob_x = if on { x + SWITCH_W - 2 - knob } else { x + 2 };
+        let thumb = aurora_ui::switch_thumb(
+            aurora_ui::Region::new(x, y, SWITCH_W, SWITCH_H),
+            knob,
+            2,
+            progress,
+        );
         canvas.fill_rounded_rect(
-            knob_x as f32,
-            (y + 2) as f32,
+            thumb.x as f32,
+            thumb.y as f32,
             knob as f32,
             knob as f32,
             knob as f32 / 2.0,

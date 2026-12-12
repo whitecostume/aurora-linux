@@ -218,6 +218,7 @@ fn ring(canvas: &mut Canvas, rect: Rect, theme: &Theme) {
 }
 
 struct Paint<'a> {
+    switches: &'a mut aurora_ui::Switches<Action>,
     text: &'a mut TextRenderer,
     theme: &'a Theme,
     scale: f32,
@@ -965,6 +966,7 @@ impl App {
         }
         let scale = self.settings.text_size.factor();
         let mut paint = Paint {
+            switches: &mut self.switches,
             text: &mut self.text,
             theme,
             scale,

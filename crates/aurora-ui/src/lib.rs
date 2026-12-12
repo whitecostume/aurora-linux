@@ -154,6 +154,11 @@ pub struct Feedback {
 }
 
 impl Feedback {
+    /// Include a component's own spring in this surface's frame request.
+    pub fn request_frame(&mut self) {
+        self.dirty = true;
+    }
+
     pub fn timeout(&self, idle: Duration) -> Duration {
         if self.animating() {
             idle.min(FRAME)
@@ -255,6 +260,16 @@ impl Feedback {
             .map_or(0., |t| t.lift.position().clamp(0., 1.))
     }
 
+    /// Sample before painting controls that draw their own hover layer.
+    pub fn sample(&mut self, reduce_motion: bool) {
+        let now = Instant::now();
+        let dt = self
+            .last
+            .map_or(0., |last| now.duration_since(last).as_secs_f32());
+        self.advance(dt, reduce_motion);
+        self.last = self.animating().then_some(now);
+    }
+
     pub fn paint(
         &mut self,
         canvas: &mut Canvas,
@@ -272,12 +287,7 @@ impl Feedback {
             self.pressed = None;
         }
         self.retarget();
-        let now = Instant::now();
-        let dt = self
-            .last
-            .map_or(0., |last| now.duration_since(last).as_secs_f32());
-        self.advance(dt, theme.reduce_motion);
-        self.last = self.animating().then_some(now);
+        self.sample(theme.reduce_motion);
 
         for t in &self.active {
             let r = t.control.bounds.rect();
@@ -321,4 +331,78 @@ impl Feedback {
                 || !t.lift.is_settled()
         });
     }
+}
+
+/// Position of a switch thumb, keyed by the action, independent of scroll
+/// offsets and text reflow. A newly visible control starts at its actual
+/// state, so navigating between pages never plays a toggle.
+pub struct Switches<K> {
+    visible: Vec<(K, Spring)>,
+    previous: Vec<(K, Spring)>,
+    last: Option<Instant>,
+    dt: f32,
+    reduced: bool,
+}
+
+impl<K: PartialEq> Default for Switches<K> {
+    fn default() -> Self {
+        Self {
+            visible: Vec::new(),
+            previous: Vec::new(),
+            last: None,
+            dt: 0.,
+            reduced: false,
+        }
+    }
+}
+
+impl<K: PartialEq> Switches<K> {
+    pub fn begin_frame(&mut self, reduced: bool) {
+        self.previous.clear();
+        std::mem::swap(&mut self.previous, &mut self.visible);
+        self.reduced = reduced;
+        let now = Instant::now();
+        self.dt = self
+            .last
+            .replace(now)
+            .map_or(0., |last| now.duration_since(last).as_secs_f32());
+    }
+
+    pub fn position(&mut self, key: K, on: bool) -> f32 {
+        let target = f32::from(on);
+        let mut spring = self
+            .previous
+            .iter()
+            .position(|(k, _)| *k == key)
+            .map(|i| self.previous.swap_remove(i).1)
+            .unwrap_or_else(|| Spring::new(SpringConfig::SNAPPY, target));
+        if self.reduced {
+            spring.snap_to(target);
+        } else if spring.target() != target {
+            // The previous frame may have been idle for hours.
+            spring.set_target(target);
+        } else {
+            spring.step(self.dt);
+        }
+        self.visible.push((key, spring));
+        spring.position().clamp(0., 1.)
+    }
+
+    pub fn animating(&self) -> bool {
+        self.visible.iter().any(|(_, s)| !s.is_settled())
+    }
+}
+
+/// Studio .sw::after. The track and thumb remain independently sized at
+/// increased text scales. The same bounds serve the standard and large UI.
+pub fn switch_thumb(track: Region, diameter: i32, inset: i32, progress: f32) -> Region {
+    let diameter = f64::from(diameter);
+    let inset = f64::from(inset);
+    let travel = (track.width - diameter - 2. * inset).max(0.);
+    Region::from_floats(
+        track.x + inset + travel * f64::from(progress.clamp(0., 1.)),
+        track.y + ((track.height - diameter) * 0.5).floor(),
+        diameter,
+        diameter,
+    )
 }

@@ -171,7 +171,12 @@ impl Paint<'_> {
             switch_w,
             switch_h,
         );
-        self.appearance_toggle(&mut col.canvas, switch, auto);
+        self.appearance_toggle(
+            &mut col.canvas,
+            switch,
+            auto,
+            Some(&Action::ToggleWallpaperAuto),
+        );
         col.control(switch, Action::ToggleWallpaperAuto);
 
         let mut lock = Card::new(self, card.next(self.px(16)));

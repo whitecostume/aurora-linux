@@ -255,14 +255,20 @@ impl Paint<'_> {
                 width,
                 height,
             );
-            self.appearance_toggle(&mut col.canvas, at, on);
+            self.appearance_toggle(&mut col.canvas, at, on, Some(&action));
             col.control(at, action);
             y += row.height;
         }
         card
     }
 
-    pub(super) fn appearance_toggle(&self, canvas: &mut aurora_text::Canvas, at: Rect, on: bool) {
+    pub(super) fn appearance_toggle(
+        &mut self,
+        canvas: &mut aurora_text::Canvas,
+        at: Rect,
+        on: bool,
+        action: Option<&Action>,
+    ) {
         let (background, edge, knob) = if on {
             (
                 color(self.theme.accent),
@@ -278,16 +284,13 @@ impl Paint<'_> {
         };
         let diameter = self.px(12);
         let gap = self.px(4) + 1;
-        let x = if on {
-            at.x + at.width - gap - diameter
-        } else {
-            at.x + gap
-        };
+        let progress = action.map_or(f32::from(on), |key| self.switches.position(key.clone(), on));
+        let thumb = aurora_ui::switch_thumb(at.into(), diameter, gap, progress);
         fill(canvas, at, 18.0, background);
         stroke(canvas, at, 18.0, color(edge));
         fill(
             canvas,
-            rect(x, at.y + (at.height - diameter) / 2, diameter, diameter),
+            rect(thumb.x.round() as i32, thumb.y as i32, diameter, diameter),
             diameter as f32 / 2.0,
             color(knob),
         );

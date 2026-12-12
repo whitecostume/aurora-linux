@@ -2079,6 +2079,7 @@ fn main() -> Result<()> {
 
     let mut app = App {
         feedback: aurora_ui::Feedback::default(),
+        switches: aurora_ui::Switches::default(),
         registry_state: RegistryState::new(&globals),
         compositor_state: compositor,
         output_state,
@@ -2271,6 +2272,7 @@ fn main() -> Result<()> {
 
 struct App {
     feedback: aurora_ui::Feedback,
+    switches: aurora_ui::Switches<Action>,
     registry_state: RegistryState,
     /// Kept alive for the surface.
     #[allow(dead_code)]
@@ -2547,6 +2549,7 @@ impl App {
         let width = self.width.max(1) as i32;
         let height = self.height.max(1) as i32;
         self.regions.clear();
+        self.switches.begin_frame(self.settings.reduce_motion);
 
         // P0: one theme for every Aurora surface. The settings window uses the
         // design's `--win` as its page background (not the desktop ink: the
@@ -3115,7 +3118,13 @@ impl App {
                     }
                     page.row(&mut canvas, &mut self.text, row, label, detail);
                     let right = row.control.x + row.control.width;
-                    page.switch(&mut canvas, right, row.rect.y + ROW_MID, *on);
+                    page.switch(
+                        &mut canvas,
+                        right,
+                        row.rect.y + ROW_MID,
+                        *on,
+                        self.switches.position(action.clone(), *on),
+                    );
                     self.regions.push((
                         Region::from(widgets::Painter::switch_region(right, row.rect.y + ROW_MID)),
                         action.clone(),
@@ -3255,7 +3264,14 @@ impl App {
                 );
                 let following = self.settings.wallpaper == Wallpaper::Auto;
                 let right = follow.control.x + follow.control.width;
-                page.switch(&mut canvas, right, follow.rect.y + ROW_MID, following);
+                page.switch(
+                    &mut canvas,
+                    right,
+                    follow.rect.y + ROW_MID,
+                    following,
+                    self.switches
+                        .position(Action::ToggleWallpaperAuto, following),
+                );
                 self.regions.push((
                     Region::from(widgets::Painter::switch_region(
                         right,
@@ -4085,7 +4101,13 @@ impl App {
                     // the design's own control; the badge says what it did.
                     let right = wifi.rect.x + wifi.rect.width - layout::CARD_PAD;
                     let switch_center = wifi.title.y + 8;
-                    page.switch(&mut canvas, right, switch_center, radio_on);
+                    page.switch(
+                        &mut canvas,
+                        right,
+                        switch_center,
+                        radio_on,
+                        self.switches.position(Action::NetworkToggleRadio, radio_on),
+                    );
                     let badge_right = right - widgets::SWITCH_W - 10;
                     page.badge(
                         &mut canvas,
@@ -4753,7 +4775,13 @@ impl App {
                     page.row(&mut canvas, &mut self.text, row, label, detail);
                     let right = row.control.x + row.control.width;
                     if index == rows.len() - 1 {
-                        page.switch(&mut canvas, right, row.rect.y + ROW_MID, power.inhibit);
+                        page.switch(
+                            &mut canvas,
+                            right,
+                            row.rect.y + ROW_MID,
+                            power.inhibit,
+                            self.switches.position(Action::PowerInhibit, power.inhibit),
+                        );
                         self.regions.push((
                             Region::from(widgets::Painter::switch_region(
                                 right,
@@ -5119,7 +5147,14 @@ impl App {
                 if let Some(adapter) = &adapter {
                     let right = adapter_card.rect.x + adapter_card.rect.width - layout::CARD_PAD;
                     let switch_center = adapter_card.title.y + 8;
-                    page.switch(&mut canvas, right, switch_center, powered);
+                    page.switch(
+                        &mut canvas,
+                        right,
+                        switch_center,
+                        powered,
+                        self.switches
+                            .position(Action::BluetoothTogglePower, powered),
+                    );
                     self.regions.push((
                         Region::from(widgets::Painter::switch_region(right, switch_center)),
                         Action::BluetoothTogglePower,
@@ -5539,7 +5574,14 @@ impl App {
                         };
                         page.row(&mut canvas, &mut self.text, row, &app.id, &policy);
                         let right = row.control.x + row.control.width;
-                        page.switch(&mut canvas, right, row.rect.y + ROW_MID, app.network);
+                        page.switch(
+                            &mut canvas,
+                            right,
+                            row.rect.y + ROW_MID,
+                            app.network,
+                            self.switches
+                                .position(Action::AppNetwork(index), app.network),
+                        );
                         self.regions.push((
                             Region::from(widgets::Painter::switch_region(
                                 right,
@@ -6021,6 +6063,7 @@ impl App {
                 | Action::CloseResolution
                 | Action::PointerSpeed => None,
                 Action::Language(_) | Action::SetResolution(_) => Some(r.custom()),
+                Action::Tab(_) => Some(r.rounded(layout::ITEM_RADIUS)),
                 Action::Accent(_) => Some(r.rounded(r.height as f32 / 2.)),
                 _ => Some(r.rounded(6.)),
             }
@@ -6030,6 +6073,9 @@ impl App {
             &aurora_common::theme::Theme::from(&self.settings),
             controls,
         );
+        if self.switches.animating() {
+            self.feedback.request_frame();
+        }
         let pixels = canvas.into_pixels();
         let stride = width * 4;
         let (buffer, shm_canvas) = self

@@ -1196,6 +1196,7 @@ fn main() -> Result<()> {
         veil: None,
         history: aurora_common::notifications::History::load(),
         dnd: settings.dnd,
+        dnd_switch: aurora_ui::Switches::default(),
         chrome_input_enabled: Vec::new(),
         acrylic_manager,
         configured: false,
@@ -2167,6 +2168,7 @@ struct Shell {
     /// Do not disturb, mirrored from `settings.dnd` so the drawer can toggle
     /// it without reloading the settings file on every frame.
     dnd: bool,
+    dnd_switch: aurora_ui::Switches<()>,
     /// Which outputs currently accept chrome input, indexed like `ribbons`.
     /// Tracked so regions are only rewritten when a state actually changes.
     chrome_input_enabled: Vec<bool>,
@@ -6615,6 +6617,9 @@ impl Shell {
     /// Draw the Dock: the launcher orb, the pinned apps with running dots, and
     /// the settings and trash group, plus the hover tooltip.
     fn draw_dock(&mut self, dock_index: usize) -> Result<()> {
+        self.docks[dock_index]
+            .feedback
+            .sample(self.settings.reduce_motion);
         let palette = self.palette();
         let width = (METRICS.dock_w + TOOLTIP_SPACE).max(1);
         let dock = &self.docks[dock_index];
@@ -10749,6 +10754,7 @@ impl Shell {
 
     /// Paint the drawer: header, tab strip, and the active pane.
     fn draw_drawer(&mut self) -> Result<()> {
+        self.dnd_switch.begin_frame(self.settings.reduce_motion);
         let palette = self.palette();
         let Some(drawer) = self.drawer.as_ref() else {
             return Ok(());
@@ -11257,6 +11263,9 @@ impl Shell {
             &aurora_common::theme::Theme::from(&self.settings),
             controls,
         );
+        if self.dnd_switch.animating() {
+            drawer.feedback.request_frame();
+        }
         drawer.chrome_regions = chrome_regions;
         drawer.pane_regions = pane_regions;
         drawer.scrollable.data = Some(body_content);
@@ -12212,7 +12221,10 @@ impl Shell {
                 palette.text,
             );
         }
-        let knob_x = (switch_x + if self.dnd { 13 } else { 2 }) as f32;
+        let position = self.dnd_switch.position((), self.dnd);
+        let knob_x =
+            aurora_ui::switch_thumb(Region::new(switch_x, switch_y, 26, 15), 11, 2, position).x
+                as f32;
         let knob_y = (switch_y + 2) as f32;
         canvas.fill_rounded_rect(
             knob_x,

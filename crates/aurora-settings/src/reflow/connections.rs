@@ -448,9 +448,12 @@ impl ConnectionPage {
             for (control_at, control) in &entry.controls {
                 let control_at = translate(*control_at, offset);
                 match control.kind {
-                    ControlKind::Toggle(on) => {
-                        paint.appearance_toggle(&mut column.canvas, control_at, on)
-                    }
+                    ControlKind::Toggle(on) => paint.appearance_toggle(
+                        &mut column.canvas,
+                        control_at,
+                        on,
+                        control.action.as_ref(),
+                    ),
                     ControlKind::Button { primary } => draw_button(
                         paint,
                         column,
