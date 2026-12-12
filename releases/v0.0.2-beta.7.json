@@ -1,0 +1,4 @@
+{
+  "variants": ["generic", "nvidia-580", "nvidia-open"],
+  "notes": "## What's New\n\n- Aurora Terminal now starts with the same privilege rules as a login shell, so commands such as `sudo` can prompt for authentication and run normally.\n\n## Known Limitations\n\n- Installation, updates, and rollback still need verification on the corresponding NVIDIA hardware."
+}
