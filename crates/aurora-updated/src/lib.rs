@@ -281,12 +281,19 @@ impl FlatpakChecks {
 impl UpdateService {
     pub fn new(bus: BusKind) -> Self {
         let state_path = default_state_path();
-        let status = load_status(&state_path).unwrap_or_default();
+        let bootc = bootc_command();
+        let mut status = load_status(&state_path).unwrap_or_default();
+        if matches!(status.phase, Phase::Staged | Phase::Rebooting)
+            && let Some(host) = read_bootc_status(&bootc)
+            && reconcile_deployment(&mut status, &host)
+        {
+            persist(&state_path, &status);
+        }
         Self {
             inner: Arc::new(Inner {
                 bus,
                 state_path,
-                bootc: bootc_command(),
+                bootc,
                 flatpak: flatpak_command(),
                 status: Mutex::new(status),
                 flatpak_checks: Mutex::new(FlatpakChecks::default()),
@@ -1176,12 +1183,14 @@ impl Inner {
                 "another update operation is running".to_string(),
             ));
         }
-        let output = Command::new(&self.bootc)
-            .arg("rollback")
-            .output()
-            .map_err(|err| fdo::Error::Failed(format!("cannot run bootc rollback: {err}")))?;
-        if !output.status.success() {
-            let message = first_line(&output.stderr).unwrap_or_else(|| "rollback failed".into());
+        let failure = match Command::new(&self.bootc).arg("rollback").output() {
+            Err(err) => Some(format!("cannot run bootc rollback: {err}")),
+            Ok(output) if !output.status.success() => {
+                Some(first_line(&output.stderr).unwrap_or_else(|| "rollback failed".into()))
+            }
+            Ok(_) => None,
+        };
+        if let Some(message) = failure {
             self.set_status(|status| {
                 status.phase = Phase::Failed;
                 status.message = message.clone();
@@ -1239,31 +1248,61 @@ fn flatpak_percent(line: &str) -> Option<i16> {
     (0..=100).contains(&percent).then_some(percent)
 }
 
-/// `bootc status --json` -> `(current, staged)`. The parser is deliberately
-/// tolerant of the exact bootc schema: it looks for image versions, then
-/// falls back to `status.booted.version` / `status.staged.version`.
+fn read_bootc_status(bootc: &Path) -> Option<serde_json::Value> {
+    let output = Command::new(bootc)
+        .args(["status", "--json"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    serde_json::from_slice(&output.stdout).ok()
+}
+
+fn deployment_version(entry: &serde_json::Value) -> Option<String> {
+    entry
+        .pointer("/image/version")
+        .or_else(|| entry.get("version"))?
+        .as_str()
+        .map(str::to_owned)
+}
+
 fn bootc_identity(bootc: &Path) -> (Option<String>, Option<String>) {
-    let output = match Command::new(bootc).args(["status", "--json"]).output() {
-        Ok(output) if output.status.success() => output,
-        _ => return (None, None),
-    };
-    let Ok(value) = serde_json::from_slice::<serde_json::Value>(&output.stdout) else {
+    let Some(host) = read_bootc_status(bootc) else {
         return (None, None);
     };
-    let version = |value: &serde_json::Value| -> Option<String> {
-        value
-            .pointer("/status/booted/image/version")
-            .or_else(|| value.pointer("/status/booted/version"))
-            .and_then(|value| value.as_str())
-            .map(str::to_string)
+    (
+        deployment_version(&host["status"]["booted"]),
+        deployment_version(&host["status"]["staged"]),
+    )
+}
+
+// /var survives deployment changes. A service restart alone does not mean the
+// machine rebooted: bootc may still have a staged image or a queued rollback.
+fn reconcile_deployment(status: &mut UpdateStatus, host: &serde_json::Value) -> bool {
+    let deployments = &host["status"];
+    if !deployments["booted"].is_object()
+        || !deployments
+            .get("staged")
+            .is_some_and(serde_json::Value::is_null)
+        || deployments["rollbackQueued"] == true
+        || host["spec"]["bootOrder"] == "rollback"
+    {
+        return false;
+    }
+    let current = deployment_version(&deployments["booted"]);
+    let missed_target =
+        matches!((&status.staged, &current), (Some(want), Some(got)) if want != got);
+    *status = UpdateStatus {
+        current,
+        last_checked: status.last_checked,
+        ..UpdateStatus::default()
     };
-    let current = version(&value);
-    let staged = value
-        .pointer("/status/staged/image/version")
-        .or_else(|| value.pointer("/status/staged/version"))
-        .and_then(|value| value.as_str())
-        .map(str::to_string);
-    (current, staged)
+    if missed_target {
+        status.phase = Phase::Failed;
+        status.message = "The staged system version did not boot".into();
+    }
+    true
 }
 
 /// Verify that the update image is signed by Aurora's release key.
@@ -1874,6 +1913,32 @@ impl UpdateService {
 mod tests {
     use super::*;
     use std::sync::OnceLock;
+
+    #[test]
+    fn restart_waits_for_bootc_and_reports_a_missed_deployment() {
+        let mut status = UpdateStatus {
+            phase: Phase::Rebooting,
+            current: Some("v1".into()),
+            staged: Some("v2".into()),
+            progress: 1.0,
+            ..UpdateStatus::default()
+        };
+        let mut host = serde_json::json!({"status":{"booted":{"version":"v1"}}});
+        assert!(!reconcile_deployment(&mut status, &host));
+        host["status"]["staged"] = serde_json::Value::Null;
+        host["status"]["rollbackQueued"] = true.into();
+        assert!(!reconcile_deployment(&mut status, &host));
+        host["status"]["rollbackQueued"] = false.into();
+        host["spec"]["bootOrder"] = "rollback".into();
+        assert!(!reconcile_deployment(&mut status, &host));
+        assert_eq!(status.phase, Phase::Rebooting);
+        host["spec"]["bootOrder"] = "default".into();
+        assert!(reconcile_deployment(&mut status, &host));
+        assert_eq!(status.phase, Phase::Failed);
+        assert_eq!(status.current.as_deref(), Some("v1"));
+        assert!(status.staged.is_none());
+        assert_eq!(status.progress, 0.0);
+    }
 
     #[test]
     fn release_updates_require_the_installed_channel_and_a_staged_digest() {

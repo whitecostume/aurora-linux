@@ -27,7 +27,9 @@ case "${1:-} ${2:-}" in
         else
             staged=null
         fi
-        printf '{"status":{"booted":{"image":{"version":"v1"}},"staged":%s}}\n' "$staged"
+        version=v1
+        if [[ -f "$state/booted" ]]; then version="$(cat "$state/booted")"; fi
+        printf '{"status":{"booted":{"image":{"version":"%s"}},"staged":%s}}\n' "$version" "$staged"
         ;;
     "upgrade --check")
         echo "Update available: v2"
@@ -190,10 +192,40 @@ grep -q "admin finalize-staged" "$FAKE_STATE/ostree" || {
     exit 1
 }
 
+restart_service() {
+    kill "$pid"
+    wait "$pid"
+    "$UPDATED" >>"$FAKE_STATE/service.log" 2>&1 &
+    pid=$!
+    for _ in $(seq 1 100); do "$UPDATE" status >/dev/null 2>&1 && return; sleep 0.02; done
+    return 1
+}
+
+# Restarting the service alone cannot consume the pending deployment.
+restart_service
+grep -q '"phase":"rebooting"' <<<"$("$UPDATE" status --json)"
+mv "$FAKE_STATE/staged" "$FAKE_STATE/booted"
+restart_service
+after=$("$UPDATE" status --json)
+grep -q '"phase":"idle"' <<<"$after"
+grep -q '"current":"v2"' <<<"$after"
+grep -q '"staged":null' <<<"$after"
+grep -q '"update_available":false' <<<"$after"
+
+# A failed exec must release the operation slot for the next attempt.
+mv "$AURORA_BOOTC" "$AURORA_BOOTC.off"
+if "$UPDATE" rollback >"$FAKE_STATE/missing" 2>&1; then exit 1; fi
+grep -q 'cannot run bootc rollback' "$FAKE_STATE/missing"
+mv "$AURORA_BOOTC.off" "$AURORA_BOOTC"
 rolled=$("$UPDATE" rollback --json)
 grep -q '"phase":"rebooting"' <<<"$rolled"
 for _ in $(seq 1 100); do [[ -f "$FAKE_STATE/rollback" ]] && break; sleep 0.02; done
 [[ -f "$FAKE_STATE/rollback" ]]
+echo v1 >"$FAKE_STATE/booted"
+restart_service
+after=$("$UPDATE" status --json)
+grep -q '"phase":"idle"' <<<"$after"
+grep -q '"current":"v1"' <<<"$after"
 SCRIPT
 FAKE_STATE="$TMP/state" UPDATED="$UPDATED" UPDATE="$UPDATE" \
     dbus-run-session -- bash "$TMP/authorized.sh"

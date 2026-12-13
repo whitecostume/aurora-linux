@@ -18,9 +18,10 @@ cd "$REPO" || exit 2
 
 script="${1:?usage: wsl-script.sh <script-name>}"
 shift
-pkill -f '^([^ ]*/)?aurora-comp --backend headless( |$)' 2>/dev/null || true
-pkill -x aurora-shell 2>/dev/null || true
-pkill -x aurora-updated 2>/dev/null || true
+# A concurrent Fedora image test has its own PID namespace and sockets.
+pkill --ns "$BASHPID" --nslist pid -f '^([^ ]*/)?aurora-comp --backend headless( |$)' 2>/dev/null || true
+pkill --ns "$BASHPID" --nslist pid -x aurora-shell 2>/dev/null || true
+pkill --ns "$BASHPID" --nslist pid -x aurora-updated 2>/dev/null || true
 sleep 1
 eval "$(dbus-launch --sh-syntax)"
 echo "=== $script ==="

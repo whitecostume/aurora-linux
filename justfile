@@ -261,6 +261,15 @@ image-runtime:
 image-lock:
     bash ./scripts/test-image-lock.sh
 
+# Two unprivileged users in private mount and PID namespaces (root).
+user-sessions:
+    bash ./scripts/test-user-sessions.sh
+
+user-apps:
+    bash ./scripts/test-user-apps.sh
+
+user-isolation: user-sessions user-apps
+
 # The committed packaging images (icons + wallpapers), the theme tree the
 # installer builds from them, and whether any wallpaper carries a seam. When
 # the design repository is present it also compares the copy against its source.

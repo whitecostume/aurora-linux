@@ -17,8 +17,9 @@ eval "$(dbus-launch --sh-syntax)"
 result=0
 for recipe in "$@"; do
     echo "########## $recipe ##########"
-    pkill -f '^([^ ]*/)?aurora-comp --backend headless( |$)' 2>/dev/null || true
-    pkill -x aurora-shell 2>/dev/null || true
+    # A concurrent Fedora image test has its own PID namespace and sockets.
+    pkill --ns "$BASHPID" --nslist pid -f '^([^ ]*/)?aurora-comp --backend headless( |$)' 2>/dev/null || true
+    pkill --ns "$BASHPID" --nslist pid -x aurora-shell 2>/dev/null || true
     # WSLg ships /tmp/.X11-unix read-only; Xwayland needs to create its socket
     # there. Remount it writable and clear any socket left by an earlier run.
     if ! touch "/tmp/.X11-unix/.probe" 2>/dev/null; then

@@ -196,9 +196,8 @@ for studio in dark light; do
         -blur 0x1 "$DATA_ROOT/$studio-reference.png"
 done
 
-assert_wallpaper() {
-    local shot="$1" studio="$2" theme="$3"
-    [[ "$(identify -format '%wx%h' "$shot")" == 1440x900 ]] || fail "wrong scene size for $shot"
+assert_empty_caret() {
+    local shot="$1" theme="$2"
     # .lock-input is 328x38 at (556,508) in the current card layout.
     # Its focused native input needs a visible 1x16 caret at x=587 even
     # when empty. This distinguishes a typing cursor from the mouse pointer.
@@ -210,6 +209,11 @@ assert_wallpaper() {
     else
         awk -v ink="$caret_ink" 'BEGIN { exit !(ink > 0.9) }' || fail "missing light caret in $shot"
     fi
+}
+
+assert_wallpaper() {
+    local shot="$1" studio="$2" theme="$3"
+    [[ "$(identify -format '%wx%h' "$shot")" == 1440x900 ]] || fail "wrong scene size for $shot"
     local x y sample reference actual
     for sample in '1010 240' '320 680'; do
         read -r x y <<<"$sample"
@@ -249,6 +253,11 @@ for accent in 0 1 3; do
     wallpaper_scene "accent-$accent" "{\"accent\":$accent}" dark dark
 done
 wallpaper_scene reduced-motion '{"reduce_motion":true}' dark dark
+wallpaper_scene light-reduced-motion '{"dark":false,"reduce_motion":true}' light light
+# Animated scenes can land in either half of the 1100 ms blink cycle.
+# Measure the exact caret pixels in both themes with a steady cursor.
+assert_empty_caret "${LOCKED%.png}-reduced-motion.png" dark
+assert_empty_caret "${LOCKED%.png}-light-reduced-motion.png" light
 wallpaper_scene reduced-transparency '{"reduce_transparency":true}' dark dark
 
 INPUT="${LOCKED%.png}-input.png"
