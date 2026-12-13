@@ -115,6 +115,8 @@ export XDG_RUNTIME_DIR="$tmp/runtime" XDG_CONFIG_HOME="$tmp/config"
 export XDG_STATE_HOME="$tmp/state" AURORA_SESSION_FILE="$tmp/session.json"
 export WAYLAND_DISPLAY=aurora-term-copy AURORA_PORTAL_AUTO_APPROVE=1
 export AURORA_TERM_COPY_RESULT="$tmp/paste"
+mkdir -p "$XDG_CONFIG_HOME/aurora"
+printf '{"text_size":100}\n' >"$XDG_CONFIG_HOME/aurora/settings.json"
 mkdir -m 700 "$XDG_RUNTIME_DIR"
 pids=()
 cleanup() {

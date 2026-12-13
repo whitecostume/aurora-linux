@@ -141,6 +141,8 @@ run_shell_scene() {
     local socket="wayland-mpris-$$-$RANDOM"
     local home="$TMP/home-$name"
     mkdir -p "$home/.config" "$home/.local/state" "$home/.local/share"
+    mkdir -p "$home/.config/aurora"
+    printf '{"text_size":100}\n' >"$home/.config/aurora/settings.json"
     : >"$log"
     local args=(
         --backend headless
@@ -182,6 +184,8 @@ run_lock_scene() {
     local socket="wayland-mpris-lock-$$-$RANDOM"
     local home="$TMP/home-$name"
     mkdir -p "$home/.config" "$home/.local/state" "$home/.local/share"
+    mkdir -p "$home/.config/aurora"
+    printf '{"text_size":100}\n' >"$home/.config/aurora/settings.json"
     : >"$log"
     local args=(
         --backend headless

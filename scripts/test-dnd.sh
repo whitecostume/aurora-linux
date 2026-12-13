@@ -74,6 +74,8 @@ export XDG_CONFIG_HOME="$TMP/config"
 export HOME="$TMP/home"
 export AURORA_SESSION_FILE="$TMP/session.json"
 mkdir -p "$XDG_CONFIG_HOME" "$HOME"
+mkdir -p "$XDG_CONFIG_HOME/aurora"
+printf '{"text_size":100}\n' >"$XDG_CONFIG_HOME/aurora/settings.json"
 
 LISTING="$TMP/listing"
 mkdir -p "$LISTING"
@@ -187,9 +189,9 @@ grep -q "^source-start$" "$FILES_HOLD_LOG" 2>/dev/null \
 
 # The compositor pins the source to the top-right and the target to the
 # bottom-left (both frames must fit on screen; see `place_test_window`). At
-# 1280x800 the editor's 800x520 content starts at (1, 279), so its pane's left
-# highlight border — content x = RAIL + 1 — is the two columns x = 180..181.
-hover_editor_accent="$(accent_pixels "$HOVER_EDITOR" "4x180+178+420")"
+# 1280x800 the editor's content starts at (89, 279), including the 88 px
+# Dock work area. The pane highlight begins after the editor's rail.
+hover_editor_accent="$(accent_pixels "$HOVER_EDITOR" "4x180+266+420")"
 (( hover_editor_accent > 120 )) \
     || fail "the editor's drop highlight is missing ($hover_editor_accent px)"
 
@@ -247,9 +249,8 @@ grep -q "drawing the drag icon at the pointer" "$TMP/terminal-hold-comp.log" \
     || fail "the drag icon was never rendered over the terminal"
 [[ ! -s "$TERM_HOLD_LOG" ]] \
     || fail "the terminal inserted a path that was never dropped"
-# The terminal's 800x520 content starts at (1, 279); the highlight's outer
-# columns are surface x = 0..1, so they land at 1..2 in the screenshot.
-term_hover_accent="$(accent_pixels "$TERM_HOVER" "4x160+0+420")"
+# The terminal's highlight occupies the first two content columns.
+term_hover_accent="$(accent_pixels "$TERM_HOVER" "4x160+88+420")"
 (( term_hover_accent > 100 )) \
     || fail "the terminal's drop highlight is missing ($term_hover_accent px)"
 
@@ -306,7 +307,7 @@ grep -q "drag and drop cancelled" "$TMP/escape-comp.log" \
     || fail "the compositor did not cancel the drag"
 grep -qE "validated.*false" "$TMP/escape-comp.log" \
     || fail "the cancelled drag ended as a validated drop"
-escape_accent="$(accent_pixels "$ESCAPE_OUT" "4x180+178+420")"
+escape_accent="$(accent_pixels "$ESCAPE_OUT" "4x180+266+420")"
 (( escape_accent < 30 )) \
     || fail "the editor kept its drop highlight after Escape ($escape_accent px)"
 

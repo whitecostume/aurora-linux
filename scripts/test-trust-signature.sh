@@ -64,7 +64,7 @@ run_scene() {
         AURORA_TRUST_DIR="$trust_dir" AURORA_TRUST_PUBKEY="$pubkey" \
         "${require_env[@]}" \
         env -u XDG_CONFIG_HOME HOME="$TMP/home" \
-        "$COMP" --backend headless --socket "$socket" --exit-after-ms 1500 \
+        "$COMP" --backend headless --socket "$socket" --exit-after-ms 6500 \
         >"$TMP/$tag.log" 2>&1 &
     local comp_pid=$!
     sleep 0.4

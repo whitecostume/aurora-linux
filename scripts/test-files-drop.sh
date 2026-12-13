@@ -78,6 +78,8 @@ export HOME="$TMP/home"
 export XDG_DATA_HOME="$TMP/data"
 export AURORA_SESSION_FILE="$TMP/session.json"
 mkdir -p "$XDG_CONFIG_HOME" "$HOME" "$XDG_DATA_HOME"
+mkdir -p "$XDG_CONFIG_HOME/aurora"
+printf '{"text_size":100}\n' >"$XDG_CONFIG_HOME/aurora/settings.json"
 
 # The source files. The space and the non-ASCII name exercise the URI
 # percent-encoding on the wire; both are copied and must survive byte for byte.
@@ -176,8 +178,8 @@ accent_pixels() {
 # The reference layout at 1280x800: `--test-dnd` pins the source frame to the
 # top-right and the target to the bottom-left. The file manager's content is
 # 800x520 inside a 1 px border and a 34 px titlebar, so its content starts at
-# (1, 245 + 34) = (1, 279); see `frame_size`/`content_origin` in aurora-comp.
-TARGET_CONTENT_X=1
+# (89, 279) after the 88 px Dock work area and 1 px frame border.
+TARGET_CONTENT_X=89
 TARGET_CONTENT_Y=279
 FILE_SIDEBAR=178
 LIST_TOP=69

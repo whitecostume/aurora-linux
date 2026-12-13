@@ -32,7 +32,7 @@ trap cleanup EXIT
 
 cat >"$settings" <<'JSON'
 {
-    "language": "zh-CN", "dark": true, "accent": 2,
+    "language": "zh-CN", "dark": true, "accent": 2, "text_size": 100,
     "calendar": [{"title":"整理发布说明","date":"2026-12-08"}],
     "calendar_series": [
         {"id":1,"title":"Aurora 桌面验收","date":"2026-12-08","start":"10:00","end":"10:45",

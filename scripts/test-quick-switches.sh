@@ -71,7 +71,7 @@ for service in network bluetooth power; do wait_for_log "$TMP/$service.log" read
 run_scene() {
     local variant="$1" settings="$2"
     shift 2
-    printf '%s\n' "$settings" >"$XDG_CONFIG_HOME/aurora/settings.json"
+    jq '.text_size = 100' <<<"$settings" >"$XDG_CONFIG_HOME/aurora/settings.json"
     local socket="wayland-quick-$variant" shot="$ROOT/out/quick-switches-$variant.png"
     local comp shell
     rm -f "$shot"

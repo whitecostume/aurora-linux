@@ -8116,10 +8116,22 @@ impl App {
             let desktop = self.layout.desktop_size;
             let files_frame = self.windows[files].frame_size();
             let target_frame = self.windows[target].frame_size();
-            let files_x = (desktop.w - files_frame.w).max(0);
-            let target_y = (desktop.h - target_frame.h).max(0);
-            self.place_test_window(files, files_x, 0);
-            self.place_test_window(target, 0, target_y);
+            // A client commit clamps the frame below the ribbon and right
+            // of the Dock. Apply that constraint before injecting the press
+            // so delayed commits don't move the row out from under it.
+            let area = self.work_area_for_output(0);
+            let source = session::clamp_frame(
+                Point::from((desktop.w - files_frame.w, 0)),
+                files_frame,
+                area,
+            );
+            let dest = session::clamp_frame(
+                Point::from((0, desktop.h - target_frame.h)),
+                target_frame,
+                area,
+            );
+            self.place_test_window(files, source.x, source.y);
+            self.place_test_window(target, dest.x, dest.y);
             self.test_dnd_placed = true;
             self.test_dnd_at = Some(Instant::now());
             info!(
