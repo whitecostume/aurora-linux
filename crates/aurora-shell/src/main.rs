@@ -46,6 +46,7 @@ use acrylic_protocol::org_aurora_acrylic_manager_v1::OrgAuroraAcrylicManagerV1;
 use acrylic_protocol::org_aurora_acrylic_v1::OrgAuroraAcrylicV1;
 
 use std::{
+    collections::BTreeMap,
     env, fs,
     io::{Read, Write},
     os::unix::net::UnixStream,
@@ -1175,12 +1176,10 @@ fn main() -> Result<()> {
             .collect(),
         app_menu: None,
         dock_windows: None,
-        chrome_fade: Spring::new(SpringConfig::SNAPPY, 1.0),
-        chrome_fade_output: None,
+        fullscreen_outputs: BTreeMap::new(),
         maximized_outputs: Vec::new(),
         dock_edge: None,
         dock_corridor: None,
-        chip: None,
         calendar: None,
         clipboard: if settings.clipboard_history {
             aurora_clipboard::History::load()
@@ -1217,7 +1216,6 @@ fn main() -> Result<()> {
         work_areas: Vec::new(),
         published_work_areas: Vec::new(),
         dock_targets: Vec::new(),
-        fullscreen: None,
         dirty: false,
         dock_icons: DockIconCache::default(),
         status_icons: DockIconCache::default(),
@@ -1367,8 +1365,7 @@ fn main() -> Result<()> {
             .is_some_and(|launcher| !launcher.appear.is_settled())
             || shell.toasts.iter().any(|toast| !toast.appear.is_settled())
             || shell.drawer_animating()
-            || shell.chip_animating()
-            || !shell.chrome_fade.is_settled()
+            || shell.fullscreen_animating()
             || shell.osd.as_ref().is_some_and(|o| !o.appear.is_settled())
             || shell
                 .feedback_surfaces()
@@ -1466,6 +1463,14 @@ fn main() -> Result<()> {
             if was_enabled != shell.settings.clipboard_history {
                 shell.update_clipboard_capture();
             }
+            for chip in shell
+                .fullscreen_outputs
+                .values_mut()
+                .filter_map(|output| output.chip.as_mut())
+                .filter(|chip| chip.summoned)
+            {
+                chip.dirty = true;
+            }
             shell.dirty = true;
         }
         if let Some(mode) = shell.overlay_request.take()
@@ -1556,14 +1561,7 @@ fn main() -> Result<()> {
         // The input regions are not touched here: they flip when fullscreen is
         // entered or left, not when the animation happens to finish.
         let mut chrome_animating = shell.tick_dock_reveal(now, dt);
-        if !shell.chrome_fade.is_settled() {
-            shell.chrome_fade.step(dt);
-            chrome_animating = true;
-        }
-        // The capsule's 3 s idle timer and its spring. This must run every
-        // frame, not only while animating: the timer expiring is what starts
-        // the hide animation.
-        shell.tick_chip(dt);
+        chrome_animating |= shell.tick_fullscreen(dt);
         let clock = clock_string();
         let clock_changed = clock != shell.clock;
         if clock_changed {
@@ -1599,17 +1597,6 @@ fn main() -> Result<()> {
                 eprintln!("chrome draw failed: {err:?}");
                 shell.exit = true;
             }
-        }
-        if chrome_animating && let Err(err) = shell.draw_chip() {
-            eprintln!("chip animation draw failed: {err:?}");
-        }
-        // The capsule's own show/hide cycle. It runs even when the chrome is
-        // fully faded out, because that is exactly when the capsule is the
-        // only chrome left.
-        if (shell.chip_animating() || shell.chip.as_ref().is_some_and(|p| p.feedback.animating()))
-            && let Err(err) = shell.draw_chip()
-        {
-            eprintln!("chip draw failed: {err:?}");
         }
         // The smart centre's own animation. It is separate from the chrome fade
         // because the drawer slides and fades independently of fullscreen.
@@ -2069,8 +2056,7 @@ struct Ribbon {
     /// The output this ribbon is anchored to, so a pointer event can be
     /// matched back to it.
     output: wl_output::WlOutput,
-    /// The compositor's index for that output: what `SetWorkArea` and
-    /// `FullscreenChanged` carry.
+    /// The compositor's index for work-area and workspace messages.
     output_index: u32,
     surface: LayerSurface,
     pool: SlotPool,
@@ -2118,10 +2104,16 @@ impl Dock {
 }
 
 struct FullscreenWindow {
-    output: u32,
     id: u64,
     app_id: String,
     title: String,
+}
+
+struct FullscreenOutput {
+    window: Option<FullscreenWindow>,
+    /// Keep the spring through exit so this output's own chrome fades back.
+    chrome_fade: Spring,
+    chip: Option<FullscreenChip>,
 }
 
 struct Shell {
@@ -2145,21 +2137,12 @@ struct Shell {
     app_menu: Option<AppMenu>,
     dock_windows: Option<dock_windows::DockWindows>,
 
-    /// 1.0 chrome visible, 0.0 hidden. A fullscreen app drives this to 0 so the
-    /// ribbon and Dock fade over the design's 180 ms instead of disappearing.
-    /// Both surfaces keep their buffers while faded and their input regions are
-    /// emptied, so the app underneath receives the clicks.
-    /// The fade is shared but *applied per output*: fullscreen is a per-output
-    /// state and the design keeps the other screens' chrome up, so only the
-    /// ribbon and Dock of the fullscreen output fade.
-    chrome_fade: Spring,
-    /// Keep the target through the exit animation so the same chrome fades in.
-    chrome_fade_output: Option<u32>,
+    /// Connector names also identify the Wayland layer surfaces. A detached
+    /// output must not close the capsule on a surviving output that takes its index.
+    fullscreen_outputs: BTreeMap<String, FullscreenOutput>,
     maximized_outputs: Vec<u32>,
     dock_edge: Option<(u32, i32)>,
     dock_corridor: Option<u32>,
-    /// The fullscreen control capsule (app name, Esc, AI), anchored top-right.
-    chip: Option<FullscreenChip>,
     /// The calendar flyout under the ribbon's clock, when it is open.
     calendar: Option<CalendarFlyout>,
     /// The clipboard history, loaded at startup and written when it changes.
@@ -2213,8 +2196,6 @@ struct Shell {
     /// re-sent on every output event.
     published_work_areas: Vec<aurora_common::ipc::WorkArea>,
     dock_targets: Vec<aurora_common::ipc::DockTarget>,
-    /// The window and output targeted by the fullscreen capsule.
-    fullscreen: Option<FullscreenWindow>,
     dirty: bool,
 
     /// Dock icons, decoded once per size. A miss is cached too, so a missing
@@ -2287,8 +2268,8 @@ struct FullscreenChip {
     pool: SlotPool,
     width: u32,
     height: u32,
-    app_id: String,
-    title: String,
+    configured: bool,
+    dirty: bool,
     buttons: Vec<(Region, ChipAction)>,
     /// 0 -> hidden, 1 -> shown. The capsule's own spring, separate from the
     /// chrome fade: the chrome fades out on entering fullscreen, but the
@@ -2349,9 +2330,6 @@ impl Shell {
             self.clip_popover
                 .as_mut()
                 .map(|p| (p.surface.wl_surface(), &mut p.feedback)),
-            self.chip
-                .as_mut()
-                .map(|p| (p.surface.wl_surface(), &mut p.feedback)),
             self.ai
                 .modal
                 .as_mut()
@@ -2365,6 +2343,12 @@ impl Shell {
         ]
         .into_iter()
         .flatten()
+        .chain(
+            self.fullscreen_outputs
+                .values_mut()
+                .filter_map(|output| output.chip.as_mut())
+                .map(|chip| (chip.surface.wl_surface(), &mut chip.feedback)),
+        )
         .chain(
             self.docks
                 .iter_mut()
@@ -2460,11 +2444,10 @@ impl Shell {
     /// the surface's own buffer does not touch it. Without this a fullscreen
     /// app still showed a blurred Dock-shaped rectangle over its content.
     fn set_chrome_acrylic_enabled(&self) {
-        let fullscreen = self.fullscreen.as_ref().map(|window| window.output);
         for ribbon in &self.ribbons {
             if let Some(acrylic) = &ribbon.acrylic {
                 acrylic.set_enabled(i32::from(
-                    !self.settings.opaque_panels() && fullscreen != Some(ribbon.output_index),
+                    !self.settings.opaque_panels() && !self.output_is_fullscreen(&ribbon.output),
                 ));
             }
         }
@@ -2472,7 +2455,7 @@ impl Shell {
             if let Some(acrylic) = &dock.acrylic {
                 acrylic.set_enabled(i32::from(
                     !self.settings.opaque_panels()
-                        && fullscreen != Some(dock.output_index)
+                        && !self.output_is_fullscreen(&dock.output)
                         && (!dock.auto_hidden || dock.reveal.target() > 0.0),
                 ));
             }
@@ -2688,14 +2671,12 @@ impl Shell {
                 Ok(ShellEvent::MediaKey { key }) => {
                     self.handle_media_key(key, qh);
                 }
-                Ok(ShellEvent::FullscreenEdge { top }) => {
+                Ok(ShellEvent::FullscreenEdge { output_name }) => {
                     // The compositor reports the edge crossing; the design only
                     // reveals the capsule on approaching the top, and hides it
                     // on stillness rather than on leaving, so the other half is
-                    // the 3 s timer in `tick_chip`.
-                    if top {
-                        self.summon_chip();
-                    }
+                    // the 3 s timer in `tick_fullscreen`.
+                    self.summon_chip(&output_name);
                 }
                 Ok(ShellEvent::AppCrashed { report }) => self.queue_app_crash(report),
                 Ok(ShellEvent::Notification { title, body }) => {
@@ -2736,7 +2717,11 @@ impl Shell {
                     );
                     if self.dnd {
                         eprintln!("do not disturb: toast suppressed");
-                    } else if self.fullscreen.is_some() {
+                    } else if self
+                        .fullscreen_outputs
+                        .values()
+                        .any(|output| output.window.is_some())
+                    {
                         eprintln!("fullscreen: toast suppressed");
                     } else {
                         self.show_notification(title, body, qh);
@@ -2748,6 +2733,7 @@ impl Shell {
                     }
                 }
                 Ok(ShellEvent::FullscreenChanged {
+                    output_name,
                     output,
                     id,
                     active,
@@ -2758,12 +2744,8 @@ impl Shell {
                         "fullscreen output={output} active={active} app={app_id} title={title:?}"
                     );
                     self.set_fullscreen(
-                        active.then_some(FullscreenWindow {
-                            output,
-                            id,
-                            app_id,
-                            title,
-                        }),
+                        output_name,
+                        active.then_some(FullscreenWindow { id, app_id, title }),
                         qh,
                     );
                     self.dirty = true;
@@ -5307,6 +5289,12 @@ impl Shell {
         } else if let Err(error) = self.add_dock(output, index, size, qh) {
             eprintln!("could not create the Dock for output {index}: {error:?}");
         }
+        if let Some(name) = info.name.as_deref() {
+            // The IPC event may have arrived before Wayland announced its output.
+            self.ensure_chip(name, qh);
+        }
+        self.apply_chrome_input_regions();
+        self.set_chrome_acrylic_enabled();
     }
 
     fn add_dock(
@@ -5336,10 +5324,7 @@ impl Shell {
         surface.set_margin(METRICS.dock_top, 0, 0, METRICS.dock_left);
         surface.set_exclusive_zone(0);
         surface.set_keyboard_interactivity(KeyboardInteractivity::None);
-        let input_enabled = self
-            .fullscreen
-            .as_ref()
-            .is_none_or(|window| window.output != output_index);
+        let input_enabled = !self.output_is_fullscreen(output);
         self.set_dock_input_region(&surface, height, input_enabled)?;
         surface.commit();
         self.docks.push(Dock {
@@ -6619,12 +6604,7 @@ impl Shell {
 
         // The fade applies to the fullscreen output only: the design keeps the
         // other screens' ribbons up while one app is fullscreen.
-        let output_index = self.ribbons[index].output_index;
-        let fade = if self.chrome_fade_output == Some(output_index) {
-            self.chrome_fade.position().clamp(0.0, 1.0)
-        } else {
-            1.0
-        };
+        let fade = self.chrome_opacity(&self.ribbons[index].output);
         let Some(ribbon) = self.ribbons.get_mut(index) else {
             return Ok(());
         };
@@ -6951,12 +6931,8 @@ impl Shell {
             canvas.blend_bitmap(&bitmap, x as i32 + 8, (y - 6.0) as i32);
         }
 
+        let fullscreen_fade = self.chrome_opacity(&self.docks[dock_index].output);
         let dock = &mut self.docks[dock_index];
-        let fullscreen_fade = if self.chrome_fade_output == Some(dock.output_index) {
-            self.chrome_fade.position()
-        } else {
-            1.0
-        };
         let fade = fullscreen_fade * dock.reveal.position();
         dock.regions = regions;
         dock.feedback.paint(
@@ -7213,14 +7189,15 @@ impl LayerShellHandler for Shell {
             // that the next card then overlaps, hence the reflow.
             self.toasts.remove(index);
             self.reflow_toasts();
-        } else if self
-            .chip
-            .as_ref()
-            .is_some_and(|chip| chip.surface.wl_surface() == layer.wl_surface())
-        {
+        } else if let Some(output) = self.fullscreen_outputs.values_mut().find(|output| {
+            output
+                .chip
+                .as_ref()
+                .is_some_and(|chip| chip.surface.wl_surface() == layer.wl_surface())
+        }) {
             // The capsule is disposable: the app is still fullscreen and Esc
             // and F11 both work, so losing it is not worth exiting over.
-            self.chip = None;
+            output.chip = None;
         } else if self
             .session_menu
             .as_ref()
@@ -7532,22 +7509,20 @@ impl LayerShellHandler for Shell {
             return;
         }
 
-        let is_chip = self
-            .chip
-            .as_ref()
-            .is_some_and(|chip| chip.surface.wl_surface() == layer.wl_surface());
-        if is_chip {
-            if let Some(chip) = self.chip.as_mut() {
-                if configure.new_size.0 > 0 {
-                    chip.width = configure.new_size.0;
-                }
-                if configure.new_size.1 > 0 {
-                    chip.height = configure.new_size.1;
-                }
+        if let Some(chip) = self
+            .fullscreen_outputs
+            .values_mut()
+            .filter_map(|output| output.chip.as_mut())
+            .find(|chip| chip.surface.wl_surface() == layer.wl_surface())
+        {
+            if configure.new_size.0 > 0 {
+                chip.width = configure.new_size.0;
             }
-            if let Err(err) = self.draw_chip() {
-                eprintln!("chip draw failed: {err:?}");
+            if configure.new_size.1 > 0 {
+                chip.height = configure.new_size.1;
             }
+            chip.configured = true;
+            chip.dirty = true;
         }
     }
 }
@@ -7612,12 +7587,15 @@ impl OutputHandler for Shell {
     fn output_destroyed(
         &mut self,
         _: &Connection,
-        qh: &QueueHandle<Self>,
+        _: &QueueHandle<Self>,
         output: wl_output::WlOutput,
     ) {
         // OutputState calls this before removing the proxy, so its index is
         // still the one the compositor had before compacting its layout.
         let removed = self.output_index(&output);
+        if let Some(name) = self.output_state.info(&output).and_then(|info| info.name) {
+            self.fullscreen_outputs.remove(&name);
+        }
         if let Some(index) = self
             .ribbons
             .iter()
@@ -7642,21 +7620,6 @@ impl OutputHandler for Shell {
             }
             if dock.output_index == 0 {
                 self.screen_size = dock.size;
-            }
-        }
-        if let Some(window) = self.fullscreen.as_mut() {
-            if window.output == removed {
-                self.set_fullscreen(None, qh);
-            } else if window.output > removed {
-                window.output -= 1;
-            }
-        }
-        if let Some(output) = self.chrome_fade_output {
-            if output == removed {
-                self.chrome_fade_output = None;
-                self.chrome_fade.snap_to(1.0);
-            } else if output > removed {
-                self.chrome_fade_output = Some(output - 1);
             }
         }
         if (removed as usize) < self.work_areas.len() {
@@ -8047,17 +8010,30 @@ impl PointerHandler for Shell {
             // hidden and click-through. Motion over the capsule while it *is*
             // visible resets its idle timer, which is what keeps it from
             // vanishing under the pointer.
-            if self
-                .chip
-                .as_ref()
-                .is_some_and(|chip| &event.surface == chip.surface.wl_surface())
+            let chip_output = self.fullscreen_outputs.values_mut().find(|output| {
+                output
+                    .chip
+                    .as_ref()
+                    .is_some_and(|chip| &event.surface == chip.surface.wl_surface())
+            });
+            let on_chip = chip_output.is_some();
+            let mut chip_action = None;
+            if let Some(output) = chip_output
+                && let Some(chip) = output.chip.as_mut()
             {
                 if matches!(
                     event.kind,
                     PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. }
-                ) && let Some(chip) = self.chip.as_mut()
-                {
+                ) {
                     chip.shown_at = Instant::now();
+                }
+                if let Some(window) = &output.window
+                    && let Some((_, action)) = chip
+                        .buttons
+                        .iter()
+                        .find(|(region, _)| region.contains(x, y))
+                {
+                    chip_action = Some((window.id, *action));
                 }
                 // A press still falls through to the click handling below.
                 if !matches!(event.kind, PointerEventKind::Press { .. }) {
@@ -8247,34 +8223,22 @@ impl PointerHandler for Shell {
             }
 
             // The fullscreen capsule: only present while an app is fullscreen.
-            let on_chip = self
-                .chip
-                .as_ref()
-                .is_some_and(|chip| &event.surface == chip.surface.wl_surface());
             if on_chip {
                 if button != 0x110 {
                     continue;
                 }
-                let action = self.chip.as_ref().and_then(|chip| {
-                    chip.buttons
-                        .iter()
-                        .find(|(region, _)| region.contains(x, y))
-                        .map(|(_, action)| *action)
-                });
-                match action {
-                    Some(ChipAction::Exit) => {
+                match chip_action {
+                    Some((id, ChipAction::Exit)) => {
                         // Leaving fullscreen is the compositor's business: ask
                         // it, and the FullscreenChanged event brings the chrome
                         // back. Clearing the flag here would desynchronise the
                         // two if the app refused.
-                        if let Some(window) = &self.fullscreen {
-                            self.queue_command(ShellCommand::SetFullscreen {
-                                id: window.id,
-                                fullscreen: false,
-                            });
-                        }
+                        self.queue_command(ShellCommand::SetFullscreen {
+                            id,
+                            fullscreen: false,
+                        });
                     }
-                    Some(ChipAction::Ai) => {
+                    Some((_, ChipAction::Ai)) => {
                         eprintln!("chip: AI wants the smart centre (P2)");
                         self.open_control_centre(qh);
                     }
@@ -14443,55 +14407,65 @@ impl Shell {
     /// both fade back and the capsule is dropped. The fade is a spring, so a
     /// second toggle mid-animation reverses from wherever it is instead of
     /// jumping to an endpoint.
-    fn set_fullscreen(&mut self, state: Option<FullscreenWindow>, qh: &QueueHandle<Self>) {
+    fn set_fullscreen(
+        &mut self,
+        name: String,
+        state: Option<FullscreenWindow>,
+        qh: &QueueHandle<Self>,
+    ) {
         let entering = state.is_some();
-        let already_entered = self.fullscreen.is_some();
-        let same_window = self
-            .fullscreen
-            .as_ref()
-            .zip(state.as_ref())
-            .is_some_and(|(old, new)| old.id == new.id && old.output == new.output);
-        if let Some(window) = &state
-            && self.chrome_fade_output != Some(window.output)
-        {
-            self.chrome_fade_output = Some(window.output);
-            self.chrome_fade.snap_to(1.0);
+        if !entering && !self.fullscreen_outputs.contains_key(&name) {
+            // An output removal on Wayland can beat the IPC exit event.
+            return;
         }
-        self.fullscreen = state;
+        let output = self
+            .fullscreen_outputs
+            .entry(name.clone())
+            .or_insert_with(|| FullscreenOutput {
+                window: None,
+                chrome_fade: Spring::new(SpringConfig::SNAPPY, 1.0),
+                chip: None,
+            });
+        let same_window = output.window.as_ref().map(|window| window.id)
+            == state.as_ref().map(|window| window.id);
+        output.window = state;
         let target = if entering { 0.0 } else { 1.0 };
-        self.chrome_fade.set_target(target);
+        output.chrome_fade.set_target(target);
         if self.settings.reduce_motion {
-            self.chrome_fade.snap_to(target);
+            output.chrome_fade.snap_to(target);
+        }
+        // A late title or app ID still uses the same capsule and idle timer.
+        if !same_window && output.chip.take().is_some() {
+            eprintln!("fullscreen chip closed");
+        }
+        if let Some(chip) = output.chip.as_mut() {
+            chip.dirty = true;
         }
         if entering {
-            // A second event for the same fullscreen window is the compositor
-            // re-sending the metadata once the client has committed its title
-            // and app id. Update the existing capsule in place: destroying and
-            // recreating it would blink the chip for no reason.
-            if same_window && self.chip.is_some() {
-                self.refresh_chip();
-            } else {
-                // The capsule needs the app identity, so it is rebuilt on every
-                // entry; a stale title from the previous fullscreen app would be
-                // worse than a frame without it.
-                self.open_chip(qh);
-            }
-            // A toast already on screen would sit over the app the user just
-            // asked for; the notification stays in the history and the badge.
-            if !already_entered && !self.toasts.is_empty() {
+            self.ensure_chip(&name, qh);
+            // The notification remains in history when its toast is cleared.
+            if !self.toasts.is_empty() {
                 self.clear_toasts();
                 eprintln!("notifications hidden for fullscreen");
             }
-        } else if let Some(chip) = self.chip.take() {
-            Shell::destroy_overlay_acrylic(None);
-            chip.surface.wl_surface().destroy();
-            eprintln!("fullscreen chip closed");
         }
         self.apply_chrome_input_regions();
         self.set_chrome_acrylic_enabled();
-        if let Err(err) = self.draw_chip() {
-            eprintln!("chip draw failed: {err:?}");
-        }
+    }
+
+    fn fullscreen_for_output(&self, output: &wl_output::WlOutput) -> Option<&FullscreenOutput> {
+        let name = self.output_state.info(output)?.name?;
+        self.fullscreen_outputs.get(&name)
+    }
+
+    fn output_is_fullscreen(&self, output: &wl_output::WlOutput) -> bool {
+        self.fullscreen_for_output(output)
+            .is_some_and(|entry| entry.window.is_some())
+    }
+
+    fn chrome_opacity(&self, output: &wl_output::WlOutput) -> f32 {
+        self.fullscreen_for_output(output)
+            .map_or(1.0, |entry| entry.chrome_fade.position().clamp(0.0, 1.0))
     }
 
     /// Enable or disable the chrome's input regions.
@@ -14503,14 +14477,11 @@ impl Shell {
     /// whichever surface is on top when it lands. Entering: the app should get
     /// it. Leaving: the chrome is coming back and should get it.
     fn apply_chrome_input_regions(&mut self) {
-        // The fullscreen output's ribbon loses input; every other ribbon keeps
-        // it. The Dock is on the primary, so it follows output 0.
-        let fullscreen_index = self.fullscreen.as_ref().map(|window| window.output);
         while self.chrome_input_enabled.len() < self.ribbons.len() {
             self.chrome_input_enabled.push(true);
         }
         for index in 0..self.ribbons.len() {
-            let wanted = fullscreen_index != Some(self.ribbons[index].output_index);
+            let wanted = !self.output_is_fullscreen(&self.ribbons[index].output);
             if self.chrome_input_enabled[index] == wanted {
                 continue;
             }
@@ -14539,7 +14510,7 @@ impl Shell {
 
         for index in 0..self.docks.len() {
             let dock = &self.docks[index];
-            let wanted = fullscreen_index != Some(dock.output_index)
+            let wanted = !self.output_is_fullscreen(&dock.output)
                 && (!dock.auto_hidden || dock.reveal.target() > 0.0);
             if dock.input_enabled == wanted {
                 continue;
@@ -14562,10 +14533,11 @@ impl Shell {
         // prototype.html .dock-autohide: a 350 ms dwell with a separate
         // corridor so moving from the hot edge to the Dock keeps it visible.
         const DWELL: Duration = Duration::from_millis(350);
-        let fullscreen = self.fullscreen.as_ref().map(|window| window.output);
         let mut changed = false;
         let mut animating = false;
-        for dock in &mut self.docks {
+        for index in 0..self.docks.len() {
+            let fullscreen = self.output_is_fullscreen(&self.docks[index].output);
+            let dock = &mut self.docks[index];
             let output = dock.output_index;
             let menu_on_output = self
                 .dock_windows
@@ -14578,7 +14550,7 @@ impl Shell {
                     .is_some_and(|(source, _, _)| *source == dock.output);
             let hide = self.settings.hide_dock_on_maximize
                 && self.maximized_outputs.contains(&output)
-                && fullscreen != Some(output)
+                && !fullscreen
                 && !self.clip_locked;
             let edge = dock.at_reveal_edge(self.dock_edge);
             if !hide || !edge {
@@ -14615,37 +14587,35 @@ impl Shell {
         changed || animating
     }
 
-    /// Copy the current app identity into an existing capsule and repaint it.
-    fn refresh_chip(&mut self) {
-        let Some(window) = &self.fullscreen else {
-            return;
-        };
-        if let Some(chip) = self.chip.as_mut() {
-            chip.app_id.clone_from(&window.app_id);
-            chip.title.clone_from(&window.title);
-        }
-        if let Err(err) = self.draw_chip() {
-            eprintln!("chip draw failed: {err:?}");
-        }
-    }
-
     /// Build the fullscreen capsule for the app that just went fullscreen.
     ///
     /// It starts visible: the user has just asked for fullscreen, and the first
     /// thing they need to see is how to get back out. It then hides three
     /// seconds after the pointer last moves, which the main loop drives.
-    fn open_chip(&mut self, qh: &QueueHandle<Self>) {
-        let Some(window) = &self.fullscreen else {
+    fn ensure_chip(&mut self, name: &str, qh: &QueueHandle<Self>) {
+        let Some(entry) = self.fullscreen_outputs.get_mut(name) else {
             return;
         };
-        let Some(output) = self.output_state.outputs().nth(window.output as usize) else {
+        if entry.window.is_none() || entry.chip.is_some() {
             return;
-        };
-        let (app_id, title) = (window.app_id.clone(), window.title.clone());
-        if let Some(chip) = self.chip.take() {
-            chip.surface.wl_surface().destroy();
         }
+        let Some(output) = self.output_state.outputs().find(|output| {
+            self.output_state
+                .info(output)
+                .and_then(|info| info.name)
+                .as_deref()
+                == Some(name)
+        }) else {
+            return;
+        };
         let layout = chrome::fullscreen_chip_layout();
+        let pool = match SlotPool::new((layout.width * layout.height * 4) as usize, &self.shm) {
+            Ok(pool) => pool,
+            Err(err) => {
+                eprintln!("could not create the fullscreen chip pool: {err:?}");
+                return;
+            }
+        };
         let surface = self.compositor_state.create_surface(qh);
         let layer = self.layer_shell.create_layer_surface(
             qh,
@@ -14669,55 +14639,57 @@ impl Shell {
                 .set_input_region(Some(region.wl_region()));
         }
         layer.commit();
-        let pool = match SlotPool::new((layout.width * layout.height * 4) as usize, &self.shm) {
-            Ok(pool) => pool,
-            Err(err) => {
-                eprintln!("could not create the fullscreen chip pool: {err:?}");
-                return;
-            }
-        };
         let mut appear = Spring::new(SpringConfig::SNAPPY, 0.0);
         appear.set_target(1.0);
         if self.settings.reduce_motion {
             appear.snap_to(1.0);
         }
-        self.chip = Some(FullscreenChip {
+        entry.chip = Some(FullscreenChip {
             feedback: aurora_ui::Feedback::default(),
             surface: layer,
             pool,
             width: layout.width as u32,
             height: layout.height as u32,
-            app_id,
-            title,
+            configured: false,
+            dirty: true,
             buttons: Vec::new(),
             appear,
             shown_at: Instant::now(),
             summoned: true,
             input_enabled: true,
         });
-        eprintln!("fullscreen chip opened");
+        eprintln!("fullscreen chip opened on {name}");
     }
 
     /// Paint the capsule: app icon, name, the `Esc` hint and the AI button.
-    fn draw_chip(&mut self) -> Result<()> {
-        let Some(chip) = self.chip.as_ref() else {
+    fn draw_chip(&mut self, name: &str) -> Result<()> {
+        let entry = &self.fullscreen_outputs[name];
+        let (Some(chip), Some(window)) = (&entry.chip, &entry.window) else {
             return Ok(());
         };
         let (width, height) = (chip.width.max(1) as i32, chip.height.max(1) as i32);
-        let app_id = chip.app_id.clone();
-        let title = chip.title.clone();
+        let app_id = window.app_id.clone();
+        let title = window.title.clone();
         let appear = chip.appear.position().clamp(0.0, 1.0);
         // The capsule has its own visibility: it fades in when summoned and
         // out when the pointer has been still. Unlike the chrome fade it can
         // cycle many times inside one fullscreen session, so the two springs
         // are multiplied rather than one replacing the other.
-        let chrome = (1.0 - self.chrome_fade.position()).clamp(0.0, 1.0);
+        let chrome = (1.0 - entry.chrome_fade.position()).clamp(0.0, 1.0);
         let alpha = (appear * chrome).clamp(0.0, 1.0);
         if alpha <= 0.001 {
             // Nothing to paint. Clearing the buffer is what actually removes
             // the capsule from the screen; skipping the draw would leave the
             // last frame up.
-            return self.clear_chip(alpha);
+            let chip = self
+                .fullscreen_outputs
+                .get_mut(name)
+                .and_then(|entry| entry.chip.as_mut())
+                .expect("fullscreen chip still exists");
+            chip.feedback = aurora_ui::Feedback::default();
+            chip.dirty = false;
+            let canvas = Canvas::new_transparent(width, height);
+            return Shell::submit_pixels(&chip.surface, &mut chip.pool, width, height, canvas, 1.0);
         }
         let layout = chrome::fullscreen_chip_layout();
         let palette = self.palette();
@@ -14868,28 +14840,18 @@ impl Shell {
             layout.ai.y as i32 + (layout.ai.height as i32 - ai.height as i32) / 2 + drop,
         );
 
-        let Some(chip) = self.chip.as_mut() else {
-            return Ok(());
-        };
+        let chip = self
+            .fullscreen_outputs
+            .get_mut(name)
+            .and_then(|entry| entry.chip.as_mut())
+            .expect("fullscreen chip still exists");
         chip.buttons = vec![(layout.exit, ChipAction::Exit), (layout.ai, ChipAction::Ai)];
+        chip.dirty = false;
         chip.feedback.paint(
             &mut canvas,
             &aurora_common::theme::Theme::from(&self.settings),
             chip.buttons.iter().map(|(r, _)| r.rounded(6.)),
         );
-        let surface = chip.surface.clone();
-        Shell::submit_pixels(&surface, &mut chip.pool, width, height, canvas, 1.0)
-    }
-
-    /// Paint an empty capsule buffer, so a fully faded capsule leaves nothing
-    /// on screen.
-    fn clear_chip(&mut self, _alpha: f32) -> Result<()> {
-        let Some(chip) = self.chip.as_mut() else {
-            return Ok(());
-        };
-        chip.feedback = aurora_ui::Feedback::default();
-        let (width, height) = (chip.width.max(1) as i32, chip.height.max(1) as i32);
-        let canvas = Canvas::new_transparent(width, height);
         let surface = chip.surface.clone();
         Shell::submit_pixels(&surface, &mut chip.pool, width, height, canvas, 1.0)
     }
@@ -14905,9 +14867,13 @@ impl Shell {
     /// `AURORA_CHIP_HOLD=1` pins the capsule open, which the fullscreen test
     /// uses to capture its layout; the 3 s timer is exercised by the scene that
     /// deliberately waits it out.
-    fn summon_chip(&mut self) {
+    fn summon_chip(&mut self, name: &str) {
         let reduce_motion = self.settings.reduce_motion;
-        let Some(chip) = self.chip.as_mut() else {
+        let Some(chip) = self
+            .fullscreen_outputs
+            .get_mut(name)
+            .and_then(|entry| entry.chip.as_mut())
+        else {
             return;
         };
         chip.shown_at = Instant::now();
@@ -14916,50 +14882,87 @@ impl Shell {
         }
         chip.summoned = true;
         chip.appear.set_target(1.0);
+        chip.dirty = true;
         if reduce_motion {
             chip.appear.snap_to(1.0);
         }
-        eprintln!("fullscreen chip summoned");
+        eprintln!("fullscreen chip summoned on {name}");
     }
 
-    /// Hide the capsule once the pointer has been still for the design's 3 s.
-    fn tick_chip(&mut self, dt: f32) {
+    /// Advance each chrome fade and capsule idle timer, including the frame
+    /// where a spring settles so a hidden chip actually clears its buffer.
+    fn tick_fullscreen(&mut self, dt: f32) -> bool {
         let reduce_motion = self.settings.reduce_motion;
         // A test can pin the capsule open to capture it. The timer itself is
         // covered by the scene that waits it out, so this is not hiding a gap.
         let hold = std::env::var_os("AURORA_CHIP_HOLD").is_some();
-        let Some(chip) = self.chip.as_mut() else {
-            return;
-        };
-        if !hold
-            && chip.summoned
-            && chip.shown_at.elapsed() >= Duration::from_millis(chrome::FS_HIDE_AFTER_MS)
-        {
-            chip.summoned = false;
-            chip.appear.set_target(0.0);
-            if reduce_motion {
-                chip.appear.snap_to(0.0);
+        let mut chrome_changed = false;
+        let mut redraw = Vec::new();
+        for (name, output) in &mut self.fullscreen_outputs {
+            let fading = !output.chrome_fade.is_settled();
+            if fading {
+                if reduce_motion {
+                    output.chrome_fade.snap_to(output.chrome_fade.target());
+                } else {
+                    output.chrome_fade.step(dt);
+                }
+                chrome_changed = true;
             }
-            eprintln!("fullscreen chip hidden");
+            let Some(chip) = output.chip.as_mut() else {
+                continue;
+            };
+            if !hold
+                && chip.summoned
+                && chip.shown_at.elapsed() >= Duration::from_millis(chrome::FS_HIDE_AFTER_MS)
+            {
+                chip.summoned = false;
+                chip.appear.set_target(0.0);
+                if reduce_motion {
+                    chip.appear.snap_to(0.0);
+                }
+                chip.dirty = true;
+                eprintln!("fullscreen chip hidden on {name}");
+            }
+            if !chip.appear.is_settled() {
+                if reduce_motion {
+                    chip.appear.snap_to(chip.appear.target());
+                } else {
+                    chip.appear.step(dt);
+                }
+                chip.dirty = true;
+            }
+            // The input region follows the capsule's *target*, not the spring: a
+            // capsule that is fading out must already be click-through, or the
+            // last 200 ms of the fade would swallow a click meant for the app.
+            let wanted = chip.summoned;
+            if chip.input_enabled != wanted
+                && Self::set_chip_input(&self.compositor_state, chip, wanted)
+            {
+                chip.input_enabled = wanted;
+            }
+            if chip.configured && (fading || chip.dirty || chip.feedback.animating()) {
+                redraw.push(name.clone());
+            }
         }
-        if !chip.appear.is_settled() {
-            chip.appear.step(dt);
+        for name in redraw {
+            if let Err(err) = self.draw_chip(&name) {
+                eprintln!("chip draw failed: {err:?}");
+            }
         }
-        // The input region follows the capsule's *target*, not the spring: a
-        // capsule that is fading out must already be click-through, or the
-        // last 200 ms of the fade would swallow a click meant for the app.
-        let wanted = chip.summoned;
-        if chip.input_enabled != wanted {
-            chip.input_enabled = wanted;
-            self.set_chip_input(wanted);
-        }
+        self.fullscreen_outputs
+            .retain(|_, output| output.window.is_some() || !output.chrome_fade.is_settled());
+        chrome_changed
     }
 
-    /// Whether the capsule's spring is still moving.
-    fn chip_animating(&self) -> bool {
-        self.chip
-            .as_ref()
-            .is_some_and(|chip| !chip.appear.is_settled())
+    /// Whether an output still needs frames for its chrome or capsule.
+    fn fullscreen_animating(&self) -> bool {
+        self.fullscreen_outputs.values().any(|output| {
+            !output.chrome_fade.is_settled()
+                || output
+                    .chip
+                    .as_ref()
+                    .is_some_and(|chip| !chip.appear.is_settled())
+        })
     }
 
     /// Enable or clear the capsule's input region.
@@ -14968,13 +14971,9 @@ impl Shell {
     /// in place would let the top-right corner of the screen eat the app's
     /// clicks. The region is built from the layout so it matches exactly what
     /// is painted, and an empty region means "nothing here is interactive".
-    fn set_chip_input(&self, enabled: bool) {
-        let Some(chip) = self.chip.as_ref() else {
-            return;
-        };
-        let Ok(region) = smithay_client_toolkit::compositor::Region::new(&self.compositor_state)
-        else {
-            return;
+    fn set_chip_input(compositor: &CompositorState, chip: &FullscreenChip, enabled: bool) -> bool {
+        let Ok(region) = smithay_client_toolkit::compositor::Region::new(compositor) else {
+            return false;
         };
         if enabled {
             let layout = chrome::fullscreen_chip_layout();
@@ -14984,6 +14983,7 @@ impl Shell {
             .wl_surface()
             .set_input_region(Some(region.wl_region()));
         chip.surface.commit();
+        true
     }
 }
 

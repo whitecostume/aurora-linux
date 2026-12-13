@@ -1,23 +1,37 @@
 #!/usr/bin/env bash
 # Run as a non-root user on Linux with debug Aurora binaries and the package
-# tools needed for the selected scene. Flatpak's portal also needs its normal
-# /usr/bin/flatpak executable to start Chromium's renderer processes.
+# tools needed for the selected scene. Unprivileged user namespaces must
+# be enabled. Flatpak's portal needs /usr/bin/flatpak to start renderers.
 # bash scripts/test-third-party.sh flatpak /path/to/test/flatpak [bin-dir]
 # bash scripts/test-third-party.sh appimage /path/to/LocalSend.AppImage [bin-dir]
+# bash scripts/test-third-party.sh appimage-x11 /path/to/ksnip.AppImage [bin-dir]
 # The Flatpak directory must contain a Flathub installation of the app.
 # AURORA_THIRD_PARTY_FLATPAK_ID selects the app (default org.chromium.Chromium).
 # AURORA_THIRD_PARTY_NETWORK_PROMPTS=1 checks Chromium's first network request.
-# The AppImage must be the upstream x86-64 LocalSend release listed below.
+# AppImage scenes use the pinned upstream x86-64 releases below.
 set -euo pipefail
 
-kind=${1:?Specify flatpak or appimage}
-artifact=$(realpath -e "${2:?Supply a test Flatpak installation or an AppImage}")
-bin_dir=${3:-}
-if [[ -n "$bin_dir" ]]; then bin_dir=$(realpath -e "$bin_dir"); fi
 if ((EUID == 0)); then
     echo "Run this scene as a non-root user" >&2
     exit 2
 fi
+if [[ ${1:-} != --isolated ]]; then
+    # Flatpak's D-Bus portal starts renderer sandboxes in their own process
+    # groups. End the scene in a private PID namespace so those helpers and
+    # any other descendants are reaped even when a scene assertion fails.
+    exec unshare --user --map-current-user --pid --fork --kill-child --mount-proc \
+        bash "$0" --isolated "$@"
+fi
+shift
+if (($$ != 1)); then
+    echo "The scene must run as PID 1 in its own namespace" >&2
+    exit 2
+fi
+
+kind=${1:?Specify flatpak, appimage or appimage-x11}
+artifact=$(realpath -e "${2:?Supply a test Flatpak installation or an AppImage}")
+bin_dir=${3:-}
+if [[ -n "$bin_dir" ]]; then bin_dir=$(realpath -e "$bin_dir"); fi
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 source scripts/lib-wait.sh
@@ -40,6 +54,9 @@ cleanup() {
     rm -rf "$tmp"
 }
 trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # Keep the appd sibling and trusted Wayland clients pinned during the scene.
 mkdir "$tmp/bin"
@@ -87,14 +104,20 @@ case "$kind" in
         "$flatpak_bin" info --user "$id" >"$out/package.txt"
         [[ $("$flatpak_bin" info --user --show-origin "$id") == flathub ]]
         ;;
-    appimage)
-        # Match the release artifact served by github.com/localsend/localsend.
-        printf '%s  %s\n' 4759ffbe0e6bfe126ff27025b151a803333ed05afe97a9407b5457812a6800ff \
-            "$artifact" | sha256sum -c >"$out/package.txt"
-        image="$tmp/LocalSend-1.19.1-linux-x86-64.AppImage"
+    appimage | appimage-x11)
+        if [[ "$kind" == appimage-x11 ]]; then
+            test -x /usr/bin/xwayland-satellite && test -x /usr/bin/Xwayland
+            id=ksnip
+            image="$tmp/ksnip.AppImage"
+            checksum=c9c992e6f08e594c9adca68ba71ac7dd0fe2722cae5bb5ce094c431344f7ed54
+        else
+            id=localsend-1.19.1-linux-x86-64
+            image="$tmp/LocalSend-1.19.1-linux-x86-64.AppImage"
+            checksum=4759ffbe0e6bfe126ff27025b151a803333ed05afe97a9407b5457812a6800ff
+        fi
+        printf '%s  %s\n' "$checksum" "$artifact" | sha256sum -c >"$out/package.txt"
         ln "$artifact" "$image" 2>/dev/null || cp --reflink=auto "$artifact" "$image"
         "$bin/aurora-appimage" install "$image" >>"$out/package.txt"
-        id=localsend-1.19.1-linux-x86-64
         ;;
     *) echo "Unknown package type $kind" >&2; exit 2 ;;
 esac
@@ -107,6 +130,7 @@ wait_for_socket aurora-control.sock
 setsid "$bin/aurora-shell" >"$tmp/shell.log" 2>&1 & pids+=("$!")
 setsid "$bin/aurora-portal" >"$tmp/portal.log" 2>&1 & pids+=("$!")
 wait_for_log "$tmp/comp.log" 'shell connected'
+wait_for_log "$tmp/shell.log" 'dock created for output 0' 150
 
 service=org.freedesktop.impl.portal.desktop.aurora
 object=/org/freedesktop/portal/desktop
@@ -197,6 +221,10 @@ PY
 # The second .ws in the ribbon is at (54, 16).
 click 45 164
 window=$(expect_window 0 0 85)
+if [[ "$kind" == appimage-x11 ]]; then
+    wait_for_log "$tmp/shell.log" 'Connected to Xwayland on :0'
+    expect_window 0 "$window" 8 ksnip >/dev/null
+fi
 if [[ "$id" == org.chromium.Chromium && "$AURORA_NETWORK_PROMPTS" == 1 ]]; then
     # appd calls the cancelling picker only after receiving an outbound
     # packet on the private TAP interface. Ensure Chromium still starts.
@@ -209,15 +237,23 @@ if [[ "$id" == org.qbittorrent.qBittorrent ]]; then
     tap 28
     window=$(expect_window 0 0 12 qBittorrent)
 fi
-if [[ "$id" == com.visualstudio.code ]]; then
-    # The Electron window can map before its editor is painted.
-    for _ in {1..20}; do
-        capture editor
-        editor_colors=$(convert "$out/editor.png" -crop 480x320+210+190 +repage -format '%k' info:)
-        if ((editor_colors > 40)); then break; fi
+wait_for_content() {
+    # Electron and Flutter can map an empty buffer before painting their
+    # first frame. Sample inside the client, away from the title bar and Dock.
+    local colors
+    for _ in {1..32}; do
+        capture "$1"
+        colors=$(convert "$out/$1.png" -crop 480x320+210+190 +repage -format '%k' info:)
+        if ((colors > 40)); then return 0; fi
         sleep .25
     done
-    ((editor_colors > 40)) || { echo "VS Code editor did not paint" >&2; exit 1; }
+    echo "$id did not paint its content ($1)" >&2
+    return 1
+}
+if [[ "$id" == com.visualstudio.code ]]; then
+    wait_for_content editor
+elif [[ "$kind" == appimage ]]; then
+    wait_for_content localsend
 fi
 wait_for_log "$tmp/comp.log" 'SetDockTargets { targets: \[DockTarget'
 capture launch
@@ -228,7 +264,11 @@ click 54 16
 expect_window 1 "$window" 8 >/dev/null
 click 45 164
 expect_window 0 "$window" 8 >/dev/null
-capture restored
+if [[ "$kind" == appimage || "$id" == com.visualstudio.code ]]; then
+    wait_for_content restored
+else
+    capture restored
+fi
 [[ $(grep -Fc " id=$id pid=" "$tmp/shell.log") == 1 ]]
 
 if [[ "$id" == org.chromium.Chromium ]]; then
@@ -255,6 +295,21 @@ click 270 166
 expect_window 0 -1 10
 grep -Fq "Close { id: $window }" "$tmp/comp.log"
 capture closed
+# These two Flatpaks exit when their last window closes on a clean profile.
+# Wait for appd too, so forced scene teardown cannot make an app that failed
+# to exit look like a successful quit. Other apps can stay in the tray.
+if [[ "$id" == org.chromium.Chromium || "$id" == com.visualstudio.code ]]; then
+    launcher_pid=$(grep -F " id=$id pid=" "$tmp/shell.log" | sed -n 's/.* pid=\([0-9]*\)$/\1/p')
+    [[ $launcher_pid =~ ^[1-9][0-9]*$ ]]
+    for _ in {1..100}; do
+        if ! kill -0 "$launcher_pid" 2>/dev/null; then break; fi
+        sleep .1
+    done
+    if kill -0 "$launcher_pid" 2>/dev/null; then
+        echo "appd still running after $id closed its last window" >&2
+        exit 1
+    fi
+fi
 python3 - "$XDG_STATE_HOME/aurora/audit/apps.log" "$id" <<'PY'
 import json
 import sys

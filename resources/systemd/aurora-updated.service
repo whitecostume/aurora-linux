@@ -1,8 +1,9 @@
 [Unit]
 Description=Aurora update service (org.aurora.Update1)
 Documentation=file:///usr/share/doc/aurora/README.md
-After=dbus.service network-online.target
-Wants=network-online.target
+# Local status and rollback work offline. Network access is needed only when
+# a client asks for a remote check or download.
+After=dbus.service network.target
 
 [Service]
 Type=simple

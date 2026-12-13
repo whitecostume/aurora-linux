@@ -2294,18 +2294,19 @@ fn input_region_contains(region: Option<&RegionAttributes>, point: Point<i32, Lo
 
 /// What the shell was last told about fullscreen, so the compositor can
 /// re-announce it when a client's app id arrives late.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, PartialEq)]
 struct FullscreenPublished {
     id: u64,
-    output: usize,
+    output_name: String,
     app_id: String,
     title: String,
 }
 
 impl FullscreenPublished {
-    fn event(&self, active: bool) -> ShellEvent {
+    fn event(&self, output: usize, active: bool) -> ShellEvent {
         ShellEvent::FullscreenChanged {
-            output: self.output as u32,
+            output_name: self.output_name.clone(),
+            output: output as u32,
             id: self.id,
             active,
             app_id: self.app_id.clone(),
@@ -2501,13 +2502,12 @@ struct App {
     shell_rx: Vec<u8>,
     shell_tx: Vec<u8>,
     shell_dirty: bool,
-    /// The last fullscreen state sent to the shell. Kept so a client that went
-    /// fullscreen before its first commit (empty app id) can be re-announced
-    /// once its title and app id arrive.
-    fullscreen_published: Option<FullscreenPublished>,
-    /// Whether the pointer is currently in the top summon band of the screen,
-    /// so the shell is told only on the edge, not on every motion event.
-    pointer_at_top: bool,
+    /// The last fullscreen target sent for each output, including metadata
+    /// that can arrive after the first buffer.
+    fullscreen_published: Vec<Option<FullscreenPublished>>,
+    /// The output whose top edge last summoned its capsule. A pointer crossing
+    /// directly between two summon bands must still reveal the other capsule.
+    fullscreen_edge: Option<usize>,
     dock_pointer: (Option<(u32, i32)>, Option<u32>),
     notify_listener: UnixListener,
     notify_streams: Vec<(UnixStream, Vec<u8>)>,
@@ -2902,16 +2902,12 @@ impl XdgShellHandler for App {
         let output = self.windows[index].output;
         let was_focused = self.active.as_ref().is_some_and(|active| active.id() == id);
         self.persist_window(index);
-        if self.windows[index].fullscreen {
-            self.publish_fullscreen(index, false);
-        }
         let window = self.windows.remove(index);
         self.switcher_mru.retain(|id| *id != window.id);
         self.shell_dirty = true;
         if was_focused {
             self.focus_workspace(output);
         }
-        self.sync_workspace_fullscreen(output);
         self.session.flush();
     }
 }
@@ -4183,9 +4179,6 @@ impl App {
             index
         };
         self.focus_x11(focus);
-        if self.x11_windows[index].x11.is_fullscreen() {
-            self.sync_workspace_fullscreen(self.x11_windows[index].output);
-        }
         index
     }
 
@@ -4217,8 +4210,8 @@ impl App {
             .x11_windows
             .iter()
             .find(|entry| entry.surface.id() == surface.id())
-            .map(|entry| (entry.id, entry.output, entry.x11.is_fullscreen()));
-        let Some((id, output, fullscreen)) = gone else {
+            .map(|entry| entry.id);
+        let Some(id) = gone else {
             return;
         };
         self.x11_windows
@@ -4230,9 +4223,6 @@ impl App {
             let keyboard = self.keyboard.clone();
             keyboard.set_focus(self, None::<WlSurface>, serial);
             set_data_device_focus(&self.display_handle, &self.seat, None);
-        }
-        if fullscreen {
-            self.sync_workspace_fullscreen(output);
         }
         self.note_scene_change();
         self.shell_dirty = true;
@@ -4336,7 +4326,6 @@ impl App {
         if let Err(error) = window.x11.configure(window.geometry) {
             warn!(%error, "configuring X11 fullscreen geometry failed");
         }
-        self.sync_workspace_fullscreen(output_index);
         self.shell_dirty = true;
         self.note_scene_change();
     }
@@ -4559,6 +4548,7 @@ impl App {
         }
         let keep_clear_of_shell = !self.windows[index].fullscreen && self.grab.is_none();
         let mut title_changed = false;
+        let mut app_id_changed = false;
         let mut title_width_changed = false;
         let reduce_motion = self.settings.reduce_motion;
 
@@ -4639,6 +4629,7 @@ impl App {
                     window.icon_key = None;
                     window.icon_bitmap = None;
                     window.icon_texture = None;
+                    app_id_changed = true;
                 }
             }
             if window.fullscreen {
@@ -4695,18 +4686,7 @@ impl App {
             self.shell_dirty = true;
         }
 
-        // A client may go fullscreen before it has committed its first buffer,
-        // which means `set_fullscreen` ran with an empty app id and title. The
-        // shell's capsule would then show a blank name for the whole session:
-        // re-publish the state once the metadata has arrived.
-        if let Some(published) = self.fullscreen_published.as_ref()
-            && self.windows[index].fullscreen
-            && self.windows[index].id == published.id
-            && (published.app_id != self.windows[index].app_id
-                || published.title != self.windows[index].title)
-        {
-            self.publish_fullscreen(index, true);
-        }
+        self.shell_dirty |= app_id_changed;
 
         if mapped_now {
             // The window now has its final position: tell the client which
@@ -5187,9 +5167,8 @@ impl App {
                         } else {
                             ShellEvent::Unlock
                         });
-                        if let Some(fullscreen) = &self.fullscreen_published {
-                            self.send_shell_event(fullscreen.event(true));
-                        }
+                        self.fullscreen_published.clear();
+                        self.fullscreen_edge = None;
                     }
                 }
                 Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {}
@@ -5264,6 +5243,7 @@ impl App {
 
         if self.shell_dirty {
             self.shell_dirty = false;
+            self.sync_fullscreen_outputs();
             if let Ok(mut bytes) = serde_json::to_vec(&self.shell_snapshot()) {
                 bytes.push(b'\n');
                 self.shell_tx.extend_from_slice(&bytes);
@@ -5534,50 +5514,7 @@ impl App {
             self.rasterize_title(index);
         }
         self.persist_window(index);
-        self.publish_fullscreen(index, fullscreen);
-        if !fullscreen {
-            self.sync_workspace_fullscreen(self.windows[index].output);
-        }
         self.shell_dirty = true;
-    }
-
-    fn publish_fullscreen(&mut self, index: usize, active: bool) {
-        let window = &self.windows[index];
-        if active && self.window_on_active_workspace(window) {
-            self.publish_fullscreen_state(Some(FullscreenPublished {
-                id: window.id,
-                output: window.output,
-                app_id: window.app_id.clone(),
-                title: window.title.clone(),
-            }));
-        } else if !active
-            && self
-                .fullscreen_published
-                .as_ref()
-                .is_some_and(|published| published.id == window.id)
-        {
-            self.publish_fullscreen_state(None);
-        }
-    }
-
-    fn publish_fullscreen_state(&mut self, next: Option<FullscreenPublished>) {
-        if self.fullscreen_published == next {
-            return;
-        }
-        if let Some(next) = &next {
-            self.send_shell_event(next.event(true));
-        } else if let Some(published) = &self.fullscreen_published {
-            self.send_shell_event(published.event(false));
-        }
-        if self
-            .fullscreen_published
-            .as_ref()
-            .zip(next.as_ref())
-            .is_none_or(|(old, new)| old.id != new.id || old.output != new.output)
-        {
-            self.pointer_at_top = false;
-        }
-        self.fullscreen_published = next;
     }
 
     /// Move the pointer to `location` and tell the surface underneath.
@@ -5596,18 +5533,21 @@ impl App {
         // owns the pointer — is the only one that can see the approach. Send
         // the band crossing edge-triggered so a moving pointer is one event,
         // not one per pixel.
-        let at_top = self
-            .fullscreen_published
-            .as_ref()
-            .and_then(|published| self.layout.outputs.get(published.output))
-            .is_some_and(|output| {
-                let rect = output.rect();
-                rect.to_f64().contains(location)
-                    && aurora_common::theme::pointer_at_top_edge(location.y - f64::from(rect.loc.y))
-            });
-        if at_top != self.pointer_at_top {
-            self.pointer_at_top = at_top;
-            self.send_shell_event(ShellEvent::FullscreenEdge { top: at_top });
+        let edge = self.layout.output_at(location).filter(|&index| {
+            self.fullscreen_published
+                .get(index)
+                .is_some_and(Option::is_some)
+                && aurora_common::theme::pointer_at_top_edge(
+                    location.y - f64::from(self.layout.outputs[index].position.y),
+                )
+        });
+        if edge != self.fullscreen_edge {
+            self.fullscreen_edge = edge;
+            if let Some(index) = edge {
+                self.send_shell_event(ShellEvent::FullscreenEdge {
+                    output_name: self.layout.outputs[index].name.clone(),
+                });
+            }
         }
         // prototype.html's maximized Dock uses the first 2 logical pixels
         // for dwell and an 88 px corridor for moving into the Dock. The shell
@@ -7488,11 +7428,12 @@ impl App {
         } else if self.overview_output > index {
             self.overview_output -= 1;
         }
-        if let Some(fullscreen) = self.fullscreen_published.as_mut()
-            && fullscreen.output > index
+        if index < self.fullscreen_published.len()
+            && let Some(previous) = self.fullscreen_published.remove(index)
         {
-            fullscreen.output -= 1;
+            self.send_shell_event(previous.event(index, false));
         }
+        self.fullscreen_edge = None;
         if index < self.work_areas.len() {
             self.work_areas.remove(index);
         }
@@ -7858,11 +7799,24 @@ impl App {
             let area = self.work_area_for_output(output);
             let window = &mut self.windows[index];
             window.work_top = area.loc.y;
-            let position = if window.fullscreen {
-                self.layout.outputs[output].position
-            } else {
-                session::clamp_frame(window.position, window.frame_size(), area)
-            };
+            if window.fullscreen {
+                let rect = self.layout.outputs[output].rect();
+                let resize = window.content_size != rect.size;
+                if window.position != rect.loc || resize {
+                    window.set_geometry(rect.loc, rect.size, false, reduce_motion);
+                    // Scale and mode changes affect the application's logical
+                    // size as well as the output's presentation rectangle.
+                    if resize {
+                        window.toplevel.with_pending_state(|state| {
+                            state.size = Some(rect.size);
+                        });
+                        window.geometry_configure = Some(window.toplevel.send_configure());
+                    }
+                    changed = true;
+                }
+                continue;
+            }
+            let position = session::clamp_frame(window.position, window.frame_size(), area);
             let (x, y) = (position.x, position.y);
             if (x, y) != (window.position.x, window.position.y) {
                 window.position = Point::from((x, y));
@@ -10040,7 +9994,6 @@ impl App {
             self.focus_workspace(self.windows[index].output);
         }
         self.update_workspace_projection();
-        self.sync_workspace_fullscreen(self.windows[index].output);
         if self.overview && self.windows[index].output == self.overview_output {
             self.rasterize_overview_text();
         }
@@ -10071,9 +10024,6 @@ impl App {
                 self.focus_workspace(output);
             }
             self.sync_x11_stack();
-            if self.x11_windows[index].x11.is_fullscreen() {
-                self.sync_workspace_fullscreen(output);
-            }
             if self.overview_on_output(output) {
                 self.rasterize_overview_text();
             }
@@ -10163,13 +10113,13 @@ impl App {
         self.note_scene_change();
         self.sync_x11_stack();
         self.focus_workspace(output);
-        self.sync_workspace_fullscreen(output);
     }
 
-    fn sync_workspace_fullscreen(&mut self, output: usize) {
-        // Match the normal draw order when selecting the capsule target.
-        let next = self
-            .x11_windows
+    fn fullscreen_target(&self, output: usize) -> Option<FullscreenPublished> {
+        // X11 toplevels are drawn after Wayland toplevels. Choose the last
+        // visible fullscreen window in that order for this output only.
+        let output_name = &self.layout.outputs[output].name;
+        self.x11_windows
             .iter()
             .rev()
             .find(|window| {
@@ -10180,7 +10130,7 @@ impl App {
             })
             .map(|window| FullscreenPublished {
                 id: window.id,
-                output,
+                output_name: output_name.clone(),
                 app_id: window.app_id.clone(),
                 title: window.title.clone(),
             })
@@ -10192,24 +10142,45 @@ impl App {
                         window.output == output
                             && window.fullscreen
                             && self.window_on_active_workspace(window)
+                            && window.mapped
                             && !window.minimized
                             && !window.minimizing
                             && !window.closing
                     })
                     .map(|window| FullscreenPublished {
                         id: window.id,
-                        output,
+                        output_name: output_name.clone(),
                         app_id: window.app_id.clone(),
                         title: window.title.clone(),
                     })
-            });
-        if next.is_some()
-            || self
-                .fullscreen_published
-                .as_ref()
-                .is_some_and(|published| published.output == output)
-        {
-            self.publish_fullscreen_state(next);
+            })
+    }
+
+    fn sync_fullscreen_outputs(&mut self) {
+        // Recompute beside the window snapshot so workspace switches,
+        // restacking, unmaps, and late app metadata share one authority.
+        self.fullscreen_published
+            .resize_with(self.layout.outputs.len(), || None);
+        for output in 0..self.layout.outputs.len() {
+            let next = self.fullscreen_target(output);
+            let slot = &mut self.fullscreen_published[output];
+            if *slot == next {
+                continue;
+            }
+            let previous = std::mem::replace(slot, next);
+            if previous.as_ref().map(|target| target.id) != slot.as_ref().map(|target| target.id)
+                && self.fullscreen_edge == Some(output)
+            {
+                self.fullscreen_edge = None;
+            }
+            let event = if let Some(target) = slot.as_ref() {
+                Some(target.event(output, true))
+            } else {
+                previous.map(|target| target.event(output, false))
+            };
+            if let Some(event) = event {
+                self.send_shell_event(event);
+            }
         }
     }
 
@@ -10508,6 +10479,7 @@ impl App {
             return;
         }
         window.closing = true;
+        self.shell_dirty = true;
         if self.settings.reduce_motion {
             window.opacity.snap_to(0.0);
             window.slide.snap_to(0.0);
@@ -10552,7 +10524,6 @@ impl App {
         if self.active.as_ref() == Some(self.windows[index].surface()) {
             self.focus_workspace(self.windows[index].output);
         }
-        self.sync_workspace_fullscreen(self.windows[index].output);
     }
 
     fn restore_window(&mut self, index: usize) {
@@ -10571,7 +10542,6 @@ impl App {
         self.shell_dirty = true;
         self.update_workspace_projection();
         self.focus(&surface);
-        self.sync_workspace_fullscreen(self.windows[index].output);
     }
 
     /// While the session is locked the only thing that may reach the screen is
@@ -11322,14 +11292,6 @@ impl XwmHandler for App {
         }
         if let Some(index) = changed {
             self.rasterize_x11_title(index);
-            let window = &self.x11_windows[index];
-            if self
-                .fullscreen_published
-                .as_ref()
-                .is_some_and(|published| published.id == window.id)
-            {
-                self.sync_workspace_fullscreen(window.output);
-            }
             self.note_scene_change();
             self.shell_dirty = true;
         }
@@ -12173,8 +12135,8 @@ fn setup_session_with_outputs(
         shell_rx: Vec::new(),
         shell_tx: Vec::new(),
         shell_dirty: true,
-        fullscreen_published: None,
-        pointer_at_top: false,
+        fullscreen_published: Vec::new(),
+        fullscreen_edge: None,
         dock_pointer: (None, None),
         notify_listener,
         notify_streams: Vec::new(),

@@ -73,6 +73,7 @@ RUN reposdir=""; \
         systemd-udev \
         libwayland-server \
         xorg-x11-server-Xwayland \
+        xwayland-satellite \
         mesa-dri-drivers \
         mesa-libEGL \
         mesa-libGLES \

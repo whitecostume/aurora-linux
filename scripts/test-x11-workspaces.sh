@@ -9,7 +9,7 @@ for command in Xwayland xeyes xwininfo xprop cc python3 gdbus jq convert identif
     command -v "$command" >/dev/null || { echo "X11 workspace test requires $command" >&2; exit 1; }
 done
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
-cargo build --quiet -p aurora-comp -p aurora-portal -p aurora-shell
+cargo build --quiet -p aurora-comp -p aurora-portal -p aurora-shell -p aurora-test-client
 
 tmp=$(mktemp -d /tmp/aurora-x11-workspaces.XXXXXX)
 out="$PWD/out/x11-workspaces"
@@ -30,7 +30,7 @@ cleanup() {
 }
 trap cleanup EXIT
 bin="$tmp/bin"
-stage_scene_binaries "$bin" aurora-comp aurora-shell aurora-portal
+stage_scene_binaries "$bin" aurora-comp aurora-shell aurora-portal aurora-test-client
 cat >"$tmp/ewmh.c" <<'EOF'
 #include <stdlib.h>
 #include <string.h>
@@ -80,7 +80,7 @@ settings true 2 true false
 RUST_LOG=aurora_comp=info "$bin/aurora-comp" --backend headless --size 1440x900 \
     --socket "$WAYLAND_DISPLAY" >"$tmp/comp.log" 2>&1 & pids+=("$!")
 wait_for_socket "$WAYLAND_DISPLAY"
-"$bin/aurora-shell" >"$tmp/shell.log" 2>&1 & pids+=("$!")
+"$bin/aurora-shell" >"$tmp/shell.log" 2>&1 & shell_pid=$!; pids+=("$shell_pid")
 "$bin/aurora-portal" >"$tmp/portal.log" 2>&1 & pids+=("$!")
 wait_for_log "$tmp/comp.log" "shell connected"
 for _ in {1..100}; do [[ ! -s "$tmp/display" ]] || break; sleep .05; done
@@ -127,6 +127,20 @@ PY
 capture() {
     capture_headless "$out/$1.png"
     [[ $(identify -format '%wx%h' "$out/$1.png") == "${2:-1440x900}" ]]
+}
+wait_for_fullscreen_capsules() {
+    local scene="$1" primary secondary
+    # The opening event precedes Wayland configure and the first buffer.
+    # Wait for both capsules to paint before keeping the reference capture.
+    for _ in {1..30}; do
+        capture "$scene" 2880x1028
+        read -r primary secondary <<<"$(convert "$out/$scene.png" \
+            -format '%[fx:round(255*p{1426,24}.r)] %[fx:round(255*p{2866,153}.r)]' info:)"
+        if [[ "$primary" != '22' && "$secondary" != '0' ]]; then return 0; fi
+        sleep .05
+    done
+    echo "Both fullscreen capsules did not paint in $scene" >&2
+    return 1
 }
 snapshot() {
     for _ in {1..80}; do
@@ -349,12 +363,90 @@ for variant in light blue violet amber motion transparency; do
 done
 settings true 2 true false
 sleep .55
+
+# Enter the Studio fullscreen state on both outputs. On the old singleton
+# path, the second entry made the first output show its ribbon and Dock again.
+move 800 480
+"$bin/aurora-test-client" --app-id org.aurora.PrimaryFullscreen --color 285DEC --fullscreen \
+    >"$tmp/primary-fullscreen.log" 2>&1 &
+wayland=$!
+pids+=("$wayland")
+wait_for_log "$tmp/shell.log" 'fullscreen output=0 active=true app=org.aurora.PrimaryFullscreen'
+wait_for_log "$tmp/shell.log" 'fullscreen chip opened on Aurora-0'
+enter_fullscreen
+move 800 480
+move 1408 1
+capture simultaneous-fullscreen 2880x1028
+wait_for_log "$tmp/shell.log" 'fullscreen chip hidden on Aurora-0' 100
+wait_for_log "$tmp/shell.log" 'fullscreen chip hidden on Aurora-virtual-1' 100
+move 800 480
+checkpoint
+move 1408 1
+wait_shell 'fullscreen chip summoned on Aurora-0'
+if since_checkpoint | grep -Fq 'fullscreen chip summoned on Aurora-virtual-1'; then
+    echo "The primary edge revealed the secondary capsule" >&2
+    exit 1
+fi
+capture simultaneous-primary-chip 2880x1028
+checkpoint
+move 2850 129
+wait_shell 'fullscreen chip summoned on Aurora-virtual-1'
+capture simultaneous-secondary-chip 2880x1028
+
+checkpoint
+kill "$shell_pid"
+wait "$shell_pid" || true
+"$bin/aurora-shell" >>"$tmp/shell.log" 2>&1 & shell_pid=$!; pids[1]="$shell_pid"
+wait_shell 'fullscreen chip opened on Aurora-0'
+wait_shell 'fullscreen chip opened on Aurora-virtual-1'
+wait_shell 'chrome input disabled on output 0'
+wait_shell 'chrome input disabled on output 1'
+wait_for_fullscreen_capsules simultaneous-shell-restarted
+
+checkpoint
+mode_log_start=$(($(wc -l <"$tmp/primary-fullscreen.log") + 1))
+control display.mode '{"output":"Aurora-0","width":1360,"height":860}' >/dev/null
+for _ in {1..80}; do
+    if tail -n "+$mode_log_start" "$tmp/primary-fullscreen.log" |
+        grep -Fq 'new_size=(Some(1360), Some(860))'; then break; fi
+    sleep .05
+done
+tail -n "+$mode_log_start" "$tmp/primary-fullscreen.log" |
+    grep -Fq 'new_size=(Some(1360), Some(860))'
+expect_geometry '1440 128 1440 900'
+control display.mode '{"output":"Aurora-0","width":1440,"height":900}' >/dev/null
+for _ in {1..80}; do
+    if tail -n "+$mode_log_start" "$tmp/primary-fullscreen.log" |
+        grep -Fq 'new_size=(Some(1440), Some(900))'; then break; fi
+    sleep .05
+done
+tail -n "+$mode_log_start" "$tmp/primary-fullscreen.log" |
+    grep -Fq 'new_size=(Some(1440), Some(900))'
+if since_checkpoint | grep -Fq 'chrome input enabled on output'; then
+    echo 'Changing the mode restored fullscreen chrome' >&2
+    exit 1
+fi
+
+checkpoint
+move 2200 550
+move 2850 129
+click 2775 153
+leave_fullscreen "$windowed_geometry"
+wait_shell 'dock input enabled on output 1'
+if since_checkpoint | grep -Fq 'chrome input enabled on output 0'; then
+    echo "Exiting X11 fullscreen restored the other output's ribbon" >&2
+    exit 1
+fi
+capture simultaneous-secondary-exit 2880x1028
+
+# Restore the X11 fullscreen geometry on its own workspace while the
+# Wayland window on the primary stays fullscreen.
 enter_fullscreen
 move 2230 610
 super_digit() { key 125 1; key "$1" 1; key "$1" 0; key 125 0; }
 checkpoint
 super_digit 2
-snapshot '.output_workspaces == [2, 0] and .active == null'
+snapshot '.output_workspaces == [2, 0] and any(.windows[]; .app_id == "org.aurora.PrimaryFullscreen" and .active)'
 wait_shell 'chrome input enabled on output 1'
 wait_shell 'dock input enabled on output 1'
 capture x11-fullscreen-workspace-away 2880x1028
@@ -366,11 +458,11 @@ wait_shell 'chrome input disabled on output 1'
 wait_shell 'dock input disabled on output 1'
 capture x11-fullscreen-workspace-back 2880x1028
 checkpoint
-super_digit 2
-wait_shell 'chrome input enabled on output 1'
 
+# Detach the output while both apps are fullscreen. Only its local window
+# should exit fullscreen. Its former index must not erase the other capsule.
 control display.detach '{"output":"Aurora-virtual-1"}' >/dev/null
-snapshot '.output_workspaces == [2] and .windows[0].output == 0 and .windows[0].workspace == 1'
+snapshot '.output_workspaces == [2] and any(.windows[]; .id == $id and .output == 0 and .workspace == 2)'
 if xprop -id "$xid" _NET_WM_STATE | grep -Fq '_NET_WM_STATE_FULLSCREEN'; then
     echo "X11 fullscreen state survived output removal" >&2
     exit 1
@@ -379,8 +471,21 @@ fi
 # so the script and compositor agree on the origin before the next click.
 call NotifyPointerMotion "$session" '{}' -2880.0 -1028.0 >/dev/null
 px=0 py=0
-click 51 16
-snapshot '.output_workspaces == [1] and .active == $id'
+wait_shell 'fullscreen output=1 active=false app=XEyes'
+if since_checkpoint | grep -Fq 'chrome input enabled on output 0'; then
+    echo "Detaching the fullscreen display restored the other output's ribbon" >&2
+    exit 1
+fi
+capture simultaneous-after-detach
+checkpoint
+kill "$wayland"
+wait "$wayland" || true
+unset 'pids[-1]'
+snapshot '.windows | length == 1'
+wait_shell 'fullscreen output=0 active=false app=org.aurora.PrimaryFullscreen'
+wait_shell 'chrome input enabled on output 0'
+click 590 420
+snapshot '.output_workspaces == [2] and any(.windows[]; .id == $id and .active)'
 capture after-detach
 
 checkpoint
@@ -434,5 +539,28 @@ assert crop("x11-fullscreen-resummoned", 2866, 153) != background
 assert crop("x11-fullscreen-restored", 1458, 138) != background
 assert crop("x11-fullscreen-workspace-away", 1458, 138) != background
 assert crop("x11-fullscreen-workspace-back", 1458, 138) == background
+
+# The Wayland fixture has a solid top strip. Its ribbon area and its chip
+# must stay independent of the X11 app, which paints its own black backdrop.
+primary_bg = bytes((22, 24, 32))
+for scene in (
+    "simultaneous-fullscreen",
+    "simultaneous-primary-chip",
+    "simultaneous-secondary-chip",
+    "simultaneous-shell-restarted",
+    "simultaneous-secondary-exit",
+    "simultaneous-after-detach",
+):
+    assert crop(scene, 18, 11) == primary_bg, scene
+    assert crop(scene, 1380, 9) == crop(scene, 1429, 24) == primary_bg, scene
+for scene in ("simultaneous-fullscreen", "simultaneous-primary-chip", "simultaneous-secondary-chip"):
+    assert crop(scene, 1426, 24) != primary_bg, scene
+    assert crop(scene, 1458, 138) == crop(scene, 1458, 245) == background, scene
+assert crop("simultaneous-fullscreen", 2866, 153) != background
+assert crop("simultaneous-primary-chip", 2866, 153) == background
+assert crop("simultaneous-secondary-chip", 2866, 153) != background
+assert crop("simultaneous-shell-restarted", 1426, 24) != primary_bg
+assert crop("simultaneous-shell-restarted", 2866, 153) != background
+assert crop("simultaneous-secondary-exit", 1458, 138) != background
 PY
 echo "X11 workspace test passed: $out"

@@ -107,8 +107,8 @@ printf 'LANG=%s\nLANGUAGE=%s\n' "$LANG" "$LANGUAGE" \
 # target once the compositor socket exists. `graphical-session.target` refuses
 # manual starts, and xdg-desktop-portal requires it (Requisite=), so a unit
 # that Wants= it is the only way to bring the frontend up. Running this in the
-# background keeps it off the compositor's startup path; the wait closes the
-# race with the socket bind.
+# background on the legacy boot-lock path keeps it off the compositor's
+# startup path. The greetd path already waited for the socket below.
 start_portals() {
     i=0
     while [ ! -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ] && [ "$i" -lt 100 ]; do
@@ -127,15 +127,21 @@ start_portals() {
             XDG_DATA_DIRS LANG LANGUAGE AURORA_NETWORK_PROMPTS ${XDG_SESSION_ID:+XDG_SESSION_ID} \
             AURORA_XWAYLAND_DISPLAY_FILE || environment_failed=1
     fi
-    if [ "$AUTHENTICATED" = 1 ] && [ "$environment_failed" = 1 ]; then
+    if [ "$AUTHENTICATED" = 1 ] &&
+        { [ "$environment_failed" = 1 ] || [ "${SESSION_STOPPING:-0}" = 1 ]; }; then
         return 1
     fi
     if ! systemctl --user start aurora-session.target && [ "$AUTHENTICATED" = 1 ]; then
         return 1
     fi
+    if [ "${SESSION_STOPPING:-0}" = 1 ]; then return 1; fi
     # Second transaction: the frontend's Requisite=graphical-session.target is
     # satisfied only after the target above has started.
-    systemctl --user start xdg-desktop-portal.service xdg-document-portal.service 2>/dev/null || true
+    # A Type=dbus frontend waits for GTK, PipeWire and other backends. Queue
+    # it before the shell, then let D-Bus hold any early client calls until
+    # the name is acquired. Never hold the desktop behind a backend timeout.
+    systemctl --user --no-block start xdg-desktop-portal.service xdg-document-portal.service ||
+        echo "Aurora could not queue portal services" >&2
 }
 # Keep software rendering costs down on other hypervisors.
 DRM_ARGS=""
@@ -174,9 +180,17 @@ fi
 (umask 077; exec /usr/bin/aurora-comp --backend drm $DRM_ARGS) 9>&- &
 COMPOSITOR_PID=$!
 COMPOSITOR_STATUS=0
+SESSION_STARTED=0
+SESSION_STOPPING=0
 
 forward_term() {
+    if [ "${SESSION_STOPPING:-0}" = 1 ]; then return; fi
     SESSION_STOPPING=1
+    # Queue teardown before Wayland goes away. A blocking stop here would
+    # hold the VT while user services wait for their Wayland clients.
+    if [ "${SESSION_STARTED:-0}" = 1 ]; then
+        systemctl --user --no-block stop aurora-session.target 2>/dev/null || true
+    fi
     kill -TERM "$COMPOSITOR_PID" 2>/dev/null || true
 }
 trap forward_term TERM INT HUP
@@ -225,26 +239,32 @@ if [ "$AUTHENTICATED" = 0 ] && [ "${AURORA_SKIP_BOOT_LOCK:-0}" != 1 ] &&
         exit 1
     fi
 fi
-# Keep launches from racing the activation environment import. If XWayland
-# is unavailable, Wayland apps can still start after a bounded wait.
-i=0
-while [ ! -s "$AURORA_XWAYLAND_DISPLAY_FILE" ] && [ "$i" -lt 30 ]; do
-    i=$((i + 1))
-    sleep 0.1
-done
+# The compositor publishes DISPLAY asynchronously and appd reads the marker
+# on each launch. The Wayland shell has no X11 dependency. The legacy
+# system service still waits for its original display marker.
 if [ "$AUTHENTICATED" = 1 ]; then
-    if ! start_portals || ! systemctl --user start aurora-shell.service; then
+    SESSION_STARTED=1
+    if ! start_portals || [ "${SESSION_STOPPING:-0}" = 1 ] ||
+        ! kill -0 "$COMPOSITOR_PID" 2>/dev/null ||
+        ! systemctl --user start aurora-shell.service; then
         echo "Aurora could not start the user session services" >&2
         forward_term
         wait "$COMPOSITOR_PID" 2>/dev/null || true
         systemctl --user stop aurora-session.target 2>/dev/null || true
         exit 1
     fi
-elif ! : >"$UNLOCK_MARKER"; then
-    echo "cannot write unlock marker $UNLOCK_MARKER" >&2
-    forward_term
-    wait "$COMPOSITOR_PID" 2>/dev/null || true
-    exit 1
+else
+    i=0
+    while [ ! -s "$AURORA_XWAYLAND_DISPLAY_FILE" ] && [ "$i" -lt 30 ]; do
+        i=$((i + 1))
+        sleep 0.1
+    done
+    if ! : >"$UNLOCK_MARKER"; then
+        echo "cannot write unlock marker $UNLOCK_MARKER" >&2
+        forward_term
+        wait "$COMPOSITOR_PID" 2>/dev/null || true
+        exit 1
+    fi
 fi
 
 # First login on a fresh install: run the setup wizard after the unlock, so
@@ -253,7 +273,8 @@ fi
 # marker absent and is offered it again next time.
 FIRSTRUN_MARKER="${XDG_CONFIG_HOME:-$HOME/.config}/aurora/firstrun.json"
 FIRSTRUN_STARTED=0
-if [ ! -f "$FIRSTRUN_MARKER" ] && command -v aurora-firstrun >/dev/null 2>&1; then
+if [ "${SESSION_STOPPING:-0}" != 1 ] && [ ! -f "$FIRSTRUN_MARKER" ] &&
+    command -v aurora-firstrun >/dev/null 2>&1; then
     FIRSTRUN_STARTED=1
     aurora-firstrun 9>&- &
 fi

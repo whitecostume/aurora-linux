@@ -213,6 +213,10 @@ renderer-check:
 session:
     ./scripts/test-session.sh
 
+# Authenticated desktop startup and teardown with an isolated user manager fixture.
+session-startup:
+    bash ./scripts/test-session-startup.sh
+
 # XWayland: an X11 client (xeyes) is composited by the compositor.
 xwayland:
     ./scripts/test-xwayland.sh
@@ -250,7 +254,7 @@ settings-updates:
     ./scripts/test-settings-updates.sh
 
 # Image layout: run the bootc install script against a temporary root.
-image-layout:
+image-layout: session-startup
     ./scripts/test-image.sh
 
 # Validate Fedora's actual runtime packages in the locally built bootc image.

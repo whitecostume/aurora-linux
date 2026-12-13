@@ -16,6 +16,7 @@ use aurora_apps::{AppSource, Registry, appimage, appimage_dir, read_appimage_man
 use aurora_common::trust::SignedBinary;
 use clap::{Parser, Subcommand};
 
+mod appimage_x11;
 mod network_consent;
 mod wechat_appimage;
 
@@ -155,6 +156,11 @@ enum Command {
         #[arg(last = true, required = true)]
         command: Vec<OsString>,
     },
+    #[command(hide = true)]
+    AppImageExec {
+        #[arg(last = true, required = true)]
+        command: Vec<OsString>,
+    },
     /// Internal: raise the OOM score and exec the payload.
     #[command(hide = true)]
     OomExec {
@@ -238,6 +244,13 @@ fn main() -> Result<()> {
         } => verify_trust(&public_key, &name, &binary, manifest.as_deref()),
         Command::Audit { path } => show_audit(path.as_deref()),
         Command::SeccompExec { command } => exec_sandboxed(command),
+        Command::AppImageExec { command } => {
+            let status = appimage_x11::run(&command)?;
+            match status.code() {
+                Some(code) => exit(code),
+                None => bail!("AppImage terminated by a signal"),
+            }
+        }
         Command::OomExec { command } => exec_with_oom_priority(command),
         Command::Ime { arguments } => run_ime(arguments),
     }

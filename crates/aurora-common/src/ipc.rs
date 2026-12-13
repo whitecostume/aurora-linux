@@ -346,6 +346,8 @@ pub enum ShellEvent {
     /// A window entered or left fullscreen. The shell hides that output's
     /// ribbon and Dock and shows the fullscreen control chip, or restores them.
     FullscreenChanged {
+        /// The connector name matches wl_output.name even when indices shift.
+        output_name: String,
         output: u32,
         id: u64,
         active: bool,
@@ -364,16 +366,15 @@ pub enum ShellEvent {
     MediaKey {
         key: MediaKey,
     },
-    /// The pointer reached or left the top edge of the fullscreen output.
+    /// The pointer reached the top edge of a fullscreen output.
     ///
     /// The shell draws the fullscreen control capsule, but only the compositor
     /// sees the pointer, and the capsule's own surface cannot report the
     /// approach that should reveal it — while hidden its input region is empty,
     /// which is exactly what makes it click-through. So the compositor sends
-    /// this edge-triggered (once on entering the band, once on leaving) and the
-    /// shell decides what to show.
+    /// this once on entering the band; the shell still owns the hide timer.
     FullscreenEdge {
-        top: bool,
+        output_name: String,
     },
     DockEdge {
         /// Output index and output-local logical y while in the dwell strip.
@@ -502,11 +503,15 @@ mod tests {
     fn the_new_messages_round_trip_through_json() {
         let events = [
             ShellEvent::FullscreenChanged {
+                output_name: "Aurora-0".into(),
                 output: 0,
                 id: 7,
                 active: true,
                 app_id: "org.aurora.Editor".to_string(),
                 title: "notes.md".to_string(),
+            },
+            ShellEvent::FullscreenEdge {
+                output_name: "Aurora-0".into(),
             },
             ShellEvent::WorkspaceChanged { index: 2, count: 4 },
         ];

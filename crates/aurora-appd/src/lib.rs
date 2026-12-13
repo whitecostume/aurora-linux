@@ -1274,15 +1274,26 @@ impl Sandbox {
             set("XDG_DATA_DIRS", OsStr::new("/usr/share"));
         }
 
+        // libxcb tries the abstract X11 address before the filesystem socket.
+        // Even an app granted network access must not share the host's
+        // abstract sockets when it is given a private DISPLAY.
+        let private_x11 = appimage.is_some()
+            && wayland.is_some()
+            && (!self.policy.network || self.managed_network);
         command
             .arg("--chdir")
             .arg("/app/home")
             .arg("--")
             .arg("/run/aurora-exec")
             .arg("seccomp-exec")
-            .arg("--")
-            .arg(program)
-            .args(args);
+            .arg("--");
+        if private_x11 {
+            command
+                .arg("/run/aurora-exec")
+                .arg("app-image-exec")
+                .arg("--");
+        }
+        command.arg(program).args(args);
 
         let key = self
             .space

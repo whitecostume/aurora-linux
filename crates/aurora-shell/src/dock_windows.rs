@@ -289,10 +289,7 @@ impl Shell {
         let dock = &self.docks[dock_index];
         if rows.is_empty()
             || self.clip_locked
-            || self
-                .fullscreen
-                .as_ref()
-                .is_some_and(|window| window.output == dock.output_index)
+            || self.output_is_fullscreen(&dock.output)
             || self.app_menu.is_some()
             || self.launcher.is_some()
             || self.drawer.is_some()
@@ -338,10 +335,7 @@ impl Shell {
         };
         let valid_source = self.docks.iter().any(|dock| {
             dock.output == menu.output
-                && self
-                    .fullscreen
-                    .as_ref()
-                    .is_none_or(|window| window.output != dock.output_index)
+                && !self.output_is_fullscreen(&dock.output)
                 && dock.size == menu.size
                 && dock.regions.iter().any(|(cell, action)| {
                     *cell == menu.cell
