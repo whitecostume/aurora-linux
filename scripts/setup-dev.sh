@@ -21,7 +21,7 @@ DEBIAN_FRONTEND=noninteractive $SUDO apt-get install -y -qq \
     libpam0g-dev \
     libvulkan1 mesa-vulkan-drivers vulkan-tools imagemagick \
     weston foot seatd xwayland x11-apps bubblewrap squashfs-tools flatpak gnupg fcitx5 fcitx5-pinyin \
-    python3-dbus python3-gi python3-fonttools \
+    python3-dbus python3-gi python3-fonttools python3-pil \
     dbus polkitd woff2 \
     fonts-inter fonts-noto-cjk fonts-noto-color-emoji fonts-jetbrains-mono
 

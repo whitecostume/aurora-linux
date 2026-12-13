@@ -70,7 +70,7 @@ jobs:
             dbus-daemon libglib2.0-bin \
             libdbus-1-dev libpolkit-gobject-1-dev libglib2.0-dev libsqlite3-dev libflatpak-dev \
             libpam0g-dev \
-            xwayland x11-apps python3-dbus python3-gi python3-fonttools \
+            xwayland x11-apps python3-dbus python3-gi python3-fonttools python3-pil \
             woff2 fonts-inter fonts-noto-cjk fonts-noto-color-emoji fonts-jetbrains-mono
 
       - name: Cache the cargo registry
