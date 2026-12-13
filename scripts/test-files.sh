@@ -59,9 +59,11 @@ run_scene() {
     local socket="wayland-files-$theme-$$"
     local config="$TMP/config-$theme"
     mkdir -p "$config/aurora"
-    if [[ "$theme" == "light" ]]; then
-        printf '{"dark": false}\n' >"$config/aurora/settings.json"
-    fi
+    # The Studio reference fixes a 12 px footer line. Larger type is
+    # exercised separately by the live text scaling scenes.
+    local dark=true
+    if [[ "$theme" == "light" ]]; then dark=false; fi
+    printf '{"dark":%s,"text_size":100}\n' "$dark" >"$config/aurora/settings.json"
     rm -f "$shot"
 
     XDG_CONFIG_HOME="$config" \

@@ -116,7 +116,10 @@ run_window() {
     local socket="wayland-flatpak-$scene"
     shift 2
     local args=(--backend headless --size "${AURORA_TEST_SIZE:-1440x900}" --socket "$socket" --no-xwayland
-        --screenshot "$output" --screenshot-frame "${AURORA_TEST_FRAME:-115}" --exit-after-ms 8500)
+        --screenshot "$output" --screenshot-frame "${AURORA_TEST_FRAME:-155}" --exit-after-ms 15000)
+    if [[ "$scene" == design-* ]]; then
+        args+=(--exit-after-frames 165)
+    fi
     if [[ "$scene" != files ]]; then
         args+=(--test-place "${AURORA_TEST_PLACE:-439,229}")
     fi
@@ -164,17 +167,17 @@ fi
 for format in bundle reference; do
     file="$BUNDLE"
     [[ "$format" != reference ]] || file="$REF"
-    run_window "$format-installed" "$file" --test-click-frame 40 --test-click 905,629
+    run_window "$format-installed" "$file" --test-click-frame 95 --test-click 905,629
     [[ "$(flatpak --user info --show-ref "$APP")" == "app/$APP/$ARCH/beta" ]] \
         || fail "$format did not deploy the expected ref"
     grep -q 'state=success' "$TMP/app.log" || fail "the $format window did not show success"
     if [[ "$format" == bundle ]]; then
         previous="$(flatpak --user info --show-commit "$APP")"
-        run_window bundle-replace "$UPDATE" --test-click-frame 40 --test-click 905,629
+        run_window bundle-replace "$UPDATE" --test-click-frame 95 --test-click 905,629
         grep -q 'state=replace' "$TMP/app.log" || fail "replacement was not confirmed"
         grep -q 'state=success' "$TMP/app.log" || fail "bundle replacement did not complete"
         [[ "$(flatpak --user info --show-commit "$APP")" != "$previous" ]] || fail "replacement did not deploy the update"
-        run_window bundle-same-version "$UPDATE" --test-click-frame 40 --test-click 905,629
+        run_window bundle-same-version "$UPDATE" --test-click-frame 95 --test-click 905,629
         grep -q 'state=success' "$TMP/app.log" || fail "the same bundle commit should already be installed"
     fi
     flatpak --user uninstall -y --noninteractive "$APP" >/dev/null
@@ -212,7 +215,7 @@ STALLED="$TMP/stalled.flatpakref"
 sed -e "s|^RuntimeRepo=.*|RuntimeRepo=http://127.0.0.1:$port/runtime.flatpakrepo|" \
     -e "s|^Name=.*|Name=$APP-Cancel|" \
     "$REF" >"$STALLED"
-AURORA_TEST_FRAME=310 run_window reference-cancelled "$STALLED" --test-click-frame 40 --test-click 905,629 \
+AURORA_TEST_FRAME=365 run_window reference-cancelled "$STALLED" --test-click-frame 95 --test-click 905,629 \
     --test-click 773,629 --test-click 905,629
 [[ -e "$TMP/remote-request" ]] || fail "the Flatpak transaction never reached the remote"
 grep -q 'state=cancel-confirm' "$TMP/app.log" || fail "cancel confirmation did not open"
@@ -229,14 +232,16 @@ SH
 chmod +x "$TMP/flatpak-launch"
 AURORA_FLATPAK="$TMP/flatpak-launch" AURORA_TEST_FLATPAK_ARGS="$TMP/launch-args" \
     AURORA_APPD_NO_CGROUP=1 run_window bundle-open "$UPDATE" \
-        --test-click-frame 40 --test-click 905,629 --test-click 905,629
+        --test-click-frame 95 --test-click 905,629 --test-click 905,629
 for argument in run --user "--arch=$ARCH" --branch=beta "$APP"; do
     grep -Fxq -- "$argument" "$TMP/launch-args" || fail "success launch missed $argument"
 done
 
 # The design delivery is read in place. Run all native captures even on
 # build machines without the external checkout.
-DESIGN="/mnt/d/githubs/Aurora_Design/aurora-studio/screens/app-installer"
+source scripts/lib-design.sh
+DESIGN=""
+if studio=$(design_dir); then DESIGN="$studio/screens/app-installer"; fi
 PREVIEW="$TMP/Aurora Notes.flatpak"
 REFERENCE_PREVIEW="$TMP/Aurora Notes.flatpakref"
 RUNTIME_PREVIEW="$TMP/Aurora Platform.flatpak"
@@ -247,7 +252,7 @@ preview() {
     AURORA_APP_INSTALLER_PREVIEW="$state" run_window "design-$scene" "$file"
     local output="$OUT_DIR/frame-flatpak-design-$scene.png" x=440 y=264
     if [[ "${AURORA_TEST_SIZE:-}" == 800x600 ]]; then x=120; y=114; fi
-    if [[ -f "$DESIGN/$scene.png" ]]; then
+    if [[ -n "$DESIGN" && -f "$DESIGN/$scene.png" ]]; then
         convert "$output" -crop "560x406+$x+$y" +repage "$TMP/native.png"
         convert "$DESIGN/$scene.png" -crop "560x406+$x+$y" +repage "$TMP/design.png"
         local error

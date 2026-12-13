@@ -67,7 +67,10 @@ fn valid_ipp(uri: &str) -> bool {
         })
 }
 
-fn authorize(method: &str, parameters: &[&str]) -> Result<()> {
+fn authorize<B>(method: &str, body: &B) -> Result<()>
+where
+    B: serde::Serialize + zbus::zvariant::DynamicType,
+{
     let connection = zbus::blocking::Connection::system()?;
     let proxy = zbus::blocking::Proxy::new(
         &connection,
@@ -76,17 +79,8 @@ fn authorize(method: &str, parameters: &[&str]) -> Result<()> {
         "org.opensuse.CupsPkHelper.Mechanism",
     )?;
     use zbus::proxy::MethodFlags;
-    let error: Option<String> = match parameters {
-        [name, uri] => proxy.call_with_flags(
-            method,
-            MethodFlags::AllowInteractiveAuth.into(),
-            &(*name, *uri, "everywhere", *name, ""),
-        )?,
-        [name] => {
-            proxy.call_with_flags(method, MethodFlags::AllowInteractiveAuth.into(), &(*name,))?
-        }
-        _ => unreachable!("fixed printer operation"),
-    };
+    let error: Option<String> =
+        proxy.call_with_flags(method, MethodFlags::AllowInteractiveAuth.into(), body)?;
     ensure!(
         error.as_deref() == Some(""),
         "{}",
@@ -114,13 +108,29 @@ pub fn add(name: &str, uri: &str) -> Result<()> {
         !read()?.iter().any(|queue| queue.name == name),
         "printer queue already exists"
     );
-    authorize("PrinterAdd", &[name, uri])?;
-    require_queue(name)
+    authorize("PrinterAdd", &(name, uri, "everywhere", name, ""))?;
+    let configure = || {
+        // The helper creates a disabled queue that rejects jobs. Make it
+        // local first, then enable it for use by the desktop.
+        authorize("PrinterSetShared", &(name, false))?;
+        authorize("PrinterSetEnabled", &(name, true))?;
+        authorize("PrinterSetAcceptJobs", &(name, true, ""))?;
+        require_queue(name)
+    };
+    if let Err(error) = configure() {
+        if let Err(cleanup) = authorize("PrinterDelete", &(name,)) {
+            anyhow::bail!(
+                "initializing printer: {error:#}; removing the partially configured queue: {cleanup:#}"
+            );
+        }
+        return Err(error);
+    }
+    Ok(())
 }
 
 pub fn remove(name: &str) -> Result<()> {
     require_queue(name)?;
-    authorize("PrinterDelete", &[name])
+    authorize("PrinterDelete", &(name,))
 }
 
 pub fn make_default(name: &str) -> Result<()> {

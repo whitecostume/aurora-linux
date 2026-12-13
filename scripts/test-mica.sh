@@ -80,11 +80,13 @@ read -r xr xg xb <<<"$(pixel 132 700)"
 WALLPAPER_DIFF=$(( (wr - xr) * (wr - xr) + (wg - xg) * (wg - xg) + (wb - xb) * (wb - xb) ))
 
 # Two 32 px cells under the titlebar (the first window lands at (96,96), so
-# y=110 is inside the 34 px titlebar): an opaque #10191D must give identical
+# y=110 is inside the 34 px titlebar). Sample the gap between the title
+# glyphs and the controls, including at the default 125% text size.
+# An opaque #10191D must give identical
 # pixels. A 28 % Mica bleed used to make these differ and pull both towards
 # the wallpaper.
-read -r mr mg mb <<<"$(pixel 120 110)"
-read -r nr ng nb <<<"$(pixel 152 110)"
+read -r mr mg mb <<<"$(pixel 300 110)"
+read -r nr ng nb <<<"$(pixel 332 110)"
 TITLE_DIFF=$(( (mr - nr) * (mr - nr) + (mg - ng) * (mg - ng) + (mb - nb) * (mb - nb) ))
 
 if (( WALLPAPER_DIFF < 20000 )); then

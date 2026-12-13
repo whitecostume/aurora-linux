@@ -21,6 +21,7 @@ aurora-net = { path = "../aurora-net" }
 aurora-text = { path = "../aurora-text" }
 libc.workspace = true
 serde_json.workspace = true
+serde.workspace = true
 smithay-client-toolkit.workspace = true
 wayland-client.workspace = true
 wayland-protocols.workspace = true

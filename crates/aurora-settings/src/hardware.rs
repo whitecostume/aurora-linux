@@ -46,14 +46,13 @@ pub struct Page {
     pub remove_printer: Option<String>,
     pub name: TextInput,
     pub address: TextInput,
-    worker: Option<(Tab, Floor, JoinHandle<Result<Data>>)>,
+    worker: Option<(Tab, Operation, JoinHandle<Result<Data>>)>,
 }
 
 #[derive(Clone, Copy)]
-enum Floor {
+enum Operation {
     Read,
     Mutate,
-    RetryForm,
 }
 
 fn read(tab: Tab) -> Result<Data> {
@@ -90,7 +89,7 @@ impl Page {
 
     pub fn enter(&mut self, tab: Tab) {
         *self = Self::default();
-        self.run(tab, Floor::Read, move || read(tab));
+        self.run(tab, Operation::Read, move || read(tab));
     }
 
     pub fn poll(&mut self, tab: Tab) -> bool {
@@ -113,7 +112,7 @@ impl Page {
                 self.data = Some(data);
                 self.add_printer = false;
                 self.remove_printer = None;
-                if matches!(operation, Floor::Mutate | Floor::RetryForm) {
+                if matches!(operation, Operation::Mutate) {
                     self.message = Some((
                         false,
                         aurora_common::i18n::hardware_copy("操作已完成。", "Operation completed.")
@@ -184,7 +183,7 @@ impl Page {
                 return;
             }
             Control::Add => {
-                self.run(tab, Floor::Read, || {
+                self.run(tab, Operation::Read, || {
                     startup_apps::candidates().map(Data::Candidates)
                 });
                 return;
@@ -198,9 +197,8 @@ impl Page {
                 self.remove_printer = None;
                 return;
             }
-            Control::Back | Control::Refresh => Floor::Read,
-            Control::Submit => Floor::RetryForm,
-            _ => Floor::Mutate,
+            Control::Back | Control::Refresh => Operation::Read,
+            _ => Operation::Mutate,
         };
         let name = self.name.text().to_owned();
         let address = self.address.text().to_owned();
@@ -223,7 +221,7 @@ impl Page {
     fn run(
         &mut self,
         tab: Tab,
-        operation: Floor,
+        operation: Operation,
         job: impl FnOnce() -> Result<Data> + Send + 'static,
     ) {
         self.worker = Some((tab, operation, thread::spawn(job)));

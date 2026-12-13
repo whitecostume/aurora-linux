@@ -98,6 +98,24 @@ impl View {
         self.body.move_by(delta)
     }
 
+    pub fn fit_standard_nav(&mut self, extent: i32, height: i32, target: Option<Region>) -> i32 {
+        let target = target.map(|region| {
+            rect(
+                region.x as i32,
+                region.y as i32,
+                region.width as i32,
+                region.height as i32,
+            )
+        });
+        let reveal = std::mem::take(&mut self.reveal);
+        self.nav.fit(extent, height, target.filter(|_| reveal));
+        self.nav.offset
+    }
+
+    pub fn scroll_standard_nav(&mut self, delta: i32) -> bool {
+        self.nav.move_by(delta)
+    }
+
     pub fn scroll(&mut self, x: f64, width: i32, reference_accounts: bool, delta: i32) -> bool {
         if x < f64::from(nav_width(width, reference_accounts)) {
             self.nav.move_by(delta)
@@ -1249,6 +1267,14 @@ impl App {
                 .filter(|(_, action)| !matches!(action, Action::PointerStep(_)))
                 .count();
             match self.tab {
+                Tab::Drivers | Tab::Printers | Tab::Startup | Tab::Storage => eprintln!(
+                    "settings-hardware page={:?} rows={} busy={} form={} controls={}",
+                    self.tab,
+                    self.hardware.row_count(),
+                    self.hardware.busy(),
+                    self.hardware.add_printer,
+                    body_stops
+                ),
                 Tab::Sound => eprintln!(
                     "settings-sound hardware={} sink_volume={:?} sink_muted={:?} sink_name={:?}",
                     self.sound.cards().len(),

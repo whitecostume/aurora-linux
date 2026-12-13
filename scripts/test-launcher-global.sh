@@ -14,6 +14,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
+source scripts/lib-wait.sh
 
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
 cargo build --quiet -p aurora-comp -p aurora-shell -p aurora-settings -p aurora-open
@@ -34,6 +35,9 @@ OUT_OPEN_SETTINGS="out/frame-launcher-search-open-settings.png"
 rm -f "$OUT_APP_FILE" "$OUT_SETTINGS" "$OUT_OPEN_FILE" "$OUT_OPEN_SETTINGS"
 
 TMP="$(mktemp -d /tmp/aurora-global.XXXXXX)"
+# Pin trusted siblings across all four scenes. Another cargo invocation
+# may replace debug/aurora-shell after the first layer has been mapped.
+stage_scene_binaries "$TMP/bin" aurora-comp aurora-shell aurora-open aurora-settings
 export HOME="$TMP/home"
 export XDG_DATA_HOME="$TMP/home/.local/share"
 export XDG_DATA_DIRS="$TMP/share"
@@ -91,7 +95,7 @@ run_scene() {
     COMP_LOG="$(mktemp)"
     SHELL_LOG="$(mktemp)"
     RUST_LOG="${RUST_LOG:-aurora_comp=info,smithay=error}" \
-        "$CARGO_TARGET_DIR/debug/aurora-comp" \
+        "$TMP/bin/aurora-comp" \
         --backend headless \
         --socket "$socket" \
         "$@" \
@@ -107,7 +111,7 @@ run_scene() {
     done
 
     AURORA_APPD_NO_CGROUP=1 \
-        WAYLAND_DISPLAY="$socket" "$CARGO_TARGET_DIR/debug/aurora-shell" \
+        WAYLAND_DISPLAY="$socket" "$TMP/bin/aurora-shell" \
         >"$SHELL_LOG" 2>&1 &
     SHELL_PID=$!
 
@@ -156,8 +160,8 @@ grep -q "launcher: opening settings page network" "$SHELL_LOG" \
 # 4. Return on the file row opens the document through aurora-open.
 run_scene "wayland-global-open-file-$$" \
     --screenshot "$OUT_OPEN_FILE" \
-    --screenshot-frame 140 \
-    --exit-after-frames 240 \
+    --screenshot-frame 300 \
+    --exit-after-frames 360 \
     --test-click 45,98 \
     --test-search-text "quarterly"
 [[ -s "$OUT_OPEN_FILE" ]] || fail "no file-open screenshot"

@@ -749,6 +749,7 @@ dependencies = [
  "aurora-text",
  "aurora-ui",
  "libc",
+ "serde",
  "serde_json",
  "smithay-client-toolkit",
  "tempfile",

@@ -57,7 +57,7 @@ RUST_LOG="${RUST_LOG:-aurora_comp=info,smithay=error}" \
     --screenshot "$OUT" \
     --screenshot-frame 140 \
     --exit-after-frames 260 \
-    --test-click 400,750 \
+    --test-click 45,98 \
     --test-search-text zeta \
     >"$COMP_LOG" 2>&1 &
 COMP_PID=$!

@@ -111,7 +111,9 @@ run_scene() {
         "$CARGO_TARGET_DIR/debug/aurora-shell" >"$TMP/shell.log" 2>&1 &
     SHELL_PID=$!
     if [[ ${GRID_EXISTING_WINDOW:-0} == 1 ]]; then
-        WAYLAND_DISPLAY="$socket" timeout 8s "$CARGO_TARGET_DIR/debug/aurora-test-client" \
+        # Lifetime follows the compositor. Under llvmpipe the fifth click
+        # can land after eight seconds, long after the old timeout fired.
+        WAYLAND_DISPLAY="$socket" "$CARGO_TARGET_DIR/debug/aurora-test-client" \
             --app-id AlphaWindow >/dev/null 2>&1 &
         client_pid=$!
     fi

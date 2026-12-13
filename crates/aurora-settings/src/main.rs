@@ -2757,9 +2757,17 @@ impl App {
         // row, which is also what keeps the 12 pages inside the 720 px page.
         // The rows come from `layout::nav_rows`, so the geometry the tests pin
         // is the geometry that is painted and hit-tested.
+        // Keep the original 100% page geometry while allowing the longer
+        // sidebar to scroll independently.
+        let shown = layout::filter(&self.nav_query);
+        let nav_rows = layout::nav_rows(&shown);
+        let nav_height = nav_rows.last().map_or(page_h, |row| {
+            (row.rect.y + row.rect.height + layout::NAV_PAD_Y).max(page_h)
+        });
+        let mut nav = Canvas::new_transparent(SIDEBAR, nav_height);
         let search = layout::search_rect();
         // `.search { background:var(--card); border:1px solid var(--hairline-2) }`
-        canvas.fill_rounded_rect(
+        nav.fill_rounded_rect(
             search.x as f32,
             search.y as f32,
             search.width as f32,
@@ -2767,7 +2775,7 @@ impl App {
             layout::SEARCH_RADIUS,
             card,
         );
-        canvas.stroke_rounded_rect(
+        nav.stroke_rounded_rect(
             search.x as f32,
             search.y as f32,
             search.width as f32,
@@ -2776,7 +2784,7 @@ impl App {
             hairline_2,
         );
         draw_search_icon(
-            &mut canvas,
+            &mut nav,
             search.x + 9,
             search.y + (search.height - 12) / 2,
             secondary,
@@ -2787,7 +2795,7 @@ impl App {
             self.nav_query.clone()
         };
         self.text.draw(
-            &mut canvas,
+            &mut nav,
             &placeholder,
             // `padding:0 9px; gap:7px`, then the 12 px magnifier.
             search.x + 9 + 12 + 7,
@@ -2808,10 +2816,9 @@ impl App {
             Action::NavFocus,
         ));
 
-        let shown = layout::filter(&self.nav_query);
         if shown.is_empty() {
             self.text.draw(
-                &mut canvas,
+                &mut nav,
                 i18n::t(TextKey::NavNoMatches),
                 layout::NAV_PAD_X + 8,
                 search.y + search.height + 20,
@@ -2823,12 +2830,12 @@ impl App {
                 secondary,
             );
         }
-        for row in layout::nav_rows(&shown) {
+        for row in nav_rows {
             let page = &layout::PAGES[row.page];
             let active = self.tab == page.tab;
             if let Some(heading) = row.heading {
                 self.text.draw_styled(
-                    &mut canvas,
+                    &mut nav,
                     i18n::group_label(page.info.group),
                     heading.x + 8,
                     // `padding:9px 8px 4px`, then the 8.5 px line box.
@@ -2842,7 +2849,7 @@ impl App {
             }
             let rect = row.rect;
             if active {
-                canvas.fill_rounded_rect(
+                nav.fill_rounded_rect(
                     rect.x as f32,
                     rect.y as f32,
                     rect.width as f32,
@@ -2853,14 +2860,14 @@ impl App {
             }
             let icon_color = if active { accent } else { secondary };
             draw_nav_icon(
-                &mut canvas,
+                &mut nav,
                 page.tab,
                 rect.x + layout::ITEM_PAD_X,
                 rect.y + (rect.height - layout::ITEM_ICON) / 2,
                 icon_color,
             );
             self.text.draw_styled(
-                &mut canvas,
+                &mut nav,
                 i18n::page_label(page.info.id),
                 rect.x + layout::ITEM_PAD_X + layout::ITEM_ICON + layout::ITEM_GAP,
                 rect.y + 8,
@@ -2884,6 +2891,24 @@ impl App {
                 Action::Tab(page.tab),
             ));
         }
+
+        let nav_focus = self.keyboard_focus.as_ref().and_then(|focus| {
+            self.regions
+                .iter()
+                .find(|(_, item)| item == focus)
+                .map(|(region, _)| *region)
+        });
+        let active_page = self
+            .regions
+            .iter()
+            .find_map(|(region, item)| (*item == Action::Tab(self.tab)).then_some(*region));
+        let nav_offset =
+            self.reflow
+                .fit_standard_nav(nav_height, page_h, nav_focus.or(active_page));
+        for (region, _) in &mut self.regions {
+            region.y -= f64::from(nav_offset);
+        }
+        canvas.blend_canvas(&nav, 0, -nav_offset);
 
         // The page area, from the same layout: 28 px padding inside 880 px of
         // content. The heading is the design's 23 px title at the top of the
@@ -6574,7 +6599,13 @@ impl PointerHandler for App {
                         self.reflow
                             .scroll(x, self.width as i32, self.reference_accounts(), delta)
                     } else {
-                        false
+                        let (x, _) = self.page_pointer((x, 0.0));
+                        let delta = if vertical.absolute == 0.0 {
+                            vertical.discrete * 36
+                        } else {
+                            vertical.absolute.round() as i32
+                        };
+                        x < f64::from(SIDEBAR) && self.reflow.scroll_standard_nav(delta)
                     };
                     if changed && let Err(err) = self.draw(qh) {
                         eprintln!("settings redraw failed: {err:?}");
@@ -6811,6 +6842,7 @@ impl App {
             }
             Action::Hardware(control) => {
                 let entering_form = self.tab == Tab::Printers && control == hardware::Control::Add;
+                let leaving_form = control == hardware::Control::Back;
                 if matches!(control, hardware::Control::Field(_)) {
                     self.keyboard_focus = Some(Action::Hardware(control));
                 } else {
@@ -6822,10 +6854,16 @@ impl App {
                     )));
                     self.reflow.reveal = true;
                 }
+                if leaving_form {
+                    self.keyboard_focus = Some(Action::Hardware(hardware::Control::Add));
+                    self.reflow.reveal = true;
+                }
                 return;
             }
             Action::NavFocus => {
                 self.nav_focused = true;
+                self.keyboard_focus = Some(Action::NavFocus);
+                self.reflow.reveal = true;
                 return;
             }
             Action::Accessibility(accessibility::Control::TextSize) => {
@@ -7097,6 +7135,9 @@ impl KeyboardHandler for App {
         _: &[u32],
         _: &[Keysym],
     ) {
+        if env::var_os("AURORA_LAYOUT_DUMP").is_some() {
+            eprintln!("settings-keyboard entered");
+        }
     }
 
     fn leave(

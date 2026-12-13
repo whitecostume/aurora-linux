@@ -128,6 +128,20 @@ capture() {
     capture_headless "$out/$1.png"
     [[ $(identify -format '%wx%h' "$out/$1.png") == "${2:-1440x900}" ]]
 }
+capture_secondary_fullscreen() {
+    # The X11 configure and the shell's first chip buffer arrive separately.
+    # Wait for both, including on slow software renderers.
+    local scene=$1
+    for _ in {1..20}; do
+        capture "$scene" 2880x1028
+        if [[ "$(convert "$out/$scene.png" -format '%[fx:p{1700,430}.r==1&&p{2866,153}.r>0]' info:)" == 1 ]]; then
+            return 0
+        fi
+        sleep .05
+    done
+    echo "Missing fullscreen client or chip in $scene" >&2
+    return 1
+}
 wait_for_fullscreen_capsules() {
     local scene="$1" primary secondary
     # The opening event precedes Wayland configure and the first buffer.
@@ -332,7 +346,7 @@ leave_fullscreen() {
 }
 windowed_geometry=$(x11_geometry)
 enter_fullscreen
-capture x11-fullscreen-dark 2880x1028
+capture_secondary_fullscreen x11-fullscreen-dark
 ewmh resize FULLSCREEN
 wait_shell 'fullscreen chip hidden'
 expect_geometry '1440 128 1440 900'
@@ -395,7 +409,7 @@ for variant in light blue violet amber motion transparency; do
     sleep .55
     enter_fullscreen
     if [[ "$variant" == motion ]]; then sleep .6; fi
-    capture "x11-fullscreen-$variant" 2880x1028
+    capture_secondary_fullscreen "x11-fullscreen-$variant"
     checkpoint
     ewmh 0 FULLSCREEN
     leave_fullscreen "$windowed_geometry"

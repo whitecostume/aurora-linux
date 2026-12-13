@@ -93,6 +93,7 @@ scene() {
     wait_for_log "$portal_log" 'aurora-portal ready'
     wait_for_log "$app_log" 'settings-.* page='
     wait_for_log "$comp_log" 'mapped window'
+    wait_for_log "$app_log" 'settings-keyboard entered'
     [[ $(call CreateSession "$object/request/settings/one" "$session" org.aurora.TestClient '{}') == *'uint32 0'* ]]
     [[ $(call SelectDevices "$object/request/settings/two" "$session" org.aurora.TestClient "{'types': <uint32 3>}") == *'uint32 0'* ]]
     [[ $(call Start "$object/request/settings/three" "$session" org.aurora.TestClient '' '{}') == *'uint32 0'* ]]
@@ -861,6 +862,61 @@ set_audio_state 'Studio Audio · Speakers and Headphones' '0.62'
 expect_layout "$before" 'settings-sound .*sink_volume=Some\(62\) sink_muted=Some\(false\)'
 stop_scene
 unset AURORA_TEST_AUDIO_STATE
+export PATH=$test_path
+
+configure '{"text_size":100,"reduce_motion":true}'
+scene drivers 1440x900 hardware-drivers
+expect_layout 0 'settings-hardware page=Drivers rows=[0-9]+ busy=false form=false controls=1'
+capture hardware-drivers
+stop_scene
+
+configure '{"text_size":100,"reduce_motion":true}'
+scene storage 1440x900 hardware-storage
+expect_layout 0 'settings-hardware page=Storage rows=[1-9][0-9]* busy=false form=false controls=1'
+capture hardware-storage
+stop_scene
+
+configure '{"text_size":150,"dark":false,"high_contrast":true}'
+export XDG_CONFIG_DIRS="$tmp/config-dirs"
+mkdir -p "$XDG_CONFIG_DIRS"
+mkdir -p "$XDG_DATA_HOME/applications"
+cat >"$XDG_DATA_HOME/applications/org.aurora.StartupFixture.desktop" <<'DESKTOP'
+[Desktop Entry]
+Type=Application
+Name=Startup Fixture
+Exec=/usr/bin/true
+DESKTOP
+scene startup 800x600 hardware-startup
+expect_layout 0 'settings-hardware page=Startup rows=0 busy=false form=false controls=2'
+backtab 1
+key 28
+expect_layout 0 'settings-hardware page=Startup rows=[1-9][0-9]* busy=false form=false controls=([2-9]|[1-9][0-9]+)'
+capture hardware-startup-add
+stop_scene
+unset XDG_CONFIG_DIRS
+
+# Use an isolated CLI only for the headless printer form. Queue creation and
+# delivery are exercised separately against local CUPS and an IPP endpoint.
+export PATH="$tmp/commands:$PATH"
+cat >"$tmp/commands/lpstat" <<'LPSTAT'
+#!/bin/sh
+printf 'no system default destination\n'
+LPSTAT
+chmod +x "$tmp/commands/lpstat"
+configure '{"text_size":100,"reduce_motion":true}'
+scene printers 1440x900 hardware-printers
+expect_layout 0 'settings-hardware page=Printers rows=0 busy=false form=false controls=2'
+backtab 1
+key 28
+expect_layout 0 'settings-hardware page=Printers rows=0 busy=false form=true controls=4'
+key 24
+key 15
+key 23
+capture hardware-printers-add
+before=$(wc -l <"$app_log")
+key 1
+expect_layout "$before" 'settings-hardware page=Printers rows=0 busy=false form=false controls=2'
+stop_scene
 export PATH=$test_path
 
 configure '{"text_size":150}'
