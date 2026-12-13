@@ -127,10 +127,18 @@ command_line="$(env -u AURORA_ROOTFS -u AURORA_SOURCE_IMGREF -u AURORA_TARGET_IM
 # ---- The five steps render ------------------------------------------------
 render_step() {
     local step="$1" name="$2" frame="${3:-90}"
+    local fixture_disks="${4:-nvme0n1:512000000000:Sample NVMe,sdb:68719476736:Sample SATA}"
+    local settings="${5:-}"
     local out="$OUT_DIR/frame-installer-$name.png"
     local socket="wayland-installer-$$-$step"
     rm -f "$out"
     : >"$COMP_LOG"
+    if [[ -n "$settings" ]]; then
+        mkdir -p "$TMP/config/aurora"
+        printf '%s\n' "$settings" >"$TMP/config/aurora/settings.json"
+    else
+        rm -f "$TMP/config/aurora/settings.json"
+    fi
     RUST_LOG="${RUST_LOG:-aurora_comp=info,smithay=error}" \
         "$CARGO_TARGET_DIR/debug/aurora-comp" \
         --backend headless \
@@ -143,8 +151,8 @@ render_step() {
         >"$COMP_LOG" 2>&1 &
     COMP_PID=$!
     sleep 0.5
-    env AURORA_INSTALLER_STEP="$step" \
-        AURORA_INSTALLER_DISKS="nvme1n1:512110190592:Sample NVMe,sdb:2000398934016:Sample SATA" \
+    env XDG_CONFIG_HOME="$TMP/config" AURORA_INSTALLER_STEP="$step" \
+        AURORA_INSTALLER_DISKS="$fixture_disks" \
         WAYLAND_DISPLAY="$socket" \
         "$INSTALLER" >"$TMP/installer-$step.log" 2>&1 &
     APP_PID=$!
@@ -182,17 +190,22 @@ render_step 1 account
 render_step 2 confirm
 render_step 3 installing 65
 render_step 3 installing-later 105
+render_step 3 installing-last 120
 render_step 4 finished
 
 # installer.html .install-track is at (320, 176) and is 1060×8 at 1440×900.
-for name in installing installing-later; do
+for name in installing installing-later installing-last; do
     convert "$OUT_DIR/frame-installer-$name.png" -crop 1060x8+320+176 +repage "$TMP/$name.png"
     fill="$(convert "$TMP/$name.png" -format %c histogram:info:- | awk -F'[(,)]' '{
         if ($4 > 200 && $3 > 90 && $2 < 95) n += $1+0 } END { print n+0 }')"
     (( fill > 1500 && fill < 2400 )) || { echo "Installer activity segment is the wrong size ($fill px)" >&2; exit 1; }
 done
-moved="$(compare -metric AE "$TMP/installing.png" "$TMP/installing-later.png" null: 2>&1 || true)"
-(( moved > 500 )) || { echo "Installer activity segment did not move ($moved px)" >&2; exit 1; }
+changed=0
+for name in installing-later installing-last; do
+    moved="$(compare -metric AE "$TMP/installing.png" "$TMP/$name.png" null: 2>&1 || true)"
+    if (( moved > 500 )); then changed=1; fi
+done
+(( changed == 1 )) || { echo "Installer activity segment did not move" >&2; exit 1; }
 
 # The installer is fullscreen, so the content column is positioned relative to
 # the whole 1280x800 output: the 260 px rail plus 40 px padding on the left.
@@ -216,9 +229,74 @@ red="$(convert "$OUT_DIR/frame-installer-confirm.png" -crop "$CONTENT_CROP" +rep
     echo "Installer test failed: the confirm step shows no destructive warning ($red px)" >&2
     exit 1
 }
-# The destination step must list both fixture disks.
-if ! grep -q "nvme1n1" "$TMP/installer-0.log" 2>/dev/null; then
-    : # the list is drawn, not logged; the screenshot assertions cover it
-fi
+# The read-only diagnostic path must use the block inventory without opening or
+# mounting the listed fake disks.
+mkdir -p "$TMP/mock"
+cat >"$TMP/mock/lsblk" <<'LSBLK'
+#!/bin/sh
+set -eu
+test "$*" = '--json --bytes --tree --output PATH,TYPE,SIZE,FSTYPE,PTTYPE,PARTTYPE,PARTUUID'
+cat <<'JSON'
+{"blockdevices":[{"path":"/dev/nvme0n1","type":"disk","size":512000000000,"pttype":"gpt","children":[{"path":"/dev/nvme0n1p1","type":"part","size":536870912,"fstype":"vfat","parttype":"c12a7328-f81f-11d2-ba4b-00a0c93ec93b","partuuid":"11111111-2222-3333-4444-555555555555"},{"path":"/dev/nvme0n1p2","type":"part","size":127000000000,"fstype":"xfs","parttype":"4f68bce3-e8cd-4db1-96e7-fbcaf984b709"}]},{"path":"/dev/sdb","type":"disk","size":68719476736}]}
+JSON
+LSBLK
+chmod +x "$TMP/mock/lsblk"
+export PATH="$TMP/mock:$PATH"
+"$INSTALLER" --diagnose-boot >"$TMP/recovery.json"
+python3 - "$TMP/recovery.json" <<'PY'
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as f:
+    report = json.load(f)
+assert len(report["disks"]) == 2, report
+disk = report["disks"][0]
+assert disk["path"] == "/dev/nvme0n1", disk
+assert disk["esp"]["path"] == "/dev/nvme0n1p1", disk
+assert disk["system"]["filesystem"] == "xfs", disk
+PY
 
-echo "Installer test passed: disk filtering, exact bootc command, 5 steps rendered"
+render_step 5 partition-dark
+render_step 5 partition-small 90 'nvme0n1:32000000000:Sample NVMe'
+render_step 5 partition-light 90 '' '{"dark":false,"accent":0}'
+render_step 5 partition-violet 90 '' '{"dark":true,"accent":1}'
+render_step 5 partition-amber 90 '' '{"dark":true,"accent":3}'
+render_step 6 rescue-dark
+render_step 6 rescue-light 90 '' '{"dark":false,"accent":0}'
+render_step 6 rescue-accessibility 90 '' '{"dark":true,"accent":2,"reduce_motion":true,"reduce_transparency":true}'
+
+# installer-planning.css places the partition target at (300,124), then two
+# 62 px rows. Recovery contains a disk selector and four 34 px diagnostic rows.
+python3 - "$OUT_DIR" <<'PY'
+import subprocess, sys
+from pathlib import Path
+
+out = Path(sys.argv[1])
+def rgb(frame, x, y):
+    return subprocess.check_output([
+        "convert", str(out / f"frame-installer-{frame}.png"),
+        "-format", f"%[pixel:p{{{x},{y}}}]", "info:",
+    ], text=True).strip()
+
+for frame in ("partition-dark", "partition-light", "partition-small",
+              "partition-violet", "partition-amber"):
+    background = rgb(frame, 450, 123)
+    target = rgb(frame, 450, 124)
+    assert target != background
+    assert rgb(frame, 450, 195) == target
+    assert rgb(frame, 450, 196) == background
+    for y in (212, 282):
+        assert rgb(frame, 500, y) != background
+        assert rgb(frame, 500, y + 61) == rgb(frame, 500, y)
+        assert rgb(frame, 500, y + 62) == background
+assert len({rgb(f"partition-{name}", 324, 243) for name in ("dark", "violet", "amber")}) == 3
+
+for frame in ("rescue-dark", "rescue-light", "rescue-accessibility"):
+    panel = rgb(frame, 600, 125)
+    for y in (217, 251, 285, 319):
+        assert rgb(frame, 900, y) != panel
+        assert rgb(frame, 900, y + 1) == panel
+    assert rgb(frame, 900, 367) == panel
+    assert rgb(frame, 900, 369) != panel
+    assert rgb(frame, 900, 386) == panel
+PY
+
+echo "Installer test passed: disk filtering, bootc delegation, partition and read-only recovery at 1440×900"

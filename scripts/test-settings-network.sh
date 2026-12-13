@@ -9,6 +9,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
+source scripts/lib-wait.sh
 
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
 cargo build --quiet -p aurora-comp -p aurora-settings -p aurora-net
@@ -22,6 +23,9 @@ OUT_DIR="${1:-out}"
 mkdir -p "$OUT_DIR"
 
 TMP="$(mktemp -d /tmp/aurora-net-ui.XXXXXX)"
+export XDG_RUNTIME_DIR="$TMP/run" XDG_CONFIG_HOME="$TMP/config"
+export AURORA_SESSION_FILE="$TMP/session.json"
+mkdir -m 700 "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME"
 DAEMON_PID=""
 MOCK_PID=""
 COMP_PID=""
@@ -95,19 +99,20 @@ render() {
         "$CARGO_TARGET_DIR/debug/aurora-comp" \
         --backend headless \
         --socket "$socket" \
-        --screenshot "$out" \
-        --screenshot-frame 90 \
-        --exit-after-frames 140 \
+        --size 1440x900 \
         --no-xwayland \
         >"$TMP/comp.log" 2>&1 &
     COMP_PID=$!
-    sleep 0.5
+    wait_for_socket "$socket" || fail "missing compositor socket"
     # shellcheck disable=SC2086
     env $extra \
         WAYLAND_DISPLAY="$socket" \
         "$CARGO_TARGET_DIR/debug/aurora-settings" --network \
         >"$TMP/app.log" 2>&1 &
     APP_PID=$!
+    wait_for_log "$TMP/comp.log" "mapped window" 200 || fail "window never mapped ($name)"
+    capture_headless "$(realpath -m "$out")"
+    kill "$COMP_PID" 2>/dev/null || true
     wait "$COMP_PID" || true
     COMP_PID=""
     kill "$APP_PID" 2>/dev/null || true
@@ -129,28 +134,28 @@ PAGE="$OUT_DIR/frame-settings-network.png"
 rm -f "$PAGE"
 render "$PAGE" "AURORA_NETWORK_SCAN=1" page
 
-# The page is one Wi-Fi card: the radio row, one row per device, then the scan
-# list. The client is an 800×520 window at (95,95) in the 1280×800 output, and
-# the page inside it is scaled by 0.714, so the card's rows start at about
-# y=234 and each row is ~31 px tall.
-#
-# These crops are the device rows and the scan list. The old ones started at
-# x=40, which is wallpaper — they were passing on the backdrop gradient rather
-# than on the page.
-devices="$(ink "$PAGE" 600x110+300+228 300)"
+# Native 1120x720 client. The scan list follows the radio, two
+# interface rows and the nearby-networks header.
+devices="$(ink "$PAGE" 600x110+370+352 300)"
 (( devices > 120 )) || fail "the device rows drew nothing ($devices px)"
-networks="$(ink "$PAGE" 600x130+300+350 320)"
+networks="$(ink "$PAGE" 600x165+370+517 320)"
 (( networks > 300 )) || fail "the scan list drew nothing ($networks px)"
 
-# Text ink alone does not prove the right names; compare against a frame with
-# no scan, where the placeholder line is the only thing in that area.
+# The empty state and footer also contain text. Check each signal meter,
+# which appears only on a real scan row, in the native 1120x720 client.
 NOSCAN="$OUT_DIR/frame-settings-network-noscan.png"
 rm -f "$NOSCAN"
 render "$NOSCAN" "" noscan
-scan_ink="$(ink "$PAGE" 600x130+300+350 260)"
-noscan_ink="$(ink "$NOSCAN" 600x130+300+350 260)"
-(( scan_ink > noscan_ink + 300 )) \
-    || fail "the scan did not add rows ($scan_ink vs $noscan_ink px)"
+for y in 535 590 645; do
+    meter="25x20+376+$y"
+    # Only count mint bars. The empty-state note can cross this crop.
+    bars="$(convert "$PAGE" -crop "$meter" +repage -format %c histogram:info:- |
+        awk -F'[(,)]' '$3-$2 > 60 && $3+0 > 120 { n += $1 } END {print n+0}')"
+    (( bars > 4 )) || fail "missing signal meter at y=$y"
+    empty="$(convert "$NOSCAN" -crop "$meter" +repage -format %c histogram:info:- |
+        awk -F'[(,)]' '$3-$2 > 60 && $3+0 > 120 { n += $1 } END {print n+0}')"
+    (( empty == 0 )) || fail "unexpected scan result at y=$y before scanning"
+done
 
 # ---- joining from the page -----------------------------------------------
 # The mock accepts hunter22 for HomeWPA2; the UI path is the same `join` a
@@ -158,7 +163,7 @@ noscan_ink="$(ink "$NOSCAN" 600x130+300+350 260)"
 JOINED="$OUT_DIR/frame-settings-network-joined.png"
 rm -f "$JOINED"
 render "$JOINED" "AURORA_NETWORK_SCAN=1 AURORA_NETWORK_JOIN=HomeWPA2:hunter22" joined
-joined_ink="$(ink "$JOINED" 600x60+300+228 200)"
+joined_ink="$(ink "$JOINED" 600x55+370+407 200)"
 (( joined_ink > 100 )) || fail "the joined frame lost its device rows ($joined_ink px)"
 
 # ---- forgetting ----------------------------------------------------------

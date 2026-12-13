@@ -35,6 +35,8 @@ use aurora_files_core::{
     ops::{self, TrashEntry},
     thumb::{self, ThumbnailCache},
 };
+mod storage;
+mod storage_ui;
 use aurora_text::{
     Canvas, InputRect, InputStyle, LayoutDump, TextColor, TextInput, TextRenderer, TextStyle,
     TextWeight, WEIGHT_BODY, WEIGHT_LABEL, WEIGHT_TITLE, draw_text_input,
@@ -287,6 +289,7 @@ fn main() -> Result<()> {
         picker: chooser,
         chooser_only,
         prompt: None,
+        storage: storage_ui::Panel::default(),
         context: None,
         trash_view: None,
         thumbnails: ThumbnailCache::new(THUMB_SIZE as u32),
@@ -407,6 +410,9 @@ fn main() -> Result<()> {
     }
 
     while !app.exit {
+        if app.poll_storage() {
+            app.redraw(&qh);
+        }
         // Poll the shared settings file: the compositor and shell both do, and
         // a window still painted in the previous theme after someone switched
         // to light is the one thing the theme tokens exist to prevent.
@@ -506,6 +512,7 @@ enum Action {
     /// A context-menu entry.
     Menu(MenuAction),
     Picker(PickerAction),
+    Storage(storage_ui::Action),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -643,6 +650,7 @@ struct App {
     chooser_only: bool,
     /// A one-field prompt for rename / new-folder, with what it will do.
     prompt: Option<Prompt>,
+    storage: storage_ui::Panel,
     /// The right-click menu over the list.
     context: Option<ContextMenu>,
     /// True while the window shows the trash instead of a directory. The rows
@@ -885,6 +893,8 @@ struct ContextMenu {
 enum MenuAction {
     Open,
     OpenWith,
+    Compress,
+    Extract,
     Copy,
     Cut,
     Paste,
@@ -961,6 +971,8 @@ fn menu_label(action: MenuAction) -> &'static str {
     let key = match action {
         MenuAction::Open => files::Key::Open,
         MenuAction::OpenWith => files::Key::OpenWith,
+        MenuAction::Compress => files::Key::CompressZip,
+        MenuAction::Extract => files::Key::ExtractHere,
         MenuAction::Copy => files::Key::Copy,
         MenuAction::Cut => files::Key::Cut,
         MenuAction::Paste => files::Key::Paste,
@@ -1104,6 +1116,15 @@ impl App {
             });
         }
         if let Some(item) = target.and_then(|index| self.browser.item(index)) {
+            if !collection {
+                menu.items.insert(2, MenuAction::Compress);
+                if !item.is_dir
+                    && self.browser.selection().len() == 1
+                    && storage::archive_stem(&item.name).is_some()
+                {
+                    menu.items.insert(3, MenuAction::Extract);
+                }
+            }
             if item.is_dir && collection {
                 menu.items.retain(|action| *action != MenuAction::OpenWith);
             }
@@ -2875,7 +2896,7 @@ impl App {
         let sidebar_extent = unscrolled
             .items
             .last()
-            .map_or(0, |row| (row.rect.y + row.rect.height) as i32);
+            .map_or(0, |row| (row.rect.y + row.rect.height * 3.0) as i32 + 4);
         let max_scroll = (sidebar_extent + 6 - unscrolled.foot.y as i32).max(0);
         self.sidebar_scroll = self.sidebar_scroll.clamp(0, max_scroll);
         let sidebar_layout = if self.sidebar_scroll == 0 {
@@ -3045,6 +3066,7 @@ impl App {
 
         // The current directory, per the design's `.side-foot`; the mock's
         // /home/aurora is a demo value, so this stays dynamic and ellipsizes.
+        self.draw_storage_places(&mut canvas, &sidebar_layout);
         let in_trash = self.trash_view.is_some();
         let path = if in_trash || collection.is_some() {
             String::new()
@@ -4117,6 +4139,7 @@ impl App {
         if self.picker.is_some() {
             self.draw_picker(&mut canvas, width, height);
         }
+        self.draw_storage(&mut canvas, width, height);
 
         self.present(canvas, width, height)
     }
@@ -4124,6 +4147,7 @@ impl App {
     fn present(&mut self, mut canvas: Canvas, width: i32, height: i32) -> Result<()> {
         let controls = self.regions.iter().filter_map(|(r, action)| {
             if self.prompt.is_some()
+                || (self.storage.visible() && !matches!(action, Action::Storage(_)))
                 || self.picker.is_some() != matches!(action, Action::Picker(_))
                 || self.context.is_some() != matches!(action, Action::Menu(_))
             {
@@ -5477,6 +5501,21 @@ impl PointerHandler for App {
             };
 
             // A modal (prompt or Open With) owns every click.
+            if self.storage.visible() {
+                if button == 0x110
+                    && let Some(action) =
+                        self.regions
+                            .iter()
+                            .find_map(|(region, action)| match action {
+                                Action::Storage(action) if region.contains(x, y) => Some(*action),
+                                _ => None,
+                            })
+                {
+                    self.storage_action(action);
+                    self.redraw(qh);
+                }
+                continue;
+            }
             if self.prompt.is_some() {
                 continue;
             }
@@ -5609,6 +5648,7 @@ impl PointerHandler for App {
                 }
                 Action::Place(Place::Recent) => self.open_collection(Location::Recent),
                 Action::Place(Place::Starred) => self.open_collection(Location::Starred),
+                Action::Storage(action) => self.storage_action(action),
                 Action::Navigate(path) => self.navigate(path),
                 Action::Sort(key) => {
                     self.browser.sort_by(key);
@@ -6138,6 +6178,12 @@ impl App {
                 }
             }
             MenuAction::Copy => self.set_clipboard(false),
+            MenuAction::Compress => self.compress_selection(),
+            MenuAction::Extract => {
+                if let Some(index) = target {
+                    self.extract_selection(index);
+                }
+            }
             MenuAction::Cut => self.set_clipboard(true),
             MenuAction::Paste => self.paste(),
             MenuAction::Rename => self.begin_rename(),
@@ -6274,6 +6320,11 @@ impl KeyboardHandler for App {
             return;
         }
         // A prompt owns the keyboard: Enter applies, Escape cancels.
+        if self.storage.visible() {
+            self.storage_key(&event);
+            self.redraw(qh);
+            return;
+        }
         if self.prompt.is_some() {
             match event.keysym {
                 Keysym::Escape => self.prompt = None,

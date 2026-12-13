@@ -31,7 +31,7 @@ Get-Content -LiteralPath '.\SHA256SUMS.txt'
 2. In the Aurora installer, check the target disk's model and capacity, then follow the prompts to set up an account. **Confirming installation erases all partitions and data on the selected target disk.**
 3. When installation finishes, eject the virtual disc or remove the USB drive, then boot from the installed disk.
 
-The Live installer uses the whole disk. bootc creates the GPT layout, the firmware boot partition, a separate `/boot`, and an XFS root. The disk list hides the installer medium, mounted disks, active swap, disks held by a device mapper or RAID, and read-only disks. If an otherwise eligible disk goes missing or changes after you select it, boot the installer again and verify its model and capacity.
+The Live installer asks how much storage to allocate after you choose a disk. bootc creates the GPT layout, the firmware boot partition, a separate `/boot`, and an XFS root. You can use all available space or leave space unallocated by choosing a 32 GiB system partition on a disk of at least 40 GiB. Both layouts erase the selected disk. The disk list hides the installer medium, mounted disks, active swap, disks held by a device mapper or RAID, and read-only disks. If an otherwise eligible disk goes missing or changes after you select it, boot the installer again and verify its model and capacity.
 
 ## Update and roll back
 
@@ -48,6 +48,8 @@ Downloading, applying, and rolling back updates require administrator authorizat
 If a previous deployment is available, save your work, then choose rollback in Settings or run `aurora-update rollback`. The system restarts into the previous deployment. Restore personal files from your own backups.
 
 ## Recover a system that fails to boot
+
+Choose **Startup recovery** in the Live installer's sidebar for a read-only inventory of disks, firmware mode, recognized system partitions and UEFI entries. Press **F8** to open the same page from the keyboard. Use **Scan again** after reconnecting a disk. In a terminal on rescue media with Aurora's tools, `aurora-installer --diagnose-boot` prints the detailed report as JSON.
 
 1. If the firmware reaches GRUB, press **Esc** as GRUB starts and select the earlier deployment. While booted into that deployment, use `bootc status` and `journalctl --list-boots` to confirm the running deployment and identify the failed boot. The previous deployment has its own snapshot of `/etc`. Recent accounts or system configuration may be missing even though the data under `/var` is still present.
 2. If Aurora boots and the login screen is unavailable, press **Ctrl+Alt+F6** and sign in with a local administrator account. Check the boot log and login unit with `sudo journalctl -b -p warning` and `sudo journalctl -b -u aurora-login@tty1.service`. Inspect the local bootloader with `sudo bootupctl status` and `sudo bootupctl validate`.

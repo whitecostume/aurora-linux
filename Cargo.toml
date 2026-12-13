@@ -63,6 +63,7 @@ fontdb = "0.23"
 drm-fourcc = "2.2"
 ed25519-dalek = "2"
 fuser = "0.19"
+gio = { version = "0.21", features = ["v2_66"] }
 hex = "0.4"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 resvg = { version = "0.45.1", default-features = false }

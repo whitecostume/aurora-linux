@@ -24,6 +24,33 @@ use super::catalogue;
 catalogue! {
     /// A Files string, resolved through the shared pseudo-locale flag.
     pub enum Key {
+        CompressZip => ("压缩为 ZIP…", "Compress to ZIP…", "ZIP に圧縮…", "Comprimi in ZIP…", "Als ZIP komprimieren…", "Compresser en ZIP…", "Comprimir en ZIP…", "Сжать в ZIP…", "Compactar em ZIP…"),
+        ExtractHere => ("解压到此处", "Extract here", "ここに展開", "Estrai qui", "Hier entpacken", "Extraire ici", "Extraer aquí", "Распаковать здесь", "Extrair aqui"),
+        ArchiveName => ("压缩包名称", "Archive name", "アーカイブ名", "Nome archivio", "Archivname", "Nom de l’archive", "Nombre del archivo", "Имя архива", "Nome do arquivo"),
+        ArchiveDefault => ("归档.zip", "Archive.zip", "アーカイブ.zip", "Archivio.zip", "Archiv.zip", "Archive.zip", "Archivo.zip", "Архив.zip", "Arquivo.zip"),
+        Compress => ("压缩", "Compress", "圧縮", "Comprimi", "Komprimieren", "Compresser", "Comprimir", "Сжать", "Compactar"),
+        Compressing => ("正在压缩", "Compressing", "圧縮中", "Compressione", "Wird komprimiert", "Compression", "Comprimiendo", "Сжатие", "Compactando"),
+        Extracting => ("正在解压", "Extracting", "展開中", "Estrazione", "Wird entpackt", "Extraction", "Extrayendo", "Распаковка", "Extraindo"),
+        PlaceDevices => ("移动设备", "Removable devices", "リムーバブル機器", "Dispositivi rimovibili", "Wechselmedien", "Supports amovibles", "Dispositivos extraíbles", "Съёмные устройства", "Dispositivos removíveis"),
+        DevicesEmpty => ("没有可用的移动设备。", "No removable devices available.", "リムーバブル機器がありません。", "Nessun dispositivo rimovibile disponibile.", "Keine Wechselmedien verfügbar.", "Aucun support amovible disponible.", "No hay dispositivos extraíbles disponibles.", "Нет доступных съёмных устройств.", "Nenhum dispositivo removível disponível."),
+        PlaceNetwork => ("连接网络共享", "Connect to a share", "共有に接続", "Connetti a una condivisione", "Mit Freigabe verbinden", "Connexion à un partage", "Conectar a un recurso", "Подключиться к ресурсу", "Conectar a um compartilhamento"),
+        ShareAddress => ("共享地址", "Share address", "共有アドレス", "Indirizzo condivisione", "Freigabeadresse", "Adresse du partage", "Dirección del recurso", "Адрес ресурса", "Endereço do compartilhamento"),
+        ShareInvalid => ("请输入有效的 SMB 或 SFTP 地址。", "Enter a valid SMB or SFTP address.", "有効な SMB または SFTP アドレスを入力してください。", "Inserisci un indirizzo SMB o SFTP valido.", "Gib eine gültige SMB- oder SFTP-Adresse ein.", "Saisissez une adresse SMB ou SFTP valide.", "Introduce una dirección SMB o SFTP válida.", "Введите допустимый адрес SMB или SFTP.", "Digite um endereço SMB ou SFTP válido."),
+        ShareAuth => ("共享身份验证", "Share authentication", "共有の認証", "Autenticazione", "Freigabeanmeldung", "Authentification", "Autenticación", "Вход в ресурс", "Autenticação"),
+        ShareUser => ("用户名", "Username", "ユーザー名", "Nome utente", "Benutzername", "Identifiant", "Usuario", "Имя пользователя", "Usuário"),
+        ShareDomain => ("域（可选）", "Domain (optional)", "ドメイン（任意）", "Dominio (opzionale)", "Domäne (optional)", "Domaine (facultatif)", "Dominio (opcional)", "Домен (необязательно)", "Domínio (opcional)"),
+        SharePassword => ("密码", "Password", "パスワード", "Password", "Passwort", "Mot de passe", "Contraseña", "Пароль", "Senha"),
+        ShareConnect => ("连接", "Connect", "接続", "Connetti", "Verbinden", "Connexion", "Conectar", "Подключить", "Conectar"),
+        ShareDisconnect => ("断开", "Disconnect", "切断", "Disconnetti", "Trennen", "Déconnecter", "Desconectar", "Отключить", "Desconectar"),
+        ShareConnecting => ("正在连接", "Connecting", "接続中", "Connessione", "Wird verbunden", "Connexion en cours", "Conectando", "Подключение", "Conectando"),
+        DeviceMount => ("挂载", "Mount", "マウント", "Monta", "Einhängen", "Monter", "Montar", "Подключить", "Montar"),
+        DeviceUnmount => ("卸载", "Unmount", "取り外す", "Smonta", "Aushängen", "Démonter", "Desmontar", "Отключить", "Desmontar"),
+        DeviceMounting => ("正在挂载", "Mounting", "マウント中", "Montaggio", "Wird eingehängt", "Montage", "Montando", "Подключение", "Montando"),
+        DeviceUnmounting => ("正在卸载", "Unmounting", "取り外し中", "Smontaggio", "Wird ausgehängt", "Démontage", "Desmontando", "Отключение", "Desmontando"),
+        StorageDone => ("操作完成", "Operation complete", "操作が完了しました", "Operazione completata", "Vorgang abgeschlossen", "Opération terminée", "Operación completada", "Операция завершена", "Operação concluída"),
+        StorageFailed => ("操作失败", "Operation failed", "操作に失敗しました", "Operazione non riuscita", "Vorgang fehlgeschlagen", "Échec de l’opération", "No se pudo completar", "Ошибка операции", "Falha na operação"),
+        StorageLocalPath => ("挂载位置不可访问。", "The mount location is unavailable.", "マウント先にアクセスできません。", "Il punto di montaggio non è disponibile.", "Der Einhängepunkt ist nicht erreichbar.", "Le point de montage est indisponible.", "La ubicación de montaje no está disponible.", "Точка монтирования недоступна.", "O local de montagem está indisponível."),
+        StorageClose => ("关闭", "Close", "閉じる", "Chiudi", "Schließen", "Fermer", "Cerrar", "Закрыть", "Fechar"),
         // ---- window and sidebar ------------------------------------------
         /// The app's own name, also the window title before a folder loads.
         AppName => (

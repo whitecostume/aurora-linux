@@ -30,12 +30,20 @@ cat >"$INSTALL_TEST/bin/fixture-command" <<'MOCK'
 set -euo pipefail
 case "${0##*/}" in
 aurora-installer)
-    [[ "$*" == "--check-target $INSTALL_TEST/disk 9" ]]
+    if [[ "$SCENARIO" == reserved ]]; then
+        [[ "$*" == "--check-target $INSTALL_TEST/disk 9 reserved" ]]
+    else
+        [[ "$*" == "--check-target $INSTALL_TEST/disk 9" ]]
+    fi
     [[ "$SCENARIO" != swapped-disk ]] || { echo "selected disk changed" >&2; exit 1; }
     printf '%s\n' "$INSTALL_TEST/disk"
     ;;
 bootc)
-    [[ "$*" == "install to-disk --wipe --filesystem $AURORA_ROOTFS $INSTALL_TEST/disk" ]]
+    base="install to-disk --wipe --filesystem $AURORA_ROOTFS"
+    if [[ "$SCENARIO" == reserved ]]; then
+        base+=" --root-size 32G"
+    fi
+    [[ "$*" == "$base $INSTALL_TEST/disk" ]]
     touch "$INSTALL_TEST/bootc-called"
     ;;
 lsblk)
@@ -138,4 +146,7 @@ rm "$INSTALL_TEST/setfiles-called"
 
 SCENARIO=success AURORA_ROOTFS=xfs "${install[@]}"
 [[ -e "$INSTALL_TEST/setfiles-called" && -z "$(ls -A "$INSTALL_TEST/mounts")" ]]
-echo "Installer finalization passed: replaced disk blocked, unique root required, Btrfs and XFS deployments found, labels checked"
+rm "$INSTALL_TEST/setfiles-called"
+SCENARIO=reserved AURORA_ROOTFS=xfs "${install[@]}" --partition-layout reserved
+[[ -e "$INSTALL_TEST/setfiles-called" && -z "$(ls -A "$INSTALL_TEST/mounts")" ]]
+echo "Installer finalization passed: replaced disk blocked, unique root required, XFS and Btrfs located, reserved space delegated, labels checked"

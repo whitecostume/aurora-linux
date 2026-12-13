@@ -150,6 +150,12 @@ files-collections:
 files-ops:
     ./scripts/test-files-ops.sh
 
+files-archive:
+    bash scripts/test-files-archive.sh
+
+files-storage: files-archive
+    dbus-run-session -- bash scripts/test-files-storage.sh
+
 # External drag-and-drop into Files: folder/current-directory highlight and copy.
 files-drop:
     ./scripts/test-files-drop.sh
@@ -678,6 +684,10 @@ update:
 # Official update channel and staged digest checks in a private mount namespace.
 update-release:
     bash ./scripts/test-update-release.sh
+
+# A disposable loopback registry and throwaway Cosign keys.
+update-signed:
+    bash ./scripts/test-update-signed.sh
 
 # Measure overlapping layer requests with Podman and a loopback registry.
 update-parallel:

@@ -9,6 +9,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
+source scripts/lib-wait.sh
 
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
 cargo build --quiet -p aurora-comp -p aurora-settings -p aurora-bt
@@ -22,6 +23,9 @@ OUT_DIR="${1:-out}"
 mkdir -p "$OUT_DIR"
 
 TMP="$(mktemp -d /tmp/aurora-bt-ui.XXXXXX)"
+export XDG_RUNTIME_DIR="$TMP/run" XDG_CONFIG_HOME="$TMP/config"
+export AURORA_SESSION_FILE="$TMP/session.json"
+mkdir -m 700 "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME"
 DAEMON_PID=""
 MOCK_PID=""
 COMP_PID=""
@@ -85,23 +89,17 @@ grep -q ready "$TMP/mock.log" || fail "the mock BlueZ did not start"
 
 render() {
     local out="$1" extra="$2" name="$3"
-    # Hooks run before the first frame, and pairing starts a child process and
-    # waits for the daemon, so those frames need a larger budget than the
-    # static ones or the compositor exits before the window maps.
-    local frames="${4:-150}"
     local socket="wayland-bt-ui-$$-$name"
     : >"$TMP/comp.log"
     RUST_LOG="${RUST_LOG:-aurora_comp=info,smithay=error}" \
         "$CARGO_TARGET_DIR/debug/aurora-comp" \
         --backend headless \
         --socket "$socket" \
-        --screenshot "$out" \
-        --screenshot-frame 100 \
-        --exit-after-frames "$frames" \
+        --size 1440x900 \
         --no-xwayland \
         >"$TMP/comp.log" 2>&1 &
     COMP_PID=$!
-    sleep 0.5
+    wait_for_socket "$socket" || fail "missing compositor socket"
     # The page runs `aurora-bt`, which honours AURORA_BT_BUS for the private bus.
     # shellcheck disable=SC2086
     env AURORA_BT_BUS="unix:path=$TMP/bus" $extra \
@@ -109,6 +107,9 @@ render() {
         "$CARGO_TARGET_DIR/debug/aurora-settings" --bluetooth \
         >"$TMP/app.log" 2>&1 &
     APP_PID=$!
+    wait_for_log "$TMP/comp.log" "mapped window" 200 || fail "window never mapped ($name)"
+    capture_headless "$(realpath -m "$out")"
+    kill "$COMP_PID" 2>/dev/null || true
     wait "$COMP_PID" || true
     COMP_PID=""
     kill "$APP_PID" 2>/dev/null || true
@@ -147,10 +148,7 @@ OFF_PAGE="$OUT_DIR/frame-settings-bluetooth-off.png"
 rm -f "$OFF_PAGE"
 render "$OFF_PAGE" "" off
 
-# The client is an 800×520 window at (95,95); the page inside it is scaled by
-# 0.714, so the adapter card's rows start at about y=234. The old crop started
-# at x=40, which is wallpaper.
-adapter_ink="$(ink "$OFF_PAGE" 600x100+300+205 300)"
+adapter_ink="$(ink "$OFF_PAGE" 600x55+370+296 300)"
 (( adapter_ink > 120 )) || fail "the adapter card drew nothing ($adapter_ink px)"
 
 # ---- powered on and scanned ----------------------------------------------
@@ -160,24 +158,21 @@ ON_PAGE="$OUT_DIR/frame-settings-bluetooth-on.png"
 rm -f "$ON_PAGE"
 render "$ON_PAGE" "AURORA_BLUETOOTH_POWER=1 AURORA_BLUETOOTH_SCAN=1" on
 
-# The power switch is a 28×16 pill whose right edge is the card's inner edge:
-# page x 1076, y 117 centre, which lands at (851, 216) in the 1280×800 frame —
-# the page is composed at 1120×720 and scaled into an 800×520 client at
-# (95,95). The crop is the pill plus 6 px so an antialiased edge is counted.
-off_switch="$(accent "$OFF_PAGE" 40x24+830+204)"
-on_switch="$(accent "$ON_PAGE" 40x24+830+204)"
+# Native 1120x720 Settings client, power switch just before Scan.
+off_switch="$(accent "$OFF_PAGE" 52x40+1035+304)"
+on_switch="$(accent "$ON_PAGE" 52x40+1035+304)"
 (( on_switch > off_switch + 100 )) \
     || fail "the power switch did not turn on ($on_switch vs $off_switch px)"
 
-# The device rows sit at y≈272..350, under the adapter's own row.
-devices_ink="$(ink "$ON_PAGE" 500x80+310+272 250)"
+# The device rows sit at y≈352..462, under the adapter's own row.
+devices_ink="$(ink "$ON_PAGE" 500x110+370+352 250)"
 (( devices_ink > 120 )) || fail "the device list is empty after scanning ($devices_ink px)"
 
 # ---- pairing via the page ------------------------------------------------
 PAIRED_PAGE="$OUT_DIR/frame-settings-bluetooth-paired.png"
 rm -f "$PAIRED_PAGE"
-render "$PAIRED_PAGE" "AURORA_BLUETOOTH_POWER=1 AURORA_BLUETOOTH_SCAN=1 AURORA_BLUETOOTH_PAIR=AA:BB:CC:DD:EE:01" paired 400
-paired_ink="$(ink "$PAIRED_PAGE" 500x80+310+272 250)"
+render "$PAIRED_PAGE" "AURORA_BLUETOOTH_POWER=1 AURORA_BLUETOOTH_SCAN=1 AURORA_BLUETOOTH_PAIR=AA:BB:CC:DD:EE:01" paired
+paired_ink="$(ink "$PAIRED_PAGE" 500x110+370+352 250)"
 (( paired_ink > 120 )) || fail "the paired frame lost its device rows ($paired_ink px)"
 
 echo "Bluetooth settings test passed: $OFF_PAGE (adapter), $ON_PAGE (devices), $PAIRED_PAGE (pair)"

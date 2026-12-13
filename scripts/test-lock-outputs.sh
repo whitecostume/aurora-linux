@@ -82,7 +82,7 @@ done
 # change. The final pointer click lands on the newly attached second
 # surface, at the local submit button's centre (867, 527).
 start_compositor hotplug-lock --test-lock --test-lock-password demo --test-lock-type-only \
-    --test-click-frame 440 --test-click 2307,655 \
+    --test-click-frame 900 --test-click 2307,655 \
     --screenshot "$out/unlocked.png" --screenshot-on-unlock
 log="$tmp/hotplug-lock.log"
 wait_for_log "$log" 'lock output configured 1440x900' 100

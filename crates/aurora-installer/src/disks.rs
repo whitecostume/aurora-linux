@@ -216,7 +216,11 @@ fn check_sequence(disk: &Disk, expected: Option<u64>) -> Result<()> {
     Ok(())
 }
 
-pub fn check_target(target: &Path, expected_sequence: Option<u64>) -> Result<String> {
+pub fn check_target(
+    target: &Path,
+    expected_sequence: Option<u64>,
+    minimum_size: u64,
+) -> Result<String> {
     let metadata = fs::metadata(target).with_context(|| format!("reading {}", target.display()))?;
     ensure!(metadata.file_type().is_block_device(), "not a block device");
     let disk = system_disks()?
@@ -233,6 +237,11 @@ pub fn check_target(target: &Path, expected_sequence: Option<u64>) -> Result<Str
             )
         })?;
     check_sequence(&disk, expected_sequence)?;
+    ensure!(
+        disk.size >= minimum_size,
+        "The selected layout requires a disk of at least {} GiB.",
+        minimum_size >> 30
+    );
     // The kernel also knows about claims outside this mount namespace.
     // Probe without requesting write access and release it before bootc.
     let probe = fs::OpenOptions::new()

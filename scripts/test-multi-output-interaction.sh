@@ -7,7 +7,7 @@ source scripts/lib-wait.sh
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
 cargo build --quiet -p aurora-comp -p aurora-shell -p aurora-portal -p aurora-test-client
 tmp=$(mktemp -d /tmp/aurora-multi-interaction.XXXXXX)
-out="$PWD/out/multi-output"
+out="$tmp/captures"
 export XDG_RUNTIME_DIR="$tmp/run" XDG_CONFIG_HOME="$tmp/config"
 export XDG_DATA_HOME="$tmp/data" XDG_STATE_HOME="$tmp/state"
 export AURORA_SESSION_FILE="$tmp/session.json" WAYLAND_DISPLAY=aurora-multi-interaction
@@ -16,10 +16,15 @@ mkdir -m 700 "$XDG_RUNTIME_DIR"
 mkdir -p "$out" "$XDG_CONFIG_HOME/aurora"
 pids=()
 cleanup() {
-    if (($? != 0)); then tail -n 30 -- "$tmp/"*.log >&2; fi
+    local status=$?
+    if ((status != 0)); then tail -n 30 -- "$tmp/"*.log >&2; fi
     for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done
     for pid in "${pids[@]}"; do wait "$pid" 2>/dev/null || true; done
+    # Preserve screenshots after timing-sensitive checks on the native FS.
+    mkdir -p "$PWD/out/multi-output"
+    cp -R "$out/." "$PWD/out/multi-output/"
     rm -rf "$tmp"
+    return "$status"
 }
 trap cleanup EXIT
 bin="$tmp/bin"
@@ -131,7 +136,14 @@ click "$((x+w-125))" "$((y+17))"
 wait_for_log "$tmp/shell.log" "fullscreen output=1 active=true app=org.aurora.SceneMoved"
 wait_for_log "$tmp/shell.log" "chrome input disabled on output 1"
 wait_for_log "$tmp/shell.log" "dock input disabled on output 1"
-capture secondary-fullscreen
+# Disabling input precedes the first commit of the new layer surface.
+wait_for_log "$tmp/shell.log" "fullscreen chip opened on Aurora-virtual-1"
+for _ in {1..8}; do
+    capture secondary-fullscreen
+    if [[ $(convert "$out/secondary-fullscreen.png" -format '%[fx:p{2866,153}!=p{2490,153}]' info:) == 1 ]]; then
+        break
+    fi
+done
 ! grep -q 'input disabled on output 0' "$tmp/shell.log"
 
 # The capsule times out. The same y-relative edge on the primary must not
@@ -326,8 +338,9 @@ read -r detached_x detached_y detached_w detached_h detached_workspace <<<"$(geo
 shell_checkpoint=$(wc -l <"$tmp/shell.log")
 control display.attach '{"spec":"1440x900+1440+128"}' >/dev/null
 for _ in {1..50}; do
-    if tail -n "+$((shell_checkpoint + 1))" "$tmp/shell.log" |
-        grep -F 'output_workspaces=[0, 1]' >/dev/null; then
+    if [[ $(grep -c 'dock created for output 1' "$tmp/shell.log") == 2 ]] &&
+        tail -n "+$((shell_checkpoint + 1))" "$tmp/shell.log" |
+            grep -F 'output_workspaces=[0, 1]' >/dev/null; then
         break
     fi
     sleep .1

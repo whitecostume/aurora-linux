@@ -74,6 +74,10 @@ use smithay_client_toolkit::{
 };
 
 mod disks;
+mod planning;
+mod recovery;
+
+use planning::PartitionLayout;
 
 use disks::{Disk, check_target, system_disks};
 
@@ -140,11 +144,16 @@ fn install_argv(device: &str) -> Vec<String> {
 
 /// The real install command. The password travels in a 0600 file, never in
 /// argv or the environment.
-fn install_command(disk: &Disk, account: &str, password_file: &Path) -> Result<Vec<String>> {
+fn install_command(
+    disk: &Disk,
+    account: &str,
+    password_file: &Path,
+    layout: PartitionLayout,
+) -> Result<Vec<String>> {
     let sequence = disk
         .sequence
         .context("cannot confirm the selected disk identity")?;
-    Ok(vec![
+    let mut argv = vec![
         install_script(),
         "--target".to_string(),
         disk.path.clone(),
@@ -154,7 +163,11 @@ fn install_command(disk: &Disk, account: &str, password_file: &Path) -> Result<V
         account.to_string(),
         "--password-file".to_string(),
         password_file.to_string_lossy().into_owned(),
-    ])
+    ];
+    if layout == PartitionLayout::Reserved {
+        argv.extend(["--partition-layout".into(), "reserved".into()]);
+    }
+    Ok(argv)
 }
 
 /// Write the password to a private file for the installer process.
@@ -180,13 +193,26 @@ fn write_password_file(password: &str) -> Result<PathBuf> {
 
 fn main() -> Result<()> {
     let arguments: Vec<String> = env::args().collect();
+    if arguments.get(1).is_some_and(|arg| arg == "--diagnose-boot") {
+        println!("{}", serde_json::to_string_pretty(&recovery::inspect()?)?);
+        return Ok(());
+    }
     if arguments.get(1).is_some_and(|arg| arg == "--check-target") {
         let target = arguments.get(2).context("--check-target needs a device")?;
         let sequence = arguments
             .get(3)
+            .filter(|value| *value != "-")
             .map(|value| value.parse::<u64>().context("invalid disk sequence"))
             .transpose()?;
-        println!("{}", check_target(Path::new(target), sequence)?);
+        let minimum_size = match arguments.get(4).map(String::as_str) {
+            None | Some("full") => 0,
+            Some("reserved") => planning::RESERVED_MINIMUM,
+            Some(_) => bail!("unknown partition layout"),
+        };
+        println!(
+            "{}",
+            check_target(Path::new(target), sequence, minimum_size)?
+        );
         return Ok(());
     }
     if arguments.iter().any(|a| a == "--list-disks") {
@@ -224,12 +250,12 @@ fn main() -> Result<()> {
     }
     if arguments.iter().any(|a| a == "--help" || a == "-h") {
         println!(
-            "aurora-installer [--list-disks | --dry-run <device> | --check-target <device> [sequence]]\n\
+            "aurora-installer [--list-disks | --dry-run <device> | --check-target <device> [sequence|-] [full|reserved] | --diagnose-boot | --recovery]\n\
              Without arguments, runs the installer on the current Wayland session."
         );
         return Ok(());
     }
-    run_installer()
+    run_installer(arguments.get(1).is_some_and(|arg| arg == "--recovery"))
 }
 
 /// Progress reported by the install thread and polled by the UI.
@@ -288,6 +314,7 @@ fn start_install(
     disk: Disk,
     account: String,
     password: zeroize::Zeroizing<String>,
+    layout: PartitionLayout,
     state: Arc<Mutex<InstallState>>,
 ) {
     std::thread::spawn(move || {
@@ -299,7 +326,7 @@ fn start_install(
                 return;
             }
         };
-        let argv = match install_command(&disk, &account, &password_file) {
+        let argv = match install_command(&disk, &account, &password_file, layout) {
             Ok(argv) => argv,
             Err(err) => {
                 let _ = fs::remove_file(&password_file);
@@ -399,21 +426,25 @@ fn parse_progress(line: &str) -> Option<f32> {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Step {
     Disk,
+    Partition,
     Account,
     Confirm,
     Installing,
     Done,
+    Recovery,
 }
 
 impl Step {
-    fn index(self) -> usize {
-        match self {
+    fn index(self) -> Option<usize> {
+        Some(match self {
             Self::Disk => 0,
-            Self::Account => 1,
-            Self::Confirm => 2,
-            Self::Installing => 3,
-            Self::Done => 4,
-        }
+            Self::Partition => 1,
+            Self::Account => 2,
+            Self::Confirm => 3,
+            Self::Installing => 4,
+            Self::Done => 5,
+            Self::Recovery => return None,
+        })
     }
 
     fn from_index(index: usize) -> Self {
@@ -422,12 +453,21 @@ impl Step {
             1 => Self::Account,
             2 => Self::Confirm,
             3 => Self::Installing,
+            5 => Self::Partition,
+            6 => Self::Recovery,
             _ => Self::Done,
         }
     }
 }
 
-const STEPS: [&str; 5] = ["Destination", "Account", "Confirm", "Install", "Finished"];
+const STEPS: [&str; 6] = [
+    "Destination",
+    "Partitioning",
+    "Account",
+    "Confirm",
+    "Install",
+    "Finished",
+];
 
 /// Which account field has keyboard focus on the account step.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -510,7 +550,7 @@ fn account_error(account: &str, password: &str, confirmation: &str) -> Option<&'
     None
 }
 
-fn run_installer() -> Result<()> {
+fn run_installer(recovery_requested: bool) -> Result<()> {
     let mut disks = system_disks().unwrap_or_else(|err| {
         eprintln!("reading install targets: {err:#}");
         Vec::new()
@@ -538,11 +578,19 @@ fn run_installer() -> Result<()> {
             })
             .collect();
     }
-    let start_step = env::var("AURORA_INSTALLER_STEP")
-        .ok()
-        .and_then(|value| value.parse::<usize>().ok())
-        .map(Step::from_index)
-        .unwrap_or(Step::Disk);
+    let start_step = if recovery_requested {
+        Step::Recovery
+    } else {
+        env::var("AURORA_INSTALLER_STEP")
+            .ok()
+            .and_then(|value| value.parse::<usize>().ok())
+            .map(Step::from_index)
+            .unwrap_or(Step::Disk)
+    };
+    let mut recovery = recovery::Scan::default();
+    if start_step == Step::Recovery {
+        recovery.start();
+    }
 
     let conn = Connection::connect_to_env().context("connecting to Wayland")?;
     let (globals, event_queue) = registry_queue_init(&conn)?;
@@ -587,6 +635,10 @@ fn run_installer() -> Result<()> {
         disks,
         selected: 0,
         step: start_step,
+        layout: PartitionLayout::Full,
+        recovery,
+        recovery_disk: 0,
+        recovery_return: Step::Disk,
         typed: TextInput::new()
             .with_filter(CharFilter::Alphanumeric)
             .with_max_chars(64),
@@ -638,9 +690,13 @@ fn run_installer() -> Result<()> {
             input.tick(elapsed);
         }
         let blink_due = edits && elapsed >= 120;
-        if (installing && app.step == Step::Installing) || blink_due || app.feedback.animating() {
-            let done = installing && app.state.lock().unwrap().done;
-            if done {
+        let recovery_finished = app.recovery.poll() && app.step == Step::Recovery;
+        if (installing && app.step == Step::Installing)
+            || blink_due
+            || app.feedback.animating()
+            || recovery_finished
+        {
+            if app.step == Step::Installing && app.state.lock().unwrap().done {
                 app.step = Step::Done;
             }
             if let Err(err) = draw(&mut app) {
@@ -671,6 +727,10 @@ enum Action {
     Focus(Field),
     Install,
     Reboot,
+    Layout(PartitionLayout),
+    OpenRecovery,
+    ScanRecovery,
+    ShiftRecovery(bool),
 }
 
 use aurora_ui::Region;
@@ -694,6 +754,10 @@ struct App {
     disks: Vec<Disk>,
     selected: usize,
     step: Step,
+    layout: PartitionLayout,
+    recovery: recovery::Scan,
+    recovery_disk: usize,
+    recovery_return: Step,
     /// The three typed values are the shared `TextInput` widget, so the
     /// installer gets a caret, selection and clipboard editing instead of a
     /// hand-rolled `String`. The password fields are masked and wipe their
@@ -831,6 +895,9 @@ impl App {
         match action {
             Action::Select(index) => {
                 if index < self.disks.len() {
+                    if index != self.selected {
+                        self.layout = PartitionLayout::Full;
+                    }
                     self.selected = index;
                     self.typed.clear();
                 }
@@ -842,8 +909,10 @@ impl App {
             }
             Action::Back => {
                 self.step = match self.step {
-                    Step::Account => Step::Disk,
+                    Step::Partition => Step::Disk,
+                    Step::Account => Step::Partition,
                     Step::Confirm => Step::Account,
+                    Step::Recovery => self.recovery_return,
                     _ => self.step,
                 };
                 self.typed.clear();
@@ -851,6 +920,10 @@ impl App {
             }
             Action::Next => match self.step {
                 Step::Disk if self.selected_disk().is_some() => {
+                    self.step = Step::Partition;
+                    self.status.clear();
+                }
+                Step::Partition if self.selected_disk().is_some() => {
                     self.step = Step::Account;
                     self.focus = Field::Account;
                     self.status.clear();
@@ -891,6 +964,10 @@ impl App {
                 let Some(disk) = self.selected_disk().cloned() else {
                     return;
                 };
+                if !self.layout.available(&disk) {
+                    self.status = "Choose a partition layout supported by this disk.".into();
+                    return;
+                }
                 let account = self.account.text().to_string();
                 self.status.clear();
                 {
@@ -907,7 +984,13 @@ impl App {
                 // The widget keeps the value for the dialog's lifetime, so the
                 // thread gets its own copy; clearing below drops the UI's.
                 let password = zeroize::Zeroizing::new(self.password.text().to_string());
-                start_install(disk, account, password, Arc::clone(&self.state));
+                start_install(
+                    disk,
+                    account,
+                    password,
+                    self.layout,
+                    Arc::clone(&self.state),
+                );
                 // Do not keep the plaintext around for the rest of the UI's
                 // lifetime. `TextInput` is masked, so its drop also wipes the
                 // buffer.
@@ -916,6 +999,36 @@ impl App {
             }
             Action::Reboot => {
                 let _ = Command::new("reboot").spawn();
+            }
+            Action::Layout(layout) => {
+                if self.step == Step::Partition
+                    && self
+                        .selected_disk()
+                        .is_some_and(|disk| layout.available(disk))
+                {
+                    self.layout = layout;
+                }
+            }
+            Action::OpenRecovery => {
+                if !matches!(self.step, Step::Installing | Step::Recovery) {
+                    self.recovery_return = self.step;
+                    self.step = Step::Recovery;
+                    self.recovery_disk = 0;
+                    self.recovery.start();
+                }
+            }
+            Action::ScanRecovery => {
+                self.recovery_disk = 0;
+                self.recovery.start();
+            }
+            Action::ShiftRecovery(next) => {
+                if let recovery::Scan::Ready(report) = &self.recovery
+                    && !report.disks.is_empty()
+                {
+                    let count = report.disks.len();
+                    let increment = if next { 1 } else { count - 1 };
+                    self.recovery_disk = (self.recovery_disk + increment) % count;
+                }
             }
         }
     }
@@ -1000,6 +1113,22 @@ fn draw(app: &mut App) -> Result<()> {
         }
     }
 
+    let theme = Theme::from(app.appearance.as_ref().unwrap_or(&Settings::default()));
+    let planning = matches!(app.step, Step::Partition | Step::Recovery);
+    if planning {
+        [background, card, text, secondary, danger] = [
+            theme.ink,
+            theme.sidebar,
+            theme.text,
+            theme.text_2,
+            theme.danger,
+        ]
+        .map(planning::color);
+        if app.appearance.is_none() {
+            let [r, g, b] = aurora_common::theme::ACCENTS[0];
+            accent = TextColor::rgb(r, g, b);
+        }
+    }
     let mut canvas = Canvas::new_transparent(width, height);
     canvas.fill_rect(0, 0, width, height, background);
 
@@ -1032,8 +1161,8 @@ fn draw(app: &mut App) -> Result<()> {
     );
     for (index, label) in STEPS.iter().enumerate() {
         let y = 124 + index as i32 * 46;
-        let active = index == app.step.index();
-        let done = index < app.step.index();
+        let active = app.step.index() == Some(index);
+        let done = app.step.index().is_some_and(|step| index < step);
         if active {
             canvas.fill_rounded_rect(
                 20.0,
@@ -1090,7 +1219,22 @@ fn draw(app: &mut App) -> Result<()> {
 
     let content_x = rail + 40;
     let content_w = width - content_x - 40;
+    if app.step != Step::Installing {
+        planning::draw_recovery_entry(app, &mut canvas, height, &theme, accent);
+    }
+    if planning {
+        planning::draw(
+            app,
+            &mut canvas,
+            content_x,
+            content_w,
+            height,
+            &theme,
+            accent,
+        );
+    }
     let (title, subtitle) = match app.step {
+        Step::Partition | Step::Recovery => ("", ""),
         Step::Disk => (
             "Choose where to install",
             "Every disk here will be wiped. The medium you booted from is not listed.",
@@ -1140,6 +1284,7 @@ fn draw(app: &mut App) -> Result<()> {
 
     let mut y = 124;
     match app.step {
+        Step::Partition | Step::Recovery => {}
         Step::Disk => {
             if app.disks.is_empty() {
                 canvas.fill_rounded_rect(
@@ -1301,7 +1446,7 @@ fn draw(app: &mut App) -> Result<()> {
                     content_x as f32,
                     y as f32,
                     content_w as f32,
-                    104.0,
+                    116.0,
                     12.0,
                     TextColor::rgba(0xF0, 0x7A, 0x7A, 26),
                 );
@@ -1343,7 +1488,19 @@ fn draw(app: &mut App) -> Result<()> {
                         secondary,
                     );
                 }
-                y += 124;
+                app.text.draw(
+                    &mut canvas,
+                    self::planning::layout_summary(app.layout),
+                    content_x + 20,
+                    y + 84,
+                    (content_w - 40) as f32,
+                    12.0,
+                    17.0,
+                    "Inter",
+                    TextWeight::MEDIUM,
+                    text,
+                );
+                y += 136;
                 app.text.draw(
                     &mut canvas,
                     &format!("Type {} to continue", disk.name),
@@ -1603,7 +1760,6 @@ fn draw(app: &mut App) -> Result<()> {
             .push((Region::new(x, footer_y, w, 40), Action::Reboot));
     }
 
-    let theme = Theme::from(app.appearance.as_ref().unwrap_or(&Settings::default()));
     app.feedback.paint(
         &mut canvas,
         &theme,
@@ -1780,11 +1936,24 @@ impl KeyboardHandler for App {
             self.activate(Action::Type(character));
         }
         match event.keysym {
+            Keysym::F8 => self.activate(Action::OpenRecovery),
+            Keysym::Up | Keysym::Left if self.step == Step::Partition => {
+                self.activate(Action::Layout(PartitionLayout::Full));
+            }
+            Keysym::Down | Keysym::Right if self.step == Step::Partition => {
+                self.activate(Action::Layout(PartitionLayout::Reserved));
+            }
+            Keysym::Left | Keysym::Up if self.step == Step::Recovery => {
+                self.activate(Action::ShiftRecovery(false));
+            }
+            Keysym::Right | Keysym::Down if self.step == Step::Recovery => {
+                self.activate(Action::ShiftRecovery(true));
+            }
             Keysym::Return | Keysym::KP_Enter => {
-                self.activate(if self.step == Step::Confirm {
-                    Action::Install
-                } else {
-                    Action::Next
+                self.activate(match self.step {
+                    Step::Confirm => Action::Install,
+                    Step::Recovery => Action::ScanRecovery,
+                    _ => Action::Next,
                 });
             }
             Keysym::Escape => self.activate(Action::Back),
@@ -1986,7 +2155,8 @@ mod tests {
             removable: false,
             sequence: Some(5),
         };
-        let argv = install_command(&disk, "alice", Path::new("/run/pw")).unwrap();
+        let argv =
+            install_command(&disk, "alice", Path::new("/run/pw"), PartitionLayout::Full).unwrap();
         assert!(argv[0].ends_with("aurora-install"), "{}", argv[0]);
         assert_eq!(
             &argv[1..],

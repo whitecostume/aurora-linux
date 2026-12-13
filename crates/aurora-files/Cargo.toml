@@ -11,6 +11,7 @@ path = "src/main.rs"
 [dependencies]
 aurora-ui.workspace = true
 anyhow.workspace = true
+gio.workspace = true
 aurora-apps = { path = "../aurora-apps" }
 aurora-common = { path = "../aurora-common" }
 aurora-files-core = { path = "../aurora-files-core" }

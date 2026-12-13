@@ -30,7 +30,7 @@ fi
 
 OUT_DIR="${1:-out}"
 mkdir -p "$OUT_DIR"
-DIALOG_OUT="$OUT_DIR/frame-open-with.png"
+DIALOG_OUT="$(realpath "$OUT_DIR")/frame-open-with.png"
 rm -f "$DIALOG_OUT"
 
 TMP="$(mktemp -d /tmp/aurora-open-test.XXXXXX)"
@@ -41,8 +41,12 @@ APP_PID=""
 
 cleanup() {
     local status=$?
-    [[ -n "$APP_PID" ]] && kill "$APP_PID" 2>/dev/null || true
-    [[ -n "$COMP_PID" ]] && kill "$COMP_PID" 2>/dev/null || true
+    for pid in "$APP_PID" "$COMP_PID"; do
+        if [[ -n "$pid" ]]; then
+            kill "$pid" 2>/dev/null || true
+            wait "$pid" 2>/dev/null || true
+        fi
+    done
     if ((status != 0)); then
         tail -n 30 "$TMP/comp.log" "$TMP/files.log" >&2 || true
     fi
@@ -178,9 +182,7 @@ RUST_LOG="${RUST_LOG:-aurora_comp=info,smithay=error}" \
     "$BIN_DIR/aurora-comp" \
     --backend headless \
     --socket "$SOCKET" \
-    --screenshot "$DIALOG_OUT" \
-    --screenshot-frame 90 \
-    --exit-after-frames 140 \
+    --exit-after-ms 30000 \
     --no-xwayland \
     >"$TMP/comp.log" 2>&1 &
 COMP_PID=$!
@@ -193,14 +195,10 @@ env AURORA_FILES_START="$LISTING" \
     "$FILES" >"$TMP/files.log" 2>&1 &
 APP_PID=$!
 
-wait "$COMP_PID" || true
-COMP_PID=""
-kill "$APP_PID" 2>/dev/null || true
-wait "$APP_PID" 2>/dev/null || true
-APP_PID=""
-
+wait_for_log "$TMP/comp.log" 'mapped window' 150 || fail "the file manager never mapped"
+capture_headless "$DIALOG_OUT" || fail "could not capture the dialog"
+wait_for_log "$TMP/comp.log" 'portal screenshot written' 100 || fail "missing screenshot completion"
 [[ -s "$DIALOG_OUT" ]] || fail "missing file-manager screenshot"
-grep -q "mapped window" "$TMP/comp.log" || fail "the file manager never mapped"
 
 # The dialog card is centred on a dimmed listing. Require readable text inside
 # the card and the accent highlight of the selected candidate row.

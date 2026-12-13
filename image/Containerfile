@@ -130,6 +130,16 @@ RUN reposdir=""; \
         plymouth-theme-spinner \
     && dnf clean all
 
+# Files resolves GIO mounts through GVfs FUSE. Neither the SMB backend nor
+# the FUSE bridge is pulled in by the portal on a minimal bootc system.
+RUN reposdir=""; \
+    if [ -d /etc/aurora-build-repos ]; then \
+        reposdir="--setopt=reposdir=/etc/aurora-build-repos"; \
+    fi; \
+    dnf install -y $reposdir gvfs gvfs-smb gvfs-fuse openssh-clients udisks2 \
+        efibootmgr btrfs-progs python3 \
+    && dnf clean all
+
 RUN --mount=type=bind,source=image/install-nvidia.sh,target=/run/install-nvidia.sh \
     case "$AURORA_IMAGE_VARIANT" in \
         generic) ;; \

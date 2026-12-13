@@ -24,6 +24,7 @@ set -euo pipefail
 
 TARGET=""
 DISK_SEQUENCE=""
+PARTITION_LAYOUT="full"
 ROOT=""
 HOSTNAME_VALUE=""
 ACCOUNT=""
@@ -38,13 +39,6 @@ BOOTC="${AURORA_BOOTC:-bootc}"
 ROOTFS="${AURORA_ROOTFS:-xfs}"
 SOURCE_IMGREF="${AURORA_SOURCE_IMGREF:-}"
 TARGET_IMGREF="${AURORA_TARGET_IMGREF:-}"
-BOOTC_ARGS=(install to-disk --wipe --filesystem "$ROOTFS")
-if [[ -n "$SOURCE_IMGREF" ]]; then
-    BOOTC_ARGS+=(--source-imgref "$SOURCE_IMGREF")
-fi
-if [[ -n "$TARGET_IMGREF" ]]; then
-    BOOTC_ARGS+=(--target-imgref "$TARGET_IMGREF")
-fi
 
 usage() {
     sed -n '2,24p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
@@ -58,6 +52,10 @@ while (( $# > 0 )); do
         ;;
     --disk-sequence)
         DISK_SEQUENCE="${2:?--disk-sequence needs a value}"
+        shift 2
+        ;;
+    --partition-layout)
+        PARTITION_LAYOUT="${2:?--partition-layout needs full or reserved}"
         shift 2
         ;;
     --root)
@@ -111,6 +109,24 @@ fi
 if [[ -n "$ROOT" && "$DRY_RUN" == 1 ]]; then
     echo "--dry-run requires --target" >&2
     exit 2
+fi
+BOOTC_ARGS=(install to-disk --wipe --filesystem "$ROOTFS")
+case "$PARTITION_LAYOUT" in
+    full) ;;
+    reserved)
+        if [[ -z "$TARGET" || "$ROOTFS" != xfs ]]; then
+            echo "reserved layout requires a disk target and XFS" >&2
+            exit 2
+        fi
+        BOOTC_ARGS+=(--root-size 32G)
+        ;;
+    *) echo "unknown partition layout: $PARTITION_LAYOUT" >&2; exit 2 ;;
+esac
+if [[ -n "$SOURCE_IMGREF" ]]; then
+    BOOTC_ARGS+=(--source-imgref "$SOURCE_IMGREF")
+fi
+if [[ -n "$TARGET_IMGREF" ]]; then
+    BOOTC_ARGS+=(--target-imgref "$TARGET_IMGREF")
 fi
 
 valid_hostname() {
@@ -427,7 +443,9 @@ fi
 # Run the same safety check as the disk list immediately before --wipe. The
 # graph and the disk identity can change while the confirmation page is open.
 check_target=(--check-target "$TARGET")
-if [[ -n "$DISK_SEQUENCE" ]]; then
+if [[ "$PARTITION_LAYOUT" == reserved ]]; then
+    check_target+=("${DISK_SEQUENCE:--}" reserved)
+elif [[ -n "$DISK_SEQUENCE" ]]; then
     check_target+=("$DISK_SEQUENCE")
 fi
 TARGET="$(aurora-installer "${check_target[@]}")"

@@ -22,6 +22,7 @@ export XDG_RUNTIME_DIR="$TMP/runtime" XDG_DATA_HOME="$TMP/data" XDG_CONFIG_HOME=
 export XDG_DATA_DIRS="$TMP/share" AURORA_SESSION_FILE="$TMP/session.json" HOME="$TMP/home"
 mkdir -m 700 "$XDG_RUNTIME_DIR"
 mkdir -p "$XDG_DATA_HOME/applications" "$XDG_CONFIG_HOME/aurora" "$HOME" "$TMP/share" "$TMP/bin" out
+printf '{"text_size":100}\n' >"$XDG_CONFIG_HOME/aurora/settings.json"
 bash scripts/install-assets.sh --only icons --destdir "$TMP/assets" >/dev/null
 export XDG_DATA_DIRS="$TMP/assets/usr/share:$XDG_DATA_DIRS"
 printf '%s\n' alpha >"$HOME/notes.txt"
@@ -74,7 +75,7 @@ test "$(awk '/name=files.collection.row / && $6 == "h=37" {print $4}' "$TMP/file
 # Open the directory context menu, add a star, and select Starred. The next
 # scene starts a new process and removes the same star from its collection.
 scene add-star 112 --test-click 460,270,right
-scene starred-dark 205 --test-click 460,270,right --test-click 495,430 --test-click 180,296
+scene starred-dark 205 --test-click 460,270,right --test-click 495,458 --test-click 180,296
 python3 - "$XDG_CONFIG_HOME/aurora/settings.json" "$HOME/notes.txt" <<'PY'
 import json, sys
 with open(sys.argv[1]) as file:

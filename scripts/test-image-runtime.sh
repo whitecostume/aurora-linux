@@ -10,9 +10,14 @@ set -o pipefail
 bootc --version
 rpm -q greetd
 rpm -q NetworkManager-wifi bluez pipewire-pulseaudio wireplumber mesa-dri-drivers linux-firmware
-for tool in wpctl nmcli bluetoothctl; do
+rpm -q gvfs gvfs-smb gvfs-fuse udisks2 btrfs-progs
+for tool in wpctl nmcli bluetoothctl efibootmgr lsblk ssh python3; do
     command -v "$tool"
 done
+for helper in gvfsd-smb gvfsd-sftp gvfsd-fuse gvfs-udisks2-volume-monitor; do
+    test -x "/usr/libexec/$helper" || { echo "missing $helper" >&2; exit 1; }
+done
+python3 -I -c 'import tarfile, zipfile'
 for tool in /usr/sbin/{useradd,usermod,userdel,chpasswd} /usr/bin/{gpasswd,getent}; do
     test -x "$tool"
 done
