@@ -409,6 +409,9 @@ pub const CARD_RADIUS: f32 = 14.0;
 pub const CARD_PAD: i32 = 16;
 /// `margin-top:16px` between cards.
 pub const CARD_GAP: i32 = 16;
+/// `settings.html`'s `.content::-webkit-scrollbar` and its thumb.
+pub const CONTENT_SCROLL_W: i32 = 7;
+pub const CONTENT_SCROLL_RADIUS: f32 = 4.0;
 /// The card's title line, and the space under it before the first row.
 pub const CARD_TITLE_H: i32 = 26;
 /// A row: `padding:9px 0` around two lines of text.

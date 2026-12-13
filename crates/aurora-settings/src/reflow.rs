@@ -76,6 +76,15 @@ impl Scroll {
         }
         self.offset = self.offset.clamp(0, self.max);
     }
+
+    fn thumb(&self, height: i32) -> Option<(i32, i32)> {
+        if self.max <= 0 {
+            return None;
+        }
+        let track = height - 12;
+        let thumb = (track * height / (height + self.max)).max(12);
+        Some((6 + (track - thumb) * self.offset / self.max, thumb))
+    }
 }
 
 fn nav_width(width: i32, reference_accounts: bool) -> i32 {
@@ -101,6 +110,19 @@ impl View {
     pub fn fit_standard_body(&mut self, extent: i32, height: i32, target: Option<Rect>) -> i32 {
         self.body.fit(extent, height, target);
         self.body.offset
+    }
+
+    pub fn paint_standard_body_scrollbar(&self, canvas: &mut Canvas, divider: TextColor) {
+        if let Some((top, height)) = self.body.thumb(canvas.height) {
+            canvas.fill_rounded_rect(
+                (canvas.width - layout::WINDOW_BORDER - layout::CONTENT_SCROLL_W) as f32,
+                top as f32,
+                layout::CONTENT_SCROLL_W as f32,
+                height as f32,
+                layout::CONTENT_SCROLL_RADIUS,
+                divider,
+            );
+        }
     }
 
     pub fn fit_standard_nav(&mut self, extent: i32, height: i32, target: Option<Region>) -> i32 {
@@ -172,14 +194,12 @@ impl Column {
         frame
             .canvas
             .blend_canvas(&self.canvas, frame.x, self.canvas_y - scroll.offset);
-        if scroll.max > 0 {
-            let track = frame.height - 12;
-            let thumb = (track * frame.height / (frame.height + scroll.max)).max(12);
+        if let Some((top, height)) = scroll.thumb(frame.height) {
             frame.canvas.fill_rounded_rect(
                 (frame.x + self.width - 6) as f32,
-                (6 + (track - thumb) * scroll.offset / scroll.max) as f32,
+                top as f32,
                 5.0,
-                thumb as f32,
+                height as f32,
                 3.0,
                 divider,
             );

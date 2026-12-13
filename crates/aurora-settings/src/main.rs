@@ -5804,6 +5804,8 @@ impl App {
                     content_width,
                     tr::t(tr::Key::PermissionsNote),
                 );
+                self.reflow
+                    .paint_standard_body_scrollbar(&mut canvas, divider);
                 if env::var_os("AURORA_LAYOUT_DUMP").is_some() {
                     let visible = apps
                         .iter()
