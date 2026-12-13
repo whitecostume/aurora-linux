@@ -146,20 +146,20 @@ configure 150 true 2 false true
 expect_layout 'window=1118x684 .*toolbar=120 text_size=150 .*columns=2'
 pointer 1212 812
 call NotifyPointerButton "$session" '{}' 272 1 >/dev/null
-call NotifyPointerMotion "$session" '{}' -290.0 -110.0 >/dev/null
+call NotifyPointerMotion "$session" '{}' -290.0 -60.0 >/dev/null
 call NotifyPointerButton "$session" '{}' 272 0 >/dev/null
-expect_layout 'window=828x574 .*toolbar=120 text_size=150 .*columns=1'
+expect_layout 'window=828x624 .*toolbar=120 text_size=150 .*columns=1'
 call NotifyKeyboardKeycode "$session" '{}' 42 1 >/dev/null
 key 15
 call NotifyKeyboardKeycode "$session" '{}' 42 0 >/dev/null
-expect_layout 'window=828x574 .*columns=1 .*scroll=[1-9].*focus-visible=true'
+expect_layout 'window=828x624 .*columns=1 .*scroll=[1-9].*focus-visible=true'
 capture drag-narrow-scrolled
 for _ in {1..3}; do
     before=$(wc -l <"$tmp/store.log")
-    pointer 922 702
+    pointer 922 752
     call NotifyPointerButton "$session" '{}' 272 1 >/dev/null
     for step in {1..5}; do
-        call NotifyPointerMotion "$session" '{}' 58.0 22.0 >/dev/null
+        call NotifyPointerMotion "$session" '{}' 58.0 12.0 >/dev/null
     done
     call NotifyPointerButton "$session" '{}' 272 0 >/dev/null
     expect_resize "$before" 'window=1118x684 .*toolbar=120 text_size=150 .*columns=2'
@@ -167,10 +167,10 @@ for _ in {1..3}; do
     pointer 1212 812
     call NotifyPointerButton "$session" '{}' 272 1 >/dev/null
     for step in {1..5}; do
-        call NotifyPointerMotion "$session" '{}' -58.0 -22.0 >/dev/null
+        call NotifyPointerMotion "$session" '{}' -58.0 -12.0 >/dev/null
     done
     call NotifyPointerButton "$session" '{}' 272 0 >/dev/null
-    expect_resize "$before" 'window=828x574 .*toolbar=120 text_size=150 .*columns=1'
+    expect_resize "$before" 'window=828x624 .*toolbar=120 text_size=150 .*columns=1'
 done
 kill -0 "${pids[-1]}"
 capture drag-narrow-restored
