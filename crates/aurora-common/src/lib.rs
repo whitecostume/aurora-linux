@@ -3,6 +3,7 @@
 //! Keep this crate dependency-light: it is linked by the compositor, the shell,
 //! the sandbox launcher and the update service.
 
+pub mod account_management;
 pub mod accounts;
 pub mod backlight;
 pub mod calendar;

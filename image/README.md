@@ -22,6 +22,7 @@ configuration:
 | `/usr/lib/systemd/system/aurora-updated.service` | the only root-owned writer of system state |
 | `/usr/share/dbus-1/system.d/org.aurora.Update1.conf` | system-bus ownership and call policy |
 | `/usr/share/polkit-1/actions/org.aurora.update.policy` | `org.aurora.update.apply` |
+| `/usr/share/polkit-1/actions/org.aurora.accounts.policy` | per-operation local account authorization for Update1 |
 | `/usr/share/xdg-desktop-portal/portals/aurora.portal` | portal backend registration |
 | `/usr/share/aurora/cosign.pub` | pinned release key used to verify updates |
 

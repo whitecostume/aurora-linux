@@ -77,9 +77,11 @@ impl Scroll {
     }
 }
 
-fn nav_width(width: i32) -> i32 {
+fn nav_width(width: i32, reference_accounts: bool) -> i32 {
     if width + 2 <= COMPACT_WIDTH {
         COMPACT_NAV_WIDTH
+    } else if reference_accounts {
+        layout::NAV_W
     } else {
         NAV_WIDTH
     }
@@ -95,8 +97,8 @@ impl View {
         self.body.move_by(delta)
     }
 
-    pub fn scroll(&mut self, x: f64, width: i32, delta: i32) -> bool {
-        if x < f64::from(nav_width(width)) {
+    pub fn scroll(&mut self, x: f64, width: i32, reference_accounts: bool, delta: i32) -> bool {
+        if x < f64::from(nav_width(width, reference_accounts)) {
             self.nav.move_by(delta)
         } else {
             self.scroll_body(delta)
@@ -312,7 +314,8 @@ impl Paint<'_> {
     fn nav(&mut self, col: &mut Column, current: Tab, query: &str) {
         let mut y = layout::NAV_PAD_Y;
         let x = layout::NAV_PAD_X;
-        let width = col.width - 2 * x - SCROLL_GUTTER;
+        let reference_accounts = current == Tab::Accounts && self.scale == 1.0;
+        let width = col.width - 2 * x - if reference_accounts { 1 } else { SCROLL_GUTTER };
         let search = rect(x, y, width, self.px(layout::SEARCH_H));
         self.card(col, search, layout::SEARCH_RADIUS);
         draw_search_icon(
@@ -359,7 +362,20 @@ impl Paint<'_> {
                 );
                 y += 13 + self.px(12);
             }
-            let bounds = rect(x, y, width, self.px(layout::ITEM_H));
+            let item_width = if reference_accounts {
+                // At 100%, settings.html uses intrinsic-width navigation
+                // items. The enlarged layout makes the whole row a target.
+                let style = self.style(10.5, 14.0).weight(WEIGHT_LABEL);
+                let label = i18n::page_label(page.info.id);
+                (2 * layout::ITEM_PAD_X
+                    + layout::ITEM_ICON
+                    + layout::ITEM_GAP
+                    + self.text.measure_styled(label, style).ceil() as i32)
+                    .min(width)
+            } else {
+                width
+            };
+            let bounds = rect(x, y, item_width, self.px(layout::ITEM_H));
             let active = current == page.tab;
             if active {
                 fill(
@@ -971,7 +987,8 @@ impl App {
             theme,
             scale,
         };
-        let nav_w = nav_width(width);
+        let reference_accounts = self.tab == Tab::Accounts && scale == 1.0;
+        let nav_w = nav_width(width, reference_accounts);
         let body_w = (width - nav_w).max(1);
         let side_pad = paint.px(if width + 2 <= COMPACT_WIDTH {
             18
@@ -990,7 +1007,12 @@ impl App {
             body_w,
             if matches!(
                 self.tab,
-                Tab::Bluetooth | Tab::Defaults | Tab::Network | Tab::Permissions | Tab::Updates
+                Tab::Accounts
+                    | Tab::Bluetooth
+                    | Tab::Defaults
+                    | Tab::Network
+                    | Tab::Permissions
+                    | Tab::Updates
             ) {
                 height
             } else {
@@ -1003,12 +1025,27 @@ impl App {
             },
         );
         paint.nav(&mut nav, self.tab, &self.nav_query);
-        let bounds = paint.heading(
-            &mut body,
-            self.tab,
-            (body_w - 2 * side_pad - SCROLL_GUTTER).max(1),
-            side_pad,
-        );
+        let gutter = if reference_accounts { 0 } else { SCROLL_GUTTER };
+        let body_width = (body_w - 2 * side_pad - gutter).max(1);
+        let bounds = if self.tab == Tab::Accounts {
+            rect(side_pad, paint.px(layout::CONTENT_PAD_Y), body_width, 0)
+        } else {
+            paint.heading(&mut body, self.tab, body_width, side_pad)
+        };
+        let accounts = (self.tab == Tab::Accounts).then(|| {
+            let page = crate::account_view::Page::new(
+                &self.accounts,
+                paint.text,
+                bounds,
+                scale,
+                &self.settings,
+            );
+            body.extent = page.extent;
+            for (rect, control) in page.controls() {
+                body.control(rect, Action::Account(control));
+            }
+            page
+        });
         let defaults = (self.tab == Tab::Defaults).then(|| {
             let rows = self
                 .defaults
@@ -1076,6 +1113,7 @@ impl App {
             ),
             Tab::Appearance => paint.appearance(&mut body, bounds, &self.settings),
             Tab::Accessibility
+            | Tab::Accounts
             | Tab::Bluetooth
             | Tab::Defaults
             | Tab::Network
@@ -1149,6 +1187,20 @@ impl App {
 
         if let Some(layout) = &accessibility_layout {
             layout.dump(nav_w, height, nav_w, self.reflow.body.offset);
+        }
+        if let Some(page) = &accounts {
+            body.canvas_y = self.reflow.body.offset;
+            page.draw(
+                &mut body.canvas,
+                paint.text,
+                &mut self.accounts,
+                crate::account_view::Draw {
+                    theme,
+                    focus: self.keyboard_focus.as_ref(),
+                    offset: self.reflow.body.offset,
+                    height,
+                },
+            );
         }
         if let Some(defaults) = &defaults {
             defaults.draw(&mut paint, &mut body, self.reflow.body.offset, height);

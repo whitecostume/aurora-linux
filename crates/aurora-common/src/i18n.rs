@@ -4430,6 +4430,9 @@ pub fn page_label(id: crate::pages::PageId) -> &'static str {
         PageId::Appearance => TextKey::PageAppearanceLabel,
         PageId::Wallpaper => TextKey::PageWallpaperLabel,
         PageId::Lock => TextKey::PageLockLabel,
+        PageId::Accounts => {
+            return crate::i18n_apps::settings::t(crate::i18n_apps::settings::Key::Accounts);
+        }
         PageId::Display => TextKey::PageDisplayLabel,
         PageId::Pointer => TextKey::PagePointerLabel,
         PageId::Sound => TextKey::PageSoundLabel,
@@ -4452,6 +4455,7 @@ pub fn page_title(id: crate::pages::PageId) -> &'static str {
         PageId::Appearance => TextKey::PageAppearanceTitle,
         PageId::Wallpaper => TextKey::PageWallpaperTitle,
         PageId::Lock => TextKey::PageLockTitle,
+        PageId::Accounts => return page_label(id),
         PageId::Display => TextKey::PageDisplayTitle,
         PageId::Pointer => TextKey::PagePointerTitle,
         PageId::Sound => TextKey::PageSoundTitle,
@@ -4473,6 +4477,11 @@ pub fn page_subtitle(id: crate::pages::PageId) -> &'static str {
         PageId::Appearance => TextKey::PageAppearanceSubtitle,
         PageId::Wallpaper => TextKey::PageWallpaperSubtitle,
         PageId::Lock => TextKey::PageLockSubtitle,
+        PageId::Accounts => {
+            return crate::i18n_apps::settings::t(
+                crate::i18n_apps::settings::Key::AccountsSubtitle,
+            );
+        }
         PageId::Display => TextKey::PageDisplaySubtitle,
         PageId::Pointer => TextKey::PagePointerSubtitle,
         PageId::Sound => TextKey::PageSoundSubtitle,

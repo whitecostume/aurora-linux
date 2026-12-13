@@ -96,7 +96,7 @@ pub struct Page {
 /// launcher also needs to turn a query into the flag that opens the page; a
 /// second copy of the strings here would let the search result and the page it
 /// opens drift apart.
-pub const PAGES: [Page; 15] = [
+pub const PAGES: [Page; 16] = [
     Page {
         tab: Tab::Appearance,
         info: &pages::PAGES[0],
@@ -110,55 +110,59 @@ pub const PAGES: [Page; 15] = [
         info: &pages::PAGES[2],
     },
     Page {
-        tab: Tab::Display,
+        tab: Tab::Accounts,
         info: &pages::PAGES[3],
     },
     Page {
-        tab: Tab::Pointer,
+        tab: Tab::Display,
         info: &pages::PAGES[4],
     },
     Page {
-        tab: Tab::Sound,
+        tab: Tab::Pointer,
         info: &pages::PAGES[5],
     },
     Page {
-        tab: Tab::Power,
+        tab: Tab::Sound,
         info: &pages::PAGES[6],
     },
     Page {
-        tab: Tab::Updates,
+        tab: Tab::Power,
         info: &pages::PAGES[7],
+    },
+    Page {
+        tab: Tab::Updates,
+        info: &pages::PAGES[8],
     },
     Page {
         tab: Tab::Language,
         // The delivery draws a globe; this window's nav uses one glyph per
         // page, so use a Latin letter rather than a Chinese character that
         // would read as text in every language.
-        info: &pages::PAGES[8],
-    },
-    Page {
-        tab: Tab::Accessibility,
         info: &pages::PAGES[9],
     },
     Page {
-        tab: Tab::Network,
+        tab: Tab::Accessibility,
         info: &pages::PAGES[10],
     },
     Page {
-        tab: Tab::Bluetooth,
+        tab: Tab::Network,
         info: &pages::PAGES[11],
     },
     Page {
-        tab: Tab::Permissions,
+        tab: Tab::Bluetooth,
         info: &pages::PAGES[12],
     },
     Page {
-        tab: Tab::Defaults,
+        tab: Tab::Permissions,
         info: &pages::PAGES[13],
     },
     Page {
-        tab: Tab::About,
+        tab: Tab::Defaults,
         info: &pages::PAGES[14],
+    },
+    Page {
+        tab: Tab::About,
+        info: &pages::PAGES[15],
     },
 ];
 
@@ -646,7 +650,7 @@ mod tests {
         assert!(heading.y >= search.y + search.height + SEARCH_GAP);
         assert!(first.rect.y > heading.y, "the row sits under its heading");
         // Pages 0–2 are all in 个性化, so only the first carries a heading;
-        // page 3 is 显示, which opens 系统 and gets its own.
+        // page 3 is 账户, which opens 系统 and gets its own.
         assert!(rows[1].heading.is_none());
         assert!(rows[2].heading.is_none());
         assert!(rows[3].heading.is_some(), "a new group opens a heading");
@@ -667,10 +671,10 @@ mod tests {
             .iter()
             .position(|tab| *tab == Tab::Language)
             .expect("language row");
-        assert_eq!(index, 8);
-        assert_eq!(ordered[7], Tab::Updates);
-        assert_eq!(ordered[9], Tab::Accessibility);
-        assert_eq!(ordered[10], Tab::Network);
+        assert_eq!(index, 9);
+        assert_eq!(ordered[8], Tab::Updates);
+        assert_eq!(ordered[10], Tab::Accessibility);
+        assert_eq!(ordered[11], Tab::Network);
         // The heading above it belongs to 系统; the language row does not open
         // one itself, so its rectangle starts 30 px (item) plus the design's
         // 2 px nav gap under the previous row.
@@ -778,12 +782,12 @@ mod tests {
                 "rows overlap"
             );
         }
-        // 15 rows, five headings, the search field and the design's 2 px gap
-        // between every nav child: 666 px, which fits the 684 px body and the
+        // 16 rows, five headings, the search field and the design's 2 px gap
+        // between every nav child: 698 px, which fits the
         // 720 px reference. Pinning the number catches a page added later that
         // pushes the nav past the window.
         let bottom = rows.last().expect("rows").rect.y + rows.last().unwrap().rect.height;
-        assert_eq!(bottom, 666, "the nav's content height changed");
+        assert_eq!(bottom, 698, "the nav's content height changed");
         assert!(bottom <= REFERENCE.1, "the nav fits the reference page");
         // And it fits the column's width.
         for row in &rows {

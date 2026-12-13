@@ -1,0 +1,107 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC
+ "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<policyconfig>
+  <vendor>Aurora</vendor>
+  <action id="org.aurora.accounts.password">
+    <description>Change your password</description>
+    <message>Authentication is required to change your password</message>
+    <message xml:lang="zh_CN">需要身份验证才能修改自己的登录密码</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_self</allow_active>
+    </defaults>
+  </action>
+  <action id="org.aurora.accounts.profile">
+    <description>Change your display name and avatar</description>
+    <message>Authentication is required to change your display name and avatar</message>
+    <message xml:lang="zh_CN">需要身份验证才能修改自己的显示名称和头像</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_self</allow_active>
+    </defaults>
+  </action>
+  <action id="org.aurora.accounts.create">
+    <description>Create a local account</description>
+    <message>Authentication is required to create a local account</message>
+    <message xml:lang="zh_CN">需要身份验证才能创建本地账户</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+  </action>
+  <action id="org.aurora.accounts.edit">
+    <description>Edit another local account</description>
+    <message>Authentication is required to edit another local account</message>
+    <message xml:lang="zh_CN">需要身份验证才能编辑其他本地账户的资料</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+  </action>
+  <action id="org.aurora.accounts.reset">
+    <description>Reset another user's password</description>
+    <message>Authentication is required to reset another user's password</message>
+    <message xml:lang="zh_CN">需要身份验证才能重置其他账户的密码</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+  </action>
+  <action id="org.aurora.accounts.role">
+    <description>Change local administrator privileges</description>
+    <message>Authentication is required to change local administrator privileges</message>
+    <message xml:lang="zh_CN">需要身份验证才能更改本地管理员权限</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+  </action>
+  <action id="org.aurora.accounts.disable">
+    <description>Change account login access</description>
+    <message>Authentication is required to change account login access</message>
+    <message xml:lang="zh_CN">需要身份验证才能更改账户登录权限</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+  </action>
+  <action id="org.aurora.accounts.delete">
+    <description>Delete a local account</description>
+    <message>Authentication is required to delete a local account</message>
+    <message xml:lang="zh_CN">需要身份验证才能删除本地账户</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+  </action>
+  <action id="org.aurora.accounts.terminate">
+    <description>End another user's session</description>
+    <message>Authentication is required to end another user's session</message>
+    <message xml:lang="zh_CN">需要身份验证才能结束其他用户的会话</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+  </action>
+  <action id="org.aurora.accounts.migrate">
+    <description>Switch to the multi-user login screen</description>
+    <message>Authentication is required to switch to the multi-user login screen</message>
+    <message xml:lang="zh_CN">需要身份验证才能切换到多用户登录界面</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+  </action>
+</policyconfig>

@@ -1,9 +1,8 @@
 //! Aurora's single update interface.
 //!
 //! `org.aurora.Update1` is the only path that may change the operating system
-//! or stage application updates. Read-only queries are open; every mutating
-//! method first asks polkit for `org.aurora.update.apply` and performs no
-//! side effect when authorization is denied.
+//! or stage application updates. Updates use `org.aurora.update.apply`.
+//! Local accounts have separate non-cached polkit actions.
 //!
 //! The OS backend is `bootc` (overridable with `AURORA_BOOTC` for the test
 //! harness). Progress is kept in a small JSON state file so a service restart
@@ -32,7 +31,10 @@ use zbus::{
     zvariant::{Structure, Value},
 };
 
+mod account_service;
+mod accounts;
 mod download_rate;
+mod migration;
 use download_rate::DownloadRate;
 
 pub const SERVICE_NAME: &str = "org.aurora.Update1";
@@ -768,6 +770,15 @@ impl Inner {
                 "update changes require the system bus and polkit".to_string(),
             ));
         }
+        Self::check_policy(connection, header, ACTION_ID, method).await
+    }
+
+    async fn check_policy(
+        connection: &Connection,
+        header: &Header<'_>,
+        action: &str,
+        method: &str,
+    ) -> fdo::Result<()> {
         let sender = header
             .sender()
             .ok_or_else(|| fdo::Error::AccessDenied("no caller identity".to_string()))?;
@@ -781,7 +792,7 @@ impl Inner {
                 "/org/freedesktop/PolicyKit1/Authority",
                 Some("org.freedesktop.PolicyKit1.Authority"),
                 "CheckAuthorization",
-                &(("system-bus-name", subject), ACTION_ID, details, 1u32, ""),
+                &(("system-bus-name", subject), action, details, 1u32, ""),
             )
             .await
             .map_err(|err| fdo::Error::AccessDenied(format!("polkit is not available: {err}")))?;
@@ -1760,6 +1771,26 @@ pub async fn wait_for_completion(
 
 #[zbus::interface(name = "org.aurora.Update1")]
 impl UpdateService {
+    async fn list_accounts(
+        &self,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] connection: &Connection,
+    ) -> fdo::Result<String> {
+        self.inner.list_accounts(connection, &header).await
+    }
+
+    async fn change_account(
+        &self,
+        request: &str,
+        password: zbus::zvariant::OwnedFd,
+        #[zbus(header)] header: Header<'_>,
+        #[zbus(connection)] connection: &Connection,
+    ) -> fdo::Result<String> {
+        self.inner
+            .change_account(connection, &header, request, password)
+            .await
+    }
+
     /// Read-only snapshot as JSON.
     async fn get_status(
         &self,

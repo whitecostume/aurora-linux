@@ -17,6 +17,9 @@ name = "aurora-update"
 path = "src/bin/aurora-update.rs"
 
 [dependencies]
+async-channel.workspace = true
+aurora-common.workspace = true
+zeroize.workspace = true
 anyhow.workspace = true
 aurora-apps = { path = "../aurora-apps" }
 async-io = "2"
@@ -27,3 +30,7 @@ libc.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 zbus.workspace = true
+
+[dev-dependencies]
+aurora-common = { workspace = true, features = ["account-client"] }
+tempfile.workspace = true

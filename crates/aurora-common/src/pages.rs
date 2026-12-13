@@ -13,6 +13,7 @@ pub enum PageId {
     Appearance,
     Wallpaper,
     Lock,
+    Accounts,
     Display,
     Pointer,
     Sound,
@@ -72,7 +73,7 @@ impl Page {
 pub const GROUPS: [&str; 5] = ["个性化", "系统", "连接", "安全", "关于"];
 
 /// Every page, in nav order.
-pub const PAGES: [Page; 15] = [
+pub const PAGES: [Page; 16] = [
     Page {
         id: PageId::Appearance,
         label: "外观",
@@ -105,6 +106,22 @@ pub const PAGES: [Page; 15] = [
         flag: "lock",
         group: 0,
         keywords: &["解锁", "密码", "unlock", "password"],
+    },
+    Page {
+        id: PageId::Accounts,
+        label: "账户",
+        english: "Accounts",
+        flag: "accounts",
+        group: 1,
+        keywords: &[
+            "用户",
+            "密码",
+            "管理员",
+            "user",
+            "password",
+            "login",
+            "administrator",
+        ],
     },
     Page {
         id: PageId::Display,
@@ -253,6 +270,7 @@ mod tests {
         assert_eq!(
             system,
             vec![
+                PageId::Accounts,
                 PageId::Display,
                 PageId::Pointer,
                 PageId::Sound,
@@ -266,7 +284,7 @@ mod tests {
             .iter()
             .position(|page| page.id == PageId::Language)
             .expect("language page");
-        assert_eq!(index, 8, "语言 is the ninth page");
+        assert_eq!(index, 9, "语言 is the tenth page");
         assert_eq!(PAGES[index - 1].id, PageId::Updates);
         assert_eq!(PAGES[index + 1].id, PageId::Accessibility);
     }

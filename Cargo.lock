@@ -465,6 +465,7 @@ dependencies = [
  "tempfile",
  "tracing",
  "tracing-subscriber",
+ "zbus",
 ]
 
 [[package]]
@@ -741,6 +742,8 @@ dependencies = [
  "serde_json",
  "smithay-client-toolkit",
  "wayland-client",
+ "wayland-protocols",
+ "zeroize",
 ]
 
 [[package]]
@@ -851,15 +854,19 @@ name = "aurora-updated"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-channel",
  "async-io",
  "async-process",
  "aurora-apps",
+ "aurora-common",
  "clap",
  "futures-lite",
  "libc",
  "serde",
  "serde_json",
+ "tempfile",
  "zbus",
+ "zeroize",
 ]
 
 [[package]]

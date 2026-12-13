@@ -12,6 +12,19 @@ pub struct LocalLoginAccount {
     pub username: String,
     pub uid: u32,
     pub display_name: String,
+    pub avatar: u8,
+}
+
+/// The first four GECOS fields belong to the display name and contact details.
+pub fn avatar_index(gecos: &str) -> u8 {
+    let mut markers = gecos
+        .split(',')
+        .skip(4)
+        .filter_map(|part| part.strip_prefix("aurora-avatar="));
+    match (markers.next(), markers.next()) {
+        (Some(value @ ("1" | "2" | "3" | "4")), None) => value.as_bytes()[0] - b'0',
+        _ => 0,
+    }
 }
 
 /// List local login candidates, ordered by UID and then by login name.
@@ -89,6 +102,7 @@ fn parse_login_account(line: &[u8], minimum_uid: u32) -> Option<LocalLoginAccoun
     let display_name = String::from_utf8_lossy(gecos.split(|byte| *byte == b',').next()?);
     let display_name = display_name.trim();
     Some(LocalLoginAccount {
+        avatar: avatar_index(&String::from_utf8_lossy(gecos)),
         username: username.to_owned(),
         uid,
         display_name: if display_name.is_empty() || display_name.chars().any(char::is_control) {
@@ -102,6 +116,14 @@ fn parse_login_account(line: &[u8], minimum_uid: u32) -> Option<LocalLoginAccoun
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chooser_ignores_unknown_or_ambiguous_avatar_markers() {
+        assert_eq!(avatar_index("Alex,Office,1,2,note,aurora-avatar=2"), 2);
+        assert_eq!(avatar_index("aurora-avatar=3,Office,,,other"), 0);
+        assert_eq!(avatar_index("A,,,,aurora-avatar=1,aurora-avatar=3"), 0);
+        assert_eq!(avatar_index("A,,,,aurora-avatar=23"), 0);
+    }
 
     #[test]
     fn lists_local_interactive_accounts_in_uid_order() {
@@ -124,11 +146,13 @@ nobody:x:65534:65534:nobody:/:/bin/sh";
                     username: "alex".into(),
                     uid: 1006,
                     display_name: "Alex Li".into(),
+                    avatar: 0,
                 },
                 LocalLoginAccount {
                     username: "zhen".into(),
                     uid: 1007,
                     display_name: "zhen".into(),
+                    avatar: 0,
                 },
             ]
         );

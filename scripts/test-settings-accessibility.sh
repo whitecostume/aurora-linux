@@ -150,7 +150,7 @@ switch_pages() {
 configure '{"reduce_motion":true}'
 scene appearance 1440x900 switching-wide --test-place 95,43
 wait_for_log "$comp_log" 'test hook: placed window'
-switch_pages reflow 'width=1118 height=684 nav=224 scale=1.25' wide-125 108 326 478
+switch_pages reflow 'width=1118 height=684 nav=224 scale=1.25' wide-125 108 364 516
 jq -e 'has("text_size") | not' "$settings" >/dev/null
 stop_scene
 
@@ -160,13 +160,13 @@ wait_for_log "$comp_log" 'test hook: placed window'
 call NotifyPointerMotion "$session" '{}' -10000.0 -10000.0 >/dev/null
 call NotifyPointerMotion "$session" '{}' 125.0 180.0 >/dev/null
 call NotifyPointerAxis "$session" '{}' 0.0 40.0 >/dev/null
-switch_pages reflow 'width=698 height=520 nav=176 scale=1.25' compact-125 68 286 438
+switch_pages reflow 'width=698 height=520 nav=176 scale=1.25' compact-125 68 324 476
 stop_scene
 
 configure '{"text_size":100,"reduce_motion":true}'
 scene appearance 800x600 switching-compact --test-place 95,43
 wait_for_log "$comp_log" 'test hook: placed window'
-switch_pages standard 'width=698 height=520 nav=240 zoom=0.623' compact-100 94 211 291
+switch_pages standard 'width=698 height=520 nav=240 zoom=0.623' compact-100 94 231 311
 stop_scene
 
 configure '{"text_size":125}'

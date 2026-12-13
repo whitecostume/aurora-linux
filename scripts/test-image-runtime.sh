@@ -9,6 +9,10 @@ podman run --rm --pull=never --network none --read-only -i \
 set -o pipefail
 bootc --version
 rpm -q greetd
+for tool in /usr/sbin/{useradd,usermod,userdel,chpasswd} /usr/bin/{gpasswd,getent}; do
+    test -x "$tool"
+done
+test -s /usr/share/polkit-1/actions/org.aurora.accounts.policy
 # The first-run locale is also exported to shells and user services.
 locales=$(locale -a)
 for name in en_US en_GB zh_CN zh_TW ja_JP it_IT de_DE fr_FR es_ES ru_RU pt_BR; do

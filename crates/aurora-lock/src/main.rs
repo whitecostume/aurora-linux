@@ -1041,7 +1041,16 @@ fn draw_surface(
         },
     );
 
-    // The avatar: the design's gradient disc with the user's initial.
+    // .greeter-avatar keeps its 54px disc and 19px initial. Explicit choices
+    // use the .account-avatar[data-avatar] palette from Settings.
+    let account = chooser.current().or_else(|| {
+        if chooser.greeter {
+            return None;
+        }
+        let user = username();
+        chooser.accounts.iter().find(|u| u.username == user)
+    });
+    let palette = account.and_then(|u| chooser::avatar_colors(u.avatar));
     let avatar = layout::Rect {
         x: layout.avatar.x + shake,
         y: layout.avatar.y,
@@ -1060,14 +1069,20 @@ fn draw_surface(
             let mix = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * t) as u8;
             if chooser.empty() {
                 border
+            } else if let Some((fill, _)) = palette {
+                fill
             } else {
                 TextColor::rgba(mix(0x4A, 0x22), mix(0x7B, 0xC5), mix(0xFF, 0x8A), 255)
             }
         },
     );
-    let account = chooser.current();
     let (name, sub) = if let Some(user) = account {
-        (user.display_name.clone(), user.username.clone())
+        let subtitle = if chooser.greeter || chooser.switch {
+            user.username.clone()
+        } else {
+            i18n::t(TextKey::LockLocalAccount).into()
+        };
+        (user.display_name.clone(), subtitle)
     } else if chooser.empty() {
         (i18n::t(TextKey::LockAccounts).into(), String::new())
     } else {
@@ -1085,7 +1100,7 @@ fn draw_surface(
         (avatar.x + avatar.width / 2.0) as i32,
         (avatar.y + (avatar.height - f64::from(px(24))) / 2.0) as i32,
         style(19.0, 24.0).weight(WEIGHT_STRONG),
-        TextColor::rgb(0xFF, 0xFF, 0xFF),
+        palette.map_or(TextColor::rgb(0xFF, 0xFF, 0xFF), |(_, ink)| ink),
         avatar.width as f32,
     );
 
@@ -1492,7 +1507,10 @@ fn draw_surface(
                         / (dot.width as f32 + dot.height as f32);
                     let mix =
                         |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * t) as u8;
-                    TextColor::rgba(mix(0x4A, 0x7B), mix(0x7B, 0xC5), mix(0xFF, 0x8A), 255)
+                    palette.map_or_else(
+                        || TextColor::rgba(mix(0x4A, 0x7B), mix(0x7B, 0xC5), mix(0xFF, 0x8A), 255),
+                        |(fill, _)| fill,
+                    )
                 },
             );
         } else {

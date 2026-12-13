@@ -107,6 +107,7 @@ for path in \
     "$DEST/usr/share/dbus-1/services/org.freedesktop.FileManager1.service" \
     "$DEST/usr/share/dbus-1/system.d/org.aurora.Update1.conf" \
     "$DEST/usr/share/polkit-1/actions/org.aurora.update.policy" \
+    "$DEST/usr/share/polkit-1/actions/org.aurora.accounts.policy" \
     "$DEST/usr/share/xdg-desktop-portal/portals/aurora.portal"; do
     [[ -f "$path" ]] || {
         echo "Image test failed: missing $path" >&2
@@ -286,6 +287,21 @@ fi
 grep -q 'requires an authenticated local greetd session' "$ROOT_DIR/unprivileged-session.log"
 
 # 5) The update service is the only root-owned writer of system state.
+python3 - "$DEST/usr/share/polkit-1/actions/org.aurora.accounts.policy" <<'PY'
+import sys
+import xml.etree.ElementTree as ET
+actions = ET.parse(sys.argv[1]).findall("action")
+expected = set("password profile create edit reset role disable delete terminate migrate".split())
+assert len(actions) == len(expected)
+for action in actions:
+    key = action.attrib["id"].removeprefix("org.aurora.accounts.")
+    expected.remove(key)
+    defaults = action.find("defaults")
+    assert defaults.findtext("allow_any") == defaults.findtext("allow_inactive") == "no"
+    auth = "auth_self" if key in {"password", "profile"} else "auth_admin"
+    assert defaults.findtext("allow_active") == auth
+PY
+
 grep -q '^User=root' "$DEST/usr/lib/systemd/system/aurora-updated.service" || {
     echo "Image test failed: aurora-updated.service does not run as root" >&2
     exit 1

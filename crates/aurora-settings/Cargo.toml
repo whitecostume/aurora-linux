@@ -14,9 +14,11 @@ anyhow.workspace = true
 aurora-appd = { path = "../aurora-appd" }
 aurora-apps = { path = "../aurora-apps" }
 aurora-bt = { path = "../aurora-bt" }
-aurora-common = { path = "../aurora-common", features = ["studio-wallpaper"] }
+aurora-common = { path = "../aurora-common", features = ["studio-wallpaper", "account-client"] }
+zeroize.workspace = true
 aurora-net = { path = "../aurora-net" }
 aurora-text = { path = "../aurora-text" }
 serde_json.workspace = true
 smithay-client-toolkit.workspace = true
 wayland-client.workspace = true
+wayland-protocols.workspace = true

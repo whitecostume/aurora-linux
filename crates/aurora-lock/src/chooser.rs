@@ -8,6 +8,18 @@ use zeroize::Zeroizing;
 
 const PAGE: usize = 5;
 
+pub(super) fn avatar_colors(index: u8) -> Option<(TextColor, TextColor)> {
+    let rgb = *aurora_common::theme::ACCENTS.get(usize::from(index.checked_sub(1)?))?;
+    let [r, g, b] = rgb;
+    // greeter.css [data-avatar="amber"] has its own warm foreground.
+    let [ir, ig, ib, _] = if index == 4 {
+        [0x17, 0x10, 0x06, 255]
+    } else {
+        aurora_common::theme::on_accent(rgb)
+    };
+    Some((TextColor::rgb(r, g, b), TextColor::rgb(ir, ig, ib)))
+}
+
 pub struct Chooser {
     pub greeter: bool,
     pub switch: bool,
@@ -94,6 +106,7 @@ impl Chooser {
                 username: user.into(),
                 display_name: name.into(),
                 uid: 1000 + i as u32,
+                avatar: if mode == "avatar" { (i + 1) as u8 } else { 0 },
             })
             .collect();
             return chooser;
@@ -277,13 +290,17 @@ impl Chooser {
                 Focus::Account(i) => {
                     dump_rect(&format!("greeter.account.{i}"), r);
                     let selected = i == self.selected;
-                    if selected {
+                    let palette = avatar_colors(self.accounts[i].avatar);
+                    if selected || palette.is_some() {
                         canvas.fill_rounded_rect_with(x + 10., y + 10., 20., 20., 10., |cx, cy| {
                             let t = ((cx - x - 10.) + (cy - y - 10.)) / 40.;
                             let mix = |a: u8, b: u8| {
                                 (f32::from(a) + (f32::from(b) - f32::from(a)) * t) as u8
                             };
-                            TextColor::rgb(mix(74, 34), mix(123, 197), mix(255, 138))
+                            palette.map_or_else(
+                                || TextColor::rgb(mix(74, 34), mix(123, 197), mix(255, 138)),
+                                |(fill, _)| fill,
+                            )
                         });
                     } else {
                         canvas.fill_rounded_rect(
@@ -317,8 +334,8 @@ impl Chooser {
                         (x + 20.) as i32,
                         (y + 15.) as i32,
                         TextStyle::new(10., 10., "Inter").weight(WEIGHT_LABEL),
-                        if selected {
-                            TextColor::rgb(255, 255, 255)
+                        if selected || palette.is_some() {
+                            palette.map_or(TextColor::rgb(255, 255, 255), |(_, ink)| ink)
                         } else {
                             fg
                         },

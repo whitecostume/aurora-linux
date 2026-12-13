@@ -7,6 +7,9 @@
 //! page rather than pushing its last row out of reach.
 
 mod accessibility;
+mod account_ime;
+mod account_view;
+mod accounts;
 mod display;
 mod layout;
 mod machine;
@@ -1087,6 +1090,7 @@ enum Tab {
     Appearance,
     Wallpaper,
     Lock,
+    Accounts,
     Language,
     Accessibility,
     Display,
@@ -1110,6 +1114,7 @@ pub(crate) fn tab_for(id: pages::PageId) -> Tab {
         pages::PageId::Appearance => Tab::Appearance,
         pages::PageId::Wallpaper => Tab::Wallpaper,
         pages::PageId::Lock => Tab::Lock,
+        pages::PageId::Accounts => Tab::Accounts,
         pages::PageId::Language => Tab::Language,
         pages::PageId::Accessibility => Tab::Accessibility,
         pages::PageId::Display => Tab::Display,
@@ -1128,6 +1133,7 @@ pub(crate) fn tab_for(id: pages::PageId) -> Tab {
 #[derive(Clone, PartialEq)]
 enum Action {
     Tab(Tab),
+    Account(accounts::Control),
     Accessibility(accessibility::Control),
     SetTextSize(TextSize),
     /// Focus the nav's search field.
@@ -1358,6 +1364,7 @@ fn draw_nav_icon(canvas: &mut Canvas, tab: Tab, x: i32, y: i32, color: TextColor
                 color,
             );
         }
+        Tab::Accounts => account_view::person(canvas, x, y, layout::ITEM_ICON, color),
         Tab::Display => {
             // monitor and stand
             canvas.stroke_rect(x + 1, y + 2, 12, 9, color);
@@ -2145,6 +2152,8 @@ fn main() -> Result<()> {
         update_request: None,
         last_update_poll: Instant::now(),
         network: NetworkPage::load(),
+        accounts: accounts::Accounts::default(),
+        account_ime: account_ime::InputMethod::new(&globals, &qh),
         bluetooth: BluetoothPage::load(),
         defaults: None,
         defaults_open: None,
@@ -2165,6 +2174,9 @@ fn main() -> Result<()> {
         keyboard_focus: None,
         previous_tab: Tab::Appearance,
     };
+    if tab == Tab::Accounts {
+        app.accounts.enter();
+    }
 
     // wl_output geometry only arrives on the wire; one roundtrip fills in the
     // OutputState before any frame is drawn.
@@ -2287,6 +2299,13 @@ fn main() -> Result<()> {
         // The update service runs downloads and Flatpak applies on a worker
         // thread; refresh the tab while one is in flight so progress and the
         // final state appear without another button press.
+        if app.accounts.poll() && app.tab == Tab::Accounts {
+            if !matches!(app.keyboard_focus, Some(Action::Tab(_))) {
+                app.keyboard_focus = app.accounts.focus_after_request().map(Action::Account);
+                app.reflow.reveal = true;
+            }
+            app.draw(&qh)?;
+        }
         if app.finish_update_request() {
             app.draw(&qh)?;
         } else if app.tab == Tab::Updates
@@ -2348,6 +2367,8 @@ struct App {
     /// (download or Flatpak apply) is running.
     last_update_poll: Instant,
     network: NetworkPage,
+    accounts: accounts::Accounts,
+    account_ime: account_ime::InputMethod,
     bluetooth: BluetoothPage,
     /// The registry and the default-application rows, loaded when the tab is
     /// first shown (scanning every data directory on startup would slow the
@@ -2384,7 +2405,21 @@ struct App {
 }
 
 impl App {
+    fn reference_accounts(&self) -> bool {
+        self.tab == Tab::Accounts && !reflow::enabled(self.settings.text_size)
+    }
+
+    fn uses_reflow(&self) -> bool {
+        self.tab == Tab::Accounts || reflow::enabled(self.settings.text_size)
+    }
+
     fn open_tab(&mut self, tab: Tab, from_keyboard: bool) {
+        if self.tab == Tab::Accounts && tab != Tab::Accounts {
+            self.accounts.leave();
+        }
+        if tab == Tab::Accounts && self.tab != Tab::Accounts {
+            self.accounts.enter();
+        }
         if tab == Tab::Accessibility && self.tab != tab {
             self.previous_tab = self.tab;
         }
@@ -2597,7 +2632,7 @@ impl App {
             theme.surface[2],
             theme.surface[3],
         );
-        if reflow::enabled(self.settings.text_size) {
+        if self.uses_reflow() {
             let mut canvas = self.reflow_canvas(width, height, &theme);
             self.draw_text_size_menu(&mut canvas, &theme);
             return self.commit_page(canvas, 1.0, background, width, height);
@@ -2902,6 +2937,7 @@ impl App {
         });
 
         match self.tab {
+            Tab::Accounts => unreachable!("accounts uses the scrollable layout"),
             Tab::Accessibility => {
                 let body = accessibility::draw(
                     &mut canvas,
@@ -6079,6 +6115,7 @@ impl App {
         page_w: i32,
         page_h: i32,
     ) -> Result<()> {
+        self.sync_account_ime();
         let width = self.width.max(1) as i32;
         let height = self.height.max(1) as i32;
         // Scale the composed page into the window and premultiply it in one
@@ -6354,6 +6391,7 @@ impl SeatHandler for App {
         }
         if capability == Capability::Keyboard && self.keyboard.is_none() {
             self.keyboard = self.seat_state.get_keyboard(qh, &seat, None).ok();
+            self.account_ime.attach(&seat, qh);
         }
     }
 
@@ -6373,6 +6411,7 @@ impl SeatHandler for App {
             && let Some(keyboard) = self.keyboard.take()
         {
             keyboard.release();
+            self.account_ime.detach();
         }
     }
 
@@ -6399,6 +6438,23 @@ impl PointerHandler for App {
             self.feedback.pointer(&event.kind, (x, y));
             match &event.kind {
                 PointerEventKind::Motion { .. } => {
+                    if self.tab == Tab::Accounts {
+                        let hover = self.regions.iter().find_map(|(region, action)| {
+                            if let Action::Account(control) = action
+                                && region.contains(x, y)
+                            {
+                                Some(control.clone())
+                            } else {
+                                None
+                            }
+                        });
+                        if self.accounts.hover != hover {
+                            self.accounts.hover = hover;
+                            if let Err(err) = self.draw(qh) {
+                                eprintln!("settings redraw failed: {err:?}");
+                            }
+                        }
+                    }
                     if self.resolution.focus.is_some() {
                         let hovered =
                             self.regions
@@ -6464,13 +6520,14 @@ impl PointerHandler for App {
                             .first()
                             .map_or(0, |output| output.available_modes.len());
                         self.resolution.scroll(delta, count)
-                    } else if reflow::enabled(self.settings.text_size) {
+                    } else if self.uses_reflow() {
                         let delta = if vertical.absolute == 0.0 {
                             vertical.discrete * 36
                         } else {
                             vertical.absolute.round() as i32
                         };
-                        self.reflow.scroll(x, self.width as i32, delta)
+                        self.reflow
+                            .scroll(x, self.width as i32, self.reference_accounts(), delta)
                     } else {
                         false
                     };
@@ -6518,7 +6575,9 @@ impl PointerHandler for App {
             self.nav_focused = false;
             self.keyboard_focus = matches!(
                 action,
-                Action::NetworkPromptField | Action::NetworkPromptSubmit
+                Action::NetworkPromptField
+                    | Action::NetworkPromptSubmit
+                    | Action::Account(accounts::Control::Field(_) | accounts::Control::ChooseRole)
             )
             .then(|| action.clone());
             self.activate_action(action, false);
@@ -6530,8 +6589,102 @@ impl PointerHandler for App {
 }
 
 impl App {
+    fn activate_account(&mut self, control: accounts::Control, keyboard: bool) {
+        use accounts::{Control, Form, Screen};
+        let old = self.accounts.screen;
+        self.accounts.activate(control.clone());
+        if old != self.accounts.screen {
+            self.reflow.reset_body();
+            self.keyboard_focus = Some(Action::Account(match self.accounts.screen {
+                Screen::Form(Form::Disable | Form::Delete | Form::Terminate | Form::Migrate) => {
+                    Control::Cancel
+                }
+                Screen::List => self
+                    .accounts
+                    .focus_after_request()
+                    .unwrap_or(Control::Form(Form::Create)),
+                _ => Control::Back,
+            }));
+        } else if control == Control::Submit {
+            self.keyboard_focus = self.accounts.focus_after_request().map(Action::Account);
+        } else if matches!(control, Control::Admin(_)) {
+            self.keyboard_focus = Some(Action::Account(Control::ChooseRole));
+        } else if keyboard || matches!(control, Control::Field(_) | Control::ChooseRole) {
+            self.keyboard_focus = Some(Action::Account(control));
+        }
+        self.reflow.reveal = true;
+    }
+
+    fn account_key(&mut self, event: &KeyEvent) -> bool {
+        use accounts::{Control, Screen};
+        use aurora_text::Movement;
+        if self.nav_focused {
+            return false;
+        }
+        match event.keysym {
+            Keysym::Escape if self.accounts.role_open => {
+                self.accounts.role_open = false;
+                self.keyboard_focus = Some(Action::Account(Control::ChooseRole));
+            }
+            Keysym::Escape if self.accounts.screen != Screen::List => {
+                self.activate_account(Control::Back, true);
+            }
+            Keysym::Up | Keysym::Down
+                if matches!(
+                    self.keyboard_focus,
+                    Some(Action::Account(Control::ChooseRole | Control::Admin(_)))
+                ) =>
+            {
+                self.accounts.role_open = true;
+                self.keyboard_focus = Some(Action::Account(Control::Admin(
+                    event.keysym == Keysym::Down,
+                )));
+                self.reflow.reveal = true;
+            }
+            _ => {
+                let Some(Action::Account(Control::Field(field))) = self.keyboard_focus else {
+                    return false;
+                };
+                if self.accounts.busy() {
+                    return true;
+                }
+                match event.keysym {
+                    Keysym::Tab | Keysym::ISO_Left_Tab => return false,
+                    Keysym::Return | Keysym::KP_Enter => {
+                        self.activate_account(Control::Submit, true)
+                    }
+                    _ => {
+                        let input = self.accounts.field(field);
+                        match event.keysym {
+                            Keysym::BackSpace => {
+                                input.backspace();
+                            }
+                            Keysym::Delete => {
+                                input.delete_forward();
+                            }
+                            Keysym::Left => input.move_caret(Movement::Left, self.modifiers.shift),
+                            Keysym::Right => {
+                                input.move_caret(Movement::Right, self.modifiers.shift)
+                            }
+                            Keysym::Home => input.move_caret(Movement::Home, self.modifiers.shift),
+                            Keysym::End => input.move_caret(Movement::End, self.modifiers.shift),
+                            Keysym::a if self.modifiers.ctrl => input.select_all(),
+                            _ if !self.modifiers.ctrl => {
+                                if let Some(value) = event.utf8.as_deref() {
+                                    input.insert_str(value);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+        true
+    }
+
     fn page_pointer(&self, (x, y): (f64, f64)) -> (f64, f64) {
-        if reflow::enabled(self.settings.text_size) {
+        if self.uses_reflow() {
             return (x, y);
         }
         let width = self.width.max(1) as i32;
@@ -6605,6 +6758,10 @@ impl App {
         match action {
             Action::Tab(tab) => {
                 self.open_tab(tab, keyboard);
+                return;
+            }
+            Action::Account(control) => {
+                self.activate_account(control, keyboard);
                 return;
             }
             Action::NavFocus => {
@@ -6909,6 +7066,12 @@ impl KeyboardHandler for App {
         _: u32,
         event: KeyEvent,
     ) {
+        if self.tab == Tab::Accounts && self.account_key(&event) {
+            if let Err(err) = self.draw(qh) {
+                eprintln!("settings redraw failed: {err:?}");
+            }
+            return;
+        }
         if let Some(index) = self.resolution.focus {
             let modes = self
                 .outputs
@@ -7136,9 +7299,7 @@ impl KeyboardHandler for App {
                 }
             }
         }
-        if reflow::enabled(self.settings.text_size)
-            && matches!(event.keysym, Keysym::Page_Up | Keysym::Page_Down)
-        {
+        if self.uses_reflow() && matches!(event.keysym, Keysym::Page_Up | Keysym::Page_Down) {
             let page = self.height.saturating_sub(32) as i32;
             let delta = if event.keysym == Keysym::Page_Up {
                 -page
@@ -7654,6 +7815,7 @@ mod tests {
             Tab::Appearance,
             Tab::Wallpaper,
             Tab::Lock,
+            Tab::Accounts,
             Tab::Display,
             Tab::Pointer,
             Tab::Sound,

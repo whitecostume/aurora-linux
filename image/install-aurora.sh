@@ -111,6 +111,7 @@ RESOURCES=(
     "resources/pam/aurora:/etc/pam.d/aurora"
     "resources/dbus/org.aurora.Update1.conf:/usr/share/dbus-1/system.d/org.aurora.Update1.conf"
     "resources/polkit/org.aurora.update.policy:/usr/share/polkit-1/actions/org.aurora.update.policy"
+    "resources/polkit/org.aurora.accounts.policy:/usr/share/polkit-1/actions/org.aurora.accounts.policy"
     "resources/portals/aurora.portal:/usr/share/xdg-desktop-portal/portals/aurora.portal"
     "resources/portals/aurora-portals.conf:/usr/share/xdg-desktop-portal/aurora-portals.conf"
     "resources/systemd/user/aurora-session.target:/usr/lib/systemd/user/aurora-session.target"

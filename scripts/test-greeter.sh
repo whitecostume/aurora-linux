@@ -50,6 +50,7 @@ scene() {
 
 # .greeter-card and .greeter-accounts share their geometry across appearance
 # variants. Capture each variant on the Studio baseline for visual comparison.
+scene avatar-blue avatar 1440x900 '"language":"zh-CN","text_size":100,"dark":true,"accent":2'
 scene boot-dark boot 1440x900 '"language":"zh-CN","text_size":100,"dark":true,"accent":2'
 scene boot-light boot 1440x900 '"language":"zh-CN","text_size":100,"dark":false,"accent":2'
 scene accent-blue boot 1440x900 '"language":"zh-CN","text_size":100,"dark":true,"accent":0'
@@ -111,7 +112,7 @@ def accounts(layout):
 
 for scene in (
     "boot-dark", "boot-light", "accent-blue", "accent-violet", "accent-amber",
-    "switch-light", "failure-dark",
+    "switch-light", "failure-dark", "avatar-blue",
 ):
     layout = rects(scene)
     near(layout["lock.card"], (540, 391.5, 360, 197))
@@ -128,6 +129,13 @@ for scene in ("reduced-motion", "reduced-transparency"):
     near(layout["lock.card"], (520, 342.25, 400, 295.5))
     near(layout["lock.password"], (544, 517.75, 352, 57))
     assert ("greeter.cancel" in layout) == (scene == "reduced-transparency")
+
+from PIL import Image
+avatar = Image.open(output / "avatar-blue.png").convert("RGB")
+for point in [(705,435), (1298,862)]:
+    assert max(abs(a-b) for a,b in zip(avatar.getpixel(point),(64,110,255))) <= 3, point
+assert avatar.getpixel((1343,862)) == (139,92,246)
+assert avatar.getpixel((1388,862)) == (61,219,160)
 
 overflow = rects("overflow-dark")
 assert len(accounts(overflow)) == 5, accounts(overflow)
