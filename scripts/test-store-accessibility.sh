@@ -172,6 +172,19 @@ for _ in {1..3}; do
     call NotifyPointerButton "$session" '{}' 272 0 >/dev/null
     expect_resize "$before" 'window=828x624 .*toolbar=120 text_size=150 .*columns=1'
 done
+# The compositor can also configure a client below its preferred minimum.
+before=$(wc -l <"$tmp/store.log")
+pointer 922 752
+call NotifyPointerButton "$session" '{}' 272 1 >/dev/null
+call NotifyPointerMotion "$session" '{}' -700.0 0.0 >/dev/null
+call NotifyPointerButton "$session" '{}' 272 0 >/dev/null
+expect_resize "$before" 'window=320x624 .*columns=1'
+before=$(wc -l <"$tmp/store.log")
+pointer 414 752
+call NotifyPointerButton "$session" '{}' 272 1 >/dev/null
+call NotifyPointerMotion "$session" '{}' 508.0 0.0 >/dev/null
+call NotifyPointerButton "$session" '{}' 272 0 >/dev/null
+expect_resize "$before" 'window=828x624 .*columns=1'
 kill -0 "${pids[-1]}"
 capture drag-narrow-restored
 stop_scene
