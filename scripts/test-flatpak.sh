@@ -55,12 +55,14 @@ fi
 # desktop file directly. A fixture remote is not needed to assert the flags.
 (
     export XDG_CONFIG_DIRS="$TMP/global" XDG_DATA_DIRS="$TMP/data"
+    export XDG_CURRENT_DESKTOP=Aurora
     export XDG_DATA_HOME="$TMP/user-data" XDG_STATE_HOME="$TMP/startup-state"
     mkdir -p "$XDG_CONFIG_HOME/aurora" "$XDG_CONFIG_DIRS/autostart" "$XDG_DATA_DIRS/applications"
-    for id in org.example.Xdg org.example.Disabled; do
+    for id in org.example.Xdg org.example.Disabled org.example.OtherDesktop; do
         printf '[Desktop Entry]\nType=Application\nName=Startup\nExec=flatpak run %s\nX-Flatpak=%s\n' \
             "$id" "$id" >"$XDG_CONFIG_DIRS/autostart/$id.desktop"
     done
+    printf 'NotShowIn=GNOME;Aurora;\n' >>"$XDG_CONFIG_DIRS/autostart/org.example.OtherDesktop.desktop"
     for id in org.example.Startup org.example.Manual; do
         printf '[Desktop Entry]\nType=Application\nName=Installed\nExec=flatpak run %s\nX-Flatpak=%s\n' \
             "$id" "$id" >"$XDG_DATA_DIRS/applications/$id.desktop"
@@ -80,6 +82,7 @@ SH
         grep -Fxq -- --die-with-parent "$XDG_STATE_HOME/$id.args"
     done
     test ! -e "$XDG_STATE_HOME/org.example.Disabled.args"
+    test ! -e "$XDG_STATE_HOME/org.example.OtherDesktop.args"
     test ! -e "$XDG_STATE_HOME/org.example.Manual.args"
 )
 

@@ -13,6 +13,9 @@ rpm -q NetworkManager-wifi bluez pipewire-pulseaudio wireplumber mesa-dri-driver
 rpm -q gvfs gvfs-smb gvfs-fuse udisks2 btrfs-progs
 rpm -q cups cups-client cups-pk-helper
 systemctl is-enabled cups.socket
+for entry in /etc/xdg/autostart/{xdg-user-dirs,geoclue-demo-agent}.desktop; do
+    if [[ -f "$entry" ]]; then grep -Eq '^NotShowIn=([^;]+;)*Aurora;' "$entry"; fi
+done
 for tool in lpstat lpoptions lpadmin cancel lp; do command -v "$tool"; done
 for tool in wpctl nmcli bluetoothctl efibootmgr lsblk ssh python3; do
     command -v "$tool"

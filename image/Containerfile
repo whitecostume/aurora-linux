@@ -317,6 +317,21 @@ RUN --mount=type=bind,source=scripts/lib-image-variant.sh,target=/run/lib-image-
 RUN rm -f /etc/machine-id /var/lib/dbus/machine-id \
     && touch /etc/machine-id
 
+# aurora-session already initializes user directories before starting the
+# desktop. Fedora's GeoClue demo agent is not a location consent provider
+# for Aurora. Keep both system entries out of the sandboxed app queue while
+# preserving their availability to other desktops and user overrides.
+RUN for name in xdg-user-dirs geoclue-demo-agent; do \
+        entry="/etc/xdg/autostart/$name.desktop"; \
+        if [ -f "$entry" ]; then \
+            if grep -q '^NotShowIn=' "$entry"; then \
+                sed -i '/^NotShowIn=/s/;*$/;Aurora;/' "$entry" || exit 1; \
+            else \
+                sed -i '/^\[Desktop Entry\]$/a NotShowIn=Aurora;' "$entry" || exit 1; \
+            fi; \
+        fi; \
+    done
+
 # Show what was installed when someone inspects the image.
 RUN /usr/lib/aurora/install-aurora.sh --list
 
