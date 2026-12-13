@@ -86,7 +86,7 @@ grep -q '^Type=exec$' \
 # An explicitly skipped build keeps the unit enabled so later deployments can
 # repair the installation, but the marker prevents the boot-time transaction.
 skip_marker=/usr/share/aurora/skip-flatpak-preinstall
-grep -A 6 -F 'if [ "$AURORA_SKIP_FLATPAK_REPO" != 1 ]; then' image/Containerfile \
+sed -n '/if \[ "\$AURORA_SKIP_FLATPAK_REPO" != 1 \]; then/,/^    fi$/p' image/Containerfile \
     | grep -A 1 -F 'else' | grep -qF "install -m 0644 /dev/null $skip_marker" \
     || fail "the skipped build does not set the preinstall marker"
 grep -qxF "ConditionPathExists=!$skip_marker" "$UNIT" \

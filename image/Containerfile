@@ -231,9 +231,12 @@ RUN chmod 0755 /usr/lib/aurora/install-aurora.sh /usr/lib/image/install-to-disk.
 # Flatpak installation with no user account and no live Flathub connection.
 # A build-context mount keeps a second copy of the repository out of the image.
 ARG AURORA_SKIP_FLATPAK_REPO=0
+ARG AURORA_PREBUILT_FLATPAK=0
 RUN --mount=type=bind,source=image/flatpak-repo,target=/run/aurora-flatpak-build,ro \
     if [ "$AURORA_SKIP_FLATPAK_REPO" != 1 ]; then \
-        AURORA_FLATPAK_REPO=/run/aurora-flatpak-build AURORA_FLATPAK_OFFLINE_ONLY=1 \
+        repo=/run/aurora-flatpak-build; \
+        if [ "$AURORA_PREBUILT_FLATPAK" = 1 ]; then repo=/run/aurora-prebuilt; fi; \
+        AURORA_FLATPAK_REPO="$repo" AURORA_FLATPAK_OFFLINE_ONLY=1 \
             /usr/bin/aurora-flatpak-preinstall \
         && /usr/bin/aurora-flatpak-preinstall --check; \
     else \

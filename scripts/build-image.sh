@@ -154,7 +154,14 @@ fi
 # is the only step that needs outbound access to Flathub. Do not ship an image
 # that advertises a default browser but has no copy of it for offline setup.
 mkdir -p "$ROOT/image/flatpak-repo"
-if [[ "${AURORA_SKIP_FLATPAK_REPO:-0}" != "1" ]]; then
+if [[ -n "${AURORA_PREBUILT_FLATPAK_REPO:-}" ]]; then
+    # A WSL build can keep the signed create-usb tree on a native filesystem.
+    # The Containerfile still installs every deployment and checks its origin.
+    if [[ "${AURORA_SKIP_FLATPAK_REPO:-0}" == 1 || ! -s "$AURORA_PREBUILT_FLATPAK_REPO/repo/config" ]]; then
+        echo "Expected a prebuilt Flatpak repository and no skip flag" >&2
+        exit 1
+    fi
+elif [[ "${AURORA_SKIP_FLATPAK_REPO:-0}" != "1" ]]; then
     echo "building the local Flatpak repository (needs network)"
     ./scripts/build-local-flatpak-repo.sh --out "$ROOT/image/flatpak-repo"
 fi
@@ -179,6 +186,10 @@ fi
 build_args=()
 build_args+=(--build-arg "AURORA_DEVELOPMENT_IMAGE=$development")
 build_args+=(--build-arg "AURORA_IMAGE_VARIANT=$variant")
+if [[ -n "${AURORA_PREBUILT_FLATPAK_REPO:-}" ]]; then
+    build_args+=(--volume "$(realpath "$AURORA_PREBUILT_FLATPAK_REPO"):/run/aurora-prebuilt:ro")
+    build_args+=(--build-arg "AURORA_PREBUILT_FLATPAK=1")
+fi
 if [[ "${AURORA_EPHEMERAL_RELEASE:-0}" == 1 ]]; then
     build_args+=(--layers=false)
     df -h -- "$ROOT"
