@@ -1017,7 +1017,7 @@ impl App {
                 height
             } else {
                 let sound_rows = if self.tab == Tab::Sound {
-                    self.sound_cache.len() as i32
+                    self.sound.cards().len() as i32
                 } else {
                     0
                 };
@@ -1133,12 +1133,9 @@ impl App {
                 &self.pointer_status,
             ),
             Tab::Power => paint.power_page(&mut body, bounds, &self.settings.power),
-            Tab::Sound => paint.sound_page(
-                &mut body,
-                bounds,
-                self.sink_cache.as_ref(),
-                &self.sound_cache,
-            ),
+            Tab::Sound => {
+                paint.sound_page(&mut body, bounds, self.sound.sink(), self.sound.cards())
+            }
             Tab::Wallpaper => paint.wallpaper(
                 &mut body,
                 bounds,
@@ -1239,9 +1236,18 @@ impl App {
                 .count();
             match self.tab {
                 Tab::Sound => eprintln!(
-                    "settings-sound hardware={} sink_volume={:?}",
-                    self.sound_cache.len(),
-                    self.sink_cache.as_ref().map(|(_, volume, _)| *volume)
+                    "settings-sound hardware={} sink_volume={:?} sink_muted={:?} sink_name={:?}",
+                    self.sound.cards().len(),
+                    self.sound.sink().map(|(_, volume, _)| *volume),
+                    self.sound.sink().map(|(_, _, muted)| *muted),
+                    self.sound.sink().map(|(name, _, _)| name)
+                ),
+                Tab::Display => eprintln!(
+                    "settings-display outputs={} primary={:?}",
+                    self.outputs.len(),
+                    self.outputs
+                        .first()
+                        .map(|output| (&output.name, output.mode))
                 ),
                 Tab::About => eprintln!(
                     "settings-about facts=10 columns={}",

@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 
 use super::human_size;
 
-const ESP: &str = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b";
-const ROOT_TYPES: [&str; 2] = [
+pub(crate) const ESP: &str = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b";
+pub(crate) const ROOT_TYPES: [&str; 2] = [
     "4f68bce3-e8cd-4db1-96e7-fbcaf984b709",
     "b921b045-1df0-41c3-af44-4c6f280d3fae",
 ];
@@ -120,22 +120,23 @@ impl Entry {
 }
 
 #[derive(Deserialize)]
-struct BlockInventory {
-    blockdevices: Vec<Block>,
+pub(crate) struct BlockInventory {
+    pub(crate) blockdevices: Vec<Block>,
 }
 
 #[derive(Deserialize)]
-struct Block {
-    path: String,
+pub(crate) struct Block {
+    pub(crate) path: String,
     #[serde(rename = "type")]
-    kind: String,
-    size: Option<u64>,
-    fstype: Option<String>,
-    pttype: Option<String>,
-    parttype: Option<String>,
-    partuuid: Option<String>,
+    pub(crate) kind: String,
+    pub(crate) size: Option<u64>,
+    pub(crate) fstype: Option<String>,
+    pub(crate) uuid: Option<String>,
+    pub(crate) pttype: Option<String>,
+    pub(crate) parttype: Option<String>,
+    pub(crate) partuuid: Option<String>,
     #[serde(default)]
-    children: Vec<Block>,
+    pub(crate) children: Vec<Block>,
 }
 
 impl Block {
@@ -225,7 +226,7 @@ fn make_report(inventory: BlockInventory, firmware: Firmware, entries: Option<&s
     Report { firmware, disks }
 }
 
-fn read(program: &str, args: &[&str]) -> Result<String> {
+pub(crate) fn read(program: &str, args: &[&str]) -> Result<String> {
     let output = Command::new("timeout")
         .args(["--kill-after=1s", "8s", program])
         .args(args)
@@ -240,7 +241,7 @@ fn read(program: &str, args: &[&str]) -> Result<String> {
     String::from_utf8(output.stdout).with_context(|| format!("reading {program} output"))
 }
 
-pub fn inspect() -> Result<Report> {
+pub(crate) fn inventory() -> Result<BlockInventory> {
     // Block inventory is independent of mounting, so recovery works without
     // modifying the installed file systems.
     let data = read(
@@ -250,10 +251,14 @@ pub fn inspect() -> Result<Report> {
             "--bytes",
             "--tree",
             "--output",
-            "PATH,TYPE,SIZE,FSTYPE,PTTYPE,PARTTYPE,PARTUUID",
+            "PATH,TYPE,SIZE,FSTYPE,UUID,PTTYPE,PARTTYPE,PARTUUID",
         ],
     )?;
-    let inventory = serde_json::from_str(&data).context("decoding block inventory")?;
+    serde_json::from_str(&data).context("decoding block inventory")
+}
+
+pub fn inspect() -> Result<Report> {
+    let inventory = inventory()?;
     let firmware = if Path::new("/sys/firmware/efi").is_dir() {
         Firmware::Uefi
     } else {

@@ -171,10 +171,12 @@ use smithay::{
         output::{OutputHandler, OutputManagerState},
         pointer_gestures::PointerGesturesState,
         selection::{
-            SelectionHandler,
+            SelectionHandler, SelectionSource, SelectionTarget,
             data_device::{
                 ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler,
-                set_data_device_focus,
+                clear_data_device_selection, current_data_device_selection_userdata,
+                request_data_device_client_selection, set_data_device_focus,
+                set_data_device_selection,
             },
             wlr_data_control::{DataControlHandler, DataControlState},
         },
@@ -10977,7 +10979,47 @@ impl App {
 }
 
 impl SelectionHandler for App {
-    type SelectionUserData = ();
+    type SelectionUserData = XwmId;
+
+    fn new_selection(
+        &mut self,
+        target: SelectionTarget,
+        source: Option<SelectionSource>,
+        _seat: Seat<Self>,
+    ) {
+        // XWayland owns only a proxy for CLIPBOARD. Primary selection stays
+        // local, and the bytes are requested lazily on an actual paste.
+        let offer = source.map(|source| source.mime_types()).filter(|types| {
+            !types.iter().any(|mime| matches!(mime.as_str(), "x-kde-passwordManagerHint" | "application/x-keepassxc"))
+        });
+        if target == SelectionTarget::Clipboard
+            && let Some(wm) = &mut self.x11_wm
+            && let Err(err) = wm.new_selection(target, offer)
+        {
+            warn!(%err, "publishing the clipboard to XWayland failed");
+        }
+    }
+
+    fn send_selection(
+        &mut self,
+        target: SelectionTarget,
+        mime_type: String,
+        fd: OwnedFd,
+        _seat: Seat<Self>,
+        owner: &XwmId,
+    ) {
+        if target == SelectionTarget::Clipboard
+            && !self.locked
+            && !self.display_blanked
+            && !self.drm_session_inactive()
+            && let Some(wm) = &mut self.x11_wm
+            && wm.id() == *owner
+            && let Some(handle) = self.x11_loop_handle.clone()
+            && let Err(err) = wm.send_selection(target, mime_type, fd, handle)
+        {
+            warn!(%err, "requesting the XWayland clipboard failed");
+        }
+    }
 }
 
 impl SessionLockHandler for App {
@@ -11103,6 +11145,63 @@ impl XWaylandShellHandler for App {
 }
 
 impl XwmHandler for App {
+    // X11 clients share an X server. A running XWayland instance by itself
+    // must not give background applications access to Wayland selections.
+    fn allow_selection_access(&mut self, xwm: XwmId, target: SelectionTarget) -> bool {
+        target == SelectionTarget::Clipboard
+            && !self.locked
+            && !self.display_blanked
+            && !self.drm_session_inactive()
+            && self.x11_wm.as_ref().is_some_and(|wm| wm.id() == xwm)
+            && self.keyboard.current_focus().is_some_and(|focus| {
+                self.x11_windows.iter().any(|window| {
+                    window.surface == focus
+                        && self.active_x11 == Some(window.id)
+                        && self.x11_on_active_workspace(window)
+                        && !window.x11.is_minimized()
+                })
+            })
+    }
+
+    fn send_selection(
+        &mut self,
+        xwm: XwmId,
+        target: SelectionTarget,
+        mime_type: String,
+        fd: OwnedFd,
+    ) {
+        if self.allow_selection_access(xwm, target) {
+            use smithay::wayland::selection::data_device::SelectionRequestError;
+            // GTK and Aurora differ on whitespace in the UTF-8 MIME type.
+            if mime_type == "text/plain;charset=utf-8"
+                && let Ok(duplicate) = fd.try_clone()
+                && !matches!(request_data_device_client_selection(&self.seat, mime_type.clone(), duplicate), Err(SelectionRequestError::InvalidMimetype))
+            {
+                return;
+            }
+            let mime = if mime_type == "text/plain;charset=utf-8" { "text/plain; charset=utf-8".to_string() } else { mime_type };
+            if let Err(err) = request_data_device_client_selection(&self.seat, mime, fd) {
+                debug!(?err, "Wayland clipboard offer expired");
+            }
+        }
+    }
+
+    fn new_selection(&mut self, xwm: XwmId, target: SelectionTarget, mime_types: Vec<String>) {
+        if self.allow_selection_access(xwm, target) && !mime_types.is_empty() {
+            set_data_device_selection(&self.display_handle, &self.seat, mime_types, xwm);
+        }
+    }
+
+    fn cleared_selection(&mut self, xwm: XwmId, target: SelectionTarget) {
+        // A delayed X11 owner-loss event must not clear a newer native copy.
+        let ours = target == SelectionTarget::Clipboard
+            && current_data_device_selection_userdata(&self.seat)
+                .is_some_and(|owner| *owner == xwm);
+        if ours {
+            clear_data_device_selection(&self.display_handle, &self.seat);
+        }
+    }
+
     fn xwm_state(&mut self, _xwm: XwmId) -> &mut X11Wm {
         self.x11_wm
             .as_mut()

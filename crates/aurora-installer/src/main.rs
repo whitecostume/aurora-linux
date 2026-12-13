@@ -76,6 +76,7 @@ use smithay_client_toolkit::{
 mod disks;
 mod planning;
 mod recovery;
+mod restore;
 
 use planning::PartitionLayout;
 
@@ -315,9 +316,17 @@ fn start_install(
     account: String,
     password: zeroize::Zeroizing<String>,
     layout: PartitionLayout,
+    reset: Option<restore::Target>,
     state: Arc<Mutex<InstallState>>,
 ) {
     std::thread::spawn(move || {
+        if let Some(target) = reset
+            && let Err(error) = restore::recheck(&target)
+        {
+            *state.lock().unwrap() =
+                InstallState::failed(format!("Checking the reset disk: {error:#}"));
+            return;
+        }
         let password_file = match write_password_file(&password) {
             Ok(path) => path,
             Err(err) => {
@@ -639,6 +648,8 @@ fn run_installer(recovery_requested: bool) -> Result<()> {
         recovery,
         recovery_disk: 0,
         recovery_return: Step::Disk,
+        recovery_page: restore::Page::Scan,
+        reset: None,
         typed: TextInput::new()
             .with_filter(CharFilter::Alphanumeric)
             .with_max_chars(64),
@@ -690,7 +701,9 @@ fn run_installer(recovery_requested: bool) -> Result<()> {
             input.tick(elapsed);
         }
         let blink_due = edits && elapsed >= 120;
-        let recovery_finished = app.recovery.poll() && app.step == Step::Recovery;
+        let scan_finished = app.recovery.poll();
+        let recovery_finished =
+            (app.recovery_page.update() || scan_finished) && app.step == Step::Recovery;
         if (installing && app.step == Step::Installing)
             || blink_due
             || app.feedback.animating()
@@ -731,6 +744,11 @@ enum Action {
     OpenRecovery,
     ScanRecovery,
     ShiftRecovery(bool),
+    RecoveryOptions,
+    ConfirmRepair,
+    ConfirmReset,
+    ApplyRepair,
+    PrepareReset,
 }
 
 use aurora_ui::Region;
@@ -758,6 +776,8 @@ struct App {
     recovery: recovery::Scan,
     recovery_disk: usize,
     recovery_return: Step,
+    recovery_page: restore::Page,
+    reset: Option<restore::Target>,
     /// The three typed values are the shared `TextInput` widget, so the
     /// installer gets a caret, selection and clipboard editing instead of a
     /// hand-rolled `String`. The password fields are masked and wipe their
@@ -908,6 +928,15 @@ impl App {
                 self.status.clear();
             }
             Action::Back => {
+                if self.step == Step::Recovery && self.recovery_page.back() {
+                    return;
+                }
+                if self.step == Step::Account && self.reset.take().is_some() {
+                    self.step = Step::Recovery;
+                    self.password.clear();
+                    self.password_confirm.clear();
+                    return;
+                }
                 self.step = match self.step {
                     Step::Partition => Step::Disk,
                     Step::Account => Step::Partition,
@@ -989,6 +1018,7 @@ impl App {
                     account,
                     password,
                     self.layout,
+                    self.reset.take(),
                     Arc::clone(&self.state),
                 );
                 // Do not keep the plaintext around for the rest of the UI's
@@ -1010,24 +1040,98 @@ impl App {
                 }
             }
             Action::OpenRecovery => {
+                if self.reset.is_some() {
+                    return;
+                }
                 if !matches!(self.step, Step::Installing | Step::Recovery) {
                     self.recovery_return = self.step;
                     self.step = Step::Recovery;
                     self.recovery_disk = 0;
+                    self.recovery_page = restore::Page::Scan;
                     self.recovery.start();
                 }
             }
             Action::ScanRecovery => {
-                self.recovery_disk = 0;
-                self.recovery.start();
+                if matches!(self.recovery_page, restore::Page::Scan) {
+                    self.recovery_disk = 0;
+                    self.recovery.start();
+                }
             }
             Action::ShiftRecovery(next) => {
-                if let recovery::Scan::Ready(report) = &self.recovery
+                if matches!(self.recovery_page, restore::Page::Scan)
+                    && let recovery::Scan::Ready(report) = &self.recovery
                     && !report.disks.is_empty()
                 {
                     let count = report.disks.len();
                     let increment = if next { 1 } else { count - 1 };
                     self.recovery_disk = (self.recovery_disk + increment) % count;
+                }
+            }
+            Action::RecoveryOptions => {
+                if restore::live_media()
+                    && matches!(self.recovery_page, restore::Page::Scan)
+                    && let recovery::Scan::Ready(report) = &self.recovery
+                    && let Some(disk) = report.disks.get(self.recovery_disk)
+                {
+                    let path = disk.path.clone();
+                    self.recovery_page = restore::Page::Probing(restore::worker(move || {
+                        let disk = restore::current_disk(&path)?;
+                        restore::probe(
+                            Path::new(&disk.path),
+                            disk.sequence.context("missing disk sequence")?,
+                        )
+                    }));
+                }
+            }
+            Action::ConfirmRepair => {
+                if let restore::Page::Options(Some(target)) = &self.recovery_page
+                    && target.loader_ready
+                    && restore::uefi()
+                {
+                    self.recovery_page = restore::Page::ConfirmRepair(target.clone());
+                }
+            }
+            Action::ConfirmReset => {
+                if let restore::Page::Options(Some(target)) = &self.recovery_page
+                    && target.reset_supported
+                {
+                    self.recovery_page = restore::Page::ConfirmReset(target.clone());
+                }
+            }
+            Action::ApplyRepair => {
+                if let restore::Page::ConfirmRepair(target) = &self.recovery_page {
+                    let target = target.clone();
+                    self.recovery_page =
+                        restore::Page::Repairing(restore::worker(move || restore::repair(&target)));
+                }
+            }
+            Action::PrepareReset => {
+                if let restore::Page::ConfirmReset(target) = &self.recovery_page
+                    && target.reset_supported
+                    && self.step == Step::Recovery
+                {
+                    let target = target.clone();
+                    self.selected = if let Some(index) = self
+                        .disks
+                        .iter()
+                        .position(|disk| disk.path == target.disk.path)
+                    {
+                        self.disks[index] = target.disk.clone();
+                        index
+                    } else {
+                        self.disks.push(target.disk.clone());
+                        self.disks.len() - 1
+                    };
+                    self.layout = target.layout();
+                    self.recovery_page = restore::Page::Options(Some(target.clone()));
+                    self.reset = Some(target);
+                    self.account.clear();
+                    self.password.clear();
+                    self.password_confirm.clear();
+                    self.typed.clear();
+                    self.focus = Field::Account;
+                    self.status.clear();
+                    self.step = Step::Account;
                 }
             }
         }
@@ -1219,7 +1323,7 @@ fn draw(app: &mut App) -> Result<()> {
 
     let content_x = rail + 40;
     let content_w = width - content_x - 40;
-    if app.step != Step::Installing {
+    if app.step != Step::Installing && app.reset.is_none() {
         planning::draw_recovery_entry(app, &mut canvas, height, &theme, accent);
     }
     if planning {

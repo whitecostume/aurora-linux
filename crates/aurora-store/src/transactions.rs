@@ -19,7 +19,7 @@ struct Queue {
     revision: u64,
     jobs: Vec<RunningJob>,
     queued: VecDeque<QueuedJob>,
-    failures: HashMap<String, String>,
+    failures: HashMap<String, InstallFailure>,
     outcomes: VecDeque<(u64, JobOutcome)>,
 }
 
@@ -77,7 +77,7 @@ impl Queue {
         let (sender, receiver) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = Arc::clone(&cancel);
-        let log_path = store_log_path();
+        let log_path = store_log_path((kind == JobKind::Install).then_some(&id));
         std::thread::spawn(move || {
             run_flatpak_worker(
                 program,
@@ -107,9 +107,6 @@ impl Queue {
     }
 
     fn finish(&mut self, outcome: JobOutcome) {
-        if let JobOutcome::InstallFailed { id, line, .. } = &outcome {
-            self.failures.insert(id.clone(), line.clone());
-        }
         self.revision += 1;
         self.outcomes.push_back((self.revision, outcome));
         if self.outcomes.len() > 32 {
@@ -129,6 +126,15 @@ impl Queue {
                         }
                     }
                     Ok(JobEvent::Finished(outcome)) => {
+                        if let JobOutcome::InstallFailed { id, line, .. } = &outcome {
+                            self.failures.insert(
+                                id.clone(),
+                                InstallFailure {
+                                    app: job.view.app.clone(),
+                                    line: line.clone(),
+                                },
+                            );
+                        }
                         completed.push(outcome);
                         break false;
                     }
@@ -155,7 +161,7 @@ struct SnapshotRef<'a> {
     revision: u64,
     jobs: Vec<&'a Job>,
     queued: &'a VecDeque<QueuedJob>,
-    failures: &'a HashMap<String, String>,
+    failures: &'a HashMap<String, InstallFailure>,
     outcomes: &'a VecDeque<(u64, JobOutcome)>,
 }
 
@@ -165,7 +171,7 @@ pub(super) struct Snapshot {
     revision: u64,
     pub jobs: Vec<Job>,
     pub queued: Vec<QueuedJob>,
-    pub failures: HashMap<String, String>,
+    pub failures: HashMap<String, InstallFailure>,
     pub outcomes: Vec<(u64, JobOutcome)>,
 }
 
@@ -226,9 +232,11 @@ impl Transactions {
     fn cancel(&self, id: &str) {
         let mut queue = self.0.lock().unwrap();
         if let Some(job) = queue.jobs.iter_mut().find(|job| job.view.id == id) {
-            job.view.cancelling = true;
-            job.cancel.store(true, Ordering::Relaxed);
-            queue.revision += 1;
+            if !job.view.cancelling {
+                job.view.cancelling = true;
+                job.cancel.store(true, Ordering::Relaxed);
+                queue.revision += 1;
+            }
         } else if let Some(index) = queue.queued.iter().position(|job| job.app.id == id)
             && let Some(job) = queue.queued.remove(index)
         {

@@ -663,8 +663,22 @@ impl AuditLog {
                 .with_context(|| format!("creating audit directory {}", parent.display()))?;
             fs::set_permissions(parent, fs::Permissions::from_mode(0o700)).ok();
         }
-        let (seq, previous) = Self::tail(path)?;
-        entry.insert("seq".into(), serde_json::json!(seq + 1));
+        use std::os::unix::fs::OpenOptionsExt;
+        // Concurrent launches and Settings changes share a single chain.
+        // Lock before reading the tail and keep the same inode until commit.
+        let mut file = fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .append(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(path)
+            .with_context(|| format!("opening audit log {}", path.display()))?;
+        file.lock().context("locking the audit log")?;
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        let (seq, previous) = Self::tail(&mut file)?;
+        let next = seq.checked_add(1).context("audit sequence exhausted")?;
+        entry.insert("seq".into(), serde_json::json!(next));
         entry.insert("prev".into(), serde_json::json!(previous));
         let body = serde_json::to_vec(&serde_json::Value::Object(entry.clone()))
             .context("serializing audit entry")?;
@@ -677,25 +691,14 @@ impl AuditLog {
             .context("encoding audit entry")?;
 
         use std::io::Write;
-        let mut file = fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)
-            .with_context(|| format!("opening audit log {}", path.display()))?;
         file.write_all(&line).context("writing audit entry")?;
         file.write_all(b"\n").context("terminating audit entry")?;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).ok();
         Ok(line)
     }
 
     /// The last entry's `(seq, hash)`, or `(0, "")` for an empty log.
-    fn tail(path: &Path) -> Result<(u64, String)> {
-        if !path.exists() {
-            return Ok((0, String::new()));
-        }
+    fn tail(file: &mut fs::File) -> Result<(u64, String)> {
         use std::io::{Read, Seek, SeekFrom};
-        let mut file = fs::File::open(path)
-            .with_context(|| format!("opening audit log {}", path.display()))?;
         // Chained appends only need the last entry. Reading a bounded tail
         // keeps appending O(1) as the log grows; a log line is far smaller
         // than this window.
@@ -705,8 +708,10 @@ impl AuditLog {
             file.seek(SeekFrom::Start(length - window))?;
         }
         let mut buffer = Vec::new();
-        file.read_to_end(&mut buffer)
-            .with_context(|| format!("reading audit log {}", path.display()))?;
+        file.read_to_end(&mut buffer).context("reading audit log")?;
+        if !buffer.is_empty() && !buffer.ends_with(b"\n") {
+            bail!("the last audit entry is incomplete");
+        }
         let text = String::from_utf8_lossy(&buffer);
         let Some(last) = text.lines().rev().find(|line| !line.trim().is_empty()) else {
             return Ok((0, String::new()));
@@ -733,8 +738,16 @@ impl AuditLog {
                 reason: None,
             });
         }
-        let text = fs::read_to_string(path)
-            .with_context(|| format!("reading audit log {}", path.display()))?;
+        let text = {
+            use std::io::Read;
+            let mut file = fs::File::open(path)?;
+            file.lock_shared()
+                .context("locking the audit log for verification")?;
+            let mut text = String::new();
+            file.read_to_string(&mut text)
+                .with_context(|| format!("reading audit log {}", path.display()))?;
+            text
+        };
         let mut entries = 0usize;
         let mut expected_seq = 1u64;
         let mut expected_prev = String::new();
@@ -1505,6 +1518,13 @@ fn session_xwayland_display() -> Option<String> {
     // A terminal or store activated on D-Bus can inherit Wayland without the
     // compositor's private environment variable. The session already
     // publishes the display number for those launches.
+    // greetd publishes the display inside the authenticated user's runtime
+    // directory. D-Bus activation can lose the explicit marker variable.
+    if let Some(runtime) = env::var_os("XDG_RUNTIME_DIR")
+        && let Some(display) = read_xwayland_display(&Path::new(&runtime).join("xwayland-display"))
+    {
+        return Some(display);
+    }
     let runtime = env::var_os("AURORA_RUNTIME_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/run/aurora"));
@@ -1516,6 +1536,9 @@ fn read_xwayland_display(path: &Path) -> Option<String> {
     let value = fs::read_to_string(path).ok()?;
     let display = value.trim();
     let number = display.strip_prefix(':')?;
+    if !number.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
     number.parse::<u32>().ok()?;
     Some(display.to_owned())
 }
@@ -2014,6 +2037,34 @@ mod tests {
         assert!(!admin_metadata_trusted(0, 0o664));
         assert!(!admin_metadata_trusted(0, 0o646));
         assert!(!admin_metadata_trusted(0, 0o777));
+    }
+
+    #[test]
+    fn concurrent_launches_extend_one_audit_chain() {
+        let root = policy_test_dir("audit-concurrent");
+        let path = root.join("apps.log");
+        let start = std::sync::Barrier::new(8);
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    start.wait();
+                    for _ in 0..32 {
+                        AuditLog::append_to(&path, serde_json::Map::new()).unwrap();
+                    }
+                });
+            }
+        });
+        let report = AuditLog::verify_file(&path).unwrap();
+        assert!(report.is_ok(), "{report:?}");
+        assert_eq!(report.entries, 256);
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let bytes = fs::read(&path).unwrap();
+        fs::write(&path, &bytes[..bytes.len() - 1]).unwrap();
+        assert!(AuditLog::append_to(&path, serde_json::Map::new()).is_err());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

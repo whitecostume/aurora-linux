@@ -14,6 +14,7 @@ mod display;
 mod layout;
 mod machine;
 mod reflow;
+mod sound;
 mod widgets;
 
 use std::{
@@ -189,6 +190,7 @@ fn load_recent_launches() -> Vec<(String, String)> {
 }
 
 /// One display as reported by the compositor through `wl_output`.
+#[derive(PartialEq)]
 struct DisplayInfo {
     name: String,
     /// Logical size, i.e. what applications can use. The display page shows
@@ -550,47 +552,6 @@ impl BluetoothPage {
     fn forget(&mut self, name: &str) {
         self.act(&["forget", name]);
     }
-}
-
-/// One ALSA card from `/proc/asound/cards`.
-struct SoundCard {
-    index: String,
-    name: String,
-}
-
-fn load_sound_cards() -> Vec<SoundCard> {
-    let Ok(text) = fs::read_to_string("/proc/asound/cards") else {
-        return Vec::new();
-    };
-    let mut cards = Vec::new();
-    for line in text.lines() {
-        // Format: " 0 [PCH            ]: HDA-Intel - HDA Intel PCH"
-        let Some((index, rest)) = line.split_once('[') else {
-            continue;
-        };
-        let index = index.trim().to_string();
-        if index.is_empty() || !index.chars().all(|c| c.is_ascii_digit()) {
-            continue;
-        }
-        let Some((alias, rest)) = rest.split_once(']') else {
-            continue;
-        };
-        let _ = alias;
-        let name = rest
-            .split_once(':')
-            .and_then(|(_, tail)| tail.split_once(" - "))
-            .map(|(_, model)| model.trim().to_string())
-            .unwrap_or_else(|| rest.trim().to_string());
-        cards.push(SoundCard { index, name });
-    }
-    cards
-}
-
-/// The image ships WirePlumber, while the PulseAudio CLI is optional.
-fn load_default_sink() -> Option<(String, u8, bool)> {
-    let audio = aurora_audio::Audio::new();
-    let level = audio.status().ok()?;
-    Some((audio.sink_name().ok()?, level.volume, level.muted))
 }
 
 /// `60000` -> "60 Hz", `59940` -> "59.94 Hz".
@@ -2110,11 +2071,11 @@ fn main() -> Result<()> {
         tab,
         sandbox: load_sandbox_summary(),
         launches: load_recent_launches(),
-        // Read once: /proc does not change under a settings window's lifetime,
-        // and the About page is redrawn on every pointer move.
+        // Static facts need no disk reads during redraws.
         machine: machine::Machine::read(),
         // Filled in after the first roundtrip, once wl_output info arrives.
         outputs: Vec::new(),
+        outputs_changed: false,
         pending_scale: None,
         resolution: display::ResolutionMenu::default(),
         display_status: String::new(),
@@ -2130,12 +2091,7 @@ fn main() -> Result<()> {
         defaults: None,
         defaults_open: None,
         defaults_status: String::new(),
-        sound_cache: if tab == Tab::Sound {
-            load_sound_cards()
-        } else {
-            Vec::new()
-        },
-        sink_cache: (tab == Tab::Sound).then(load_default_sink).flatten(),
+        sound: sound::Page::default(),
         regions: Vec::new(),
         pointer: None,
         keyboard: None,
@@ -2158,16 +2114,34 @@ fn main() -> Result<()> {
     // OutputState before any frame is drawn.
     event_queue.roundtrip(&mut app)?;
     app.refresh_display_outputs();
+    app.outputs_changed = false;
+    if tab == Tab::Sound {
+        app.sound.refresh();
+    }
 
     WaylandSource::new(conn.clone(), event_queue).insert(loop_handle)?;
 
     // Headless hooks: the network page's controls are otherwise only reachable
     // through the pointer, which a screenshot test cannot aim. They call the
     // same methods the click handlers call.
-    if env::var_os("AURORA_NETWORK_SCAN").is_some() {
+    let network_scan = env::var_os("AURORA_NETWORK_SCAN").is_some();
+    let network_join = env::var("AURORA_NETWORK_JOIN").ok();
+    let network_forget = env::var("AURORA_NETWORK_FORGET").ok();
+    let bluetooth_power = env::var("AURORA_BLUETOOTH_POWER").ok();
+    let bluetooth_scan = env::var_os("AURORA_BLUETOOTH_SCAN").is_some();
+    let bluetooth_pair = env::var("AURORA_BLUETOOTH_PAIR").ok();
+    let bluetooth_connect = env::var("AURORA_BLUETOOTH_CONNECT").ok();
+    let test_devices = network_scan
+        || network_join.is_some()
+        || network_forget.is_some()
+        || bluetooth_power.is_some()
+        || bluetooth_scan
+        || bluetooth_pair.is_some()
+        || bluetooth_connect.is_some();
+    if network_scan {
         app.network.scan();
     }
-    if let Ok(spec) = env::var("AURORA_NETWORK_JOIN") {
+    if let Some(spec) = network_join {
         // `SSID` joins through the normal path; `SSID:psk` supplies the
         // passphrase the prompt would have collected.
         let (ssid, psk) = match spec.split_once(':') {
@@ -2176,20 +2150,24 @@ fn main() -> Result<()> {
         };
         app.network.join(&ssid, psk);
     }
-    if let Ok(ssid) = env::var("AURORA_NETWORK_FORGET") {
+    if let Some(ssid) = network_forget {
         app.network.forget(&ssid);
     }
-    if let Ok(value) = env::var("AURORA_BLUETOOTH_POWER") {
+    if let Some(value) = bluetooth_power {
         app.bluetooth.set_power(value != "0" && value != "off");
     }
-    if env::var_os("AURORA_BLUETOOTH_SCAN").is_some() {
+    if bluetooth_scan {
         app.bluetooth.scan();
     }
-    if let Ok(name) = env::var("AURORA_BLUETOOTH_PAIR") {
+    if let Some(name) = bluetooth_pair {
         app.bluetooth.pair(&name);
     }
-    if let Ok(name) = env::var("AURORA_BLUETOOTH_CONNECT") {
+    if let Some(name) = bluetooth_connect {
         app.bluetooth.connect(&name);
+    }
+    // The initialization roundtrip may already have painted the window.
+    if test_devices && app.configured {
+        app.draw(&qh)?;
     }
     // Headless hook: the language list is otherwise only reachable through
     // the pointer. It calls the same `set_language` the click path does, then
@@ -2237,22 +2215,35 @@ fn main() -> Result<()> {
         if !app.exit && app.feedback.animating() {
             app.draw(&qh)?;
         }
+        if std::mem::take(&mut app.outputs_changed)
+            && app.refresh_display_outputs()
+            && matches!(app.tab, Tab::Display | Tab::About)
+        {
+            app.draw(&qh)?;
+        }
+        if app.sound.poll(app.tab == Tab::Sound) && app.tab == Tab::Sound {
+            app.draw(&qh)?;
+        }
         // The shell and the first-run wizard can write the same settings file.
-        // Follow their language change on the next tick, the same way the
-        // compositor and shell follow `Settings::mtime`; a window that kept
-        // painting the old language would look like the write failed.
+        // Adopt edits from other clients so a later save does not restore
+        // stale values. Repaint only when a value shown here changes.
         let settings_mtime = Settings::mtime();
         if settings_mtime != app.settings_mtime {
             app.settings_mtime = settings_mtime;
             let disk = Settings::load();
-            if disk.language != app.settings.language
+            let redraw = disk.language != app.settings.language
                 || disk.high_contrast != app.settings.high_contrast
                 || disk.text_size != app.settings.text_size
                 || disk.dark != app.settings.dark
                 || disk.accent != app.settings.accent
                 || disk.reduce_motion != app.settings.reduce_motion
                 || disk.reduce_transparency != app.settings.reduce_transparency
-            {
+                || disk.hide_dock_on_maximize != app.settings.hide_dock_on_maximize
+                || (app.tab == Tab::Wallpaper && disk.wallpaper != app.settings.wallpaper)
+                || (app.tab == Tab::Pointer && disk.pointer != app.settings.pointer)
+                || (app.tab == Tab::Power && disk.power != app.settings.power)
+                || (app.tab == Tab::Lock && disk.lock != app.settings.lock);
+            if redraw {
                 if let Some(language) = language_from_disk(app.settings.language, &disk) {
                     app.set_language(language);
                 }
@@ -2268,7 +2259,9 @@ fn main() -> Result<()> {
                         }
                     }
                 }
-                app.settings = disk;
+            }
+            app.settings = disk;
+            if redraw {
                 app.draw(&qh)?;
             }
         }
@@ -2323,6 +2316,7 @@ struct App {
     launches: Vec<(String, String)>,
     /// Current displays. Refreshed from the compositor after every apply.
     outputs: Vec<DisplayInfo>,
+    outputs_changed: bool,
     /// Scale the user selected but has not applied yet.
     pending_scale: Option<f64>,
     resolution: display::ResolutionMenu,
@@ -2351,10 +2345,8 @@ struct App {
     /// Page row whose candidate list is open, and the outcome of the last pick.
     defaults_open: Option<usize>,
     defaults_status: String,
-    sound_cache: Vec<SoundCard>,
-    /// The About page's machine facts, read once at startup.
+    sound: sound::Page,
     machine: machine::Machine,
-    sink_cache: Option<(String, u8, bool)>,
     regions: Vec<(Region, Action)>,
     pointer: Option<wl_pointer::WlPointer>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
@@ -2388,10 +2380,11 @@ impl App {
     }
 
     fn open_tab(&mut self, tab: Tab, from_keyboard: bool) {
-        // Refresh after hotplug without running audio tools on unrelated pages.
         if tab == Tab::Sound && self.tab != tab {
-            self.sound_cache = load_sound_cards();
-            self.sink_cache = load_default_sink();
+            self.sound.refresh();
+        }
+        if tab == Tab::About {
+            self.machine.graphics = machine::Machine::read_graphics();
         }
         if self.tab == Tab::Accounts && tab != Tab::Accounts {
             self.accounts.leave();
@@ -2420,12 +2413,12 @@ impl App {
         });
     }
 
-    fn refresh_display_outputs(&mut self) {
-        self.outputs = collect_outputs(&self.output_state);
+    fn refresh_display_outputs(&mut self) -> bool {
+        let mut advertised = collect_outputs(&self.output_state);
         if self.tab == Tab::Display
             && let Ok(outputs) = display_layout()
         {
-            for output in &mut self.outputs {
+            for output in &mut advertised {
                 if let Some(live) = outputs.iter().find(|live| live.name == output.name) {
                     output.mode = Some((live.mode_width, live.mode_height, live.refresh_mhz));
                     output.scale = live.scale;
@@ -2433,6 +2426,28 @@ impl App {
                 }
             }
         }
+        if self.outputs == advertised {
+            return false;
+        }
+        if self.outputs.first().map(|output| &output.name)
+            != advertised.first().map(|output| &output.name)
+        {
+            // A scale picked for a disconnected monitor must not be applied
+            // to the next monitor just because it took the first position.
+            self.pending_scale = None;
+            self.display_status.clear();
+            self.display_failed = false;
+            self.resolution = display::ResolutionMenu::default();
+        } else if self.outputs.first().map(|output| &output.available_modes)
+            != advertised.first().map(|output| &output.available_modes)
+        {
+            self.resolution.close();
+        }
+        self.outputs = advertised;
+        if self.tab == Tab::About {
+            self.machine.graphics = machine::Machine::read_graphics();
+        }
+        true
     }
 
     fn draw_text_size_menu(&mut self, canvas: &mut Canvas, theme: &aurora_common::theme::Theme) {
@@ -4138,6 +4153,9 @@ impl App {
                     - i32::from(has_wifi);
                 let ap_capacity = ap_capacity.clamp(0, 12) as usize;
                 let shown_aps = self.network.access_points.len().min(ap_capacity);
+                if env::var_os("AURORA_LAYOUT_DUMP").is_some() {
+                    eprintln!("settings-network access_points={shown_aps}");
+                }
                 let list_rows = if has_wifi {
                     1 + shown_aps.max(1) as i32
                 } else {
@@ -5183,6 +5201,12 @@ impl App {
                     .as_ref()
                     .map(|status| status.devices.clone())
                     .unwrap_or_default();
+                if env::var_os("AURORA_LAYOUT_DUMP").is_some() {
+                    eprintln!(
+                        "settings-bluetooth powered={powered} devices={}",
+                        devices.len()
+                    );
+                }
 
                 // The design's 蓝牙 page: an adapter card whose header carries
                 // the power switch and a scan button, then one row per device.
@@ -5379,8 +5403,8 @@ impl App {
                 );
             }
             Tab::Sound => {
-                let cards = &self.sound_cache;
-                let sink = &self.sink_cache;
+                let cards = self.sound.cards();
+                let sink = self.sound.sink();
                 // The design's 声音 page: 输出 with the default sink and a
                 // volume slider, then 输入, then a dashed "no other devices"
                 // state. The slider is a read-out, not a control: the shell's
@@ -5442,7 +5466,7 @@ impl App {
                     width: output.rect.width - 2 * layout::CARD_PAD,
                     height: SOUND_SLIDER_H - 8,
                 };
-                let volume = sink.as_ref().map_or(0, |(_, volume, _)| *volume);
+                let volume = sink.map_or(0, |(_, volume, _)| *volume);
                 if sink.is_some() {
                     page.slider(&mut canvas, &mut self.text, slider, f32::from(volume));
                 } else {
@@ -5456,7 +5480,7 @@ impl App {
                 }
 
                 // One row per ALSA card beyond the default sink: the page's
-                // only per-device list, and the reason `load_sound_cards` reads
+                // only per-device list, and the reason the sound backend reads
                 // /proc/asound at all.
                 let mut previous = output.rect.height + layout::CARD_GAP;
                 if !cards.is_empty() {
@@ -6346,9 +6370,18 @@ impl OutputHandler for App {
         &mut self.output_state
     }
 
-    fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
-    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
-    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
+    fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {
+        self.outputs_changed = true;
+    }
+
+    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {
+        self.outputs_changed = true;
+    }
+
+    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {
+        // OutputState removes the entry after invoking the callback.
+        self.outputs_changed = true;
+    }
 }
 
 impl SeatHandler for App {

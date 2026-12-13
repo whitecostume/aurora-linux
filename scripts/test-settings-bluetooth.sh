@@ -26,6 +26,10 @@ TMP="$(mktemp -d /tmp/aurora-bt-ui.XXXXXX)"
 export XDG_RUNTIME_DIR="$TMP/run" XDG_CONFIG_HOME="$TMP/config"
 export AURORA_SESSION_FILE="$TMP/session.json"
 mkdir -m 700 "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME"
+# The pixel crops below follow the 100% reference geometry.
+mkdir -p "$XDG_CONFIG_HOME/aurora"
+printf '{"dark":true,"accent":2,"text_size":100,"reduce_motion":true}\n' >"$XDG_CONFIG_HOME/aurora/settings.json"
+export AURORA_LAYOUT_DUMP=1
 DAEMON_PID=""
 MOCK_PID=""
 COMP_PID=""
@@ -108,6 +112,10 @@ render() {
         >"$TMP/app.log" 2>&1 &
     APP_PID=$!
     wait_for_log "$TMP/comp.log" "mapped window" 200 || fail "window never mapped ($name)"
+    if [[ "$extra" == *AURORA_BLUETOOTH_POWER=* ]]; then
+        wait_for_log "$TMP/app.log" 'settings-bluetooth powered=true devices=2' ||
+            fail "Bluetooth results never rendered ($name)"
+    fi
     capture_headless "$(realpath -m "$out")"
     kill "$COMP_PID" 2>/dev/null || true
     wait "$COMP_PID" || true
@@ -148,31 +156,31 @@ OFF_PAGE="$OUT_DIR/frame-settings-bluetooth-off.png"
 rm -f "$OFF_PAGE"
 render "$OFF_PAGE" "" off
 
-adapter_ink="$(ink "$OFF_PAGE" 600x55+370+296 300)"
+adapter_ink="$(ink "$OFF_PAGE" 770x83+381+227 300)"
 (( adapter_ink > 120 )) || fail "the adapter card drew nothing ($adapter_ink px)"
 
 # ---- powered on and scanned ----------------------------------------------
-# The hook toggles power and starts discovery before the first frame. The
-# switch must turn accent-blue and the devices must be listed.
+# The hook powers on the adapter and starts discovery. The switch must take
+# the accent color and the devices must be listed.
 ON_PAGE="$OUT_DIR/frame-settings-bluetooth-on.png"
 rm -f "$ON_PAGE"
 render "$ON_PAGE" "AURORA_BLUETOOTH_POWER=1 AURORA_BLUETOOTH_SCAN=1" on
 
-# Native 1120x720 Settings client, power switch just before Scan.
-off_switch="$(accent "$OFF_PAGE" 52x40+1035+304)"
-on_switch="$(accent "$ON_PAGE" 52x40+1035+304)"
-(( on_switch > off_switch + 100 )) \
+# Native 1120x720 Settings client, power switch at the right of Scan.
+off_switch="$(accent "$OFF_PAGE" 36x24+1113+232)"
+on_switch="$(accent "$ON_PAGE" 36x24+1113+232)"
+(( on_switch > off_switch + 60 )) \
     || fail "the power switch did not turn on ($on_switch vs $off_switch px)"
 
-# The device rows sit at y≈352..462, under the adapter's own row.
-devices_ink="$(ink "$ON_PAGE" 500x110+370+352 250)"
+# The device rows sit below the adapter's own row.
+devices_ink="$(ink "$ON_PAGE" 500x84+381+311 250)"
 (( devices_ink > 120 )) || fail "the device list is empty after scanning ($devices_ink px)"
 
 # ---- pairing via the page ------------------------------------------------
 PAIRED_PAGE="$OUT_DIR/frame-settings-bluetooth-paired.png"
 rm -f "$PAIRED_PAGE"
 render "$PAIRED_PAGE" "AURORA_BLUETOOTH_POWER=1 AURORA_BLUETOOTH_SCAN=1 AURORA_BLUETOOTH_PAIR=AA:BB:CC:DD:EE:01" paired
-paired_ink="$(ink "$PAIRED_PAGE" 500x110+370+352 250)"
+paired_ink="$(ink "$PAIRED_PAGE" 500x84+381+311 250)"
 (( paired_ink > 120 )) || fail "the paired frame lost its device rows ($paired_ink px)"
 
 echo "Bluetooth settings test passed: $OFF_PAGE (adapter), $ON_PAGE (devices), $PAIRED_PAGE (pair)"

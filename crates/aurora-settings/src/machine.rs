@@ -4,12 +4,10 @@
 //! Those cannot be literals: the page ships on every Aurora machine, and a
 //! hardcoded "AMD Ryzen 7" in a settings window is worse than a blank — it is
 //! indistinguishable from a reading that failed. So this module reads what the
-//! kernel already exposes under `/proc` and lets a missing file produce
+//! kernel already exposes under `/proc` and `/sys` and lets a missing file produce
 //! `None`, which the page renders with the localized "unavailable" string.
 //!
-//! Everything here is pure string parsing over file contents, so the parsers
-//! are unit tested against the real formats rather than against a live machine.
-//! The one exception is the `uname` release, which is a one-line read.
+use std::{collections::BTreeSet, fs, path::Path};
 
 use aurora_common::i18n_apps::settings as tr;
 
@@ -36,16 +34,12 @@ impl Machine {
             memory: std::fs::read_to_string("/proc/meminfo")
                 .ok()
                 .and_then(|text| parse_memory(&text)),
-            // The DRM driver name is the closest thing to a GPU model that
-            // does not need a graphics stack: `/sys/class/drm/card0/device`
-            // has a `uevent` with the PCI ids, but the readable name lives in
-            // the kernel's driver table, not here. Naming the driver is honest
-            // and useful ("amdgpu" vs "i915"); naming a marketing model would
-            // mean shipping a PCI id table.
-            graphics: std::fs::read_to_string("/proc/modules")
-                .ok()
-                .and_then(|text| parse_graphics_driver(&text)),
+            graphics: Self::read_graphics(),
         }
+    }
+
+    pub fn read_graphics() -> Option<String> {
+        graphics_drivers(Path::new("/sys/class/drm"))
     }
 
     /// The rows the page draws, in the design's order, with placeholders for
@@ -127,21 +121,24 @@ pub fn parse_memory(text: &str) -> Option<String> {
     })
 }
 
-/// The loaded graphics driver, from `/proc/modules`.
-///
-/// This is a driver name, not a model: `amdgpu`, `i915`, `xe`, `nouveau`.
-/// Ordered by how specific the driver is, so a machine with `i915` plus
-/// `drm_kms_helper` reports the former.
-pub fn parse_graphics_driver(modules: &str) -> Option<String> {
-    const DRIVERS: [&str; 6] = ["amdgpu", "i915", "xe", "nouveau", "radeon", "virtio_gpu"];
-    let loaded: Vec<&str> = modules
-        .lines()
-        .filter_map(|line| line.split_whitespace().next())
+/// A card's bound driver covers built-in drivers and newly attached hardware,
+/// while the list of loaded modules can contain unused drivers.
+fn graphics_drivers(drm: &Path) -> Option<String> {
+    let drivers: BTreeSet<_> = fs::read_dir(drm)
+        .ok()?
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let index = name.to_str()?.strip_prefix("card")?;
+            // Exclude connector nodes (e.g. card0-HDMI-A-1) and render nodes.
+            if index.is_empty() || !index.bytes().all(|byte| byte.is_ascii_digit()) {
+                return None;
+            }
+            let target = fs::read_link(entry.path().join("device/driver")).ok()?;
+            Some(target.file_name()?.to_str()?.to_owned())
+        })
         .collect();
-    let driver = DRIVERS
-        .iter()
-        .find(|candidate| loaded.contains(candidate))?;
-    Some((*driver).to_string())
+    (!drivers.is_empty()).then(|| drivers.into_iter().collect::<Vec<_>>().join(", "))
 }
 
 #[cfg(test)]
@@ -204,23 +201,26 @@ cpu MHz\t\t: 2800.000
     }
 
     #[test]
-    fn the_graphics_driver_is_the_most_specific_loaded_one() {
-        let modules = "\
-drm_kms_helper 258048 1 amdgpu, Live 0x0000000000000000
-amdgpu 10649600 12 drm_kms_helper, Live 0x0000000000000000
-i915 4096000 0 - Live 0x0000000000000000
-";
-        assert_eq!(parse_graphics_driver(modules).as_deref(), Some("amdgpu"));
-        // An NVIDIA machine loads nouveau and its helper; neither is a GPU
-        // model, but the driver name is what the page promises.
-        assert_eq!(
-            parse_graphics_driver("nouveau 2400000 0 - Live 0x0\n").as_deref(),
-            Some("nouveau")
-        );
-        assert_eq!(
-            parse_graphics_driver("snd_hda_intel 57344 3 - Live 0x0\n"),
-            None
-        );
+    fn graphics_lists_bound_card_drivers_and_ignores_other_nodes() {
+        let drm = tempfile::tempdir().unwrap();
+        let root = drm.path();
+        assert_eq!(graphics_drivers(root), None);
+        for (card, driver) in [
+            ("card0", "vboxvideo"),
+            ("card1", "amdgpu"),
+            ("card2", "amdgpu"),
+            ("renderD128", "nouveau"),
+            ("card0-HDMI-A-1", "i915"),
+        ] {
+            let device = root.join(card).join("device");
+            fs::create_dir_all(&device).unwrap();
+            std::os::unix::fs::symlink(format!("../../../drivers/{driver}"), device.join("driver"))
+                .unwrap();
+        }
+        fs::create_dir_all(root.join("card3")).unwrap();
+        assert_eq!(graphics_drivers(root).as_deref(), Some("amdgpu, vboxvideo"));
+        fs::remove_file(root.join("card0/device/driver")).unwrap();
+        assert_eq!(graphics_drivers(root).as_deref(), Some("amdgpu"));
     }
 
     #[test]

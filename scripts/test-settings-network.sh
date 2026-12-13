@@ -25,7 +25,11 @@ mkdir -p "$OUT_DIR"
 TMP="$(mktemp -d /tmp/aurora-net-ui.XXXXXX)"
 export XDG_RUNTIME_DIR="$TMP/run" XDG_CONFIG_HOME="$TMP/config"
 export AURORA_SESSION_FILE="$TMP/session.json"
+export AURORA_LAYOUT_DUMP=1
 mkdir -m 700 "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME"
+# The pixel crops below follow the 100% reference geometry and mint tint.
+mkdir -p "$XDG_CONFIG_HOME/aurora"
+printf '{"dark":true,"accent":2,"text_size":100}\n' >"$XDG_CONFIG_HOME/aurora/settings.json"
 DAEMON_PID=""
 MOCK_PID=""
 COMP_PID=""
@@ -111,6 +115,10 @@ render() {
         >"$TMP/app.log" 2>&1 &
     APP_PID=$!
     wait_for_log "$TMP/comp.log" "mapped window" 200 || fail "window never mapped ($name)"
+    if [[ "$extra" == *AURORA_NETWORK_SCAN=* ]]; then
+        wait_for_log "$TMP/app.log" 'settings-network access_points=3' ||
+            fail "scan results never rendered ($name)"
+    fi
     capture_headless "$(realpath -m "$out")"
     kill "$COMP_PID" 2>/dev/null || true
     wait "$COMP_PID" || true
@@ -136,9 +144,9 @@ render "$PAGE" "AURORA_NETWORK_SCAN=1" page
 
 # Native 1120x720 client. The scan list follows the radio, two
 # interface rows and the nearby-networks header.
-devices="$(ink "$PAGE" 600x110+370+352 300)"
+devices="$(ink "$PAGE" 600x84+380+310 300)"
 (( devices > 120 )) || fail "the device rows drew nothing ($devices px)"
-networks="$(ink "$PAGE" 600x165+370+517 320)"
+networks="$(ink "$PAGE" 600x126+380+435 320)"
 (( networks > 300 )) || fail "the scan list drew nothing ($networks px)"
 
 # The empty state and footer also contain text. Check each signal meter,
@@ -146,8 +154,8 @@ networks="$(ink "$PAGE" 600x165+370+517 320)"
 NOSCAN="$OUT_DIR/frame-settings-network-noscan.png"
 rm -f "$NOSCAN"
 render "$NOSCAN" "" noscan
-for y in 535 590 645; do
-    meter="25x20+376+$y"
+for y in 444 486 528; do
+    meter="26x20+395+$y"
     # Only count mint bars. The empty-state note can cross this crop.
     bars="$(convert "$PAGE" -crop "$meter" +repage -format %c histogram:info:- |
         awk -F'[(,)]' '$3-$2 > 60 && $3+0 > 120 { n += $1 } END {print n+0}')"
@@ -163,7 +171,7 @@ done
 JOINED="$OUT_DIR/frame-settings-network-joined.png"
 rm -f "$JOINED"
 render "$JOINED" "AURORA_NETWORK_SCAN=1 AURORA_NETWORK_JOIN=HomeWPA2:hunter22" joined
-joined_ink="$(ink "$JOINED" 600x55+370+407 200)"
+joined_ink="$(ink "$JOINED" 600x42+380+352 200)"
 (( joined_ink > 100 )) || fail "the joined frame lost its device rows ($joined_ink px)"
 
 # ---- forgetting ----------------------------------------------------------

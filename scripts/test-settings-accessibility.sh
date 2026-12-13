@@ -327,6 +327,23 @@ done
 [[ "$mode" == 800 ]]
 stop_scene
 
+# Keep one Settings window open across a display hotplug and a mode change.
+configure '{"text_size":125}'
+scene display 1440x900 display-hotplug
+expect_layout 0 'settings-display outputs=1 primary=Some\(\("Aurora-0", Some\(\(1440, 900,'
+before=$(wc -l <"$app_log")
+control '{"kind":"display.attach","spec":"800x600+-800+0"}'
+expect_layout "$before" 'settings-display outputs=2 primary=Some\(\("Aurora-virtual-1", Some\(\(800, 600,'
+capture display-hotplug-attached-125
+before=$(wc -l <"$app_log")
+control '{"kind":"display.detach","output":"Aurora-virtual-1"}'
+expect_layout "$before" 'settings-display outputs=1 primary=Some\(\("Aurora-0", Some\(\(1440, 900,'
+before=$(wc -l <"$app_log")
+control '{"kind":"display.mode","output":"Aurora-0","width":1280,"height":720}'
+expect_layout "$before" 'settings-display outputs=1 primary=Some\(\("Aurora-0", Some\(\(1280, 720,'
+capture display-hotplug-mode-125
+stop_scene
+
 expect_settings() {
     local predicate="$1"
     for _ in {1..40}; do
@@ -444,6 +461,21 @@ key 109
 capture power-compact-changed-150
 key 28
 expect_settings '.power.inhibit == false'
+# Another Settings window may change a power value while this one is open.
+# Adopt the new value before the next edit from the open window.
+before=$(wc -l <"$app_log")
+python3 - "$settings" <<'PY'
+import json, pathlib, sys
+path = pathlib.Path(sys.argv[1])
+data = json.loads(path.read_text())
+data["power"]["blank_minutes"] = 5
+stage = path.with_suffix(".other-window")
+stage.write_text(json.dumps(data))
+stage.replace(path)
+PY
+expect_layout "$before" 'page=Power .*focus=inhibit$'
+key 28
+expect_settings '.power.blank_minutes == 5 and .power.inhibit == true'
 stop_scene
 
 configure '{"text_size":125}'
@@ -748,15 +780,21 @@ test_path=$PATH
 mkdir -p "$tmp/commands"
 cat >"$tmp/commands/wpctl" <<'EOF'
 #!/usr/bin/env sh
-[ "${AURORA_TEST_NO_MIXER:-}" != 1 ] || exit 1
+[ -s "$AURORA_TEST_AUDIO_STATE" ] || exit 1
 case "$1" in
-    inspect) echo ' * node.description = "Studio Audio · Speakers and Headphones"' ;;
-    get-volume) echo 'Volume: 0.62' ;;
+    inspect) printf ' * node.description = "%s"\n' "$(head -n 1 "$AURORA_TEST_AUDIO_STATE")" ;;
+    get-volume) printf 'Volume: %s\n' "$(tail -n 1 "$AURORA_TEST_AUDIO_STATE")" ;;
     *) exit 1 ;;
 esac
 EOF
 chmod +x "$tmp/commands/wpctl"
 export PATH="$tmp/commands:$PATH"
+export AURORA_TEST_AUDIO_STATE="$tmp/audio-state"
+set_audio_state() {
+    printf '%s\n' "$@" >"$AURORA_TEST_AUDIO_STATE.tmp"
+    mv "$AURORA_TEST_AUDIO_STATE.tmp" "$AURORA_TEST_AUDIO_STATE"
+}
+set_audio_state 'Studio Audio · Speakers and Headphones' '0.62'
 
 for page in sound about; do
     configure '{"text_size":125}'
@@ -805,13 +843,24 @@ for page in sound about; do
     stop_scene
 done
 
-export AURORA_TEST_NO_MIXER=1
+# Simulate external volume changes, a sink switch, disappearance and reconnect.
+# No pointer input or configuration write should be needed to refresh.
 configure '{"text_size":150}'
-scene sound 1440x900 sound-unavailable
-expect_layout 0 'settings-sound .*sink_volume=None'
+scene sound 1440x900 sound-live
+expect_layout 0 'settings-sound .*sink_volume=Some\(62\)'
+before=$(wc -l <"$app_log")
+set_audio_state 'USB Headphones' '0.37 [MUTED]'
+expect_layout "$before" 'settings-sound .*sink_volume=Some\(37\) sink_muted=Some\(true\) sink_name=Some\("USB Headphones"\)'
+capture sound-live-muted-150
+before=$(wc -l <"$app_log")
+set_audio_state
+expect_layout "$before" 'settings-sound .*sink_volume=None'
 capture sound-unavailable-150
+before=$(wc -l <"$app_log")
+set_audio_state 'Studio Audio · Speakers and Headphones' '0.62'
+expect_layout "$before" 'settings-sound .*sink_volume=Some\(62\) sink_muted=Some\(false\)'
 stop_scene
-unset AURORA_TEST_NO_MIXER
+unset AURORA_TEST_AUDIO_STATE
 export PATH=$test_path
 
 configure '{"text_size":150}'

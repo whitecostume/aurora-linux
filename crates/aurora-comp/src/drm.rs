@@ -1394,6 +1394,12 @@ fn insert_drm_notifier(
 }
 
 impl App {
+    pub(super) fn drm_session_inactive(&self) -> bool {
+        self.drm.try_borrow().map_or(true, |drm| {
+            drm.as_ref().is_some_and(|runtime| runtime.paused)
+        })
+    }
+
     /// Dispatch every pending Wayland request and flush the replies.
     ///
     /// The display is held in `App` because the DRM loop owns the event loop;

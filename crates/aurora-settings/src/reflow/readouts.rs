@@ -3,7 +3,7 @@ use std::borrow::Cow;
 use aurora_text::{WEIGHT_LABEL, WEIGHT_MEDIUM};
 
 use super::{Card, Column, Paint, Rect, Row, color, fill, rect, stroke};
-use crate::{SoundCard, layout, localize_number, machine::Machine, tr};
+use crate::{layout, localize_number, machine::Machine, sound::SoundCard, tr};
 
 // settings-accessibility.css .sound-meter, .sound-track, and .info-grid.
 const METER_HEIGHT: i32 = 34;

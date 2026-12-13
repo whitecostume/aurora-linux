@@ -117,7 +117,7 @@ enum Control {
     ConfirmRemove,
     CancelRemove,
     Cancel(String),
-    Log,
+    Log(String),
     Open(store::InstalledApp),
     Update(Target),
     UpdateAll,
@@ -398,6 +398,7 @@ impl App {
                 .map(|job| &job.app)
                 .chain(self.queued.iter().map(|job| &job.app))
                 .find(|app| app.id == selection.id)
+                .or_else(|| self.failures.get(&selection.id).map(|failure| &failure.app))
         });
         if source.is_none() && installed.is_none() {
             return None;
@@ -1842,7 +1843,10 @@ impl App {
             .as_ref()
             .and_then(|target| self.library.failures.get(target))
             .cloned();
-        let install_failure = self.failures.get(&entry.app.id).cloned();
+        let install_failure = self
+            .failures
+            .get(&entry.app.id)
+            .map(|failure| failure.line.clone());
         let mut buttons = Vec::new();
         if active.is_some() || queued.is_some() {
             buttons.push((
@@ -1883,7 +1887,11 @@ impl App {
                 buttons.push((Key::Open, Some(Control::Open(installed.clone())), true));
             }
         } else if install_failure.is_some() {
-            buttons.push((Key::ViewLog, Some(Control::Log), false));
+            buttons.push((
+                Key::ViewLog,
+                Some(Control::Log(entry.app.id.clone())),
+                false,
+            ));
             buttons.push((
                 Key::Retry,
                 self.library
@@ -1977,6 +1985,9 @@ impl App {
             rect(body.x, y, body.width, 1.0),
             palette_line(self.theme, false),
         );
+        if install_failure.is_some() {
+            dump.push("install_failed=true".into());
+        }
         if let Some(error) = failure.or(install_failure) {
             y += 13.0;
             let label = if pending {
@@ -2519,7 +2530,7 @@ impl App {
                     self.enqueue(JobKind::Remove, entry.app, Some(target));
                 }
             }
-            Control::Log => self.open_log(),
+            Control::Log(id) => self.open_log(&id),
             Control::Cancel(id) => self.cancel_job(&id),
             Control::Open(installed) => self.open_installed(&installed),
             Control::Update(target) => self.library.update(vec![target]),

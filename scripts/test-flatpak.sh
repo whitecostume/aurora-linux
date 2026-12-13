@@ -76,6 +76,32 @@ if ! grep -qx -- "--share=network" "$FAKE_ARGS" \
     exit 1
 fi
 
+# The launcher and a D-Bus activated app may inherit different environments.
+# Both should see the user's XWayland display without granting new X11 access.
+(
+    unset DISPLAY AURORA_XWAYLAND_DISPLAY_FILE
+    export WAYLAND_DISPLAY=wayland-aurora-0 XDG_RUNTIME_DIR="$TMP/run"
+    export AURORA_RUNTIME_DIR="$TMP/legacy"
+    mkdir -m 700 "$XDG_RUNTIME_DIR" "$AURORA_RUNTIME_DIR"
+    music() {
+        "$CARGO_TARGET_DIR/debug/aurora-appd" flatpak --id com.qq.QQmusic
+        ! grep -Eq '^--(no)?socket=(fallback-)?x11$|^--ozone-platform=' "$FAKE_ARGS" || exit 1
+    }
+    printf ':17' >"$XDG_RUNTIME_DIR/xwayland-display"
+    printf ':35' >"$AURORA_RUNTIME_DIR/xwayland-display-$(id -u)"
+    music
+    grep -qx 'DISPLAY=:17' "$FAKE_ENV"
+    printf ':42' >"$TMP/explicit"
+    AURORA_XWAYLAND_DISPLAY_FILE="$TMP/explicit" music
+    grep -qx 'DISPLAY=:42' "$FAKE_ENV"
+    rm "$XDG_RUNTIME_DIR/xwayland-display"
+    music
+    grep -qx 'DISPLAY=:35' "$FAKE_ENV"
+    printf ':+3' >"$AURORA_RUNTIME_DIR/xwayland-display-$(id -u)"
+    music
+    if grep -q '^DISPLAY=' "$FAKE_ENV"; then exit 1; fi
+)
+
 WAYLAND_DISPLAY=wayland-test "$CARGO_TARGET_DIR/debug/aurora-appd" flatpak --id com.visualstudio.code
 if [[ "$(tail -3 "$FAKE_ARGS")" != $'com.visualstudio.code\n--wait\n--ozone-platform=wayland' ]]; then
     echo "Flatpak test failed: VS Code must wait for the Wayland window" >&2

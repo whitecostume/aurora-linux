@@ -1,4 +1,4 @@
-//! Partition plan and read-only startup recovery views.
+//! Partition planning and startup recovery views.
 
 use aurora_common::theme::{Theme, on_accent};
 use aurora_text::{
@@ -6,7 +6,7 @@ use aurora_text::{
 };
 use aurora_ui::Region;
 
-use super::{Action, App, Disk, Step, recovery};
+use super::{Action, App, Disk, Step, recovery, restore};
 
 pub const RESERVED_MINIMUM: u64 = 40 * 1024 * 1024 * 1024;
 
@@ -43,6 +43,9 @@ const DIAGNOSTIC_ROW_HEIGHT: i32 = 34;
 const LABEL_COLUMN: i32 = 180;
 const BUTTON_HEIGHT: i32 = 40;
 const FOOTER_MARGIN: i32 = 28;
+// installer-planning.css .recovery-result and .recovery-actions.
+const RECOVERY_PANEL_HEIGHT: i32 = 85;
+const RECOVERY_ACTION_PADDING: i32 = 16;
 
 const TITLE: TextStyle = TextStyle::new(25.0, 33.0, "Inter").weight(WEIGHT_TITLE);
 const HEADING: TextStyle = TextStyle::new(14.0, 19.0, "Inter").weight(WEIGHT_TITLE);
@@ -415,11 +418,196 @@ impl Paint<'_> {
                 color(self.theme.text_2),
             ) + 6;
         }
+        if restore::live_media() && display_disk.is_some() {
+            self.recovery_action(
+                "Recovery options",
+                self.x,
+                y + 51 + instructions_h + PANEL_GAP,
+                Some(Action::RecoveryOptions),
+                false,
+            );
+        }
         self.footer(
             height,
             "Scan again",
             (!matches!(scan, recovery::Scan::Reading(_))).then_some(Action::ScanRecovery),
         );
+    }
+
+    fn recovery_action(
+        &mut self,
+        label: &str,
+        x: i32,
+        y: i32,
+        action: Option<Action>,
+        primary: bool,
+    ) -> i32 {
+        let width =
+            self.text.measure_styled(label, BUTTON).ceil() as i32 + 2 * RECOVERY_ACTION_PADDING;
+        self.button(label, [x, y, width, BUTTON_HEIGHT], action, primary);
+        width
+    }
+
+    fn recovery_options(&mut self, page: &restore::Page, disk: &str, height: i32) {
+        use restore::Page::*;
+        let (title, subtitle, heading, details) = match page {
+            Scan => return,
+            Probing(_) => (
+                "Recovery options",
+                "Choose what to recover on the selected Aurora disk.",
+                "Checking the selected disk",
+                "Aurora is checking the installation and boot files.",
+            ),
+            Options(None) => (
+                "Recovery options",
+                "Choose what to recover on the selected Aurora disk.",
+                "Recovery unavailable",
+                "No supported Aurora installation was found on this disk.",
+            ),
+            Options(Some(_)) => (
+                "Recovery options",
+                "Choose what to recover on the selected Aurora disk.",
+                "Aurora installation found",
+                "Boot repair schedules one test boot. Factory reset reinstalls from this medium.",
+            ),
+            ConfirmRepair(_) => (
+                "Confirm boot repair",
+                "Use the existing Aurora loader for the next boot.",
+                "Test the existing Aurora loader",
+                "Aurora keeps the current boot order and existing firmware entries. Personal files remain on disk.",
+            ),
+            ConfirmReset(_) => (
+                "Confirm factory reset",
+                "Back up personal files and settings before erasing the disk.",
+                "Every partition on this disk will be erased",
+                "Accounts, files and settings on this disk will be lost. The next step sets up a new account and asks you to type the disk name.",
+            ),
+            Repairing(_) => (
+                "Repairing the boot entry",
+                "Keep the recovery medium connected.",
+                "Checking disk and firmware",
+                "Aurora is checking the loader and updating the firmware entry.",
+            ),
+            Repaired => (
+                "Boot repair scheduled",
+                "Remove the recovery medium and restart to test Aurora.",
+                "One-time boot is ready",
+                "The existing boot order remains in place.",
+            ),
+            RepairFailed => (
+                "Boot repair could not finish",
+                "Check the firmware or select the Aurora loader manually.",
+                "Repair was interrupted",
+                "Scan the disk again before retrying. An entry may have been created without scheduling a test boot.",
+            ),
+        };
+        let target = match page {
+            Options(target) => target.as_ref(),
+            ConfirmRepair(target) | ConfirmReset(target) => Some(target),
+            _ => None,
+        };
+        self.heading(title, subtitle);
+        self.panel(START_Y, TARGET_HEIGHT);
+        let x = self.x + PANEL_PADDING;
+        let width = self.w - 2 * PANEL_PADDING;
+        self.draw(disk, [x, START_Y + 16, width], HEADING, self.theme.text);
+        if let Some(target) = target {
+            self.draw(
+                &format!("{} · {}", target.disk.model, target.disk.display_size()),
+                [x, START_Y + 39, width],
+                LABEL,
+                self.theme.text_2,
+            );
+        }
+        let y = START_Y + TARGET_HEIGHT + PANEL_GAP;
+        let warning = matches!(page, ConfirmReset(_) | RepairFailed);
+        let panel_height = RECOVERY_PANEL_HEIGHT.max(
+            57 + self
+                .text
+                .measure_wrapped_styled(details, LABEL, width as f32),
+        );
+        if warning {
+            self.canvas.fill_rounded_rect(
+                self.x as f32,
+                y as f32,
+                self.w as f32,
+                panel_height as f32,
+                12.0,
+                mix(self.theme.ink, self.theme.danger, 10),
+            );
+        } else {
+            self.panel(y, panel_height);
+        }
+        self.draw(
+            heading,
+            [x, y + 16, width],
+            HEADING,
+            if warning {
+                self.theme.danger
+            } else {
+                self.theme.text
+            },
+        );
+        self.draw(details, [x, y + 41, width], LABEL, self.theme.text_2);
+        let action_y = y + panel_height + PANEL_GAP;
+        match page {
+            Options(target) => {
+                let repair = target
+                    .as_ref()
+                    .is_some_and(|target| target.loader_ready && restore::uefi());
+                let reset = target.as_ref().is_some_and(|target| target.reset_supported);
+                let width = self.recovery_action(
+                    "Repair boot entry",
+                    self.x,
+                    action_y,
+                    repair.then_some(Action::ConfirmRepair),
+                    false,
+                );
+                self.recovery_action(
+                    "Factory reset",
+                    self.x + width + 8,
+                    action_y,
+                    reset.then_some(Action::ConfirmReset),
+                    false,
+                );
+            }
+            ConfirmRepair(_) => {
+                self.recovery_action(
+                    "Schedule test boot",
+                    self.x,
+                    action_y,
+                    Some(Action::ApplyRepair),
+                    true,
+                );
+            }
+            ConfirmReset(_) => {
+                self.recovery_action(
+                    "Continue to account setup",
+                    self.x,
+                    action_y,
+                    Some(Action::PrepareReset),
+                    true,
+                );
+            }
+            _ => {}
+        }
+        if !matches!(page, Repairing(_)) {
+            let y = height - FOOTER_MARGIN - BUTTON_HEIGHT;
+            self.button(
+                "Back",
+                [self.x, y, 96, BUTTON_HEIGHT],
+                Some(Action::Back),
+                false,
+            );
+            if matches!(page, Repaired) {
+                self.button(
+                    "Restart",
+                    [self.x + self.w - 96, y, 96, BUTTON_HEIGHT],
+                    Some(Action::Reboot),
+                    true,
+                );
+            }
+        }
     }
 }
 
@@ -476,7 +664,17 @@ pub fn draw(
     };
     match app.step {
         Step::Partition => paint.partition(disk, app.layout, height),
-        Step::Recovery => paint.recovery(&app.recovery, app.recovery_disk, height),
+        Step::Recovery if matches!(app.recovery_page, restore::Page::Scan) => {
+            paint.recovery(&app.recovery, app.recovery_disk, height)
+        }
+        Step::Recovery => {
+            let path = match &app.recovery {
+                recovery::Scan::Ready(report) => report.disks.get(app.recovery_disk),
+                _ => None,
+            }
+            .map_or("", |disk| disk.path.as_str());
+            paint.recovery_options(&app.recovery_page, path, height);
+        }
         _ => {}
     }
 }

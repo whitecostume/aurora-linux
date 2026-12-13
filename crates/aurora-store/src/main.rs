@@ -22,12 +22,12 @@ use std::{
     io::{BufRead, BufReader, Write},
     os::unix::{
         fs::{OpenOptionsExt, PermissionsExt},
-        process::CommandExt,
+        process::{CommandExt, ExitStatusExt},
     },
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, MutexGuard,
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, TryRecvError},
     },
@@ -391,8 +391,13 @@ enum JobOutcome {
         line: String,
     },
     Cancelled(String),
-    FlatpakFailed(String),
     FinishedWithoutMessage(JobKind),
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct InstallFailure {
+    app: StoreApp,
+    line: String,
 }
 
 impl Job {
@@ -432,7 +437,6 @@ impl From<JobOutcome> for Status {
             JobOutcome::InstallFailed { id, name, line } => Self::InstallFailed { id, name, line },
             JobOutcome::RemoveFailed { name, line } => Self::RemoveFailed { name, line },
             JobOutcome::Cancelled(name) => Self::InstallCancelled(name),
-            JobOutcome::FlatpakFailed(error) => Self::FlatpakFailed(error),
             JobOutcome::FinishedWithoutMessage(kind) => Self::FinishedWithoutMessage(kind),
         }
     }
@@ -610,7 +614,7 @@ struct App {
     text_size: TextSize,
     jobs: Vec<Job>,
     queued: Vec<QueuedJob>,
-    failures: HashMap<String, String>,
+    failures: HashMap<String, InstallFailure>,
     status: Option<Status>,
     /// The chip or row under the pointer, and the one holding keyboard focus.
     hover: Option<Focus>,
@@ -876,15 +880,17 @@ impl App {
         {
             return;
         }
-        if self.catalog().is_none() && self.flathub_search.results.is_empty() {
+        let failed_install = (kind == JobKind::Install)
+            .then(|| self.failures.get(id))
+            .flatten()
+            .map(|failure| &failure.app);
+        if let Some(app) = failed_install.or_else(|| self.catalogue_app(id)).cloned() {
+            self.enqueue(kind, app, None);
+        } else if self.catalog().is_none() && self.flathub_search.results.is_empty() {
             self.status = Some(Status::CatalogueNotLoaded);
-            return;
-        }
-        let Some(app) = self.catalogue_app(id).cloned() else {
+        } else {
             self.status = Some(Status::NotInCatalogue(id.to_string()));
-            return;
-        };
-        self.enqueue(kind, app, None);
+        }
     }
 
     fn enqueue(&mut self, kind: JobKind, app: StoreApp, target: Option<library::Target>) {
@@ -930,7 +936,7 @@ impl App {
             if let JobOutcome::InstallFailed { id, .. } = &outcome {
                 if env::var_os("AURORA_STORE_OPEN_LOG_ON_FAILURE").is_some() && !self.opened_log {
                     self.opened_log = true;
-                    self.open_log();
+                    self.open_log(id);
                 }
                 if env::var_os("AURORA_STORE_RETRY_ON_FAILURE").is_some() && !self.retried_failure {
                     self.retried_failure = true;
@@ -980,8 +986,8 @@ impl App {
         }
     }
 
-    fn open_log(&mut self) {
-        let path = store_log_path();
+    fn open_log(&mut self, id: &str) {
+        let path = store_log_path(Some(id));
         // `AURORA_STORE_EDITOR` lets the integration test use a recorder
         // instead of launching the real editor; a packaged store resolves the
         // sibling binary, then PATH.
@@ -1277,15 +1283,17 @@ fn skeleton_tint(hairline: [u8; 4], x: f32, width: f32, sample_x: f32) -> TextCo
 /// worker that is also polling `try_wait` for cancellation.
 struct OutputLine {
     text: String,
+    stdout: bool,
 }
 
 fn spawn_reader(
     reader: impl std::io::Read + Send + 'static,
     sender: mpsc::Sender<OutputLine>,
+    stdout: bool,
 ) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         for line in BufReader::new(reader).lines().map_while(|line| line.ok()) {
-            if sender.send(OutputLine { text: line }).is_err() {
+            if sender.send(OutputLine { text: line, stdout }).is_err() {
                 break;
             }
         }
@@ -1303,12 +1311,42 @@ unsafe extern "C" {
 
 const SIGKILL: i32 = 9;
 
-/// Run one Flatpak command, stream its output and log the full transcript.
-///
-/// The child is owned here, so cancellation is a kill from this thread and
-/// `try_wait` reaps it — the UI never sees a zombie and never waits on a
-/// download. Any percentage that appears in the output is forwarded; nothing
-/// is invented when Flatpak does not print one.
+enum CommandError {
+    Cancelled,
+    Failed(String),
+}
+
+fn lock_flathub_setup(cancel: &AtomicBool) -> Result<MutexGuard<'static, ()>, CommandError> {
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(CommandError::Cancelled);
+        }
+        match FLATHUB_SETUP.try_lock() {
+            Ok(guard) => return Ok(guard),
+            Err(std::sync::TryLockError::Poisoned(error)) => return Ok(error.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
+    }
+}
+
+fn prepare_flathub(cancel: &AtomicBool, log: &mut JobLog) -> Result<(), CommandError> {
+    // Another worker could already be registering the remote. Check again
+    // under the lock to preserve an existing remote and its filters.
+    let _guard = lock_flathub_setup(cancel)?;
+    let list = [Scope::User.flag(), "remote-list", "--columns=name"].map(String::from);
+    let remotes = run_transaction_command("flatpak", &list, cancel, log, None)?;
+    if !store::parse_remotes(&remotes)
+        .iter()
+        .any(|remote| remote == "flathub")
+    {
+        let (program, arguments) = store::remote_add_command("flathub");
+        run_transaction_command(&program, &arguments, cancel, log, None)?;
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_flatpak_worker(
     program: String,
@@ -1320,183 +1358,192 @@ fn run_flatpak_worker(
     cancel: Arc<AtomicBool>,
     log_path: PathBuf,
     scope: Scope,
-    prepare_flathub: bool,
+    needs_flathub: bool,
 ) {
-    let mut log = JobLog::start(&log_path, &format!("{program} {}", arguments.join(" ")));
-    if prepare_flathub
-        && let Err(error) = {
-            let _guard = FLATHUB_SETUP.lock().unwrap();
-            store::ensure_flathub()
+    let mut log = JobLog::start(&log_path);
+    let result = (|| {
+        if needs_flathub {
+            prepare_flathub(&cancel, &mut log)?;
         }
-    {
-        log.line(&error);
-        let _ = sender.send(JobEvent::Finished(JobOutcome::FlatpakFailed(error)));
-        return;
-    }
+        run_transaction_command(&program, &arguments, &cancel, &mut log, Some(&sender))?;
+        Ok(())
+    })();
+    let outcome = match result {
+        Ok(()) if kind == JobKind::Install => JobOutcome::Installed(name),
+        Ok(()) => {
+            if program == "flatpak" {
+                // The selected app is gone. Pruning its unused dependencies
+                // is best effort and can still be stopped.
+                let (program, arguments) = store::unused_command(scope);
+                let _ = run_transaction_command(&program, &arguments, &cancel, &mut log, None);
+            }
+            JobOutcome::Removed(name)
+        }
+        Err(CommandError::Cancelled) => JobOutcome::Cancelled(name),
+        Err(CommandError::Failed(line)) => match kind {
+            JobKind::Install => JobOutcome::InstallFailed { id, name, line },
+            JobKind::Remove => JobOutcome::RemoveFailed { name, line },
+        },
+    };
+    let _ = sender.send(JobEvent::Finished(outcome));
+}
+
+/// The worker owns every subprocess, including remote setup and cleanup.
+/// A cancel request stops the active process group. The queue only advances
+/// after the worker has reaped the child and drained the last output.
+fn run_transaction_command(
+    program: &str,
+    arguments: &[String],
+    cancel: &AtomicBool,
+    log: &mut JobLog,
+    progress: Option<&mpsc::Sender<JobEvent>>,
+) -> Result<String, CommandError> {
     if cancel.load(Ordering::Relaxed) {
-        let _ = sender.send(JobEvent::Finished(JobOutcome::Cancelled(name)));
-        return;
+        log.line("[cancelled]");
+        return Err(CommandError::Cancelled);
     }
-    let mut command = Command::new(&program);
-    command
-        .args(&arguments)
+
+    log.line(&format!("$ {program} {}", arguments.join(" ")));
+    let mut child = Command::new(program)
+        .args(arguments)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .process_group(0);
-    let mut child = match command.spawn() {
-        Ok(child) => child,
-        Err(error) => {
-            log.line(&format!("error: could not run {program}: {error}"));
-            let _ = sender.send(JobEvent::Finished(JobOutcome::FlatpakFailed(
-                error.to_string(),
-            )));
-            return;
+        .process_group(0)
+        .spawn()
+        .map_err(|error| {
+            let line = format!("could not run {program}: {error}");
+            log.line(&format!("[error] {line}"));
+            CommandError::Failed(line)
+        })?;
+    let group = -(child.id() as i32);
+    let (line_sender, line_receiver) = mpsc::channel();
+    let readers = [
+        child
+            .stdout
+            .take()
+            .map(|pipe| spawn_reader(pipe, line_sender.clone(), true)),
+        child
+            .stderr
+            .take()
+            .map(|pipe| spawn_reader(pipe, line_sender, false)),
+    ];
+
+    let mut stdout = String::new();
+    let mut transcript = String::new();
+    let mut percent = None;
+    let mut record = |line: OutputLine, log: &mut JobLog| {
+        transcript.push_str(&line.text);
+        transcript.push('\n');
+        if line.stdout && progress.is_none() {
+            stdout.push_str(&line.text);
+            stdout.push('\n');
         }
+        log.line(&line.text);
+        if let Some(found) = percent_in_line(&line.text) {
+            percent = Some(found);
+        }
+        percent
     };
 
-    let (line_sender, line_receiver) = mpsc::channel();
-    let mut readers = Vec::new();
-    if let Some(stdout) = child.stdout.take() {
-        readers.push(spawn_reader(stdout, line_sender.clone()));
-    }
-    if let Some(stderr) = child.stderr.take() {
-        readers.push(spawn_reader(stderr, line_sender.clone()));
-    }
-    drop(line_sender);
-
-    let mut percent = None;
-    let mut transcript = String::new();
+    let mut current = None;
+    let mut last_sent = None;
     let mut last_progress = Instant::now() - Duration::from_secs(1);
     let mut kill_sent = false;
-    let mut killed = false;
-    let exit_status = loop {
-        let mut received = false;
-        while let Ok(line) = line_receiver.try_recv() {
-            received = true;
-            transcript.push_str(&line.text);
-            transcript.push('\n');
-            log.line(&line.text);
-            if let Some(found) = percent_in_line(&line.text) {
-                percent = Some(found);
+    let status = loop {
+        let mut pipes_closed = false;
+        // Bound each batch so output cannot starve cancellation. Wait to reap
+        // the child until the readers are done. An inherited pipe can outlive
+        // the group leader, and its PID must still name our process group.
+        for _ in 0..128 {
+            match line_receiver.try_recv() {
+                Ok(line) => current = record(line, log),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    pipes_closed = true;
+                    break;
+                }
             }
         }
-        // Throttle progress frames: a fast fake (or a real resume) can print
-        // hundreds of lines a second, and the bar only needs 30 fps.
-        if received && last_progress.elapsed() >= Duration::from_millis(60) {
+        if let Some(progress) = progress
+            && current != last_sent
+            && last_progress.elapsed() >= Duration::from_millis(60)
+        {
             last_progress = Instant::now();
-            let _ = sender.send(JobEvent::Progress { percent });
+            last_sent = current;
+            let _ = progress.send(JobEvent::Progress { percent: current });
         }
         if !kill_sent && cancel.load(Ordering::Relaxed) {
-            kill_sent = true;
-            // The negative pid is the process group `process_group(0)`
-            // created, so helper processes die with Flatpak. A failed signal
-            // means the child already exited; `try_wait` then reports its
-            // real outcome instead of a cancellation we did not cause.
-            // SAFETY: `child.id()` is a live pid we spawned; `kill` only
-            // delivers a signal and never dereferences memory.
-            killed = unsafe { signal_pid(-(child.id() as i32), SIGKILL) } == 0;
+            // SAFETY: the negative pid identifies this child's process group.
+            kill_sent = unsafe { signal_pid(group, SIGKILL) } == 0;
         }
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) => {}
-            Err(error) => {
-                log.line(&format!("error: waiting for flatpak: {error}"));
-                let _ = sender.send(JobEvent::Finished(JobOutcome::FlatpakFailed(
-                    error.to_string(),
-                )));
-                return;
+        if pipes_closed {
+            match child.try_wait() {
+                Ok(Some(status)) => break Ok(status),
+                Ok(None) => {}
+                Err(error) => {
+                    // SAFETY: send a signal to the spawned child's process group.
+                    unsafe { signal_pid(group, SIGKILL) };
+                    let _ = child.wait();
+                    break Err(error);
+                }
             }
         }
         std::thread::sleep(Duration::from_millis(20));
     };
 
-    // The pipes close when the child exits, so the readers finish and every
-    // last line reaches the transcript and the log before the outcome does.
-    for reader in readers {
+    for reader in readers.into_iter().flatten() {
         let _ = reader.join();
     }
-    while let Ok(line) = line_receiver.try_recv() {
-        transcript.push_str(&line.text);
-        transcript.push('\n');
-        log.line(&line.text);
-        if let Some(found) = percent_in_line(&line.text) {
-            percent = Some(found);
-        }
+    if let Some(progress) = progress
+        && current != last_sent
+    {
+        let _ = progress.send(JobEvent::Progress { percent: current });
     }
-    let _ = sender.send(JobEvent::Progress { percent });
 
-    if killed {
+    let status = status.map_err(|error| {
+        let line = format!("waiting for {program}: {error}");
+        log.line(&format!("[error] {line}"));
+        CommandError::Failed(line)
+    })?;
+    if kill_sent && status.signal() == Some(SIGKILL) {
         log.line("[cancelled]");
-        let _ = sender.send(JobEvent::Finished(JobOutcome::Cancelled(name)));
-        return;
+        return Err(CommandError::Cancelled);
     }
-
-    let status = exit_status;
-    if status.success() {
-        log.line(&format!("[exit {status}]"));
-        match kind {
-            JobKind::Install => {
-                let _ = sender.send(JobEvent::Finished(JobOutcome::Installed(name)));
-            }
-            JobKind::Remove if program != "flatpak" => {
-                let _ = sender.send(JobEvent::Finished(JobOutcome::Removed(name)));
-            }
-            JobKind::Remove => {
-                // Flatpak rejects `--unused` together with a ref; drop the
-                // runtimes the removal left behind in a second transaction.
-                // Best effort: the app is gone either way.
-                let (program, unused) = store::unused_command(scope);
-                log.line(&format!("{program} {}", unused.join(" ")));
-                let output = Command::new(&program)
-                    .args(&unused)
-                    .stdin(Stdio::null())
-                    .stderr(Stdio::piped())
-                    .output();
-                if let Ok(output) = output {
-                    for line in String::from_utf8_lossy(&output.stdout).lines() {
-                        log.line(line);
-                    }
-                    for line in String::from_utf8_lossy(&output.stderr).lines() {
-                        log.line(line);
-                    }
-                }
-                let _ = sender.send(JobEvent::Finished(JobOutcome::Removed(name)));
-            }
-        }
-        return;
-    }
-
-    let line = summarize_error(&transcript);
     log.line(&format!("[exit {status}]"));
-    log.line(&format!("[error] {line}"));
-    let outcome = match kind {
-        JobKind::Install => JobOutcome::InstallFailed { id, name, line },
-        JobKind::Remove => JobOutcome::RemoveFailed { name, line },
-    };
-    let _ = sender.send(JobEvent::Finished(outcome));
+    if status.success() {
+        Ok(stdout)
+    } else {
+        let line = summarize_error(&transcript);
+        log.line(&format!("[error] {line}"));
+        Err(CommandError::Failed(line))
+    }
 }
 
-/// The install log's path: `$XDG_STATE_HOME/aurora/store.log`, with the XDG
-/// default when the variable is unset.
-fn store_log_path() -> PathBuf {
+/// Keep an install's log with its application ID. Using the ID as the whole
+/// file name also accommodates Flatpak IDs that already reach NAME_MAX.
+fn store_log_path(id: Option<&str>) -> PathBuf {
     let base = env::var_os("XDG_STATE_HOME")
         .map(PathBuf::from)
         .or_else(|| {
             env::var_os("HOME").map(|home| PathBuf::from(home).join(".local").join("state"))
         })
-        .unwrap_or_else(env::temp_dir);
-    base.join("aurora").join("store.log")
+        .unwrap_or_else(env::temp_dir)
+        .join("aurora");
+    match id {
+        Some(id) => base.join("store-logs").join(id),
+        None => base.join("store.log"),
+    }
 }
 
-/// A log file created 0600 and overwritten per job, so it holds exactly the
-/// last transaction's output. Writing a line never fails the install.
+/// A log file created 0600 and overwritten by the next attempt for this app.
+/// Writing a line never fails the transaction.
 struct JobLog {
     file: Option<File>,
 }
 
 impl JobLog {
-    fn start(path: &Path, command_line: &str) -> Self {
+    fn start(path: &Path) -> Self {
         if let Some(parent) = path.parent() {
             let _ = fs::create_dir_all(parent);
         }
@@ -1512,9 +1559,7 @@ impl JobLog {
             // permissions unless they are set again.
             let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
         }
-        let mut log = Self { file };
-        log.line(&format!("$ {command_line}"));
-        log
+        Self { file }
     }
 
     fn line(&mut self, line: &str) {
@@ -1644,8 +1689,7 @@ fn truncate_chars(text: &str, limit: usize) -> String {
 
 impl WindowHandler for App {
     fn request_close(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &Window) {
-        // Never leave Flatpak running because the window disappeared: cancel
-        // it, wait for the worker to reap it, then exit.
+        // The user service owns the queue. Closing this window leaves it running.
         self.request_exit();
     }
 
@@ -2202,15 +2246,15 @@ mod tests {
             std::env::set_var("XDG_STATE_HOME", "/tmp/aurora-state-test");
         }
         assert_eq!(
-            store_log_path(),
-            PathBuf::from("/tmp/aurora-state-test/aurora/store.log")
+            store_log_path(Some("org.gnome.Loupe")),
+            PathBuf::from("/tmp/aurora-state-test/aurora/store-logs/org.gnome.Loupe")
         );
         unsafe {
             std::env::remove_var("XDG_STATE_HOME");
             std::env::set_var("HOME", "/tmp/aurora-home-test");
         }
         assert_eq!(
-            store_log_path(),
+            store_log_path(None),
             PathBuf::from("/tmp/aurora-home-test/.local/state/aurora/store.log")
         );
         match previous {

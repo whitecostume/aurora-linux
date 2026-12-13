@@ -80,23 +80,43 @@ case "$1" in
             *) printf 'error: Unable to load summary from remote fedora\n' >&2; exit 1 ;;
         esac
         ;;
-    remote-list) printf 'flathub\nfedora\n' ;;
-    remote-add) ;;
+    remote-list)
+        if [[ ! -e "$base/no-flathub" ]]; then printf 'flathub\n'; fi
+        printf 'fedora\n'
+        ;;
+    remote-add)
+        if [[ -e "$base/hold-remote-add" ]]; then
+            sleep 120 &
+            helper=$!
+            printf '%s\n' "$$ $helper" > "$base/remote-add-pids"
+            wait "$helper"
+        fi
+        if [[ -e "$base/no-flathub" ]]; then
+            printf 'error: Flathub registration offline\n' >&2
+            exit 1
+        fi
+        ;;
     install)
         ref="${!#}"
-        if [[ -e "$base/install-slow" || -e "$base/hold-install" ]]; then
+        if [[ -e "$base/hold-install" ]]; then
             printf '[####] 46%%\n'
             while [[ -e "$base/hold-install" ]]; do sleep .05; done
-            sleep 2
         fi
         if [[ -e "$base/install-fail" ]]; then printf 'error: Network unavailable\n' >&2; exit 1; fi
         printf '%s\tLoupe\t49.1\tflathub\n' "$ref" >> "$base/inventory/$scope"
         ;;
     uninstall)
         ref="${!#}"
-        if [[ "$ref" == --unused ]]; then exit 0; fi
+        if [[ "$ref" == --unused ]]; then
+            if [[ -e "$base/hold-unused" ]]; then
+                printf '%s\n' "$$" > "$base/unused-pid"
+                sleep 120
+            fi
+            exit 0
+        fi
         while [[ -e "$base/hold-remove" ]]; do sleep .05; done
-        awk -F '\t' -v ref="$ref" '$1 != ref' "$base/inventory/$scope" > "$base/inventory/remove.tmp"
+        awk -F '\t' -v ref="$ref" '$1 != ref && index($1, "app/" ref "/") != 1' \
+            "$base/inventory/$scope" > "$base/inventory/remove.tmp"
         mv "$base/inventory/remove.tmp" "$base/inventory/$scope"
         ;;
     update)
@@ -155,7 +175,7 @@ wait_for_queue() {
 
 expect() { grep -Eq -- "$1" "$TMP/app.log" || fail "missing state: $1"; }
 appearance() {
-    python3 -c 'import json,sys; print(json.dumps(dict(json.loads(sys.argv[1]), hide_dock_on_maximize=False)))' "$1" \
+    python3 -c 'import json,sys; print(json.dumps({"text_size": 100, "hide_dock_on_maximize": False} | json.loads(sys.argv[1])))' "$1" \
         > "$XDG_CONFIG_HOME/aurora/settings.json"
 }
 
@@ -298,7 +318,9 @@ grep -Fxq -- '--user uninstall -y --noninteractive --unused' "$TMP/flatpak.log" 
 touch "$TMP/install-fail"
 render install-failure-dark '' reference AURORA_STORE_SELECT=org.gnome.Loupe AURORA_STORE_INSTALL=org.gnome.Loupe \
     AURORA_STORE_RETRY_ON_FAILURE=1
-grep -q 'Network unavailable' "$XDG_STATE_HOME/aurora/store.log" || fail 'install failure is missing from the log'
+loupe_log="$XDG_STATE_HOME/aurora/store-logs/org.gnome.Loupe"
+papers_log="$XDG_STATE_HOME/aurora/store-logs/org.gnome.Papers"
+grep -q 'Network unavailable' "$loupe_log" || fail 'install failure is missing from the log'
 grep -F -c -- "--user install -y --noninteractive --or-update flathub app/org.gnome.Loupe/$arch/stable" "$TMP/flatpak.log" | grep -qx 3 || fail 'install retry did not run exactly once'
 rm "$TMP/install-fail"
 touch "$TMP/hold-install"
@@ -314,6 +336,73 @@ grep -Fq "app/org.gnome.Loupe/$arch/stable" "$TMP/inventory/user" || fail 'backg
 grep -F -c -- "--user install -y --noninteractive --or-update flathub app/org.gnome.Loupe/$arch/stable" "$TMP/flatpak.log" | grep -qx 4 || fail 'reopening restarted the install'
 reset_inventory
 
+# A first-run registration failure must reach the same detail error and retry
+# action as a download failure. Simulate coming back online before the click.
+touch "$TMP/no-flathub"
+render install-registration-failure-dark '' reference AURORA_STORE_SELECT=org.gnome.Loupe \
+    AURORA_STORE_INSTALL=org.gnome.Loupe
+expect 'install_failed=true .*state=detail id=org.gnome.Loupe'
+wait_for_queue '"failures":\{.*"org.gnome.Loupe":\{.*"line":"error: Flathub registration offline"'
+grep -Fq 'Flathub registration offline' "$loupe_log" || fail 'registration failure is missing from the log'
+rm "$TMP/no-flathub"
+render install-registration-retry-dark '1154,185' reference AURORA_STORE_SELECT=org.gnome.Loupe
+expect 'state=detail id=org.gnome.Loupe .*installed=true'
+reset_inventory
+
+touch "$TMP/install-fail"
+render install-parallel-failure-dark '' reference AURORA_STORE_VIEW=queue \
+    AURORA_STORE_INSTALL=org.gnome.Loupe,org.gnome.Papers
+wait_for_queue '"jobs":\[\],"queued":\[\]'
+for log in "$loupe_log" "$papers_log"; do
+    [[ "$(stat -c %a "$log")" == 600 ]] || fail 'install log is not private'
+    grep -Fq "app/${log##*/}/$arch/stable" "$log" || fail 'the log did not capture its app'
+    grep -Fq 'Network unavailable' "$log" || fail 'parallel install error is missing'
+done
+rm "$TMP/install-fail"
+cat > "$TMP/bin/log-recorder" <<'RECORDER'
+#!/bin/bash
+printf '%s\n' "$1" > "$AURORA_STORE_FIXTURE/opened-log"
+RECORDER
+chmod +x "$TMP/bin/log-recorder"
+render install-parallel-log-dark '1058,185' reference AURORA_STORE_SELECT=org.gnome.Papers \
+    AURORA_STORE_EDITOR="$TMP/bin/log-recorder"
+[[ "$(cat "$TMP/opened-log")" == "$papers_log" ]] || fail 'the detail opened another app’s log'
+
+cancel_transaction() {
+    gdbus call --session --dest org.aurora.Store1 --object-path /org/aurora/Store1 \
+        --method org.aurora.Store1.Cancel "$1" >/dev/null
+}
+
+touch "$TMP/no-flathub" "$TMP/hold-remote-add"
+render queue-registration-active-dark '' reference AURORA_STORE_VIEW=queue \
+    AURORA_STORE_INSTALL=org.gnome.Loupe
+[[ -s "$TMP/remote-add-pids" ]] || fail 'remote registration did not start'
+read -r remote_add helper < "$TMP/remote-add-pids"
+render queue-registration-waiting-dark '' reference AURORA_STORE_VIEW=queue \
+    AURORA_STORE_INSTALL=org.gnome.Papers
+wait_for_queue '"jobs":\[\{"kind":"Install","id":"org.gnome.Loupe".*"id":"org.gnome.Papers"'
+cancel_transaction org.gnome.Papers
+wait_for_queue '"jobs":\[\{"kind":"Install","id":"org.gnome.Loupe".*"queued":\[\].*"Cancelled":"Papers"'
+cancel_transaction org.gnome.Loupe
+wait_for_queue '"jobs":\[\],"queued":\[\].*"Cancelled":"Loupe"'
+[[ ! -e "/proc/$remote_add" ]] || fail 'the cancelled remote registration was not reaped'
+if [[ -r "/proc/$helper/status" ]]; then
+    grep -Eq '^State:\s+Z' "/proc/$helper/status" || fail 'remote registration helper still running'
+fi
+rm "$TMP/no-flathub" "$TMP/hold-remote-add"
+
+touch "$TMP/hold-unused"
+render queue-unused-active-dark '' reference AURORA_STORE_VIEW=queue \
+    AURORA_STORE_REMOVE=org.mozilla.firefox
+[[ -s "$TMP/unused-pid" ]] || fail 'unused runtime cleanup did not start'
+unused_pid="$(cat "$TMP/unused-pid")"
+cancel_transaction org.mozilla.firefox
+wait_for_queue '"jobs":\[\],"queued":\[\].*"Removed":"Firefox"'
+[[ ! -e "/proc/$unused_pid" ]] || fail 'the cancelled cleanup was not reaped'
+! grep -Fq "$firefox" "$TMP/inventory/user" || fail 'app removal was reported before it completed'
+rm "$TMP/hold-unused"
+reset_inventory
+
 touch "$TMP/hold-install" "$TMP/hold-remove"
 render queue-remove-waiting-dark '' reference AURORA_STORE_VIEW=queue \
     AURORA_STORE_INSTALL=org.gnome.Loupe AURORA_STORE_REMOVE=org.mozilla.firefox
@@ -327,12 +416,12 @@ rm "$TMP/hold-remove"
 wait_for_queue '"jobs":\[\],"queued":\[\]'
 reset_inventory
 
-touch "$TMP/install-slow"
+touch "$TMP/hold-install"
 render queue-dark '140,250 1143,350' reference \
     AURORA_STORE_INSTALL=org.gnome.Loupe,org.gnome.Papers,org.gnome.Showtime
 expect 'page=Queue sidebar=192 toolbar=80 state=queue active=2 waiting=1 rows=3 list_y=104 row_h=66'
 expect 'page=Queue sidebar=192 toolbar=80 state=queue active=2 waiting=0 rows=2'
-rm "$TMP/install-slow"
+rm "$TMP/hold-install"
 wait_for_queue '"jobs":\[\],"queued":\[\]'
 reset_inventory
 
@@ -348,19 +437,19 @@ for accent in 0 1 2 3; do
     appearance "{\"accent\":$accent,\"reduce_motion\":true,\"reduce_transparency\":true,\"language\":\"zh-CN\"}"
     render "updates-accent-$accent" '' reference AURORA_STORE_VIEW=updates
     expect 'page=Updates .*rows=2 pending=2 active=0 failed=0'
-    touch "$TMP/install-slow"
+    touch "$TMP/hold-install"
     render "queue-accent-$accent" '140,250' reference AURORA_STORE_INSTALL=org.gnome.Loupe,org.gnome.Papers,org.gnome.Showtime
     expect 'page=Queue sidebar=192 toolbar=80 state=queue active=2 waiting=1 rows=3 list_y=104 row_h=66'
-    rm "$TMP/install-slow"
+    rm "$TMP/hold-install"
     wait_for_queue '"jobs":\[\],"queued":\[\]'
     reset_inventory
 done
 appearance '{"dark":false,"language":"zh-CN"}'
 render updates-light '' reference AURORA_STORE_VIEW=updates
 expect 'state=updates .*rows=2 pending=2 active=0 failed=0'
-touch "$TMP/install-slow"
+touch "$TMP/hold-install"
 render queue-light '140,250' reference AURORA_STORE_INSTALL=org.gnome.Loupe,org.gnome.Papers,org.gnome.Showtime
 expect 'page=Queue sidebar=192 toolbar=80 state=queue active=2 waiting=1 rows=3 list_y=104 row_h=66'
-rm "$TMP/install-slow"
+rm "$TMP/hold-install"
 wait_for_queue '"jobs":\[\],"queued":\[\]'
 echo "Store scenes passed ($OUT)"

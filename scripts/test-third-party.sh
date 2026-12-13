@@ -11,6 +11,7 @@
 # AURORA_THIRD_PARTY_DOCUMENT=1 opens a test HTML file in Chromium via aurora-open.
 # It requires an empty /run/user/UID in a caller-provided private mount namespace.
 # AURORA_THIRD_PARTY_X11=1 starts XWayland for Flatpaks with X11 permissions.
+# AURORA_QQMUSIC_ONLINE=1 opts a disposable QQ Music profile into network access.
 # AURORA_THIRD_PARTY_LAUNCH_TITLE checks a first-run window without dismissing it.
 # AppImage scenes use the pinned upstream x86-64 releases below.
 set -euo pipefail
@@ -120,6 +121,15 @@ case "$kind" in
         flatpak_bin=${AURORA_FLATPAK:-flatpak}
         "$flatpak_bin" info --user "$id" >"$out/package.txt"
         [[ $("$flatpak_bin" info --user --show-origin "$id") == flathub ]]
+        if [[ "$id" == com.qq.QQmusic ]]; then
+            [[ ${AURORA_THIRD_PARTY_X11:-0} == 1 ]]
+            "$flatpak_bin" info --user --show-permissions "$id" >"$out/permissions.txt"
+            grep -Eq '^sockets=([^;]+;)*x11(;|$)' "$out/permissions.txt"
+            if [[ ${AURORA_QQMUSIC_ONLINE:-0} == 1 ]]; then
+                mkdir -p "$XDG_CONFIG_HOME/aurora/policies"
+                printf '{"network":true}\n' >"$XDG_CONFIG_HOME/aurora/policies/$id.json"
+            fi
+        fi
         ;;
     appimage | appimage-x11)
         if [[ "$kind" == appimage-x11 ]]; then
@@ -303,6 +313,21 @@ wait_for_content() {
 }
 if [[ "$id" == com.visualstudio.code ]]; then
     wait_for_content editor
+elif [[ "$id" == com.qq.QQmusic ]]; then
+    grep -i 'X11 window mapped.*app_id=qqmusic' "$tmp/comp.log" >"$out/x11.log"
+    # The page can still be loading when Electron maps the main window.
+    # Sample the app's logo, not the compositor decorations or wallpaper.
+    for _ in {1..40}; do
+        capture music
+        colors=$(convert "$out/music.png" -crop 132x50+242+90 +repage -format '%k' info:)
+        if ((colors > 60)); then break; fi
+        sleep .25
+    done
+    ((colors > 60))
+    if [[ ${AURORA_QQMUSIC_ONLINE:-0} == 1 ]]; then
+        sleep 12
+        capture online
+    fi
 elif [[ "$kind" == appimage ]]; then
     wait_for_content localsend
 fi
@@ -368,6 +393,8 @@ import sys
 with open(sys.argv[1]) as audit:
     launches = [event for row in audit if (event := json.loads(row))["event"] == "launch"]
 assert len(launches) == 1, launches
-assert launches[0]["id"] == sys.argv[2] and not launches[0]["policy"]["network"], launches
+import os
+network = sys.argv[2] == "com.qq.QQmusic" and os.environ.get("AURORA_QQMUSIC_ONLINE") == "1"
+assert launches[0]["id"] == sys.argv[2] and launches[0]["policy"]["network"] == network, launches
 PY
 echo "$kind $id passed: one appd launch, Dock reuse, workspace restore and close"
