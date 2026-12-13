@@ -11,7 +11,7 @@
 //!
 //! - **Never show the disk the live system booted from.** Wiping it would
 //!   remove the medium the user is installing from. The system disk is
-//!   resolved from `/` in `/proc/mounts` and omitted from the list.
+//!   excluded with any other mounted, read-only or busy device.
 //! - **Never wipe without an explicit confirmation.** The final step requires
 //!   typing the device's base name (`nvme0n1`, `sda`, ...), which no stray
 //!   click can produce.
@@ -22,7 +22,7 @@
 //! Non-GUI modes exist so the same logic is testable on a machine with no
 //! disks: `--list-disks` prints what would be offered and `--dry-run <device>`
 //! prints the command that would run. `AURORA_SYSFS_ROOT` and
-//! `AURORA_PROC_MOUNTS` point the enumeration at a fixture tree.
+//! `AURORA_PROC_MOUNTS` and `AURORA_PROC_SWAPS` point the enumeration at fixtures.
 //!
 //! The window is a kiosk: it asks for fullscreen, requests no decorations, and
 //! ignores close requests. There is nothing behind it on the live medium, so a
@@ -73,19 +73,9 @@ use smithay_client_toolkit::{
     shm::{Shm, ShmHandler, slot::SlotPool},
 };
 
-/// One whole-disk candidate. Partitions, loop devices, optical drives and the
-/// live system's own disk never appear here.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Disk {
-    /// Kernel name, e.g. `nvme0n1`.
-    pub name: String,
-    /// Device node, e.g. `/dev/nvme0n1`.
-    pub path: String,
-    /// Capacity in bytes.
-    pub size: u64,
-    pub model: String,
-    pub removable: bool,
-}
+mod disks;
+
+use disks::{Disk, check_target, system_disks};
 
 impl Disk {
     fn display_size(&self) -> String {
@@ -111,130 +101,16 @@ fn human_size(bytes: u64) -> String {
     }
 }
 
-fn sysfs_root() -> PathBuf {
-    env::var_os("AURORA_SYSFS_ROOT")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/sys"))
-}
-
-fn mounts_path() -> PathBuf {
-    env::var_os("AURORA_PROC_MOUNTS")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/proc/mounts"))
-}
-
-/// Kernel names that are never install targets. `sr` is an optical drive,
-/// `loop`/`ram`/`zram` are virtual, `dm-` is a mapper device (its backing disk
-/// is the real target) and `md` is a RAID array whose members are the disks.
-fn ignored_block_name(name: &str) -> bool {
-    ["loop", "ram", "zram", "dm-", "sr", "md", "fd"]
-        .iter()
-        .any(|prefix| name.starts_with(prefix))
-}
-
-/// Strip a partition suffix from a device name.
-///
-/// `nvme0n1p2` -> `nvme0n1`, `mmcblk0p1` -> `mmcblk0`, `sda1` -> `sda`.
-/// Names ending in a digit only take a partition number when a `p` separates
-/// it, which is exactly the kernel's convention for `nvme`/`mmcblk`.
-fn base_disk_name(name: &str) -> &str {
-    // Kernel naming rules, in order of specificity:
-    //   nvme0n1p2, mmcblk0p1, loop0p1  -> a `p` separates the partition, and
-    //                                    the part after it is all digits;
-    //   sda1, vda2, hdb3               -> letter(s) followed by a number, no `p`.
-    // A name with no partition suffix is returned unchanged: `nvme0n1` and
-    // `mmcblk0` legitimately end in a digit.
-    if let Some(index) = name.rfind('p')
-        && index + 1 < name.len()
-        && !name[index + 1..].is_empty()
-        && name[index + 1..].chars().all(|c| c.is_ascii_digit())
-        && name[..index]
-            .chars()
-            .next_back()
-            .is_some_and(|c| c.is_ascii_digit())
-    {
-        return &name[..index];
+fn listed_disks() -> Result<Vec<Disk>> {
+    let sysfs = env::var_os("AURORA_SYSFS_ROOT");
+    let mounts = env::var_os("AURORA_PROC_MOUNTS");
+    if let (Some(sysfs), Some(mounts)) = (sysfs, mounts) {
+        let swaps = env::var_os("AURORA_PROC_SWAPS")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/proc/swaps"));
+        return disks::disks(Path::new(&sysfs), Path::new(&mounts), None, &swaps);
     }
-    // `sda1`: strip trailing digits only when what remains ends in a letter.
-    let trimmed = name.trim_end_matches(|c: char| c.is_ascii_digit());
-    if trimmed.len() < name.len()
-        && !trimmed.is_empty()
-        && trimmed.chars().all(|c| c.is_ascii_alphabetic())
-    {
-        return trimmed;
-    }
-    name
-}
-
-/// The device backing `/`, from `/proc/mounts`.
-fn root_device(mounts: &Path) -> Option<String> {
-    let text = fs::read_to_string(mounts).ok()?;
-    for line in text.lines() {
-        let mut fields = line.split_whitespace();
-        let device = fields.next()?;
-        let mount = fields.next()?;
-        if mount == "/" && device.starts_with("/dev/") {
-            return Some(device.to_string());
-        }
-    }
-    None
-}
-
-/// Every installable disk under a sysfs root.
-///
-/// `system` is the base name of the disk hosting `/`, if one could be
-/// resolved; it is excluded from the result because wiping it would remove the
-/// running system.
-pub fn disks(sysfs: &Path, mounts: &Path) -> Result<Vec<Disk>> {
-    let block = sysfs.join("block");
-    let entries = fs::read_dir(&block)
-        .with_context(|| format!("reading {}", block.display()))?
-        .filter_map(|entry| entry.ok());
-    let system = root_device(mounts).map(|device| {
-        let name = device.rsplit('/').next().unwrap_or(&device).to_string();
-        base_disk_name(&name).to_string()
-    });
-    let mut disks = Vec::new();
-    for entry in entries {
-        let name = entry.file_name().to_string_lossy().to_string();
-        if ignored_block_name(&name) {
-            continue;
-        }
-        let path = entry.path();
-        // `size` is in 512-byte sectors for every block device.
-        let size = fs::read_to_string(path.join("size"))
-            .ok()
-            .and_then(|value| value.trim().parse::<u64>().ok())
-            .map(|sectors| sectors * 512)
-            .unwrap_or(0);
-        if size == 0 {
-            continue;
-        }
-        if system.as_deref() == Some(name.as_str()) {
-            continue;
-        }
-        let removable = fs::read_to_string(path.join("removable"))
-            .map(|value| value.trim() == "1")
-            .unwrap_or(false);
-        let model = fs::read_to_string(path.join("device/model"))
-            .map(|value| value.trim().to_string())
-            .unwrap_or_default();
-        disks.push(Disk {
-            path: format!("/dev/{name}"),
-            name,
-            size,
-            model,
-            removable,
-        });
-    }
-    // Removable media sorts last: a USB stick is a valid target but rarely the
-    // intended one, so the internal disk should be the default.
-    disks.sort_by(|a, b| {
-        a.removable
-            .cmp(&b.removable)
-            .then_with(|| a.name.cmp(&b.name))
-    });
-    Ok(disks)
+    system_disks()
 }
 
 /// The confirmation rule: the typed text must equal the disk name exactly.
@@ -264,16 +140,21 @@ fn install_argv(device: &str) -> Vec<String> {
 
 /// The real install command. The password travels in a 0600 file, never in
 /// argv or the environment.
-fn install_command(device: &str, account: &str, password_file: &Path) -> Vec<String> {
-    vec![
+fn install_command(disk: &Disk, account: &str, password_file: &Path) -> Result<Vec<String>> {
+    let sequence = disk
+        .sequence
+        .context("cannot confirm the selected disk identity")?;
+    Ok(vec![
         install_script(),
         "--target".to_string(),
-        device.to_string(),
+        disk.path.clone(),
+        "--disk-sequence".to_string(),
+        sequence.to_string(),
         "--account".to_string(),
         account.to_string(),
         "--password-file".to_string(),
         password_file.to_string_lossy().into_owned(),
-    ]
+    ])
 }
 
 /// Write the password to a private file for the installer process.
@@ -299,8 +180,17 @@ fn write_password_file(password: &str) -> Result<PathBuf> {
 
 fn main() -> Result<()> {
     let arguments: Vec<String> = env::args().collect();
+    if arguments.get(1).is_some_and(|arg| arg == "--check-target") {
+        let target = arguments.get(2).context("--check-target needs a device")?;
+        let sequence = arguments
+            .get(3)
+            .map(|value| value.parse::<u64>().context("invalid disk sequence"))
+            .transpose()?;
+        println!("{}", check_target(Path::new(target), sequence)?);
+        return Ok(());
+    }
     if arguments.iter().any(|a| a == "--list-disks") {
-        let disks = disks(&sysfs_root(), &mounts_path())?;
+        let disks = listed_disks()?;
         for disk in &disks {
             println!(
                 "{} {} {} {}",
@@ -334,7 +224,7 @@ fn main() -> Result<()> {
     }
     if arguments.iter().any(|a| a == "--help" || a == "-h") {
         println!(
-            "aurora-installer [--list-disks | --dry-run <device>]\n\
+            "aurora-installer [--list-disks | --dry-run <device> | --check-target <device> [sequence]]\n\
              Without arguments, runs the installer on the current Wayland session."
         );
         return Ok(());
@@ -395,7 +285,7 @@ fn disk_activity(device: &str) -> Option<(PathBuf, u64)> {
 
 /// Start the install script in a thread and stream its output into `state`.
 fn start_install(
-    device: String,
+    disk: Disk,
     account: String,
     password: zeroize::Zeroizing<String>,
     state: Arc<Mutex<InstallState>>,
@@ -409,7 +299,14 @@ fn start_install(
                 return;
             }
         };
-        let argv = install_command(&device, &account, &password_file);
+        let argv = match install_command(&disk, &account, &password_file) {
+            Ok(argv) => argv,
+            Err(err) => {
+                let _ = fs::remove_file(&password_file);
+                *state.lock().unwrap() = InstallState::failed(err.to_string());
+                return;
+            }
+        };
         let mut command = Command::new(&argv[0]);
         command
             .args(&argv[1..])
@@ -614,7 +511,10 @@ fn account_error(account: &str, password: &str, confirmation: &str) -> Option<&'
 }
 
 fn run_installer() -> Result<()> {
-    let mut disks = disks(&sysfs_root(), &mounts_path()).unwrap_or_default();
+    let mut disks = system_disks().unwrap_or_else(|err| {
+        eprintln!("reading install targets: {err:#}");
+        Vec::new()
+    });
     // The test renders each step on a machine with no disks, so a fixture is
     // substituted when AURORA_INSTALLER_DISKS is set.
     if let Ok(value) = env::var("AURORA_INSTALLER_DISKS")
@@ -633,6 +533,7 @@ fn run_installer() -> Result<()> {
                     size,
                     model: model.to_string(),
                     removable: false,
+                    sequence: None,
                 })
             })
             .collect();
@@ -987,10 +888,9 @@ impl App {
                     );
                     return;
                 }
-                let device = self
-                    .selected_disk()
-                    .map(|disk| disk.path.clone())
-                    .unwrap_or_default();
+                let Some(disk) = self.selected_disk().cloned() else {
+                    return;
+                };
                 let account = self.account.text().to_string();
                 self.status.clear();
                 {
@@ -999,7 +899,7 @@ impl App {
                         running: true,
                         message: "Starting the installation".to_string(),
                         started: Some(Instant::now()),
-                        activity: disk_activity(&device),
+                        activity: disk_activity(&disk.path),
                         ..InstallState::default()
                     };
                 }
@@ -1007,7 +907,7 @@ impl App {
                 // The widget keeps the value for the dialog's lifetime, so the
                 // thread gets its own copy; clearing below drops the UI's.
                 let password = zeroize::Zeroizing::new(self.password.text().to_string());
-                start_install(device, account, password, Arc::clone(&self.state));
+                start_install(disk, account, password, Arc::clone(&self.state));
                 // Do not keep the plaintext around for the rest of the UI's
                 // lifetime. `TextInput` is masked, so its drop also wipes the
                 // buffer.
@@ -2069,84 +1969,6 @@ delegate_registry!(App);
 mod tests {
     use super::*;
 
-    fn fixture(name: &str) -> PathBuf {
-        let root = env::temp_dir().join(format!("aurora-installer-{name}-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(&root).unwrap();
-        root
-    }
-
-    fn add_disk(root: &Path, name: &str, sectors: u64, model: &str, removable: bool) {
-        let dir = root.join("sys/block").join(name);
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("size"), format!("{sectors}\n")).unwrap();
-        fs::write(dir.join("removable"), if removable { "1\n" } else { "0\n" }).unwrap();
-        if !model.is_empty() {
-            fs::create_dir_all(dir.join("device")).unwrap();
-            fs::write(dir.join("device/model"), format!("{model}\n")).unwrap();
-        }
-    }
-
-    fn write_mounts(root: &Path, root_device: &str) -> PathBuf {
-        let path = root.join("mounts");
-        fs::write(
-            &path,
-            format!("{root_device} / ext4 rw,relatime 0 0\ntmpfs /run tmpfs rw 0 0\n"),
-        )
-        .unwrap();
-        path
-    }
-
-    #[test]
-    fn partition_suffixes_are_stripped() {
-        assert_eq!(base_disk_name("nvme0n1p2"), "nvme0n1");
-        assert_eq!(base_disk_name("nvme0n1"), "nvme0n1");
-        assert_eq!(base_disk_name("mmcblk0p1"), "mmcblk0");
-        assert_eq!(base_disk_name("sda1"), "sda");
-        assert_eq!(base_disk_name("vda"), "vda");
-        assert_eq!(base_disk_name("sda"), "sda");
-    }
-
-    #[test]
-    fn virtual_devices_are_never_targets() {
-        for name in ["loop0", "ram0", "zram0", "dm-0", "sr0", "md0", "fd0"] {
-            assert!(ignored_block_name(name), "{name} should be ignored");
-        }
-        for name in ["sda", "nvme0n1", "vda", "mmcblk0"] {
-            assert!(!ignored_block_name(name), "{name} should be offered");
-        }
-    }
-
-    #[test]
-    fn the_system_disk_is_excluded_and_removable_sort_last() {
-        let root = fixture("disks");
-        add_disk(&root, "nvme0n1", 1_000_000_000, "System SSD", false);
-        add_disk(&root, "sdb", 2_000_000_000, "Backup HDD", false);
-        add_disk(&root, "sdc", 4_000_000_000, "USB stick", true);
-        add_disk(&root, "loop0", 1000, "", false);
-        let mounts = write_mounts(&root, "/dev/nvme0n1p2");
-        let disks = disks(&root.join("sys"), &mounts).unwrap();
-        let names: Vec<&str> = disks.iter().map(|disk| disk.name.as_str()).collect();
-        assert_eq!(names, ["sdb", "sdc"]);
-        // Internal disks come before removable media.
-        assert!(!disks[0].removable);
-        assert!(disks[1].removable);
-        assert_eq!(disks[0].size, 2_000_000_000 * 512);
-        let _ = fs::remove_dir_all(&root);
-    }
-
-    #[test]
-    fn a_disk_with_no_size_is_skipped() {
-        let root = fixture("no-size");
-        add_disk(&root, "sda", 0, "Empty", false);
-        add_disk(&root, "sdb", 100, "Real", false);
-        let mounts = write_mounts(&root, "/dev/nvme0n1p1");
-        let disks = disks(&root.join("sys"), &mounts).unwrap();
-        assert_eq!(disks.len(), 1);
-        assert_eq!(disks[0].name, "sdb");
-        let _ = fs::remove_dir_all(&root);
-    }
-
     #[test]
     fn the_dry_run_uses_the_install_script() {
         let argv = install_argv("/dev/sdb");
@@ -2156,13 +1978,23 @@ mod tests {
 
     #[test]
     fn the_install_command_passes_the_password_by_file() {
-        let argv = install_command("/dev/sdb", "alice", Path::new("/run/pw"));
+        let disk = Disk {
+            name: "sdb".into(),
+            path: "/dev/sdb".into(),
+            size: 512,
+            model: String::new(),
+            removable: false,
+            sequence: Some(5),
+        };
+        let argv = install_command(&disk, "alice", Path::new("/run/pw")).unwrap();
         assert!(argv[0].ends_with("aurora-install"), "{}", argv[0]);
         assert_eq!(
             &argv[1..],
             [
                 "--target",
                 "/dev/sdb",
+                "--disk-sequence",
+                "5",
                 "--account",
                 "alice",
                 "--password-file",
@@ -2231,6 +2063,7 @@ mod tests {
             size: 100,
             model: String::new(),
             removable: false,
+            sequence: Some(5),
         };
         assert!(confirmation_matches(Some(&disk), "sdb"));
         assert!(!confirmation_matches(Some(&disk), "sdbx"));

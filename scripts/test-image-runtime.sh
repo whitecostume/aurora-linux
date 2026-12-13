@@ -9,6 +9,10 @@ podman run --rm --pull=never --network none --read-only -i \
 set -o pipefail
 bootc --version
 rpm -q greetd
+rpm -q NetworkManager-wifi bluez pipewire-pulseaudio wireplumber mesa-dri-drivers linux-firmware
+for tool in wpctl nmcli bluetoothctl; do
+    command -v "$tool"
+done
 for tool in /usr/sbin/{useradd,usermod,userdel,chpasswd} /usr/bin/{gpasswd,getent}; do
     test -x "$tool"
 done

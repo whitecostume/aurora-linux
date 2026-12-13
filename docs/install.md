@@ -31,6 +31,8 @@ Get-Content -LiteralPath '.\SHA256SUMS.txt'
 2. In the Aurora installer, check the target disk's model and capacity, then follow the prompts to set up an account. **Confirming installation erases all partitions and data on the selected target disk.**
 3. When installation finishes, eject the virtual disc or remove the USB drive, then boot from the installed disk.
 
+The Live installer uses the whole disk. bootc creates the GPT layout, the firmware boot partition, a separate `/boot`, and an XFS root. The disk list hides the installer medium, mounted disks, active swap, disks held by a device mapper or RAID, and read-only disks. If an otherwise eligible disk goes missing or changes after you select it, boot the installer again and verify its model and capacity.
+
 ## Update and roll back
 
 Open **Updates** in System Settings and check for updates. Download an available update, save your work and choose to apply it and restart. You can also use the terminal. Wait for the download to finish before applying the update.
@@ -44,6 +46,24 @@ aurora-update apply
 Downloading, applying, and rolling back updates require administrator authorization. Aurora downloads a signed bootc image from the installed update channel and reuses existing OCI layers. Stable tracks `ghcr.io/whitecostume/aurora:latest`. Beta tracks `ghcr.io/whitecostume/aurora:beta` and enables development mode.
 
 If a previous deployment is available, save your work, then choose rollback in Settings or run `aurora-update rollback`. The system restarts into the previous deployment. Restore personal files from your own backups.
+
+## Recover a system that fails to boot
+
+1. If the firmware reaches GRUB, press **Esc** as GRUB starts and select the earlier deployment. While booted into that deployment, use `bootc status` and `journalctl --list-boots` to confirm the running deployment and identify the failed boot. The previous deployment has its own snapshot of `/etc`. Recent accounts or system configuration may be missing even though the data under `/var` is still present.
+2. If Aurora boots and the login screen is unavailable, press **Ctrl+Alt+F6** and sign in with a local administrator account. Check the boot log and login unit with `sudo journalctl -b -p warning` and `sudo journalctl -b -u aurora-login@tty1.service`. Inspect the local bootloader with `sudo bootupctl status` and `sudo bootupctl validate`.
+3. If UEFI cannot find the installed system, boot a Linux rescue medium in UEFI mode. Run `lsblk -o PATH,TYPE,MODEL,SIZE,FSTYPE,PARTTYPE,PARTUUID,MOUNTPOINTS` to identify the installed disk and its EFI System Partition. `sudo efibootmgr -v` lists the existing firmware entries. Mount the confirmed EFI partition read-only and inspect its `EFI` directory. If it contains the Fedora shim at `EFI/fedora/shimx64.efi`, select that file directly in the firmware's boot menu or add it with the firmware's **Add Boot Option** feature. For another loader path, use the EFI entry that belongs to the installed Aurora disk.
+4. If the disk has no usable loader or deployment, copy your files to a separate disk before reinstalling. From rescue Linux, identify the XFS root partition by disk identity and its GPT type and mount it read-only with `-o ro,norecovery`. In Aurora's bootc layout, local home directories are under `ostree/deploy/<stateroot>/var/home` on that partition. If the filesystem cannot mount without log replay, preserve an image of the disk before attempting repair.
+
+If the firmware cannot add a boot option, use `efibootmgr` from the UEFI rescue system after confirming the disk, EFI partition number and shim path. In the example, `DISK_DEVICE` is the installed whole-disk path such as `/dev/nvme0n1`, `ESP_NUMBER` is the partition's numeric suffix, and `BOOT_NUMBER` is the four-digit hexadecimal number of the new Aurora entry printed by `efibootmgr -v`.
+
+```bash
+sudo efibootmgr --create-only --disk DISK_DEVICE --part ESP_NUMBER \
+  --label Aurora --loader '\EFI\fedora\shimx64.efi'
+sudo efibootmgr -v
+sudo efibootmgr --bootnext BOOT_NUMBER
+```
+
+This sets one test boot without altering the saved boot order. Once Aurora starts, select its new entry as the preferred boot option in firmware.
 
 ## Get help
 

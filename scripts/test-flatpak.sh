@@ -87,4 +87,22 @@ if [[ "$(tail -3 "$FAKE_ARGS")" != $'com.visualstudio.code\n--wait\n--ozone-plat
     exit 1
 fi
 
-echo "Flatpak test passed: run scope, network policy and app-space audit"
+# Pass the selected file through the Flatpak document portal as exactly one
+# argument, even if its name contains whitespace or resembles an option.
+relative_file='-demo 文档.docx'
+touch "$TMP/$relative_file"
+(
+    cd "$TMP"
+    "$CARGO_TARGET_DIR/debug/aurora-appd" flatpak --id org.example.Flatpak --file="./$relative_file"
+)
+grep -qx -- '--file-forwarding' "$FAKE_ARGS"
+if [[ "$(tail -4 "$FAKE_ARGS")" != $'org.example.Flatpak\n@@\n'"$TMP/$relative_file"$'\n@@' ]]; then
+    echo "Flatpak test failed: the selected file was not forwarded as one argument" >&2
+    exit 1
+fi
+if "$CARGO_TARGET_DIR/debug/aurora-appd" flatpak --id org.example.Flatpak --file="$TMP/$relative_file" -- '@@'; then
+    echo "Flatpak test failed: an application argument changed the forwarding markers" >&2
+    exit 1
+fi
+
+echo "Flatpak test passed: run scope, network policy, app-space audit and document forwarding"

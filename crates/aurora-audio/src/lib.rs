@@ -59,6 +59,20 @@ pub fn parse_get_volume(stdout: &str) -> Option<Snapshot> {
     })
 }
 
+// WirePlumber marks important properties with '*'. Prefer the description
+// even if a less readable node name came first in the property list.
+fn sink_label(properties: &str) -> Option<&str> {
+    ["node.description", "node.nick", "node.name"]
+        .into_iter()
+        .find_map(|key| {
+            properties.lines().find_map(|line| {
+                let (field, value) = line.trim_start().trim_start_matches('*').split_once('=')?;
+                let value = value.trim().trim_matches('"').trim();
+                (field.trim() == key && !value.is_empty()).then_some(value)
+            })
+        })
+}
+
 /// Parse a user-facing percentage: `50`, `50%` or `0.5` is ambiguous, so only
 /// the first two are accepted and the fraction form is rejected.
 pub fn parse_percent(text: &str) -> Option<u8> {
@@ -91,10 +105,25 @@ impl Audio {
         Self { program }
     }
 
+    /// The same default output as the quick-settings slider.
+    pub fn sink_name(&self) -> Result<String> {
+        let output = Command::new(&self.program)
+            .args(["inspect", DEFAULT_SINK])
+            .output()
+            .context("inspecting default audio sink")?;
+        if !output.status.success() {
+            bail!("no default audio sink");
+        }
+        sink_label(&String::from_utf8_lossy(&output.stdout))
+            .map(str::to_owned)
+            .context("missing audio sink name")
+    }
+
     /// `wpctl get-volume`, or an error when there is no default sink.
     pub fn status(&self) -> Result<Snapshot> {
         let output = Command::new(&self.program)
             .args(["get-volume", DEFAULT_SINK])
+            .env("LC_ALL", "C")
             .output()
             .with_context(|| format!("running {} get-volume", self.program.display()))?;
         if !output.status.success() {
@@ -152,6 +181,18 @@ impl Audio {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sink_labels_prefer_descriptions_and_ignore_unrelated_nodes() {
+        let properties = " * node.name = \"alsa_output.0\"\n * node.description = \"USB 耳机\"";
+        assert_eq!(sink_label(properties), Some("USB 耳机"));
+        assert_eq!(
+            sink_label("node.description = \"\"\nnode.nick = HDMI"),
+            Some("HDMI")
+        );
+        assert_eq!(sink_label("node.name = output.1"), Some("output.1"));
+        assert_eq!(sink_label("device.name = card.0"), None);
+    }
 
     #[test]
     fn a_plain_volume_line_parses() {

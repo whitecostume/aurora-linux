@@ -31,6 +31,8 @@ Get-Content -LiteralPath '.\SHA256SUMS.txt'
 2. 启动 Aurora 安装器后，核对目标磁盘的型号和容量，按向导设置账户。**确认安装会清空所选目标磁盘上的分区和数据。**
 3. 安装完成后，卸载虚拟光盘或拔出 U 盘，再从安装后的磁盘启动。
 
+Live 安装器使用整块磁盘。bootc 创建 GPT 分区表、固件启动分区、独立的 `/boot` 和 XFS 根分区。磁盘列表隐藏安装介质、已挂载磁盘、正在使用的交换分区所在磁盘、被设备映射或 RAID 占用的磁盘，以及只读磁盘。如果选中的磁盘断开或发生变化，请重新从安装介质启动并核对型号和容量。
+
 ## 更新和回滚
 
 在系统设置的「更新」页检查系统更新。有新版本时下载更新，保存工作后选择应用并重启。也可以在终端执行以下命令，等待下载完成后再应用。
@@ -44,6 +46,24 @@ aurora-update apply
 下载、应用与回滚需要管理员授权。系统通过已安装通道拉取经签名的 bootc 镜像并复用已有 OCI 层。正式版跟踪 `ghcr.io/whitecostume/aurora:latest`，Beta 版跟踪 `ghcr.io/whitecostume/aurora:beta` 并启用开发模式。
 
 有上一份系统部署时，可在设置中选择回滚，或保存工作后运行 `aurora-update rollback`。系统会重启到上一份部署。回滚切换的是系统部署，个人文件应使用自己的备份恢复。
+
+## 启动故障恢复
+
+1. 如果固件能进入 GRUB，在 GRUB 启动时按 **Esc** 打开菜单，选择上一份部署。启动后运行 `bootc status` 确认当前部署，用 `journalctl --list-boots` 找到启动失败的那一次。旧部署有自己的一份 `/etc`。最近添加的账户和系统配置可能暂时不可用，`/var` 中的数据仍然保留。
+2. 如果系统能启动但登录界面未出现，按 **Ctrl+Alt+F6**，用本机管理员账户登录。运行 `sudo journalctl -b -p warning` 查看本次启动的警告，用 `sudo journalctl -b -u aurora-login@tty1.service` 查看登录服务日志。运行 `sudo bootupctl status` 和 `sudo bootupctl validate` 检查启动加载器。
+3. 如果 UEFI 找不到已安装的系统，以 UEFI 模式启动 Linux 救援介质。运行 `lsblk -o PATH,TYPE,MODEL,SIZE,FSTYPE,PARTTYPE,PARTUUID,MOUNTPOINTS` 按型号与容量确认系统磁盘及其 EFI 系统分区，用 `sudo efibootmgr -v` 查看现有固件引导项。以只读方式挂载确认过的 EFI 分区并查看 `EFI` 目录。若存在 Fedora 的 `EFI/fedora/shimx64.efi`，可以在固件菜单里直接选择该文件启动，或通过「添加启动项」建立入口。其他布局应选用系统磁盘上现有的 Aurora 引导文件。
+4. 如果磁盘已没有可用的引导加载器或系统部署，先把个人文件复制到另一块磁盘，再重装。从 Linux 救援系统按磁盘身份及 GPT 分区类型确认 XFS 根分区，用 `-o ro,norecovery` 只读挂载。个人目录在该分区的 `ostree/deploy/<stateroot>/var/home` 下。如果文件系统必须重放日志才能挂载，先备份整盘镜像再尝试修复。
+
+如果固件没有添加启动项的功能，可在以 UEFI 模式启动的救援系统中使用 `efibootmgr`。先确认磁盘、EFI 分区编号及 shim 文件路径。将下列命令中的 `DISK_DEVICE` 替换成已安装系统所在的整盘路径，例如 `/dev/nvme0n1`。将 `ESP_NUMBER` 替换成 EFI 分区编号，将 `BOOT_NUMBER` 替换成 `efibootmgr -v` 显示的新 Aurora 引导项的四位十六进制编号。
+
+```bash
+sudo efibootmgr --create-only --disk DISK_DEVICE --part ESP_NUMBER \
+  --label Aurora --loader '\EFI\fedora\shimx64.efi'
+sudo efibootmgr -v
+sudo efibootmgr --bootnext BOOT_NUMBER
+```
+
+这会设置一次测试启动，原有启动顺序保持不变。确认 Aurora 能启动后，可在固件设置中将新引导项选为首选项。
 
 ## 获取帮助
 

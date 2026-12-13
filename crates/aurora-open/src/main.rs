@@ -3,7 +3,7 @@
 //! `aurora-open` is the one entry point the file manager, the document portal
 //! and the launcher use for "the user double-clicked this". It resolves the
 //! file's MIME type, asks `aurora-apps` for the default handler and starts it
-//! through `aurora-appd` so the application still runs inside its sandbox.
+//! through `aurora-appd` so third-party applications stay in their sandboxes.
 //!
 //! ```text
 //! aurora-open photo.png              # default handler
@@ -168,7 +168,7 @@ fn main() -> Result<ExitCode> {
         },
     };
 
-    let command = launch_command(entry, &path);
+    let command = launch_command(entry, &absolute_path(&path)?);
     if dry_run {
         println!("{}", shell_join(&command));
         return Ok(ExitCode::SUCCESS);
@@ -204,18 +204,34 @@ fn print_help() {
         "aurora-open [--with <app-id>] [--candidates] [--mime] [--dry-run] <file>\n\
          aurora-open --set-default <mime> <app-id>\n\
          \n\
-         Opens a file with the application registered for its MIME type. The\n\
-         application runs through aurora-appd, so it stays in its sandbox.\n\
+         Opens a file with the application registered for its MIME type.\n\
+         Third-party applications run in their sandbox through aurora-appd.\n\
          Exit status 3 means no application claims the file's type."
     );
 }
 
 /// The command that starts `entry` for `path`.
 ///
-/// Flatpak apps receive the path via `flatpak run`'s file-forwarding form only
-/// when they export that; otherwise the path is a plain argument and the
-/// sandbox grants access through the document portal.
+/// Flatpak's document portal supplies a sandbox-visible path for the selected
+/// file, even when the application has no permission to read its directory.
 pub fn launch_command(entry: &AppEntry, path: &std::path::Path) -> Vec<PathBuf> {
+    // These image-shipped clients already run in the desktop session. Their
+    // fixed binaries need the selected host path to edit a file or list a
+    // directory. User desktop entries must still go through appd.
+    if let AppSource::System { desktop_file } = &entry.source {
+        let program = match entry.id.as_str() {
+            "aurora-editor" if path.is_file() => Some("aurora-editor"),
+            "aurora-files" if path.is_dir() => Some("aurora-files"),
+            _ => None,
+        };
+        if let Some(program) = program
+            && desktop_file.as_path()
+                == std::path::Path::new("/usr/share/applications")
+                    .join(format!("{program}.desktop"))
+        {
+            return vec![sibling(program), path.to_owned()];
+        }
+    }
     if entry.id == aurora_apps::FONT_INSTALLER_ID
         && aurora_apps::is_truetype_path(path)
         && matches!(&entry.source, AppSource::System { desktop_file }
@@ -241,7 +257,7 @@ pub fn launch_command(entry: &AppEntry, path: &std::path::Path) -> Vec<PathBuf> 
             command.push(PathBuf::from("flatpak"));
             command.push(PathBuf::from("--id"));
             command.push(PathBuf::from(app_id));
-            command.push(PathBuf::from("--"));
+            command.push(PathBuf::from("--file"));
             command.push(path.to_path_buf());
         }
         AppSource::AppImage { .. } => {
@@ -406,8 +422,34 @@ mod tests {
             .map(|part| part.to_string_lossy().into_owned())
             .collect::<Vec<_>>()
             .join(" ");
-        assert!(text.contains("flatpak --id org.example.Flat --"), "{text}");
+        assert!(
+            text.contains("flatpak --id org.example.Flat --file"),
+            "{text}"
+        );
         assert!(text.ends_with("/tmp/a b.png"));
+    }
+
+    #[test]
+    fn the_packaged_editor_opens_the_selected_file_in_the_session() {
+        let mut app = entry(
+            AppSource::System {
+                desktop_file: PathBuf::from("/usr/share/applications/aurora-editor.desktop"),
+            },
+            &["/usr/bin/untrusted"],
+        );
+        app.id = "aurora-editor".to_string();
+        let file = env::current_exe().unwrap();
+        assert_eq!(
+            launch_command(&app, &file),
+            vec![sibling("aurora-editor"), file.clone()]
+        );
+
+        app.source = AppSource::System {
+            desktop_file: PathBuf::from(
+                "/home/user/.local/share/applications/aurora-editor.desktop",
+            ),
+        };
+        assert_eq!(launch_command(&app, &file)[0], appd_path());
     }
 
     #[test]

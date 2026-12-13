@@ -92,6 +92,9 @@ enum Command {
         /// Optional JSON policy manifest; defaults to deny-network.
         #[arg(long)]
         policy: Option<PathBuf>,
+        /// Open a selected file using Flatpak's document portal.
+        #[arg(long)]
+        file: Option<PathBuf>,
         /// Arguments passed to the application, after `--`.
         #[arg(last = true)]
         arguments: Vec<OsString>,
@@ -211,11 +214,13 @@ fn main() -> Result<()> {
             arch,
             branch,
             policy,
+            file,
             arguments,
         } => run_flatpak(
             &id,
             policy.as_deref(),
             arguments,
+            file,
             aurora_appd::FlatpakTarget {
                 user,
                 system,
@@ -437,8 +442,15 @@ fn run_flatpak(
     id: &str,
     policy: Option<&Path>,
     arguments: Vec<OsString>,
+    file: Option<PathBuf>,
     target: aurora_appd::FlatpakTarget<'_>,
 ) -> Result<()> {
+    // Flatpak's forwarding mode interprets these tokens as additional
+    // exports, so ordinary application arguments cannot supply them.
+    if file.is_some() && arguments.iter().any(|arg| arg == "@@" || arg == "@@u") {
+        bail!("file forwarding markers are reserved");
+    }
+    let file = file.map(std::path::absolute).transpose()?;
     let id = AppId::parse(id)?;
     let resolved = AppPolicy::resolve(&id, policy)?;
     if resolved.tier_denied {
@@ -462,10 +474,15 @@ fn run_flatpak(
         space.root().display(),
         resolved.signature.label()
     );
-    let mut command = flatpak_command(&id, &resolved.policy, &arguments, target);
+    let mut command = flatpak_command(&id, &resolved.policy, &arguments, file.as_deref(), target);
     if network_consent::enabled(&resolved) {
-        let managed =
-            aurora_appd::isolated_flatpak_command(&id, &resolved.policy, &arguments, target);
+        let managed = aurora_appd::isolated_flatpak_command(
+            &id,
+            &resolved.policy,
+            &arguments,
+            file.as_deref(),
+            target,
+        );
         if let Some(status) = network_consent::run(&id, &resolved.policy, &managed, true)? {
             report_crash(&id, status);
             match status.code() {

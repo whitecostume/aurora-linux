@@ -356,6 +356,13 @@ iso:
 live-iso:
     ./scripts/build-live-iso.sh
 
+# Verify the boot records and all OCI descriptors from the final medium.
+verify-iso iso="out/iso/aurora-live.iso":
+    python3 scripts/verify-live-iso.py "{{iso}}"
+
+installer-finalize:
+    bash scripts/test-installer-finalize.sh
+
 # Build the bootc image (needs podman/buildah).
 image *ARGS:
     ./scripts/build-image.sh {{ARGS}}

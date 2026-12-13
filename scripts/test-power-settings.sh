@@ -99,6 +99,7 @@ cat >"$XDG_CONFIG_HOME/aurora/settings.json" <<'EOF'
 EOF
 SOCKET="wayland-power-inhibit-$$"
 : >"$TMP/inhibit.log"
+DBUS_SYSTEM_BUS_ADDRESS="unix:path=$TMP/missing-bus" \
 NO_COLOR=1 RUST_LOG="${RUST_LOG:-aurora_comp=info,smithay=error}" \
     "$CARGO_TARGET_DIR/debug/aurora-comp" \
     --backend headless \
@@ -115,6 +116,9 @@ grep -q "blanking the display after idling" "$TMP/inhibit.log" \
     || fail "the display did not blank with an inhibitor held"
 grep -q "requesting suspend" "$TMP/inhibit.log" \
     && fail "the machine tried to sleep while an inhibitor was held"
+# At most one failed bus connection per five seconds, even at 120 Hz.
+attempts=$(grep -c "could not take a sleep inhibitor" "$TMP/inhibit.log" || true)
+(( attempts == 1 )) || fail "unexpected number of inhibitor attempts: $attempts"
 
 # ---- 3. the page renders the timers --------------------------------------
 PAGE="$OUT_DIR/frame-settings-power.png"

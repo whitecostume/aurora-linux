@@ -196,7 +196,8 @@ if [[ -f "$BASELINE" ]]; then
     # 1.5x headroom absorbs run-to-run noise on a shared host while still
     # failing on a real regression (a doubled frame time is not noise).
     p95_limit="$(awk -v base="$base_p95" 'BEGIN { printf "%.2f", base * 1.5 }')"
-    rss_limit_kb="$(awk -v base="$base_rss" 'BEGIN { printf "%.0f", base * 1.2 }')"
+    rss_limit_kb="$(awk -v base="$base_rss" -v max="$RSS_LIMIT_MB" \
+        'BEGIN { printf "%.0f", (base * 1.2 < max * 1024 ? base * 1.2 : max * 1024) }')"
     echo "using the baseline in $BASELINE: p95 <= ${p95_limit} ms (1.5x ${base_p95})"
 else
     p95_limit="$P95_LIMIT"
@@ -211,9 +212,9 @@ awk -v value="$idle_p95" -v limit="$p95_limit" 'BEGIN { exit !(value <= limit) }
     echo "Perf test failed: idle render p95 ${idle_p95} ms > ${p95_limit} ms" >&2
     exit 1
 }
-awk -v value="$loaded_peak" -v limit="$RSS_LIMIT_MB" \
-    'BEGIN { exit !(value <= limit * 1024) }' || {
-    echo "Perf test failed: loaded peak RSS ${loaded_peak} kB > ${RSS_LIMIT_MB} MB" >&2
+awk -v value="$loaded_peak" -v limit="$rss_limit_kb" \
+    'BEGIN { exit !(value <= limit) }' || {
+    echo "Perf test failed: loaded peak RSS ${loaded_peak} kB > ${rss_limit_kb} kB" >&2
     exit 1
 }
 awk -v value="$idle_peak" -v limit="$RSS_LIMIT_MB" \

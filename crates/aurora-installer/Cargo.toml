@@ -13,6 +13,7 @@ aurora-ui.workspace = true
 anyhow.workspace = true
 aurora-common = { path = "../aurora-common" }
 aurora-text = { path = "../aurora-text" }
+libc.workspace = true
 smithay-client-toolkit.workspace = true
 wayland-backend.workspace = true
 wayland-client.workspace = true

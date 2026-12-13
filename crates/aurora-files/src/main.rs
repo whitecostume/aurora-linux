@@ -648,7 +648,7 @@ struct App {
     /// True while the window shows the trash instead of a directory. The rows
     /// come from `list_trash`, so restore and delete-permanently can act on
     /// the actual records rather than on paths.
-    trash_view: Option<Vec<TrashEntry>>,
+    trash_view: Option<HashMap<PathBuf, TrashEntry>>,
     /// Decoded grid thumbnails, bounded and keyed by path plus mtime.
     thumbnails: ThumbnailCache,
     /// The directory the cache was filled from. Navigating elsewhere drops the
@@ -1142,7 +1142,6 @@ impl App {
     /// actions, and keeps the sidebar and toolbar so the user can leave.
     /// Transient failures of a rename/copy stay in [`Self::error`].
     fn reload(&mut self) {
-        self.error.clear();
         self.load_error = None;
         self.pending_click = None;
         self.last_click = None;
@@ -1155,6 +1154,7 @@ impl App {
             self.reload_trash();
             return;
         }
+        self.error.clear();
         if self.collection_label().is_some() {
             self.reload_collection();
             return;
@@ -1228,8 +1228,10 @@ impl App {
 
     /// Show the trash: the parked items with the path each came from.
     fn open_trash(&mut self) {
-        self.trash_view = Some(Vec::new());
+        self.trash_view = Some(HashMap::new());
         self.browser.selection_mut().clear();
+        self.status.clear();
+        self.error.clear();
         self.offset = 0;
         self.needs_reload = true;
     }
@@ -1281,90 +1283,90 @@ impl App {
                 files::one(files::Key::TrashItems, items_phrase(items.len()))
             );
         }
+        let selected: Vec<PathBuf> = self
+            .browser
+            .selected_items()
+            .into_iter()
+            .map(|item| item.path.clone())
+            .collect();
         self.browser.set_items(items);
-        self.trash_view = Some(entries);
-        // The centred status line composes the trash count from `TrashItems`;
-        // a stored copy would draw twice.
-        self.status.clear();
+        self.browser.selection_mut().clear();
+        for path in selected {
+            if let Some(index) = self
+                .browser
+                .items()
+                .iter()
+                .position(|item| item.path == path)
+            {
+                self.browser.selection_mut().toggle(index);
+            }
+        }
+        self.trash_view = Some(
+            entries
+                .into_iter()
+                .map(|entry| (entry.parked.clone(), entry))
+                .collect(),
+        );
         self.update_title();
         self.window.commit();
     }
 
-    /// Restore the selected trash entries.
-    fn restore_selection(&mut self) {
+    fn operate_on_trash_selection(
+        &mut self,
+        operation: fn(&TrashEntry) -> ops::Report,
+        success_label: files::Key,
+    ) {
         let Some(entries) = self.trash_view.as_ref() else {
             return;
         };
-        let selected: Vec<TrashEntry> = self
-            .browser
-            .selection()
-            .indices()
-            .iter()
-            .filter_map(|index| entries.get(*index).cloned())
-            .collect();
+        // Sort order can change independently of the trash records. Resolve
+        // the current selection by the parked paths before acting on it.
+        let selected = self.browser.selected_items();
         if selected.is_empty() {
             return;
         }
         let mut done = 0;
         let mut failure = None;
-        for entry in &selected {
-            let report = ops::restore(entry);
+        for item in selected {
+            let Some(entry) = entries.get(&item.path) else {
+                continue;
+            };
+            let report = operation(entry);
             if report.ok() {
                 done += 1;
-            } else {
-                failure = report.failed.first().cloned();
+            } else if failure.is_none() {
+                failure = report.failed.into_iter().next();
             }
         }
         self.status = if done > 0 {
-            files::one(files::Key::RestoredItems, done)
+            files::one(success_label, done)
         } else {
             String::new()
         };
-        if let Some((path, reason)) = failure {
-            self.error = files::two(files::Key::ErrorPath, path.display(), reason);
-        }
+        self.error = failure
+            .map(|(path, reason)| files::two(files::Key::ErrorPath, path.display(), reason))
+            .unwrap_or_default();
+        self.browser.selection_mut().clear();
         self.needs_reload = true;
     }
 
-    /// Permanently delete the selected trash entries.
+    fn restore_selection(&mut self) {
+        self.operate_on_trash_selection(ops::restore, files::Key::RestoredItems);
+    }
+
     fn delete_selection_permanently(&mut self) {
-        let Some(entries) = self.trash_view.as_ref() else {
-            return;
-        };
-        let selected: Vec<TrashEntry> = self
-            .browser
-            .selection()
-            .indices()
-            .iter()
-            .filter_map(|index| entries.get(*index).cloned())
-            .collect();
-        if selected.is_empty() {
-            return;
-        }
-        let mut done = 0;
-        for entry in &selected {
-            if ops::delete_permanently(entry).ok() {
-                done += 1;
-            }
-        }
-        self.status = if done > 0 {
-            files::one(files::Key::DeletedItems, done)
-        } else {
-            String::new()
-        };
-        self.needs_reload = true;
+        self.operate_on_trash_selection(ops::delete_permanently, files::Key::DeletedItems);
     }
 
     fn empty_trash(&mut self) {
         let report = ops::empty_trash();
         self.status = files::one(files::Key::EmptiedTrash, report.done.len());
-        if !report.ok() {
-            self.error = report
-                .failed
-                .first()
-                .map(|(path, reason)| files::two(files::Key::ErrorPath, path.display(), reason))
-                .unwrap_or_default();
-        }
+        self.error = report
+            .failed
+            .first()
+            .map(|(path, reason)| files::two(files::Key::ErrorPath, path.display(), reason))
+            .unwrap_or_default();
+        self.browser.selection_mut().clear();
         self.needs_reload = true;
     }
 
@@ -2977,7 +2979,8 @@ impl App {
                 Place::Trash => self.trash_view.is_some(),
                 Place::Recent | Place::Starred => collection == Some(label),
                 _ => {
-                    collection.is_none()
+                    self.trash_view.is_none()
+                        && collection.is_none()
                         && target.as_ref().is_some_and(|path| *path == self.directory)
                 }
             };

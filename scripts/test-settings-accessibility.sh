@@ -746,17 +746,16 @@ stop_scene
 
 test_path=$PATH
 mkdir -p "$tmp/commands"
-cat >"$tmp/commands/pactl" <<'EOF'
+cat >"$tmp/commands/wpctl" <<'EOF'
 #!/usr/bin/env sh
 [ "${AURORA_TEST_NO_MIXER:-}" != 1 ] || exit 1
 case "$1" in
-    get-default-sink) echo 'Studio Audio · Speakers and Headphones' ;;
-    get-sink-volume) echo 'Volume: front-left: 40632 / 62% / -12.45 dB' ;;
-    get-sink-mute) echo 'Mute: no' ;;
+    inspect) echo ' * node.description = "Studio Audio · Speakers and Headphones"' ;;
+    get-volume) echo 'Volume: 0.62' ;;
     *) exit 1 ;;
 esac
 EOF
-chmod +x "$tmp/commands/pactl"
+chmod +x "$tmp/commands/wpctl"
 export PATH="$tmp/commands:$PATH"
 
 for page in sound about; do

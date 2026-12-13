@@ -2494,6 +2494,7 @@ struct App {
     /// The logind "do not sleep" inhibitor held while `power.inhibit` is set.
     /// logind holds the inhibit for as long as this fd is open.
     sleep_inhibitor: Option<std::os::unix::io::OwnedFd>,
+    inhibitor_retry_at: Option<Instant>,
     /// Set once per idle period so the suspend request is not repeated while
     /// the session is going down.
     suspend_requested: bool,
@@ -7653,13 +7654,28 @@ impl App {
     /// the fd stays open. Keeping the fd in the App is what makes releasing it
     /// trivial — dropping the stream closes the pipe.
     fn sync_sleep_inhibitor(&mut self, wanted: bool) {
+        if !wanted {
+            self.inhibitor_retry_at = None;
+        }
         if wanted && self.sleep_inhibitor.is_none() {
+            // A missing system bus otherwise causes a blocking connection
+            // attempt and a warning for every animation tick.
+            if self
+                .inhibitor_retry_at
+                .is_some_and(|time| Instant::now() < time)
+            {
+                return;
+            }
             match crate::take_sleep_inhibitor() {
                 Ok(stream) => {
+                    self.inhibitor_retry_at = None;
                     info!("holding a sleep inhibitor");
                     self.sleep_inhibitor = Some(stream);
                 }
-                Err(err) => warn!(%err, "could not take a sleep inhibitor"),
+                Err(err) => {
+                    self.inhibitor_retry_at = Some(Instant::now() + Duration::from_secs(5));
+                    warn!(%err, "could not take a sleep inhibitor");
+                }
             }
         } else if !wanted && self.sleep_inhibitor.take().is_some() {
             info!("released the sleep inhibitor");
@@ -12128,6 +12144,7 @@ fn setup_session_with_outputs(
         display_blanked: false,
         last_suspend_at: None,
         sleep_inhibitor: None,
+        inhibitor_retry_at: None,
         suspend_requested: false,
         next_window_id: 1,
         shell_listener,

@@ -224,6 +224,9 @@ expect_current() {
 
 capture() {
     local name="$1"
+    # Layout is logged before the frame reaches the compositor. Wait across
+    # the settings reload and frame dispatch before sampling the new state.
+    sleep .35
     rm -f -- "$out/$name.png"
     /usr/bin/python3 - "$XDG_RUNTIME_DIR/aurora-control.sock" "$out/$name.png" <<'PY'
 import json, socket, sys
@@ -353,7 +356,12 @@ capture migration-pending
 
 configure true 2 true true 150
 expect 'settings-reflow page=Accounts .*scale=1.5'
+expect_current 'page=List rows=3 row_height=72 input_height=51'
 capture enlarged
+if cmp -s "$out/enlarged.png" "$out/migration-pending.png"; then
+    echo "Text-size change was not visible in the captured frame" >&2
+    exit 1
+fi
 stop_scene
 export WAYLAND_DISPLAY=wayland-accounts-compact
 export AURORA_SESSION_FILE="$tmp/compact-session.json"

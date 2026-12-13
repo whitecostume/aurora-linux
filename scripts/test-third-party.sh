@@ -8,6 +8,10 @@
 # The Flatpak directory must contain a Flathub installation of the app.
 # AURORA_THIRD_PARTY_FLATPAK_ID selects the app (default org.chromium.Chromium).
 # AURORA_THIRD_PARTY_NETWORK_PROMPTS=1 checks Chromium's first network request.
+# AURORA_THIRD_PARTY_DOCUMENT=1 opens a test HTML file in Chromium via aurora-open.
+# It requires an empty /run/user/UID in a caller-provided private mount namespace.
+# AURORA_THIRD_PARTY_X11=1 starts XWayland for Flatpaks with X11 permissions.
+# AURORA_THIRD_PARTY_LAUNCH_TITLE checks a first-run window without dismissing it.
 # AppImage scenes use the pinned upstream x86-64 releases below.
 set -euo pipefail
 
@@ -37,9 +41,10 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 source scripts/lib-wait.sh
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
 programs=(aurora-comp aurora-shell aurora-portal aurora-appd aurora-appimage)
+if [[ ${AURORA_THIRD_PARTY_DOCUMENT:-0} == 1 ]]; then programs+=(aurora-open); fi
 if [[ -z "$bin_dir" ]]; then
     cargo build --quiet -p aurora-comp -p aurora-shell -p aurora-portal \
-        -p aurora-appd -p aurora-app-installer
+        -p aurora-appd -p aurora-app-installer -p aurora-open
     bin_dir="$CARGO_TARGET_DIR/debug"
 fi
 out=$(realpath -m "${AURORA_THIRD_PARTY_OUT:-out/third-party}/$kind")
@@ -65,7 +70,19 @@ for program in "${programs[@]}"; do
         cp --reflink=auto "$bin_dir/$program" "$tmp/bin/$program"
 done
 bin="$tmp/bin"
-export HOME="$tmp/home" XDG_RUNTIME_DIR="$tmp/run" XDG_DATA_HOME="$tmp/data"
+if [[ ${AURORA_THIRD_PARTY_DOCUMENT:-0} == 1 ]]; then
+    # Flatpak uses /run/user/UID/doc inside its sandbox even when the
+    # document portal reports a different XDG_RUNTIME_DIR outside it.
+    if [[ ${XDG_RUNTIME_DIR:-} != "/run/user/$(id -u)" ]] ||
+        [[ ! -d "$XDG_RUNTIME_DIR" || -n $(find "$XDG_RUNTIME_DIR" -mindepth 1 -maxdepth 1 -print -quit) ]]; then
+        echo "The document scene needs an empty /run/user/UID in a private mount namespace" >&2
+        exit 2
+    fi
+else
+    export XDG_RUNTIME_DIR="$tmp/run"
+    mkdir -m 0700 "$XDG_RUNTIME_DIR"
+fi
+export HOME="$tmp/home" XDG_DATA_HOME="$tmp/data"
 export XDG_CONFIG_HOME="$tmp/config" XDG_CACHE_HOME="$tmp/cache" XDG_STATE_HOME="$tmp/state"
 export AURORA_SESSION_FILE="$tmp/session.json" WAYLAND_DISPLAY=wayland-third-party
 export AURORA_APPD_NO_CGROUP=1 AURORA_PORTAL_AUTO_APPROVE=1
@@ -73,7 +90,7 @@ export AURORA_NETWORK_PROMPTS=${AURORA_THIRD_PARTY_NETWORK_PROMPTS:-0}
 export XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=Aurora LIBGL_ALWAYS_SOFTWARE=1
 export RUST_LOG=aurora_comp=info,smithay=warn
 unset AURORA_BWRAP DISPLAY WAYLAND_SOCKET FLATPAK_USER_DIR
-mkdir -m 0700 "$HOME" "$XDG_RUNTIME_DIR" "$XDG_DATA_HOME"
+mkdir -m 0700 "$HOME" "$XDG_DATA_HOME"
 mkdir -p "$XDG_CONFIG_HOME/aurora"
 if [[ "$AURORA_NETWORK_PROMPTS" == 1 ]]; then
     mkdir -p "$tmp/share/aurora"
@@ -123,10 +140,20 @@ case "$kind" in
 esac
 printf '{"dock_pins":["%s"],"reduce_motion":true,"text_size":100}\n' "$id" >"$XDG_CONFIG_HOME/aurora/settings.json"
 
-setsid "$bin/aurora-comp" --backend headless --no-xwayland --size 1440x900 \
+comp_args=(--no-xwayland)
+if [[ ${AURORA_THIRD_PARTY_X11:-0} == 1 ]]; then
+    test "$kind" == flatpak
+    command -v Xwayland >/dev/null
+    export AURORA_XWAYLAND_DISPLAY_FILE="$tmp/xwayland-display"
+    comp_args=()
+fi
+setsid "$bin/aurora-comp" --backend headless "${comp_args[@]}" --size 1440x900 \
     --socket "$WAYLAND_DISPLAY" --exit-after-ms 150000 >"$tmp/comp.log" 2>&1 & pids+=("$!")
 wait_for_socket "$WAYLAND_DISPLAY"
 wait_for_socket aurora-control.sock
+if [[ ${AURORA_THIRD_PARTY_X11:-0} == 1 ]]; then
+    wait_for_log "$AURORA_XWAYLAND_DISPLAY_FILE" '^:[0-9]\+$' 150
+fi
 setsid "$bin/aurora-shell" >"$tmp/shell.log" 2>&1 & pids+=("$!")
 setsid "$bin/aurora-portal" >"$tmp/portal.log" 2>&1 & pids+=("$!")
 wait_for_log "$tmp/comp.log" 'shell connected'
@@ -217,10 +244,34 @@ while True:
 PY
 }
 
+# Chromium's actual page title proves the selected file was read. A plain
+# application argument cannot reach this file inside Flatpak's private /tmp.
+if [[ ${AURORA_THIRD_PARTY_DOCUMENT:-0} == 1 ]]; then
+    test "$id" == org.chromium.Chromium
+    document="$tmp/Notes 文档.html"
+    title='Aurora document forwarding'
+    printf '%s\n' "<!doctype html><title>$title</title><h1>$title</h1>" >"$document"
+    test "$("$bin/aurora-open" --mime "$document")" == text/html
+    "$bin/aurora-open" --candidates "$document" | grep -q "^$id"$'\t'
+    "$bin/aurora-open" --set-default text/html "$id" >/dev/null
+    "$bin/aurora-open" "$document"
+    expect_window 0 0 85 "$title" >/dev/null
+    capture opened-document
+    grep -q "\"id\":\"$id\"" "$XDG_STATE_HOME/aurora/audit/apps.log"
+    echo "$id opened the selected HTML file through its document portal"
+    exit 0
+fi
+
 # Studio's .dock and .dock-app put the first pin at (45, 164).
 # The second .ws in the ribbon is at (54, 16).
 click 45 164
-window=$(expect_window 0 0 85)
+window=$(expect_window 0 0 85 "${AURORA_THIRD_PARTY_LAUNCH_TITLE:-}")
+if [[ -n ${AURORA_THIRD_PARTY_LAUNCH_TITLE:-} ]]; then
+    capture first-run
+    grep -Fq " id=$id pid=" "$tmp/shell.log"
+    echo "$kind $id displayed its first-run window"
+    exit 0
+fi
 if [[ "$kind" == appimage-x11 ]]; then
     wait_for_log "$tmp/shell.log" 'Connected to Xwayland on :0'
     expect_window 0 "$window" 8 ksnip >/dev/null

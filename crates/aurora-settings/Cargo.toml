@@ -13,6 +13,7 @@ aurora-ui.workspace = true
 anyhow.workspace = true
 aurora-appd = { path = "../aurora-appd" }
 aurora-apps = { path = "../aurora-apps" }
+aurora-audio = { path = "../aurora-audio" }
 aurora-bt = { path = "../aurora-bt" }
 aurora-common = { path = "../aurora-common", features = ["studio-wallpaper", "account-client"] }
 zeroize.workspace = true

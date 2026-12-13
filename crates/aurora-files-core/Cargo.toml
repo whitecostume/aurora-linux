@@ -5,6 +5,9 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+chrono.workspace = true
+libc.workspace = true
+tempfile.workspace = true
 # Thumbnails decode the raster formats a photo folder contains; the
 # workspace-wide dependency only enables PNG.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff", "ico"] }

@@ -586,39 +586,11 @@ fn load_sound_cards() -> Vec<SoundCard> {
     cards
 }
 
-/// Default sink name/volume from `pactl`, when PipeWire-Pulse is running.
+/// The image ships WirePlumber, while the PulseAudio CLI is optional.
 fn load_default_sink() -> Option<(String, u8, bool)> {
-    let output = std::process::Command::new("pactl")
-        .args(["get-default-sink"])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let name = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    if name.is_empty() {
-        return None;
-    }
-    let volume = std::process::Command::new("pactl")
-        .args(["get-sink-volume", "@DEFAULT_SINK@"])
-        .output()
-        .ok()
-        .map(|out| {
-            let text = String::from_utf8_lossy(&out.stdout);
-            text.split('%')
-                .next()
-                .and_then(|head| head.rsplit(['/', ' ']).next())
-                .and_then(|value| value.trim().parse::<u8>().ok())
-                .unwrap_or(0)
-        })
-        .unwrap_or(0);
-    let muted = std::process::Command::new("pactl")
-        .args(["get-sink-mute", "@DEFAULT_SINK@"])
-        .output()
-        .ok()
-        .map(|out| String::from_utf8_lossy(&out.stdout).contains("yes"))
-        .unwrap_or(false);
-    Some((name, volume, muted))
+    let audio = aurora_audio::Audio::new();
+    let level = audio.status().ok()?;
+    Some((audio.sink_name().ok()?, level.volume, level.muted))
 }
 
 /// `60000` -> "60 Hz", `59940` -> "59.94 Hz".
@@ -2158,8 +2130,12 @@ fn main() -> Result<()> {
         defaults: None,
         defaults_open: None,
         defaults_status: String::new(),
-        sound_cache: load_sound_cards(),
-        sink_cache: load_default_sink(),
+        sound_cache: if tab == Tab::Sound {
+            load_sound_cards()
+        } else {
+            Vec::new()
+        },
+        sink_cache: (tab == Tab::Sound).then(load_default_sink).flatten(),
         regions: Vec::new(),
         pointer: None,
         keyboard: None,
@@ -2345,8 +2321,6 @@ struct App {
     tab: Tab,
     sandbox: SandboxSummary,
     launches: Vec<(String, String)>,
-    /// Snapshot taken at startup: spawning `pactl` on every redraw would stall
-    /// the first configure on machines without it.
     /// Current displays. Refreshed from the compositor after every apply.
     outputs: Vec<DisplayInfo>,
     /// Scale the user selected but has not applied yet.
@@ -2414,6 +2388,11 @@ impl App {
     }
 
     fn open_tab(&mut self, tab: Tab, from_keyboard: bool) {
+        // Refresh after hotplug without running audio tools on unrelated pages.
+        if tab == Tab::Sound && self.tab != tab {
+            self.sound_cache = load_sound_cards();
+            self.sink_cache = load_default_sink();
+        }
         if self.tab == Tab::Accounts && tab != Tab::Accounts {
             self.accounts.leave();
         }

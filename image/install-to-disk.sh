@@ -23,6 +23,7 @@
 set -euo pipefail
 
 TARGET=""
+DISK_SEQUENCE=""
 ROOT=""
 HOSTNAME_VALUE=""
 ACCOUNT=""
@@ -53,6 +54,10 @@ while (( $# > 0 )); do
     case "$1" in
     --target)
         TARGET="${2:?--target needs a device}"
+        shift 2
+        ;;
+    --disk-sequence)
+        DISK_SEQUENCE="${2:?--disk-sequence needs a value}"
         shift 2
         ;;
     --root)
@@ -99,6 +104,14 @@ if [[ -n "$TARGET" && -n "$ROOT" ]]; then
     echo "--target and --root are mutually exclusive" >&2
     exit 2
 fi
+if [[ -n "$ROOT" && -n "$DISK_SEQUENCE" ]]; then
+    echo "--disk-sequence requires --target" >&2
+    exit 2
+fi
+if [[ -n "$ROOT" && "$DRY_RUN" == 1 ]]; then
+    echo "--dry-run requires --target" >&2
+    exit 2
+fi
 
 valid_hostname() {
     local value="$1"
@@ -108,7 +121,7 @@ valid_hostname() {
 
 valid_account() {
     local value="$1"
-    [[ "$value" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]]
+    [[ "$value" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]] || return 1
     # useradd would accept these, but they either already exist or are
     # reserved by the base system.
     case "$value" in
@@ -259,7 +272,9 @@ create_account() {
 # architectures it supports. We mount the root after install to create the
 # account; live /var is not part of the deployed image.
 find_root_partition() {
-    local disk="$1" path type fstype parttype
+    local disk="$1" path type fstype parttype listing
+    local -a candidates=()
+    listing="$(lsblk -rno PATH,TYPE,FSTYPE,PARTTYPE "$disk")" || return 1
     while read -r path type fstype parttype; do
         [[ "$type" == "part" ]] || continue
         case "${fstype,,}" in
@@ -268,47 +283,25 @@ find_root_partition() {
         esac
         case "${parttype,,}" in
         4f68bce3-e8cd-4db1-96e7-fbcaf984b709 | b921b045-1df0-41c3-af44-4c6f280d3fae)
-            printf '%s\n' "$path"
-            return 0
+            candidates+=("$path")
             ;;
         esac
-    done < <(lsblk -rno PATH,TYPE,FSTYPE,PARTTYPE "$disk")
-    return 1
+    done <<<"$listing"
+    if (( ${#candidates[@]} != 1 )); then
+        echo "expected one bootc root partition on $disk; found ${#candidates[@]}" >&2
+        return 1
+    fi
+    printf '%s\n' "${candidates[0]}"
 }
 
 TARGET_ROOT=""
 TARGET_VAR=""
 TARGET_BIND=""
 
-# Mount the installed root and locate the directory that holds /etc.
-#
-# bootc's xfs layout is an ostree physical root: only /boot and /ostree sit at
-# the top level, the deployment is
-# /ostree/deploy/<os>/deploy/<checksum>.0, and the persistent /var is
-# /ostree/deploy/<os>/var. The deployment's own var/ is just a mountpoint
-# placeholder, so bind the stateroot var over it; useradd and the first-boot
-# plan then land in the tree that /var maps to at boot.
-mount_target_root() {
-    local part="$1" mnt="$2" deploy stateroot
+locate_target_root() {
+    local mnt="$1" deploy deployment_count=0
     TARGET_ROOT=""
     TARGET_VAR=""
-    TARGET_BIND=""
-    # bootc's btrfs layout puts /etc in the `root` subvolume; an xfs root is
-    # mounted directly. Check /etc/passwd rather than trusting the mount
-    # command, because a plain btrfs mount can silently give the top level.
-    if ! { mount -o subvol=root "$part" "$mnt" 2>/dev/null && [[ -f "$mnt/etc/passwd" ]]; }; then
-        if mountpoint -q "$mnt"; then
-            umount "$mnt" || return 1
-        fi
-        mount "$part" "$mnt" || return 1
-    fi
-    # bootc finalizes the target read-only (finalize_filesystem). A second
-    # mount of the same device inherits that read-only superblock, so the
-    # account write below would fail with EROFS; remount it writable first.
-    if ! mount -o remount,rw "$mnt" 2>/dev/null; then
-        umount "$mnt" 2>/dev/null || true
-        return 1
-    fi
     if [[ -f "$mnt/etc/passwd" ]]; then
         TARGET_ROOT="$mnt"
         TARGET_VAR="$mnt/var"
@@ -316,16 +309,30 @@ mount_target_root() {
     fi
     for deploy in "$mnt"/ostree/deploy/*/deploy/*.0; do
         [[ -f "$deploy/etc/passwd" ]] || continue
-        stateroot="${deploy#"$mnt/ostree/deploy/"}"
-        stateroot="${stateroot%%/deploy/*}"
-        TARGET_VAR="$mnt/ostree/deploy/$stateroot/var"
-        [[ -d "$TARGET_VAR" ]] || return 1
-        mount --bind "$TARGET_VAR" "$deploy/var" || return 1
-        TARGET_BIND="$deploy/var"
         TARGET_ROOT="$deploy"
-        return 0
+        TARGET_VAR="${deploy%/deploy/*}/var"
+        (( deployment_count += 1 ))
     done
-    return 1
+    (( deployment_count == 1 )) && [[ -d "$TARGET_VAR" ]]
+}
+
+# The deployment's var/ is a mount point. Bind the stateroot's persistent
+# /var onto it so account files and SELinux contexts resolve as they do at boot.
+mount_target_root() {
+    local part="$1" mnt="$2"
+    if ! { mount -o subvol=root "$part" "$mnt" 2>/dev/null && locate_target_root "$mnt"; }; then
+        if mountpoint -q "$mnt"; then
+            umount "$mnt" || return 1
+        fi
+        mount "$part" "$mnt" || return 1
+        locate_target_root "$mnt" || return 1
+    fi
+    # bootc finalizes the target read-only, including the Btrfs root subvolume.
+    mount -o remount,rw "$mnt" || return 1
+    if [[ "$TARGET_ROOT" != "$mnt" ]]; then
+        mount --bind "$TARGET_VAR" "$TARGET_ROOT/var" || return 1
+        TARGET_BIND="$TARGET_ROOT/var"
+    fi
 }
 
 # Apply the target's SELinux policy to the files the installer created.
@@ -339,19 +346,21 @@ mount_target_root() {
 # Failures are loud: an unlabeled /etc/passwd makes dbus-broker unable to read
 # NSS, which takes down the system bus and every service behind it.
 label_target() {
-    local root="$1" var="$2" setfiles output
+    local root="$1" setfiles label_path
     local contexts="$root/etc/selinux/targeted/contexts/files/file_contexts"
+    local -a labels=("$root/etc")
     setfiles="$(command -v setfiles 2>/dev/null || true)"
     [[ -n "$setfiles" ]] || setfiles=/usr/sbin/setfiles
     if [[ ! -x "$setfiles" || ! -f "$contexts" ]]; then
-        echo "warning: setfiles or the target file_contexts is missing; /etc and /var/home stay unlabeled" >&2
-        return 0
+        echo "setfiles or the target SELinux file_contexts is missing" >&2
+        return 1
     fi
-    if ! output=$("$setfiles" -r "$root" "$contexts" \
-        "$root/etc" "$var/home" "$var/lib/aurora" 2>&1); then
-        echo "warning: setfiles could not label the target: $output" >&2
-        return 0
-    fi
+    for label_path in "$root/var/home" "$root/var/lib/aurora"; do
+        if [[ -e "$label_path" ]]; then
+            labels+=("$label_path")
+        fi
+    done
+    "$setfiles" -r "$root" "$contexts" "${labels[@]}"
 }
 
 MOUNT_POINT=""
@@ -415,6 +424,13 @@ if ! command -v "$BOOTC" >/dev/null 2>&1; then
     echo "$BOOTC is not installed; this script only works from a bootc image" >&2
     exit 1
 fi
+# Run the same safety check as the disk list immediately before --wipe. The
+# graph and the disk identity can change while the confirmation page is open.
+check_target=(--check-target "$TARGET")
+if [[ -n "$DISK_SEQUENCE" ]]; then
+    check_target+=("$DISK_SEQUENCE")
+fi
+TARGET="$(aurora-installer "${check_target[@]}")"
 
 echo "installing the running image onto $TARGET"
 echo 'aurora-install-stage: image'
@@ -424,13 +440,7 @@ echo 'aurora-install-stage: image'
 
 echo 'aurora-install-stage: finalize'
 if [[ -n "$ACCOUNT" || -n "$FIRST_BOOT_PLAN" || -n "$HOSTNAME_VALUE" ]]; then
-    ROOT_PARTITION="${AURORA_ROOT_PARTITION:-}"
-    if [[ -z "$ROOT_PARTITION" ]]; then
-        if ! ROOT_PARTITION="$(find_root_partition "$TARGET")"; then
-            echo "could not find the root partition on $TARGET; run lsblk and report the layout" >&2
-            exit 1
-        fi
-    fi
+    ROOT_PARTITION="$(find_root_partition "$TARGET")"
     MOUNT_POINT="$(mktemp -d /run/aurora-target.XXXXXX)"
     if ! mount_target_root "$ROOT_PARTITION" "$MOUNT_POINT"; then
         echo "could not find the installed root on $ROOT_PARTITION; run lsblk and report the layout" >&2
@@ -448,13 +458,9 @@ if [[ -n "$ACCOUNT" || -n "$FIRST_BOOT_PLAN" || -n "$HOSTNAME_VALUE" ]]; then
         install -d -m 0755 "$TARGET_VAR/home"
         create_account "$TARGET_ROOT" "$TARGET_VAR"
     fi
-    # The live environment runs with SELinux disabled, so the files written
-    # above have no security.selinux xattr. Apply the target's own policy now;
-    # the xattr handler is independent of the LSM state. The deployment root
-    # itself is immutable (ostree), so only writable subtrees are relabeled.
-    label_target "$TARGET_ROOT" "$TARGET_VAR"
+    label_target "$TARGET_ROOT"
     if [[ -n "$TARGET_BIND" ]] && mountpoint -q "$TARGET_BIND"; then
-        umount "$TARGET_BIND" || true
+        umount "$TARGET_BIND"
         TARGET_BIND=""
     fi
     umount "$MOUNT_POINT"

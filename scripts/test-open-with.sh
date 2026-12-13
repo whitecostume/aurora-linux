@@ -12,20 +12,20 @@
 # Part 2 renders the file manager's Open With dialog: a file whose type has no
 # default must show the dialog with its candidate rows, not silently do
 # nothing.
+# Optionally pass an output directory and a directory of prebuilt binaries.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
+source scripts/lib-wait.sh
 
-export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
-cargo build --quiet -p aurora-comp -p aurora-files -p aurora-open -p aurora-appd
-
-if [[ -n "${XDG_RUNTIME_DIR:-}" && -d "${XDG_RUNTIME_DIR}" ]]; then
-    RUNTIME_DIR="$XDG_RUNTIME_DIR"
+BIN_DIR="${2:-}"
+if [[ -n "$BIN_DIR" ]]; then
+    BIN_DIR="$(realpath -e "$BIN_DIR")"
 else
-    RUNTIME_DIR="$(mktemp -d /tmp/aurora-test.XXXXXX)"
-    chmod 700 "$RUNTIME_DIR"
-    export XDG_RUNTIME_DIR="$RUNTIME_DIR"
+    export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
+    cargo build --quiet -p aurora-comp -p aurora-files -p aurora-open -p aurora-appd
+    BIN_DIR="$CARGO_TARGET_DIR/debug"
 fi
 
 OUT_DIR="${1:-out}"
@@ -34,20 +34,25 @@ DIALOG_OUT="$OUT_DIR/frame-open-with.png"
 rm -f "$DIALOG_OUT"
 
 TMP="$(mktemp -d /tmp/aurora-open-test.XXXXXX)"
+export XDG_RUNTIME_DIR="$TMP/runtime"
+mkdir -m 0700 "$XDG_RUNTIME_DIR"
 COMP_PID=""
 APP_PID=""
 
 cleanup() {
+    local status=$?
     [[ -n "$APP_PID" ]] && kill "$APP_PID" 2>/dev/null || true
     [[ -n "$COMP_PID" ]] && kill "$COMP_PID" 2>/dev/null || true
+    if ((status != 0)); then
+        tail -n 30 "$TMP/comp.log" "$TMP/files.log" >&2 || true
+    fi
     rm -rf "$TMP"
     return 0
 }
 trap cleanup EXIT
 
-OPEN="$CARGO_TARGET_DIR/debug/aurora-open"
-APPD="$CARGO_TARGET_DIR/debug/aurora-appd"
-FILES="$CARGO_TARGET_DIR/debug/aurora-files"
+OPEN="$BIN_DIR/aurora-open"
+FILES="$BIN_DIR/aurora-files"
 
 fail() {
     echo "Open With test failed: $1" >&2
@@ -132,7 +137,7 @@ dry="$("$OPEN" --dry-run "$TMP/notes.txt")" || fail "dry run failed"
 # The Flatpak form goes through appd's flatpak path, not `run`.
 dry_flatpak="$("$OPEN" --dry-run --with com.example.Gallery "$TMP/photo.PNG")" \
     || fail "flatpak dry run failed"
-[[ "$dry_flatpak" == *"aurora-appd flatpak --id com.example.Gallery"* ]] \
+[[ "$dry_flatpak" == *"aurora-appd flatpak --id com.example.Gallery --file $TMP/photo.PNG" ]] \
     || fail "unexpected flatpak command: $dry_flatpak"
 [[ "$dry_flatpak" != *"flatpak run"* ]] || fail "the launch re-ran flatpak directly: $dry_flatpak"
 
@@ -170,7 +175,7 @@ rm -f "$mimeapps"
 SOCKET="wayland-openwith-$$-$RANDOM"
 : >"$TMP/comp.log"
 RUST_LOG="${RUST_LOG:-aurora_comp=info,smithay=error}" \
-    "$CARGO_TARGET_DIR/debug/aurora-comp" \
+    "$BIN_DIR/aurora-comp" \
     --backend headless \
     --socket "$SOCKET" \
     --screenshot "$DIALOG_OUT" \
@@ -179,7 +184,7 @@ RUST_LOG="${RUST_LOG:-aurora_comp=info,smithay=error}" \
     --no-xwayland \
     >"$TMP/comp.log" 2>&1 &
 COMP_PID=$!
-sleep 0.5
+wait_for_socket "$SOCKET" || fail "the compositor socket did not appear"
 env AURORA_FILES_START="$LISTING" \
     AURORA_FILES_OPEN="$LISTING/photo.png" \
     XDG_DATA_HOME="$XDG_DATA_HOME" XDG_DATA_DIRS="$XDG_DATA_DIRS" \

@@ -48,18 +48,47 @@ mkdisk() {
     printf '%s\n' "$sectors" >"$SYS/block/$name/size"
     printf '%s\n' "$removable" >"$SYS/block/$name/removable"
     printf '%s\n' "$model" >"$SYS/block/$name/device/model"
+    printf '0\n' >"$SYS/block/$name/ro"
+}
+mkpart() {
+    mkdir -p "$SYS/block/$1/$2/holders"
+    printf '1\n' >"$SYS/block/$1/$2/partition"
 }
 mkdisk nvme0n1 2000000000 "System SSD" 0
+mkpart nvme0n1 nvme0n1p2
 mkdisk sdb 4000000000 "Backup HDD" 0
 mkdisk sdc 16000000000 "USB stick" 1
+mkdisk sdd 4000000000 "Mounted data" 0
+mkpart sdd sdd1
+mkdisk sde 4000000000 "Swap" 0
+mkpart sde sde1
+mkdisk sdf 4000000000 "LVM member" 0
+mkpart sdf sdf1
+touch "$SYS/block/sdf/sdf1/holders/dm-0"
+mkdisk sdg 4000000000 "Read only" 0
+printf '1\n' >"$SYS/block/sdg/ro"
+mkdisk sdh 4000000000 "Other Btrfs member" 0
+mkpart sdh sdh1
+mkdir -p "$SYS/fs/btrfs/example/devices"
+ln -s "$SYS/block/sdh/sdh1" "$SYS/fs/btrfs/example/devices/sdh1"
+mkdisk sdi 0 "No media" 0
 # Virtual devices must never be offered.
-for virtual in loop0 ram0 zram0 dm-0 sr0 md0; do
+for virtual in loop0 ram0 zram0 dm-0 sr0 md0 mmcblk0boot0 mmcblk0rpmb; do
     mkdisk "$virtual" 100000 "virtual" 0
 done
-# The live system boots from an NVMe partition; that whole disk must be hidden.
-printf '/dev/nvme0n1p2 / ext4 rw 0 0\ntmpfs /run tmpfs rw 0 0\n' >"$TMP/mounts"
+# dracut mounts the installer under /run before creating the root overlay.
+cat >"$TMP/mounts" <<'MOUNTS'
+overlay / overlay rw 0 0
+/dev/nvme0n1p2 /run/initramfs/live iso9660 ro 0 0
+/dev/sdd1 /mnt/backup xfs rw 0 0
+MOUNTS
+cat >"$TMP/swaps" <<'SWAPS'
+Filename Type Size Used Priority
+/dev/sde1 partition 4096 0 -2
+SWAPS
 
-listing="$(env AURORA_SYSFS_ROOT="$SYS" AURORA_PROC_MOUNTS="$TMP/mounts" "$INSTALLER" --list-disks)"
+listing="$(env AURORA_SYSFS_ROOT="$SYS" AURORA_PROC_MOUNTS="$TMP/mounts" \
+    AURORA_PROC_SWAPS="$TMP/swaps" "$INSTALLER" --list-disks)"
 [[ "$(grep -c . <<<"$listing")" == 2 ]] || {
     echo "Installer test failed: expected 2 candidate disks, got:" >&2
     echo "$listing" >&2
@@ -75,16 +104,20 @@ grep -q "^sdc /dev/sdc 8192000000000 USB stick$" <<<"$listing" || {
     echo "$listing" >&2
     exit 1
 }
-if grep -q "nvme0n1\|loop\|zram\|dm-\|sr0\|md0" <<<"$listing"; then
-    echo "Installer test failed: an unsafe disk was offered:" >&2
-    echo "$listing" >&2
+# A regular file still cannot pass the privileged check, regardless of the
+# enumeration fixture that was supplied to --list-disks.
+if env AURORA_SYSFS_ROOT="$SYS" AURORA_PROC_MOUNTS="$TMP/mounts" \
+    AURORA_PROC_SWAPS="$TMP/swaps" "$INSTALLER" --check-target "$TMP/mounts" >"$TMP/preflight" 2>&1; then
+    echo "Installer test failed: an ordinary file passed the target preflight" >&2
     exit 1
 fi
+grep -q "not a block device" "$TMP/preflight"
 
 # The installer delegates to aurora-install, which prints the exact bootc
 # command in dry-run mode. The installer must not build its own bootc argv:
 # account creation and the session wiring live in the script.
-command_line="$(env AURORA_INSTALL="$ROOT/image/install-to-disk.sh" \
+command_line="$(env -u AURORA_ROOTFS -u AURORA_SOURCE_IMGREF -u AURORA_TARGET_IMGREF \
+    AURORA_INSTALL="$ROOT/image/install-to-disk.sh" \
     AURORA_BOOTC=/usr/bin/bootc "$INSTALLER" --dry-run /dev/sdb)"
 [[ "$command_line" == "/usr/bin/bootc install to-disk --wipe --filesystem xfs /dev/sdb" ]] || {
     echo "Installer test failed: unexpected command: $command_line" >&2

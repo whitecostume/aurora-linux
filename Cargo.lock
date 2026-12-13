@@ -532,7 +532,10 @@ dependencies = [
 name = "aurora-files-core"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "image",
+ "libc",
+ "tempfile",
 ]
 
 [[package]]
@@ -580,6 +583,7 @@ dependencies = [
  "aurora-common",
  "aurora-text",
  "aurora-ui",
+ "libc",
  "smithay-client-toolkit",
  "wayland-backend",
  "wayland-client",
@@ -734,6 +738,7 @@ dependencies = [
  "anyhow",
  "aurora-appd",
  "aurora-apps",
+ "aurora-audio",
  "aurora-bt",
  "aurora-common",
  "aurora-net",

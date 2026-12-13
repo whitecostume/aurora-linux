@@ -1375,9 +1375,10 @@ pub fn flatpak_command(
     id: &AppId,
     policy: &AppPolicy,
     arguments: &[OsString],
+    file: Option<&Path>,
     target: FlatpakTarget<'_>,
 ) -> Command {
-    build_flatpak_command(id, policy, arguments, target, false)
+    build_flatpak_command(id, policy, arguments, file, target, false)
 }
 
 /// Allow the Flatpak portal to spawn offline subsandboxes while preventing
@@ -1386,15 +1387,17 @@ pub fn isolated_flatpak_command(
     id: &AppId,
     policy: &AppPolicy,
     arguments: &[OsString],
+    file: Option<&Path>,
     target: FlatpakTarget<'_>,
 ) -> Command {
-    build_flatpak_command(id, policy, arguments, target, true)
+    build_flatpak_command(id, policy, arguments, file, target, true)
 }
 
 fn build_flatpak_command(
     id: &AppId,
     policy: &AppPolicy,
     arguments: &[OsString],
+    file: Option<&Path>,
     target: FlatpakTarget<'_>,
     managed_network: bool,
 ) -> Command {
@@ -1436,6 +1439,9 @@ fn build_flatpak_command(
     } else {
         command.arg("--nosocket=wayland");
     }
+    if file.is_some() {
+        command.arg("--file-forwarding");
+    }
     command
         .arg("--env=XDG_CURRENT_DESKTOP=Aurora")
         .arg(id.as_str());
@@ -1474,6 +1480,9 @@ fn build_flatpak_command(
         command.arg("--graphics=vulkan");
     }
     command.args(arguments);
+    if let Some(file) = file {
+        command.arg("@@").arg(file).arg("@@");
+    }
     let mut command = wrap_in_user_scope(command, id.as_str(), policy);
     // Flatpak uses the host DISPLAY to locate the XWayland socket only for
     // packages whose existing permissions allow it.
@@ -1761,7 +1770,13 @@ mod tests {
     #[test]
     fn flatpak_command_follows_network_policy() {
         let id = AppId::parse("org.example.Flatpak").unwrap();
-        let command = flatpak_command(&id, &AppPolicy::default(), &[], FlatpakTarget::default());
+        let command = flatpak_command(
+            &id,
+            &AppPolicy::default(),
+            &[],
+            None,
+            FlatpakTarget::default(),
+        );
         let arguments = command
             .get_args()
             .map(|argument| argument.to_string_lossy().into_owned())
@@ -1777,7 +1792,7 @@ mod tests {
             network: true,
             ..AppPolicy::default()
         };
-        let command = flatpak_command(&id, &policy, &[], FlatpakTarget::default());
+        let command = flatpak_command(&id, &policy, &[], None, FlatpakTarget::default());
         let arguments = command
             .get_args()
             .map(|argument| argument.to_string_lossy().into_owned())
@@ -1794,6 +1809,7 @@ mod tests {
                 &id,
                 &AppPolicy::default(),
                 &[],
+                None,
                 FlatpakTarget::default(),
                 managed,
             );

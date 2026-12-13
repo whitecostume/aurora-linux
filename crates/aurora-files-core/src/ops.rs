@@ -11,9 +11,14 @@
 //! "restore" path reads.
 
 use std::{
+    ffi::{CString, OsString},
     fs, io,
+    io::Write,
+    os::unix::{
+        ffi::{OsStrExt, OsStringExt},
+        fs::{DirBuilderExt, OpenOptionsExt},
+    },
     path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 /// What happened to one or more files.
@@ -73,17 +78,13 @@ impl Report {
 /// A free name in `dir` for `name`, appending ` (2)`, ` (3)` … before the
 /// extension, like every other file manager. Used when a paste collides.
 pub fn unique_name(dir: &Path, name: &str) -> String {
-    if !dir.join(name).exists() {
+    if dir.join(name).symlink_metadata().is_err() {
         return name.to_string();
     }
     let (stem, extension) = split_extension(name);
     for counter in 2..10_000 {
-        let candidate = if extension.is_empty() {
-            format!("{stem} ({counter})")
-        } else {
-            format!("{stem} ({counter}).{extension}")
-        };
-        if !dir.join(&candidate).exists() {
+        let candidate = numbered_name(stem, extension, counter);
+        if dir.join(&candidate).symlink_metadata().is_err() {
             return candidate;
         }
     }
@@ -94,6 +95,14 @@ pub fn unique_name(dir: &Path, name: &str) -> String {
         std::process::id(),
         if extension.is_empty() { "" } else { "." }
     )
+}
+
+fn numbered_name(stem: &str, extension: &str, counter: u32) -> String {
+    if extension.is_empty() {
+        format!("{stem} ({counter})")
+    } else {
+        format!("{stem} ({counter}).{extension}")
+    }
 }
 
 /// `"a.tar.gz"` -> `("a.tar", "gz")`; `"README"` -> `("README", "")`.
@@ -189,15 +198,106 @@ fn copy_recursive(source: &Path, target: &Path) -> io::Result<()> {
     } else if metadata.is_symlink() {
         let link = fs::read_link(source)?;
         std::os::unix::fs::symlink(link, target)
-    } else {
+    } else if metadata.is_file() {
         fs::copy(source, target).map(|_| ())
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "cannot copy special files",
+        ))
     }
+}
+
+fn rename_without_replacing(source: &Path, target: &Path) -> io::Result<()> {
+    let source = CString::new(source.as_os_str().as_bytes())?;
+    let target = CString::new(target.as_os_str().as_bytes())?;
+    // SAFETY: both paths are valid C strings for the duration of the call.
+    let result = unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            source.as_ptr(),
+            libc::AT_FDCWD,
+            target.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+// Copy into a private staging directory on the destination filesystem. Only
+// a complete copy becomes visible. If source cleanup fails, keep the visible
+// copy and tell the caller to preserve any metadata needed to recover it.
+fn transfer(source: &Path, target: &Path, staging_parent: &Path) -> io::Result<Option<io::Error>> {
+    reject_mounts(source)?;
+    match rename_without_replacing(source, target) {
+        Ok(()) => return Ok(None),
+        Err(err) if err.kind() == io::ErrorKind::CrossesDevices => {}
+        Err(err) => return Err(err),
+    }
+    let staging = tempfile::Builder::new()
+        .prefix(".aurora-transfer-")
+        .tempdir_in(staging_parent)?;
+    let payload = staging.path().join("payload");
+    copy_recursive(source, &payload)?;
+    rename_without_replacing(&payload, target)?;
+    Ok(remove_tree(source).err())
+}
+
+// remove_dir_all follows mount points, including bind mounts on the same
+// device. Check the namespace's mount table before moving or removing a tree.
+fn reject_mounts(source: &Path) -> io::Result<()> {
+    if !source.symlink_metadata()?.is_dir() {
+        return Ok(());
+    }
+    let source = fs::canonicalize(source)?;
+    let mountinfo = fs::read("/proc/self/mountinfo")?;
+    for line in mountinfo.split(|byte| *byte == b'\n') {
+        let Some(mount) = line.split(|byte| *byte == b' ').nth(4) else {
+            continue;
+        };
+        if mount.first() == Some(&b'/') && Path::new(&decode_mount_path(mount)).starts_with(&source)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::ResourceBusy,
+                "directory contains or is a mount point",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn decode_mount_path(mount: &[u8]) -> OsString {
+    let mut decoded = Vec::with_capacity(mount.len());
+    let mut parts = mount.split(|byte| *byte == b'\\');
+    decoded.extend_from_slice(parts.next().unwrap_or_default());
+    for part in parts {
+        let (escaped, rest) = part.split_at(3.min(part.len()));
+        let byte = match escaped {
+            b"040" => b' ',
+            b"011" => b'\t',
+            b"012" => b'\n',
+            b"134" => b'\\',
+            _ => {
+                decoded.push(b'\\');
+                decoded.extend_from_slice(part);
+                continue;
+            }
+        };
+        decoded.push(byte);
+        decoded.extend_from_slice(rest);
+    }
+    OsString::from_vec(decoded)
 }
 
 /// Remove a file, or a directory and everything under it.
 pub fn remove_tree(path: &Path) -> io::Result<()> {
     let metadata = fs::symlink_metadata(path)?;
     if metadata.is_dir() {
+        reject_mounts(path)?;
         fs::remove_dir_all(path)
     } else {
         fs::remove_file(path)
@@ -292,74 +392,99 @@ pub fn trash(path: &Path) -> Report {
     };
     let files = root.join("files");
     let info = root.join("info");
-    if let Err(err) = fs::create_dir_all(&files).and_then(|_| fs::create_dir_all(&info)) {
+    // Keep parked content and recorded paths private even with a permissive
+    // umask and a home directory that other users can traverse.
+    let mut builder = fs::DirBuilder::new();
+    builder.mode(0o700).recursive(true);
+    if let Err(err) = builder.create(&files).and_then(|_| builder.create(&info)) {
         return Report {
             failed: vec![(path.to_path_buf(), err.to_string())],
             message: format!("Could not create the trash: {err}"),
             ..Report::default()
         };
     }
-    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+    let Some(name) = path.file_name() else {
         return Report {
-            failed: vec![(path.to_path_buf(), "name is not valid UTF-8".to_string())],
+            failed: vec![(path.to_path_buf(), "item has no name".to_string())],
             message: "Could not trash this item".to_string(),
             ..Report::default()
         };
     };
+    // The readable name is only for the parked copy. Path= preserves the
+    // original bytes even when they cannot be displayed as Unicode.
+    let name = name.to_string_lossy();
     // The trash name does not have to match the original name, but keeping it
     // makes the directory readable; a collision gets the usual suffix.
-    let parked = unique_name(&files, name);
-    let record = info.join(format!("{parked}.trashinfo"));
     let absolute = if path.is_absolute() {
         path.to_path_buf()
     } else {
-        std::env::current_dir()
-            .map(|cwd| cwd.join(path))
-            .unwrap_or_else(|_| path.to_path_buf())
+        match std::env::current_dir() {
+            Ok(cwd) => cwd.join(path),
+            Err(err) => return trash_failure(path, &name, err.to_string()),
+        }
     };
     let body = format!(
         "[Trash Info]\nPath={}\nDeletionDate={}\n",
-        percent_encode(&absolute.to_string_lossy()),
+        percent_encode(absolute.as_os_str().as_bytes()),
         timestamp()
     );
-    if let Err(err) = fs::write(&record, body) {
-        return Report {
-            failed: vec![(path.to_path_buf(), err.to_string())],
-            message: format!("Could not write the trash record: {err}"),
-            ..Report::default()
+    // Leave room for the record extension and collision suffix on filesystems
+    // with a 255-byte name limit.
+    let base = &name[..name.floor_char_boundary(230)];
+    let (stem, extension) = split_extension(base);
+    for counter in 1..10_000 {
+        let parked = if counter == 1 {
+            base.to_string()
+        } else {
+            numbered_name(stem, extension, counter)
         };
-    }
-    match fs::rename(path, files.join(&parked)) {
-        Ok(()) => Report::single(path.to_path_buf(), format!("Moved {name} to the trash")),
-        Err(err) => {
-            // The record describes a move that did not happen.
+        let target = files.join(&parked);
+        if target.symlink_metadata().is_ok() {
+            continue;
+        }
+        let record = info.join(format!("{parked}.trashinfo"));
+        let mut handle = match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&record)
+        {
+            Ok(handle) => handle,
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return trash_failure(path, &name, err.to_string()),
+        };
+        if let Err(err) = handle.write_all(body.as_bytes()) {
             let _ = fs::remove_file(&record);
-            if err.kind() == io::ErrorKind::CrossesDevices {
-                // A different filesystem (a mounted disk): copy then delete.
-                let target = files.join(&parked);
-                match copy_recursive(path, &target).and_then(|_| remove_tree(path)) {
-                    Ok(()) => {
-                        return Report::single(
-                            path.to_path_buf(),
-                            format!("Moved {name} to the trash"),
-                        );
-                    }
-                    Err(copy_err) => {
-                        let _ = remove_tree(&target);
-                        return Report {
-                            failed: vec![(path.to_path_buf(), copy_err.to_string())],
-                            message: format!("Could not trash {name}: {copy_err}"),
-                            ..Report::default()
-                        };
-                    }
+            return trash_failure(path, &name, err.to_string());
+        }
+        drop(handle);
+        match transfer(path, &target, &root) {
+            Ok(None) => {
+                return Report::single(path.to_path_buf(), format!("Moved {name} to the trash"));
+            }
+            Ok(Some(err)) => {
+                return trash_failure(
+                    path,
+                    &name,
+                    format!("copied to the trash but could not remove the original: {err}"),
+                );
+            }
+            Err(err) => {
+                let _ = fs::remove_file(&record);
+                if err.kind() != io::ErrorKind::AlreadyExists {
+                    return trash_failure(path, &name, err.to_string());
                 }
             }
-            Report {
-                failed: vec![(path.to_path_buf(), err.to_string())],
-                message: format!("Could not trash {name}: {err}"),
-                ..Report::default()
-            }
         }
+    }
+    trash_failure(path, &name, "could not reserve a free name".to_string())
+}
+
+fn trash_failure(path: &Path, name: &str, reason: String) -> Report {
+    Report {
+        message: format!("Could not trash {name}: {reason}"),
+        failed: vec![(path.to_path_buf(), reason)],
+        ..Report::default()
     }
 }
 
@@ -382,43 +507,14 @@ pub fn trash_all(paths: &[PathBuf]) -> Report {
 /// The deletion timestamp format the specification requires:
 /// `YYYY-MM-DDThh:mm:ss` in local time.
 fn timestamp() -> String {
-    let seconds = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_secs())
-        .unwrap_or(0);
-    // `chrono` is already a dependency of the shell; avoiding it here keeps
-    // this crate dependency-free, and the format is trivial.
-    let days = (seconds / 86_400) as i64;
-    let (year, month, day) = civil_from_days(days);
-    let hour = (seconds % 86_400) / 3_600;
-    let minute = (seconds % 3_600) / 60;
-    let second = seconds % 60;
-    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}")
-}
-
-fn civil_from_days(days: i64) -> (i64, u32, u32) {
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let day_of_era = z - era * 146_097;
-    let year_of_era =
-        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let year = year_of_era + era * 400;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let month_position = (5 * day_of_year + 2) / 153;
-    let day = day_of_year - (153 * month_position + 2) / 5 + 1;
-    let month = if month_position < 10 {
-        month_position + 3
-    } else {
-        month_position - 9
-    };
-    (year + i64::from(month <= 2), month as u32, day as u32)
+    chrono::Local::now().format("%Y-%m-%dT%H:%M:%S").to_string()
 }
 
 /// Percent-encode the characters the trash specification requires to be
 /// escaped in `Path=`.
-fn percent_encode(value: &str) -> String {
+fn percent_encode(value: &[u8]) -> String {
     let mut encoded = String::with_capacity(value.len());
-    for byte in value.bytes() {
+    for &byte in value {
         match byte {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'/' | b'-' | b'.' | b'_' | b'~' => {
                 encoded.push(byte as char)
@@ -524,12 +620,17 @@ pub fn parse_trashinfo(text: &str) -> Option<(PathBuf, String)> {
             continue;
         };
         match key.trim() {
-            "Path" => path = Some(PathBuf::from(percent_decode(value.trim()))),
+            "Path" => {
+                path = Some(PathBuf::from(OsString::from_vec(decode_path_bytes(
+                    value.trim(),
+                ))))
+            }
             "DeletionDate" => deleted = Some(value.trim().to_string()),
             _ => {}
         }
     }
-    Some((path?, deleted?))
+    let path = path?;
+    (path.is_absolute() && path.file_name().is_some()).then_some((path, deleted?))
 }
 
 /// Restore one trash entry to its original path.
@@ -552,23 +653,18 @@ pub fn restore(entry: &TrashEntry) -> Report {
             ..Report::default()
         };
     }
-    let name = entry
-        .original
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or(&entry.parked_name);
-    let target = parent.join(unique_name(parent, name));
-    let result = match fs::rename(&entry.parked, &target) {
-        Ok(()) => Ok(()),
-        // A different filesystem (the trash and the target can be on separate
-        // mounts): copy then remove, and only remove once the copy succeeded.
-        Err(err) if err.kind() == io::ErrorKind::CrossesDevices => {
-            copy_recursive(&entry.parked, &target).and_then(|_| remove_tree(&entry.parked))
-        }
-        Err(err) => Err(err),
+    let target = if entry.original.symlink_metadata().is_ok() {
+        let name = entry
+            .original
+            .file_name()
+            .map(|name| name.to_string_lossy())
+            .unwrap_or_else(|| entry.parked_name.as_str().into());
+        parent.join(unique_name(parent, &name))
+    } else {
+        entry.original.clone()
     };
-    match result {
-        Ok(()) => {
+    let reason = match transfer(&entry.parked, &target, parent) {
+        Ok(None) => {
             // The record describes a move that no longer applies.
             if let Some(root) = trash_dir() {
                 let _ = fs::remove_file(
@@ -576,13 +672,18 @@ pub fn restore(entry: &TrashEntry) -> Report {
                         .join(format!("{}.trashinfo", entry.parked_name)),
                 );
             }
-            Report::single(target.clone(), format!("Restored to {}", target.display()))
+            return Report::single(target.clone(), format!("Restored to {}", target.display()));
         }
-        Err(err) => Report {
-            failed: vec![(entry.parked.clone(), err.to_string())],
-            message: format!("Could not restore: {err}"),
-            ..Report::default()
-        },
+        Ok(Some(err)) => format!(
+            "copied to {} but could not remove the trash entry: {err}",
+            target.display()
+        ),
+        Err(err) => err.to_string(),
+    };
+    Report {
+        message: format!("Could not restore: {reason}"),
+        failed: vec![(entry.parked.clone(), reason)],
+        ..Report::default()
     }
 }
 
@@ -596,25 +697,30 @@ pub fn empty_trash() -> Report {
     };
     let mut report = Report::default();
     let files = root.join("files");
-    if let Ok(entries) = fs::read_dir(&files) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            report.record(&path, remove_tree(&path));
+    let entries = match fs::read_dir(&files) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return report.finish("Deleted"),
+        Err(err) => {
+            report.record(&files, Err(err));
+            return report.finish("Deleted");
         }
-    }
-    // Records without files (or ones whose removal failed) are cleared too:
-    // an empty trash should leave no stale rows behind.
-    if let Ok(records) = fs::read_dir(root.join("info")) {
-        for record in records.flatten() {
-            if record
-                .path()
-                .extension()
-                .and_then(|extension| extension.to_str())
-                == Some("trashinfo")
-            {
-                let _ = fs::remove_file(record.path());
+    };
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(err) => {
+                report.record(&files, Err(err));
+                continue;
             }
+        };
+        let path = entry.path();
+        let result = remove_tree(&path);
+        if result.is_ok() {
+            let mut name = entry.file_name();
+            name.push(".trashinfo");
+            let _ = fs::remove_file(root.join("info").join(name));
         }
+        report.record(&path, result);
     }
     report.finish("Deleted")
 }
@@ -643,22 +749,27 @@ pub fn delete_permanently(entry: &TrashEntry) -> Report {
 
 /// Percent-decode a `.trashinfo` `Path=` value (the restore path).
 pub fn percent_decode(value: &str) -> String {
+    String::from_utf8_lossy(&decode_path_bytes(value)).into_owned()
+}
+
+fn decode_path_bytes(value: &str) -> Vec<u8> {
     let bytes = value.as_bytes();
     let mut decoded = Vec::with_capacity(bytes.len());
     let mut index = 0;
     while index < bytes.len() {
-        if bytes[index] == b'%' && index + 2 < bytes.len() {
-            let hex = &value[index + 1..index + 3];
-            if let Ok(byte) = u8::from_str_radix(hex, 16) {
-                decoded.push(byte);
-                index += 3;
-                continue;
-            }
+        if bytes[index] == b'%'
+            && let Some(hex) = bytes.get(index + 1..index + 3)
+            && let Ok(hex) = std::str::from_utf8(hex)
+            && let Ok(byte) = u8::from_str_radix(hex, 16)
+        {
+            decoded.push(byte);
+            index += 3;
+            continue;
         }
         decoded.push(bytes[index]);
         index += 1;
     }
-    String::from_utf8_lossy(&decoded).into_owned()
+    decoded
 }
 
 #[cfg(test)]
@@ -927,6 +1038,133 @@ mod tests {
     }
 
     #[test]
+    fn trash_and_restore_preserve_the_record_across_filesystems() {
+        let source = tempfile::tempdir_in("/dev/shm").unwrap();
+        let data = tempfile::tempdir_in("/tmp").unwrap();
+        let source = source.path().join("folder");
+        fs::create_dir(&source).unwrap();
+        fs::write(source.join("note.txt"), b"recover me").unwrap();
+        std::os::unix::fs::symlink("missing", source.join("dangling")).unwrap();
+        // Assert this is a copy-and-remove test even on systems with unusual
+        // temporary directory mounts.
+        assert_eq!(
+            rename_without_replacing(&source, &data.path().join("probe"))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::CrossesDevices
+        );
+        with_data_home(data.path(), || {
+            let report = trash(&source);
+            assert!(report.ok(), "{report:?}");
+            assert!(!source.exists());
+            let listed = list_trash();
+            assert_eq!(listed.len(), 1);
+            assert_eq!(listed[0].original, source);
+            let report = restore(&listed[0]);
+            assert!(report.ok(), "{report:?}");
+            assert!(list_trash().is_empty());
+        });
+        assert_eq!(fs::read(source.join("note.txt")).unwrap(), b"recover me");
+        assert_eq!(
+            fs::read_link(source.join("dangling")).unwrap(),
+            Path::new("missing")
+        );
+    }
+
+    #[test]
+    fn failed_cross_filesystem_copy_keeps_source_and_leaves_no_record() {
+        use std::os::unix::net::UnixListener;
+        let source = tempfile::tempdir_in("/dev/shm").unwrap();
+        let data = tempfile::tempdir_in("/tmp").unwrap();
+        let folder = source.path().join("folder");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("ordinary"), b"keep me").unwrap();
+        let _socket = UnixListener::bind(folder.join("socket")).unwrap();
+        let report = with_data_home(data.path(), || trash(&folder));
+        assert!(!report.ok(), "{report:?}");
+        assert_eq!(fs::read(folder.join("ordinary")).unwrap(), b"keep me");
+        for subdir in ["files", "info"] {
+            assert_eq!(
+                fs::read_dir(data.path().join("Trash").join(subdir))
+                    .unwrap()
+                    .count(),
+                0
+            );
+        }
+    }
+
+    #[test]
+    fn trash_and_restore_keep_dangling_name_collisions() {
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path().join("data");
+        let parked_dir = data.join("Trash/files");
+        fs::create_dir_all(&parked_dir).unwrap();
+        let file = root.path().join("same.txt");
+        fs::write(&file, b"keep me").unwrap();
+        let link = parked_dir.join("same.txt");
+        std::os::unix::fs::symlink("absent", &link).unwrap();
+        with_data_home(&data, || {
+            let report = trash(&file);
+            assert!(report.ok(), "{report:?}");
+            let listed = list_trash();
+            assert_eq!(listed[0].parked_name, "same (2).txt");
+            assert_eq!(fs::read_link(link).unwrap(), Path::new("absent"));
+            std::os::unix::fs::symlink("also-absent", &file).unwrap();
+            let report = restore(&listed[0]);
+            assert!(report.ok(), "{report:?}");
+        });
+        assert_eq!(fs::read_link(file).unwrap(), Path::new("also-absent"));
+        assert_eq!(
+            fs::read(root.path().join("same (2).txt")).unwrap(),
+            b"keep me"
+        );
+    }
+
+    #[test]
+    fn a_private_trash_preserves_non_utf8_file_names() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let data = root.path().join("data");
+        let name = OsString::from_vec(b"note-\xff.txt".to_vec());
+        let path = root.path().join(name);
+        fs::write(&path, b"original").unwrap();
+        with_data_home(&data, || {
+            let report = trash(&path);
+            assert!(report.ok(), "{report:?}");
+            let listed = list_trash();
+            assert_eq!(listed[0].original, path);
+            assert_eq!(
+                fs::metadata(data.join("Trash"))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o077,
+                0
+            );
+            let record = data
+                .join("Trash/info")
+                .join(format!("{}.trashinfo", listed[0].parked_name));
+            assert_eq!(
+                fs::metadata(record).unwrap().permissions().mode() & 0o077,
+                0
+            );
+            let report = restore(&listed[0]);
+            assert!(report.ok(), "{report:?}");
+        });
+        assert_eq!(fs::read(path).unwrap(), b"original");
+    }
+
+    #[test]
+    fn trash_rejects_mounted_directories() {
+        let error = reject_mounts(Path::new("/dev/shm")).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::ResourceBusy);
+        assert_eq!(
+            decode_mount_path(br"/name\040with\011space\012line\134slash"),
+            OsString::from("/name with\tspace\nline\\slash")
+        );
+    }
+
+    #[test]
     fn trash_all_trashes_every_path() {
         let root = tempdir("trash-all");
         let data = root.join("data");
@@ -1127,10 +1365,14 @@ mod tests {
     #[test]
     fn percent_encoding_round_trips() {
         for value in ["/home/u/a b.txt", "/home/u/中文.rs", "/tmp/a%b#c"] {
-            assert_eq!(percent_decode(&percent_encode(value)), value);
+            assert_eq!(percent_decode(&percent_encode(value.as_bytes())), value);
         }
-        assert_eq!(percent_encode("a b"), "a%20b");
-        assert_eq!(percent_encode("/x/y"), "/x/y", "slashes stay readable");
+        assert_eq!(percent_encode(b"a b"), "a%20b");
+        assert_eq!(percent_encode(b"/x/y"), "/x/y", "slashes stay readable");
+        assert_eq!(percent_decode("%中"), "%中");
+        let info = "[Trash Info]\nPath=/home/%FF/file\nDeletionDate=2024-05-01T12:34:56\n";
+        let (path, _) = parse_trashinfo(info).unwrap();
+        assert_eq!(path.as_os_str().as_bytes(), b"/home/\xff/file");
     }
 
     #[test]

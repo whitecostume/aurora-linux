@@ -506,11 +506,13 @@ pub(crate) fn run(args: Args) -> Result<()> {
         .insert_source(
             Timer::from_duration(Duration::from_millis(8)),
             move |_, _, app: &mut App| {
-                // Time-driven state must advance even when no frame is drawn:
-                // springs settle, idle blanking fires and suspend is
-                // requested from here, not from the render path.
-                app.poll_settings();
-                app.tick_animations();
+                // A switched-out desktop must not suspend the person using
+                // the foreground VT. Keep IPC alive even with no DRM master.
+                let paused = app.drm.borrow().as_ref().is_some_and(|drm| drm.paused);
+                if !paused {
+                    app.poll_settings();
+                    app.tick_animations();
+                }
                 app.drm_poll();
                 if let Some(x11) = session_x11.as_mut() {
                     x11.dispatch(app);
@@ -519,7 +521,7 @@ pub(crate) fn run(args: Args) -> Result<()> {
                 // clients even when no client request wakes the display
                 // source.
                 app.flush_wayland();
-                TimeoutAction::ToDuration(Duration::from_millis(8))
+                TimeoutAction::ToDuration(drm_poll_interval(paused))
             },
         )
         .map_err(|err| anyhow::anyhow!("registering the DRM timer: {err}"))?;
@@ -1502,6 +1504,7 @@ impl App {
 
     fn drm_session_pause(&mut self) {
         self.finish_switcher(false);
+        self.sync_sleep_inhibitor(false);
         let handle = self.drm.clone();
         if let Some(runtime) = handle.borrow_mut().as_mut() {
             runtime.pause();
@@ -1516,6 +1519,11 @@ impl App {
                 runtime.activate();
             }
         }
+        // Time on a different VT counts neither as inactivity nor as one
+        // giant animation frame. Waking the display keeps the lock intact.
+        self.last_tick = Instant::now();
+        self.unblank_display();
+        self.poll_settings();
         self.note_scene_change();
         let _ = self.drm_render_if_idle();
     }
@@ -1933,11 +1941,22 @@ fn drm_input_event(app: &mut App, event: InputEvent<LibinputInputBackend>) {
     }
 }
 
+fn drm_poll_interval(paused: bool) -> Duration {
+    // The session notifier and Wayland requests have their own event sources.
+    Duration::from_millis(if paused { 100 } else { 8 })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use smithay::output::Subpixel;
     use smithay::reexports::drm::control::{connector::SubPixel, from_u32};
+
+    #[test]
+    fn inactive_sessions_poll_ipc_without_a_frame_rate_timer() {
+        assert_eq!(drm_poll_interval(true), Duration::from_millis(100));
+        assert_eq!(drm_poll_interval(false), Duration::from_millis(8));
+    }
 
     #[test]
     fn rescue_console_consumes_only_the_local_ctrl_alt_f6_chord() {

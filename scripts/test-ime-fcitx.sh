@@ -5,6 +5,7 @@
 #  * the trusted process binds input-method-v2 and virtual-keyboard;
 #  * a text-input-v3 client receives a pinyin commit ("你好");
 #  * the candidate popup is created through input-popup-surface and rendered.
+# Optionally pass a screenshot path and a directory of prebuilt Aurora binaries.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -14,26 +15,37 @@ if ! command -v fcitx5 >/dev/null || ! command -v fcitx5-remote >/dev/null; then
     echo "note: fcitx5 not installed; real IME integration skipped" >&2
     exit 0
 fi
-if ! ls /usr/lib/*/fcitx5/libpinyin.so >/dev/null 2>&1; then
+if [[ ! -f /usr/lib64/fcitx5/libpinyin.so ]] &&
+    ! compgen -G '/usr/lib/*/fcitx5/libpinyin.so' >/dev/null; then
     echo "note: fcitx5 pinyin addon not installed; real IME integration skipped" >&2
     exit 0
 fi
-if fcitx5-remote --check >/dev/null 2>&1; then
+if [[ -n ${DBUS_SESSION_BUS_ADDRESS:-} ]] && fcitx5-remote --check >/dev/null 2>&1; then
     echo "note: an fcitx5 instance is already running; real IME integration skipped" >&2
     exit 0
 fi
 
-export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
-cargo build --quiet -p aurora-comp -p aurora-ime -p aurora-appd -p aurora-editor -p aurora-term -p aurora-store
+BIN_DIR="${2:-}"
+if [[ -n "$BIN_DIR" ]]; then
+    BIN_DIR="$(realpath -e "$BIN_DIR")"
+else
+    export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
+    cargo build --quiet -p aurora-comp -p aurora-ime -p aurora-appd -p aurora-editor -p aurora-term -p aurora-store
+    BIN_DIR="$CARGO_TARGET_DIR/debug"
+fi
 
 OUT="${1:-out/frame-ime-fcitx.png}"
 mkdir -p "$(dirname "$OUT")"
 rm -f "$OUT"
 
 TMP="$(mktemp -d /tmp/aurora-fcitx-test.XXXXXX)"
+export XDG_RUNTIME_DIR="$TMP/runtime" XDG_DATA_HOME="$TMP/data"
+export XDG_CONFIG_HOME="$TMP/config" XDG_STATE_HOME="$TMP/state"
+export AURORA_SESSION_FILE="$TMP/session.json"
+mkdir -m 0700 "$XDG_RUNTIME_DIR"
 # fcitx5 runs inside the IME sandbox, so its configuration lives in the IME
 # app space (XDG_CONFIG_HOME=/app/config there), not in the test's home.
-SPACE="$TMP/.local/share/aurora/apps/org.freedesktop.fcitx5"
+SPACE="$XDG_DATA_HOME/aurora/apps/org.freedesktop.fcitx5"
 mkdir -p "$SPACE/config/fcitx5" "$SPACE/data" "$SPACE/cache" "$SPACE/runtime"
 # The launcher seeds the default profile. Turn it on immediately for the
 # deterministic typing fixture.
@@ -72,11 +84,15 @@ trap cleanup EXIT
 
 # A slower frame clock gives fcitx5 time to load its pinyin engine before the
 # click (frame 55) and the typed keys (frames 100–111).
+# Limit software renderer threads so a parallel build cannot stretch a test
+# key press into Pinyin's repeat interval.
+export LP_NUM_THREADS="${LP_NUM_THREADS:-2}"
 click=300,200
 if [[ $CLIENT == store ]]; then click=700,167; fi
 RUST_LOG="${RUST_LOG:-aurora_comp=info,smithay=error}" \
-    "$CARGO_TARGET_DIR/debug/aurora-comp" \
+    "$BIN_DIR/aurora-comp" \
     --backend headless \
+    --no-xwayland \
     --size 1440x900 \
     --socket "$SOCKET" \
     --refresh 15 \
@@ -103,7 +119,7 @@ fi
 if [[ $CLIENT == editor ]]; then
     touch "$TMP/pinyin.txt"
     WAYLAND_DEBUG=client WAYLAND_DISPLAY="$SOCKET" \
-        "$CARGO_TARGET_DIR/debug/aurora-editor" "$TMP/pinyin.txt" >"$APP_LOG" 2>&1 &
+        "$BIN_DIR/aurora-editor" "$TMP/pinyin.txt" >"$APP_LOG" 2>&1 &
 elif [[ $CLIENT == terminal ]]; then
     cat >"$TMP/ime-shell" <<'EOF'
 #!/bin/sh
@@ -113,20 +129,20 @@ sleep 20
 EOF
     chmod +x "$TMP/ime-shell"
     WAYLAND_DEBUG=client WAYLAND_DISPLAY="$SOCKET" SHELL="$TMP/ime-shell" \
-        AURORA_TEST_IME_COMMIT="$STATE" "$CARGO_TARGET_DIR/debug/aurora-term" >"$APP_LOG" 2>&1 &
+        AURORA_TEST_IME_COMMIT="$STATE" "$BIN_DIR/aurora-term" >"$APP_LOG" 2>&1 &
 elif [[ $CLIENT == store ]]; then
     WAYLAND_DEBUG=client WAYLAND_DISPLAY="$SOCKET" AURORA_STORE_URL="file://$ROOT/store/index.json" \
-        "$CARGO_TARGET_DIR/debug/aurora-store" >"$APP_LOG" 2>&1 &
+        "$BIN_DIR/aurora-store" >"$APP_LOG" 2>&1 &
 else
     WAYLAND_DISPLAY="$SOCKET" \
-        "$CARGO_TARGET_DIR/debug/aurora-text-input" --out "$STATE" >"$APP_LOG" 2>&1 &
+        "$BIN_DIR/aurora-text-input" --out "$STATE" >"$APP_LOG" 2>&1 &
 fi
 APP_PID=$!
 
-HOME="$TMP" XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" \
+HOME="$TMP" \
     XDG_SESSION_TYPE=wayland XDG_CURRENT_DESKTOP=Aurora \
     WAYLAND_DISPLAY="$SOCKET" \
-    "$CARGO_TARGET_DIR/debug/aurora-appd" ime >"$FCITX_LOG" 2>&1 &
+    "$BIN_DIR/aurora-appd" ime >"$FCITX_LOG" 2>&1 &
 FCITX_PID=$!
 
 # The pinyin engine loads asynchronously; wait for it before it receives the
