@@ -324,7 +324,14 @@ fn read_entry(line: &str, uuid: &str, number: u32) -> Option<u16> {
     {
         return None;
     }
-    let (loader, _) = path.strip_prefix("/File(")?.split_once(')')?;
+    // efibootmgr versions print the file node either as File(...) or as
+    // the bare path. The optional data follows the device path.
+    let path = path.strip_prefix('/')?;
+    let loader = if let Some(wrapped) = path.strip_prefix("File(") {
+        wrapped.split_once(')')?.0
+    } else {
+        path.split_whitespace().next()?
+    };
     loader.eq_ignore_ascii_case(EFI_LOADER).then_some(id)
 }
 
@@ -647,6 +654,8 @@ mod tests {
                 .matches
                 .is_empty()
         );
+        let bare_loader = PRESENT.replace(&format!("File({EFI_LOADER})"), EFI_LOADER);
+        assert_eq!(firmware_state(&bare_loader, &target).unwrap().matches, [3]);
     }
 
     #[test]

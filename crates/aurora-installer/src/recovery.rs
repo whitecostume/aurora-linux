@@ -227,16 +227,24 @@ fn make_report(inventory: BlockInventory, firmware: Firmware, entries: Option<&s
 }
 
 pub(crate) fn read(program: &str, args: &[&str]) -> Result<String> {
+    let time_limit = if matches!(program, "mount" | "umount") {
+        // Cold XFS metadata on a slow USB or virtual disk can take longer
+        // than firmware and inventory reads while the live system starts.
+        "30s"
+    } else {
+        "8s"
+    };
     let output = Command::new("timeout")
-        .args(["--kill-after=1s", "8s", program])
+        .args(["--kill-after=1s", time_limit, program])
         .args(args)
         .env("LC_ALL", "C")
         .output()
         .with_context(|| format!("running {program}"))?;
     ensure!(
         output.status.success(),
-        "{program} exited with {}",
-        output.status
+        "{program} exited with {}: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr).trim()
     );
     String::from_utf8(output.stdout).with_context(|| format!("reading {program} output"))
 }
