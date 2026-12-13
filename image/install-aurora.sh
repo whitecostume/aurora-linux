@@ -277,10 +277,8 @@ install -d -m 0755 "$DESTDIR/var/lib/aurora"
 # must stay root-owned and not group/world writable.
 install -d -m 0755 "$DESTDIR/etc/aurora/policies" "$DESTDIR/usr/lib/aurora/trust"
 
-# N7: the local Flatpak repository (Chromium plus the four default apps). It is
-# a directory tree, not a single resource, so it is copied here rather than
-# listed in RESOURCES. An image built without one simply has no defaults: the
-# preinstall unit is conditional on this path.
+# N7: the local Flatpak repository is a directory tree, so it is copied here
+# rather than listed as individual files in RESOURCES.
 FLATPAK_REPO="$HERE/../image/flatpak-repo"
 if [[ -d "$FLATPAK_REPO/repo" ]]; then
     install -d "$DESTDIR/usr/share/aurora"
@@ -288,7 +286,7 @@ if [[ -d "$FLATPAK_REPO/repo" ]]; then
     chmod -R go-w "$DESTDIR/usr/share/aurora/flatpak-repo"
     echo "included the local Flatpak repository ($(du -sh "$FLATPAK_REPO" | cut -f1))"
 elif [[ -d "$FLATPAK_REPO" ]]; then
-    echo "note: $FLATPAK_REPO has no repo/; first boot will use Flathub" >&2
+    echo "note: $FLATPAK_REPO has no repo/" >&2
 fi
 
 # The cosign public key is what makes an update trustworthy: aurora-updated

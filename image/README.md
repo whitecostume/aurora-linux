@@ -63,6 +63,11 @@ builder. Set `AURORA_IMAGE` to change the tag. Both ISO scripts need root:
 dracut in a chroot and assembles a GRUB ISO. A rootless image must be loaded
 into rootful storage first (`podman save` + `sudo podman load`).
 
+`AURORA_SKIP_FLATPAK_REPO=1` omits default Flatpak preinstallation in local
+test builds, including the boot-time download. To install the defaults on a
+test system later, connect to the network and run
+`sudo /usr/bin/aurora-flatpak-preinstall`.
+
 After a build, `scripts/clean-build.sh` removes the Cargo target, the live
 rootfs, the OCI tarballs and the build images (it keeps `out/iso` unless
 `--iso` is given). On Windows, `scripts/compact-wsl-vhdx.ps1` marks the WSL

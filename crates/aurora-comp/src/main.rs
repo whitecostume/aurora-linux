@@ -12592,15 +12592,20 @@ fn run_headless(args: Args) -> Result<()> {
         }
         let frame_started = Instant::now();
         let mut captured = false;
+        // DRM advances these on its timer, outside the presenter borrow.
+        // Do the same here, including when an idle frame is skipped.
+        state.poll_settings();
+        state.tick_animations();
         if skip {
-            // Nothing changed. Advance the time-driven state (idle blanking,
-            // animations, settings) and answer frame callbacks, but leave the
-            // renderer alone: one llvmpipe frame wakes twenty worker threads,
-            // which is where the idle CPU goes.
-            state.poll_settings();
-            state.tick_animations();
+            // One llvmpipe frame wakes twenty worker threads.
             state.send_frame_callbacks();
         } else {
+            // Mirror the DRM presenter's exclusive borrow in headless scene
+            // tests. Shared drawing code must never re-enter the device.
+            #[cfg(debug_assertions)]
+            let drm = state.drm.clone();
+            #[cfg(debug_assertions)]
+            let _presenter = drm.borrow_mut();
             captured = render_headless(
                 &mut state,
                 &mut renderer,
@@ -12827,6 +12832,9 @@ fn render_blank_offscreen(
     Ok(false)
 }
 
+/// Shared by headless and DRM. The latter holds the device mutably here,
+/// including on page flips between timer ticks. Reloading settings here
+/// would re-borrow that device to configure libinput and panic.
 fn render_headless(
     state: &mut App,
     renderer: &mut GlesRenderer,
@@ -12835,8 +12843,6 @@ fn render_headless(
     buffer_size: Size<i32, BufferCoord>,
     args: &Args,
 ) -> Result<bool> {
-    state.poll_settings();
-    state.tick_animations();
     if state.locked {
         return render_locked_offscreen(state, renderer, target, output_size, buffer_size, args);
     }

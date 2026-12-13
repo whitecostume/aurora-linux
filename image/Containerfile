@@ -225,6 +225,8 @@ RUN --mount=type=bind,source=image/flatpak-repo,target=/run/aurora-flatpak-build
         AURORA_FLATPAK_REPO=/run/aurora-flatpak-build AURORA_FLATPAK_OFFLINE_ONLY=1 \
             /usr/bin/aurora-flatpak-preinstall \
         && /usr/bin/aurora-flatpak-preinstall --check; \
+    else \
+        install -m 0644 /dev/null /usr/share/aurora/skip-flatpak-preinstall; \
     fi
 
 # X2: trusted-binary manifests (SHA-256 plus an Ed25519 signature bound to the

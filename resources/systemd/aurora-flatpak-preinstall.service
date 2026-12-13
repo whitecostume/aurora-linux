@@ -1,8 +1,11 @@
 [Unit]
 Description=Aurora default Flatpak applications
 Documentation=file:///usr/share/doc/aurora/README.md
-# Start after the network manager so a build without a local repository can
-# fall back to Flathub. Allow the desktop to start while downloads run.
+# The flag lives in /usr so a bootc upgrade can change it even if /etc kept
+# the service enabled. Test builds can boot offline without contacting Flathub.
+ConditionPathExists=!/usr/share/aurora/skip-flatpak-preinstall
+# Older or incomplete installations can fall back to Flathub. Allow the
+# desktop to start while downloads run.
 After=local-fs.target network.target
 # The font extension also writes /var/lib/flatpak; serialise them so two
 # Flatpak transactions cannot overlap.

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Local Flatpak repository and first-boot preinstall (N7).
 #
-# The image ships Chromium and four default apps as a local Flatpak repository
+# The image ships Chromium and three default apps as a local Flatpak repository
 # so a fresh install works offline. Fetching that content needs Flathub, so the
 # real build runs on a networked machine; what is verified here is everything
 # that does not need the network:
@@ -11,7 +11,8 @@
 #   2. the image ships the signed sideload repository at the documented path;
 #   3. the first-boot installer registers Flathub, installs only the
 #      missing apps, and is idempotent (driven by a fake `flatpak`);
-#   4. it falls back to official Flathub when the local repository is absent.
+#   4. older installs can fall back to Flathub, while test builds with the
+#      explicit skip flag suppress automatic preinstallation.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -77,9 +78,21 @@ grep -qF '/usr/bin/aurora-flatpak-preinstall --check' image/Containerfile \
 grep -qF 'build-local-flatpak-repo.sh' scripts/build-image.sh \
     || fail "the image build does not build the local repository"
 
+UNIT=resources/systemd/aurora-flatpak-preinstall.service
 grep -q '^Type=exec$' \
-    resources/systemd/aurora-flatpak-preinstall.service \
+    "$UNIT" \
     || fail "a download could hold up the graphical session"
+
+# An explicitly skipped build keeps the unit enabled so later deployments can
+# repair the installation, but the marker prevents the boot-time transaction.
+skip_marker=/usr/share/aurora/skip-flatpak-preinstall
+grep -A 6 -F 'if [ "$AURORA_SKIP_FLATPAK_REPO" != 1 ]; then' image/Containerfile \
+    | grep -A 1 -F 'else' | grep -qF "install -m 0644 /dev/null $skip_marker" \
+    || fail "the skipped build does not set the preinstall marker"
+grep -qxF "ConditionPathExists=!$skip_marker" "$UNIT" \
+    || fail "the boot service ignores the preinstall skip marker"
+grep -qxF 'Restart=on-failure' "$UNIT" \
+    || fail "the boot service does not retry failed repairs"
 
 # ---- 3. the first-boot installer with a fake flatpak ----------------------
 # A synthetic repository directory is enough: the fake answers every query.

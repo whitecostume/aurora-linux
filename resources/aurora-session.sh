@@ -252,11 +252,21 @@ fi
 # written by the wizard when it finishes; a user who closes it keeps the
 # marker absent and is offered it again next time.
 FIRSTRUN_MARKER="${XDG_CONFIG_HOME:-$HOME/.config}/aurora/firstrun.json"
+FIRSTRUN_STARTED=0
 if [ ! -f "$FIRSTRUN_MARKER" ] && command -v aurora-firstrun >/dev/null 2>&1; then
+    FIRSTRUN_STARTED=1
     aurora-firstrun 9>&- &
 fi
 
 wait "$COMPOSITOR_PID" || COMPOSITOR_STATUS=$?
+# greetd sends the desktop's stderr to the VT. Leave a bounded diagnostic
+# without forwarding window titles, client output or account details.
+if [ "${SESSION_STOPPING:-0}" != 1 ] && [ "$COMPOSITOR_STATUS" -ne 0 ]; then
+    marker=absent
+    if [ -f "$FIRSTRUN_MARKER" ]; then marker=present; fi
+    logger -t aurora-session -p user.err -- \
+        "compositor exited status=$COMPOSITOR_STATUS first_run=$FIRSTRUN_STARTED marker=$marker" || true
+fi
 if [ "${SESSION_STOPPING:-0}" = 1 ]; then
     # An interrupted wait returns before the child exits. Hold the session
     # lock until the compositor has released its DRM devices and sockets.

@@ -18,7 +18,7 @@ done
 for service in greetd greetd-greeter aurora; do
     test -s "/etc/pam.d/$service"
 done
-for name in greetd systemd-cat loginctl flock aurora-greeter aurora-session; do
+for name in greetd systemd-cat logger loginctl flock aurora-greeter aurora-session; do
     test -x "/usr/bin/$name"
 done
 for vt in {1..5}; do

@@ -18,7 +18,7 @@ use std::{
     os::fd::AsFd,
     path::{Path, PathBuf},
     rc::Rc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, bail};
@@ -37,7 +37,7 @@ use smithay::{
         egl::{EGLContext, EGLDisplay, context::GlAttributes},
         input::{
             AbsolutePositionEvent, Event as _, GestureBeginEvent as _, GestureEndEvent as _,
-            GesturePinchUpdateEvent as _, GestureSwipeUpdateEvent as _, InputEvent,
+            GesturePinchUpdateEvent as _, GestureSwipeUpdateEvent as _, InputEvent, KeyState,
             KeyboardKeyEvent, PointerButtonEvent, PointerMotionEvent, TouchEvent,
         },
         libinput::{LibinputInputBackend, LibinputSessionInterface},
@@ -59,7 +59,7 @@ use smithay::{
             timer::{TimeoutAction, Timer},
         },
         drm::control::{Mode as DrmMode, ModeTypeFlags, connector, crtc},
-        input::Libinput,
+        input::{Device, Libinput},
         wayland_server::{Resource, backend::ObjectId},
     },
     utils::{DeviceFd, Logical, Physical, Point, Rectangle, Size, Transform},
@@ -84,6 +84,66 @@ type Presenter = DrmOutput<
     DrmDeviceFd,
 >;
 type Element = TextureRenderElement<GlesTexture>;
+
+const RESCUE_VT: i32 = 6;
+const RESCUE_LOCK_TIMEOUT: Duration = Duration::from_secs(5);
+
+// Smithay's libinput backend adds 8 to Linux input-event-codes.h keycodes.
+const RESCUE_F6: u32 = 64 + 8;
+const LEFT_CTRL: u32 = 29 + 8;
+const RIGHT_CTRL: u32 = 97 + 8;
+const LEFT_ALT: u32 = 56 + 8;
+const RIGHT_ALT: u32 = 100 + 8;
+
+#[derive(Debug, PartialEq, Eq)]
+enum RescueKeyAction {
+    Forward,
+    Consume,
+    Switch,
+}
+
+#[derive(Default)]
+struct RescueKeys {
+    modifiers: HashSet<u32>,
+    // Keep the press and release together even if modifiers change in between.
+    f6_intercepted: Option<bool>,
+}
+
+impl RescueKeys {
+    fn key_event(&mut self, code: u32, state: KeyState) -> RescueKeyAction {
+        let pressed = state == KeyState::Pressed;
+        match code {
+            LEFT_CTRL | RIGHT_CTRL | LEFT_ALT | RIGHT_ALT => {
+                if pressed {
+                    self.modifiers.insert(code);
+                } else {
+                    self.modifiers.remove(&code);
+                }
+            }
+            RESCUE_F6 if pressed => {
+                if let Some(intercepted) = self.f6_intercepted {
+                    return if intercepted {
+                        RescueKeyAction::Consume
+                    } else {
+                        RescueKeyAction::Forward
+                    };
+                }
+                let ctrl =
+                    self.modifiers.contains(&LEFT_CTRL) || self.modifiers.contains(&RIGHT_CTRL);
+                let alt = self.modifiers.contains(&LEFT_ALT) || self.modifiers.contains(&RIGHT_ALT);
+                self.f6_intercepted = Some(ctrl && alt);
+                if ctrl && alt {
+                    return RescueKeyAction::Switch;
+                }
+            }
+            RESCUE_F6 if self.f6_intercepted.take() == Some(true) => {
+                return RescueKeyAction::Consume;
+            }
+            _ => {}
+        }
+        RescueKeyAction::Forward
+    }
+}
 
 pub(crate) type DrmHandle = Rc<RefCell<Option<DrmRuntime>>>;
 
@@ -330,6 +390,11 @@ pub(crate) fn run(args: Args) -> Result<()> {
         renderer,
         libinput: None,
         pointer_devices: Vec::new(),
+        rescue_keys: HashMap::new(),
+        rescue_requested_at: None,
+        // The greeter owns its own session lock. Never launch a competing
+        // lock client while the greeter is starting.
+        greeter: std::env::var_os("GREETD_SOCK").is_some(),
         devices: HashMap::new(),
         primary: Some(node),
         args: args.clone(),
@@ -803,7 +868,6 @@ pub(crate) fn list_devices() -> Result<()> {
 }
 
 pub(crate) struct DrmRuntime {
-    #[allow(dead_code)]
     session: LibSeatSession,
     /// Card node we opened; used to detect removal.
     device_path: PathBuf,
@@ -812,7 +876,12 @@ pub(crate) struct DrmRuntime {
     /// Devices the session may configure. A device handle is refcounted, so
     /// keeping them here keeps the underlying libinput device alive even
     /// after a replug event.
-    pointer_devices: Vec<smithay::reexports::input::Device>,
+    pointer_devices: Vec<Device>,
+    // Shared XKB modifiers can include portal input. Require the physical keys
+    // to arrive from the same keyboard through the DRM libinput source.
+    rescue_keys: HashMap<Device, RescueKeys>,
+    rescue_requested_at: Option<Instant>,
+    greeter: bool,
     devices: HashMap<DrmNode, DeviceState>,
     /// The card that owns the session seat; used to detect removal.
     primary: Option<DrmNode>,
@@ -1260,6 +1329,8 @@ impl DrmRuntime {
 
     fn pause(&mut self) {
         self.paused = true;
+        self.rescue_keys.clear();
+        self.rescue_requested_at = None;
         if let Some(libinput) = self.libinput.as_mut() {
             libinput.suspend();
         }
@@ -1283,6 +1354,18 @@ impl DrmRuntime {
                 surface.pending_since = None;
                 surface.lock_frame_presented = false;
             }
+        }
+    }
+
+    fn switch_to_rescue(&mut self) {
+        if let Err(err) = self.session.change_vt(RESCUE_VT) {
+            warn!(
+                ?err,
+                vt = RESCUE_VT,
+                "switching to the rescue console failed"
+            );
+        } else {
+            info!(vt = RESCUE_VT, "requested the rescue console");
         }
     }
 
@@ -1348,7 +1431,57 @@ impl App {
         if self.pending_lock_confirmation.is_some() && runtime.lock_presented() {
             self.confirm_lock_if_presented();
         }
+        if let Some(requested) = runtime.rescue_requested_at {
+            if requested.elapsed() >= RESCUE_LOCK_TIMEOUT
+                || (!self.locked && self.lock_client.is_none())
+            {
+                runtime.rescue_requested_at = None;
+                warn!("rescue console switch cancelled before the session locked");
+            } else if self.locked && self.pending_lock_confirmation.is_none() {
+                runtime.rescue_requested_at = None;
+                runtime.switch_to_rescue();
+            }
+        }
         runtime.render_if_idle(self)
+    }
+
+    fn drm_rescue_key(&mut self, device: Device, code: u32, state: KeyState) -> bool {
+        let action = {
+            let mut drm = self.drm.borrow_mut();
+            let Some(runtime) = drm
+                .as_mut()
+                .filter(|runtime| !runtime.paused && runtime.session.seat() == "seat0")
+            else {
+                return false;
+            };
+            runtime
+                .rescue_keys
+                .entry(device)
+                .or_default()
+                .key_event(code, state)
+        };
+        match action {
+            RescueKeyAction::Forward => false,
+            RescueKeyAction::Consume => true,
+            RescueKeyAction::Switch => {
+                self.note_input();
+                self.unblank_display();
+                // A console user can return to this VT using the kernel's
+                // keyboard shortcuts. Clear the desktop before leaving it.
+                let handle = self.drm.clone();
+                if let Some(runtime) = handle.borrow_mut().as_mut() {
+                    if self.locked && self.pending_lock_confirmation.is_none() {
+                        runtime.switch_to_rescue();
+                    } else if self.locked || !runtime.greeter {
+                        self.request_session_lock();
+                        if self.locked || self.lock_client.is_some() {
+                            runtime.rescue_requested_at = Some(Instant::now());
+                        }
+                    }
+                }
+                true
+            }
+        }
     }
 
     fn drm_vblank(&mut self, node: DrmNode, crtc: crtc::Handle) {
@@ -1700,10 +1833,21 @@ fn drm_input_event(app: &mut App, event: InputEvent<LibinputInputBackend>) {
                 runtime
                     .pointer_devices
                     .retain(|candidate| *candidate != device);
+                runtime.rescue_keys.remove(&device);
             }
         }
         InputEvent::Keyboard { event } => {
-            app.handle_key_event(event.key_code(), event.state());
+            let keycode = event.key_code();
+            let state = event.state();
+            let code: u32 = keycode.into();
+            if matches!(
+                code,
+                LEFT_CTRL | RIGHT_CTRL | LEFT_ALT | RIGHT_ALT | RESCUE_F6
+            ) && app.drm_rescue_key(event.device(), code, state)
+            {
+                return;
+            }
+            app.handle_key_event(keycode, state);
         }
         InputEvent::PointerMotion { event } => {
             let mut location = app.pointer_location;
@@ -1794,6 +1938,26 @@ mod tests {
     use super::*;
     use smithay::output::Subpixel;
     use smithay::reexports::drm::control::{connector::SubPixel, from_u32};
+
+    #[test]
+    fn rescue_console_consumes_only_the_local_ctrl_alt_f6_chord() {
+        use {KeyState::*, RescueKeyAction::*};
+
+        let mut keyboard = RescueKeys::default();
+        let mut other_keyboard = RescueKeys::default();
+        assert_eq!(keyboard.key_event(LEFT_CTRL, Pressed), Forward);
+        assert_eq!(other_keyboard.key_event(LEFT_ALT, Pressed), Forward);
+        assert_eq!(keyboard.key_event(RESCUE_F6, Pressed), Forward);
+        assert_eq!(keyboard.key_event(LEFT_ALT, Pressed), Forward);
+        assert_eq!(keyboard.key_event(RESCUE_F6, Pressed), Forward);
+        assert_eq!(keyboard.key_event(RESCUE_F6, Released), Forward);
+        assert_eq!(keyboard.key_event(RESCUE_F6 - 1, Pressed), Forward);
+        assert_eq!(keyboard.key_event(RESCUE_F6, Pressed), Switch);
+        assert_eq!(keyboard.key_event(RESCUE_F6, Pressed), Consume);
+        assert_eq!(keyboard.key_event(LEFT_ALT, Released), Forward);
+        assert_eq!(keyboard.key_event(RESCUE_F6, Released), Consume);
+        assert_eq!(keyboard.key_event(RESCUE_F6, Pressed), Forward);
+    }
 
     #[test]
     fn drm_selection_tries_the_next_card_until_an_output_initializes() {

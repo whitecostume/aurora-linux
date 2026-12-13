@@ -12,9 +12,10 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
+source scripts/lib-wait.sh
 
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
-cargo build --quiet -p aurora-comp -p aurora-firstrun
+cargo build --quiet -p aurora-comp -p aurora-firstrun -p aurora-test-client
 
 if [[ -n "${XDG_RUNTIME_DIR:-}" && -d "${XDG_RUNTIME_DIR}" ]]; then
     RUNTIME_DIR="$XDG_RUNTIME_DIR"
@@ -108,27 +109,39 @@ for name in language keyboard appearance ready; do
 done
 
 # The original language rows covered the footer. Exercise the real click
-# path through every page and check that the final press persisted setup.
+# path through every page. Both processes must see the same settings write:
+# a reload while presenting a DRM frame used to terminate the compositor.
 socket="wayland-firstrun-click-$$"
-marker="$TMP/finished.json"
-"$CARGO_TARGET_DIR/debug/aurora-comp" --backend headless --no-xwayland \
-    --socket "$socket" --size 1440x900 --exit-after-frames 220 \
+config="$TMP/click-home/.config"
+marker="$config/aurora/firstrun.json"
+scene=(env -u AURORA_FIRSTRUN_MARKER HOME="$TMP/click-home" XDG_CONFIG_HOME="$config"
+    AURORA_SESSION_FILE="$TMP/click-session.json" WAYLAND_DISPLAY="$socket")
+"${scene[@]}" RUST_LOG=aurora_comp=info "$CARGO_TARGET_DIR/debug/aurora-comp" \
+    --backend headless --no-xwayland --socket "$socket" --size 1440x900 --exit-after-frames 300 \
     --test-click-frame 75 --test-click 790,604 --test-click 790,604 \
     --test-click 790,604 --test-click 790,604 >"$COMP_LOG" 2>&1 &
 COMP_PID=$!
-sleep 0.5
-env AURORA_FIRSTRUN_STEP=0 AURORA_FIRSTRUN_MARKER="$marker" \
-    HOME="$TMP/click-home" XDG_CONFIG_HOME="$TMP/click-home/.config" \
-    WAYLAND_DISPLAY="$socket" "$CARGO_TARGET_DIR/debug/aurora-firstrun" >"$TMP/click.log" 2>&1 &
+wait_for_socket "$socket"
+"${scene[@]}" AURORA_FIRSTRUN_STEP=0 "$CARGO_TARGET_DIR/debug/aurora-firstrun" >"$TMP/click.log" 2>&1 &
 APP_PID=$!
-wait "$COMP_PID"
-COMP_PID=""
-if [[ ! -s "$marker" ]]; then
+if ! wait_for_log "$TMP/click.log" 'firstrun finished' 200 || ! wait "$APP_PID" ||
+    [[ ! -s "$marker" || ! -s "$config/aurora/input.json" ]] ||
+    ! wait_for_log "$COMP_LOG" 'appearance settings changed'; then
     cat "$COMP_LOG" "$TMP/click.log" >&2
-    echo "First-run test failed: footer clicks did not finish setup" >&2
+    echo "First-run test failed: setup did not finish and reload" >&2
     exit 1
 fi
-wait "$APP_PID"
+APP_PID=""
+"${scene[@]}" "$CARGO_TARGET_DIR/debug/aurora-test-client" >"$TMP/next.log" 2>&1 &
+APP_PID=$!
+if ! wait "$COMP_PID" || [[ $(grep -c 'mapped window' "$COMP_LOG") != 2 ]]; then
+    cat "$COMP_LOG" "$TMP/next.log" >&2
+    echo "First-run test failed: desktop did not accept another window" >&2
+    exit 1
+fi
+COMP_PID=""
+kill "$APP_PID" 2>/dev/null || true
+wait "$APP_PID" 2>/dev/null || true
 APP_PID=""
 
 # ---- Scene 2: applying a plan --------------------------------------------
@@ -205,5 +218,5 @@ if image/install-to-disk.sh --target "$TMP/not-a-disk" >/dev/null 2>&1; then
     exit 1
 fi
 
-echo "First-run test passed: 4 wizard steps rendered," \
+echo "First-run test passed: 4 wizard steps rendered, desktop survived setup," \
     "the plan applied into a staged root, and the installer handoff is clean"
