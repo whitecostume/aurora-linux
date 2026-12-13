@@ -457,12 +457,18 @@ echo 'aurora-install-stage: image'
 "$BOOTC" "${BOOTC_ARGS[@]}" "$TARGET"
 
 echo 'aurora-install-stage: finalize'
-if [[ -n "$ACCOUNT" || -n "$FIRST_BOOT_PLAN" || -n "$HOSTNAME_VALUE" ]]; then
+if [[ "$PARTITION_LAYOUT" == reserved || -n "$ACCOUNT" || -n "$FIRST_BOOT_PLAN" || -n "$HOSTNAME_VALUE" ]]; then
     ROOT_PARTITION="$(find_root_partition "$TARGET")"
     MOUNT_POINT="$(mktemp -d /run/aurora-target.XXXXXX)"
     if ! mount_target_root "$ROOT_PARTITION" "$MOUNT_POINT"; then
         echo "could not find the installed root on $ROOT_PARTITION; run lsblk and report the layout" >&2
         exit 1
+    fi
+    if [[ "$PARTITION_LAYOUT" == reserved ]]; then
+        # Fedora bootc grows VM roots on boot, consuming the free space
+        # explicitly requested in the installer. Keep the mask across updates.
+        install -d -m 0755 "$TARGET_ROOT/etc/systemd/system"
+        ln -sfnT /dev/null "$TARGET_ROOT/etc/systemd/system/bootc-generic-growpart.service"
     fi
     if [[ -n "$HOSTNAME_VALUE" ]]; then
         printf '%s\n' "$HOSTNAME_VALUE" >"$TARGET_ROOT/etc/hostname"

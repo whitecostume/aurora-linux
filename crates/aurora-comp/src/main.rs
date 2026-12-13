@@ -2525,6 +2525,8 @@ struct App {
     /// Test-only: click this control of the first mapped window.
     test_click_control: Option<titlebar::Control>,
     test_click_control_step: u8,
+    /// The Live ISO has no shell to restore an accidentally windowed kiosk.
+    installer_kiosk: bool,
     /// Test-only: clear focus once for a non-focused capture.
     test_unfocus: bool,
     test_unfocus_done: bool,
@@ -9039,6 +9041,7 @@ impl App {
             // handles it itself.
             if key_state == KeyState::Pressed
                 && (code == 95 || code == 9)
+                && !state.installer_kiosk
                 && let Some(index) = state.fullscreen_window()
             {
                 state.set_fullscreen(index, false);
@@ -12167,6 +12170,7 @@ fn setup_session_with_outputs(
         test_hover_done: false,
         test_click_control,
         test_click_control_step: 0,
+        installer_kiosk: args.spawn_installer,
         test_unfocus: args.test_unfocus,
         test_unfocus_done: false,
         test_click_frame: args.test_click_frame,

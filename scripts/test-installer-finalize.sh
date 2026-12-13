@@ -96,6 +96,12 @@ setfiles)
     [[ "$4" == "$2/etc" && "$5" == "$2/var/lib/aurora" ]]
     [[ "$(cat "$4/hostname")" == aurora-recovery-test ]]
     cmp "$5/install-plan.json" "$INSTALL_TEST/plan.json"
+    grow="$4/systemd/system/bootc-generic-growpart.service"
+    if [[ "$SCENARIO" == reserved ]]; then
+        [[ "$(readlink "$grow")" == /dev/null ]]
+    else
+        [[ ! -L "$grow" ]]
+    fi
     touch "$INSTALL_TEST/setfiles-called"
     [[ "$SCENARIO" != label-failure ]]
     ;;

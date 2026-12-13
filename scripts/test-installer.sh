@@ -10,6 +10,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
+source scripts/lib-wait.sh
 
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
 cargo build --quiet -p aurora-comp -p aurora-installer
@@ -150,12 +151,16 @@ render_step() {
         --no-xwayland \
         >"$COMP_LOG" 2>&1 &
     COMP_PID=$!
-    sleep 0.5
+    wait_for_socket "$socket"
     env XDG_CONFIG_HOME="$TMP/config" AURORA_INSTALLER_STEP="$step" \
         AURORA_INSTALLER_DISKS="$fixture_disks" \
         WAYLAND_DISPLAY="$socket" \
         "$INSTALLER" >"$TMP/installer-$step.log" 2>&1 &
     APP_PID=$!
+    wait_for_log "$COMP_LOG" 'mapped window' 140 || {
+        tail -n 30 "$COMP_LOG" "$TMP/installer-$step.log" >&2
+        exit 1
+    }
     wait "$COMP_PID" || true
     COMP_PID=""
     kill "$APP_PID" 2>/dev/null || true
@@ -299,4 +304,18 @@ for frame in ("rescue-dark", "rescue-light", "rescue-accessibility"):
     assert rgb(frame, 900, 386) == panel
 PY
 
+# The live compositor owns fullscreen, but Escape must reach the installer
+# to navigate back from Recovery. Exercise the same flag as the boot unit.
+env XDG_CONFIG_HOME="$TMP/config" AURORA_INSTALLER_STEP=6 \
+    AURORA_INSTALLER_DISKS='sdb:68719476736:Sample SATA' \
+    NO_COLOR=1 RUST_LOG=aurora_comp=info \
+    "$CARGO_TARGET_DIR/debug/aurora-comp" --backend headless --size 1440x900 \
+    --socket "wayland-installer-kiosk-$$" --no-xwayland --spawn-installer \
+    --test-escape --screenshot-frame 120 --exit-after-frames 140 \
+    --screenshot "$OUT_DIR/frame-installer-back.png" >"$COMP_LOG" 2>&1
+grep -q 'mapped window .*fullscreen=true' "$COMP_LOG"
+if grep -q 'toggling fullscreen .*fullscreen=false' "$COMP_LOG"; then
+    echo "Escape left the installer kiosk" >&2
+    exit 1
+fi
 echo "Installer test passed: disk filtering, bootc delegation, partition and read-only recovery at 1440×900"
