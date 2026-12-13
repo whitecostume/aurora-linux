@@ -454,9 +454,8 @@ pub fn card_height(rows: i32) -> i32 {
 /// `offset` lets a page put something above its first card (the design's
 /// wallpaper and theme pages start with a preview), and `previous` is the
 /// height of every card above this one — pages have differently sized cards,
-/// so an index alone cannot say where one starts. A page longer than the
-/// reference page is clipped, not scrolled; the page scale guarantees the
-/// design's own pages fit.
+/// so an index alone cannot say where one starts. Scrollable pages pass their
+/// current position as a negative offset.
 pub fn card(offset: i32, previous: i32, height: i32) -> Card {
     let content = content_rect();
     let top = content.y + PAGE_HEADING_H + offset + previous;
@@ -501,6 +500,20 @@ pub fn row(card: Card, index: i32) -> Row {
             height: 22,
         },
     }
+}
+
+/// Settings' `.content` scrolls while the sidebar stays fixed. These cards
+/// keep their reference geometry and can grow with the permission records.
+pub fn permission_cards(apps: usize, launches: usize, offset: i32) -> [Card; 3] {
+    let guarantees = card(offset, 0, card_height(3));
+    let apps_top = guarantees.rect.height + CARD_GAP;
+    let apps = card(offset, apps_top, card_height(apps.max(1) as i32));
+    let audit = card(
+        offset,
+        apps_top + apps.rect.height + CARD_GAP,
+        card_height(launches.max(1) as i32),
+    );
+    [guarantees, apps, audit]
 }
 
 /// The scale a page composed at [`REFERENCE`] is drawn at in a `width` ×

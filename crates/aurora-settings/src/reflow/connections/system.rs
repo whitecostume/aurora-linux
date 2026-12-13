@@ -49,7 +49,7 @@ impl SystemPage {
                 None,
             );
         }
-        for (index, app) in sandbox.apps.iter().enumerate() {
+        for app in &sandbox.apps {
             let key = if app.network {
                 tr::Key::NetworkPolicyOn
             } else {
@@ -57,9 +57,12 @@ impl SystemPage {
             };
             apps.row(
                 paint,
-                app.id.clone(),
+                app.id.to_string(),
                 tr::one(key, app.memory_mb),
-                [Control::toggle(app.network, Action::AppNetwork(index))],
+                [Control::toggle(
+                    app.network,
+                    Action::AppNetwork(app.id.clone()),
+                )],
                 None,
             );
         }

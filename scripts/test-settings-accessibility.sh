@@ -11,11 +11,12 @@ tmp=$(mktemp -d /tmp/aurora-settings-a11y.XXXXXX)
 out="$PWD/out/settings-accessibility"
 export XDG_RUNTIME_DIR="$tmp/run" XDG_CONFIG_HOME="$tmp/config"
 export XDG_DATA_HOME="$tmp/data" XDG_STATE_HOME="$tmp/state"
+export HOME="$tmp/home"
 export AURORA_LAYOUT_DUMP=1 AURORA_PORTAL_AUTO_APPROVE=1
 export AURORA_ASSET_DIR="$PWD/resources/assets"
 export RUST_LOG=aurora_comp=info,smithay=error
 mkdir -m 700 "$XDG_RUNTIME_DIR"
-mkdir -p "$XDG_CONFIG_HOME/aurora" "$out"
+mkdir -p "$HOME" "$XDG_CONFIG_HOME/aurora" "$out"
 settings="$XDG_CONFIG_HOME/aurora/settings.json"
 pids=()
 daemon_pids=()
@@ -954,6 +955,37 @@ jq -e '.network == true' "$policy" >/dev/null
 [[ $(stat -c %a "$policy") == 600 ]]
 grep -q '"event":"policy"' "$audit"
 stop_scene
+
+permissions_home="$tmp/permissions-home"
+mkdir -p "$permissions_home/.var/app/org.chromium.Chromium" "$permissions_home/.var/app/com.example.App00"
+for index in {1..8}; do
+    mkdir -p "$XDG_DATA_HOME/aurora/apps/com.example.App0$index"
+done
+chromium_policy="$XDG_CONFIG_HOME/aurora/policies/org.chromium.Chromium.json"
+policy_only="$XDG_CONFIG_HOME/aurora/policies/org.example.PolicyOnly.json"
+printf '{"network":true}\n' >"$chromium_policy"
+printf '{"network":false}\n' >"$policy_only"
+configure '{"text_size":100,"reduce_motion":true}'
+HOME="$permissions_home" scene permissions 1440x900 permissions-flatpak
+expect_layout 0 'settings-standard page=Permissions width=1118 height=684'
+expect_layout 0 'apps=14 online=3 row_height=44 scroll=0 visible=com.example.App00=false'
+capture permissions-flatpak-top
+before=$(wc -l <"$app_log")
+key 109
+expect_layout "$before" 'apps=14 online=3 row_height=44 scroll=[1-9][0-9]* visible=.*org.chromium.Chromium=true,org.example.PolicyOnly=false'
+capture permissions-flatpak-scrolled
+backtab 2
+before=$(wc -l <"$app_log")
+key 57
+expect_layout "$before" 'apps=14 online=2 .*visible=.*org.chromium.Chromium=false'
+jq -e '.network == false' "$chromium_policy" >/dev/null
+jq -e '.network == false' "$policy_only" >/dev/null
+grep -q '"id":"org.chromium.Chromium".*"network":false' "$audit"
+stop_scene
+rm -f -- "$chromium_policy" "$policy_only"
+for index in {1..8}; do
+    rmdir "$XDG_DATA_HOME/aurora/apps/com.example.App0$index"
+done
 
 # Exercise UI transitions against a controlled status fixture. The normal
 # settings-updates scene independently exercises the real D-Bus service.

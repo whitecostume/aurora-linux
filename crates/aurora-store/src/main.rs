@@ -154,6 +154,7 @@ fn main() -> Result<()> {
         icons: HashMap::new(),
         icon_registry: None,
         configured: false,
+        configure_pending: false,
         exit: false,
         text: TextRenderer::new(),
         loaded: None,
@@ -241,9 +242,6 @@ fn main() -> Result<()> {
             Duration::from_millis(100)
         };
         event_loop.dispatch(app.feedback.timeout(timeout), &mut app)?;
-        if !app.exit && app.feedback.animating() {
-            app.draw(&qh)?;
-        }
 
         // The catalogue worker reports once. Apply the headless hooks on the
         // first frame that has a catalogue, exactly as the old synchronous
@@ -291,7 +289,13 @@ fn main() -> Result<()> {
         }
         // A running job redraws on the tick so the indeterminate bar moves
         // and elapsed time counts.
-        if job_changed || library_changed || media_changed || search_changed || !app.jobs.is_empty()
+        if app.configure_pending
+            || app.feedback.animating()
+            || job_changed
+            || library_changed
+            || media_changed
+            || search_changed
+            || !app.jobs.is_empty()
         {
             app.draw(&qh)?;
         }
@@ -590,6 +594,7 @@ struct App {
     width: u32,
     height: u32,
     configured: bool,
+    configure_pending: bool,
     exit: bool,
     text: TextRenderer,
     icons: HashMap<(String, u32), Option<image::RgbaImage>>,
@@ -1219,6 +1224,10 @@ impl App {
     }
 
     fn draw(&mut self, _qh: &QueueHandle<Self>) -> Result<()> {
+        if !self.configured {
+            return Ok(());
+        }
+        self.configure_pending = false;
         let canvas = self.draw_store();
         self.present(canvas)
     }
@@ -1696,20 +1705,18 @@ impl WindowHandler for App {
     fn configure(
         &mut self,
         _: &Connection,
-        qh: &QueueHandle<Self>,
+        _: &QueueHandle<Self>,
         _window: &Window,
         configure: WindowConfigure,
         _serial: u32,
     ) {
-        if let (Some(width), Some(height)) = (configure.new_size.0, configure.new_size.1) {
-            self.width = width.get();
-            self.height = height.get();
-        }
+        let (width, height) = configure.new_size;
+        self.width = width.map_or(self.width, |width| width.get());
+        self.height = height.map_or(self.height, |height| height.get());
+        // Several configure events can arrive in one dispatch while the user
+        // drags. Acknowledge them through SCTK and paint only the latest size.
         self.configured = true;
-        if let Err(err) = self.draw(qh) {
-            eprintln!("store draw failed: {err:?}");
-            self.exit = true;
-        }
+        self.configure_pending = true;
     }
 }
 

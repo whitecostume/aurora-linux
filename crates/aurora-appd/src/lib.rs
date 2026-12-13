@@ -137,16 +137,17 @@ impl AppPolicy {
         serde_json::from_str(&text).with_context(|| format!("parsing policy {}", path.display()))
     }
 
-    /// `$XDG_CONFIG_HOME/aurora/policies/<id>.json` if a policy file exists.
-    pub fn path_for(id: &AppId) -> Option<PathBuf> {
+    /// The current user's policy directory, whether or not it exists yet.
+    pub fn user_directory() -> Option<PathBuf> {
         let base = env::var_os("XDG_CONFIG_HOME")
             .map(PathBuf::from)
             .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))?;
-        Some(
-            base.join("aurora")
-                .join("policies")
-                .join(format!("{}.json", id.as_str())),
-        )
+        Some(base.join("aurora").join("policies"))
+    }
+
+    /// `$XDG_CONFIG_HOME/aurora/policies/<id>.json`.
+    pub fn path_for(id: &AppId) -> Option<PathBuf> {
+        Some(Self::user_directory()?.join(format!("{id}.json")))
     }
 
     /// Load the installed policy for an app, falling back to deny-by-default.
@@ -843,15 +844,20 @@ pub struct AppSpace {
 }
 
 impl AppSpace {
-    /// `$XDG_DATA_HOME/aurora/apps/<id>` (or `~/.local/share/...`).
-    pub fn for_current_user(id: &AppId) -> Result<Self> {
+    /// The parent directory of Aurora-managed app spaces.
+    pub fn user_directory() -> Option<PathBuf> {
         let base = env::var_os("XDG_DATA_HOME")
             .map(PathBuf::from)
             .or_else(|| {
                 env::var_os("HOME").map(|home| PathBuf::from(home).join(".local").join("share"))
-            })
-            .context("neither XDG_DATA_HOME nor HOME is set")?;
-        Ok(Self::at(base.join("aurora").join("apps").join(id.as_str())))
+            })?;
+        Some(base.join("aurora").join("apps"))
+    }
+
+    /// `$XDG_DATA_HOME/aurora/apps/<id>` (or `~/.local/share/...`).
+    pub fn for_current_user(id: &AppId) -> Result<Self> {
+        let base = Self::user_directory().context("neither XDG_DATA_HOME nor HOME is set")?;
+        Ok(Self::at(base.join(id.as_str())))
     }
 
     pub fn at(root: impl Into<PathBuf>) -> Self {
@@ -882,18 +888,18 @@ impl AppSpace {
         self.root.join("runtime")
     }
 
+    /// The parent directory of Flatpak-managed app spaces.
+    pub fn flatpak_user_directory() -> Option<PathBuf> {
+        env::var_os("HOME").map(|home| PathBuf::from(home).join(".var/app"))
+    }
+
     /// Flatpak's own per-app writable directory: `~/.var/app/<id>`.
     ///
     /// Used for auditing and reporting only; Flatpak sets up and mounts this
     /// tree itself, so it must not be rewritten by appd.
     pub fn flatpak_for_current_user(id: &AppId) -> Result<Self> {
-        let home = env::var_os("HOME").context("HOME is not set")?;
-        Ok(Self::at(
-            PathBuf::from(home)
-                .join(".var")
-                .join("app")
-                .join(id.as_str()),
-        ))
+        let base = Self::flatpak_user_directory().context("HOME is not set")?;
+        Ok(Self::at(base.join(id.as_str())))
     }
 
     /// The application id encoded in the app-space path.

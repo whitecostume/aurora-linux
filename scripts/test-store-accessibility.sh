@@ -60,6 +60,10 @@ key() {
     call NotifyKeyboardKeycode "$session" '{}' "$1" 1 >/dev/null
     call NotifyKeyboardKeycode "$session" '{}' "$1" 0 >/dev/null
 }
+pointer() {
+    call NotifyPointerMotion "$session" '{}' -10000.0 -10000.0 >/dev/null
+    call NotifyPointerMotion "$session" '{}' "$1.0" "$2.0" >/dev/null
+}
 scene() {
     export WAYLAND_DISPLAY="aurora-store-size-$1" AURORA_SESSION_FILE="$tmp/desktop-$1.json"
     if [[ "$2" == 800x600 ]]; then
@@ -81,6 +85,19 @@ scene() {
 
 expect_layout() {
     wait_for_log "$tmp/store.log" "$1" 120
+}
+
+expect_resize() {
+    local previous="$1" pattern="$2"
+    for ((attempt=0; attempt<120; attempt++)); do
+        if tail -n "+$((previous + 1))" "$tmp/store.log" | grep -q -- "$pattern"; then
+            return
+        fi
+        kill -0 "${pids[-1]}" || return 1
+        sleep .1
+    done
+    echo "Store did not resize to $pattern" >&2
+    return 1
 }
 
 capture() {
@@ -122,6 +139,41 @@ for variant in light blue violet amber reduced-motion reduced-transparency; do
 done
 configure 100 true 2
 expect_layout 'window=1118x684 .*toolbar=80 .*card_h=72 columns=2'
+
+# Resize the real SSD corner repeatedly while the last card has keyboard focus.
+# Going back to two columns shortens the list and clamps the scroll position.
+configure 150 true 2 false true
+expect_layout 'window=1118x684 .*toolbar=120 text_size=150 .*columns=2'
+pointer 1212 812
+call NotifyPointerButton "$session" '{}' 272 1 >/dev/null
+call NotifyPointerMotion "$session" '{}' -290.0 -110.0 >/dev/null
+call NotifyPointerButton "$session" '{}' 272 0 >/dev/null
+expect_layout 'window=828x574 .*toolbar=120 text_size=150 .*columns=1'
+call NotifyKeyboardKeycode "$session" '{}' 42 1 >/dev/null
+key 15
+call NotifyKeyboardKeycode "$session" '{}' 42 0 >/dev/null
+expect_layout 'window=828x574 .*columns=1 .*scroll=[1-9].*focus-visible=true'
+capture drag-narrow-scrolled
+for _ in {1..3}; do
+    before=$(wc -l <"$tmp/store.log")
+    pointer 922 702
+    call NotifyPointerButton "$session" '{}' 272 1 >/dev/null
+    for step in {1..5}; do
+        call NotifyPointerMotion "$session" '{}' 58.0 22.0 >/dev/null
+    done
+    call NotifyPointerButton "$session" '{}' 272 0 >/dev/null
+    expect_resize "$before" 'window=1118x684 .*toolbar=120 text_size=150 .*columns=2'
+    before=$(wc -l <"$tmp/store.log")
+    pointer 1212 812
+    call NotifyPointerButton "$session" '{}' 272 1 >/dev/null
+    for step in {1..5}; do
+        call NotifyPointerMotion "$session" '{}' -58.0 -22.0 >/dev/null
+    done
+    call NotifyPointerButton "$session" '{}' 272 0 >/dev/null
+    expect_resize "$before" 'window=828x574 .*toolbar=120 text_size=150 .*columns=1'
+done
+kill -0 "${pids[-1]}"
+capture drag-narrow-restored
 stop_scene
 
 configure 125 false 2 true

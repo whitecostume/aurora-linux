@@ -98,6 +98,11 @@ impl View {
         self.body.move_by(delta)
     }
 
+    pub fn fit_standard_body(&mut self, extent: i32, height: i32, target: Option<Rect>) -> i32 {
+        self.body.fit(extent, height, target);
+        self.body.offset
+    }
+
     pub fn fit_standard_nav(&mut self, extent: i32, height: i32, target: Option<Region>) -> i32 {
         let target = target.map(|region| {
             rect(
@@ -1363,7 +1368,12 @@ impl App {
                     Action::LockNotifications => "lock-notifications".into(),
                     Action::LockUsers => "lock-users".into(),
                     Action::LockAuto => "lock-power".into(),
-                    Action::AppNetwork(index) => format!("app-network-{index}"),
+                    Action::AppNetwork(id) => self
+                        .sandbox
+                        .apps
+                        .iter()
+                        .position(|app| &app.id == id)
+                        .map_or_else(String::new, |index| format!("app-network-{index}")),
                     Action::UpdateCheck => "update-check".into(),
                     Action::UpdateDownload => "update-download".into(),
                     Action::UpdateApply => "update-install".into(),

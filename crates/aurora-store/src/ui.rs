@@ -2301,8 +2301,6 @@ impl App {
         } else {
             (SIDEBAR, GUTTER)
         };
-        let mut canvas = Canvas::new_transparent(self.width as i32, self.height as i32);
-        fill(&mut canvas, rect(0.0, 0.0, w, h), col(self.theme.surface));
         let detail = self
             .ui
             .selection
@@ -2314,35 +2312,48 @@ impl App {
             self.px(HEADER)
         };
         self.ui.top = top;
-        let body = rect(
-            side + gutter,
-            top + PAGE_TOP - self.ui.scroll,
-            w - side - 2.0 * gutter,
-            h - top,
-        );
-        self.ui.controls.clear();
-        let mut dump = vec![format!(
-            "window={}x{} page={:?} sidebar={side} toolbar={top}",
-            self.width, self.height, self.ui.page,
-        )];
-        if self.text_size != TextSize::Normal {
-            dump.push(format!("text_size={}", u16::from(self.text_size)));
-        }
-        let end = if let Some(entry) = &detail {
-            self.detail_view(&mut canvas, body, entry, &mut dump)
-        } else {
-            match self.ui.page {
-                Page::Explore => self.discover_view(&mut canvas, body, &mut dump),
-                Page::Installed => self.inventory_view(&mut canvas, body, false, &mut dump),
-                Page::Updates => self.inventory_view(&mut canvas, body, true, &mut dump),
-                Page::Queue => self.queue_view(&mut canvas, body, &mut dump),
+        let mut corrected = false;
+        let (mut canvas, body, mut dump) = loop {
+            let mut canvas = Canvas::new_transparent(self.width as i32, self.height as i32);
+            fill(&mut canvas, rect(0.0, 0.0, w, h), col(self.theme.surface));
+            let body = rect(
+                side + gutter,
+                top + PAGE_TOP - self.ui.scroll,
+                w - side - 2.0 * gutter,
+                h - top,
+            );
+            self.ui.controls.clear();
+            let mut dump = vec![format!(
+                "window={}x{} page={:?} sidebar={side} toolbar={top}",
+                self.width, self.height, self.ui.page,
+            )];
+            if self.text_size != TextSize::Normal {
+                dump.push(format!("text_size={}", u16::from(self.text_size)));
             }
+            let end = if let Some(entry) = &detail {
+                self.detail_view(&mut canvas, body, entry, &mut dump)
+            } else {
+                match self.ui.page {
+                    Page::Explore => self.discover_view(&mut canvas, body, &mut dump),
+                    Page::Installed => self.inventory_view(&mut canvas, body, false, &mut dump),
+                    Page::Updates => self.inventory_view(&mut canvas, body, true, &mut dump),
+                    Page::Queue => self.queue_view(&mut canvas, body, &mut dump),
+                }
+            };
+            // A larger viewport can put the old scroll position past the new
+            // bottom. Correct it once. The measured extent can differ by a
+            // fraction of a pixel after moving the origin, so it must not
+            // trigger an unbounded series of paints.
+            if !corrected {
+                self.ui.extent = (end + self.ui.scroll + 32.0 - h).max(0.0);
+                if self.ui.scroll > self.ui.extent {
+                    self.ui.scroll = self.ui.extent;
+                    corrected = true;
+                    continue;
+                }
+            }
+            break (canvas, body, dump);
         };
-        self.ui.extent = (end + self.ui.scroll + 32.0 - h).max(0.0);
-        if self.ui.scroll > self.ui.extent {
-            self.ui.scroll = self.ui.extent;
-            return self.draw_store();
-        }
         if self.ui.scroll > 0.0 {
             dump.push(format!("scroll={}", self.ui.scroll));
         }

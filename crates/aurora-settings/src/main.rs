@@ -3,8 +3,8 @@
 //!
 //! The page is composed at the design's 1120×720 reference size and scaled
 //! into whatever window the compositor gives it (see `layout::zoom`), so a
-//! page physically cannot overflow: shrinking the window shrinks the whole
-//! page rather than pushing its last row out of reach.
+//! fixed page keeps its geometry as the window shrinks. The permissions list
+//! can grow beyond the reference page and scrolls within its content column.
 
 mod accessibility;
 mod account_ime;
@@ -22,6 +22,7 @@ mod system_storage;
 mod widgets;
 
 use std::{
+    collections::BTreeSet,
     env, fs,
     os::unix::fs::FileTypeExt,
     path::PathBuf,
@@ -31,7 +32,7 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use aurora_appd::{AppId, AppPolicy, AuditLog};
+use aurora_appd::{AppId, AppPolicy, AppSpace, AuditLog};
 use aurora_common::i18n::{self, Language, TextKey};
 use aurora_common::i18n_apps::settings as tr;
 use aurora_common::ipc::{
@@ -122,7 +123,7 @@ const DEFAULTS_NOTE_H: i32 = 22;
 const DEFAULTS_ROW_H: i32 = 36;
 
 struct SandboxApp {
-    id: String,
+    id: AppId,
     network: bool,
     memory_mb: u64,
 }
@@ -134,41 +135,49 @@ struct SandboxSummary {
 }
 
 fn load_sandbox_summary() -> SandboxSummary {
-    let base = env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .or_else(|| env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")));
-    let mut apps = Vec::new();
-    let mut total = 0;
-    let mut with_network = 0;
-    if let Some(base) = base
-        && let Ok(entries) = fs::read_dir(base.join("aurora/apps"))
-    {
-        let mut ids = entries
-            .filter_map(|entry| entry.ok())
-            .filter_map(|entry| {
-                let name = entry.file_name().to_string_lossy().into_owned();
-                AppId::parse(&name).ok()
-            })
-            .collect::<Vec<_>>();
-        ids.sort_by_key(|id| id.as_str().to_string());
-        total = ids.len();
-        for id in ids {
-            let policy = AppPolicy::for_app(&id).unwrap_or_default();
-            if policy.network {
-                with_network += 1;
-            }
-            if apps.len() < 3 {
-                apps.push(SandboxApp {
-                    id: id.as_str().to_string(),
-                    network: policy.network,
-                    memory_mb: policy.memory_max_mb,
-                });
+    let mut ids = BTreeSet::new();
+    for (directory, policies) in [
+        (AppSpace::user_directory(), false),
+        (AppSpace::flatpak_user_directory(), false),
+        (AppPolicy::user_directory(), true),
+    ] {
+        let Some(entries) = directory.and_then(|path| fs::read_dir(path).ok()) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            if policies && kind.is_file() {
+                if let Some(id) = name.strip_suffix(".json") {
+                    ids.insert(id.to_owned());
+                }
+            } else if !policies && kind.is_dir() {
+                ids.insert(name.to_owned());
             }
         }
     }
+    let apps: Vec<_> = ids
+        .iter()
+        .filter_map(|id| AppId::parse(id).ok())
+        .map(|id| {
+            let policy = AppPolicy::resolve(&id, None)
+                .map(|resolved| resolved.policy)
+                .unwrap_or_default();
+            SandboxApp {
+                id,
+                network: policy.network,
+                memory_mb: policy.memory_max_mb,
+            }
+        })
+        .collect();
     SandboxSummary {
-        total,
-        with_network,
+        total: apps.len(),
+        with_network: apps.iter().filter(|app| app.network).count(),
         apps,
     }
 }
@@ -1095,7 +1104,7 @@ enum Action {
     Accent(usize),
     /// Switch the interface language and persist it to `settings.json`.
     Language(Language),
-    AppNetwork(usize),
+    AppNetwork(AppId),
     /// Ask the update service to check for a new image.
     UpdateCheck,
     /// Download and stage the next image.
@@ -2416,6 +2425,10 @@ impl App {
         if tab == Tab::About {
             self.machine.graphics = machine::Machine::read_graphics();
         }
+        if tab == Tab::Permissions {
+            self.sandbox = load_sandbox_summary();
+            self.launches = load_recent_launches();
+        }
         if self.tab == Tab::Accounts && tab != Tab::Accounts {
             self.accounts.leave();
         }
@@ -2902,6 +2915,7 @@ impl App {
             .regions
             .iter()
             .find_map(|(region, item)| (*item == Action::Tab(self.tab)).then_some(*region));
+        let reveal_body = self.reflow.reveal;
         let nav_offset =
             self.reflow
                 .fit_standard_nav(nav_height, page_h, nav_focus.or(active_page));
@@ -2918,6 +2932,25 @@ impl App {
         let content = layout::content_rect();
         let content_x = content.x;
         let content_width = content.width;
+        let mut permissions_offset = 0;
+        if self.tab == Tab::Permissions {
+            let [_, apps, audit] =
+                layout::permission_cards(self.sandbox.apps.len(), self.launches.len(), 0);
+            let target = match &self.keyboard_focus {
+                Some(Action::AppNetwork(id)) if reveal_body => self
+                    .sandbox
+                    .apps
+                    .iter()
+                    .position(|app| &app.id == id)
+                    .map(|index| layout::row(apps, index as i32).rect),
+                _ => None,
+            };
+            permissions_offset = self.reflow.fit_standard_body(
+                audit.rect.y + audit.rect.height + layout::CONTENT_PAD_Y + 24,
+                page_h,
+                target,
+            );
+        }
         // The page identity is shared with the launcher's search, so the
         // heading comes from the same catalogue the nav uses instead of a
         // second match that could fall out of step with the page labels.
@@ -2947,7 +2980,7 @@ impl App {
             &mut canvas,
             title,
             content_x,
-            content.y,
+            content.y - permissions_offset,
             content_width as f32,
             TextStyle::new(
                 layout::HEAD_H1,
@@ -2962,7 +2995,7 @@ impl App {
             &mut canvas,
             subtitle,
             content_x,
-            content.y + layout::HEAD_H1_LINE + layout::HEAD_GAP,
+            content.y + layout::HEAD_H1_LINE + layout::HEAD_GAP - permissions_offset,
             content_width as f32,
             TextStyle::new(
                 layout::HEAD_SUB,
@@ -5624,7 +5657,11 @@ impl App {
                     self.sandbox.total,
                     self.sandbox.with_network,
                 );
-                let guarantees = layout::card(0, 0, layout::card_height(3));
+                let [guarantees, second, third] = layout::permission_cards(
+                    self.sandbox.apps.len(),
+                    self.launches.len(),
+                    -permissions_offset,
+                );
                 page.card(&mut canvas, guarantees);
                 page.title(&mut canvas, &mut self.text, guarantees, "App Space");
                 page.title_note(
@@ -5672,16 +5709,8 @@ impl App {
                     }
                 }
 
-                // The app spaces. The design shows four example apps; this
-                // page lists the real ones, and the summary line above says how
-                // many there are so an empty card is still informative.
+                // The design's example rows stand in for the user's records.
                 let apps = &self.sandbox.apps;
-                let app_rows = (apps.len() as i32).max(1);
-                let second = layout::card(
-                    0,
-                    guarantees.rect.height + layout::CARD_GAP,
-                    layout::card_height(app_rows),
-                );
                 page.card(&mut canvas, second);
                 page.title(&mut canvas, &mut self.text, second, tr::t(tr::Key::Apps));
                 page.title_note(&mut canvas, &mut self.text, second, &summary);
@@ -5697,6 +5726,18 @@ impl App {
                 } else {
                     for (index, app) in apps.iter().enumerate() {
                         let row = layout::row(second, index as i32);
+                        let right = row.control.x + row.control.width;
+                        let action = Action::AppNetwork(app.id.clone());
+                        self.regions.push((
+                            Region::from(widgets::Painter::switch_region(
+                                right,
+                                row.rect.y + ROW_MID,
+                            )),
+                            action.clone(),
+                        ));
+                        if row.rect.y + row.rect.height <= 0 || row.rect.y >= page_h {
+                            continue;
+                        }
                         if index > 0 {
                             page.row_rule(&mut canvas, row);
                         }
@@ -5705,37 +5746,19 @@ impl App {
                         } else {
                             tr::one(tr::Key::NetworkPolicyOff, app.memory_mb)
                         };
-                        page.row(&mut canvas, &mut self.text, row, &app.id, &policy);
-                        let right = row.control.x + row.control.width;
+                        page.row(&mut canvas, &mut self.text, row, app.id.as_str(), &policy);
                         page.switch(
                             &mut canvas,
                             right,
                             row.rect.y + ROW_MID,
                             app.network,
-                            self.switches
-                                .position(Action::AppNetwork(index), app.network),
+                            self.switches.position(action, app.network),
                         );
-                        self.regions.push((
-                            Region::from(widgets::Painter::switch_region(
-                                right,
-                                row.rect.y + ROW_MID,
-                            )),
-                            Action::AppNetwork(index),
-                        ));
                     }
                 }
 
                 // Recent launches, in the design's note style under the cards.
                 let launches = &self.launches;
-                let launch_rows = (launches.len() as i32).max(1);
-                let third = layout::card(
-                    0,
-                    guarantees.rect.height
-                        + layout::CARD_GAP
-                        + second.rect.height
-                        + layout::CARD_GAP,
-                    layout::card_height(launch_rows),
-                );
                 page.card(&mut canvas, third);
                 page.title(
                     &mut canvas,
@@ -5778,6 +5801,24 @@ impl App {
                     content_width,
                     tr::t(tr::Key::PermissionsNote),
                 );
+                if env::var_os("AURORA_LAYOUT_DUMP").is_some() {
+                    let visible = apps
+                        .iter()
+                        .enumerate()
+                        .filter(|(index, _)| {
+                            let row = layout::row(second, *index as i32).rect;
+                            row.y >= 0 && row.y + row.height <= page_h
+                        })
+                        .map(|(_, app)| format!("{}={}", app.id, app.network))
+                        .collect::<Vec<_>>()
+                        .join(",");
+                    eprintln!(
+                        "settings-permissions apps={} online={} row_height={} scroll={permissions_offset} visible={visible}",
+                        apps.len(),
+                        self.sandbox.with_network,
+                        layout::ROW_H,
+                    );
+                }
             }
             Tab::Updates => {
                 let update = &self.update;
@@ -6605,7 +6646,11 @@ impl PointerHandler for App {
                         } else {
                             vertical.absolute.round() as i32
                         };
-                        x < f64::from(SIDEBAR) && self.reflow.scroll_standard_nav(delta)
+                        if x < f64::from(SIDEBAR) {
+                            self.reflow.scroll_standard_nav(delta)
+                        } else {
+                            self.tab == Tab::Permissions && self.reflow.scroll_body(delta)
+                        }
                     };
                     if changed && let Err(err) = self.draw(qh) {
                         eprintln!("settings redraw failed: {err:?}");
@@ -6623,7 +6668,12 @@ impl PointerHandler for App {
             let action = self
                 .regions
                 .iter()
-                .find(|(region, _)| region.contains(x, y))
+                .find(|(region, action)| {
+                    region.contains(x, y)
+                        && (!matches!(action, Action::AppNetwork(_))
+                            || self.uses_reflow()
+                            || (0.0..f64::from(layout::REFERENCE.1)).contains(&y))
+                })
                 .map(|(_, action)| action.clone());
             if self.text_size_menu.is_some() && !matches!(action, Some(Action::SetTextSize(_))) {
                 self.text_size_menu = None;
@@ -7036,20 +7086,19 @@ impl App {
                 }
                 return;
             }
-            Action::AppNetwork(index) => {
-                if let Some(app) = self.sandbox.apps.get(index)
-                    && let Ok(id) = AppId::parse(&app.id)
-                {
-                    let mut policy = AppPolicy::for_app(&id).unwrap_or_default();
+            Action::AppNetwork(id) => {
+                let result = (|| -> Result<()> {
+                    let mut policy = AppPolicy::resolve(&id, None)?.policy;
                     policy.network = !policy.network;
-                    if let Err(err) = policy.save_for(&id) {
-                        eprintln!("saving policy for {} failed: {err:?}", app.id);
+                    if policy.save_for(&id)?.is_some() {
+                        AuditLog::record_policy(&id, &policy)?;
                     }
-                    if let Err(err) = AuditLog::record_policy(&id, &policy) {
-                        eprintln!("auditing policy change failed: {err:?}");
-                    }
-                    self.sandbox = load_sandbox_summary();
+                    Ok(())
+                })();
+                if let Err(err) = result {
+                    eprintln!("updating network policy for {id} failed: {err:#}");
                 }
+                self.sandbox = load_sandbox_summary();
             }
             // The power policy has minute granularity, so the compositor's
             // mtime poll is fast enough;  at the end of
@@ -7128,7 +7177,7 @@ impl KeyboardHandler for App {
     fn enter(
         &mut self,
         _: &Connection,
-        _: &QueueHandle<Self>,
+        qh: &QueueHandle<Self>,
         _: &wl_keyboard::WlKeyboard,
         _: &wl_surface::WlSurface,
         _: u32,
@@ -7137,6 +7186,13 @@ impl KeyboardHandler for App {
     ) {
         if env::var_os("AURORA_LAYOUT_DUMP").is_some() {
             eprintln!("settings-keyboard entered");
+        }
+        if self.tab == Tab::Permissions {
+            self.sandbox = load_sandbox_summary();
+            self.launches = load_recent_launches();
+            if let Err(err) = self.draw(qh) {
+                eprintln!("settings redraw failed: {err:?}");
+            }
         }
     }
 
@@ -7416,7 +7472,9 @@ impl KeyboardHandler for App {
                 }
             }
         }
-        if self.uses_reflow() && matches!(event.keysym, Keysym::Page_Up | Keysym::Page_Down) {
+        if (self.uses_reflow() || self.tab == Tab::Permissions)
+            && matches!(event.keysym, Keysym::Page_Up | Keysym::Page_Down)
+        {
             let page = self.height.saturating_sub(32) as i32;
             let delta = if event.keysym == Keysym::Page_Up {
                 -page
