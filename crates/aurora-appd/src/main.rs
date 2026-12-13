@@ -17,6 +17,7 @@ use aurora_common::trust::SignedBinary;
 use clap::{Parser, Subcommand};
 
 mod appimage_x11;
+mod autostart;
 mod network_consent;
 mod wechat_appimage;
 
@@ -32,6 +33,8 @@ struct Args {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Start this account's login applications through the usual sandboxes.
+    Autostart,
     #[command(hide = true)]
     NetworkEnter {
         #[arg(long)]
@@ -194,6 +197,7 @@ fn main() -> Result<()> {
     }
     let args = Args::parse();
     match args.command {
+        Command::Autostart => autostart::start(),
         Command::NetworkEnter {
             channel,
             flatpak,

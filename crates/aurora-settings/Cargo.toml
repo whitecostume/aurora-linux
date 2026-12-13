@@ -19,10 +19,12 @@ aurora-common = { path = "../aurora-common", features = ["studio-wallpaper", "ac
 zeroize.workspace = true
 aurora-net = { path = "../aurora-net" }
 aurora-text = { path = "../aurora-text" }
+libc.workspace = true
 serde_json.workspace = true
 smithay-client-toolkit.workspace = true
 wayland-client.workspace = true
 wayland-protocols.workspace = true
+zbus.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

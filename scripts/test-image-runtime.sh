@@ -11,6 +11,9 @@ bootc --version
 rpm -q greetd
 rpm -q NetworkManager-wifi bluez pipewire-pulseaudio wireplumber mesa-dri-drivers linux-firmware
 rpm -q gvfs gvfs-smb gvfs-fuse udisks2 btrfs-progs
+rpm -q cups cups-client cups-pk-helper
+systemctl is-enabled cups.socket
+for tool in lpstat lpoptions lpadmin cancel lp; do command -v "$tool"; done
 for tool in wpctl nmcli bluetoothctl efibootmgr lsblk ssh python3; do
     command -v "$tool"
 done

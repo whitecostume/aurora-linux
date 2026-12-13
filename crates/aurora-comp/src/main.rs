@@ -2424,6 +2424,8 @@ struct App {
     xwayland_shell_state: XWaylandShellState,
     /// The running X11 window manager, set once XWayland is ready.
     x11_wm: Option<X11Wm>,
+    /// Only the advertised formats, never clipboard contents.
+    x11_clipboard_formats: Vec<String>,
     /// The nested X11 loop's handle, used to start the X11 WM.
     x11_loop_handle: Option<smithay::reexports::calloop::LoopHandle<'static, App>>,
     /// The XWayland server's Wayland client, needed by `X11Wm::start_wm`.
@@ -10989,11 +10991,36 @@ impl SelectionHandler for App {
     ) {
         // XWayland owns only a proxy for CLIPBOARD. Primary selection stays
         // local, and the bytes are requested lazily on an actual paste.
-        let offer = source.map(|source| source.mime_types()).filter(|types| {
-            !types.iter().any(|mime| matches!(mime.as_str(), "x-kde-passwordManagerHint" | "application/x-keepassxc"))
-        });
-        if target == SelectionTarget::Clipboard
-            && let Some(wm) = &mut self.x11_wm
+        if target != SelectionTarget::Clipboard {
+            return;
+        }
+        let has_source = source.is_some();
+        self.x11_clipboard_formats = source
+            .map(|source| source.mime_types())
+            .filter(|types| {
+                !types.iter().any(|mime| {
+                    matches!(
+                        mime.as_str(),
+                        "x-kde-passwordManagerHint" | "application/x-keepassxc"
+                    )
+                })
+            })
+            .unwrap_or_default();
+        // Smithay maps the no-space spelling to X11's UTF8_STRING atom.
+        let mut formats = self.x11_clipboard_formats.clone();
+        if formats
+            .iter()
+            .any(|mime| mime == "text/plain; charset=utf-8")
+            && !formats
+                .iter()
+                .any(|mime| mime == "text/plain;charset=utf-8")
+        {
+            formats.push("text/plain;charset=utf-8".into());
+        }
+        // Claim an empty offer for sensitive copies. Clearing only our own
+        // proxy would leave the previous X11 application serving stale data.
+        let offer = has_source.then_some(formats);
+        if let Some(wm) = &mut self.x11_wm
             && let Err(err) = wm.new_selection(target, offer)
         {
             warn!(%err, "publishing the clipboard to XWayland failed");
@@ -11170,24 +11197,24 @@ impl XwmHandler for App {
         mime_type: String,
         fd: OwnedFd,
     ) {
-        if self.allow_selection_access(xwm, target) {
-            use smithay::wayland::selection::data_device::SelectionRequestError;
-            // GTK and Aurora differ on whitespace in the UTF-8 MIME type.
-            if mime_type == "text/plain;charset=utf-8"
-                && let Ok(duplicate) = fd.try_clone()
-                && !matches!(request_data_device_client_selection(&self.seat, mime_type.clone(), duplicate), Err(SelectionRequestError::InvalidMimetype))
-            {
-                return;
-            }
-            let mime = if mime_type == "text/plain;charset=utf-8" { "text/plain; charset=utf-8".to_string() } else { mime_type };
-            if let Err(err) = request_data_device_client_selection(&self.seat, mime, fd) {
-                debug!(?err, "Wayland clipboard offer expired");
-            }
+        let mime = if mime_type == "text/plain;charset=utf-8"
+            && !self.x11_clipboard_formats.contains(&mime_type)
+        {
+            "text/plain; charset=utf-8".to_string()
+        } else {
+            mime_type
+        };
+        if self.allow_selection_access(xwm, target)
+            && self.x11_clipboard_formats.contains(&mime)
+            && let Err(err) = request_data_device_client_selection(&self.seat, mime, fd)
+        {
+            debug!(?err, "Wayland clipboard offer expired");
         }
     }
 
     fn new_selection(&mut self, xwm: XwmId, target: SelectionTarget, mime_types: Vec<String>) {
         if self.allow_selection_access(xwm, target) && !mime_types.is_empty() {
+            self.x11_clipboard_formats.clear();
             set_data_device_selection(&self.display_handle, &self.seat, mime_types, xwm);
         }
     }
@@ -12188,6 +12215,7 @@ fn setup_session_with_outputs(
         pointer_gestures_state,
         xwayland_shell_state,
         x11_wm: None,
+        x11_clipboard_formats: Vec::new(),
         x11_loop_handle: None,
         x11_client: None,
         x11_windows: Vec::new(),

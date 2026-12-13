@@ -240,7 +240,7 @@ mkdir -p "$TMP/mock"
 cat >"$TMP/mock/lsblk" <<'LSBLK'
 #!/bin/sh
 set -eu
-test "$*" = '--json --bytes --tree --output PATH,TYPE,SIZE,FSTYPE,PTTYPE,PARTTYPE,PARTUUID'
+test "$*" = '--json --bytes --tree --output PATH,TYPE,SIZE,FSTYPE,UUID,PTTYPE,PARTTYPE,PARTUUID'
 cat <<'JSON'
 {"blockdevices":[{"path":"/dev/nvme0n1","type":"disk","size":512000000000,"pttype":"gpt","children":[{"path":"/dev/nvme0n1p1","type":"part","size":536870912,"fstype":"vfat","parttype":"c12a7328-f81f-11d2-ba4b-00a0c93ec93b","partuuid":"11111111-2222-3333-4444-555555555555"},{"path":"/dev/nvme0n1p2","type":"part","size":127000000000,"fstype":"xfs","parttype":"4f68bce3-e8cd-4db1-96e7-fbcaf984b709"}]},{"path":"/dev/sdb","type":"disk","size":68719476736}]}
 JSON

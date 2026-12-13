@@ -26,6 +26,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 pub mod appimage;
+pub mod autostart;
 pub mod flatpak;
 pub mod launcher;
 pub mod store;
@@ -892,6 +893,15 @@ enum Parsed {
 }
 
 fn parse_desktop_entry(text: &str, id: &str, path: &Path) -> Parsed {
+    parse_desktop_entry_with_visibility(text, id, path, false)
+}
+
+fn parse_desktop_entry_with_visibility(
+    text: &str,
+    id: &str,
+    path: &Path,
+    autostart: bool,
+) -> Parsed {
     let mut in_entry = false;
     let mut entry = RawEntry::default();
     for line in text.lines() {
@@ -926,6 +936,9 @@ fn parse_desktop_entry(text: &str, id: &str, path: &Path) -> Parsed {
             "Terminal" => entry.terminal = value == "true",
             "NoDisplay" => entry.no_display = value == "true",
             "Hidden" => entry.hidden = value == "true",
+            "X-GNOME-Autostart-enabled" if autostart && value == "false" => {
+                entry.disabled_autostart = true;
+            }
             "TryExec" => entry.try_exec = Some(value.to_string()),
             "Categories" => entry.categories = split_list(value),
             "MimeType" => entry.mime_types = split_list(value),
@@ -935,10 +948,10 @@ fn parse_desktop_entry(text: &str, id: &str, path: &Path) -> Parsed {
             _ => {}
         }
     }
-    if entry.hidden {
+    if entry.hidden || entry.disabled_autostart {
         return Parsed::Hidden;
     }
-    if entry.kind.as_deref() != Some("Application") || entry.no_display {
+    if entry.kind.as_deref() != Some("Application") || (!autostart && entry.no_display) {
         return Parsed::Skip;
     }
     if !shows_in_current_desktop(&entry) {
@@ -954,7 +967,7 @@ fn parse_desktop_entry(text: &str, id: &str, path: &Path) -> Parsed {
     // `TryExec` names a program that must exist; without it the entry is a
     // leftover from a removed package.
     if let Some(try_exec) = entry.try_exec.as_deref()
-        && !program_exists(try_exec, &exec)
+        && !program_exists(try_exec, if autostart { &[] } else { &exec })
     {
         return Parsed::Skip;
     }
@@ -1004,6 +1017,7 @@ struct RawEntry {
     terminal: bool,
     no_display: bool,
     hidden: bool,
+    disabled_autostart: bool,
     try_exec: Option<String>,
     categories: Vec<String>,
     mime_types: Vec<String>,

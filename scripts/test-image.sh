@@ -82,6 +82,8 @@ grep -qx 'Exec=/usr/bin/aurora-calendar' "$DEST/usr/share/applications/org.auror
 grep -qx 'MimeType=application/vnd.flatpak.ref;application/vnd.flatpak;' \
     "$DEST/usr/share/applications/aurora-flatpak-install.desktop"
 grep -q 'flatpak-libs' image/Containerfile
+grep -q 'cups cups-client cups-pk-helper' image/Containerfile
+grep -q 'cups.socket' image/Containerfile
 grep -q 'squashfs-tools' image/Containerfile
 
 # 2) No installed file is group/world writable: /usr is the integrity root.
@@ -99,6 +101,7 @@ for path in \
     "$DEST/usr/lib/systemd/system/aurora-login@.service" \
     "$DEST/usr/lib/systemd/user/aurora-session.target" \
     "$DEST/usr/lib/systemd/user/aurora-shell.service" \
+    "$DEST/usr/lib/systemd/user/aurora-autostart.service" \
     "$DEST/usr/lib/systemd/user/aurora-ime.service" \
     "$DEST/usr/lib/systemd/user/aurora-polkit-agent.service" \
     "$DEST/usr/lib/systemd/user/aurora-store-transactions.service" \

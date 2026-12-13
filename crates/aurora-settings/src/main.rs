@@ -11,10 +11,14 @@ mod account_ime;
 mod account_view;
 mod accounts;
 mod display;
+mod hardware;
 mod layout;
 mod machine;
+mod printers;
 mod reflow;
 mod sound;
+mod startup_apps;
+mod system_storage;
 mod widgets;
 
 use std::{
@@ -1026,6 +1030,10 @@ enum Tab {
     Accounts,
     Language,
     Accessibility,
+    Drivers,
+    Printers,
+    Startup,
+    Storage,
     Display,
     Pointer,
     Power,
@@ -1060,6 +1068,10 @@ pub(crate) fn tab_for(id: pages::PageId) -> Tab {
         pages::PageId::Permissions => Tab::Permissions,
         pages::PageId::Defaults => Tab::Defaults,
         pages::PageId::About => Tab::About,
+        pages::PageId::Drivers => Tab::Drivers,
+        pages::PageId::Printers => Tab::Printers,
+        pages::PageId::Startup => Tab::Startup,
+        pages::PageId::Storage => Tab::Storage,
     }
 }
 
@@ -1067,6 +1079,7 @@ pub(crate) fn tab_for(id: pages::PageId) -> Tab {
 enum Action {
     Tab(Tab),
     Account(accounts::Control),
+    Hardware(hardware::Control),
     Accessibility(accessibility::Control),
     SetTextSize(TextSize),
     /// Focus the nav's search field.
@@ -1259,6 +1272,9 @@ fn draw_search_icon(canvas: &mut Canvas, x: i32, y: i32, color: TextColor) {
 /// nav size without shipping a font or an image decoder.
 fn draw_nav_icon(canvas: &mut Canvas, tab: Tab, x: i32, y: i32, color: TextColor) {
     match tab {
+        Tab::Drivers | Tab::Printers => draw_nav_icon(canvas, Tab::Display, x, y, color),
+        Tab::Startup => draw_nav_icon(canvas, Tab::Defaults, x, y, color),
+        Tab::Storage => draw_nav_icon(canvas, Tab::Updates, x, y, color),
         Tab::Appearance => {
             // palette: circle and four paint dots
             stroke_circle(canvas, x + 1, y + 1, 12, color);
@@ -2092,6 +2108,7 @@ fn main() -> Result<()> {
         defaults_open: None,
         defaults_status: String::new(),
         sound: sound::Page::default(),
+        hardware: hardware::Page::default(),
         regions: Vec::new(),
         pointer: None,
         keyboard: None,
@@ -2117,6 +2134,9 @@ fn main() -> Result<()> {
     app.outputs_changed = false;
     if tab == Tab::Sound {
         app.sound.refresh();
+    }
+    if hardware::is_tab(tab) {
+        app.hardware.enter(tab);
     }
 
     WaylandSource::new(conn.clone(), event_queue).insert(loop_handle)?;
@@ -2222,6 +2242,9 @@ fn main() -> Result<()> {
             app.draw(&qh)?;
         }
         if app.sound.poll(app.tab == Tab::Sound) && app.tab == Tab::Sound {
+            app.draw(&qh)?;
+        }
+        if app.hardware.poll(app.tab) {
             app.draw(&qh)?;
         }
         // The shell and the first-run wizard can write the same settings file.
@@ -2346,6 +2369,7 @@ struct App {
     defaults_open: Option<usize>,
     defaults_status: String,
     sound: sound::Page,
+    hardware: hardware::Page,
     machine: machine::Machine,
     regions: Vec<(Region, Action)>,
     pointer: Option<wl_pointer::WlPointer>,
@@ -2376,10 +2400,16 @@ impl App {
     }
 
     fn uses_reflow(&self) -> bool {
-        self.tab == Tab::Accounts || reflow::enabled(self.settings.text_size)
+        matches!(
+            self.tab,
+            Tab::Accounts | Tab::Drivers | Tab::Printers | Tab::Startup | Tab::Storage
+        ) || reflow::enabled(self.settings.text_size)
     }
 
     fn open_tab(&mut self, tab: Tab, from_keyboard: bool) {
+        if hardware::is_tab(tab) && self.tab != tab {
+            self.hardware.enter(tab);
+        }
         if tab == Tab::Sound && self.tab != tab {
             self.sound.refresh();
         }
@@ -2931,6 +2961,9 @@ impl App {
         });
 
         match self.tab {
+            Tab::Drivers | Tab::Printers | Tab::Startup | Tab::Storage => {
+                unreachable!("uses reflow")
+            }
             Tab::Accounts => unreachable!("accounts uses the scrollable layout"),
             Tab::Accessibility => {
                 let body = accessibility::draw(
@@ -6776,6 +6809,21 @@ impl App {
                 self.activate_account(control, keyboard);
                 return;
             }
+            Action::Hardware(control) => {
+                let entering_form = self.tab == Tab::Printers && control == hardware::Control::Add;
+                if matches!(control, hardware::Control::Field(_)) {
+                    self.keyboard_focus = Some(Action::Hardware(control));
+                } else {
+                    self.hardware.activate(self.tab, control);
+                }
+                if entering_form {
+                    self.keyboard_focus = Some(Action::Hardware(hardware::Control::Field(
+                        hardware::Field::Name,
+                    )));
+                    self.reflow.reveal = true;
+                }
+                return;
+            }
             Action::NavFocus => {
                 self.nav_focused = true;
                 return;
@@ -7081,6 +7129,22 @@ impl KeyboardHandler for App {
         if self.tab == Tab::Accounts && self.account_key(&event) {
             if let Err(err) = self.draw(qh) {
                 eprintln!("settings redraw failed: {err:?}");
+            }
+            return;
+        }
+        if let Some(Action::Hardware(hardware::Control::Field(field))) = self.keyboard_focus
+            && self.hardware.add_printer
+            && (event.keysym == Keysym::Escape
+                || self
+                    .hardware
+                    .edit(field, &event, self.modifiers.shift, self.modifiers.ctrl))
+        {
+            if event.keysym == Keysym::Escape {
+                self.activate_action(Action::Hardware(hardware::Control::Back), true);
+                self.keyboard_focus = Some(Action::Hardware(hardware::Control::Add));
+            }
+            if let Err(err) = self.draw(qh) {
+                eprintln!("settings redraw failed: {err:#}");
             }
             return;
         }

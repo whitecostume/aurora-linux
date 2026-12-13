@@ -140,6 +140,15 @@ RUN reposdir=""; \
         efibootmgr btrfs-progs python3 \
     && dnf clean all
 
+# The Settings printer panel queries the local scheduler on demand. Keep
+# Fedora's default local-only access policy and socket activation.
+RUN reposdir=""; \
+    if [ -d /etc/aurora-build-repos ]; then \
+        reposdir="--setopt=reposdir=/etc/aurora-build-repos"; \
+    fi; \
+    dnf install -y $reposdir --setopt=install_weak_deps=False cups cups-client cups-pk-helper \
+    && dnf clean all
+
 RUN --mount=type=bind,source=image/install-nvidia.sh,target=/run/install-nvidia.sh \
     case "$AURORA_IMAGE_VARIANT" in \
         generic) ;; \
@@ -265,6 +274,7 @@ RUN systemctl enable aurora-updated.service \
         aurora-flatpak-preinstall.service \
         NetworkManager.service \
         bluetooth.service \
+        cups.socket \
         tuned.service \
         tuned-ppd.service \
     && systemctl set-default graphical.target

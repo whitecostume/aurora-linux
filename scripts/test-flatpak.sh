@@ -51,6 +51,38 @@ if grep -q -- "--unshare-user" "$FAKE_ARGS"; then
     exit 1
 fi
 
+# The login entry point must select the same appd policy and never execute a
+# desktop file directly. A fixture remote is not needed to assert the flags.
+(
+    export XDG_CONFIG_DIRS="$TMP/global" XDG_DATA_DIRS="$TMP/data"
+    export XDG_DATA_HOME="$TMP/user-data" XDG_STATE_HOME="$TMP/startup-state"
+    mkdir -p "$XDG_CONFIG_HOME/aurora" "$XDG_CONFIG_DIRS/autostart" "$XDG_DATA_DIRS/applications"
+    for id in org.example.Xdg org.example.Disabled; do
+        printf '[Desktop Entry]\nType=Application\nName=Startup\nExec=flatpak run %s\nX-Flatpak=%s\n' \
+            "$id" "$id" >"$XDG_CONFIG_DIRS/autostart/$id.desktop"
+    done
+    for id in org.example.Startup org.example.Manual; do
+        printf '[Desktop Entry]\nType=Application\nName=Installed\nExec=flatpak run %s\nX-Flatpak=%s\n' \
+            "$id" "$id" >"$XDG_DATA_DIRS/applications/$id.desktop"
+    done
+    printf '%s\n' '{"disabled_autostart":["org.example.Disabled"],"startup_apps":{"org.example.Startup":true,"org.example.Manual":false}}' \
+        >"$XDG_CONFIG_HOME/aurora/settings.json"
+    export AURORA_FLATPAK="$TMP/startup-flatpak"
+    cat >"$AURORA_FLATPAK" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$@" >"$XDG_STATE_HOME/${!#}.args"
+SH
+    chmod +x "$AURORA_FLATPAK"
+    "$CARGO_TARGET_DIR/debug/aurora-appd" autostart
+    for id in org.example.Xdg org.example.Startup; do
+        grep -Fxq run "$XDG_STATE_HOME/$id.args"
+        grep -Fxq -- --unshare=network "$XDG_STATE_HOME/$id.args"
+        grep -Fxq -- --die-with-parent "$XDG_STATE_HOME/$id.args"
+    done
+    test ! -e "$XDG_STATE_HOME/org.example.Disabled.args"
+    test ! -e "$XDG_STATE_HOME/org.example.Manual.args"
+)
+
 AUDIT="$XDG_STATE_HOME/aurora/audit/apps.log"
 if [[ ! -s "$AUDIT" ]]; then
     echo "Flatpak test failed: no audit entry" >&2

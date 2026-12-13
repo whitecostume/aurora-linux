@@ -4424,6 +4424,58 @@ pub fn today_date(month: u32, day: u32) -> String {
 pub fn page_label(id: crate::pages::PageId) -> &'static str {
     use crate::pages::PageId;
     t(match id {
+        PageId::Drivers => {
+            return [
+                "驱动",
+                "Drivers",
+                "ドライバー",
+                "Driver",
+                "Treiber",
+                "Pilotes",
+                "Controladores",
+                "Драйверы",
+                "Drivers",
+            ][language().index()];
+        }
+        PageId::Startup => {
+            return [
+                "开机启动项",
+                "Startup Apps",
+                "自動起動アプリ",
+                "Avvio automatico",
+                "Autostart",
+                "Applications au démarrage",
+                "Aplicaciones de inicio",
+                "Автозапуск",
+                "Aplicativos de inicialização",
+            ][language().index()];
+        }
+        PageId::Storage => {
+            return [
+                "存储空间",
+                "Storage",
+                "ストレージ",
+                "Archiviazione",
+                "Speicher",
+                "Stockage",
+                "Almacenamiento",
+                "Хранилище",
+                "Armazenamento",
+            ][language().index()];
+        }
+        PageId::Printers => {
+            return [
+                "打印机",
+                "Printers",
+                "プリンター",
+                "Stampanti",
+                "Drucker",
+                "Imprimantes",
+                "Impresoras",
+                "Принтеры",
+                "Impressoras",
+            ][language().index()];
+        }
         PageId::Accessibility => {
             return crate::i18n_apps::settings::t(crate::i18n_apps::settings::Key::Accessibility);
         }
@@ -4456,6 +4508,9 @@ pub fn page_title(id: crate::pages::PageId) -> &'static str {
         PageId::Wallpaper => TextKey::PageWallpaperTitle,
         PageId::Lock => TextKey::PageLockTitle,
         PageId::Accounts => return page_label(id),
+        PageId::Drivers | PageId::Startup | PageId::Storage | PageId::Printers => {
+            return page_label(id);
+        }
         PageId::Display => TextKey::PageDisplayTitle,
         PageId::Pointer => TextKey::PagePointerTitle,
         PageId::Sound => TextKey::PageSoundTitle,
@@ -4473,6 +4528,30 @@ pub fn page_title(id: crate::pages::PageId) -> &'static str {
 pub fn page_subtitle(id: crate::pages::PageId) -> &'static str {
     use crate::pages::PageId;
     t(match id {
+        PageId::Drivers => {
+            return hardware_copy(
+                "查看当前绑定的图形驱动和 Aurora 镜像选项。",
+                "View bound graphics drivers and Aurora image options.",
+            );
+        }
+        PageId::Printers => {
+            return hardware_copy(
+                "管理 CUPS 队列，设置默认打印机并打印测试页。",
+                "Manage CUPS queues, choose a default printer and print a test page.",
+            );
+        }
+        PageId::Startup => {
+            return hardware_copy(
+                "管理当前账户登录桌面时运行的应用。",
+                "Manage applications that start when you sign in.",
+            );
+        }
+        PageId::Storage => {
+            return hardware_copy(
+                "查看系统和用户存储的容量。",
+                "Check system and user storage capacity.",
+            );
+        }
         PageId::Accessibility => return "",
         PageId::Appearance => TextKey::PageAppearanceSubtitle,
         PageId::Wallpaper => TextKey::PageWallpaperSubtitle,
@@ -4494,6 +4573,14 @@ pub fn page_subtitle(id: crate::pages::PageId) -> &'static str {
         PageId::About => TextKey::PageAboutSubtitle,
         PageId::Language => TextKey::PageLanguageSubtitle,
     })
+}
+
+pub fn hardware_copy(chinese: &'static str, english: &'static str) -> &'static str {
+    if language() == Language::ZhCn {
+        chinese
+    } else {
+        english
+    }
 }
 
 pub fn group_label(group: usize) -> &'static str {

@@ -748,11 +748,13 @@ dependencies = [
  "aurora-net",
  "aurora-text",
  "aurora-ui",
+ "libc",
  "serde_json",
  "smithay-client-toolkit",
  "tempfile",
  "wayland-client",
  "wayland-protocols",
+ "zbus",
  "zeroize",
 ]
 

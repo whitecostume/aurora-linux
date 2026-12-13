@@ -26,6 +26,10 @@ pub enum PageId {
     About,
     Language,
     Accessibility,
+    Drivers,
+    Startup,
+    Storage,
+    Printers,
 }
 
 /// One page of the Settings window.
@@ -73,7 +77,7 @@ impl Page {
 pub const GROUPS: [&str; 5] = ["个性化", "系统", "连接", "安全", "关于"];
 
 /// Every page, in nav order.
-pub const PAGES: [Page; 16] = [
+pub const PAGES: [Page; 20] = [
     Page {
         id: PageId::Appearance,
         label: "外观",
@@ -188,6 +192,30 @@ pub const PAGES: [Page; 16] = [
         ],
     },
     Page {
+        id: PageId::Drivers,
+        label: "驱动",
+        english: "Drivers",
+        flag: "drivers",
+        group: 1,
+        keywords: &["显卡", "gpu", "nvidia", "amd", "intel"],
+    },
+    Page {
+        id: PageId::Startup,
+        label: "开机启动项",
+        english: "Startup Apps",
+        flag: "startup",
+        group: 1,
+        keywords: &["自启动", "开机", "autostart", "login"],
+    },
+    Page {
+        id: PageId::Storage,
+        label: "存储空间",
+        english: "Storage",
+        flag: "storage",
+        group: 1,
+        keywords: &["磁盘", "disk", "capacity", "mount"],
+    },
+    Page {
         id: PageId::Network,
         label: "网络",
         english: "Network",
@@ -202,6 +230,14 @@ pub const PAGES: [Page; 16] = [
         flag: "bluetooth",
         group: 2,
         keywords: &["蓝牙设备", "耳机", "headset", "pair"],
+    },
+    Page {
+        id: PageId::Printers,
+        label: "打印机",
+        english: "Printers",
+        flag: "printers",
+        group: 2,
+        keywords: &["打印", "ipp", "cups"],
     },
     Page {
         id: PageId::Permissions,
@@ -278,6 +314,9 @@ mod tests {
                 PageId::Updates,
                 PageId::Language,
                 PageId::Accessibility,
+                PageId::Drivers,
+                PageId::Startup,
+                PageId::Storage,
             ]
         );
         let index = PAGES

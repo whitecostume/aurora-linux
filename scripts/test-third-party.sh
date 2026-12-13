@@ -314,7 +314,7 @@ wait_for_content() {
 if [[ "$id" == com.visualstudio.code ]]; then
     wait_for_content editor
 elif [[ "$id" == com.qq.QQmusic ]]; then
-    grep -i 'X11 window mapped.*app_id=qqmusic' "$tmp/comp.log" >"$out/x11.log"
+    sed -E 's/\x1b\[[0-9;]*m//g' "$tmp/comp.log" | grep -i 'X11 window mapped.*app_id=qqmusic' >"$out/x11.log"
     # The page can still be loading when Electron maps the main window.
     # Sample the app's logo, not the compositor decorations or wallpaper.
     for _ in {1..40}; do
@@ -325,8 +325,14 @@ elif [[ "$id" == com.qq.QQmusic ]]; then
     done
     ((colors > 60))
     if [[ ${AURORA_QQMUSIC_ONLINE:-0} == 1 ]]; then
-        sleep 12
-        capture online
+        # The offline shell has the same controls, but no album artwork.
+        for _ in {1..36}; do
+            sleep 1
+            capture online
+            colors=$(convert "$out/online.png" -crop 650x400+480+280 +repage -format '%k' info:)
+            if ((colors > 2500)); then break; fi
+        done
+        ((colors > 2500))
     fi
 elif [[ "$kind" == appimage ]]; then
     wait_for_content localsend

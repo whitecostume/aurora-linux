@@ -53,7 +53,12 @@ export XDG_SESSION_TYPE=wayland
 export XDG_CURRENT_DESKTOP=Aurora
 export XDG_SESSION_DESKTOP=aurora
 export AURORA_NETWORK_PROMPTS=1
-export XDG_DATA_DIRS="${XDG_DATA_HOME:-$HOME/.local/share}/flatpak/exports/share:/var/lib/flatpak/exports/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+# Settings and the startup service must resolve this login's configuration
+# and installed applications identically, even when the user manager lingers.
+export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
+export XDG_CONFIG_DIRS="${XDG_CONFIG_DIRS:-/etc/xdg}"
+export XDG_DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
+export XDG_DATA_DIRS="$XDG_DATA_HOME/flatpak/exports/share:/var/lib/flatpak/exports/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
 # The compositor's default socket name; clients and the portal activation
 # environment use it.
 export WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-aurora-0}"
@@ -119,12 +124,14 @@ start_portals() {
     if command -v dbus-update-activation-environment >/dev/null 2>&1; then
         dbus-update-activation-environment --systemd \
             WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP XDG_SESSION_TYPE XDG_RUNTIME_DIR \
-            XDG_DATA_DIRS LANG LANGUAGE AURORA_NETWORK_PROMPTS ${XDG_SESSION_ID:+XDG_SESSION_ID} \
+            XDG_CONFIG_HOME XDG_CONFIG_DIRS XDG_DATA_HOME XDG_DATA_DIRS \
+            LANG LANGUAGE AURORA_NETWORK_PROMPTS ${XDG_SESSION_ID:+XDG_SESSION_ID} \
             AURORA_XWAYLAND_DISPLAY_FILE || environment_failed=1
     else
         systemctl --user import-environment \
             WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP XDG_SESSION_TYPE XDG_RUNTIME_DIR \
-            XDG_DATA_DIRS LANG LANGUAGE AURORA_NETWORK_PROMPTS ${XDG_SESSION_ID:+XDG_SESSION_ID} \
+            XDG_CONFIG_HOME XDG_CONFIG_DIRS XDG_DATA_HOME XDG_DATA_DIRS \
+            LANG LANGUAGE AURORA_NETWORK_PROMPTS ${XDG_SESSION_ID:+XDG_SESSION_ID} \
             AURORA_XWAYLAND_DISPLAY_FILE || environment_failed=1
     fi
     if [ "$AUTHENTICATED" = 1 ] &&
@@ -253,6 +260,10 @@ if [ "$AUTHENTICATED" = 1 ]; then
         systemctl --user stop aurora-session.target 2>/dev/null || true
         exit 1
     fi
+    if [ "$SESSION_STOPPING" = 0 ]; then
+        systemctl --user --no-block start aurora-autostart.service ||
+            echo "Aurora could not queue login applications" >&2
+    fi
 else
     i=0
     while [ ! -s "$AURORA_XWAYLAND_DISPLAY_FILE" ] && [ "$i" -lt 30 ]; do
@@ -272,27 +283,37 @@ fi
 # written by the wizard when it finishes; a user who closes it keeps the
 # marker absent and is offered it again next time.
 FIRSTRUN_MARKER="${XDG_CONFIG_HOME:-$HOME/.config}/aurora/firstrun.json"
-FIRSTRUN_STARTED=0
+FIRSTRUN_PID=
 if [ "${SESSION_STOPPING:-0}" != 1 ] && [ ! -f "$FIRSTRUN_MARKER" ] &&
     command -v aurora-firstrun >/dev/null 2>&1; then
-    FIRSTRUN_STARTED=1
     aurora-firstrun 9>&- &
+    FIRSTRUN_PID=$!
 fi
 
 wait "$COMPOSITOR_PID" || COMPOSITOR_STATUS=$?
+# The wizard runs in the session's process tree, outside the user services.
+# Reap it even if the compositor crashed while the wizard was busy.
+if [ -n "$FIRSTRUN_PID" ]; then
+    kill -TERM "$FIRSTRUN_PID" 2>/dev/null || true
+fi
 # greetd sends the desktop's stderr to the VT. Leave a bounded diagnostic
 # without forwarding window titles, client output or account details.
 if [ "${SESSION_STOPPING:-0}" != 1 ] && [ "$COMPOSITOR_STATUS" -ne 0 ]; then
+    first_run=0
+    if [ -n "$FIRSTRUN_PID" ]; then first_run=1; fi
     marker=absent
     if [ -f "$FIRSTRUN_MARKER" ]; then marker=present; fi
     logger -t aurora-session -p user.err -- \
-        "compositor exited status=$COMPOSITOR_STATUS first_run=$FIRSTRUN_STARTED marker=$marker" || true
+        "compositor exited status=$COMPOSITOR_STATUS first_run=$first_run marker=$marker" || true
 fi
 if [ "${SESSION_STOPPING:-0}" = 1 ]; then
     # An interrupted wait returns before the child exits. Hold the session
     # lock until the compositor has released its DRM devices and sockets.
     trap '' TERM INT HUP
     wait "$COMPOSITOR_PID" 2>/dev/null || true
+fi
+if [ -n "$FIRSTRUN_PID" ]; then
+    wait "$FIRSTRUN_PID" 2>/dev/null || true
 fi
 if [ "$AUTHENTICATED" = 0 ]; then
     rm -f "$UNLOCK_MARKER"

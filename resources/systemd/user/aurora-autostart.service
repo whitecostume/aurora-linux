@@ -1,0 +1,10 @@
+[Unit]
+Description=Aurora login applications
+PartOf=aurora-session.target
+After=aurora-shell.service
+Requisite=aurora-shell.service
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/aurora-appd autostart
+NoNewPrivileges=yes

@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/lib-wait.sh
 
-for command in Xwayland xeyes xwininfo xprop cc python3 gdbus jq convert identify; do
+for command in Xwayland xeyes xwininfo xprop xclip cc python3 gdbus jq convert identify; do
     command -v "$command" >/dev/null || { echo "X11 workspace test requires $command" >&2; exit 1; }
 done
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
@@ -159,10 +159,49 @@ id=$(control snapshot '{}' | jq -er '.windows[] | select(.title == "Workspace Ey
 snapshot '.active == $id and .windows[0].workspace == 0'
 capture visible
 
+# Transfer an actual UTF-8 selection in each direction. The native holder
+# uses a space before charset, while XWayland translates UTF8_STRING without it.
+hold_native() {
+    : >"$tmp/holder.log"
+    "$bin/aurora-shell" --probe-data-control-hold --seconds 30 --text "$1" "${@:2}" \
+        >"$tmp/holder.log" 2>&1 &
+    pids+=("$!")
+    wait_for_log "$tmp/holder.log" 'data-control holding'
+}
+read_x11() { timeout 3 xclip -selection clipboard -out -target UTF8_STRING 2>/dev/null; }
+hold_native 'Aurora 剪贴板'
+for _ in {1..40}; do
+    if [[ $(read_x11) == 'Aurora 剪贴板' ]]; then break; fi
+    sleep .05
+done
+[[ $(read_x11) == 'Aurora 剪贴板' ]]
+printf 'X11 音乐' | xclip -selection clipboard -in -quiet >"$tmp/xclip.log" 2>&1 &
+pids+=("$!")
+timeout 7 "$bin/aurora-shell" --probe-data-control-read --mime 'text/plain;charset=utf-8' \
+    >"$tmp/read.log" 2>&1
+grep -Fxq 'data-control read bytes=X11 音乐' "$tmp/read.log"
+hold_native 'private' --sensitive
+# Wait for the X server to acknowledge the ownership change. Reading the
+# old X11 selection during handoff does not exercise the Wayland proxy.
+for _ in {1..60}; do
+    value=$(read_x11 || true)
+    [[ "$value" == 'X11 音乐' ]] || break
+    sleep .05
+done
+[[ -z "$value" ]]
+[[ -z $(read_x11) ]]
+hold_native 'foreground only'
+for _ in {1..40}; do
+    if [[ $(read_x11) == 'foreground only' ]]; then break; fi
+    sleep .05
+done
+[[ $(read_x11) == 'foreground only' ]]
+
 # Switch via the ribbon's second chip. The snapshot retains the assignment
 # for Dock, while the pointer and keyboard no longer target the hidden window.
 click 51 16
 snapshot '.output_workspaces == [1] and .active == null and .windows[0].workspace == 0'
+[[ -z $(read_x11) ]]
 click 330 240
 snapshot '.active == null'
 capture hidden

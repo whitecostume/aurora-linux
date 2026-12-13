@@ -257,14 +257,18 @@ try:
         result = wait_until(lambda: snapshot(uid), lambda s: not s["jobs"], "queue completion")
         observed = [event for _, event in result["outcomes"]]
         assert len(observed) == len(outcomes) and all(event in observed for event in outcomes), result
-        log = homes[uid] / "state/aurora/store.log"
-        info = log.stat()
-        assert info.st_uid == uid and stat.S_IMODE(info.st_mode) == 0o600, info
+        logs = homes[uid] / "state/aurora/store-logs"
+        expected = a_jobs[:2] if uid == alice else [b_job]
+        assert sorted(p.name for p in logs.iterdir()) == expected
         other = bob if uid == alice else alice
-        assert subprocess.run(["test", "-r", log], **as_user(other)).returncode == 1
-        foreign = [b_job] if uid == alice else a_jobs
-        transcript = log.read_text()
-        assert all(app_id not in transcript for app_id in foreign), transcript
+        for job in expected:
+            log = logs / job
+            info = log.stat()
+            assert info.st_uid == uid and stat.S_IMODE(info.st_mode) == 0o600, info
+            assert subprocess.run(["test", "-r", log], **as_user(other)).returncode == 1
+            transcript = log.read_text()
+            assert f"Installing {job}: 46%" in transcript, transcript
+            assert all(name not in transcript for name in [*a_jobs, b_job] if name != job), transcript
     print("Store isolation passed: separate active/waiting queues, cancel, outcomes and 0600 logs")
 
     start("system-bus", ["dbus-daemon", "--nofork", f"--config-file={root / 'system.conf'}"])

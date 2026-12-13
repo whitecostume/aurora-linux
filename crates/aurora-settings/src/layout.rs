@@ -96,7 +96,7 @@ pub struct Page {
 /// launcher also needs to turn a query into the flag that opens the page; a
 /// second copy of the strings here would let the search result and the page it
 /// opens drift apart.
-pub const PAGES: [Page; 16] = [
+pub const PAGES: [Page; 20] = [
     Page {
         tab: Tab::Appearance,
         info: &pages::PAGES[0],
@@ -145,24 +145,40 @@ pub const PAGES: [Page; 16] = [
         info: &pages::PAGES[10],
     },
     Page {
-        tab: Tab::Network,
+        tab: Tab::Drivers,
         info: &pages::PAGES[11],
     },
     Page {
-        tab: Tab::Bluetooth,
+        tab: Tab::Startup,
         info: &pages::PAGES[12],
     },
     Page {
-        tab: Tab::Permissions,
+        tab: Tab::Storage,
         info: &pages::PAGES[13],
     },
     Page {
-        tab: Tab::Defaults,
+        tab: Tab::Network,
         info: &pages::PAGES[14],
     },
     Page {
-        tab: Tab::About,
+        tab: Tab::Bluetooth,
         info: &pages::PAGES[15],
+    },
+    Page {
+        tab: Tab::Printers,
+        info: &pages::PAGES[16],
+    },
+    Page {
+        tab: Tab::Permissions,
+        info: &pages::PAGES[17],
+    },
+    Page {
+        tab: Tab::Defaults,
+        info: &pages::PAGES[18],
+    },
+    Page {
+        tab: Tab::About,
+        info: &pages::PAGES[19],
     },
 ];
 
@@ -674,7 +690,8 @@ mod tests {
         assert_eq!(index, 9);
         assert_eq!(ordered[8], Tab::Updates);
         assert_eq!(ordered[10], Tab::Accessibility);
-        assert_eq!(ordered[11], Tab::Network);
+        assert_eq!(ordered[11], Tab::Drivers);
+        assert_eq!(ordered[14], Tab::Network);
         // The heading above it belongs to 系统; the language row does not open
         // one itself, so its rectangle starts 30 px (item) plus the design's
         // 2 px nav gap under the previous row.
@@ -782,13 +799,9 @@ mod tests {
                 "rows overlap"
             );
         }
-        // 16 rows, five headings, the search field and the design's 2 px gap
-        // between every nav child: 698 px, which fits the
-        // 720 px reference. Pinning the number catches a page added later that
-        // pushes the nav past the window.
+        // With 20 rows the nav uses its own scroll region.
         let bottom = rows.last().expect("rows").rect.y + rows.last().unwrap().rect.height;
-        assert_eq!(bottom, 698, "the nav's content height changed");
-        assert!(bottom <= REFERENCE.1, "the nav fits the reference page");
+        assert_eq!(bottom, 826, "the nav's content height changed");
         // And it fits the column's width.
         for row in &rows {
             assert!(row.rect.x + row.rect.width <= NAV_W);

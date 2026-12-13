@@ -11,6 +11,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
+source scripts/lib-wait.sh
 
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
 cargo build --quiet -p aurora-comp -p aurora-shell
@@ -20,39 +21,42 @@ if ! command -v jq >/dev/null 2>&1; then
     exit 1
 fi
 
-if [[ -n "${XDG_RUNTIME_DIR:-}" && -d "${XDG_RUNTIME_DIR}" ]]; then
-    RUNTIME_DIR="$XDG_RUNTIME_DIR"
-else
-    RUNTIME_DIR="$(mktemp -d /tmp/aurora-skip-test.XXXXXX)"
-    chmod 700 "$RUNTIME_DIR"
-    export XDG_RUNTIME_DIR="$RUNTIME_DIR"
-fi
-
 OUT_DIR="${1:-out}"
 mkdir -p "$OUT_DIR"
 IDLE="$OUT_DIR/frame-skip-idle.json"
 LOADED="$OUT_DIR/frame-skip-loaded.json"
-HOME_DIR="$(mktemp -d /tmp/aurora-skip-home.XXXXXX)"
+SCENE_DIR="$(mktemp -d /tmp/aurora-skip-test.XXXXXX)"
+export XDG_RUNTIME_DIR="$SCENE_DIR/run"
+export XDG_CONFIG_HOME="$SCENE_DIR/config"
+export AURORA_SESSION_FILE="$SCENE_DIR/session.json"
 
 COMP_PID=""
 SHELL_PID=""
 cleanup() {
-    [[ -n "$SHELL_PID" ]] && kill "$SHELL_PID" 2>/dev/null || true
-    [[ -n "$COMP_PID" ]] && kill "$COMP_PID" 2>/dev/null || true
-    rm -rf "$HOME_DIR"
-    return 0
+    local pid
+    for pid in "$SHELL_PID" "$COMP_PID"; do
+        [[ -z "$pid" ]] || kill "$pid" 2>/dev/null || true
+    done
+    for pid in "$SHELL_PID" "$COMP_PID"; do
+        [[ -z "$pid" ]] || wait "$pid" 2>/dev/null || true
+    done
+    rm -rf -- "$SCENE_DIR"
 }
 trap cleanup EXIT
+mkdir -m 0700 "$XDG_RUNTIME_DIR"
+mkdir -p "$XDG_CONFIG_HOME/aurora"
+stage_scene_binaries "$SCENE_DIR/bin" aurora-comp aurora-shell
 
-COMP="$CARGO_TARGET_DIR/debug/aurora-comp"
-SHELL="$CARGO_TARGET_DIR/debug/aurora-shell"
+COMP="$SCENE_DIR/bin/aurora-comp"
+SHELL="$SCENE_DIR/bin/aurora-shell"
+export HOME="$SCENE_DIR"
+unset WAYLAND_SOCKET
 export LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe MESA_LOADER_DRIVER_OVERRIDE=llvmpipe
 
 # ---- idle: no clients, only the initial wallpaper frame -------------------
 SOCKET="wayland-skip-idle-$$"
 rm -f "$IDLE"
 RUST_LOG="${RUST_LOG:-aurora_comp=info,smithay=error}" \
-    env -u XDG_CONFIG_HOME HOME="$HOME_DIR" \
     "$COMP" --backend headless \
     --socket "$SOCKET" \
     --no-xwayland \
@@ -68,11 +72,11 @@ if ! wait "$COMP_PID"; then
 fi
 COMP_PID=""
 
-drawn="$(jq -r '.total_frames' "$IDLE")"
+drawn="$(jq -er '.total_frames | numbers' "$IDLE")"
 idle_drawn="$drawn"
-cpu="$(jq -r '.cpu_percent' "$IDLE")"
-(( drawn <= 2 )) || {
-    echo "Frame-skip test failed: the idle desktop drew $drawn frames (expected 1)" >&2
+cpu="$(jq -er '.cpu_percent | numbers' "$IDLE")"
+(( drawn >= 1 && drawn <= 2 )) || {
+    echo "Frame-skip test failed: the idle desktop drew $drawn frames (expected one or two)" >&2
     exit 1
 }
 awk -v value="$cpu" -v limit=10 'BEGIN { exit !(value <= limit) }' || {
@@ -84,7 +88,6 @@ awk -v value="$cpu" -v limit=10 'BEGIN { exit !(value <= limit) }' || {
 SOCKET="wayland-skip-loaded-$$"
 rm -f "$LOADED"
 RUST_LOG="${RUST_LOG:-aurora_comp=info,smithay=error}" \
-    env -u XDG_CONFIG_HOME HOME="$HOME_DIR" \
     "$COMP" --backend headless \
     --socket "$SOCKET" \
     --no-xwayland \
@@ -93,8 +96,12 @@ RUST_LOG="${RUST_LOG:-aurora_comp=info,smithay=error}" \
     --perf-warmup-frames 10 \
     >"$OUT_DIR/frame-skip-loaded.log" 2>&1 &
 COMP_PID=$!
-sleep 0.4
-env -u XDG_CONFIG_HOME HOME="$HOME_DIR" WAYLAND_DISPLAY="$SOCKET" \
+if ! wait_for_socket "$SOCKET"; then
+    echo "Frame-skip test failed: the loaded compositor socket did not appear" >&2
+    tail -20 "$OUT_DIR/frame-skip-loaded.log" >&2
+    exit 1
+fi
+WAYLAND_DISPLAY="$SOCKET" \
     "$SHELL" >"$OUT_DIR/frame-skip-shell.log" 2>&1 &
 SHELL_PID=$!
 if ! wait "$COMP_PID"; then
@@ -111,7 +118,7 @@ grep -q "new layer surface" "$OUT_DIR/frame-skip-loaded.log" || {
     echo "Frame-skip test failed: the shell panel did not map" >&2
     exit 1
 }
-drawn="$(jq -r '.total_frames' "$LOADED")"
+drawn="$(jq -er '.total_frames | numbers' "$LOADED")"
 (( drawn >= 2 )) || {
     echo "Frame-skip test failed: a mapped panel drew only $drawn frames" >&2
     exit 1

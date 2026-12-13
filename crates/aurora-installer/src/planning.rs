@@ -682,6 +682,7 @@ pub fn draw(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use aurora_common::settings::Settings;
 
     #[test]
     fn a_small_disk_only_allows_the_full_layout() {
@@ -696,5 +697,68 @@ mod tests {
         assert!(PartitionLayout::Full.available(&disk(1)));
         assert!(!PartitionLayout::Reserved.available(&disk(RESERVED_MINIMUM - 1)));
         assert!(PartitionLayout::Reserved.available(&disk(RESERVED_MINIMUM)));
+    }
+
+    #[test]
+    fn recovery_layout_at_reference_size_keeps_write_actions_out_of_the_failed_state() {
+        let mut text = TextRenderer::new();
+        let recovery_variants = [
+            ("options-unavailable", restore::Page::Options(None)),
+            ("repair-failed", restore::Page::RepairFailed),
+            ("repair-done", restore::Page::Repaired),
+        ];
+        for appearance in 0..6 {
+            let settings = Settings {
+                dark: appearance != 4,
+                accent: appearance % 4,
+                reduce_motion: appearance == 5,
+                reduce_transparency: appearance == 5,
+                ..Settings::default()
+            };
+            let theme = Theme::from(&settings);
+            for (name, page) in &recovery_variants {
+                let mut canvas = Canvas::new_transparent(1440, 900);
+                canvas.fill_rect(0, 0, 1440, 900, color(theme.ink));
+                let mut regions = Vec::new();
+                Paint {
+                    canvas: &mut canvas,
+                    text: &mut text,
+                    regions: &mut regions,
+                    theme: &theme,
+                    accent: color(theme.accent),
+                    x: 300,
+                    w: 1100,
+                }
+                .recovery_options(page, "/dev/nvme0n1", 900);
+
+                let expected_actions = 1 + usize::from(matches!(page, restore::Page::Repaired));
+                assert_eq!(regions.len(), expected_actions);
+                let (back, action) = regions[0];
+                assert!(action == Action::Back);
+                assert_eq!(
+                    (back.x, back.y, back.width, back.height),
+                    (300.0, 832.0, 96.0, 40.0)
+                );
+                if let Some((restart, action)) = regions.get(1) {
+                    assert!(*action == Action::Reboot);
+                    assert_eq!(
+                        (restart.x, restart.y, restart.width, restart.height),
+                        (1304.0, 832.0, 96.0, 40.0)
+                    );
+                }
+                if let Some(output) = std::env::var_os("AURORA_RECOVERY_SCENE_DIR") {
+                    canvas
+                        .save(
+                            &std::path::Path::new(&output).join(format!("{name}-{appearance}.png")),
+                        )
+                        .unwrap();
+                }
+                let data = canvas.into_pixels();
+                let pixel = |x: usize, y: usize| &data[(y * 1440 + x) * 4..][..4];
+                assert_ne!(pixel(350, 130), pixel(350, 123), "target top edge");
+                assert_ne!(pixel(350, 214), pixel(350, 211), "result top edge");
+                assert_eq!(pixel(350, 297), pixel(350, 211), "result lower edge");
+            }
+        }
     }
 }

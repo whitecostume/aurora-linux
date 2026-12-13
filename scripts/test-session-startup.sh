@@ -2,6 +2,7 @@
 # Drive the installed shell script with a local compositor and user-manager doubles.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
+source scripts/lib-wait.sh
 tmp=$(mktemp -d /tmp/aurora-startup.XXXXXX)
 pid=
 cleanup() {
@@ -17,6 +18,7 @@ trap cleanup EXIT
 # developer desktop with an active systemd user manager.
 export HOME="$tmp/home" XDG_CONFIG_HOME="$tmp/config" XDG_RUNTIME_DIR="$tmp/run/user/61234"
 export XDG_SEAT=seat0 WAYLAND_DISPLAY=wayland-test TRACE="$tmp/trace"
+export XDG_CONFIG_DIRS="$tmp/system-config" XDG_DATA_HOME="$tmp/data"
 mkdir -p "$HOME" "$XDG_CONFIG_HOME/aurora" "$XDG_RUNTIME_DIR" "$tmp/bin"
 touch "$XDG_CONFIG_HOME/aurora/firstrun.json"
 sed -e "s|^PATH=.*|PATH=$tmp/bin:/usr/bin:/bin|" \
@@ -35,6 +37,9 @@ case "${0##*/}" in
     xdg-user-dirs-update|logger) exit 0 ;;
     dbus-update-activation-environment)
         [[ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]] || exit 1
+        for key in XDG_CONFIG_HOME XDG_CONFIG_DIRS XDG_DATA_HOME XDG_DATA_DIRS; do
+            [[ " $* " == *" $key "* && -n "${!key}" ]] || exit 1
+        done
         echo import >>"$TRACE"
         [[ $SCENE != import-failure ]] ;;
     systemctl)
@@ -43,7 +48,7 @@ case "${0##*/}" in
             "--user start aurora-session.target")
                 if [[ $SCENE == interrupted ]]; then kill -TERM "$PPID"; fi ;;
             "--user start xdg-desktop-portal.service"*) sleep 4 ;;
-            "--user start aurora-shell.service") touch "$TRACE.shell" ;;
+            "--user --no-block start aurora-autostart.service") touch "$TRACE.shell" ;;
         esac ;;
 esac
 MOCK
@@ -62,7 +67,13 @@ def stop(*_):
         print("compositor stopped", file=out)
     sys.exit(0)
 
+def crash(*_):
+    sys.exit(7)
+
 signal.signal(signal.SIGTERM, stop)
+signal.signal(signal.SIGUSR1, crash)
+with open(os.environ["TRACE"] + ".compositor-pid", "w") as out:
+    print(os.getpid(), file=out)
 with socket.socket(socket.AF_UNIX) as listener:
     listener.bind(os.path.join(os.environ["XDG_RUNTIME_DIR"], os.environ["WAYLAND_DISPLAY"]))
     listener.listen()
@@ -79,6 +90,7 @@ for _ in {1..100}; do
     [[ ! -e "$TRACE.shell" ]] || break
     sleep .02
 done
+
 [[ -f "$TRACE.shell" ]]
 if sh "$tmp/session" --authenticated 2>"$tmp/duplicate"; then exit 1; fi
 grep -q 'already running' "$tmp/duplicate"
@@ -90,6 +102,7 @@ import
 --user start aurora-session.target
 --user --no-block start xdg-desktop-portal.service xdg-document-portal.service
 --user start aurora-shell.service
+--user --no-block start aurora-autostart.service
 --user --no-block stop aurora-session.target
 compositor stopped
 --user stop aurora-session.target
@@ -106,8 +119,59 @@ for SCENE in interrupted import-failure; do
     grep -qx 'compositor stopped' "$TRACE"
     if grep -q 'start xdg-desktop-portal' "$TRACE"; then exit 1; fi
 done
+
+# The wizard can still be busy when the Wayland backend exits. The session
+# must terminate and reap it before another login can start for this UID.
+cat >"$tmp/bin/aurora-firstrun" <<'PY'
+#!/usr/bin/python3
+import os
+import signal
+import sys
+
+def stop(*_):
+    with open(os.environ["TRACE"], "a") as out:
+        print("wizard stopped", file=out)
+    sys.exit(0)
+
+signal.signal(signal.SIGTERM, stop)
+with open(os.environ["TRACE"] + ".wizard-pid", "w") as out:
+    print(os.getpid(), file=out)
+signal.pause()
+PY
+chmod +x "$tmp/bin/aurora-firstrun"
+rm -f "$XDG_CONFIG_HOME/aurora/firstrun.json"
+export SCENE=normal
+for mode in compositor-failed session-stopped; do
+    rm -f "$TRACE" "$TRACE.wizard-pid" "$TRACE.compositor-pid" "$TRACE.shell" "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY"
+    timeout 10 sh "$tmp/session" --authenticated 2>"$tmp/$mode" &
+    pid=$!
+    wait_for_log "$TRACE.wizard-pid" '^[0-9]\+$'
+    wizard=$(cat "$TRACE.wizard-pid")
+    compositor=$(cat "$TRACE.compositor-pid")
+    if [[ "$mode" == compositor-failed ]]; then
+        kill -USR1 "$compositor"
+        expected=7
+    else
+        # timeout's direct child is the session shell. Signal the shell so
+        # only its cleanup code can stop the wizard and the compositor.
+        session_shell="$(cat "/proc/$pid/task/$pid/children")"
+        session_shell="${session_shell% }"
+        kill -TERM "$session_shell"
+        expected=143
+    fi
+    status=0
+    wait "$pid" || status=$?
+    pid=
+    [[ "$status" == "$expected" ]]
+    grep -qx 'wizard stopped' "$TRACE"
+    if kill -0 "$wizard" 2>/dev/null; then
+        echo "Wizard survived $mode" >&2
+        exit 1
+    fi
+done
+
 if grep -Eq '^(Wants|Requires|After)=.*network-online.target' resources/systemd/aurora-updated.service; then
     echo "Local update status must remain available offline" >&2
     exit 1
 fi
-echo "Session startup passed: optional services, duplicate lock, shutdown and failed startup"
+echo "Session startup passed: optional services, duplicate lock, shutdown, failed startup and wizard cleanup"

@@ -14,6 +14,7 @@ use crate::{
     layout::{self, Rect},
     tr,
 };
+mod hardware;
 
 mod appearance;
 mod connections;
@@ -1021,7 +1022,12 @@ impl App {
                 } else {
                     0
                 };
-                paint.px(900 + sound_rows * layout::ROW_H)
+                let hardware_rows = if crate::hardware::is_tab(self.tab) {
+                    self.hardware.row_count()
+                } else {
+                    0
+                };
+                paint.px(900 + sound_rows * layout::ROW_H + hardware_rows * 100)
             },
         );
         paint.nav(&mut nav, self.tab, &self.nav_query);
@@ -1112,6 +1118,14 @@ impl App {
                 width + 2 <= COMPACT_WIDTH,
             ),
             Tab::Appearance => paint.appearance(&mut body, bounds, &self.settings),
+            Tab::Drivers | Tab::Printers | Tab::Startup | Tab::Storage => paint.hardware_page(
+                &mut body,
+                bounds,
+                &mut self.hardware,
+                self.tab,
+                width + 2 <= COMPACT_WIDTH,
+                self.keyboard_focus.as_ref(),
+            ),
             Tab::Accessibility
             | Tab::Accounts
             | Tab::Bluetooth

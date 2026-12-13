@@ -4,6 +4,7 @@
 //! so changes apply without a restart.
 
 use std::{
+    collections::{BTreeMap, BTreeSet},
     fs, io,
     path::{Path, PathBuf},
     time::SystemTime,
@@ -68,6 +69,12 @@ pub struct Settings {
     /// Explicit Dock order. Old accounts inherit the image defaults on first use.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dock_pins: Option<Vec<String>>,
+    /// Installed applications explicitly added to the next graphical login.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub startup_apps: BTreeMap<String, bool>,
+    /// XDG autostart overrides, keyed by the desktop filename stem.
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub disabled_autostart: BTreeSet<String>,
 }
 
 /// UI text size as a percentage of the unscaled layout.
@@ -413,6 +420,8 @@ impl Default for Settings {
             calendar_series: Vec::new(),
             launches: std::collections::HashMap::new(),
             dock_pins: None,
+            startup_apps: Default::default(),
+            disabled_autostart: Default::default(),
         }
     }
 }
@@ -441,6 +450,8 @@ impl Settings {
             let calendar = std::mem::take(&mut stored.calendar);
             let calendar_series = std::mem::take(&mut stored.calendar_series);
             let displays = std::mem::take(&mut stored.displays);
+            let startup_apps = std::mem::take(&mut stored.startup_apps);
+            let disabled_autostart = std::mem::take(&mut stored.disabled_autostart);
             *stored = self.clone();
             // The shell and Settings keep this struct in memory. Preserve
             // independently edited state even if their copy is stale.
@@ -451,6 +462,8 @@ impl Settings {
             stored.calendar = calendar;
             stored.calendar_series = calendar_series;
             stored.displays = displays;
+            stored.startup_apps = startup_apps;
+            stored.disabled_autostart = disabled_autostart;
             Ok(())
         });
     }
@@ -471,6 +484,12 @@ impl Settings {
             settings.text_size = size;
             Ok(())
         })
+    }
+
+    pub fn edit_startup_apps(
+        change: impl FnOnce(&mut BTreeMap<String, bool>, &mut BTreeSet<String>) -> io::Result<()>,
+    ) -> io::Result<()> {
+        Self::edit(|settings| change(&mut settings.startup_apps, &mut settings.disabled_autostart))
     }
 
     pub fn save_display(name: &str, update: impl FnOnce(&mut DisplaySetting)) -> io::Result<()> {
