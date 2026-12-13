@@ -9,6 +9,11 @@ podman run --rm --pull=never --network none --read-only -i \
 set -o pipefail
 bootc --version
 rpm -q greetd
+# The first-run locale is also exported to shells and user services.
+locales=$(locale -a)
+for name in en_US en_GB zh_CN zh_TW ja_JP it_IT de_DE fr_FR es_ES ru_RU pt_BR; do
+    grep -Fqx "$name.utf8" <<<"$locales" || { echo "Missing locale $name" >&2; exit 1; }
+done
 [[ $(id -u greetd) -ne 0 ]]
 for service in greetd greetd-greeter aurora; do
     test -s "/etc/pam.d/$service"

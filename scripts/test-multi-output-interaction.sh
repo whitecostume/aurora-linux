@@ -323,14 +323,31 @@ read -r detached_x detached_y detached_w detached_h detached_workspace <<<"$(geo
 [[ "$detached_workspace" == 0 ]]
 (( detached_x >= 88 && detached_x + detached_w + 2 <= 1440 ))
 (( detached_y >= 32 && detached_y + detached_h + 36 <= 900 ))
+shell_checkpoint=$(wc -l <"$tmp/shell.log")
 control display.attach '{"spec":"1440x900+1440+128"}' >/dev/null
 for _ in {1..50}; do
-    [[ $(grep -c 'dock created for output 1' "$tmp/shell.log") == 2 ]] && break
+    if tail -n "+$((shell_checkpoint + 1))" "$tmp/shell.log" |
+        grep -F 'output_workspaces=[0, 1]' >/dev/null; then
+        break
+    fi
     sleep .1
 done
+tail -n "+$((shell_checkpoint + 1))" "$tmp/shell.log" |
+    grep -F 'output_workspaces=[0, 1]' >/dev/null
 [[ $(grep -c 'dock created for output 1' "$tmp/shell.log") == 2 ]]
 kill -0 "$shell"
-capture reattached
+# A new output's snapshot can arrive before its ribbon commits a buffer.
+# Wait for the selected dot to be visible on the second ribbon as well.
+for _ in {1..20}; do
+    capture reattached
+    read -r primary_dot secondary_dot < <(
+        convert "$out/reattached.png" -format '%[pixel:p{20,16}] %[pixel:p{1489,144}]\n' info:
+    )
+    if [[ "$primary_dot" == "$secondary_dot" ]]; then
+        break
+    fi
+    sleep .1
+done
 python3 - "$out" <<'PY'
 import os, subprocess, sys
 folder = sys.argv[1]

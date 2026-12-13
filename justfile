@@ -257,6 +257,10 @@ image-layout:
 image-runtime:
     bash ./scripts/test-image-runtime.sh
 
+# Use the packaged compositor, lock client and PAM stack in a disposable container.
+image-lock:
+    bash ./scripts/test-image-lock.sh
+
 # The committed packaging images (icons + wallpapers), the theme tree the
 # installer builds from them, and whether any wallpaper carries a seam. When
 # the design repository is present it also compares the copy against its source.

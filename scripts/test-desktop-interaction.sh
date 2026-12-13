@@ -382,13 +382,17 @@ capture launcher-before-select
 activations=$(grep -c 'Activate { id:' "$tmp/comp.log")
 # Evdev F, I, L, E, S, Enter. Searching avoids dependence on recent cards.
 for code in 33 23 38 18 31 28; do key "$code" 1; key "$code" 0; done
+wait_for_log "$tmp/shell.log" 'launcher closed'
 capture launcher-after-select
 [[ $(grep -c 'Activate { id:' "$tmp/comp.log") == "$((activations + 1))" ]]
 expect_files "^$first:1:0:0 $second:0:0:1$"
 
 # Only the selected window closes, even across workspaces.
+move 560 210
 move 65 181
-sleep .10
+sleep .28
+move 69 181
+move 120 190
 click 120 190 273
 sleep .08
 move 245 190

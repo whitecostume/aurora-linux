@@ -231,6 +231,9 @@ create_account() {
     install -d -m 0700 -o "$uid" -g "$gid" "$home_dir"
     if [[ -d "$root/etc/skel" ]]; then
         cp -a "$root/etc/skel/." "$home_dir/"
+        # Copying skel/. also replaces the destination directory's mode.
+        # Fedora's skeleton is public, but the new user's home is private.
+        chmod 0700 "$home_dir"
         chown -R "$uid:$gid" "$home_dir"
     fi
     echo "created home directory $home_dir"

@@ -45,9 +45,15 @@ unpacked OCI layout at `/var/lib/aurora-oci` is the `bootc install` source.
 ```bash
 just image                                  # build the OCI image (podman/buildah)
 just image-runtime                          # check Fedora libraries and login packages in local Podman storage
+just image-lock                             # test two temporary users against the image's login PAM service
 sudo ./scripts/build-live-iso.sh            # true live installer ISO, out/iso/aurora-live.iso
 sudo ./scripts/build-iso.sh                 # Anaconda installer ISO, out/iso/install.iso
 ```
+
+Set `AURORA_IMAGE` to the local tag used for the build when running these
+checks. The lock test runs the shipped compositor headlessly inside a disposable,
+network-isolated container. It exercises the desktop unlock path. Boot-time
+greetd authentication, logind seat changes and GPU handoff need a booted guest.
 
 `scripts/build-image.sh` builds the workspace in release mode, strips the
 binaries into `image/aurora/`, and hands `image/Containerfile` to the container

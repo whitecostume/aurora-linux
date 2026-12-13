@@ -472,6 +472,7 @@ DRY="$("$ROOT/image/install-to-disk.sh" --target /dev/sdb --dry-run)"
 
 ACCOUNT_ROOT="$ROOT_DIR/account-root"
 mkdir -p "$ACCOUNT_ROOT"/etc/skel "$ACCOUNT_ROOT"/home "$ACCOUNT_ROOT"/bin
+chmod 0755 "$ACCOUNT_ROOT/etc/skel"
 printf 'root:x:0:0:root:/root:/bin/bash\n' >"$ACCOUNT_ROOT/etc/passwd"
 printf 'root:*:19000:0:99999:7:::\n' >"$ACCOUNT_ROOT/etc/shadow"
 chmod 600 "$ACCOUNT_ROOT/etc/shadow"
@@ -522,6 +523,11 @@ if (( ${#as_root[@]} > 0 )) || [[ "$(id -u)" -eq 0 ]]; then
         echo "Image test failed: alice has no home directory" >&2
         exit 1
     }
+    [[ $(stat -c %a "$ACCOUNT_ROOT/home/alice") == 700 ]] || {
+        echo "Image test failed: alice's home inherited the public skeleton permissions" >&2
+        exit 1
+    }
+    "${as_root[@]}" test -f "$ACCOUNT_ROOT/home/alice/.bashrc"
     units="$ACCOUNT_ROOT/etc/systemd/system"
     expected=/usr/lib/systemd/system/aurora-login@.service
     [[ "$(readlink "$units/graphical.target.wants/aurora-login@tty1.service")" == "$expected" ]] || {
