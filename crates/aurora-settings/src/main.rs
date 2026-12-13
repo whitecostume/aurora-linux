@@ -152,12 +152,15 @@ fn load_sandbox_summary() -> SandboxSummary {
             let Some(name) = name.to_str() else {
                 continue;
             };
-            if policies && kind.is_file() {
-                if let Some(id) = name.strip_suffix(".json") {
-                    ids.insert(id.to_owned());
-                }
+            let id = if policies && kind.is_file() {
+                name.strip_suffix(".json")
             } else if !policies && kind.is_dir() {
-                ids.insert(name.to_owned());
+                Some(name)
+            } else {
+                None
+            };
+            if let Some(id) = id {
+                ids.insert(id.to_owned());
             }
         }
     }
