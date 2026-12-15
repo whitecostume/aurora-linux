@@ -281,6 +281,24 @@ RUN systemctl enable aurora-updated.service \
         tuned-ppd.service \
     && systemctl set-default graphical.target
 
+# The VirtualBox appliance is deployed by bootc-image-builder, which creates
+# the account but never runs install-to-disk.sh, the step that enables the
+# login screen on every other installed system. Without these links the VM
+# boots to graphical.target with tty1 empty (its getty is masked) and never
+# shows the greeter. Mirror install-to-disk.sh's enable_login exactly; the
+# generic image keeps them off so the live ISO's tty1 stays the installer's.
+RUN if [ "$AURORA_IMAGE_VARIANT" = virtualbox ]; then \
+        login_unit=/usr/lib/systemd/system/aurora-login@.service; \
+        test -f "$login_unit" && test -x /usr/bin/greetd && test -x /usr/bin/aurora-greeter \
+        && install -d /etc/systemd/system/graphical.target.wants \
+        && ln -sfn "$login_unit" /etc/systemd/system/graphical.target.wants/aurora-login@tty1.service \
+        && for vt in 2 3 4 5; do \
+            ln -sfn "$login_unit" "/etc/systemd/system/autovt@tty$vt.service" || exit 1; \
+        done \
+        && ln -sfn /dev/null /etc/systemd/system/aurora-installer.service \
+        || { echo "cannot enable the Aurora login screen for the VirtualBox image" >&2; exit 1; }; \
+    fi
+
 # Official deployments use aurora-updated for signed, channel-bound upgrades.
 ARG AURORA_RELEASE_UPDATE_REF=""
 LABEL org.aurora.update-ref="${AURORA_RELEASE_UPDATE_REF}"

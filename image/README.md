@@ -114,6 +114,8 @@ sudo -E AURORA_IMAGE=localhost/aurora:virtualbox just virtualbox
 
 `scripts/build-virtualbox.sh` runs bootc-image-builder `--type vmdk` into `out/virtualbox/aurora-virtualbox.vmdk` (a stream-optimized disk that VirtualBox opens read-only, so import the OVA, or first run `VBoxManage clonemedium disk in.vmdk out.vdi --format VDI`) and creates the login account (`AURORA_VBOX_USER`, default `aurora`; a random password is written to `out/virtualbox/credentials.txt` unless `AURORA_VBOX_PASSWORD` is set). If `VBoxManage` is on `PATH` (or `AURORA_VBOXMANAGE` points to it, e.g. `VBoxManage.exe` under WSL) it also exports `aurora-virtualbox.ova` with 4 vCPUs, 6 GiB, EFI, VMSVGA, NAT, and bidirectional clipboard and drag-and-drop. The graphics controller must stay VMSVGA.
 
+bootc-image-builder never runs `install-to-disk`, so the `virtualbox` variant enables `aurora-login@tty1.service` and the `autovt@tty2`–`tty5` greeters in the image itself (and masks `aurora-installer.service`). The generic image leaves them off because the live ISO's tty1 belongs to the installer.
+
 **GitHub release.** List `"virtualbox"` in `variants` of `releases/<tag>.json`. The release workflow then builds that variant with `release.sh --vbox`, installs VBoxManage on the runner, and pushes the OVA to the ISO repository as `<tag>-virtualbox` (artifact type `application/vnd.aurora.install.ova.v1`, media type `application/x-virtualbox-ova`). It is verified and listed in `SHA256SUMS.txt` like the ISOs. The published appliance uses the fixed account `aurora` / `aurora`, which the release notes tell users to change at once. Not yet verified on a VirtualBox host: Wayland clipboard/drag-and-drop and automatic resize with the Aurora compositor.
 
 ## Signing
