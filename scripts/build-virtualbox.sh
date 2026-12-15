@@ -184,7 +184,9 @@ trap 'cleanup_vm; rm -f -- "$config"' EXIT
 "${vbox[@]}" createvm --name "$vm" --ostype Fedora_64 --register
 "${vbox[@]}" modifyvm "$vm" --firmware efi --cpus "$CPUS" --memory "$MEMORY_MB" \
     --vram 128 --graphicscontroller vmsvga --accelerate3d off \
-    --nic1 nat --audio-driver none --usb off --clipboard-mode bidirectional \
+    --nic1 nat --usb off --clipboard-mode bidirectional \
+    --audio-enabled on --audio-driver default --audio-controller hda \
+    --audio-codec stac9221 --audio-out on --audio-in off \
     --draganddrop bidirectional --rtcuseutc on
 "${vbox[@]}" storagectl "$vm" --name SATA --add sata --controller IntelAhci
 "${vbox[@]}" storageattach "$vm" --storagectl SATA --port 0 --device 0 \
