@@ -102,6 +102,20 @@ For a signed ISO, use the variant selector with `scripts/release.sh --push --iso
 
 The NVIDIA image builds the kernel modules against the exact Fedora kernel it ships. If the base kernel's headers have rotated out, the build replaces the kernel and headers together. The Live ISO and installed deployment both carry the modules in their initramfs and load NVIDIA DRM early. Verify startup, update and boot-menu rollback on supported GPU hardware for each NVIDIA variant. To recover from a black screen after an update, press Esc at startup to open GRUB and select the previous deployment. The NVIDIA modules have no key enrolled for Secure Boot. Test these images with Secure Boot disabled.
 
+## VirtualBox image (Guest Additions baked in)
+
+`AURORA_IMAGE_VARIANT=virtualbox` adds `virtualbox-guest-additions` from RPM Fusion free (enabled only during the build; the key comes from Fedora's `distribution-gpg-keys`) and enables `vboxservice.service`. The kernel modules `vboxguest`, `vboxsf` and `vboxvideo` come with the Fedora kernel, and the build fails if they or `VBoxService`/`VBoxClient` are missing. Update channels are `latest-virtualbox` and `beta-virtualbox`, so an in-VM `bootc upgrade` keeps the additions.
+
+```bash
+AURORA_IMAGE_VARIANT=virtualbox AURORA_IMAGE=localhost/aurora:virtualbox just image
+# load it into rootful storage if it was built rootless, then:
+sudo -E AURORA_IMAGE=localhost/aurora:virtualbox just virtualbox
+```
+
+`scripts/build-virtualbox.sh` runs bootc-image-builder `--type vmdk` into `out/virtualbox/aurora-virtualbox.vmdk` and creates the login account (`AURORA_VBOX_USER`, default `aurora`; a random password is written to `out/virtualbox/credentials.txt` unless `AURORA_VBOX_PASSWORD` is set). If `VBoxManage` is on `PATH` (or `AURORA_VBOXMANAGE` points to it, e.g. `VBoxManage.exe` under WSL) it also exports `aurora-virtualbox.ova` with 4 vCPUs, 6 GiB, EFI, VMSVGA, NAT, and bidirectional clipboard and drag-and-drop. The graphics controller must stay VMSVGA.
+
+**GitHub release.** List `"virtualbox"` in `variants` of `releases/<tag>.json`. The release workflow then builds that variant with `release.sh --vbox`, installs VBoxManage on the runner, and pushes the OVA to the ISO repository as `<tag>-virtualbox` (artifact type `application/vnd.aurora.install.ova.v1`, media type `application/x-virtualbox-ova`). It is verified and listed in `SHA256SUMS.txt` like the ISOs. The published appliance uses the fixed account `aurora` / `aurora`, which the release notes tell users to change at once. Not yet verified on a VirtualBox host: Wayland clipboard/drag-and-drop and automatic resize with the Aurora compositor.
+
 ## Signing
 
 The image is signed with cosign; `aurora-updated` verifies it against the

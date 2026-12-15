@@ -1,4 +1,4 @@
 {
-  "variants": ["generic", "nvidia-580", "nvidia-open"],
+  "variants": ["generic", "nvidia-580", "nvidia-open", "virtualbox"],
   "notes": "## What's New\n\n- Describe the changes in this release.\n\n## Known Issues\n\n- List any known issues."
 }

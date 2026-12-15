@@ -1,0 +1,156 @@
+#!/usr/bin/env bash
+# Build a VirtualBox disk (VMDK) and, when VBoxManage is available, an OVA from
+# the `virtualbox` image variant, which already carries the Guest Additions.
+#
+#   AURORA_IMAGE_VARIANT=virtualbox AURORA_IMAGE=localhost/aurora:virtualbox just image
+#   sudo AURORA_IMAGE=localhost/aurora:virtualbox ./scripts/build-virtualbox.sh
+#
+# The disk is a bootc deployment of the image, so `bootc upgrade` keeps
+# following the image's own update reference (the `*-virtualbox` channel) and
+# the Guest Additions survive updates.
+#
+# Requirements: root, podman, bootc-image-builder, the image in rootful storage
+# (same as build-iso.sh). The OVA step also needs VBoxManage (set
+# AURORA_VBOXMANAGE to a path, e.g. VBoxManage.exe on a WSL host); without it
+# only the VMDK is written, unless AURORA_VBOX_REQUIRE_OVA=1.
+#
+# Environment:
+#   AURORA_IMAGE              virtualbox-variant image (default localhost/aurora:virtualbox)
+#   AURORA_VBOX_DIR           output directory (default out/virtualbox)
+#   AURORA_VBOX_USER          account created in the image (default aurora)
+#   AURORA_VBOX_PASSWORD      its password; random when unset, written to
+#                             <out>/credentials.txt (0600)
+#   AURORA_VBOX_DISK_SIZE     virtual disk size (default 27 GiB)
+#   AURORA_VBOX_CPUS / AURORA_VBOX_MEMORY_MB   defaults 4 / 6144
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+
+IMAGE="${AURORA_IMAGE:-localhost/aurora:virtualbox}"
+OUT_DIR="${AURORA_VBOX_DIR:-$ROOT/out/virtualbox}"
+BIB="${AURORA_BIB:-ghcr.io/osbuild/bootc-image-builder:latest}"
+USER_NAME="${AURORA_VBOX_USER:-aurora}"
+DISK_SIZE="${AURORA_VBOX_DISK_SIZE:-27 GiB}"
+CPUS="${AURORA_VBOX_CPUS:-4}"
+MEMORY_MB="${AURORA_VBOX_MEMORY_MB:-6144}"
+VBOXMANAGE="${AURORA_VBOXMANAGE:-VBoxManage}"
+NAME="${AURORA_VBOX_NAME:-Aurora}"
+
+if [[ ! "$USER_NAME" =~ ^[a-z_][a-z0-9_-]{0,31}$ ]]; then
+    echo "AURORA_VBOX_USER is not a valid account name: $USER_NAME" >&2
+    exit 2
+fi
+if [[ "$(id -u)" != 0 ]]; then
+    echo "build-virtualbox needs root (loop devices, rootful container storage):" >&2
+    echo "  sudo -E ./scripts/build-virtualbox.sh" >&2
+    exit 1
+fi
+command -v podman >/dev/null || { echo "build-virtualbox needs podman" >&2; exit 1; }
+command -v openssl >/dev/null || { echo "build-virtualbox needs openssl" >&2; exit 1; }
+
+# Refuse an image without the Guest Additions: a plain image would build fine
+# and produce a VM with no clipboard, resizing or time sync.
+variant="$(podman image inspect --format '{{index .Labels "org.aurora.image-variant"}}' "$IMAGE" 2>/dev/null)" || {
+    echo "the image $IMAGE is not in rootful storage; build it with AURORA_IMAGE_VARIANT=virtualbox" >&2
+    echo "  podman save -o /tmp/aurora.tar $IMAGE && sudo podman load -i /tmp/aurora.tar" >&2
+    exit 1
+}
+if [[ "$variant" != virtualbox ]]; then
+    echo "$IMAGE is the '$variant' variant; the VirtualBox disk needs AURORA_IMAGE_VARIANT=virtualbox" >&2
+    exit 1
+fi
+
+mkdir -p "$OUT_DIR"
+rm -rf "$OUT_DIR/vmdk"
+
+credentials=""
+password="${AURORA_VBOX_PASSWORD:-}"
+if [[ -z "$password" ]]; then
+    password="$(openssl rand -base64 18)"
+    credentials="$OUT_DIR/credentials.txt"
+    (umask 077; printf 'user: %s\npassword: %s\n' "$USER_NAME" "$password" > "$credentials")
+fi
+# The hash, not the password, goes into the builder configuration.
+hash="$(printf '%s' "$password" | openssl passwd -6 -stdin)"
+unset password
+
+config="$OUT_DIR/bib-config.toml"
+(
+    umask 077
+    cat >"$config" <<CONFIG
+[[customizations.user]]
+name = "$USER_NAME"
+password = "$hash"
+groups = ["wheel"]
+
+[[customizations.filesystem]]
+mountpoint = "/"
+minsize = "$DISK_SIZE"
+
+[customizations.kernel]
+append = "rhgb quiet splash loglevel=3 rd.systemd.show_status=false systemd.show_status=false vt.global_cursor_default=0"
+CONFIG
+)
+trap 'rm -f -- "$config"' EXIT
+
+# CI isolates the rootful store via CONTAINERS_STORAGE_CONF; mount whichever
+# graph root podman actually uses, not the default path.
+graph_root="$(podman info --format '{{.Store.GraphRoot}}')"
+echo "building a VMDK from $IMAGE"
+podman run --rm --privileged \
+    --pull=missing \
+    --security-opt label=type:unconfined_t \
+    -v "$OUT_DIR:/output" \
+    -v "$config:/config.toml:ro" \
+    -v "$graph_root:/var/lib/containers/storage" \
+    "$BIB" \
+    --type vmdk \
+    --rootfs xfs \
+    --config /config.toml \
+    "$IMAGE"
+
+vmdk="$(find "$OUT_DIR/vmdk" -maxdepth 1 -name '*.vmdk' -print -quit 2>/dev/null || true)"
+[[ -n "$vmdk" ]] || { echo "bootc-image-builder produced no VMDK in $OUT_DIR/vmdk" >&2; exit 1; }
+final="$OUT_DIR/aurora-virtualbox.vmdk"
+mv -f -- "$vmdk" "$final"
+echo "built $final"
+
+# OVA: let VirtualBox write the descriptor so the VM settings (EFI, VMSVGA,
+# NAT) match what VirtualBox itself expects. The Aurora compositor needs a
+# KMS driver, so the graphics controller must be VMSVGA.
+if ! command -v "$VBOXMANAGE" >/dev/null 2>&1; then
+    if [[ "${AURORA_VBOX_REQUIRE_OVA:-0}" == 1 ]]; then
+        echo "VBoxManage not found; set AURORA_VBOXMANAGE" >&2
+        exit 1
+    fi
+    echo "note: VBoxManage not found, skipping the OVA (the VMDK is complete)" >&2
+    [[ -z "$credentials" ]] || echo "login: see $credentials"
+    exit 0
+fi
+
+native() {
+    case "$VBOXMANAGE" in
+        *.exe) wslpath -w "$1" ;;
+        *) printf '%s\n' "$1" ;;
+    esac
+}
+vbox=("$VBOXMANAGE")
+ova="$OUT_DIR/aurora-virtualbox.ova"
+rm -f -- "$ova"
+vm="$NAME-build-$$"
+cleanup_vm() { "${vbox[@]}" unregistervm "$vm" --delete >/dev/null 2>&1 || true; }
+trap 'cleanup_vm; rm -f -- "$config"' EXIT
+
+"${vbox[@]}" createvm --name "$vm" --ostype Fedora_64 --register
+"${vbox[@]}" modifyvm "$vm" --firmware efi --cpus "$CPUS" --memory "$MEMORY_MB" \
+    --vram 128 --graphicscontroller vmsvga --accelerate3d off \
+    --nic1 nat --audio-driver none --usb off --clipboard-mode bidirectional \
+    --draganddrop bidirectional --rtcuseutc on
+"${vbox[@]}" storagectl "$vm" --name SATA --add sata --controller IntelAhci
+"${vbox[@]}" storageattach "$vm" --storagectl SATA --port 0 --device 0 \
+    --type hdd --medium "$(native "$final")"
+"${vbox[@]}" export "$vm" --output "$(native "$ova")" --ovf20 \
+    --vsys 0 --product Aurora --vendor Aurora
+echo "built $ova"
+[[ -z "$credentials" ]] || echo "login: see $credentials"

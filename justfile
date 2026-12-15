@@ -366,6 +366,11 @@ live-iso:
 verify-iso iso="out/iso/aurora-live.iso":
     python3 scripts/verify-live-iso.py "{{iso}}"
 
+# Build a VirtualBox VMDK/OVA with the Guest Additions baked in (root).
+# Build the image first: AURORA_IMAGE_VARIANT=virtualbox AURORA_IMAGE=localhost/aurora:virtualbox just image
+virtualbox:
+    ./scripts/build-virtualbox.sh
+
 installer-finalize:
     bash scripts/test-installer-finalize.sh
 

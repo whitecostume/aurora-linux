@@ -10,7 +10,7 @@ if ! jq -e '
     (.notes | type == "string" and length > 0) and
     (if has("variants") then (.variants |
         type == "array" and length > 0 and length == (unique | length) and
-        all(.[]; . == "generic" or . == "nvidia-580" or . == "nvidia-open"))
+        all(.[]; . == "generic" or . == "nvidia-580" or . == "nvidia-open" or . == "virtualbox"))
      else true end)
 ' "releases/$version.json" >/dev/null; then
     echo "Provide release notes and valid variants in releases/$version.json" >&2

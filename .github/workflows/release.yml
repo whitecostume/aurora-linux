@@ -65,6 +65,8 @@ jobs:
 
       - name: Install build tools
         shell: bash
+        env:
+          IMAGE_VARIANT: ${{ matrix.variant }}
         run: |
           set -euo pipefail
           if [[ "$RUNNER_ENVIRONMENT" == github-hosted ]]; then
@@ -75,6 +77,13 @@ jobs:
           bash scripts/setup-dev.sh
           sudo apt-get install -y podman skopeo grub-pc-bin grub-efi-amd64-bin \
             xorriso squashfs-tools mtools dosfstools
+          if [[ "$IMAGE_VARIANT" == virtualbox ]]; then
+            # Only VBoxManage (createvm/export) is needed to write the OVA; no VM
+            # is started, so a failed vboxdrv DKMS build is not fatal.
+            sudo apt-get install -y --no-install-recommends virtualbox || true
+            command -v VBoxManage >/dev/null || { echo "VBoxManage is not installed" >&2; exit 1; }
+            VBoxManage --version
+          fi
           sudo apt-get clean
           df -h -- "$RUNNER_TEMP" "$AURORA_RELEASE_WORK_DIR"
 

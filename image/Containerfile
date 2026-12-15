@@ -150,9 +150,11 @@ RUN reposdir=""; \
     && dnf clean all
 
 RUN --mount=type=bind,source=image/install-nvidia.sh,target=/run/install-nvidia.sh \
+    --mount=type=bind,source=image/install-virtualbox.sh,target=/run/install-virtualbox.sh \
     case "$AURORA_IMAGE_VARIANT" in \
         generic) ;; \
         nvidia-580|nvidia-open) bash /run/install-nvidia.sh "$AURORA_IMAGE_VARIANT" || exit 1 ;; \
+        virtualbox) bash /run/install-virtualbox.sh || exit 1 ;; \
         *) echo "Unknown image variant: $AURORA_IMAGE_VARIANT" >&2; exit 2 ;; \
     esac \
     && rm -rf /etc/aurora-build-repos
@@ -305,7 +307,7 @@ RUN --mount=type=bind,source=scripts/lib-image-variant.sh,target=/run/lib-image-
         modules_dir="${kernel%/vmlinuz}"; \
         kver="${modules_dir##*/}"; \
         dracut --force --no-hostonly "$modules_dir/initramfs.img" "$kver" || exit 1; \
-        if [ "$AURORA_IMAGE_VARIANT" != generic ]; then \
+        if [ "$AURORA_IMAGE_VARIANT" != generic ] && [ "$AURORA_IMAGE_VARIANT" != virtualbox ]; then \
             lsinitrd "$modules_dir/initramfs.img" \
                 | bash -c 'source /run/lib-image-variant.sh; aurora_check_nvidia_initramfs "$1"' _ "$AURORA_IMAGE_VARIANT" \
                 || exit 1; \

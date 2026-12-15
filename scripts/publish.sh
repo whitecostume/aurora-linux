@@ -28,12 +28,27 @@ select_variant() {
         generic) variant_title='Generic (Intel, AMD, and Nouveau)' ;;
         nvidia-580) variant_title='NVIDIA R580 (Pascal-based GTX 10 Series)'; suffix=-nvidia-580 ;;
         nvidia-open) variant_title='NVIDIA Open (Turing and newer)'; suffix=-nvidia-open ;;
+        virtualbox) variant_title='VirtualBox appliance (Guest Additions included)'; suffix=-virtualbox ;;
         *) echo "Unknown image variant: $variant" >&2; return 2 ;;
     esac
     channel="$track$suffix"
     image_tag="$version$suffix"
     iso_tag="$iso_repo:$image_tag"
-    iso_name="aurora-$image_tag-x86_64.iso"
+    # The ISO repository also holds the VirtualBox appliance, under a different
+    # artifact type so a client cannot mistake one for the other.
+    if [[ "$variant" == virtualbox ]]; then
+        artifact_type=application/vnd.aurora.install.ova.v1
+        media_type=application/x-virtualbox-ova
+        iso_name="aurora-$image_tag-x86_64.ova"
+        built_name=aurora-virtualbox.ova
+        release_flag=--vbox
+    else
+        artifact_type=application/vnd.aurora.install.iso.v1
+        media_type=application/x-iso9660-image
+        iso_name="aurora-$image_tag-x86_64.iso"
+        built_name=aurora-live.iso
+        release_flag=--iso
+    fi
 }
 
 registry_login() {
@@ -63,13 +78,14 @@ read_iso() {
     local config="$1" digest="$2" manifest
     [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || return 1
     manifest="$(oras manifest fetch --registry-config "$config" "$iso_repo@$digest")"
-    jq -e --arg commit "$source_commit" --arg name "$iso_name" --arg channel "$channel" '
-        .artifactType == "application/vnd.aurora.install.iso.v1" and
+    jq -e --arg commit "$source_commit" --arg name "$iso_name" --arg channel "$channel" \
+        --arg atype "$artifact_type" --arg mtype "$media_type" '
+        .artifactType == $atype and
         .annotations["org.opencontainers.image.revision"] == $commit and
         .annotations["org.aurora.update-channel"] == $channel and
         (.annotations["org.aurora.bootc.digest"] | test("^sha256:[0-9a-f]{64}$")) and
         (.layers | length == 1) and
-        (.layers[0] | .mediaType == "application/x-iso9660-image" and
+        (.layers[0] | .mediaType == $mtype and
             .annotations["org.opencontainers.image.title"] == $name and
             (.digest | test("^sha256:[0-9a-f]{64}$")) and .size > 0)
     ' <<< "$manifest" >/dev/null
@@ -147,6 +163,9 @@ build)
     export AURORA_TRUST_SEED="$scratch/trust.seed" AURORA_REQUIRE_TRUST=1
     export AURORA_RELEASE_IMAGE="$bootc_repo:build-${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:?}-$variant"
     export AURORA_IMAGE_VARIANT="$variant"
+    if [[ "$variant" == virtualbox ]]; then
+        export AURORA_VBOX_PASSWORD=aurora AURORA_VBOXMANAGE="$(command -v VBoxManage)"
+    fi
     export CONTAINERS_STORAGE_CONF="$build_root/rootless-storage.conf"
     export AURORA_ISO_STORAGE_CONF="$build_root/rootful-storage.conf"
     export CARGO_TARGET_DIR="$build_root/cargo-target" TMPDIR="$build_root/tmp"
@@ -161,20 +180,20 @@ build)
     fi
     export AURORA_EPHEMERAL_RELEASE=1
     df -h -- "$build_root"
-    bash "$source_dir/scripts/release.sh" --push --iso --channel "$track" --record "$scratch/record"
+    bash "$source_dir/scripts/release.sh" --push "$release_flag" --channel "$track" --record "$scratch/record"
     image_digest="$(jq -er '.digest' "$scratch"/record/release-*.json)"
-    expected_sha="$(jq -er '.iso.sha256' "$scratch"/record/release-*.json)"
+    expected_sha="$(jq -er '(.iso // .vbox).sha256' "$scratch"/record/release-*.json)"
     # Verify the variant's update-channel signature before assigning the
     # immutable ISO tag.
     verify_release_image
-    mv "$AURORA_ISO_DIR/aurora-live.iso" "$AURORA_ISO_DIR/$iso_name"
+    mv "$AURORA_ISO_DIR/$built_name" "$AURORA_ISO_DIR/$iso_name"
 
     cd "$AURORA_ISO_DIR"
-    oras push --artifact-type application/vnd.aurora.install.iso.v1 \
+    oras push --artifact-type "$artifact_type" \
         --annotation "org.opencontainers.image.revision=$source_commit" \
         --annotation "org.aurora.bootc.digest=$image_digest" \
         --annotation "org.aurora.update-channel=$channel" \
-        "$iso_tag" "$iso_name:application/x-iso9660-image"
+        "$iso_tag" "$iso_name:$media_type"
     uploaded_image="$image_digest"
     read_iso "$REGISTRY_AUTH_FILE" "$(oras resolve "$iso_tag")"
     [[ "$image_digest" == "$uploaded_image" && "$iso_sha" == "$expected_sha" ]]
@@ -229,7 +248,9 @@ sha256sum --ignore-missing -c SHA256SUMS.txt
 - bootc image \`$bootc_repo@$image_digest\`
 - Update channel for installed systems \`$bootc_repo:$channel\`
 EOF
-        if [[ "$variant" != generic ]]; then
+        if [[ "$variant" == virtualbox ]]; then
+            printf '%s\n' "- Import the OVA in VirtualBox 7 or newer. Sign in as \`aurora\` with the password \`aurora\` and change it at once with \`passwd\`. Keep the graphics controller on VMSVGA." >> "$scratch/release.md"
+        elif [[ "$variant" != generic ]]; then
             printf '%s\n' '- Disable Secure Boot before installation.' >> "$scratch/release.md"
         fi
     done

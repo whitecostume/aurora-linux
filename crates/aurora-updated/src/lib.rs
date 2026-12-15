@@ -1362,6 +1362,8 @@ impl ReleaseUpdate {
                     | "beta-nvidia-580"
                     | "latest-nvidia-open"
                     | "beta-nvidia-open"
+                    | "latest-virtualbox"
+                    | "beta-virtualbox"
             )
         {
             bail!("unsupported installed release update source: {reference}");
@@ -1983,6 +1985,8 @@ mod tests {
             "beta-nvidia-580",
             "latest-nvidia-open",
             "beta-nvidia-open",
+            "latest-virtualbox",
+            "beta-virtualbox",
         ];
         for channel in channels {
             let update = ReleaseUpdate::from_reference(&format!("{repository}:{channel}")).unwrap();

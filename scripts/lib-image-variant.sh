@@ -1,7 +1,7 @@
 # Keep the build and release scripts on the same variant and channel mapping.
 aurora_image_variant_valid() {
     case "$1" in
-        generic|nvidia-580|nvidia-open) return 0 ;;
+        generic|nvidia-580|nvidia-open|virtualbox) return 0 ;;
         *) echo "Unknown image variant: $1" >&2; return 2 ;;
     esac
 }

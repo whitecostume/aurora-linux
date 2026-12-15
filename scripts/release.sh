@@ -22,6 +22,8 @@
 #                and the matching cosign allow flags.
 #   --iso        rebuild the live ISO from the pushed image (needs root; the
 #                image is copied into rootful podman storage first).
+#   --vbox       build the VirtualBox VMDK/OVA instead (needs the virtualbox
+#                variant, root and VBoxManage; see build-virtualbox.sh).
 #   --record DIR write a JSON record (tag, digest, time, ISO sha256) to DIR;
 #                defaults to out/release.
 #   --channel latest|beta sets the release track. Beta builds enable the
@@ -59,6 +61,7 @@ PASSWORD_FILE="${AURORA_COSIGN_PASSWORD_FILE:-$(dirname "$KEY")/password}"
 PUSH=0
 INSECURE=0
 ISO=0
+VBOX=0
 NOBUILD=0
 channel=""
 RECORD_DIR="$ROOT/out/release"
@@ -68,6 +71,7 @@ while (( $# > 0 )); do
     --push) PUSH=1 ;;
     --insecure) INSECURE=1 ;;
     --iso) ISO=1 ;;
+    --vbox) VBOX=1 ;;
     --no-build) NOBUILD=1 ;;
     --channel)
         channel="${2:?--channel needs latest or beta}"
@@ -191,12 +195,13 @@ echo "signature verified against $PUBKEY"
 
 iso_path=""
 iso_sha=""
-if (( ISO )); then
+artifact_key=iso
+if (( ISO || VBOX )); then
     command -v sudo >/dev/null 2>&1 || {
-        echo "--iso needs sudo to build the live medium" >&2
+        echo "--iso/--vbox need sudo to build the medium" >&2
         exit 1
     }
-    echo "=== live ISO from $reference ==="
+    echo "=== medium from $reference ==="
     # Import the verified registry manifest into rootful storage without an
     # intermediate tar or a second lookup of the mutable version tag.
     source_flags=()
@@ -225,24 +230,35 @@ if (( ISO )); then
         "docker://$reference" "containers-storage:$IMAGE"
     iso_dir="${AURORA_ISO_DIR:-$ROOT/out/iso}"
     mkdir -p "$iso_dir"
-    sudo env "${rootful_env[@]}" AURORA_IMAGE="$IMAGE" AURORA_TARGET_IMGREF="$target_ref" \
-        AURORA_ISO_DIR="$iso_dir" AURORA_LIVE_BUILD="${AURORA_LIVE_BUILD:-/tmp/aurora-live}" \
-        "$ROOT/scripts/build-live-iso.sh"
-    iso_path="$iso_dir/aurora-live.iso"
+    if (( VBOX )); then
+        artifact_key=vbox
+        # The OVA carries the account the release notes document, so the
+        # caller (publish.sh) must pass AURORA_VBOX_PASSWORD; it is never recorded.
+        sudo env "${rootful_env[@]}" AURORA_IMAGE="$IMAGE" AURORA_VBOX_DIR="$iso_dir" \
+            AURORA_VBOX_PASSWORD="${AURORA_VBOX_PASSWORD:-}" AURORA_VBOX_REQUIRE_OVA=1 \
+            AURORA_VBOXMANAGE="${AURORA_VBOXMANAGE:-VBoxManage}" \
+            "$ROOT/scripts/build-virtualbox.sh"
+        iso_path="$iso_dir/aurora-virtualbox.ova"
+    else
+        sudo env "${rootful_env[@]}" AURORA_IMAGE="$IMAGE" AURORA_TARGET_IMGREF="$target_ref" \
+            AURORA_ISO_DIR="$iso_dir" AURORA_LIVE_BUILD="${AURORA_LIVE_BUILD:-/tmp/aurora-live}" \
+            "$ROOT/scripts/build-live-iso.sh"
+        iso_path="$iso_dir/aurora-live.iso"
+    fi
     [[ -s "$iso_path" ]] || {
-        echo "the ISO build did not produce $iso_path" >&2
+        echo "the medium build did not produce $iso_path" >&2
         exit 1
     }
     sudo chown "$(id -u):$(id -g)" "$iso_path"
     iso_sha="$(sha256sum "$iso_path" | cut -d' ' -f1)"
-    echo "ISO: $iso_path sha256=$iso_sha"
+    echo "$artifact_key: $iso_path sha256=$iso_sha"
 fi
 
 mkdir -p "$RECORD_DIR"
 record="$RECORD_DIR/release-$(date -u +%Y%m%dT%H%M%SZ).json"
-python3 - "$record" "$IMAGE" "$digest" "$PUBKEY" "$iso_path" "$iso_sha" <<'PY'
+python3 - "$record" "$IMAGE" "$digest" "$PUBKEY" "$iso_path" "$iso_sha" "$artifact_key" <<'PY'
 import json, sys, time
-path, image, digest, pubkey, iso, iso_sha = sys.argv[1:7]
+path, image, digest, pubkey, iso, iso_sha, key = sys.argv[1:8]
 record = {
     "image": image,
     "digest": digest,
@@ -250,7 +266,7 @@ record = {
     "recorded_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
 }
 if iso:
-    record["iso"] = {"path": iso, "sha256": iso_sha}
+    record[key] = {"path": iso, "sha256": iso_sha}
 with open(path, "w", encoding="utf-8") as handle:
     json.dump(record, handle, indent=2, sort_keys=True)
     handle.write("\n")
