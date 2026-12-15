@@ -94,16 +94,29 @@ CONFIG
 )
 trap 'rm -f -- "$config"' EXIT
 
-# CI isolates the rootful store via CONTAINERS_STORAGE_CONF; mount whichever
-# graph root podman actually uses, not the default path.
-graph_root="$(podman info --format '{{.Store.GraphRoot}}')"
+# CI isolates the rootful store with CONTAINERS_STORAGE_CONF. libpod records
+# its graph and run roots in the database, so bootc-image-builder must see the
+# store at the same paths and read the same configuration; mounting the graph
+# root at /var/lib/containers/storage fails with "database configuration
+# mismatch".
+storage_args=(-v /var/lib/containers/storage:/var/lib/containers/storage)
+if [[ -n "${CONTAINERS_STORAGE_CONF:-}" ]]; then
+    graph_root="$(podman info --format '{{.Store.GraphRoot}}')"
+    run_root="$(podman info --format '{{.Store.RunRoot}}')"
+    storage_args=(
+        -v "$graph_root:$graph_root"
+        -v "$run_root:$run_root"
+        -v "$CONTAINERS_STORAGE_CONF:$CONTAINERS_STORAGE_CONF:ro"
+        -e "CONTAINERS_STORAGE_CONF=$CONTAINERS_STORAGE_CONF"
+    )
+fi
 echo "building a VMDK from $IMAGE"
 podman run --rm --privileged \
     --pull=missing \
     --security-opt label=type:unconfined_t \
     -v "$OUT_DIR:/output" \
     -v "$config:/config.toml:ro" \
-    -v "$graph_root:/var/lib/containers/storage" \
+    "${storage_args[@]}" \
     "$BIB" \
     --type vmdk \
     --rootfs xfs \
