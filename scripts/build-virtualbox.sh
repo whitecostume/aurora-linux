@@ -98,13 +98,15 @@ trap 'rm -f -- "$config"' EXIT
 # its graph and run roots in the database, so bootc-image-builder must see the
 # store at the same paths and read the same configuration; mounting the graph
 # root at /var/lib/containers/storage fails with "database configuration
-# mismatch".
+# mismatch". bootc-image-builder also checks the fixed default path before
+# it reads the configuration, so the graph root is mounted at both.
 storage_args=(-v /var/lib/containers/storage:/var/lib/containers/storage)
 if [[ -n "${CONTAINERS_STORAGE_CONF:-}" ]]; then
     graph_root="$(podman info --format '{{.Store.GraphRoot}}')"
     run_root="$(podman info --format '{{.Store.RunRoot}}')"
     storage_args=(
         -v "$graph_root:$graph_root"
+        -v "$graph_root:/var/lib/containers/storage"
         -v "$run_root:$run_root"
         -v "$CONTAINERS_STORAGE_CONF:$CONTAINERS_STORAGE_CONF:ro"
         -e "CONTAINERS_STORAGE_CONF=$CONTAINERS_STORAGE_CONF"
