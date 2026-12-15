@@ -112,6 +112,16 @@ if [[ -n "${CONTAINERS_STORAGE_CONF:-}" ]]; then
         -e "CONTAINERS_STORAGE_CONF=$CONTAINERS_STORAGE_CONF"
     )
 fi
+# A deployed bootc system follows the reference it was built from. Building
+# from the local build tag would leave that tag as the update source, which
+# aurora-updated rejects (it requires the signed release channel recorded in
+# the image). Re-tag the image with that channel and build from the new name.
+build_ref="$IMAGE"
+update_ref="$(podman image inspect --format '{{with index .Labels "org.aurora.update-ref"}}{{.}}{{end}}' "$IMAGE")"
+if [[ -n "$update_ref" ]]; then
+    podman tag "$IMAGE" "$update_ref"
+    build_ref="$update_ref"
+fi
 echo "building a VMDK from $IMAGE"
 podman run --rm --privileged \
     --pull=missing \
@@ -123,7 +133,7 @@ podman run --rm --privileged \
     --type vmdk \
     --rootfs xfs \
     --config /config.toml \
-    "$IMAGE"
+    "$build_ref"
 
 vmdk="$(find "$OUT_DIR/vmdk" -maxdepth 1 -name '*.vmdk' -print -quit 2>/dev/null || true)"
 [[ -n "$vmdk" ]] || { echo "bootc-image-builder produced no VMDK in $OUT_DIR/vmdk" >&2; exit 1; }
@@ -154,8 +164,22 @@ vbox=("$VBOXMANAGE")
 ova="$OUT_DIR/aurora-virtualbox.ova"
 rm -f -- "$ova"
 vm="$NAME-build-$$"
-cleanup_vm() { "${vbox[@]}" unregistervm "$vm" --delete >/dev/null 2>&1 || true; }
+# bootc-image-builder writes a stream-optimized VMDK, which VirtualBox opens
+# read-only. Attach a growable copy instead; it is deleted with the VM and
+# the published VMDK stays untouched.
+work="$OUT_DIR/work-$$.vmdk"
+cleanup_vm() {
+    # Detach first: `unregistervm --delete` also deletes attached disks.
+    "${vbox[@]}" storageattach "$vm" --storagectl SATA --port 0 --device 0 \
+        --medium none >/dev/null 2>&1 || true
+    "${vbox[@]}" unregistervm "$vm" --delete >/dev/null 2>&1 || true
+    "${vbox[@]}" closemedium disk "$(native "$work")" --delete >/dev/null 2>&1 || true
+    rm -f -- "$work"
+}
 trap 'cleanup_vm; rm -f -- "$config"' EXIT
+
+"${vbox[@]}" clonemedium disk "$(native "$final")" "$(native "$work")" \
+    --format VMDK --variant Standard
 
 "${vbox[@]}" createvm --name "$vm" --ostype Fedora_64 --register
 "${vbox[@]}" modifyvm "$vm" --firmware efi --cpus "$CPUS" --memory "$MEMORY_MB" \
@@ -164,7 +188,7 @@ trap 'cleanup_vm; rm -f -- "$config"' EXIT
     --draganddrop bidirectional --rtcuseutc on
 "${vbox[@]}" storagectl "$vm" --name SATA --add sata --controller IntelAhci
 "${vbox[@]}" storageattach "$vm" --storagectl SATA --port 0 --device 0 \
-    --type hdd --medium "$(native "$final")"
+    --type hdd --medium "$(native "$work")"
 "${vbox[@]}" export "$vm" --output "$(native "$ova")" --ovf20 \
     --vsys 0 --product Aurora --vendor Aurora
 echo "built $ova"
