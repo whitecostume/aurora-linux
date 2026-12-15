@@ -1,0 +1,4 @@
+{
+  "variants": ["generic", "nvidia-580", "nvidia-open", "virtualbox"],
+  "notes": "## What's New\n\n- The VirtualBox appliance now bridges the clipboard between the host and the Aurora session through the Guest Additions. It runs as a session service that only starts inside a VirtualBox guest on the `virtualbox` image.\n- Fixed the VirtualBox appliance failing to run, and fixed audio problems in the VirtualBox image.\n\n## Known Limitations\n\n- Clipboard sharing needs the VM's shared clipboard set to bidirectional in VirtualBox, and still needs verification on more VirtualBox hosts. Drag and drop and automatic window resizing in the Aurora session still need verification.\n- Installation, updates, and rollback still need verification on the corresponding NVIDIA hardware."
+}
