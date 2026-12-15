@@ -1,0 +1,4 @@
+{
+  "variants": ["generic", "nvidia-580", "nvidia-open", "virtualbox"],
+  "notes": "## What's New\n\n- New VirtualBox appliance with the VirtualBox Guest Additions built in. Import the OVA, start it, and sign in as `aurora` with the password `aurora`. Change the password right away with `passwd`. Keep the graphics controller on VMSVGA. Installed appliances update from their own `beta-virtualbox` channel, so the Guest Additions stay in place after an update.\n\n## Known Limitations\n\n- The VirtualBox appliance is new in this beta. Clipboard sharing, drag and drop, and automatic window resizing in the Aurora session still need verification in VirtualBox.\n- Installation, updates, and rollback still need verification on the corresponding NVIDIA hardware."
+}
