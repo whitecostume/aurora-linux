@@ -237,7 +237,7 @@ if (( ISO || VBOX )); then
         sudo env "${rootful_env[@]}" AURORA_IMAGE="$IMAGE" AURORA_VBOX_DIR="$iso_dir" \
             AURORA_VBOX_PASSWORD="${AURORA_VBOX_PASSWORD:-}" AURORA_VBOX_REQUIRE_OVA=1 \
             AURORA_VBOXMANAGE="${AURORA_VBOXMANAGE:-VBoxManage}" \
-            "$ROOT/scripts/build-virtualbox.sh"
+            bash "$ROOT/scripts/build-virtualbox.sh"
         iso_path="$iso_dir/aurora-virtualbox.ova"
     else
         sudo env "${rootful_env[@]}" AURORA_IMAGE="$IMAGE" AURORA_TARGET_IMGREF="$target_ref" \
