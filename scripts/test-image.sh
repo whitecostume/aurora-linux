@@ -105,6 +105,7 @@ for path in \
     "$DEST/usr/lib/systemd/user/aurora-ime.service" \
     "$DEST/usr/lib/systemd/user/aurora-polkit-agent.service" \
     "$DEST/usr/lib/systemd/user/aurora-store-transactions.service" \
+    "$DEST/usr/lib/systemd/user/aurora-vboxclient.service" \
     "$DEST/etc/pam.d/aurora" \
     "$DEST/etc/xdg/aurora-mimeapps.list" \
     "$DEST/usr/share/dbus-1/services/org.freedesktop.FileManager1.service" \
@@ -180,6 +181,23 @@ grep -q '^NoNewPrivileges=no' \
     echo "Image test failed: the polkit agent cannot run its setuid helper" >&2
     exit 1
 }
+# The VirtualBox clipboard bridge follows the session but must stay inert on
+# every other machine, and must run outside an app space (a direct ExecStart,
+# never aurora-appd) or the compositor withholds data-control.
+vboxclient_unit="$DEST/usr/lib/systemd/user/aurora-vboxclient.service"
+grep -q '^Wants=aurora-vboxclient.service' \
+    "$DEST/usr/lib/systemd/user/aurora-session.target" || {
+    echo "Image test failed: the session target does not start the VirtualBox clipboard bridge" >&2
+    exit 1
+}
+for line in 'ConditionVirtualization=oracle' 'ConditionPathExists=/usr/bin/VBoxClient' \
+    'ConditionPathExists=/dev/vboxuser' \
+    'ExecStart=/usr/bin/VBoxClient --clipboard --foreground --session-type=wayland'; do
+    grep -qx "$line" "$vboxclient_unit" || {
+        echo "Image test failed: aurora-vboxclient.service lacks '$line'" >&2
+        exit 1
+    }
+done
 # The shell must not appear before the boot lock. It is still pulled in by the
 # session unit, but its ExecStartPre waits for the unlock marker that
 # `aurora-session` writes only after PAM accepted the password.

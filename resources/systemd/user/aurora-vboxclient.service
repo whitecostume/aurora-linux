@@ -1,0 +1,33 @@
+[Unit]
+Description=VirtualBox shared clipboard for the Aurora session
+Documentation=file:///usr/share/doc/aurora/README.md
+# Pulled in by aurora-session.target on every image; the conditions make it a
+# no-op everywhere except a VirtualBox guest running the `virtualbox` variant,
+# which ships the Guest Additions. /dev/vboxuser is the guest driver's
+# unprivileged endpoint (0666 via the package's udev rule).
+PartOf=aurora-session.target
+After=aurora-session.target
+ConditionVirtualization=oracle
+ConditionPathExists=/usr/bin/VBoxClient
+ConditionPathExists=/dev/vboxuser
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+# The Fedora package only offers an XDG autostart entry for X11
+# (VBoxClient-all); aurora-appd would run it in an app space, where it can
+# neither open /dev/vboxuser nor obtain data-control. This user unit is not an
+# app scope, so the compositor lets /usr/bin/VBoxClient bind
+# zwlr_data_control_manager_v1. The session type is forced because the user
+# manager may also see an XWayland DISPLAY, and the X11 path would only bridge
+# X11 clients.
+ExecStart=/usr/bin/VBoxClient --clipboard --foreground --session-type=wayland
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=yes
+MemoryMax=256M
+TasksMax=64
+
+[Install]
+WantedBy=aurora-session.target

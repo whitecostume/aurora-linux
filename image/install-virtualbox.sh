@@ -67,6 +67,22 @@ for module in vboxguest vboxsf vboxvideo; do
     }
 done
 
+# The package's autostart entry runs the X11 helper script VBoxClient-all.
+# Under Aurora, aurora-appd would start it inside an app space, where it can
+# open neither /dev/vboxuser nor the compositor's data-control global; the
+# session's aurora-vboxclient.service user unit runs the Wayland clipboard
+# bridge instead. Keep the entry for other desktops, hide it from Aurora.
+autostart=/etc/xdg/autostart/vboxclient.desktop
+if [[ ! -f "$autostart" ]]; then
+    echo "virtualbox-guest-additions no longer ships $autostart; recheck the clipboard wiring" >&2
+    exit 1
+fi
+if grep -q '^NotShowIn=' "$autostart"; then
+    sed -i 's/^NotShowIn=\(.*\)$/NotShowIn=\1;Aurora;/; s/;;/;/g' "$autostart"
+else
+    printf 'NotShowIn=Aurora;\n' >> "$autostart"
+fi
+
 # VBoxService provides time sync, host-side shutdown and memory ballooning.
 # Enable it explicitly: a bootc image has no preset step on first boot.
 systemctl enable vboxservice.service

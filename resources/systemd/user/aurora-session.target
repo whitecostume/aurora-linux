@@ -15,3 +15,6 @@ Wants=aurora-polkit-agent.service
 After=graphical-session.target
 # Store transactions belong to the user session, independently of its window.
 Wants=aurora-store-transactions.service
+# The VirtualBox clipboard bridge. Its conditions skip it outside a VirtualBox
+# guest with the Guest Additions installed.
+Wants=aurora-vboxclient.service

@@ -3113,6 +3113,29 @@ const TRUSTED_CAPTURE_BINARIES: &[&str] = &["aurora-shell", "aurora-portal", "au
 /// deliberately absent: it needs pixels, not the clipboard.
 const TRUSTED_CLIPBOARD_BINARIES: &[&str] = &["aurora-shell", "aurora-portal"];
 
+/// Distribution binaries that may hold clipboard-control. They come from the
+/// signed system image rather than from Aurora's build, so the release cannot
+/// sign a trust manifest for them; like fcitx5, the gate is the canonical
+/// path plus "not in an app scope". VBoxClient is the VirtualBox Guest
+/// Additions clipboard bridge: copying between guest and host is its whole
+/// purpose, and it only exists in the `virtualbox` image variant. The host
+/// side of the bridge is governed by the VM's shared-clipboard setting.
+const TRUSTED_DISTRO_CLIPBOARD_BINARIES: &[&str] = &["/usr/bin/VBoxClient"];
+
+/// The input-method frameworks shipped by the distribution (see
+/// [`trusted_ime_client`]).
+const TRUSTED_DISTRO_IME_BINARIES: &[&str] = &["/usr/bin/fcitx5", "/usr/local/bin/fcitx5"];
+
+/// True when `actual` (already canonical) is one of the distribution binaries
+/// in `candidates`. A candidate that is absent on this system never matches,
+/// so the grant is inert on images that do not ship the binary.
+fn distro_binary_matches(actual: &Path, candidates: &[&str]) -> bool {
+    candidates
+        .iter()
+        .filter_map(|candidate| Path::new(candidate).canonicalize().ok())
+        .any(|expected| actual == expected)
+}
+
 /// True when `path` is the canonical `name` binary shipped with the session,
 /// either next to the compositor (development) or in the system bin dirs, and
 /// its contents match the signed digest when a trust key is installed.
@@ -3230,7 +3253,16 @@ fn trusted_capture_client(client: &Client) -> bool {
 }
 
 fn trusted_clipboard_client(client: &Client) -> bool {
-    trusted_binary_client(client, TRUSTED_CLIPBOARD_BINARIES)
+    if trusted_binary_client(client, TRUSTED_CLIPBOARD_BINARIES) {
+        return true;
+    }
+    // `trusted_binary_client` already refused (and logged) a sandboxed
+    // client; an app must not gain the clipboard by executing VBoxClient.
+    !sandboxed_client(client)
+        && client
+            .get_data::<ClientState>()
+            .and_then(|state| state.executable.as_deref())
+            .is_some_and(|path| distro_binary_matches(path, TRUSTED_DISTRO_CLIPBOARD_BINARIES))
 }
 
 /// Only the lock client may own `ext-session-lock-v1`. It is deliberately a
@@ -3273,10 +3305,7 @@ fn trusted_ime_client(client: &Client, display_handle: &DisplayHandle) -> bool {
     }
     // fcitx5 comes from the signed distribution image; its gate is the path
     // plus the app-scope check above, not an Aurora binary trust manifest.
-    ["/usr/bin/fcitx5", "/usr/local/bin/fcitx5"]
-        .into_iter()
-        .filter_map(|candidate| Path::new(candidate).canonicalize().ok())
-        .any(|expected| actual == expected)
+    distro_binary_matches(&actual, TRUSTED_DISTRO_IME_BINARIES)
 }
 
 impl GlobalDispatch<InputMethodManagerV2, ()> for App {
@@ -16299,6 +16328,58 @@ mod identity_tests {
             app_scope_from_cgroup(contents).as_deref(),
             Some("aurora-app-org-aurora-Term-1.scope")
         );
+    }
+
+    #[test]
+    fn distro_binaries_match_only_their_canonical_path() {
+        let dir = std::env::temp_dir().join(format!("aurora-distro-bin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let real = dir.join("VBoxClient");
+        std::fs::write(&real, b"\x7fELF").unwrap();
+        let link = dir.join("vboxclient-link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let copy = dir.join("copy-of-VBoxClient");
+        std::fs::copy(&real, &copy).unwrap();
+        let candidate = real.to_str().unwrap();
+        let canonical = real.canonicalize().unwrap();
+
+        // The peer path is already canonical; a symlinked candidate resolves
+        // to the same file.
+        assert!(distro_binary_matches(&canonical, &[candidate]));
+        assert!(distro_binary_matches(&canonical, &[link.to_str().unwrap()]));
+        // Same bytes elsewhere (e.g. copied into an app space) is not trusted.
+        assert!(!distro_binary_matches(
+            &copy.canonicalize().unwrap(),
+            &[candidate]
+        ));
+        // A candidate missing on this image never matches anything.
+        let missing = dir.join("absent");
+        assert!(!distro_binary_matches(
+            &canonical,
+            &[missing.to_str().unwrap()]
+        ));
+        assert!(!distro_binary_matches(
+            &missing,
+            &[missing.to_str().unwrap()]
+        ));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn vboxclient_is_a_clipboard_bridge_and_nothing_else() {
+        assert_eq!(TRUSTED_DISTRO_CLIPBOARD_BINARIES, ["/usr/bin/VBoxClient"]);
+        for list in [
+            TRUSTED_CAPTURE_BINARIES,
+            TRUSTED_CLIPBOARD_BINARIES,
+            TRUSTED_LOCK_BINARIES,
+            TRUSTED_DISTRO_IME_BINARIES,
+        ] {
+            assert!(
+                !list.iter().any(|name| name.contains("VBoxClient")),
+                "{list:?}"
+            );
+        }
     }
 }
 

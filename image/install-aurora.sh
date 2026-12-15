@@ -121,6 +121,7 @@ RESOURCES=(
     "resources/systemd/user/aurora-polkit-agent.service:/usr/lib/systemd/user/aurora-polkit-agent.service"
     "resources/systemd/user/aurora-store-transactions.service:/usr/lib/systemd/user/aurora-store-transactions.service"
     "resources/systemd/user/aurora-ai.service:/usr/lib/systemd/user/aurora-ai.service"
+    "resources/systemd/user/aurora-vboxclient.service:/usr/lib/systemd/user/aurora-vboxclient.service"
     "resources/dbus/org.freedesktop.impl.portal.desktop.aurora.service:/usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.aurora.service"
     "resources/dbus/org.freedesktop.FileManager1.service:/usr/share/dbus-1/services/org.freedesktop.FileManager1.service"
     "resources/aurora-session.sh:/usr/bin/aurora-session"
