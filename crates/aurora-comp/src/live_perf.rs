@@ -33,7 +33,13 @@ pub(super) fn sample_session(ms: u64) -> Result<()> {
     serde_json::to_writer(&mut stream, &request)?;
     stream.write_all(b"\n")?;
     let mut line = String::new();
-    BufReader::new(stream).read_line(&mut line)?;
+    BufReader::new(stream)
+        .read_line(&mut line)
+        .context("reading the live performance sample from the Aurora control socket")?;
+    ensure!(
+        !line.is_empty(),
+        "Aurora closed the control socket before returning the performance sample"
+    );
     let reply: ControlResponse = serde_json::from_str(&line)?;
     ensure!(reply.ok, "{}", reply.error);
     println!("{}", reply.data);
@@ -106,6 +112,7 @@ impl LivePerf {
             recorder,
             layout_changed: false,
         });
+        tracing::debug!("live performance sample started for {ms} ms");
     }
 
     pub(super) fn record(&mut self, started: Instant) {

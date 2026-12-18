@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Frame skipping: an idle desktop must not draw, and a client that maps must.
 #
-# Two scenes:
-#   1. no clients, 2 s     -> only the initial frame is drawn, CPU stays low
-#   2. shell maps, 2 s     -> the panel is drawn (and stays mapped)
+# Two live samples after the initial frame:
+#   1. no clients, 2 s     -> no further frames are drawn, CPU stays low
+#   2. shell maps, 3 s     -> the panel is drawn during the sample
 #
 # Screenshot-based recipes deliberately disable skipping, so this is the only
 # test that exercises the idle path.
@@ -23,8 +23,10 @@ fi
 
 OUT_DIR="${1:-out}"
 mkdir -p "$OUT_DIR"
-IDLE="$OUT_DIR/frame-skip-idle.json"
-LOADED="$OUT_DIR/frame-skip-loaded.json"
+IDLE="$OUT_DIR/live-idle.json"
+LOADED="$OUT_DIR/live-loaded.json"
+COMP_LOG="$OUT_DIR/frame-skip-compositor.log"
+SHELL_LOG="$OUT_DIR/frame-skip-shell.log"
 SCENE_DIR="$(mktemp -d /tmp/aurora-skip-test.XXXXXX)"
 export XDG_RUNTIME_DIR="$SCENE_DIR/run"
 export XDG_CONFIG_HOME="$SCENE_DIR/config"
@@ -44,6 +46,15 @@ cleanup() {
     rm -rf -- "$SCENE_DIR"
 }
 trap cleanup EXIT
+fail() {
+    echo "Frame-skip test failed: $1" >&2
+    for file in "$COMP_LOG" "$SHELL_LOG" "$IDLE" "$LOADED"; do
+        if [[ -s "$file" ]]; then
+            tail -20 "$file" >&2
+        fi
+    done
+    exit 1
+}
 mkdir -m 0700 "$XDG_RUNTIME_DIR"
 mkdir -p "$XDG_CONFIG_HOME/aurora"
 stage_scene_binaries "$SCENE_DIR/bin" aurora-comp aurora-shell
@@ -54,90 +65,39 @@ export HOME="$SCENE_DIR"
 unset WAYLAND_SOCKET
 export LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe MESA_LOADER_DRIVER_OVERRIDE=llvmpipe
 
-# ---- idle: no clients, only the initial wallpaper frame -------------------
-SOCKET="wayland-skip-idle-$$"
-rm -f "$IDLE"
-RUST_LOG="${RUST_LOG:-aurora_comp=info,smithay=error}" \
-    "$COMP" --backend headless \
-    --socket "$SOCKET" \
-    --no-xwayland \
-    --exit-after-ms 2000 \
-    --perf-report "$IDLE" \
-    --perf-warmup-frames 10 \
-    >"$OUT_DIR/frame-skip-idle.log" 2>&1 &
+SOCKET="wayland-skip-$$"
+rm -f "$IDLE" "$LOADED" "$SHELL_LOG"
+RUST_LOG="${RUST_LOG:-smithay=error},aurora_comp=info,aurora_comp::live_perf=debug" \
+    "$COMP" --backend headless --socket "$SOCKET" --no-xwayland >"$COMP_LOG" 2>&1 &
 COMP_PID=$!
-wait_for_socket "$SOCKET"
-# Let the initial wallpaper settle. A live sample must complete even when
-# frame skipping suppresses every draw in the observation interval.
-sleep 0.5
-"$COMP" --perf-sample-ms 400 >"$OUT_DIR/live-idle.json"
+
+# The sockets are bound before EGL and the initial wallpaper draw. On a cold
+# runner their presence does not mean the compositor can answer requests yet.
+wait_for_log "$COMP_LOG" "headless first frame rendered" 200 ||
+    fail "the compositor did not render its first frame"
+
+# A live sample must finish even when frame skipping suppresses every draw.
+"$COMP" --perf-sample-ms 2000 >"$IDLE" || fail "the idle sample request failed"
 jq -e '.backend == "headless" and (.renderer | contains("llvmpipe"))
-    and .frames == 0 and .wall_seconds >= 0.4 and (.layout_changed | not)
-    and .outputs[0].width > 0 and .render_ms.p99 == 0' "$OUT_DIR/live-idle.json" >/dev/null
-if ! wait "$COMP_PID"; then
-    echo "Frame-skip test failed: the idle compositor exited with an error" >&2
-    tail -20 "$OUT_DIR/frame-skip-idle.log" >&2
-    exit 1
-fi
-COMP_PID=""
+    and .frames == 0 and .wall_seconds >= 2 and (.layout_changed | not)
+    and .outputs[0].width > 0 and .render_ms.p99 == 0
+    and (.cpu_percent | numbers <= 10)' "$IDLE" >/dev/null ||
+    fail "the idle sample must report zero frames and at most 10% CPU"
 
-drawn="$(jq -er '.total_frames | numbers' "$IDLE")"
-idle_drawn="$drawn"
-cpu="$(jq -er '.cpu_percent | numbers' "$IDLE")"
-(( drawn >= 1 && drawn <= 2 )) || {
-    echo "Frame-skip test failed: the idle desktop drew $drawn frames (expected one or two)" >&2
-    exit 1
-}
-awk -v value="$cpu" -v limit=10 'BEGIN { exit !(value <= limit) }' || {
-    echo "Frame-skip test failed: idle CPU ${cpu}% > 10%" >&2
-    exit 1
-}
-
-# ---- loaded: the shell maps, so the panel must be drawn -------------------
-SOCKET="wayland-skip-loaded-$$"
-rm -f "$LOADED"
-RUST_LOG="${RUST_LOG:-aurora_comp=info,smithay=error}" \
-    "$COMP" --backend headless \
-    --socket "$SOCKET" \
-    --no-xwayland \
-    --exit-after-ms 2000 \
-    --perf-report "$LOADED" \
-    --perf-warmup-frames 10 \
-    >"$OUT_DIR/frame-skip-loaded.log" 2>&1 &
-COMP_PID=$!
-if ! wait_for_socket "$SOCKET"; then
-    echo "Frame-skip test failed: the loaded compositor socket did not appear" >&2
-    tail -20 "$OUT_DIR/frame-skip-loaded.log" >&2
-    exit 1
-fi
-"$COMP" --perf-sample-ms 1000 >"$OUT_DIR/live-loaded.json" &
+# Wait until the compositor has started the second sample before mapping the
+# shell, so its first frame cannot escape the observation window.
+"$COMP" --perf-sample-ms 3000 >"$LOADED" &
 SAMPLE_PID=$!
-sleep 0.2
+wait_for_log "$COMP_LOG" "live performance sample started for 3000 ms" ||
+    fail "the compositor did not start the loaded sample"
 WAYLAND_DISPLAY="$SOCKET" \
-    "$SHELL" >"$OUT_DIR/frame-skip-shell.log" 2>&1 &
+    "$SHELL" >"$SHELL_LOG" 2>&1 &
 SHELL_PID=$!
-wait "$SAMPLE_PID"
+wait "$SAMPLE_PID" || fail "the loaded sample request failed"
 SAMPLE_PID=""
-jq -e '.frames >= 1 and .render_ms.p99 > 0 and .render_ms.p99 >= .render_ms.p95' \
-    "$OUT_DIR/live-loaded.json" >/dev/null
-if ! wait "$COMP_PID"; then
-    echo "Frame-skip test failed: the loaded compositor exited with an error" >&2
-    tail -20 "$OUT_DIR/frame-skip-loaded.log" >&2
-    exit 1
-fi
-COMP_PID=""
-kill "$SHELL_PID" 2>/dev/null || true
-wait "$SHELL_PID" 2>/dev/null || true
-SHELL_PID=""
+grep -q "new layer surface" "$COMP_LOG" || fail "the shell panel did not map"
+jq -e '.frames >= 1 and .wall_seconds >= 3 and .render_ms.p99 > 0 and .render_ms.p99 >= .render_ms.p95' \
+    "$LOADED" >/dev/null || fail "mapping the shell must draw at least one frame"
 
-grep -q "new layer surface" "$OUT_DIR/frame-skip-loaded.log" || {
-    echo "Frame-skip test failed: the shell panel did not map" >&2
-    exit 1
-}
-drawn="$(jq -er '.total_frames | numbers' "$LOADED")"
-(( drawn >= 2 )) || {
-    echo "Frame-skip test failed: a mapped panel drew only $drawn frames" >&2
-    exit 1
-}
-
-echo "Frame-skip test passed: the idle desktop drew $idle_drawn frame(s); the mapped panel drew $drawn frames."
+drawn="$(jq -er '.frames | numbers' "$LOADED")"
+echo "Frame-skip test passed: the idle desktop drew no frames after startup; the shell produced $drawn frame(s)."

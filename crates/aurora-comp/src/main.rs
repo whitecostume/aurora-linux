@@ -12839,6 +12839,9 @@ fn run_headless(args: Args) -> Result<()> {
             )?;
             state.frames += 1;
             state.live_perf.record(frame_started);
+            if state.frames == 1 {
+                info!("headless first frame rendered");
+            }
         }
         let trace_render = frame_started.elapsed();
         perf.record(
