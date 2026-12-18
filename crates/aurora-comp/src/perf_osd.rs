@@ -420,7 +420,9 @@ mod tests {
             let bg = theme.glass_strong[0];
             assert!(four.pixels.chunks_exact(row).any(|pixels| {
                 pixels[start..end]
-                    .chunks_exact(4)
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
                     .any(|pixel| pixel[0].abs_diff(bg) > 50)
             }));
         }
