@@ -1,0 +1,258 @@
+//! Wayland frame pacing and presentation. A queued KMS frame owns its
+//! callbacks until the corresponding page flip, even across a mode change.
+use super::*;
+use smithay::{
+    backend::drm::{DrmDeviceFd, DrmEventMetadata, DrmEventTime},
+    input::pointer::{CursorIcon, CursorImageStatus},
+    utils::{Clock, Monotonic},
+    wayland::{
+        commit_timing::{CommitTimerBarrierStateUserData, CommitTimingManagerState},
+        compositor::{add_blocker, add_pre_commit_hook},
+        cursor_shape::CursorShapeManagerState,
+        drm_syncobj::{
+            DrmSyncobjCachedState, DrmSyncobjHandler, DrmSyncobjState, supports_syncobj_eventfd,
+        },
+        fifo::{FifoBarrierCachedState, FifoManagerState},
+        presentation::{
+            PresentationFeedbackCachedState, PresentationFeedbackCallback, PresentationState,
+            Refresh,
+        },
+        tablet_manager::TabletSeatHandler,
+    },
+};
+use wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind as Flags;
+use wayland_server::backend::ObjectId;
+
+pub(super) struct Timing {
+    _presentation: PresentationState,
+    _fifo: FifoManagerState,
+    _commit: CommitTimingManagerState,
+    _cursor: CursorShapeManagerState,
+    sync: Option<DrmSyncobjState>,
+    handle: Option<calloop::LoopHandle<'static, App>>,
+    pending: HashMap<ObjectId, WlSurface>,
+    pub(super) cursor: Option<CursorIcon>,
+}
+
+impl Timing {
+    pub(super) fn new(dh: &DisplayHandle) -> Self {
+        Self {
+            _presentation: PresentationState::new::<App>(dh, libc::CLOCK_MONOTONIC as u32),
+            _fifo: FifoManagerState::new::<App>(dh),
+            _commit: CommitTimingManagerState::new::<App>(dh),
+            _cursor: CursorShapeManagerState::new::<App>(dh),
+            sync: None,
+            handle: None,
+            pending: HashMap::new(),
+            cursor: Some(CursorIcon::Default),
+        }
+    }
+
+    pub(super) fn enable_sync(
+        &mut self,
+        dh: &DisplayHandle,
+        fd: &DrmDeviceFd,
+        handle: &calloop::LoopHandle<'static, App>,
+    ) {
+        if supports_syncobj_eventfd(fd) {
+            self.sync = Some(DrmSyncobjState::new::<App>(dh, fd.clone()));
+            self.handle = Some(handle.clone());
+        }
+    }
+
+    pub(super) fn cursor_shape(&self) -> CursorShape {
+        use CursorIcon::*;
+        match self.cursor {
+            Some(EwResize | EResize | WResize | ColResize) => CursorShape::Horizontal,
+            Some(NsResize | NResize | SResize | RowResize) => CursorShape::Vertical,
+            Some(NwseResize | NwResize | SeResize) => CursorShape::NorthWestSouthEast,
+            Some(NeswResize | NeResize | SwResize) => CursorShape::NorthEastSouthWest,
+            _ => CursorShape::Arrow,
+        }
+    }
+
+    pub(super) fn set_cursor(&mut self, image: CursorImageStatus) {
+        self.cursor = match image {
+            CursorImageStatus::Named(shape) => Some(shape),
+            CursorImageStatus::Hidden => None,
+            CursorImageStatus::Surface(_) => Some(CursorIcon::Default),
+        };
+    }
+}
+
+impl App {
+    pub(super) fn track_commits(surface: &WlSurface) {
+        add_pre_commit_hook::<Self, _>(surface, |app, _, surface| {
+            app.timing.pending.insert(surface.id(), surface.clone());
+            let Some(handle) = app.timing.handle.as_ref() else {
+                return;
+            };
+            let point = with_states(surface, |s| {
+                s.cached_state
+                    .get::<DrmSyncobjCachedState>()
+                    .pending()
+                    .acquire_point
+                    .clone()
+            });
+            if let Some(point) = point
+                && let Some(client) = surface.client()
+            {
+                let Ok((blocker, source)) = point.generate_blocker() else {
+                    surface.post_error(0u32, "invalid DRM acquire fence");
+                    return;
+                };
+                if handle
+                    .insert_source(source, move |_, _, app| {
+                        app.unblock(&client);
+                        Ok(())
+                    })
+                    .is_err()
+                {
+                    surface.post_error(0u32, "cannot watch DRM acquire fence");
+                    return;
+                }
+                add_blocker(surface, blocker);
+            }
+        });
+    }
+
+    fn unblock(&mut self, client: &Client) {
+        let dh = self.display_handle.clone();
+        self.client_compositor_state(client)
+            .blocker_cleared(self, &dh);
+        self.note_scene_change();
+    }
+
+    // Never apply a transaction while holding a surface's cached-state lock.
+    pub(super) fn advance_barriers(&mut self, refresh: bool) {
+        if self.timing.pending.is_empty() {
+            return;
+        }
+        let now = Clock::<Monotonic>::new().now();
+        let mut ready = Vec::new();
+        self.timing.pending.retain(|_, surface| {
+            if !surface.is_alive() {
+                return false;
+            }
+            let (signal, pending) = with_states(surface, |states| {
+                let mut signal = false;
+                let mut pending = false;
+                if let Some(timer) = states.data_map.get::<CommitTimerBarrierStateUserData>() {
+                    let mut timer = timer.lock().unwrap();
+                    signal = timer.signal_until(now);
+                    pending = timer.next_deadline().is_some();
+                }
+                let mut fifo = states.cached_state.get::<FifoBarrierCachedState>();
+                let barrier = &mut fifo.current().barrier;
+                if refresh && let Some(barrier) = barrier.take() {
+                    barrier.signal();
+                    signal = true;
+                }
+                (signal, pending || barrier.is_some())
+            });
+            if signal && let Some(client) = surface.client() {
+                ready.push(client);
+            }
+            pending
+        });
+        for client in ready {
+            self.unblock(&client);
+        }
+    }
+
+    pub(super) fn feedback(&self, index: usize) -> Feedback {
+        let output = &self.layout.outputs[index];
+        let mut feedback = Feedback {
+            output: output.output.clone(),
+            refresh: output.refresh_mhz,
+            callbacks: Vec::new(),
+        };
+        self.frame_roots(|surface, owner| {
+            if index == owner {
+                with_surface_tree_downward(
+                    surface,
+                    (),
+                    |_, _, _| TraversalAction::DoChildren(()),
+                    |_, states, _| {
+                        feedback.callbacks.append(
+                            &mut states
+                                .cached_state
+                                .get::<PresentationFeedbackCachedState>()
+                                .current()
+                                .callbacks,
+                        )
+                    },
+                    |_, _, _| true,
+                );
+            }
+        });
+        feedback
+    }
+
+    pub(super) fn finish_virtual_frame(&mut self) {
+        for index in 0..self.layout.outputs.len() {
+            self.feedback(index).present(None, false);
+        }
+        self.advance_barriers(true);
+    }
+}
+
+pub(super) struct Feedback {
+    output: Output,
+    refresh: i32,
+    callbacks: Vec<PresentationFeedbackCallback>,
+}
+
+impl Feedback {
+    pub(super) fn present(mut self, metadata: Option<DrmEventMetadata>, variable: bool) {
+        let mut flags = Flags::empty();
+        let mut seq = 0;
+        let mut time: Duration = Clock::<Monotonic>::new().now().into();
+        if let Some(metadata) = metadata {
+            seq = u64::from(metadata.sequence);
+            flags |= Flags::Vsync | Flags::HwCompletion;
+            if let DrmEventTime::Monotonic(stamp) = metadata.time {
+                flags |= Flags::HwClock;
+                time = stamp;
+            }
+        }
+        let interval = if self.refresh > 0 {
+            Duration::from_secs_f64(1000. / f64::from(self.refresh))
+        } else {
+            Duration::ZERO
+        };
+        for callback in self.callbacks.drain(..) {
+            callback.presented(
+                &self.output,
+                time,
+                if variable {
+                    Refresh::variable(interval)
+                } else {
+                    Refresh::fixed(interval)
+                },
+                seq,
+                flags,
+            );
+        }
+    }
+}
+
+impl Drop for Feedback {
+    fn drop(&mut self) {
+        for callback in self.callbacks.drain(..) {
+            callback.discarded();
+        }
+    }
+}
+
+impl TabletSeatHandler for App {}
+impl DrmSyncobjHandler for App {
+    fn drm_syncobj_state(&mut self) -> Option<&mut DrmSyncobjState> {
+        self.timing.sync.as_mut()
+    }
+}
+smithay::delegate_presentation!(App);
+smithay::delegate_fifo!(App);
+smithay::delegate_commit_timing!(App);
+smithay::delegate_drm_syncobj!(App);
+smithay::delegate_cursor_shape!(App);

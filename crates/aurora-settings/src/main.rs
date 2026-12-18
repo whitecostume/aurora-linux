@@ -1101,6 +1101,7 @@ enum Action {
     /// previews are choices, and clicking the light preview on a light desktop
     /// must not switch it to dark.
     ToggleDarkIf(bool),
+    ToggleFullscreenVrr,
     ToggleMotion,
     ToggleTransparency,
     ToggleDockAutoHide,
@@ -2660,6 +2661,7 @@ impl App {
     }
 
     fn draw(&mut self, _qh: &QueueHandle<Self>) -> Result<()> {
+        aurora_common::profile_scope!("settings.draw");
         let width = self.width.max(1) as i32;
         let height = self.height.max(1) as i32;
         self.regions.clear();
@@ -3866,7 +3868,7 @@ impl App {
                 // The preview shows the mode the compositor is actually
                 // running, which is why it is drawn from `self.outputs` rather
                 // than from a fixed picture.
-                let monitor = layout::card(0, 0, layout::card_height(4) + MONITOR_H + 8);
+                let monitor = layout::card(0, 0, layout::card_height(5) + MONITOR_H + 8);
                 page.card(&mut canvas, monitor);
                 page.title(
                     &mut canvas,
@@ -3993,7 +3995,7 @@ impl App {
                 };
                 let scale_now = outputs.first().map_or(1.0, |output| output.scale);
                 let direction = tr::t(tr::Key::Landscape);
-                let rows: [(&str, &str, String); 4] = [
+                let rows: [(&str, &str, String); 5] = [
                     (tr::t(tr::Key::Resolution), &mode_detail, mode_value),
                     (
                         tr::t(tr::Key::Scale),
@@ -4004,6 +4006,11 @@ impl App {
                         tr::t(tr::Key::Orientation),
                         tr::t(tr::Key::OrientationDetail),
                         direction.to_string(),
+                    ),
+                    (
+                        tr::t(tr::Key::FullscreenVrr),
+                        tr::t(tr::Key::FullscreenVrrDetail),
+                        String::new(),
                     ),
                     (
                         "HDR",
@@ -4075,7 +4082,24 @@ impl App {
                         continue;
                     }
                     page.row(&mut canvas, &mut self.text, row, label, detail);
-                    if index == rows.len() - 1 {
+                    if index == 3 {
+                        // Approved display addition reuses settings.html .row and .sw.
+                        let action = Action::ToggleFullscreenVrr;
+                        let on = self.settings.fullscreen_vrr;
+                        let right = row.control.x + row.control.width;
+                        let mid = row.rect.y + ROW_MID;
+                        page.switch(
+                            &mut canvas,
+                            right,
+                            mid,
+                            on,
+                            self.switches.position(action.clone(), on),
+                        );
+                        self.regions.push((
+                            Region::from(widgets::Painter::switch_region(right, mid)),
+                            action,
+                        ));
+                    } else if index == rows.len() - 1 {
                         page.badge(
                             &mut canvas,
                             &mut self.text,
@@ -6960,6 +6984,9 @@ impl App {
             }
             Action::ToggleDark => self.settings.dark = !self.settings.dark,
             Action::ToggleDarkIf(dark) => self.settings.dark = dark,
+            Action::ToggleFullscreenVrr => {
+                self.settings.fullscreen_vrr = !self.settings.fullscreen_vrr
+            }
             Action::ToggleMotion => {
                 self.settings.reduce_motion = !self.settings.reduce_motion;
             }

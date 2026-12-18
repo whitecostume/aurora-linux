@@ -91,6 +91,7 @@ smithay = { version = "0.7", default-features = false, features = [
     "desktop",
     "xwayland",
 ] }
+tracy-client = { version = "0.19.1", default-features = false, features = ["enable", "ondemand", "only-localhost"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 wayland-client = "0.31"

@@ -718,6 +718,7 @@ impl Row {
 }
 
 struct Display<'a> {
+    fullscreen_vrr: bool,
     output: Option<&'a DisplayInfo>,
     menu: &'a display::ResolutionMenu,
     pending_scale: Option<f64>,
@@ -819,6 +820,11 @@ impl Paint<'_> {
                 tr::t(tr::Key::Landscape).to_string(),
             ),
             (
+                tr::t(tr::Key::FullscreenVrr),
+                tr::t(tr::Key::FullscreenVrrDetail),
+                String::new(),
+            ),
+            (
                 "HDR",
                 tr::t(tr::Key::HdrDetail),
                 tr::t(tr::Key::Unavailable).to_string(),
@@ -872,7 +878,7 @@ impl Paint<'_> {
             col.canvas
                 .fill_rect(x, y, width, 1, color(self.theme.hairline));
             let top = y + (height - label_h - detail_h - 1) / 2;
-            let title_ink = if index == 3 {
+            let title_ink = if index == 4 {
                 self.theme.text_3
             } else {
                 self.theme.text
@@ -898,6 +904,12 @@ impl Paint<'_> {
                 control_h,
             );
             if index == 3 {
+                let (w, h) = self.toggle_size();
+                let at = rect(control.x + control.width - w, y + (height - h) / 2, w, h);
+                let action = Action::ToggleFullscreenVrr;
+                self.appearance_toggle(&mut col.canvas, at, display.fullscreen_vrr, Some(&action));
+                col.control(at, action);
+            } else if index == 4 {
                 let style = self.style(8.0, 11.0).weight(WEIGHT_LABEL);
                 self.center(col, value, control, style, self.theme.text_3);
             } else {
@@ -1040,6 +1052,7 @@ impl App {
             layout::CONTENT_PAD_X
         });
         let display = Display {
+            fullscreen_vrr: self.settings.fullscreen_vrr,
             output: self.outputs.first(),
             menu: &self.resolution,
             pending_scale: self.pending_scale,
@@ -1352,7 +1365,7 @@ impl App {
                 connections
                     .as_ref()
                     .map_or(0, connections::ConnectionPage::access_points),
-                if self.tab == Tab::Display { 4 } else { 0 },
+                if self.tab == Tab::Display { 5 } else { 0 },
                 focus.as_ref().map_or(String::new(), |action| match action {
                     Action::Language(language) => format!("language-{}", display_tag(*language)),
                     Action::ToggleResolution if display.menu.focus.is_some() =>
@@ -1363,6 +1376,7 @@ impl App {
                     Action::ToggleDarkIf(false) => "theme-light".into(),
                     Action::ToggleDarkIf(true) => "theme-dark".into(),
                     Action::Accent(index) => format!("accent-{index}"),
+                    Action::ToggleFullscreenVrr => "fullscreen-vrr".into(),
                     Action::ToggleMotion => "motion".into(),
                     Action::ToggleTransparency => "transparency".into(),
                     Action::ToggleDockAutoHide => "dock".into(),

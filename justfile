@@ -332,6 +332,10 @@ boot-splash:
 perf:
     ./scripts/test-perf.sh
 
+# Guided release measurements in the current DRM desktop.
+perf-hw:
+    bash scripts/perf-hw.sh
+
 # Idle frame skipping: an idle desktop draws nothing, a mapped panel draws.
 frame-skip:
     ./scripts/test-frame-skip.sh

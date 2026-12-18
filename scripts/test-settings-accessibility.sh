@@ -236,7 +236,7 @@ stop_scene
 
 configure '{"text_size":125}'
 scene display 1440x900 display-wide
-expect_layout 0 'page=Display width=1118 height=684 nav=224 scale=1.25 .*display_rows=4 trigger_height=33'
+expect_layout 0 'page=Display width=1118 height=684 nav=224 scale=1.25 .*display_rows=5 trigger_height=33'
 backtab 6
 expect_layout 0 'focus=resolution$'
 key 28
@@ -258,7 +258,7 @@ for variant in dark light blue violet amber reduced-motion reduced-transparency;
         reduced-transparency) extras=',"reduce_transparency":true' ;;
     esac
     configure "{\"text_size\":150$extras}"
-    expect_layout "$before" 'scale=1.5 .*display_rows=4 .*focus=resolution-[0-9]+'
+    expect_layout "$before" 'scale=1.5 .*display_rows=5 .*focus=resolution-[0-9]+'
     capture "display-$variant-150"
 done
 key 1
@@ -279,14 +279,14 @@ stop_scene
 
 configure '{"text_size":125,"dark":false}'
 scene display 800x600 display-compact
-expect_layout 0 'page=Display width=698 height=520 nav=176 scale=1.25 .*display_rows=4 trigger_height=33'
+expect_layout 0 'page=Display width=698 height=520 nav=176 scale=1.25 .*display_rows=5 trigger_height=33'
 backtab 6
 key 108
 expect_layout 0 'popup_height=208 visible=true focus=resolution-5'
 capture display-compact-125
 before=$(wc -l <"$app_log")
 configure '{"text_size":150,"dark":false,"high_contrast":true}'
-expect_layout "$before" 'page=Display width=698 height=520 nav=176 scale=1.5 .*display_rows=4 trigger_height=39'
+expect_layout "$before" 'page=Display width=698 height=520 nav=176 scale=1.5 .*display_rows=5 trigger_height=39'
 key 107
 expect_layout 0 'scroll=[1-9][0-9]* .*popup_height=249 visible=true focus=resolution-5'
 capture display-compact-150

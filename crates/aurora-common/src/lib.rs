@@ -49,6 +49,32 @@ pub fn set_app_oom_score() {
     }
 }
 
+// Define the macros here so a workspace build can turn on every process
+// through one Cargo feature. Normal images do not link the Tracy runtime.
+#[cfg(feature = "profiling")]
+#[doc(hidden)]
+pub use tracy_client;
+
+#[cfg(feature = "profiling")]
+#[macro_export]
+macro_rules! profile_scope {
+    ($name:literal) => {
+        let _zone = $crate::tracy_client::span!($name);
+    };
+}
+
+#[cfg(not(feature = "profiling"))]
+#[macro_export]
+macro_rules! profile_scope {
+    ($name:literal) => {};
+}
+
+#[inline]
+pub fn profile_frame() {
+    #[cfg(feature = "profiling")]
+    tracy_client::frame_mark();
+}
+
 /// Initialize tracing once for a process.
 ///
 /// `RUST_LOG` controls verbosity; the default keeps Aurora at debug level and

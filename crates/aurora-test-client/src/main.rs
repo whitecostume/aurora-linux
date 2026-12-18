@@ -417,6 +417,7 @@ impl Client {
     }
 
     fn draw(&mut self) -> Result<()> {
+        aurora_common::profile_scope!("test-client.draw");
         let margin = if self.csd_shadow { 32 } else { 0 };
         let width = self.width + 2 * margin;
         let height = self.height + 2 * margin;

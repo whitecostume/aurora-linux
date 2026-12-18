@@ -879,6 +879,7 @@ impl App {
     }
 
     fn draw(&mut self, _qh: &QueueHandle<Self>) -> Result<()> {
+        aurora_common::profile_scope!("term.draw");
         let width = self.width.max(1) as i32;
         let height = self.height.max(1) as i32;
         let cols = self.dims.cols.max(1);

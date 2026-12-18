@@ -603,6 +603,16 @@ catalogue! {
         ResolutionFailed => (
             "无法切换分辨率，已保留当前设置。", "Could not change the resolution. The current setting was kept.", "解像度を変更できませんでした。現在の設定を保持しました。", "Impossibile cambiare la risoluzione. L’impostazione attuale è stata mantenuta.", "Die Auflösung konnte nicht geändert werden. Die aktuelle Einstellung bleibt erhalten.", "Impossible de changer la résolution. Le réglage actuel a été conservé.", "No se pudo cambiar la resolución. Se conservó el ajuste actual.", "Не удалось изменить разрешение. Текущая настройка сохранена.", "Não foi possível mudar a resolução. A configuração atual foi mantida."
         ),
+        FullscreenVrr => (
+            "全屏可变刷新率", "Fullscreen variable refresh rate", "全画面時の可変リフレッシュレート",
+            "Frequenza variabile a schermo intero", "Variable Bildrate im Vollbild", "Fréquence variable en plein écran",
+            "Frecuencia variable en pantalla completa", "Переменная частота в полноэкранном режиме", "Taxa variável em tela cheia",
+        ),
+        FullscreenVrrDetail => (
+            "仅在显示器和驱动支持时启用。", "Requires support from the display and driver.", "ディスプレイとドライバーの対応が必要です。",
+            "Richiede il supporto dello schermo e del driver.", "Erfordert Unterstützung durch Bildschirm und Treiber.", "Nécessite un écran et un pilote compatibles.",
+            "Requiere una pantalla y un controlador compatibles.", "Требуется поддержка дисплеем и драйвером.", "Requer suporte da tela e do driver.",
+        ),
         Resolution => (
             "分辨率", "Resolution", "解像度", "Risoluzione", "Auflösung",
             "Résolution", "Resolución", "Разрешение", "Resolução",

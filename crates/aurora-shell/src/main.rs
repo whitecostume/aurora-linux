@@ -5693,6 +5693,7 @@ impl Shell {
     }
 
     fn draw_launcher(&mut self) -> Result<()> {
+        aurora_common::profile_scope!("shell.launcher");
         if self
             .launcher
             .as_ref()
@@ -6234,6 +6235,7 @@ impl Shell {
     /// primary ribbon and the Dock have, which is what the main loop waits for
     /// before requesting redraws.
     fn draw(&mut self, _qh: &QueueHandle<Self>) -> Result<()> {
+        aurora_common::profile_scope!("shell.draw");
         let indices: Vec<usize> = self
             .ribbons
             .iter()

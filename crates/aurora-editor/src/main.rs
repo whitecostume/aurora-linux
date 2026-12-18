@@ -1088,6 +1088,7 @@ impl App {
     }
 
     fn draw(&mut self, _qh: &QueueHandle<Self>) -> Result<()> {
+        aurora_common::profile_scope!("editor.draw");
         let width = self.width.max(1) as i32;
         let height = self.height.max(1) as i32;
         let toolbar = self.chrome_px(TOOLBAR);

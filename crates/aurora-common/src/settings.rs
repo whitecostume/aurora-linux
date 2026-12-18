@@ -43,6 +43,8 @@ pub struct Settings {
     pub file_places: FilePlaces,
     pub dark: bool,
     pub accent: usize,
+    /// Opt into seamless variable refresh on fullscreen DRM outputs.
+    pub fullscreen_vrr: bool,
     pub reduce_motion: bool,
     pub reduce_transparency: bool,
     pub high_contrast: bool,
@@ -432,6 +434,7 @@ impl Default for Settings {
             // file written by an older build keeps whatever index it stored;
             // only a fresh install starts on mint. See plan Q8.
             accent: 2,
+            fullscreen_vrr: false,
             reduce_motion: false,
             hide_dock_on_maximize: true,
             reduce_transparency: false,

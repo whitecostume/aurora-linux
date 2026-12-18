@@ -1,15 +1,8 @@
 //! Native DRM/KMS backend: libseat session, udev discovery, libinput and
 //! GBM/GLES scan-out.
 //!
-//! The desktop is rendered into an offscreen GLES texture using the same code
-//! as the headless backend and then handed to `DrmOutput` as a single texture
-//! element. That keeps every visual effect in one place; splitting the
-//! element tree across DRM planes is a later optimisation.
-//!
-//! Every connected connector gets its own `DrmOutput`. The desktop is rendered
-//! once per frame into a shared scene texture at the layout's scale, then each
-//! connector receives its part of the scene. A native-size connector filling
-//! the scene uses it directly, while other connectors need a crop or resample.
+//! A connector owns its damage history, plane assignment and frame clock.
+//! Captures and effects can still use the shared GLES scene as a fallback.
 
 use std::{
     cell::RefCell,
@@ -42,7 +35,7 @@ use smithay::{
         },
         libinput::{LibinputInputBackend, LibinputSessionInterface},
         renderer::{
-            Bind, Color32F, Frame, Offscreen, Renderer, Texture,
+            Color32F, ImportDma, Offscreen, Texture,
             element::{
                 Kind,
                 texture::{TextureBuffer, TextureRenderElement},
@@ -68,7 +61,7 @@ use tracing::{info, warn};
 
 use crate::{
     App, Args, OutputSpec, Session as AuroraSession, output::OutputState, prepare_output,
-    render_headless, setup_session_with_outputs, spawn_demo_clients,
+    render_scene, setup_session_with_outputs, spawn_demo_clients,
 };
 
 type OutputManager = DrmOutputManager<
@@ -83,7 +76,8 @@ type Presenter = DrmOutput<
     Option<ObjectId>,
     DrmDeviceFd,
 >;
-type Element = TextureRenderElement<GlesTexture>;
+use crate::planes::{OutputElement as Element, Planes};
+use smithay::backend::renderer::damage::OutputDamageTracker;
 
 const RESCUE_VT: i32 = 6;
 const RESCUE_LOCK_TIMEOUT: Duration = Duration::from_secs(5);
@@ -267,10 +261,6 @@ fn initialize_drm_device(
         let remembered = settings.display(&spec.name);
         let output_state = prepare_output(&spec, remembered, false);
         let physical: Size<i32, Physical> = mode_size(mode);
-        let buffer_size = physical.to_logical(1).to_buffer(1, Transform::Normal);
-        let target = renderer
-            .create_buffer(DrmFourcc::Argb8888, buffer_size)
-            .map_err(|err| anyhow::anyhow!("creating the DRM desktop target: {err:?}"))?;
         let presenter = manager
             .initialize_output(
                 output.crtc,
@@ -289,8 +279,13 @@ fn initialize_drm_device(
             mode,
             available_modes: output.connector.modes().to_vec(),
             physical,
-            target,
+            planes: Planes::default(),
+            damage: OutputDamageTracker::from_output(&output_state.output),
+            dirty: true,
+            connector_handle: output.connector.handle(),
             presenter,
+            feedback: None,
+            vrr_request: None,
             frame_pending: false,
             lock_frame_presented: false,
             pending_since: None,
@@ -369,7 +364,22 @@ pub(crate) fn run(args: Args) -> Result<()> {
     // outgoing events (keys, pointer, frame callbacks) wait for the next
     // client request and the desktop feels seconds behind.
     state.display = Some(display);
-    state.enable_dmabuf(&renderer);
+    // Only advertise scanout modifiers usable on every connected head.
+    // A compositor import path must remain available on plane rejection.
+    let mut scanout: Vec<_> = renderer.dmabuf_formats().iter().copied().collect();
+    for surface in &surfaces {
+        if let Ok(planes) = manager.device().planes(&surface.crtc) {
+            scanout.retain(|format| {
+                planes
+                    .primary
+                    .iter()
+                    .any(|plane| plane.formats.contains(format))
+            });
+        } else {
+            scanout.clear();
+        }
+    }
+    state.enable_dmabuf(&renderer, Some((node.dev_id(), scanout)));
     state.live_perf.identify(&mut renderer);
     if let Some(osd) = &mut state.perf_osd {
         osd.set_device(&device_path);
@@ -386,6 +396,13 @@ pub(crate) fn run(args: Args) -> Result<()> {
 
     let mut event_loop: EventLoop<'static, App> = EventLoop::try_new()?;
     let loop_handle = event_loop.handle();
+    if !state.dmabuf_formats.is_empty() {
+        state.timing.enable_sync(
+            &state.display_handle,
+            manager.device().device_fd(),
+            &loop_handle,
+        );
+    }
     let session_for_input = session.clone();
 
     let runtime = DrmRuntime {
@@ -571,7 +588,7 @@ pub(crate) fn run(args: Args) -> Result<()> {
     // First frame.
     let _ = state.drm_render_if_idle();
     event_loop
-        .run(None, &mut state, |_app| {})
+        .run(None, &mut state, |app| app.live_perf.wakeup())
         .map_err(|err| anyhow::anyhow!("DRM event loop: {err}"))?;
     Ok(())
 }
@@ -967,8 +984,13 @@ struct SurfaceState {
     /// against this list rather than invented.
     available_modes: Vec<DrmMode>,
     physical: Size<i32, Physical>,
-    target: GlesTexture,
+    planes: Planes,
+    damage: OutputDamageTracker,
+    dirty: bool,
+    connector_handle: connector::Handle,
     presenter: Presenter,
+    feedback: Option<crate::timing::Feedback>,
+    vrr_request: Option<bool>,
     frame_pending: bool,
     lock_frame_presented: bool,
     pending_since: Option<std::time::Instant>,
@@ -1067,7 +1089,6 @@ impl DrmRuntime {
             {
                 continue;
             }
-            surface.last_render_at = Some(now);
             due.push(index);
         }
         if due.is_empty() {
@@ -1090,7 +1111,32 @@ impl DrmRuntime {
             && due
                 .iter()
                 .any(|&index| !device.surfaces[index].lock_frame_presented);
-        if self.args.frame_skip_enabled() && !demand.wants_frame() && !needs_lock_frame {
+        let capture = app.capture_active(&self.args);
+        let pointer_only = app.pointer_only
+            && demand.input
+            && !demand.scene_dirty
+            && !demand.client_committed
+            && !demand.session_changed
+            && !demand.animating
+            && !capture
+            && !app.locked
+            && app.grab.is_none()
+            && app.dnd_icon.is_none()
+            && !app.overview
+            && app.switcher.is_none();
+        let changed = demand.wants_frame() || !self.args.frame_skip_enabled() || needs_lock_frame;
+        if changed {
+            for surface in &mut device.surfaces {
+                surface.dirty = true;
+                if !pointer_only {
+                    surface.planes.backdrop = None;
+                }
+            }
+        }
+        // If one connector was waiting for a page flip when a client
+        // committed, its damage survives until that connector is ready.
+        due.retain(|&index| device.surfaces[index].dirty);
+        if due.is_empty() {
             return Ok(false);
         }
 
@@ -1098,101 +1144,108 @@ impl DrmRuntime {
         let scene_scale = app.effective_scale(desktop.to_physical_precise_round(1.0));
         app.scene_scale = scene_scale;
         let scene_size: Size<i32, Physical> = desktop.to_physical_precise_round(scene_scale);
-        let scene_buffer: Size<i32, smithay::utils::Buffer> =
-            scene_size.to_logical(1).to_buffer(1, Transform::Normal);
-        let needs_new_scene = match &device.scene {
-            Some((scale, texture)) => *scale != scene_scale || texture.size() != scene_buffer,
-            None => true,
-        };
-        if needs_new_scene {
-            let texture = self
-                .renderer
-                .create_buffer(DrmFourcc::Argb8888, scene_buffer)
-                .map_err(|err| anyhow::anyhow!("creating the DRM scene target: {err:?}"))?;
-            device.scene = Some((scene_scale, texture));
-        }
-
-        let captured = render_headless(
-            app,
-            &mut self.renderer,
-            &mut device.scene.as_mut().expect("scene target").1,
-            scene_size,
-            scene_buffer,
-            &self.args,
-        )?;
-        app.frames += 1;
-        let scene = device.scene.as_ref().map(|(_, texture)| texture.clone());
-
+        let scene_buffer = scene_size.to_logical(1).to_buffer(1, Transform::Normal);
+        let mut captured = false;
+        let mut scene_buffer_cache = None;
         let mut presented = 0;
+        let mut composited = false;
         for index in due {
-            let Some(scene) = scene.as_ref() else {
-                break;
-            };
-            let Some(surface) = device.surfaces.get_mut(index) else {
-                continue;
-            };
-            // The scene texture is allocated at the same size as the physical
-            // rectangle, so its buffer coordinates equal physical pixels.
-            let region = app.layout.output_source(surface.output_index, scene_scale);
-            let destination: Rectangle<i32, Physical> = Rectangle::from_size(surface.physical);
-            let output_texture = if region == destination && region.size == scene_size {
-                // Single output at native size: skip the intermediate clear
-                // and texture copy before handing the scene to the presenter.
-                scene.clone()
+            let surface = &mut device.surfaces[index];
+            let output = surface.output_index;
+            let request = app.settings.fullscreen_vrr
+                && !app.locked
+                && !app.display_blanked
+                && !app.overview
+                && app.switcher.is_none()
+                && app.fullscreen_target(output).is_some();
+            // Avoid a connector property query per frame. Never blank a display
+            // to switch VRR on outputs that require a modeset.
+            if surface.vrr_request != Some(request) {
+                surface.vrr_request = Some(request);
+                surface.presenter.with_compositor(|compositor| {
+                    if compositor.vrr_enabled() != request
+                        && (!request
+                            || matches!(
+                                compositor.vrr_supported(surface.connector_handle),
+                                Ok(smithay::backend::drm::VrrSupport::Supported)
+                            ))
+                        && let Err(err) = compositor.use_vrr(request)
+                    {
+                        warn!(output, ?err, "could not change VRR");
+                    }
+                });
+            }
+            let mut elements = Vec::new();
+            if !capture && let Some(cursor) = surface.planes.cursor(app, &mut self.renderer, output)
+            {
+                elements.push(cursor);
+            }
+            let native = (!capture)
+                .then(|| app.scanout_elements(&mut self.renderer, output))
+                .flatten();
+            if let Some(native) = native {
+                surface.planes.backdrop = None;
+                elements.extend(native);
             } else {
-                let region = region.to_f64();
+                if surface.planes.backdrop.is_none() {
+                    if scene_buffer_cache.is_none() {
+                        if device.scene.as_ref().is_none_or(|(scale, texture)| {
+                            *scale != scene_scale || texture.size() != scene_buffer
+                        }) {
+                            let texture = self
+                                .renderer
+                                .create_buffer(DrmFourcc::Argb8888, scene_buffer)
+                                .map_err(|err| {
+                                    anyhow::anyhow!("creating the DRM scene target: {err:?}")
+                                })?;
+                            device.scene = Some((scene_scale, texture));
+                        }
+                        let texture = &mut device.scene.as_mut().expect("scene target").1;
+                        app.separate_cursor = !capture;
+                        let result = render_scene(
+                            app,
+                            &mut self.renderer,
+                            texture,
+                            scene_size,
+                            scene_buffer,
+                            &self.args,
+                        );
+                        app.separate_cursor = false;
+                        captured = result?;
+                        composited = true;
+                        scene_buffer_cache = Some(TextureBuffer::from_texture(
+                            &self.renderer,
+                            texture.clone(),
+                            1,
+                            Transform::Normal,
+                            None,
+                        ));
+                    }
+                    surface.planes.backdrop.clone_from(&scene_buffer_cache);
+                }
+                // Source coordinates are texture pixels (buffer scale 1).
+                // Smithay applies the connector's own fractional scale once.
+                let region = app.layout.output_source(output, scene_scale);
                 let source = Rectangle::new(
-                    Point::from((region.loc.x, region.loc.y)),
-                    Size::from((region.size.w, region.size.h)),
+                    Point::from((region.loc.x as f64, region.loc.y as f64)),
+                    Size::from((region.size.w as f64, region.size.h as f64)),
                 );
-                let damage = [destination];
-                let mut target = self
-                    .renderer
-                    .bind(&mut surface.target)
-                    .map_err(|err| anyhow::anyhow!("binding the DRM output target: {err:?}"))?;
-                let mut frame = self
-                    .renderer
-                    .render(&mut target, surface.physical, Transform::Normal)
-                    .map_err(|err| anyhow::anyhow!("starting the DRM blit frame: {err:?}"))?;
-                frame
-                    .clear(Color32F::BLACK, &damage)
-                    .map_err(|err| anyhow::anyhow!("clearing the DRM blit frame: {err}"))?;
-                frame
-                    .render_texture_from_to(
-                        scene,
-                        source,
-                        destination,
-                        &damage,
-                        &[],
-                        Transform::Normal,
-                        1.0,
+                elements.push(
+                    TextureRenderElement::from_texture_buffer(
+                        (0., 0.),
+                        surface.planes.backdrop.as_ref().unwrap(),
                         None,
-                        &[],
+                        Some(source),
+                        Some(app.layout.outputs[output].logical_size),
+                        Kind::Unspecified,
                     )
-                    .map_err(|err| anyhow::anyhow!("blitting the desktop to a connector: {err}"))?;
-                let _ = frame
-                    .finish()
-                    .map_err(|err| anyhow::anyhow!("finishing the DRM blit frame: {err}"))?;
-                drop(target);
-                surface.target.clone()
-            };
-
-            let buffer = TextureBuffer::from_texture(
-                &self.renderer,
-                output_texture,
-                1,
-                Transform::Normal,
-                None,
-            );
-            let element = TextureRenderElement::from_texture_buffer(
-                (0.0, 0.0),
-                &buffer,
-                None,
-                None,
-                None,
-                Kind::Unspecified,
-            );
-            let elements = [element];
+                    .into(),
+                );
+                if capture {
+                    surface.planes.backdrop = None;
+                }
+            }
+            surface.last_render_at = Some(now);
             let frame = surface
                 .presenter
                 .render_frame(
@@ -1202,7 +1255,32 @@ impl DrmRuntime {
                     FrameFlags::DEFAULT,
                 )
                 .map_err(|err| anyhow::anyhow!("DRM render_frame: {err:?}"))?;
+            surface.dirty = false;
             if !frame.is_empty {
+                let direct = matches!(&frame.primary_element, PrimaryPlaneElement::Element(_));
+                let cursor = frame.cursor_element.is_some();
+                let area =
+                    frame
+                        .damage_from_age(&mut surface.damage, 1, [])
+                        .ok()
+                        .map(|(regions, _)| {
+                            regions
+                                .into_iter()
+                                .flatten()
+                                .map(|r| r.size.w as u64 * r.size.h as u64)
+                                .sum::<u64>()
+                        });
+                composited |= !direct && (!pointer_only || !cursor);
+                tracing::debug!(
+                    output,
+                    direct,
+                    cursor,
+                    overlays = frame.overlay_elements.len(),
+                    ?area,
+                    "DRM plane assignment"
+                );
+                app.live_perf
+                    .plane(direct, cursor, frame.overlay_elements.len(), area);
                 if frame.needs_sync()
                     && let PrimaryPlaneElement::Swapchain(element) = &frame.primary_element
                 {
@@ -1212,13 +1290,20 @@ impl DrmRuntime {
                     .presenter
                     .queue_frame(lock_request.clone())
                     .map_err(|err| anyhow::anyhow!("DRM queue_frame: {err:?}"))?;
+                surface.feedback = Some(app.feedback(surface.output_index));
                 surface.frame_pending = true;
                 surface.pending_since = Some(std::time::Instant::now());
                 presented += 1;
             }
         }
 
-        app.record_render(now, self.args.frame_skip_enabled() && !needs_lock_frame);
+        if scene_buffer_cache.is_none() {
+            app.send_frame_callbacks();
+        }
+        app.frames += 1;
+        if composited {
+            app.record_render(now, self.args.frame_skip_enabled() && !needs_lock_frame);
+        }
         if presented > 0 {
             self.stats_frames += presented;
             let elapsed = self.stats_start.elapsed();
@@ -1261,19 +1346,17 @@ impl DrmRuntime {
         if surface.mode == mode {
             return Ok(mode_refresh_mhz(mode));
         }
-        // Allocate before modesetting so a failed allocation leaves scanout intact.
         let physical = mode_size(mode);
-        let buffer_size = physical.to_logical(1).to_buffer(1, Transform::Normal);
-        let target = renderer
-            .create_buffer(DrmFourcc::Argb8888, buffer_size)
-            .map_err(|err| anyhow::anyhow!("recreating the connector target: {err:?}"))?;
         surface
             .presenter
             .use_mode(mode, renderer, &elements)
             .map_err(|err| anyhow::anyhow!("switching to {width}x{height}: {err}"))?;
         surface.mode = mode;
         surface.physical = physical;
-        surface.target = target;
+        surface.planes = Planes::default();
+        surface.dirty = true;
+        surface.feedback = None;
+        surface.vrr_request = None;
         surface.frame_pending = false;
         surface.lock_frame_presented = false;
         surface.pending_since = None;
@@ -1342,18 +1425,29 @@ impl DrmRuntime {
         Ok(changes)
     }
 
-    fn submit_vblank(&mut self, node: DrmNode, crtc: crtc::Handle, lock_request: Option<ObjectId>) {
+    fn submit_vblank(
+        &mut self,
+        node: DrmNode,
+        crtc: crtc::Handle,
+        lock_request: Option<ObjectId>,
+        metadata: Option<smithay::backend::drm::DrmEventMetadata>,
+    ) {
         if let Some(device) = self.devices.get_mut(&node)
             && let Some(surface) = device
                 .surfaces
                 .iter_mut()
                 .find(|surface| surface.crtc == crtc)
         {
-            if let Ok(Some(request)) = surface.presenter.frame_submitted()
-                && request.is_some()
-                && request == lock_request
-            {
-                surface.lock_frame_presented = true;
+            if let Ok(Some(request)) = surface.presenter.frame_submitted() {
+                if let Some(feedback) = surface.feedback.take() {
+                    feedback.present(
+                        metadata,
+                        surface.presenter.with_compositor(|c| c.vrr_enabled()),
+                    );
+                }
+                if request.is_some() && request == lock_request {
+                    surface.lock_frame_presented = true;
+                }
             }
             surface.frame_pending = false;
             surface.pending_since = None;
@@ -1431,10 +1525,13 @@ fn insert_drm_notifier(
     node: DrmNode,
 ) -> Result<RegistrationToken> {
     loop_handle
-        .insert_source(notifier, move |event, _, app: &mut App| match event {
-            DrmEvent::VBlank(crtc) => app.drm_vblank(node, crtc),
-            DrmEvent::Error(err) => warn!(?err, "DRM device error"),
-        })
+        .insert_source(
+            notifier,
+            move |event, metadata, app: &mut App| match event {
+                DrmEvent::VBlank(crtc) => app.drm_vblank(node, crtc, *metadata),
+                DrmEvent::Error(err) => warn!(?err, "DRM device error"),
+            },
+        )
         .map_err(|err| anyhow::anyhow!("registering the DRM notifier: {err}"))
 }
 
@@ -1537,7 +1634,13 @@ impl App {
         }
     }
 
-    fn drm_vblank(&mut self, node: DrmNode, crtc: crtc::Handle) {
+    fn drm_vblank(
+        &mut self,
+        node: DrmNode,
+        crtc: crtc::Handle,
+        metadata: Option<smithay::backend::drm::DrmEventMetadata>,
+    ) {
+        aurora_common::profile_scope!("drm.page_flip");
         let handle = self.drm.clone();
         {
             let mut guard = handle.borrow_mut();
@@ -1548,8 +1651,9 @@ impl App {
                 .pending_lock_confirmation
                 .as_ref()
                 .map(|confirmation| confirmation.ext_session_lock().id());
-            runtime.submit_vblank(node, crtc, lock_request);
+            runtime.submit_vblank(node, crtc, lock_request, metadata);
         }
+        self.advance_barriers(true);
         let _ = self.drm_render_if_idle();
     }
 
@@ -1698,11 +1802,6 @@ impl App {
             .ok_or_else(|| anyhow::anyhow!("no primary DRM node"))?;
         let mode = selected.mode;
         let physical: Size<i32, Physical> = mode_size(mode);
-        let buffer_size = physical.to_logical(1).to_buffer(1, Transform::Normal);
-        let target = runtime
-            .renderer
-            .create_buffer(DrmFourcc::Argb8888, buffer_size)
-            .map_err(|err| anyhow::anyhow!("creating the new connector target: {err:?}"))?;
         let Some(device) = runtime.devices.get_mut(&node) else {
             anyhow::bail!("the primary DRM device disappeared");
         };
@@ -1725,8 +1824,13 @@ impl App {
             mode,
             available_modes: selected.connector.modes().to_vec(),
             physical,
-            target,
+            planes: Planes::default(),
+            damage: OutputDamageTracker::from_output(&output_state.output),
+            dirty: true,
+            connector_handle: selected.connector.handle(),
             presenter,
+            feedback: None,
+            vrr_request: None,
             frame_pending: false,
             lock_frame_presented: false,
             pending_since: None,

@@ -46,12 +46,24 @@ pub(super) fn sample_session(ms: u64) -> Result<()> {
     Ok(())
 }
 
+#[derive(Default, serde::Serialize)]
+struct Planes {
+    submissions: u64,
+    direct_scanout: u64,
+    hardware_cursor: u64,
+    overlay_planes: u64,
+    damage_pixels: u64,
+    missing_damage: u64,
+}
+
 struct Sample {
+    planes: Planes,
     stream: UnixStream,
     deadline: Instant,
     last_frame: Option<Instant>,
     recorder: PerfRecorder,
     layout_changed: bool,
+    wakeups: u64,
 }
 
 pub(super) struct LivePerf {
@@ -111,6 +123,8 @@ impl LivePerf {
             last_frame: None,
             recorder,
             layout_changed: false,
+            wakeups: 0,
+            planes: Planes::default(),
         });
         tracing::debug!("live performance sample started for {ms} ms");
     }
@@ -123,6 +137,23 @@ impl LivePerf {
             sample
                 .recorder
                 .record(started.elapsed(), started.duration_since(previous));
+        }
+    }
+
+    pub(super) fn plane(&mut self, direct: bool, cursor: bool, overlays: usize, area: Option<u64>) {
+        if let Some(s) = &mut self.pending {
+            s.planes.submissions += 1;
+            s.planes.direct_scanout += u64::from(direct);
+            s.planes.hardware_cursor += u64::from(cursor);
+            s.planes.overlay_planes += overlays as u64;
+            s.planes.damage_pixels += area.unwrap_or(0);
+            s.planes.missing_damage += u64::from(area.is_none());
+        }
+    }
+
+    pub(super) fn wakeup(&mut self) {
+        if let Some(sample) = &mut self.pending {
+            sample.wakeups += 1;
         }
     }
 
@@ -147,6 +178,18 @@ impl LivePerf {
         let mut report = sample
             .recorder
             .report(self.backend, refresh, sample.recorder.seen);
+        report["build"] = if cfg!(debug_assertions) {
+            "debug"
+        } else {
+            "release"
+        }
+        .into();
+        report["beta"] = aurora_common::DEVELOPMENT_IMAGE.into();
+        report["drm_planes"] = serde_json::json!(sample.planes);
+        report["loop_wakeups"] = sample.wakeups.into();
+        report["compositor_pid"] = std::process::id().into();
+        report["estimated_missed_refresh_percent"] =
+            missed_refreshes(&sample.recorder.frame_ms, output.refresh_mhz).into();
         report["renderer"] = serde_json::json!(self.renderer);
         report["layout_changed"] = sample.layout_changed.into();
         report["outputs"] = layout
@@ -161,4 +204,27 @@ impl LivePerf {
             .collect();
         respond_control_data(&mut sample.stream, true, "", &report.to_string());
     }
+}
+
+// This is a cadence estimate for continuous motion. Static gaps are not
+// dropped frames, and presentation feedback is the authoritative clock.
+fn missed_refreshes(intervals: &[f64], refresh_mhz: i32) -> Option<f64> {
+    if intervals.is_empty() || refresh_mhz <= 0 {
+        return None;
+    }
+    let period_ms = 1_000_000. / f64::from(refresh_mhz);
+    let slots: f64 = intervals
+        .iter()
+        .map(|ms| (ms / period_ms).round().max(1.))
+        .sum();
+    Some(crate::round3(
+        100. * (slots - intervals.len() as f64) / slots,
+    ))
+}
+
+#[test]
+fn cadence_uses_the_actual_output_period() {
+    assert_eq!(missed_refreshes(&[], 60_000), None);
+    assert_eq!(missed_refreshes(&[16.6, 33.3, 16.7], 60_000), Some(25.));
+    assert_eq!(missed_refreshes(&[8.3, 16.7], 120_000), Some(33.333));
 }
