@@ -1,7 +1,7 @@
 name: CI
 
 # Format, lint, unit tests, and the headless scenes that need no GPU. The
-# golden comparisons, portal frontend tests and DRM recipes stay out of CI:
+# golden comparisons and DRM recipes stay out of CI:
 # they depend on the local Mesa version, desktop services or real hardware.
 on:
   push:
@@ -30,12 +30,13 @@ env:
   GALLIUM_DRIVER: llvmpipe
   MESA_LOADER_DRIVER_OVERRIDE: llvmpipe
   AURORA_APPD_NO_CGROUP: "1"
+  AURORA_DEV_UNSIGNED: "1"
 
 jobs:
   check:
     name: Build, lint and test
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - name: Check out
         uses: actions/checkout@v4
@@ -67,7 +68,8 @@ jobs:
             libpipewire-0.3-dev libspa-0.2-dev \
             libfontconfig1-dev libfreetype-dev libharfbuzz-dev libxml2-dev \
             libx11-dev libxcb1-dev libxrandr-dev libxi-dev libxcursor-dev \
-            dbus-daemon libglib2.0-bin \
+            dbus-daemon dbus-user-session libglib2.0-bin bubblewrap xdg-dbus-proxy iproute2 \
+            fuse3 xdg-desktop-portal pipewire pipewire-bin \
             libdbus-1-dev libpolkit-gobject-1-dev libglib2.0-dev libsqlite3-dev libflatpak-dev \
             libpam0g-dev \
             xwayland x11-apps python3-dbus python3-gi python3-fonttools python3-pil \
@@ -97,6 +99,65 @@ jobs:
 
       - name: Unit tests
         run: cargo test --locked --workspace
+
+      - name: Prepare security scenes
+        id: security
+        run: |
+          sudo systemctl start "user@$(id -u).service"
+          test -S "/run/user/$(id -u)/bus"
+          test -c /dev/fuse
+
+      - name: Security / sandbox
+        if: ${{ !cancelled() && steps.security.outcome == 'success' }}
+        run: bash scripts/ci-security.sh sandbox
+
+      - name: Security / portal
+        if: ${{ !cancelled() && steps.security.outcome == 'success' }}
+        run: bash scripts/ci-security.sh portal
+
+      - name: Security / portal-fuse
+        if: ${{ !cancelled() && steps.security.outcome == 'success' }}
+        run: bash scripts/ci-security.sh portal-fuse
+
+      - name: Security / save-file
+        if: ${{ !cancelled() && steps.security.outcome == 'success' }}
+        run: bash scripts/ci-security.sh save-file
+
+      - name: Security / doc-lifecycle
+        if: ${{ !cancelled() && steps.security.outcome == 'success' }}
+        run: bash scripts/ci-security.sh doc-lifecycle
+
+      - name: Security / capability-gate
+        if: ${{ !cancelled() && steps.security.outcome == 'success' }}
+        run: bash scripts/ci-security.sh capability-gate
+
+      - name: Security / layer-trust
+        if: ${{ !cancelled() && steps.security.outcome == 'success' }}
+        run: bash scripts/ci-security.sh layer-trust
+
+      - name: Security / lock
+        if: ${{ !cancelled() && steps.security.outcome == 'success' }}
+        run: bash scripts/ci-security.sh lock
+
+      - name: Security / policy-signature
+        if: ${{ !cancelled() && steps.security.outcome == 'success' }}
+        run: bash scripts/ci-security.sh policy-signature
+
+      - name: Security / remote-desktop
+        if: ${{ !cancelled() && steps.security.outcome == 'success' }}
+        run: bash scripts/ci-security.sh remote-desktop
+
+      - name: Security / screencast
+        if: ${{ !cancelled() && steps.security.outcome == 'success' }}
+        run: bash scripts/ci-security.sh screencast
+
+      - name: Security / clipboard-portal
+        if: ${{ !cancelled() && steps.security.outcome == 'success' }}
+        run: bash scripts/ci-security.sh clipboard-portal
+
+      - name: Security / shell-restart
+        if: ${{ !cancelled() && steps.security.outcome == 'success' }}
+        run: bash scripts/ci-security.sh shell-restart
 
       # Rendering without a display server. llvmpipe is slow but deterministic
       # enough for these assertions (they compare frame counts, not pixels).

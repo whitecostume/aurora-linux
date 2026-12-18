@@ -11,6 +11,9 @@
 # under test. `test-perf.sh` grew a wait for this reason; this is the same
 # logic in one place so the rest can use it.
 
+export AURORA_DEV_UNSIGNED=1
+export AURORA_TEST_SCREENSHOT_CLIENT="$(command -v python3)"
+
 # Cargo may replace a running executable when a concurrent build unifies
 # different features. Pin all trusted siblings for the lifetime of a scene.
 stage_scene_binaries() {

@@ -6,6 +6,8 @@
 # sandboxed (--test-app-scope): even the signed shell then loses every trusted
 # capability and the session IPC sockets.
 set -euo pipefail
+export AURORA_DEV_UNSIGNED=1
+unset AURORA_TEST_SCREENSHOT_CLIENT
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
@@ -66,6 +68,17 @@ RUST_LOG="${RUST_LOG:-aurora_comp=info,smithay=error}" \
 COMP_PID=$!
 
 sleep 0.4
+# A same-UID client outside appd still needs a trusted executable.
+python3 - "$RUNTIME_DIR/aurora-control.sock" "$HOME_DIR/denied.png" <<'PY'
+import json, os, socket, sys
+with socket.socket(socket.AF_UNIX) as s:
+    s.settimeout(5)
+    s.connect(sys.argv[1])
+    s.sendall(json.dumps(dict(kind="screenshot", path=sys.argv[2])).encode() + b"\n")
+    reply = json.loads(s.makefile().readline())
+    assert not reply["ok"] and reply["error"] == "permission denied", reply
+    assert not os.path.exists(sys.argv[2])
+PY
 WAYLAND_DISPLAY="$SOCKET" timeout 8s \
     "$CARGO_TARGET_DIR/debug/aurora-test-client" --color 3B82F6 \
     >"$CLIENT_LOG" 2>&1 &

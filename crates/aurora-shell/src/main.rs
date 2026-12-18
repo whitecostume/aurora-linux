@@ -5996,11 +5996,7 @@ impl Shell {
                 .and_then(|exe| exe.parent().map(|directory| directory.join(program)))
                 .filter(|path| path.is_file())
                 .unwrap_or_else(|| PathBuf::from("/usr/bin").join(program));
-            let mut command = if developer {
-                Command::new(program)
-            } else {
-                session_app_command(&program)
-            };
+            let mut command = session_app_command(&program);
             let child = if developer {
                 Self::spawn_logged_app(&mut command, &app.name)
             } else {
@@ -6024,7 +6020,7 @@ impl Shell {
             .ok()
             .and_then(|exe| exe.parent().map(|directory| directory.join("aurora-appd")))
             .unwrap_or_else(|| PathBuf::from("aurora-appd"));
-        let mut command = Command::new(&appd);
+        let mut command = session_app_command(&appd);
         match &app.source {
             aurora_apps::AppSource::Flatpak { app_id } => {
                 command.arg("flatpak").arg("--id").arg(app_id);
@@ -6193,27 +6189,23 @@ impl Shell {
                 self.drawer_request = Some(chrome::DrawerTab::Ai);
             }
             LauncherAction::ToggleDark => {
-                self.settings.dark = !self.settings.dark;
-                self.settings.save();
-                self.settings_mtime = Settings::mtime();
+                self.edit_settings(|settings| settings.dark = !settings.dark);
                 self.dirty = true;
                 if let Err(err) = self.draw_launcher() {
                     eprintln!("control redraw failed: {err:?}");
                 }
             }
             LauncherAction::ToggleMotion => {
-                self.settings.reduce_motion = !self.settings.reduce_motion;
-                self.settings.save();
-                self.settings_mtime = Settings::mtime();
+                self.edit_settings(|settings| settings.reduce_motion = !settings.reduce_motion);
                 self.dirty = true;
                 if let Err(err) = self.draw_launcher() {
                     eprintln!("control redraw failed: {err:?}");
                 }
             }
             LauncherAction::ToggleTransparency => {
-                self.settings.reduce_transparency = !self.settings.reduce_transparency;
-                self.settings.save();
-                self.settings_mtime = Settings::mtime();
+                self.edit_settings(|settings| {
+                    settings.reduce_transparency = !settings.reduce_transparency
+                });
                 self.update_acrylic();
                 self.dirty = true;
                 if let Err(err) = self.draw_launcher() {
@@ -6624,6 +6616,16 @@ impl Shell {
             canvas,
             fade,
         )
+    }
+
+    fn edit_settings(&mut self, change: impl FnOnce(&mut Settings)) {
+        match Settings::edit(|settings| {
+            change(settings);
+            Ok(settings.clone())
+        }) {
+            Ok(settings) => self.settings = settings,
+            Err(err) => eprintln!("could not edit preferences: {err}"),
+        }
     }
 
     fn dock_pins(settings: &Settings) -> Vec<String> {
@@ -8596,25 +8598,24 @@ impl Shell {
                 }
             }
             Some(1) => {
-                let mut settings = Settings::load();
-                let mut pins = Self::dock_pins(&settings);
-                if let Some(index) = pins.iter().position(|pin| pin.eq_ignore_ascii_case(&id)) {
-                    pins.remove(index);
-                    eprintln!("dock unpinned {id}");
-                } else {
-                    eprintln!("dock pinned {id}");
-                    pins.push(id);
-                }
-                settings.dock_pins = Some(pins);
-                settings.save();
-                self.settings = settings;
+                self.edit_settings(|settings| {
+                    let mut pins = Self::dock_pins(settings);
+                    if let Some(index) = pins.iter().position(|pin| pin.eq_ignore_ascii_case(&id)) {
+                        pins.remove(index);
+                        eprintln!("dock unpinned {id}");
+                    } else {
+                        eprintln!("dock pinned {id}");
+                        pins.push(id);
+                    }
+                    settings.dock_pins = Some(pins);
+                });
             }
             Some(2) if let Some(reference) = removal => {
                 self.close_launcher();
                 let program = std::env::current_exe()
                     .map(|path| path.with_file_name("aurora-store"))
                     .unwrap_or_else(|_| PathBuf::from("/usr/bin/aurora-store"));
-                match Command::new(program)
+                match session_app_command(&program)
                     .args(["--remove-ref", &reference])
                     .spawn()
                 {
@@ -14250,9 +14251,8 @@ impl Shell {
             DrawerAction::AiUndo => self.undo_ai(),
             DrawerAction::Dnd => {
                 self.dnd = !self.dnd;
-                self.settings.dnd = self.dnd;
-                self.settings.save();
-                self.settings_mtime = Settings::mtime();
+                self.edit_settings(|settings| settings.dnd = !settings.dnd);
+                self.dnd = self.settings.dnd;
                 if let Err(err) = self.draw_drawer() {
                     eprintln!("drawer redraw failed: {err:?}");
                 }
@@ -14261,9 +14261,7 @@ impl Shell {
                 }
             }
             DrawerAction::Dark => {
-                self.settings.dark = !self.settings.dark;
-                self.settings.save();
-                self.settings_mtime = Settings::mtime();
+                self.edit_settings(|settings| settings.dark = !settings.dark);
                 self.dirty = true;
                 self.update_acrylic();
                 if let Err(err) = self.draw_drawer() {
@@ -14989,6 +14987,37 @@ impl Shell {
 
 fn session_app_command(path: &Path) -> Command {
     if path != Path::new("/usr/bin/aurora-term") {
+        // The manager cleans the entire shell service cgroup on a crash.
+        // Move appd itself too: bwrap deliberately dies with its supervisor.
+        // Keep inherited environment, stdio and NoNewPrivileges in the scope.
+        let managed = path.parent() == Some(Path::new("/usr/bin"))
+            || (cfg!(debug_assertions)
+                && env::var("AURORA_TEST_USER_MANAGER").as_deref() == Ok("1"));
+        if managed
+            && matches!(
+                path.file_name().and_then(|s| s.to_str()),
+                Some(
+                    "aurora-files"
+                        | "aurora-settings"
+                        | "aurora-calendar"
+                        | "aurora-store"
+                        | "aurora-appd"
+                )
+            )
+        {
+            let mut command = Command::new("/usr/bin/systemd-run");
+            command
+                .args([
+                    "--user",
+                    "--scope",
+                    "--quiet",
+                    "--collect",
+                    "--property=PartOf=aurora-session.target",
+                    "--",
+                ])
+                .arg(path);
+            return command;
+        }
         return Command::new(path);
     }
 
@@ -15003,6 +15032,7 @@ fn session_app_command(path: &Path) -> Command {
         "--collect",
         "--property=PartOf=aurora-session.target",
         "--property=NoNewPrivileges=no",
+        "--property=OOMScoreAdjust=500",
     ]);
     if let Some(display) = env::var_os("WAYLAND_DISPLAY") {
         command.arg("--setenv").arg({
@@ -15017,7 +15047,7 @@ fn session_app_command(path: &Path) -> Command {
 
 #[cfg(test)]
 #[test]
-fn only_the_packaged_terminal_launches_through_the_user_manager() {
+fn packaged_apps_use_scopes_and_terminal_uses_a_service() {
     let terminal = session_app_command(Path::new("/usr/bin/aurora-term"));
     assert_eq!(terminal.get_program(), "/usr/bin/systemd-run");
     let args: Vec<_> = terminal
@@ -15030,7 +15060,25 @@ fn only_the_packaged_terminal_launches_through_the_user_manager() {
     assert!(args.contains(&"--property=PartOf=aurora-session.target"));
     assert!(args.ends_with(&["--", "/usr/bin/aurora-term"]));
 
-    for app in ["/usr/bin/aurora-files", "/tmp/development/aurora-term"] {
+    for app in [
+        "aurora-files",
+        "aurora-settings",
+        "aurora-calendar",
+        "aurora-store",
+        "aurora-appd",
+    ] {
+        let path = Path::new("/usr/bin").join(app);
+        let command = session_app_command(&path);
+        assert_eq!(command.get_program(), "/usr/bin/systemd-run");
+        assert!(command.get_args().any(|arg| arg == "--scope"));
+        assert!(
+            command
+                .get_args()
+                .any(|arg| arg == "--property=PartOf=aurora-session.target")
+        );
+        assert_eq!(command.get_args().last(), Some(path.as_os_str()));
+    }
+    for app in ["/usr/bin/other", "/tmp/development/aurora-term"] {
         let command = session_app_command(Path::new(app));
         assert_eq!(command.get_program(), app);
         assert_eq!(command.get_args().len(), 0);

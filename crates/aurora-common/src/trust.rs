@@ -68,6 +68,14 @@ pub fn sign_binary(seed_hex: &str, name: &str, sha256_hex: &str) -> Result<(Stri
     ))
 }
 
+pub fn valid_public_key(text: &str) -> bool {
+    hex::decode(text.trim())
+        .ok()
+        .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok())
+        .and_then(|key| VerifyingKey::from_bytes(&key).ok())
+        .is_some_and(|key| !key.is_weak())
+}
+
 /// Verify a trust manifest against a public key without touching the binary.
 pub fn verify_signed(
     public_key_hex: &str,

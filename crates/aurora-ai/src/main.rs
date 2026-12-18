@@ -557,11 +557,12 @@ fn undo(
 fn apply_undo_record(record: &UndoRecord) -> UndoOutcome {
     let mut outcome = rollback(record);
     if !outcome.settings.is_empty() {
-        let mut settings = Settings::load();
-        for (key, value) in &outcome.settings {
-            apply_setting(&mut settings, *key, *value);
-        }
-        match save_settings(&settings) {
+        match Settings::edit(|settings| {
+            for (key, value) in &outcome.settings {
+                apply_setting(settings, *key, *value);
+            }
+            Ok(())
+        }) {
             Ok(()) => outcome.restored += outcome.settings.len(),
             Err(error) => outcome.failures.push(format!("{error:#}")),
         }
@@ -600,9 +601,11 @@ fn execute_action(action: &AiAction, undo: &mut UndoRecord) -> Result<String> {
             let pid = launch_app(entry)?;
             // The launcher's "常用" ordering is a shared setting; record the
             // launch here too so an AI launch counts like a manual one.
-            let mut settings = Settings::load();
-            *settings.launches.entry(id.clone()).or_default() += 1;
-            if let Err(error) = save_settings(&settings) {
+            if let Err(error) = Settings::edit(|settings| {
+                let count = settings.launches.entry(id.clone()).or_default();
+                *count = count.saturating_add(1);
+                Ok(())
+            }) {
                 eprintln!("aurora-ai: could not save launch count: {error:#}");
             }
             Ok(i18n::two(TextKey::AiLaunched, &entry.name, pid))
@@ -634,10 +637,11 @@ fn execute_action(action: &AiAction, undo: &mut UndoRecord) -> Result<String> {
             }
         }
         AiAction::ToggleSetting { key, value } => {
-            let mut settings = Settings::load();
-            let old = old_setting(&settings, *key);
-            apply_setting(&mut settings, *key, *value);
-            save_settings(&settings)?;
+            let old = Settings::edit(|settings| {
+                let old = old_setting(settings, *key);
+                apply_setting(settings, *key, *value);
+                Ok(old)
+            })?;
             undo.push(UndoOp::Setting {
                 key: *key,
                 value: old,
@@ -895,20 +899,6 @@ impl Audit {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         record_undo(&self.path, plan, result, detail)
     }
-}
-
-/// Write the shared settings file and report failure.
-///
-/// `Settings::save` is deliberately fire-and-forget for the UI hot path; an
-/// AI action that claimed success must know whether the write happened.
-fn save_settings(settings: &Settings) -> Result<()> {
-    let path = Settings::path().context("no settings path: XDG_CONFIG_HOME and HOME are unset")?;
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
-    }
-    let text = serde_json::to_string_pretty(settings).context("serializing settings")?;
-    fs::write(&path, text).with_context(|| format!("writing {}", path.display()))?;
-    Ok(())
 }
 
 fn save_history(session: &mut Session) {

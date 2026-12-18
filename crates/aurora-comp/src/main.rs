@@ -5,6 +5,7 @@
 //! screenshot readback. Window management, animation and DRM arrive in M1/M2.
 
 mod drm;
+mod ime_guard;
 mod live_perf;
 mod output;
 mod overview;
@@ -123,9 +124,8 @@ use smithay::{
         winit::{self as winit_backend, WinitEvent},
     },
     delegate_compositor, delegate_data_control, delegate_data_device, delegate_dmabuf,
-    delegate_fractional_scale, delegate_input_method_manager, delegate_layer_shell,
-    delegate_output, delegate_pointer_gestures, delegate_seat, delegate_session_lock, delegate_shm,
-    delegate_text_input_manager, delegate_viewporter, delegate_virtual_keyboard_manager,
+    delegate_fractional_scale, delegate_layer_shell, delegate_output, delegate_pointer_gestures,
+    delegate_seat, delegate_session_lock, delegate_shm, delegate_viewporter,
     delegate_xdg_decoration, delegate_xdg_shell, delegate_xwayland_shell,
     desktop::{
         PopupGrab, PopupKeyboardGrab, PopupKind, PopupManager, PopupPointerGrab,
@@ -2440,6 +2440,7 @@ struct App {
     layer_shell_state: WlrLayerShellState,
     #[allow(dead_code)]
     text_input_manager_state: TextInputManagerState,
+    ime: ime_guard::Guard,
     #[allow(dead_code)]
     input_method_manager_state: InputMethodManagerState,
     #[allow(dead_code)]
@@ -3124,15 +3125,35 @@ fn sandboxed_client(client: &Client) -> bool {
         .is_some_and(|state| state.app_scope.is_some())
 }
 
-/// Input injection is accepted only from the portal executable. The control
-/// socket is 0600 and hidden from the app sandbox, but a guessed path is
-/// same-user reachable, and synthetic input is far more sensitive than a
-/// screenshot or a display change.
+fn control_executable(stream: &UnixStream) -> Option<PathBuf> {
+    let pid = peer_pid(stream)?;
+    fs::read_link(format!("/proc/{pid}/exe"))
+        .ok()?
+        .canonicalize()
+        .ok()
+}
+
 fn control_input_allowed(stream: &UnixStream) -> bool {
-    peer_pid(stream)
-        .and_then(|pid| std::fs::read_link(format!("/proc/{pid}/exe")).ok())
-        .and_then(|path| path.canonicalize().ok())
-        .is_some_and(|path| executable_matches(&path, "aurora-portal"))
+    control_executable(stream).is_some_and(|path| executable_matches(&path, "aurora-portal"))
+}
+
+fn control_screenshot_allowed(stream: &UnixStream) -> bool {
+    let Some(path) = control_executable(stream) else {
+        return false;
+    };
+    // Only the isolated scene harness opts in to its capture driver.
+    if cfg!(debug_assertions)
+        && development_unsigned()
+        && std::env::var_os("AURORA_TEST_SCREENSHOT_CLIENT")
+            .and_then(|p| fs::canonicalize(p).ok())
+            .as_ref()
+            == Some(&path)
+    {
+        return true;
+    }
+    ["aurora-portal", "aurora-shell", "aurora-ai"]
+        .iter()
+        .any(|name| executable_matches(&path, name))
 }
 
 /// Components allowed to bind screen-capture and acrylic. They are part of
@@ -3184,51 +3205,60 @@ fn executable_matches(path: &Path, name: &str) -> bool {
 /// Directory holding `<name>.trust` manifests (`AURORA_TRUST_DIR` in
 /// development).
 fn trust_dir() -> PathBuf {
-    std::env::var_os("AURORA_TRUST_DIR")
+    cfg!(debug_assertions)
+        .then(|| std::env::var_os("AURORA_TRUST_DIR"))
+        .flatten()
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/usr/lib/aurora/trust"))
 }
 
 /// Public key for the trust manifests (`AURORA_TRUST_PUBKEY` in development).
 fn trust_public_key_path() -> PathBuf {
-    std::env::var_os("AURORA_TRUST_PUBKEY")
+    cfg!(debug_assertions)
+        .then(|| std::env::var_os("AURORA_TRUST_PUBKEY"))
+        .flatten()
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/etc/aurora/trust.pub"))
 }
 
 /// Verified `(name, path, mtime, size)` results, so a per-bind check never
 /// re-hashes a multi-megabyte binary.
-type TrustCache = Mutex<HashMap<(String, PathBuf, Option<SystemTime>, u64), bool>>;
+type TrustCache = Mutex<HashMap<(String, String, PathBuf, Option<SystemTime>, u64), bool>>;
 static TRUST_CACHE: OnceLock<TrustCache> = OnceLock::new();
 
-/// Whether the contents of `path` are the signed `name` binary.
-///
-/// Without an installed key this is the path-only check, which keeps
-/// development builds and images that predate signing working.
-/// `AURORA_TRUST_REQUIRE=1` makes a missing key a hard failure, and a key
-/// that is present always requires a valid manifest and digest. The manifest
-/// is `<name>.trust` from [`trust_dir`], signed over the name and the
-/// binary's SHA-256.
-fn binary_content_trusted(path: &Path, name: &str) -> bool {
-    let key_path = trust_public_key_path();
-    let key = match fs::read_to_string(&key_path) {
-        Ok(key) => key,
-        Err(err) => {
-            if std::env::var_os("AURORA_TRUST_REQUIRE").is_some() {
-                warn!(
-                    %err,
-                    key = %key_path.display(),
-                    "trusted-binary signing is required but the key is missing"
-                );
-                return false;
-            }
-            return true;
+fn development_unsigned() -> bool {
+    cfg!(debug_assertions)
+        && std::env::var("AURORA_DEV_UNSIGNED").as_deref() == Ok("1")
+        && std::env::var_os("AURORA_TRUST_REQUIRE").is_none()
+}
+
+// Distribution components are authenticated by the image. Refuse them too
+// when the installation has lost its trust anchor.
+fn trust_anchor() -> Result<Option<String>, ()> {
+    let path = trust_public_key_path();
+    match fs::read_to_string(&path) {
+        Ok(key) if aurora_common::trust::valid_public_key(&key) => Ok(Some(key)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound && development_unsigned() => {
+            Ok(None)
         }
+        _ => {
+            warn!(key = %path.display(), "trusted-binary signing is required but the key is missing or invalid");
+            Err(())
+        }
+    }
+}
+
+fn binary_content_trusted(path: &Path, name: &str) -> bool {
+    let key = match trust_anchor() {
+        Ok(Some(key)) => key,
+        Ok(None) => return true,
+        Err(()) => return false,
     };
     let Ok(metadata) = fs::metadata(path) else {
         return false;
     };
     let cache_key = (
+        key.clone(),
         name.to_string(),
         path.to_path_buf(),
         metadata.modified().ok(),
@@ -3295,7 +3325,10 @@ fn trusted_clipboard_client(client: &Client) -> bool {
         && client
             .get_data::<ClientState>()
             .and_then(|state| state.executable.as_deref())
-            .is_some_and(|path| distro_binary_matches(path, TRUSTED_DISTRO_CLIPBOARD_BINARIES))
+            .is_some_and(|path| {
+                distro_binary_matches(path, TRUSTED_DISTRO_CLIPBOARD_BINARIES)
+                    && trust_anchor().is_ok()
+            })
 }
 
 /// Only the lock client may own `ext-session-lock-v1`. It is deliberately a
@@ -3338,7 +3371,7 @@ fn trusted_ime_client(client: &Client, display_handle: &DisplayHandle) -> bool {
     }
     // fcitx5 comes from the signed distribution image; its gate is the path
     // plus the app-scope check above, not an Aurora binary trust manifest.
-    distro_binary_matches(&actual, TRUSTED_DISTRO_IME_BINARIES)
+    distro_binary_matches(&actual, TRUSTED_DISTRO_IME_BINARIES) && trust_anchor().is_ok()
 }
 
 impl GlobalDispatch<InputMethodManagerV2, ()> for App {
@@ -7114,6 +7147,7 @@ impl App {
     }
 
     fn poll_control(&mut self) {
+        self.poll_ime();
         self.live_perf.poll(&self.layout, self.locked);
         loop {
             let (mut stream, _) = match self.control_listener.accept() {
@@ -7201,6 +7235,10 @@ impl App {
                     // A locked session must not be captured, not even through
                     // the trusted control socket.
                     respond_control(&mut stream, false, "session locked");
+                    return;
+                }
+                if !control_screenshot_allowed(&stream) {
+                    respond_control(&mut stream, false, "permission denied");
                     return;
                 }
                 if self.pending_screenshot.is_some() {
@@ -8905,16 +8943,7 @@ impl App {
                 } else {
                     KeyState::Released
                 };
-                let serial = self.next_serial();
-                let keyboard = self.keyboard.clone();
-                let _ = keyboard.input::<(), _>(
-                    self,
-                    KEYS[step / 2].into(),
-                    state,
-                    serial,
-                    0,
-                    |_, _, _| FilterResult::Forward,
-                );
+                self.handle_key_event(KEYS[step / 2].into(), state);
             }
         }
 
@@ -9037,148 +9066,153 @@ impl App {
         self.last_input_at = Instant::now();
         let serial = self.next_serial();
         let keyboard = self.keyboard.clone();
-        let _ = keyboard.input::<(), _>(self, keycode, key_state, serial, 0, |state, mods, _| {
-            let code: u32 = keycode.into();
-            if key_state == KeyState::Released && state.switcher_keys.remove(&code) {
-                return FilterResult::Intercept(());
-            }
-            if state.locked {
-                // No shortcut may escape the lock screen; the digits only
-                // matter for the lock UI itself, which is a Wayland client.
-                return FilterResult::Forward;
-            }
-            if key_state == KeyState::Released && state.switcher.is_some() && !mods.alt {
-                state.finish_switcher(true);
-                return FilterResult::Forward;
-            }
-            if key_state == KeyState::Pressed
-                && mods.alt
-                && !mods.ctrl
-                && !mods.logo
-                && code == 23
-                && !state.overview
-                && !state.dnd_active
-                && !state.popup_grabs.iter().any(|grab| !grab.has_ended())
-            {
-                state.move_switcher(mods.shift);
-                state.switcher_keys.insert(code);
-                return FilterResult::Intercept(());
-            }
-            if key_state == KeyState::Pressed && state.switcher.is_some() {
-                state.switcher_keys.insert(code);
-                match code {
-                    9 => state.finish_switcher(false),
-                    36 | 104 => state.finish_switcher(true),
-                    113 => state.move_switcher(true),
-                    114 => state.move_switcher(false),
-                    _ => {}
-                }
-                return FilterResult::Intercept(());
-            }
-            if key_state == KeyState::Pressed && state.overview {
-                match code {
-                    9 => state.toggle_overview_on(state.overview_output),
-                    36 => state.activate_overview_selection(),
-                    113 | 111 => state.move_overview_selection(-1),
-                    114 | 116 => state.move_overview_selection(1),
-                    _ => {}
-                }
-                return FilterResult::Intercept(());
-            }
-            // Escape abandons a client drag before it reaches the focused
-            // window: the drag owns the pointer, so the key would otherwise
-            // type into the source while the icon kept following the cursor.
-            if key_state == KeyState::Pressed && code == 9 && state.dnd_active {
-                state.cancel_dnd();
-                return FilterResult::Intercept(());
-            }
-            // F11 (95) and Escape (9) leave fullscreen. These are xkb keycodes
-            // (evdev + 8), the same convention `handle_snap_shortcut` uses.
-            // Both are intercepted only while the *focused* window is the
-            // fullscreen one: Escape has to reach ordinary applications
-            // (dialogs, editors, games), and F11 has to reach a browser that
-            // handles it itself.
-            if key_state == KeyState::Pressed
-                && (code == 95 || code == 9)
-                && !state.installer_kiosk
-                && let Some(index) = state.fullscreen_window()
-            {
-                state.set_fullscreen(index, false);
-                return FilterResult::Intercept(());
-            }
-            if key_state == KeyState::Pressed
-                && mods.ctrl
-                && (mods.alt || mods.logo)
-                && matches!(code, 113 | 114)
-            {
-                let output = state.workspace_input_output();
-                let index = state.active_workspace(output);
-                let index = if code == 113 {
-                    index.saturating_sub(1)
-                } else {
-                    index + 1
-                };
-                state.switch_workspace_on(output, index);
-                return FilterResult::Intercept(());
-            }
-            if key_state == KeyState::Pressed && mods.logo {
-                // Super+Alt+D opens the ribbon clock without a pointer (evdev 32 + 8).
-                if mods.alt && !mods.ctrl && code == 40 {
-                    state.send_shell_event(ShellEvent::ToggleCalendar);
+        self.guard_ime();
+        let intercepted =
+            keyboard.input::<(), _>(self, keycode, key_state, serial, 0, |state, mods, _| {
+                let code: u32 = keycode.into();
+                if key_state == KeyState::Released && state.switcher_keys.remove(&code) {
                     return FilterResult::Intercept(());
                 }
-                if state.handle_snap_shortcut(code) {
+                if state.locked {
+                    // No shortcut may escape the lock screen; the digits only
+                    // matter for the lock UI itself, which is a Wayland client.
+                    return FilterResult::Forward;
+                }
+                if key_state == KeyState::Released && state.switcher.is_some() && !mods.alt {
+                    state.finish_switcher(true);
+                    return FilterResult::Forward;
+                }
+                if key_state == KeyState::Pressed
+                    && mods.alt
+                    && !mods.ctrl
+                    && !mods.logo
+                    && code == 23
+                    && !state.overview
+                    && !state.dnd_active
+                    && !state.popup_grabs.iter().any(|grab| !grab.has_ended())
+                {
+                    state.move_switcher(mods.shift);
+                    state.switcher_keys.insert(code);
                     return FilterResult::Intercept(());
                 }
-                if code == 65 {
-                    state.send_shell_event(ShellEvent::ToggleLauncher);
+                if key_state == KeyState::Pressed && state.switcher.is_some() {
+                    state.switcher_keys.insert(code);
+                    match code {
+                        9 => state.finish_switcher(false),
+                        36 | 104 => state.finish_switcher(true),
+                        113 => state.move_switcher(true),
+                        114 => state.move_switcher(false),
+                        _ => {}
+                    }
                     return FilterResult::Intercept(());
                 }
-                if code == 23 {
-                    state.toggle_overview();
+                if key_state == KeyState::Pressed && state.overview {
+                    match code {
+                        9 => state.toggle_overview_on(state.overview_output),
+                        36 => state.activate_overview_selection(),
+                        113 | 111 => state.move_overview_selection(-1),
+                        114 | 116 => state.move_overview_selection(1),
+                        _ => {}
+                    }
                     return FilterResult::Intercept(());
                 }
-                // Super+L locks the session, matching the Windows shortcut.
-                if code == 46 {
-                    state.request_session_lock();
+                // Escape abandons a client drag before it reaches the focused
+                // window: the drag owns the pointer, so the key would otherwise
+                // type into the source while the icon kept following the cursor.
+                if key_state == KeyState::Pressed && code == 9 && state.dnd_active {
+                    state.cancel_dnd();
                     return FilterResult::Intercept(());
                 }
-                // Super+A opens quick settings (evdev 30 + 8).
-                if code == 38 {
-                    state.send_shell_event(ShellEvent::ToggleControlCentre);
+                // F11 (95) and Escape (9) leave fullscreen. These are xkb keycodes
+                // (evdev + 8), the same convention `handle_snap_shortcut` uses.
+                // Both are intercepted only while the *focused* window is the
+                // fullscreen one: Escape has to reach ordinary applications
+                // (dialogs, editors, games), and F11 has to reach a browser that
+                // handles it itself.
+                if key_state == KeyState::Pressed
+                    && (code == 95 || code == 9)
+                    && !state.installer_kiosk
+                    && let Some(index) = state.fullscreen_window()
+                {
+                    state.set_fullscreen(index, false);
                     return FilterResult::Intercept(());
                 }
-                // Super+N opens the notification pane, the shortcut the
-                // design lists for the bell. Evdev 49 is `n`.
-                if code == 57 {
-                    state.send_shell_event(ShellEvent::ToggleSmartCentre);
+                if key_state == KeyState::Pressed
+                    && mods.ctrl
+                    && (mods.alt || mods.logo)
+                    && matches!(code, 113 | 114)
+                {
+                    let output = state.workspace_input_output();
+                    let index = state.active_workspace(output);
+                    let index = if code == 113 {
+                        index.saturating_sub(1)
+                    } else {
+                        index + 1
+                    };
+                    state.switch_workspace_on(output, index);
                     return FilterResult::Intercept(());
                 }
-                // Super+V opens the clipboard history. The clipboard is one of
-                // the few things a compositor is the only component able to
-                // read, so the popover is the shell's and this is the key that
-                // reaches it. Evdev 47 maps to XKB 55 for `v`.
-                if code == 55 {
-                    state.send_shell_event(ShellEvent::ToggleClipboard);
+                if key_state == KeyState::Pressed && mods.logo {
+                    // Super+Alt+D opens the ribbon clock without a pointer (evdev 32 + 8).
+                    if mods.alt && !mods.ctrl && code == 40 {
+                        state.send_shell_event(ShellEvent::ToggleCalendar);
+                        return FilterResult::Intercept(());
+                    }
+                    if state.handle_snap_shortcut(code) {
+                        return FilterResult::Intercept(());
+                    }
+                    if code == 65 {
+                        state.send_shell_event(ShellEvent::ToggleLauncher);
+                        return FilterResult::Intercept(());
+                    }
+                    if code == 23 {
+                        state.toggle_overview();
+                        return FilterResult::Intercept(());
+                    }
+                    // Super+L locks the session, matching the Windows shortcut.
+                    if code == 46 {
+                        state.request_session_lock();
+                        return FilterResult::Intercept(());
+                    }
+                    // Super+A opens quick settings (evdev 30 + 8).
+                    if code == 38 {
+                        state.send_shell_event(ShellEvent::ToggleControlCentre);
+                        return FilterResult::Intercept(());
+                    }
+                    // Super+N opens the notification pane, the shortcut the
+                    // design lists for the bell. Evdev 49 is `n`.
+                    if code == 57 {
+                        state.send_shell_event(ShellEvent::ToggleSmartCentre);
+                        return FilterResult::Intercept(());
+                    }
+                    // Super+V opens the clipboard history. The clipboard is one of
+                    // the few things a compositor is the only component able to
+                    // read, so the popover is the shell's and this is the key that
+                    // reaches it. Evdev 47 maps to XKB 55 for `v`.
+                    if code == 55 {
+                        state.send_shell_event(ShellEvent::ToggleClipboard);
+                        return FilterResult::Intercept(());
+                    }
+                }
+                // The media keys. They are handled by the shell, which owns the
+                // level caches and the OSD, so the compositor only maps the keycode
+                // and forwards the intent. Intercepting them here is also what
+                // stops a focused video player from acting on the same press: the
+                // design has one volume, and it is the system's.
+                //
+                // xkb keycodes are evdev + 8, so these are the XF86 keys as the
+                // kernel numbers them + 8.
+                if key_state == KeyState::Pressed
+                    && let Some(key) = media_key(code)
+                {
+                    state.send_shell_event(ShellEvent::MediaKey { key });
                     return FilterResult::Intercept(());
                 }
-            }
-            // The media keys. They are handled by the shell, which owns the
-            // level caches and the OSD, so the compositor only maps the keycode
-            // and forwards the intent. Intercepting them here is also what
-            // stops a focused video player from acting on the same press: the
-            // design has one volume, and it is the system's.
-            //
-            // xkb keycodes are evdev + 8, so these are the XF86 keys as the
-            // kernel numbers them + 8.
-            if key_state == KeyState::Pressed
-                && let Some(key) = media_key(code)
-            {
-                state.send_shell_event(ShellEvent::MediaKey { key });
-                return FilterResult::Intercept(());
-            }
-            FilterResult::Forward
-        });
+                FilterResult::Forward
+            });
+        if intercepted.is_none() {
+            self.observe_ime_key(keycode, key_state);
+        }
     }
 
     /// Render one frame. Returns `true` when a requested screenshot was
@@ -11839,6 +11873,7 @@ impl SeatHandler for App {
     }
 
     fn focus_changed(&mut self, _seat: &Seat<Self>, focused: Option<&WlSurface>) {
+        self.ime.focus_changed();
         debug!(focused = ?focused.map(|surface| surface.id()), "keyboard focus changed");
     }
 
@@ -12269,6 +12304,7 @@ fn setup_session_with_outputs(
         dmabuf_formats: Vec::new(),
         layer_shell_state,
         text_input_manager_state,
+        ime: Default::default(),
         input_method_manager_state,
         virtual_keyboard_manager_state,
         session_lock_state,
@@ -16291,9 +16327,6 @@ delegate_compositor!(App);
 delegate_shm!(App);
 delegate_seat!(App);
 delegate_pointer_gestures!(App);
-delegate_text_input_manager!(App);
-delegate_input_method_manager!(App);
-delegate_virtual_keyboard_manager!(App);
 delegate_data_device!(App);
 delegate_data_control!(App);
 delegate_session_lock!(App);

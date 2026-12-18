@@ -12,6 +12,19 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
+mod storage;
+
+// A newer system can add a spelling to a string enum. Invalid JSON types
+// still fail the entire read so the original is protected.
+fn compatible_enum<'de, D, T>(de: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned + Default,
+{
+    let name = String::deserialize(de)?;
+    Ok(serde_json::from_value(serde_json::Value::String(name)).unwrap_or_default())
+}
+
 // The accent tables live in `theme.rs` with the rest of the design tokens;
 // they are re-exported here because every caller imports them from this module.
 pub use crate::theme::{ACCENTS, ACCENTS_LIGHT};
@@ -19,6 +32,8 @@ pub use crate::theme::{ACCENTS, ACCENTS_LIGHT};
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_json::Value>,
     pub file_places: FilePlaces,
     pub dark: bool,
     pub accent: usize,
@@ -29,12 +44,14 @@ pub struct Settings {
     pub hide_dock_on_maximize: bool,
     pub clipboard_history: bool,
     /// Which wallpaper the desktop draws. `Auto` follows `dark`.
+    #[serde(deserialize_with = "compatible_enum")]
     pub wallpaper: Wallpaper,
     /// Do not disturb: incoming notifications are recorded but not shown.
     pub dnd: bool,
     /// Interface language. First-party clients read this file, so changing it
     /// updates the next paint without a restart; third-party apps receive it
     /// through `LANG`/`LANGUAGE` when they start.
+    #[serde(deserialize_with = "compatible_enum")]
     pub language: crate::i18n::Language,
     /// Per-output display configuration keyed by output name. The compositor
     /// applies it at startup and rewrites it when a display request succeeds,
@@ -164,7 +181,7 @@ pub struct CalendarSeries {
     pub event: CalendarEvent,
     #[serde(default)]
     pub zone: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "compatible_enum")]
     pub repeat: CalendarRepeat,
 }
 
@@ -396,6 +413,7 @@ impl Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            extra: BTreeMap::new(),
             file_places: FilePlaces::default(),
             dark: true,
             // The redesign's signature accent is mint (index 2). A settings
@@ -432,40 +450,6 @@ impl Settings {
             .map(PathBuf::from)
             .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")))?;
         Some(base.join("aurora").join("settings.json"))
-    }
-
-    pub fn load() -> Self {
-        Self::path()
-            .and_then(|path| fs::read_to_string(path).ok())
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default()
-    }
-
-    pub fn save(&self) {
-        let _ = Self::edit(|stored| {
-            let file_places = std::mem::take(&mut stored.file_places);
-            let clipboard_history = stored.clipboard_history;
-            let high_contrast = stored.high_contrast;
-            let text_size = stored.text_size;
-            let calendar = std::mem::take(&mut stored.calendar);
-            let calendar_series = std::mem::take(&mut stored.calendar_series);
-            let displays = std::mem::take(&mut stored.displays);
-            let startup_apps = std::mem::take(&mut stored.startup_apps);
-            let disabled_autostart = std::mem::take(&mut stored.disabled_autostart);
-            *stored = self.clone();
-            // The shell and Settings keep this struct in memory. Preserve
-            // independently edited state even if their copy is stale.
-            stored.file_places = file_places;
-            stored.clipboard_history = clipboard_history;
-            stored.high_contrast = high_contrast;
-            stored.text_size = text_size;
-            stored.calendar = calendar;
-            stored.calendar_series = calendar_series;
-            stored.displays = displays;
-            stored.startup_apps = startup_apps;
-            stored.disabled_autostart = disabled_autostart;
-            Ok(())
-        });
     }
 
     pub fn opaque_panels(&self) -> bool {
@@ -590,27 +574,6 @@ impl Settings {
             paths.truncate(200);
             Ok(())
         })
-    }
-
-    fn edit(change: impl FnOnce(&mut Self) -> io::Result<()>) -> io::Result<()> {
-        let path = Self::path().ok_or_else(|| io::Error::other("settings path is unavailable"))?;
-        let parent = path
-            .parent()
-            .ok_or_else(|| io::Error::other("settings directory is unavailable"))?;
-        fs::create_dir_all(parent)?;
-        // Lock a stable inode: the settings file itself is atomically replaced.
-        let lock = fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(parent.join("settings.lock"))?;
-        lock.lock()?;
-        let mut settings = Self::load();
-        change(&mut settings)?;
-        let temp = tempfile::NamedTempFile::new_in(parent)?;
-        serde_json::to_writer_pretty(temp.as_file(), &settings)?;
-        temp.persist(path)?;
-        Ok(())
     }
 
     pub fn mtime() -> Option<SystemTime> {

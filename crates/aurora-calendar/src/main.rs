@@ -51,6 +51,7 @@ use model::{Control, Field, Form};
 use view::{Hit, Scene};
 
 fn main() -> Result<()> {
+    aurora_common::set_app_oom_score();
     let settings = Settings::load();
     i18n::set_language(settings.language);
     let agenda = Agenda::load(&settings);

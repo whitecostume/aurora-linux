@@ -1,0 +1,9 @@
+[Unit]
+Description=Report input method failure and continue with direct input
+PartOf=aurora-session.target
+After=aurora-shell.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/aurora-notify --ime-failed
+NoNewPrivileges=yes

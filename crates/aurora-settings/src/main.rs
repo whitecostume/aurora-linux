@@ -2002,6 +2002,7 @@ fn localize_number(value: &str) -> String {
 }
 
 fn main() -> Result<()> {
+    aurora_common::set_app_oom_score();
     let arguments: Vec<String> = env::args().collect();
     // Headless display control: setting the scale is a control-socket request,
     // not a Wayland operation, so it works without a window. That makes the
@@ -2211,7 +2212,10 @@ fn main() -> Result<()> {
         match language {
             Some(language) => {
                 app.set_language(language);
-                app.settings.save();
+                Settings::edit(|s| {
+                    s.language = language;
+                    Ok(())
+                })?;
                 app.draw(&qh)?;
             }
             None => eprintln!("ignoring unknown AURORA_SETTINGS_LANGUAGE {value:?}"),
@@ -6874,6 +6878,7 @@ impl App {
     }
 
     fn activate_action(&mut self, action: Action, keyboard: bool) {
+        let previous = self.settings.clone();
         let device_to_refocus =
             if keyboard && self.tab == Tab::Bluetooth && reflow::enabled(self.settings.text_size) {
                 match &action {
@@ -7174,7 +7179,9 @@ impl App {
             self.keyboard_focus = Some(action);
             self.reflow.reveal = true;
         }
-        self.settings.save();
+        if let Err(err) = self.settings.save_changes(&previous) {
+            eprintln!("could not save preferences: {err}");
+        }
     }
 }
 
@@ -7465,7 +7472,12 @@ impl KeyboardHandler for App {
                     {
                         let language = Language::ALL[index.min(count - 1)];
                         self.set_language(language);
-                        self.settings.save();
+                        if let Err(err) = Settings::edit(|s| {
+                            s.language = language;
+                            Ok(())
+                        }) {
+                            eprintln!("could not save language: {err}");
+                        }
                     }
                     _ => handled = false,
                 }

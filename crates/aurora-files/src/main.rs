@@ -162,6 +162,7 @@ fn apply_settings_language(settings: &Settings) {
 }
 
 fn main() -> Result<()> {
+    aurora_common::set_app_oom_score();
     let mut args = env::args_os().skip(1);
     let first = args.next();
     let chooser_only = first.as_deref() == Some(std::ffi::OsStr::new("--choose-app"));

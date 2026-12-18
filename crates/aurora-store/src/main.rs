@@ -97,6 +97,7 @@ const INSTALL_SLOTS: usize = 2;
 static FLATHUB_SETUP: Mutex<()> = Mutex::new(());
 
 fn main() -> Result<()> {
+    aurora_common::set_app_oom_score();
     if env::args().any(|argument| argument == "--help" || argument == "-h") {
         println!(
             "aurora-store\n\

@@ -19,6 +19,8 @@
 # reaches the state under test. The service can wait after the first move so
 # rendering or dispatch delays cannot let the plan finish before the test acts.
 set -euo pipefail
+export AURORA_DEV_UNSIGNED=1
+export AURORA_TEST_SCREENSHOT_CLIENT="$(command -v python3)"
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"

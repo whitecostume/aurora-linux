@@ -110,13 +110,19 @@ echo "staged $staged binaries in $STAGING"
 # X2: content-trust data for the binaries the compositor checks by digest.
 # The signing seed never goes into the repository (default:
 # ~/.config/aurora-release/trust.seed, the same place as the cosign key).
-# Without it the image ships no manifests and the compositor keeps its
-# path + scope check, which is why a release build must pass it.
+# A local image also needs valid manifests to boot. Its disposable key
+# never enters the build context. Release builds require the configured seed.
 TRUST_STAGING="$ROOT/image/aurora-trust"
 rm -rf "$TRUST_STAGING"
 mkdir -p "$TRUST_STAGING"
-TRUSTED_BINARIES=(aurora-shell aurora-portal aurora-screencast aurora-lock aurora-ime)
-if [[ -f "$TRUST_SEED" ]]; then
+TRUSTED_BINARIES=(aurora-shell aurora-portal aurora-screencast aurora-lock aurora-ime aurora-ai)
+(
+    if [[ ! -f "$TRUST_SEED" ]]; then
+        TRUST_SEED=$(mktemp /tmp/aurora-dev-seed.XXXXXX)
+        trap 'rm -f "$TRUST_SEED"' EXIT
+        od -An -N32 -tx1 /dev/urandom | tr -d ' \n' > "$TRUST_SEED"
+        echo "signing local image with a disposable development key" >&2
+    fi
     appd="$CARGO_TARGET_DIR/release/aurora-appd"
     if [[ ! -x "$appd" ]]; then
         echo "missing $appd: it signs the trust manifests" >&2
@@ -135,9 +141,7 @@ if [[ -f "$TRUST_SEED" ]]; then
             --manifest "$TRUST_STAGING/$name.trust" >/dev/null
     done
     echo "signed trust manifests for ${#TRUSTED_BINARIES[@]} binaries"
-else
-    echo "note: no trust seed at $TRUST_SEED; the image ships no trusted-binary manifests" >&2
-fi
+)
 
 if [[ "${AURORA_EPHEMERAL_RELEASE:-0}" == 1 ]]; then
     # The release runner only needs the stripped staging tree after this point.

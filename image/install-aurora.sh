@@ -117,6 +117,7 @@ RESOURCES=(
     "resources/systemd/user/aurora-session.target:/usr/lib/systemd/user/aurora-session.target"
     "resources/systemd/user/aurora-shell.service:/usr/lib/systemd/user/aurora-shell.service"
     "resources/systemd/user/aurora-autostart.service:/usr/lib/systemd/user/aurora-autostart.service"
+    "resources/systemd/user/aurora-ime-failed.service:/usr/lib/systemd/user/aurora-ime-failed.service"
     "resources/systemd/user/aurora-ime.service:/usr/lib/systemd/user/aurora-ime.service"
     "resources/systemd/user/aurora-polkit-agent.service:/usr/lib/systemd/user/aurora-polkit-agent.service"
     "resources/systemd/user/aurora-store-transactions.service:/usr/lib/systemd/user/aurora-store-transactions.service"

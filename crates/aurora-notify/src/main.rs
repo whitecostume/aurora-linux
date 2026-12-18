@@ -12,6 +12,9 @@ use clap::Parser;
     about = "Show a desktop notification or an on-screen display"
 )]
 struct Args {
+    /// Report exhausted IME restarts in the session language.
+    #[arg(long)]
+    ime_failed: bool,
     /// Notification title.
     #[arg(long, default_value = "Aurora")]
     title: String,
@@ -27,7 +30,14 @@ struct Args {
 }
 
 fn main() -> Result<()> {
-    let args = Args::parse();
+    let mut args = Args::parse();
+    if args.ime_failed {
+        use aurora_common::{
+            i18n::{self, TextKey},
+            settings::Settings,
+        };
+        args.body = i18n::text(Settings::load().language, TextKey::ImeUnavailable).into();
+    }
     let runtime = env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
         .context("XDG_RUNTIME_DIR is not set")?;

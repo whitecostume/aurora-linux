@@ -5,6 +5,8 @@ set -eu
 
 export XDG_RUNTIME_DIR=/run/aurora-vm
 export HOME=/root
+export AURORA_DEV_UNSIGNED=1
+export AURORA_TEST_SCREENSHOT_CLIENT="$(command -v python3)"
 export LIBSEAT_BACKEND=builtin
 if [ -r /etc/aurora/drm-demo.env ]; then
     . /etc/aurora/drm-demo.env

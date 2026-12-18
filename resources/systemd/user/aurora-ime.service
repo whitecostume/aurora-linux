@@ -7,6 +7,9 @@ Documentation=file:///usr/share/doc/aurora/README.md
 PartOf=aurora-session.target
 After=aurora-session.target
 ConditionPathExists=/usr/bin/fcitx5
+StartLimitIntervalSec=30
+StartLimitBurst=3
+OnFailure=aurora-ime-failed.service
 
 [Service]
 Type=simple
@@ -17,6 +20,8 @@ Type=simple
 # signed image, never from user-writable directories.
 ExecStart=/usr/bin/aurora-appd ime
 Restart=on-failure
+# Trigger OnFailure only after the final retry.
+RestartMode=direct
 RestartSec=2
 # Keep a runaway IME from affecting the session; systemd restarts it.
 MemoryMax=1G

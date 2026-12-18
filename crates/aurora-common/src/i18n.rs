@@ -186,6 +186,7 @@ pub enum TextKey {
     NavNoMatches,
 
     // Shell: launcher and shared chips.
+    ImeUnavailable,
     CategoryAll,
     CategoryFrequent,
     CategoryProductivity,
@@ -490,6 +491,7 @@ pub const ALL_KEYS: &[TextKey] = &[
     TextKey::SettingsTitle,
     TextKey::NavSearch,
     TextKey::NavNoMatches,
+    TextKey::ImeUnavailable,
     TextKey::CategoryAll,
     TextKey::CategoryFrequent,
     TextKey::CategoryProductivity,
@@ -825,6 +827,10 @@ pub fn pair(key: TextKey) -> (&'static str, &'static str) {
         TextKey::NavSearch => ("搜索设置", "Search settings"),
         TextKey::NavNoMatches => ("没有匹配的设置", "No matching settings"),
 
+        TextKey::ImeUnavailable => (
+            "输入法无响应，已切换为直接输入",
+            "Input method not responding. Switched to direct input.",
+        ),
         TextKey::CategoryAll => ("全部", "All"),
         TextKey::CategoryFrequent => ("常用", "Frequent"),
         TextKey::CategoryProductivity => ("效率", "Work"),
@@ -1800,6 +1806,15 @@ fn extra(key: TextKey) -> [Option<&'static str>; 7] {
 /// readable. Same array order as [`extra`].
 fn extra_shell(key: TextKey) -> [Option<&'static str>; 7] {
     match key {
+        TextKey::ImeUnavailable => t7!(
+            "入力メソッドが応答しないため、直接入力に切り替えました",
+            "Il metodo di input non risponde. Inserimento diretto attivato.",
+            "Die Eingabemethode reagiert nicht. Direkteingabe aktiviert.",
+            "La méthode de saisie ne répond pas. Saisie directe activée.",
+            "El método de entrada no responde. Se activó la entrada directa.",
+            "Метод ввода не отвечает. Включён прямой ввод.",
+            "O método de entrada não responde. A entrada direta foi ativada."
+        ),
         TextKey::CategoryAll => t7!("すべて", "Tutti", "Alle", "Tout", "Todo", "Все", "Todos"),
         TextKey::CategoryFrequent => t7!(
             "よく使う",
@@ -4617,7 +4632,7 @@ mod tests {
         // The catalogue is small enough to count; this catches a key that was
         // added to `TextKey` but forgotten in `ALL_KEYS` (the exhaustive match
         // in `pair` cannot).
-        assert_eq!(ALL_KEYS.len(), 275, "a key is missing from ALL_KEYS");
+        assert_eq!(ALL_KEYS.len(), 276, "a key is missing from ALL_KEYS");
         // The nine-language contract: every key has its seven extra strings.
         for key in ALL_KEYS {
             for (index, text) in extra(*key).iter().enumerate() {

@@ -42,6 +42,19 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# Even a correctly named sibling loses layer-shell without a trust anchor.
+env -u AURORA_DEV_UNSIGNED -u AURORA_TRUST_REQUIRE AURORA_TRUST_PUBKEY="$ROGUE_DIR/missing" \
+    RUST_LOG=aurora_comp=info "$CARGO_TARGET_DIR/debug/aurora-comp" --backend headless \
+    --socket "$SOCKET-missing" --exit-after-ms 2500 >"$COMP_LOG" 2>&1 &
+COMP_PID=$!
+for _ in {1..50}; do [[ -S "$RUNTIME_DIR/$SOCKET-missing" ]] && break; sleep .04; done
+WAYLAND_DISPLAY="$SOCKET-missing" timeout 4 "$CARGO_TARGET_DIR/debug/aurora-shell" >"$ROGUE_LOG" 2>&1 || true
+wait "$COMP_PID"
+COMP_PID=""
+grep -q 'trusted-binary signing is required' "$COMP_LOG"
+if grep -q 'new layer surface' "$COMP_LOG"; then exit 1; fi
+export AURORA_DEV_UNSIGNED=1
+
 # Baseline: the same deterministic frame with no client at all.
 RUST_LOG="${RUST_LOG:-aurora_comp=info,smithay=error}" \
     "$CARGO_TARGET_DIR/debug/aurora-comp" \

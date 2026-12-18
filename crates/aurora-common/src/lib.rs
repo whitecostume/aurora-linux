@@ -41,6 +41,14 @@ pub fn installed_font_dir() -> Option<std::path::PathBuf> {
         .map(|base| base.join("fonts/aurora"))
 }
 
+/// Transient scopes have no OOMScoreAdjust property. Set it in the app
+/// before spawning workers so they inherit the same priority.
+pub fn set_app_oom_score() {
+    if let Err(err) = std::fs::write("/proc/self/oom_score_adj", "500") {
+        eprintln!("could not set application OOM score: {err}");
+    }
+}
+
 /// Initialize tracing once for a process.
 ///
 /// `RUST_LOG` controls verbosity; the default keeps Aurora at debug level and

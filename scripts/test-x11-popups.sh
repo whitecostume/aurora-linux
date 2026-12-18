@@ -10,6 +10,8 @@
 # compositor is asked for one screenshot and one synthetic click at the popup's
 # final centre; the fixture reports the click it receives.
 set -euo pipefail
+export AURORA_DEV_UNSIGNED=1
+export AURORA_TEST_SCREENSHOT_CLIENT="$(command -v python3)"
 
 dialog_scene=false
 if [[ "${1:-}" == --dialog ]]; then

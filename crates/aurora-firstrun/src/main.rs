@@ -477,12 +477,13 @@ impl App {
     fn persist(&self) -> Result<()> {
         // Appearance goes into the shared settings file so shell, compositor
         // and lock screen pick it up on their next poll.
-        let mut settings = Settings::load();
-        settings.dark = self.plan.dark;
-        settings.accent = self.plan.accent;
-        settings.reduce_motion = self.plan.reduce_motion;
-        settings.language = ui_language(&self.plan.language);
-        settings.save();
+        Settings::edit(|settings| {
+            settings.dark = self.plan.dark;
+            settings.accent = self.plan.accent;
+            settings.reduce_motion = self.plan.reduce_motion;
+            settings.language = ui_language(&self.plan.language);
+            Ok(())
+        })?;
 
         // Make the choice visible to applications the user manager starts
         // before the next login. The session script writes the same file; this

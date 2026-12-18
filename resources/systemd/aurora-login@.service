@@ -9,6 +9,8 @@ StartLimitIntervalSec=30s
 StartLimitBurst=5
 
 [Service]
+# The compositor inherits this through greetd and the session launcher.
+OOMScoreAdjust=-900
 # greetd starts the chooser under its system account and uses PAM to start
 # the desktop under the authenticated UID.
 ExecStart=/usr/bin/greetd --config /etc/greetd/aurora-%i.toml

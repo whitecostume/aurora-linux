@@ -102,6 +102,7 @@ for path in \
     "$DEST/usr/lib/systemd/user/aurora-session.target" \
     "$DEST/usr/lib/systemd/user/aurora-shell.service" \
     "$DEST/usr/lib/systemd/user/aurora-autostart.service" \
+    "$DEST/usr/lib/systemd/user/aurora-ime-failed.service" \
     "$DEST/usr/lib/systemd/user/aurora-ime.service" \
     "$DEST/usr/lib/systemd/user/aurora-polkit-agent.service" \
     "$DEST/usr/lib/systemd/user/aurora-store-transactions.service" \
@@ -148,12 +149,20 @@ grep -q '^PAMName=aurora' "$DEST/usr/lib/systemd/system/aurora-session@.service"
 }
 # Applications are OOM-killed before the session: app scopes get +500, the
 # compositor service -900.
+grep -qx 'OOMScoreAdjust=-900' "$DEST/usr/lib/systemd/system/aurora-login@.service" || {
+    echo "Image test failed: greetd compositor lacks OOM protection" >&2
+    exit 1
+}
 grep -q '^OOMScoreAdjust=-900' "$DEST/usr/lib/systemd/system/aurora-session@.service" || {
     echo "Image test failed: the session unit does not protect the compositor from the OOM killer" >&2
     exit 1
 }
 # The sandboxed IME follows the user session target and runs through appd (no
 # app scope, so the compositor trusts it).
+for setting in StartLimitBurst=3 StartLimitIntervalSec=30 RestartMode=direct OnFailure=aurora-ime-failed.service; do
+    grep -Fxq "$setting" "$DEST/usr/lib/systemd/user/aurora-ime.service"
+done
+grep -Fxq 'ExecStart=/usr/bin/aurora-notify --ime-failed' "$DEST/usr/lib/systemd/user/aurora-ime-failed.service"
 grep -q '^Wants=aurora-ime.service' \
     "$DEST/usr/lib/systemd/user/aurora-session.target" || {
     echo "Image test failed: the session target does not start the input method" >&2
