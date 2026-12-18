@@ -186,6 +186,10 @@ pub(super) struct PerfOsd {
 }
 
 impl PerfOsd {
+    pub(super) fn deadline(&self) -> Instant {
+        self.since + INTERVAL
+    }
+
     pub(super) fn new() -> Self {
         Self {
             since: Instant::now(),

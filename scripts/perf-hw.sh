@@ -38,7 +38,7 @@ measure() {
         if (.layout_changed or .outputs != $baseline[0].outputs or
             .compositor_pid != $baseline[0].compositor_pid or .renderer != $baseline[0].renderer)
         then error("Output, renderer or session changed. Repeat the run.")
-        elif (($scene == "drag" or $scene == "launcher" or $scene == "video-4k" or $scene == "blur") and .frames < 2)
+        elif (($scene == "drag" or $scene == "launcher" or $scene == "video-4k" or $scene == "blur") and .frames < 2 and .drm_planes.submissions < 2)
         then error("No animation frames measured. Check the workload.")
         else . + {scene: $scene, round: $round} end
         | if $scene == "idle" then .estimated_missed_refresh_percent = null else . end

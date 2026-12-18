@@ -68,6 +68,7 @@ hex = "0.4"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 resvg = { version = "0.45.1", default-features = false }
 libc = "0.2"
+rustix = { version = "1", features = ["fs", "event"] }
 base64 = "0.22"
 libflatpak = "0.7"
 pam = "0.8"

@@ -237,7 +237,7 @@ stop_scene
 configure '{"text_size":125}'
 scene display 1440x900 display-wide
 expect_layout 0 'page=Display width=1118 height=684 nav=224 scale=1.25 .*display_rows=5 trigger_height=33'
-backtab 6
+backtab 7
 expect_layout 0 'focus=resolution$'
 key 28
 expect_layout 0 'popup_height=208 visible=true focus=resolution-[0-9]+'
@@ -264,6 +264,7 @@ done
 key 1
 key 15
 key 15
+key 15
 key 28
 key 15
 key 15
@@ -280,7 +281,7 @@ stop_scene
 configure '{"text_size":125,"dark":false}'
 scene display 800x600 display-compact
 expect_layout 0 'page=Display width=698 height=520 nav=176 scale=1.25 .*display_rows=5 trigger_height=33'
-backtab 6
+backtab 7
 key 108
 expect_layout 0 'popup_height=208 visible=true focus=resolution-5'
 capture display-compact-125
@@ -294,11 +295,20 @@ before=$(wc -l <"$app_log")
 key 1
 expect_layout "$before" 'focus=resolution$'
 key 15
+expect_layout "$before" 'visible=true focus=fullscreen-vrr$'
+key 28
+for _ in {1..30}; do
+    if jq -e '.fullscreen_vrr == true' "$settings" >/dev/null; then break; fi
+    sleep .1
+done
+jq -e '.fullscreen_vrr == true' "$settings" >/dev/null
+capture display-compact-vrr-on
+key 15
 expect_layout "$before" 'focus=scale-1$'
 for _ in 1 2 3 4; do key 15; done
 expect_layout "$before" 'scroll=[1-9][0-9]* .*visible=true focus=apply$'
 capture display-compact-scale-150
-backtab 5
+backtab 6
 key 28
 key 102
 expect_layout "$before" 'focus=resolution-0'
@@ -315,7 +325,7 @@ stop_scene
 # entry. End must scroll it into the menu before Enter applies it.
 configure '{"text_size":150}'
 scene display 1120x720 display-scroll
-backtab 6
+backtab 7
 key 28
 key 107
 expect_layout 0 'popup_height=249 visible=true focus=resolution-6'

@@ -47,9 +47,7 @@ use smithay::{
     },
     reexports::{
         calloop::{
-            EventLoop, Interest, LoopHandle, LoopSignal, Mode, PostAction, RegistrationToken,
-            generic::Generic,
-            timer::{TimeoutAction, Timer},
+            EventLoop, Interest, LoopHandle, Mode, PostAction, RegistrationToken, generic::Generic,
         },
         drm::control::{Mode as DrmMode, ModeTypeFlags, connector, crtc},
         input::{Device, Libinput},
@@ -290,7 +288,7 @@ fn initialize_drm_device(
             lock_frame_presented: false,
             pending_since: None,
             frame_interval: Duration::from_secs_f64(1.0 / f64::from(mode.vrefresh().max(1))),
-            last_render_at: None,
+            clock: Default::default(),
         });
         outputs.push((output_state, spec.position, remembered.is_some()));
     }
@@ -421,7 +419,6 @@ pub(crate) fn run(args: Args) -> Result<()> {
         args: args.clone(),
         requested_mode,
         hotplug: HotplugDebounce::default(),
-        signal: event_loop.get_signal(),
         paused: false,
         stats_start: std::time::Instant::now(),
         stats_frames: 0,
@@ -525,45 +522,42 @@ pub(crate) fn run(args: Args) -> Result<()> {
         )
         .map_err(|err| anyhow::anyhow!("registering the Wayland listener: {err}"))?;
 
-    // Wayland protocol dispatch and IPC polling.
-    loop_handle
-        .insert_source(
-            Timer::from_duration(Duration::from_millis(8)),
-            move |_, _, app: &mut App| {
-                // A switched-out desktop must not suspend the person using
-                // the foreground VT. Keep IPC alive even with no DRM master.
-                let (paused, rescan) = {
-                    let mut drm = app.drm.borrow_mut();
-                    let runtime = drm.as_mut().expect("active DRM backend");
-                    (
-                        runtime.paused,
-                        !runtime.paused && runtime.hotplug.take_due(Instant::now()),
-                    )
-                };
-                if !paused {
+    // Listener fds stay level-triggered so a bounded accept batch cannot
+    // starve a pending control command. Stream reads drain to WouldBlock.
+    let peers = aurora_common::wake::Peers::new()?;
+    let mut sockets = vec![
+        state.control_listener.as_fd().try_clone_to_owned()?,
+        state.notify_listener.as_fd().try_clone_to_owned()?,
+        peers.source()?,
+    ];
+    peers.register(&state.shell_listener)?;
+    state.ipc_wake = Some(peers);
+    if let Some(x11) = &session_x11 {
+        sockets.push(x11.wake_fd()?);
+    }
+    for socket in sockets {
+        loop_handle
+            .insert_source(
+                Generic::new(socket, Interest::READ, Mode::Level),
+                |_, _, _| Ok(PostAction::Continue),
+            )
+            .map_err(|err| anyhow::anyhow!("watching session fd: {err}"))?;
+    }
+    let settings_watch = aurora_common::wake::settings().ok();
+    let fallback = settings_watch.is_none();
+    if let Some(fd) = settings_watch {
+        loop_handle
+            .insert_source(
+                Generic::new(fd, Interest::READ, Mode::Level),
+                |_, fd, app: &mut App| {
+                    aurora_common::wake::drain_changes(fd.as_fd())?;
                     app.poll_settings();
-                    if rescan {
-                        app.drm_scan_hotplug();
-                    }
-                    app.tick_animations();
-                }
-                app.drm_poll();
-                if let Some(x11) = session_x11.as_mut() {
-                    x11.dispatch(app);
-                }
-                // Frame callbacks queued by the render pass must reach the
-                // clients even when no client request wakes the display
-                // source.
-                app.flush_wayland();
-                TimeoutAction::ToDuration(drm_poll_interval(paused))
-            },
-        )
-        .map_err(|err| anyhow::anyhow!("registering the DRM timer: {err}"))?;
-
-    // Wayland protocol dispatch. The display itself lives in `App`; this
-    // source only wakes the loop when a client request arrives. The timer and
-    // the input path flush replies, so a key press is not held back until the
-    // next request.
+                    Ok(PostAction::Continue)
+                },
+            )
+            .map_err(|err| anyhow::anyhow!("watching settings: {err}"))?;
+    }
+    state.poll_settings();
     let display_fd = state
         .display
         .as_ref()
@@ -571,25 +565,52 @@ pub(crate) fn run(args: Args) -> Result<()> {
         .as_fd()
         .try_clone_to_owned()
         .map_err(|err| anyhow::anyhow!("duplicating the Wayland display fd: {err}"))?;
-    let display_signal = event_loop.get_signal();
     loop_handle
         .insert_source(
             Generic::new(display_fd, Interest::READ, Mode::Level),
             move |_, _, app: &mut App| {
                 app.dispatch_wayland().map_err(std::io::Error::other)?;
-                if app.exit_requested {
-                    display_signal.stop();
-                }
                 Ok(PostAction::Continue)
             },
         )
         .map_err(|err| anyhow::anyhow!("registering the Wayland display: {err}"))?;
 
-    // First frame.
-    let _ = state.drm_render_if_idle();
-    event_loop
-        .run(None, &mut state, |app| app.live_perf.wakeup())
-        .map_err(|err| anyhow::anyhow!("DRM event loop: {err}"))?;
+    while !state.exit_requested {
+        state.ipc_wake.as_ref().unwrap().drain()?;
+        let (paused, rescan) = {
+            let mut drm = state.drm.borrow_mut();
+            let runtime = drm.as_mut().expect("active DRM backend");
+            (
+                runtime.paused,
+                !runtime.paused && runtime.hotplug.take_due(Instant::now()),
+            )
+        };
+        if !paused {
+            if fallback {
+                state.poll_settings();
+            }
+            if rescan {
+                state.drm_scan_hotplug();
+            }
+            if state.animating() {
+                state.note_scene_change();
+            }
+            state.tick_animations();
+        }
+        if let Some(x11) = session_x11.as_mut() {
+            x11.dispatch(&mut state);
+        }
+        state.drm_poll();
+        state.flush_wayland();
+        if state.exit_requested {
+            break;
+        }
+        let timeout = state.drm_timeout(fallback);
+        event_loop
+            .dispatch(timeout, &mut state)
+            .map_err(|err| anyhow::anyhow!("DRM event loop: {err}"))?;
+        state.live_perf.wakeup();
+    }
     Ok(())
 }
 
@@ -956,7 +977,6 @@ pub(crate) struct DrmRuntime {
     /// `--drm-mode`, reapplied to monitor that appears while the session runs.
     requested_mode: Option<ModeRequest>,
     hotplug: HotplugDebounce,
-    signal: LoopSignal,
     paused: bool,
     stats_start: std::time::Instant,
     stats_frames: u64,
@@ -998,7 +1018,7 @@ struct SurfaceState {
     /// deliver vblanks faster than the mode refresh; do not render more often
     /// than the output actually refreshes.
     frame_interval: Duration,
-    last_render_at: Option<std::time::Instant>,
+    clock: crate::schedule::FrameClock,
 }
 
 impl DrmRuntime {
@@ -1084,8 +1104,10 @@ impl DrmRuntime {
             }
             // Pace by render start time, not by queue time: the GPU/CPU work
             // for one frame must not be added on top of the vblank interval.
-            if let Some(last) = surface.last_render_at
-                && last.elapsed() < surface.frame_interval.mul_f64(0.9)
+            if surface
+                .clock
+                .deadline(surface.frame_interval)
+                .is_some_and(|deadline| now < deadline)
             {
                 continue;
             }
@@ -1140,6 +1162,7 @@ impl DrmRuntime {
             return Ok(false);
         }
 
+        app.update_workspace_projection();
         let desktop = app.output_size();
         let scene_scale = app.effective_scale(desktop.to_physical_precise_round(1.0));
         app.scene_scale = scene_scale;
@@ -1245,7 +1268,7 @@ impl DrmRuntime {
                     surface.planes.backdrop = None;
                 }
             }
-            surface.last_render_at = Some(now);
+            surface.clock.start(now);
             let frame = surface
                 .presenter
                 .render_frame(
@@ -1295,8 +1318,12 @@ impl DrmRuntime {
                 surface.pending_since = Some(std::time::Instant::now());
                 presented += 1;
             }
+            surface.clock.rendered(now.elapsed());
         }
 
+        if presented == 0 {
+            app.advance_barriers(true);
+        }
         if scene_buffer_cache.is_none() {
             app.send_frame_callbacks();
         }
@@ -1319,7 +1346,6 @@ impl DrmRuntime {
         }
         if captured {
             app.exit_requested = true;
-            self.signal.stop();
         }
         Ok(captured)
     }
@@ -1355,6 +1381,7 @@ impl DrmRuntime {
         surface.physical = physical;
         surface.planes = Planes::default();
         surface.dirty = true;
+        surface.clock = Default::default();
         surface.feedback = None;
         surface.vrr_request = None;
         surface.frame_pending = false;
@@ -1438,6 +1465,7 @@ impl DrmRuntime {
                 .iter_mut()
                 .find(|surface| surface.crtc == crtc)
         {
+            surface.clock.flipped(Instant::now());
             if let Ok(Some(request)) = surface.presenter.frame_submitted() {
                 if let Some(feedback) = surface.feedback.take() {
                     feedback.present(
@@ -1563,9 +1591,7 @@ impl App {
 
     /// Deliver queued events (input, frame callbacks) to their clients.
     ///
-    /// A Wayland server must flush regularly; the DRM loop has no
-    /// per-iteration Wayland source of its own, so the 8 ms timer and the
-    /// input callback do it.
+    /// Flush before sleeping, including when no client request arrived.
     fn flush_wayland(&mut self) {
         if let Some(display) = self.display.as_mut() {
             let _ = display.flush_clients();
@@ -1654,7 +1680,6 @@ impl App {
             runtime.submit_vblank(node, crtc, lock_request, metadata);
         }
         self.advance_barriers(true);
-        let _ = self.drm_render_if_idle();
     }
 
     fn drm_session_pause(&mut self) {
@@ -1835,7 +1860,7 @@ impl App {
             lock_frame_presented: false,
             pending_since: None,
             frame_interval: Duration::from_secs_f64(1.0 / f64::from(mode.vrefresh().max(1))),
-            last_render_at: None,
+            clock: Default::default(),
         });
         info!(index, size = ?physical, "DRM connector presenter added");
         Ok(())
@@ -1900,7 +1925,7 @@ impl App {
         };
         if !runtime.device_path.exists() {
             warn!(?node, "primary DRM device disappeared; stopping");
-            runtime.signal.stop();
+            self.exit_requested = true;
         }
     }
 
@@ -1948,6 +1973,78 @@ impl App {
         runtime.apply_mode(index, size)
     }
 
+    fn drm_timeout(&self, fallback: bool) -> Option<Duration> {
+        let now = Instant::now();
+        let guard = self.drm.borrow();
+        let runtime = guard.as_ref()?;
+        let mut deadline = self
+            .control_pending
+            .iter()
+            .map(|p| p.expires)
+            .chain(self.live_perf.deadline())
+            .chain(self.ime.deadline())
+            .chain(self.commit_deadline())
+            .min();
+        let mut wake = |at: Instant| deadline = Some(deadline.map_or(at, |d| d.min(at)));
+        if !runtime.paused {
+            if fallback {
+                wake(now + Duration::from_secs(1));
+            }
+            for at in [
+                runtime.hotplug.0,
+                self.inhibitor_retry_at,
+                runtime.rescue_requested_at.map(|t| t + RESCUE_LOCK_TIMEOUT),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                wake(at);
+            }
+            let power = &self.settings.power;
+            if !self.suspend_requested {
+                if !self.display_blanked && power.blank_minutes() != 0 {
+                    wake(
+                        self.last_input_at
+                            + Duration::from_secs(u64::from(power.blank_minutes()) * 60),
+                    );
+                }
+                if !power.inhibit && power.suspend_minutes() != 0 {
+                    wake(
+                        self.last_input_at
+                            + Duration::from_secs(u64::from(power.suspend_minutes()) * 60),
+                    );
+                }
+            }
+            let osd = self
+                .perf_osd
+                .as_ref()
+                .filter(|_| !self.display_blanked)
+                .map(|osd| osd.deadline());
+            let demand = self.client_requests_since_frame > 0
+                || self.animating()
+                || self.scene_dirty_since_frame
+                || self.input_since_frame
+                || self.session_changed_since_frame
+                || !runtime.args.frame_skip_enabled();
+            for surface in runtime.devices.values().flat_map(|d| &d.surfaces) {
+                if let Some(start) = surface.pending_since {
+                    wake(start + Duration::from_millis(250));
+                } else {
+                    let due = surface
+                        .clock
+                        .deadline(surface.frame_interval)
+                        .unwrap_or(now);
+                    if surface.dirty || demand {
+                        wake(due);
+                    } else if let Some(at) = osd {
+                        wake(due.max(at));
+                    }
+                }
+            }
+        }
+        deadline.map(|t| t.saturating_duration_since(now))
+    }
+
     fn drm_poll(&mut self) {
         self.poll_shell();
         self.poll_notifications();
@@ -1964,15 +2061,9 @@ impl App {
             let Some(runtime) = guard.as_ref() else {
                 return;
             };
-            if self.exit_requested
+            self.exit_requested
                 || (runtime.args.exit_after_frames > 0
                     && self.frames >= runtime.args.exit_after_frames)
-            {
-                runtime.signal.stop();
-                true
-            } else {
-                false
-            }
         };
         if should_stop {
             self.exit_requested = true;
@@ -2109,11 +2200,6 @@ fn drm_input_event(app: &mut App, event: InputEvent<LibinputInputBackend>) {
     }
 }
 
-fn drm_poll_interval(paused: bool) -> Duration {
-    // The session notifier and Wayland requests have their own event sources.
-    Duration::from_millis(if paused { 100 } else { 8 })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2178,12 +2264,6 @@ mod tests {
             automatic_resize((1280, 800), Some((1440, 900)), Some(request), None),
             None
         );
-    }
-
-    #[test]
-    fn inactive_sessions_poll_ipc_without_a_frame_rate_timer() {
-        assert_eq!(drm_poll_interval(true), Duration::from_millis(100));
-        assert_eq!(drm_poll_interval(false), Duration::from_millis(8));
     }
 
     #[test]

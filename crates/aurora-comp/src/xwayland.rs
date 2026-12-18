@@ -44,6 +44,11 @@ pub struct X11State {
 }
 
 impl X11State {
+    pub fn wake_fd(&self) -> std::io::Result<std::os::fd::OwnedFd> {
+        use std::os::fd::AsFd;
+        self.event_loop.as_fd().try_clone_to_owned()
+    }
+
     /// Spawn XWayland and prepare the X11 WM.
     ///
     /// The `xwayland-shell` global must already be registered on

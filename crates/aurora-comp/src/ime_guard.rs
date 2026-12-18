@@ -59,6 +59,10 @@ pub(super) struct Guard {
 }
 
 impl Guard {
+    pub(super) fn deadline(&self) -> Option<Instant> {
+        self.since.map(|t| t + TIMEOUT)
+    }
+
     pub(super) fn focus_changed(&mut self) {
         self.protected = None;
         self.responded();

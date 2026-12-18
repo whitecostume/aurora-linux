@@ -11,7 +11,7 @@ const TIMEOUT: Duration = Duration::from_millis(100);
 pub(super) struct Pending {
     stream: UnixStream,
     bytes: Vec<u8>,
-    expires: Instant,
+    pub(super) expires: Instant,
 }
 
 impl Pending {
@@ -60,6 +60,11 @@ impl App {
             }
             if let Some(scope) = sandboxed_peer(&stream) {
                 warn!(scope, "refusing a sandboxed client on the control socket");
+                continue;
+            }
+            if let Some(peers) = &self.ipc_wake
+                && peers.register(&stream).is_err()
+            {
                 continue;
             }
             self.control_pending.push(Pending {

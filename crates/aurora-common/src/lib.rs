@@ -16,6 +16,7 @@ pub mod power;
 pub mod settings;
 pub mod theme;
 pub mod trust;
+pub mod wake;
 #[cfg(feature = "studio-wallpaper")]
 pub mod wallpaper;
 

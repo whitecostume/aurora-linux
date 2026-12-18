@@ -1,24 +1,7 @@
 //! When does the compositor need to draw a frame?
 //!
-//! The compositor renders on every frame clock tick whether or not anything
-//! changed, which is why idle CPU is tens of percent on llvmpipe: the whole
-//! desktop is re-rendered 60 times a second to show the same picture. The 1.0
-//! target is <1% idle CPU, and the only way to get there is to stop drawing
-//! when nothing changed.
-//!
-//! **Status: wired into all three backends.** The headless and winit loops
-//! sample `FrameDemand` every tick and skip the render when nothing asks for a
-//! frame; they still wake at the refresh rate because their dispatch is not
-//! poll-driven, so a long sleep would delay input. The DRM loop already runs
-//! on calloop (display source + 8 ms timer) and gates `render_if_idle` on the
-//! same demand, so an idle desktop does not touch the GPU at all.
-//!
-//! On this host the idle CPU was dominated by llvmpipe: one frame wakes twenty
-//! worker threads, and the whole process burned 60% of a core at 60 Hz while
-//! the render call itself took 0.3 ms. Skipping the render drops it to 0.5%.
-//! `next_wakeup` and `CaretBlink` below are for a future adaptive winit/
-//! headless loop (and a compositor-drawn caret); the DRM loop's calloop timer
-//! is the place they will actually pay off.
+//! DRM uses output-specific deadlines and fd readiness. The headless and
+//! nested loops still sample FrameDemand at their virtual refresh rate.
 //!
 //! The decision itself: a frame is needed when
 //!
@@ -265,4 +248,57 @@ mod tests {
         let cap = Duration::from_secs(2);
         assert_eq!(next_wakeup(&demand, false, cap), cap);
     }
+}
+
+/// Predict the next repaint from the last flip. A fast virtual page flip
+/// must not allow a VM to run the compositor above the mode refresh rate.
+#[derive(Default)]
+pub(crate) struct FrameClock {
+    last_start: Option<Instant>,
+    last_flip: Option<Instant>,
+    cost: Duration,
+}
+
+impl FrameClock {
+    pub(crate) fn start(&mut self, at: Instant) {
+        self.last_start = Some(at);
+        self.last_flip = None;
+    }
+    pub(crate) fn rendered(&mut self, cost: Duration) {
+        // React immediately to a spike and decay slowly on cheaper frames.
+        self.cost = cost.max(self.cost.mul_f64(0.9));
+    }
+    pub(crate) fn flipped(&mut self, at: Instant) {
+        self.last_flip = Some(at);
+    }
+    pub(crate) fn deadline(&self, interval: Duration) -> Option<Instant> {
+        let start = self.last_start?;
+        let lead = (self.cost + Duration::from_micros(700)).min(interval.mul_f64(0.8));
+        let predicted = self.last_flip.map(|flip| flip + (interval - lead));
+        Some(
+            predicted
+                .unwrap_or(start + interval)
+                .max(start + interval.mul_f64(0.9)),
+        )
+    }
+}
+
+#[test]
+fn deadline_allows_render_time_and_limits_immediate_virtual_flips() {
+    let mut clock = FrameClock::default();
+    let now = Instant::now();
+    let interval = Duration::from_millis(10);
+    assert!(clock.deadline(interval).is_none());
+    clock.start(now);
+    clock.rendered(Duration::from_micros(1300));
+    clock.flipped(now);
+    assert_eq!(
+        clock.deadline(interval),
+        Some(now + Duration::from_millis(9))
+    );
+    clock.flipped(now + interval);
+    assert_eq!(
+        clock.deadline(interval),
+        Some(now + Duration::from_millis(18))
+    );
 }

@@ -19,7 +19,7 @@ clap.workspace = true
 drm-fourcc.workspace = true
 image.workspace = true
 libc.workspace = true
-rustix = { version = "1", features = ["fs"] }
+rustix.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 smithay.workspace = true

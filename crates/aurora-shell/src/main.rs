@@ -10,6 +10,7 @@ mod chrome;
 mod clipboard_watch;
 mod dock_windows;
 mod media;
+mod pacing;
 mod probe;
 mod quick_settings;
 mod session_menu;
@@ -1161,6 +1162,7 @@ fn main() -> Result<()> {
     // settings file poll below switches it live.
     i18n::set_language(settings.language);
     let mut shell = Shell {
+        pacing: pacing::Pacing::new(&event_loop)?,
         registry_state: RegistryState::new(&globals),
         wayland: conn.clone(),
         compositor_state: compositor,
@@ -1224,7 +1226,6 @@ fn main() -> Result<()> {
         modifiers: Modifiers::default(),
         launcher: None,
         apps: aurora_apps::Registry::load(),
-        last_app_scan: Instant::now(),
         icon_cache: std::collections::HashMap::new(),
         screen_size: (1280, 800),
         toasts: Vec::new(),
@@ -1374,23 +1375,20 @@ fn main() -> Result<()> {
             || shell.session_menu_animating()
             || shell.calendar_animating()
             || shell.docks.iter().any(|dock| !dock.reveal.is_settled());
-        // A visible progress card must repaint at the panel's frame rate: the
-        // 100 ms idle timeout also delays the Wayland flush that carries the
-        // new count, which made a real 4-file plan finish before the next
-        // buffer reached the compositor.
-        let progress_visible = shell.ai.run.as_ref().is_some_and(|run| !run.background);
-        let timeout = if animating || progress_visible {
-            16
-        } else {
-            100
-        };
-        let timeout = Duration::from_millis(timeout);
+        let timeout = shell.next_dispatch(animating, &qh);
         let timeout = shell
             .dock_windows
             .as_ref()
             .and_then(|menu| menu.leave_delay(Instant::now()))
             .map_or(timeout, |delay| timeout.min(delay));
         event_loop.dispatch(timeout, &mut shell)?;
+        shell.pacing.drain()?;
+        shell.poll_ipc(&qh);
+        // Handle input and IPC immediately, but do not advance the springs
+        // more often than the compositor grants animation frames.
+        if animating && shell.pacing.waiting() && !shell.dirty {
+            continue;
+        }
 
         let now = Instant::now();
         // A newly opened surface must not inherit the preceding idle wait.
@@ -1444,13 +1442,16 @@ fn main() -> Result<()> {
             eprintln!("osd hidden");
         }
 
-        shell.poll_ipc(&qh);
-        if shell.launcher.is_none() && shell.last_app_scan.elapsed() >= Duration::from_secs(2) {
+        if shell.launcher.is_none() && shell.pacing.apps_dirty {
             shell.reload_apps();
         }
         shell.tick_session_menu(&qh);
         shell.show_pending_app_crash(&qh);
-        let settings_mtime = Settings::mtime();
+        let settings_mtime = if shell.pacing.settings_changed() {
+            Settings::mtime()
+        } else {
+            shell.settings_mtime
+        };
         let settings_mtime_changed = settings_mtime != shell.settings_mtime;
         if settings_mtime_changed {
             let was_enabled = shell.settings.clipboard_history;
@@ -2210,7 +2211,7 @@ struct Shell {
     modifiers: Modifiers,
     launcher: Option<Launcher>,
     apps: aurora_apps::Registry,
-    last_app_scan: Instant,
+    pacing: pacing::Pacing,
     /// Decoded launcher icons, keyed by desktop id.
     icon_cache: std::collections::HashMap<(String, i32), Option<IconImage>>,
     /// Logical size of the output the shell is on. The launcher and overview
@@ -2526,6 +2527,9 @@ impl Shell {
         };
         if let Ok(stream) = UnixStream::connect(path) {
             let _ = stream.set_nonblocking(true);
+            if self.pacing.peers.register(&stream).is_err() {
+                return;
+            }
             self.socket = Some(stream);
             self.dock_targets.clear();
             self.dirty = true;
@@ -3835,7 +3839,7 @@ impl Shell {
     }
 
     fn reload_apps(&mut self) {
-        self.last_app_scan = Instant::now();
+        self.pacing.apps_dirty = false;
         let apps = aurora_apps::Registry::load();
         if apps.entries() != self.apps.entries() {
             self.apps = apps;
@@ -7550,7 +7554,22 @@ impl CompositorHandler for Shell {
     ) {
     }
 
-    fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: u32) {}
+    fn frame(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        surface: &wl_surface::WlSurface,
+        _: u32,
+    ) {
+        if self
+            .pacing
+            .pending
+            .as_ref()
+            .is_some_and(|(s, _)| s == surface)
+        {
+            self.pacing.pending = None;
+        }
+    }
 
     fn surface_enter(
         &mut self,

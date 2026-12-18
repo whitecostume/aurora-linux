@@ -81,6 +81,31 @@ impl Timing {
 }
 
 impl App {
+    pub(super) fn track_applied(&mut self, surface: &WlSurface) {
+        // FIFO state becomes current only after any acquire fence or
+        // preceding commit barrier has cleared.
+        self.timing.pending.insert(surface.id(), surface.clone());
+    }
+
+    pub(super) fn commit_deadline(&self) -> Option<Instant> {
+        let now: Duration = Clock::<Monotonic>::new().now().into();
+        let instant = Instant::now();
+        self.timing
+            .pending
+            .values()
+            .filter_map(|surface| {
+                with_states(surface, |states| {
+                    let timer = states.data_map.get::<CommitTimerBarrierStateUserData>()?;
+                    let deadline: Duration = smithay::utils::Time::<Monotonic>::from(
+                        timer.lock().unwrap().next_deadline()?,
+                    )
+                    .into();
+                    instant.checked_add(deadline.saturating_sub(now))
+                })
+            })
+            .min()
+    }
+
     pub(super) fn track_commits(surface: &WlSurface) {
         add_pre_commit_hook::<Self, _>(surface, |app, _, surface| {
             app.timing.pending.insert(surface.id(), surface.clone());

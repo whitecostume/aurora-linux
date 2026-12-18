@@ -73,6 +73,10 @@ pub(super) struct LivePerf {
 }
 
 impl LivePerf {
+    pub(super) fn deadline(&self) -> Option<Instant> {
+        self.pending.as_ref().map(|s| s.deadline)
+    }
+
     pub(super) fn new(backend: Backend) -> Self {
         Self {
             backend: match backend {

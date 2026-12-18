@@ -2558,6 +2558,7 @@ struct App {
     notify_listener: UnixListener,
     notify_streams: Vec<(UnixStream, Vec<u8>)>,
     control_listener: UnixListener,
+    ipc_wake: Option<aurora_common::wake::Peers>,
     control_pending: Vec<control::Pending>,
     live_perf: live_perf::LivePerf,
     perf_osd: Option<perf_osd::PerfOsd>,
@@ -5257,6 +5258,12 @@ impl App {
                         warn!(scope, "refusing a sandboxed client on the shell socket");
                     } else {
                         let _ = stream.set_nonblocking(true);
+                        if let Some(peers) = &self.ipc_wake
+                            && let Err(err) = peers.register(&stream)
+                        {
+                            warn!(%err,"registering IPC peer");
+                            return;
+                        }
                         self.shell_stream = Some(stream);
                         self.shell_dirty = true;
                         info!("shell connected");
@@ -7080,6 +7087,12 @@ impl App {
                     }
                     let _ = stream.set_nonblocking(true);
                     info!("notify client connected");
+                    if let Some(peers) = &self.ipc_wake
+                        && let Err(err) = peers.register(&stream)
+                    {
+                        warn!(%err,"registering IPC peer");
+                        return;
+                    }
                     self.notify_streams.push((stream, Vec::new()));
                 }
                 Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => break,
@@ -11408,6 +11421,7 @@ impl CompositorHandler for App {
     }
 
     fn commit(&mut self, surface: &WlSurface) {
+        self.track_applied(surface);
         on_commit_buffer_handler::<Self>(surface);
         if self.locked
             && self
@@ -11997,6 +12011,7 @@ fn setup_session_with_outputs(
         notify_listener,
         notify_streams: Vec::new(),
         control_listener,
+        ipc_wake: None,
         control_pending: Vec::new(),
         live_perf: live_perf::LivePerf::new(args.backend),
         perf_osd: aurora_common::DEVELOPMENT_IMAGE.then(perf_osd::PerfOsd::new),
