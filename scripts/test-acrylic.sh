@@ -87,15 +87,15 @@ pixel() {
 }
 
 # The default output is 1280x800. The redesigned Dock pill spans x=14..76,
-# y=76..724; x=20 and x=52 are adjacent 32 px checker cells with no icon
-# content at y=300.
+# from y=76. Sample two adjacent 32 px checker cells vertically at x=20.
+# The centre column at x=52 contains app icons, which are not blurred.
 read -r ar ag ab <<<"$(pixel 20 300)"
-read -r br bg bb <<<"$(pixel 52 300)"
+read -r br bg bb <<<"$(pixel 20 332)"
 ACRYLIC_DIFF=$(( (ar - br) * (ar - br) + (ag - bg) * (ag - bg) + (ab - bb) * (ab - bb) ))
 
 # The same two cells outside the pill are raw wallpaper.
 read -r wr wg wb <<<"$(pixel 100 300)"
-read -r xr xg xb <<<"$(pixel 132 300)"
+read -r xr xg xb <<<"$(pixel 100 332)"
 WALLPAPER_DIFF=$(( (wr - xr) * (wr - xr) + (wg - xg) * (wg - xg) + (wb - xb) * (wb - xb) ))
 
 if (( WALLPAPER_DIFF < 20000 )); then

@@ -1204,7 +1204,17 @@ impl DrmRuntime {
                 elements.push(cursor);
             }
             let native = (!capture)
-                .then(|| app.scanout_elements(&mut self.renderer, output))
+                .then(|| {
+                    app.scanout_elements(&mut self.renderer, output)
+                        .or_else(|| {
+                            surface.planes.scene.elements(
+                                app,
+                                &mut self.renderer,
+                                output,
+                                scene_size,
+                            )
+                        })
+                })
                 .flatten();
             if let Some(native) = native {
                 surface.planes.backdrop = None;

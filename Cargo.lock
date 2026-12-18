@@ -832,6 +832,7 @@ dependencies = [
  "anyhow",
  "aurora-common",
  "clap",
+ "rustix 1.1.6",
  "serde_json",
  "smithay-client-toolkit",
  "wayland-backend",

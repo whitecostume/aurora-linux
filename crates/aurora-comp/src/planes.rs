@@ -2,7 +2,8 @@
 //! makes the final decision, including format, opacity and driver checks.
 use super::*;
 use smithay::backend::renderer::element::{
-    Element as _, render_elements,
+    Id, render_elements,
+    solid::SolidColorRenderElement,
     texture::{TextureBuffer, TextureRenderElement},
 };
 
@@ -10,10 +11,13 @@ render_elements! {
     pub(super) OutputElement<=GlesRenderer>;
     Surface=WaylandSurfaceRenderElement<GlesRenderer>,
     Texture=TextureRenderElement<GlesTexture>,
+    Effect=Effect,
+    Ring=SolidColorRenderElement,
 }
 
 #[derive(Default)]
 pub(super) struct Planes {
+    pub(super) scene: Desktop,
     cursor: Option<(CursorShape, TextureBuffer<GlesTexture>)>,
     pub(super) backdrop: Option<TextureBuffer<GlesTexture>>,
 }
@@ -157,4 +161,305 @@ impl App {
         elements.extend(surfaces.into_iter().map(OutputElement::from));
         Some(elements)
     }
+}
+
+use smithay::backend::renderer::{gles::element::TextureShaderElement, utils::CommitCounter};
+
+/// Smithay assigns a fresh id to each shader element. Keep a stable id for
+/// identical source pixels and uniforms so the output tracker can reuse them.
+#[derive(Debug)]
+pub(super) struct Effect {
+    id: Id,
+    shader: TextureShaderElement,
+}
+impl Element for Effect {
+    fn id(&self) -> &Id {
+        &self.id
+    }
+    fn current_commit(&self) -> CommitCounter {
+        self.shader.current_commit()
+    }
+    fn src(&self) -> Rectangle<f64, BufferCoord> {
+        self.shader.src()
+    }
+    fn geometry(&self, scale: Scale<f64>) -> Rectangle<i32, Physical> {
+        self.shader.geometry(scale)
+    }
+    fn alpha(&self) -> f32 {
+        self.shader.alpha()
+    }
+}
+impl RenderElement<GlesRenderer> for Effect {
+    fn draw(
+        &self,
+        frame: &mut GlesFrame<'_, '_>,
+        src: Rectangle<f64, BufferCoord>,
+        dst: Rectangle<i32, Physical>,
+        damage: &[Rectangle<i32, Physical>],
+        opaque: &[Rectangle<i32, Physical>],
+    ) -> Result<(), smithay::backend::renderer::gles::GlesError> {
+        self.shader.draw(frame, src, dst, damage, opaque)
+    }
+}
+
+#[derive(PartialEq)]
+enum Pixels {
+    Body(u64, f32),
+    Shadow(f32, f32),
+    Glass(f32, Color32F),
+    Ring(Color32F),
+}
+
+struct Identity {
+    id: Id,
+    pixels: Pixels,
+    // Keep the source alive to prevent GL reusing its name between frames.
+    texture: GlesTexture,
+}
+
+#[derive(Default)]
+pub(super) struct Desktop {
+    ids: HashMap<(u64, u8), Identity>,
+    wallpaper: Option<(Option<WallpaperKey>, TextureBuffer<GlesTexture>)>,
+}
+
+impl Desktop {
+    /// The normal desktop stack, front to back. A cache miss on a blur
+    /// needs a sampled backdrop first, which the shared scene pass builds.
+    pub(super) fn elements(
+        &mut self,
+        app: &mut App,
+        renderer: &mut GlesRenderer,
+        index: usize,
+        screen: Size<i32, Physical>,
+    ) -> Option<Vec<OutputElement>> {
+        let scale = app.layout.outputs[index].scale;
+        if app.locked
+            || app.display_blanked
+            || app.pending_lock_confirmation.is_some()
+            || app.overview
+            || app.switcher.is_some()
+            || app.snap_preview.is_some()
+            || app.dnd_icon.is_some()
+            || !app.ime_popups.is_empty()
+            || app.workspace_motion(index).is_some()
+            || app.grab.is_some()
+            || !app.x11_windows.is_empty()
+            || !app.x11_popups.is_empty()
+            || (app.perf_osd.is_some() && app.layout.primary == index)
+            || app.scene_scale != scale
+            || app.windows.iter().any(|w| {
+                w.render_visible
+                    && PopupManager::popups_for_surface(w.surface())
+                        .next()
+                        .is_some()
+            })
+        {
+            return None;
+        }
+        let theme = Theme::from(&app.settings);
+        app.ensure_wallpaper(renderer, screen, theme.dark).ok()?;
+        app.ensure_shadow_texture(renderer);
+        app.ensure_control_glyphs(renderer, scale, theme);
+        render::ensure_rounded_program(app, renderer);
+        render::ensure_shadow_program(app, renderer);
+        render::ensure_acrylic_program(app, renderer);
+        let trees = render::collect_window_elements_with(renderer, &mut app.windows, scale, false);
+        render::render_window_textures(
+            renderer,
+            &app.windows,
+            app.active.as_ref(),
+            theme,
+            app.control_glyphs.as_ref(),
+            &mut app.window_texture_cache,
+            scale,
+            &trees,
+        )
+        .ok()?;
+        let acrylic = render::resolve_acrylic(app, screen);
+        let output = &app.layout.outputs[index];
+        let offset = output.position;
+        let mut elements = Vec::new();
+        let mut ids = HashMap::new();
+        let mut identify = |key, pixels, texture: &GlesTexture| {
+            let entry = self
+                .ids
+                .remove(&key)
+                .filter(|entry| {
+                    entry.pixels == pixels && entry.texture.tex_id() == texture.tex_id()
+                })
+                .unwrap_or_else(|| Identity {
+                    id: Id::new(),
+                    pixels,
+                    texture: texture.clone(),
+                });
+            let id = entry.id.clone();
+            ids.insert(key, entry);
+            id
+        };
+        let mut layers: Vec<_> = app
+            .layers
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| l.output == index)
+            .collect();
+        layers.sort_by_key(|(_, l)| layer_rank(l.layer));
+        for (n, l) in layers.into_iter().rev() {
+            let pos = (l.position - offset).to_physical_precise_round(scale);
+            elements.extend(render_elements_from_surface_tree::<_, OutputElement>(
+                renderer,
+                l.surface.wl_surface(),
+                pos,
+                scale,
+                1.,
+                Kind::Unspecified,
+            ));
+            if let Some(a) = acrylic.iter().find(|a| a.layer == n) {
+                let texture = a.texture.as_ref()?;
+                let id = identify((n as u64, 0), Pixels::Glass(a.radius, a.tint), texture);
+                let mut rect = a.destination;
+                rect.loc -= offset.to_physical_precise_round(scale);
+                let logical = rect.to_f64().to_logical(scale).to_i32_round();
+                if logical.to_physical_precise_round(scale) != rect {
+                    return None;
+                }
+                elements.push(effect(
+                    renderer,
+                    id,
+                    texture,
+                    logical,
+                    scale,
+                    a.opacity,
+                    app.acrylic_program.as_ref()?,
+                    render::acrylic_uniforms(rect, a.radius, a.tint).into(),
+                ));
+            }
+        }
+        for w in app
+            .windows
+            .iter()
+            .rev()
+            .filter(|w| w.render_visible && w.output == index)
+        {
+            let rect = Rectangle::new(w.visual_position() - offset, w.visual_frame_size());
+            if rect.size.w <= 0 || rect.size.h <= 0 {
+                continue;
+            }
+            let physical = rect.to_physical_precise_round(scale);
+            let texture = app.window_texture_cache.get(&w.id)?;
+            let revision = app.window_texture_cache.revision(w.id)?;
+            let id = identify((w.id, 1), Pixels::Body(revision, w.radius()), texture);
+            let size = physical.size;
+            elements.push(effect(
+                renderer,
+                id,
+                texture,
+                rect,
+                scale,
+                w.alpha(),
+                app.rounded_program.as_ref()?,
+                vec![
+                    Uniform::new("size", (size.w as f32, size.h as f32)),
+                    Uniform::new("radius", w.radius()),
+                ],
+            ));
+            if w.decorated() && app.active.as_ref() == Some(w.surface()) {
+                let (strips, color) = render::focus_strips(rect, w.alpha(), theme);
+                for (i, strip) in strips.into_iter().enumerate() {
+                    let id = identify((w.id, 3 + i as u8), Pixels::Ring(color), texture);
+                    elements.push(
+                        SolidColorRenderElement::new(
+                            id,
+                            strip.to_physical_precise_round(scale),
+                            CommitCounter::default(),
+                            color,
+                            Kind::Unspecified,
+                        )
+                        .into(),
+                    );
+                }
+            }
+            let shadow = render::expand_rect(rect, SHADOW_MARGIN);
+            let extent = shadow.to_physical_precise_round(scale).size;
+            let inset = (extent.w - size.w) as f32 * 0.5;
+            let texture = app.shadow_texture.as_ref()?;
+            let id = identify((w.id, 2), Pixels::Shadow(w.radius(), inset), texture);
+            elements.push(effect(
+                renderer,
+                id,
+                texture,
+                shadow,
+                scale,
+                w.alpha() * if theme.dark { 0.26 } else { 0.13 },
+                app.shadow_program.as_ref()?,
+                vec![
+                    Uniform::new("size", (extent.w as f32, extent.h as f32)),
+                    Uniform::new("radius", w.radius()),
+                    Uniform::new("inset", inset),
+                    Uniform::new("sigma", SHADOW_SIGMA),
+                ],
+            ));
+        }
+        if self
+            .wallpaper
+            .as_ref()
+            .is_none_or(|(key, _)| *key != app.wallpaper_key)
+        {
+            self.wallpaper = Some((
+                app.wallpaper_key,
+                TextureBuffer::from_texture(
+                    renderer,
+                    app.wallpaper.clone()?,
+                    1,
+                    Transform::Normal,
+                    None,
+                ),
+            ));
+        }
+        let src = app
+            .layout
+            .output_source(index, scale)
+            .to_f64()
+            .to_logical(1.);
+        elements.push(
+            TextureRenderElement::from_texture_buffer(
+                (0., 0.),
+                &self.wallpaper.as_ref()?.1,
+                None,
+                Some(src),
+                Some(output.logical_size),
+                Kind::Unspecified,
+            )
+            .into(),
+        );
+        self.ids = ids;
+        Some(elements)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn effect(
+    renderer: &GlesRenderer,
+    id: Id,
+    texture: &GlesTexture,
+    rect: Rectangle<i32, Logical>,
+    scale: f64,
+    alpha: f32,
+    program: &GlesTexProgram,
+    uniforms: Vec<Uniform<'static>>,
+) -> OutputElement {
+    let buffer = TextureBuffer::from_texture(renderer, texture.clone(), 1, Transform::Normal, None);
+    let inner = TextureRenderElement::from_texture_buffer(
+        rect.loc.to_f64().to_physical(scale),
+        &buffer,
+        Some(alpha),
+        None,
+        Some(rect.size),
+        Kind::Unspecified,
+    );
+    Effect {
+        id,
+        shader: TextureShaderElement::new(inner, program.clone(), uniforms),
+    }
+    .into()
 }

@@ -273,11 +273,6 @@ pub(super) fn render_scene(
     // cached the layers can share the scene frame instead of paying a second
     // pass (and its fence) every refresh.
     ensure_acrylic_program(state, renderer);
-    let mut acrylic = resolve_acrylic(state, output_size);
-    let mut layer_order = (0..state.layers.len()).collect::<Vec<_>>();
-    layer_order.sort_by_key(|index| layer_rank(state.layers[*index].layer));
-    let needs_backdrop =
-        state.switcher.is_some() || acrylic.iter().any(|target| target.texture.is_none());
     let SceneElements {
         window_elements,
         xdg_popup_elements,
@@ -327,7 +322,14 @@ pub(super) fn render_scene(
         control_glyphs,
         &mut state.window_texture_cache,
         scale,
+        &window_elements,
     )?;
+    let mut acrylic = resolve_acrylic(state, output_size);
+    let mut layer_order = (0..state.layers.len()).collect::<Vec<_>>();
+    layer_order.sort_by_key(|index| layer_rank(state.layers[*index].layer));
+    let needs_backdrop =
+        state.switcher.is_some() || acrylic.iter().any(|target| target.texture.is_none());
+
     let mut switcher_frame = switcher::Frame::prepare(state, renderer)?;
 
     {
@@ -699,7 +701,7 @@ fn collect_xdg_popup_elements(
         .collect()
 }
 
-fn collect_window_elements_with(
+pub(super) fn collect_window_elements_with(
     renderer: &mut GlesRenderer,
     windows: &mut [Window],
     scale: f64,
@@ -793,7 +795,7 @@ fn collect_ime_popup_elements(
     elements
 }
 
-fn expand_rect(rect: Rectangle<i32, Logical>, margin: i32) -> Rectangle<i32, Logical> {
+pub(super) fn expand_rect(rect: Rectangle<i32, Logical>, margin: i32) -> Rectangle<i32, Logical> {
     Rectangle::new(
         Point::from((rect.loc.x - margin, rect.loc.y - margin)),
         Size::from((rect.size.w + 2 * margin, rect.size.h + 2 * margin)),
@@ -1587,7 +1589,7 @@ pub(super) fn render_window_texture(
     Ok(())
 }
 
-fn ensure_rounded_program(app: &mut App, renderer: &mut GlesRenderer) {
+pub(super) fn ensure_rounded_program(app: &mut App, renderer: &mut GlesRenderer) {
     if app.rounded_program.is_some() || app.rounded_program_failed {
         return;
     }
@@ -1609,7 +1611,7 @@ fn ensure_rounded_program(app: &mut App, renderer: &mut GlesRenderer) {
     }
 }
 
-fn ensure_shadow_program(app: &mut App, renderer: &mut GlesRenderer) {
+pub(super) fn ensure_shadow_program(app: &mut App, renderer: &mut GlesRenderer) {
     if app.shadow_program.is_some() || app.shadow_program_failed {
         return;
     }
@@ -1654,7 +1656,7 @@ fn ensure_blur_program(app: &mut App, renderer: &mut GlesRenderer) {
     }
 }
 
-fn ensure_acrylic_program(app: &mut App, renderer: &mut GlesRenderer) {
+pub(super) fn ensure_acrylic_program(app: &mut App, renderer: &mut GlesRenderer) {
     if app.acrylic_program.is_some() || app.acrylic_program_failed {
         return;
     }
@@ -1842,14 +1844,14 @@ pub(super) fn acrylic_targets(app: &App, screen: Size<i32, Physical>) -> Vec<Acr
             )),
             region.size,
         )
-        .to_physical(1);
+        .to_physical_precise_round(app.scene_scale);
         let Some(destination) = global.intersection(screen) else {
             continue;
         };
         targets.push(AcrylicTarget {
             layer: index,
             destination,
-            radius: acrylic.radius,
+            radius: acrylic.radius * app.scene_scale as f32,
             tint: acrylic.tint,
             opacity: acrylic.opacity,
             texture: None,
@@ -1860,21 +1862,21 @@ pub(super) fn acrylic_targets(app: &App, screen: Size<i32, Physical>) -> Vec<Acr
 
 /// Resolve acrylic layers, reusing a cached texture when only the wallpaper
 /// is visible behind the region.
-fn resolve_acrylic(app: &mut App, screen: Size<i32, Physical>) -> Vec<AcrylicTarget> {
+pub(super) fn resolve_acrylic(app: &mut App, screen: Size<i32, Physical>) -> Vec<AcrylicTarget> {
     let mut targets = acrylic_targets(app, screen);
     for target in &mut targets {
         let destination = target.destination;
-        if !acrylic_scene_static(app, destination) {
+        let Some(scene_key) = backdrop_key(app, destination) else {
             continue;
-        }
+        };
         let key = (
             destination.loc.x,
             destination.loc.y,
             destination.size.w,
             destination.size.h,
         );
-        if let Some((wallpaper_key, texture)) = app.acrylic_cache.get(&key)
-            && *wallpaper_key == app.wallpaper_key
+        if let Some((cached, texture)) = app.acrylic_cache.get(&key)
+            && *cached == scene_key
         {
             target.texture = Some(texture.clone());
         }
@@ -1894,7 +1896,7 @@ fn build_dynamic_acrylic(
             continue;
         }
         let destination = target.destination;
-        let static_scene = acrylic_scene_static(app, destination);
+        let scene_key = backdrop_key(app, destination);
         let key = (
             destination.loc.x,
             destination.loc.y,
@@ -1907,12 +1909,11 @@ fn build_dynamic_acrylic(
         );
         match build_acrylic_blur(app, renderer, scene, region) {
             Ok(texture) => {
-                if static_scene {
+                if let Some(scene_key) = scene_key {
                     if app.acrylic_cache.len() >= 8 {
                         app.acrylic_cache.clear();
                     }
-                    app.acrylic_cache
-                        .insert(key, (app.wallpaper_key, texture.clone()));
+                    app.acrylic_cache.insert(key, (scene_key, texture.clone()));
                 } else {
                     app.acrylic_cache.remove(&key);
                 }
@@ -1923,31 +1924,63 @@ fn build_dynamic_acrylic(
     }
 }
 
-/// True when the composited scene inside `region` can only change through the
-/// wallpaper. Windows, the overview, snap previews and input popups are the
-/// dynamic parts of the scene the acrylic backdrop samples.
-fn acrylic_scene_static(app: &App, region: Rectangle<i32, Physical>) -> bool {
-    if app.overview || !app.ime_popups.is_empty() {
-        return false;
-    }
-    if let Some(preview) = app.snap_preview
-        && preview.to_physical(1).overlaps(region)
+#[derive(PartialEq)]
+pub(super) struct BackdropKey {
+    wallpaper: Option<WallpaperKey>,
+    windows: Vec<Contributor>,
+}
+
+#[derive(PartialEq)]
+struct Contributor {
+    id: u64,
+    revision: u64,
+    rect: Rectangle<i32, Logical>,
+    alpha: f32,
+    radius: f32,
+}
+
+// The blur samples the scene before layers, so a shell-only commit cannot
+// invalidate its own backdrop. Include stacking order, shadows, animation
+// geometry and every intersecting client revision. Untracked effects bypass
+// the cache rather than leaving stale pixels after a popup or X11 move.
+fn backdrop_key(app: &App, region: Rectangle<i32, Physical>) -> Option<BackdropKey> {
+    if app.overview
+        || !app.ime_popups.is_empty()
+        || !app.x11_windows.is_empty()
+        || !app.x11_popups.is_empty()
+        || app.snap_preview.is_some()
+        || app.grab.is_some()
+        || (0..app.layout.outputs.len()).any(|idx| app.workspace_motion(idx).is_some())
     {
-        return false;
+        return None;
     }
-    for window in &app.windows {
-        if !window.render_visible {
-            continue;
+    let mut windows = Vec::new();
+    for w in app.windows.iter().filter(|w| w.render_visible) {
+        if PopupManager::popups_for_surface(w.surface())
+            .next()
+            .is_some()
+        {
+            return None;
         }
-        let frame_rect = Rectangle::new(window.visual_position(), window.visual_frame_size());
-        if expand_rect(frame_rect, SHADOW_MARGIN)
-            .to_physical(1)
+        let rect = Rectangle::new(w.visual_position(), w.visual_frame_size());
+        if expand_rect(rect, SHADOW_MARGIN)
+            .to_physical_precise_round(app.scene_scale)
             .overlaps(region)
         {
-            return false;
+            let revision = app.window_texture_cache.entries.get(&w.id)?.revision;
+            windows.push(Contributor {
+                id: w.id,
+                revision,
+                rect,
+                alpha: w.alpha(),
+                radius: w.radius(),
+            });
         }
     }
-    true
+    Some(BackdropKey {
+        wallpaper: app.wallpaper_key,
+        windows,
+    })
 }
 
 /// The beta OSD sits above all clients, even when screencopy omits the cursor.
@@ -2007,16 +2040,7 @@ fn draw_acrylic_backdrop(
     };
     let source = Rectangle::from_size(texture.size()).to_f64();
     let local_damage = [Rectangle::from_size(destination.size)];
-    let uniforms = [
-        Uniform::new(
-            "size",
-            (destination.size.w as f32, destination.size.h as f32),
-        ),
-        Uniform::new("radius", radius),
-        Uniform::new("tint", (tint.r(), tint.g(), tint.b(), tint.a())),
-        Uniform::new("noise_amount", 0.018),
-        Uniform::new("saturation", 1.15),
-    ];
+    let uniforms = acrylic_uniforms(destination, radius, tint);
     frame
         .render_texture_from_to(
             texture,
@@ -2120,18 +2144,64 @@ fn kawase_pass_from(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn render_window_textures(
+#[derive(Default)]
+pub(super) struct WindowCache {
+    entries: HashMap<u64, CachedWindow>,
+    serial: u64,
+}
+impl WindowCache {
+    pub(super) fn revision(&self, id: u64) -> Option<u64> {
+        self.entries.get(&id).map(|w| w.revision)
+    }
+    pub(super) fn get(&self, id: &u64) -> Option<&GlesTexture> {
+        self.entries.get(id).map(|w| &w.texture)
+    }
+}
+struct CachedWindow {
+    texture: GlesTexture,
+    key: WindowKey,
+    revision: u64,
+}
+#[derive(PartialEq)]
+struct PartKey {
+    id: smithay::backend::renderer::element::Id,
+    commit: smithay::backend::renderer::utils::CommitCounter,
+    geometry: Rectangle<i32, Physical>,
+    src: Rectangle<f64, BufferCoord>,
+    transform: Transform,
+}
+
+// Window position, opacity and animated size belong to the composition
+// pass. Only changes in client-local pixels need another offscreen pass.
+#[derive(PartialEq)]
+struct WindowKey {
+    theme: Theme,
+    scale: f64,
+    focused: bool,
+    decorated: bool,
+    chrome: f32,
+    controls: [f32; 4],
+    title: String,
+    app_id: String,
+    title_ready: bool,
+    icon_ready: bool,
+    offset: Point<i32, Logical>,
+    tree: Vec<PartKey>,
+}
+#[allow(clippy::too_many_arguments)]
+pub(super) fn render_window_textures(
     renderer: &mut GlesRenderer,
     windows: &[Window],
     active: Option<&WlSurface>,
     theme: Theme,
     glyphs: Option<&ControlGlyphs>,
-    cache: &mut HashMap<u64, GlesTexture>,
+    cache: &mut WindowCache,
     scale: f64,
+    trees: &[Vec<SurfaceElement>],
 ) -> Result<Vec<Option<u64>>> {
     let mut ids = Vec::with_capacity(windows.len());
     let mut live = HashSet::new();
-    for window in windows {
+    for (window, tree) in windows.iter().zip(trees) {
         if !window.render_visible || window.content_size.w <= 0 {
             ids.push(None);
             continue;
@@ -2144,13 +2214,51 @@ fn render_window_textures(
             .to_i32_round()
             .to_logical(1)
             .to_buffer(1, Transform::Normal);
-        let mut texture = match cache.remove(&window.id) {
-            Some(texture) if texture.size() == buffer => texture,
+        let focused = active.is_some_and(|active| active.id() == window.surface().id());
+        let origin = window
+            .visual_surface_origin()
+            .to_physical_precise_round(scale);
+        let key = WindowKey {
+            theme,
+            scale,
+            focused,
+            decorated: window.decorated(),
+            chrome: window.chrome(),
+            controls: window.control_fades.map(HoverFade::value),
+            title: window.title.clone(),
+            app_id: window.app_id.clone(),
+            offset: window.surface_offset,
+            title_ready: window.title_texture.is_some(),
+            icon_ready: window.icon_texture.is_some(),
+            tree: tree
+                .iter()
+                .map(|element| {
+                    let mut geometry = element.geometry(scale.into());
+                    geometry.loc -= origin;
+                    PartKey {
+                        id: element.id().clone(),
+                        commit: element.current_commit(),
+                        geometry,
+                        src: element.src(),
+                        transform: element.transform(),
+                    }
+                })
+                .collect(),
+        };
+        if cache
+            .entries
+            .get(&window.id)
+            .is_some_and(|entry| entry.texture.size() == buffer && entry.key == key)
+        {
+            ids.push(Some(window.id));
+            continue;
+        }
+        let mut texture = match cache.entries.remove(&window.id) {
+            Some(entry) if entry.texture.size() == buffer => entry.texture,
             _ => renderer
                 .create_buffer(DrmFourcc::Argb8888, buffer)
                 .map_err(|err| anyhow::anyhow!("creating window texture: {err:?}"))?,
         };
-        let focused = active.is_some_and(|active| active.id() == window.surface().id());
         render_window_texture(
             renderer,
             window,
@@ -2160,10 +2268,18 @@ fn render_window_textures(
             glyphs,
             scale,
         )?;
-        cache.insert(window.id, texture);
+        cache.serial = cache.serial.wrapping_add(1);
+        cache.entries.insert(
+            window.id,
+            CachedWindow {
+                texture,
+                key,
+                revision: cache.serial,
+            },
+        );
         ids.push(Some(window.id));
     }
-    cache.retain(|id, _| live.contains(id));
+    cache.entries.retain(|id, _| live.contains(id));
     Ok(ids)
 }
 
@@ -2719,27 +2835,7 @@ fn draw_focus_ring<F: Frame<TextureId = GlesTexture>>(
     if !focused {
         return Ok(());
     }
-    // `--accent-line` is 42 % accent in dark and 35 % in light.
-    let color = if theme.high_contrast {
-        token(theme.focus, alpha)
-    } else {
-        let strength = if theme.dark { 0.42 } else { 0.35 };
-        token(theme.accent, alpha * strength)
-    };
-    let (x, y) = (frame_rect.loc.x, frame_rect.loc.y);
-    let (w, h) = (frame_rect.size.w, frame_rect.size.h);
-    let strips = [
-        Rectangle::new(
-            Point::from((x - BORDER, y - BORDER)),
-            Size::from((w + 2 * BORDER, BORDER)),
-        ),
-        Rectangle::new(
-            Point::from((x - BORDER, y + h)),
-            Size::from((w + 2 * BORDER, BORDER)),
-        ),
-        Rectangle::new(Point::from((x - BORDER, y)), Size::from((BORDER, h))),
-        Rectangle::new(Point::from((x + w, y)), Size::from((BORDER, h))),
-    ];
+    let (strips, color) = focus_strips(frame_rect, alpha, theme);
     for strip in strips {
         frame.draw_solid(strip.to_physical_precise_round(scale), damage, color)?;
     }
@@ -3144,4 +3240,50 @@ fn write_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<()> {
     image::save_buffer(path, rgba, width, height, image::ColorType::Rgba8)
         .with_context(|| format!("writing {}", path.display()))?;
     Ok(())
+}
+
+pub(super) fn focus_strips(
+    frame_rect: Rectangle<i32, Logical>,
+    alpha: f32,
+    theme: Theme,
+) -> ([Rectangle<i32, Logical>; 4], Color32F) {
+    // `--accent-line` is 42 % accent in dark and 35 % in light.
+    let color = if theme.high_contrast {
+        token(theme.focus, alpha)
+    } else {
+        let strength = if theme.dark { 0.42 } else { 0.35 };
+        token(theme.accent, alpha * strength)
+    };
+    let (x, y) = (frame_rect.loc.x, frame_rect.loc.y);
+    let (w, h) = (frame_rect.size.w, frame_rect.size.h);
+    let strips = [
+        Rectangle::new(
+            Point::from((x - BORDER, y - BORDER)),
+            Size::from((w + 2 * BORDER, BORDER)),
+        ),
+        Rectangle::new(
+            Point::from((x - BORDER, y + h)),
+            Size::from((w + 2 * BORDER, BORDER)),
+        ),
+        Rectangle::new(Point::from((x - BORDER, y)), Size::from((BORDER, h))),
+        Rectangle::new(Point::from((x + w, y)), Size::from((BORDER, h))),
+    ];
+    (strips, color)
+}
+
+pub(super) fn acrylic_uniforms(
+    destination: Rectangle<i32, Physical>,
+    radius: f32,
+    tint: Color32F,
+) -> [Uniform<'static>; 5] {
+    [
+        Uniform::new(
+            "size",
+            (destination.size.w as f32, destination.size.h as f32),
+        ),
+        Uniform::new("radius", radius),
+        Uniform::new("tint", (tint.r(), tint.g(), tint.b(), tint.a())),
+        Uniform::new("noise_amount", 0.018),
+        Uniform::new("saturation", 1.15),
+    ]
 }

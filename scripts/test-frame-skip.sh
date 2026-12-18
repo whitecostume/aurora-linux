@@ -14,7 +14,7 @@ cd "$ROOT"
 source scripts/lib-wait.sh
 
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
-cargo build --quiet -p aurora-comp -p aurora-shell
+cargo build --quiet -p aurora-comp -p aurora-shell -p aurora-test-client
 
 if ! command -v jq >/dev/null 2>&1; then
     echo "frame-skip test needs jq (install it with scripts/setup-dev.sh)" >&2
@@ -98,6 +98,11 @@ SAMPLE_PID=""
 grep -q "new layer surface" "$COMP_LOG" || fail "the shell panel did not map"
 jq -e '.frames >= 1 and .wall_seconds >= 3 and .render_ms.p99 > 0 and .render_ms.p99 >= .render_ms.p95' \
     "$LOADED" >/dev/null || fail "mapping the shell must draw at least one frame"
+
+# Exercise real requests and the ordering of the two feedback events.
+WAYLAND_DISPLAY="$SOCKET" timeout 6 "$CARGO_TARGET_DIR/debug/aurora-test-client" --probe-timing \
+    >"$OUT_DIR/frame-timing.log" 2>&1 || fail "timed surface did not present twice"
+grep -q 'timing probe passed' "$OUT_DIR/frame-timing.log" || fail "missing timing feedback"
 
 drawn="$(jq -er '.frames | numbers' "$LOADED")"
 echo "Frame-skip test passed: the idle desktop drew no frames after startup; the shell produced $drawn frame(s)."

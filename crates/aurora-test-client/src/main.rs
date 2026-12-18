@@ -149,6 +149,9 @@ struct Args {
     /// fractional scale it assigns to a fresh surface.
     #[arg(long)]
     probe_protocols: bool,
+    /// Require a timed presentation and a second commit released by FIFO.
+    #[arg(long)]
+    probe_timing: bool,
 
     /// Bind pointer-gestures-v1 and log the gesture events the compositor
     /// forwards (pinch and hold; multi-finger swipes belong to the desktop).
@@ -241,7 +244,27 @@ fn main() -> Result<()> {
     } else {
         None
     };
+    let timing = if args.probe_timing {
+        let presentation = globals.bind::<WpPresentation, _, _>(&qh, 1..=1, ())?;
+        let fifo = globals
+            .bind::<WpFifoManagerV1, _, _>(&qh, 1..=1, ())?
+            .get_fifo(window.wl_surface(), &qh, ());
+        let timer = globals
+            .bind::<WpCommitTimingManagerV1, _, _>(&qh, 1..=1, ())?
+            .get_timer(window.wl_surface(), &qh, ());
+        Some(TimingProbe {
+            qh: qh.clone(),
+            presentation,
+            fifo,
+            timer,
+            deadline: 0,
+            first: false,
+        })
+    } else {
+        None
+    };
     let mut client = Client {
+        timing,
         registry_state: RegistryState::new(&globals),
         compositor_state: compositor,
         output_state,
@@ -289,6 +312,7 @@ struct Client {
     seat_state: SeatState,
     shm: Shm,
     window: Window,
+    timing: Option<TimingProbe>,
     xdg_shell: XdgShell,
     popup_test: bool,
     popup: Option<Popup>,
@@ -523,6 +547,27 @@ impl Client {
         buffer
             .attach_to(self.window.wl_surface())
             .context("attaching buffer")?;
+        if let Some(timing) = self.timing.as_mut()
+            && timing.deadline == 0
+        {
+            let now = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
+            timing.deadline = now.tv_sec as u64 * 1_000_000_000 + now.tv_nsec as u64 + 120_000_000;
+            let sec = timing.deadline / 1_000_000_000;
+            timing.timer.set_timestamp(
+                (sec >> 32) as u32,
+                sec as u32,
+                (timing.deadline % 1_000_000_000) as u32,
+            );
+            timing.fifo.set_barrier();
+            timing
+                .presentation
+                .feedback(self.window.wl_surface(), &timing.qh, 1u8);
+            self.window.commit();
+            timing.fifo.wait_barrier();
+            timing
+                .presentation
+                .feedback(self.window.wl_surface(), &timing.qh, 2u8);
+        }
         self.window.commit();
         Ok(())
     }
@@ -1407,4 +1452,63 @@ fn uri_for_path(path: &std::path::Path) -> String {
         }
     }
     uri
+}
+
+use wayland_protocols::wp::{
+    commit_timing::v1::client::{
+        wp_commit_timer_v1::WpCommitTimerV1, wp_commit_timing_manager_v1::WpCommitTimingManagerV1,
+    },
+    fifo::v1::client::{wp_fifo_manager_v1::WpFifoManagerV1, wp_fifo_v1::WpFifoV1},
+    presentation_time::client::{
+        wp_presentation::WpPresentation,
+        wp_presentation_feedback::{self, WpPresentationFeedback},
+    },
+};
+
+struct TimingProbe {
+    qh: QueueHandle<Client>,
+    presentation: WpPresentation,
+    fifo: WpFifoV1,
+    timer: WpCommitTimerV1,
+    deadline: u64,
+    first: bool,
+}
+delegate_noop!(Client: ignore WpPresentation);
+delegate_noop!(Client: WpFifoManagerV1);
+delegate_noop!(Client: WpFifoV1);
+delegate_noop!(Client: WpCommitTimingManagerV1);
+delegate_noop!(Client: WpCommitTimerV1);
+impl Dispatch<WpPresentationFeedback, u8> for Client {
+    fn event(
+        state: &mut Self,
+        _: &WpPresentationFeedback,
+        event: wp_presentation_feedback::Event,
+        stage: &u8,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            wp_presentation_feedback::Event::Presented {
+                tv_sec_hi,
+                tv_sec_lo,
+                tv_nsec,
+                refresh,
+                ..
+            } => {
+                let probe = state.timing.as_mut().unwrap();
+                let time = ((u64::from(tv_sec_hi) << 32) | u64::from(tv_sec_lo)) * 1_000_000_000
+                    + u64::from(tv_nsec);
+                assert!(time >= probe.deadline, "early presentation");
+                assert!(refresh > 0);
+                assert_eq!(probe.first, *stage == 2, "FIFO order");
+                if *stage == 2 {
+                    println!("timing probe passed");
+                    state.exit = true;
+                }
+                probe.first = true;
+            }
+            wp_presentation_feedback::Event::Discarded => panic!("timed commit discarded"),
+            _ => (),
+        }
+    }
 }

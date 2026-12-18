@@ -1546,7 +1546,7 @@ impl Default for AcrylicData {
 type WallpaperKey = (i32, i32, bool, usize, bool, wallpaper::Studio);
 
 /// Cached acrylic backdrops keyed by their screen rectangle.
-type AcrylicCache = HashMap<(i32, i32, i32, i32), (Option<WallpaperKey>, GlesTexture)>;
+type AcrylicCache = HashMap<(i32, i32, i32, i32), (render::BackdropKey, GlesTexture)>;
 
 /// Which rectangle a window may occupy on an output.
 ///
@@ -2698,7 +2698,7 @@ struct App {
     wallpaper_key: Option<WallpaperKey>,
     /// Native DRM state; `None` for the winit/headless backends.
     drm: crate::drm::DrmHandle,
-    window_texture_cache: HashMap<u64, GlesTexture>,
+    window_texture_cache: render::WindowCache,
     /// Four window-control glyphs in the three design colours, rebuilt only
     /// when the theme or scale changes.
     control_glyphs: Option<ControlGlyphs>,
@@ -12105,7 +12105,7 @@ fn setup_session_with_outputs(
         wallpaper: None,
         wallpaper_key: None,
         drm: crate::drm::empty_handle(),
-        window_texture_cache: HashMap::new(),
+        window_texture_cache: Default::default(),
         control_glyphs: None,
         x11_texture_cache: HashMap::new(),
         scene_texture: None,
