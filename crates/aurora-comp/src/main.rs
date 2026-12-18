@@ -9,6 +9,7 @@ mod ime_guard;
 mod live_perf;
 mod output;
 mod overview;
+mod perf_osd;
 mod schedule;
 mod session;
 mod switcher;
@@ -2550,6 +2551,7 @@ struct App {
     notify_streams: Vec<(UnixStream, Vec<u8>)>,
     control_listener: UnixListener,
     live_perf: live_perf::LivePerf,
+    perf_osd: Option<perf_osd::PerfOsd>,
     pending_screenshot: Option<(PathBuf, UnixStream)>,
     snap_preview: Option<Rectangle<i32, Logical>>,
     test_click: Vec<(Point<f64, Logical>, TestPointerAction)>,
@@ -10455,14 +10457,20 @@ impl App {
                 self.focus_x11(index);
             }
         }
-        schedule::FrameDemand {
+        let mut demand = schedule::FrameDemand {
             animating: self.animating(),
             client_committed: dispatched > 0,
             input: std::mem::take(&mut self.input_since_frame),
             scene_dirty: std::mem::take(&mut self.scene_dirty_since_frame),
             session_changed: std::mem::take(&mut self.session_changed_since_frame),
             caret_due: false,
+        };
+        if let Some(osd) = &mut self.perf_osd {
+            let changed = !self.display_blanked && osd.tick(Instant::now());
+            osd.osd_only = changed && !demand.wants_frame();
+            demand.scene_dirty |= changed;
         }
+        demand
     }
 
     /// Answer pending frame callbacks without drawing.
@@ -10683,6 +10691,7 @@ impl App {
         let damage = Rectangle::from_size(size);
         let scale = self.effective_scale(size);
         self.scene_scale = scale;
+        self.prepare_perf_osd(backend.renderer(), scale);
         if self.pointer_visible && !self.display_blanked {
             self.ensure_cursor(backend.renderer(), CursorShape::Arrow);
         }
@@ -10713,7 +10722,7 @@ impl App {
             draw_render_elements(&mut frame, 1.0, &elements, &[damage])
                 .map_err(|err| anyhow::anyhow!("drawing the lock surface: {err}"))?;
             if !self.display_blanked {
-                draw_pointer_cursor(&mut frame, self, CursorShape::Arrow, scale, &[damage])?;
+                draw_osd_and_cursor(&mut frame, self, CursorShape::Arrow, scale, &[damage])?;
             }
             let _ = frame
                 .finish()
@@ -10765,6 +10774,7 @@ impl App {
         // at, which keeps a HiDPI host window crisp.
         let scale = self.effective_scale(size);
         self.scene_scale = scale;
+        self.prepare_perf_osd(backend.renderer(), scale);
         self.ensure_wallpaper(backend.renderer(), size, dark)?;
         let cursor_shape = self.current_cursor_shape();
         self.ensure_cursor(backend.renderer(), cursor_shape);
@@ -10989,6 +10999,7 @@ impl App {
                     draw_render_elements(&mut frame, 1.0, &dnd_icon_elements, &[damage])
                         .map_err(|err| anyhow::anyhow!("drawing the drag icon: {err}"))?;
                 }
+                self.draw_perf_osd(&mut frame)?;
                 if self.pointer_visible
                     && !self
                         .pending_screencopies
@@ -12398,6 +12409,7 @@ fn setup_session_with_outputs(
         notify_streams: Vec::new(),
         control_listener,
         live_perf: live_perf::LivePerf::new(args.backend),
+        perf_osd: aurora_common::DEVELOPMENT_IMAGE.then(perf_osd::PerfOsd::new),
         pending_screenshot: None,
         snap_preview: None,
         test_click,
@@ -12635,7 +12647,7 @@ fn run_winit(args: Args) -> Result<()> {
         } else {
             captured = state.render(&mut backend, &args)?;
             state.frames += 1;
-            state.live_perf.record(frame_started);
+            state.record_render(frame_started);
         }
         perf.record(
             frame_started.elapsed(),
@@ -12838,7 +12850,7 @@ fn run_headless(args: Args) -> Result<()> {
                 &args,
             )?;
             state.frames += 1;
-            state.live_perf.record(frame_started);
+            state.record_render(frame_started);
             if state.frames == 1 {
                 info!("headless first frame rendered");
             }
@@ -12949,6 +12961,7 @@ fn render_locked_offscreen(
     let damage = Rectangle::from_size(output_size);
     let scale = state.effective_scale(output_size);
     state.scene_scale = scale;
+    state.prepare_perf_osd(renderer, scale);
     if state.pointer_visible && !state.display_blanked {
         state.ensure_cursor(renderer, CursorShape::Arrow);
     }
@@ -12973,7 +12986,7 @@ fn render_locked_offscreen(
         draw_render_elements(&mut frame, 1.0, &elements, &[damage])
             .map_err(|err| anyhow::anyhow!("drawing offscreen lock surface: {err}"))?;
         if !state.display_blanked {
-            draw_pointer_cursor(&mut frame, state, CursorShape::Arrow, scale, &[damage])?;
+            draw_osd_and_cursor(&mut frame, state, CursorShape::Arrow, scale, &[damage])?;
         }
         let _ = frame
             .finish()
@@ -13080,6 +13093,7 @@ fn render_headless(
     }
     let scale = state.effective_scale(output_size);
     state.scene_scale = scale;
+    state.prepare_perf_osd(renderer, scale);
     let background = state.background_color();
     let accent = state.accent_color();
     let dark = state.settings.dark;
@@ -13242,7 +13256,7 @@ fn render_headless(
                 draw_render_elements(&mut frame, 1.0, &dnd_icon_elements, &[damage])
                     .map_err(|err| anyhow::anyhow!("drawing offscreen drag icon: {err}"))?;
             }
-            draw_pointer_cursor(&mut frame, state, cursor_shape, scale, &[damage])
+            draw_osd_and_cursor(&mut frame, state, cursor_shape, scale, &[damage])
                 .map_err(|err| anyhow::anyhow!("drawing offscreen cursor: {err}"))?;
         }
 
@@ -13277,7 +13291,7 @@ fn render_headless(
                     .map_err(|err| anyhow::anyhow!("drawing offscreen drag icon: {err}"))?;
             }
             if switcher_frame.is_none() {
-                draw_pointer_cursor(&mut frame, state, cursor_shape, scale, &[damage])
+                draw_osd_and_cursor(&mut frame, state, cursor_shape, scale, &[damage])
                     .map_err(|err| anyhow::anyhow!("drawing offscreen cursor: {err}"))?;
             }
             let _ = frame
@@ -13295,7 +13309,7 @@ fn render_headless(
             .render(&mut framebuffer, output_size, Transform::Normal)
             .map_err(|err| anyhow::anyhow!("starting the offscreen switcher frame: {err}"))?;
         switcher.draw(&mut frame, scale, &[damage])?;
-        draw_pointer_cursor(&mut frame, state, cursor_shape, scale, &[damage])?;
+        draw_osd_and_cursor(&mut frame, state, cursor_shape, scale, &[damage])?;
         let _ = frame
             .finish()
             .map_err(|err| anyhow::anyhow!("finishing the offscreen switcher frame: {err}"))?;
@@ -13681,7 +13695,7 @@ fn upload_texture(renderer: &mut GlesRenderer, bitmap: &TextBitmap) -> Option<Gl
     match renderer.import_memory(&pixels, DrmFourcc::Abgr8888, size, false) {
         Ok(texture) => Some(texture),
         Err(err) => {
-            warn!(%err, "could not upload a titlebar bitmap");
+            warn!(%err, "could not upload a compositor bitmap");
             None
         }
     }
@@ -14968,13 +14982,14 @@ fn acrylic_scene_static(app: &App, region: Rectangle<i32, Physical>) -> bool {
 }
 
 /// Draw the software cursor when screencopy did not ask to omit it.
-fn draw_pointer_cursor(
+fn draw_osd_and_cursor(
     frame: &mut GlesFrame<'_, '_>,
     state: &App,
     shape: CursorShape,
     scale: f64,
     damage: &[Rectangle<i32, Physical>],
 ) -> Result<()> {
+    state.draw_perf_osd(frame)?;
     if !state.pointer_visible
         || state
             .pending_screencopies

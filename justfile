@@ -336,6 +336,10 @@ perf:
 frame-skip:
     ./scripts/test-frame-skip.sh
 
+# Compare stable and beta compositors, including fullscreen and the lock surface.
+perf-osd:
+    bash scripts/test-perf-osd.sh
+
 # Trusted-binary signatures: signing, verification and the compositor gate.
 trust-signature:
     ./scripts/test-trust-signature.sh

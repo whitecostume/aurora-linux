@@ -371,6 +371,9 @@ pub(crate) fn run(args: Args) -> Result<()> {
     state.display = Some(display);
     state.enable_dmabuf(&renderer);
     state.live_perf.identify(&mut renderer);
+    if let Some(osd) = &mut state.perf_osd {
+        osd.set_device(&device_path);
+    }
     if args.spawn_demo {
         spawn_demo_clients(&args.socket, &runtime_dir, args.demo_clients);
     }
@@ -1215,7 +1218,7 @@ impl DrmRuntime {
             }
         }
 
-        app.live_perf.record(now);
+        app.record_render(now);
         if presented > 0 {
             self.stats_frames += presented;
             let elapsed = self.stats_start.elapsed();
