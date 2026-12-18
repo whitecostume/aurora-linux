@@ -5,6 +5,7 @@
 //! screenshot readback. Window management, animation and DRM arrive in M1/M2.
 
 mod drm;
+mod live_perf;
 mod output;
 mod overview;
 mod schedule;
@@ -243,7 +244,7 @@ struct Args {
     drm_device: Option<PathBuf>,
 
     /// Preferred DRM mode as WIDTHxHEIGHT or WIDTHxHEIGHT@REFRESH, e.g.
-    /// `1920x1080@60`. Without it the largest available mode is used.
+    /// `1920x1080@60`. Leave unset to follow the connector's preferred size.
     #[arg(long)]
     drm_mode: Option<String>,
 
@@ -300,6 +301,11 @@ struct Args {
     /// page-flip timestamps.
     #[arg(long)]
     perf_report: Option<PathBuf>,
+
+    /// Sample the running session for 100..60000 ms and print JSON, without
+    /// starting a second compositor or changing the desktop's frame demand.
+    #[arg(long)]
+    perf_sample_ms: Option<u64>,
 
     /// Exclude the first N frames from `--perf-report` (shader and font
     /// warm-up would otherwise dominate the percentiles).
@@ -625,10 +631,7 @@ impl PerfRecorder {
         }
     }
 
-    fn write(&self, path: &Path, backend: &str, refresh: u32, total_frames: u64) -> Result<()> {
-        if !self.enabled {
-            return Ok(());
-        }
+    fn report(&self, backend: &str, refresh: u32, total_frames: u64) -> serde_json::Value {
         let wall_seconds = self
             .measured_start
             .map(|start| start.elapsed().as_secs_f64())
@@ -642,7 +645,7 @@ impl PerfRecorder {
         };
         let render_stats = perf_stats(&self.render_ms);
         let frame_stats = perf_stats(&self.frame_ms);
-        let report = serde_json::json!({
+        serde_json::json!({
             "backend": backend,
             "refresh": refresh,
             "frames": self.render_ms.len(),
@@ -654,7 +657,14 @@ impl PerfRecorder {
             "cpu_percent": round1(cpu_percent),
             "rss_kb": process_status_kb("VmRSS:"),
             "peak_rss_kb": process_status_kb("VmHWM:"),
-        });
+        })
+    }
+
+    fn write(&self, path: &Path, backend: &str, refresh: u32, total_frames: u64) -> Result<()> {
+        if !self.enabled {
+            return Ok(());
+        }
+        let report = self.report(backend, refresh, total_frames);
         if let Some(parent) = path
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
@@ -685,7 +695,7 @@ fn round3(value: f64) -> f64 {
 
 fn perf_stats(values: &[f64]) -> serde_json::Value {
     if values.is_empty() {
-        return serde_json::json!({"p50": 0.0, "p95": 0.0, "max": 0.0, "mean": 0.0});
+        return serde_json::json!({"p50": 0.0, "p95": 0.0, "p99": 0.0, "max": 0.0, "mean": 0.0});
     }
     let mut sorted = values.to_vec();
     sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
@@ -697,6 +707,7 @@ fn perf_stats(values: &[f64]) -> serde_json::Value {
     serde_json::json!({
         "p50": round3(percentile(0.50)),
         "p95": round3(percentile(0.95)),
+        "p99": round3(percentile(0.99)),
         "max": round3(sorted[sorted.len() - 1]),
         "mean": round3(mean),
     })
@@ -1582,6 +1593,9 @@ struct LayerWindow {
     /// Index into `layout.outputs`; layer surfaces are placed relative to it.
     output: usize,
     position: Point<i32, Logical>,
+    // A zero axis follows the output across modesets. The last configured
+    // buffer size alone cannot distinguish that request from a fixed size.
+    requested_size: Size<i32, Logical>,
     size: Size<i32, Logical>,
     anchor: Anchor,
     margins: Margins,
@@ -2211,6 +2225,23 @@ impl Window {
     }
 }
 
+/// A zero axis fills the output, e.g. prototype.html .c-topbar spans the
+/// width while its height stays fixed, and a full-height drawer does the reverse.
+fn layer_size(requested: Size<i32, Logical>, output: Size<i32, Logical>) -> Size<i32, Logical> {
+    Size::from((
+        if requested.w > 0 {
+            requested.w
+        } else {
+            output.w
+        },
+        if requested.h > 0 {
+            requested.h
+        } else {
+            output.h
+        },
+    ))
+}
+
 /// Place a layer surface inside one output's rectangle. Anchors and margins
 /// are expressed relative to that output, which is what clients expect.
 fn layer_position(
@@ -2517,6 +2548,7 @@ struct App {
     notify_listener: UnixListener,
     notify_streams: Vec<(UnixStream, Vec<u8>)>,
     control_listener: UnixListener,
+    live_perf: live_perf::LivePerf,
     pending_screenshot: Option<(PathBuf, UnixStream)>,
     snap_preview: Option<Rectangle<i32, Logical>>,
     test_click: Vec<(Point<f64, Logical>, TestPointerAction)>,
@@ -3000,6 +3032,7 @@ impl WlrLayerShellHandler for App {
             position: Point::from((0, 0)),
             // The placeholder before the first commit; `update_layer_metadata`
             // replaces it once the client has set its anchors and size.
+            requested_size: Size::default(),
             size: Size::from((self.layout.outputs[output].logical_size.w, 0)),
             anchor: Anchor::empty(),
             margins: Margins::default(),
@@ -4827,26 +4860,11 @@ impl App {
         // desktop coordinates.
         let output_index = self.layers[index].output.min(self.layout.outputs.len() - 1);
         let output = self.layout.outputs[output_index].rect();
-        let size = Size::from((
-            if requested.w > 0 {
-                requested.w
-            } else {
-                output.size.w
-            },
-            // A zero height means "as tall as the anchored space". The ribbon
-            // anchors TOP only and sets 32; the smart-centre drawer anchors
-            // TOP+BOTTOM and asks for 0, which must resolve to the output
-            // height rather than the old 48 px placeholder — a 48 px drawer
-            // painted one header row and nothing else.
-            if requested.h > 0 {
-                requested.h
-            } else {
-                output.size.h
-            },
-        ));
+        let size = layer_size(requested, output.size);
         let position = layer_position(size, anchor, margins, output);
         let layer = &mut self.layers[index];
         let size_changed = layer.size != size;
+        layer.requested_size = requested;
         layer.size = size;
         layer.position = position;
         layer.anchor = anchor;
@@ -7096,6 +7114,7 @@ impl App {
     }
 
     fn poll_control(&mut self) {
+        self.live_perf.poll(&self.layout, self.locked);
         loop {
             let (mut stream, _) = match self.control_listener.accept() {
                 Ok(connection) => connection,
@@ -7159,8 +7178,12 @@ impl App {
             respond_control(&mut stream, false, "session locked");
             return;
         }
-        // Every accepted control request either changes the scene or asks for
-        // a capture, so the next tick must draw even on an idle desktop.
+        // A sample must not wake an idle desktop or create its own first frame.
+        if request.kind == "perf.sample" {
+            self.live_perf
+                .start(stream, request.duration_ms, self.locked);
+            return;
+        }
         self.note_scene_change();
         match request.kind.as_str() {
             // The compositor's view of the desktop, for the shell and for
@@ -7539,7 +7562,6 @@ impl App {
         self.relayout_outputs();
         self.reflow_windows();
         self.refresh_surface_outputs();
-        self.reconfigure_layers();
         self.update_workspace_projection();
         self.persist_all_windows();
         let desktop = self.output_size().to_f64();
@@ -7558,33 +7580,19 @@ impl App {
     /// surviving one instead of keeping its old width.
     fn reconfigure_layers(&mut self) {
         let layout = &self.layout;
-        let mut updates = Vec::new();
-        for (index, layer) in self.layers.iter().enumerate() {
+        for layer in &mut self.layers {
+            if !layer.configured {
+                continue;
+            }
             let output = layout.outputs.get(layer.output).map(|state| state.rect());
             let Some(output) = output else {
                 continue;
             };
-            let size = Size::from((
-                if layer.size.w > 0 {
-                    layer.size.w
-                } else {
-                    output.size.w
-                },
-                // A zero height means "fill the anchored space", which for a
-                // full-height drawer is the output height.
-                if layer.size.h > 0 {
-                    layer.size.h
-                } else {
-                    output.size.h
-                },
-            ));
+            let size = layer_size(layer.requested_size, output.size);
             let position = layer_position(size, layer.anchor, layer.margins, output);
-            if layer.position != position || layer.size != size {
-                updates.push((index, position, size));
+            if layer.position == position && layer.size == size {
+                continue;
             }
-        }
-        for (index, position, size) in updates {
-            let layer = &mut self.layers[index];
             layer.position = position;
             layer.size = size;
             layer.surface.with_pending_state(|state| {
@@ -7765,9 +7773,22 @@ impl App {
         Ok(())
     }
 
-    /// Publish and remember a real mode only after the connector accepts it.
+    /// Only an explicit display.mode request pins the size. Remember it even
+    /// when the guest already happens to match the requested resolution.
     fn apply_output_mode(&mut self, name: &str, width: i32, height: i32) -> Result<()> {
         let index = self.output_index_by_name(name)?;
+        self.switch_output_mode(index, width, height)?;
+        let name = self.layout.outputs[index].name.clone();
+        self.remember_display(&name, |entry| {
+            entry.mode_width = Some(width);
+            entry.mode_height = Some(height);
+        });
+        Ok(())
+    }
+
+    /// Host-driven resizes use the same modeset and reflow without writing
+    /// settings, otherwise the first resize would disable every later one.
+    fn switch_output_mode(&mut self, index: usize, width: i32, height: i32) -> Result<()> {
         if !(320..=i32::from(u16::MAX)).contains(&width)
             || !(240..=i32::from(u16::MAX)).contains(&height)
         {
@@ -7787,12 +7808,7 @@ impl App {
         output.set_mode_size(mode_size);
         output.refresh_mhz = refresh_mhz;
         output.apply();
-        let name = output.name.clone();
-        info!(output = %name, width, height, "display mode changed");
-        self.remember_display(&name, |entry| {
-            entry.mode_width = Some(width);
-            entry.mode_height = Some(height);
-        });
+        info!(output = %output.name, width, height, "display mode changed");
         self.relayout_outputs();
         self.reflow_windows();
         Ok(())
@@ -7903,8 +7919,6 @@ impl App {
                 self.note_scene_change();
             }
         }
-        // Layers are positioned per output, so a new desktop box alone does not
-        // move them; their own output's rectangle is unchanged by definition.
         if changed {
             self.persist_all_windows();
         }
@@ -9622,10 +9636,12 @@ impl App {
     /// will use to apply an arrangement.
     #[allow(dead_code)]
     fn relayout_outputs(&mut self) {
+        self.live_perf.layout_changed();
         self.finish_switcher(false);
         if self.layout.relayout() {
             self.refresh_surface_outputs();
         }
+        self.reconfigure_layers();
         if self.locked {
             self.refresh_lock_outputs();
             self.update_locked_focus(self.now_ms());
@@ -11837,6 +11853,9 @@ impl SeatHandler for App {
 fn main() -> Result<()> {
     init_tracing();
     let args = Args::parse();
+    if let Some(ms) = args.perf_sample_ms {
+        return live_perf::sample_session(ms);
+    }
     if args.test_app_scope {
         TEST_APP_SCOPE.store(true, Ordering::Relaxed);
     }
@@ -12329,6 +12348,7 @@ fn setup_session_with_outputs(
         notify_listener,
         notify_streams: Vec::new(),
         control_listener,
+        live_perf: live_perf::LivePerf::new(args.backend),
         pending_screenshot: None,
         snap_preview: None,
         test_click,
@@ -12493,6 +12513,7 @@ fn run_winit(args: Args) -> Result<()> {
     let (mut backend, mut winit) = winit_backend::init_from_attributes::<GlesRenderer>(attributes)
         .map_err(|err| anyhow::anyhow!("initializing winit: {err:?}"))?;
     state.enable_dmabuf(backend.renderer());
+    state.live_perf.identify(backend.renderer());
 
     if args.spawn_demo {
         spawn_demo_clients(&args.socket, &session_runtime_dir, args.demo_clients);
@@ -12565,6 +12586,7 @@ fn run_winit(args: Args) -> Result<()> {
         } else {
             captured = state.render(&mut backend, &args)?;
             state.frames += 1;
+            state.live_perf.record(frame_started);
         }
         perf.record(
             frame_started.elapsed(),
@@ -12646,6 +12668,7 @@ fn run_headless(args: Args) -> Result<()> {
     let mut renderer = unsafe { GlesRenderer::new(context) }
         .map_err(|err| anyhow::anyhow!("creating GLES renderer: {err:?}"))?;
     state.enable_dmabuf(&renderer);
+    state.live_perf.identify(&mut renderer);
 
     // The headless framebuffer covers the whole desktop at the largest
     // configured scale, so `--output` and `--output-scale` both change the
@@ -12766,6 +12789,7 @@ fn run_headless(args: Args) -> Result<()> {
                 &args,
             )?;
             state.frames += 1;
+            state.live_perf.record(frame_started);
         }
         let trace_render = frame_started.elapsed();
         perf.record(
@@ -16457,6 +16481,7 @@ mod perf_tests {
         let stats = perf_stats(&[5.0, 1.0, 3.0, 2.0, 4.0]);
         assert_eq!(stats["p50"].as_f64(), Some(3.0));
         assert_eq!(stats["p95"].as_f64(), Some(5.0));
+        assert_eq!(stats["p99"].as_f64(), Some(5.0));
         assert_eq!(stats["max"].as_f64(), Some(5.0));
         assert_eq!(stats["mean"].as_f64(), Some(3.0));
         let empty = perf_stats(&[]);
@@ -16496,6 +16521,17 @@ mod work_area_tests {
 
     fn output(x: i32, y: i32, w: i32, h: i32) -> Rectangle<i32, Logical> {
         Rectangle::new(Point::from((x, y)), Size::from((w, h)))
+    }
+
+    #[test]
+    fn modesets_only_resize_layer_axes_requested_as_zero() {
+        for (w, h) in [(1280, 800), (1440, 900), (1024, 768)] {
+            let screen = Size::from((w, h));
+            assert_eq!(layer_size((0, 32).into(), screen), (w, 32).into());
+            assert_eq!(layer_size((402, 0).into(), screen), (402, h).into());
+            assert_eq!(layer_size((0, 0).into(), screen), screen);
+            assert_eq!(layer_size((62, 475).into(), screen), (62, 475).into());
+        }
     }
 
     /// Build an input region the way `wl_region.add` leaves it: a list of

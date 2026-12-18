@@ -97,6 +97,7 @@ control display.attach '{"spec":"1440x900+1280+128"}'
 wait_for_log "$log" 'new session lock surface.*Aurora-virtual-2'
 control display.position '{"output":"Aurora-virtual-2","x":1440,"y":128}'
 control screenshot "{\"path\":\"$out/private.png\"}" "session locked"
+control perf.sample '{"duration_ms":100}' "session locked"
 wait "$comp_pid"
 comp_pid=
 grep -q 'session unlocked' "$log"

@@ -32,12 +32,13 @@ export AURORA_SESSION_FILE="$SCENE_DIR/session.json"
 
 COMP_PID=""
 SHELL_PID=""
+SAMPLE_PID=""
 cleanup() {
     local pid
-    for pid in "$SHELL_PID" "$COMP_PID"; do
+    for pid in "$SAMPLE_PID" "$SHELL_PID" "$COMP_PID"; do
         [[ -z "$pid" ]] || kill "$pid" 2>/dev/null || true
     done
-    for pid in "$SHELL_PID" "$COMP_PID"; do
+    for pid in "$SAMPLE_PID" "$SHELL_PID" "$COMP_PID"; do
         [[ -z "$pid" ]] || wait "$pid" 2>/dev/null || true
     done
     rm -rf -- "$SCENE_DIR"
@@ -65,6 +66,14 @@ RUST_LOG="${RUST_LOG:-aurora_comp=info,smithay=error}" \
     --perf-warmup-frames 10 \
     >"$OUT_DIR/frame-skip-idle.log" 2>&1 &
 COMP_PID=$!
+wait_for_socket "$SOCKET"
+# Let the initial wallpaper settle. A live sample must complete even when
+# frame skipping suppresses every draw in the observation interval.
+sleep 0.5
+"$COMP" --perf-sample-ms 400 >"$OUT_DIR/live-idle.json"
+jq -e '.backend == "headless" and (.renderer | contains("llvmpipe"))
+    and .frames == 0 and .wall_seconds >= 0.4 and (.layout_changed | not)
+    and .outputs[0].width > 0 and .render_ms.p99 == 0' "$OUT_DIR/live-idle.json" >/dev/null
 if ! wait "$COMP_PID"; then
     echo "Frame-skip test failed: the idle compositor exited with an error" >&2
     tail -20 "$OUT_DIR/frame-skip-idle.log" >&2
@@ -101,9 +110,16 @@ if ! wait_for_socket "$SOCKET"; then
     tail -20 "$OUT_DIR/frame-skip-loaded.log" >&2
     exit 1
 fi
+"$COMP" --perf-sample-ms 1000 >"$OUT_DIR/live-loaded.json" &
+SAMPLE_PID=$!
+sleep 0.2
 WAYLAND_DISPLAY="$SOCKET" \
     "$SHELL" >"$OUT_DIR/frame-skip-shell.log" 2>&1 &
 SHELL_PID=$!
+wait "$SAMPLE_PID"
+SAMPLE_PID=""
+jq -e '.frames >= 1 and .render_ms.p99 > 0 and .render_ms.p99 >= .render_ms.p95' \
+    "$OUT_DIR/live-loaded.json" >/dev/null
 if ! wait "$COMP_PID"; then
     echo "Frame-skip test failed: the loaded compositor exited with an error" >&2
     tail -20 "$OUT_DIR/frame-skip-loaded.log" >&2

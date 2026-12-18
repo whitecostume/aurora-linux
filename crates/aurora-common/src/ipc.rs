@@ -14,6 +14,9 @@ pub const CONTROL_SOCKET_NAME: &str = "aurora-control.sock";
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ControlRequest {
     pub kind: String,
+    /// Bounded observation window for `perf.sample` on the live desktop.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
     #[serde(default)]
     pub path: String,
     /// Output name for display requests (`kind: "display.apply"`).

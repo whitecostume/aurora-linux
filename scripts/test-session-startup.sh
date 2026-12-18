@@ -33,7 +33,9 @@ cat >"$tmp/bin/mock" <<'MOCK'
 case "${0##*/}" in
     id) echo 61234 ;;
     loginctl) echo greetd ;;
-    systemd-detect-virt) exit 1 ;;
+    systemd-detect-virt)
+        [[ -n ${TEST_VM:-} ]] || exit 1
+        echo "$TEST_VM" ;;
     xdg-user-dirs-update|logger) exit 0 ;;
     dbus-update-activation-environment)
         [[ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]] || exit 1
@@ -80,6 +82,21 @@ with socket.socket(socket.AF_UNIX) as listener:
     signal.pause()
 PY
 chmod +x "$tmp/bin/mock" "$tmp/bin/aurora-comp"
+
+# Exercise both launchers' mode selection without requiring a real greetd
+# socket or a VT. The host owns the preferred size only on VirtualBox.
+for TEST_VM in oracle kvm ""; do
+    export TEST_VM
+    expected=""
+    if [[ "$TEST_VM" == kvm ]]; then expected="--drm-mode 1280x800"; fi
+    sed -n '/^DRM_ARGS=/,/^fi$/p' resources/aurora-session.sh >"$tmp/mode.sh"
+    echo 'echo "$DRM_ARGS"' >>"$tmp/mode.sh"
+    [[ "$(PATH="$tmp/bin:$PATH" sh -u "$tmp/mode.sh")" == "$expected" ]]
+    sed -n '/^drm_args=/,/^fi$/p' resources/aurora-greeter.sh >"$tmp/mode.sh"
+    echo 'echo "${drm_args[*]}"' >>"$tmp/mode.sh"
+    [[ "$(PATH="$tmp/bin:$PATH" bash -u "$tmp/mode.sh")" == "$expected" ]]
+done
+unset TEST_VM
 
 # No XWayland marker is ever published. An unavailable optional backend must
 # not consume its whole timeout before a Wayland client can start.

@@ -150,13 +150,11 @@ start_portals() {
     systemctl --user --no-block start xdg-desktop-portal.service xdg-document-portal.service ||
         echo "Aurora could not queue portal services" >&2
 }
+# VBoxDRMClient updates the preferred mode when the host window changes.
 # Keep software rendering costs down on other hypervisors.
 DRM_ARGS=""
-if VM=$(systemd-detect-virt --vm 2>/dev/null); then
-    case "$VM" in
-        oracle) DRM_ARGS="--drm-mode 1920x1080" ;;
-        *) DRM_ARGS="--drm-mode 1280x800" ;;
-    esac
+if VM=$(systemd-detect-virt --vm 2>/dev/null) && [ "$VM" != oracle ]; then
+    DRM_ARGS="--drm-mode 1280x800"
 fi
 
 # The keyboard chosen in the wizard. The compositor reads XKB_DEFAULT_* from

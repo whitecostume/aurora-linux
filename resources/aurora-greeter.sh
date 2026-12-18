@@ -31,12 +31,10 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 
+# Follow VBoxDRMClient before login as well as in aurora-session.
 drm_args=()
-if vm=$(systemd-detect-virt --vm 2>/dev/null); then
-    case "$vm" in
-        oracle) drm_args=(--drm-mode 1920x1080) ;;
-        *) drm_args=(--drm-mode 1280x800) ;;
-    esac
+if vm=$(systemd-detect-virt --vm 2>/dev/null) && [[ "$vm" != oracle ]]; then
+    drm_args=(--drm-mode 1280x800)
 fi
 
 /usr/bin/aurora-comp --backend drm --no-xwayland "${drm_args[@]}" &

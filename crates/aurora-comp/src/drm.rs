@@ -340,7 +340,7 @@ pub(crate) fn run(args: Args) -> Result<()> {
     let InitializedDevice {
         node,
         notifier,
-        renderer,
+        mut renderer,
         manager,
         surfaces,
         outputs,
@@ -370,6 +370,7 @@ pub(crate) fn run(args: Args) -> Result<()> {
     // client request and the desktop feels seconds behind.
     state.display = Some(display);
     state.enable_dmabuf(&renderer);
+    state.live_perf.identify(&mut renderer);
     if args.spawn_demo {
         spawn_demo_clients(&args.socket, &runtime_dir, args.demo_clients);
     }
@@ -399,6 +400,7 @@ pub(crate) fn run(args: Args) -> Result<()> {
         primary: Some(node),
         args: args.clone(),
         requested_mode,
+        hotplug: HotplugDebounce::default(),
         signal: event_loop.get_signal(),
         paused: false,
         stats_start: std::time::Instant::now(),
@@ -458,8 +460,8 @@ pub(crate) fn run(args: Args) -> Result<()> {
         })
         .map_err(|err| anyhow::anyhow!("registering the session notifier: {err}"))?;
 
-    // udev hotplug: the primary output is fixed at startup, but log other
-    // devices and stop cleanly if the active card disappears.
+    // Keep card removal immediate. Connector changes can arrive once per
+    // host window size during a VirtualBox drag, so probe after it settles.
     match UdevBackend::new(&seat) {
         Ok(udev_backend) => {
             loop_handle
@@ -476,7 +478,9 @@ pub(crate) fn run(args: Args) -> Result<()> {
                     // on the card, not as a device add/remove.
                     UdevEvent::Changed { .. } => {
                         app.drm_check_primary();
-                        app.drm_scan_hotplug();
+                        if let Some(runtime) = app.drm.borrow_mut().as_mut() {
+                            runtime.hotplug.schedule(Instant::now());
+                        }
                     }
                 })
                 .map_err(|err| anyhow::anyhow!("registering udev: {err}"))?;
@@ -508,9 +512,19 @@ pub(crate) fn run(args: Args) -> Result<()> {
             move |_, _, app: &mut App| {
                 // A switched-out desktop must not suspend the person using
                 // the foreground VT. Keep IPC alive even with no DRM master.
-                let paused = app.drm.borrow().as_ref().is_some_and(|drm| drm.paused);
+                let (paused, rescan) = {
+                    let mut drm = app.drm.borrow_mut();
+                    let runtime = drm.as_mut().expect("active DRM backend");
+                    (
+                        runtime.paused,
+                        !runtime.paused && runtime.hotplug.take_due(Instant::now()),
+                    )
+                };
                 if !paused {
                     app.poll_settings();
+                    if rescan {
+                        app.drm_scan_hotplug();
+                    }
                     app.tick_animations();
                 }
                 app.drm_poll();
@@ -563,6 +577,28 @@ struct SelectedOutput {
     connector: connector::Info,
     crtc: crtc::Handle,
     mode: DrmMode,
+}
+
+#[derive(Default)]
+struct HotplugDebounce(Option<Instant>);
+
+impl HotplugDebounce {
+    const QUIET: Duration = Duration::from_millis(150);
+
+    fn schedule(&mut self, now: Instant) {
+        self.0 = Some(now + Self::QUIET);
+    }
+
+    fn take_due(&mut self, now: Instant) -> bool {
+        self.0.take_if(|deadline| now >= *deadline).is_some()
+    }
+}
+
+#[derive(Default)]
+struct ConnectorChanges {
+    added: Vec<SelectedOutput>,
+    removed: Vec<String>,
+    resized: Vec<(String, (u16, u16))>,
 }
 
 #[derive(Default)]
@@ -761,19 +797,28 @@ fn mode_for_size(modes: &[DrmMode], size: (u16, u16), current: DrmMode) -> Optio
         })
 }
 
+fn pinned_size(settings: &Settings, name: &str) -> Option<(u16, u16)> {
+    let entry = settings.display(name)?;
+    Some((
+        u16::try_from(entry.mode_width?).ok()?,
+        u16::try_from(entry.mode_height?).ok()?,
+    ))
+}
+
 fn remembered_mode(output: &SelectedOutput, settings: &Settings) -> DrmMode {
-    let Some(size) = settings
-        .display(&connector_name(&output.connector))
-        .and_then(|entry| {
-            Some((
-                u16::try_from(entry.mode_width?).ok()?,
-                u16::try_from(entry.mode_height?).ok()?,
-            ))
-        })
-    else {
+    let Some(size) = pinned_size(settings, &connector_name(&output.connector)) else {
         return output.mode;
     };
     mode_for_size(output.connector.modes(), size, output.mode).unwrap_or(output.mode)
+}
+
+fn automatic_resize(
+    current: (u16, u16),
+    preferred: Option<(u16, u16)>,
+    requested: Option<ModeRequest>,
+    pinned: Option<(u16, u16)>,
+) -> Option<(u16, u16)> {
+    preferred.filter(|&size| size != current && requested.is_none() && pinned.is_none())
 }
 
 /// The stable name a connector is published under, e.g. `eDP-1`.
@@ -890,6 +935,7 @@ pub(crate) struct DrmRuntime {
     args: Args,
     /// `--drm-mode`, reapplied to monitor that appears while the session runs.
     requested_mode: Option<ModeRequest>,
+    hotplug: HotplugDebounce,
     signal: LoopSignal,
     paused: bool,
     stats_start: std::time::Instant,
@@ -1169,6 +1215,7 @@ impl DrmRuntime {
             }
         }
 
+        app.live_perf.record(now);
         if presented > 0 {
             self.stats_frames += presented;
             let elapsed = self.stats_start.elapsed();
@@ -1235,15 +1282,6 @@ impl DrmRuntime {
         Ok(mode_refresh_mhz(mode))
     }
 
-    /// Connector names that are currently lit, for diffing against a probe.
-    fn lit_connectors(&self) -> Vec<String> {
-        self.devices
-            .values()
-            .flat_map(|device| device.surfaces.iter())
-            .map(|surface| surface.connector.clone())
-            .collect()
-    }
-
     /// Re-probe the connectors and report what changed.
     ///
     /// `udev` only says "this card changed"; the real answer is in the DRM
@@ -1254,47 +1292,51 @@ impl DrmRuntime {
     fn scan_connectors(
         &mut self,
         outputs: &[OutputState],
-    ) -> Result<(Vec<SelectedOutput>, Vec<String>)> {
+        settings: &Settings,
+    ) -> Result<ConnectorChanges> {
+        let mut changes = ConnectorChanges::default();
         let Some(node) = self.primary else {
-            return Ok((Vec::new(), Vec::new()));
+            return Ok(changes);
         };
         let Some(device) = self.devices.get_mut(&node) else {
-            return Ok((Vec::new(), Vec::new()));
+            return Ok(changes);
         };
         let available = probe_outputs(device.manager.device(), self.requested_mode)?;
-        for selected in &available {
+        let mut present = HashSet::new();
+        for selected in available {
             let name = connector_name(&selected.connector);
+            present.insert(name.clone());
             if let Some(surface) = device
                 .surfaces
                 .iter_mut()
                 .find(|surface| surface.connector == name)
             {
                 surface.available_modes = selected.connector.modes().to_vec();
+                // choose_mode can fall back to the largest mode at startup.
+                // Only a real preferred timing should resize a lit display.
+                let preferred = selected
+                    .mode
+                    .mode_type()
+                    .contains(ModeTypeFlags::PREFERRED)
+                    .then(|| selected.mode.size());
+                if let Some(size) = automatic_resize(
+                    surface.mode.size(),
+                    preferred,
+                    self.requested_mode,
+                    pinned_size(settings, &name),
+                ) {
+                    changes.resized.push((name, size));
+                }
+            } else {
+                changes.added.push(selected);
             }
         }
-        let lit = self.lit_connectors();
-        let added = available
-            .iter()
-            .filter(|selected| {
-                let name = connector_name(&selected.connector);
-                !lit.contains(&name)
-            })
-            .map(|selected| SelectedOutput {
-                connector: selected.connector.clone(),
-                crtc: selected.crtc,
-                mode: selected.mode,
-            })
-            .collect::<Vec<_>>();
-        let present = available
-            .iter()
-            .map(|selected| connector_name(&selected.connector))
-            .collect::<Vec<_>>();
-        let removed = outputs
+        changes.removed = outputs
             .iter()
             .filter(|output| !output.synthetic_mode && !present.contains(&output.name))
             .map(|output| output.name.clone())
             .collect::<Vec<_>>();
-        Ok((added, removed))
+        Ok(changes)
     }
 
     fn submit_vblank(&mut self, node: DrmNode, crtc: crtc::Handle, lock_request: Option<ObjectId>) {
@@ -1540,13 +1582,17 @@ impl App {
     /// compositor builds the latter through `attach_output`. Removing one drops
     /// the presenter, then the compositor withdraws the global.
     fn drm_scan_hotplug(&mut self) {
-        let (added, removed) = {
+        let ConnectorChanges {
+            added,
+            removed,
+            resized,
+        } = {
             let handle = self.drm.clone();
             let mut guard = handle.borrow_mut();
             let Some(runtime) = guard.as_mut() else {
                 return;
             };
-            match runtime.scan_connectors(&self.layout.outputs) {
+            match runtime.scan_connectors(&self.layout.outputs, &self.settings) {
                 Ok(result) => result,
                 Err(err) => {
                     // A transient probe failure during a modeset is normal;
@@ -1557,12 +1603,13 @@ impl App {
             }
         };
 
-        if added.is_empty() && removed.is_empty() {
+        if added.is_empty() && removed.is_empty() && resized.is_empty() {
             return;
         }
         info!(
             added = added.len(),
             removed = removed.len(),
+            resized = resized.len(),
             "DRM connector change"
         );
 
@@ -1571,10 +1618,18 @@ impl App {
         for name in &removed {
             self.drm_remove_presenter(name);
         }
-        let settings = Settings::load();
+        // Resolve by connector name outside the runtime borrow: modesetting
+        // needs mutable access to the presenter and the Wayland layout.
+        for (name, (width, height)) in resized {
+            if let Err(err) = self.output_index_by_name(&name).and_then(|index| {
+                self.switch_output_mode(index, i32::from(width), i32::from(height))
+            }) {
+                warn!(%err, output = %name, width, height, "applying preferred DRM mode failed");
+            }
+        }
         for mut selected in added {
             let name = connector_name(&selected.connector);
-            selected.mode = remembered_mode(&selected, &settings);
+            selected.mode = remembered_mode(&selected, &self.settings);
             let mut spec = output_spec(&selected.connector, selected.mode, self.hotplug_scale());
             let next_x = self.layout.desktop_size.w;
             spec.position = Point::from((next_x, 0));
@@ -1957,6 +2012,66 @@ mod tests {
     use super::*;
     use smithay::output::Subpixel;
     use smithay::reexports::drm::control::{connector::SubPixel, from_u32};
+
+    #[test]
+    fn hotplug_burst_probes_once_after_the_last_change() {
+        let mut pending = HotplugDebounce::default();
+        let start = Instant::now();
+        let last = start + Duration::from_millis(100);
+        assert!(!pending.take_due(start));
+        pending.schedule(start);
+        pending.schedule(last);
+        assert!(!pending.take_due(start + HotplugDebounce::QUIET));
+        assert!(pending.take_due(last + HotplugDebounce::QUIET));
+        assert!(!pending.take_due(last + Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn preferred_resize_follows_successive_sizes_with_scale_only() {
+        let mut settings = Settings::default();
+        settings.set_display("Virtual-1", |d| d.scale = Some(1.25));
+        let pinned = pinned_size(&settings, "Virtual-1");
+        let current = (1280, 800);
+        let next = (1512, 920);
+        assert_eq!(
+            automatic_resize(current, Some(next), None, pinned),
+            Some(next)
+        );
+        assert_eq!(
+            automatic_resize(next, Some(current), None, pinned),
+            Some(current)
+        );
+        assert_eq!(automatic_resize(next, Some(next), None, pinned), None);
+        assert_eq!(automatic_resize(next, None, None, pinned), None);
+    }
+
+    #[test]
+    fn preferred_resize_respects_per_connector_pins() {
+        let mut settings = Settings::default();
+        settings.set_display("Virtual-1", |d| {
+            d.mode_width = Some(1920);
+            d.mode_height = Some(1080);
+        });
+        let resize = |name| {
+            automatic_resize(
+                (1280, 800),
+                Some((1440, 900)),
+                None,
+                pinned_size(&settings, name),
+            )
+        };
+        assert_eq!(resize("Virtual-1"), None);
+        assert_eq!(resize("Virtual-2"), Some((1440, 900)));
+    }
+
+    #[test]
+    fn explicit_drm_mode_blocks_resize_even_when_boot_used_a_fallback() {
+        let request = parse_mode_request("1920x1080@60").unwrap();
+        assert_eq!(
+            automatic_resize((1280, 800), Some((1440, 900)), Some(request), None),
+            None
+        );
+    }
 
     #[test]
     fn inactive_sessions_poll_ipc_without_a_frame_rate_timer() {

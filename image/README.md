@@ -118,6 +118,50 @@ bootc-image-builder never runs `install-to-disk`, so the `virtualbox` variant en
 
 **GitHub release.** List `"virtualbox"` in `variants` of `releases/<tag>.json`. The release workflow then builds that variant with `release.sh --vbox`, installs VBoxManage on the runner, and pushes the OVA to the ISO repository as `<tag>-virtualbox` (artifact type `application/vnd.aurora.install.ova.v1`, media type `application/x-virtualbox-ova`). It is verified and listed in `SHA256SUMS.txt` like the ISOs. The published appliance uses the fixed account `aurora` / `aurora`, which the release notes tell users to change at once. Not yet verified on a VirtualBox host: Wayland clipboard/drag-and-drop and automatic resize with the Aurora compositor.
 
+### VirtualBox performance samples
+
+Keep the controller on VMSVGA. The exported VM starts with 3D disabled,
+128 MiB of video memory and HDA playback enabled. Recording is disabled.
+For a fresh import, check that tty1 shows the greeter and Ctrl+Alt+F6 reaches
+text login. Resize the host window at the greeter and again after login.
+With guest auto-resize enabled, the desktop should follow within one second
+after the last change. Check fullscreen transitions and the ribbon, Dock and
+maximized window bounds. The compositor waits for 150 ms of quiet before
+probing the preferred mode. A saved resolution or `--drm-mode` pins the size.
+Changing only the output scale keeps automatic sizing enabled.
+
+From a terminal in the unlocked guest, collect the guest configuration and
+two samples. Leave the desktop idle for the first run and drag a window
+continuously during the second. Repeat with the same window and output size.
+
+```sh
+rpm -q virtualbox-guest-additions
+systemctl is-active vboxservice.service vboxclient.service
+systemctl --user is-active aurora-vboxclient.service
+wpctl status
+aurora-comp --perf-sample-ms 10000 > idle.json
+aurora-comp --perf-sample-ms 10000 > drag.json
+```
+
+The command connects to the session's control socket. It accepts one sample
+at a time, lasting 100–60000 ms. It does not request a redraw. Check that
+`backend` is `drm` and `layout_changed` is false. Compare `outputs` and
+`renderer` across runs. An idle sample can legitimately contain zero frames.
+
+- `render_ms` measures elapsed time in the composite and submit path. GPU
+  work may finish later. `frame_ms` measures intervals between actual render
+  starts, including idle gaps. Neither metric measures presentation latency.
+- `cpu_percent` covers the compositor process, with 100% equal to one CPU.
+  `rss_kb` is current resident memory and `peak_rss_kb` is the process lifetime peak.
+
+For the 3D comparison use 256 MiB of video memory in **both** runs and vary
+only 3D acceleration with the VM powered off. Record the host GPU and driver,
+VirtualBox version, guest package version and actual renderer. If both runs
+show llvmpipe, the comparison did not exercise accelerated rendering.
+Check bidirectional clipboard transfers with multiline Chinese and English
+text. For video stalls, compare muted and audible playback of the same clip
+and watch the ERR column in `pw-top` alongside a sample.
+
 ## Signing
 
 The image is signed with cosign; `aurora-updated` verifies it against the

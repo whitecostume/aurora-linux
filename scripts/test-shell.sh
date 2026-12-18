@@ -61,7 +61,7 @@ trap cleanup EXIT
 RUST_LOG="${RUST_LOG:-aurora_comp=info,smithay=error}" \
     "$CARGO_TARGET_DIR/debug/aurora-comp" \
     --backend headless \
-    --size 1440x900 \
+    --size 1280x800 \
     --socket "$SOCKET" \
     --screenshot "$OUT" \
     --screenshot-frame 120 \
@@ -81,9 +81,37 @@ WAYLAND_DEBUG=client WAYLAND_DISPLAY="$SOCKET" "$CARGO_TARGET_DIR/debug/aurora-s
     >"$SHELL_LOG" 2>&1 &
 SHELL_PID=$!
 
-# Give the panel a moment to bind, then let the client connect. The compositor
-# run is 240 frames (4 s), so this is not the deadline for anything else.
-wait_for_log "$COMP_LOG" "new layer surface" || true
+# A live mode change must reconfigure the existing ribbon to the reference
+# width (.c-topbar), even if the client has not committed another buffer.
+wait_for_log "$SHELL_LOG" 'configure(.*1280, 32)'
+python3 - "$RUNTIME_DIR/aurora-control.sock" <<'PY'
+import json, socket, sys
+def request(payload):
+    connection = socket.socket(socket.AF_UNIX)
+    connection.settimeout(3)
+    connection.connect(sys.argv[1])
+    connection.sendall(json.dumps(payload).encode() + b"\n")
+    return connection
+
+def response(connection):
+    reply = json.loads(connection.makefile().readline())
+    assert reply["ok"], reply
+    return reply["data"]
+
+# A pending sample must not stall the modeset or hide a mixed-size run.
+with request(dict(kind="perf.sample", duration_ms=400)) as sample:
+    with request(dict(kind="display.mode", width=1440, height=900)) as change:
+        response(change)
+    report = json.loads(response(sample))
+    assert report["layout_changed"], report
+    output = report["outputs"][0]
+    assert (output["width"], output["height"]) == (1440, 900), output
+PY
+wait_for_log "$SHELL_LOG" 'configure(.*1440, 32)' || {
+    echo "Shell test failed: the ribbon did not follow the new output width" >&2
+    grep 'configure(' "$SHELL_LOG" >&2 || true
+    exit 1
+}
 WAYLAND_DISPLAY="$SOCKET" timeout 10s \
     "$CARGO_TARGET_DIR/debug/aurora-test-client" --app-id org.aurora.Files --color 3B82F6 \
     >/dev/null 2>&1 &
