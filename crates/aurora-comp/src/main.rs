@@ -8945,6 +8945,20 @@ impl App {
                 };
                 self.handle_key_event(KEYS[step / 2].into(), state);
             }
+            // The fcitx probe switches from Pinyin to direct English after
+            // the first commit, leaving a full watchdog interval in between.
+            if cfg!(debug_assertions)
+                && matches!(self.frames, 120 | 121 | 130 | 131)
+                && std::env::var_os("AURORA_TEST_IME_SWITCH").is_some()
+            {
+                let key = if self.frames < 130 { 50u32 } else { 38u32 };
+                let state = if self.frames.is_multiple_of(2) {
+                    KeyState::Pressed
+                } else {
+                    KeyState::Released
+                };
+                self.handle_key_event(key.into(), state);
+            }
         }
 
         if let Some(zone) = self.test_snap {

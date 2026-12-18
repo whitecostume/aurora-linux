@@ -394,7 +394,7 @@ multi-output-interaction:
 
 # xdg-desktop-portal Notification + Screenshot backend test.
 portal:
-    ./scripts/test-portal.sh
+    dbus-run-session -- bash ./scripts/test-portal.sh
 
 # Native file picker test.
 picker:

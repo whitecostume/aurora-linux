@@ -89,6 +89,7 @@ trap cleanup EXIT
 export LP_NUM_THREADS="${LP_NUM_THREADS:-2}"
 click=300,200
 if [[ $CLIENT == store ]]; then click=700,167; fi
+if [[ $CLIENT == probe ]]; then export AURORA_TEST_IME_SWITCH=1; fi
 RUST_LOG="${RUST_LOG:-aurora_comp=info,smithay=error}" \
     "$BIN_DIR/aurora-comp" \
     --backend headless \
@@ -200,6 +201,17 @@ fi
 
 wait "$COMP_PID" || true
 COMP_PID=""
+if grep -q "input method timeout" "$COMP_LOG"; then
+    echo "fcitx5 test failed: watchdog fired during normal typing" >&2
+    exit 1
+fi
+if [[ $CLIENT == probe ]] && ! grep -q 'direct key .*Pressed' "$APP_LOG" &&
+    ! grep -q '^commit=.*a' "$STATE"; then
+    echo "fcitx5 test failed: no English input after Shift" >&2
+    tail -15 "$APP_LOG" >&2
+    cat "$STATE" >&2
+    exit 1
+fi
 kill "$FCITX_PID" 2>/dev/null || true
 FCITX_PID=""
 if [[ ! -s "$OUT" ]]; then
