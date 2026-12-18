@@ -130,6 +130,16 @@ maximized window bounds. The compositor waits for 150 ms of quiet before
 probing the preferred mode. A saved resolution or `--drm-mode` pins the size.
 Changing only the output scale keeps automatic sizing enabled.
 
+Beta builds (`aurora-common/development-image`) display a click-through
+performance OSD in the bottom left of the primary display, including over
+fullscreen clients and the lock screen. It refreshes once a second. CPU is
+system-wide across all guest CPUs. RAM is used/total GiB, with used computed
+as MemTotal minus MemAvailable. FPS counts compositor scene draws. It can
+reach zero on a static desktop. The GPU percentage appears only when the
+selected DRM device exposes a valid busy counter or a matching NVIDIA query
+succeeds. Its absence says nothing about whether VirtualBox 3D is enabled.
+The stable channel leaves the OSD and its samplers off.
+
 From a terminal in the unlocked guest, collect the guest configuration and
 two samples. Leave the desktop idle for the first run and drag a window
 continuously during the second. Repeat with the same window and output size.
@@ -153,6 +163,9 @@ at a time, lasting 100–60000 ms. It does not request a redraw. Check that
   starts, including idle gaps. Neither metric measures presentation latency.
 - `cpu_percent` covers the compositor process, with 100% equal to one CPU.
   `rss_kb` is current resident memory and `peak_rss_kb` is the process lifetime peak.
+- On beta images, OSD-only redraws are excluded from FPS and frame timing
+  samples. CPU measurements still include the cost of updating the OSD.
+  Compare runs using the same build.
 
 For the 3D comparison use 256 MiB of video memory in **both** runs and vary
 only 3D acceleration with the VM powered off. Record the host GPU and driver,

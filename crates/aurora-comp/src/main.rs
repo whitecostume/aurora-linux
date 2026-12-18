@@ -10999,33 +10999,7 @@ impl App {
                     draw_render_elements(&mut frame, 1.0, &dnd_icon_elements, &[damage])
                         .map_err(|err| anyhow::anyhow!("drawing the drag icon: {err}"))?;
                 }
-                self.draw_perf_osd(&mut frame)?;
-                if self.pointer_visible
-                    && !self
-                        .pending_screencopies
-                        .iter()
-                        .any(|pending| !pending.overlay_cursor)
-                    && let Some(cursor) = self.cursor_textures[cursor_shape.index()].as_ref()
-                {
-                    let hotspot = cursor_hotspot(cursor_shape);
-                    let location = Point::<i32, Logical>::from((
-                        self.pointer_location.x.round() as i32 - hotspot.x,
-                        self.pointer_location.y.round() as i32 - hotspot.y,
-                    ))
-                    .to_physical(1);
-                    frame
-                        .render_texture_at(
-                            cursor,
-                            location,
-                            1,
-                            1.0,
-                            Transform::Normal,
-                            &[damage],
-                            &[],
-                            1.0,
-                        )
-                        .map_err(|err| anyhow::anyhow!("drawing cursor: {err}"))?;
-                }
+                draw_osd_and_cursor(&mut frame, self, cursor_shape, 1.0, &[damage])?;
                 let _ = frame
                     .finish()
                     .map_err(|err| anyhow::anyhow!("finishing the overlay frame: {err}"))?;
@@ -12647,7 +12621,7 @@ fn run_winit(args: Args) -> Result<()> {
         } else {
             captured = state.render(&mut backend, &args)?;
             state.frames += 1;
-            state.record_render(frame_started);
+            state.record_render(frame_started, args.frame_skip_enabled());
         }
         perf.record(
             frame_started.elapsed(),
@@ -12850,7 +12824,7 @@ fn run_headless(args: Args) -> Result<()> {
                 &args,
             )?;
             state.frames += 1;
-            state.record_render(frame_started);
+            state.record_render(frame_started, args.frame_skip_enabled());
             if state.frames == 1 {
                 info!("headless first frame rendered");
             }
@@ -14981,7 +14955,7 @@ fn acrylic_scene_static(app: &App, region: Rectangle<i32, Physical>) -> bool {
     true
 }
 
-/// Draw the software cursor when screencopy did not ask to omit it.
+/// The beta OSD sits above all clients, even when screencopy omits the cursor.
 fn draw_osd_and_cursor(
     frame: &mut GlesFrame<'_, '_>,
     state: &App,

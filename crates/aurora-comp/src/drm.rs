@@ -1218,7 +1218,7 @@ impl DrmRuntime {
             }
         }
 
-        app.record_render(now);
+        app.record_render(now, self.args.frame_skip_enabled() && !needs_lock_frame);
         if presented > 0 {
             self.stats_frames += presented;
             let elapsed = self.stats_start.elapsed();

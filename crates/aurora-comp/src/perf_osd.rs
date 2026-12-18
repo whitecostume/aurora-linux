@@ -345,11 +345,11 @@ impl App {
             .map_err(|err| anyhow::anyhow!("drawing beta performance OSD: {err}"))
     }
 
-    pub(super) fn record_render(&mut self, started: Instant) {
+    pub(super) fn record_render(&mut self, started: Instant, can_skip: bool) {
         if let Some(osd) = &mut self.perf_osd {
             // A diagnostic-only redraw must not create a permanent 1 FPS
             // baseline in either the desktop counter or perf.sample.
-            if osd.osd_only {
+            if can_skip && osd.osd_only {
                 return;
             }
             osd.frames += 1;
@@ -395,6 +395,35 @@ mod tests {
         reading.gpu = gpu_percent("0\n");
         assert_eq!(reading.fields()[3], "GPU 0%");
         assert_eq!(gpu_percent(" 100 "), Some(100));
+    }
+
+    #[test]
+    fn a_fourth_counter_fits_at_fractional_and_double_scale() {
+        let mut text = TextRenderer::new();
+        let theme = Theme::from(&Settings::default());
+        let mut reading = Reading {
+            cpu: Some(100),
+            fps: Some(144),
+            ram: Some((16 << 20, 32 << 20)),
+            gpu: None,
+        };
+        for scale in [1.0, 1.5, 2.0] {
+            reading.gpu = None;
+            let three = paint(&mut text, theme, scale, &reading.fields());
+            reading.gpu = Some(100);
+            let four = paint(&mut text, theme, scale, &reading.fields());
+            assert_eq!(four.height, (44. * scale) as u32);
+            assert!(four.width > three.width);
+            let row = four.width as usize * 4;
+            let start = three.width as usize * 4;
+            let end = row - (PAD as f32 * scale) as usize * 4;
+            let bg = theme.glass_strong[0];
+            assert!(four.pixels.chunks_exact(row).any(|pixels| {
+                pixels[start..end]
+                    .chunks_exact(4)
+                    .any(|pixel| pixel[0].abs_diff(bg) > 50)
+            }));
+        }
     }
 
     #[test]

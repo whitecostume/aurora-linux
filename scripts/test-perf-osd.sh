@@ -27,6 +27,7 @@ export AURORA_SESSION_FILE="$tmp/session.json" AURORA_LOCK_DEV_PASSWORD=demo
 export RUST_LOG=aurora_comp=info,aurora_comp::perf_osd=debug
 mkdir -p "$XDG_CONFIG_HOME/aurora" "$XDG_DATA_HOME/aurora" "$out"
 bash scripts/install-assets.sh --destdir "$tmp/assets" >/dev/null
+ln -s "$tmp/assets/usr/share/backgrounds/aurora" "$XDG_DATA_HOME/aurora/backgrounds"
 export XDG_DATA_DIRS="$tmp/assets/usr/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
 
 scene() {
@@ -50,7 +51,7 @@ scene() {
         desktop*)
             "$tmp/beta/aurora-shell" >"$out/$name-shell.log" 2>&1 &
             client=$!
-            wait_for_log "$out/$name.log" 'namespace="aurora-dock" trusted=true' 70 ;;
+            wait_for_log "$out/$name.log" 'new layer surface.*"aurora-dock".*trusted.*true' 70 ;;
         idle)
             "$tmp/beta/aurora-comp" --perf-sample-ms 3200 >"$out/idle.json"
             jq -e '.frames == 0' "$out/idle.json" >/dev/null
