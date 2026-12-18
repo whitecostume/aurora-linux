@@ -35,6 +35,12 @@ struct Args {
 enum Command {
     /// Start this account's login applications through the usual sandboxes.
     Autostart,
+    /// Request a single safe login from a recovery console.
+    SafeMode,
+    #[command(hide = true)]
+    SessionBegin,
+    #[command(hide = true)]
+    SessionClean,
     #[command(hide = true)]
     NetworkEnter {
         #[arg(long)]
@@ -198,6 +204,30 @@ fn main() -> Result<()> {
     let args = Args::parse();
     match args.command {
         Command::Autostart => autostart::start(),
+        Command::SafeMode => {
+            aurora_common::settings::Settings::edit(|settings| {
+                settings.safe_mode_next = true;
+                Ok(())
+            })?;
+            Ok(())
+        }
+        Command::SessionBegin => {
+            let safe = aurora_common::settings::Settings::edit(|settings| {
+                let safe = settings.unfinished_sessions >= 2 || settings.safe_mode_next;
+                settings.safe_mode_next = false;
+                settings.unfinished_sessions = settings.unfinished_sessions.saturating_add(1);
+                Ok(safe)
+            })?;
+            println!("{}", u8::from(safe));
+            Ok(())
+        }
+        Command::SessionClean => {
+            aurora_common::settings::Settings::edit(|settings| {
+                settings.unfinished_sessions = 0;
+                Ok(())
+            })?;
+            Ok(())
+        }
         Command::NetworkEnter {
             channel,
             flatpak,

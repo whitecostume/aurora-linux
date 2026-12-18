@@ -95,7 +95,7 @@ impl AppChooser {
     }
 }
 
-async fn frontend_owner(
+pub(super) async fn frontend_owner(
     connection: &Connection,
     header: &Header<'_>,
 ) -> fdo::Result<OwnedUniqueName> {

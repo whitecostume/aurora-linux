@@ -11,7 +11,7 @@ mkdir -m700 "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME"
 # These fixtures write policies relative to their own temporary HOME.
 case "$scene" in sandbox|policy-signature) unset XDG_CONFIG_HOME ;; esac
 case "$scene" in
-    sandbox|shell-restart)
+    sandbox|shell-restart|ime-restart)
         unset AURORA_APPD_NO_CGROUP
         export DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$UID/bus"
         ln -s "/run/user/$UID/systemd" "$XDG_RUNTIME_DIR/systemd"

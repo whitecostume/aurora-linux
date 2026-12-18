@@ -57,7 +57,8 @@ set -euo pipefail
 export AURORA_PORTAL_AUTO_APPROVE=1
 "$PORTAL" >"$PORTAL_LOG" 2>&1 &
 portal_pid=$!
-trap 'kill "$portal_pid" 2>/dev/null || true' EXIT
+# Wait for the portal to unmount its private document filesystem.
+trap 'kill "$portal_pid" 2>/dev/null || true; wait "$portal_pid" || true' EXIT
 for _ in $(seq 1 200); do
     gdbus introspect --session \
         --dest org.freedesktop.impl.portal.desktop.aurora \

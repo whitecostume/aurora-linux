@@ -21,7 +21,7 @@ use smithay_client_toolkit::{
         client::{
             Connection, Dispatch, Proxy, QueueHandle,
             globals::registry_queue_init,
-            protocol::{wl_output, wl_seat, wl_shm, wl_surface},
+            protocol::{wl_keyboard, wl_output, wl_seat, wl_shm, wl_surface},
         },
     },
     registry::{ProvidesRegistryState, RegistryState},
@@ -46,6 +46,8 @@ const HEIGHT: u32 = 240;
 #[derive(Parser)]
 #[command(name = "aurora-text-input", about = "Aurora text-input-v3 test client")]
 struct Args {
+    #[arg(long, default_value = "normal", value_parser = ["normal", "password", "pin"])]
+    purpose: String,
     /// Write preedit/commit state here for tests.
     #[arg(long)]
     out: PathBuf,
@@ -61,6 +63,7 @@ struct App {
     pool: SlotPool,
     width: u32,
     height: u32,
+    purpose: ContentPurpose,
     configured: bool,
     exit: bool,
     text: TextRenderer,
@@ -83,6 +86,7 @@ fn main() -> Result<()> {
         .bind(&qh, 1..=1, ())
         .context("text-input-v3 is not available")?;
     let seat: wl_seat::WlSeat = globals.bind(&qh, 1..=7, ()).context("wl_seat")?;
+    let _keyboard = seat.get_keyboard(&qh, ());
     let text_input = text_manager.get_text_input(&seat, &qh, ());
 
     let mut event_loop: EventLoop<App> = EventLoop::try_new()?;
@@ -108,6 +112,11 @@ fn main() -> Result<()> {
         pool,
         width: WIDTH,
         height: HEIGHT,
+        purpose: match args.purpose.as_str() {
+            "password" => ContentPurpose::Password,
+            "pin" => ContentPurpose::Pin,
+            _ => ContentPurpose::Normal,
+        },
         configured: false,
         exit: false,
         text: TextRenderer::new(),
@@ -213,9 +222,25 @@ impl App {
     fn enable(&self) {
         self.text_input.enable();
         self.text_input
-            .set_content_type(ContentHint::empty(), ContentPurpose::Normal);
+            .set_content_type(ContentHint::empty(), self.purpose);
         self.text_input.set_cursor_rectangle(20, 30, 2, 20);
         self.text_input.commit();
+    }
+}
+
+impl Dispatch<wl_keyboard::WlKeyboard, ()> for App {
+    fn event(
+        _: &mut Self,
+        _: &wl_keyboard::WlKeyboard,
+        event: wl_keyboard::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_keyboard::Event::Key { state, .. } = event {
+            // Test receipt without logging key values in sensitive fields.
+            eprintln!("direct key {state:?}");
+        }
     }
 }
 

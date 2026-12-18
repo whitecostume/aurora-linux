@@ -57,6 +57,19 @@ else
 fi
 wait_for_log "$tmp/first.log" 'snapshot windows=2' 120
 grep -q 'launching desktop app Zeta' "$tmp/first.log"
+window_ids() {
+    python3 - "$XDG_RUNTIME_DIR/aurora-control.sock" <<'PY'
+import json, socket, sys
+with socket.socket(socket.AF_UNIX) as s:
+    s.settimeout(3)
+    s.connect(sys.argv[1])
+    s.sendall(b'{"kind":"snapshot"}\n')
+    rows = json.loads(json.loads(s.makefile().readline())["data"])["windows"]
+    assert sorted(w["app_id"] for w in rows) == ["org.aurora.Files","org.example.Zeta"], rows
+    print(sorted((w["app_id"],w["id"]) for w in rows))
+PY
+}
+before=$(window_ids)
 kill -KILL "$shell_pid"
 wait "$shell_pid" 2>/dev/null || true
 shell_pid=
@@ -67,4 +80,6 @@ fi
 wait_for_log "$tmp/second.log" 'snapshot windows=2'
 sleep .5
 grep 'snapshot windows=' "$tmp/second.log" | tail -1 | grep 'windows=2'
+after=$(window_ids)
+[[ $before == "$after" ]]
 echo "Shell restart passed (user manager=$managed)"

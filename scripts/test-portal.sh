@@ -72,7 +72,8 @@ WAYLAND_DISPLAY="$SOCKET" "$CARGO_TARGET_DIR/debug/aurora-shell" \
 SHELL_PID=$!
 
 sleep 0.4
-WAYLAND_DISPLAY="$SOCKET" "$CARGO_TARGET_DIR/debug/aurora-portal" >"$PORTAL_LOG" 2>&1 &
+AURORA_TEST_PORTAL_FRONTEND=/usr/bin/python3 \
+    WAYLAND_DISPLAY="$SOCKET" "$CARGO_TARGET_DIR/debug/aurora-portal" >"$PORTAL_LOG" 2>&1 &
 PORTAL_PID=$!
 
 for _ in $(seq 1 40); do
@@ -98,10 +99,24 @@ busctl --user call "$SERVICE" /org/freedesktop/portal/desktop \
     org.freedesktop.impl.portal.Notification AddNotification \
     sssssasa{sv} n1 org.example.App "" Portal "Hello via D-Bus" 0 0
 
-SHOT_OUT="$(busctl --user call "$SERVICE" /org/freedesktop/portal/desktop \
-    org.freedesktop.impl.portal.Screenshot Screenshot \
-    ossa{sv} /org/freedesktop/portal/desktop/request/1/1 org.example.App "" 0)"
-SHOT_URI="$(grep -o 'file://[^" ]*' <<<"$SHOT_OUT" | head -1)"
+# Two connections use the same test executable. Only the current owner of
+# the frontend bus name can reach capture. Never replace an existing owner.
+SHOT_URI="$(/usr/bin/python3 - "$SERVICE" <<'PY'
+import dbus, sys
+frontend = dbus.SessionBus(private=True)
+assert frontend.request_name("org.freedesktop.portal.Desktop", dbus.bus.NAME_FLAG_DO_NOT_QUEUE) == 1
+def capture(bus):
+    backend = bus.get_object(sys.argv[1], "/org/freedesktop/portal/desktop")
+    return backend.Screenshot("/org/freedesktop/portal/desktop/request/1/1",
+        "org.example.App", "", dbus.Dictionary(signature="sv"),
+        dbus_interface="org.freedesktop.impl.portal.Screenshot")
+code, result = capture(dbus.SessionBus(private=True))
+assert code == 2 and not result, result
+code, result = capture(frontend)
+assert code == 0, result
+print(result["uri"])
+PY
+)"
 SHOT_PATH="${SHOT_URI#file://}"
 
 touch "$DOWNLOADS/reveal me.txt"
@@ -137,7 +152,7 @@ fi
 
 if [[ -z "$SHOT_PATH" || ! -s "$SHOT_PATH" ]]; then
     echo "Portal test failed: screenshot portal returned no file" >&2
-    echo "$SHOT_OUT" >&2
+    echo "$SHOT_URI" >&2
     cat "$PORTAL_LOG" >&2
     cat "$COMP_LOG" >&2
     exit 1

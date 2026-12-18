@@ -294,12 +294,12 @@ mod tests {
     #[test]
     fn shift_never_arms_and_focus_change_discards_pending_input() {
         let mut guard = Guard::default();
-        guard.observe(50.into(), KeyState::Pressed);
+        guard.observe(50u32.into(), KeyState::Pressed);
         assert!(guard.since.is_none());
-        guard.observe(38.into(), KeyState::Pressed);
+        guard.observe(38u32.into(), KeyState::Pressed);
         let start = guard.since.unwrap();
-        guard.observe(38.into(), KeyState::Released);
-        guard.observe(39.into(), KeyState::Pressed);
+        guard.observe(38u32.into(), KeyState::Released);
+        guard.observe(39u32.into(), KeyState::Pressed);
         assert_eq!(guard.since, Some(start));
         guard.focus_changed();
         assert!(guard.since.is_none() && guard.pending.is_empty());

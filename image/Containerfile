@@ -256,17 +256,14 @@ RUN --mount=type=bind,source=image/flatpak-repo,target=/run/aurora-flatpak-build
 
 # X2: trusted-binary manifests (SHA-256 plus an Ed25519 signature bound to the
 # component name) and the key they verify against. scripts/build-image.sh
-# stages them when the release trust seed is available; without one the
-# directory stays empty and the compositor keeps the path + scope check.
+# always stages them, including for a disposable local signing key.
 # `image/aurora-trust/` only exists after a build-image.sh run, like
 # `image/aurora` above.
 COPY image/aurora-trust/ /usr/lib/aurora/trust/
-RUN if [ -f /usr/lib/aurora/trust/trust.pub ]; then \
-        install -m 0644 /usr/lib/aurora/trust/trust.pub /etc/aurora/trust.pub \
-        && rm -f /usr/lib/aurora/trust/trust.pub; \
-    fi \
+RUN install -m 0644 /usr/lib/aurora/trust/trust.pub /etc/aurora/trust.pub \
+    && rm -f /usr/lib/aurora/trust/trust.pub \
     && chmod 0755 /usr/lib/aurora/trust \
-    && { chmod 0644 /usr/lib/aurora/trust/*.trust 2>/dev/null || true; }
+    && chmod 0644 /usr/lib/aurora/trust/*.trust
 
 # System wiring: the update service owns every write to the OS, so it is the
 # only Aurora *component* enabled at boot. The settings windows and panel use

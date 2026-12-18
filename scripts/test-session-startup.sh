@@ -3,6 +3,8 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 source scripts/lib-wait.sh
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
+cargo build --quiet -p aurora-appd
 tmp=$(mktemp -d /tmp/aurora-startup.XXXXXX)
 pid=
 cleanup() {
@@ -20,6 +22,7 @@ export HOME="$tmp/home" XDG_CONFIG_HOME="$tmp/config" XDG_RUNTIME_DIR="$tmp/run/
 export XDG_SEAT=seat0 WAYLAND_DISPLAY=wayland-test TRACE="$tmp/trace"
 export XDG_CONFIG_DIRS="$tmp/system-config" XDG_DATA_HOME="$tmp/data"
 mkdir -p "$HOME" "$XDG_CONFIG_HOME/aurora" "$XDG_RUNTIME_DIR" "$tmp/bin"
+ln -s "$CARGO_TARGET_DIR/debug/aurora-appd" "$tmp/bin/aurora-appd"
 touch "$XDG_CONFIG_HOME/aurora/firstrun.json"
 sed -e "s|^PATH=.*|PATH=$tmp/bin:/usr/bin:/bin|" \
     -e "s|/run/user/|$tmp/run/user/|g" \
@@ -158,6 +161,7 @@ PY
 chmod +x "$tmp/bin/aurora-firstrun"
 rm -f "$XDG_CONFIG_HOME/aurora/firstrun.json"
 export SCENE=normal
+"$tmp/bin/aurora-appd" session-clean
 for mode in compositor-failed session-stopped; do
     rm -f "$TRACE" "$TRACE.wizard-pid" "$TRACE.compositor-pid" "$TRACE.shell" "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY"
     timeout 10 sh "$tmp/session" --authenticated 2>"$tmp/$mode" &
@@ -185,6 +189,29 @@ for mode in compositor-failed session-stopped; do
         echo "Wizard survived $mode" >&2
         exit 1
     fi
+done
+
+# The next login must still start Shell, but skip third-party autostart.
+touch "$XDG_CONFIG_HOME/aurora/firstrun.json"
+for reason in crashes console; do
+    appd="$tmp/bin/aurora-appd"
+    if [[ $reason == crashes ]]; then
+        [[ $("$appd" session-begin) == 0 ]]
+        [[ $("$appd" session-begin) == 0 ]]
+    else
+        "$appd" safe-mode
+    fi
+    rm -f "$TRACE" "$TRACE.shell" "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY"
+    sh "$tmp/session" --authenticated 2>"$tmp/$reason" &
+    pid=$!
+    wait_for_log "$TRACE" 'start aurora-shell.service'
+    grep -q 'Aurora safe mode' "$tmp/$reason"
+    kill -TERM "$pid"
+    wait "$pid" || [[ $? == 143 ]]
+    pid=
+    [[ ! -e "$TRACE.shell" ]]
+    [[ $("$appd" session-begin) == 0 ]]
+    "$appd" session-clean
 done
 
 if grep -Eq '^(Wants|Requires|After)=.*network-online.target' resources/systemd/aurora-updated.service; then

@@ -34,6 +34,12 @@ pub use crate::theme::{ACCENTS, ACCENTS_LIGHT};
 pub struct Settings {
     #[serde(flatten)]
     pub extra: BTreeMap<String, serde_json::Value>,
+    /// Mark a session on entry, clear on a controlled exit. Two uncleared
+    /// starts suppress third-party login applications on the next attempt.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub unfinished_sessions: u8,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub safe_mode_next: bool,
     pub file_places: FilePlaces,
     pub dark: bool,
     pub accent: usize,
@@ -410,10 +416,16 @@ impl Settings {
     }
 }
 
+fn is_zero(count: &u8) -> bool {
+    *count == 0
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
             extra: BTreeMap::new(),
+            unfinished_sessions: 0,
+            safe_mode_next: false,
             file_places: FilePlaces::default(),
             dark: true,
             // The redesign's signature accent is mint (index 2). A settings

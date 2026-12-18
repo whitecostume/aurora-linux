@@ -33,6 +33,9 @@ use wayland_protocols_misc::zwp_input_method_v2::client::{
 #[derive(Parser)]
 #[command(name = "aurora-ime", about = "Aurora trusted test input method")]
 struct Args {
+    /// Hold the keyboard grab without answering (watchdog test).
+    #[arg(long)]
+    stall: bool,
     /// Write protocol milestones here for tests.
     #[arg(long)]
     log: Option<PathBuf>,
@@ -75,6 +78,7 @@ fn main() -> Result<()> {
         _popup_surface: popup_surface,
         _popup_buffer: buffer,
         presses: 0,
+        stall: args.stall,
         serial: 0,
         log: args.log,
     };
@@ -93,6 +97,7 @@ struct App {
     _popup_surface: wl_surface::WlSurface,
     _popup_buffer: wl_buffer::WlBuffer,
     presses: u32,
+    stall: bool,
     serial: u32,
     log: Option<PathBuf>,
 }
@@ -211,6 +216,10 @@ impl Dispatch<ZwpInputMethodKeyboardGrabV2, ()> for App {
         } = event
             && key_state == wl_keyboard::KeyState::Pressed
         {
+            if state.stall {
+                state.note("stalled");
+                return;
+            }
             let index = state.presses;
             state.presses += 1;
             if index == 0 {
@@ -224,6 +233,9 @@ impl Dispatch<ZwpInputMethodKeyboardGrabV2, ()> for App {
                 state.input_method.set_preedit_string(String::new(), -1, -1);
                 let serial = state.serial;
                 state.input_method.commit(serial);
+            } else {
+                state.input_method.set_preedit_string(String::new(), -1, -1);
+                state.input_method.commit(state.serial);
             }
         }
     }

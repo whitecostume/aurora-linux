@@ -125,13 +125,13 @@ start_portals() {
         dbus-update-activation-environment --systemd \
             WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP XDG_SESSION_TYPE XDG_RUNTIME_DIR \
             XDG_CONFIG_HOME XDG_CONFIG_DIRS XDG_DATA_HOME XDG_DATA_DIRS \
-            LANG LANGUAGE AURORA_NETWORK_PROMPTS ${XDG_SESSION_ID:+XDG_SESSION_ID} \
+            LANG LANGUAGE AURORA_SAFE_MODE AURORA_NETWORK_PROMPTS ${XDG_SESSION_ID:+XDG_SESSION_ID} \
             AURORA_XWAYLAND_DISPLAY_FILE || environment_failed=1
     else
         systemctl --user import-environment \
             WAYLAND_DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP XDG_SESSION_TYPE XDG_RUNTIME_DIR \
             XDG_CONFIG_HOME XDG_CONFIG_DIRS XDG_DATA_HOME XDG_DATA_DIRS \
-            LANG LANGUAGE AURORA_NETWORK_PROMPTS ${XDG_SESSION_ID:+XDG_SESSION_ID} \
+            LANG LANGUAGE AURORA_SAFE_MODE AURORA_NETWORK_PROMPTS ${XDG_SESSION_ID:+XDG_SESSION_ID} \
             AURORA_XWAYLAND_DISPLAY_FILE || environment_failed=1
     fi
     if [ "$AUTHENTICATED" = 1 ] &&
@@ -175,6 +175,14 @@ else
 fi
 export AURORA_XWAYLAND_DISPLAY_FILE
 rm -f "$AURORA_XWAYLAND_DISPLAY_FILE"
+
+# Mark entry before starting the compositor so even SIGKILL leaves evidence.
+# A damaged settings file must never make recovery login impossible.
+AURORA_SAFE_MODE=$(aurora-appd session-begin) || AURORA_SAFE_MODE=1
+export AURORA_SAFE_MODE
+if [ "$AURORA_SAFE_MODE" = 1 ]; then
+    echo "Aurora safe mode: skipping login applications" >&2
+fi
 
 if [ "$AUTHENTICATED" = 0 ] && command -v systemctl >/dev/null 2>&1; then
     start_portals &
@@ -258,7 +266,7 @@ if [ "$AUTHENTICATED" = 1 ]; then
         systemctl --user stop aurora-session.target 2>/dev/null || true
         exit 1
     fi
-    if [ "$SESSION_STOPPING" = 0 ]; then
+    if [ "$SESSION_STOPPING" = 0 ] && [ "$AURORA_SAFE_MODE" = 0 ]; then
         systemctl --user --no-block start aurora-autostart.service ||
             echo "Aurora could not queue login applications" >&2
     fi
@@ -322,5 +330,8 @@ rm -f "$AURORA_XWAYLAND_DISPLAY_FILE"
 if [ "$AUTHENTICATED" = 1 ] || [ "${SESSION_STOPPING:-0}" = 1 ] ||
     [ "$COMPOSITOR_STATUS" -eq 0 ]; then
     systemctl --user stop aurora-session.target 2>/dev/null || true
+fi
+if [ "${SESSION_STOPPING:-0}" = 1 ] || [ "$COMPOSITOR_STATUS" -eq 0 ]; then
+    aurora-appd session-clean || echo "Could not clear the session failure counter" >&2
 fi
 exit "$COMPOSITOR_STATUS"

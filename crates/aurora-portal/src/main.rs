@@ -884,6 +884,31 @@ fn option_u32(options: &HashMap<String, OwnedValue>, key: &str) -> Option<u32> {
         .and_then(|value| u32::try_from(value.clone()).ok())
 }
 
+async fn screenshot_frontend(connection: &zbus::Connection, header: &Header<'_>) -> bool {
+    let Ok(owner) = app_chooser::frontend_owner(connection, header).await else {
+        return false;
+    };
+    let Ok(bus) = fdo::DBusProxy::new(connection).await else {
+        return false;
+    };
+    let Ok(pid) = bus
+        .get_connection_unix_process_id(BusName::Unique(owner.into()))
+        .await
+    else {
+        return false;
+    };
+    let Ok(path) = fs::read_link(format!("/proc/{pid}/exe")) else {
+        return false;
+    };
+    let mut expected = PathBuf::from("/usr/libexec/xdg-desktop-portal");
+    if cfg!(debug_assertions)
+        && let Some(driver) = env::var_os("AURORA_TEST_PORTAL_FRONTEND")
+    {
+        expected = driver.into();
+    }
+    expected.canonicalize().is_ok_and(|exe| path == exe)
+}
+
 struct ScreenshotBackend {
     control: PathBuf,
     directory: PathBuf,
@@ -891,14 +916,22 @@ struct ScreenshotBackend {
 
 #[zbus::interface(name = "org.freedesktop.impl.portal.Screenshot")]
 impl ScreenshotBackend {
-    fn screenshot(
+    async fn screenshot(
         &self,
         handle: OwnedObjectPath,
         app_id: String,
         parent_window: String,
         options: HashMap<String, OwnedValue>,
+        #[zbus(connection)] connection: &zbus::Connection,
+        #[zbus(header)] header: Header<'_>,
     ) -> (u32, HashMap<String, OwnedValue>) {
         let _ = (handle, app_id, parent_window, options);
+        // A client must not use this signed process as a capture proxy by
+        // calling the implementation interface directly. Bind the sender
+        // to both the bus owner and the installed desktop portal executable.
+        if !screenshot_frontend(connection, &header).await {
+            return (2, HashMap::new());
+        }
         match self.capture() {
             Ok(path) => {
                 let uri = format!("file://{}", path.display());
