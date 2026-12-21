@@ -12,6 +12,7 @@ path = "src/main.rs"
 aurora-ui.workspace = true
 anyhow.workspace = true
 aurora-common = { path = "../aurora-common", features = ["studio-wallpaper"] }
+aurora-i18n.workspace = true
 aurora-mpris = { path = "../aurora-mpris" }
 aurora-text = { path = "../aurora-text" }
 chrono.workspace = true
@@ -25,6 +26,7 @@ wayland-backend.workspace = true
 wayland-client.workspace = true
 
 [build-dependencies]
+aurora-i18n-build.workspace = true
 # pam-sys runs bindgen 0.69 at build time. pipewire-sys (the screen-cast
 # helper) enables bindgen 0.72's `runtime` feature, which unifies
 # clang-sys/runtime for 0.69 too. Without bindgen 0.69's own `runtime`

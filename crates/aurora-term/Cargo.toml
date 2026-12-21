@@ -13,8 +13,12 @@ aurora-ui.workspace = true
 alacritty_terminal.workspace = true
 anyhow.workspace = true
 aurora-common = { path = "../aurora-common" }
+aurora-i18n.workspace = true
 aurora-text = { path = "../aurora-text", features = ["wayland-clipboard"] }
 portable-pty.workspace = true
 smithay-client-toolkit.workspace = true
 wayland-client.workspace = true
 wayland-protocols = { workspace = true, features = ["client", "unstable"] }
+
+[build-dependencies]
+aurora-i18n-build.workspace = true

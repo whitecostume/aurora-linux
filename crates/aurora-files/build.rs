@@ -1,0 +1,3 @@
+fn main() {
+    aurora_i18n_build::generate("files", "../../i18n").expect("generate files i18n bindings");
+}

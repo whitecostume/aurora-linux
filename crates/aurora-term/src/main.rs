@@ -23,9 +23,12 @@ use alacritty_terminal::{
 use anyhow::{Context, Result};
 use aurora_common::{
     i18n,
-    i18n_apps::term,
     settings::{Settings, TextSize},
 };
+
+mod term {
+    include!(concat!(env!("OUT_DIR"), "/i18n_term.rs"));
+}
 use aurora_text::{
     Canvas, RowSpan, TextColor, TextRenderer, TextStyle, TextWeight, WaylandClipboard,
 };
@@ -415,7 +418,7 @@ fn main() -> Result<()> {
     let surface = compositor.create_surface(&qh);
     let window = xdg_shell.create_window(surface, WindowDecorations::RequestServer, &qh);
     window.set_title(term::t(term::Key::WindowTitle));
-    trace_title(term::t(term::Key::WindowTitle));
+    trace_title(&term::t(term::Key::WindowTitle));
     window.set_app_id("org.aurora.Terminal");
     window.set_min_size(Some((400, 240)));
     window.commit();
@@ -453,7 +456,7 @@ fn main() -> Result<()> {
         rx,
         dirty: true,
         title,
-        last_title: term::t(term::Key::WindowTitle).to_string(),
+        last_title: term::t(term::Key::WindowTitle),
         text_size: settings.text_size,
         cell_width: FONT_SIZE * 0.6,
         cell_height: LINE_HEIGHT,
@@ -723,7 +726,7 @@ impl App {
             let shortcut_width = self.text.measure_styled(shortcut, shortcut_style).ceil() as i32;
             self.text.draw_styled(
                 canvas,
-                term::t(label),
+                &term::t(label),
                 x + inset + padding,
                 row_y + baseline,
                 (width - 2 * (inset + padding) - shortcut_width - 5).max(1) as f32,
@@ -1215,7 +1218,7 @@ fn paste_bytes(text: &str, bracketed: bool) -> String {
 }
 
 fn display_title(shell_title: Option<String>) -> String {
-    shell_title.unwrap_or_else(|| term::t(term::Key::WindowTitle).to_string())
+    shell_title.unwrap_or_else(|| term::t(term::Key::WindowTitle))
 }
 
 /// App output is diagnostic text, so an escape sequence in a log must not

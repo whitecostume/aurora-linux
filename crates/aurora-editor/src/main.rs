@@ -34,10 +34,13 @@ use std::{
 use anyhow::{Context, Result};
 use aurora_common::{
     i18n,
-    i18n_apps::editor,
     settings::{Settings, TextSize},
     theme::Theme,
 };
+
+mod editor {
+    include!(concat!(env!("OUT_DIR"), "/i18n_editor.rs"));
+}
 use aurora_text::{
     Canvas, Document, Move as CaretMove, Position, RowSpan, TextColor, TextInput, TextRenderer,
     TextStyle, TextWeight, WEIGHT_BODY, WEIGHT_TITLE, WaylandClipboard, draw_text_input,
@@ -1074,7 +1077,7 @@ impl App {
         if rows.is_empty() {
             self.text.draw(
                 canvas,
-                editor::t(editor::Key::EmptyFolder),
+                &editor::t(editor::Key::EmptyFolder),
                 rail.x + 15,
                 rail.y + head + 12,
                 (rail.width - 30) as f32,
@@ -1226,10 +1229,10 @@ impl App {
             palette.gutter_text
         };
         let state_style = self.chrome_style(8.5, 13.0, "Inter").weight(WEIGHT_BODY);
-        let state_width = self.text.measure_styled(state, state_style).ceil() as i32;
+        let state_width = self.text.measure_styled(&state, state_style).ceil() as i32;
         self.text.draw_styled(
             &mut canvas,
-            state,
+            &state,
             width - TABS_PADDING - state_width,
             10,
             (state_width + 4) as f32,
@@ -1601,7 +1604,7 @@ impl App {
                 field,
                 &style,
                 true,
-                editor::t(editor::Key::SearchPlaceholder),
+                &editor::t(editor::Key::SearchPlaceholder),
             );
             for pad in [3, 4] {
                 canvas.stroke_rounded_rect(
@@ -1653,7 +1656,7 @@ impl App {
             aurora_text::InputRect::new(field_x, y + 6, field_width, 28),
             &style,
             true,
-            editor::t(editor::Key::SearchPlaceholder),
+            &editor::t(editor::Key::SearchPlaceholder),
         );
         self.ime_cursor(caret, y + 6, 28);
         self.commit(canvas, width, height)
@@ -1711,7 +1714,7 @@ impl App {
         });
         self.text.draw_styled(
             canvas,
-            title,
+            &title,
             x + 20,
             y + 18,
             (card_width - 40) as f32,
@@ -1730,7 +1733,7 @@ impl App {
             field,
             &style,
             true,
-            editor::t(editor::Key::PathPlaceholder),
+            &editor::t(editor::Key::PathPlaceholder),
         );
         self.ime_cursor(caret, field.y, field.height);
         if large {
@@ -1751,7 +1754,7 @@ impl App {
         let hint = editor::t(editor::Key::ConfirmHint);
         self.text.draw_styled(
             canvas,
-            hint,
+            &hint,
             x + 20,
             y + hint_offset,
             (card_width - 40) as f32,

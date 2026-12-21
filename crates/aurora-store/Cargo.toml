@@ -13,6 +13,7 @@ aurora-ui.workspace = true
 anyhow.workspace = true
 aurora-apps = { path = "../aurora-apps" }
 aurora-common = { path = "../aurora-common", features = ["studio-wallpaper"] }
+aurora-i18n.workspace = true
 aurora-text = { path = "../aurora-text" }
 image = { workspace = true, features = ["webp"] }
 serde.workspace = true
@@ -21,3 +22,6 @@ smithay-client-toolkit.workspace = true
 wayland-client.workspace = true
 wayland-protocols = { workspace = true, features = ["client", "unstable"] }
 zbus.workspace = true
+
+[build-dependencies]
+aurora-i18n-build.workspace = true

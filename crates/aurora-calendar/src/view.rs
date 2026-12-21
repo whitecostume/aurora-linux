@@ -1,6 +1,6 @@
+use crate::l10n::{Key, one, t};
 use aurora_common::{
-    i18n::{self, Language, TextKey},
-    i18n_apps::calendar::{Key, one, t},
+    i18n::{self, Language},
     settings::{CalendarRepeat, Settings},
     theme::Theme,
 };
@@ -504,15 +504,15 @@ impl Painter<'_> {
         );
         let prev = InputRect::new(pad, pad, button, button);
         let next = InputRect::new(prev.x + button + gap, pad, button, button);
-        let today = i18n::t(TextKey::Today);
+        let today = aurora_i18n::common::today();
         let left = InputRect::new(
             next.x + button + gap,
             pad,
-            self.button_width(today, false),
+            self.button_width(&today, false),
             button,
         );
         let new = t(Key::New);
-        let right_width = self.button_width(new, true).min(width - 2 * pad);
+        let right_width = self.button_width(&new, true).min(width - 2 * pad);
         let title = if i18n::language() == Language::ZhCn {
             format!("{}年{}月", date.year(), date.month())
         } else {
@@ -541,9 +541,9 @@ impl Painter<'_> {
         let arrow = TextStyle::new(18.0, 25.2, "Inter");
         self.button("‹", prev, Control::Previous, false, arrow);
         self.button("›", next, Control::Next, false, arrow);
-        self.button(today, left, Control::Today, false, BODY);
+        self.button(&today, left, Control::Today, false, BODY);
         self.centered(&title, middle, MONTH, self.palette.theme.text);
-        self.button(new, right, Control::New, true, BODY);
+        self.button(&new, right, Control::New, true, BODY);
         let height = right_y + button + pad + 1;
         dump("calendar.tools.new", right, 0);
         self.canvas
@@ -702,7 +702,7 @@ impl Painter<'_> {
                 && !series.zone.is_empty()
             {
                 when.push_str(" · ");
-                when.push_str(zone_name(&series.zone));
+                when.push_str(&zone_name(&series.zone));
             }
             let detail_height =
                 self.text
@@ -712,7 +712,7 @@ impl Painter<'_> {
             let mut repeat_y = actions_y;
             let button = if entry.imported {
                 bottom += self.text.measure_wrapped_styled(
-                    t(Key::Imported),
+                    &t(Key::Imported),
                     metrics.style(SMALL),
                     content_width as f32,
                 );
@@ -726,18 +726,18 @@ impl Painter<'_> {
                 } else {
                     Key::EditSeries
                 });
-                let button_width = self.button_width(edit, false).min(content_width);
+                let button_width = self.button_width(&edit, false).min(content_width);
                 bottom += button_height;
                 if repeat != CalendarRepeat::None {
                     let label_width = self
                         .text
-                        .measure_styled(t(repeat_label(repeat)), metrics.style(SMALL))
+                        .measure_styled(&t(repeat_label(repeat)), metrics.style(SMALL))
                         .ceil() as i32;
                     if button_width + gap + label_width > content_width {
                         repeat_y = bottom + gap;
                         bottom = repeat_y
                             + self.text.measure_wrapped_styled(
-                                t(repeat_label(repeat)),
+                                &t(repeat_label(repeat)),
                                 metrics.style(SMALL),
                                 content_width as f32,
                             );
@@ -821,7 +821,7 @@ impl Painter<'_> {
         if entries.is_empty() {
             let y = rect.y + layout.list_top;
             self.label(
-                t(Key::Empty),
+                &aurora_i18n::common::calendar_empty(),
                 InputRect::new(body.x, y, body.width, metrics.px(16)),
                 SMALL,
                 palette.muted,
@@ -864,7 +864,7 @@ impl Painter<'_> {
                 } else {
                     Key::EditSeries
                 });
-                self.button(edit, button, Control::Edit(index), false, BODY);
+                self.button(&edit, button, Control::Edit(index), false, BODY);
                 if repeat != CalendarRepeat::None {
                     let (x, y, width) = if item.repeat_y == item.actions_y {
                         let x = button.x + button.width + gap;
@@ -877,7 +877,7 @@ impl Painter<'_> {
                         (content.x, rect.y + item.repeat_y, content.width)
                     };
                     self.label(
-                        t(repeat_label(repeat)),
+                        &t(repeat_label(repeat)),
                         InputRect::new(x, y, width, metrics.px(16)),
                         SMALL,
                         palette.muted,
@@ -885,7 +885,7 @@ impl Painter<'_> {
                 }
             } else {
                 self.label(
-                    t(Key::Imported),
+                    &t(Key::Imported),
                     InputRect::new(content.x, actions, content.width, metrics.px(16)),
                     SMALL,
                     palette.muted,
@@ -914,7 +914,7 @@ impl Painter<'_> {
         let heading = t(form.heading());
         let heading_height =
             self.text
-                .measure_wrapped_styled(heading, metrics.style(HEADING), inner_width as f32);
+                .measure_wrapped_styled(&heading, metrics.style(HEADING), inner_width as f32);
         let fields = [
             Field::Title,
             Field::Date,
@@ -940,7 +940,7 @@ impl Painter<'_> {
                     _ => (pad + half + gap, inner_width - half - gap),
                 };
                 let label_height = self.text.measure_wrapped_styled(
-                    t(field.label()),
+                    &t(field.label()),
                     metrics.style(SMALL),
                     field_width as f32,
                 );
@@ -953,7 +953,7 @@ impl Painter<'_> {
         }
         let error_height = form.error.map_or(0, |error| {
             self.text
-                .measure_wrapped_styled(t(error), metrics.style(BODY), inner_width as f32)
+                .measure_wrapped_styled(&t(error), metrics.style(BODY), inner_width as f32)
         });
         let error_y = y + gap;
         let footer_y = error_y + error_height + if error_height > 0 { gap } else { 0 } + 4;
@@ -999,7 +999,7 @@ impl Painter<'_> {
             }
         }
         panel.label(
-            heading,
+            &heading,
             InputRect::new(pad, pad - scroll, inner_width, heading_height),
             HEADING,
             palette.theme.text,
@@ -1014,7 +1014,7 @@ impl Painter<'_> {
                 dump("calendar.form.mode", field_rect, 0);
             }
             panel.label(
-                t(field.label()),
+                &t(field.label()),
                 InputRect::new(
                     field_rect.x,
                     label_y - scroll,
@@ -1052,55 +1052,50 @@ impl Painter<'_> {
                 );
                 panel.register(control, field_rect);
             } else if let Some(option) = form.option(field) {
-                panel.select_field(field_rect, option_label(field, option), control, false);
+                let label = option_label(field, option);
+                panel.select_field(field_rect, &label, control, false);
                 if let Some((open, highlighted)) = form.choices
                     && open == field
                 {
                     dropdown = Some((field, field_rect, highlighted));
                 }
             } else {
-                panel.select_field(
-                    field_rect,
-                    if field == Field::Zone {
-                        zone_choice(form.zone)
-                    } else {
-                        if field == Field::Start {
-                            form.start.text()
-                        } else {
-                            form.end.text()
-                        }
-                    },
-                    control,
-                    true,
-                );
+                let text_value = if field == Field::Zone {
+                    zone_choice(form.zone)
+                } else if field == Field::Start {
+                    form.start.text().to_string()
+                } else {
+                    form.end.text().to_string()
+                };
+                panel.select_field(field_rect, &text_value, control, true);
             }
             panel.focus_ring(control, field_rect);
         }
         let footer_y = footer_y - scroll;
         if let Some(error) = form.error {
             panel.label(
-                t(error),
+                &t(error),
                 InputRect::new(pad, error_y - scroll, inner_width, error_height),
                 BODY,
                 palette.error,
             );
         }
         let save = t(Key::Save);
-        let cancel = i18n::t(TextKey::SwitcherCancel);
-        let save_width = panel.button_width(save, true).min(inner_width / 2);
+        let cancel = aurora_i18n::common::switcher_cancel();
+        let save_width = panel.button_width(&save, true).min(inner_width / 2);
         let cancel_width = panel
-            .button_width(cancel, false)
+            .button_width(&cancel, false)
             .min(inner_width - gap - save_width);
         let save_x = pad + inner_width - save_width;
         panel.button(
-            cancel,
+            &cancel,
             InputRect::new(save_x - gap - cancel_width, footer_y, cancel_width, button),
             Control::Cancel,
             false,
             BODY,
         );
         panel.button(
-            save,
+            &save,
             InputRect::new(save_x, footer_y, save_width, button),
             Control::Save,
             true,
@@ -1128,7 +1123,7 @@ impl Painter<'_> {
                     panel.rounded(item, 6.0, palette.selection, [0; 4]);
                 }
                 panel.label(
-                    option_label(field, row as usize),
+                    &option_label(field, row as usize),
                     panel.field_label_rect(item, 0),
                     BODY,
                     palette.theme.text,
@@ -1286,18 +1281,18 @@ fn scroll_indicator(canvas: &mut Canvas, rect: InputRect, value: i32, max: i32, 
     );
 }
 
-fn zone_name(zone: &str) -> &str {
+fn zone_name(zone: &str) -> String {
     match zone {
         "Asia/Shanghai" => t(Key::Shanghai),
         "America/New_York" => t(Key::NewYork),
         "Europe/London" => t(Key::London),
-        _ => zone,
+        _ => zone.to_string(),
     }
 }
 
-fn zone_choice(index: usize) -> &'static str {
+fn zone_choice(index: usize) -> String {
     if index == 0 && i18n::language() == Language::ZhCn {
-        "上海（UTC+08）"
+        "上海（UTC+08）".to_string()
     } else {
         zone_name(ZONES[index])
     }
@@ -1312,11 +1307,11 @@ pub fn option_count(field: Field) -> usize {
     }
 }
 
-fn option_label(field: Field, index: usize) -> &'static str {
+fn option_label(field: Field, index: usize) -> String {
     match field {
         Field::Mode => t(if index == 0 { Key::Timed } else { Key::AllDay }),
         Field::Zone => zone_choice(index),
         Field::Repeat => t(repeat_label(crate::model::REPEATS[index])),
-        _ => "",
+        _ => String::new(),
     }
 }

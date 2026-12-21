@@ -1,6 +1,8 @@
 use std::path::PathBuf;
 
 fn main() {
+    aurora_i18n_build::generate("shell", "../../i18n").expect("generate shell i18n bindings");
+
     println!("cargo:rerun-if-env-changed=AURORA_SKIA_SHARED_DIR");
     println!("cargo:rerun-if-env-changed=AURORA_SKIA_RPATH");
     println!("cargo:rerun-if-env-changed=AURORA_SKIA_STATIC");

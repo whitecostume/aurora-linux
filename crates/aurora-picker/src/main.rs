@@ -5,6 +5,9 @@
 //! writes the chosen absolute path to `--out`.
 
 mod font;
+mod picker_l10n {
+    include!(concat!(env!("OUT_DIR"), "/i18n_picker.rs"));
+}
 
 use std::{
     fs,
@@ -13,8 +16,8 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use aurora_common::i18n_apps::files::{self, Key as FileKey};
 use aurora_common::{i18n, settings::Settings, theme::Theme};
+use picker_l10n::Key as PickerKey;
 use aurora_text::{
     Canvas, TextColor, TextRenderer, TextStyle, TextWeight, WEIGHT_BODY, WEIGHT_LABEL, WEIGHT_TITLE,
 };
@@ -220,14 +223,14 @@ struct Entry {
     size: Option<u64>,
 }
 
-fn chooser_title(save: bool, directory: bool) -> &'static str {
-    files::t(if save {
-        FileKey::PickerSave
+fn chooser_title(save: bool, directory: bool) -> String {
+    if save {
+        picker_l10n::t(PickerKey::PickerSave)
     } else if directory {
-        FileKey::OpenFolder
+        aurora_i18n::common::files_open_folder()
     } else {
-        FileKey::PickerOpen
-    })
+        picker_l10n::t(PickerKey::PickerOpen)
+    }
 }
 
 fn main() -> Result<()> {
@@ -559,7 +562,7 @@ impl App {
         let column = label(11.0, 16.0, WEIGHT_LABEL);
         self.text.draw_styled(
             &mut canvas,
-            files::t(FileKey::ColumnName),
+            &aurora_i18n::common::files_column_name(),
             name_x,
             LIST_TOP + 6,
             name_w,
@@ -568,7 +571,7 @@ impl App {
         );
         self.right_label(
             &mut canvas,
-            files::t(FileKey::ColumnSize),
+            &aurora_i18n::common::files_column_size(),
             size_right,
             LIST_TOP + 6,
             column,
@@ -585,7 +588,7 @@ impl App {
         if self.entries.is_empty() {
             self.text.draw_styled(
                 &mut canvas,
-                files::t(FileKey::PickerEmpty),
+                &picker_l10n::t(PickerKey::PickerEmpty),
                 INSET + 16,
                 LIST_TOP + HEADER_H + 16,
                 (area - 32) as f32,
@@ -637,12 +640,12 @@ impl App {
 
         if self.save {
             let y = self.action_y() - CONTROL_H - GAP;
-            let name_label = files::t(FileKey::PickerFileName);
+            let name_label = picker_l10n::t(PickerKey::PickerFileName);
             let style = label(13.0, 18.0, WEIGHT_BODY);
-            let input_x = INSET + self.text.measure_styled(name_label, style).ceil() as i32 + GAP;
+            let input_x = INSET + self.text.measure_styled(&name_label, style).ceil() as i32 + GAP;
             self.text.draw_styled(
                 &mut canvas,
-                name_label,
+                &name_label,
                 INSET,
                 y + 8,
                 (input_x - INSET) as f32,
@@ -677,16 +680,17 @@ impl App {
             cancel_x,
             action_y,
             cancel_w,
-            files::t(FileKey::Cancel),
+            &aurora_i18n::common::files_cancel(),
             false,
             true,
         );
+        let primary_label = self.primary_label();
         self.button(
             &mut canvas,
             primary_x,
             action_y,
             primary_w,
-            self.primary_label(),
+            &primary_label,
             true,
             self.can_submit(),
         );
@@ -725,14 +729,14 @@ impl App {
         Ok(())
     }
 
-    fn primary_label(&self) -> &'static str {
-        files::t(if self.save {
-            FileKey::PickerSaveAction
+    fn primary_label(&self) -> String {
+        if self.save {
+            picker_l10n::t(PickerKey::PickerSaveAction)
         } else if self.directory {
-            FileKey::PickerSelect
+            picker_l10n::t(PickerKey::PickerSelect)
         } else {
-            FileKey::Open
-        })
+            aurora_i18n::common::files_open()
+        }
     }
 
     fn can_submit(&self) -> bool {
@@ -748,13 +752,15 @@ impl App {
 
     fn actions(&mut self) -> (i32, i32, i32, i32) {
         let style = TextStyle::new(12.0, 18.0, "Inter").weight(WEIGHT_LABEL);
+        let cancel_label = aurora_i18n::common::files_cancel();
+        let primary_label = self.primary_label();
         let cancel = (self
             .text
-            .measure_styled(files::t(FileKey::Cancel), style)
+            .measure_styled(&cancel_label, style)
             .ceil() as i32
             + 24)
             .max(BUTTON_W);
-        let primary = (self.text.measure_styled(self.primary_label(), style).ceil() as i32 + 24)
+        let primary = (self.text.measure_styled(&primary_label, style).ceil() as i32 + 24)
             .max(BUTTON_W);
         let bounds = aurora_ui::PixelRect::new(
             INSET,

@@ -16,6 +16,7 @@ aurora-apps = { path = "../aurora-apps" }
 aurora-audio = { path = "../aurora-audio" }
 aurora-bt = { path = "../aurora-bt" }
 aurora-common = { path = "../aurora-common", features = ["studio-wallpaper", "account-client"] }
+aurora-i18n.workspace = true
 zeroize.workspace = true
 aurora-net = { path = "../aurora-net" }
 aurora-text = { path = "../aurora-text" }
@@ -26,6 +27,9 @@ smithay-client-toolkit.workspace = true
 wayland-client.workspace = true
 wayland-protocols.workspace = true
 zbus.workspace = true
+
+[build-dependencies]
+aurora-i18n-build.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

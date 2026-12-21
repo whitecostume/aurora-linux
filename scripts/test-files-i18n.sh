@@ -91,7 +91,7 @@ fail() {
 }
 
 write_language() {
-    printf '{"language":"%s","dark":%s}\n' "$1" "$THEME_DARK" >"$CONFIG/aurora/settings.json"
+    printf '{"language":"%s","dark":%s,"text_size":100}\n' "$1" "$THEME_DARK" >"$CONFIG/aurora/settings.json"
 }
 
 # Light-on-dark ink, for "the window actually painted" assertions.

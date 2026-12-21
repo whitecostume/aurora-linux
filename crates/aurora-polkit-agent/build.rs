@@ -1,0 +1,3 @@
+fn main() {
+    aurora_i18n_build::generate("polkit", "../../i18n").expect("generate polkit i18n bindings");
+}

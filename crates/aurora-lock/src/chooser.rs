@@ -30,7 +30,7 @@ pub struct Chooser {
     pub selected: usize,
     page: usize,
     active: bool,
-    pub status: &'static str,
+    pub status: String,
     pub pending: Option<Handoff>,
     pub started: bool,
     #[cfg(debug_assertions)]
@@ -70,7 +70,7 @@ impl Chooser {
             selected,
             page: selected / PAGE,
             active: true,
-            status: "",
+            status: String::new(),
             pending: None,
             started: false,
             #[cfg(debug_assertions)]
@@ -222,8 +222,9 @@ impl Chooser {
         }
         if self.switch || self.back {
             let style = TextStyle::new(11. * scale, 16. * scale, "Inter").weight(WEIGHT_LABEL);
+            let label = self.label();
             let w = layout::scaled(110, scale).max(
-                text.measure_styled(self.label(), style).ceil() as i32
+                text.measure_styled(&label, style).ceil() as i32
                     + layout::scaled(20, scale)
                     + 2,
             );
@@ -241,11 +242,11 @@ impl Chooser {
         result
     }
 
-    fn label(&self) -> &'static str {
-        i18n::t(if self.switch {
-            TextKey::LockSwitchUser
+    fn label(&self) -> String {
+        l10n::t(if self.switch {
+            l10n::Key::LockSwitchUser
         } else {
-            TextKey::LockBack
+            l10n::Key::LockBack
         })
     }
     pub fn navigate(&self, i: usize, key: Keysym) -> usize {
@@ -359,11 +360,11 @@ impl Chooser {
                 }
                 Focus::Previous => {
                     dump_rect("greeter.previous", r);
-                    ("‹", 13., 16.)
+                    ("‹".to_string(), 13., 16.)
                 }
                 Focus::Next => {
                     dump_rect("greeter.next", r);
-                    ("›", 13., 16.)
+                    ("›".to_string(), 13., 16.)
                 }
                 _ => continue,
             };
@@ -376,7 +377,7 @@ impl Chooser {
             draw_centered(
                 text,
                 canvas,
-                label,
+                &label,
                 (x + w / 2.) as i32,
                 (y + (h - line) / 2.) as i32,
                 TextStyle::new(size, line, "Inter").weight(WEIGHT_LABEL),
@@ -432,10 +433,10 @@ impl Lock {
         self.error.clear();
         self.shake_at = None;
         let signing_in = matches!(action, Action::Login(..));
-        self.chooser.status = i18n::t(if signing_in {
-            TextKey::LockSigningIn
+        self.chooser.status = l10n::t(if signing_in {
+            l10n::Key::LockSigningIn
         } else {
-            TextKey::LockSwitching
+            l10n::Key::LockSwitching
         });
         #[cfg(debug_assertions)]
         let fixture = self.chooser.fixture;
@@ -461,7 +462,7 @@ impl Lock {
         let Some(handoff) = self.chooser.pending.take() else {
             return Ok(());
         };
-        self.chooser.status = "";
+        self.chooser.status.clear();
         match handoff.thread.join() {
             Ok(Ok(login::Outcome::Started)) => {
                 // The greeter compositor must exit still locked. Only greetd
@@ -486,12 +487,11 @@ impl Lock {
                 if aurora_text::LayoutDump::from_env().enabled() {
                     eprintln!("greeter rejected {}", self.chooser.selected);
                 }
-                self.error = i18n::t(if handoff.signing_in {
-                    TextKey::LockLoginFailed
+                self.error = l10n::t(if handoff.signing_in {
+                    l10n::Key::LockLoginFailed
                 } else {
-                    TextKey::LockSwitchFailed
-                })
-                .into();
+                    l10n::Key::LockSwitchFailed
+                });
                 self.shake_at = (!self.settings.reduce_motion).then(Instant::now);
                 self.focus(Focus::Password);
             }

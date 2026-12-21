@@ -22,7 +22,11 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use aurora_common::{i18n, i18n_apps::polkit as tr, settings::Settings};
+use aurora_common::{i18n, settings::Settings};
+
+mod tr {
+    include!(concat!(env!("OUT_DIR"), "/i18n_polkit.rs"));
+}
 use aurora_polkit_agent::{
     AGENT_PATH, AUTHORITY_INTERFACE, AUTHORITY_PATH, Helper, HelperEvent, Identity, SERVICE,
     identity_from_request, process_start_time, username_for_uid,
@@ -712,16 +716,16 @@ impl Dialog {
         let (title, message) = if self.prompt.action_id == UPDATE_ACTION {
             (tr::t(tr::Key::UpdateTitle), tr::t(tr::Key::UpdateMessage))
         } else {
-            (tr::t(tr::Key::Title), self.prompt.message.as_str())
+            (tr::t(tr::Key::Title), self.prompt.message.clone())
         };
         let (title, title_lines) = self
             .text
-            .rasterize_wrapped_styled(title, heading, theme.text, content, 2);
+            .rasterize_wrapped_styled(&title, heading, theme.text, content, 2);
         canvas.blend_bitmap(&title, left, INSET);
         let message_top = INSET + title_lines as i32 * px(26.0) + 8;
         let (message, message_lines) =
             self.text
-                .rasterize_wrapped_styled(message, body, theme.text_2, content, 2);
+                .rasterize_wrapped_styled(&message, body, theme.text_2, content, 2);
         canvas.blend_bitmap(&message, left, message_top);
 
         let account_top = message_top + message_lines as i32 * px(19.0) + 16;
@@ -733,7 +737,7 @@ impl Dialog {
         let field = InputRect::new(left, account_top + px(18.0) + 6, content_width, px(38.0));
         let placeholder = self
             .prompt_text
-            .as_deref()
+            .clone()
             .filter(|text| !text.is_empty())
             .unwrap_or_else(|| tr::t(tr::Key::Password));
         draw_text_input(
@@ -754,7 +758,7 @@ impl Dialog {
                 padding: 12.0,
             },
             self.focus == Action::Password,
-            placeholder,
+            &placeholder,
         );
         self.regions.push((Region::from(field), Action::Password));
 
@@ -763,12 +767,12 @@ impl Dialog {
         } else if self.checking {
             (tr::t(tr::Key::Checking), theme.text_2)
         } else {
-            (self.info.as_str(), theme.text_2)
+            (self.info.clone(), theme.text_2)
         };
         if !status.is_empty() {
             let bitmap = self
                 .text
-                .rasterize_styled(status, body, status_color, content);
+                .rasterize_styled(&status, body, status_color, content);
             canvas.blend_bitmap(&bitmap, left, field.y + field.height + 8);
         }
 
@@ -778,8 +782,10 @@ impl Dialog {
             (Action::Cancel, tr::t(tr::Key::Cancel)),
             (Action::Authenticate, tr::t(tr::Key::Authenticate)),
         ];
-        let widths = buttons
-            .map(|(_, title)| (self.text.measure_styled(title, label).ceil() as i32 + 32).max(84));
+        let widths = [
+            (self.text.measure_styled(&buttons[0].1, label).ceil() as i32 + 32).max(84),
+            (self.text.measure_styled(&buttons[1].1, label).ceil() as i32 + 32).max(84),
+        ];
         let cells = aurora_ui::action_row(
             InputRect::new(left, button_y, content_width, button_height),
             widths,
@@ -812,10 +818,10 @@ impl Dialog {
                     theme.hairline
                 }),
             );
-            let text_width = self.text.measure_styled(title, label).ceil() as i32;
+            let text_width = self.text.measure_styled(&title, label).ceil() as i32;
             self.text.draw_styled(
                 &mut canvas,
-                title,
+                &title,
                 cell.x + (cell.width - text_width) / 2,
                 cell.y + (cell.height - px(18.0)) / 2,
                 cell.width as f32,

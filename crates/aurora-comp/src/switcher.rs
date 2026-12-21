@@ -1,6 +1,9 @@
 use super::*;
-use aurora_common::i18n::{TextKey, text};
 use aurora_text::{Canvas, WEIGHT_LABEL, WEIGHT_TITLE};
+
+mod l10n {
+    include!(concat!(env!("OUT_DIR"), "/i18n_comp.rs"));
+}
 
 // `prototype.html` .switcher, .switcher-card and .switcher-preview.
 const CARD_WIDTH: i32 = 196;
@@ -256,9 +259,10 @@ impl Frame {
         let height = layout.panel.size.h as f32;
         canvas.fill_rounded_rect(0.0, 0.0, width, height, 18.0, color(theme.glass_strong));
         canvas.stroke_rounded_rect(0.0, 0.0, width, height, 18.0, color(theme.glass_border));
+        let title = l10n::switcher_title_for(app.settings.language);
         app.text_renderer.draw_styled(
             &mut canvas,
-            text(app.settings.language, TextKey::SwitcherTitle),
+            &title,
             INSET,
             INSET,
             width - 80.0,
@@ -389,10 +393,10 @@ impl Frame {
         }
         let footer_y = PANEL_HEIGHT - INSET - 15;
         let footer = TextStyle::new(9.0, 14.0, "Inter");
-        let hint = text(app.settings.language, TextKey::SwitcherRelease);
-        let cancel = text(app.settings.language, TextKey::SwitcherCancel);
+        let hint = l10n::switcher_release_for(app.settings.language);
+        let cancel = aurora_i18n::common::switcher_cancel_for(app.settings.language);
         let kbd = TextStyle::new(8.5, 11.0, "JetBrains Mono");
-        for (key, label, align_right) in [("Alt", hint, false), ("Esc", cancel, true)] {
+        for (key, label, align_right) in [("Alt", hint.as_str(), false), ("Esc", cancel.as_str(), true)] {
             let key_width = app.text_renderer.measure_styled(key, kbd).ceil() as i32 + 10;
             let max_label = layout.panel.size.w / 2 - INSET - key_width - 9;
             let label_width =

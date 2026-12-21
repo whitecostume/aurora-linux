@@ -6,8 +6,8 @@ use std::{
     process::Command,
 };
 
+use crate::picker_l10n::{self as picker, Key};
 use anyhow::{Context, Result, ensure};
-use aurora_common::i18n_apps::files::{self, Key};
 use aurora_text::{Canvas, TextRenderer, TextStyle, TextWeight, WEIGHT_BODY, WEIGHT_TITLE};
 use sha2::{Digest, Sha256};
 
@@ -66,8 +66,8 @@ impl Installer {
         }
     }
 
-    pub(super) fn title() -> &'static str {
-        files::t(Key::FontInstaller)
+    pub(super) fn title() -> String {
+        picker::t(Key::FontInstaller)
     }
 
     fn can_install(&self) -> bool {
@@ -135,11 +135,11 @@ impl Installer {
         let heading = self
             .font
             .as_ref()
-            .map(|(_, family, _)| family.as_str())
-            .unwrap_or_else(|| files::t(Key::FontInvalid));
+            .map(|(_, family, _)| family.clone())
+            .unwrap_or_else(|| picker::t(Key::FontInvalid));
         app.text.draw_styled(
             canvas,
-            heading,
+            &heading,
             INSET,
             INSET,
             inner_w as f32,
@@ -201,7 +201,7 @@ impl Installer {
         } else {
             app.text.draw_styled(
                 canvas,
-                files::t(Key::FontInvalidPreview),
+                &picker::t(Key::FontInvalidPreview),
                 sample_x,
                 PREVIEW_Y + 59,
                 sample_width,
@@ -210,7 +210,7 @@ impl Installer {
             );
         }
 
-        let note = files::t(match self.state {
+        let note = picker::t(match self.state {
             State::Ready => Key::FontReady,
             State::Installed => Key::FontInstalled,
             State::Invalid => Key::FontChooseValid,
@@ -223,7 +223,7 @@ impl Installer {
         };
         app.text.draw_styled(
             canvas,
-            note,
+            &note,
             INSET,
             PREVIEW_Y + PREVIEW_H + 16,
             inner_w as f32,
@@ -237,7 +237,7 @@ impl Installer {
                 CANCEL_X,
                 BUTTON_Y,
                 super::BUTTON_W,
-                files::t(Key::Cancel),
+                &aurora_i18n::common::files_cancel(),
                 false,
                 true,
             );
@@ -246,7 +246,7 @@ impl Installer {
                 INSTALL_X,
                 BUTTON_Y,
                 super::BUTTON_W,
-                files::t(Key::FontInstall),
+                &picker::t(Key::FontInstall),
                 true,
                 true,
             );
@@ -266,7 +266,7 @@ impl Installer {
                 INSTALL_X,
                 BUTTON_Y,
                 super::BUTTON_W,
-                files::t(Key::FontClose),
+                &picker::t(Key::FontClose),
                 false,
                 true,
             );

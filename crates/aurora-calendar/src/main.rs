@@ -1,3 +1,6 @@
+mod l10n {
+    include!(concat!(env!("OUT_DIR"), "/i18n_calendar.rs"));
+}
 mod model;
 mod view;
 mod wayland;
@@ -11,9 +14,9 @@ use anyhow::{Context, Result};
 use aurora_common::{
     calendar::{APP_ID, CLIENT_HEIGHT, CLIENT_WIDTH},
     i18n,
-    i18n_apps::calendar::{Key, t},
     settings::{CalendarEdit, Settings},
 };
+use l10n::{Key, t};
 use aurora_ics::Agenda;
 use aurora_text::{Movement, TextInput, TextRenderer, WaylandClipboard};
 use chrono::{Datelike, Days, Local, Months, NaiveDate};

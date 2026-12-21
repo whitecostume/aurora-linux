@@ -21,12 +21,60 @@ pub use number::{
     format_decimal, format_decimal_current, format_fixed, format_fixed_current, format_int,
     format_int_current, format_u64, format_u64_current,
 };
-pub use pseudo::pseudo_ftl;
+pub use pseudo::{pseudo_ftl, pseudo_string};
 
 /// Typed bindings for `i18n/<lang>/common.ftl`.
 pub mod common {
     use crate as aurora_i18n;
     include!(concat!(env!("OUT_DIR"), "/i18n_common.rs"));
+}
+
+/// Format an error message with the active language's localized colon separator.
+pub fn error(prefix: impl AsRef<str>, err: impl std::fmt::Display) -> String {
+    common::common_error_line(prefix.as_ref(), err.to_string())
+}
+
+/// The localized label of a settings page (used by Settings and the Shell launcher).
+pub fn page_label(id: aurora_common::pages::PageId) -> String {
+    use aurora_common::pages::PageId;
+    common::t(match id {
+        PageId::Drivers => common::Key::PageDriversLabel,
+        PageId::Startup => common::Key::PageStartupLabel,
+        PageId::Storage => common::Key::PageStorageLabel,
+        PageId::Printers => common::Key::PagePrintersLabel,
+        PageId::Accessibility => common::Key::PageAccessibilityLabel,
+        PageId::Appearance => common::Key::PageAppearanceLabel,
+        PageId::Wallpaper => common::Key::PageWallpaperLabel,
+        PageId::Lock => common::Key::PageLockLabel,
+        PageId::Accounts => common::Key::PageAccountsLabel,
+        PageId::Display => common::Key::PageDisplayLabel,
+        PageId::Pointer => common::Key::PagePointerLabel,
+        PageId::Sound => common::Key::PageSoundLabel,
+        PageId::Power => common::Key::PagePowerLabel,
+        PageId::Updates => common::Key::PageUpdatesLabel,
+        PageId::Network => common::Key::PageNetworkLabel,
+        PageId::Bluetooth => common::Key::PageBluetoothLabel,
+        PageId::Permissions => common::Key::PagePermissionsLabel,
+        PageId::Defaults => common::Key::PageDefaultsLabel,
+        PageId::About => common::Key::PageAboutLabel,
+        PageId::Language => common::Key::PageLanguageLabel,
+    })
+}
+
+/// The localized heading of a settings navigation group.
+pub fn group_label(group: usize) -> String {
+    common::t(match group {
+        0 => common::Key::GroupPersonal,
+        1 => common::Key::GroupSystem,
+        2 => common::Key::GroupConnection,
+        3 => common::Key::GroupSecurity,
+        _ => common::Key::GroupAbout,
+    })
+}
+
+/// Short chip label for an AI suggestion (`common.ftl` `.chip` attribute).
+pub fn ai_chip_label(key: common::Key) -> String {
+    common::attr(key, "chip")
 }
 
 #[cfg(test)]

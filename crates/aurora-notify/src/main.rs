@@ -32,11 +32,8 @@ struct Args {
 fn main() -> Result<()> {
     let mut args = Args::parse();
     if args.ime_failed {
-        use aurora_common::{
-            i18n::{self, TextKey},
-            settings::Settings,
-        };
-        args.body = i18n::text(Settings::load().language, TextKey::ImeUnavailable).into();
+        use aurora_common::settings::Settings;
+        args.body = aurora_i18n::common::ime_unavailable_for(Settings::load().language);
     }
     let runtime = env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)

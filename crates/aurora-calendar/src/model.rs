@@ -1,7 +1,5 @@
-use aurora_common::{
-    i18n_apps::calendar::Key,
-    settings::{CalendarEdit, CalendarEvent, CalendarRepeat, Settings},
-};
+use crate::l10n::Key;
+use aurora_common::settings::{CalendarEdit, CalendarEvent, CalendarRepeat, Settings};
 use aurora_text::{CharFilter, TextInput};
 use chrono::{Datelike, Days, NaiveDate, NaiveTime};
 

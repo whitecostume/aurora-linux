@@ -30,7 +30,11 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use aurora_common::i18n::{self, TextKey};
+use aurora_common::i18n;
+
+mod l10n {
+    include!(concat!(env!("OUT_DIR"), "/i18n_lock.rs"));
+}
 use aurora_common::settings::Settings;
 use aurora_common::{theme::Theme, wallpaper};
 use aurora_mpris::{Control as MediaControl, MediaSnapshot, PlaybackStatus};
@@ -299,7 +303,7 @@ fn authenticate(password: &str) -> Result<(), String> {
         return if password == expected {
             Ok(())
         } else {
-            Err(i18n::t(TextKey::LockWrongPassword).to_string())
+            Err(l10n::t(l10n::Key::LockWrongPassword))
         };
     }
 
@@ -311,7 +315,7 @@ fn authenticate(password: &str) -> Result<(), String> {
         .set_credentials(username(), password);
     client
         .authenticate()
-        .map_err(|_| i18n::t(TextKey::LockWrongPassword).to_string())
+        .map_err(|_| l10n::t(l10n::Key::LockWrongPassword))
 }
 
 struct LockSurfaceState {
@@ -1080,13 +1084,13 @@ fn draw_surface(
         let subtitle = if chooser.greeter || chooser.switch {
             user.username.clone()
         } else {
-            i18n::t(TextKey::LockLocalAccount).into()
+            l10n::t(l10n::Key::LockLocalAccount)
         };
         (user.display_name.clone(), subtitle)
     } else if chooser.empty() {
-        (i18n::t(TextKey::LockAccounts).into(), String::new())
+        (l10n::t(l10n::Key::LockAccounts), String::new())
     } else {
-        (username(), i18n::t(TextKey::LockLocalAccount).into())
+        (username(), l10n::t(l10n::Key::LockLocalAccount))
     };
     let initial = if chooser.empty() { "—" } else { &name }
         .chars()
@@ -1230,8 +1234,9 @@ fn draw_surface(
         let field_text_y = (field.y + (field.height - f64::from(px(16))) / 2.0) as i32;
         let mut caret_x = text_x;
         if password.is_empty() {
+            let prompt = l10n::t(l10n::Key::LockPasswordPrompt);
             let placeholder = text.rasterize(
-                i18n::t(TextKey::LockPasswordPrompt),
+                &prompt,
                 field_style.font_size,
                 field_style.line_height,
                 "Inter",
@@ -1286,16 +1291,17 @@ fn draw_surface(
             card.width as f32,
         );
     } else {
+        let hint = if chooser.empty() {
+            l10n::t(l10n::Key::LockNoAccounts)
+        } else if chooser.greeter || chooser.switch {
+            chooser.status.clone()
+        } else {
+            l10n::t(l10n::Key::LockEnterToUnlock)
+        };
         draw_centered(
             text,
             &mut canvas,
-            if chooser.empty() {
-                i18n::t(TextKey::LockNoAccounts)
-            } else if chooser.greeter || chooser.switch {
-                chooser.status
-            } else {
-                i18n::t(TextKey::LockEnterToUnlock)
-            },
+            &hint,
             (card.x + card.width / 2.0) as i32,
             error_y,
             style(8.0, 14.0),
@@ -1305,10 +1311,11 @@ fn draw_surface(
     }
     if caps && let Some(banner) = layout.caps {
         dump_rect("lock.caps", banner);
+        let caps_text = l10n::t(l10n::Key::LockCapsOn);
         draw_centered(
             text,
             &mut canvas,
-            i18n::t(TextKey::LockCapsOn),
+            &caps_text,
             (card.x + card.width / 2.0) as i32,
             banner.y as i32 + shake as i32,
             style(8.0, 12.0).weight(WEIGHT_LABEL),
@@ -1373,11 +1380,11 @@ fn draw_surface(
 
         let controls = layout::media_controls(card, scale);
         let title_text = media
-            .map(|snapshot| snapshot.title.as_str())
-            .unwrap_or_else(|| i18n::t(TextKey::LockNoMedia));
+            .map(|snapshot| snapshot.title.clone())
+            .unwrap_or_else(|| l10n::t(l10n::Key::LockNoMedia));
         let subtitle = media
             .map(MediaSnapshot::subtitle)
-            .unwrap_or_else(|| i18n::t(TextKey::LockNoPlayer).to_string());
+            .unwrap_or_else(aurora_i18n::common::lock_no_player);
         // `.lock-media span{color:rgba(232,241,238,.55)}` (light:
         // `rgba(11,26,22,.5)`), and `.lock-media .mctrl button` at 70/60 %.
         let (sub_color, control_color, disabled_color) = if settings.high_contrast {
@@ -1403,7 +1410,7 @@ fn draw_surface(
             + layout::MEDIA_PAD;
         let text_width = (controls.previous.x - f64::from(text_x) - 4.0).max(40.0) as f32;
         let title = text.rasterize_styled(
-            title_text,
+            &title_text,
             style(9.0, 12.0).weight(WEIGHT_LABEL),
             text_color.as_rgba(),
             text_width,
@@ -1482,10 +1489,11 @@ fn draw_surface(
 
     // The notification summary and the user dots at the bottom right.
     if let Some(note) = layout.note {
+        let note_text = l10n::t(l10n::Key::LockNotificationsAfterUnlock);
         draw_centered(
             text,
             &mut canvas,
-            i18n::t(TextKey::LockNotificationsAfterUnlock),
+            &note_text,
             (note.x + note.width / 2.0) as i32,
             note.y as i32,
             style(9.0, 14.0),

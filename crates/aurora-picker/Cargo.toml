@@ -12,6 +12,7 @@ path = "src/main.rs"
 aurora-ui.workspace = true
 anyhow.workspace = true
 aurora-common = { path = "../aurora-common" }
+aurora-i18n.workspace = true
 aurora-text = { path = "../aurora-text" }
 clap.workspace = true
 libc.workspace = true
@@ -19,3 +20,6 @@ sha2.workspace = true
 smithay-client-toolkit.workspace = true
 tempfile.workspace = true
 wayland-client.workspace = true
+
+[build-dependencies]
+aurora-i18n-build.workspace = true

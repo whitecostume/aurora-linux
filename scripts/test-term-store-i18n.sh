@@ -89,7 +89,7 @@ expected_title() {
 write_settings() {
     local dir="$1" language="$2"
     mkdir -p "$dir/aurora"
-    printf '{"dark":true,"language":"%s"}\n' "$language" >"$dir/aurora/settings.json"
+    printf '{"dark":true,"language":"%s","text_size":100}\n' "$language" >"$dir/aurora/settings.json"
 }
 
 # ---- a catalogue with locale overrides ----------------------------------

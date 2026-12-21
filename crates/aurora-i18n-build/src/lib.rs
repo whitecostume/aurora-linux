@@ -574,19 +574,13 @@ pub fn generate(component: &str, i18n_root: impl AsRef<Path>) -> Result<PathBuf>
     for lang in LANGUAGES {
         let path = i18n_root.join(lang).join(format!("{component}.ftl"));
         println!("cargo:rerun-if-changed={}", path.display());
-        if component != "common" {
-            let common = i18n_root.join(lang).join("common.ftl");
-            if common.exists() {
-                println!("cargo:rerun-if-changed={}", common.display());
-            }
-        }
     }
 
     // Load common terms if generating a non-common component.
     let mut common_terms: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
-    let mut has_common = false;
+    let mut has_common_files = false;
     if component != "common" && i18n_root.join(SOURCE_LANG).join("common.ftl").exists() {
-        has_common = true;
+        has_common_files = true;
         for lang in LANGUAGES {
             let path = i18n_root.join(lang).join("common.ftl");
             let content =
@@ -604,16 +598,29 @@ pub fn generate(component: &str, i18n_root: impl AsRef<Path>) -> Result<PathBuf>
         );
     }
 
-    // Parse all 9 files so we know which variables are numeric plural counts in any language.
+    // Parse all 9 files so we know which variables are numeric plural counts in any language
+    // and whether this component references any term from `common.ftl`.
     let mut plural_vars: BTreeMap<(String, Option<String>), BTreeSet<String>> = BTreeMap::new();
+    let mut uses_common_term = false;
     let mut source_parsed = None;
     for lang in LANGUAGES {
         let path = i18n_root.join(lang).join(format!("{component}.ftl"));
         let content = fs::read_to_string(&path)?;
         let parsed = parse_ftl(&content, &format!("i18n/{lang}/{component}.ftl"))
             .map_err(|errs| anyhow::anyhow!("{}", errs.join("\n")))?;
+        let shared_terms = common_terms.get(lang);
+        if let Some(shared) = shared_terms
+            && parsed.term_refs.iter().any(|t| shared.contains(t) && !parsed.terms.contains(t))
+        {
+            uses_common_term = true;
+        }
         for (id, msg) in &parsed.messages {
             if let Some(val) = &msg.value {
+                if let Some(shared) = shared_terms
+                    && val.terms.iter().any(|t| shared.contains(t) && !parsed.terms.contains(t))
+                {
+                    uses_common_term = true;
+                }
                 for (var, _) in &val.plural_selectors {
                     plural_vars
                         .entry((id.clone(), None))
@@ -622,6 +629,11 @@ pub fn generate(component: &str, i18n_root: impl AsRef<Path>) -> Result<PathBuf>
                 }
             }
             for (attr, meta) in &msg.attributes {
+                if let Some(shared) = shared_terms
+                    && meta.terms.iter().any(|t| shared.contains(t) && !parsed.terms.contains(t))
+                {
+                    uses_common_term = true;
+                }
                 for (var, _) in &meta.plural_selectors {
                     plural_vars
                         .entry((id.clone(), Some(attr.clone())))
@@ -632,6 +644,13 @@ pub fn generate(component: &str, i18n_root: impl AsRef<Path>) -> Result<PathBuf>
         }
         if lang == SOURCE_LANG {
             source_parsed = Some(parsed);
+        }
+    }
+    let has_common = has_common_files && uses_common_term;
+    if has_common {
+        for lang in LANGUAGES {
+            let common = i18n_root.join(lang).join("common.ftl");
+            println!("cargo:rerun-if-changed={}", common.display());
         }
     }
     let source = source_parsed.expect("SOURCE_LANG parsed");
@@ -660,7 +679,7 @@ fn render_rust_module(
     // Emit SOURCES array using include_str! with canonical forward-slash paths.
     writeln!(
         out,
-        "pub const SOURCES: [(aurora_i18n::Language, &str); 9] = ["
+        "#[allow(dead_code)]\npub const SOURCES: [(aurora_i18n::Language, &str); 9] = ["
     )
     .unwrap();
     for lang in LANGUAGES {
@@ -678,7 +697,7 @@ fn render_rust_module(
     if has_common {
         writeln!(
             out,
-            "const COMMON_SOURCES: [(aurora_i18n::Language, &str); 9] = ["
+            "#[allow(dead_code)]\nconst COMMON_SOURCES: [(aurora_i18n::Language, &str); 9] = ["
         )
         .unwrap();
         for lang in LANGUAGES {
@@ -697,7 +716,7 @@ fn render_rust_module(
     // Singleton ComponentBundle.
     writeln!(
         out,
-        "pub fn bundle() -> &'static aurora_i18n::ComponentBundle {{"
+        "#[allow(dead_code)]\npub fn bundle() -> &'static aurora_i18n::ComponentBundle {{"
     )
     .unwrap();
     writeln!(
@@ -721,14 +740,18 @@ fn render_rust_module(
     writeln!(out, "}}\n").unwrap();
 
     // Key enum for all messages in this component.
-    writeln!(out, "#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]").unwrap();
+    writeln!(
+        out,
+        "#[allow(dead_code)]\n#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]"
+    )
+    .unwrap();
     writeln!(out, "pub enum Key {{").unwrap();
     for id in &source.message_order {
         writeln!(out, "    {},", to_pascal_case(id)).unwrap();
     }
     writeln!(out, "}}\n").unwrap();
 
-    writeln!(out, "impl Key {{").unwrap();
+    writeln!(out, "#[allow(dead_code)]\nimpl Key {{").unwrap();
     writeln!(out, "    pub const ALL: &'static [Self] = &[").unwrap();
     for id in &source.message_order {
         writeln!(out, "        Self::{},", to_pascal_case(id)).unwrap();
@@ -745,12 +768,52 @@ fn render_rust_module(
 
     writeln!(
         out,
-        "pub fn lookup(key: Key) -> String {{\n    bundle().format(key.id(), None, &[])\n}}\n"
+        "#[allow(dead_code)]\npub const ALL: &[Key] = Key::ALL;\n"
     )
     .unwrap();
     writeln!(
         out,
-        "pub fn lookup_for(lang: aurora_i18n::Language, key: Key) -> String {{\n    bundle().format_for(lang, key.id(), None, &[])\n}}\n"
+        "#[allow(dead_code)]\npub fn lookup(key: Key) -> String {{\n    bundle().format(key.id(), None, &[])\n}}\n"
+    )
+    .unwrap();
+    writeln!(
+        out,
+        "#[allow(dead_code)]\npub fn lookup_for(lang: aurora_i18n::Language, key: Key) -> String {{\n    bundle().format_for(lang, key.id(), None, &[])\n}}\n"
+    )
+    .unwrap();
+    writeln!(
+        out,
+        "#[allow(dead_code)]\npub fn t(key: Key) -> String {{\n    lookup(key)\n}}\n"
+    )
+    .unwrap();
+    writeln!(
+        out,
+        "#[allow(dead_code)]\npub fn text(lang: aurora_i18n::Language, key: Key) -> String {{\n    lookup_for(lang, key)\n}}\n"
+    )
+    .unwrap();
+    writeln!(
+        out,
+        "#[allow(dead_code)]\npub fn attr(key: Key, name: &str) -> String {{\n    bundle().format(key.id(), Some(name), &[])\n}}\n"
+    )
+    .unwrap();
+    writeln!(
+        out,
+        "#[allow(dead_code)]\npub fn attr_for(lang: aurora_i18n::Language, key: Key, name: &str) -> String {{\n    bundle().format_for(lang, key.id(), Some(name), &[])\n}}\n"
+    )
+    .unwrap();
+    writeln!(
+        out,
+        "#[allow(dead_code)]\npub fn one(key: Key, arg0: impl std::fmt::Display) -> String {{\n    bundle().format(key.id(), None, &[(\"arg0\", aurora_i18n::Arg::from(arg0.to_string()))])\n}}\n"
+    )
+    .unwrap();
+    writeln!(
+        out,
+        "#[allow(dead_code)]\npub fn two(key: Key, arg0: impl std::fmt::Display, arg1: impl std::fmt::Display) -> String {{\n    bundle().format(key.id(), None, &[(\"arg0\", aurora_i18n::Arg::from(arg0.to_string())), (\"arg1\", aurora_i18n::Arg::from(arg1.to_string()))])\n}}\n"
+    )
+    .unwrap();
+    writeln!(
+        out,
+        "#[allow(dead_code)]\npub fn three(key: Key, arg0: impl std::fmt::Display, arg1: impl std::fmt::Display, arg2: impl std::fmt::Display) -> String {{\n    bundle().format(key.id(), None, &[(\"arg0\", aurora_i18n::Arg::from(arg0.to_string())), (\"arg1\", aurora_i18n::Arg::from(arg1.to_string())), (\"arg2\", aurora_i18n::Arg::from(arg2.to_string()))])\n}}\n"
     )
     .unwrap();
 
@@ -787,12 +850,12 @@ fn emit_message_fns(
     if meta.var_order.is_empty() {
         writeln!(
             out,
-            "pub fn {fn_name}() -> String {{\n    bundle().format({msg_id:?}, {attr_expr}, &[])\n}}\n"
+            "#[allow(dead_code)]\npub fn {fn_name}() -> String {{\n    bundle().format({msg_id:?}, {attr_expr}, &[])\n}}\n"
         )
         .unwrap();
         writeln!(
             out,
-            "pub fn {fn_name}_for(lang: aurora_i18n::Language) -> String {{\n    bundle().format_for(lang, {msg_id:?}, {attr_expr}, &[])\n}}\n"
+            "#[allow(dead_code)]\npub fn {fn_name}_for(lang: aurora_i18n::Language) -> String {{\n    bundle().format_for(lang, {msg_id:?}, {attr_expr}, &[])\n}}\n"
         )
         .unwrap();
         return;
@@ -819,12 +882,12 @@ fn emit_message_fns(
 
     writeln!(
         out,
-        "pub fn {fn_name}{generics}({param_list}) -> String {{\n    bundle().format({msg_id:?}, {attr_expr}, &[{args_slice}])\n}}\n"
+        "#[allow(dead_code)]\npub fn {fn_name}{generics}({param_list}) -> String {{\n    bundle().format({msg_id:?}, {attr_expr}, &[{args_slice}])\n}}\n"
     )
     .unwrap();
     writeln!(
         out,
-        "pub fn {fn_name}_for{generics}(lang: aurora_i18n::Language, {param_list}) -> String {{\n    bundle().format_for(lang, {msg_id:?}, {attr_expr}, &[{args_slice}])\n}}\n"
+        "#[allow(dead_code)]\npub fn {fn_name}_for{generics}(lang: aurora_i18n::Language, {param_list}) -> String {{\n    bundle().format_for(lang, {msg_id:?}, {attr_expr}, &[{args_slice}])\n}}\n"
     )
     .unwrap();
 }

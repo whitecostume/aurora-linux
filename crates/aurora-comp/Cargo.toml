@@ -12,6 +12,7 @@ path = "src/main.rs"
 anyhow.workspace = true
 aurora-apps = { path = "../aurora-apps" }
 aurora-common = { path = "../aurora-common", features = ["studio-wallpaper"] }
+aurora-i18n.workspace = true
 aurora-motion = { path = "../aurora-motion" }
 aurora-text = { path = "../aurora-text" }
 calloop.workspace = true
@@ -32,3 +33,6 @@ wayland-protocols-misc = { workspace = true, features = ["server"] }
 wayland-protocols-wlr = { workspace = true, features = ["server"] }
 winit.workspace = true
 zbus.workspace = true
+
+[build-dependencies]
+aurora-i18n-build.workspace = true

@@ -15,6 +15,7 @@ path = "src/main.rs"
 [dependencies]
 aurora-ui.workspace = true
 aurora-common.workspace = true
+aurora-i18n.workspace = true
 anyhow.workspace = true
 async-channel.workspace = true
 aurora-text = { path = "../aurora-text" }
@@ -22,3 +23,6 @@ libc.workspace = true
 smithay-client-toolkit.workspace = true
 wayland-client.workspace = true
 zbus.workspace = true
+
+[build-dependencies]
+aurora-i18n-build.workspace = true

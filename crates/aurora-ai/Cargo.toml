@@ -17,7 +17,11 @@ anyhow.workspace = true
 aurora-appd = { path = "../aurora-appd" }
 aurora-apps = { path = "../aurora-apps" }
 aurora-common = { path = "../aurora-common" }
+aurora-i18n.workspace = true
 aurora-search = { path = "../aurora-search" }
 libc.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+
+[build-dependencies]
+aurora-i18n-build.workspace = true

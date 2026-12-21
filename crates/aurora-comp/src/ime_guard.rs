@@ -140,10 +140,9 @@ impl App {
                 .input_forward(self, code, state, serial, 0, false);
         }
         tracing::warn!("input method timeout, switched to direct input");
-        use aurora_common::i18n::{self, TextKey};
         self.send_shell_event(ShellEvent::Notification {
             title: "Aurora".into(),
-            body: i18n::text(self.settings.language, TextKey::ImeUnavailable).into(),
+            body: aurora_i18n::common::ime_unavailable_for(self.settings.language),
         });
     }
 }

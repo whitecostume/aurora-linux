@@ -91,7 +91,7 @@ write_settings() {
     local language="$1"
     local config="$2"
     mkdir -p "$config/aurora"
-    printf '{"language": "%s"}\n' "$language" >"$config/aurora/settings.json"
+    printf '{"language": "%s", "text_size": 100}\n' "$language" >"$config/aurora/settings.json"
 }
 
 # run_scene <settings-language> <output-slug> [pseudo-locale] [extra-args]

@@ -6,8 +6,18 @@
 //! 3. Preserve all Fluent placeables (`{ $count }`, `{ $name }`, `{ -term }`)
 //!    and plural selectors intact by transforming only AST `TextElement` nodes.
 
+use aurora_common::i18n::pseudo_locale;
 use fluent_syntax::ast::{Entry, Expression, Pattern, PatternElement, Resource};
 use fluent_syntax::{parser, serializer};
+
+/// Pseudo-localize a runtime-constructed string when `AURORA_PSEUDO_LOCALE=en-XA` is active.
+pub fn pseudo_string(text: &str) -> String {
+    if pseudo_locale() {
+        pseudo_plain(text)
+    } else {
+        text.to_string()
+    }
+}
 
 /// Transform a Fluent source string into its `en-XA` pseudo-localized form.
 pub fn pseudo_ftl(source: &str) -> String {
@@ -100,11 +110,12 @@ fn push_pseudo_word(out: &mut String, word: &str) {
 }
 
 fn accent_ascii(ch: char) -> Option<char> {
+    // Matches the design delivery's `XA_MAP` (`shell-states.html`) verbatim.
     Some(match ch {
         'a' => 'á',
         'b' => 'ƀ',
         'c' => 'ç',
-        'd' => 'đ',
+        'd' => 'ð',
         'e' => 'é',
         'f' => 'ƒ',
         'g' => 'ĝ',
@@ -116,11 +127,11 @@ fn accent_ascii(ch: char) -> Option<char> {
         'm' => 'ɱ',
         'n' => 'ñ',
         'o' => 'ó',
-        'p' => 'ƥ',
-        'q' => 'ʠ',
+        'p' => 'þ',
+        'q' => 'œ',
         'r' => 'ŕ',
         's' => 'š',
-        't' => 'ť',
+        't' => 'ţ',
         'u' => 'ú',
         'v' => 'ṽ',
         'w' => 'ŵ',
@@ -130,7 +141,7 @@ fn accent_ascii(ch: char) -> Option<char> {
         'A' => 'Á',
         'B' => 'Ɓ',
         'C' => 'Ç',
-        'D' => 'Đ',
+        'D' => 'Ð',
         'E' => 'É',
         'F' => 'Ƒ',
         'G' => 'Ĝ',
@@ -139,14 +150,14 @@ fn accent_ascii(ch: char) -> Option<char> {
         'J' => 'Ĵ',
         'K' => 'Ķ',
         'L' => 'Ļ',
-        'M' => 'Ɱ',
+        'M' => 'Ṁ',
         'N' => 'Ñ',
         'O' => 'Ó',
-        'P' => 'Ƥ',
-        'Q' => 'Ꝗ',
+        'P' => 'Þ',
+        'Q' => 'Œ',
         'R' => 'Ŕ',
         'S' => 'Š',
-        'T' => 'Ť',
+        'T' => 'Ţ',
         'U' => 'Ú',
         'V' => 'Ṽ',
         'W' => 'Ŵ',
@@ -170,5 +181,14 @@ mod tests {
         assert!(out.contains("[one] { $count } "), "{out}");
         assert!(out.contains("·"), "{out}");
         assert!(!out.contains("Hello"), "{out}");
+    }
+
+    #[test]
+    fn pseudo_plain_matches_design_xa_map() {
+        assert_eq!(pseudo_plain("Files"), "Ƒíļéš··");
+        assert_eq!(pseudo_plain("Set"), "Šéţ·");
+        assert_eq!(pseudo_plain("Language"), "Ļáñĝúáĝé···");
+        assert_eq!(pseudo_plain("12 月"), "12 月");
+        assert_eq!(pseudo_plain("已锁定"), "已锁定");
     }
 }

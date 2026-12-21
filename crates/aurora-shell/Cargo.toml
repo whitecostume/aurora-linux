@@ -22,6 +22,7 @@ aurora-audio = { path = "../aurora-audio" }
 aurora-bt = { path = "../aurora-bt" }
 aurora-clipboard = { path = "../aurora-clipboard" }
 aurora-common = { path = "../aurora-common" }
+aurora-i18n.workspace = true
 aurora-ics = { path = "../aurora-ics" }
 aurora-motion = { path = "../aurora-motion" }
 aurora-mpris = { path = "../aurora-mpris" }
@@ -36,7 +37,10 @@ serde_json.workspace = true
 smithay-client-toolkit.workspace = true
 wayland-backend.workspace = true
 wayland-client.workspace = true
-wayland-protocols = { workspace = true, features = ["client"] }
 wayland-scanner.workspace = true
+wayland-protocols = { workspace = true, features = ["client"] }
 wayland-protocols-wlr = { workspace = true, features = ["client"] }
 zbus.workspace = true
+
+[build-dependencies]
+aurora-i18n-build.workspace = true

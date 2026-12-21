@@ -58,6 +58,7 @@ aurora-text = { path = "crates/aurora-text" }
 aurora-scene = { path = "crates/aurora-scene" }
 aurora-motion = { path = "crates/aurora-motion" }
 aurora-common = { path = "crates/aurora-common" }
+aurora-i18n = { path = "crates/aurora-i18n" }
 aurora-i18n-build = { path = "crates/aurora-i18n-build" }
 fluent-bundle = "0.16"
 fluent-syntax = "0.12"
