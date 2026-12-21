@@ -15,7 +15,7 @@ dir="${AURORA_SKIA_CACHE:-$PWD/out/skia}"
 mkdir -p "$dir"
 file="$(cd "$dir" && pwd)/$archive"
 verify() {
-    printf '%s  %s\n' "$digest" "$1" | sha256sum --check -
+    printf '%s  %s\n' "$digest" "$1" | sha256sum --check - >&2
 }
 case "${1:-}" in
     fetch)
@@ -39,7 +39,24 @@ unset SKIA_SOURCE_DIR SKIA_LIBRARY_SEARCH_PATH FORCE_SKIA_BUILD FORCE_SKIA_BINAR
 export SKIA_BINARIES_URL="file://$file"
 args=(--frozen --release --target "$target" -p aurora-scene --features skia)
 if [[ $1 == perf ]]; then
-    cargo run "${args[@]}" --example raster-perf
+    rounds="${AURORA_PERF_ROUNDS:-5}"
+    [[ $rounds =~ ^[1-9][0-9]?$|^100$ ]] || { echo "Expected 1..100 rounds" >&2; exit 2; }
+    out="out/perf-skia/$(date -u +%Y%m%dT%H%M%SZ)-$$"
+    mkdir -p "$out"
+    echo "Reports: $out" >&2
+    for ((i=1; i<=rounds; ++i)); do
+        cargo run "${args[@]}" --example raster-perf >"$out/$i.json"
+    done
+    jq -s '
+        def median: sort | length as $n
+            | (.[($n / 2 | floor)] + .[(($n - 1) / 2 | floor)]) / 2;
+        {backend: .[0].backend, rounds: length, warmup: .[0].warmup,
+         medians: ([.[].samples[]] | group_by(.scale_120, .scene)
+            | map({scale_120: .[0].scale_120, scene: .[0].scene, frames: .[0].frames,
+                   render_ms: {p50: (map(.render_ms.p50) | median),
+                               p95: (map(.render_ms.p95) | median),
+                               p99: (map(.render_ms.p99) | median)}}))}
+    ' "$out"/[0-9]*.json | tee "$out/results.json"
 else
     cargo clippy "${args[@]}" --all-targets -- -D warnings
     cargo test "${args[@]}"
