@@ -1225,6 +1225,7 @@ impl DrmRuntime {
                                     output,
                                     scene_size,
                                     app.layout.outputs[output].scale,
+                                    true,
                                 )
                             })
                     })

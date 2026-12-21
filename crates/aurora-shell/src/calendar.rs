@@ -314,12 +314,12 @@ mod tests {
     fn the_panel_hangs_from_the_clock_and_stays_on_the_output() {
         // The design's calendar sits under the clock (`right:190px`), not under
         // the tray at the far right. At 1440 that is x = 926..1250.
-        let clock = crate::chrome::ribbon_layout(1440, 4, 32, 156, 10).clock;
+        let clock = crate::chrome::ribbon_layout(1440, 4, 0, 32, 156, 10).clock;
         let (x, y) = panel_origin(1440);
         assert_eq!(x, 926);
         assert_eq!(x + WIDTH, 1250);
         // The calendar uses its own CSS right inset, independent of .c-right.
-        let right = if cfg!(feature = "skia-clock") {
+        let right = if cfg!(feature = "skia-ribbon") {
             1227.
         } else {
             1252.

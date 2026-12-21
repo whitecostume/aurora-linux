@@ -880,8 +880,13 @@ void main() {
     vec2 half_size = size * 0.5;
     float r = min(radius, min(half_size.x, half_size.y));
     vec2 q = abs(p - half_size) - (half_size - vec2(r));
-    float distance = length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - r;
-    float coverage = clamp(0.5 - distance, 0.0, 1.0);
+    // Most fragments are fully covered, even on a fractional output.
+    float coverage = 1.0;
+    float straight = max(q.x, q.y);
+    if (straight > r - 0.5 || min(q.x, q.y) > 0.0) {
+        float distance = length(max(q, vec2(0.0))) + min(straight, 0.0) - r;
+        coverage = clamp(0.5 - distance, 0.0, 1.0);
+    }
 
     vec4 color = texture2D(tex, v_coords);
 #if defined(NO_ALPHA)
@@ -922,13 +927,18 @@ uniform float sigma;
 varying vec2 v_coords;
 
 void main() {
-    vec4 base = texture2D(tex, v_coords);
     vec2 p = v_coords * size;
     vec2 half_size = size * 0.5;
     vec2 inner = half_size - vec2(inset);
     vec2 q = abs(p - half_size) - (inner - vec2(radius));
-    float distance = length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - radius;
-    float outside = max(distance, 0.0);
+    // ensure_shadow_texture uploads one opaque texel. Inside the window
+    // the Gaussian and edge ramp are both 1, including under glass.
+    if (max(q.x, q.y) <= 0.0 && inset >= 2.0) {
+        gl_FragColor = vec4(0.0, 0.0, 0.0, alpha);
+        return;
+    }
+    vec4 base = texture2D(tex, v_coords);
+    float outside = max(length(max(q, vec2(0.0))) - radius, 0.0);
     float falloff = exp(-(outside * outside) / (2.0 * sigma * sigma));
     // Fade the quad's own border out so the shadow never shows a hard edge.
     float edge = min(min(p.x, size.x - p.x), min(p.y, size.y - p.y));
@@ -1678,9 +1688,11 @@ struct OverviewTextures {
 }
 
 mod window;
-use window::{ManagedWindow, WindowLookup, WindowState};
+use window::{FrameMotion, ManagedWindow, WindowLookup, WindowState};
 
 struct X11Window {
+    // Client geometry is authoritative. Animate only the texture destination.
+    transition: Option<FrameMotion>,
     common: WindowState,
     surface: WlSurface,
     x11: X11Surface,
@@ -1689,6 +1701,52 @@ struct X11Window {
 }
 
 impl X11Window {
+    fn frame_rect(&self) -> Rectangle<i32, Logical> {
+        let size = if self.x11.is_fullscreen() {
+            self.geometry.size
+        } else {
+            Size::from((
+                self.geometry.size.w + 2 * BORDER,
+                self.geometry.size.h + FRAME_TOP + BORDER,
+            ))
+        };
+        Rectangle::new(self.position, size)
+    }
+    fn visual_frame(&self) -> Rectangle<i32, Logical> {
+        let target = self.frame_rect();
+        let frame = self
+            .transition
+            .as_ref()
+            .filter(|m| m.targets(target))
+            .map_or(target, FrameMotion::rect);
+        self.dock.frame(frame)
+    }
+    fn animate_from(&mut self, from: Rectangle<i32, Logical>, config: SpringConfig, reduced: bool) {
+        let target = self.frame_rect();
+        if reduced || from == target {
+            self.transition = None;
+            return;
+        }
+        let motion = self
+            .transition
+            .get_or_insert_with(|| FrameMotion::new(from));
+        motion.retarget(target, config, false);
+    }
+    fn advance_frame(&mut self, dt: f32, reduced: bool) {
+        let target = self.frame_rect();
+        if let Some(motion) = &mut self.transition {
+            // A move, client resize or output removal supersedes the animation.
+            if reduced || !motion.targets(target) {
+                self.transition = None;
+            } else {
+                motion.step(dt);
+                if motion.settled() {
+                    self.transition = None;
+                }
+            }
+        }
+    }
+
     /// The frame shader's corner radius, matching [`XdgWindow::radius`]: a
     /// maximised or fullscreen X11 window is square in the design.
     fn radius(&self) -> f32 {
@@ -1757,14 +1815,7 @@ struct XdgWindow {
 
     opacity: Spring,
     slide: Spring,
-    pos_x: Spring,
-    pos_y: Spring,
-    /// Animated **content** size. Position and size share one geometry
-    /// contract: fullscreen, maximise and snap all move left/top/width/height
-    /// together, and the compositor scales the client's last texture into the
-    /// interpolated rectangle instead of re-laying the client out every frame.
-    size_w: Spring,
-    size_h: Spring,
+    motion: FrameMotion,
     /// 1.0 decorated, 0.0 undecorated. Drives the frame inset and the titlebar's
     /// opacity, so entering fullscreen shrinks the titlebar away as the window
     /// grows instead of popping it off in a single frame.
@@ -1893,11 +1944,7 @@ impl XdgWindow {
             work_top: METRICS.work_top,
             opacity: Spring::new(SpringConfig::SNAPPY, 0.0),
             slide: Spring::new(SpringConfig::SNAPPY, 12.0),
-            pos_x: Spring::new(SpringConfig::SNAPPY, 80.0),
-            pos_y: Spring::new(SpringConfig::SNAPPY, 80.0),
-            // set_geometry selects the same preset for every axis.
-            size_w: Spring::new(SpringConfig::SNAPPY, 800.0),
-            size_h: Spring::new(SpringConfig::SNAPPY, 520.0),
+            motion: FrameMotion::new(Rectangle::new((80, 80).into(), (800, 520).into())),
             chrome: Spring::new(SpringConfig::GENTLE, 1.0),
             render_offset: Point::from((0, 0)),
             render_visible: true,
@@ -1926,18 +1973,18 @@ impl XdgWindow {
     }
 
     fn visual_rect(&self) -> Rectangle<i32, Logical> {
-        let y = self.pos_y.position().round() as i32 + self.slide.position().round() as i32;
+        let y = self.motion.pos_y.position().round() as i32 + self.slide.position().round() as i32;
         let y = if self.fullscreen {
             y
         } else {
             y.max(self.work_top)
         };
         let (dx, dy) = self.appearance().offset(
-            self.size_w.position().round() as i32,
-            self.size_h.position().round() as i32,
+            self.motion.size_w.position().round() as i32,
+            self.motion.size_h.position().round() as i32,
         );
         let position = Point::from((
-            self.pos_x.position().round() as i32 + dx.round() as i32,
+            self.motion.pos_x.position().round() as i32 + dx.round() as i32,
             y + dy.round() as i32,
         ));
         let size = frame_size_for(self.visual_content_size(), self.chrome());
@@ -1981,8 +2028,8 @@ impl XdgWindow {
     fn visual_content_size(&self) -> Size<i32, Logical> {
         let scale = self.appearance().scale;
         Size::from((
-            (self.size_w.position() * scale).round().max(1.0) as i32,
-            (self.size_h.position() * scale).round().max(1.0) as i32,
+            (self.motion.size_w.position() * scale).round().max(1.0) as i32,
+            (self.motion.size_h.position() * scale).round().max(1.0) as i32,
         ))
     }
 
@@ -2027,33 +2074,17 @@ impl XdgWindow {
         self.position = position;
         self.content_size = content_size;
         let chrome = if decorated { 1.0 } else { 0.0 };
+        let config = if self.fullscreen || self.chrome.target() != chrome {
+            SpringConfig::GENTLE
+        } else {
+            SpringConfig::SNAPPY
+        };
+        self.motion
+            .retarget(Rectangle::new(position, content_size), config, snap);
         if snap {
-            self.pos_x.snap_to(position.x as f32);
-            self.pos_y.snap_to(position.y as f32);
-            self.size_w.snap_to(content_size.w as f32);
-            self.size_h.snap_to(content_size.h as f32);
             self.chrome.snap_to(chrome);
         } else {
-            // Studio §8.2 requires the four edges and titlebar to travel
-            // together, including a reversal before fullscreen has settled.
-            let config = if self.fullscreen || self.chrome.target() != chrome {
-                SpringConfig::GENTLE
-            } else {
-                SpringConfig::SNAPPY
-            };
-            for spring in [
-                &mut self.pos_x,
-                &mut self.pos_y,
-                &mut self.size_w,
-                &mut self.size_h,
-                &mut self.chrome,
-            ] {
-                spring.set_config(config);
-            }
-            self.pos_x.set_target(position.x as f32);
-            self.pos_y.set_target(position.y as f32);
-            self.size_w.set_target(content_size.w as f32);
-            self.size_h.set_target(content_size.h as f32);
+            self.chrome.set_config(config);
             self.chrome.set_target(chrome);
         }
     }
@@ -2633,6 +2664,7 @@ struct App {
     blur_program: Option<GlesTexProgram>,
     blur_program_failed: bool,
     wallpaper: Option<GlesTexture>,
+    wallpaper_opaque: bool,
     wallpaper_key: Option<WallpaperKey>,
     /// Native DRM state; `None` for the winit/headless backends.
     drm: crate::drm::DrmHandle,
@@ -3835,15 +3867,7 @@ impl App {
     /// The X11 window's frame rectangle, including the Aurora titlebar unless
     /// the client is fullscreen.
     fn x11_frame_rect(&self, window: &X11Window) -> Rectangle<i32, Logical> {
-        let size = if window.x11.is_fullscreen() {
-            window.geometry.size
-        } else {
-            Size::from((
-                window.geometry.size.w + 2 * BORDER,
-                window.geometry.size.h + FRAME_TOP + BORDER,
-            ))
-        };
-        Rectangle::new(window.position, size)
+        window.frame_rect()
     }
 
     fn x11_workspace_offset(&self, window: &X11Window) -> Option<i32> {
@@ -4110,6 +4134,7 @@ impl App {
         self.next_window_id = self.next_window_id.wrapping_add(1);
         info!(id, %title, %app_id, "X11 window mapped");
         self.windows.push(ManagedWindow::X11(Box::new(X11Window {
+            transition: None,
             common: WindowState::new(id, output, workspace, position, title, app_id),
             surface: wl_surface.clone(),
             x11: surface,
@@ -4255,31 +4280,43 @@ impl App {
             self.maximized_area(window.output)
         };
         let window = self.windows[index].x11_mut();
+        // A maximised window can be refitted to a new work area.
+        if window.maximized == maximized && (!maximized || window.frame_rect() == output) {
+            return;
+        }
+        let from = window.frame_rect();
+        // Only animate geometry accepted by the X server. A rejected
+        // restore must leave the old restore point available for retry.
+        let (position, geometry) = if maximized {
+            (output.loc, x11_maximized_geometry(output))
+        } else if let Some((position, size)) = window.restore {
+            (
+                position,
+                Rectangle::new(position + Point::from((BORDER, FRAME_TOP)), size),
+            )
+        } else {
+            (window.position, window.geometry)
+        };
+        if let Err(error) = window.x11.set_maximized(maximized) {
+            warn!(%error, "changing _NET_WM_STATE_MAXIMIZED failed");
+            return;
+        }
+        if let Err(error) = window.x11.configure(geometry) {
+            warn!(%error, "configuring X11 maximized geometry failed");
+            let _ = window.x11.set_maximized(window.maximized);
+            return;
+        }
         if maximized {
             if window.restore.is_none() {
                 window.restore = Some((window.position, window.geometry.size));
             }
-            window.maximized = true;
-            if let Err(err) = window.x11.set_maximized(true) {
-                warn!(%err, "setting _NET_WM_STATE_MAXIMIZED failed");
-            }
-            if let Err(err) = window.x11.configure(x11_maximized_geometry(output)) {
-                warn!(%err, "maximizing an X11 window failed");
-            }
-            window.position = output.loc;
         } else {
-            window.maximized = false;
-            if let Err(err) = window.x11.set_maximized(false) {
-                warn!(%err, "clearing _NET_WM_STATE_MAXIMIZED failed");
-            }
-            if let Some((position, size)) = window.restore.take() {
-                let content_loc = Point::from((position.x + BORDER, position.y + FRAME_TOP));
-                if let Err(err) = window.x11.configure(Rectangle::new(content_loc, size)) {
-                    warn!(%err, "restoring a maximized X11 window failed");
-                }
-                window.position = position;
-            }
+            window.restore = None;
         }
+        window.maximized = maximized;
+        window.position = position;
+        window.geometry = geometry;
+        window.animate_from(from, SpringConfig::SNAPPY, self.settings.reduce_motion);
         self.shell_dirty = true;
         self.note_scene_change();
     }
@@ -4295,6 +4332,8 @@ impl App {
         let area = self.work_area_for_output(output_index);
         let maximized_area = self.maximized_area(output_index);
         let window = self.windows[index].x11_mut();
+        let from = window.frame_rect();
+        let previous = (window.geometry, window.maximized, window.fullscreen_restore);
         if let Err(error) = window.x11.set_fullscreen(fullscreen) {
             warn!(%error, "changing _NET_WM_STATE_FULLSCREEN failed");
             return;
@@ -4341,7 +4380,14 @@ impl App {
         }
         if let Err(error) = window.x11.configure(window.geometry) {
             warn!(%error, "configuring X11 fullscreen geometry failed");
+            let _ = window.x11.set_fullscreen(!fullscreen);
+            window.geometry = previous.0;
+            window.position = from.loc;
+            window.maximized = previous.1;
+            window.fullscreen_restore = previous.2;
+            return;
         }
+        window.animate_from(from, SpringConfig::GENTLE, self.settings.reduce_motion);
         self.shell_dirty = true;
         self.note_scene_change();
     }
@@ -4427,8 +4473,10 @@ impl App {
             }
             let _ = w.x11.set_maximized(false);
             w.maximized = false;
+            let from = w.frame_rect();
             w.geometry = geometry;
             w.position = frame.loc;
+            w.animate_from(from, SpringConfig::SNAPPY, reduce_motion);
             self.rasterize_title(index);
             self.shell_dirty = true;
             self.note_scene_change();
@@ -4596,7 +4644,8 @@ impl App {
             // snapping to the client's current buffer would restart the
             // transition from the old size on every commit. Record the logical
             // size and leave the animation alone.
-            let animating = !window.size_w.is_settled() || !window.size_h.is_settled();
+            let animating =
+                !window.motion.size_w.is_settled() || !window.motion.size_h.is_settled();
             // The title is ellipsized to `frame_width - 188`; a resize changes
             // that width, so the cached bitmap must be rasterized again or it
             // would either stop short of the buttons or run under them.
@@ -4618,8 +4667,8 @@ impl App {
                 window.title_texture = None;
             }
             if !animating && !awaiting_geometry {
-                window.size_w.snap_to(size.w as f32);
-                window.size_h.snap_to(size.h as f32);
+                window.motion.size_w.snap_to(size.w as f32);
+                window.motion.size_h.snap_to(size.h as f32);
             }
             // A fullscreen window owns its output: `set_fullscreen` already put
             // it at the output origin, so its first commit must keep that
@@ -4691,8 +4740,8 @@ impl App {
                         title_width_changed = true;
                         window.title_bitmap = None;
                         window.title_texture = None;
-                        window.size_w.snap_to(size.w as f32);
-                        window.size_h.snap_to(size.h as f32);
+                        window.motion.size_w.snap_to(size.w as f32);
+                        window.motion.size_h.snap_to(size.h as f32);
                         window.toplevel.with_pending_state(|state| {
                             state.size = Some(size);
                         });
@@ -4706,11 +4755,11 @@ impl App {
                 if position != window.position {
                     window.position = position;
                     if reduce_motion {
-                        window.pos_x.snap_to(position.x as f32);
-                        window.pos_y.snap_to(position.y as f32);
+                        window.motion.pos_x.snap_to(position.x as f32);
+                        window.motion.pos_y.snap_to(position.y as f32);
                     } else {
-                        window.pos_x.set_target(position.x as f32);
-                        window.pos_y.set_target(position.y as f32);
+                        window.motion.pos_x.set_target(position.x as f32);
+                        window.motion.pos_y.set_target(position.y as f32);
                     }
                 }
             }
@@ -5684,8 +5733,8 @@ impl App {
         let vx = (self.drag_velocity.x as f32).clamp(-2500.0, 2500.0);
         let vy = (self.drag_velocity.y as f32).clamp(-2500.0, 2500.0);
         let window = self.windows[index].xdg_mut();
-        window.pos_x.set_velocity(vx);
-        window.pos_y.set_velocity(vy);
+        window.motion.pos_x.set_velocity(vx);
+        window.motion.pos_y.set_velocity(vy);
     }
 
     /// Track which window control is under the pointer.
@@ -7699,11 +7748,11 @@ impl App {
             if (x, y) != (window.position.x, window.position.y) {
                 window.position = Point::from((x, y));
                 if reduce_motion {
-                    window.pos_x.snap_to(x as f32);
-                    window.pos_y.snap_to(y as f32);
+                    window.motion.pos_x.snap_to(x as f32);
+                    window.motion.pos_y.snap_to(y as f32);
                 } else {
-                    window.pos_x.set_target(x as f32);
-                    window.pos_y.set_target(y as f32);
+                    window.motion.pos_x.set_target(x as f32);
+                    window.motion.pos_y.set_target(y as f32);
                 }
                 changed = true;
             }
@@ -8463,7 +8512,7 @@ impl App {
             // can still fall on the resize border or a different control.
             && let Some(index) = self.windows.find_xdg(|window| {
                 window.mapped && window.opacity.is_settled() && window.slide.is_settled()
-                    && window.pos_x.is_settled() && window.pos_y.is_settled()
+                    && window.motion.pos_x.is_settled() && window.motion.pos_y.is_settled()
             })
         {
             let cell = self.windows[index].xdg().titlebar_layout().controls[control.index()].cell;
@@ -8491,8 +8540,8 @@ impl App {
                     if let Some(index) = self.windows.find_xdg(|window| {
                         window.mapped
                             && window.slide.is_settled()
-                            && window.pos_x.is_settled()
-                            && window.pos_y.is_settled()
+                            && window.motion.pos_x.is_settled()
+                            && window.motion.pos_y.is_settled()
                     }) {
                         let cell = self.windows[index].xdg().titlebar_layout().controls
                             [control.index()]
@@ -8527,8 +8576,8 @@ impl App {
                     .find(|window| {
                         window.mapped
                             && window.slide.is_settled()
-                            && window.pos_x.is_settled()
-                            && window.pos_y.is_settled()
+                            && window.motion.pos_x.is_settled()
+                            && window.motion.pos_y.is_settled()
                     })
             {
                 let x = (window.position.x + window.content_size.w / 2) as f64;
@@ -9057,10 +9106,10 @@ impl App {
                 progress.snap_to(progress.target());
                 window.opacity.snap_to(window.opacity.target());
                 window.slide.snap_to(window.slide.target());
-                window.pos_x.snap_to(window.pos_x.target());
-                window.pos_y.snap_to(window.pos_y.target());
-                window.size_w.snap_to(window.size_w.target());
-                window.size_h.snap_to(window.size_h.target());
+                window.motion.pos_x.snap_to(window.motion.pos_x.target());
+                window.motion.pos_y.snap_to(window.motion.pos_y.target());
+                window.motion.size_w.snap_to(window.motion.size_w.target());
+                window.motion.size_h.snap_to(window.motion.size_h.target());
                 window.chrome.snap_to(window.chrome.target());
             }
             for output in &mut self.layout.outputs {
@@ -9524,6 +9573,9 @@ impl App {
         let texture = renderer
             .import_memory(&pixels, DrmFourcc::Abgr8888, buffer_size, false)
             .map_err(|err| anyhow::anyhow!("uploading wallpaper: {err:?}"))?;
+        // Check once per upload. Do not infer opacity from the file format:
+        // a user wallpaper can have transparent pixels.
+        self.wallpaper_opaque = pixels.as_chunks::<4>().0.iter().all(|p| p[3] == 255);
         self.wallpaper = Some(texture);
         self.wallpaper_key = Some(key);
         Ok(())
@@ -10095,7 +10147,8 @@ impl App {
                 .iter()
                 .filter_map(ManagedWindow::as_x11)
                 .any(|window| {
-                    !window.dock.progress.is_settled()
+                    window.transition.is_some()
+                        || !window.dock.progress.is_settled()
                         || window.dock.progress.target() != f32::from(window.x11.is_minimized())
                 })
             || self
@@ -10107,10 +10160,7 @@ impl App {
                         || !window.dock.progress.is_settled()
                         || !window.opacity.is_settled()
                         || !window.slide.is_settled()
-                        || !window.pos_x.is_settled()
-                        || !window.pos_y.is_settled()
-                        || !window.size_w.is_settled()
-                        || !window.size_h.is_settled()
+                        || !window.motion.settled()
                         || !window.chrome.is_settled()
                 })
     }
@@ -10254,9 +10304,20 @@ impl App {
                     .dock
                     .retarget(minimized, center, self.settings.reduce_motion);
             }
-            self.windows[index]
-                .dock
-                .step(dt, self.settings.reduce_motion);
+            let window = self.windows[index].x11_mut();
+            window.dock.step(dt, self.settings.reduce_motion);
+            let active = window.transition.is_some();
+            window.advance_frame(dt, self.settings.reduce_motion);
+            if active && tracing::enabled!(tracing::Level::DEBUG) {
+                let frame = window.visual_frame();
+                tracing::debug!(
+                    id = window.id,
+                    width = frame.size.w,
+                    height = frame.size.h,
+                    settled = window.transition.is_none(),
+                    "X11 frame motion"
+                );
+            }
         }
         let mut minimized_changed = false;
         for window in self
@@ -10286,10 +10347,7 @@ impl App {
             }
             window.opacity.step(dt);
             window.slide.step(dt);
-            window.pos_x.step(dt);
-            window.pos_y.step(dt);
-            window.size_w.step(dt);
-            window.size_h.step(dt);
+            window.motion.step(dt);
             window.chrome.step(dt);
 
             if window.closing
@@ -11828,6 +11886,7 @@ fn setup_session_with_outputs(
         blur_program: None,
         blur_program_failed: false,
         wallpaper: None,
+        wallpaper_opaque: false,
         wallpaper_key: None,
         drm: crate::drm::empty_handle(),
         virtual_desktops: Vec::new(),

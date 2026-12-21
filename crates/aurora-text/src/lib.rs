@@ -147,6 +147,12 @@ impl Canvas {
         }
     }
 
+    /// Straight RGBA. An external premultiplied painter can write here
+    /// when it starts with an opaque base and keeps every pixel opaque.
+    pub fn pixels_mut(&mut self) -> &mut [u8] {
+        &mut self.pixels
+    }
+
     pub fn into_pixels(self) -> Vec<u8> {
         self.pixels
     }
@@ -1376,7 +1382,7 @@ impl InputRenderer for TextRenderer {
 /// blinks otherwise (`TextInput::tick`).
 pub fn draw_text_input(
     canvas: &mut Canvas,
-    renderer: &mut impl InputRenderer,
+    renderer: &mut (impl InputRenderer + ?Sized),
     input: &mut TextInput,
     rect: InputRect,
     style: &InputStyle<'_>,

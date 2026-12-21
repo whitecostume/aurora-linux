@@ -23,8 +23,7 @@ pub use aurora_ui::Region;
 const RIBBON_PAD: i32 = 12;
 /// A workspace chip. The design's `.ws-chip` is `min-width:20px; padding:0 6px`
 /// with a 4 px gap between the active dot and the number, so an active chip is
-/// 26 px wide and an inactive one 20. Every chip is laid out at the active
-/// width, so switching workspace does not shift the chips to its right.
+/// 26 px wide and an inactive one 20. Only the legacy renderer uses fixed widths.
 const CHIP_W: i32 = 26;
 const CHIP_H: i32 = 20;
 const CHIP_GAP: i32 = 3;
@@ -35,18 +34,24 @@ const TRAY_W: i32 = 25;
 // and the 10px Inter label in the 1440px desktop delivery.
 const AI_INSETS: i32 = 2 * (1 + 7) + 11 + 5;
 
+// CSS budgets 10px for the AI label at 100%. Its ink can also occupy
+// the two border pixels inside the chip without moving the clock.
+pub fn ai_label_slot(scale: f32, measured: i32) -> i32 {
+    ((10. * scale).round() as i32).max(measured - 2)
+}
+
 pub fn ai_style(scale: f32) -> aurora_text::TextStyle {
     aurora_text::TextStyle::new(9.5 * scale, 12. * scale, "Inter").weight(aurora_text::WEIGHT_TITLE)
 }
 // The staged ribbon follows .c-right and .user-btn. The original build
 // keeps its existing tray hit targets until the feature is promoted.
-const TRAY_GAP: i32 = if cfg!(feature = "skia-clock") { 2 } else { 0 };
-const USER_TAIL: i32 = if cfg!(feature = "skia-clock") {
+const TRAY_GAP: i32 = if cfg!(feature = "skia-ribbon") { 2 } else { 0 };
+const USER_TAIL: i32 = if cfg!(feature = "skia-ribbon") {
     5 + 10 + 4
 } else {
     0
 };
-const USER_INSET: i32 = if cfg!(feature = "skia-clock") {
+const USER_INSET: i32 = if cfg!(feature = "skia-ribbon") {
     3 + 1
 } else {
     0
@@ -93,11 +98,12 @@ pub struct RibbonLayout {
 pub fn ribbon_layout(
     width: i32,
     workspace_count: u32,
+    active_workspace: u32,
     app_width: i32,
     clock_width: i32,
     ai_label_width: i32,
 ) -> RibbonLayout {
-    let ai_width = if cfg!(feature = "skia-clock") {
+    let ai_width = if cfg!(feature = "skia-ribbon") {
         AI_INSETS + ai_label_width.max(10)
     } else {
         46
@@ -105,11 +111,17 @@ pub fn ribbon_layout(
     let count = workspace_count.clamp(1, 9) as i32;
     let mut chips = Vec::with_capacity(count as usize);
     let mut x = RIBBON_PAD;
-    for _ in 0..count {
-        chips.push(Region::new(x, 6, CHIP_W, CHIP_H));
-        x += CHIP_W + CHIP_GAP;
+    for i in 0..count {
+        let chip = if cfg!(feature = "skia-ribbon") && i as u32 != active_workspace {
+            20
+        } else {
+            CHIP_W
+        };
+        chips.push(Region::new(x, 6, chip, CHIP_H));
+        x += chip + CHIP_GAP;
     }
-    let app_x = x + 9 - CHIP_GAP;
+    // .c-topbar gap and .c-app padding-left.
+    let app_x = x + 9 - CHIP_GAP + if cfg!(feature = "skia-ribbon") { 3 } else { 0 };
 
     // .c-right grows leftwards as the localized date or text size changes.
     let right = width - RIBBON_PAD;
@@ -375,8 +387,10 @@ mod tests {
                     let text = format!("{date} · {time}");
                     let old = current.measure_styled(&text, style).ceil() as i32;
                     let width = skia.measure_styled(&text, style).ceil() as i32;
-                    let label = current.measure_styled("AI", ai_style(scale)).ceil() as i32;
-                    let layout = ribbon_layout(1440, 4, 64, width, label);
+                    let measured = skia.measure_styled("AI", ai_style(scale)).ceil() as i32;
+                    let label = ai_label_slot(scale, measured);
+                    assert!(measured <= label + 2);
+                    let layout = ribbon_layout(1440, 4, 0, 64, width, label);
                     let line = clock_line(layout.clock, METRICS.topbar_h, style);
                     assert_eq!(layout.clock.x + layout.clock.width + 2., layout.ai.x);
                     assert!(layout.ai.width >= (AI_INSETS + label) as f64);
@@ -399,7 +413,7 @@ mod tests {
                     let bitmap = skia.try_single_line(&text, style, [255; 4]).unwrap();
                     assert_eq!(bitmap.width as i32, width);
                     assert!(bitmap.pixels.as_chunks::<4>().0.iter().any(|p| p[3] > 0));
-                    let old_layout = ribbon_layout(1440, 4, 64, old, label);
+                    let old_layout = ribbon_layout(1440, 4, 0, 64, old, label);
                     let old_line = clock_line(old_layout.clock, METRICS.topbar_h, style);
                     let row = measurements.len() as i32 * METRICS.topbar_h;
                     let previous_bitmap =
@@ -431,7 +445,7 @@ mod tests {
 
     #[test]
     fn the_ribbon_left_group_starts_at_the_padding_and_the_chips_do_not_overlap() {
-        let layout = ribbon_layout(1440, 4, 32, 104, 10);
+        let layout = ribbon_layout(1440, 4, 0, 32, 104, 10);
         assert_eq!(layout.chips.len(), 4);
         assert_eq!(layout.chips[0], Region::new(12, 6, 26, 20));
         for pair in layout.chips.windows(2) {
@@ -445,7 +459,17 @@ mod tests {
         // The app name follows the chips with the design's 9 px gap, then the
         // two tool buttons.
         let last_chip = layout.chips.last().unwrap();
-        assert_eq!(layout.app_name.x, last_chip.x + last_chip.width + 9.0);
+        if cfg!(feature = "skia-ribbon") {
+            assert_eq!(last_chip.width, 20.);
+            assert_eq!(layout.app_name.x, 119.);
+            for i in 0..4 {
+                let shifted = ribbon_layout(1440, 4, i, 32, 104, 10);
+                assert_eq!(shifted.chips[i as usize].width, 26.);
+                assert_eq!(shifted.app_name, layout.app_name);
+            }
+        } else {
+            assert_eq!(layout.app_name.x, last_chip.x + last_chip.width + 9.0);
+        }
         assert_eq!(layout.search.x, layout.app_name.x + 32.0 + 9.0);
         assert_eq!(layout.overview.x, layout.search.x + 24.0 + 9.0);
     }
@@ -453,7 +477,7 @@ mod tests {
     #[test]
     fn the_right_hand_group_is_pinned_to_the_right_edge_at_any_width() {
         for width in [1280, 1440, 1920, 3840] {
-            let layout = ribbon_layout(width, 4, 32, 104, 10);
+            let layout = ribbon_layout(width, 4, 0, 32, 104, 10);
             assert_eq!(
                 layout.avatar.x + layout.avatar.width,
                 width as f64 - 12.0 - f64::from(USER_TAIL),
@@ -480,12 +504,12 @@ mod tests {
 
     #[test]
     fn a_narrow_output_keeps_the_right_group_on_screen() {
-        let layout = ribbon_layout(800, 4, 900, 230, 10);
+        let layout = ribbon_layout(800, 4, 0, 900, 230, 10);
         assert_eq!(layout.clock.width, 244.0);
         assert_eq!(
             layout.clock.x + layout.clock.width,
             800.0
-                - if cfg!(feature = "skia-clock") {
+                - if cfg!(feature = "skia-ribbon") {
                     213.
                 } else {
                     188.

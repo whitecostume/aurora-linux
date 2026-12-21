@@ -5,7 +5,7 @@ and resolved theme colors. `Scene::edit` records a subtree by child index
 path. Snapshots share unchanged branches and can outlive an edit. The
 optional `skia` feature replays rectangles and SkParagraph labels. The
 `present` feature adds an xdg-toplevel diagnostic client. The shell's
-optional `skia-clock` feature paints the live clock. Default builds and
+optional `skia-ribbon` feature paints the top bar and launcher input. Default builds and
 the image continue to use the existing renderer.
 
 Run these recipes from the workspace root on x86_64 Linux with the normal
@@ -69,10 +69,13 @@ and writes Chrome ink bounds and pixel differences to
 `out/skia-clock/comparison.json`. These clock differences are diagnostic.
 The one-pixel tolerance above applies only to the mixed-script probe.
 
-`just skia-shell` checks and builds a release shell with `skia-clock`
+`just skia-shell` checks and builds a release shell with `skia-ribbon`
 and saves it as `out/skia-shell/aurora-shell`. It reads the packaged fonts
-from `/usr/share/fonts/aurora` once. It measures and paints the same
-paragraph and caches its bitmap until the text, size or color changes.
+from `/usr/share/fonts/aurora` once. The old `skia-clock` feature now
+enables the same path. Skia raster wraps the opaque ribbon buffer and
+composites the gradients, controls, tinted PNG masks and text. The shared
+feedback pass and Wayland submission still run after the surface is dropped.
+The ribbon holds up to 32 runs keyed by text, style and color.
 A missing font directory or an unresolved run falls back to the existing
 text renderer before layout. Use the normal session installation and
 trusted sibling layout for deployment.
@@ -82,7 +85,11 @@ trusted sibling layout for deployment.
 a staged font directory in the Skia path. The headless scene captures the
 default shell, the live Skia clock, the fixed design time in both themes,
 four accents, reduced motion and transparency, enlarged text, a calendar
-click and missing fonts. Check `out/skia-ribbon/` for 1440 × 900 captures
+click, missing fonts, a live title and a text-input-v3 composition in the
+launcher. Set `AURORA_SKIA_FCITX=1` to also exercise the sandboxed Fcitx5
+pinyin engine and check its popup, commit and UTF-8 surrounding offsets.
+The extra case requires Fcitx5, its pinyin addon and a working sandbox.
+Check `out/skia-ribbon/` for 1440 × 900 captures
 and layout logs. Run this separately from WSL suites that reap compositors.
 
 `just skia-shared` links a candidate shared object from the verified

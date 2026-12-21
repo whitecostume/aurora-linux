@@ -40,6 +40,9 @@ for scale in 120 150 180 240; do
             --socket "$WAYLAND_DISPLAY" --output-scale "$factor" --test-place 240,200 \
             >"$out/$name-comp.log" 2>&1 & comp=$!
         wait_for_socket "$WAYLAND_DISPLAY"
+        # wait_for_log must not match the previous run before the child
+        # has opened its redirected stdout.
+        : >"$out/$name.log"
         EGL_PLATFORM=wayland "$probe" "$mode" "$fonts" >"$out/$name.log" 2>&1 & client=$!
         wait_for_log "$out/$name.log" "presented $mode scale=$scale .*frames=9" 120 || {
             tail -25 "$out/$name.log" "$out/$name-comp.log" >&2

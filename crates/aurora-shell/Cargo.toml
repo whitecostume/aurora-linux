@@ -9,10 +9,12 @@ name = "aurora-shell"
 path = "src/main.rs"
 
 [features]
-skia-clock = ["dep:aurora-scene"]
-skia-clock-test = ["skia-clock"]
+skia-clock = ["skia-ribbon"]
+skia-ribbon = ["dep:aurora-scene", "dep:skia-safe"]
+skia-clock-test = ["skia-ribbon"]
 
 [dependencies]
+skia-safe = { workspace = true, optional = true }
 aurora-scene = { workspace = true, optional = true, features = ["skia"] }
 aurora-ui.workspace = true
 anyhow.workspace = true
@@ -36,6 +38,7 @@ serde_json.workspace = true
 smithay-client-toolkit.workspace = true
 wayland-backend.workspace = true
 wayland-client.workspace = true
+wayland-protocols = { workspace = true, features = ["client"] }
 wayland-scanner.workspace = true
 wayland-protocols-wlr = { workspace = true, features = ["client"] }
 zbus.workspace = true

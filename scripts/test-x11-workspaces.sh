@@ -77,7 +77,7 @@ settings() {
         "$@" >"$XDG_CONFIG_HOME/aurora/settings.json"
 }
 settings true 2 true false
-RUST_LOG=aurora_comp=info "$bin/aurora-comp" --backend headless --size 1440x900 \
+NO_COLOR=1 RUST_LOG=aurora_comp=debug "$bin/aurora-comp" --backend headless --size 1440x900 \
     --socket "$WAYLAND_DISPLAY" >"$tmp/comp.log" 2>&1 & pids+=("$!")
 wait_for_socket "$WAYLAND_DISPLAY"
 "$bin/aurora-shell" >"$tmp/shell.log" 2>&1 & shell_pid=$!; pids+=("$shell_pid")
@@ -262,6 +262,8 @@ snapshot 'any(.windows[]; .title == "Second Eyes" and .workspace == 1 and .activ
 key 56 1; key 15 1; key 15 0; key 56 0
 snapshot 'any(.windows[]; .title == "Second Eyes" and .active)'
 [[ $(grep -c "opening Alt+Tab switcher" "$tmp/comp.log" || true) == "$switches" ]]
+settings true 2 false false
+wait_for_log "$tmp/comp.log" 'appearance settings changed.*reduce_motion.*false'
 # Super+Left must route through the same snap shortcut as an XDG window.
 # 1440 - 88 logical work area, then two one-pixel frame borders.
 key 125 1; key 105 1; key 105 0; key 125 0
@@ -271,6 +273,17 @@ for _ in {1..50}; do
     sleep .05
 done
 [[ "$width" == 674 ]] || { echo "Unexpected snapped X11 width $width" >&2; exit 1; }
+# Client configure jumps to 674px, while the decorated destination travels
+# continuously from 202px to 676px in the common geometry springs.
+wait_for_log "$tmp/comp.log" 'X11 frame motion.*settled.*true'
+python3 - "$tmp/comp.log" <<'PY_MOTION'
+import re, sys
+log = re.sub(r"\x1b\[[0-9;]*m", "", open(sys.argv[1]).read())
+frames = [int(w) for w in re.findall(r"X11 frame motion.*?width=(\d+)", log)]
+assert frames and frames[-1] == 676 and any(202 < w < 676 for w in frames), frames
+PY_MOTION
+settings true 2 true false
+wait_for_log "$tmp/comp.log" 'appearance settings changed.*reduce_motion.*true'
 kill "$second"
 wait "$second" || true
 unset 'pids[-1]'

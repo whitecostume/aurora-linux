@@ -39,7 +39,7 @@ unset SKIA_SOURCE_DIR SKIA_LIBRARY_SEARCH_PATH FORCE_SKIA_BUILD FORCE_SKIA_BINAR
 export SKIA_BINARIES_URL="file://$file"
 args=(--frozen --release --target "$target" -p aurora-scene)
 if [[ $1 == shell ]]; then
-    shell_args=(--frozen --release --target "$target" -p aurora-shell --features skia-clock)
+    shell_args=(--frozen --release --target "$target" -p aurora-shell --features skia-ribbon)
     cargo clippy "${shell_args[@]}" --all-targets -- -D warnings
     cargo build "${shell_args[@]}"
     # Keep the non-fixture binary available after the ribbon scene rebuilds.
@@ -56,11 +56,14 @@ elif [[ $1 == clock || $1 == ribbon ]]; then
     if [[ $1 == clock ]]; then
         cargo test "${clock_args[@]}" skia_clock_migration -- --nocapture
     else
-        cargo build --frozen -p aurora-comp -p aurora-shell
+        cargo build --frozen -p aurora-comp -p aurora-shell -p aurora-ime -p aurora-test-client
         cargo build "${clock_args[@]}"
         # Cargo may relink the same target with the production feature set
         # while the scene stages its assets. Pin the tested executable now.
         cp "${CARGO_TARGET_DIR:-$PWD/target}/$target/release/aurora-shell" "$tmp/aurora-shell"
+        if [[ ${AURORA_SKIA_FCITX:-0} == 1 ]]; then
+            cargo build --frozen -p aurora-appd
+        fi
         bash scripts/test-skia-ribbon.sh "$tmp/aurora-shell"
     fi
 elif [[ $1 == shared ]]; then

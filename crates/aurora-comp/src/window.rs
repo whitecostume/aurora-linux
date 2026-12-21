@@ -116,8 +116,8 @@ impl ManagedWindow {
         match self {
             Self::Xdg(w) => {
                 w.work_top = top;
-                w.pos_x.snap_to(position.x as f32);
-                w.pos_y.snap_to(position.y as f32);
+                w.motion.pos_x.snap_to(position.x as f32);
+                w.motion.pos_y.snap_to(position.y as f32);
             }
             Self::X11(w) => {
                 let geometry =
@@ -260,4 +260,97 @@ impl ManagedWindow {
     pub fn x11_mut(&mut self) -> &mut X11Window {
         self.as_x11_mut().expect("X11 window index")
     }
+}
+
+/// Both protocols animate the four edges with the same spring preset.
+/// A reversal changes targets in place, preserving the current velocity.
+pub(super) struct FrameMotion {
+    pub pos_x: Spring,
+    pub pos_y: Spring,
+    pub size_w: Spring,
+    pub size_h: Spring,
+}
+
+impl FrameMotion {
+    pub fn new(r: Rectangle<i32, Logical>) -> Self {
+        let spring = |x| Spring::new(SpringConfig::SNAPPY, x as f32);
+        Self {
+            pos_x: spring(r.loc.x),
+            pos_y: spring(r.loc.y),
+            size_w: spring(r.size.w),
+            size_h: spring(r.size.h),
+        }
+    }
+    fn axes(&mut self) -> [&mut Spring; 4] {
+        [
+            &mut self.pos_x,
+            &mut self.pos_y,
+            &mut self.size_w,
+            &mut self.size_h,
+        ]
+    }
+    pub fn retarget(&mut self, r: Rectangle<i32, Logical>, config: SpringConfig, snap: bool) {
+        for (axis, value) in self
+            .axes()
+            .into_iter()
+            .zip([r.loc.x, r.loc.y, r.size.w, r.size.h])
+        {
+            if snap {
+                axis.snap_to(value as f32);
+            } else {
+                axis.set_config(config);
+                axis.set_target(value as f32);
+            }
+        }
+    }
+    pub fn step(&mut self, dt: f32) {
+        for axis in self.axes() {
+            axis.step(dt);
+        }
+    }
+    pub fn settled(&self) -> bool {
+        [&self.pos_x, &self.pos_y, &self.size_w, &self.size_h]
+            .iter()
+            .all(|s| s.is_settled())
+    }
+    pub fn targets(&self, r: Rectangle<i32, Logical>) -> bool {
+        self.pos_x.target() == r.loc.x as f32
+            && self.pos_y.target() == r.loc.y as f32
+            && self.size_w.target() == r.size.w as f32
+            && self.size_h.target() == r.size.h as f32
+    }
+    pub fn rect(&self) -> Rectangle<i32, Logical> {
+        let px = |s: &Spring| s.position().round() as i32;
+        Rectangle::new(
+            (px(&self.pos_x), px(&self.pos_y)).into(),
+            (px(&self.size_w).max(1), px(&self.size_h).max(1)).into(),
+        )
+    }
+}
+
+#[test]
+fn geometry_reverses_continuously_and_reduced_motion_snaps() {
+    let start = Rectangle::new((230, 160).into(), (640, 480).into());
+    let end = Rectangle::new((88, 32).into(), (1352, 868).into());
+    let mut motion = FrameMotion::new(start);
+    motion.retarget(end, SpringConfig::SNAPPY, false);
+    motion.step(1. / 60.);
+    let middle = motion.rect();
+    assert!(
+        middle.loc.x < start.loc.x
+            && middle.loc.y < start.loc.y
+            && middle.size.w > start.size.w
+            && middle.size.h > start.size.h
+    );
+    assert_ne!(middle, end);
+    motion.retarget(start, SpringConfig::SNAPPY, false);
+    assert_eq!(motion.rect(), middle);
+    for _ in 0..180 {
+        motion.step(1. / 60.);
+    }
+    assert!(motion.settled() && motion.targets(start));
+    assert_eq!(motion.rect(), start);
+    motion.retarget(end, SpringConfig::GENTLE, true);
+    assert_eq!(motion.rect(), end);
+    assert!(motion.settled());
 }

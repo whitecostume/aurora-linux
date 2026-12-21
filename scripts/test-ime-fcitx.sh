@@ -89,6 +89,7 @@ trap cleanup EXIT
 export LP_NUM_THREADS="${LP_NUM_THREADS:-2}"
 click=300,200
 if [[ $CLIENT == store ]]; then click=700,167; fi
+if [[ $CLIENT == skia-launcher ]]; then click=45,98; fi
 if [[ $CLIENT == probe ]]; then export AURORA_TEST_IME_SWITCH=1; fi
 RUST_LOG="${RUST_LOG:-aurora_comp=info,smithay=error}" \
     "$BIN_DIR/aurora-comp" \
@@ -117,7 +118,10 @@ fi
 
 # Start the client first: the synthetic click (frame 55) must land on a mapped
 # window even when fcitx5 is still loading its pinyin engine.
-if [[ $CLIENT == editor ]]; then
+if [[ $CLIENT == skia-launcher ]]; then
+    WAYLAND_DEBUG=client WAYLAND_DISPLAY="$SOCKET" AURORA_LAYOUT_DUMP=1 \
+        "$BIN_DIR/aurora-shell" >"$APP_LOG" 2>&1 &
+elif [[ $CLIENT == editor ]]; then
     touch "$TMP/pinyin.txt"
     WAYLAND_DEBUG=client WAYLAND_DISPLAY="$SOCKET" \
         "$BIN_DIR/aurora-editor" "$TMP/pinyin.txt" >"$APP_LOG" 2>&1 &
@@ -161,7 +165,15 @@ if ! grep -q "Loaded addon pinyin" "$FCITX_LOG" 2>/dev/null; then
 fi
 
 commit_received() {
-    if [[ $CLIENT == editor ]]; then
+    if [[ $CLIENT == skia-launcher ]]; then
+        # The Rust Wayland backend prints nullable strings as Some("…").
+        grep -q 'commit_string.*"你好"' "$APP_LOG" &&
+            grep -q 'launcher ime preedit=true committed=0' "$APP_LOG" &&
+            grep -q 'set_surrounding_text.*"你好".*6, 6' "$APP_LOG" &&
+            grep -q 'set_cursor_rectangle' "$APP_LOG" &&
+            grep -q 'launcher search backend=skia' "$APP_LOG" &&
+            grep -q 'launcher search .*你好' "$APP_LOG"
+    elif [[ $CLIENT == editor ]]; then
         grep -q 'commit_string("你好")' "$APP_LOG" &&
             grep -q 'set_title("• pinyin.txt' "$APP_LOG"
     elif [[ $CLIENT == terminal ]]; then

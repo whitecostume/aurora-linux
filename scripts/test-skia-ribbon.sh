@@ -9,21 +9,23 @@ export AURORA_ASSET_DIR="$PWD/resources/assets"
 tmp=$(mktemp -d /tmp/aurora-ribbon.XXXXXX)
 out="$PWD/out/skia-ribbon"
 mkdir -p "$out"
-comp= shell=
+comp= shell= helper=
 stop() {
-    for pid in "$shell" "$comp"; do
+    for pid in "$helper" "$shell" "$comp"; do
         if [[ -n $pid ]]; then
             kill "$pid" 2>/dev/null || true
             wait "$pid" 2>/dev/null || true
         fi
     done
-    comp= shell=
+    comp= shell= helper=
 }
 trap 'stop; rm -rf -- "$tmp"' EXIT
 bash scripts/install-assets.sh --destdir "$tmp/assets" >/dev/null
 export XDG_DATA_DIRS="$tmp/assets/usr/share"
 stage_scene_binaries "$tmp/current" aurora-comp aurora-shell
-stage_scene_binaries "$tmp/skia" aurora-comp
+programs=(aurora-comp aurora-ime aurora-test-client)
+if [[ ${AURORA_SKIA_FCITX:-0} == 1 ]]; then programs+=(aurora-appd); fi
+stage_scene_binaries "$tmp/skia" "${programs[@]}"
 ln "$1" "$tmp/skia/aurora-shell"
 run() {
     local name=$1 bin=$2 backend=$3
@@ -36,15 +38,32 @@ run() {
     printf '{"language":"zh-CN","dark":%s,"accent":%s,"reduce_motion":%s,"reduce_transparency":%s,"text_size":%s}\n' \
         "$@" >"$XDG_CONFIG_HOME/aurora/settings.json"
     local args=()
-    if [[ $name == click ]]; then
+    if [[ $name == ime ]]; then
+        args=(--test-click-frame 55 --test-click 45,98 --test-ime --screenshot "$out/ime.png" --screenshot-frame 150)
+    elif [[ $name == click ]]; then
         args=(--test-click-frame 100 --test-click 1160,15 --screenshot "$out/click.png" --screenshot-frame 165)
     fi
+    : >"$out/$name.log"
     "$tmp/$bin/aurora-comp" --backend headless --no-xwayland --size 1440x900 \
         --socket "$WAYLAND_DISPLAY" "${args[@]}" >"$out/$name-comp.log" 2>&1 & comp=$!
     wait_for_socket "$WAYLAND_DISPLAY"
+    if [[ $name == ime ]]; then
+        "$tmp/skia/aurora-ime" --log "$out/ime-method.log" >"$out/ime-method.stderr" 2>&1 & helper=$!
+    fi
     "$tmp/$bin/aurora-shell" >"$out/$name.log" 2>&1 & shell=$!
     wait_for_log "$out/$name.log" "ribbon clock backend=$backend" 120 || { tail "$out/$name.log"; exit 1; }
-    if [[ $name == click ]]; then
+    if [[ $name == ime ]]; then
+        wait "$comp"; comp=
+        grep -q 'launcher search backend=skia' "$out/ime.log"
+        grep -q 'launcher ime preedit=true committed=0' "$out/ime.log"
+        grep -q 'launcher ime preedit=false committed=2' "$out/ime.log"
+        grep -q 'launcher search .*你好' "$out/ime.log"
+    elif [[ $name == app ]]; then
+        "$tmp/skia/aurora-test-client" --app-id org.aurora.Files >"$out/app-client.log" 2>&1 & helper=$!
+        wait_for_log "$out/app.log" 'ribbon app backend=skia'
+        sleep .4
+        capture_headless "$out/app.png"
+    elif [[ $name == click ]]; then
         wait "$comp"; comp=
         grep -q 'calendar open' "$out/$name.log"
     else
@@ -54,6 +73,8 @@ run() {
     stop
     [[ $(identify -format '%wx%h' "$out/$name.png") == 1440x900 ]]
 }
+run ime skia skia true 2 true false 100
+run app skia skia true 2 true false 100
 run before current current true 2 false false 100
 run live skia skia true 2 false false 100
 export AURORA_TEST_CLOCK="12月4日 周五 · 15:08"
@@ -78,8 +99,21 @@ def box(name, field):
     assert match, (name, field)
     return tuple(map(int, match.groups()))
 
+app = (out / "app.log").read_text()
+assert "ribbon app backend=skia" in app
+assert "ribbon badge backend=skia" in app
+assert re.search(r"layout name=ribbon.app x=119 y=6 w=[1-9]\d* h=20", app)
+assert "ribbon surface backend=skia" in app
+assert box("ime", "clock")[1] == 5
+ime = (out/"ime.log").read_text()
+assert "layout name=launcher.search x=200 y=140 w=580 h=54" in ime
+assert not re.search(r'launcher search "ni"', ime)
 for name in ("dark", "light", "blue", "violet", "amber", "reduce-motion",
              "reduce-transparency", "large", "largest", "click", "fallback", "live"):
+    content = (out / (name+".log")).read_text()
+    backend = "current" if name == "fallback" else "skia"
+    for role in ("clock","workspace","ai","avatar"):
+        assert f"ribbon {role} backend={backend}" in content, (name,role)
     x, y, w, h = box(name, "clock")
     a, b, c, d = box(name, "clock.line")
     ai, _, chip, _ = box(name, "ai")
@@ -100,3 +134,8 @@ for name in ("dark", "light", "blue", "violet", "amber", "reduce-motion",
         assert max(strip)-min(strip) > 45, (name, start)
 print("PASS live Skia ribbon, appearance, text sizes, calendar hit and fallback")
 PY
+
+if [[ ${AURORA_SKIA_FCITX:-0} == 1 ]]; then
+    AURORA_TEST_IME_APP=skia-launcher dbus-run-session -- bash scripts/test-ime-fcitx.sh \
+        "$out/fcitx.png" "$tmp/skia"
+fi

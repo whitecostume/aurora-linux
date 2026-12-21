@@ -313,7 +313,7 @@ fn window_layers(app: &App, index: usize) -> impl Iterator<Item = WindowLayer<'_
                 }
                 Some(WindowLayer {
                     id: w.id,
-                    rect: w.dock.frame(app.x11_frame_rect(w)),
+                    rect: w.visual_frame(),
                     alpha,
                     radius: w.radius(),
                     focused: !w.x11.is_fullscreen() && app.active.as_ref() == Some(&w.surface),
@@ -343,6 +343,7 @@ impl Desktop {
         index: usize,
         screen: Size<i32, Physical>,
         scale: f64,
+        prepare_windows: bool,
     ) -> Option<Vec<OutputElement>> {
         if app.locked
             || app.display_blanked
@@ -365,19 +366,24 @@ impl Desktop {
         render::ensure_rounded_program(app, renderer);
         render::ensure_shadow_program(app, renderer);
         render::ensure_acrylic_program(app, renderer);
-        let trees =
-            render::collect_window_elements_with(renderer, &mut app.windows, backing, false);
-        render::render_window_textures(
-            renderer,
-            &mut app.windows,
-            app.active.as_ref(),
-            theme,
-            app.control_glyphs.as_ref(),
-            &mut app.window_texture_cache,
-            backing,
-            &trees,
-        )
-        .ok()?;
+        // Virtual connectors are collected in order during one dispatch.
+        // Reuse the first connector's full-stack preparation. DRM presents
+        // independently and must always validate its own frame.
+        if prepare_windows {
+            let trees =
+                render::collect_window_elements_with(renderer, &mut app.windows, backing, false);
+            render::render_window_textures(
+                renderer,
+                &mut app.windows,
+                app.active.as_ref(),
+                theme,
+                app.control_glyphs.as_ref(),
+                &mut app.window_texture_cache,
+                backing,
+                &trees,
+            )
+            .ok()?;
+        }
         let extent = app.layout.output_source(index, scale).size;
         let mut acrylic = render::acrylic_targets(app, extent, Some(index), scale);
         let output = &app.layout.outputs[index];

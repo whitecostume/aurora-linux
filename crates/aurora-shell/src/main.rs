@@ -8,13 +8,14 @@ mod ai_client;
 mod calendar;
 mod chrome;
 mod clipboard_watch;
-#[cfg(feature = "skia-clock")]
-mod clock;
 mod dock_windows;
 mod media;
 mod pacing;
 mod probe;
 mod quick_settings;
+mod ribbon_canvas;
+mod ribbon_text;
+mod search_ime;
 mod session_menu;
 
 use aurora_ai::{AiAction, AiHistoryEntry, AiPlan, AiRequest, AiResponse};
@@ -1170,6 +1171,7 @@ fn main() -> Result<()> {
         compositor_state: compositor,
         output_state,
         seat_state,
+        search_ime: search_ime::SearchIme::new(&globals, &qh),
         layer_shell,
         shm,
         ribbons: Vec::new(),
@@ -1207,8 +1209,7 @@ fn main() -> Result<()> {
         configured: false,
         exit: false,
         text: TextRenderer::new(),
-        #[cfg(feature = "skia-clock")]
-        skia_clock: clock::Clock::new(),
+        ribbon_text: ribbon_text::RibbonText::new(),
         clock: clock_string(),
         last_tick: Instant::now(),
         socket: None,
@@ -2131,6 +2132,7 @@ struct Shell {
     compositor_state: CompositorState,
     output_state: OutputState,
     seat_state: SeatState,
+    search_ime: search_ime::SearchIme,
     layer_shell: LayerShell,
     shm: Shm,
 
@@ -2182,8 +2184,7 @@ struct Shell {
     configured: bool,
     exit: bool,
     text: TextRenderer,
-    #[cfg(feature = "skia-clock")]
-    skia_clock: clock::Clock,
+    ribbon_text: ribbon_text::RibbonText,
     clock: String,
     last_tick: Instant,
 
@@ -2812,6 +2813,7 @@ impl Shell {
     }
 
     fn close_launcher(&mut self) {
+        self.search_ime.disable();
         if self.app_menu.as_ref().is_some_and(|menu| menu.launcher) {
             self.close_app_menu();
         }
@@ -4196,21 +4198,37 @@ impl Shell {
             (layout.search.width as i32 - kbd_width - 72).max(1),
             line_height,
         );
-        {
+        let caret = {
             let launcher = self.launcher.as_mut().expect("checked above");
+            let mut preview = self.search_ime.preview(&launcher.search);
+            let show_caret = preview.as_ref().is_none_or(|(_, visible)| *visible);
+            let field = preview
+                .as_mut()
+                .map_or(&mut launcher.search, |(field, _)| field);
+            let placeholder = i18n::t(TextKey::LauncherSearch);
+            let renderer = self.ribbon_text.input(
+                &mut self.text,
+                if field.text().is_empty() {
+                    placeholder
+                } else {
+                    field.text()
+                },
+                &style,
+            );
             let caret = draw_text_input(
                 &mut canvas,
-                &mut self.text,
-                &mut launcher.search,
+                renderer,
+                field,
                 input_rect,
                 &style,
                 false,
-                i18n::t(TextKey::LauncherSearch),
+                placeholder,
             );
-            if search_focused {
+            if search_focused && show_caret {
                 canvas.fill_rect(caret, input_rect.y + 2, 1, line_height - 4, palette.text);
             }
-        }
+            caret
+        };
         self.paint_kbd(
             &mut canvas,
             (layout.search.x + layout.search.width) as i32 - kbd_width - 16,
@@ -4693,6 +4711,15 @@ impl Shell {
         buffer
             .attach_to(launcher.surface.wl_surface())
             .context("attaching app grid buffer")?;
+        self.search_ime.sync(
+            launcher,
+            [
+                (caret as f32 * transform.scale + dx).round() as i32,
+                (input_rect.y as f32 * transform.scale + dy).round() as i32,
+                1,
+                (line_height as f32 * transform.scale).round().max(1.) as i32,
+            ],
+        );
         launcher.surface.commit();
         Ok(())
     }
@@ -5703,6 +5730,11 @@ impl Shell {
     }
 
     fn draw_launcher(&mut self) -> Result<()> {
+        if !self.launcher.as_ref().is_some_and(|l| {
+            l.mode == OverlayMode::Apps && l.focus == LauncherFocus::Search && !l.closing
+        }) {
+            self.search_ime.disable();
+        }
         aurora_common::profile_scope!("shell.launcher");
         if self
             .launcher
@@ -6317,29 +6349,29 @@ impl Shell {
         let clock = format!("{date} · {}", now.format("%H:%M"));
         #[cfg(feature = "skia-clock-test")]
         let clock = std::env::var("AURORA_TEST_CLOCK").unwrap_or(clock);
-        #[cfg(feature = "skia-clock")]
-        let skia_run = self
-            .skia_clock
-            .render(&clock, clock_style, palette.secondary.as_rgba());
-        #[cfg(not(feature = "skia-clock"))]
-        let skia_run: Option<&aurora_text::TextBitmap> = None;
-        let clock_width = skia_run
-            .map(|run| run.width as i32)
-            .unwrap_or_else(|| self.text.measure_styled(&clock, clock_style).ceil() as i32);
+        let clock_width =
+            self.ribbon_text
+                .width(&mut self.text, &clock, clock_style, palette.secondary);
         let layout = ribbon_layout(
             width,
             self.workspace_count,
-            self.text.measure_styled(&app_name, app_style).ceil() as i32,
+            workspace,
+            self.ribbon_text
+                .width(&mut self.text, &app_name, app_style, palette.text),
             clock_width,
-            if cfg!(feature = "skia-clock") {
-                self.text.measure_styled("AI", ai_style).ceil() as i32
+            if cfg!(feature = "skia-ribbon") {
+                chrome::ai_label_slot(
+                    scale,
+                    self.ribbon_text
+                        .width(&mut self.text, "AI", ai_style, palette.text),
+                )
             } else {
                 0
             },
         );
         let line_y = |style: TextStyle| (height - style.line_height.ceil() as i32) / 2;
         let clock_line = chrome::clock_line(layout.clock, height, clock_style);
-        let mut canvas = Canvas::new_transparent(width, height);
+        let mut pixels = Canvas::new_transparent(width, height);
         let mut ribbon_regions: Vec<(Region, RibbonAction)> = Vec::new();
         let mut workspace_regions: Vec<(Region, u32)> = Vec::new();
 
@@ -6353,7 +6385,7 @@ impl Shell {
         } else {
             [0xF2u8, 0xF6, 0xF4]
         };
-        canvas.fill_rect(
+        pixels.fill_rect(
             0,
             0,
             width,
@@ -6361,10 +6393,26 @@ impl Shell {
             TextColor::rgba(base[0], base[1], base[2], 255),
         );
         let (top, bottom) = chrome::ribbon_gradient(&theme);
+        #[cfg(feature = "skia-ribbon")]
+        let mut surface = ribbon_canvas::surface(&mut pixels)?;
+        let mut canvas = ribbon_canvas::RibbonCanvas {
+            #[cfg(feature = "skia-ribbon")]
+            target: surface.canvas(),
+            #[cfg(not(feature = "skia-ribbon"))]
+            target: &mut pixels,
+        };
+        #[cfg(feature = "skia-ribbon")]
+        {
+            canvas.gradient(Region::new(0, 0, width, height), 0., 180., [top, bottom]);
+            if aurora_text::LayoutDump::from_env().enabled() {
+                println!("ribbon surface backend=skia");
+            }
+        }
+        #[cfg(not(feature = "skia-ribbon"))]
         for y in 0..height {
             let t = y as f32 / (height.max(2) - 1) as f32;
             let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * t).round() as u8;
-            canvas.fill_rect(
+            canvas.target.fill_rect(
                 0,
                 y,
                 width,
@@ -6379,35 +6427,21 @@ impl Shell {
         }
         // The hairline along the bottom edge is what makes the ribbon read as
         // a separate band from the wallpaper.
-        canvas.fill_rect(0, height - 1, width, 1, palette.hairline);
-        let fallback;
-        let bitmap = if let Some(run) = skia_run {
-            run
-        } else {
-            fallback = self.text.rasterize_styled(
-                &clock,
-                clock_style,
-                palette.secondary.as_rgba(),
-                clock_width as f32,
-            );
-            &fallback
-        };
-        if aurora_text::LayoutDump::from_env().enabled() {
-            println!(
-                "ribbon clock backend={} width={clock_width}",
-                if skia_run.is_some() {
-                    "skia"
-                } else {
-                    "current"
-                }
-            );
-        }
-        canvas.blend_bitmap(bitmap, clock_line.x as i32, clock_line.y as i32);
+        canvas.fill(Region::new(0, height - 1, width, 1), 0., palette.hairline);
+        self.ribbon_text.draw(
+            &mut self.text,
+            &mut canvas,
+            "clock",
+            &clock,
+            clock_style,
+            palette.secondary,
+            clock_line,
+            false,
+        );
 
         // Workspace chips: the number in mono 9.5, the active one carrying a
         // 4 px accent dot before it. The design's active chip is a 6 px-radius
-        // card with a hairline inset; both states keep the same width so the
-        // row never reflows when the workspace changes.
+        // card with a hairline inset. Only the active chip carries a dot.
         for (index, region) in layout.chips.iter().enumerate() {
             let number = index + 1;
             // The compositor sends a 0-based index; the chip
@@ -6415,37 +6449,23 @@ impl Shell {
             // highlight the wrong chip for every workspace.
             let active = index as u32 == workspace;
             if active {
-                canvas.fill_rounded_rect(
-                    region.x as f32,
-                    region.y as f32,
-                    region.width as f32,
-                    region.height as f32,
-                    6.0,
-                    palette.card,
-                );
-                // The design's `box-shadow: inset 0 0 0 1px var(--hairline)`.
-                // Drawn as four 1 px rows so it stays inside the rounded card
-                // instead of overdrawing the corners.
-                canvas.fill_rect(
-                    region.x as i32 + 3,
-                    region.y as i32,
-                    region.width as i32 - 6,
-                    1,
-                    palette.hairline,
-                );
-                canvas.fill_rect(
-                    region.x as i32 + 3,
-                    region.y as i32 + region.height as i32 - 1,
-                    region.width as i32 - 6,
-                    1,
-                    palette.hairline,
-                );
-                canvas.fill_rounded_rect(
-                    region.x as f32 + 6.0,
-                    region.y as f32 + 8.0,
-                    4.0,
-                    4.0,
-                    2.0,
+                canvas.fill(*region, 6., palette.card);
+                // .ws-chip.on inset hairline and ::before accent dot.
+                #[cfg(feature = "skia-ribbon")]
+                canvas.outline(*region, 6., palette.hairline.as_rgba());
+                #[cfg(not(feature = "skia-ribbon"))]
+                for y in [region.y, region.y + region.height - 1.] {
+                    canvas.target.fill_rect(
+                        region.x as i32 + 3,
+                        y as i32,
+                        region.width as i32 - 6,
+                        1,
+                        palette.hairline,
+                    );
+                }
+                canvas.fill(
+                    Region::new(region.x as i32 + 6, region.y as i32 + 8, 4, 4),
+                    2.,
                     palette.accent,
                 );
             }
@@ -6455,30 +6475,48 @@ impl Shell {
                 palette.tertiary
             };
             // With the dot present the number starts after it (6 + 4 + 4 px
-            // gap); without one it is centred in the 26 px chip.
+            // gap); without one it is centred in the chip.
             let number_text = number.to_string();
-            let number_width = self.text.measure_styled(&number_text, number_style).ceil() as i32;
-            let bitmap =
-                self.text
-                    .rasterize_styled(&number_text, number_style, color.as_rgba(), 14.0);
+            let number_width =
+                self.ribbon_text
+                    .width(&mut self.text, &number_text, number_style, color);
             let number_x = if active {
                 region.x as i32 + 14
             } else {
                 region.x as i32 + (region.width as i32 - number_width) / 2
             };
-            canvas.blend_bitmap(&bitmap, number_x, line_y(number_style));
+            self.ribbon_text.draw(
+                &mut self.text,
+                &mut canvas,
+                "workspace",
+                &number_text,
+                number_style,
+                color,
+                Region::new(
+                    number_x,
+                    line_y(number_style),
+                    14,
+                    number_style.line_height.ceil() as i32,
+                ),
+                false,
+            );
             workspace_regions.push((*region, index as u32));
             ribbon_regions.push((*region, RibbonAction::Workspace(index as u32)));
         }
 
         if layout.app_name.width > 0.0 {
-            let bitmap = self.text.rasterize_styled(
+            let mut region = layout.app_name;
+            region.y = line_y(app_style) as f64;
+            self.ribbon_text.draw(
+                &mut self.text,
+                &mut canvas,
+                "app",
                 &app_name,
                 app_style,
-                palette.text.as_rgba(),
-                layout.app_name.width as f32,
+                palette.text,
+                region,
+                false,
             );
-            canvas.blend_bitmap(&bitmap, layout.app_name.x as i32, line_y(app_style));
         }
 
         // Search and overview, drawn as glyph buttons because the icon theme's
@@ -6487,15 +6525,15 @@ impl Shell {
             (layout.search, RibbonAction::Search, "search"),
             (layout.overview, RibbonAction::Overview, "grid"),
         ] {
-            canvas.fill_rounded_rect(
-                region.x as f32,
-                region.y as f32,
-                region.width as f32,
-                region.height as f32,
-                5.0,
-                palette.button_dim,
-            );
-            self.paint_system_icon(&mut canvas, glyph, region, palette.secondary);
+            // .tb-tool is transparent until hovered.
+            #[cfg(not(feature = "skia-ribbon"))]
+            canvas.fill(region, 5., palette.button_dim);
+            let tint = if cfg!(feature = "skia-ribbon") {
+                palette.tertiary
+            } else {
+                palette.secondary
+            };
+            canvas.icon(self.dock_icon(glyph, 16), region, tint, 13.);
             ribbon_regions.push((region, action));
         }
 
@@ -6508,67 +6546,92 @@ impl Shell {
         ribbon_regions.push((layout.clock, RibbonAction::Clock));
 
         let ai = layout.ai;
-        let accent = palette.accent.as_rgba();
-        let violet = (0x8B, 0x5C, 0xF6);
-        canvas.fill_rounded_rect_with(
-            ai.x as f32,
-            ai.y as f32,
-            ai.width as f32,
-            ai.height as f32,
-            6.0,
-            |x, _| {
-                let t = ((x - ai.x as f32) / ai.width as f32).clamp(0.0, 1.0);
-                let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * t).round() as u8;
-                TextColor::rgba(
-                    mix(accent[0], violet.0),
-                    mix(accent[1], violet.1),
-                    mix(accent[2], violet.2),
-                    46,
-                )
-            },
-        );
+        #[cfg(feature = "skia-ribbon")]
+        {
+            // prototype.html .ai-chip uses its own two stops across accents.
+            canvas.gradient(ai, 6., 120., [[64, 110, 255, 41], [139, 92, 246, 51]]);
+            canvas.outline(ai, 6., [139, 92, 246, 71]);
+        }
+        #[cfg(not(feature = "skia-ribbon"))]
+        {
+            let accent = palette.accent.as_rgba();
+            let violet = (0x8B, 0x5C, 0xF6);
+            canvas.target.fill_rounded_rect_with(
+                ai.x as f32,
+                ai.y as f32,
+                ai.width as f32,
+                ai.height as f32,
+                6.0,
+                |x, _| {
+                    let t = ((x - ai.x as f32) / ai.width as f32).clamp(0.0, 1.0);
+                    let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * t).round() as u8;
+                    TextColor::rgba(
+                        mix(accent[0], violet.0),
+                        mix(accent[1], violet.1),
+                        mix(accent[2], violet.2),
+                        46,
+                    )
+                },
+            );
+        }
         // .ai-chip: 7 px inset, 11 px sparkle and a 5 px gap before AI.
         let sparkle = Region::new(ai.x as i32 + 7, ai.y as i32, 11, ai.height as i32);
-        if cfg!(feature = "skia-clock") {
-            self.paint_status_icon(&mut canvas, "sparkle", sparkle, 11, palette.text);
+        if cfg!(feature = "skia-ribbon") {
+            canvas.icon(
+                self.status_icon("sparkle", 11),
+                sparkle,
+                TextColor::rgba(155, 123, 255, 255),
+                11.,
+            );
         } else {
-            self.paint_system_icon(&mut canvas, "sparkle", sparkle, palette.text);
+            canvas.icon(self.dock_icon("sparkle", 16), sparkle, palette.text, 16.);
         }
-        let label = self.text.rasterize_styled(
+        self.ribbon_text.draw(
+            &mut self.text,
+            &mut canvas,
+            "ai",
             "AI",
             ai_style,
-            palette.text.as_rgba(),
-            ai.width as f32 - 23.0 - 7.0,
+            palette.text,
+            Region::new(
+                ai.x as i32 + 23,
+                line_y(ai_style),
+                ai.width as i32 - 30,
+                ai_style.line_height.ceil() as i32,
+            ),
+            false,
         );
-        canvas.blend_bitmap(&label, ai.x as i32 + 23, line_y(ai_style));
         ribbon_regions.push((layout.ai, RibbonAction::Ai));
 
-        let battery = battery_state();
-        let wifi_glyph = "wifi";
         let wifi_tint = if self.network_summary().starts_with("Offline") {
             palette.tertiary
         } else {
             palette.secondary
         };
-        self.paint_tray_button(&mut canvas, layout.wifi, wifi_glyph, wifi_tint);
-        ribbon_regions.push((layout.wifi, RibbonAction::Wifi));
-        self.paint_tray_button(&mut canvas, layout.volume, "volume", palette.secondary);
-        ribbon_regions.push((layout.volume, RibbonAction::Volume));
-        let battery_glyph = match battery {
-            Some((percent, true)) => {
-                let _ = percent;
-                "battery"
-            }
-            _ => "battery",
-        };
-        self.paint_tray_button(
-            &mut canvas,
-            layout.battery,
-            battery_glyph,
-            palette.secondary,
-        );
-        ribbon_regions.push((layout.battery, RibbonAction::Battery));
-        self.paint_tray_button(&mut canvas, layout.bell, "bell", palette.secondary);
+        for (region, name, tint, action) in [
+            (layout.wifi, "wifi", wifi_tint, RibbonAction::Wifi),
+            (
+                layout.volume,
+                "volume",
+                palette.secondary,
+                RibbonAction::Volume,
+            ),
+            (
+                layout.battery,
+                "battery",
+                palette.secondary,
+                RibbonAction::Battery,
+            ),
+            (
+                layout.bell,
+                "bell",
+                palette.secondary,
+                RibbonAction::Notifications,
+            ),
+        ] {
+            canvas.icon(self.dock_icon(name, 16), region, tint, 13.5);
+            ribbon_regions.push((region, action));
+        }
 
         // The unread badge counts the same history the drawer's notification
         // tab does, so marking everything read clears both. `min(9)` keeps a
@@ -6583,29 +6646,45 @@ impl Shell {
                 diameter.into(),
                 diameter.into(),
             );
-            canvas.fill_rounded_rect(
-                badge.x as f32,
-                badge.y as f32,
-                badge.width as f32,
-                badge.height as f32,
-                badge.height as f32 * 0.5,
-                palette.accent,
+            #[cfg(feature = "skia-ribbon")]
+            canvas.fill(
+                Region::from_floats(
+                    badge.x - 1.5,
+                    badge.y - 1.5,
+                    badge.width + 3.,
+                    badge.height + 3.,
+                ),
+                diameter * 0.5 + 1.5,
+                if theme.dark {
+                    TextColor::rgba(8, 13, 16, 230)
+                } else {
+                    TextColor::rgba(255, 255, 255, 255)
+                },
             );
-            aurora_text::layout::draw_styled_aligned(
+            canvas.fill(badge, diameter * 0.5, palette.accent);
+            self.ribbon_text.draw(
                 &mut self.text,
                 &mut canvas,
+                "badge",
                 &unread.to_string(),
                 TextStyle::new(7.0 * scale, 9.0 * scale, "Inter").weight(WEIGHT_STRONG),
                 palette.on_accent,
-                badge.rect(),
-                aurora_text::layout::Align::Center,
+                badge,
+                true,
             );
         }
-        ribbon_regions.push((layout.bell, RibbonAction::Notifications));
 
         // The avatar is the design's gradient disc with the user's initial.
         let avatar = layout.avatar;
-        canvas.fill_rounded_rect_with(
+        #[cfg(feature = "skia-ribbon")]
+        canvas.gradient(
+            avatar,
+            12.,
+            135.,
+            [[74, 123, 255, 255], [34, 197, 138, 255]],
+        );
+        #[cfg(not(feature = "skia-ribbon"))]
+        canvas.target.fill_rounded_rect_with(
             avatar.x as f32,
             avatar.y as f32,
             avatar.width as f32,
@@ -6625,33 +6704,36 @@ impl Shell {
             .next()
             .map(|c| c.to_uppercase().to_string())
             .unwrap_or_else(|| "A".to_string());
-        aurora_text::layout::draw_styled_aligned(
+        self.ribbon_text.draw(
             &mut self.text,
             &mut canvas,
+            "avatar",
             &initial,
             TextStyle::new(9.5 * scale, 12.0 * scale, "Inter").weight(WEIGHT_STRONG),
             TextColor::rgba(255, 255, 255, 255),
-            avatar.rect(),
-            aurora_text::layout::Align::Center,
+            avatar,
+            true,
         );
-        #[cfg(feature = "skia-clock")]
+        #[cfg(feature = "skia-ribbon")]
         {
             // .user-btn includes the chevron and padding in its hit target.
-            self.paint_status_icon(
-                &mut canvas,
-                "chevron",
+            canvas.icon(
+                self.status_icon("chevron", 10),
                 Region::new(avatar.x as i32 + 29, 11, 10, 10),
-                10,
                 palette.tertiary,
+                10.,
             );
             ribbon_regions.push((
                 Region::new(avatar.x as i32 - 1, 3, 44, 26),
                 RibbonAction::Avatar,
             ));
         }
-        #[cfg(not(feature = "skia-clock"))]
+        #[cfg(not(feature = "skia-ribbon"))]
         ribbon_regions.push((layout.avatar, RibbonAction::Avatar));
 
+        #[cfg(feature = "skia-ribbon")]
+        drop(surface);
+        let mut canvas = pixels;
         // The fade applies to the fullscreen output only: the design keeps the
         // other screens' ribbons up while one app is fullscreen.
         let fade = self.chrome_opacity(&self.ribbons[index].output);
@@ -7141,17 +7223,6 @@ impl Shell {
             return;
         };
         paint_tinted_icon(canvas, &image, cell, tint);
-    }
-
-    /// A tray-style ribbon button: a 24/25 px box with a 16 px icon centred.
-    fn paint_tray_button(
-        &mut self,
-        canvas: &mut Canvas,
-        cell: Region,
-        name: &'static str,
-        tint: TextColor,
-    ) {
-        self.paint_system_icon(canvas, name, cell, tint);
     }
 
     /// Upload a canvas into `pool` and commit it to `surface`.
@@ -7728,6 +7799,9 @@ impl SeatHandler for Shell {
         }
         if capability == Capability::Keyboard && self.keyboard.is_none() {
             self.keyboard = self.seat_state.get_keyboard(qh, &seat, None).ok();
+            if self.keyboard.is_some() {
+                self.search_ime.bind(&seat, qh);
+            }
         }
     }
 
@@ -7746,6 +7820,7 @@ impl SeatHandler for Shell {
         if capability == Capability::Keyboard
             && let Some(keyboard) = self.keyboard.take()
         {
+            self.search_ime.unbind();
             keyboard.release();
         }
     }

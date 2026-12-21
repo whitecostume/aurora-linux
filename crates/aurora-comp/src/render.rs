@@ -367,7 +367,9 @@ pub(super) fn render_scene(
         let stacks = desktops
             .iter_mut()
             .enumerate()
-            .map(|(index, desktop)| desktop.elements(state, renderer, index, output_size, scale))
+            .map(|(index, desktop)| {
+                desktop.elements(state, renderer, index, output_size, scale, index == 0)
+            })
             .collect::<Option<Vec<_>>>();
         state.virtual_desktops = desktops;
         stacks
@@ -385,8 +387,21 @@ pub(super) fn render_scene(
         let dirty = virtual_damage(state, target, &stacks, scale, damage, cursor)?;
         let mut framebuffer = renderer.bind(target)?;
         let mut frame = renderer.render(&mut framebuffer, output_size, Transform::Normal)?;
-        if !dirty.is_empty() {
-            frame.clear(state.background_color(), &dirty)?;
+        // Each stack ends in a full-output wallpaper. Avoid writing the
+        // same high-DPI pixels twice. A cursor or merged rectangle that
+        // touches a gap still needs the background underneath.
+        let clear: Vec<_> = dirty
+            .iter()
+            .copied()
+            .filter(|rect| {
+                !state.wallpaper_opaque
+                    || !(0..stacks.len()).any(|index| {
+                        state.layout.output_source(index, scale).intersection(*rect) == Some(*rect)
+                    })
+            })
+            .collect();
+        if !clear.is_empty() {
+            frame.clear(state.background_color(), &clear)?;
         }
         for (index, elements) in stacks.iter().enumerate() {
             use smithay::backend::renderer::element::utils::{Relocate, RelocateRenderElement};
@@ -1117,7 +1132,7 @@ fn draw_x11_window(
     } else {
         return Ok(());
     };
-    let mut frame_rect = window.dock.frame(state.x11_frame_rect(window));
+    let mut frame_rect = window.visual_frame();
     frame_rect.loc.x += offset;
     let clip = (state.layout.outputs.len() > 1 && !moving)
         .then(|| output.rect().to_physical_precise_round(scale));
