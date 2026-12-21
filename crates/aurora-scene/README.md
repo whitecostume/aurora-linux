@@ -3,10 +3,14 @@
 The default feature set records logical geometry, hit regions, semantics
 and resolved theme colors. `Scene::edit` records a subtree by child index
 path. Snapshots share unchanged branches and can outlive an edit. The
-optional `skia` feature replays rectangles and SkParagraph labels. The
-`present` feature adds an xdg-toplevel diagnostic client. The shell's
-optional `skia-ribbon` feature paints the top bar and launcher input. Default builds and
-the image continue to use the existing renderer.
+`skia` feature replays rectangles, gradients, strokes, raster icons and
+SkParagraph labels, and links dynamically against
+`out/skia-shared/libaurora-skia.so.159` (installed to
+`/usr/lib/aurora/libaurora-skia.so.159` in the bootc image via
+`$ORIGIN/../lib/aurora`). The `present` feature adds an xdg-toplevel
+diagnostic client. `aurora-shell` now renders the top ribbon and full-screen
+launcher with Skia by default; their legacy `Canvas` drawing paths have been
+removed.
 
 Run these recipes from the workspace root on x86_64 Linux with the normal
 development packages installed.
@@ -69,33 +73,31 @@ and writes Chrome ink bounds and pixel differences to
 `out/skia-clock/comparison.json`. These clock differences are diagnostic.
 The one-pixel tolerance above applies only to the mixed-script probe.
 
-`just skia-shell` checks and builds a release shell with `skia-ribbon`
-and saves it as `out/skia-shell/aurora-shell`. It reads the packaged fonts
-from `/usr/share/fonts/aurora` once. The old `skia-clock` feature now
-enables the same path. Skia raster wraps the opaque ribbon buffer and
-composites the gradients, controls, tinted PNG masks and text. The shared
-feedback pass and Wayland submission still run after the surface is dropped.
-The ribbon holds up to 32 runs keyed by text, style and color.
-A missing font directory or an unresolved run falls back to the existing
-text renderer before layout. Use the normal session installation and
-trusted sibling layout for deployment.
+`just skia-shell` checks and builds the default release `aurora-shell`
+dynamically linked against `libaurora-skia.so.159` and saves it as
+`out/skia-shell/aurora-shell`. It prefers the packaged fonts from
+`/usr/share/fonts/aurora` (or `$XDG_DATA_DIRS/fonts/aurora`) once, falling
+back to Skia's FontConfig manager on development hosts without staged fonts.
+Skia raster wraps the ribbon buffer and composites gradients, controls, tinted
+PNG masks and text, while the launcher records an `aurora-scene` tree and
+composites a cached snapshot during open/close animations. The shared feedback
+pass and Wayland submission still run after the ribbon surface is dropped.
 
 `just skia-ribbon` stages the compositor and a test shell with
 `skia-clock-test`. Only that test feature accepts a fixture time and
-a staged font directory in the Skia path. The headless scene captures the
-default shell, the live Skia clock, the fixed design time in both themes,
-four accents, reduced motion and transparency, enlarged text, a calendar
-click, missing fonts, a live title and a text-input-v3 composition in the
-launcher. Set `AURORA_SKIA_FCITX=1` to also exercise the sandboxed Fcitx5
-pinyin engine and check its popup, commit and UTF-8 surrounding offsets.
-The extra case requires Fcitx5, its pinyin addon and a working sandbox.
-Check `out/skia-ribbon/` for 1440 × 900 captures
-and layout logs. Run this separately from WSL suites that reap compositors.
+a staged font directory override. The headless scene captures the live Skia
+clock, the fixed design time in both themes, four accents, reduced motion and
+transparency, enlarged text, a calendar click, system FontConfig fallback, a
+live title and a text-input-v3 composition in the launcher. Set
+`AURORA_SKIA_FCITX=1` to also exercise the sandboxed Fcitx5 pinyin engine and
+check its popup, commit and UTF-8 surrounding offsets. Check `out/skia-ribbon/`
+for 1440 × 900 captures and layout logs. Run this separately from WSL suites
+that reap compositors.
 
 `just skia-launcher` captures the full `aurora-scene` + Skia launcher at
 1440 × 900 across dark/light themes, four accents, reduced motion and
 transparency, 125% and 150% text sizes, shipped 56 px PNG app icons, mock
-text-input-v3 composition into the Ask AI card, missing-font fallback, and
+text-input-v3 composition into the Ask AI card, system FontConfig fallback, and
 optional sandboxed Fcitx5 pinyin (`AURORA_SKIA_FCITX=1`). It asserts the
 exported scene layout JSON (`out/skia-launcher/*-scene.json`) directly.
 
@@ -107,16 +109,16 @@ and light reference PNGs and DOM bounding boxes, and compares them against
 geometry deltas at a 0.5 px threshold plus CIEDE2000 mean/P95/P99 and
 difference heatmaps under `out/reference/skia-launcher-159.0.8154.112/`).
 
-`just skia-shared` links `libaurora-skia.so.159` from the verified archive
+`just skia-shared` rebuilds `libaurora-skia.so.159` from the verified archive
 (promoting `bindings.rs` hidden C++ symbols to `STV_DEFAULT` in temporary
 unpacked archive copies and linking with `-Wl,-Bsymbolic`), checks SONAME,
 relocations and exported C/C++ binding symbols, runs a C `dladdr` runtime
-probe, builds and executes real Rust `aurora-scene` unit tests and
-`aurora-shell` (`--features skia-ribbon`) dynamically linked against
-`libaurora-skia.so.159` via a stub-archive tarball, and writes stripped
-no-Skia / static-Skia / dynamic-Skia size comparisons to
-`out/skia-shared/size-report.json`. Default workspace builds and image
-packaging remain unchanged until cutover.
+probe, builds and executes real Rust `aurora-scene` unit tests and default
+`aurora-shell` dynamically linked against `libaurora-skia.so.159` via a
+stub-archive tarball, and writes stripped static-Skia vs dynamic-Skia size
+comparisons to `out/skia-shared/size-report.json`. `scripts/build-image.sh`
+and `image/install-aurora.sh` package the stripped library into
+`/usr/lib/aurora/libaurora-skia.so.159` with `$ORIGIN/../lib/aurora` RUNPATH.
 
 ## Raster benchmark
 
