@@ -5,9 +5,17 @@ edition.workspace = true
 license.workspace = true
 
 [features]
-skia = ["dep:skia-safe"]
+skia = ["dep:skia-safe", "dep:aurora-text", "dep:anyhow"]
+present = ["skia", "dep:smithay-client-toolkit", "dep:wayland-client", "dep:wayland-egl", "dep:khronos-egl", "dep:wayland-protocols"]
 
 [dependencies]
+anyhow = { workspace = true, optional = true }
+aurora-text = { workspace = true, optional = true }
+khronos-egl = { workspace = true, optional = true }
+wayland-egl = { workspace = true, optional = true }
+wayland-client = { workspace = true, optional = true }
+wayland-protocols = { workspace = true, features = ["client"], optional = true }
+smithay-client-toolkit = { workspace = true, optional = true }
 aurora-common.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
@@ -16,3 +24,8 @@ skia-safe = { workspace = true, optional = true }
 [[example]]
 name = "raster-perf"
 required-features = ["skia"]
+
+[[bin]]
+name = "aurora-skia-probe"
+path = "src/probe/main.rs"
+required-features = ["present"]

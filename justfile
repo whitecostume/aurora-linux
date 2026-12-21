@@ -339,6 +339,15 @@ skia-fetch:
 skia:
     bash scripts/skia.sh check
 
+skia-present:
+    bash scripts/skia.sh present
+
+skia-shared:
+    bash scripts/skia.sh shared
+
+skia-reference: skia-present
+    bash scripts/skia-reference.sh
+
 perf-skia:
     bash scripts/skia.sh perf
 

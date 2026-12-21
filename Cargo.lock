@@ -721,10 +721,17 @@ dependencies = [
 name = "aurora-scene"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "aurora-common",
+ "aurora-text",
+ "khronos-egl",
  "serde",
  "serde_json",
  "skia-safe",
+ "smithay-client-toolkit",
+ "wayland-client",
+ "wayland-egl",
+ "wayland-protocols",
 ]
 
 [[package]]
@@ -2303,6 +2310,16 @@ dependencies = [
  "cfg-if",
  "futures-util",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "khronos-egl"
+version = "6.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6aae1df220ece3c0ada96b8153459b67eebe9ae9212258bb0134ae60416fdf76"
+dependencies = [
+ "libc",
+ "pkg-config",
 ]
 
 [[package]]

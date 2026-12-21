@@ -1,0 +1,210 @@
+//! SkParagraph adapter for the existing aurora-text style and bitmap contracts.
+use anyhow::{Context, Result};
+use aurora_text::{Canvas, TextBitmap, TextColor, TextStyle};
+use skia_safe::{
+    AlphaType, Color, ColorType, FontArguments, FontMgr, FontStyle, ImageInfo,
+    font_arguments::{VariationPosition, variation_position::Coordinate},
+    font_style::{Slant, Width},
+    icu, surfaces,
+    textlayout::{
+        FontCollection, Paragraph, ParagraphBuilder, ParagraphStyle, StrutStyle,
+        TextStyle as SkStyle, TypefaceFontProvider,
+    },
+};
+use std::path::Path;
+
+pub struct SkiaTextRenderer {
+    fonts: FontCollection,
+}
+
+impl SkiaTextRenderer {
+    /// All faces come from the image asset stage, including CJK fallback.
+    pub fn from_dir(dir: &Path) -> Result<Self> {
+        Self::from_files(&[
+            ("Inter", &dir.join("InterVariable.ttf")),
+            ("Noto Sans SC", &dir.join("NotoSansSC-VF.ttf")),
+            ("JetBrains Mono", &dir.join("JetBrainsMono-Regular.ttf")),
+            ("JetBrains Mono", &dir.join("JetBrainsMono-Bold.ttf")),
+        ])
+    }
+
+    pub fn from_files(files: &[(&str, &Path)]) -> Result<Self> {
+        anyhow::ensure!(!files.is_empty(), "no font files");
+        icu::init();
+        let manager = FontMgr::custom_empty().context("FreeType font manager")?;
+        let mut provider = TypefaceFontProvider::new();
+        for &(family, path) in files {
+            let bytes =
+                std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+            let face = manager
+                .new_from_bytes(&bytes, None)
+                .with_context(|| format!("decoding {}", path.display()))?;
+            provider.register_typeface(face, Some(family));
+        }
+        let mut fonts = FontCollection::new();
+        fonts.set_asset_font_manager(Some(provider.into()));
+        fonts.disable_font_fallback();
+        Ok(Self { fonts })
+    }
+
+    pub fn layout(
+        &self,
+        text: &str,
+        style: TextStyle,
+        color: [u8; 4],
+        width: f32,
+        single: bool,
+    ) -> Paragraph {
+        self.layout_at_scale(text, style, color, width, single, 1.)
+    }
+
+    pub(crate) fn layout_at_scale(
+        &self,
+        text: &str,
+        style: TextStyle,
+        [r, g, b, a]: [u8; 4],
+        width: f32,
+        single: bool,
+        scale: f32,
+    ) -> Paragraph {
+        let mut ts = SkStyle::new();
+        let weight = i32::from(style.weight.0);
+        let families = [style.family, "Inter", "Noto Sans SC"];
+        let font_style = FontStyle::new(weight.into(), Width::NORMAL, Slant::Upright);
+        let size = style.font_size * scale;
+        ts.set_font_families(&families)
+            .set_font_style(font_style)
+            .set_font_size(size)
+            .set_font_hinting(skia_safe::FontHinting::Normal)
+            .set_height(style.line_height / style.font_size)
+            .set_height_override(true)
+            .set_half_leading(true)
+            .set_letter_spacing(style.letter_spacing * size)
+            .set_color(Color::from_argb(a, r, g, b));
+        // Matching the nearest face alone loses intermediate weights such as 650.
+        let coordinates = [
+            Coordinate {
+                axis: u32::from_be_bytes(*b"wght").into(),
+                value: weight as f32,
+            },
+            Coordinate {
+                // Optical size follows the CSS font size. FreeType hinting,
+                // in contrast, needs the actual buffer resolution.
+                axis: u32::from_be_bytes(*b"opsz").into(),
+                value: style.font_size,
+            },
+        ];
+        let args = FontArguments::new().set_variation_design_position(VariationPosition {
+            coordinates: &coordinates,
+        });
+        ts.set_font_arguments(&args);
+        if style.tabular_numerals {
+            ts.add_font_feature("tnum", 1);
+        }
+        let mut paragraph = ParagraphStyle::new();
+        // Keep the primary family's line box when a CJK fallback has
+        // taller metrics. Otherwise one mixed-script run moves the baseline.
+        let mut strut = StrutStyle::new();
+        strut
+            .set_font_families(&families)
+            .set_font_style(font_style)
+            .set_font_size(size)
+            .set_height(style.line_height / style.font_size)
+            .set_height_override(true)
+            .set_half_leading(true)
+            .set_force_strut_height(true)
+            .set_strut_enabled(true);
+        paragraph
+            .set_strut_style(strut)
+            .set_text_style(&ts)
+            .set_apply_rounding_hack(false)
+            .set_letter_spacing_by_css_spec(true);
+        if single {
+            paragraph.set_max_lines(1).set_ellipsis("…");
+        }
+        let mut builder = ParagraphBuilder::new(&paragraph, self.fonts.clone());
+        builder.add_text(text);
+        let mut p = builder.build();
+        p.layout((width * scale).max(1.));
+        p
+    }
+
+    pub fn measure_styled(&self, text: &str, style: TextStyle) -> f32 {
+        if text.is_empty() {
+            return 0.;
+        }
+        self.layout(text, style, [0; 4], f32::INFINITY, false)
+            .longest_line()
+    }
+
+    pub fn measure_wrapped_styled(&self, text: &str, style: TextStyle, width: f32) -> i32 {
+        self.layout(text, style, [0; 4], width, false)
+            .height()
+            .ceil() as i32
+    }
+
+    pub fn rasterize_styled(
+        &self,
+        text: &str,
+        style: TextStyle,
+        rgba: [u8; 4],
+        max_width: f32,
+    ) -> TextBitmap {
+        let p = self.layout(text, style, rgba, max_width, true);
+        bitmap(&p, max_width, style.line_height.ceil() as i32 + 4)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_styled(
+        &self,
+        canvas: &mut Canvas,
+        text: &str,
+        x: i32,
+        y: i32,
+        max_width: f32,
+        style: TextStyle,
+        color: TextColor,
+    ) -> i32 {
+        let p = self.layout(
+            text,
+            style,
+            [color.r(), color.g(), color.b(), color.a()],
+            max_width,
+            false,
+        );
+        let height = p.height().ceil() as i32;
+        canvas.blend_bitmap(&bitmap(&p, max_width, height), x, y);
+        height
+    }
+}
+
+fn bitmap(p: &Paragraph, width: f32, height: i32) -> TextBitmap {
+    let width = width.ceil().max(1.) as i32;
+    let height = height.max(1);
+    let info = ImageInfo::new(
+        (width, height),
+        ColorType::RGBA8888,
+        AlphaType::Premul,
+        None,
+    );
+    let mut pixels = vec![0; info.compute_min_byte_size()];
+    {
+        let mut surface =
+            surfaces::wrap_pixels(&info, &mut pixels, None, None).expect("valid RGBA buffer");
+        p.paint(surface.canvas(), (0., 0.));
+    }
+    // TextBitmap carries straight RGBA. Canvas::blend_bitmap applies alpha.
+    for pixel in pixels.as_chunks_mut::<4>().0 {
+        let a = u32::from(pixel[3]);
+        if a > 0 && a < 255 {
+            for value in &mut pixel[..3] {
+                *value = ((u32::from(*value) * 255 + a / 2) / a).min(255) as u8;
+            }
+        }
+    }
+    TextBitmap {
+        width: width as u32,
+        height: height as u32,
+        pixels,
+    }
+}

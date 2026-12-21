@@ -241,6 +241,97 @@ fn render_blank_offscreen(
     Ok(false)
 }
 
+type Region = Rectangle<i32, Physical>;
+
+// Headless and winit retain the same offscreen texture across frames. Track
+// each output in local coordinates so motion on one connector cannot dirty
+// its idle neighbour. Keeping the texture alive rules out GL name reuse.
+pub(super) struct VirtualDamage {
+    target: GlesTexture,
+    scale: f64,
+    background: Color32F,
+    regions: Vec<Region>,
+    trackers: Vec<smithay::backend::renderer::damage::OutputDamageTracker>,
+    cursor: Option<Region>,
+}
+
+fn virtual_damage(
+    state: &mut App,
+    target: &GlesTexture,
+    stacks: &[Vec<crate::planes::OutputElement>],
+    scale: f64,
+    full: Region,
+    cursor: Option<Region>,
+) -> Result<Vec<Region>> {
+    let mut previous = state.virtual_damage.take();
+    if stacks.len() < 2 || state.perf_osd.is_some() {
+        return Ok(vec![full]);
+    }
+    let regions: Vec<_> = (0..stacks.len())
+        .map(|i| state.layout.output_source(i, scale))
+        .collect();
+    let background = state.background_color();
+    let valid = previous.as_ref().is_some_and(|p| {
+        p.target.tex_id() == target.tex_id()
+            && p.scale == scale
+            && p.regions == regions
+            && p.background == background
+    });
+    if !valid {
+        previous = None;
+    }
+    let mut history = previous.unwrap_or_else(|| VirtualDamage {
+        target: target.clone(),
+        scale,
+        background,
+        trackers: regions
+            .iter()
+            .map(|r| {
+                smithay::backend::renderer::damage::OutputDamageTracker::new(
+                    r.size,
+                    scale,
+                    Transform::Normal,
+                )
+            })
+            .collect(),
+        regions,
+        cursor: None,
+    });
+    let mut dirty = Vec::new();
+    for ((tracker, region), elements) in history
+        .trackers
+        .iter_mut()
+        .zip(&history.regions)
+        .zip(stacks)
+    {
+        let (damage, _) = tracker.damage_output(1, elements)?;
+        if let Some(rects) = damage {
+            for mut rect in rects.iter().copied() {
+                rect.loc += region.loc;
+                dirty.push(rect);
+            }
+        }
+    }
+    // The software cursor is painted last, outside the output stacks.
+    // Restore both footprints, including any part over a gap in the layout.
+    dirty.extend(history.cursor);
+    dirty.extend(cursor);
+    history.cursor = cursor;
+    state.virtual_damage = Some(history);
+    if !valid {
+        return Ok(vec![full]);
+    }
+    // Never draw overlapping translucent fragments twice.
+    let mut merged: Vec<Region> = Vec::new();
+    for mut rect in dirty.into_iter().filter_map(|r| r.intersection(full)) {
+        while let Some(i) = merged.iter().position(|r| r.overlaps(rect)) {
+            rect = rect.merge(merged.swap_remove(i));
+        }
+        merged.push(rect);
+    }
+    Ok(merged)
+}
+
 /// Shared by winit, headless and DRM. The latter holds the device mutably here,
 /// including on page flips between timer ticks. Reloading settings here
 /// would re-borrow that device to configure libinput and panic.
@@ -253,6 +344,9 @@ pub(super) fn render_scene(
     args: &Args,
 ) -> Result<bool> {
     aurora_common::profile_scope!("compositor.scene");
+    if state.locked || state.display_blanked {
+        state.virtual_damage = None;
+    }
     if state.locked {
         return render_locked_offscreen(state, renderer, target, output_size, buffer_size, args);
     }
@@ -284,25 +378,40 @@ pub(super) fn render_scene(
         let shape = state.current_cursor_shape();
         state.ensure_cursor(renderer, shape);
         let damage = Rectangle::from_size(output_size);
+        let cursor = software_cursor(state, shape, scale).map(|(loc, texture)| {
+            let size = texture.size();
+            Rectangle::new(loc, Size::from((size.w, size.h)))
+        });
+        let dirty = virtual_damage(state, target, &stacks, scale, damage, cursor)?;
         let mut framebuffer = renderer.bind(target)?;
         let mut frame = renderer.render(&mut framebuffer, output_size, Transform::Normal)?;
-        frame.clear(state.background_color(), &[damage])?;
+        if !dirty.is_empty() {
+            frame.clear(state.background_color(), &dirty)?;
+        }
         for (index, elements) in stacks.iter().enumerate() {
             use smithay::backend::renderer::element::utils::{Relocate, RelocateRenderElement};
             let region = state.layout.output_source(index, scale);
+            let clips: Vec<_> = dirty
+                .iter()
+                .filter_map(|r| r.intersection(region))
+                .collect();
+            if clips.is_empty() {
+                continue;
+            }
             if region == damage {
-                draw_render_elements(&mut frame, scale, elements, &[damage])?;
+                draw_render_elements(&mut frame, scale, elements, &clips)?;
             } else {
                 let local: Vec<_> = elements
                     .iter()
                     .map(|e| RelocateRenderElement::from_element(e, region.loc, Relocate::Relative))
                     .collect();
-                draw_render_elements(&mut frame, scale, &local, &[region])?;
+                draw_render_elements(&mut frame, scale, &local, &clips)?;
             }
         }
         draw_osd_and_cursor(&mut frame, state, shape, scale, &[damage])?;
         let _ = frame.finish()?;
     } else {
+        state.virtual_damage = None;
         draw_sampled_scene(state, renderer, target, output_size, scale)?;
     }
 
@@ -2222,6 +2331,31 @@ fn backdrop_key(app: &App, region: Rectangle<i32, Physical>) -> Option<BackdropK
     })
 }
 
+fn software_cursor(
+    state: &App,
+    shape: CursorShape,
+    scale: f64,
+) -> Option<(Point<i32, Physical>, &GlesTexture)> {
+    if state.separate_cursor
+        || !state.pointer_visible
+        || (!state.locked && state.timing.cursor.is_none() && shape == CursorShape::Arrow)
+        || state
+            .pending_screencopies
+            .iter()
+            .any(|pending| !pending.overlay_cursor)
+    {
+        return None;
+    }
+    let texture = state.cursor_textures[shape.index()].as_ref()?;
+    let hotspot = cursor_hotspot(shape);
+    let location = Point::<i32, Logical>::from((
+        state.pointer_location.x.round() as i32 - hotspot.x,
+        state.pointer_location.y.round() as i32 - hotspot.y,
+    ))
+    .to_physical_precise_round(scale);
+    Some((location, texture))
+}
+
 /// The beta OSD sits above all clients, even when screencopy omits the cursor.
 fn draw_osd_and_cursor(
     frame: &mut GlesFrame<'_, '_>,
@@ -2231,25 +2365,9 @@ fn draw_osd_and_cursor(
     damage: &[Rectangle<i32, Physical>],
 ) -> Result<()> {
     state.draw_perf_osd(frame)?;
-    if state.separate_cursor
-        || !state.pointer_visible
-        || (!state.locked && state.timing.cursor.is_none() && shape == CursorShape::Arrow)
-        || state
-            .pending_screencopies
-            .iter()
-            .any(|pending| !pending.overlay_cursor)
-    {
-        return Ok(());
-    }
-    let Some(cursor) = state.cursor_textures[shape.index()].as_ref() else {
+    let Some((location, cursor)) = software_cursor(state, shape, scale) else {
         return Ok(());
     };
-    let hotspot = cursor_hotspot(shape);
-    let location = Point::<i32, Logical>::from((
-        state.pointer_location.x.round() as i32 - hotspot.x,
-        state.pointer_location.y.round() as i32 - hotspot.y,
-    ))
-    .to_physical_precise_round(scale);
     frame
         .render_texture_at(
             cursor,

@@ -2699,6 +2699,7 @@ struct App {
     /// Native DRM state; `None` for the winit/headless backends.
     drm: crate::drm::DrmHandle,
     virtual_desktops: Vec<planes::Desktop>,
+    virtual_damage: Option<render::VirtualDamage>,
     window_texture_cache: render::WindowCache,
     /// Four window-control glyphs in the three design colours, rebuilt only
     /// when the theme or scale changes.
@@ -12128,6 +12129,7 @@ fn setup_session_with_outputs(
         wallpaper_key: None,
         drm: crate::drm::empty_handle(),
         virtual_desktops: Vec::new(),
+        virtual_damage: None,
         window_texture_cache: Default::default(),
         control_glyphs: None,
         x11_texture_cache: Default::default(),

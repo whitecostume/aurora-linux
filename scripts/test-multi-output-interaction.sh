@@ -375,6 +375,12 @@ def crop(scene, x, y, w=1, h=1):
 for x in (1380, 1610):
     red, green, blue = crop("during-drag", x, 440)
     assert green > blue + 30 and blue > red + 30, f"drag clipped at x={x}"
+# The previous position on the primary must return to wallpaper, including
+# the trailing edge of the shadow when the window lands on the secondary.
+for x in (1170, 1220, 1380):
+    assert crop("after-drag", x, 440, 20, 60) == crop(
+        "workspace-split-before-drag", x, 440, 20, 60
+    ), f"stale drag pixels at x={x}"
 full = "secondary-fullscreen"
 assert crop(full, 24, 90, 45, 45) == crop("after-drag", 24, 90, 45, 45), "primary Dock changed"
 assert crop(full, 5, 2, 115, 28) == crop("after-drag", 5, 2, 115, 28), "primary ribbon changed"

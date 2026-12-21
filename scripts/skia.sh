@@ -30,22 +30,45 @@ case "${1:-}" in
         verify "$file"
         cargo fetch --locked --target "$target"
         exit 0 ;;
-    check|perf) ;;
-    *) echo "usage: $0 fetch|check|perf" >&2; exit 2 ;;
+    check|perf|present|shared) ;;
+    *) echo "usage: $0 fetch|check|perf|present|shared" >&2; exit 2 ;;
 esac
 [[ -f $file ]] || { echo "Run just skia-fetch first" >&2; exit 1; }
 verify "$file"
 unset SKIA_SOURCE_DIR SKIA_LIBRARY_SEARCH_PATH FORCE_SKIA_BUILD FORCE_SKIA_BINARIES_DOWNLOAD
 export SKIA_BINARIES_URL="file://$file"
-args=(--frozen --release --target "$target" -p aurora-scene --features skia)
-if [[ $1 == perf ]]; then
+args=(--frozen --release --target "$target" -p aurora-scene)
+if [[ $1 == shared ]]; then
+    # The archives contain overlapping third-party objects. Export all
+    # binding entry points but let the linker select their dependencies.
+    tmp=$(mktemp -d)
+    trap 'rm -rf -- "$tmp"' EXIT
+    tar -xzf "$file" -C "$tmp"
+    d="$tmp/skia-binaries"
+    so="$tmp/libaurora-skia.so.159"
+    g++ -shared -Wl,-z,defs -Wl,-soname,libaurora-skia.so.159 -o "$so" \
+        -Wl,--whole-archive "$d/libskia-bindings.a" -Wl,--no-whole-archive \
+        -Wl,--start-group "$d"/lib{skia,skparagraph,skresources,skshaper,skunicode_core,skunicode_icu,svg}.a -Wl,--end-group \
+        -lfontconfig -lfreetype -lEGL -lGL -lwayland-client -lX11 -ldl -pthread -lz
+    ldd -r "$so" >"$tmp/dependencies.txt" 2>&1
+    if grep -E 'undefined symbol|not found' "$tmp/dependencies.txt"; then exit 1; fi
+    nm -D --defined-only "$so" >"$tmp/exports.txt"
+    grep -w C_SkSurfaces_WrapPixels "$tmp/exports.txt"
+    grep -w C_SkFontMgr_NewCustomEmpty "$tmp/exports.txt"
+    mkdir -p out/skia-shared
+    cp "$so" "$tmp/dependencies.txt" "$tmp/exports.txt" out/skia-shared/
+    stat -c '%n %s bytes' out/skia-shared/libaurora-skia.so.159
+elif [[ $1 == present ]]; then
+    cargo build "${args[@]}" --features present --bin aurora-skia-probe
+    bash scripts/test-skia-present.sh
+elif [[ $1 == perf ]]; then
     rounds="${AURORA_PERF_ROUNDS:-5}"
     [[ $rounds =~ ^[1-9][0-9]?$|^100$ ]] || { echo "Expected 1..100 rounds" >&2; exit 2; }
     out="out/perf-skia/$(date -u +%Y%m%dT%H%M%SZ)-$$"
     mkdir -p "$out"
     echo "Reports: $out" >&2
     for ((i=1; i<=rounds; ++i)); do
-        cargo run "${args[@]}" --example raster-perf >"$out/$i.json"
+        cargo run "${args[@]}" --features skia --example raster-perf >"$out/$i.json"
     done
     jq -s '
         def median: sort | length as $n
@@ -58,6 +81,6 @@ if [[ $1 == perf ]]; then
                                p99: (map(.render_ms.p99) | median)}}))}
     ' "$out"/[0-9]*.json | tee "$out/results.json"
 else
-    cargo clippy "${args[@]}" --all-targets -- -D warnings
-    cargo test "${args[@]}"
+    cargo clippy "${args[@]}" --features present --all-targets -- -D warnings
+    cargo test "${args[@]}" --features present
 fi

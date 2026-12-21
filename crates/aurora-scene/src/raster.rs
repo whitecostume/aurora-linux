@@ -1,6 +1,7 @@
 //! CPU replay into a caller-owned, little-endian wl_shm ARGB8888 buffer.
 
-use super::{Rect, Snapshot, merge};
+use super::{Rect, Snapshot, merge, text::SkiaTextRenderer};
+use skia_safe::QuickReject;
 use skia_safe::{AlphaType, Color, ColorType, ImageInfo, Paint, Rect as SkRect, surfaces};
 
 pub struct RasterTarget<'a> {
@@ -25,6 +26,15 @@ impl RasterTarget<'_> {
         scene: &Snapshot,
         previous: Option<&Snapshot>,
     ) -> Result<Vec<Rect>, &'static str> {
+        self.paint_with_text(scene, previous, None)
+    }
+
+    pub fn paint_with_text(
+        &mut self,
+        scene: &Snapshot,
+        previous: Option<&Snapshot>,
+        fonts: Option<&SkiaTextRenderer>,
+    ) -> Result<Vec<Rect>, &'static str> {
         if self.width <= 0
             || self.height <= 0
             || self.scale_120 == 0
@@ -38,9 +48,34 @@ impl RasterTarget<'_> {
             return Err("invalid buffer dimensions, stride or scale");
         }
 
+        let damage = self.damage(scene, previous);
+        if damage.is_empty() {
+            return Ok(damage);
+        }
+        let info = ImageInfo::new(
+            (self.width, self.height),
+            ColorType::BGRA8888,
+            AlphaType::Premul,
+            None,
+        );
+        let mut surface = surfaces::wrap_pixels(&info, self.pixels, self.stride, None)
+            .ok_or("Skia rejected the pixel buffer")?;
+        replay(
+            surface.canvas(),
+            scene,
+            fonts,
+            self.scale_120 as f32 / 120.,
+            &damage,
+        )?;
+        Ok(damage)
+    }
+
+    /// For wl_surface.damage_buffer pass the last submitted snapshot, even
+    /// when the slot selected for repaint was last used several frames ago.
+    pub fn damage(&self, scene: &Snapshot, previous: Option<&Snapshot>) -> Vec<Rect> {
         let full = Rect::new(0, 0, self.width, self.height);
         let scale = self.scale_120 as f32 / 120.0;
-        let damage = if let Some(old) = previous {
+        if let Some(old) = previous {
             let mut regions = Vec::new();
             for logical in scene.damage_since(old) {
                 let down = |v: i32| (v as f32 * scale).floor() as i32;
@@ -58,36 +93,71 @@ impl RasterTarget<'_> {
             regions
         } else {
             vec![full]
-        };
-        if damage.is_empty() {
-            return Ok(damage);
         }
-
-        let info = ImageInfo::new(
-            (self.width, self.height),
-            ColorType::BGRA8888,
-            AlphaType::Premul,
-            None,
-        );
-        let mut surface = surfaces::wrap_pixels(&info, self.pixels, self.stride, None)
-            .ok_or("Skia rejected the pixel buffer")?;
-        let canvas = surface.canvas();
-        let mut paint = Paint::default();
-        for &region in &damage {
-            canvas.save();
-            canvas.clip_rect(sk_rect(region), None, false);
-            canvas.clear(Color::TRANSPARENT);
-            canvas.scale((scale, scale));
-            for item in &scene.items {
-                if let Some([r, g, b, a]) = item.color {
-                    paint.set_color(Color::from_argb(a, r, g, b));
-                    canvas.draw_rect(sk_rect(item.visible), &paint);
-                }
-            }
-            canvas.restore();
-        }
-        Ok(damage)
     }
+}
+
+/// Both Ganesh and raster use the same logical drawing commands. The clip
+/// is installed in buffer pixels before applying the fractional scale.
+pub fn replay(
+    canvas: &skia_safe::Canvas,
+    scene: &Snapshot,
+    fonts: Option<&SkiaTextRenderer>,
+    scale: f32,
+    damage: &[Rect],
+) -> Result<(), &'static str> {
+    let mut paint = Paint::default();
+    for &region in damage {
+        canvas.save();
+        canvas.clip_rect(sk_rect(region), None, false);
+        canvas.clear(Color::TRANSPARENT);
+        canvas.scale((scale, scale));
+        let result = scene
+            .0
+            .as_ref()
+            .map(|root| draw(canvas, root, fonts, &mut paint, scale));
+        canvas.restore();
+        result.transpose()?;
+    }
+    Ok(())
+}
+
+fn draw(
+    canvas: &skia_safe::Canvas,
+    item: &super::Item,
+    fonts: Option<&SkiaTextRenderer>,
+    paint: &mut Paint,
+    scale: f32,
+) -> Result<(), &'static str> {
+    let visible = sk_rect(item.visible);
+    if canvas.quick_reject(&visible) {
+        return Ok(());
+    }
+    if let Some([r, g, b, a]) = item.color {
+        paint.set_color(Color::from_argb(a, r, g, b));
+        canvas.draw_rect(visible, paint);
+    }
+    if let Some((label, color)) = &item.label {
+        let fonts = fonts.ok_or("label requires an explicit font collection")?;
+        let bounds = sk_rect(item.bounds);
+        let paragraph = fonts.layout_at_scale(
+            &label.text,
+            label.style,
+            *color,
+            bounds.width(),
+            false,
+            scale,
+        );
+        canvas.save();
+        canvas.clip_rect(visible, None, false);
+        canvas.scale((scale.recip(), scale.recip()));
+        paragraph.paint(canvas, (bounds.left * scale, bounds.top * scale));
+        canvas.restore();
+    }
+    for child in item.children.iter().flatten() {
+        draw(canvas, child, fonts, paint, scale)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
