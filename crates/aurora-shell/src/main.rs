@@ -4,6 +4,10 @@
 //! clock. It talks to the compositor over a small JSON socket so a shell crash
 //! cannot take down the compositor or the applications.
 
+mod l10n {
+    include!(concat!(env!("OUT_DIR"), "/i18n_shell.rs"));
+}
+
 mod ai_client;
 mod calendar;
 mod chrome;
@@ -62,7 +66,7 @@ use std::{
 
 use anyhow::{Context, Result};
 use aurora_common::{
-    i18n::{self, TextKey},
+    i18n,
     ipc::{SHELL_SOCKET_NAME, ShellCommand, ShellEvent, WindowInfo, WorkArea},
     pages,
     settings::Settings,
@@ -695,24 +699,24 @@ fn ai_age_label(time: u64) -> String {
 ///
 /// `aurora_apps` owns what a category contains; the words are the shell's
 /// because they are interface text, not code.
-fn category_label(category: Category) -> &'static str {
+fn category_label(category: Category) -> String {
     match category {
-        Category::All => i18n::t(TextKey::CategoryAll),
-        Category::Frequent => i18n::t(TextKey::CategoryFrequent),
-        Category::Productivity => i18n::t(TextKey::CategoryProductivity),
-        Category::Creative => i18n::t(TextKey::CategoryCreative),
-        Category::System => i18n::t(TextKey::CategorySystem),
+        Category::All => l10n::t(l10n::Key::CategoryAll),
+        Category::Frequent => l10n::t(l10n::Key::CategoryFrequent),
+        Category::Productivity => l10n::t(l10n::Key::CategoryProductivity),
+        Category::Creative => l10n::t(l10n::Key::CategoryCreative),
+        Category::System => l10n::t(l10n::Key::CategorySystem),
     }
 }
 
 /// The clipboard row's kind word, in the current language.
-fn clip_kind_label(kind: aurora_clipboard::Kind) -> &'static str {
+fn clip_kind_label(kind: aurora_clipboard::Kind) -> String {
     match kind {
-        aurora_clipboard::Kind::Text => i18n::t(TextKey::ClipText),
-        aurora_clipboard::Kind::Link => i18n::t(TextKey::ClipLink),
-        aurora_clipboard::Kind::Command => i18n::t(TextKey::ClipCommand),
-        aurora_clipboard::Kind::Path => i18n::t(TextKey::ClipPath),
-        aurora_clipboard::Kind::Image => i18n::t(TextKey::ClipImage),
+        aurora_clipboard::Kind::Text => l10n::t(l10n::Key::ClipText),
+        aurora_clipboard::Kind::Link => l10n::t(l10n::Key::ClipLink),
+        aurora_clipboard::Kind::Command => l10n::t(l10n::Key::ClipCommand),
+        aurora_clipboard::Kind::Path => l10n::t(l10n::Key::ClipPath),
+        aurora_clipboard::Kind::Image => l10n::t(l10n::Key::ClipImage),
     }
 }
 
@@ -736,11 +740,11 @@ fn notice_icon(app: &str) -> &'static str {
 }
 
 /// The section heading over a group of search hits.
-fn source_label(source: aurora_search::Source) -> &'static str {
+fn source_label(source: aurora_search::Source) -> String {
     match source {
-        aurora_search::Source::App => i18n::t(TextKey::SourceApps),
-        aurora_search::Source::Setting => i18n::t(TextKey::SourceSettings),
-        aurora_search::Source::File => i18n::t(TextKey::SourceFiles),
+        aurora_search::Source::App => l10n::t(l10n::Key::SourceApps),
+        aurora_search::Source::Setting => l10n::t(l10n::Key::SourceSettings),
+        aurora_search::Source::File => l10n::t(l10n::Key::SourceFiles),
     }
 }
 
@@ -1297,7 +1301,7 @@ fn main() -> Result<()> {
         Ok(client) => shell.ai.client = Some(client),
         Err(error) => {
             eprintln!("aurora-ai unavailable: {error:#}");
-            shell.ai.error = Some(i18n::error(TextKey::AiServiceUnavailable, error));
+            shell.ai.error = Some(aurora_i18n::error(l10n::t(l10n::Key::AiServiceUnavailable), error));
         }
     }
 
@@ -1851,15 +1855,15 @@ impl AiRun {
         match action {
             AiAction::MoveFiles { items, .. } => {
                 let name = items.first()?.file_name()?.to_string_lossy().to_string();
-                Some(i18n::one(TextKey::AiMoving, name))
+                Some(l10n::one(l10n::Key::AiMoving, name))
             }
             AiAction::RenameFile { path, .. } => {
                 let name = path.file_name()?.to_string_lossy().to_string();
-                Some(i18n::one(TextKey::AiRenaming, name))
+                Some(l10n::one(l10n::Key::AiRenaming, name))
             }
             // Other action kinds have no per-file line in the delivery; the
             // generic executing label is honest about not naming a target.
-            _ => Some(i18n::t(TextKey::AiExecuting).to_string()),
+            _ => Some(l10n::t(l10n::Key::AiExecuting).to_string()),
         }
     }
 }
@@ -1957,20 +1961,20 @@ enum DrawerAction {
 }
 
 /// The AI tab's three prompt chips, in the design's order.
-fn ai_suggestions() -> [TextKey; 3] {
+fn ai_suggestions() -> [aurora_i18n::common::Key; 3] {
     [
-        TextKey::AiSuggestionArchive,
-        TextKey::AiSuggestionDisplay,
-        TextKey::AiSuggestionScreenshot,
+        aurora_i18n::common::Key::AiSuggestionArchive,
+        aurora_i18n::common::Key::AiSuggestionDisplay,
+        aurora_i18n::common::Key::AiSuggestionScreenshot,
     ]
 }
 
 /// The context card's three prompts, in the design's order.
-fn ai_context_prompts() -> [TextKey; 3] {
+fn ai_context_prompts() -> [aurora_i18n::common::Key; 3] {
     [
-        TextKey::AiSuggestionSummarize,
-        TextKey::AiSuggestionDuplicates,
-        TextKey::AiSuggestionOrganize,
+        aurora_i18n::common::Key::AiSuggestionSummarize,
+        aurora_i18n::common::Key::AiSuggestionDuplicates,
+        aurora_i18n::common::Key::AiSuggestionOrganize,
     ]
 }
 
@@ -1996,16 +2000,16 @@ impl AiChipStyle {
 /// footer says the plan only touches the App Space. A plan that moves or
 /// renames real files must say where those files actually go; only
 /// settings-only plans keep the delivered App Space line.
-fn ai_modal_scope_key(plan: &AiPlan) -> TextKey {
+fn ai_modal_scope_key(plan: &AiPlan) -> l10n::Key {
     if plan.actions.iter().any(|action| {
         matches!(
             action,
             AiAction::MoveFiles { .. } | AiAction::RenameFile { .. }
         )
     }) {
-        TextKey::AiModalScopeFiles
+        l10n::Key::AiModalScopeFiles
     } else {
-        TextKey::AiModalScope
+        l10n::Key::AiModalScope
     }
 }
 
@@ -2163,7 +2167,7 @@ struct Shell {
     clip_restore: Option<
         smithay_client_toolkit::reexports::calloop::channel::Sender<clipboard_watch::Command>,
     >,
-    clip_status: Option<TextKey>,
+    clip_status: Option<l10n::Key>,
     clip_locked: bool,
     clip_generation: u64,
     /// The smart centre drawer, when it is open.
@@ -3478,9 +3482,9 @@ impl Shell {
         );
 
         let (glyph, label) = match kind.as_str() {
-            "brightness" => ("☀", i18n::t(TextKey::Brightness)),
-            "mute" => ("🔇", i18n::t(TextKey::Muted)),
-            _ => ("🔊", i18n::t(TextKey::Volume)),
+            "brightness" => ("☀", l10n::t(l10n::Key::Brightness)),
+            "mute" => ("🔇", l10n::t(l10n::Key::Muted)),
+            _ => ("🔊", l10n::t(l10n::Key::Volume)),
         };
         let icon = self
             .text
@@ -3488,7 +3492,7 @@ impl Shell {
         canvas.blend_bitmap(&icon, 20, 18);
         self.text.draw(
             &mut canvas,
-            label,
+            &label,
             56,
             18,
             width as f32 - 96.0,
@@ -5825,11 +5829,11 @@ impl Shell {
             let (icon, name, action) = if index == 0 && layout.bottom.len() == 2 {
                 (
                     "settings",
-                    i18n::t(TextKey::DockSettings),
+                    l10n::t(l10n::Key::DockSettings),
                     DockAction::Settings,
                 )
             } else {
-                ("trash", i18n::t(TextKey::DockTrash), DockAction::Trash)
+                ("trash", l10n::t(l10n::Key::DockTrash), DockAction::Trash)
             };
             let running = action == DockAction::Settings
                 && self.running_app(chrome::DOCK_SETTINGS_ID).is_some();
@@ -5844,7 +5848,7 @@ impl Shell {
                 &mut canvas,
                 cell,
                 icon,
-                name,
+                &name,
                 running,
                 focused,
                 &self.docks[dock_index].feedback,
@@ -7305,10 +7309,10 @@ impl Shell {
 
     fn dock_hover_label(&self, action: DockAction) -> Option<String> {
         Some(match action {
-            DockAction::Launcher => i18n::t(TextKey::DockLauncher).to_owned(),
+            DockAction::Launcher => l10n::t(l10n::Key::DockLauncher).to_owned(),
             DockAction::App(index) => self.dock_app_name(self.dock_apps.get(index)?),
-            DockAction::Settings => i18n::t(TextKey::DockSettings).to_owned(),
-            DockAction::Trash => i18n::t(TextKey::DockTrash).to_owned(),
+            DockAction::Settings => l10n::t(l10n::Key::DockSettings).to_owned(),
+            DockAction::Trash => l10n::t(l10n::Key::DockTrash).to_owned(),
         })
     }
 
@@ -7436,14 +7440,14 @@ impl Shell {
             .iter()
             .any(|id| id.eq_ignore_ascii_case(&menu.id));
         let pin = if pinned {
-            TextKey::AppMenuUnpin
+            l10n::Key::AppMenuUnpin
         } else {
-            TextKey::AppMenuPin
+            l10n::Key::AppMenuPin
         };
-        for (index, label) in [TextKey::AppMenuOpen, pin]
+        for (index, label) in [l10n::Key::AppMenuOpen, pin]
             .into_iter()
-            .chain(menu.removal.is_some().then_some(TextKey::AppMenuRemove))
-            .chain(menu.has_develop().then_some(TextKey::AppMenuDevelop))
+            .chain(menu.removal.is_some().then_some(l10n::Key::AppMenuRemove))
+            .chain(menu.has_develop().then_some(l10n::Key::AppMenuDevelop))
             .enumerate()
         {
             let top = y + inset + index as i32 * row_h;
@@ -7485,7 +7489,7 @@ impl Shell {
             };
             let style = TextStyle::new(11.0 * menu.scale, 16.0 * menu.scale, "Inter");
             let label = self.text.rasterize_styled(
-                i18n::t(label),
+                &l10n::t(label),
                 style,
                 color.as_rgba(),
                 (w - 2 * (inset + 8)).max(1) as f32,
@@ -7826,11 +7830,11 @@ impl Shell {
             self.close_calendar();
         }
         self.clipboard.prune(aurora_clipboard::now());
-        if self.clip_status != Some(TextKey::ClipboardCopying) {
+        if self.clip_status != Some(l10n::Key::ClipboardCopying) {
             self.clip_status = self
                 .clip_restore
                 .is_none()
-                .then_some(TextKey::ClipboardUnavailable);
+                .then_some(l10n::Key::ClipboardUnavailable);
         }
         if let Some(existing) = self.clip_popover.as_mut() {
             existing.closing = false;
@@ -7938,7 +7942,7 @@ impl Shell {
     fn use_clipboard_entry(&mut self, index: usize) {
         if !self.settings.clipboard_history
             || self.clip_locked
-            || self.clip_status == Some(TextKey::ClipboardCopying)
+            || self.clip_status == Some(l10n::Key::ClipboardCopying)
         {
             return;
         }
@@ -7951,9 +7955,9 @@ impl Shell {
                 .is_ok()
         });
         self.clip_status = Some(if sent {
-            TextKey::ClipboardCopying
+            l10n::Key::ClipboardCopying
         } else {
-            TextKey::ClipboardUnavailable
+            l10n::Key::ClipboardUnavailable
         });
         if let Err(err) = self.draw_clipboard() {
             eprintln!("clipboard draw failed: {err:?}");
@@ -7993,7 +7997,7 @@ impl Shell {
                 {
                     self.close_clipboard();
                     self.show_notification(
-                        i18n::t(TextKey::ClipboardCopied).to_owned(),
+                        l10n::t(l10n::Key::ClipboardCopied).to_owned(),
                         String::new(),
                         qh,
                     );
@@ -8001,11 +8005,11 @@ impl Shell {
                 eprintln!("clipboard selection restored");
             }
             clipboard_watch::Event::Restored { applied: false, .. } => {
-                self.clip_status = Some(TextKey::ClipboardCopyFailed);
+                self.clip_status = Some(l10n::Key::ClipboardCopyFailed);
             }
             clipboard_watch::Event::Unavailable => {
                 self.clip_restore = None;
-                self.clip_status = Some(TextKey::ClipboardUnavailable);
+                self.clip_status = Some(l10n::Key::ClipboardUnavailable);
             }
         }
         if let Err(err) = self.draw_clipboard() {
@@ -8026,7 +8030,7 @@ impl Shell {
     }
 
     fn clipboard_action(&mut self, action: ClipAction) {
-        if self.clip_status == Some(TextKey::ClipboardCopying) {
+        if self.clip_status == Some(l10n::Key::ClipboardCopying) {
             return;
         }
         match action {
@@ -8061,7 +8065,7 @@ impl Shell {
     }
 
     fn move_clipboard_focus(&mut self, direction: isize) {
-        if self.clip_status == Some(TextKey::ClipboardCopying) {
+        if self.clip_status == Some(l10n::Key::ClipboardCopying) {
             return;
         }
         let Some(panel) = self.clip_popover.as_mut() else {
@@ -8123,7 +8127,7 @@ impl Shell {
         let focus = popover.focus;
         let hover = popover.hover;
         let recording = self.settings.clipboard_history;
-        let copying = self.clip_status == Some(TextKey::ClipboardCopying);
+        let copying = self.clip_status == Some(l10n::Key::ClipboardCopying);
         let available = self.clip_restore.is_some();
         let card_w =
             ((CLIP_W.min((width - 32).max(1)) as f32) * (0.98 + 0.02 * appear)).round() as i32;
@@ -8139,19 +8143,19 @@ impl Shell {
         let buttons = [
             (
                 ClipAction::Clear,
-                TextKey::ClipboardClear,
+                l10n::Key::ClipboardClear,
                 recording && !copying && !self.clipboard.is_empty(),
             ),
             (
                 ClipAction::Disable,
-                TextKey::ClipboardDisable,
+                l10n::Key::ClipboardDisable,
                 recording && !copying,
             ),
         ]
         .map(|(action, key, enabled)| {
-            let label = i18n::t(key);
+            let label = l10n::t(key);
             let width =
-                self.text.measure_styled(label, caption_style).ceil() as i32 + 2 * action_pad;
+                self.text.measure_styled(&label, caption_style).ceil() as i32 + 2 * action_pad;
             (action, label, enabled, width)
         });
         let actions_width = buttons[0].3 + buttons[1].3 + action_gap;
@@ -8168,14 +8172,14 @@ impl Shell {
                 })
             .max(1)
         };
-        let title = i18n::t(TextKey::ClipboardTitle);
-        let note = i18n::t(TextKey::ClipboardNote);
+        let title = l10n::t(l10n::Key::ClipboardTitle);
+        let note = l10n::t(l10n::Key::ClipboardNote);
         let title_h = self
             .text
-            .measure_wrapped_styled(title, title_style, heading_w as f32);
+            .measure_wrapped_styled(&title, title_style, heading_w as f32);
         let caption_h = self
             .text
-            .measure_wrapped_styled(note, caption_style, heading_w as f32);
+            .measure_wrapped_styled(&note, caption_style, heading_w as f32);
         let heading_content = (title_h + 1 + caption_h).max(26);
         let heading_h = if large {
             heading_content + scaled(10) + if stacked { scaled(9) + action_h } else { 0 }
@@ -8187,11 +8191,11 @@ impl Shell {
         } else {
             (heading_content - action_h) / 2
         };
-        let privacy = i18n::t(TextKey::ClipboardPrivacy);
+        let privacy = l10n::t(l10n::Key::ClipboardPrivacy);
         let privacy_w = (inner - 17).max(1);
         let privacy_h = self
             .text
-            .measure_wrapped_styled(privacy, note_style, privacy_w as f32);
+            .measure_wrapped_styled(&privacy, note_style, privacy_w as f32);
         let status_w = (inner - 2 * scaled(8)).max(1);
         let status_h = self.clip_status.map_or(0, |status| {
             let text_h =
@@ -8200,10 +8204,10 @@ impl Shell {
             text_h + scaled(12) + 2
         });
         let foot_h = CLIP_FOOT - 13 + privacy_h + if status_h > 0 { status_h + 8 } else { 0 };
-        let empty = i18n::t(if recording {
-            TextKey::ClipboardEmpty
+        let empty = l10n::t(if recording {
+            l10n::Key::ClipboardEmpty
         } else {
-            TextKey::ClipboardOff
+            l10n::Key::ClipboardOff
         });
         let empty_style = style(10.0, 15.0);
         let empty_h = self.text.measure_wrapped_styled(
@@ -8288,7 +8292,7 @@ impl Shell {
         );
         self.text.draw_styled(
             &mut canvas,
-            title,
+            &title,
             x + inset + heading_x,
             head_top,
             heading_w as f32,
@@ -8297,7 +8301,7 @@ impl Shell {
         );
         self.text.draw_styled(
             &mut canvas,
-            note,
+            &note,
             x + inset + heading_x,
             head_top + title_h + 1,
             heading_w as f32,
@@ -8368,9 +8372,9 @@ impl Shell {
             );
         }
         if !recording {
-            let label = i18n::t(TextKey::ClipboardEnable);
+            let label = l10n::t(l10n::Key::ClipboardEnable);
             let style = style(10.5, 15.0).weight(WEIGHT_LABEL);
-            let text_w = self.text.measure_styled(label, style).ceil() as i32;
+            let text_w = self.text.measure_styled(&label, style).ceil() as i32;
             let button_w = (text_w + 2 * scaled(10)).min(inner);
             let left = x + (card_w - button_w) / 2;
             let top = list_top + empty_h + scaled(19);
@@ -8405,7 +8409,7 @@ impl Shell {
             }
             self.text.draw_styled(
                 &mut canvas,
-                label,
+                &label,
                 left + scaled(10),
                 top + scaled(7),
                 (button_w - 2 * scaled(10)).max(1) as f32 + 1.0,
@@ -8534,7 +8538,7 @@ impl Shell {
                 status_y + scaled(6),
                 status_w as f32,
                 note_style,
-                if status == TextKey::ClipboardCopying {
+                if status == l10n::Key::ClipboardCopying {
                     palette.secondary
                 } else {
                     palette.danger
@@ -8549,7 +8553,7 @@ impl Shell {
         );
         self.text.draw_styled(
             &mut canvas,
-            privacy,
+            &privacy,
             x + inset + 17,
             foot_y,
             privacy_w as f32,
@@ -9375,10 +9379,10 @@ impl Shell {
             .unwrap_or_default();
         let content_w = calendar::WIDTH - 2 * px(calendar::PAD);
         let empty =
-            aurora_common::i18n_apps::calendar::t(aurora_common::i18n_apps::calendar::Key::Empty);
+            aurora_i18n::common::calendar_empty();
         let empty_height = if entries.is_empty() {
             self.text
-                .measure_wrapped_styled(empty, style(9.5, 13.0), (content_w - 12) as f32)
+                .measure_wrapped_styled(&empty, style(9.5, 13.0), (content_w - 12) as f32)
         } else {
             0
         };
@@ -9599,7 +9603,7 @@ impl Shell {
         if entries.is_empty() {
             self.text.draw_styled(
                 &mut list,
-                empty,
+                &empty,
                 6,
                 9 - event_scroll,
                 (content_w - 12) as f32,
@@ -9665,8 +9669,8 @@ impl Shell {
 
         let foot_style = style(8.5, 12.0);
         let foot_y = top + layout.footer_y;
-        let open_label = i18n::t(TextKey::CalendarOpen);
-        let open_w = self.text.measure_styled(open_label, foot_style).ceil() as i32;
+        let open_label = l10n::t(l10n::Key::CalendarOpen);
+        let open_w = self.text.measure_styled(&open_label, foot_style).ceil() as i32;
         let open = Region::new(
             content_x + content_w - open_w - 16,
             foot_y - (20 - layout.footer_height).max(0) / 2,
@@ -9685,7 +9689,7 @@ impl Shell {
         );
         self.text.draw_styled(
             &mut canvas,
-            open_label,
+            &open_label,
             open.x as i32 + 8,
             label_y,
             (open_w + 1) as f32,
@@ -9871,7 +9875,7 @@ impl Shell {
             TextColor::rgba(255, 255, 255, 255),
         );
         let title = self.text.rasterize_styled(
-            i18n::t(TextKey::DrawerTitle),
+            &l10n::t(l10n::Key::DrawerTitle),
             TextStyle::new(12.5 * scale, 16.0 * scale, "Inter").weight(WEIGHT_TITLE),
             palette.text.as_rgba(),
             layout.title.width as f32,
@@ -9882,7 +9886,7 @@ impl Shell {
             layout.title.y as i32,
         );
         let subtitle = self.text.rasterize_styled(
-            i18n::t(TextKey::DrawerSubtitle),
+            &l10n::t(l10n::Key::DrawerSubtitle),
             TextStyle::new(8.5 * scale, 11.0 * scale, "Inter"),
             palette.tertiary.as_rgba(),
             layout.subtitle.width as f32,
@@ -10440,7 +10444,7 @@ impl Shell {
         let chips_y = input.y as i32 + px(44) + px(8);
         let (chips, chips_bottom) = self.ai_chip_regions(
             Region::new(x + pad, chips_y, width - 2 * pad, 0),
-            ai_suggestions().map(i18n::ai_chip_label),
+            ai_suggestions().map(aurora_i18n::ai_chip_label),
             AiChipStyle::Suggestion,
             scale,
         );
@@ -10504,7 +10508,7 @@ impl Shell {
             TextColor::rgba(255, 255, 255, 255),
         );
         let title = self.text.rasterize_styled(
-            i18n::t(TextKey::AiGreeting),
+            &l10n::t(l10n::Key::AiGreeting),
             style(10.5, 14.0).weight(WEIGHT_TITLE),
             palette.text.as_rgba(),
             (width - pad - px(36) - pad) as f32,
@@ -10512,7 +10516,7 @@ impl Shell {
         let title_x = x + pad + px(28) + px(8);
         canvas.blend_bitmap(&title, title_x, title_y);
         let subtitle = self.text.rasterize_styled(
-            i18n::t(TextKey::AiQuestion),
+            &l10n::t(l10n::Key::AiQuestion),
             style(8.5, 11.0),
             palette.tertiary.as_rgba(),
             (x + width - pad - title_x) as f32,
@@ -10564,7 +10568,7 @@ impl Shell {
                 .drawer
                 .as_ref()
                 .is_some_and(|drawer| self.search_ime.is_entered(drawer.surface.wl_surface()));
-        let placeholder = i18n::t(TextKey::AiPlaceholder);
+        let placeholder = l10n::t(l10n::Key::AiPlaceholder);
         let preview_text = if active_ime {
             self.search_ime
                 .preview(&self.ai.input)
@@ -10577,7 +10581,7 @@ impl Shell {
             .filter(|t| !t.is_empty())
             .unwrap_or_else(|| {
                 if self.ai.input.text().is_empty() {
-                    placeholder
+                    &placeholder
                 } else {
                     self.ai.input.text()
                 }
@@ -10593,7 +10597,7 @@ impl Shell {
             &input_style,
             false,
             active_ime,
-            placeholder,
+            &placeholder,
         );
         let clamped_caret = caret_x.min(text_rect.x + text_rect.width - 2);
         if focused && show_caret {
@@ -10650,7 +10654,7 @@ impl Shell {
             accent,
         );
         let note = self.text.rasterize_styled(
-            i18n::t(TextKey::AiPreviewNote),
+            &l10n::t(l10n::Key::AiPreviewNote),
             style(8.0, 10.0),
             palette.tertiary.as_rgba(),
             (width - 2 * pad - px(13)) as f32,
@@ -10689,7 +10693,7 @@ impl Shell {
                 palette.hairline,
             );
             let heading = self.text.rasterize_styled(
-                i18n::t(TextKey::AiErrorHeading),
+                &l10n::t(l10n::Key::AiErrorHeading),
                 style(9.5, 12.0).weight(WEIGHT_LABEL),
                 palette.danger.as_rgba(),
                 (width - 2 * px(10)) as f32,
@@ -10707,14 +10711,15 @@ impl Shell {
                     // The service emits one MoveFiles action per file, so
                     // done/total is a real file count (design `.ai-progress
                     // span`: "已移动 7 / 12 个文件").
-                    i18n::two(TextKey::AiMoveCount, run.done, run.total)
+                    l10n::two(l10n::Key::AiMoveCount, run.done, run.total)
                 } else {
-                    i18n::three(
-                        TextKey::AiStepsDone,
+                    l10n::three(
+                        l10n::Key::AiStepsDone,
                         run.done,
                         run.total,
                         run.completed_detail()
-                            .unwrap_or_else(|| i18n::t(TextKey::AiPreparing)),
+                            .map(str::to_string)
+                            .unwrap_or_else(|| l10n::t(l10n::Key::AiPreparing)),
                     )
                 };
                 let ratio = if run.total == 0 {
@@ -10767,7 +10772,7 @@ impl Shell {
                 },
             );
             let heading = self.text.rasterize_styled(
-                &i18n::one(TextKey::AiRunning, summary),
+                &l10n::one(l10n::Key::AiRunning, summary),
                 style(9.5, 12.0).weight(WEIGHT_LABEL),
                 palette.text.as_rgba(),
                 layout.heading.width as f32,
@@ -10834,12 +10839,12 @@ impl Shell {
             for (button, label, action) in [
                 (
                     layout.cancel,
-                    i18n::t(TextKey::AiUndo),
+                    l10n::t(l10n::Key::AiUndo),
                     DrawerAction::AiCancelRun,
                 ),
                 (
                     layout.background,
-                    i18n::t(TextKey::AiRunBackground),
+                    l10n::t(l10n::Key::AiRunBackground),
                     DrawerAction::AiBackgroundRun,
                 ),
             ] {
@@ -10859,10 +10864,10 @@ impl Shell {
                     8.0,
                     palette.hairline,
                 );
-                let label_width = (self.text.measure_styled(label, button_style).ceil() as i32)
+                let label_width = (self.text.measure_styled(&label, button_style).ceil() as i32)
                     .min(button.width as i32);
                 let bitmap = self.text.rasterize_styled(
-                    label,
+                    &label,
                     button_style,
                     accent.as_rgba(),
                     button.width as f32,
@@ -10880,21 +10885,21 @@ impl Shell {
         // History: the service's real completed plans, newest first.
         let section_y = next_y + px(15);
         let heading = self.text.rasterize_styled(
-            i18n::t(TextKey::AiRecent),
+            &l10n::t(l10n::Key::AiRecent),
             style(10.0, 13.0).weight(WEIGHT_TITLE),
             palette.text.as_rgba(),
             200.0,
         );
         canvas.blend_bitmap(&heading, x + 2, section_y);
         let count_text = if self.ai.show_all_history {
-            i18n::t(TextKey::CategoryAll)
+            l10n::t(l10n::Key::CategoryAll)
         } else {
-            i18n::t(TextKey::Today)
+            aurora_i18n::common::today()
         };
         let count_style = style(8.5, 13.0);
-        let count_width = self.text.measure_styled(count_text, count_style).ceil() as i32;
+        let count_width = self.text.measure_styled(&count_text, count_style).ceil() as i32;
         let count = self.text.rasterize_styled(
-            count_text,
+            &count_text,
             count_style,
             palette.tertiary.as_rgba(),
             count_width as f32 + 2.0,
@@ -10906,7 +10911,7 @@ impl Shell {
         let mut row_y = section_y + px(13) + px(7);
         if rows.is_empty() {
             let empty = self.text.rasterize_styled(
-                i18n::t(TextKey::AiEmpty),
+                &l10n::t(l10n::Key::AiEmpty),
                 style(8.5, 12.0),
                 palette.tertiary.as_rgba(),
                 width as f32 - 4.0,
@@ -10929,7 +10934,7 @@ impl Shell {
             }
             let undo = undo_plan_id.as_deref() == Some(entry.plan_id.as_str());
             let meta = if undo {
-                i18n::t(TextKey::AiUndo).to_owned()
+                l10n::t(l10n::Key::AiUndo).to_owned()
             } else {
                 ai_age_label(entry.time)
             };
@@ -10998,7 +11003,7 @@ impl Shell {
         if !self.ai.show_all_history {
             let context_section = row_y + px(15);
             let context_heading = self.text.rasterize_styled(
-                i18n::t(TextKey::AiContext),
+                &l10n::t(l10n::Key::AiContext),
                 style(10.0, 13.0).weight(WEIGHT_TITLE),
                 palette.text.as_rgba(),
                 200.0,
@@ -11021,8 +11026,8 @@ impl Shell {
                 });
             let (ctx_title, ctx_sub, ctx_app) = focused.unwrap_or_else(|| {
                 (
-                    i18n::t(TextKey::AiDesktop).to_string(),
-                    i18n::t(TextKey::AiNoFocusedWindow).to_string(),
+                    l10n::t(l10n::Key::AiDesktop).to_string(),
+                    l10n::t(l10n::Key::AiNoFocusedWindow).to_string(),
                     String::new(),
                 )
             });
@@ -11036,7 +11041,7 @@ impl Shell {
                     width - 2 * px(10),
                     0,
                 ),
-                ai_context_prompts().map(i18n::ai_chip_label),
+                ai_context_prompts().map(aurora_i18n::ai_chip_label),
                 AiChipStyle::Context,
                 scale,
             );
@@ -11154,14 +11159,14 @@ impl Shell {
             palette.hairline,
         );
         let label = if self.ai.show_all_history {
-            i18n::t(TextKey::AiHideHistory)
+            l10n::t(l10n::Key::AiHideHistory)
         } else {
-            i18n::t(TextKey::AiShowHistory)
+            l10n::t(l10n::Key::AiShowHistory)
         };
         let label_style = TextStyle::new(9.5 * scale, 14.0 * scale, "Inter").weight(WEIGHT_LABEL);
         let max_label_width = foot.width as i32 - px(20) - 8;
         let label_width =
-            (self.text.measure_styled(label, label_style).ceil() as i32).min(max_label_width);
+            (self.text.measure_styled(&label, label_style).ceil() as i32).min(max_label_width);
         let group_width = label_width + px(20);
         self.paint_system_icon(
             canvas,
@@ -11175,7 +11180,7 @@ impl Shell {
             palette.secondary,
         );
         let bitmap = self.text.rasterize_styled(
-            label,
+            &label,
             label_style,
             palette.secondary.as_rgba(),
             label_width as f32 + 2.0,
@@ -11282,14 +11287,14 @@ impl Shell {
         let label_y = y + (height - title_line - detail_line - 1) / 2;
         let label_width = (width - 44).max(1) as f32;
         let label = self.text.rasterize_styled(
-            i18n::t(TextKey::NotificationsDnd),
+            &l10n::t(l10n::Key::NotificationsDnd),
             TextStyle::new(9.5 * scale, 13.0 * scale, "Inter").weight(WEIGHT_LABEL),
             palette.text.as_rgba(),
             label_width,
         );
         canvas.blend_bitmap(&label, x + 5, label_y);
         let detail = self.text.rasterize_styled(
-            i18n::t(TextKey::NotificationsDndDetail),
+            &l10n::t(l10n::Key::NotificationsDndDetail),
             TextStyle::new(8.0 * scale, 11.0 * scale, "Inter"),
             palette.tertiary.as_rgba(),
             label_width,
@@ -11343,9 +11348,9 @@ impl Shell {
                 continue;
             };
             let (name, label) = match (group, layout.empty.is_some()) {
-                (_, true) => ("empty", TextKey::DrawerNotifications),
-                (0, false) => ("today", TextKey::Today),
-                _ => ("earlier", TextKey::NotificationsEarlier),
+                (_, true) => ("empty", l10n::t(l10n::Key::DrawerNotifications)),
+                (0, false) => ("today", aurora_i18n::common::today()),
+                _ => ("earlier", l10n::t(l10n::Key::NotificationsEarlier)),
             };
             dump_region(&format!("notifications.section.{name}"), heading);
             let unread = indices
@@ -11353,9 +11358,9 @@ impl Shell {
                 .filter(|index| !self.history.notices[**index].read)
                 .count();
             let meta = if layout.empty.is_some() {
-                i18n::one(TextKey::NotificationsCount, 0)
+                l10n::one(l10n::Key::NotificationsCount, 0)
             } else if unread > 0 {
-                i18n::one(TextKey::NotificationsUnread, unread)
+                l10n::one(l10n::Key::NotificationsUnread, unread)
             } else {
                 String::new()
             };
@@ -11364,7 +11369,7 @@ impl Shell {
             let meta_style = TextStyle::new(8.5 * scale, 13.0 * scale, "Inter");
             let meta_width = self.text.measure_styled(&meta, meta_style).ceil() as i32;
             let left = self.text.rasterize_styled(
-                i18n::t(label),
+                &label,
                 label_style,
                 palette.text.as_rgba(),
                 (heading.width as f32 - meta_width as f32 - 8.0).max(1.0),
@@ -11412,23 +11417,23 @@ impl Shell {
             let title_y = y + 22 + 6;
             for (label, style, color, y) in [
                 (
-                    TextKey::NotificationsEmpty,
+                    l10n::Key::NotificationsEmpty,
                     TextStyle::new(9.5 * scale, 13.0 * scale, "Inter").weight(WEIGHT_LABEL),
                     palette.secondary,
                     title_y,
                 ),
                 (
-                    TextKey::NotificationsEmptyDetail,
+                    l10n::Key::NotificationsEmptyDetail,
                     TextStyle::new(8.0 * scale, 11.0 * scale, "Inter"),
                     palette.tertiary,
                     title_y + title_line + 4,
                 ),
             ] {
-                let label = i18n::t(label);
-                let width = self.text.measure_styled(label, style).ceil() as i32;
+                let label = l10n::t(label);
+                let width = self.text.measure_styled(&label, style).ceil() as i32;
                 let line =
                     self.text
-                        .rasterize_styled(label, style, color.as_rgba(), width.max(1) as f32);
+                        .rasterize_styled(&label, style, color.as_rgba(), width.max(1) as f32);
                 canvas.blend_bitmap(&line, center - width / 2, y);
             }
         }
@@ -11565,9 +11570,9 @@ impl Shell {
             footer.height as i32,
         );
         // `prototype.html .notif-footer`: clear is a 22 px target with 6 px padding.
-        let label = i18n::t(TextKey::NotificationsClearAll);
+        let label = l10n::t(l10n::Key::NotificationsClearAll);
         let style = TextStyle::new(8.5 * scale, 11.0 * scale, "Inter");
-        let label_width = self.text.measure_styled(label, style).ceil() as i32;
+        let label_width = self.text.measure_styled(&label, style).ceil() as i32;
         let clear_h = chrome::drawer_px(22, scale);
         let clear_y = y + (h - clear_h) / 2;
         let enabled = !self.history.notices.is_empty();
@@ -11582,7 +11587,7 @@ impl Shell {
         }
         let clear = self
             .text
-            .rasterize_styled(label, style, color, label_width.max(1) as f32);
+            .rasterize_styled(&label, style, color, label_width.max(1) as f32);
         canvas.blend_bitmap(
             &clear,
             x + 6,
@@ -11595,9 +11600,9 @@ impl Shell {
             ));
         }
 
-        let label = i18n::t(TextKey::NotificationsSettings);
+        let label = l10n::t(l10n::Key::NotificationsSettings);
         let style = TextStyle::new(10.0 * scale, 13.0 * scale, "Inter");
-        let label_width = self.text.measure_styled(label, style).ceil() as i32;
+        let label_width = self.text.measure_styled(&label, style).ceil() as i32;
         // `.btn`: 12 px side padding, 12 px icon and 5 px gap.
         let button_w = label_width + 41;
         let button_x = x + w - button_w;
@@ -11618,7 +11623,7 @@ impl Shell {
             palette.secondary,
         );
         let settings_text = self.text.rasterize_styled(
-            label,
+            &label,
             style,
             palette.secondary.as_rgba(),
             label_width.max(1) as f32,
@@ -11663,25 +11668,25 @@ impl Shell {
             ),
             (
                 "bt",
-                i18n::t(TextKey::QuickBluetooth),
+                &l10n::t(l10n::Key::QuickBluetooth),
                 self.quick_settings.powered(Control::Bluetooth),
                 Some(DrawerAction::Switch(Control::Bluetooth)),
             ),
             (
                 "dnd",
-                i18n::t(TextKey::QuickDnd),
+                &l10n::t(l10n::Key::QuickDnd),
                 Some(self.dnd),
                 Some(DrawerAction::Dnd),
             ),
             (
                 "moon",
-                i18n::t(TextKey::QuickDark),
+                &l10n::t(l10n::Key::QuickDark),
                 Some(dark),
                 Some(DrawerAction::Dark),
             ),
             (
                 "cast",
-                i18n::t(TextKey::QuickCast),
+                &l10n::t(l10n::Key::QuickCast),
                 std::path::Path::new(quick_settings::MIRACAST_PROGRAM)
                     .is_file()
                     .then(|| self.quick_settings.wifi_direct())
@@ -11693,7 +11698,7 @@ impl Shell {
             ),
             (
                 "battery",
-                i18n::t(TextKey::QuickPowerSaving),
+                &l10n::t(l10n::Key::QuickPowerSaving),
                 self.quick_settings.powered(Control::PowerSaver),
                 Some(DrawerAction::Switch(Control::PowerSaver)),
             ),
@@ -12078,7 +12083,7 @@ impl Shell {
             let text_width =
                 (media.width - f64::from(chrome::MEDIA_EMPTY_TEXT_X) - 11.0).max(40.0) as f32;
             let title = self.text.rasterize_styled(
-                i18n::t(TextKey::QuickMediaEmpty),
+                &l10n::t(l10n::Key::QuickMediaEmpty),
                 TextStyle::new(8.5 * scale, 11.0 * scale, "Inter").weight(WEIGHT_LABEL),
                 palette.secondary.as_rgba(),
                 text_width,
@@ -12088,7 +12093,7 @@ impl Shell {
             // no nine-language string yet. Use the existing short line rather
             // than inventing translations; the missing copy is a design TODO.
             let body = self.text.rasterize_styled(
-                i18n::t(TextKey::LockNoPlayer),
+                &aurora_i18n::common::lock_no_player(),
                 TextStyle::new(8.5 * scale, 11.0 * scale, "Inter"),
                 palette.tertiary.as_rgba(),
                 text_width,
@@ -12099,7 +12104,7 @@ impl Shell {
         // Connection section: the design's `.dr-sec` and two 42 px rows.
         let connections_y = layout.connections_heading;
         let heading = self.text.rasterize_styled(
-            i18n::t(TextKey::DrawerConnections),
+            &l10n::t(l10n::Key::DrawerConnections),
             TextStyle::new(10.0 * scale, 13.0 * scale, "Inter").weight(WEIGHT_TITLE),
             palette.text.as_rgba(),
             width as f32 * 0.38,
@@ -12125,26 +12130,26 @@ impl Shell {
                 "monitor",
                 network.clone(),
                 if connected {
-                    i18n::one(TextKey::Connected, &network)
+                    l10n::one(l10n::Key::Connected, &network)
                 } else {
-                    i18n::t(TextKey::WifiOffline).to_string()
+                    l10n::t(l10n::Key::WifiOffline).to_string()
                 },
                 if connected {
-                    i18n::t(TextKey::DrawerStable)
+                    l10n::t(l10n::Key::DrawerStable)
                 } else {
-                    i18n::t(TextKey::NotConnected)
+                    l10n::t(l10n::Key::NotConnected)
                 },
             ),
             (
                 "bt",
-                i18n::t(TextKey::QuickBluetooth).to_string(),
+                l10n::t(l10n::Key::QuickBluetooth).to_string(),
                 bluetooth
                     .clone()
-                    .unwrap_or_else(|| i18n::t(TextKey::NoBluetoothDevice).to_string()),
+                    .unwrap_or_else(|| l10n::t(l10n::Key::NoBluetoothDevice).to_string()),
                 if self.quick_settings.powered(Control::Bluetooth) == Some(true) {
-                    i18n::t(TextKey::On)
+                    aurora_i18n::common::on()
                 } else {
-                    i18n::t(TextKey::Off)
+                    aurora_i18n::common::off()
                 },
             ),
         ];
@@ -12218,10 +12223,10 @@ impl Shell {
         for (index, (glyph, title, action)) in [
             (
                 "settings",
-                i18n::t(TextKey::QuickAllSettings),
+                l10n::t(l10n::Key::QuickAllSettings),
                 DrawerAction::OpenSettings,
             ),
-            ("lock", i18n::t(TextKey::QuickLock), DrawerAction::Lock),
+            ("lock", l10n::t(l10n::Key::QuickLock), DrawerAction::Lock),
         ]
         .into_iter()
         .enumerate()
@@ -12242,7 +12247,7 @@ impl Shell {
             let style = TextStyle::new(10.0 * scale, 13.0 * scale, "Inter");
             let text_width = self
                 .text
-                .measure_styled(title, style)
+                .measure_styled(&title, style)
                 .ceil()
                 .min((button.width as f32 - 25.0).max(1.0)) as i32;
             let group_width = 12 + 5 + text_width;
@@ -12254,7 +12259,7 @@ impl Shell {
                 palette.secondary,
             );
             let bitmap = self.text.rasterize_styled(
-                title,
+                &title,
                 style,
                 palette.text.as_rgba(),
                 (text_width + 2) as f32,
@@ -12280,7 +12285,7 @@ impl Shell {
         };
         match client.send(&AiRequest::History { limit: 20 }) {
             Ok(()) => self.ai.history_requested = true,
-            Err(error) => self.ai.error = Some(i18n::error(TextKey::AiHistoryReadFailed, error)),
+            Err(error) => self.ai.error = Some(aurora_i18n::error(l10n::t(l10n::Key::AiHistoryReadFailed), error)),
         }
     }
 
@@ -12291,7 +12296,7 @@ impl Shell {
             return;
         }
         let Some(client) = self.ai.client.as_ref() else {
-            self.ai.error = Some(i18n::t(TextKey::AiNotRunning).to_string());
+            self.ai.error = Some(l10n::t(l10n::Key::AiNotRunning).to_string());
             let _ = self.draw_drawer();
             return;
         };
@@ -12301,7 +12306,7 @@ impl Shell {
                 self.ai.input.clear();
                 eprintln!("ai plan requested");
             }
-            Err(error) => self.ai.error = Some(i18n::error(TextKey::AiPlanFailed, error)),
+            Err(error) => self.ai.error = Some(aurora_i18n::error(l10n::t(l10n::Key::AiPlanFailed), error)),
         }
         if let Err(error) = self.draw_drawer() {
             eprintln!("drawer draw failed: {error:?}");
@@ -12347,7 +12352,7 @@ impl Shell {
                 self.ai.run = None;
                 self.ai.undo = None;
                 self.ai.history_requested = false;
-                self.ai.error = Some(i18n::t(TextKey::AiDisconnected).to_string());
+                self.ai.error = Some(l10n::t(l10n::Key::AiDisconnected).to_string());
                 self.close_ai_modal();
             }
             ai_client::Event::Response(response) => {
@@ -12360,7 +12365,7 @@ impl Shell {
                         });
                         if let Err(error) = self.open_ai_modal(plan, qh) {
                             self.ai.pending = None;
-                            self.ai.error = Some(i18n::error(TextKey::AiApprovalFailed, error));
+                            self.ai.error = Some(aurora_i18n::error(l10n::t(l10n::Key::AiApprovalFailed), error));
                         }
                     }
                     AiResponse::Started { total, .. } => {
@@ -12428,7 +12433,7 @@ impl Shell {
                         );
                         self.show_notification(
                             "Aurora AI".to_string(),
-                            i18n::one(TextKey::AiCompleted, summary),
+                            l10n::one(l10n::Key::AiCompleted, summary),
                             qh,
                         );
                     }
@@ -12498,7 +12503,7 @@ impl Shell {
                         self.request_ai_history();
                         self.show_notification(
                             "Aurora AI".to_string(),
-                            i18n::one(TextKey::AiUndoCompleted, detail),
+                            l10n::one(l10n::Key::AiUndoCompleted, detail),
                             qh,
                         );
                     }
@@ -12619,10 +12624,10 @@ impl Shell {
             }) {
                 Ok(()) => eprintln!("ai cancel requested: {plan_id}"),
                 Err(error) => {
-                    self.ai.error = Some(i18n::error(TextKey::AiExecFailed, error));
+                    self.ai.error = Some(aurora_i18n::error(l10n::t(l10n::Key::AiExecFailed), error));
                 }
             },
-            None => self.ai.error = Some(i18n::t(TextKey::AiDisconnected).to_string()),
+            None => self.ai.error = Some(l10n::t(l10n::Key::AiDisconnected).to_string()),
         }
         // The service's Cancelled response refreshes the history with the
         // rolled-back entry; the card itself is gone immediately so a second
@@ -12659,10 +12664,10 @@ impl Shell {
             }) {
                 Ok(()) => eprintln!("ai undo requested: {}", undo.plan_id),
                 Err(error) => {
-                    self.ai.error = Some(i18n::error(TextKey::AiExecFailed, error));
+                    self.ai.error = Some(aurora_i18n::error(l10n::t(l10n::Key::AiExecFailed), error));
                 }
             },
-            None => self.ai.error = Some(i18n::t(TextKey::AiDisconnected).to_string()),
+            None => self.ai.error = Some(l10n::t(l10n::Key::AiDisconnected).to_string()),
         }
         if let Err(error) = self.draw_drawer() {
             eprintln!("drawer draw failed: {error:?}");
@@ -12700,10 +12705,10 @@ impl Shell {
                     self.ai.error = None;
                     eprintln!("ai execute approved");
                 }
-                Err(error) => self.ai.error = Some(i18n::error(TextKey::AiExecFailed, error)),
+                Err(error) => self.ai.error = Some(aurora_i18n::error(l10n::t(l10n::Key::AiExecFailed), error)),
             }
         } else {
-            self.ai.error = Some(i18n::t(TextKey::AiDisconnected).to_string());
+            self.ai.error = Some(l10n::t(l10n::Key::AiDisconnected).to_string());
         }
         self.close_ai_modal();
         if let Err(error) = self.draw_drawer() {
@@ -12780,14 +12785,14 @@ impl Shell {
             TextColor::rgba(255, 255, 255, 255),
         );
         let title = self.text.rasterize_styled(
-            i18n::t(TextKey::AiModalTitle),
+            &l10n::t(l10n::Key::AiModalTitle),
             TextStyle::new(13.0, 17.0, "Inter").weight(WEIGHT_TITLE),
             palette.text.as_rgba(),
             360.0,
         );
         canvas.blend_bitmap(&title, x + 60, y + 17);
         let subtitle = self.text.rasterize_styled(
-            i18n::t(TextKey::AiModalSubtitle),
+            &l10n::t(l10n::Key::AiModalSubtitle),
             TextStyle::new(9.0, 12.0, "Inter"),
             palette.tertiary.as_rgba(),
             260.0,
@@ -12894,7 +12899,7 @@ impl Shell {
             accent,
         );
         let note = self.text.rasterize_styled(
-            i18n::t(ai_modal_scope_key(&plan)),
+            &l10n::t(ai_modal_scope_key(&plan)),
             TextStyle::new(8.5, 12.0, "Inter"),
             palette.tertiary.as_rgba(),
             card.width as f32 - 54.0,
@@ -12904,8 +12909,8 @@ impl Shell {
         // Footer buttons: cancel on the left of allow, both right-aligned.
         let foot_y = note_y + 12 + 14;
         let allow_style = TextStyle::new(10.0, 14.0, "Inter").weight(WEIGHT_LABEL);
-        let allow_text = i18n::t(TextKey::AiAllow);
-        let allow_text_width = self.text.measure_styled(allow_text, allow_style).ceil() as i32;
+        let allow_text = l10n::t(l10n::Key::AiAllow);
+        let allow_text_width = self.text.measure_styled(&allow_text, allow_style).ceil() as i32;
         let allow = Region::new(
             x + card.width as i32 - 18 - (allow_text_width + 42),
             foot_y,
@@ -12928,13 +12933,13 @@ impl Shell {
         );
         let allow_label =
             self.text
-                .rasterize_styled(allow_text, allow_style, palette.on_accent.as_rgba(), 160.0);
+                .rasterize_styled(&allow_text, allow_style, palette.on_accent.as_rgba(), 160.0);
         canvas.blend_bitmap(&allow_label, allow.x as i32 + 28, allow.y as i32 + 8);
         regions.push((allow, AiModalAction::Allow));
 
         let cancel_style = TextStyle::new(10.0, 14.0, "Inter");
-        let cancel_text = i18n::t(TextKey::AiCancel);
-        let cancel_width = self.text.measure_styled(cancel_text, cancel_style).ceil() as i32 + 24;
+        let cancel_text = l10n::t(l10n::Key::AiCancel);
+        let cancel_width = self.text.measure_styled(&cancel_text, cancel_style).ceil() as i32 + 24;
         let cancel = Region::new(allow.x as i32 - 7 - cancel_width, foot_y, cancel_width, 30);
         canvas.fill_rounded_rect(
             cancel.x as f32,
@@ -12945,7 +12950,7 @@ impl Shell {
             palette.card,
         );
         let cancel_label = self.text.rasterize_styled(
-            cancel_text,
+            &cancel_text,
             cancel_style,
             palette.secondary.as_rgba(),
             80.0,
@@ -13037,12 +13042,12 @@ impl Shell {
             self.quick_switch_pending = false;
             if let Err(err) = result {
                 let label = match control {
-                    Control::Wifi => "Wi-Fi",
-                    Control::Bluetooth => i18n::t(TextKey::QuickBluetooth),
-                    Control::PowerSaver => i18n::t(TextKey::QuickPowerSaving),
+                    Control::Wifi => "Wi-Fi".to_string(),
+                    Control::Bluetooth => l10n::t(l10n::Key::QuickBluetooth),
+                    Control::PowerSaver => l10n::t(l10n::Key::QuickPowerSaving),
                 };
                 eprintln!("quick settings {control:?} failed: {err:#}");
-                self.show_notification(label.to_string(), err.to_string(), qh);
+                self.show_notification(label, err.to_string(), qh);
             }
         }
     }
@@ -13245,7 +13250,7 @@ impl Shell {
                 };
                 if let Some(key) = prompt {
                     self.ai.show_all_history = false;
-                    self.submit_ai(i18n::t(key).to_string());
+                    self.submit_ai(aurora_i18n::common::t(key));
                 }
             }
             DrawerAction::AiShowHistory => {
@@ -13299,7 +13304,7 @@ impl Shell {
                     match Self::spawn_miracast() {
                         Ok(()) => self.close_drawer(),
                         Err(err) => self.show_notification(
-                            i18n::t(TextKey::QuickCast).to_string(),
+                            l10n::t(l10n::Key::QuickCast).to_string(),
                             err.to_string(),
                             qh,
                         ),
@@ -13775,7 +13780,7 @@ impl Shell {
             layout.title.y as i32 + (height - bitmap.height as i32) / 2 + drop,
         );
         let sub = self.text.rasterize(
-            i18n::t(TextKey::Fullscreen),
+            &l10n::t(l10n::Key::Fullscreen),
             9.0,
             12.0,
             "Inter",
@@ -13807,7 +13812,7 @@ impl Shell {
             20.0,
         );
         let exit_label = self.text.rasterize(
-            i18n::t(TextKey::ExitFullscreen),
+            &l10n::t(l10n::Key::ExitFullscreen),
             9.0,
             12.0,
             "Inter",
@@ -14624,12 +14629,12 @@ mod ai_scope_tests {
             items: vec![PathBuf::from("/home/aurora/下载/设计笔记.md")],
             destination: PathBuf::from("/home/aurora/文稿/项目"),
         });
-        assert_eq!(ai_modal_scope_key(&moving), TextKey::AiModalScopeFiles);
+        assert_eq!(ai_modal_scope_key(&moving), l10n::Key::AiModalScopeFiles);
         let renaming = one_action(AiAction::RenameFile {
             path: PathBuf::from("/home/aurora/下载/路线图.txt"),
             name: "路线图-最终.txt".to_string(),
         });
-        assert_eq!(ai_modal_scope_key(&renaming), TextKey::AiModalScopeFiles);
+        assert_eq!(ai_modal_scope_key(&renaming), l10n::Key::AiModalScopeFiles);
     }
 
     #[test]
@@ -14638,10 +14643,10 @@ mod ai_scope_tests {
             key: SettingKey::Dark,
             value: false,
         });
-        assert_eq!(ai_modal_scope_key(&setting), TextKey::AiModalScope);
+        assert_eq!(ai_modal_scope_key(&setting), l10n::Key::AiModalScope);
         let display = one_action(AiAction::Display {
             action: DisplayAction::EnableSecond,
         });
-        assert_eq!(ai_modal_scope_key(&display), TextKey::AiModalScope);
+        assert_eq!(ai_modal_scope_key(&display), l10n::Key::AiModalScope);
     }
 }

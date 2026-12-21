@@ -55,7 +55,7 @@ impl Paint<'_> {
         };
         let rows_h = rows.iter().map(|row| row.height).sum::<i32>();
         output.finish(rows_h + meter_h);
-        self.readout_card(col, &output, tr::t(tr::Key::Output), "PipeWire", &rows);
+        self.readout_card(col, &output, &tr::t(tr::Key::Output), "PipeWire", &rows);
         if let Some((_, volume, _)) = sink {
             let at = rect(
                 output.inner.x,
@@ -80,7 +80,7 @@ impl Paint<'_> {
                 })
                 .collect();
             hardware.finish(rows.iter().map(|row| row.height).sum());
-            self.readout_card(col, &hardware, tr::t(tr::Key::OtherDevices), "", &rows);
+            self.readout_card(col, &hardware, &tr::t(tr::Key::OtherDevices), "", &rows);
             next = hardware.next(self.px(16));
         }
 
@@ -92,7 +92,7 @@ impl Paint<'_> {
             tr::Key::MicrophoneDetail,
         );
         input.finish(mic.height);
-        self.readout_card(col, &input, tr::t(tr::Key::Input), "", &[mic]);
+        self.readout_card(col, &input, &tr::t(tr::Key::Input), "", &[mic]);
         let empty_card = input.next(self.px(16));
         let card_pad_x = self.px(16) + 1;
         let card_pad_y = self.px(14) + 1;
@@ -104,10 +104,10 @@ impl Paint<'_> {
         let detail_style = self.style(9.0, 13.0);
         let title_h = self
             .text
-            .measure_wrapped_styled(title, title_style, width as f32);
+            .measure_wrapped_styled(&title, title_style, width as f32);
         let detail_h = self
             .text
-            .measure_wrapped_styled(detail, detail_style, width as f32);
+            .measure_wrapped_styled(&detail, detail_style, width as f32);
         let title_gap = 3;
         let empty_height = title_h + detail_h + title_gap + 2 * pad;
         let empty = rect(
@@ -130,10 +130,10 @@ impl Paint<'_> {
             (detail, detail_style, detail_h, self.theme.text_2),
         ] {
             let at = rect(empty.x + pad, y, width, height);
-            if self.text.measure_styled(caption, style) + 2.0 <= width as f32 {
-                self.center(col, caption, at, style, ink);
+            if self.text.measure_styled(&caption, style) + 2.0 <= width as f32 {
+                self.center(col, &caption, at, style, ink);
             } else {
-                self.text(col, caption, at, style, ink);
+                self.text(col, &caption, at, style, ink);
             }
             y += height + title_gap;
         }
@@ -145,7 +145,7 @@ impl Paint<'_> {
         );
         let note_h = self.text(
             col,
-            tr::t(tr::Key::AudioPolicyNote),
+            &tr::t(tr::Key::AudioPolicyNote),
             note_at,
             self.style(8.5, 13.0),
             self.theme.text_2,
@@ -220,7 +220,7 @@ impl Paint<'_> {
         let facts = [
             (tr::t(tr::Key::System), version.into()),
             (tr::t(tr::Key::Session), "Wayland · aurora-comp".into()),
-            ("Shell", "Aurora Shell · wl_shm".into()),
+            ("Shell".to_string(), "Aurora Shell · wl_shm".into()),
             (
                 tr::t(tr::Key::Sandbox),
                 tr::one(tr::Key::AppSpacesCount, spaces),
@@ -306,7 +306,7 @@ impl Paint<'_> {
             ),
         ];
         let rows = controls.map(|(label, detail, button)| {
-            let right = self.text.measure_styled(tr::t(button), style).ceil() as i32
+            let right = self.text.measure_styled(&tr::t(button), style).ceil() as i32
                 + 2 * (self.px(10) + 1);
             let row = Row::new(
                 self,
@@ -318,7 +318,7 @@ impl Paint<'_> {
         });
         notes.finish(rows.iter().map(|(row, _, _)| row.height).sum());
         self.card(col, notes.outer, layout::CARD_RADIUS);
-        self.card_header(col, notes.header(), tr::t(tr::Key::LicensesAndCredits), "");
+        self.card_header(col, notes.header(), &tr::t(tr::Key::LicensesAndCredits), "");
         let mut y = notes.inner.y;
         for (index, (row, button, width)) in rows.into_iter().enumerate() {
             row.draw(
@@ -338,7 +338,7 @@ impl Paint<'_> {
             border[3] /= 2;
             fill(&mut col.canvas, at, 6.0, color(self.theme.card()));
             stroke(&mut col.canvas, at, 6.0, color(border));
-            self.center(col, tr::t(button), at, style, self.theme.text_2);
+            self.center(col, &tr::t(button), at, style, self.theme.text_2);
             y += row.height;
         }
         col.extent = notes.outer.y + notes.outer.height + self.px(layout::CONTENT_PAD_Y);

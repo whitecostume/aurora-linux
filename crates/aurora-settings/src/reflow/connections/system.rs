@@ -38,7 +38,7 @@ impl SystemPage {
         guarantees.finish(paint, column, "");
 
         let bounds = guarantees.card.next(paint.px(16));
-        let mut apps = ConnectionPage::new(paint, bounds, tr::t(tr::Key::Apps));
+        let mut apps = ConnectionPage::new(paint, bounds, &tr::t(tr::Key::Apps));
         let summary = tr::two(tr::Key::SandboxSummary, sandbox.total, sandbox.with_network);
         if sandbox.apps.is_empty() {
             apps.row(
@@ -70,7 +70,7 @@ impl SystemPage {
         apps.indicator = summary.into();
 
         let bounds = apps.card.next(paint.px(16));
-        let mut audit = ConnectionPage::new(paint, bounds, tr::t(tr::Key::RecentLaunches));
+        let mut audit = ConnectionPage::new(paint, bounds, &tr::t(tr::Key::RecentLaunches));
         audit.indicator = tr::t(tr::Key::ArgsNotRecorded).into();
         if launches.is_empty() {
             audit.row(
@@ -84,7 +84,7 @@ impl SystemPage {
         for (id, program) in launches {
             audit.row(paint, id.clone(), program.clone(), None, None);
         }
-        audit.finish(paint, column, tr::t(tr::Key::PermissionsNote));
+        audit.finish(paint, column, &tr::t(tr::Key::PermissionsNote));
         Self([guarantees, apps, audit])
     }
 
@@ -94,7 +94,7 @@ impl SystemPage {
         bounds: Rect,
         update: &UpdateInfo,
     ) -> Self {
-        let mut current = ConnectionPage::new(paint, bounds, tr::t(tr::Key::CurrentSystem));
+        let mut current = ConnectionPage::new(paint, bounds, &tr::t(tr::Key::CurrentSystem));
         current.row(
             paint,
             tr::one(
@@ -111,7 +111,7 @@ impl SystemPage {
         current.finish(paint, column, "");
 
         let bounds = current.card.next(paint.px(16));
-        let mut available = ConnectionPage::new(paint, bounds, tr::t(tr::Key::AvailableUpdate));
+        let mut available = ConnectionPage::new(paint, bounds, &tr::t(tr::Key::AvailableUpdate));
         let (headline, detail) = update.headline();
         if update.update_available && update.phase == "idle" {
             available.indicator = tr::t(tr::Key::RebootTonight).into();
@@ -156,7 +156,7 @@ impl SystemPage {
         available.finish(paint, column, "");
 
         let bounds = available.card.next(paint.px(16));
-        let mut channel = ConnectionPage::new(paint, bounds, tr::t(tr::Key::UpdateChannel));
+        let mut channel = ConnectionPage::new(paint, bounds, &tr::t(tr::Key::UpdateChannel));
         channel.indicator = tr::t(tr::Key::ReadOnly).into();
         channel.row(
             paint,
@@ -175,7 +175,7 @@ impl SystemPage {
             )],
             None,
         );
-        channel.finish(paint, column, tr::t(tr::Key::UpdatePolicyNote));
+        channel.finish(paint, column, &tr::t(tr::Key::UpdatePolicyNote));
         Self([current, available, channel])
     }
 

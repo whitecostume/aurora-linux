@@ -22,7 +22,7 @@ const DEVICE_ICON: i32 = 24;
 
 pub(super) struct ConnectionPage {
     card: Card,
-    title: &'static str,
+    title: String,
     indicator: Cow<'static, str>,
     rows: Vec<Entry>,
     note: String,
@@ -54,7 +54,7 @@ impl Icon {
 }
 
 struct Control {
-    label: &'static str,
+    label: String,
     kind: ControlKind,
     action: Option<Action>,
 }
@@ -76,7 +76,7 @@ impl Control {
 
     fn toggle(on: bool, action: Action) -> Self {
         Self {
-            label: "",
+            label: String::new(),
             kind: ControlKind::Toggle(on),
             action: Some(action),
         }
@@ -179,7 +179,7 @@ impl ConnectionPage {
                         format!("{} · {}", security_label(point.security), point.band());
                     let (label, action) = if point.active {
                         detail.push_str(" · ");
-                        detail.push_str(tr::t(tr::Key::Connected));
+                        detail.push_str(&tr::t(tr::Key::Connected));
                         (tr::Key::Forget, Action::NetworkForget(point.ssid.clone()))
                     } else {
                         (tr::Key::Connect, Action::NetworkConnect(point.ssid.clone()))
@@ -198,9 +198,9 @@ impl ConnectionPage {
         let note = if network.message.is_empty() || network.prompt_ssid.is_some() {
             tr::t(tr::Key::NetworkDeniedNote)
         } else {
-            &network.message
+            network.message.clone()
         };
-        page.finish(paint, column, note);
+        page.finish(paint, column, &note);
         page
     }
 
@@ -210,7 +210,7 @@ impl ConnectionPage {
         bounds: Rect,
         bluetooth: &BluetoothPage,
     ) -> Self {
-        let mut page = Self::new(paint, bounds, tr::t(tr::Key::Adapter));
+        let mut page = Self::new(paint, bounds, &tr::t(tr::Key::Adapter));
         let status = bluetooth.status.as_ref();
         let adapter = status.and_then(|status| status.adapter());
         let devices = status.map_or(&[][..], |status| status.devices.as_slice());
@@ -273,16 +273,16 @@ impl ConnectionPage {
         let note = if bluetooth.message.is_empty() {
             tr::t(tr::Key::PairedAutoConnectNote)
         } else {
-            &bluetooth.message
+            bluetooth.message.clone()
         };
-        page.finish(paint, column, note);
+        page.finish(paint, column, &note);
         page
     }
 
-    fn new(paint: &Paint<'_>, bounds: Rect, title: &'static str) -> Self {
+    fn new(paint: &Paint<'_>, bounds: Rect, title: impl Into<String>) -> Self {
         Self {
             card: Card::new(paint, bounds),
-            title,
+            title: title.into(),
             indicator: "".into(),
             rows: Vec::new(),
             note: String::new(),
@@ -312,10 +312,10 @@ impl ConnectionPage {
             .map(|control| {
                 let (width, height) = match control.kind {
                     ControlKind::Toggle(_) => paint.toggle_size(),
-                    ControlKind::Button { .. } => (button_width(paint, control.label), height),
+                    ControlKind::Button { .. } => (button_width(paint, &control.label), height),
                     ControlKind::Value => {
                         let style = paint.style(8.0, 11.0);
-                        let width = paint.text.measure_styled(control.label, style).ceil() as i32
+                        let width = paint.text.measure_styled(&control.label, style).ceil() as i32
                             + 2 * paint.px(6);
                         (width, paint.px(11) + 2 * paint.px(3))
                     }
@@ -394,7 +394,7 @@ impl ConnectionPage {
         );
         let header = translate(self.card.header(), offset);
         if header.y + paint.px(16) > 0 {
-            paint.card_header(column, header, self.title, &self.indicator);
+            paint.card_header(column, header, &self.title, &self.indicator);
         }
         for (index, entry) in self.rows.iter().enumerate() {
             let at = translate(entry.bounds, offset);
@@ -458,7 +458,7 @@ impl ConnectionPage {
                         paint,
                         column,
                         control_at,
-                        control.label,
+                        &control.label,
                         control.action.is_some(),
                         primary && control.action.is_some(),
                     ),
@@ -471,7 +471,7 @@ impl ConnectionPage {
                         );
                         paint.center(
                             column,
-                            control.label,
+                            &control.label,
                             control_at,
                             paint.style(8.0, 11.0),
                             paint.theme.focus,
@@ -596,7 +596,7 @@ pub(super) fn draw_prompt(
     );
     let control_y = pad_y + label_h + gap;
     let caption = tr::t(tr::Key::Connect);
-    let button_w = button_width(paint, caption);
+    let button_w = button_width(paint, &caption);
     let field = rect(pad_x, control_y, (width - gap - button_w).max(1), control_h);
     let submit = rect(pad_x + width - button_w, control_y, button_w, control_h);
     let style = InputStyle {
@@ -618,9 +618,9 @@ pub(super) fn draw_prompt(
         InputRect::new(field.x, field.y, field.width, field.height),
         &style,
         focus != Some(&Action::NetworkPromptSubmit),
-        tr::t(tr::Key::PasswordPlaceholder),
+        &tr::t(tr::Key::PasswordPlaceholder),
     );
-    draw_button(paint, &mut panel, submit, caption, true, true);
+    draw_button(paint, &mut panel, submit, &caption, true, true);
     if note_h > 0 {
         paint.text(
             &mut panel,

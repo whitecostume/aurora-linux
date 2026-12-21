@@ -38,7 +38,8 @@ use aurora_ai::{
     request_screenshot, rollback, safe_source, unique_destination,
 };
 use aurora_apps::Registry;
-use aurora_common::i18n::{self, TextKey};
+use aurora_ai::l10n;
+use aurora_common::i18n;
 use aurora_common::settings::Settings;
 
 fn main() -> ExitCode {
@@ -169,7 +170,7 @@ fn handle_connection(
                 &writer,
                 &AiResponse::Error {
                     plan_id: None,
-                    message: i18n::t(TextKey::AiRequestTooLong).to_string(),
+                    message: l10n::t(l10n::Key::AiRequestTooLong).to_string(),
                 },
             )?;
             return Ok(());
@@ -181,7 +182,7 @@ fn handle_connection(
                     &writer,
                     &AiResponse::Error {
                         plan_id: None,
-                        message: i18n::error(TextKey::AiParseFailed, error),
+                        message: aurora_i18n::error(l10n::t(l10n::Key::AiParseFailed), error),
                     },
                 )?;
                 continue;
@@ -202,7 +203,7 @@ fn handle_connection(
                                 &writer,
                                 &AiResponse::Error {
                                     plan_id: None,
-                                    message: i18n::error(TextKey::AiAuditFailed, error),
+                                    message: aurora_i18n::error(l10n::t(l10n::Key::AiAuditFailed), error),
                                 },
                             )?;
                             continue;
@@ -254,7 +255,7 @@ fn handle_connection(
                     &writer,
                     &AiResponse::Cancelled {
                         plan_id,
-                        detail: i18n::t(TextKey::AiCancelRequested).to_string(),
+                        detail: l10n::t(l10n::Key::AiCancelRequested).to_string(),
                     },
                 )?,
                 Err(error) => {
@@ -283,7 +284,7 @@ fn execute(
 ) -> Result<()> {
     let total = plan.actions.len();
     if let Err(error) = audit.execution_start(plan) {
-        let message = i18n::error(TextKey::AiAuditFailed, error);
+        let message = aurora_i18n::error(l10n::t(l10n::Key::AiAuditFailed), error);
         finish(session, plan, "error", &message);
         send(
             writer,
@@ -358,7 +359,7 @@ fn execute(
                 let detail = if undo.is_empty() {
                     message.clone()
                 } else {
-                    format!("{} · {}", message, i18n::t(TextKey::AiUndoHint))
+                    format!("{} · {}", message, l10n::t(l10n::Key::AiUndoHint))
                 };
                 let _ = audit.execution(plan, "error", &detail);
                 {
@@ -379,7 +380,7 @@ fn execute(
         }
     }
     let detail = tidy_done_summary(plan, &undo)
-        .unwrap_or_else(|| details.join(i18n::t(TextKey::AiListSeparator)));
+        .unwrap_or_else(|| details.join(l10n::t(l10n::Key::AiListSeparator)));
     // A cancel can arrive while the last action runs. Decide under the session
     // lock so a completed plan is not reported as cancelled, or vice versa.
     let cancelled = {
@@ -408,7 +409,7 @@ fn execute(
     let undo_hint = if undo.is_empty() {
         None
     } else {
-        Some(i18n::t(TextKey::AiUndoHint).to_string())
+        Some(l10n::t(l10n::Key::AiUndoHint).to_string())
     };
     send(
         writer,
@@ -474,8 +475,8 @@ fn tidy_done_summary(plan: &AiPlan, undo: &UndoRecord) -> Option<String> {
         count += 1;
     }
     let destination = destination?;
-    Some(i18n::two(
-        TextKey::AiTidyDetail,
+    Some(l10n::two(
+        l10n::Key::AiTidyDetail,
         count,
         aurora_search::shorten_home(&destination),
     ))
@@ -491,8 +492,8 @@ fn cancel_execution(
     let outcome = apply_undo_record(undo);
     let detail = rollback_detail(
         &outcome,
-        TextKey::AiCancelRestored,
-        TextKey::AiRollbackFailed,
+        l10n::Key::AiCancelRestored,
+        l10n::Key::AiRollbackFailed,
     );
     let _ = audit.execution(plan, "cancelled", &detail);
     {
@@ -515,13 +516,13 @@ fn undo(
             writer,
             &AiResponse::Error {
                 plan_id: Some(plan_id.to_string()),
-                message: i18n::t(TextKey::AiUndoUnavailable).to_string(),
+                message: l10n::t(l10n::Key::AiUndoUnavailable).to_string(),
             },
         )?;
         return Ok(());
     };
     let outcome = apply_undo_record(&record);
-    let detail = rollback_detail(&outcome, TextKey::AiUndoRestored, TextKey::AiUndoPartial);
+    let detail = rollback_detail(&outcome, l10n::Key::AiUndoRestored, l10n::Key::AiUndoPartial);
     let result = if outcome.failures.is_empty() {
         "done"
     } else {
@@ -570,16 +571,16 @@ fn apply_undo_record(record: &UndoRecord) -> UndoOutcome {
     outcome
 }
 
-fn rollback_detail(outcome: &UndoOutcome, success: TextKey, partial: TextKey) -> String {
-    let restored = i18n::one(success, outcome.restored);
+fn rollback_detail(outcome: &UndoOutcome, success: l10n::Key, partial: l10n::Key) -> String {
+    let restored = l10n::one(success, outcome.restored);
     if outcome.failures.is_empty() {
         restored
     } else {
         format!(
             "{restored} · {}",
-            i18n::one(
+            l10n::one(
                 partial,
-                outcome.failures.join(i18n::t(TextKey::AiListSeparator))
+                outcome.failures.join(l10n::t(l10n::Key::AiListSeparator))
             )
         )
     }
@@ -597,7 +598,7 @@ fn execute_action(action: &AiAction, undo: &mut UndoRecord) -> Result<String> {
             let registry = Registry::load();
             let entry = registry
                 .get(id)
-                .with_context(|| i18n::one(TextKey::AiAppGone, id))?;
+                .with_context(|| l10n::one(l10n::Key::AiAppGone, id))?;
             let pid = launch_app(entry)?;
             // The launcher's "常用" ordering is a shared setting; record the
             // launch here too so an AI launch counts like a manual one.
@@ -608,7 +609,7 @@ fn execute_action(action: &AiAction, undo: &mut UndoRecord) -> Result<String> {
             }) {
                 eprintln!("aurora-ai: could not save launch count: {error:#}");
             }
-            Ok(i18n::two(TextKey::AiLaunched, &entry.name, pid))
+            Ok(l10n::two(l10n::Key::AiLaunched, &entry.name, pid))
         }
         AiAction::SearchFiles { query, roots } => {
             let index = aurora_search::FileIndex::from_roots(roots);
@@ -621,19 +622,19 @@ fn execute_action(action: &AiAction, undo: &mut UndoRecord) -> Result<String> {
                 .take(20)
                 .collect();
             if matches.is_empty() {
-                Ok(i18n::one(TextKey::AiNoFilesFound, query))
+                Ok(l10n::one(l10n::Key::AiNoFilesFound, query))
             } else {
                 let mut sample = matches
                     .iter()
                     .take(3)
                     .cloned()
                     .collect::<Vec<_>>()
-                    .join(i18n::t(TextKey::AiListSeparator));
+                    .join(l10n::t(l10n::Key::AiListSeparator));
                 if matches.len() > 3 {
                     sample.push(' ');
-                    sample.push_str(i18n::t(TextKey::AiListMore));
+                    sample.push_str(l10n::t(l10n::Key::AiListMore));
                 }
-                Ok(i18n::two(TextKey::AiFilesFound, matches.len(), sample))
+                Ok(l10n::two(l10n::Key::AiFilesFound, matches.len(), sample))
             }
         }
         AiAction::ToggleSetting { key, value } => {
@@ -647,9 +648,9 @@ fn execute_action(action: &AiAction, undo: &mut UndoRecord) -> Result<String> {
                 value: old,
             });
             let detail = if *value {
-                i18n::one(TextKey::AiToggleOnDetail, key.label())
+                l10n::one(l10n::Key::AiToggleOnDetail, key.label())
             } else {
-                i18n::one(TextKey::AiToggleOffDetail, key.label())
+                l10n::one(l10n::Key::AiToggleOffDetail, key.label())
             };
             Ok(detail)
         }
@@ -657,7 +658,7 @@ fn execute_action(action: &AiAction, undo: &mut UndoRecord) -> Result<String> {
             let dirs = UserDirs::load();
             let Some(documents) = dirs.documents.clone() else {
                 return Err(
-                    AiError::Unsupported(i18n::t(TextKey::AiNoSearchDirs).to_string()).into(),
+                    AiError::Unsupported(l10n::t(l10n::Key::AiNoSearchDirs).to_string()).into(),
                 );
             };
             ensure_directory(&documents, destination)
@@ -671,7 +672,7 @@ fn execute_action(action: &AiAction, undo: &mut UndoRecord) -> Result<String> {
                     .file_name()
                     .map(|name| name.to_string_lossy().to_string())
                     .ok_or_else(|| {
-                        AiError::Rejected(i18n::t(TextKey::AiPathOutside).to_string())
+                        AiError::Rejected(l10n::t(l10n::Key::AiPathOutside).to_string())
                     })?;
                 let target = unique_destination(destination, &name)
                     .map_err(|error| move_error(&name, error))?;
@@ -684,18 +685,18 @@ fn execute_action(action: &AiAction, undo: &mut UndoRecord) -> Result<String> {
                 // The design's progress card shows the file arrow destination
                 // ("设计笔记.md → 文稿/项目"), not a full sentence; `done` in
                 // the response supplies the "N of M" count.
-                details.push(i18n::two(
-                    TextKey::AiMoveProgress,
+                details.push(l10n::two(
+                    l10n::Key::AiMoveProgress,
                     &name,
                     aurora_search::shorten_home(destination),
                 ));
             }
-            Ok(details.join(i18n::t(TextKey::AiListSeparator)))
+            Ok(details.join(l10n::t(l10n::Key::AiListSeparator)))
         }
         AiAction::RenameFile { path, name } => {
             if !valid_new_name(name) {
                 return Err(
-                    AiError::Rejected(i18n::t(TextKey::AiRenameInvalid).to_string()).into(),
+                    AiError::Rejected(l10n::t(l10n::Key::AiRenameInvalid).to_string()).into(),
                 );
             }
             let dirs = UserDirs::load();
@@ -703,27 +704,27 @@ fn execute_action(action: &AiAction, undo: &mut UndoRecord) -> Result<String> {
             let source =
                 safe_source(&roots, path).map_err(|error| source_error(error, path, path))?;
             let Some(parent) = source.parent() else {
-                return Err(AiError::Rejected(i18n::t(TextKey::AiPathOutside).to_string()).into());
+                return Err(AiError::Rejected(l10n::t(l10n::Key::AiPathOutside).to_string()).into());
             };
             let target = parent.join(name);
             if fs::symlink_metadata(&target).is_ok() {
-                return Err(AiError::Rejected(i18n::one(TextKey::AiRenameExists, name)).into());
+                return Err(AiError::Rejected(l10n::one(l10n::Key::AiRenameExists, name)).into());
             }
             move_path(&source, &target).map_err(|error| move_error(name, PathError::Io(error)))?;
             undo.push(UndoOp::Rename {
                 from: source,
                 to: target,
             });
-            Ok(i18n::one(TextKey::AiRenamedDetail, name))
+            Ok(l10n::one(l10n::Key::AiRenamedDetail, name))
         }
         AiAction::Screenshot { mode, annotate } => {
             if *mode != ScreenshotMode::Full {
-                bail!(i18n::t(TextKey::AiActionNotWired));
+                bail!(l10n::t(l10n::Key::AiActionNotWired));
             }
             let dirs = UserDirs::load();
             let Some(pictures) = dirs.pictures.clone() else {
                 return Err(
-                    AiError::Unsupported(i18n::t(TextKey::AiNoSearchDirs).to_string()).into(),
+                    AiError::Unsupported(l10n::t(l10n::Key::AiNoSearchDirs).to_string()).into(),
                 );
             };
             let directory = pictures.join("Screenshots");
@@ -733,29 +734,29 @@ fn execute_action(action: &AiAction, undo: &mut UndoRecord) -> Result<String> {
                 unique_destination(&directory, &format!("aurora-ai-{}.png", aurora_ai::now()))
                     .map_err(|error| destination_error(error, &directory))?;
             let socket = control_socket_path().ok_or_else(|| {
-                AiError::Execution(i18n::t(TextKey::AiControlUnavailable).to_string())
+                AiError::Execution(l10n::t(l10n::Key::AiControlUnavailable).to_string())
             })?;
             request_screenshot(&socket, &path).map_err(AiError::Execution)?;
-            let mut detail = i18n::one(
-                TextKey::AiScreenshotDetail,
+            let mut detail = l10n::one(
+                l10n::Key::AiScreenshotDetail,
                 aurora_search::shorten_home(&path),
             );
             if *annotate {
                 // There is no image editor in the executor. Say so in the
                 // same detail the toast/history shows; never claim annotation.
                 detail.push_str(" · ");
-                detail.push_str(i18n::t(TextKey::AiScreenshotAnnotateNote));
+                detail.push_str(l10n::t(l10n::Key::AiScreenshotAnnotateNote));
             }
             Ok(detail)
         }
         AiAction::Display { action } => match action {
             DisplayAction::EnableSecond => {
                 let socket = control_socket_path().ok_or_else(|| {
-                    AiError::Execution(i18n::t(TextKey::AiControlUnavailable).to_string())
+                    AiError::Execution(l10n::t(l10n::Key::AiControlUnavailable).to_string())
                 })?;
                 let second = enable_second_display(&socket).map_err(AiError::Execution)?;
-                Ok(i18n::three(
-                    TextKey::AiDisplayDetail,
+                Ok(l10n::three(
+                    l10n::Key::AiDisplayDetail,
                     &second.name,
                     second.mode_width,
                     second.mode_height,
@@ -764,7 +765,7 @@ fn execute_action(action: &AiAction, undo: &mut UndoRecord) -> Result<String> {
             // The planner never emits these yet; a future model would need a
             // dedicated plan that names the output and the new value.
             DisplayAction::Scale { .. } | DisplayAction::Mode { .. } => {
-                bail!(i18n::t(TextKey::AiActionNotWired))
+                bail!(l10n::t(l10n::Key::AiActionNotWired))
             }
         },
     }
@@ -776,15 +777,15 @@ fn valid_new_name(name: &str) -> bool {
 
 fn source_error(error: PathError, label: &Path, path: &Path) -> AiError {
     match error {
-        PathError::Missing => AiError::NoMatch(i18n::one(
-            TextKey::AiNoSuchFile,
+        PathError::Missing => AiError::NoMatch(l10n::one(
+            l10n::Key::AiNoSuchFile,
             label
                 .file_name()
                 .unwrap_or(path.as_os_str())
                 .to_string_lossy(),
         )),
         PathError::Outside | PathError::Symlink | PathError::NotRegular => {
-            AiError::Rejected(i18n::t(TextKey::AiPathOutside).to_string())
+            AiError::Rejected(l10n::t(l10n::Key::AiPathOutside).to_string())
         }
         PathError::Io(error) => AiError::Execution(format!("{}: {error}", path.display())),
     }
@@ -793,7 +794,7 @@ fn source_error(error: PathError, label: &Path, path: &Path) -> AiError {
 fn destination_error(error: PathError, path: &Path) -> AiError {
     match error {
         PathError::Outside | PathError::Symlink | PathError::NotRegular => {
-            AiError::Rejected(i18n::t(TextKey::AiPathOutside).to_string())
+            AiError::Rejected(l10n::t(l10n::Key::AiPathOutside).to_string())
         }
         PathError::Missing | PathError::Io(_) => {
             AiError::Execution(format!("{}: {error}", path.display()))
@@ -804,9 +805,9 @@ fn destination_error(error: PathError, path: &Path) -> AiError {
 fn move_error(name: &str, error: PathError) -> AiError {
     match error {
         PathError::Outside | PathError::Symlink | PathError::NotRegular => {
-            AiError::Rejected(i18n::t(TextKey::AiPathOutside).to_string())
+            AiError::Rejected(l10n::t(l10n::Key::AiPathOutside).to_string())
         }
-        other => AiError::Execution(i18n::two(TextKey::AiMoveFailed, name, other)),
+        other => AiError::Execution(l10n::two(l10n::Key::AiMoveFailed, name, other)),
     }
 }
 

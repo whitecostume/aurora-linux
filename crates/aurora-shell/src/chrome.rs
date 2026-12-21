@@ -11,7 +11,7 @@
 //! (so it stays on screen at any width), and the Dock's height is the sum of
 //! its cells (so a missing Flatpak shrinks it instead of leaving a gap).
 
-use aurora_common::i18n::{self, TextKey};
+use crate::l10n;
 use aurora_common::theme::{METRICS, Theme};
 
 /// Top-left rectangle in surface-local logical pixels.
@@ -1224,11 +1224,11 @@ pub enum DrawerTab {
 impl DrawerTab {
     pub const CHOICES: [DrawerTab; 3] = [DrawerTab::Ai, DrawerTab::Notifications, DrawerTab::Quick];
 
-    pub fn label(self) -> &'static str {
+    pub fn label(self) -> String {
         match self {
-            DrawerTab::Ai => "AI",
-            DrawerTab::Notifications => i18n::t(TextKey::DrawerNotifications),
-            DrawerTab::Quick => i18n::t(TextKey::DrawerQuick),
+            DrawerTab::Ai => "AI".to_string(),
+            DrawerTab::Notifications => l10n::t(l10n::Key::DrawerNotifications),
+            DrawerTab::Quick => l10n::t(l10n::Key::DrawerQuick),
         }
     }
 }

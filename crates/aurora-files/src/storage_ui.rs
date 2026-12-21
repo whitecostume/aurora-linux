@@ -220,7 +220,7 @@ impl App {
         }
         self.storage.show(View::Compress(paths));
         self.storage
-            .input(Key::ArchiveName, files::t(Key::ArchiveDefault), false);
+            .input(Key::ArchiveName, &files::t(Key::ArchiveDefault), false);
         self.storage.fields[0].1.select_all();
     }
 
@@ -466,7 +466,7 @@ impl App {
             let region = Region::new(row.x as i32, y, row.width as i32, row.height as i32);
             self.draw_line(
                 canvas,
-                files::t(label),
+                &files::t(label),
                 row.x as i32 + 8,
                 y + (row.height as i32 - self.px(16)) / 2,
                 row.width - 16.,
@@ -481,10 +481,10 @@ impl App {
         let Some(view) = &self.storage.view else {
             return;
         };
-        let mut rows = Vec::new();
+        let mut rows: Vec<(String, String, Option<String>)> = Vec::new();
         let mut message = self.storage.error.clone();
         let mut is_error = !message.is_empty();
-        let (title, submit, dismiss) = match view {
+        let (title, submit, dismiss): (Key, Option<String>, Option<String>) = match view {
             View::Devices => {
                 rows = self
                     .storage
@@ -494,16 +494,20 @@ impl App {
                     .map(|device| match device {
                         Device::Mounted(mount) => (
                             device.name(),
-                            Key::Open,
-                            mount.can_unmount().then_some(Key::DeviceUnmount),
+                            aurora_i18n::common::files_open(),
+                            mount
+                                .can_unmount()
+                                .then(|| files::t(Key::DeviceUnmount)),
                         ),
-                        Device::Available(_) => (device.name(), Key::DeviceMount, None),
+                        Device::Available(_) => {
+                            (device.name(), files::t(Key::DeviceMount), None)
+                        }
                     })
                     .collect();
                 if rows.is_empty() {
-                    message = files::t(Key::DevicesEmpty).to_string();
+                    message = files::t(Key::DevicesEmpty);
                 }
-                (Key::PlaceDevices, None, Some(Key::StorageClose))
+                (Key::PlaceDevices, None, Some(files::t(Key::StorageClose)))
             }
             View::Network => {
                 rows = self
@@ -514,25 +518,38 @@ impl App {
                     .map(|mount| {
                         (
                             mount.name().into(),
-                            Key::Open,
-                            mount.can_unmount().then_some(Key::ShareDisconnect),
+                            aurora_i18n::common::files_open(),
+                            mount
+                                .can_unmount()
+                                .then(|| files::t(Key::ShareDisconnect)),
                         )
                     })
                     .collect();
                 (
                     Key::PlaceNetwork,
-                    Some(Key::ShareConnect),
-                    Some(Key::Cancel),
+                    Some(files::t(Key::ShareConnect)),
+                    Some(aurora_i18n::common::files_cancel()),
                 )
             }
-            View::Compress(_) => (Key::CompressZip, Some(Key::Compress), Some(Key::Cancel)),
-            View::Credentials(_) => (Key::ShareAuth, Some(Key::ShareConnect), Some(Key::Cancel)),
+            View::Compress(_) => (
+                Key::CompressZip,
+                Some(files::t(Key::Compress)),
+                Some(aurora_i18n::common::files_cancel()),
+            ),
+            View::Credentials(_) => (
+                Key::ShareAuth,
+                Some(files::t(Key::ShareConnect)),
+                Some(aurora_i18n::common::files_cancel()),
+            ),
             View::Busy(key, label) => {
                 message = label.clone();
                 (
                     *key,
                     None,
-                    self.storage.cancel.is_some().then_some(Key::Cancel),
+                    self.storage
+                        .cancel
+                        .is_some()
+                        .then(aurora_i18n::common::files_cancel),
                 )
             }
             View::Result(result) => {
@@ -547,7 +564,7 @@ impl App {
                         Key::StorageFailed
                     }
                 };
-                (title, None, Some(Key::StorageClose))
+                (title, None, Some(files::t(Key::StorageClose)))
             }
         };
         let theme = self.theme;
@@ -613,7 +630,7 @@ impl App {
         );
         self.draw_line(
             canvas,
-            files::t(title),
+            &files::t(title),
             left,
             cursor,
             inner as f32,
@@ -635,7 +652,7 @@ impl App {
             let label = self.storage.fields[index].0;
             self.draw_line(
                 canvas,
-                files::t(label),
+                &files::t(label),
                 left,
                 cursor,
                 inner as f32,
@@ -694,14 +711,14 @@ impl App {
             let button_height = self.px(28);
             let button_y = cursor + (row_height - button_height) / 2;
             let mut button_right = right - 8;
-            if let Some(key) = remove {
+            if let Some(label) = remove {
                 button_right -= self.storage_button(
                     canvas,
                     button_right,
                     button_y,
                     button_height,
                     58,
-                    *key,
+                    label,
                     Action::Remove(index),
                     false,
                 ) + 6;
@@ -712,7 +729,7 @@ impl App {
                 button_y,
                 button_height,
                 58,
-                *open,
+                open,
                 Action::Open(index),
                 false,
             ) + 6;
@@ -746,26 +763,26 @@ impl App {
         }
         cursor += gap;
         let mut button_right = right;
-        if let Some(key) = submit {
+        if let Some(label) = submit.as_deref() {
             button_right -= self.storage_button(
                 canvas,
                 button_right,
                 cursor,
                 actions_height,
                 76,
-                key,
+                label,
                 Action::Submit,
                 true,
             ) + 8;
         }
-        if let Some(key) = dismiss {
+        if let Some(label) = dismiss.as_deref() {
             self.storage_button(
                 canvas,
                 button_right,
                 cursor,
                 actions_height,
                 76,
-                key,
+                label,
                 Action::Close,
                 false,
             );
@@ -780,12 +797,11 @@ impl App {
         y: i32,
         height: i32,
         min_width: i32,
-        key: Key,
+        label: &str,
         action: Action,
         primary: bool,
     ) -> i32 {
         let theme = self.theme;
-        let label = files::t(key);
         let style = self.style(11., 16., "Inter").weight(WEIGHT_TITLE);
         let width = min_width.max(self.text.measure_styled(label, style).ceil() as i32 + 20);
         let x = right - width;

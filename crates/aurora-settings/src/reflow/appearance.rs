@@ -39,7 +39,7 @@ impl Paint<'_> {
             .iter()
             .map(|(label, _)| {
                 self.text
-                    .measure_wrapped_styled(tr::t(*label), label_style, narrowest as f32)
+                    .measure_wrapped_styled(&tr::t(*label), label_style, narrowest as f32)
             })
             .max()
             .unwrap_or(0);
@@ -49,8 +49,8 @@ impl Paint<'_> {
         self.card_header(
             col,
             card.header(),
-            tr::t(tr::Key::Theme),
-            tr::t(tr::Key::ThemeFollowSunset),
+            &tr::t(tr::Key::Theme),
+            &tr::t(tr::Key::ThemeFollowSunset),
         );
 
         for (index, (label, choice)) in choices.into_iter().enumerate() {
@@ -89,10 +89,10 @@ impl Paint<'_> {
             } else {
                 self.theme.text_2
             };
-            if self.text.measure_styled(text, label_style) + 2.0 <= preview.width as f32 {
-                self.center(col, text, label_at, label_style, ink);
+            if self.text.measure_styled(&text, label_style) + 2.0 <= preview.width as f32 {
+                self.center(col, &text, label_at, label_style, ink);
             } else {
-                self.text(col, text, label_at, label_style, ink);
+                self.text(col, &text, label_at, label_style, ink);
             }
             if let Some(dark) = choice {
                 col.control(at, Action::ToggleDarkIf(dark));
@@ -157,7 +157,7 @@ impl Paint<'_> {
             .get(selected)
             .copied()
             .unwrap_or("Mint");
-        self.card_header(col, card.header(), tr::t(tr::Key::Accent), name);
+        self.card_header(col, card.header(), &tr::t(tr::Key::Accent), name);
         for (position, index) in order.into_iter().enumerate() {
             let position = position as i32;
             let at = rect(
@@ -240,7 +240,7 @@ impl Paint<'_> {
         });
         card.finish(rows.iter().map(|(row, _, _)| row.height).sum());
         self.card(col, card.outer, layout::CARD_RADIUS);
-        self.card_header(col, card.header(), tr::t(heading), "");
+        self.card_header(col, card.header(), &tr::t(heading), "");
         let mut y = card.inner.y;
         for (index, (row, on, action)) in rows.into_iter().enumerate() {
             row.draw(

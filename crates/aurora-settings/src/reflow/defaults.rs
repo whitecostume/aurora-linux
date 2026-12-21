@@ -16,7 +16,7 @@ pub(super) struct DefaultsPage<'a> {
     card: Card,
     rows: Vec<Entry<'a>>,
     summary: String,
-    status: &'a str,
+    status: String,
     footer: Rect,
 }
 
@@ -71,11 +71,11 @@ impl<'a> DefaultsPage<'a> {
         let status = if status.is_empty() {
             tr::t(tr::Key::DefaultsNote)
         } else {
-            status
+            status.to_string()
         };
         let mut footer = card.next(paint.px(10));
         footer.height = paint.text.measure_wrapped_styled(
-            status,
+            &status,
             paint.style(8.5, 13.0),
             footer.width.max(1) as f32,
         );
@@ -108,7 +108,7 @@ impl<'a> DefaultsPage<'a> {
         );
         let header = translate(self.card.header(), offset);
         if header.y + paint.px(16) > 0 {
-            paint.card_header(column, header, tr::t(tr::Key::FilesAndLinks), &self.summary);
+            paint.card_header(column, header, &tr::t(tr::Key::FilesAndLinks), &self.summary);
         }
         for (index, entry) in self.rows.iter().enumerate() {
             if visible(entry.bounds, offset, height) {
@@ -118,7 +118,7 @@ impl<'a> DefaultsPage<'a> {
         if visible(self.footer, offset, height) {
             paint.text(
                 column,
-                self.status,
+                &self.status,
                 translate(self.footer, offset),
                 paint.style(8.5, 13.0),
                 paint.theme.text_2,
@@ -142,7 +142,7 @@ impl<'a> Entry<'a> {
             tr::Key::Change
         });
         let style = paint.style(9.0, 13.0);
-        let button_width = (paint.text.measure_styled(label, style).ceil() as i32
+        let button_width = (paint.text.measure_styled(&label, style).ceil() as i32
             + 2 * (paint.px(BUTTON_PAD) + 1))
             .min((at.width / 2).max(1));
         let button_height = paint.px(BUTTON_H).max(MIN_TARGET);
@@ -227,7 +227,7 @@ impl<'a> Entry<'a> {
             stroke(&mut column.canvas, button, 6.0, color(edge));
             paint.center(
                 column,
-                tr::t(if self.expanded {
+                &tr::t(if self.expanded {
                     tr::Key::Collapse
                 } else {
                     tr::Key::Change
@@ -259,7 +259,7 @@ impl Choice<'_> {
             let width = at.x + at.width - paint.px(CANDIDATE_PAD) - x;
             paint.text(
                 column,
-                tr::t(tr::Key::Current),
+                &tr::t(tr::Key::Current),
                 rect(x, at.y + (at.height - paint.px(11)) / 2, width, 0),
                 paint.style(8.0, 11.0).weight(WEIGHT_TITLE),
                 paint.theme.focus,
@@ -280,7 +280,7 @@ fn choice_label(paint: &mut Paint<'_>, at: Rect, current: bool) -> Rect {
         let style = paint.style(8.0, 11.0).weight(WEIGHT_TITLE);
         paint
             .text
-            .measure_styled(tr::t(tr::Key::Current), style)
+            .measure_styled(&tr::t(tr::Key::Current), style)
             .ceil() as i32
             + 1
             + paint.px(ROW_GAP)

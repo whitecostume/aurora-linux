@@ -265,7 +265,7 @@ impl Shell {
         let mut title_node = SceneNode::new(ids.next(), region_rect(layout.title));
         title_node.label = Some(
             SceneLabel::new(
-                i18n::t(TextKey::LauncherTitle),
+                crate::l10n::t(crate::l10n::Key::LauncherTitle),
                 TextStyle::new(19.0 * scale, 24.0 * scale, "Inter")
                     .weight(WEIGHT_TITLE)
                     .tracking(-0.01),
@@ -281,8 +281,8 @@ impl Shell {
         root.children.push(title_node);
 
         let close_style = TextStyle::new(10.0 * scale, 13.0 * scale, "Inter");
-        let close_label = i18n::t(TextKey::LauncherClose);
-        let close_width = self.measure_launcher_text(close_label, close_style);
+        let close_label = crate::l10n::t(crate::l10n::Key::LauncherClose);
+        let close_width = self.measure_launcher_text(&close_label, close_style);
         let esc_style = TextStyle::new(8.5 * scale, 11.0 * scale, "JetBrains Mono");
         let esc_width = self.measure_launcher_text("Esc", esc_style) + 10;
         let esc_total = esc_width + 7 + close_width;
@@ -392,13 +392,13 @@ impl Shell {
             } else {
                 None
             };
-            let placeholder = i18n::t(TextKey::LauncherSearch);
+            let placeholder = crate::l10n::t(crate::l10n::Key::LauncherSearch);
             let probe = preview_text
                 .as_deref()
                 .filter(|t| !t.is_empty())
                 .unwrap_or_else(|| {
                     if launcher.search.text().is_empty() {
-                        placeholder
+                        &placeholder
                     } else {
                         launcher.search.text()
                     }
@@ -416,7 +416,7 @@ impl Shell {
                 &input_style,
                 false,
                 active_ime,
-                placeholder,
+                &placeholder,
             );
             if search_focused && show_caret {
                 input_canvas.fill_rect(
@@ -520,7 +520,7 @@ impl Shell {
             );
             head.label = Some(
                 SceneLabel::new(
-                    i18n::t(TextKey::LauncherRecent),
+                    crate::l10n::t(crate::l10n::Key::LauncherRecent),
                     text_style(11.0, 15.0).weight(WEIGHT_TITLE),
                 )
                 .color(palette.secondary.as_rgba())
@@ -530,7 +530,7 @@ impl Shell {
 
             let mut note = SceneNode::new(ids.next(), region_rect(layout.recent_label));
             note.label = Some(
-                SceneLabel::new(i18n::t(TextKey::LauncherRecentNote), text_style(10.5, 15.0))
+                SceneLabel::new(crate::l10n::t(crate::l10n::Key::LauncherRecentNote), text_style(10.5, 15.0))
                     .color(palette.tertiary.as_rgba())
                     .align(TextAlign::Right)
                     .single_line(),
@@ -637,7 +637,7 @@ impl Shell {
             );
             head.label = Some(
                 SceneLabel::new(
-                    i18n::t(TextKey::LauncherAllApps),
+                    crate::l10n::t(crate::l10n::Key::LauncherAllApps),
                     text_style(11.0, 15.0).weight(WEIGHT_TITLE),
                 )
                 .color(palette.secondary.as_rgba())
@@ -645,7 +645,7 @@ impl Shell {
             );
             root.children.push(head);
 
-            let count = i18n::one(TextKey::LauncherAppCount, results.len());
+            let count = crate::l10n::one(crate::l10n::Key::LauncherAppCount, results.len());
             let mut count_n = SceneNode::new(ids.next(), region_rect(layout.apps_label));
             count_n.label = Some(
                 SceneLabel::new(count, text_style(10.5, 15.0))
@@ -808,14 +808,14 @@ impl Shell {
 
         // ---- Footer (.launch-foot) -----------------------------------------
         let left_hint = if search_mode {
-            i18n::t(TextKey::LauncherHintSearch)
+            crate::l10n::t(crate::l10n::Key::LauncherHintSearch)
         } else {
-            i18n::t(TextKey::LauncherHintGrid)
+            crate::l10n::t(crate::l10n::Key::LauncherHintGrid)
         };
         let right_hint = if search_mode {
-            i18n::t(TextKey::LauncherSources)
+            crate::l10n::t(crate::l10n::Key::LauncherSources)
         } else {
-            i18n::t(TextKey::LauncherNatural)
+            crate::l10n::t(crate::l10n::Key::LauncherNatural)
         };
         let foot_style = text_style(9.5, 12.0);
         let mut foot_l = SceneNode::new(ids.next(), region_rect(layout.foot_left));
@@ -1007,9 +1007,9 @@ impl Shell {
         }
 
         let label = if query.is_empty() {
-            i18n::t(TextKey::LauncherAskAi).to_string()
+            crate::l10n::t(crate::l10n::Key::LauncherAskAi).to_string()
         } else {
-            i18n::one(TextKey::LauncherAskAiQuery, query)
+            crate::l10n::one(crate::l10n::Key::LauncherAskAiQuery, query)
         };
         let text_y = (((h - 2) as f32 - 30.0 * scale) * 0.5).round() as i32;
         let text_w = (w - 140).max(1);
@@ -1038,7 +1038,7 @@ impl Shell {
         );
         sub.label = Some(
             SceneLabel::new(
-                i18n::t(TextKey::LauncherAiPreview),
+                crate::l10n::t(crate::l10n::Key::LauncherAiPreview),
                 TextStyle::new(9.0 * scale, 12.0 * scale, "Inter"),
             )
             .color(palette.tertiary.as_rgba())
@@ -1211,8 +1211,8 @@ impl Shell {
                     aurora_search::Target::Setting(index) => {
                         let page = &pages::PAGES[*index];
                         (
-                            i18n::page_label(page.id).to_string(),
-                            i18n::group_label(page.group).to_string(),
+                            aurora_i18n::page_label(page.id).to_string(),
+                            aurora_i18n::group_label(page.group).to_string(),
                         )
                     }
                     _ => (hit.title.clone(), hit.subtitle.clone()),

@@ -33,8 +33,79 @@ use std::{
 
 use anyhow::{Context, Result};
 use aurora_appd::{AppId, AppPolicy, AppSpace, AuditLog};
-use aurora_common::i18n::{self, Language, TextKey};
-use aurora_common::i18n_apps::settings as tr;
+use aurora_common::i18n::{self, Language};
+
+mod tr {
+    include!(concat!(env!("OUT_DIR"), "/i18n_settings.rs"));
+
+    pub fn page_title(id: aurora_common::pages::PageId) -> String {
+        use aurora_common::pages::PageId;
+        match id {
+            PageId::Accessibility
+            | PageId::Accounts
+            | PageId::Drivers
+            | PageId::Startup
+            | PageId::Storage
+            | PageId::Printers => aurora_i18n::page_label(id),
+            PageId::Appearance => t(Key::PageAppearanceTitle),
+            PageId::Wallpaper => t(Key::PageWallpaperTitle),
+            PageId::Lock => t(Key::PageLockTitle),
+            PageId::Display => t(Key::PageDisplayTitle),
+            PageId::Pointer => t(Key::PagePointerTitle),
+            PageId::Sound => t(Key::PageSoundTitle),
+            PageId::Power => t(Key::PagePowerTitle),
+            PageId::Updates => t(Key::PageUpdatesTitle),
+            PageId::Network => t(Key::PageNetworkTitle),
+            PageId::Bluetooth => t(Key::PageBluetoothTitle),
+            PageId::Permissions => t(Key::PagePermissionsTitle),
+            PageId::Defaults => t(Key::PageDefaultsTitle),
+            PageId::About => t(Key::PageAboutTitle),
+            PageId::Language => t(Key::PageLanguageTitle),
+        }
+    }
+
+    pub fn page_subtitle(id: aurora_common::pages::PageId) -> String {
+        use aurora_common::pages::PageId;
+        match id {
+            PageId::Drivers => aurora_common::i18n::hardware_copy(
+                "查看当前绑定的图形驱动和 Aurora 镜像选项。",
+                "View bound graphics drivers and Aurora image options.",
+            )
+            .to_string(),
+            PageId::Printers => aurora_common::i18n::hardware_copy(
+                "管理 CUPS 队列，设置默认打印机并打印测试页。",
+                "Manage CUPS queues, choose a default printer and print a test page.",
+            )
+            .to_string(),
+            PageId::Startup => aurora_common::i18n::hardware_copy(
+                "管理当前账户登录桌面时运行的应用。",
+                "Manage applications that start when you sign in.",
+            )
+            .to_string(),
+            PageId::Storage => aurora_common::i18n::hardware_copy(
+                "查看系统和用户存储的容量。",
+                "Check system and user storage capacity.",
+            )
+            .to_string(),
+            PageId::Accessibility => String::new(),
+            PageId::Appearance => t(Key::PageAppearanceSubtitle),
+            PageId::Wallpaper => t(Key::PageWallpaperSubtitle),
+            PageId::Lock => t(Key::PageLockSubtitle),
+            PageId::Accounts => t(Key::AccountsSubtitle),
+            PageId::Display => t(Key::PageDisplaySubtitle),
+            PageId::Pointer => t(Key::PagePointerSubtitle),
+            PageId::Sound => t(Key::PageSoundSubtitle),
+            PageId::Power => t(Key::PagePowerSubtitle),
+            PageId::Updates => t(Key::PageUpdatesSubtitle),
+            PageId::Network => t(Key::PageNetworkSubtitle),
+            PageId::Bluetooth => t(Key::PageBluetoothSubtitle),
+            PageId::Permissions => t(Key::PagePermissionsSubtitle),
+            PageId::Defaults => t(Key::PageDefaultsSubtitle),
+            PageId::About => t(Key::PageAboutSubtitle),
+            PageId::Language => t(Key::PageLanguageSubtitle),
+        }
+    }
+}
 use aurora_common::ipc::{
     CONTROL_SOCKET_NAME, ControlRequest, ControlResponse, DisplayMode, OutputInfo,
 };
@@ -843,13 +914,13 @@ impl UpdateInfo {
                 tr::t(tr::Key::SystemUpToDate).to_string(),
                 tr::one(
                     tr::Key::CurrentImageIs,
-                    self.current.as_deref().unwrap_or(tr::t(tr::Key::Unknown)),
+                    self.current.as_deref().unwrap_or(&tr::t(tr::Key::Unknown)),
                 ),
             ),
         };
         let detail =
             if self.flatpak_check_failed && matches!(self.phase.as_str(), "idle" | "failed") {
-                [detail.as_str(), tr::t(tr::Key::AppsCheckFailed)]
+                [detail.as_str(), &tr::t(tr::Key::AppsCheckFailed)]
                     .into_iter()
                     .filter(|part| !part.is_empty())
                     .collect::<Vec<_>>()
@@ -1741,7 +1812,7 @@ fn draw_language_hint(
     x: i32,
     top: i32,
     width: i32,
-    text: &'static str,
+    text: &str,
     card: TextColor,
     hairline_2: TextColor,
     tertiary: TextColor,
@@ -1836,7 +1907,7 @@ fn default_type_key(mime: &str) -> Option<tr::Key> {
 /// A default-application row's label. The row's `label` field is the
 /// Chinese-only string from `aurora-apps`; the page paints the catalogue's
 /// translation keyed by MIME instead.
-fn default_type_label(mime: &str) -> &'static str {
+fn default_type_label(mime: &str) -> String {
     default_type_key(mime).map_or_else(|| tr::t(tr::Key::TypeUnknownFile), tr::t)
 }
 
@@ -1846,22 +1917,22 @@ fn default_description(row: &aurora_apps::DefaultRow) -> String {
     if let Some(name) = &row.current {
         name.clone()
     } else if row.candidates.is_empty() {
-        tr::t(tr::Key::NoAppDefault).to_string()
+        tr::t(tr::Key::NoAppDefault)
     } else {
         tr::one(tr::Key::FirstMatch, &row.candidates[0])
     }
 }
 
-fn net_kind_label(kind: &aurora_net::DeviceKind) -> &'static str {
+fn net_kind_label(kind: &aurora_net::DeviceKind) -> String {
     match kind {
         aurora_net::DeviceKind::Wired => tr::t(tr::Key::NetWired),
-        aurora_net::DeviceKind::Wifi => "Wi-Fi",
-        aurora_net::DeviceKind::WifiP2p => "Wi-Fi Direct",
+        aurora_net::DeviceKind::Wifi => "Wi-Fi".to_string(),
+        aurora_net::DeviceKind::WifiP2p => "Wi-Fi Direct".to_string(),
         aurora_net::DeviceKind::Other => tr::t(tr::Key::NetOther),
     }
 }
 
-fn net_state_label(state: aurora_net::DeviceState) -> &'static str {
+fn net_state_label(state: aurora_net::DeviceState) -> String {
     use aurora_net::DeviceState;
     match state {
         DeviceState::Unmanaged => tr::t(tr::Key::StateUnmanaged),
@@ -1875,15 +1946,15 @@ fn net_state_label(state: aurora_net::DeviceState) -> &'static str {
     }
 }
 
-fn security_label(security: aurora_net::Security) -> &'static str {
+fn security_label(security: aurora_net::Security) -> String {
     use aurora_net::Security;
     match security {
         Security::Open => tr::t(tr::Key::SecOpen),
-        Security::Wep => "WEP",
-        Security::Wpa => "WPA",
-        Security::Wpa2 => "WPA2",
-        Security::Wpa2Wpa3 => "WPA2/WPA3",
-        Security::Wpa3 => "WPA3",
+        Security::Wep => "WEP".to_string(),
+        Security::Wpa => "WPA".to_string(),
+        Security::Wpa2 => "WPA2".to_string(),
+        Security::Wpa2Wpa3 => "WPA2/WPA3".to_string(),
+        Security::Wpa3 => "WPA3".to_string(),
         Security::Enterprise => tr::t(tr::Key::SecEnterprise),
     }
 }
@@ -1906,7 +1977,7 @@ fn net_device_detail(device: &aurora_net::DeviceSummary) -> String {
     }
 }
 
-fn bt_kind_label(kind: aurora_bt::DeviceKind) -> &'static str {
+fn bt_kind_label(kind: aurora_bt::DeviceKind) -> String {
     use aurora_bt::DeviceKind;
     match kind {
         DeviceKind::Headset => tr::t(tr::Key::BtHeadset),
@@ -2059,7 +2130,7 @@ fn main() -> Result<()> {
     let window = xdg_shell.create_window(surface, WindowDecorations::RequestServer, &qh);
     // The design's titlebar reads 设置; the compositor draws it as SSD, so the
     // only way to show it there is the xdg title.
-    window.set_title(i18n::t(TextKey::SettingsTitle));
+    window.set_title(tr::t(tr::Key::SettingsTitle));
     window.set_app_id("org.aurora.Settings");
     window.set_min_size(Some((640, 360)));
     window.commit();
@@ -2643,7 +2714,7 @@ impl App {
     fn set_language(&mut self, language: Language) {
         self.settings.language = language;
         i18n::set_language(language);
-        self.window.set_title(i18n::t(TextKey::SettingsTitle));
+        self.window.set_title(tr::t(tr::Key::SettingsTitle));
     }
 
     /// Send the current pointer settings to the compositor and report what
@@ -2840,12 +2911,12 @@ impl App {
                 &style,
                 self.nav_focused,
                 self.nav_focused,
-                i18n::t(TextKey::NavSearch),
+                &tr::t(tr::Key::NavSearch),
             );
         } else {
             self.text.draw(
                 &mut nav,
-                i18n::t(TextKey::NavSearch),
+                &tr::t(tr::Key::NavSearch),
                 nav_search_rect.x,
                 nav_search_rect.y,
                 nav_search_rect.width as f32,
@@ -2864,7 +2935,7 @@ impl App {
         if shown.is_empty() {
             self.text.draw(
                 &mut nav,
-                i18n::t(TextKey::NavNoMatches),
+                &tr::t(tr::Key::NavNoMatches),
                 layout::NAV_PAD_X + 8,
                 search.y + search.height + 20,
                 layout::NAV_W as f32 - 40.0,
@@ -2881,7 +2952,7 @@ impl App {
             if let Some(heading) = row.heading {
                 self.text.draw_styled(
                     &mut nav,
-                    i18n::group_label(page.info.group),
+                    &aurora_i18n::group_label(page.info.group),
                     heading.x + 8,
                     // `padding:9px 8px 4px`, then the 8.5 px line box.
                     heading.y + 9,
@@ -2913,7 +2984,7 @@ impl App {
             );
             self.text.draw_styled(
                 &mut nav,
-                i18n::page_label(page.info.id),
+                &aurora_i18n::page_label(page.info.id),
                 rect.x + layout::ITEM_PAD_X + layout::ITEM_ICON + layout::ITEM_GAP,
                 rect.y + 8,
                 (rect.width - layout::ITEM_PAD_X * 2 - layout::ITEM_ICON - layout::ITEM_GAP) as f32,
@@ -2995,13 +3066,13 @@ impl App {
             // The delivered language page rewrote its subtitle; the shared
             // catalogue still carries the pre-delivery sentence for the shell.
             (
-                i18n::page_title(page_info.id),
+                tr::page_title(page_info.id),
                 tr::t(tr::Key::LanguageSubtitle),
             )
         } else {
             (
-                i18n::page_title(page_info.id),
-                i18n::page_subtitle(page_info.id),
+                tr::page_title(page_info.id),
+                tr::page_subtitle(page_info.id),
             )
         };
         // The heading sits where `settings.html` puts it: `h1` at the top of
@@ -3010,7 +3081,7 @@ impl App {
         // first card.
         self.text.draw_styled(
             &mut canvas,
-            title,
+            &title,
             content_x,
             content.y - permissions_offset,
             content_width as f32,
@@ -3025,7 +3096,7 @@ impl App {
         );
         self.text.draw_styled(
             &mut canvas,
-            subtitle,
+            &subtitle,
             content_x,
             content.y + layout::HEAD_H1_LINE + layout::HEAD_GAP - permissions_offset,
             content_width as f32,
@@ -3086,22 +3157,22 @@ impl App {
                     &mut canvas,
                     &mut self.text,
                     theme_card,
-                    tr::t(tr::Key::Theme),
+                    &tr::t(tr::Key::Theme),
                 );
                 page.title_note(
                     &mut canvas,
                     &mut self.text,
                     theme_card,
-                    tr::t(tr::Key::ThemeFollowSunset),
+                    &tr::t(tr::Key::ThemeFollowSunset),
                 );
                 // Three previews: light, dark, and the split "auto" card.
                 let gap = 8;
                 let preview_w = (theme_card.rect.width - 2 * layout::CARD_PAD - 2 * gap) / 3;
                 let preview_h = THEME_PREVIEW_H;
                 let previews: [(&str, bool, Option<bool>); 3] = [
-                    (tr::t(tr::Key::ThemeLight), false, Some(false)),
-                    (tr::t(tr::Key::ThemeDark), true, Some(true)),
-                    (tr::t(tr::Key::ThemeAuto), false, None),
+                    (&tr::t(tr::Key::ThemeLight), false, Some(false)),
+                    (&tr::t(tr::Key::ThemeDark), true, Some(true)),
+                    (&tr::t(tr::Key::ThemeAuto), false, None),
                 ];
                 for (index, (label, preview_dark, choice)) in previews.iter().enumerate() {
                     let x = theme_card.rect.x + layout::CARD_PAD + index as i32 * (preview_w + gap);
@@ -3223,7 +3294,7 @@ impl App {
                     &mut canvas,
                     &mut self.text,
                     accent_card,
-                    tr::t(tr::Key::Accent),
+                    &tr::t(tr::Key::Accent),
                 );
                 let accents = if self.settings.dark {
                     aurora_common::theme::ACCENTS
@@ -3271,7 +3342,7 @@ impl App {
                     &mut canvas,
                     &mut self.text,
                     motion,
-                    tr::t(tr::Key::MotionTransparency),
+                    &tr::t(tr::Key::MotionTransparency),
                 );
                 let rows = [
                     (
@@ -3336,17 +3407,17 @@ impl App {
                     &mut canvas,
                     &mut self.text,
                     desk,
-                    tr::t(tr::Key::DesktopWallpaper),
+                    &tr::t(tr::Key::DesktopWallpaper),
                 );
                 page.title_note(
                     &mut canvas,
                     &mut self.text,
                     desk,
-                    if self.settings.wallpaper == Wallpaper::Auto {
-                        tr::t(tr::Key::FollowTheme)
+                    &tr::t(if self.settings.wallpaper == Wallpaper::Auto {
+                        tr::Key::FollowTheme
                     } else {
-                        tr::t(tr::Key::Manual)
-                    },
+                        tr::Key::Manual
+                    }),
                 );
                 let gap = 8;
                 let preview_w = (desk.rect.width - 2 * layout::CARD_PAD - gap) / 2;
@@ -3447,8 +3518,8 @@ impl App {
                     &mut canvas,
                     &mut self.text,
                     follow,
-                    tr::t(tr::Key::FollowTheme),
-                    tr::t(tr::Key::FollowThemeDetail),
+                    &tr::t(tr::Key::FollowTheme),
+                    &tr::t(tr::Key::FollowThemeDetail),
                 );
                 let following = self.settings.wallpaper == Wallpaper::Auto;
                 let right = follow.control.x + follow.control.width;
@@ -3484,18 +3555,18 @@ impl App {
                     &mut canvas,
                     &mut self.text,
                     lock,
-                    tr::t(tr::Key::LockWallpaper),
+                    &tr::t(tr::Key::LockWallpaper),
                 );
                 let rows: [(&str, &str, &str); 2] = [
                     (
-                        tr::t(tr::Key::SameAsDesktop),
-                        tr::t(tr::Key::SameAsDesktopDetail),
-                        tr::t(tr::Key::Enabled),
+                        &tr::t(tr::Key::SameAsDesktop),
+                        &tr::t(tr::Key::SameAsDesktopDetail),
+                        &tr::t(tr::Key::Enabled),
                     ),
                     (
-                        tr::t(tr::Key::BlurStrength),
-                        tr::t(tr::Key::BlurStrengthDetail),
-                        tr::t(tr::Key::Slight),
+                        &tr::t(tr::Key::BlurStrength),
+                        &tr::t(tr::Key::BlurStrengthDetail),
+                        &tr::t(tr::Key::Slight),
                     ),
                 ];
                 for (index, (label, detail, value)) in rows.iter().enumerate() {
@@ -3524,20 +3595,20 @@ impl App {
                 // picks them up without a restart.
                 let rows: [(&str, &str, bool, Action); 3] = [
                     (
-                        tr::t(tr::Key::ShowMedia),
-                        tr::t(tr::Key::ShowMediaDetail),
+                        &tr::t(tr::Key::ShowMedia),
+                        &tr::t(tr::Key::ShowMediaDetail),
                         self.settings.lock.media,
                         Action::LockMedia,
                     ),
                     (
-                        tr::t(tr::Key::ShowNotifications),
-                        tr::t(tr::Key::ShowNotificationsDetail),
+                        &tr::t(tr::Key::ShowNotifications),
+                        &tr::t(tr::Key::ShowNotificationsDetail),
                         self.settings.lock.notifications,
                         Action::LockNotifications,
                     ),
                     (
-                        tr::t(tr::Key::MultiUser),
-                        tr::t(tr::Key::MultiUserDetail),
+                        &tr::t(tr::Key::MultiUser),
+                        &tr::t(tr::Key::MultiUserDetail),
                         self.settings.lock.users,
                         Action::LockUsers,
                     ),
@@ -3553,7 +3624,7 @@ impl App {
                 );
                 self.text.draw(
                     &mut canvas,
-                    tr::t(tr::Key::LockContent),
+                    &tr::t(tr::Key::LockContent),
                     card_box.title.x,
                     card_box.title.y,
                     card_box.title.width as f32,
@@ -3619,7 +3690,7 @@ impl App {
                 );
                 self.text.draw(
                     &mut canvas,
-                    tr::t(tr::Key::AutoLock),
+                    &tr::t(tr::Key::AutoLock),
                     second.title.x,
                     second.title.y,
                     second.title.width as f32,
@@ -3632,7 +3703,7 @@ impl App {
                 let row = layout::row(second, 0);
                 self.text.draw(
                     &mut canvas,
-                    tr::t(tr::Key::LockAfterIdle),
+                    &tr::t(tr::Key::LockAfterIdle),
                     row.text.x,
                     row.text.y + 8,
                     row.text.width as f32,
@@ -3644,7 +3715,7 @@ impl App {
                 );
                 self.text.draw(
                     &mut canvas,
-                    tr::t(tr::Key::LockAfterIdleDetail),
+                    &tr::t(tr::Key::LockAfterIdleDetail),
                     row.text.x,
                     row.text.y + 25,
                     row.text.width as f32,
@@ -3655,7 +3726,7 @@ impl App {
                     secondary,
                 );
                 let link = self.text.rasterize(
-                    tr::t(tr::Key::PowerPageLink),
+                    &tr::t(tr::Key::PowerPageLink),
                     9.0,
                     12.0,
                     "Inter",
@@ -3699,7 +3770,7 @@ impl App {
                 // 8.5 px summary on the baseline at the right edge.
                 self.text.draw_styled(
                     &mut canvas,
-                    tr::t(tr::Key::LanguageCardTitle),
+                    &tr::t(tr::Key::LanguageCardTitle),
                     card_box.title.x,
                     card_box.title.y,
                     card_box.title.width as f32,
@@ -3708,9 +3779,9 @@ impl App {
                 );
                 let summary = tr::t(tr::Key::LanguageCardSummary);
                 let summary_style = TextStyle::new(8.5, 12.0, "Inter");
-                let summary_width = self.text.measure_styled(summary, summary_style).ceil() as i32;
+                let summary_width = self.text.measure_styled(&summary, summary_style).ceil() as i32;
                 let summary_bitmap = self.text.rasterize_styled(
-                    summary,
+                    &summary,
                     summary_style,
                     tertiary.as_rgba(),
                     summary_width as f32 + 2.0,
@@ -3777,7 +3848,7 @@ impl App {
                     let name_x = rect.x + layout::LANG_ROW_PAD_X;
                     let tag_width = if *language == Language::ZhCn {
                         self.text
-                            .measure_styled(tr::t(tr::Key::DefaultTag), tag_style)
+                            .measure_styled(&tr::t(tr::Key::DefaultTag), tag_style)
                             .ceil() as i32
                     } else {
                         0
@@ -3834,7 +3905,7 @@ impl App {
                     }
                     if tag_width > 0 {
                         let tag_bitmap = self.text.rasterize_styled(
-                            tr::t(tr::Key::DefaultTag),
+                            &tr::t(tr::Key::DefaultTag),
                             tag_style,
                             tertiary.as_rgba(),
                             tag_width as f32 + 1.0,
@@ -3877,7 +3948,7 @@ impl App {
                     card_box.card.x,
                     card_box.hint_top,
                     card_box.card.width,
-                    tr::t(tr::Key::LanguageHint),
+                    &tr::t(tr::Key::LanguageHint),
                     card,
                     hairline_2,
                     tertiary,
@@ -3897,7 +3968,7 @@ impl App {
                     &mut canvas,
                     &mut self.text,
                     monitor,
-                    tr::t(tr::Key::Displays),
+                    &tr::t(tr::Key::Displays),
                 );
                 let first_name = outputs
                     .first()
@@ -4019,25 +4090,25 @@ impl App {
                 let scale_now = outputs.first().map_or(1.0, |output| output.scale);
                 let direction = tr::t(tr::Key::Landscape);
                 let rows: [(&str, &str, String); 5] = [
-                    (tr::t(tr::Key::Resolution), &mode_detail, mode_value),
+                    (&tr::t(tr::Key::Resolution), &mode_detail, mode_value),
                     (
-                        tr::t(tr::Key::Scale),
-                        tr::t(tr::Key::ScaleDetail),
+                        &tr::t(tr::Key::Scale),
+                        &tr::t(tr::Key::ScaleDetail),
                         format!("{:.0}%", scale_now * 100.0),
                     ),
                     (
-                        tr::t(tr::Key::Orientation),
-                        tr::t(tr::Key::OrientationDetail),
+                        &tr::t(tr::Key::Orientation),
+                        &tr::t(tr::Key::OrientationDetail),
                         direction.to_string(),
                     ),
                     (
-                        tr::t(tr::Key::FullscreenVrr),
-                        tr::t(tr::Key::FullscreenVrrDetail),
+                        &tr::t(tr::Key::FullscreenVrr),
+                        &tr::t(tr::Key::FullscreenVrrDetail),
                         String::new(),
                     ),
                     (
                         "HDR",
-                        tr::t(tr::Key::HdrDetail),
+                        &tr::t(tr::Key::HdrDetail),
                         tr::t(tr::Key::Unavailable).to_string(),
                     ),
                 ];
@@ -4170,7 +4241,7 @@ impl App {
                     &mut canvas,
                     &mut self.text,
                     scale_card,
-                    tr::t(tr::Key::Scale),
+                    &tr::t(tr::Key::Scale),
                 );
                 let active_scale = self
                     .pending_scale
@@ -4227,7 +4298,7 @@ impl App {
                     &mut canvas,
                     &mut self.text,
                     apply,
-                    tr::t(tr::Key::Apply),
+                    &tr::t(tr::Key::Apply),
                     true,
                 );
                 self.regions.push((Region::from(apply), Action::ApplyScale));
@@ -4343,11 +4414,7 @@ impl App {
                         &mut self.text,
                         badge_right,
                         switch_center,
-                        if radio_on {
-                            tr::t(tr::Key::On)
-                        } else {
-                            tr::t(tr::Key::Off)
-                        },
+                        &tr::t(if radio_on { tr::Key::On } else { tr::Key::Off }),
                         if radio_on { Tone::Ok } else { Tone::Neutral },
                     );
                     self.regions.push((
@@ -4364,7 +4431,7 @@ impl App {
                     &mut self.text,
                     radio_row,
                     "Wi-Fi",
-                    tr::t(tr::Key::WifiDetail),
+                    &tr::t(tr::Key::WifiDetail),
                 );
                 let mut row_index = 1;
                 if self.network.status.is_none() && !self.network.error.is_empty() {
@@ -4374,8 +4441,8 @@ impl App {
                         &mut canvas,
                         &mut self.text,
                         row,
-                        tr::t(tr::Key::NetworkManagerUnavailable),
-                        tr::t(tr::Key::NetworkServiceDetail),
+                        &tr::t(tr::Key::NetworkManagerUnavailable),
+                        &tr::t(tr::Key::NetworkServiceDetail),
                     );
                     row_index += 1;
                 } else if devices.is_empty() {
@@ -4385,8 +4452,8 @@ impl App {
                         &mut canvas,
                         &mut self.text,
                         row,
-                        tr::t(tr::Key::NoNetworkDevices),
-                        tr::t(tr::Key::NoNetworkDevicesDetail),
+                        &tr::t(tr::Key::NoNetworkDevices),
+                        &tr::t(tr::Key::NoNetworkDevicesDetail),
                     );
                     row_index += 1;
                 }
@@ -4411,14 +4478,14 @@ impl App {
                         } else {
                             (tr::t(tr::Key::Scan), Action::NetworkScan)
                         };
-                        let width = widgets::button_width(&mut self.text, label);
+                        let width = widgets::button_width(&mut self.text, &label);
                         let rect = layout::Rect {
                             x: right - width,
                             y: row.control.y,
                             width,
                             height: widgets::BUTTON_H,
                         };
-                        page.button(&mut canvas, &mut self.text, rect, label, true);
+                        page.button(&mut canvas, &mut self.text, rect, &label, true);
                         self.regions.push((Region::from(rect), action));
                     } else {
                         page.badge(
@@ -4426,11 +4493,11 @@ impl App {
                             &mut self.text,
                             right,
                             row.rect.y + ROW_MID,
-                            if connected {
-                                tr::t(tr::Key::Connected)
+                            &tr::t(if connected {
+                                tr::Key::Connected
                             } else {
-                                tr::t(tr::Key::NotConnected)
-                            },
+                                tr::Key::NotConnected
+                            }),
                             if connected { Tone::Ok } else { Tone::Neutral },
                         );
                     }
@@ -4444,7 +4511,7 @@ impl App {
                     row_index += 1;
                     self.text.draw(
                         &mut canvas,
-                        tr::t(tr::Key::NearbyNetworks),
+                        &tr::t(tr::Key::NearbyNetworks),
                         header.text.x,
                         header.text.y + 9,
                         header.text.width as f32,
@@ -4455,7 +4522,7 @@ impl App {
                         text,
                     );
                     let scan_label = tr::t(tr::Key::Scan);
-                    let scan_width = widgets::button_width(&mut self.text, scan_label);
+                    let scan_width = widgets::button_width(&mut self.text, &scan_label);
                     if !self.network.access_points.is_empty() {
                         let count = if self.network.access_points.len() > shown_aps {
                             tr::two(
@@ -4489,7 +4556,7 @@ impl App {
                         width: scan_width,
                         height: widgets::BUTTON_H,
                     };
-                    page.button(&mut canvas, &mut self.text, scan_rect, scan_label, true);
+                    page.button(&mut canvas, &mut self.text, scan_rect, &scan_label, true);
                     self.regions
                         .push((Region::from(scan_rect), Action::NetworkScan));
 
@@ -4503,8 +4570,8 @@ impl App {
                                 width: wifi.rect.width - 2 * layout::CARD_PAD,
                                 height: 50,
                             },
-                            tr::t(tr::Key::ScanEmptyTitle),
-                            tr::t(tr::Key::ScanEmptyDetail),
+                            &tr::t(tr::Key::ScanEmptyTitle),
+                            &tr::t(tr::Key::ScanEmptyDetail),
                         );
                     } else {
                         for point in self.network.access_points.iter().take(shown_aps) {
@@ -4562,14 +4629,14 @@ impl App {
                                     Action::NetworkConnect(point.ssid.clone()),
                                 )
                             };
-                            let width = widgets::button_width(&mut self.text, label);
+                            let width = widgets::button_width(&mut self.text, &label);
                             let rect = layout::Rect {
                                 x: right - width,
                                 y: row.control.y,
                                 width,
                                 height: widgets::BUTTON_H,
                             };
-                            page.button(&mut canvas, &mut self.text, rect, label, true);
+                            page.button(&mut canvas, &mut self.text, rect, &label, true);
                             self.regions.push((Region::from(rect), action));
                         }
                     }
@@ -4607,7 +4674,7 @@ impl App {
                         text,
                     );
                     let connect_label = tr::t(tr::Key::Connect);
-                    let submit_width = widgets::button_width(&mut self.text, connect_label);
+                    let submit_width = widgets::button_width(&mut self.text, &connect_label);
                     let field = InputRect::new(
                         prompt.x + 180,
                         prompt.y + 9,
@@ -4633,7 +4700,7 @@ impl App {
                         field,
                         &style,
                         true,
-                        tr::t(tr::Key::PasswordPlaceholder),
+                        &tr::t(tr::Key::PasswordPlaceholder),
                     );
                     self.regions.push((
                         Region::new(field.x, field.y, field.width, field.height),
@@ -4645,7 +4712,7 @@ impl App {
                         width: submit_width,
                         height: widgets::BUTTON_H,
                     };
-                    page.primary_button(&mut canvas, &mut self.text, submit, connect_label, true);
+                    page.primary_button(&mut canvas, &mut self.text, submit, &connect_label, true);
                     self.regions
                         .push((Region::from(submit), Action::NetworkPromptSubmit));
                 }
@@ -4655,7 +4722,7 @@ impl App {
                 let message = if self.network.message.is_empty() {
                     tr::t(tr::Key::NetworkDeniedNote)
                 } else {
-                    self.network.message.as_str()
+                    self.network.message.clone()
                 };
                 let note_y = if self.network.prompt_ssid.is_some() {
                     content.y + content.height - 58
@@ -4668,7 +4735,7 @@ impl App {
                     content_x,
                     note_y,
                     content_width,
-                    message,
+                    &message,
                 );
             }
             Tab::Pointer => {
@@ -4683,7 +4750,7 @@ impl App {
                     &mut canvas,
                     &mut self.text,
                     speed_card,
-                    tr::t(tr::Key::PointerSpeed),
+                    &tr::t(tr::Key::PointerSpeed),
                 );
                 let step = pointer.speed_step();
                 let percent = f64::from(step)
@@ -4743,12 +4810,12 @@ impl App {
                     &mut canvas,
                     &mut self.text,
                     acceleration,
-                    tr::t(tr::Key::Acceleration),
-                    if pointer.acceleration {
-                        tr::t(tr::Key::AccelerationAdaptiveDetail)
+                    &tr::t(tr::Key::Acceleration),
+                    &tr::t(if pointer.acceleration {
+                        tr::Key::AccelerationAdaptiveDetail
                     } else {
-                        tr::t(tr::Key::AccelerationFlatDetail)
-                    },
+                        tr::Key::AccelerationFlatDetail
+                    }),
                 );
                 let segmented = layout::Rect {
                     x: acceleration.control.x + acceleration.control.width - 140,
@@ -4780,23 +4847,23 @@ impl App {
                     &mut canvas,
                     &mut self.text,
                     touchpad,
-                    tr::t(tr::Key::Touchpad),
+                    &tr::t(tr::Key::Touchpad),
                 );
                 let rows: [(&str, &str, &str); 3] = [
                     (
-                        tr::t(tr::Key::NaturalScroll),
-                        tr::t(tr::Key::NaturalScrollDetail),
-                        tr::t(tr::Key::Enabled),
+                        &tr::t(tr::Key::NaturalScroll),
+                        &tr::t(tr::Key::NaturalScrollDetail),
+                        &tr::t(tr::Key::Enabled),
                     ),
                     (
-                        tr::t(tr::Key::TapToClick),
-                        tr::t(tr::Key::TapToClickDetail),
-                        tr::t(tr::Key::Enabled),
+                        &tr::t(tr::Key::TapToClick),
+                        &tr::t(tr::Key::TapToClickDetail),
+                        &tr::t(tr::Key::Enabled),
                     ),
                     (
-                        tr::t(tr::Key::ThreeFingerSwipe),
-                        tr::t(tr::Key::ThreeFingerSwipeDetail),
-                        tr::t(tr::Key::Enabled),
+                        &tr::t(tr::Key::ThreeFingerSwipe),
+                        &tr::t(tr::Key::ThreeFingerSwipeDetail),
+                        &tr::t(tr::Key::Enabled),
                     ),
                 ];
                 for (index, (label, detail, badge)) in rows.iter().enumerate() {
@@ -4827,7 +4894,7 @@ impl App {
                     layout::card_height(0) + 60,
                 );
                 page.card(&mut canvas, test);
-                page.title(&mut canvas, &mut self.text, test, tr::t(tr::Key::Test));
+                page.title(&mut canvas, &mut self.text, test, &tr::t(tr::Key::Test));
                 page.empty(
                     &mut canvas,
                     &mut self.text,
@@ -4837,8 +4904,8 @@ impl App {
                         width: test.rect.width - 2 * layout::CARD_PAD,
                         height: 50,
                     },
-                    tr::t(tr::Key::MovePointerHere),
-                    tr::t(tr::Key::FeelPointerHere),
+                    &tr::t(tr::Key::MovePointerHere),
+                    &tr::t(tr::Key::FeelPointerHere),
                 );
 
                 // The apply result, if the last change sent anything. It sits
@@ -4871,19 +4938,19 @@ impl App {
                     &mut canvas,
                     &mut self.text,
                     modes,
-                    tr::t(tr::Key::PowerModes),
+                    &tr::t(tr::Key::PowerModes),
                 );
                 page.title_note(
                     &mut canvas,
                     &mut self.text,
                     modes,
-                    tr::t(tr::Key::PowerModeNote),
+                    &tr::t(tr::Key::PowerModeNote),
                 );
                 let mode_gap = 8;
                 let mode_w = (modes.rect.width - 2 * layout::CARD_PAD - 2 * mode_gap) / 3;
                 // Each mode card's two gradient endpoints.
                 struct Mode {
-                    label: &'static str,
+                    label: String,
                     from: (u8, u8, u8),
                     to: (u8, u8, u8),
                 }
@@ -4905,7 +4972,7 @@ impl App {
                     },
                 ];
                 for (index, mode) in modes_rows.iter().enumerate() {
-                    let (label, from, to) = (mode.label, mode.from, mode.to);
+                    let (label, from, to) = (mode.label.as_str(), mode.from, mode.to);
                     let x = modes.rect.x + layout::CARD_PAD + index as i32 * (mode_w + mode_gap);
                     let preview = layout::Rect {
                         x: x + 7,
@@ -4967,19 +5034,19 @@ impl App {
                     &mut canvas,
                     &mut self.text,
                     timers,
-                    tr::t(tr::Key::ScreenAndSleep),
+                    &tr::t(tr::Key::ScreenAndSleep),
                 );
                 let rows: [(String, &str, String, Action, Action); 3] = [
                     (
                         tr::t(tr::Key::BlankScreen).to_string(),
-                        tr::t(tr::Key::BlankScreenDetail),
+                        &tr::t(tr::Key::BlankScreenDetail),
                         timer_label(power.blank_minutes()),
                         Action::PowerBlank(false),
                         Action::PowerBlank(true),
                     ),
                     (
                         tr::t(tr::Key::AutoSuspend).to_string(),
-                        tr::t(tr::Key::AutoSuspendDetail),
+                        &tr::t(tr::Key::AutoSuspendDetail),
                         timer_label(power.suspend_minutes()),
                         Action::PowerSuspend(false),
                         Action::PowerSuspend(true),
@@ -4987,9 +5054,9 @@ impl App {
                     (
                         tr::t(tr::Key::PreventSleep).to_string(),
                         if power.inhibit {
-                            tr::t(tr::Key::PreventSleepOnDetail)
+                            &tr::t(tr::Key::PreventSleepOnDetail)
                         } else {
-                            tr::t(tr::Key::PreventSleepOffDetail)
+                            &tr::t(tr::Key::PreventSleepOffDetail)
                         },
                         String::new(),
                         Action::PowerInhibit,
@@ -5077,7 +5144,7 @@ impl App {
                         content_x,
                         note_y,
                         content_width,
-                        tr::t(tr::Key::SuspendBeforeBlankNote),
+                        &tr::t(tr::Key::SuspendBeforeBlankNote),
                     );
                 } else {
                     page.note(
@@ -5086,7 +5153,7 @@ impl App {
                         content_x,
                         note_y,
                         content_width,
-                        tr::t(tr::Key::PowerPolicyNote),
+                        &tr::t(tr::Key::PowerPolicyNote),
                     );
                 }
             }
@@ -5149,7 +5216,7 @@ impl App {
                     &mut canvas,
                     &mut self.text,
                     table,
-                    tr::t(tr::Key::FilesAndLinks),
+                    &tr::t(tr::Key::FilesAndLinks),
                 );
                 let configured = rows.iter().filter(|row| row.is_configured()).count();
 
@@ -5205,7 +5272,7 @@ impl App {
                         &mut canvas,
                         &mut self.text,
                         geo,
-                        default_type_label(row.mime),
+                        &default_type_label(row.mime),
                     );
                     // The description is the current default application,
                     // which can be long; `rasterize` ellipsizes instead of
@@ -5229,7 +5296,7 @@ impl App {
                     } else {
                         tr::t(tr::Key::Change)
                     };
-                    let change_width = widgets::button_width(&mut self.text, change_label);
+                    let change_width = widgets::button_width(&mut self.text, &change_label);
                     let change = layout::Rect {
                         x: geo.control.x + geo.control.width - change_width,
                         y: geo.control.y,
@@ -5237,7 +5304,7 @@ impl App {
                         height: widgets::BUTTON_H,
                     };
                     let enabled = !row.candidates.is_empty();
-                    page.button(&mut canvas, &mut self.text, change, change_label, enabled);
+                    page.button(&mut canvas, &mut self.text, change, &change_label, enabled);
                     if enabled {
                         self.regions
                             .push((Region::from(change), Action::DefaultOpen(index)));
@@ -5284,7 +5351,7 @@ impl App {
                             if selected {
                                 self.text.draw(
                                     &mut canvas,
-                                    tr::t(tr::Key::Current),
+                                    &tr::t(tr::Key::Current),
                                     candidate_rect.x + candidate_rect.width - 44,
                                     candidate_rect.y + 6,
                                     36.0,
@@ -5304,7 +5371,7 @@ impl App {
                         if row.candidates.is_empty() && top + DEFAULTS_CANDIDATE_H <= limit {
                             self.text.draw(
                                 &mut canvas,
-                                tr::t(tr::Key::NoAppDeclares),
+                                &tr::t(tr::Key::NoAppDeclares),
                                 geo.text.x + 8,
                                 top + 5,
                                 geo.text.width as f32,
@@ -5338,7 +5405,7 @@ impl App {
                 let status = if self.defaults_status.is_empty() {
                     tr::t(tr::Key::DefaultsNote)
                 } else {
-                    self.defaults_status.as_str()
+                    self.defaults_status.clone()
                 };
                 page.note(
                     &mut canvas,
@@ -5346,7 +5413,7 @@ impl App {
                     content_x,
                     (table.rect.y + table.rect.height + 10).min(content.y + content.height - 14),
                     content_width,
-                    status,
+                    &status,
                 );
             }
             Tab::Bluetooth => {
@@ -5377,7 +5444,7 @@ impl App {
                     &mut canvas,
                     &mut self.text,
                     adapter_card,
-                    tr::t(tr::Key::Adapter),
+                    &tr::t(tr::Key::Adapter),
                 );
                 if let Some(adapter) = &adapter {
                     let right = adapter_card.rect.x + adapter_card.rect.width - layout::CARD_PAD;
@@ -5397,14 +5464,14 @@ impl App {
                     // The scan button sits left of the switch, which is the
                     // design's `.card-h` plus a `.button`.
                     let scan_label = tr::t(tr::Key::Scan);
-                    let scan_width = widgets::button_width(&mut self.text, scan_label);
+                    let scan_width = widgets::button_width(&mut self.text, &scan_label);
                     let scan = layout::Rect {
                         x: right - widgets::SWITCH_W - 10 - scan_width,
                         y: switch_center - widgets::BUTTON_H / 2,
                         width: scan_width,
                         height: widgets::BUTTON_H,
                     };
-                    page.button(&mut canvas, &mut self.text, scan, scan_label, powered);
+                    page.button(&mut canvas, &mut self.text, scan, &scan_label, powered);
                     if powered {
                         self.regions
                             .push((Region::from(scan), Action::BluetoothScan));
@@ -5417,7 +5484,7 @@ impl App {
                         &mut canvas,
                         &mut self.text,
                         row,
-                        tr::t(tr::Key::BluetoothLabel),
+                        &tr::t(tr::Key::BluetoothLabel),
                         &detail,
                     );
                     page.badge(
@@ -5425,11 +5492,7 @@ impl App {
                         &mut self.text,
                         row.control.x + row.control.width,
                         row.rect.y + ROW_MID,
-                        if powered {
-                            tr::t(tr::Key::On)
-                        } else {
-                            tr::t(tr::Key::Off)
-                        },
+                        &tr::t(if powered { tr::Key::On } else { tr::Key::Off }),
                         if powered { Tone::Ok } else { Tone::Neutral },
                     );
                 } else {
@@ -5443,8 +5506,8 @@ impl App {
                         &mut canvas,
                         &mut self.text,
                         row,
-                        tr::t(tr::Key::NoAdapterDetected),
-                        reason,
+                        &tr::t(tr::Key::NoAdapterDetected),
+                        &reason,
                     );
                 }
 
@@ -5462,12 +5525,12 @@ impl App {
                         &mut canvas,
                         &mut self.text,
                         row,
-                        tr::t(tr::Key::NoDevicesNearby),
-                        if powered {
-                            tr::t(tr::Key::PutInPairingMode)
+                        &tr::t(tr::Key::NoDevicesNearby),
+                        &tr::t(if powered {
+                            tr::Key::PutInPairingMode
                         } else {
-                            tr::t(tr::Key::TurnOnBluetooth)
-                        },
+                            tr::Key::TurnOnBluetooth
+                        }),
                     );
                     row_index += 1;
                 }
@@ -5519,14 +5582,14 @@ impl App {
                     let right = row.control.x + row.control.width;
                     let (label, action) = bluetooth_device_action(device);
                     let label = tr::t(label);
-                    let verb_width = widgets::button_width(&mut self.text, label);
+                    let verb_width = widgets::button_width(&mut self.text, &label);
                     let verb = layout::Rect {
                         x: right - verb_width,
                         y: row.control.y,
                         width: verb_width,
                         height: widgets::BUTTON_H,
                     };
-                    page.button(&mut canvas, &mut self.text, verb, label, powered);
+                    page.button(&mut canvas, &mut self.text, verb, &label, powered);
                     if powered {
                         self.regions.push((Region::from(verb), action));
                     }
@@ -5543,7 +5606,7 @@ impl App {
                         &mut self.text,
                         badge_right,
                         row.rect.y + ROW_MID,
-                        state,
+                        &state,
                         tone,
                     );
                 }
@@ -5551,7 +5614,7 @@ impl App {
                 let message = if self.bluetooth.message.is_empty() {
                     tr::t(tr::Key::PairedAutoConnectNote)
                 } else {
-                    self.bluetooth.message.as_str()
+                    self.bluetooth.message.clone()
                 };
                 page.note(
                     &mut canvas,
@@ -5559,7 +5622,7 @@ impl App {
                     content_x,
                     adapter_card.rect.y + adapter_card.rect.height + 10,
                     content_width,
-                    message,
+                    &message,
                 );
             }
             Tab::Sound => {
@@ -5573,7 +5636,7 @@ impl App {
                 let output_rows = if sink.is_some() { 2 } else { 1 };
                 let output = layout::card(0, 0, layout::card_height(output_rows) + SOUND_SLIDER_H);
                 page.card(&mut canvas, output);
-                page.title(&mut canvas, &mut self.text, output, tr::t(tr::Key::Output));
+                page.title(&mut canvas, &mut self.text, output, &tr::t(tr::Key::Output));
                 page.title_note(&mut canvas, &mut self.text, output, "PipeWire");
 
                 let (name, detail, connected) = match sink {
@@ -5610,11 +5673,11 @@ impl App {
                     &mut self.text,
                     right,
                     row.rect.y + ROW_MID,
-                    if connected {
-                        tr::t(tr::Key::DefaultTag)
+                    &tr::t(if connected {
+                        tr::Key::DefaultTag
                     } else {
-                        tr::t(tr::Key::Unavailable)
-                    },
+                        tr::Key::Unavailable
+                    }),
                     if connected { Tone::Ok } else { Tone::Neutral },
                 );
                 // The volume slider band, under the sink row. It shows the
@@ -5634,8 +5697,8 @@ impl App {
                         &mut canvas,
                         &mut self.text,
                         slider,
-                        tr::t(tr::Key::NoMixer),
-                        tr::t(tr::Key::NoMixerDetail),
+                        &tr::t(tr::Key::NoMixer),
+                        &tr::t(tr::Key::NoMixerDetail),
                     );
                 }
 
@@ -5651,7 +5714,7 @@ impl App {
                         &mut canvas,
                         &mut self.text,
                         devices,
-                        tr::t(tr::Key::OtherDevices),
+                        &tr::t(tr::Key::OtherDevices),
                     );
                     for (index, audio) in cards.iter().take(4).enumerate() {
                         let row = layout::row(devices, index as i32);
@@ -5663,7 +5726,7 @@ impl App {
                             &mut self.text,
                             row,
                             &tr::two(tr::Key::AlsaCard, &audio.index, &audio.name),
-                            tr::t(tr::Key::AlsaCardDetail),
+                            &tr::t(tr::Key::AlsaCardDetail),
                         );
                     }
                     previous += devices.rect.height + layout::CARD_GAP;
@@ -5675,21 +5738,21 @@ impl App {
                 // read a microphone.
                 let input = layout::card(0, previous, layout::card_height(1));
                 page.card(&mut canvas, input);
-                page.title(&mut canvas, &mut self.text, input, tr::t(tr::Key::Input));
+                page.title(&mut canvas, &mut self.text, input, &tr::t(tr::Key::Input));
                 let row = layout::row(input, 0);
                 page.row(
                     &mut canvas,
                     &mut self.text,
                     row,
-                    tr::t(tr::Key::BuiltInMicrophone),
-                    tr::t(tr::Key::MicrophoneDetail),
+                    &tr::t(tr::Key::BuiltInMicrophone),
+                    &tr::t(tr::Key::MicrophoneDetail),
                 );
                 page.badge(
                     &mut canvas,
                     &mut self.text,
                     row.control.x + row.control.width,
                     row.rect.y + ROW_MID,
-                    tr::t(tr::Key::NotPluggedIn),
+                    &tr::t(tr::Key::NotPluggedIn),
                     Tone::Neutral,
                 );
 
@@ -5703,8 +5766,8 @@ impl App {
                         width: content_width,
                         height: 54,
                     },
-                    tr::t(tr::Key::NoOtherAudio),
-                    tr::t(tr::Key::NoOtherAudioDetail),
+                    &tr::t(tr::Key::NoOtherAudio),
+                    &tr::t(tr::Key::NoOtherAudioDetail),
                 );
 
                 page.note(
@@ -5713,7 +5776,7 @@ impl App {
                     content_x,
                     empty_y + 64,
                     content_width,
-                    tr::t(tr::Key::AudioPolicyNote),
+                    &tr::t(tr::Key::AudioPolicyNote),
                 );
             }
             Tab::Permissions => {
@@ -5737,24 +5800,24 @@ impl App {
                     &mut canvas,
                     &mut self.text,
                     guarantees,
-                    tr::t(tr::Key::Enabled),
+                    &tr::t(tr::Key::Enabled),
                 );
                 let rows: [(&str, &str, &str, Tone); 3] = [
                     (
-                        tr::t(tr::Key::SystemReadOnly),
-                        tr::t(tr::Key::SystemReadOnlyDetail),
-                        tr::t(tr::Key::ReadOnly),
+                        &tr::t(tr::Key::SystemReadOnly),
+                        &tr::t(tr::Key::SystemReadOnlyDetail),
+                        &tr::t(tr::Key::ReadOnly),
                         Tone::Ok,
                     ),
                     (
-                        tr::t(tr::Key::AppWriteScope),
-                        tr::t(tr::Key::AppWriteScopeDetail),
-                        tr::t(tr::Key::Restricted),
+                        &tr::t(tr::Key::AppWriteScope),
+                        &tr::t(tr::Key::AppWriteScopeDetail),
+                        &tr::t(tr::Key::Restricted),
                         Tone::Ok,
                     ),
                     (
-                        tr::t(tr::Key::AuditLog),
-                        tr::t(tr::Key::AuditLogDetail),
+                        &tr::t(tr::Key::AuditLog),
+                        &tr::t(tr::Key::AuditLogDetail),
                         "",
                         Tone::Neutral,
                     ),
@@ -5781,7 +5844,7 @@ impl App {
                 // The design's example rows stand in for the user's records.
                 let apps = &self.sandbox.apps;
                 page.card(&mut canvas, second);
-                page.title(&mut canvas, &mut self.text, second, tr::t(tr::Key::Apps));
+                page.title(&mut canvas, &mut self.text, second, &tr::t(tr::Key::Apps));
                 page.title_note(&mut canvas, &mut self.text, second, &summary);
                 if apps.is_empty() {
                     let row = layout::row(second, 0);
@@ -5789,8 +5852,8 @@ impl App {
                         &mut canvas,
                         &mut self.text,
                         row,
-                        tr::t(tr::Key::NoAppSpaces),
-                        tr::t(tr::Key::NoAppSpacesDetail),
+                        &tr::t(tr::Key::NoAppSpaces),
+                        &tr::t(tr::Key::NoAppSpacesDetail),
                     );
                 } else {
                     for (index, app) in apps.iter().enumerate() {
@@ -5833,13 +5896,13 @@ impl App {
                     &mut canvas,
                     &mut self.text,
                     third,
-                    tr::t(tr::Key::RecentLaunches),
+                    &tr::t(tr::Key::RecentLaunches),
                 );
                 page.title_note(
                     &mut canvas,
                     &mut self.text,
                     third,
-                    tr::t(tr::Key::ArgsNotRecorded),
+                    &tr::t(tr::Key::ArgsNotRecorded),
                 );
                 if launches.is_empty() {
                     let row = layout::row(third, 0);
@@ -5847,8 +5910,8 @@ impl App {
                         &mut canvas,
                         &mut self.text,
                         row,
-                        tr::t(tr::Key::NoAuditRecords),
-                        tr::t(tr::Key::NoAuditRecordsDetail),
+                        &tr::t(tr::Key::NoAuditRecords),
+                        &tr::t(tr::Key::NoAuditRecordsDetail),
                     );
                 } else {
                     for (index, (id, program)) in launches.iter().enumerate() {
@@ -5868,7 +5931,7 @@ impl App {
                     content_x,
                     note_y,
                     content_width,
-                    tr::t(tr::Key::PermissionsNote),
+                    &tr::t(tr::Key::PermissionsNote),
                 );
                 self.reflow
                     .paint_standard_body_scrollbar(&mut canvas, divider);
@@ -5907,7 +5970,7 @@ impl App {
                     &mut canvas,
                     &mut self.text,
                     current,
-                    tr::t(tr::Key::CurrentSystem),
+                    &tr::t(tr::Key::CurrentSystem),
                 );
                 page.title_note(
                     &mut canvas,
@@ -5916,7 +5979,7 @@ impl App {
                     update
                         .current
                         .as_deref()
-                        .unwrap_or(tr::t(tr::Key::UnknownImage)),
+                        .unwrap_or(&tr::t(tr::Key::UnknownImage)),
                 );
                 let row = layout::row(current, 0);
                 page.row(
@@ -5927,11 +5990,11 @@ impl App {
                         tr::Key::ImmutableCurrent,
                         update.current.as_deref().unwrap_or("Aurora"),
                     ),
-                    tr::t(tr::Key::SignedBeforeStage),
+                    &tr::t(tr::Key::SignedBeforeStage),
                 );
                 let right = row.control.x + row.control.width;
                 let check_label = tr::t(tr::Key::CheckUpdates);
-                let check_width = widgets::button_width(&mut self.text, check_label);
+                let check_width = widgets::button_width(&mut self.text, &check_label);
                 let check = layout::Rect {
                     x: right - check_width,
                     y: row.control.y,
@@ -5942,7 +6005,7 @@ impl App {
                     &mut canvas,
                     &mut self.text,
                     check,
-                    check_label,
+                    &check_label,
                     update.phase != "checking",
                 );
                 self.regions
@@ -5960,23 +6023,24 @@ impl App {
                     &mut canvas,
                     &mut self.text,
                     available,
-                    tr::t(tr::Key::AvailableUpdate),
+                    &tr::t(tr::Key::AvailableUpdate),
                 );
+                let reboot_note = if update.update_available {
+                    tr::t(tr::Key::RebootTonight)
+                } else {
+                    String::new()
+                };
                 page.title_note(
                     &mut canvas,
                     &mut self.text,
                     available,
-                    if update.update_available {
-                        tr::t(tr::Key::RebootTonight)
-                    } else {
-                        ""
-                    },
+                    &reboot_note,
                 );
                 let row = layout::row(available, 0);
                 page.row(&mut canvas, &mut self.text, row, &headline, &detail);
                 let right = row.control.x + row.control.width;
                 let install_label = tr::t(tr::Key::Install);
-                let install_width = widgets::button_width(&mut self.text, install_label);
+                let install_width = widgets::button_width(&mut self.text, &install_label);
                 let install = layout::Rect {
                     x: right - install_width,
                     y: row.control.y,
@@ -5988,7 +6052,7 @@ impl App {
                     &mut canvas,
                     &mut self.text,
                     install,
-                    install_label,
+                    &install_label,
                     install_ready,
                 );
                 if install_ready {
@@ -5996,7 +6060,7 @@ impl App {
                         .push((Region::from(install), Action::UpdateApply));
                 }
                 let download_label = tr::t(tr::Key::Download);
-                let download_width = widgets::button_width(&mut self.text, download_label);
+                let download_width = widgets::button_width(&mut self.text, &download_label);
                 let download = layout::Rect {
                     x: install.x - 6 - download_width,
                     y: install.y,
@@ -6007,7 +6071,7 @@ impl App {
                     &mut canvas,
                     &mut self.text,
                     download,
-                    download_label,
+                    &download_label,
                     update.update_available && update.phase == "idle",
                 );
                 if update.update_available && update.phase == "idle" {
@@ -6073,15 +6137,15 @@ impl App {
                     &mut canvas,
                     &mut self.text,
                     channel,
-                    tr::t(tr::Key::UpdateChannel),
+                    &tr::t(tr::Key::UpdateChannel),
                 );
                 let channel_row = layout::row(channel, 0);
                 page.row(
                     &mut canvas,
                     &mut self.text,
                     channel_row,
-                    tr::t(tr::Key::ReleaseChannel),
-                    tr::t(tr::Key::StableChannelDetail),
+                    &tr::t(tr::Key::ReleaseChannel),
+                    &tr::t(tr::Key::StableChannelDetail),
                 );
                 let options = [tr::t(tr::Key::Stable), tr::t(tr::Key::Testing)];
                 // The channel is fixed: the OCI reference is baked into the
@@ -6094,12 +6158,13 @@ impl App {
                     width: 108,
                     height: 24,
                 };
-                page.segmented(&mut canvas, &mut self.text, segmented, &options, 0);
+                let option_refs = [options[0].as_str(), options[1].as_str()];
+                page.segmented(&mut canvas, &mut self.text, segmented, &option_refs, 0);
                 page.title_note(
                     &mut canvas,
                     &mut self.text,
                     channel,
-                    tr::t(tr::Key::ReadOnly),
+                    &tr::t(tr::Key::ReadOnly),
                 );
 
                 let rollback_row = layout::row(channel, 1);
@@ -6108,18 +6173,18 @@ impl App {
                     &mut canvas,
                     &mut self.text,
                     rollback_row,
-                    tr::t(tr::Key::Rollback),
-                    tr::t(tr::Key::RollbackDetail),
+                    &tr::t(tr::Key::Rollback),
+                    &tr::t(tr::Key::RollbackDetail),
                 );
                 let rollback_label = tr::t(tr::Key::Rollback);
-                let rollback_width = widgets::button_width(&mut self.text, rollback_label);
+                let rollback_width = widgets::button_width(&mut self.text, &rollback_label);
                 let rollback = layout::Rect {
                     x: rollback_row.control.x + rollback_row.control.width - rollback_width,
                     y: rollback_row.control.y,
                     width: rollback_width,
                     height: widgets::BUTTON_H,
                 };
-                page.button(&mut canvas, &mut self.text, rollback, rollback_label, true);
+                page.button(&mut canvas, &mut self.text, rollback, &rollback_label, true);
                 self.regions
                     .push((Region::from(rollback), Action::UpdateRollback));
 
@@ -6132,7 +6197,7 @@ impl App {
                     (channel.rect.y + channel.rect.height + 10)
                         .min(content.y + content.height - 14),
                     content_width,
-                    tr::t(tr::Key::UpdatePolicyNote),
+                    &tr::t(tr::Key::UpdatePolicyNote),
                 );
             }
             Tab::About => {
@@ -6162,10 +6227,10 @@ impl App {
                 let grid_top = card_box.rows_top;
                 let column_w = (card_box.rect.width - 2 * layout::CARD_PAD - 18) / 2;
                 let machine = &self.machine;
-                let facts: [(&str, String); 6] = [
+                let mut all: Vec<(String, String)> = vec![
                     (tr::t(tr::Key::System), format!("Aurora {version}")),
                     (tr::t(tr::Key::Session), "Wayland · aurora-comp".to_string()),
-                    ("Shell", "Aurora Shell · wl_shm".to_string()),
+                    ("Shell".to_string(), "Aurora Shell · wl_shm".to_string()),
                     (
                         tr::t(tr::Key::Sandbox),
                         tr::one(tr::Key::AppSpacesCount, self.sandbox.total),
@@ -6173,7 +6238,6 @@ impl App {
                     (tr::t(tr::Key::Fonts), "Inter / Noto Sans CJK".to_string()),
                     (tr::t(tr::Key::Updates), "bootc + cosign".to_string()),
                 ];
-                let mut all: Vec<(&str, String)> = facts.to_vec();
                 // `machine.rs` owns the labels and the translator handles the
                 // "unavailable" and thread suffixes; the page only applies the
                 // locale's decimal separator to the memory value.
@@ -6226,18 +6290,18 @@ impl App {
                     &mut canvas,
                     &mut self.text,
                     second,
-                    tr::t(tr::Key::LicensesAndCredits),
+                    &tr::t(tr::Key::LicensesAndCredits),
                 );
                 let rows: [(&str, &str, &str); 2] = [
                     (
-                        tr::t(tr::Key::OpenSource),
-                        tr::t(tr::Key::OpenSourceDetail),
-                        tr::t(tr::Key::ViewLicenses),
+                        &tr::t(tr::Key::OpenSource),
+                        &tr::t(tr::Key::OpenSourceDetail),
+                        &tr::t(tr::Key::ViewLicenses),
                     ),
                     (
-                        tr::t(tr::Key::Privacy),
-                        tr::t(tr::Key::PrivacyDetail),
-                        tr::t(tr::Key::PrivacySettings),
+                        &tr::t(tr::Key::Privacy),
+                        &tr::t(tr::Key::PrivacyDetail),
+                        &tr::t(tr::Key::PrivacySettings),
                     ),
                 ];
                 for (index, (label, detail, button)) in rows.iter().enumerate() {
@@ -7980,7 +8044,7 @@ mod tests {
             for language in translated {
                 let label = tr::text(language, key);
                 assert!(
-                    !contains_cjk(label),
+                    !contains_cjk(&label),
                     "{mime} still shows a CJK label in {language:?}: {label}"
                 );
             }
@@ -7997,7 +8061,7 @@ mod tests {
         for key in [tr::Key::NoAppDefault, tr::Key::FirstMatch] {
             for language in translated {
                 assert!(
-                    !contains_cjk(tr::text(language, key)),
+                    !contains_cjk(&tr::text(language, key)),
                     "{key:?} in {language:?}"
                 );
             }

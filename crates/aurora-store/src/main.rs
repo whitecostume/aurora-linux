@@ -38,10 +38,25 @@ use anyhow::{Context, Result};
 use aurora_apps::store::{self, Catalog, Loaded, Scope, Source, StoreApp};
 use aurora_common::{
     i18n,
-    i18n_apps::store as text,
     settings::{Settings, TextSize},
     theme::Theme,
 };
+
+mod text {
+    include!(concat!(env!("OUT_DIR"), "/i18n_store.rs"));
+
+    pub fn category_key(category: &str) -> Option<Key> {
+        match category.to_ascii_lowercase().as_str() {
+            "network" => Some(Key::CategoryNetwork),
+            "graphics" => Some(Key::CategoryGraphics),
+            "audio & video" | "audio and video" => Some(Key::CategoryAudioVideo),
+            "productivity" => Some(Key::CategoryProductivity),
+            "utilities" | "utility" => Some(Key::CategoryUtilities),
+            "development" => Some(Key::CategoryDevelopment),
+            _ => None,
+        }
+    }
+}
 use aurora_text::{
     Canvas, InputRect, InputStyle, Movement, TextColor, TextInput, TextRenderer, TextStyle,
     TextWeight, WEIGHT_BODY, WEIGHT_LABEL, WEIGHT_TITLE, draw_text_input, layout::Rect,
@@ -347,7 +362,7 @@ enum JobKind {
 }
 
 impl JobKind {
-    fn queued_label(self) -> &'static str {
+    fn queued_label(self) -> String {
         text::t(match self {
             Self::Install => text::Key::Queued,
             Self::Remove => text::Key::QueuedRemoval,
@@ -523,7 +538,7 @@ fn age_label(age: Duration) -> String {
 
 /// The install/remove button label for an installation scope.
 #[cfg(test)]
-fn scope_label(scope: Scope) -> &'static str {
+fn scope_label(scope: Scope) -> String {
     text::t(match scope {
         Scope::User => text::Key::ScopeUser,
         Scope::System => text::Key::ScopeSystem,
@@ -1084,7 +1099,7 @@ impl App {
         }
         self.draw_line(
             canvas,
-            text::t(text::Key::CatalogueLoadingNote),
+            &text::t(text::Key::CatalogueLoadingNote),
             24,
             y as i32 + 2,
             content_width,

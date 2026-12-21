@@ -1,6 +1,6 @@
+use crate::tr::{self, Key as K};
 use aurora_common::{
     account_management::User,
-    i18n_apps::settings::{self as tr, Key as K},
     settings::Settings,
     theme::{self, Theme},
 };
@@ -119,7 +119,7 @@ fn display(user: &User) -> &str {
     }
 }
 
-fn role(admin: bool) -> &'static str {
+fn role(admin: bool) -> String {
     tr::t(if admin {
         K::AccountAdmin
     } else {
@@ -162,9 +162,9 @@ impl Page {
             y: content.y,
         };
         if state.busy() && matches!(state.screen, Screen::Form(_)) {
-            view.heading(tr::t(K::Accounts), tr::t(K::AccountsSubtitle));
+            view.heading(&tr::t(K::Accounts), &tr::t(K::AccountsSubtitle));
             view.card(K::AccountWorking, None, |view| {
-                view.note(tr::t(K::AccountApplying), false);
+                view.note(&tr::t(K::AccountApplying), false);
                 view.actions(&[(K::AccountSave, Button::Primary, Control::Submit, false)]);
             });
         } else {
@@ -351,7 +351,7 @@ impl Page {
                         stroke(canvas, at, radius, edge);
                     }
                     let icon = match control {
-                        Control::Back if label == tr::t(K::AccountBack) => Some(false),
+                        Control::Back if *label == tr::t(K::AccountBack) => Some(false),
                         Control::Form(Form::Create) => Some(true),
                         _ => None,
                     };
@@ -626,7 +626,7 @@ impl Layout<'_> {
     }
 
     fn back(&mut self) {
-        let (w, h) = self.button_size(tr::t(K::AccountBack), Button::Normal, true);
+        let (w, h) = self.button_size(&tr::t(K::AccountBack), Button::Normal, true);
         self.button(
             rect(self.content.x, self.y, w, h),
             K::AccountBack,
@@ -651,17 +651,17 @@ impl Layout<'_> {
             .elements
             .push(Element::Card(rect(outer.x, top, outer.width, 0)));
         let (width, height) = action.as_ref().map_or((0, 0), |(key, _, _)| {
-            self.button_size(tr::t(*key), Button::Primary, true)
+            self.button_size(&tr::t(*key), Button::Primary, true)
         });
         let header_width =
             (self.content.width - if width > 0 { width + self.px(8) } else { 0 }).max(1);
         let style = self.style(11.5, CARD_HEADER_H as f32, WEIGHT_TITLE);
         let title_height =
             self.text
-                .measure_wrapped_styled(tr::t(title), style, header_width as f32);
+                .measure_wrapped_styled(&tr::t(title), style, header_width as f32);
         let header_height = title_height.max(height).max(self.px(CARD_HEADER_H));
         self.text(
-            tr::t(title),
+            &tr::t(title),
             rect(
                 self.content.x,
                 self.y + (header_height - title_height) / 2,
@@ -705,11 +705,11 @@ impl Layout<'_> {
 
     fn status(&mut self, state: &Accounts) {
         if let Some(error) = state.error.as_deref() {
-            self.note(tr::t(error_key(error)), true);
+            self.note(&tr::t(error_key(error)), true);
         }
         if let Some(form) = state.complete {
             self.note(
-                tr::t(if form == Form::Delete {
+                &tr::t(if form == Form::Delete {
                     K::AccountDeleted
                 } else {
                     K::AccountUpdated
@@ -728,7 +728,7 @@ impl Layout<'_> {
             0
         };
         let (bw, bh) = row.action.as_ref().map_or((0, 0), |(key, _, kind, _)| {
-            self.button_size(tr::t(*key), *kind, false)
+            self.button_size(&tr::t(*key), *kind, false)
         });
         let amount = if bw > 0 { bw + self.px(ROW_GAP) } else { 0 };
         let tw = (w - avatar - amount).max(1);
@@ -796,7 +796,7 @@ impl Layout<'_> {
         let mut x = self.content.x;
         let mut tallest = 0;
         for (key, kind, action, enabled) in buttons {
-            let (w, h) = self.button_size(tr::t(*key), *kind, false);
+            let (w, h) = self.button_size(&tr::t(*key), *kind, false);
             if x + w > self.content.x + self.content.width && tallest > 0 {
                 self.y += tallest + self.px(ACTION_GAP);
                 x = self.content.x;
@@ -810,7 +810,7 @@ impl Layout<'_> {
     }
 
     fn list(&mut self, state: &Accounts) {
-        self.heading(tr::t(K::Accounts), tr::t(K::AccountsSubtitle));
+        self.heading(&tr::t(K::Accounts), &tr::t(K::AccountsSubtitle));
         if state.snapshot.is_some() {
             self.status(state);
         }
@@ -823,12 +823,12 @@ impl Layout<'_> {
             )),
             |view| {
                 if state.busy() {
-                    view.note(tr::t(K::AccountLoading), false);
+                    view.note(&tr::t(K::AccountLoading), false);
                 } else if let Some(data) = &state.snapshot {
                     let mut users: Vec<_> = data.users.iter().collect();
                     users.sort_by_key(|user| (user.uid != data.caller, user.uid));
                     if users.is_empty() {
-                        view.note(tr::t(K::AccountEmpty), false);
+                        view.note(&tr::t(K::AccountEmpty), false);
                     }
                     for user in users {
                         let detail = identity(user, data.caller, true);
@@ -839,7 +839,7 @@ impl Layout<'_> {
                         ));
                     }
                 } else {
-                    view.note(tr::t(K::AccountLoadError), true);
+                    view.note(&tr::t(K::AccountLoadError), true);
                     view.actions(&[(K::AccountRetry, Button::Normal, Control::Retry, true)]);
                 }
             },
@@ -945,7 +945,7 @@ impl Layout<'_> {
             let detail = if has_sessions {
                 tr::t(K::AccountLocalSession)
             } else {
-                ""
+                String::new()
             };
             view.row(Row::new(title, detail).action(
                 K::AccountViewSessions,
@@ -974,11 +974,11 @@ impl Layout<'_> {
 
     fn sessions(&mut self, state: &Accounts, user: &User) {
         self.back();
-        self.heading(tr::t(K::AccountSessions), display(user));
+        self.heading(&tr::t(K::AccountSessions), display(user));
         self.status(state);
         self.card(K::AccountLocalSessions, None, |view| {
             if user.sessions.is_empty() {
-                view.note(tr::t(K::AccountNoSessions), false);
+                view.note(&tr::t(K::AccountNoSessions), false);
             }
             for session in &user.sessions {
                 let current =
@@ -1018,10 +1018,10 @@ impl Layout<'_> {
         let subtitle = if form == Form::Create {
             tr::t(K::AccountCreatedNote)
         } else {
-            user.map_or("", display)
+            user.map_or("", display).to_string()
         };
         self.back();
-        self.heading(tr::t(title), subtitle);
+        self.heading(&tr::t(title), &subtitle);
         self.card(title, None, |view| {
             let outer = view.content;
             view.content.width = view.content.width.min(view.px(FORM_WIDTH));
@@ -1036,7 +1036,7 @@ impl Layout<'_> {
                     );
                     view.y += view.px(5);
                     view.y += view.text(
-                        text(K::AccountUsernameHint),
+                        &text(K::AccountUsernameHint),
                         rect(view.content.x, view.y, view.content.width, 0),
                         view.style(9.0, 13.0, WEIGHT_BODY),
                         true,
@@ -1061,22 +1061,22 @@ impl Layout<'_> {
                 Form::Password => {
                     view.passwords(K::AccountNewPassword, error);
                     view.y += view.px(FIELD_GAP);
-                    view.note(text(K::AccountVerify), false);
+                    view.note(&text(K::AccountVerify), false);
                 }
                 Form::Role => {
                     view.role(state);
                     view.y += view.px(FIELD_GAP);
-                    view.note(text(K::AccountRoleNote), false);
+                    view.note(&text(K::AccountRoleNote), false);
                 }
                 Form::Disable => view.note(
-                    text(if title == K::AccountEnable {
+                    &text(if title == K::AccountEnable {
                         K::AccountEnableNote
                     } else {
                         K::AccountDisableNote
                     }),
                     false,
                 ),
-                Form::Delete => view.note(text(K::AccountDeleteNote), false),
+                Form::Delete => view.note(&text(K::AccountDeleteNote), false),
                 Form::Terminate => view.note(
                     &tr::two(
                         K::AccountEndNote,
@@ -1085,11 +1085,11 @@ impl Layout<'_> {
                     ),
                     false,
                 ),
-                Form::Migrate => view.note(text(K::AccountMigrateNote), false),
+                Form::Migrate => view.note(&text(K::AccountMigrateNote), false),
             }
             if let Some(error) = error {
                 view.y += view.px(FIELD_GAP);
-                view.note(text(error_key(error)), true);
+                view.note(&text(error_key(error)), true);
             }
             view.content = outer;
             let submit = match form {
@@ -1114,7 +1114,7 @@ impl Layout<'_> {
 
     fn field_label(&mut self, key: K) {
         self.y += self.text(
-            tr::t(key),
+            &tr::t(key),
             rect(self.content.x, self.y, self.content.width, 0),
             self.style(10.5, 15.0, WEIGHT_LABEL),
             false,
@@ -1186,7 +1186,7 @@ impl Layout<'_> {
             (4, K::AccountAvatarAmber),
         ] {
             let w = self
-                .button_size(tr::t(key), Button::Normal, false)
+                .button_size(&tr::t(key), Button::Normal, false)
                 .0
                 .max(self.px(54))
                 .min(self.content.width);
@@ -1229,7 +1229,7 @@ fn one_line(text: &mut TextRenderer, value: &str, style: TextStyle, width: i32) 
 }
 
 fn identity(user: &User, caller: u32, show_role: bool) -> String {
-    let mut items = vec![user.name.as_str()];
+    let mut items = vec![user.name.clone()];
     if user.uid == caller {
         items.push(tr::t(K::AccountCurrent));
     }

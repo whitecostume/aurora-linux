@@ -7,7 +7,7 @@ use smithay_client_toolkit::seat::keyboard::Keysym;
 
 use super::{Card, Column, Paint, Rect, Row, color, fill, rect, stroke};
 use crate::{
-    Action, TextColor, TextKey, WEIGHT_LABEL, WEIGHT_TITLE, draw_polyline, i18n, layout,
+    Action, TextColor, WEIGHT_LABEL, WEIGHT_TITLE, draw_polyline, layout,
     timer_label, tr,
 };
 
@@ -93,7 +93,7 @@ impl Paint<'_> {
         self.card(col, speed.outer, layout::CARD_RADIUS);
         let step = pointer.speed_step();
         let percent = format!("{}%", step * 100 / POINTER_SPEED_STEPS);
-        self.card_header(col, speed.header(), tr::t(tr::Key::PointerSpeed), &percent);
+        self.card_header(col, speed.header(), &tr::t(tr::Key::PointerSpeed), &percent);
         self.speed_slider(
             col,
             rect(speed.inner.x, speed.inner.y, speed.inner.width, slider_h),
@@ -133,7 +133,7 @@ impl Paint<'_> {
         let pad_height = self.px(60);
         test.finish(pad_height);
         self.card(col, test.outer, layout::CARD_RADIUS);
-        self.card_header(col, test.header(), tr::t(tr::Key::Test), "");
+        self.card_header(col, test.header(), &tr::t(tr::Key::Test), "");
         let pad = rect(test.inner.x, test.inner.y, test.inner.width, pad_height);
         // .empty remains a passive target where the changed pointer can be felt.
         stroke(&mut col.canvas, pad, 9.0, color(self.theme.hairline));
@@ -142,14 +142,14 @@ impl Paint<'_> {
         let label_y = pad.y + (pad.height - label_h - detail_h - 3) / 2;
         self.center(
             col,
-            tr::t(tr::Key::MovePointerHere),
+            &tr::t(tr::Key::MovePointerHere),
             rect(pad.x, label_y, pad.width, label_h),
             self.style(10.0, 14.0).weight(WEIGHT_LABEL),
             self.theme.text_2,
         );
         self.center(
             col,
-            tr::t(tr::Key::FeelPointerHere),
+            &tr::t(tr::Key::FeelPointerHere),
             rect(pad.x, label_y + label_h + 3, pad.width, detail_h),
             self.style(9.0, 13.0),
             self.theme.text_2,
@@ -240,7 +240,7 @@ impl Paint<'_> {
         let mut card = Card::new(self, bounds);
         let enabled = tr::t(tr::Key::Enabled);
         let badge_style = self.style(8.0, 11.0).weight(WEIGHT_TITLE);
-        let badge_w = self.text.measure_styled(enabled, badge_style).ceil() as i32 + 2 * self.px(6);
+        let badge_w = self.text.measure_styled(&enabled, badge_style).ceil() as i32 + 2 * self.px(6);
         let badge_h = self.px(11) + 2 * self.px(3);
         let width = card.inner.width - badge_w - self.px(12);
         let rows = [
@@ -260,7 +260,7 @@ impl Paint<'_> {
         ];
         card.finish(rows.iter().map(|row| row.height).sum());
         self.card(col, card.outer, layout::CARD_RADIUS);
-        self.card_header(col, card.header(), tr::t(tr::Key::Touchpad), "");
+        self.card_header(col, card.header(), &tr::t(tr::Key::Touchpad), "");
         let mut at = card.inner;
         for row in rows {
             row.draw(self, col, at, true);
@@ -271,7 +271,7 @@ impl Paint<'_> {
                 badge_h,
             );
             fill(&mut col.canvas, badge, 5.0, color(self.theme.accent_soft));
-            self.center(col, enabled, badge, badge_style, self.theme.focus);
+            self.center(col, &enabled, badge, badge_style, self.theme.focus);
             at.y += row.height;
         }
         card.next(self.px(16))
@@ -309,7 +309,7 @@ impl Paint<'_> {
         );
         card.finish(blank.height + suspend.height + inhibit.height);
         self.card(col, card.outer, layout::CARD_RADIUS);
-        self.card_header(col, card.header(), tr::t(tr::Key::ScreenAndSleep), "");
+        self.card_header(col, card.header(), &tr::t(tr::Key::ScreenAndSleep), "");
         let timers = [
             (
                 blank,
@@ -385,10 +385,10 @@ impl Paint<'_> {
         self.device_button(
             col,
             toggle,
-            i18n::t(if power.inhibit {
-                TextKey::On
+            &aurora_i18n::common::t(if power.inhibit {
+                aurora_i18n::common::Key::On
             } else {
-                TextKey::Off
+                aurora_i18n::common::Key::Off
             }),
             power.inhibit,
         );
@@ -398,7 +398,7 @@ impl Paint<'_> {
         } else {
             tr::Key::PowerPolicyNote
         });
-        self.device_note(col, card.next(0), note, true);
+        self.device_note(col, card.next(0), &note, true);
     }
 
     fn power_modes(&mut self, col: &mut Column, bounds: Rect) -> Rect {
@@ -413,26 +413,26 @@ impl Paint<'_> {
         let title = tr::t(tr::Key::PowerModes);
         let note = tr::t(tr::Key::PowerModeNote);
         let note_style = self.style(8.5, 12.0);
-        let note_w = self.text.measure_styled(note, note_style).ceil() as i32 + 1;
+        let note_w = self.text.measure_styled(&note, note_style).ceil() as i32 + 1;
         let title_w = self
             .text
-            .measure_styled(title, self.style(11.5, 16.0).weight(WEIGHT_TITLE))
+            .measure_styled(&title, self.style(11.5, 16.0).weight(WEIGHT_TITLE))
             .ceil() as i32;
         let wrapped = note_w + title_w + self.px(8) > card.inner.width;
         if wrapped {
             let note_h =
                 self.text
-                    .measure_wrapped_styled(note, note_style, card.inner.width as f32);
+                    .measure_wrapped_styled(&note, note_style, card.inner.width as f32);
             card.inner.y += self.px(4) + note_h;
         }
         card.finish(height);
         self.card(col, card.outer, layout::CARD_RADIUS);
-        self.card_header(col, card.header(), title, if wrapped { "" } else { note });
+        self.card_header(col, card.header(), &title, if wrapped { "" } else { &note });
         if wrapped {
             let width = card.inner.width.min(note_w);
             self.text(
                 col,
-                note,
+                &note,
                 rect(
                     card.inner.x + card.inner.width - width,
                     card.title_y + self.px(20),
@@ -484,7 +484,7 @@ impl Paint<'_> {
             stroke(&mut col.canvas, swatch, 6.0, color(self.theme.hairline));
             self.center(
                 col,
-                tr::t(label),
+                &tr::t(label),
                 rect(x, swatch.y + swatch.height + label_gap, width, label_h),
                 self.style(9.0, 13.0),
                 self.theme.text_2,

@@ -24,9 +24,12 @@ use std::{
 };
 
 use anyhow::{Context, Result};
+mod files {
+    include!(concat!(env!("OUT_DIR"), "/i18n_files.rs"));
+}
+
 use aurora_common::{
     i18n::{self, Language},
-    i18n_apps::files,
     settings::{Settings, TextSize},
     theme::Theme,
 };
@@ -978,9 +981,9 @@ fn menu_destructive(action: MenuAction) -> bool {
 }
 
 /// The catalogue key behind a context-menu entry.
-fn menu_label(action: MenuAction) -> &'static str {
+fn menu_label(action: MenuAction) -> String {
     let key = match action {
-        MenuAction::Open => files::Key::Open,
+        MenuAction::Open => return aurora_i18n::common::files_open(),
         MenuAction::OpenWith => files::Key::OpenWith,
         MenuAction::Compress => files::Key::CompressZip,
         MenuAction::Extract => files::Key::ExtractHere,
@@ -2762,7 +2765,7 @@ impl App {
                 // localized default name, with the usual "(2)" suffix when
                 // that name is taken.
                 let value = if value.is_empty() {
-                    free_folder_name(&self.directory, files::t(files::Key::NewFolder))
+                    free_folder_name(&self.directory, &files::t(files::Key::NewFolder))
                 } else {
                     if let Some(error) = validate_name(&value) {
                         self.error = error;
@@ -3059,7 +3062,7 @@ impl App {
             }
             self.draw_line(
                 &mut canvas,
-                files::t(label),
+                &files::t(label),
                 row.label.x as i32,
                 row.label.y as i32,
                 row.label.width,
@@ -3172,7 +3175,7 @@ impl App {
         let seg_w = 2 * (VIEW_PAD + cell_w) + VIEW_GAP;
         let new_style = self.style(10.0, 15.0, "Inter").weight(WEIGHT_TITLE);
         let new_label = files::t(files::Key::ToolbarNew);
-        let new_label_width = self.text.measure_styled(new_label, new_style).ceil() as i32;
+        let new_label_width = self.text.measure_styled(&new_label, new_style).ceil() as i32;
         let new_w = new_button_width(new_label_width);
         let new_x = width - TOOLBAR_PAD - new_w;
         let seg_x = new_x - TOOLBAR_ACTION_GAP - seg_w;
@@ -3182,7 +3185,7 @@ impl App {
             let style = self.style(11.0, 16.0, "Inter").weight(WEIGHT_LABEL);
             self.draw_line(
                 &mut canvas,
-                files::t(label),
+                &files::t(label),
                 crumb_x,
                 crumb_y,
                 width,
@@ -3372,7 +3375,7 @@ impl App {
             );
             self.draw_centered_line(
                 &mut canvas,
-                new_label,
+                &new_label,
                 new_x + new_w / 2,
                 (toolbar - self.px(15)) / 2,
                 (new_w - 8) as f32,
@@ -3461,11 +3464,11 @@ impl App {
             } else {
                 files::Key::ColumnModified
             };
-            let keys = [
-                files::Key::ColumnName,
-                files::Key::ColumnSize,
-                date_key,
-                files::Key::ColumnType,
+            let titles = [
+                aurora_i18n::common::files_column_name(),
+                aurora_i18n::common::files_column_size(),
+                files::t(date_key),
+                files::t(files::Key::ColumnType),
             ];
             let sort_keys = [
                 SortKey::Name,
@@ -3477,7 +3480,7 @@ impl App {
                 if width == 0 {
                     continue;
                 }
-                let key = keys[index];
+                let heading = &titles[index];
                 let sort_key = sort_keys[index];
                 let label = if collection != Some(files::Key::PlaceRecent) && sort.key == sort_key {
                     let arrow = if sort.descending {
@@ -3485,9 +3488,9 @@ impl App {
                     } else {
                         files::Key::SortAscending
                     };
-                    files::one(arrow, files::t(key))
+                    files::one(arrow, heading)
                 } else {
-                    files::t(key).to_string()
+                    heading.clone()
                 };
                 // The header band is below the toolbar, not in it: drawing at
                 // y=8 put 名称/大小/类型 over the breadcrumbs and the view switch.
@@ -4311,7 +4314,7 @@ impl App {
             };
             self.draw_line(
                 canvas,
-                menu_label(action),
+                &menu_label(action),
                 x + pad + 8,
                 row_y + 7,
                 (width_menu - (pad + 8) * 2) as f32,
@@ -4387,7 +4390,7 @@ impl App {
         };
         self.draw_line(
             canvas,
-            title,
+            &title,
             x + 20,
             y + 16,
             (card_width - 40) as f32,
@@ -4418,7 +4421,7 @@ impl App {
             &style,
             true,
             true,
-            files::t(files::Key::PromptName),
+            &files::t(files::Key::PromptName),
         );
         self.ime_cursor = Some([caret, field.y, 1, field.height.max(1)]);
         if self.text_size != TextSize::Normal {
@@ -4439,7 +4442,7 @@ impl App {
         }
         self.draw_line(
             canvas,
-            files::t(files::Key::PromptHint),
+            &files::t(files::Key::PromptHint),
             x + 20,
             y + if self.text_size == TextSize::Normal {
                 94
@@ -4512,7 +4515,7 @@ impl App {
         );
         self.draw_line(
             canvas,
-            files::t(files::Key::OpenWithTitle),
+            &files::t(files::Key::OpenWithTitle),
             x + 24,
             y + 20,
             (card_width - 48) as f32,
@@ -4613,7 +4616,7 @@ impl App {
             (
                 open_x,
                 open_width,
-                files::t(files::Key::Open),
+                aurora_i18n::common::files_open(),
                 PickerAction::Choose(usize::MAX),
                 true,
             ),
@@ -4631,7 +4634,7 @@ impl App {
                     open_x + open_width - cancel_width
                 },
                 cancel_width,
-                files::t(files::Key::Cancel),
+                aurora_i18n::common::files_cancel(),
                 PickerAction::Cancel,
                 false,
             ),
@@ -4655,7 +4658,7 @@ impl App {
             );
             self.draw_line(
                 canvas,
-                label,
+                &label,
                 button_x + 14,
                 button_y + if large { (button_h - px(14)) / 2 } else { 8 },
                 (button_width - 20) as f32,
@@ -5839,7 +5842,7 @@ impl App {
         let body_lines = if trash {
             1
         } else {
-            self.paragraph_lines(body, line_width, body_style)
+            self.paragraph_lines(&body, line_width, body_style)
                 .len()
                 .min(2)
         };
@@ -5865,7 +5868,7 @@ impl App {
         if trash {
             self.draw_centered_line(
                 canvas,
-                heading,
+                &heading,
                 center_x,
                 y + 40,
                 (box_w - 24) as f32,
@@ -5874,7 +5877,7 @@ impl App {
             );
             self.draw_centered_paragraph(
                 canvas,
-                body,
+                &body,
                 center_x,
                 y + 62,
                 line_width,
@@ -5892,7 +5895,7 @@ impl App {
             );
             self.draw_centered_line(
                 canvas,
-                heading,
+                &heading,
                 center_x,
                 y + 70,
                 (box_w - 24) as f32,
@@ -5901,7 +5904,7 @@ impl App {
             );
             self.draw_centered_paragraph(
                 canvas,
-                body,
+                &body,
                 center_x,
                 y + 91,
                 line_width,
@@ -5912,7 +5915,7 @@ impl App {
             let button_y = y + box_h - 28 - STATE_BUTTON_HEIGHT;
             self.draw_state_button(
                 canvas,
-                files::t(files::Key::NewFolder),
+                &files::t(files::Key::NewFolder),
                 center_x,
                 button_y,
                 StateAction::NewFolder,
@@ -5956,7 +5959,7 @@ impl App {
         let body_width = (width - 32).max(1) as f32;
         let body = files::t(body);
         let lines = self
-            .paragraph_lines(body, body_width, body_style)
+            .paragraph_lines(&body, body_width, body_style)
             .len()
             .min(2) as i32;
         // `prototype.html .files-collection-empty`: 32 px icon, 8 px to the
@@ -5967,7 +5970,7 @@ impl App {
         }
         self.draw_centered_line(
             canvas,
-            files::t(heading),
+            &files::t(heading),
             center,
             top + 40,
             body_width,
@@ -5976,7 +5979,7 @@ impl App {
         );
         self.draw_centered_paragraph(
             canvas,
-            body,
+            &body,
             center,
             top + 64,
             body_width,
@@ -6046,7 +6049,7 @@ impl App {
         );
         self.draw_centered_line(
             canvas,
-            title,
+            &title,
             center_x,
             y + 70,
             (box_w - 24) as f32,
@@ -6066,14 +6069,14 @@ impl App {
         let retry_y = y + 91 + 12 * body_lines + 12;
         self.draw_state_button(
             canvas,
-            files::t(files::Key::Retry),
+            &files::t(files::Key::Retry),
             center_x,
             retry_y,
             StateAction::Retry,
         );
         self.draw_state_button(
             canvas,
-            files::t(files::Key::GoHome),
+            &files::t(files::Key::GoHome),
             center_x,
             retry_y + STATE_BUTTON_HEIGHT + 6,
             StateAction::Home,

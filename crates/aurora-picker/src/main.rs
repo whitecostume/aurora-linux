@@ -285,7 +285,7 @@ fn main() -> Result<()> {
     window.set_title(if installing_font {
         font::Installer::title()
     } else if let Some(mode) = confirm_mode {
-        mode.title()
+        mode.title().to_string()
     } else {
         chooser_title(args.save, args.directory)
     });
@@ -508,7 +508,7 @@ impl App {
         let heading = chooser_title(self.save, self.directory);
         self.text.draw_styled(
             &mut canvas,
-            heading,
+            &heading,
             INSET,
             INSET,
             area as f32,

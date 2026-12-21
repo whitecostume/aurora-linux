@@ -9,8 +9,8 @@ use aurora_text::{
 };
 
 use crate::{
-    Action, App, DisplayInfo, Language, Region, Tab, TextKey, accessibility, display, display_tag,
-    draw_check, draw_globe, draw_polyline, draw_search_icon, format_refresh, i18n,
+    Action, App, DisplayInfo, Language, Region, Tab, accessibility, display, display_tag,
+    draw_check, draw_globe, draw_polyline, draw_search_icon, format_refresh,
     layout::{self, Rect},
     tr,
 };
@@ -399,12 +399,12 @@ impl Paint<'_> {
                 &input_style,
                 focused,
                 focused,
-                i18n::t(TextKey::NavSearch),
+                &tr::t(tr::Key::NavSearch),
             );
         } else {
             self.text(
                 col,
-                i18n::t(TextKey::NavSearch),
+                &tr::t(tr::Key::NavSearch),
                 rect(text_box.x, text_box.y, text_box.width, 0),
                 style,
                 self.theme.text_3,
@@ -417,7 +417,7 @@ impl Paint<'_> {
         if shown.is_empty() {
             y += self.text(
                 col,
-                i18n::t(TextKey::NavNoMatches),
+                &tr::t(tr::Key::NavNoMatches),
                 rect(x + 8, y + 8, width - 16, 0),
                 self.style(9.5, 13.0),
                 self.theme.text_2,
@@ -428,7 +428,7 @@ impl Paint<'_> {
             if row.heading.is_some() {
                 self.text(
                     col,
-                    i18n::group_label(page.info.group),
+                    &aurora_i18n::group_label(page.info.group),
                     rect(x + 8, y + 9, width - 16, 0),
                     self.style(8.5, 12.0).weight(WEIGHT_TITLE).tracking(0.11),
                     self.theme.text_3,
@@ -439,11 +439,11 @@ impl Paint<'_> {
                 // At 100%, settings.html uses intrinsic-width navigation
                 // items. The enlarged layout makes the whole row a target.
                 let style = self.style(10.5, 14.0).weight(WEIGHT_LABEL);
-                let label = i18n::page_label(page.info.id);
+                let label = aurora_i18n::page_label(page.info.id);
                 (2 * layout::ITEM_PAD_X
                     + layout::ITEM_ICON
                     + layout::ITEM_GAP
-                    + self.text.measure_styled(label, style).ceil() as i32)
+                    + self.text.measure_styled(&label, style).ceil() as i32)
                     .min(width)
             } else {
                 width
@@ -473,7 +473,7 @@ impl Paint<'_> {
             let weight = if active { WEIGHT_LABEL } else { WEIGHT_BODY };
             self.text(
                 col,
-                i18n::page_label(page.info.id),
+                &aurora_i18n::page_label(page.info.id),
                 rect(x + 31, y + (bounds.height - self.px(14)) / 2, width - 39, 0),
                 self.style(10.5, 14.0).weight(weight),
                 ink,
@@ -494,7 +494,7 @@ impl Paint<'_> {
         let mut y = self.px(layout::CONTENT_PAD_Y);
         y += self.text(
             col,
-            i18n::page_title(page),
+            &tr::page_title(page),
             rect(x, y, width, 0),
             self.style(23.0, 34.0).weight(WEIGHT_TITLE).tracking(-0.01),
             self.theme.text,
@@ -502,11 +502,11 @@ impl Paint<'_> {
         let subtitle = if page == aurora_common::pages::PageId::Language {
             tr::t(tr::Key::LanguageSubtitle)
         } else {
-            i18n::page_subtitle(page)
+            tr::page_subtitle(page)
         };
         y += self.text(
             col,
-            subtitle,
+            &subtitle,
             rect(x, y, width, 0),
             self.style(10.0, 15.0),
             self.theme.text_3,
@@ -534,8 +534,8 @@ impl Paint<'_> {
         self.card_header(
             col,
             rect(x, bounds.y + pad_y, width, 0),
-            tr::t(tr::Key::LanguageCardTitle),
-            tr::t(tr::Key::LanguageCardSummary),
+            &tr::t(tr::Key::LanguageCardTitle),
+            &tr::t(tr::Key::LanguageCardSummary),
         );
         let name_style = self.style(11.0, 16.0).weight(WEIGHT_LABEL);
         let code_style = TextStyle::new(8.5 * self.scale, 12.0 * self.scale, "JetBrains Mono");
@@ -580,10 +580,10 @@ impl Paint<'_> {
             let tick_x = x + width - row_pad - tick;
             if index == 0 {
                 let label = tr::t(tr::Key::DefaultTag);
-                let label_width = self.text.measure_styled(label, tag_style).ceil() as i32 + 2;
+                let label_width = self.text.measure_styled(&label, tag_style).ceil() as i32 + 2;
                 self.text(
                     col,
-                    label,
+                    &label,
                     rect(
                         tick_x - label_width - 8,
                         y + (row_h - self.px(11)) / 2,
@@ -835,28 +835,32 @@ impl Paint<'_> {
         let scale = display.output.map_or(1.0, |output| output.scale);
         let output_name = display
             .output
-            .map_or(tr::t(tr::Key::NoOutputs), |output| output.name.as_str());
+            .map_or_else(|| tr::t(tr::Key::NoOutputs), |output| output.name.clone());
+        let scale_detail = tr::t(tr::Key::ScaleDetail);
+        let orientation_detail = tr::t(tr::Key::OrientationDetail);
+        let vrr_detail = tr::t(tr::Key::FullscreenVrrDetail);
+        let hdr_detail = tr::t(tr::Key::HdrDetail);
         let rows = [
             (tr::t(tr::Key::Resolution), mode_detail.as_str(), mode_label),
             (
                 tr::t(tr::Key::Scale),
-                tr::t(tr::Key::ScaleDetail),
+                scale_detail.as_str(),
                 format!("{:.0}%", scale * 100.0),
             ),
             (
                 tr::t(tr::Key::Orientation),
-                tr::t(tr::Key::OrientationDetail),
-                tr::t(tr::Key::Landscape).to_string(),
+                orientation_detail.as_str(),
+                tr::t(tr::Key::Landscape),
             ),
             (
                 tr::t(tr::Key::FullscreenVrr),
-                tr::t(tr::Key::FullscreenVrrDetail),
+                vrr_detail.as_str(),
                 String::new(),
             ),
             (
-                "HDR",
-                tr::t(tr::Key::HdrDetail),
-                tr::t(tr::Key::Unavailable).to_string(),
+                "HDR".to_string(),
+                hdr_detail.as_str(),
+                tr::t(tr::Key::Unavailable),
             ),
         ];
         let pad_x = self.px(16) + 1;
@@ -895,8 +899,8 @@ impl Paint<'_> {
         self.card_header(
             col,
             rect(x, card.y + pad_y, width, 0),
-            tr::t(tr::Key::Displays),
-            output_name,
+            &tr::t(tr::Key::Displays),
+            &output_name,
         );
         self.monitor(col, preview, mode);
 
@@ -999,17 +1003,17 @@ impl Paint<'_> {
         let status = if display.status.is_empty() {
             tr::t(tr::Key::ApplyToPrimary)
         } else {
-            display.status
+            display.status.to_string()
         };
         let status_style = self.style(8.5, 12.0);
         let status_h = self
             .text
-            .measure_wrapped_styled(status, status_style, width as f32);
+            .measure_wrapped_styled(&status, status_style, width as f32);
         card.height = status_y - card.y + status_h + pad_y;
         self.card(col, card, layout::CARD_RADIUS);
         self.text(
             col,
-            tr::t(tr::Key::Scale),
+            &tr::t(tr::Key::Scale),
             rect(x, card.y + pad_y, width, 0),
             self.style(11.5, 16.0).weight(WEIGHT_TITLE),
             self.theme.text,
@@ -1038,7 +1042,7 @@ impl Paint<'_> {
         fill(&mut col.canvas, apply, 8.0, color(self.theme.accent));
         self.center(
             col,
-            tr::t(tr::Key::Apply),
+            &tr::t(tr::Key::Apply),
             apply,
             style,
             self.theme.on_accent,
@@ -1049,7 +1053,7 @@ impl Paint<'_> {
         } else {
             self.theme.text_3
         };
-        self.text(col, status, rect(x, status_y, width, 0), status_style, ink);
+        self.text(col, &status, rect(x, status_y, width, 0), status_style, ink);
         col.extent = card.y + card.height + self.px(layout::CONTENT_PAD_Y);
     }
 }

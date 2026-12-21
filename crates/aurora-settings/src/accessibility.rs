@@ -1,5 +1,5 @@
+use crate::tr::{Key, t};
 use aurora_common::{
-    i18n_apps::settings::{Key, t},
     settings::{Settings, TextSize},
     theme::Theme,
 };
@@ -133,9 +133,9 @@ pub fn draw(
         } else {
             (inner_w - button_w - row_gap).max(1)
         };
-        let label_h = text.measure_wrapped_styled(t(label), label_style, label_w as f32);
+        let label_h = text.measure_wrapped_styled(&t(label), label_style, label_w as f32);
         let detail_h = text
-            .measure_wrapped_styled(t(detail), caption_style, label_w as f32)
+            .measure_wrapped_styled(&t(detail), caption_style, label_w as f32)
             .max(label_style.line_height.round() as i32);
         let text_h = label_h + detail_h;
         let body_h = if stacked {
@@ -181,7 +181,7 @@ pub fn draw(
     round(canvas, card, 14.0, theme.card(), line);
     text.draw_styled(
         canvas,
-        t(Key::Vision),
+        &t(Key::Vision),
         inner_x,
         card_y + pad + 1,
         inner_w as f32,
@@ -197,7 +197,7 @@ pub fn draw(
         }
         text.draw_styled(
             canvas,
-            t(label),
+            &t(label),
             inner_x,
             text_y,
             label_w as f32,
@@ -206,7 +206,7 @@ pub fn draw(
         );
         text.draw_styled(
             canvas,
-            t(detail),
+            &t(detail),
             inner_x,
             text_y + label_h,
             label_w as f32,

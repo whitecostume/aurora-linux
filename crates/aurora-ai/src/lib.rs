@@ -54,7 +54,11 @@ use std::{
 
 use anyhow::{Context, Result};
 use aurora_apps::{AppEntry, AppSource, Registry};
-use aurora_common::i18n::{self, Language, TextKey};
+use aurora_common::i18n::Language;
+
+pub mod l10n {
+    include!(concat!(env!("OUT_DIR"), "/i18n_ai.rs"));
+}
 use aurora_common::ipc::{CONTROL_SOCKET_NAME, ControlRequest, OutputInfo};
 use aurora_common::settings::Settings;
 use serde::{Deserialize, Serialize};
@@ -117,11 +121,11 @@ pub enum SettingKey {
 }
 
 impl SettingKey {
-    pub fn label(self) -> &'static str {
+    pub fn label(self) -> String {
         match self {
-            Self::Dark => i18n::t(TextKey::AiKeyDark),
-            Self::ReduceMotion => i18n::t(TextKey::AiKeyReduceMotion),
-            Self::ReduceTransparency => i18n::t(TextKey::AiKeyReduceTransparency),
+            Self::Dark => l10n::t(l10n::Key::AiKeyDark),
+            Self::ReduceMotion => l10n::t(l10n::Key::AiKeyReduceMotion),
+            Self::ReduceTransparency => l10n::t(l10n::Key::AiKeyReduceTransparency),
         }
     }
 }
@@ -277,11 +281,11 @@ pub enum AiError {
 impl std::fmt::Display for AiError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::EmptyPrompt => formatter.write_str(i18n::t(TextKey::AiEmptyPrompt)),
+            Self::EmptyPrompt => formatter.write_str(&l10n::t(l10n::Key::AiEmptyPrompt)),
             Self::Unsupported(message) | Self::NoMatch(message) | Self::Rejected(message) => {
                 formatter.write_str(message)
             }
-            Self::Expired => formatter.write_str(i18n::t(TextKey::AiExpired)),
+            Self::Expired => formatter.write_str(&l10n::t(l10n::Key::AiExpired)),
             Self::Execution(message) => formatter.write_str(message),
         }
     }
@@ -429,7 +433,7 @@ impl Planner {
         }
         if prompt.chars().count() > 500 {
             return Err(AiError::Unsupported(
-                i18n::t(TextKey::AiPromptTooLong).to_string(),
+                l10n::t(l10n::Key::AiPromptTooLong).to_string(),
             ));
         }
         let lower = prompt.to_lowercase();
@@ -457,7 +461,7 @@ impl Planner {
         }
         if let Some(target) = strip_prefix(prompt, &["打开", "启动", "open", "launch", "run"]) {
             let Some(entry) = find_app(&self.registry, target) else {
-                return Err(AiError::NoMatch(i18n::one(TextKey::AiNoSuchApp, target)));
+                return Err(AiError::NoMatch(l10n::one(l10n::Key::AiNoSuchApp, target)));
             };
             return Ok(self.open_plan(prompt, entry));
         }
@@ -465,19 +469,19 @@ impl Planner {
         {
             if self.roots.is_empty() {
                 return Err(AiError::Unsupported(
-                    i18n::t(TextKey::AiNoSearchDirs).to_string(),
+                    l10n::t(l10n::Key::AiNoSearchDirs).to_string(),
                 ));
             }
             return Ok(self.search_plan(prompt, query));
         }
-        Err(AiError::Unsupported(i18n::one(
-            TextKey::AiUnsupported,
+        Err(AiError::Unsupported(l10n::one(
+            l10n::Key::AiUnsupported,
             shorten(prompt, 60),
         )))
     }
 
     fn is_tidy_intent(&self, lower: &str) -> bool {
-        if label_matches(lower, TextKey::AiSuggestionArchive) {
+        if label_matches(lower, aurora_i18n::common::Key::AiSuggestionArchive) {
             return true;
         }
         has_any(lower, &["整理", "归档", "tidy", "organize", "sort"])
@@ -485,7 +489,7 @@ impl Planner {
     }
 
     fn is_display_intent(&self, lower: &str) -> bool {
-        label_matches(lower, TextKey::AiSuggestionDisplay)
+        label_matches(lower, aurora_i18n::common::Key::AiSuggestionDisplay)
             || has_any(
                 lower,
                 &[
@@ -505,7 +509,7 @@ impl Planner {
     }
 
     fn is_screenshot_intent(&self, lower: &str) -> bool {
-        label_matches(lower, TextKey::AiSuggestionScreenshot)
+        label_matches(lower, aurora_i18n::common::Key::AiSuggestionScreenshot)
             || has_any(
                 lower,
                 &[
@@ -521,49 +525,49 @@ impl Planner {
     fn tidy_plan(&self, prompt: &str) -> Result<AiPlan, AiError> {
         let Some(downloads) = self.downloads.clone() else {
             return Err(AiError::Unsupported(
-                i18n::t(TextKey::AiNoSearchDirs).to_string(),
+                l10n::t(l10n::Key::AiNoSearchDirs).to_string(),
             ));
         };
         let Some(documents) = self.documents.clone() else {
             return Err(AiError::Unsupported(
-                i18n::t(TextKey::AiNoSearchDirs).to_string(),
+                l10n::t(l10n::Key::AiNoSearchDirs).to_string(),
             ));
         };
         if !downloads.is_dir() {
             return Err(AiError::Unsupported(
-                i18n::t(TextKey::AiNoSearchDirs).to_string(),
+                l10n::t(l10n::Key::AiNoSearchDirs).to_string(),
             ));
         }
         let files = scan_downloads(&downloads)?;
         if files.is_empty() {
             return Err(AiError::Unsupported(
-                i18n::t(TextKey::AiTidyNothing).to_string(),
+                l10n::t(l10n::Key::AiTidyNothing).to_string(),
             ));
         }
-        let folder = i18n::t(TextKey::AiArchiveFolder);
+        let folder = l10n::t(l10n::Key::AiArchiveFolder);
         let destination = documents.join(folder);
         let download_label = aurora_search::shorten_home(&downloads);
         let destination_label = aurora_search::shorten_home(&destination);
         let count = files.len();
         let steps = vec![
             AiPlanStep {
-                label: i18n::two(TextKey::AiTidyScanStep, &download_label, count),
-                scope: i18n::t(TextKey::AiScopeReadOnly).to_string(),
+                label: l10n::two(l10n::Key::AiTidyScanStep, &download_label, count),
+                scope: l10n::t(l10n::Key::AiScopeReadOnly).to_string(),
                 icon: "search".to_string(),
             },
             AiPlanStep {
-                label: i18n::one(TextKey::AiTidyArchiveStep, &destination_label),
-                scope: i18n::t(TextKey::AiScopeWriteFiles).to_string(),
+                label: l10n::one(l10n::Key::AiTidyArchiveStep, &destination_label),
+                scope: l10n::t(l10n::Key::AiScopeWriteFiles).to_string(),
                 icon: "folder".to_string(),
             },
             AiPlanStep {
-                label: i18n::t(TextKey::AiTidySkipStep).to_string(),
-                scope: i18n::t(TextKey::AiScopeReadOnly).to_string(),
+                label: l10n::t(l10n::Key::AiTidySkipStep).to_string(),
+                scope: l10n::t(l10n::Key::AiScopeReadOnly).to_string(),
                 icon: "download".to_string(),
             },
             AiPlanStep {
-                label: i18n::t(TextKey::AiTidyAuditStep).to_string(),
-                scope: i18n::t(TextKey::AiScopeWriteFiles).to_string(),
+                label: l10n::t(l10n::Key::AiTidyAuditStep).to_string(),
+                scope: l10n::t(l10n::Key::AiScopeWriteFiles).to_string(),
                 icon: "shield".to_string(),
             },
         ];
@@ -582,18 +586,18 @@ impl Planner {
         Ok(AiPlan {
             id: new_plan_id(),
             prompt: prompt.to_string(),
-            summary: i18n::t(TextKey::AiTidySummary).to_string(),
+            summary: l10n::t(l10n::Key::AiTidySummary).to_string(),
             actions,
             steps,
             writes,
             network: false,
-            undo: Some(i18n::t(TextKey::AiUndoHint).to_string()),
+            undo: Some(l10n::t(l10n::Key::AiUndoHint).to_string()),
             created: now(),
         })
     }
 
     fn display_plan(&self, prompt: &str) -> AiPlan {
-        let summary = i18n::t(TextKey::AiSuggestionDisplay).to_string();
+        let summary = aurora_i18n::common::t(aurora_i18n::common::Key::AiSuggestionDisplay).to_string();
         AiPlan {
             id: new_plan_id(),
             prompt: prompt.to_string(),
@@ -603,7 +607,7 @@ impl Planner {
             }],
             steps: vec![AiPlanStep {
                 label: summary,
-                scope: i18n::t(TextKey::AiScopeDisplay).to_string(),
+                scope: l10n::t(l10n::Key::AiScopeDisplay).to_string(),
                 icon: "monitor".to_string(),
             }],
             writes: Vec::new(),
@@ -616,7 +620,7 @@ impl Planner {
     fn screenshot_plan(&self, prompt: &str) -> Result<AiPlan, AiError> {
         let Some(pictures) = self.pictures.clone() else {
             return Err(AiError::Unsupported(
-                i18n::t(TextKey::AiNoSearchDirs).to_string(),
+                l10n::t(l10n::Key::AiNoSearchDirs).to_string(),
             ));
         };
         let path = pictures
@@ -634,26 +638,26 @@ impl Planner {
             ],
         );
         let mut steps = vec![AiPlanStep {
-            label: i18n::one(
-                TextKey::AiScreenshotStep,
+            label: l10n::one(
+                l10n::Key::AiScreenshotStep,
                 aurora_search::shorten_home(&path),
             ),
-            scope: i18n::t(TextKey::AiScopeWriteFiles).to_string(),
+            scope: l10n::t(l10n::Key::AiScopeWriteFiles).to_string(),
             icon: "image".to_string(),
         }];
         if annotate {
             // Say now that annotation is not implemented; capturing a clean
             // image and claiming it was annotated would be a lie in the plan.
             steps.push(AiPlanStep {
-                label: i18n::t(TextKey::AiScreenshotAnnotateNote).to_string(),
-                scope: i18n::t(TextKey::AiScopeReadOnly).to_string(),
+                label: l10n::t(l10n::Key::AiScreenshotAnnotateNote).to_string(),
+                scope: l10n::t(l10n::Key::AiScopeReadOnly).to_string(),
                 icon: "info".to_string(),
             });
         }
         Ok(AiPlan {
             id: new_plan_id(),
             prompt: prompt.to_string(),
-            summary: i18n::t(TextKey::AiScreenshotSummary).to_string(),
+            summary: l10n::t(l10n::Key::AiScreenshotSummary).to_string(),
             actions: vec![AiAction::Screenshot {
                 mode: ScreenshotMode::Full,
                 annotate,
@@ -676,35 +680,35 @@ impl Planner {
             || name.contains('\0')
         {
             return Err(AiError::Rejected(
-                i18n::t(TextKey::AiRenameInvalid).to_string(),
+                l10n::t(l10n::Key::AiRenameInvalid).to_string(),
             ));
         }
         let Some(parent) = path.parent() else {
             return Err(AiError::Rejected(
-                i18n::t(TextKey::AiPathOutside).to_string(),
+                l10n::t(l10n::Key::AiPathOutside).to_string(),
             ));
         };
         let target = parent.join(name);
         if fs::symlink_metadata(&target).is_ok() {
-            return Err(AiError::Rejected(i18n::one(TextKey::AiRenameExists, name)));
+            return Err(AiError::Rejected(l10n::one(l10n::Key::AiRenameExists, name)));
         }
         let old_name = path.file_name().unwrap_or_default().to_string_lossy();
         Ok(AiPlan {
             id: new_plan_id(),
             prompt: prompt.to_string(),
-            summary: i18n::two(TextKey::AiRenameSummary, &old_name, name),
+            summary: l10n::two(l10n::Key::AiRenameSummary, &old_name, name),
             actions: vec![AiAction::RenameFile {
                 path: path.clone(),
                 name: name.to_string(),
             }],
             steps: vec![AiPlanStep {
-                label: i18n::one(TextKey::AiRenameStep, name),
-                scope: i18n::t(TextKey::AiScopeWriteFiles).to_string(),
+                label: l10n::one(l10n::Key::AiRenameStep, name),
+                scope: l10n::t(l10n::Key::AiScopeWriteFiles).to_string(),
                 icon: "files".to_string(),
             }],
             writes: vec![target],
             network: false,
-            undo: Some(i18n::t(TextKey::AiUndoHint).to_string()),
+            undo: Some(l10n::t(l10n::Key::AiUndoHint).to_string()),
             created: now(),
         })
     }
@@ -712,7 +716,7 @@ impl Planner {
     fn move_plan(&self, prompt: &str, source: &str, destination: &str) -> Result<AiPlan, AiError> {
         let Some(documents) = self.documents.clone() else {
             return Err(AiError::Unsupported(
-                i18n::t(TextKey::AiNoSearchDirs).to_string(),
+                l10n::t(l10n::Key::AiNoSearchDirs).to_string(),
             ));
         };
         let path = self.resolve_source(source)?;
@@ -721,8 +725,8 @@ impl Planner {
         Ok(AiPlan {
             id: new_plan_id(),
             prompt: prompt.to_string(),
-            summary: i18n::two(
-                TextKey::AiMoveSummary,
+            summary: l10n::two(
+                l10n::Key::AiMoveSummary,
                 &file_name,
                 aurora_search::shorten_home(&destination),
             ),
@@ -731,13 +735,13 @@ impl Planner {
                 destination: destination.clone(),
             }],
             steps: vec![AiPlanStep {
-                label: i18n::one(TextKey::AiMoveStep, &file_name),
-                scope: i18n::t(TextKey::AiScopeWriteFiles).to_string(),
+                label: l10n::one(l10n::Key::AiMoveStep, &file_name),
+                scope: l10n::t(l10n::Key::AiScopeWriteFiles).to_string(),
                 icon: "folder".to_string(),
             }],
             writes: vec![planned_destination(&destination, file_name.as_ref())],
             network: false,
-            undo: Some(i18n::t(TextKey::AiUndoHint).to_string()),
+            undo: Some(l10n::t(l10n::Key::AiUndoHint).to_string()),
             created: now(),
         })
     }
@@ -752,7 +756,7 @@ impl Planner {
             .collect();
         if roots.is_empty() {
             return Err(AiError::Unsupported(
-                i18n::t(TextKey::AiNoSearchDirs).to_string(),
+                l10n::t(l10n::Key::AiNoSearchDirs).to_string(),
             ));
         }
         let candidate = PathBuf::from(&text);
@@ -760,10 +764,10 @@ impl Planner {
             return match safe_source(&roots, &candidate) {
                 Ok(path) => Ok(path),
                 Err(PathError::Missing) => {
-                    Err(AiError::NoMatch(i18n::one(TextKey::AiNoSuchFile, text)))
+                    Err(AiError::NoMatch(l10n::one(l10n::Key::AiNoSuchFile, text)))
                 }
                 Err(_) => Err(AiError::Rejected(
-                    i18n::t(TextKey::AiPathOutside).to_string(),
+                    l10n::t(l10n::Key::AiPathOutside).to_string(),
                 )),
             };
         }
@@ -774,12 +778,12 @@ impl Planner {
                 Err(PathError::Missing) => continue,
                 Err(_) => {
                     return Err(AiError::Rejected(
-                        i18n::t(TextKey::AiPathOutside).to_string(),
+                        l10n::t(l10n::Key::AiPathOutside).to_string(),
                     ));
                 }
             }
         }
-        Err(AiError::NoMatch(i18n::one(TextKey::AiNoSuchFile, text)))
+        Err(AiError::NoMatch(l10n::one(l10n::Key::AiNoSuchFile, text)))
     }
 
     fn setting_intent(&self, lower: &str) -> Option<(SettingKey, bool)> {
@@ -819,9 +823,9 @@ impl Planner {
 
     fn setting_plan(&self, prompt: &str, key: SettingKey, value: bool) -> AiPlan {
         let sentence = if value {
-            i18n::one(TextKey::AiTurnOn, key.label())
+            l10n::one(l10n::Key::AiTurnOn, key.label())
         } else {
-            i18n::one(TextKey::AiTurnOff, key.label())
+            l10n::one(l10n::Key::AiTurnOff, key.label())
         };
         let old = match key {
             SettingKey::Dark => self.settings.dark,
@@ -841,7 +845,7 @@ impl Planner {
             actions: vec![AiAction::ToggleSetting { key, value }],
             steps: vec![AiPlanStep {
                 label: sentence,
-                scope: i18n::t(TextKey::AiScopeWriteSettings).to_string(),
+                scope: l10n::t(l10n::Key::AiScopeWriteSettings).to_string(),
                 icon: "settings".to_string(),
             }],
             writes: Settings::path().into_iter().collect(),
@@ -855,13 +859,13 @@ impl Planner {
         AiPlan {
             id: new_plan_id(),
             prompt: prompt.to_string(),
-            summary: i18n::one(TextKey::AiOpenSummary, &entry.name),
+            summary: l10n::one(l10n::Key::AiOpenSummary, &entry.name),
             actions: vec![AiAction::OpenApp {
                 id: entry.id.clone(),
             }],
             steps: vec![AiPlanStep {
-                label: i18n::one(TextKey::AiLaunchStep, &entry.name),
-                scope: i18n::t(TextKey::AiScopeLaunch).to_string(),
+                label: l10n::one(l10n::Key::AiLaunchStep, &entry.name),
+                scope: l10n::t(l10n::Key::AiScopeLaunch).to_string(),
                 icon: "arrow-right".to_string(),
             }],
             writes: Vec::new(),
@@ -875,14 +879,14 @@ impl Planner {
         AiPlan {
             id: new_plan_id(),
             prompt: prompt.to_string(),
-            summary: i18n::one(TextKey::AiSearchSummary, query),
+            summary: l10n::one(l10n::Key::AiSearchSummary, query),
             actions: vec![AiAction::SearchFiles {
                 query: query.to_string(),
                 roots: self.roots.clone(),
             }],
             steps: vec![AiPlanStep {
-                label: i18n::one(TextKey::AiSearchStep, query),
-                scope: i18n::t(TextKey::AiScopeReadOnly).to_string(),
+                label: l10n::one(l10n::Key::AiSearchStep, query),
+                scope: l10n::t(l10n::Key::AiScopeReadOnly).to_string(),
                 icon: "search".to_string(),
             }],
             writes: Vec::new(),
@@ -897,10 +901,10 @@ impl Planner {
 /// language. The AI tab shows the current language's label, but a user may
 /// paste another language's wording; the planner is a local vocabulary and
 /// accepting all nine is cheap.
-fn label_matches(lower: &str, key: TextKey) -> bool {
+fn label_matches(lower: &str, key: aurora_i18n::common::Key) -> bool {
     Language::ALL
         .iter()
-        .any(|language| lower.contains(&i18n::text(*language, key).to_lowercase()))
+        .any(|language| lower.contains(&aurora_i18n::common::text(*language, key).to_lowercase()))
 }
 
 /// Top-level files in Downloads that are safe and complete.
@@ -945,7 +949,7 @@ fn canonical_destination(documents: &Path, text: &str) -> Result<PathBuf, AiErro
     let text = unquote(text.trim());
     if text.is_empty() {
         return Err(AiError::Rejected(
-            i18n::t(TextKey::AiPathOutside).to_string(),
+            l10n::t(l10n::Key::AiPathOutside).to_string(),
         ));
     }
     let candidate = PathBuf::from(&text);
@@ -956,7 +960,7 @@ fn canonical_destination(documents: &Path, text: &str) -> Result<PathBuf, AiErro
     };
     if !path_within(documents, &destination) || destination == documents {
         return Err(AiError::Rejected(
-            i18n::t(TextKey::AiPathOutside).to_string(),
+            l10n::t(l10n::Key::AiPathOutside).to_string(),
         ));
     }
     Ok(destination)
@@ -1175,11 +1179,11 @@ impl Session {
     /// Verify the nonce and move the plan to `Executing`.
     pub fn approve(&mut self, plan_id: &str, nonce: &str) -> Result<AiPlan, AiError> {
         let Some(pending) = self.plans.get_mut(plan_id) else {
-            return Err(AiError::Rejected(i18n::t(TextKey::AiPlanGone).to_string()));
+            return Err(AiError::Rejected(l10n::t(l10n::Key::AiPlanGone).to_string()));
         };
         if pending.state != PlanState::AwaitingApproval {
             return Err(AiError::Rejected(
-                i18n::t(TextKey::AiPlanRunning).to_string(),
+                l10n::t(l10n::Key::AiPlanRunning).to_string(),
             ));
         }
         if now().saturating_sub(pending.created) > PLAN_TTL_SECS {
@@ -1187,7 +1191,7 @@ impl Session {
         }
         if pending.nonce != nonce {
             return Err(AiError::Rejected(
-                i18n::t(TextKey::AiPlanVerifyFailed).to_string(),
+                l10n::t(l10n::Key::AiPlanVerifyFailed).to_string(),
             ));
         }
         pending.state = PlanState::Executing;
@@ -1204,11 +1208,11 @@ impl Session {
     /// current action; the executor checks `is_cancelled` between steps.
     pub fn cancel(&mut self, plan_id: &str) -> Result<(), AiError> {
         let Some(pending) = self.plans.get_mut(plan_id) else {
-            return Err(AiError::Rejected(i18n::t(TextKey::AiPlanGone).to_string()));
+            return Err(AiError::Rejected(l10n::t(l10n::Key::AiPlanGone).to_string()));
         };
         if matches!(pending.state, PlanState::Done | PlanState::Cancelled) {
             return Err(AiError::Rejected(
-                i18n::t(TextKey::AiPlanFinished).to_string(),
+                l10n::t(l10n::Key::AiPlanFinished).to_string(),
             ));
         }
         pending.state = PlanState::Cancelled;
@@ -1717,7 +1721,7 @@ pub fn control_request(
     request: &ControlRequest,
 ) -> Result<aurora_common::ipc::ControlResponse, String> {
     let mut stream = UnixStream::connect(socket)
-        .map_err(|_| i18n::t(TextKey::AiControlUnavailable).to_string())?;
+        .map_err(|_| l10n::t(l10n::Key::AiControlUnavailable).to_string())?;
     // A screen capture is answered on the compositor's next frame; a display
     // query is immediate. Ten seconds is long enough for a 4K readback and
     // short enough that the AI tab cannot hang forever.
@@ -1725,23 +1729,23 @@ pub fn control_request(
     let _ = stream.set_read_timeout(Some(timeout));
     let _ = stream.set_write_timeout(Some(timeout));
     let mut body = serde_json::to_vec(request)
-        .map_err(|error| i18n::one(TextKey::AiControlRejected, error))?;
+        .map_err(|error| l10n::one(l10n::Key::AiControlRejected, error))?;
     body.push(b'\n');
     stream
         .write_all(&body)
-        .map_err(|error| i18n::one(TextKey::AiControlRejected, error))?;
+        .map_err(|error| l10n::one(l10n::Key::AiControlRejected, error))?;
     stream
         .flush()
-        .map_err(|error| i18n::one(TextKey::AiControlRejected, error))?;
+        .map_err(|error| l10n::one(l10n::Key::AiControlRejected, error))?;
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
     reader
         .read_line(&mut line)
-        .map_err(|error| i18n::one(TextKey::AiControlRejected, error))?;
+        .map_err(|error| l10n::one(l10n::Key::AiControlRejected, error))?;
     if line.trim().is_empty() {
-        return Err(i18n::t(TextKey::AiControlUnavailable).to_string());
+        return Err(l10n::t(l10n::Key::AiControlUnavailable).to_string());
     }
-    serde_json::from_str(line.trim()).map_err(|error| i18n::one(TextKey::AiControlRejected, error))
+    serde_json::from_str(line.trim()).map_err(|error| l10n::one(l10n::Key::AiControlRejected, error))
 }
 
 /// Ask the compositor for a screen capture and verify it wrote the file.
@@ -1753,7 +1757,7 @@ pub fn request_screenshot(socket: &Path, path: &Path) -> Result<(), String> {
     };
     let response = control_request(socket, &request)?;
     if !response.ok {
-        return Err(i18n::one(TextKey::AiScreenshotFailed, response.error));
+        return Err(l10n::one(l10n::Key::AiScreenshotFailed, response.error));
     }
     match fs::symlink_metadata(path) {
         Ok(metadata)
@@ -1761,7 +1765,7 @@ pub fn request_screenshot(socket: &Path, path: &Path) -> Result<(), String> {
         {
             Ok(())
         }
-        _ => Err(i18n::t(TextKey::AiScreenshotMissing).to_string()),
+        _ => Err(l10n::t(l10n::Key::AiScreenshotMissing).to_string()),
     }
 }
 
@@ -1773,9 +1777,9 @@ pub fn list_outputs(socket: &Path) -> Result<Vec<OutputInfo>, String> {
     };
     let response = control_request(socket, &request)?;
     if !response.ok {
-        return Err(i18n::one(TextKey::AiDisplayFailed, response.error));
+        return Err(l10n::one(l10n::Key::AiDisplayFailed, response.error));
     }
-    serde_json::from_str(&response.data).map_err(|error| i18n::one(TextKey::AiDisplayFailed, error))
+    serde_json::from_str(&response.data).map_err(|error| l10n::one(l10n::Key::AiDisplayFailed, error))
 }
 
 /// Bring the second output online by re-applying its current scale.
@@ -1786,7 +1790,7 @@ pub fn list_outputs(socket: &Path) -> Result<Vec<OutputInfo>, String> {
 pub fn enable_second_display(socket: &Path) -> Result<OutputInfo, String> {
     let outputs = list_outputs(socket)?;
     let Some(second) = outputs.get(1).cloned() else {
-        return Err(i18n::t(TextKey::AiDisplayOne).to_string());
+        return Err(l10n::t(l10n::Key::AiDisplayOne).to_string());
     };
     let request = ControlRequest {
         kind: "display.scale".to_string(),
@@ -1796,7 +1800,7 @@ pub fn enable_second_display(socket: &Path) -> Result<OutputInfo, String> {
     };
     let response = control_request(socket, &request)?;
     if !response.ok {
-        return Err(i18n::one(TextKey::AiDisplayFailed, response.error));
+        return Err(l10n::one(l10n::Key::AiDisplayFailed, response.error));
     }
     Ok(second)
 }
@@ -2254,9 +2258,9 @@ mod tests {
         let (planner, root, downloads, _) = file_planner("tidy-locale");
         fs::write(downloads.join("a.txt"), b"a").expect("a");
         for language in Language::ALL {
-            let label = i18n::text(language, TextKey::AiSuggestionArchive);
+            let label = aurora_i18n::common::text(language, aurora_i18n::common::Key::AiSuggestionArchive);
             assert!(
-                planner.plan(label).is_ok(),
+                planner.plan(&label).is_ok(),
                 "{language:?} chip {label:?} was not recognized"
             );
         }
@@ -2298,7 +2302,7 @@ mod tests {
         let error = planner.plan("整理下载文件夹").expect_err("empty");
         match error {
             AiError::Unsupported(message) => {
-                assert_eq!(message, i18n::t(TextKey::AiTidyNothing));
+                assert_eq!(message, l10n::t(l10n::Key::AiTidyNothing));
             }
             other => panic!("unexpected error {other:?}"),
         }
@@ -2760,7 +2764,7 @@ mod tests {
             writer.write_all(b"\n").expect("newline");
         });
         let error = request_screenshot(&socket, &root.join("absent.png")).expect_err("missing");
-        assert_eq!(error, i18n::t(TextKey::AiScreenshotMissing));
+        assert_eq!(error, l10n::t(l10n::Key::AiScreenshotMissing));
         server.join().expect("server");
         let _ = fs::remove_dir_all(root);
     }
@@ -2873,7 +2877,7 @@ mod tests {
             writer.write_all(b"\n").expect("newline");
         });
         let error = enable_second_display(&socket).expect_err("one output");
-        assert_eq!(error, i18n::t(TextKey::AiDisplayOne));
+        assert_eq!(error, l10n::t(l10n::Key::AiDisplayOne));
         server.join().expect("server");
         let _ = fs::remove_dir_all(root);
     }
@@ -2883,7 +2887,7 @@ mod tests {
         let root = temp_dir("control-missing");
         let error = request_screenshot(&root.join("no.sock"), &root.join("shot.png"))
             .expect_err("unavailable");
-        assert_eq!(error, i18n::t(TextKey::AiControlUnavailable));
+        assert_eq!(error, l10n::t(l10n::Key::AiControlUnavailable));
         let _ = fs::remove_dir_all(root);
     }
 }

@@ -9,7 +9,7 @@
 //!
 use std::{collections::BTreeSet, fs, path::Path};
 
-use aurora_common::i18n_apps::settings as tr;
+use crate::tr;
 
 /// The fields the About page shows.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -44,8 +44,8 @@ impl Machine {
 
     /// The rows the page draws, in the design's order, with placeholders for
     /// anything unreadable.
-    pub fn rows(&self) -> [(&'static str, String); 4] {
-        let unknown = || tr::t(tr::Key::Unavailable).to_string();
+    pub fn rows(&self) -> [(String, String); 4] {
+        let unknown = || tr::t(tr::Key::Unavailable);
         [
             (
                 tr::t(tr::Key::Kernel),

@@ -85,8 +85,8 @@ impl Paint<'_> {
         self.card_header(
             col,
             card.header(),
-            tr::t(tr::Key::DesktopWallpaper),
-            tr::t(if auto {
+            &tr::t(tr::Key::DesktopWallpaper),
+            &tr::t(if auto {
                 tr::Key::FollowTheme
             } else {
                 tr::Key::Manual
@@ -195,7 +195,7 @@ impl Paint<'_> {
         let style = self.style(9.0, 13.0);
         let rows = choices.map(|(label, detail, value)| {
             let label_width =
-                self.text.measure_styled(tr::t(value), style).ceil() as i32 + 2 * self.px(8) + 2;
+                self.text.measure_styled(&tr::t(value), style).ceil() as i32 + 2 * self.px(8) + 2;
             (
                 Row::new(
                     self,
@@ -209,7 +209,7 @@ impl Paint<'_> {
         });
         lock.finish(rows.iter().map(|(row, _, _)| row.height).sum());
         self.card(col, lock.outer, layout::CARD_RADIUS);
-        self.card_header(col, lock.header(), tr::t(tr::Key::LockWallpaper), "");
+        self.card_header(col, lock.header(), &tr::t(tr::Key::LockWallpaper), "");
         let mut y = lock.inner.y;
         for (index, (row, value, width)) in rows.into_iter().enumerate() {
             row.draw(
@@ -227,7 +227,7 @@ impl Paint<'_> {
             );
             fill(&mut col.canvas, at, 6.0, color(self.theme.card()));
             stroke(&mut col.canvas, at, 6.0, color(self.theme.hairline));
-            self.center(col, tr::t(value), at, style, self.theme.text_2);
+            self.center(col, &tr::t(value), at, style, self.theme.text_2);
             y += row.height;
         }
         col.extent = lock.outer.y + lock.outer.height + self.px(layout::CONTENT_PAD_Y);
@@ -276,7 +276,7 @@ impl Paint<'_> {
         let style = self.style(9.0, 13.0);
         let width = self
             .text
-            .measure_styled(tr::t(tr::Key::PowerPageLink), style)
+            .measure_styled(&tr::t(tr::Key::PowerPageLink), style)
             .ceil() as i32
             + 2 * (self.px(10) + 1);
         let row = Row::new(
@@ -287,7 +287,7 @@ impl Paint<'_> {
         );
         card.finish(row.height);
         self.card(col, card.outer, layout::CARD_RADIUS);
-        self.card_header(col, card.header(), tr::t(tr::Key::AutoLock), "");
+        self.card_header(col, card.header(), &tr::t(tr::Key::AutoLock), "");
         row.draw(
             self,
             col,
@@ -305,7 +305,7 @@ impl Paint<'_> {
         stroke(&mut col.canvas, at, 6.0, color(self.theme.hairline));
         self.center(
             col,
-            tr::t(tr::Key::PowerPageLink),
+            &tr::t(tr::Key::PowerPageLink),
             at,
             style,
             self.theme.text,
@@ -381,7 +381,7 @@ impl Paint<'_> {
         stroke(&mut col.canvas, field, 4.0, border);
         self.text(
             col,
-            tr::t(tr::Key::PasswordPlaceholder),
+            &tr::t(tr::Key::PasswordPlaceholder),
             rect(
                 field.x + self.px(6),
                 field.y + self.px(5),
