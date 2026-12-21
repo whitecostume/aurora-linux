@@ -222,8 +222,8 @@ OCI-installed deployment its `image` field can report a synthetic
 ### Parallel system downloads (experimental)
 
 Settings submits one system update at a time. On a standard OSTree install,
-bootc 1.17.1 fetches missing layers in sequence. Administrators can opt a
-signed release into [bootc unified storage](https://github.com/bootc-dev/bootc/blob/v1.17.1/docs/src/bootc-experimental-unified-storage.7.md).
+bootc 1.17.6 fetches missing layers in sequence. Administrators can opt a
+signed release into [bootc unified storage](https://github.com/bootc-dev/bootc/blob/v1.17.6/docs/src/bootc-experimental-unified-storage.7.md).
 Podman can then fetch several different layers at once. Podman controls the
 limit. A single large layer still uses one download stream.
 

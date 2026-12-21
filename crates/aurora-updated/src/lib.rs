@@ -1685,7 +1685,7 @@ fn first_line(bytes: &[u8]) -> Option<String> {
 
 /// Interpret `bootc upgrade --check`.
 ///
-/// The image pins bootc 1.17.1. That version exits 0 for both outcomes and
+/// The image pins bootc 1.17.6. That version exits 0 for both outcomes and
 /// prints the verdict on stdout ("Update available for: …" or "No changes
 /// in: …"); older versions used exit 0 for available and 1 for up to date.
 /// Parse the text first and fall back to the exit code, so both contracts
@@ -2627,7 +2627,7 @@ esac
             stdout: stdout.as_bytes().to_vec(),
             stderr: stderr.as_bytes().to_vec(),
         };
-        // bootc 1.17.1 (the pinned image version) exits 0 for both outcomes.
+        // bootc 1.17.6 (the pinned image version) exits 0 for both outcomes.
         assert_eq!(
             check_verdict(&output(0, "Update available for: ghcr.io/x\n", "")),
             Some(true)

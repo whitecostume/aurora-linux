@@ -21,12 +21,12 @@ LABEL org.opencontainers.image.title="Aurora Desktop" \
       org.aurora.image-variant="${AURORA_IMAGE_VARIANT}"
 
 # X5: the update service's `bootc upgrade --check` contract is verified
-# against this exact bootc version. 1.17.1 exits 0 for both "update
+# against this exact bootc version. 1.17.6 exits 0 for both "update
 # available" and "no changes" and reports the verdict on stdout (see
 # `check_verdict` in crates/aurora-updated). Bump this together with the base
 # image, after re-running the contract test.
-ARG BOOTC_VERSION=1.17.1
-RUN bootc --version | grep -qx "bootc ${BOOTC_VERSION}" || { \
+ARG BOOTC_VERSION=1.17.6
+RUN bootc --version | grep -Fxq "bootc ${BOOTC_VERSION}" || { \
         echo "bootc is not ${BOOTC_VERSION}: re-check the upgrade --check contract" >&2; \
         bootc --version; \
         exit 1; \
