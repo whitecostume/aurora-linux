@@ -529,6 +529,7 @@ dependencies = [
  "smithay-client-toolkit",
  "wayland-backend",
  "wayland-client",
+ "wayland-protocols",
 ]
 
 [[package]]
@@ -883,6 +884,8 @@ dependencies = [
  "aurora-motion",
  "aurora-text",
  "smithay-client-toolkit",
+ "wayland-client",
+ "wayland-protocols",
 ]
 
 [[package]]

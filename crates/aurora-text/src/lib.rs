@@ -1389,6 +1389,25 @@ pub fn draw_text_input(
     focused: bool,
     placeholder: &str,
 ) -> i32 {
+    draw_text_input_with_preedit(canvas, renderer, input, rect, style, focused, placeholder, None)
+}
+
+/// Draw a single-line text field with an optional IME preedit character range.
+///
+/// The preedit range is underlined under the baseline so uncommitted
+/// composition text stays visually distinct from committed characters even
+/// while a sub-range selection or caret sits inside it.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_text_input_with_preedit(
+    canvas: &mut Canvas,
+    renderer: &mut (impl InputRenderer + ?Sized),
+    input: &mut TextInput,
+    rect: InputRect,
+    style: &InputStyle<'_>,
+    focused: bool,
+    placeholder: &str,
+    preedit: Option<std::ops::Range<usize>>,
+) -> i32 {
     let InputRect {
         x,
         y,
@@ -1467,6 +1486,34 @@ pub fn draw_text_input(
             style.padding as i32 - scroll.round() as i32,
             text_y,
         );
+    }
+
+    if let Some(range) = preedit
+        && range.start < range.end
+        && !display.is_empty()
+    {
+        let max_idx = metrics.caret_x.len().saturating_sub(1);
+        let start_x = metrics
+            .caret_x
+            .get(range.start.min(max_idx))
+            .copied()
+            .unwrap_or(0.0);
+        let end_x = metrics
+            .caret_x
+            .get(range.end.min(max_idx))
+            .copied()
+            .unwrap_or(start_x);
+        let line_w = (end_x - start_x).ceil().max(0.0) as i32;
+        if line_w > 0 {
+            let line_y = (text_y + style.line_height.round() as i32 - 1).clamp(0, height - 1);
+            field.fill_rect(
+                (style.padding + start_x - scroll).floor() as i32,
+                line_y,
+                line_w,
+                1,
+                TextColor::rgba(style.accent.r(), style.accent.g(), style.accent.b(), 220),
+            );
+        }
     }
 
     let caret_x = (style.padding + caret_x - scroll).floor() as i32;
@@ -2258,5 +2305,71 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn preedit_underline_only_spans_the_composing_range() {
+        struct FixedWidthRenderer;
+        impl InputRenderer for FixedWidthRenderer {
+            fn input_metrics(
+                &mut self,
+                text: &str,
+                _style: &InputStyle<'_>,
+                _width: f32,
+            ) -> InputMetrics {
+                let count = text.chars().count();
+                InputMetrics {
+                    width: (count * 10) as f32,
+                    caret_x: (0..=count).map(|i| (i * 10) as f32).collect(),
+                }
+            }
+            fn input_bitmap(
+                &mut self,
+                _text: &str,
+                _style: &InputStyle<'_>,
+                _color: TextColor,
+                width: f32,
+            ) -> TextBitmap {
+                let w = width.ceil().max(1.0) as u32;
+                TextBitmap {
+                    width: w,
+                    height: 16,
+                    pixels: vec![0; (w * 16 * 4) as usize],
+                }
+            }
+        }
+
+        let mut canvas = Canvas::new_transparent(120, 24);
+        let mut input = TextInput::new();
+        input.set_text("ab你好cd");
+        let style = InputStyle {
+            font_size: 13.0,
+            line_height: 16.0,
+            family: "Inter",
+            text: Color::rgba(255, 255, 255, 255),
+            placeholder: Color::rgba(150, 150, 150, 255),
+            background: Color::rgba(0, 0, 0, 0),
+            border: Color::rgba(0, 0, 0, 0),
+            accent: Color::rgba(32, 200, 140, 255),
+            radius: 0.0,
+            padding: 4.0,
+        };
+        draw_text_input_with_preedit(
+            &mut canvas,
+            &mut FixedWidthRenderer,
+            &mut input,
+            InputRect::new(0, 0, 120, 24),
+            &style,
+            false,
+            "",
+            Some(2..4),
+        );
+        let pixels = canvas.into_pixels();
+        let alpha = |x: usize, y: usize| pixels[(y * 120 + x) * 4 + 3];
+        // text_y = (24 - 16)/2 = 4, underline y = 4 + 16 - 1 = 19.
+        // Committed prefix "ab" spans x=4..24; preedit "你好" spans x=24..44; suffix "cd" spans x=44..64.
+        assert_eq!(alpha(10, 19), 0, "committed prefix must not be underlined");
+        assert!(alpha(30, 19) > 200, "preedit range must be underlined");
+        assert_eq!(alpha(50, 19), 0, "committed suffix must not be underlined");
     }
 }

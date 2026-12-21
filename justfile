@@ -351,6 +351,9 @@ skia-shell:
 skia-ribbon:
     bash scripts/skia.sh ribbon
 
+skia-launcher:
+    bash scripts/skia.sh launcher
+
 skia-shared:
     bash scripts/skia.sh shared
 

@@ -2127,7 +2127,7 @@ fn main() -> Result<()> {
         pointer: None,
         keyboard: None,
         modifiers: Modifiers::default(),
-        nav_query: String::new(),
+        nav_query: TextInput::new().with_max_chars(64),
         nav_focused: false,
         settings_mtime: Settings::mtime(),
         language_hover,
@@ -2395,7 +2395,7 @@ struct App {
     modifiers: Modifiers,
     /// What the nav's search field contains. Filtering the page list is what
     /// makes the 12-page nav usable from the keyboard.
-    nav_query: String,
+    nav_query: TextInput,
     /// True while the search field owns the keyboard.
     nav_focused: bool,
     /// The settings file's mtime at the last language read. A change made by
@@ -2782,7 +2782,7 @@ impl App {
         // is the geometry that is painted and hit-tested.
         // Keep the original 100% page geometry while allowing the longer
         // sidebar to scroll independently.
-        let shown = layout::filter(&self.nav_query);
+        let shown = layout::filter(self.nav_query.text());
         let nav_rows = layout::nav_rows(&shown);
         let nav_height = nav_rows.last().map_or(page_h, |row| {
             (row.rect.y + row.rect.height + layout::NAV_PAD_Y).max(page_h)
@@ -2812,28 +2812,50 @@ impl App {
             search.y + (search.height - 12) / 2,
             secondary,
         );
-        let placeholder = if self.nav_query.is_empty() {
-            i18n::t(TextKey::NavSearch).to_string()
-        } else {
-            self.nav_query.clone()
-        };
-        self.text.draw(
-            &mut nav,
-            &placeholder,
+        let nav_search_rect = InputRect::new(
             // `padding:0 9px; gap:7px`, then the 12 px magnifier.
             search.x + 9 + 12 + 7,
             search.y + 8,
-            (search.width - 28 - 9) as f32,
-            10.0,
-            14.0,
-            "Inter",
-            TextWeight::NORMAL,
-            if self.nav_query.is_empty() {
-                tertiary
-            } else {
-                text
-            },
+            (search.width - 28 - 9).max(1),
+            14,
         );
+        if self.nav_focused || !self.nav_query.is_empty() || self.account_ime.has_preedit() {
+            let style = InputStyle {
+                font_size: 10.0,
+                line_height: 14.0,
+                family: "Inter",
+                text,
+                placeholder: tertiary,
+                background: TextColor::rgba(0, 0, 0, 0),
+                border: TextColor::rgba(0, 0, 0, 0),
+                accent,
+                radius: 0.0,
+                padding: 0.0,
+            };
+            self.account_ime.draw_field(
+                &mut nav,
+                &mut self.text,
+                &mut self.nav_query,
+                nav_search_rect,
+                &style,
+                self.nav_focused,
+                self.nav_focused,
+                i18n::t(TextKey::NavSearch),
+            );
+        } else {
+            self.text.draw(
+                &mut nav,
+                i18n::t(TextKey::NavSearch),
+                nav_search_rect.x,
+                nav_search_rect.y,
+                nav_search_rect.width as f32,
+                10.0,
+                14.0,
+                "Inter",
+                TextWeight::NORMAL,
+                tertiary,
+            );
+        }
         self.regions.push((
             Region::new(search.x, search.y, search.width, search.height),
             Action::NavFocus,
@@ -7446,21 +7468,36 @@ impl KeyboardHandler for App {
                     self.nav_query.clear();
                 }
                 Keysym::BackSpace => {
-                    self.nav_query.pop();
+                    self.nav_query.backspace();
+                }
+                Keysym::Delete => {
+                    self.nav_query.delete_forward();
+                }
+                Keysym::Left | Keysym::Right | Keysym::Home | Keysym::End => {
+                    let movement = match event.keysym {
+                        Keysym::Left => aurora_text::Movement::Left,
+                        Keysym::Right => aurora_text::Movement::Right,
+                        Keysym::Home => aurora_text::Movement::Home,
+                        _ => aurora_text::Movement::End,
+                    };
+                    self.nav_query.move_caret(movement, self.modifiers.shift);
+                }
+                Keysym::a | Keysym::A if self.modifiers.ctrl => {
+                    self.nav_query.select_all();
                 }
                 Keysym::Return | Keysym::KP_Enter => {
                     // Enter opens the first match, which is what makes the
                     // search a keyboard path to any page.
-                    if let Some(first) = layout::filter(&self.nav_query).first() {
+                    if let Some(first) = layout::filter(self.nav_query.text()).first() {
                         self.open_tab(layout::PAGES[*first].tab, true);
                     }
                 }
                 _ => {
-                    if let Some(character) =
-                        event.utf8.as_deref().and_then(|text| text.chars().next())
-                        && !character.is_control()
+                    if let Some(text) = event.utf8.as_deref()
+                        && !self.modifiers.ctrl
+                        && !self.modifiers.alt
                     {
-                        self.nav_query.push(character);
+                        self.nav_query.insert_str(text);
                     }
                 }
             }

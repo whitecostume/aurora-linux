@@ -30,8 +30,8 @@ case "${1:-}" in
         verify "$file"
         cargo fetch --locked --target "$target"
         exit 0 ;;
-    check|perf|present|shared|clock|ribbon|shell) ;;
-    *) echo "usage: $0 fetch|check|perf|present|shared|clock|ribbon|shell" >&2; exit 2 ;;
+    check|perf|present|shared|clock|ribbon|launcher|shell) ;;
+    *) echo "usage: $0 fetch|check|perf|present|shared|clock|ribbon|launcher|shell" >&2; exit 2 ;;
 esac
 [[ -f $file ]] || { echo "Run just skia-fetch first" >&2; exit 1; }
 verify "$file"
@@ -45,7 +45,7 @@ if [[ $1 == shell ]]; then
     # Keep the non-fixture binary available after the ribbon scene rebuilds.
     mkdir -p out/skia-shell
     cp "${CARGO_TARGET_DIR:-$PWD/target}/$target/release/aurora-shell" out/skia-shell/
-elif [[ $1 == clock || $1 == ribbon ]]; then
+elif [[ $1 == clock || $1 == ribbon || $1 == launcher ]]; then
     tmp=$(mktemp -d)
     trap 'rm -rf -- "$tmp"' EXIT
     bash scripts/install-assets.sh --destdir "$tmp" --only fonts
@@ -64,7 +64,11 @@ elif [[ $1 == clock || $1 == ribbon ]]; then
         if [[ ${AURORA_SKIA_FCITX:-0} == 1 ]]; then
             cargo build --frozen -p aurora-appd
         fi
-        bash scripts/test-skia-ribbon.sh "$tmp/aurora-shell"
+        if [[ $1 == launcher ]]; then
+            bash scripts/test-skia-launcher.sh "$tmp/aurora-shell"
+        else
+            bash scripts/test-skia-ribbon.sh "$tmp/aurora-shell"
+        fi
     fi
 elif [[ $1 == shared ]]; then
     # The archives contain overlapping third-party objects. Export all
@@ -83,8 +87,34 @@ elif [[ $1 == shared ]]; then
     nm -D --defined-only "$so" >"$tmp/exports.txt"
     grep -w C_SkSurfaces_WrapPixels "$tmp/exports.txt"
     grep -w C_SkFontMgr_NewCustomEmpty "$tmp/exports.txt"
+    # Verify real dynamic linking, SONAME matching and runtime symbol execution.
+    ln -sf libaurora-skia.so.159 "$tmp/libaurora-skia.so"
+    cat >"$tmp/probe.c" <<'EOF'
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <stdio.h>
+#include <stdint.h>
+extern void *C_SkFontMgr_NewCustomEmpty(void);
+extern void C_SkRefCntBase_unref(const void *);
+int main(void) {
+    void *mgr = C_SkFontMgr_NewCustomEmpty();
+    if (!mgr) { fprintf(stderr, "null SkFontMgr\n"); return 1; }
+    C_SkRefCntBase_unref(mgr);
+    Dl_info info;
+    if (!dladdr((void *)C_SkFontMgr_NewCustomEmpty, &info) || !info.dli_fname) {
+        fprintf(stderr, "dladdr failed\n");
+        return 2;
+    }
+    printf("dynamic-skia ok soname=%s\n", info.dli_fname);
+    return 0;
+}
+EOF
+    gcc -O2 "$tmp/probe.c" -L"$tmp" -laurora-skia -ldl -Wl,-rpath,'$ORIGIN' -o "$tmp/skia-dyn-probe"
+    readelf -d "$tmp/skia-dyn-probe" | grep -q 'Shared library: \[libaurora-skia\.so\.159\]'
+    "$tmp/skia-dyn-probe" | tee "$tmp/runtime.txt"
+    grep -q 'dynamic-skia ok' "$tmp/runtime.txt"
     mkdir -p out/skia-shared
-    cp "$so" "$tmp/dependencies.txt" "$tmp/exports.txt" out/skia-shared/
+    cp "$so" "$tmp/dependencies.txt" "$tmp/exports.txt" "$tmp/runtime.txt" out/skia-shared/
     stat -c '%n %s bytes' out/skia-shared/libaurora-skia.so.159
 elif [[ $1 == present ]]; then
     cargo build "${args[@]}" --features present --bin aurora-skia-probe

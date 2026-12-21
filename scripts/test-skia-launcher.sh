@@ -1,0 +1,165 @@
+#!/usr/bin/env bash
+# Exercise the full Skia + aurora-scene launcher at 1440x900 across themes,
+# accents, accessibility options, text sizes, IME composition and font fallback.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+source scripts/lib-wait.sh
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
+export AURORA_PERF_OSD=0 AURORA_LAYOUT_DUMP=1 LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe
+export AURORA_ASSET_DIR="$PWD/resources/assets"
+tmp=$(mktemp -d /tmp/aurora-launcher-skia.XXXXXX)
+out="$PWD/out/skia-launcher"
+mkdir -p "$out"
+comp= shell= helper=
+stop() {
+    for pid in "$helper" "$shell" "$comp"; do
+        if [[ -n $pid ]]; then
+            kill "$pid" 2>/dev/null || true
+            wait "$pid" 2>/dev/null || true
+        fi
+    done
+    comp= shell= helper=
+}
+trap 'stop; rm -rf -- "$tmp"' EXIT
+bash scripts/install-assets.sh --destdir "$tmp/assets" >/dev/null
+# Seed minimal desktop entries so the launcher grid always renders tiles.
+mkdir -p "$tmp/assets/usr/share/applications"
+for entry in \
+    "aurora-files:Files:文件管理器:aurora-files:Utility" \
+    "aurora-term:Terminal:终端:aurora-term:System" \
+    "aurora-editor:Editor:文本编辑器:aurora-editor:Development" \
+    "aurora-store:Store:应用商店:aurora-store:System" \
+    "aurora-settings:Settings:系统设置:aurora-settings:Settings" \
+    "aurora-calendar:Calendar:日程安排:aurora-calendar:Office"; do
+    IFS=: read -r id name comment icon cat <<<"$entry"
+    cat >"$tmp/assets/usr/share/applications/$id.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=$name
+Comment=$comment
+Exec=/bin/true
+Icon=$icon
+Categories=$cat;
+EOF
+done
+export XDG_DATA_DIRS="$tmp/assets/usr/share"
+programs=(aurora-comp aurora-ime)
+if [[ ${AURORA_SKIA_FCITX:-0} == 1 ]]; then programs+=(aurora-appd); fi
+stage_scene_binaries "$tmp/skia" "${programs[@]}"
+ln "$1" "$tmp/skia/aurora-shell"
+
+run() {
+    local name=$1 backend=$2
+    shift 2
+    export XDG_RUNTIME_DIR="$tmp/run-$name" WAYLAND_DISPLAY=wayland-launcher
+    export XDG_CONFIG_HOME="$XDG_RUNTIME_DIR/config" XDG_DATA_HOME="$XDG_RUNTIME_DIR/data"
+    export AURORA_SESSION_FILE="$XDG_RUNTIME_DIR/session.json"
+    export AURORA_LAUNCHER_SCENE_JSON="$out/$name-scene.json"
+    rm -f "$AURORA_LAUNCHER_SCENE_JSON"
+    mkdir -m 700 "$XDG_RUNTIME_DIR"
+    mkdir -p "$XDG_CONFIG_HOME/aurora"
+    printf '{"language":"zh-CN","dark":%s,"accent":%s,"reduce_motion":%s,"reduce_transparency":%s,"text_size":%s}\n' \
+        "$@" >"$XDG_CONFIG_HOME/aurora/settings.json"
+    # Click the launcher icon on the left Dock (x=45, y=98) to open full-screen Launcher.
+    local args=(--test-click-frame 50 --test-click 45,98 --screenshot "$out/$name.png" --screenshot-frame 135)
+    if [[ $name == ime ]]; then
+        args=(--test-click-frame 50 --test-click 45,98 --test-ime --screenshot "$out/$name.png" --screenshot-frame 150)
+    fi
+    : >"$out/$name.log"
+    "$tmp/skia/aurora-comp" --backend headless --no-xwayland --size 1440x900 \
+        --socket "$WAYLAND_DISPLAY" "${args[@]}" >"$out/$name-comp.log" 2>&1 & comp=$!
+    wait_for_socket "$WAYLAND_DISPLAY"
+    if [[ $name == ime ]]; then
+        "$tmp/skia/aurora-ime" --log "$out/ime-method.log" >"$out/ime-method.stderr" 2>&1 & helper=$!
+    fi
+    "$tmp/skia/aurora-shell" >"$out/$name.log" 2>&1 & shell=$!
+    wait "$comp"; comp=
+    stop
+    [[ $(identify -format '%wx%h' "$out/$name.png") == 1440x900 ]]
+    grep -q "launcher surface backend=$backend" "$out/$name.log" || {
+        echo "missing launcher surface backend=$backend in $name.log" >&2
+        tail -40 "$out/$name.log" >&2
+        exit 1
+    }
+}
+
+run dark skia true 2 false false 100
+run light skia false 2 false false 100
+run blue skia true 0 false false 100
+run violet skia true 1 false false 100
+run amber skia true 3 false false 100
+run reduce-motion skia true 2 true false 100
+run reduce-transparency skia true 2 false true 100
+run large skia true 2 false false 125
+run largest skia true 2 false false 150
+run ime skia true 2 true false 100
+AURORA_TEST_FONT_DIR="$tmp/absent" run fallback current true 2 true false 100
+
+python3 - "$out" <<'PY'
+import json, re, subprocess, sys
+from pathlib import Path
+
+out = Path(sys.argv[1])
+
+def load_scene(name):
+    data = json.loads((out / f"{name}-scene.json").read_text())
+    by_label = {}
+    for item in data:
+        sem = item.get("semantics")
+        if sem and sem.get("label"):
+            by_label[sem["label"]] = item["bounds"]
+    return by_label
+
+# Structural assertions from prototype.html at 1440x900, 100% text size.
+for name in ("dark", "light", "blue", "violet", "amber", "reduce-motion", "reduce-transparency"):
+    nodes = load_scene(name)
+    search = nodes["launcher.search"]
+    assert (search["left"], search["top"], search["right"] - search["left"], search["bottom"] - search["top"]) == (200, 140, 580, 54), (name, search)
+    assert "launcher.title" in nodes and "launcher.footer" in nodes, name
+    for i in range(5):
+        chip = nodes[f"launcher.chip.{i}"]
+        assert chip["bottom"] - chip["top"] == 28, (name, i, chip)
+    tiles = [v for k, v in nodes.items() if k.startswith("launcher.tile.")]
+    assert len(tiles) >= 6, (name, len(tiles))
+    for tile in tiles:
+        assert tile["bottom"] - tile["top"] == 116, (name, tile)
+
+# Enlarged text sizes scale search height and keep scene JSON valid.
+for name, expected_h in (("large", 68), ("largest", 81)):
+    nodes = load_scene(name)
+    search = nodes["launcher.search"]
+    assert search["bottom"] - search["top"] == expected_h, (name, search)
+
+# IME composition + commit keeps preedit isolated, commits "你好", and transitions to Ask AI card.
+ime_log = (out / "ime.log").read_text()
+assert "launcher search backend=skia" in ime_log
+assert "launcher ime preedit=true committed=0" in ime_log
+assert "launcher ime preedit=false committed=2" in ime_log
+assert re.search(r"launcher search .*你好", ime_log)
+assert not re.search(r'launcher search "ni"', ime_log)
+ime_nodes = load_scene("ime")
+assert "launcher.ai" in ime_nodes, "expected Ask AI fallback card after unmatched Chinese query"
+
+# Fallback mode must not write a Skia scene JSON and must report backend=current.
+assert not (out / "fallback-scene.json").exists()
+
+# Pixel sanity: dark vs light launcher backgrounds differ clearly and glyphs render inside title & search.
+def mean_luma(name, crop):
+    raw = subprocess.check_output(["convert", str(out / f"{name}.png"), "-crop", crop, "+repage", "-depth", "8", "gray:-"])
+    return sum(raw) / len(raw), max(raw) - min(raw)
+
+dark_bg, _ = mean_luma("dark", "100x100+10+10")
+light_bg, _ = mean_luma("light", "100x100+10+10")
+assert light_bg > dark_bg + 80, (dark_bg, light_bg)
+_, title_contrast = mean_luma("dark", "180x36+245+86")
+assert title_contrast > 100, f"launcher title glyphs missing: contrast={title_contrast}"
+_, tile_contrast = mean_luma("dark", "200x116+200+280")
+assert tile_contrast > 80, f"launcher tiles missing: contrast={tile_contrast}"
+
+print("PASS full Skia + aurora-scene launcher across themes, accents, text sizes, IME and fallback")
+PY
+
+if [[ ${AURORA_SKIA_FCITX:-0} == 1 ]]; then
+    AURORA_TEST_IME_APP=skia-launcher dbus-run-session -- bash scripts/test-ime-fcitx.sh \
+        "$out/fcitx.png" "$tmp/skia"
+fi

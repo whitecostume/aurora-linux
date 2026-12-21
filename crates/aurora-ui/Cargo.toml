@@ -9,3 +9,5 @@ aurora-text.workspace = true
 aurora-motion.workspace = true
 aurora-common.workspace = true
 smithay-client-toolkit.workspace = true
+wayland-client.workspace = true
+wayland-protocols = { workspace = true, features = ["client"] }

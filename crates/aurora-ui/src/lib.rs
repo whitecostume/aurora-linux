@@ -13,6 +13,8 @@ use smithay_client_toolkit::seat::pointer::PointerEventKind;
 pub use aurora_text::InputRect as PixelRect;
 pub use aurora_text::layout::{self, Rect};
 
+pub mod ime;
+
 /// Preserve the source alpha of glass and accent tokens during a fade.
 pub fn fade_color(color: TextColor, opacity: f32) -> TextColor {
     let [r, g, b, a] = color.as_rgba();

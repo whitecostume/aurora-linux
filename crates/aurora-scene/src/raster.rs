@@ -1,8 +1,12 @@
-//! CPU replay into a caller-owned, little-endian wl_shm ARGB8888 buffer.
+//! CPU replay into a caller-owned, little-endian wl_shm ARGB8888 buffer, plus
+//! cached offscreen snapshot compositing for smooth surface transitions.
 
-use super::{Rect, Snapshot, merge, text::SkiaTextRenderer};
-use skia_safe::QuickReject;
-use skia_safe::{AlphaType, Color, ColorType, ImageInfo, Paint, Rect as SkRect, surfaces};
+use super::{Image, Rect, ResolvedFill, Snapshot, TextAlign, merge, text::SkiaTextRenderer};
+use skia_safe::{
+    AlphaType, Color, Color4f, ColorType, Data, FilterMode, Image as SkImage, ImageInfo, Paint,
+    QuickReject, RRect, Rect as SkRect, TileMode, canvas::SaveLayerRec, gradient, images, paint,
+    surfaces,
+};
 
 pub struct RasterTarget<'a> {
     pub pixels: &'a mut [u8],
@@ -15,6 +19,10 @@ pub struct RasterTarget<'a> {
 
 fn sk_rect(r: Rect) -> SkRect {
     SkRect::new(r.left as f32, r.top as f32, r.right as f32, r.bottom as f32)
+}
+
+fn sk_color([r, g, b, a]: [u8; 4]) -> Color {
+    Color::from_argb(a, r, g, b)
 }
 
 impl RasterTarget<'_> {
@@ -97,6 +105,88 @@ impl RasterTarget<'_> {
     }
 }
 
+/// Rasterize an entire snapshot into an immutable premultiplied RGBA8888 Skia
+/// image so surface-level open/close transitions can composite it cleanly
+/// without re-shaping text or nearest-neighbour resampling on every frame.
+pub fn snapshot_image(
+    scene: &Snapshot,
+    fonts: Option<&SkiaTextRenderer>,
+    width: i32,
+    height: i32,
+    scale: f32,
+) -> Result<SkImage, &'static str> {
+    if width <= 0 || height <= 0 || scale <= 0.0 {
+        return Err("invalid snapshot surface dimensions or scale");
+    }
+    let info = ImageInfo::new((width, height), ColorType::RGBA8888, AlphaType::Premul, None);
+    let mut surface =
+        surfaces::raster(&info, None, None).ok_or("failed to allocate offscreen Skia surface")?;
+    replay(
+        surface.canvas(),
+        scene,
+        fonts,
+        scale,
+        &[Rect::new(0, 0, width, height)],
+    )?;
+    Ok(surface.image_snapshot())
+}
+
+/// Composite a stationary scrim and a transformed cached content snapshot into
+/// a caller-owned `wl_shm` little-endian ARGB8888 (Skia `BGRA8888`) buffer.
+#[allow(clippy::too_many_arguments)]
+pub fn composite_transformed_argb8888(
+    pixels: &mut [u8],
+    width: i32,
+    height: i32,
+    stride: usize,
+    scrim_rgba: [u8; 4],
+    content: &SkImage,
+    scale: f32,
+    dx: f32,
+    dy: f32,
+    opacity: f32,
+) -> Result<(), &'static str> {
+    if width <= 0
+        || height <= 0
+        || !stride.is_multiple_of(4)
+        || stride / 4 < width as usize
+        || stride
+            .checked_mul(height as usize)
+            .is_none_or(|n| n > pixels.len())
+    {
+        return Err("invalid destination ARGB8888 buffer");
+    }
+    let opacity = opacity.clamp(0.0, 1.0);
+    let info = ImageInfo::new((width, height), ColorType::BGRA8888, AlphaType::Premul, None);
+    let mut surface = surfaces::wrap_pixels(&info, pixels, stride, None)
+        .ok_or("Skia rejected destination ARGB8888 buffer")?;
+    let canvas = surface.canvas();
+    let scrim_alpha = (scrim_rgba[3] as f32 * opacity).round() as u8;
+    canvas.clear(Color::from_argb(
+        scrim_alpha,
+        scrim_rgba[0],
+        scrim_rgba[1],
+        scrim_rgba[2],
+    ));
+    if opacity > 0.0 {
+        canvas.save();
+        canvas.translate((dx, dy));
+        canvas.scale((scale, scale));
+        let mut paint = Paint::default();
+        paint.set_alpha_f(opacity);
+        let dst = SkRect::from_xywh(0.0, 0.0, width as f32, height as f32);
+        canvas.draw_image_rect_with_sampling_options(
+            content,
+            None,
+            dst,
+            FilterMode::Linear,
+            &paint,
+        );
+        canvas.restore();
+    }
+    Ok(())
+}
+
 /// Both Ganesh and raster use the same logical drawing commands. The clip
 /// is installed in buffer pixels before applying the fractional scale.
 pub fn replay(
@@ -122,6 +212,31 @@ pub fn replay(
     Ok(())
 }
 
+fn build_linear_gradient(
+    bounds: SkRect,
+    angle_deg: f32,
+    stops: &[super::GradientStop],
+) -> Option<skia_safe::Shader> {
+    if stops.len() < 2 {
+        return None;
+    }
+    // CSS angles run clockwise from vertical (0deg = upward, 135deg = SE).
+    let (dx, cos) = angle_deg.to_radians().sin_cos();
+    let dy = -cos;
+    let span = (dx.abs() * bounds.width() + dy.abs() * bounds.height()) * 0.5;
+    let cx = bounds.center_x();
+    let cy = bounds.center_y();
+    let ends = (
+        (cx - dx * span, cy - dy * span),
+        (cx + dx * span, cy + dy * span),
+    );
+    let colors: Vec<Color4f> = stops.iter().map(|s| Color4f::from(sk_color(s.color))).collect();
+    let positions: Vec<f32> = stops.iter().map(|s| s.offset).collect();
+    let ramp = gradient::Colors::new(&colors, Some(&positions), TileMode::Clamp, None);
+    let g = gradient::Gradient::new(ramp, gradient::Interpolation::default());
+    gradient::shaders::linear_gradient(ends, &g, None)
+}
+
 fn draw(
     canvas: &skia_safe::Canvas,
     item: &super::Item,
@@ -130,32 +245,203 @@ fn draw(
     scale: f32,
 ) -> Result<(), &'static str> {
     let visible = sk_rect(item.visible);
-    if canvas.quick_reject(&visible) {
+    if canvas.quick_reject(&visible) || item.opacity <= 0.0 {
         return Ok(());
     }
-    if let Some([r, g, b, a]) = item.color {
-        paint.set_color(Color::from_argb(a, r, g, b));
-        canvas.draw_rect(visible, paint);
+    let bounds = sk_rect(item.bounds);
+    let use_layer = item.opacity < 1.0;
+    if use_layer {
+        let mut layer_paint = Paint::default();
+        layer_paint.set_alpha_f(item.opacity);
+        let rec = SaveLayerRec::default().bounds(&visible).paint(&layer_paint);
+        canvas.save_layer(&rec);
     }
+
+    if let Some(fill) = &item.fill {
+        paint.set_style(paint::Style::Fill);
+        paint.set_shader(None);
+        match fill {
+            ResolvedFill::Solid(rgba) => {
+                paint.set_color(sk_color(*rgba));
+                if item.radius > 0.0 {
+                    paint.set_anti_alias(true);
+                    canvas.save();
+                    canvas.clip_rect(visible, None, false);
+                    canvas.draw_round_rect(bounds, item.radius, item.radius, paint);
+                    canvas.restore();
+                } else {
+                    paint.set_anti_alias(false);
+                    canvas.draw_rect(visible, paint);
+                }
+            }
+            ResolvedFill::LinearGradient { angle_deg, stops } => {
+                if let Some(shader) = build_linear_gradient(bounds, *angle_deg, stops) {
+                    paint.set_color(Color::WHITE);
+                    paint.set_shader(shader);
+                    paint.set_anti_alias(item.radius > 0.0);
+                    canvas.save();
+                    canvas.clip_rect(visible, None, false);
+                    if item.radius > 0.0 {
+                        canvas.draw_round_rect(bounds, item.radius, item.radius, paint);
+                    } else {
+                        canvas.draw_rect(visible, paint);
+                    }
+                    canvas.restore();
+                    paint.set_shader(None);
+                }
+            }
+        }
+    }
+
+    if let Some(image) = &item.image {
+        canvas.save();
+        if item.radius > 0.0 {
+            canvas.clip_rrect(
+                RRect::new_rect_xy(bounds, item.radius, item.radius),
+                None,
+                true,
+            );
+        }
+        canvas.clip_rect(visible, None, false);
+        match image {
+            Image::Rgba {
+                width,
+                height,
+                pixels,
+            } if *width > 0 && *height > 0 => {
+                let info = ImageInfo::new(
+                    (*width as i32, *height as i32),
+                    ColorType::RGBA8888,
+                    AlphaType::Unpremul,
+                    None,
+                );
+                if let Some(img) = images::raster_from_data(
+                    &info,
+                    Data::new_copy(pixels),
+                    *width as usize * 4,
+                ) {
+                    let mut img_paint = Paint::default();
+                    img_paint.set_anti_alias(true);
+                    canvas.draw_image_rect_with_sampling_options(
+                        img,
+                        None,
+                        bounds,
+                        FilterMode::Linear,
+                        &img_paint,
+                    );
+                }
+            }
+            Image::AlphaMask {
+                width,
+                height,
+                alpha,
+                tint,
+            } if *width > 0 && *height > 0 => {
+                let info = ImageInfo::new(
+                    (*width as i32, *height as i32),
+                    ColorType::Alpha8,
+                    AlphaType::Premul,
+                    None,
+                );
+                if let Some(mask) =
+                    images::raster_from_data(&info, Data::new_copy(alpha), *width as usize)
+                {
+                    let mut mask_paint = Paint::default();
+                    mask_paint.set_anti_alias(true);
+                    mask_paint.set_color(sk_color(*tint));
+                    canvas.draw_image_rect_with_sampling_options(
+                        mask,
+                        None,
+                        bounds,
+                        FilterMode::Linear,
+                        &mask_paint,
+                    );
+                }
+            }
+            _ => {}
+        }
+        canvas.restore();
+    }
+
+    if let Some(stroke) = item.stroke
+        && stroke.width > 0.0
+    {
+        let inset = stroke.width * 0.5;
+        let stroke_rect = SkRect::from_xywh(
+            bounds.left + inset,
+            bounds.top + inset,
+            (bounds.width() - stroke.width).max(0.0),
+            (bounds.height() - stroke.width).max(0.0),
+        );
+        let stroke_radius = (item.radius - inset).max(0.0);
+        let mut sp = Paint::default();
+        sp.set_anti_alias(true);
+        sp.set_style(paint::Style::Stroke);
+        sp.set_stroke_width(stroke.width);
+        sp.set_color(sk_color(stroke.color));
+        canvas.save();
+        canvas.clip_rect(visible, None, false);
+        if stroke_radius > 0.0 {
+            canvas.draw_round_rect(stroke_rect, stroke_radius, stroke_radius, &sp);
+        } else {
+            canvas.draw_rect(stroke_rect, &sp);
+        }
+        canvas.restore();
+    }
+
     if let Some((label, color)) = &item.label {
         let fonts = fonts.ok_or("label requires an explicit font collection")?;
-        let bounds = sk_rect(item.bounds);
         let paragraph = fonts.layout_at_scale(
             &label.text,
             label.style,
             *color,
-            bounds.width(),
-            None,
+            bounds.width().max(1.0),
+            label.max_lines,
             scale,
         );
+        let box_w = bounds.width() * scale;
+        let run_w = paragraph.longest_line().min(box_w);
+        let x = match label.align {
+            TextAlign::Left => bounds.left * scale,
+            TextAlign::Center => bounds.left * scale + ((box_w - run_w) * 0.5).max(0.0),
+            TextAlign::Right => bounds.right * scale - run_w,
+        };
+        let y = if label.vertical_center {
+            bounds.top * scale + ((bounds.height() - label.style.line_height) * 0.5 * scale)
+        } else {
+            bounds.top * scale
+        };
         canvas.save();
         canvas.clip_rect(visible, None, false);
         canvas.scale((scale.recip(), scale.recip()));
-        paragraph.paint(canvas, (bounds.left * scale, bounds.top * scale));
+        paragraph.paint(canvas, (x, y));
         canvas.restore();
     }
+
+    let clip_sub = item.clip_children && item.radius > 0.0;
+    if clip_sub {
+        canvas.save();
+        canvas.clip_rrect(
+            RRect::new_rect_xy(bounds, item.radius, item.radius),
+            None,
+            true,
+        );
+    }
+    let mut child_err = None;
     for child in item.children.iter().flatten() {
-        draw(canvas, child, fonts, paint, scale)?;
+        if let Err(err) = draw(canvas, child, fonts, paint, scale) {
+            child_err = Some(err);
+            break;
+        }
+    }
+    if clip_sub {
+        canvas.restore();
+    }
+    if use_layer {
+        canvas.restore();
+    }
+    if let Some(err) = child_err {
+        return Err(err);
     }
     Ok(())
 }
@@ -163,8 +449,9 @@ fn draw(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Fill, Node};
+    use crate::{Fill, GradientStop, Node, Stroke};
     use aurora_common::{settings::Settings, theme::Theme};
+    use std::sync::Arc;
 
     #[test]
     fn fractional_partial_replay_matches_full_with_stride_and_alpha() {
@@ -228,5 +515,53 @@ mod tests {
         target.paint(&node.snapshot(&theme), Some(&empty)).unwrap();
         let [r, g, b, a] = theme.accent;
         assert_eq!(target.pixels, &[b, g, r, a, 99, 99, 99, 99]);
+    }
+
+    #[test]
+    fn rounded_gradient_stroke_mask_and_snapshot_composite_render_cleanly() {
+        let theme = Theme::from(&Settings::default());
+        let mut root = Node::new(0, Rect::xywh(0, 0, 64, 64));
+        let mut orb = Node::new(1, Rect::xywh(8, 8, 48, 48));
+        orb.radius = 12.0;
+        orb.fill = Some(Fill::LinearGradient {
+            angle_deg: 135.0,
+            stops: vec![
+                GradientStop::new(0.0, [0x40, 0x6E, 0xFF, 255]),
+                GradientStop::new(0.55, [0x8B, 0x5C, 0xF6, 255]),
+                GradientStop::new(1.0, [0x22, 0xC5, 0x8A, 255]),
+            ],
+        });
+        orb.stroke = Some(Stroke::new([255, 255, 255, 255], 1.0));
+        let mut mask = Node::new(2, Rect::xywh(16, 16, 16, 16));
+        mask.image = Some(Image::AlphaMask {
+            width: 4,
+            height: 4,
+            alpha: Arc::from(vec![255u8; 16]),
+            tint: [255, 255, 255, 255],
+        });
+        orb.children.push(mask);
+        root.children.push(orb);
+
+        let snap = root.snapshot(&theme);
+        let img = snapshot_image(&snap, None, 64, 64, 1.0).unwrap();
+        let mut dst = vec![0u8; 64 * 64 * 4];
+        composite_transformed_argb8888(
+            &mut dst,
+            64,
+            64,
+            64 * 4,
+            [2, 5, 6, 200],
+            &img,
+            0.995,
+            0.16,
+            4.0,
+            0.5,
+        )
+        .unwrap();
+        // Outside orb corner has faded scrim (~100 alpha); center has bright mask.
+        let corner_a = dst[(2 * 64 + 2) * 4 + 3];
+        let center_r = dst[(36 * 64 + 32) * 4 + 2];
+        assert!((90..=110).contains(&corner_a), "corner_a={corner_a}");
+        assert!(center_r > 100, "center_r={center_r}");
     }
 }

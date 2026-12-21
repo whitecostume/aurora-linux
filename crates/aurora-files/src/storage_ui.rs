@@ -47,6 +47,18 @@ impl Panel {
         self.view.is_some()
     }
 
+    pub fn active_field(&self) -> Option<(Key, &TextInput)> {
+        self.visible()
+            .then(|| self.fields.get(self.focus).map(|(k, f)| (*k, f)))
+            .flatten()
+    }
+
+    pub fn active_field_mut(&mut self) -> Option<&mut TextInput> {
+        self.visible()
+            .then(|| self.fields.get_mut(self.focus).map(|(_, f)| f))
+            .flatten()
+    }
+
     fn show(&mut self, view: View) {
         self.view = Some(view);
         self.fields.clear();
@@ -648,15 +660,21 @@ impl App {
             } else {
                 ""
             };
-            draw_text_input(
+            let focused = self.storage.focus == index;
+            let field_rect = InputRect::new(left, cursor, inner, input_height);
+            let (caret, _) = self.ime.draw_field(
                 canvas,
                 &mut self.text,
                 &mut self.storage.fields[index].1,
-                InputRect::new(left, cursor, inner, input_height),
+                field_rect,
                 &style,
-                self.storage.focus == index,
+                focused,
+                focused,
                 placeholder,
             );
+            if focused {
+                self.ime_cursor = Some([caret, field_rect.y, 1, field_rect.height.max(1)]);
+            }
             self.regions.push((
                 Region::new(left, cursor, inner, input_height),
                 super::Action::Storage(Action::Field(index)),

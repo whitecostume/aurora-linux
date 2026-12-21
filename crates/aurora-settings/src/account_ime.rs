@@ -1,96 +1,129 @@
-//! Display names accept input method commits. Passwords and login names stay
-//! in their local masked or ASCII-only widgets.
+//! Wayland `text-input-v3` coordinator for Settings, backed by `aurora_ui::ime`.
+//! Routes IME sessions across the sidebar search box, account display names and
+//! printer fields while keeping password/login fields strictly local.
+use aurora_text::{Canvas, InputRect, InputRenderer, InputStyle, TextInput};
+use aurora_ui::ime::{ImeOutcome, ImePurpose, ImeTarget, TextInputSession};
+use smithay_client_toolkit::shell::WaylandSurface;
 use wayland_client::{
     Connection, Dispatch, QueueHandle, delegate_noop, globals::GlobalList, protocol::wl_seat,
 };
 use wayland_protocols::wp::text_input::zv3::client::{
     zwp_text_input_manager_v3::ZwpTextInputManagerV3,
-    zwp_text_input_v3::{ContentHint, ContentPurpose, Event, ZwpTextInputV3},
+    zwp_text_input_v3::{Event, ZwpTextInputV3},
 };
 
 use crate::{
     Action, App,
     accounts::{Control, Field},
-    layout::Rect,
+    hardware::{Control as HardwareControl, Field as HardwareField},
+    layout,
 };
-use smithay_client_toolkit::shell::WaylandSurface;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ActiveField {
+    NavSearch,
+    AccountDisplay,
+    Hardware(HardwareField),
+}
 
 pub(crate) struct InputMethod {
-    manager: Option<ZwpTextInputManagerV3>,
-    input: Option<ZwpTextInputV3>,
-    entered: bool,
-    cursor: Option<Rect>,
-    pending: String,
-    serial: u32,
+    session: TextInputSession,
 }
 
 impl InputMethod {
     pub fn new(globals: &GlobalList, qh: &QueueHandle<App>) -> Self {
         Self {
-            manager: globals.bind(qh, 1..=1, ()).ok(),
-            input: None,
-            entered: false,
-            cursor: None,
-            pending: String::new(),
-            serial: 0,
+            session: TextInputSession::new(globals, qh),
         }
     }
 
     pub fn attach(&mut self, seat: &wl_seat::WlSeat, qh: &QueueHandle<App>) {
-        if let Some(manager) = &self.manager {
-            self.input = Some(manager.get_text_input(seat, qh, ()));
-        }
+        self.session.bind(seat, qh);
     }
 
     pub fn detach(&mut self) {
-        if let Some(input) = self.input.take() {
-            input.destroy();
-        }
-        self.entered = false;
-        self.cursor = None;
-        self.pending.clear();
-        self.serial = 0;
+        self.session.unbind();
     }
 
-    fn focus(&mut self, cursor: Option<Rect>) {
-        let Some(input) = self.input.as_ref().filter(|_| self.entered) else {
-            return;
-        };
-        if self.cursor == cursor {
-            return;
-        }
-        if let Some(cursor) = cursor {
-            if self.cursor.is_none() {
-                input.enable();
-                input.set_content_type(ContentHint::empty(), ContentPurpose::Name);
-            }
-            input.set_cursor_rectangle(cursor.x, cursor.y, cursor.width, cursor.height);
-        } else {
-            input.disable();
-            self.pending.clear();
-        }
-        self.cursor = cursor;
-        input.commit();
-        self.serial = self.serial.wrapping_add(1);
+    pub fn has_preedit(&self) -> bool {
+        self.session.has_preedit()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_field(
+        &self,
+        canvas: &mut Canvas,
+        renderer: &mut (impl InputRenderer + ?Sized),
+        field: &mut TextInput,
+        rect: InputRect,
+        style: &InputStyle<'_>,
+        focused: bool,
+        active_ime: bool,
+        placeholder: &str,
+    ) -> (i32, bool) {
+        self.session.draw_field(
+            canvas,
+            renderer,
+            field,
+            rect,
+            style,
+            focused,
+            active_ime,
+            placeholder,
+        )
     }
 }
 
 impl App {
+    fn active_ime_field(&self) -> Option<ActiveField> {
+        if self.nav_focused {
+            return Some(ActiveField::NavSearch);
+        }
+        match self.keyboard_focus.as_ref()? {
+            Action::Account(Control::Field(Field::Display)) => Some(ActiveField::AccountDisplay),
+            Action::Hardware(HardwareControl::Field(field)) => Some(ActiveField::Hardware(*field)),
+            _ => None,
+        }
+    }
+
     pub(super) fn sync_account_ime(&mut self) {
-        let focus = Action::Account(Control::Field(Field::Display));
-        let cursor = if self.keyboard_focus.as_ref() == Some(&focus) {
-            self.regions.iter().find_map(|(region, action)| {
-                (*action == focus).then_some(Rect {
-                    x: region.x as i32,
-                    y: region.y as i32,
-                    width: region.width as i32,
-                    height: region.height as i32,
-                })
-            })
-        } else {
-            None
+        let Some(active) = self.active_ime_field() else {
+            self.account_ime.session.disable();
+            return;
         };
-        self.account_ime.focus(cursor);
+        let action = match active {
+            ActiveField::NavSearch => Action::NavFocus,
+            ActiveField::AccountDisplay => Action::Account(Control::Field(Field::Display)),
+            ActiveField::Hardware(field) => Action::Hardware(HardwareControl::Field(field)),
+        };
+        let Some(rect) = self.regions.iter().find_map(|(region, candidate)| {
+            (*candidate == action).then_some([
+                region.x as i32,
+                region.y as i32,
+                region.width as i32,
+                region.height as i32,
+            ])
+        }) else {
+            self.account_ime.session.disable();
+            return;
+        };
+        let (field, purpose): (&TextInput, ImePurpose) = match active {
+            ActiveField::NavSearch => (&self.nav_query, ImePurpose::Normal),
+            ActiveField::AccountDisplay => (&*self.accounts.field(Field::Display), ImePurpose::Name),
+            ActiveField::Hardware(field) => (
+                &*self.hardware.field(field),
+                match field {
+                    HardwareField::Name => ImePurpose::Normal,
+                    HardwareField::Address => ImePurpose::Url,
+                },
+            ),
+        };
+        self.account_ime.session.sync(Some(ImeTarget {
+            surface: self.window.wl_surface(),
+            field,
+            cursor_rect: rect,
+            purpose,
+        }));
     }
 }
 
@@ -99,35 +132,66 @@ delegate_noop!(App: ignore ZwpTextInputManagerV3);
 impl Dispatch<ZwpTextInputV3, ()> for App {
     fn event(
         state: &mut Self,
-        _: &ZwpTextInputV3,
+        input: &ZwpTextInputV3,
         event: Event,
         _: &(),
         _: &Connection,
         qh: &QueueHandle<Self>,
     ) {
-        match event {
-            Event::Enter { surface } if surface == *state.window.wl_surface() => {
-                state.account_ime.entered = true;
+        match state.account_ime.session.handle_event(input, event) {
+            ImeOutcome::None => {}
+            ImeOutcome::Entered(surface) if surface == *state.window.wl_surface() => {
                 state.sync_account_ime();
-            }
-            Event::Leave { .. } => {
-                state.account_ime.focus(None);
-                state.account_ime.entered = false;
-            }
-            Event::CommitString { text } if state.account_ime.cursor.is_some() => {
-                state.account_ime.pending = text.unwrap_or_default();
-            }
-            Event::Done { serial } => {
-                let text = std::mem::take(&mut state.account_ime.pending);
-                if serial == state.account_ime.serial
-                    && state.account_ime.cursor.is_some()
-                    && state.accounts.field(Field::Display).insert_str(&text)
+                if state.active_ime_field().is_some()
                     && let Err(err) = state.draw(qh)
                 {
+                    eprintln!("settings IME redraw failed: {err:?}");
+                }
+            }
+            ImeOutcome::Entered(_) => {}
+            ImeOutcome::Left { changed } => {
+                if changed && let Err(err) = state.draw(qh) {
+                    eprintln!("settings IME redraw failed: {err:?}");
+                }
+            }
+            ImeOutcome::Ready { surface } if surface == *state.window.wl_surface() => {
+                let Some(active) = state.active_ime_field() else {
+                    state.account_ime.session.discard_pending();
+                    return;
+                };
+                let update = match active {
+                    ActiveField::NavSearch => state
+                        .account_ime
+                        .session
+                        .apply_pending(&mut state.nav_query),
+                    ActiveField::AccountDisplay => state
+                        .account_ime
+                        .session
+                        .apply_pending(state.accounts.field(Field::Display)),
+                    ActiveField::Hardware(field) => state
+                        .account_ime
+                        .session
+                        .apply_pending(state.hardware.field(field)),
+                };
+                if !update.any() {
+                    return;
+                }
+                if aurora_text::LayoutDump::from_env().enabled() && active == ActiveField::NavSearch
+                {
+                    println!(
+                        "settings search ime preedit={} committed={} matches={}",
+                        state.account_ime.has_preedit(),
+                        state.nav_query.len(),
+                        layout::filter(state.nav_query.text()).len()
+                    );
+                }
+                if let Err(err) = state.draw(qh) {
                     eprintln!("settings redraw failed: {err:?}");
                 }
             }
-            _ => {}
+            ImeOutcome::Ready { .. } => {
+                state.account_ime.session.discard_pending();
+            }
         }
     }
 }

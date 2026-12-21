@@ -10,6 +10,7 @@ path = "src/main.rs"
 
 [features]
 skia-clock = ["skia-ribbon"]
+skia-launcher = ["skia-ribbon"]
 skia-ribbon = ["dep:aurora-scene", "dep:skia-safe"]
 skia-clock-test = ["skia-ribbon"]
 

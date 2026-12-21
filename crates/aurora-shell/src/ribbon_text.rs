@@ -44,6 +44,11 @@ impl RibbonText {
         }
     }
 
+    #[cfg(feature = "skia-ribbon")]
+    pub fn engine(&self) -> Option<&SkiaTextRenderer> {
+        self.engine.as_ref()
+    }
+
     // The app title is untrusted. Cap retained strings and never allocate a
     // screen-spanning unbounded bitmap from a long client-supplied title.
     #[cfg(feature = "skia-ribbon")]
@@ -79,27 +84,22 @@ impl RibbonText {
     pub fn input<'a>(
         &'a mut self,
         fallback: &'a mut TextRenderer,
+        role: &str,
         text: &str,
         style: &aurora_text::InputStyle<'_>,
     ) -> &'a mut dyn aurora_text::InputRenderer {
         #[cfg(feature = "skia-ribbon")]
         if let Some(engine) = &mut self.engine {
-            let mut run = engine.layout(
-                text,
-                TextStyle::new(style.font_size, style.line_height, "Inter"),
-                [0; 4],
-                f32::INFINITY,
-                false,
-            );
-            if run.unresolved_glyphs() == Some(0) {
+            let style = TextStyle::new(style.font_size, style.line_height, "Inter");
+            if engine.has_all_glyphs(text, style) {
                 if aurora_text::LayoutDump::from_env().enabled() {
-                    println!("launcher search backend=skia");
+                    println!("{role} backend=skia");
                 }
                 return engine;
             }
         }
         #[cfg(not(feature = "skia-ribbon"))]
-        let _ = (text, style);
+        let _ = (role, text, style);
         fallback
     }
 

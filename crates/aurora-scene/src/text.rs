@@ -186,6 +186,16 @@ impl SkiaTextRenderer {
         )
     }
 
+    /// Check whether every glyph in `text` resolves within the packaged font
+    /// collection without falling back to the legacy renderer.
+    pub fn has_all_glyphs(&self, text: &str, style: TextStyle) -> bool {
+        if text.is_empty() {
+            return true;
+        }
+        let mut p = self.layout(text, style, [0; 4], f32::INFINITY, false);
+        p.unresolved_glyphs() == Some(0)
+    }
+
     /// Measure and paint the same unwrapped run. Missing glyphs must
     /// fall back before the caller places its hit target.
     pub fn try_single_line(

@@ -19,10 +19,10 @@ fn text_and_theme_changes_repaint_only_the_clipped_label() {
     let mut settings = Settings::default();
     let mut root = Node::new(0, Rect::new(0, 0, 160, 80));
     let mut label = Node::new(1, Rect::new(10, 20, 180, 60));
-    label.label = Some(Label {
-        text: "Aurora".into(),
-        style: aurora_text::TextStyle::new(24., 32., "Inter"),
-    });
+    label.label = Some(Label::new(
+        "Aurora",
+        aurora_text::TextStyle::new(24., 32., "Inter"),
+    ));
     root.children.push(label);
     let mut scene = Scene::new(root, Theme::from(&settings));
     let before = scene.snapshot();
@@ -166,4 +166,71 @@ fn wrapped_labels_and_input_share_the_packaged_text_engine() {
     assert_eq!(input.selection(), Some((0, 2)));
     let x = draw_text_input(&mut canvas, &mut engine, &mut input, rect, &style, true, "");
     assert!((10..=98).contains(&x));
+}
+
+#[test]
+fn skia_input_handles_combining_marks_long_scroll_and_preedit_underline() {
+    use aurora_text::{InputRect, InputRenderer, InputStyle, TextInput, draw_text_input_with_preedit};
+
+    let path = std::path::Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../resources/assets/fonts/NotoSansSC-VF.ttf"
+    ));
+    let mut engine = SkiaTextRenderer::from_files(&[("Noto Sans SC", path)]).unwrap();
+    let style = InputStyle {
+        font_size: 14.,
+        line_height: 20.,
+        family: "Noto Sans SC",
+        text: TextColor::rgb(255, 255, 255),
+        placeholder: TextColor::rgb(130, 130, 130),
+        background: TextColor::rgba(0, 0, 0, 0),
+        border: TextColor::rgba(0, 0, 0, 0),
+        accent: TextColor::rgb(32, 200, 140),
+        radius: 0.,
+        padding: 4.,
+    };
+
+    // Combining acute accent after 'e' stays monotonic and bounded.
+    let combining = "e\u{0301}极光";
+    let metrics = engine.input_metrics(combining, &style, 200.);
+    assert_eq!(metrics.caret_x.len(), combining.chars().count() + 1);
+    assert!(metrics.caret_x.windows(2).all(|w| w[0] <= w[1]));
+    assert!(metrics.width > 0.);
+
+    // 500-char AI prompt scrolls horizontally while keeping caret inside viewport.
+    let mut long = TextInput::new().with_max_chars(500);
+    long.set_text("极光".repeat(250));
+    let mut canvas = Canvas::new_transparent(240, 32);
+    let rect = InputRect::new(0, 0, 240, 32);
+    let caret = draw_text_input_with_preedit(
+        &mut canvas,
+        &mut engine,
+        &mut long,
+        rect,
+        &style,
+        true,
+        "",
+        None,
+    );
+    assert!(long.scroll() > 1000.);
+    assert!((4..=236).contains(&caret));
+
+    // Preedit range paints the underline at the bottom of the line box.
+    let mut composing = TextInput::new();
+    composing.set_text("找你好");
+    let mut preedit_canvas = Canvas::new_transparent(160, 28);
+    draw_text_input_with_preedit(
+        &mut preedit_canvas,
+        &mut engine,
+        &mut composing,
+        InputRect::new(0, 0, 160, 28),
+        &style,
+        false,
+        "",
+        Some(1..3),
+    );
+    let pixels = preedit_canvas.into_pixels();
+    // text_y = (28 - 20)/2 = 4, underline y = 23.
+    let underlined = (0..160).filter(|&x| pixels[(23 * 160 + x) * 4 + 3] > 200).count();
+    assert!(underlined >= 20, "expected preedit underline pixels, got {underlined}");
 }

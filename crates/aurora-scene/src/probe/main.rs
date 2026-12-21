@@ -79,10 +79,7 @@ fn main() -> Result<()> {
     let mut root = Node::new(0, Rect::new(0, 0, W, H));
     root.fill = Some(Fill::Surface);
     let mut label = Node::new(1, Rect::new(40, 40, 440, 100));
-    label.label = Some(Label {
-        text: text.into(),
-        style,
-    });
+    label.label = Some(Label::new(text, style));
     let mut tile = Node::new(2, Rect::new(40, 160, 104, 224));
     tile.fill = Some(Fill::Accent);
     root.children = vec![label, tile];

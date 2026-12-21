@@ -39,7 +39,13 @@ mod storage;
 mod storage_ui;
 use aurora_text::{
     Canvas, InputRect, InputStyle, LayoutDump, TextColor, TextInput, TextRenderer, TextStyle,
-    TextWeight, WEIGHT_BODY, WEIGHT_LABEL, WEIGHT_TITLE, draw_text_input,
+    TextWeight, WEIGHT_BODY, WEIGHT_LABEL, WEIGHT_TITLE,
+};
+use aurora_ui::ime::{ImeOutcome, ImePurpose, ImeTarget, TextInputSession};
+use wayland_client::{Dispatch, delegate_noop};
+use wayland_protocols::wp::text_input::zv3::client::{
+    zwp_text_input_manager_v3::ZwpTextInputManagerV3,
+    zwp_text_input_v3::{Event as TextInputEvent, ZwpTextInputV3},
 };
 
 mod sidebar;
@@ -285,6 +291,8 @@ fn main() -> Result<()> {
         regions: Vec::new(),
         pointer: None,
         keyboard: None,
+        ime: TextInputSession::new(&globals, &qh),
+        ime_cursor: None,
         modifiers: Modifiers::default(),
         needs_reload: true,
         picker: chooser,
@@ -642,6 +650,8 @@ struct App {
     regions: Vec<(Region, Action)>,
     pointer: Option<wl_pointer::WlPointer>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
+    ime: TextInputSession,
+    ime_cursor: Option<[i32; 4]>,
     modifiers: Modifiers,
     needs_reload: bool,
     /// Open With dialog: shown when no application is the default for a file
@@ -2855,6 +2865,7 @@ impl App {
         let height = self.height.max(1) as i32;
         self.feedback.sample(self.theme.reduce_motion);
         self.regions.clear();
+        self.ime_cursor = None;
         let toolbar = self.px(TOOLBAR);
         let column_header = self.px(COLUMN_HEADER);
         let row_height = self.px(ROW_HEIGHT);
@@ -4181,8 +4192,38 @@ impl App {
         buffer
             .attach_to(self.window.wl_surface())
             .context("attaching files buffer")?;
+        self.sync_ime();
         self.window.commit();
         Ok(())
+    }
+
+    fn sync_ime(&mut self) {
+        let Some(cursor_rect) = self.ime_cursor else {
+            self.ime.disable();
+            return;
+        };
+        if let Some(prompt) = self.prompt.as_ref() {
+            self.ime.sync(Some(ImeTarget {
+                surface: self.window.wl_surface(),
+                field: &prompt.input,
+                cursor_rect,
+                purpose: ImePurpose::Normal,
+            }));
+        } else if let Some((key, field)) = self.storage.active_field() {
+            let purpose = if key == files::Key::ShareAddress {
+                ImePurpose::Url
+            } else {
+                ImePurpose::Normal
+            };
+            self.ime.sync(Some(ImeTarget {
+                surface: self.window.wl_surface(),
+                field,
+                cursor_rect,
+                purpose,
+            }));
+        } else {
+            self.ime.disable();
+        }
     }
 
     /// The right-click menu, drawn at the pointer with its items.
@@ -4369,15 +4410,17 @@ impl App {
             return;
         };
         let field = InputRect::new(x + 20, y + field_offset, card_width - 40, field_height);
-        draw_text_input(
+        let (caret, _) = self.ime.draw_field(
             canvas,
             &mut self.text,
             &mut prompt.input,
             field,
             &style,
             true,
+            true,
             files::t(files::Key::PromptName),
         );
+        self.ime_cursor = Some([caret, field.y, 1, field.height.max(1)]);
         if self.text_size != TextSize::Normal {
             let focus = colour(theme.focus);
             for margin in [3, 4] {
@@ -5322,6 +5365,9 @@ impl SeatHandler for App {
         }
         if capability == Capability::Keyboard && self.keyboard.is_none() {
             self.keyboard = self.seat_state.get_keyboard(qh, &seat, None).ok();
+            if self.keyboard.is_some() {
+                self.ime.bind(&seat, qh);
+            }
         }
     }
 
@@ -5340,6 +5386,7 @@ impl SeatHandler for App {
         if capability == Capability::Keyboard
             && let Some(keyboard) = self.keyboard.take()
         {
+            self.ime.unbind();
             keyboard.release();
         }
     }
@@ -6783,6 +6830,50 @@ impl DataSourceHandler for App {
         action: DndAction,
     ) {
         self.dnd_log(&format!("source-action {action:?}"));
+    }
+}
+
+delegate_noop!(App: ignore ZwpTextInputManagerV3);
+impl Dispatch<ZwpTextInputV3, ()> for App {
+    fn event(
+        state: &mut Self,
+        input: &ZwpTextInputV3,
+        event: TextInputEvent,
+        _: &(),
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        match state.ime.handle_event(input, event) {
+            ImeOutcome::None => {}
+            ImeOutcome::Entered(surface) if surface == *state.window.wl_surface() => {
+                state.sync_ime();
+                if state.prompt.is_some() || state.storage.active_field().is_some() {
+                    state.redraw(qh);
+                }
+            }
+            ImeOutcome::Entered(_) => {}
+            ImeOutcome::Left { changed } => {
+                if changed {
+                    state.redraw(qh);
+                }
+            }
+            ImeOutcome::Ready { surface } if surface == *state.window.wl_surface() => {
+                let update = if let Some(prompt) = state.prompt.as_mut() {
+                    state.ime.apply_pending(&mut prompt.input)
+                } else if let Some(field) = state.storage.active_field_mut() {
+                    state.ime.apply_pending(field)
+                } else {
+                    state.ime.discard_pending();
+                    return;
+                };
+                if update.any() {
+                    state.redraw(qh);
+                }
+            }
+            ImeOutcome::Ready { .. } => {
+                state.ime.discard_pending();
+            }
+        }
     }
 }
 

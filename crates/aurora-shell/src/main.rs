@@ -9,6 +9,7 @@ mod calendar;
 mod chrome;
 mod clipboard_watch;
 mod dock_windows;
+mod launcher;
 mod media;
 mod pacing;
 mod probe;
@@ -70,7 +71,7 @@ use aurora_common::{
 use aurora_motion::{Spring, SpringConfig};
 use aurora_text::{
     Canvas, InputRect, InputStyle, TextColor, TextInput, TextRenderer, TextStyle, TextWeight,
-    WEIGHT_BODY, WEIGHT_LABEL, WEIGHT_STRONG, WEIGHT_TITLE, draw_text_input,
+    WEIGHT_BODY, WEIGHT_LABEL, WEIGHT_STRONG, WEIGHT_TITLE,
 };
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState},
@@ -793,6 +794,8 @@ struct Launcher {
     acrylic: Option<OrgAuroraAcrylicV1>,
     appear: Spring,
     closing: bool,
+    #[cfg(feature = "skia-ribbon")]
+    scene_cache: Option<launcher::LauncherSceneCache>,
 }
 
 /// One notification toast.
@@ -3973,6 +3976,8 @@ impl Shell {
             mode,
             acrylic,
             closing: false,
+            #[cfg(feature = "skia-ribbon")]
+            scene_cache: None,
             appear: {
                 let mut appear = Spring::new(SpringConfig::SNAPPY, 0.0);
                 appear.set_target(1.0);
@@ -3994,1125 +3999,6 @@ impl Shell {
             }
         }
         Ok(())
-    }
-
-    /// The category chips' widths at the current language.
-    ///
-    /// The design's 46 px chip is sized for two Chinese characters. English
-    /// labels such as "Frequent" do not fit, and a pseudo-locale in the QA
-    /// phase will be longer still, so the chip grows to its shaped label plus
-    /// the design's horizontal padding instead of clipping the word.
-    fn launcher_chip_widths(&mut self) -> Vec<i32> {
-        let scale = self.settings.text_size.factor();
-        let style = TextStyle::new(11.0 * scale, 14.0 * scale, "Inter").weight(WEIGHT_LABEL);
-        let padding = if scale > 1.0 { 24 } else { 18 };
-        Category::CHOICES
-            .iter()
-            .map(|category| {
-                let width = self
-                    .text
-                    .measure_styled(category_label(*category), style)
-                    .ceil() as i32;
-                (width + padding).max(chrome::LAUNCH_CHIP_W)
-            })
-            .collect()
-    }
-
-    /// Draw the 2 px keyboard outline outside the control, as in
-    /// prototype.html's launcher focus rules.
-    fn launcher_focus_ring(&self, canvas: &mut Canvas, region: Region, radius: f32) {
-        let [r, g, b, a] = aurora_common::theme::Theme::from(&self.settings).focus;
-        let focus = TextColor::rgba(r, g, b, a);
-        for outset in [3.0, 4.0] {
-            canvas.stroke_rounded_rect(
-                region.x as f32 - outset,
-                region.y as f32 - outset,
-                region.width as f32 + 2.0 * outset,
-                region.height as f32 + 2.0 * outset,
-                radius + outset,
-                focus,
-            );
-        }
-    }
-
-    fn launcher_layout(
-        &mut self,
-        recent: usize,
-        visible: usize,
-        total: usize,
-    ) -> chrome::LaunchLayout {
-        let (width, height) = self.launcher.as_ref().map_or((1440, 900), |launcher| {
-            (launcher.width.max(1) as i32, launcher.height.max(1) as i32)
-        });
-        let chip_widths = self.launcher_chip_widths();
-        chrome::launch_layout_paged_widths(
-            width,
-            height,
-            &chip_widths,
-            recent,
-            visible,
-            total,
-            self.settings.text_size.factor(),
-        )
-    }
-
-    /// The launcher: the design's full-screen application grid.
-    ///
-    /// A 1040 px column starting 86 px down, over a blurred scrim — explicitly
-    /// not a 700 px command palette. Layout comes from
-    /// [`chrome::launch_layout`], so what is painted and what is clickable are
-    /// the same rectangles.
-    fn draw_app_grid(&mut self) -> Result<()> {
-        let palette = self.palette();
-        let accent = palette.accent;
-        let theme = aurora_common::theme::Theme::from(&self.settings);
-        let scale = self.settings.text_size.factor();
-        let scaled = |value: i32| (value as f32 * scale).round() as i32;
-        let text_style = |size, line| TextStyle::new(size * scale, line * scale, "Inter");
-        let (width, height) = match self.launcher.as_ref() {
-            Some(launcher) => (launcher.width.max(1) as i32, launcher.height.max(1) as i32),
-            None => return Ok(()),
-        };
-        // Build the grouped search list before reading it. The call is a no-op
-        // when the query and chip have not changed, so a frame that only moves
-        // the pointer does not re-filter the index.
-        self.refresh_search();
-        let query = self
-            .launcher
-            .as_ref()
-            .map(|launcher| launcher.search.text().to_string())
-            .unwrap_or_default();
-        let search_mode = !query.trim().is_empty();
-        let category = self
-            .launcher
-            .as_ref()
-            .map(|launcher| launcher.category)
-            .unwrap_or(Category::All);
-        let recent_items = if query.is_empty() && category == Category::All {
-            self.recent_items.clone()
-        } else {
-            // Recent items are a browsing aid; a search or a category is a
-            // deliberate narrowing, and mixing them in makes results noisy.
-            Vec::new()
-        };
-
-        // The registry is the only source of applications (design spec §7.4):
-        // no hardcoded Terminal/Settings/Files entries. Test Client is a
-        // development binary and deliberately absent from a release image.
-        // A non-empty query uses the grouped list instead of this grid.
-        let results = if search_mode {
-            Vec::new()
-        } else {
-            self.launcher_results(&query, category)
-        };
-
-        let mut canvas = Canvas::new_transparent(width, height);
-
-        // Scrim: the design uses `--scrim` plus a 36 px blur, which the
-        // acrylic object behind this surface provides. The fill is what makes
-        // the desktop unreadable enough for the column to carry.
-        let scrim = if self.settings.opaque_panels() {
-            let [r, g, b, a] = if theme.high_contrast {
-                theme.ink
-            } else {
-                theme.surface
-            };
-            TextColor::rgba(r, g, b, a)
-        } else if theme.dark {
-            TextColor::rgba(0x02, 0x05, 0x06, if scale > 1.0 { 133 } else { 0xE8 })
-        } else {
-            TextColor::rgba(0xE8, 0xF0, 0xEC, 153)
-        };
-        canvas.fill_rect(0, 0, width, height, scrim);
-
-        let recent_count = recent_items.len().min(4);
-        let per_page = self.launcher_layout(recent_count, 0, 0).page_size;
-        let launcher = self.launcher.as_mut().expect("checked above");
-        launcher.feedback.sample(self.settings.reduce_motion);
-        let focus = launcher.focus;
-        if !search_mode {
-            launcher.selected = launcher.selected.min(results.len().saturating_sub(1));
-        }
-        let selected = launcher.selected;
-        let page = if search_mode { 0 } else { selected / per_page };
-        let first = (page * per_page).min(results.len());
-        let last = ((page + 1) * per_page).min(results.len());
-        let page_results = first..last;
-        let mut layout = self.launcher_layout(recent_count, page_results.len(), results.len());
-
-        self.paint_launcher_header(&mut canvas, &layout, &palette, scale);
-
-        // 580x54 search field, strong glass, magnifier on the left, the
-        // shortcut hint on the right.
-        canvas.fill_rounded_rect(
-            layout.search.x as f32,
-            layout.search.y as f32,
-            layout.search.width as f32,
-            layout.search.height as f32,
-            16.0,
-            palette.launcher_bg,
-        );
-        canvas.stroke_rounded_rect(
-            layout.search.x as f32,
-            layout.search.y as f32,
-            layout.search.width as f32,
-            layout.search.height as f32,
-            16.0,
-            palette.glass_border,
-        );
-        self.paint_system_icon(
-            &mut canvas,
-            "search",
-            Region::from_floats(
-                layout.search.x + 16.0,
-                layout.search.y + (layout.search.height - 16.0) * 0.5,
-                16.0,
-                16.0,
-            ),
-            palette.tertiary,
-        );
-        let search_focused = focus == LauncherFocus::Search;
-        let kbd_style = TextStyle::new(8.5 * scale, 11.0 * scale, "JetBrains Mono");
-        let kbd_width = self.text.measure_styled("Ctrl K", kbd_style).ceil() as i32 + 10;
-        let line_height = scaled(18);
-        if search_focused {
-            self.launcher_focus_ring(&mut canvas, layout.search, 16.0);
-        }
-        // The outer field carries the visible focus. Draw the shared widget
-        // inside it without a second background.
-        let style = InputStyle {
-            font_size: 13.0 * scale,
-            line_height: 18.0 * scale,
-            family: "Inter",
-            text: palette.text,
-            placeholder: palette.tertiary,
-            background: TextColor::rgba(0, 0, 0, 0),
-            border: TextColor::rgba(0, 0, 0, 0),
-            accent,
-            radius: 0.0,
-            padding: 0.0,
-        };
-        let input_rect = InputRect::new(
-            layout.search.x as i32 + 44,
-            layout.search.y as i32 + (layout.search.height as i32 - line_height) / 2,
-            (layout.search.width as i32 - kbd_width - 72).max(1),
-            line_height,
-        );
-        let caret = {
-            let launcher = self.launcher.as_mut().expect("checked above");
-            let mut preview = self.search_ime.preview(&launcher.search);
-            let show_caret = preview.as_ref().is_none_or(|(_, visible)| *visible);
-            let field = preview
-                .as_mut()
-                .map_or(&mut launcher.search, |(field, _)| field);
-            let placeholder = i18n::t(TextKey::LauncherSearch);
-            let renderer = self.ribbon_text.input(
-                &mut self.text,
-                if field.text().is_empty() {
-                    placeholder
-                } else {
-                    field.text()
-                },
-                &style,
-            );
-            let caret = draw_text_input(
-                &mut canvas,
-                renderer,
-                field,
-                input_rect,
-                &style,
-                false,
-                placeholder,
-            );
-            if search_focused && show_caret {
-                canvas.fill_rect(caret, input_rect.y + 2, 1, line_height - 4, palette.text);
-            }
-            caret
-        };
-        self.paint_kbd(
-            &mut canvas,
-            (layout.search.x + layout.search.width) as i32 - kbd_width - 16,
-            layout.search.y as i32
-                + (layout.search.height as i32 - (kbd_style.line_height.ceil() as i32 + 5)) / 2,
-            "Ctrl K",
-            kbd_style,
-            &palette,
-        );
-
-        // Category chips: 28 px tall, the active one on accent-soft with the
-        // accent as its text colour.
-        let mut buttons: Vec<(Region, LauncherAction)> = Vec::new();
-        for (index, choice) in Category::CHOICES.iter().enumerate() {
-            let Some(chip) = layout.chips.get(index) else {
-                break;
-            };
-            let active = *choice == category;
-            canvas.fill_rounded_rect(
-                chip.x as f32,
-                chip.y as f32,
-                chip.width as f32,
-                chip.height as f32,
-                9.0,
-                if active {
-                    TextColor::rgba(accent.r(), accent.g(), accent.b(), 36)
-                } else {
-                    TextColor::rgba(0, 0, 0, 0)
-                },
-            );
-            let style =
-                text_style(11.0, 14.0).weight(if active { WEIGHT_LABEL } else { WEIGHT_BODY });
-            // `rasterize` returns a bitmap as wide as its drawing surface, so
-            // centring by `bitmap.width` centres the empty surface. Measure
-            // the shaped run instead.
-            let label = category_label(*choice);
-            let text_width = self.text.measure_styled(label, style).ceil() as i32;
-            let bitmap = self.text.rasterize_styled(
-                label,
-                style,
-                if active {
-                    accent.as_rgba()
-                } else {
-                    palette.secondary.as_rgba()
-                },
-                chip.width as f32,
-            );
-            canvas.blend_bitmap(
-                &bitmap,
-                chip.x as i32 + (chip.width as i32 - text_width) / 2,
-                chip.y as i32 + (chip.height as i32 - scaled(14)) / 2,
-            );
-            if focus == LauncherFocus::Category(index) {
-                self.launcher_focus_ring(&mut canvas, *chip, 9.0);
-            }
-            buttons.push((*chip, LauncherAction::Category(index)));
-        }
-
-        // Recent items: four 56 px cards with a 32 px icon, the name and the
-        // folder it lives in.
-        let mut recent_buttons = Vec::new();
-        if recent_count > 0 {
-            let heading_style = text_style(11.0, 15.0).weight(WEIGHT_TITLE);
-            let label = self.text.rasterize_styled(
-                i18n::t(TextKey::LauncherRecent),
-                heading_style,
-                palette.secondary.as_rgba(),
-                200.0,
-            );
-            canvas.blend_bitmap(
-                &label,
-                layout.recent_label.x as i32,
-                layout.recent_label.y as i32,
-            );
-            let note_style = text_style(10.5, 15.0);
-            let note_label = i18n::t(TextKey::LauncherRecentNote);
-            let note_width = self.text.measure_styled(note_label, note_style).ceil() as i32;
-            let note = self.text.rasterize_styled(
-                note_label,
-                note_style,
-                palette.tertiary.as_rgba(),
-                100.0,
-            );
-            canvas.blend_bitmap(
-                &note,
-                (layout.recent_label.x + layout.recent_label.width) as i32 - note_width,
-                layout.recent_label.y as i32,
-            );
-        }
-        for (index, item) in recent_items.iter().enumerate() {
-            let Some(card) = layout.recent.get(index) else {
-                break;
-            };
-            canvas.fill_rounded_rect(
-                card.x as f32,
-                card.y as f32,
-                card.width as f32,
-                card.height as f32,
-                12.0,
-                palette.card,
-            );
-            let icon = self
-                .dock_icon("editor", 32)
-                .filter(|_| item.mime.starts_with("text/"))
-                .or_else(|| {
-                    self.dock_icon("photos", 32)
-                        .filter(|_| item.mime.starts_with("image/"))
-                })
-                .or_else(|| self.dock_icon("files", 32))
-                .or_else(|| self.dock_icon("folder", 32));
-            match icon {
-                Some(icon) => blit_rgba(
-                    &mut canvas,
-                    &icon,
-                    card.x as i32 + 10,
-                    card.y as i32 + (card.height as i32 - 32) / 2,
-                    32,
-                    32,
-                ),
-                None => canvas.fill_rounded_rect(
-                    card.x as f32 + 10.0,
-                    card.y as f32 + (card.height as f32 - 32.0) / 2.0,
-                    32.0,
-                    32.0,
-                    9.0,
-                    palette.accent,
-                ),
-            }
-            let title = self.text.rasterize_styled(
-                &item.display_name(),
-                text_style(11.0, 14.0).weight(WEIGHT_LABEL),
-                palette.text.as_rgba(),
-                card.width as f32 - 60.0,
-            );
-            let text_y = card.y as i32 + (card.height as i32 - scaled(27)) / 2;
-            canvas.blend_bitmap(&title, card.x as i32 + 52, text_y);
-            let location = self.text.rasterize_styled(
-                &item.location(),
-                text_style(9.5, 12.0),
-                palette.tertiary.as_rgba(),
-                card.width as f32 - 60.0,
-            );
-            canvas.blend_bitmap(&location, card.x as i32 + 52, text_y + scaled(15));
-            if focus == LauncherFocus::Recent(index) {
-                self.launcher_focus_ring(&mut canvas, *card, 12.0);
-            }
-            recent_buttons.push((*card, LauncherAction::Recent(index)));
-        }
-
-        // The grid, or the AI card when nothing matched.
-        let mut tile_buttons = Vec::new();
-        // The section label names what the chip is showing, so "最近" is not
-        // mistaken for part of the application list.
-        if !page_results.is_empty() {
-            let heading_style = text_style(11.0, 15.0).weight(WEIGHT_TITLE);
-            let label = self.text.rasterize_styled(
-                i18n::t(TextKey::LauncherAllApps),
-                heading_style,
-                palette.secondary.as_rgba(),
-                240.0,
-            );
-            canvas.blend_bitmap(
-                &label,
-                layout.apps_label.x as i32,
-                layout.apps_label.y as i32,
-            );
-            let count = i18n::one(TextKey::LauncherAppCount, results.len());
-            let note_style = text_style(10.5, 15.0);
-            let note_width = self.text.measure_styled(&count, note_style).ceil() as i32;
-            let note =
-                self.text
-                    .rasterize_styled(&count, note_style, palette.tertiary.as_rgba(), 100.0);
-            canvas.blend_bitmap(
-                &note,
-                (layout.apps_label.x + layout.apps_label.width) as i32 - note_width,
-                layout.apps_label.y as i32,
-            );
-        }
-        if search_mode && self.launcher_result_count() > 0 {
-            let bottom = self.paint_search_results(&mut canvas, &layout, &palette, &mut buttons);
-            if scale > 1.0
-                && let Some(bottom) = bottom
-            {
-                layout.foot_left.y = bottom + 18.0;
-                layout.foot_right.y = layout.foot_left.y;
-            }
-        } else if page_results.is_empty() {
-            self.paint_launcher_ai(&mut canvas, &layout, &palette, &query, scale);
-            if focus == LauncherFocus::Result {
-                self.launcher_focus_ring(&mut canvas, layout.ai, 16.0);
-            }
-            buttons.push((layout.ai, LauncherAction::AskAi));
-        } else {
-            for (visible, result) in page_results.enumerate() {
-                let Some(tile) = layout.tiles.get(visible) else {
-                    break;
-                };
-                let entry = &results[result];
-                let focused = focus == LauncherFocus::Result && result == selected;
-                // .app-tile:hover sits behind the brand-coloured icon.
-                if !focused && let Some(launcher) = &self.launcher {
-                    launcher
-                        .feedback
-                        .paint_background(&mut canvas, *tile, 16., palette.card);
-                }
-                if focused {
-                    canvas.fill_rounded_rect(
-                        tile.x as f32,
-                        tile.y as f32,
-                        tile.width as f32,
-                        tile.height as f32,
-                        16.0,
-                        TextColor::rgba(accent.r(), accent.g(), accent.b(), 36),
-                    );
-                    canvas.stroke_rounded_rect(
-                        tile.x as f32,
-                        tile.y as f32,
-                        tile.width as f32,
-                        tile.height as f32,
-                        16.0,
-                        TextColor::rgba(accent.r(), accent.g(), accent.b(), 110),
-                    );
-                }
-                let icon_size = 56;
-                let icon_x = (tile.x + (tile.width - icon_size as f64) * 0.5) as i32;
-                // Icon + 9 px gap + name + 2 px + description = 94 of the
-                // tile's 116, so the stack starts 11 px down and is centred
-                // rather than sitting against the top edge.
-                let content_h = 56 + 9 + scaled(15) + 3 + scaled(12);
-                let icon_y = tile.y as i32 + (tile.height as i32 - content_h) / 2;
-                if focused {
-                    self.launcher_focus_ring(&mut canvas, *tile, 16.0);
-                }
-                match self.app_icon(LauncherAction::Desktop(entry.index)) {
-                    Some(icon) => {
-                        blit_rgba(&mut canvas, &icon, icon_x, icon_y, icon_size, icon_size)
-                    }
-                    None => {
-                        let tint = TILE_TINTS[usize::from(entry.tile_index) % TILE_TINTS.len()];
-                        canvas.fill_rounded_rect(
-                            icon_x as f32,
-                            icon_y as f32,
-                            icon_size as f32,
-                            icon_size as f32,
-                            16.0,
-                            TextColor::rgba(tint.0, tint.1, tint.2, 220),
-                        );
-                        let initial_style =
-                            TextStyle::new(22.0, 26.0, "Inter").weight(WEIGHT_STRONG);
-                        let initial_width = self
-                            .text
-                            .measure_styled(&entry.initial, initial_style)
-                            .ceil() as i32;
-                        let initial = self.text.rasterize_styled(
-                            &entry.initial,
-                            initial_style,
-                            [255, 255, 255, 255],
-                            56.0,
-                        );
-                        canvas.blend_bitmap(
-                            &initial,
-                            icon_x + (icon_size - initial_width) / 2,
-                            icon_y + 15,
-                        );
-                    }
-                }
-                let name_style = text_style(11.5, 15.0).weight(WEIGHT_LABEL);
-                let text_width = (tile.width as f32 - 12.0).max(1.0);
-                let name_width = self
-                    .text
-                    .measure_styled(&entry.name, name_style)
-                    .min(text_width)
-                    .ceil();
-                let label = self.text.rasterize_styled(
-                    &entry.name,
-                    name_style,
-                    palette.text.as_rgba(),
-                    text_width,
-                );
-                canvas.blend_bitmap(
-                    &label,
-                    (tile.x + (tile.width - name_width as f64) * 0.5) as i32,
-                    icon_y + 65,
-                );
-                let description_style = text_style(9.5, 12.0);
-                let description_width = self
-                    .text
-                    .measure_styled(&entry.description, description_style)
-                    .min(text_width)
-                    .ceil();
-                let description = self.text.rasterize_styled(
-                    &entry.description,
-                    description_style,
-                    palette.tertiary.as_rgba(),
-                    text_width,
-                );
-                canvas.blend_bitmap(
-                    &description,
-                    (tile.x + (tile.width - description_width as f64) * 0.5) as i32,
-                    icon_y + 68 + scaled(15),
-                );
-                tile_buttons.push((*tile, LauncherAction::Desktop(entry.index)));
-            }
-        }
-
-        // Page dots and the two arrows, only on a grid that pages.
-        let mut page_buttons = Vec::new();
-        if !layout.dots.is_empty() {
-            for (index, dot) in layout.dots.iter().enumerate() {
-                let active = index == page;
-                canvas.fill_rounded_rect(
-                    dot.x as f32,
-                    dot.y as f32,
-                    dot.width as f32,
-                    dot.height as f32,
-                    dot.height as f32 * 0.5,
-                    if active { accent } else { palette.tertiary },
-                );
-            }
-            if layout.dots.len() > 1 {
-                for (region, glyph, direction) in [(layout.prev, "‹", -1), (layout.next, "›", 1)]
-                {
-                    let bitmap = self.text.rasterize(
-                        glyph,
-                        16.0,
-                        18.0,
-                        "Inter",
-                        palette.secondary.as_rgba(),
-                        28.0,
-                    );
-                    canvas.blend_bitmap(&bitmap, region.x as i32 + 8, region.y as i32);
-                    if focus == LauncherFocus::Page(direction) {
-                        self.launcher_focus_ring(&mut canvas, region, 5.0);
-                    }
-                    page_buttons.push((region, LauncherAction::Page(direction)));
-                }
-            }
-        }
-
-        let left_hint = if search_mode {
-            i18n::t(TextKey::LauncherHintSearch)
-        } else {
-            i18n::t(TextKey::LauncherHintGrid)
-        };
-        let right_hint = if search_mode {
-            i18n::t(TextKey::LauncherSources)
-        } else {
-            i18n::t(TextKey::LauncherNatural)
-        };
-        let foot_style = text_style(9.5, 12.0);
-        let left = self.text.rasterize_styled(
-            left_hint,
-            foot_style,
-            palette.tertiary.as_rgba(),
-            layout.foot_left.width as f32,
-        );
-        canvas.blend_bitmap(&left, layout.foot_left.x as i32, layout.foot_left.y as i32);
-        let right_width = self
-            .text
-            .measure_styled(right_hint, foot_style)
-            .min(layout.foot_right.width as f32);
-        let right = self.text.rasterize_styled(
-            right_hint,
-            foot_style,
-            palette.tertiary.as_rgba(),
-            right_width.ceil(),
-        );
-        canvas.blend_bitmap(
-            &right,
-            (layout.foot_right.x + layout.foot_right.width) as i32 - right_width.ceil() as i32,
-            layout.foot_right.y as i32,
-        );
-
-        if std::env::var_os("AURORA_LAYOUT_DUMP").is_some() {
-            eprintln!("launcher layout focus={focus:?} selected={selected} page={page}");
-            dump_region("launcher.search", layout.search);
-            dump_region("launcher.footer", layout.foot_left);
-            for (index, region) in layout.chips.iter().enumerate() {
-                dump_region(&format!("launcher.chip.{index}"), *region);
-            }
-            for (region, action) in &recent_buttons {
-                if let LauncherAction::Recent(index) = action {
-                    dump_region(&format!("launcher.recent.{index}"), *region);
-                }
-            }
-            for (index, tile) in layout.tiles.iter().enumerate() {
-                dump_region(&format!("launcher.tile.{}", first + index), *tile);
-            }
-            if buttons
-                .iter()
-                .any(|(_, action)| matches!(action, LauncherAction::AskAi))
-            {
-                dump_region("launcher.ai", layout.ai);
-            }
-        }
-
-        // Commit.
-        let stride = width * 4;
-        let Some(launcher) = self.launcher.as_mut() else {
-            return Ok(());
-        };
-        let tiles = tile_buttons.len();
-        launcher.buttons = tile_buttons;
-        launcher.buttons.extend(recent_buttons);
-        launcher.buttons.extend(buttons);
-        launcher.buttons.extend(page_buttons);
-        launcher.close = layout.esc;
-        launcher.search_region = layout.search;
-        launcher.feedback.paint(
-            &mut canvas,
-            &aurora_common::theme::Theme::from(&self.settings),
-            launcher
-                .buttons
-                .iter()
-                .enumerate()
-                .map(|(index, (r, _))| {
-                    if index < tiles {
-                        r.background()
-                    } else {
-                        r.rounded(10.)
-                    }
-                })
-                .chain([launcher.close.rounded(6.)]),
-        );
-        let pixels = canvas.into_pixels();
-        let (buffer, shm_canvas) = launcher
-            .pool
-            .create_buffer(width, height, stride, wl_shm::Format::Argb8888)
-            .context("creating app grid buffer")?;
-        let dst = shm_canvas.as_chunks_mut::<4>().0;
-        let src = pixels.as_chunks::<4>().0;
-        // Studio §8.2. Move the content over a stationary scrim in the
-        // existing premultiplication pass. Avoid a second full-screen canvas.
-        let appearance = launcher.appear.position().clamp(0.0, 1.0);
-        let transform = aurora_motion::Transform2D::launcher(appearance);
-        let (dx, dy) = transform.offset(width, height);
-        let present = |dst: &mut [u8; 4], src: &[u8; 4]| {
-            let alpha = ((src[3] as f32) * appearance).round() as u32;
-            dst[0] = (src[2] as u32 * alpha / 255) as u8;
-            dst[1] = (src[1] as u32 * alpha / 255) as u8;
-            dst[2] = (src[0] as u32 * alpha / 255) as u8;
-            dst[3] = alpha as u8;
-        };
-        if appearance >= 1.0 {
-            for (pixel, source) in dst.iter_mut().zip(src) {
-                present(pixel, source);
-            }
-        } else {
-            let columns: Vec<_> = (0..width)
-                .map(|x| {
-                    ((x as f32 - dx) / transform.scale)
-                        .round()
-                        .clamp(0., (width - 1) as f32) as usize
-                })
-                .collect();
-            for (y, row) in dst.chunks_mut(width as usize).enumerate() {
-                let sy = ((y as f32 - dy) / transform.scale)
-                    .round()
-                    .clamp(0., (height - 1) as f32) as usize;
-                for (pixel, &sx) in row.iter_mut().zip(&columns) {
-                    present(pixel, &src[sy * width as usize + sx]);
-                }
-            }
-            let project = |r: &mut Region| {
-                r.x = r.x * f64::from(transform.scale) + f64::from(dx);
-                r.y = r.y * f64::from(transform.scale) + f64::from(dy);
-                r.width *= f64::from(transform.scale);
-                r.height *= f64::from(transform.scale);
-            };
-            for (r, _) in &mut launcher.buttons {
-                project(r);
-            }
-            project(&mut launcher.close);
-            project(&mut launcher.search_region);
-        }
-        launcher
-            .surface
-            .wl_surface()
-            .damage_buffer(0, 0, width, height);
-        buffer
-            .attach_to(launcher.surface.wl_surface())
-            .context("attaching app grid buffer")?;
-        self.search_ime.sync(
-            launcher,
-            [
-                (caret as f32 * transform.scale + dx).round() as i32,
-                (input_rect.y as f32 * transform.scale + dy).round() as i32,
-                1,
-                (line_height as f32 * transform.scale).round().max(1.) as i32,
-            ],
-        );
-        launcher.surface.commit();
-        Ok(())
-    }
-
-    /// The launcher's header: orb, title, and the `Esc` hint.
-    fn paint_launcher_header(
-        &mut self,
-        canvas: &mut Canvas,
-        layout: &chrome::LaunchLayout,
-        palette: &ShellPalette,
-        scale: f32,
-    ) {
-        let orb = layout.orb;
-        canvas.fill_rounded_rect_with(
-            orb.x as f32,
-            orb.y as f32,
-            orb.width as f32,
-            orb.height as f32,
-            11.0,
-            |x, y| {
-                let t = ((x - orb.x as f32 + y - orb.y as f32)
-                    / (orb.width as f32 + orb.height as f32))
-                    .clamp(0.0, 1.0);
-                let (a, b, u) = if t < 0.55 {
-                    ((0x40u8, 0x6Eu8, 0xFFu8), (0x8Bu8, 0x5Cu8, 0xF6u8), t / 0.55)
-                } else {
-                    (
-                        (0x8Bu8, 0x5Cu8, 0xF6u8),
-                        (0x22u8, 0xC5u8, 0x8Au8),
-                        (t - 0.55) / 0.45,
-                    )
-                };
-                let mix = |p: u8, q: u8| (p as f32 + (q as f32 - p as f32) * u).round() as u8;
-                TextColor::rgba(mix(a.0, b.0), mix(a.1, b.1), mix(a.2, b.2), 255)
-            },
-        );
-        self.paint_system_icon(
-            canvas,
-            "aurora",
-            Region::from_floats(orb.x + 8.0, orb.y + 8.0, 18.0, 18.0),
-            TextColor::rgba(255, 255, 255, 255),
-        );
-        let title = self.text.rasterize_styled(
-            i18n::t(TextKey::LauncherTitle),
-            TextStyle::new(19.0 * scale, 24.0 * scale, "Inter")
-                .weight(WEIGHT_TITLE)
-                .tracking(-0.01),
-            palette.text.as_rgba(),
-            layout.title.width as f32,
-        );
-        canvas.blend_bitmap(&title, layout.title.x as i32, layout.title.y as i32);
-
-        // The design pairs an `Esc` keycap with the word 关闭, right-aligned to
-        // the column's edge.
-        let close_style = TextStyle::new(10.0 * scale, 13.0 * scale, "Inter");
-        let close_label = i18n::t(TextKey::LauncherClose);
-        let close_width = self.text.measure_styled(close_label, close_style).ceil() as i32;
-        let esc_style = TextStyle::new(8.5 * scale, 11.0 * scale, "JetBrains Mono");
-        let esc_width = self.text.measure_styled("Esc", esc_style).ceil() as i32 + 10;
-        let total = esc_width + 7 + close_width;
-        let start = (layout.esc.x + layout.esc.width) as i32 - total;
-        self.paint_kbd(
-            canvas,
-            start,
-            layout.esc.y as i32
-                + (layout.esc.height as i32 - esc_style.line_height.ceil() as i32 - 5) / 2,
-            "Esc",
-            esc_style,
-            palette,
-        );
-        let close = self.text.rasterize_styled(
-            close_label,
-            close_style,
-            palette.tertiary.as_rgba(),
-            close_width as f32,
-        );
-        canvas.blend_bitmap(
-            &close,
-            start + esc_width + 7,
-            layout.esc.y as i32
-                + (layout.esc.height as i32 - close_style.line_height.ceil() as i32) / 2,
-        );
-    }
-
-    /// A `.kbd` keycap: mono label, 5 px horizontal padding, card fill and a
-    /// hairline. Returns the painted width so the caller can align a label next
-    /// to it.
-    fn paint_kbd(
-        &mut self,
-        canvas: &mut Canvas,
-        x: i32,
-        y: i32,
-        label: &str,
-        style: TextStyle,
-        palette: &ShellPalette,
-    ) -> i32 {
-        let width = self.text.measure_styled(label, style).ceil() as i32 + 10;
-        let height = style.line_height.ceil() + 5.0;
-        canvas.fill_rounded_rect(x as f32, y as f32, width as f32, height, 4.0, palette.card);
-        canvas.stroke_rounded_rect(
-            x as f32,
-            y as f32,
-            width as f32,
-            height,
-            4.0,
-            palette.hairline,
-        );
-        let text =
-            self.text
-                .rasterize_styled(label, style, palette.tertiary.as_rgba(), width as f32);
-        canvas.blend_bitmap(&text, x + 5, y + 3);
-        width
-    }
-
-    /// The "hand this query to Aurora AI" card, shown only when nothing
-    /// matched. The design gives it a gradient border and puts the query in
-    /// the button's label.
-    fn paint_launcher_ai(
-        &mut self,
-        canvas: &mut Canvas,
-        layout: &chrome::LaunchLayout,
-        palette: &ShellPalette,
-        query: &str,
-        scale: f32,
-    ) {
-        let card = layout.ai;
-        // Gradient border: a slightly larger rounded rect in the brand
-        // gradient with the glass card painted on top of it.
-        canvas.fill_rounded_rect_with(
-            card.x as f32,
-            card.y as f32,
-            card.width as f32,
-            card.height as f32,
-            16.0,
-            |x, _| {
-                let t = ((x - card.x as f32) / card.width as f32).clamp(0.0, 1.0);
-                let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * t).round() as u8;
-                TextColor::rgba(mix(0x40, 0x22), mix(0x6E, 0xC5), mix(0xFF, 0x8A), 140)
-            },
-        );
-        canvas.fill_rounded_rect(
-            card.x as f32 + 1.0,
-            card.y as f32 + 1.0,
-            card.width as f32 - 2.0,
-            card.height as f32 - 2.0,
-            15.0,
-            palette.launcher_bg,
-        );
-        self.paint_system_icon(
-            canvas,
-            "sparkle",
-            Region::from_floats(
-                card.x + 14.0,
-                card.y + (card.height - 22.0) * 0.5,
-                22.0,
-                22.0,
-            ),
-            TextColor::rgba(0x9B, 0x7B, 0xFF, 0xFF),
-        );
-        let label = if query.is_empty() {
-            i18n::t(TextKey::LauncherAskAi).to_string()
-        } else {
-            i18n::one(TextKey::LauncherAskAiQuery, query)
-        };
-        let bitmap = self.text.rasterize_styled(
-            &label,
-            TextStyle::new(12.0 * scale, 16.0 * scale, "Inter").weight(WEIGHT_LABEL),
-            palette.text.as_rgba(),
-            card.width as f32 - 140.0,
-        );
-        let text_y = card.y as i32 + ((card.height as f32 - 30.0 * scale) * 0.5).round() as i32;
-        canvas.blend_bitmap(&bitmap, card.x as i32 + 48, text_y);
-        let sub = self.text.rasterize_styled(
-            i18n::t(TextKey::LauncherAiPreview),
-            TextStyle::new(9.0 * scale, 12.0 * scale, "Inter"),
-            palette.tertiary.as_rgba(),
-            card.width as f32 - 140.0,
-        );
-        canvas.blend_bitmap(
-            &sub,
-            card.x as i32 + 48,
-            text_y + (18.0 * scale).round() as i32,
-        );
-        // The "AI" tag on the right.
-        let tag = Region::from_floats(
-            card.x + card.width - 54.0,
-            card.y + (card.height - 24.0) * 0.5,
-            40.0,
-            24.0,
-        );
-        canvas.fill_rounded_rect_with(
-            tag.x as f32,
-            tag.y as f32,
-            tag.width as f32,
-            tag.height as f32,
-            6.0,
-            |x, _| {
-                let t = ((x - tag.x as f32) / tag.width as f32).clamp(0.0, 1.0);
-                let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * t).round() as u8;
-                TextColor::rgba(mix(0x40, 0x8B), mix(0x6E, 0x5C), mix(0xFF, 0xF6), 220)
-            },
-        );
-        let tag_style = TextStyle::new(8.5 * scale, 12.0 * scale, "Inter").weight(WEIGHT_STRONG);
-        let tag_width = self.text.measure_styled("AI", tag_style).ceil() as i32;
-        let tag_text =
-            self.text
-                .rasterize_styled("AI", tag_style, [255, 255, 255, 255], tag.width as f32);
-        canvas.blend_bitmap(
-            &tag_text,
-            tag.x as i32 + (tag.width as i32 - tag_width) / 2,
-            tag.y as i32 + ((tag.height as f32 - tag_style.line_height) * 0.5).round() as i32,
-        );
-    }
-
-    /// Scroll by complete rows so the focused result and its heading stay
-    /// inside the viewport even when the search has more hits than can fit.
-    fn paint_search_results(
-        &mut self,
-        canvas: &mut Canvas,
-        grid: &chrome::LaunchLayout,
-        palette: &ShellPalette,
-        buttons: &mut Vec<(Region, LauncherAction)>,
-    ) -> Option<f64> {
-        let launcher = self.launcher.as_mut().expect("launcher is drawing");
-        let height = launcher.height as i32;
-        let counts: Vec<usize> = launcher.hits.iter().map(|group| group.hits.len()).collect();
-        let scale = self.settings.text_size.factor();
-        let total = counts.iter().sum::<usize>();
-        launcher.selected = launcher.selected.min(total.saturating_sub(1));
-        let selected = launcher.selected;
-        let focused = launcher.focus == LauncherFocus::Result;
-        let mut offset = launcher.offset.min(selected);
-        let mut layout = chrome::search_layout(grid, height, &counts, scale, offset);
-        if focused {
-            while offset < selected
-                && offset + layout.iter().map(|group| group.rows.len()).sum::<usize>() <= selected
-            {
-                offset += 1;
-                layout = chrome::search_layout(grid, height, &counts, scale, offset);
-            }
-        }
-        launcher.offset = offset;
-        let groups = launcher.hits.clone();
-        let accent = palette.accent;
-        let mut flat = offset;
-        let mut bottom = None;
-        for section in layout {
-            let group = &groups[section.group];
-            if std::env::var_os("AURORA_LAYOUT_DUMP").is_some() {
-                dump_region(
-                    &format!("launcher.group.{:?}", group.source),
-                    section.header,
-                );
-            }
-            let heading = self.text.rasterize_styled(
-                source_label(group.source),
-                TextStyle::new(9.5 * scale, 12.0 * scale, "Inter").weight(WEIGHT_TITLE),
-                palette.tertiary.as_rgba(),
-                section.header.width as f32,
-            );
-            canvas.blend_bitmap(
-                &heading,
-                section.header.x as i32 + 4,
-                section.header.y as i32 + 4,
-            );
-            for (row_index, row) in section.rows {
-                let hit = &group.hits[row_index];
-                let action = search_action(hit);
-                if (focused || scale == 1.0) && flat == selected {
-                    canvas.fill_rounded_rect(
-                        row.x as f32,
-                        row.y as f32,
-                        row.width as f32,
-                        row.height as f32,
-                        10.0,
-                        TextColor::rgba(accent.r(), accent.g(), accent.b(), 36),
-                    );
-                    canvas.stroke_rounded_rect(
-                        row.x as f32,
-                        row.y as f32,
-                        row.width as f32,
-                        row.height as f32,
-                        10.0,
-                        TextColor::rgba(accent.r(), accent.g(), accent.b(), 110),
-                    );
-                }
-                if focused && flat == selected {
-                    self.launcher_focus_ring(canvas, row, 10.0);
-                }
-                let icon_y = row.y as i32 + (row.height as i32 - 20) / 2;
-                match &hit.target {
-                    aurora_search::Target::App(index) => {
-                        match self.app_icon(LauncherAction::Desktop(*index)) {
-                            Some(icon) => {
-                                let icon = resize_icon(&icon, 20, 20);
-                                blit_rgba(canvas, &icon, row.x as i32 + 12, icon_y, 20, 20);
-                            }
-                            None => {
-                                let entry = self.apps.entries().get(*index);
-                                let tint = entry
-                                    .map(|entry| {
-                                        TILE_TINTS
-                                            [usize::from(entry.tile_index()) % TILE_TINTS.len()]
-                                    })
-                                    .unwrap_or(TILE_TINTS[0]);
-                                canvas.fill_rounded_rect(
-                                    row.x as f32 + 12.0,
-                                    icon_y as f32,
-                                    20.0,
-                                    20.0,
-                                    6.0,
-                                    TextColor::rgba(tint.0, tint.1, tint.2, 220),
-                                );
-                                // The grid does the same: a missing icon still
-                                // leaves a recognisable letter, not a bare
-                                // square.
-                                let initial =
-                                    entry.map(|entry| entry.initial()).unwrap_or_default();
-                                if !initial.is_empty() {
-                                    let initial_style =
-                                        TextStyle::new(9.5, 12.0, "Inter").weight(WEIGHT_LABEL);
-                                    let initial_width =
-                                        self.text.measure_styled(&initial, initial_style).ceil()
-                                            as i32;
-                                    let glyph = self.text.rasterize_styled(
-                                        &initial,
-                                        initial_style,
-                                        [255, 255, 255, 255],
-                                        20.0,
-                                    );
-                                    canvas.blend_bitmap(
-                                        &glyph,
-                                        row.x as i32 + 12 + (20 - initial_width) / 2,
-                                        icon_y + (20 - glyph.height as i32) / 2,
-                                    );
-                                }
-                            }
-                        }
-                    }
-                    target => {
-                        let name = if matches!(target, aurora_search::Target::Setting(_)) {
-                            "settings"
-                        } else {
-                            "files"
-                        };
-                        if let Some(icon) = self.dock_icon(name, 20) {
-                            blit_rgba(canvas, &icon, row.x as i32 + 12, icon_y, 20, 20);
-                        }
-                    }
-                }
-                // `aurora-search` builds its hit text in the shared catalogue's
-                // Chinese, because it runs without a language. A settings hit
-                // is re-labelled here so the result and the page it opens
-                // cannot disagree after a switch.
-                let (title, subtitle) = match &hit.target {
-                    aurora_search::Target::Setting(index) => {
-                        let page = &pages::PAGES[*index];
-                        (
-                            i18n::page_label(page.id).to_string(),
-                            i18n::group_label(page.group).to_string(),
-                        )
-                    }
-                    _ => (hit.title.clone(), hit.subtitle.clone()),
-                };
-                let title = self.text.rasterize_styled(
-                    &title,
-                    TextStyle::new(11.5 * scale, 15.0 * scale, "Inter").weight(WEIGHT_LABEL),
-                    palette.text.as_rgba(),
-                    row.width as f32 - 56.0,
-                );
-                let text_y =
-                    row.y as i32 + ((row.height as f32 - 30.0 * scale) * 0.5).round() as i32;
-                canvas.blend_bitmap(&title, row.x as i32 + 42, text_y);
-                let subtitle = self.text.rasterize_styled(
-                    &subtitle,
-                    TextStyle::new(9.0 * scale, 12.0 * scale, "Inter"),
-                    palette.tertiary.as_rgba(),
-                    row.width as f32 - 56.0,
-                );
-                canvas.blend_bitmap(
-                    &subtitle,
-                    row.x as i32 + 42,
-                    text_y + (18.0 * scale).round() as i32,
-                );
-                buttons.push((row, action));
-                if std::env::var_os("AURORA_LAYOUT_DUMP").is_some() {
-                    dump_region(&format!("launcher.result.{flat}"), row);
-                }
-                bottom = Some(row.y + row.height);
-                flat += 1;
-            }
-        }
-        bottom
     }
 
     /// Keep the global-search sections in step with the search field.
@@ -6377,21 +5263,26 @@ impl Shell {
 
         // The design's gradient runs from rgba(8,13,16,.88) at the top to .42
         // at the bottom, over a 22 px blur. The blur is the compositor's
-        // acrylic; the gradient is ours. As with the Dock, an opaque base goes
-        // underneath so the band reads as chrome when the acrylic object is
-        // absent or switched off.
-        let base = if theme.dark {
-            [0x04u8, 0x07, 0x0A]
-        } else {
-            [0xF2u8, 0xF6, 0xF4]
-        };
-        pixels.fill_rect(
-            0,
-            0,
-            width,
-            height,
-            TextColor::rgba(base[0], base[1], base[2], 255),
-        );
+        // acrylic; the gradient is ours. Under `skia-ribbon`, omit the opaque
+        // backing whenever compositor acrylic is active and transparency is
+        // allowed so wallpaper light bleeds through the topbar glass cleanly.
+        let translucent_skia = cfg!(feature = "skia-ribbon")
+            && self.ribbons[index].acrylic.is_some()
+            && !self.settings.opaque_panels();
+        if !translucent_skia {
+            let base = if theme.dark {
+                [0x04u8, 0x07, 0x0A]
+            } else {
+                [0xF2u8, 0xF6, 0xF4]
+            };
+            pixels.fill_rect(
+                0,
+                0,
+                width,
+                height,
+                TextColor::rgba(base[0], base[1], base[2], 255),
+            );
+        }
         let (top, bottom) = chrome::ribbon_gradient(&theme);
         #[cfg(feature = "skia-ribbon")]
         let mut surface = ribbon_canvas::surface(&mut pixels)?;
@@ -6732,7 +5623,12 @@ impl Shell {
         ribbon_regions.push((layout.avatar, RibbonAction::Avatar));
 
         #[cfg(feature = "skia-ribbon")]
-        drop(surface);
+        {
+            drop(surface);
+            if translucent_skia {
+                ribbon_canvas::unpremultiply(&mut pixels);
+            }
+        }
         let mut canvas = pixels;
         // The fade applies to the fullscreen output only: the design keeps the
         // other screens' ribbons up while one app is fullscreen.
@@ -10404,6 +9300,7 @@ impl Shell {
     fn close_drawer(&mut self) {
         let reduce_motion = self.settings.reduce_motion;
         if let Some(drawer) = self.drawer.as_mut() {
+            self.search_ime.disable_for(drawer.surface.wl_surface());
             if drawer.closing {
                 return;
             }
@@ -11175,6 +10072,7 @@ impl Shell {
 
         // The active pane.
         let pane = shift(layout.pane);
+        let mut ai_ime_rect: Option<[i32; 4]> = None;
         let body_content = match tab {
             chrome::DrawerTab::Ai => {
                 // The bordered prototype takes one pixel from the left padding.
@@ -11203,6 +10101,7 @@ impl Shell {
                     &palette,
                     &mut controls,
                     scale,
+                    &mut ai_ime_rect,
                 );
                 let max_scroll = (bottom - content_pane.y as i32 - viewport_height).max(0);
                 let focused = controls.iter().find(|(_, action)| Some(*action) == focus);
@@ -11509,6 +10408,7 @@ impl Shell {
         drawer.pane_regions = pane_regions;
         drawer.scrollable.data = Some(body_content);
         drawer.scrollable.scroll = body_scroll;
+        self.search_ime.sync_ai(drawer, &self.ai, ai_ime_rect);
         Shell::submit_pixels(
             &drawer.surface,
             &mut drawer.pool,
@@ -11588,6 +10488,7 @@ impl Shell {
         palette: &ShellPalette,
         regions: &mut Vec<(Region, DrawerAction)>,
         scale: f32,
+        ime_rect: &mut Option<[i32; 4]>,
     ) -> i32 {
         let (x, y, width) = (pane.x as i32, pane.y as i32, pane.width as i32);
         let accent = palette.accent;
@@ -11723,23 +10624,55 @@ impl Shell {
             radius: 0.0,
             padding: 0.0,
         };
-        let caret_x = draw_text_input(
+        let active_ime = focused
+            && self.ai.modal.is_none()
+            && self
+                .drawer
+                .as_ref()
+                .is_some_and(|drawer| self.search_ime.is_entered(drawer.surface.wl_surface()));
+        let placeholder = i18n::t(TextKey::AiPlaceholder);
+        let preview_text = if active_ime {
+            self.search_ime
+                .preview(&self.ai.input)
+                .map(|p| p.field.text().to_owned())
+        } else {
+            None
+        };
+        let probe = preview_text
+            .as_deref()
+            .filter(|t| !t.is_empty())
+            .unwrap_or_else(|| {
+                if self.ai.input.text().is_empty() {
+                    placeholder
+                } else {
+                    self.ai.input.text()
+                }
+            });
+        let renderer = self
+            .ribbon_text
+            .input(&mut self.text, "ai input", probe, &input_style);
+        let (caret_x, show_caret) = self.search_ime.draw_field(
             canvas,
-            &mut self.text,
+            renderer,
             &mut self.ai.input,
             text_rect,
             &input_style,
             false,
-            i18n::t(TextKey::AiPlaceholder),
+            active_ime,
+            placeholder,
         );
-        if focused {
+        let clamped_caret = caret_x.min(text_rect.x + text_rect.width - 2);
+        if focused && show_caret {
             canvas.fill_rect(
-                caret_x.min(text_rect.x + text_rect.width - 2),
+                clamped_caret,
                 text_rect.y + px(2),
                 2,
                 px(10),
                 palette.text,
             );
+        }
+        if focused {
+            *ime_rect = Some([clamped_caret, text_rect.y, 1, text_rect.height.max(1)]);
         }
         let send = Region::new(
             send_x,
@@ -13707,6 +12640,9 @@ impl Shell {
             focus: AiModalAction::Cancel,
             configured: false,
         });
+        if let Some(drawer) = self.drawer.as_ref() {
+            self.search_ime.disable_for(drawer.surface.wl_surface());
+        }
         eprintln!("ai modal open");
         Ok(())
     }

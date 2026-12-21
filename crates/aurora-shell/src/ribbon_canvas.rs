@@ -31,6 +31,20 @@ pub fn surface(buffer: &mut Canvas) -> anyhow::Result<sk::Borrows<'_, sk::Surfac
         .context("wrapping ribbon pixels")
 }
 
+/// Convert premultiplied RGBA8888 pixels written by Skia back to the straight
+/// alpha representation expected by `Canvas` / `Shell::submit_pixels`.
+#[cfg(feature = "skia-ribbon")]
+pub fn unpremultiply(buffer: &mut Canvas) {
+    for pixel in buffer.pixels_mut().as_chunks_mut::<4>().0 {
+        let a = u32::from(pixel[3]);
+        if a > 0 && a < 255 {
+            for channel in &mut pixel[..3] {
+                *channel = ((u32::from(*channel) * 255 + a / 2) / a).min(255) as u8;
+            }
+        }
+    }
+}
+
 impl RibbonCanvas<'_> {
     pub fn fill(&mut self, r: Region, radius: f32, tint: TextColor) {
         #[cfg(feature = "skia-ribbon")]

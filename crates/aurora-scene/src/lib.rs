@@ -29,6 +29,23 @@ impl Rect {
         }
     }
 
+    pub const fn xywh(x: i32, y: i32, width: i32, height: i32) -> Self {
+        Self {
+            left: x,
+            top: y,
+            right: x.saturating_add(width),
+            bottom: y.saturating_add(height),
+        }
+    }
+
+    pub const fn width(self) -> i32 {
+        self.right.saturating_sub(self.left)
+    }
+
+    pub const fn height(self) -> i32 {
+        self.bottom.saturating_sub(self.top)
+    }
+
     fn translated(self, x: i32, y: i32) -> Self {
         Self::new(
             self.left.saturating_add(x),
@@ -53,21 +70,132 @@ impl Rect {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+/// Colour stop along a CSS linear gradient (`0.0..=1.0`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GradientStop {
+    pub offset: f32,
+    pub color: [u8; 4],
+}
+
+impl GradientStop {
+    pub const fn new(offset: f32, color: [u8; 4]) -> Self {
+        Self { offset, color }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub enum Fill {
     Surface,
     Accent,
     AccentSoft,
+    Solid([u8; 4]),
+    /// CSS linear gradient measured clockwise in degrees from vertical.
+    LinearGradient {
+        angle_deg: f32,
+        stops: Vec<GradientStop>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum ResolvedFill {
+    Solid([u8; 4]),
+    LinearGradient {
+        angle_deg: f32,
+        stops: Vec<GradientStop>,
+    },
 }
 
 impl Fill {
-    fn resolve(self, theme: &Theme) -> [u8; 4] {
+    fn resolve(&self, theme: &Theme) -> ResolvedFill {
         match self {
-            Self::Surface => theme.surface,
-            Self::Accent => theme.accent,
-            Self::AccentSoft => theme.accent_soft,
+            Self::Surface => ResolvedFill::Solid(theme.surface),
+            Self::Accent => ResolvedFill::Solid(theme.accent),
+            Self::AccentSoft => ResolvedFill::Solid(theme.accent_soft),
+            Self::Solid(rgba) => ResolvedFill::Solid(*rgba),
+            Self::LinearGradient { angle_deg, stops } => ResolvedFill::LinearGradient {
+                angle_deg: *angle_deg,
+                stops: stops.clone(),
+            },
         }
     }
+}
+
+/// Rounded-rect border stroke inset into the node bounds (matching CSS border).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Stroke {
+    pub color: [u8; 4],
+    pub width: f32,
+}
+
+impl Stroke {
+    pub const fn new(color: [u8; 4], width: f32) -> Self {
+        Self { color, width }
+    }
+}
+
+/// Raster image or symbolic alpha mask attached to a scene node.
+#[derive(Clone, Debug)]
+pub enum Image {
+    /// Straight-alpha RGBA8888 bitmap (e.g. PNG app icons).
+    Rgba {
+        width: u32,
+        height: u32,
+        pixels: Arc<[u8]>,
+    },
+    /// 8-bit alpha mask tinted with straight RGBA `tint` (symbolic icons).
+    AlphaMask {
+        width: u32,
+        height: u32,
+        alpha: Arc<[u8]>,
+        tint: [u8; 4],
+    },
+}
+
+impl PartialEq for Image {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (
+                Self::Rgba {
+                    width: w1,
+                    height: h1,
+                    pixels: p1,
+                },
+                Self::Rgba {
+                    width: w2,
+                    height: h2,
+                    pixels: p2,
+                },
+            ) => w1 == w2 && h1 == h2 && (Arc::ptr_eq(p1, p2) || p1.as_ref() == p2.as_ref()),
+            (
+                Self::AlphaMask {
+                    width: w1,
+                    height: h1,
+                    alpha: a1,
+                    tint: t1,
+                },
+                Self::AlphaMask {
+                    width: w2,
+                    height: h2,
+                    alpha: a2,
+                    tint: t2,
+                },
+            ) => {
+                w1 == w2
+                    && h1 == h2
+                    && t1 == t2
+                    && (Arc::ptr_eq(a1, a2) || a1.as_ref() == a2.as_ref())
+            }
+            _ => false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TextAlign {
+    #[default]
+    Left,
+    Center,
+    Right,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -82,6 +210,50 @@ pub struct Semantics {
 pub struct Label {
     pub text: String,
     pub style: aurora_text::TextStyle,
+    /// Explicit straight RGBA color; `None` resolves to `Theme::text`.
+    pub color: Option<[u8; 4]>,
+    pub align: TextAlign,
+    pub max_lines: Option<usize>,
+    pub vertical_center: bool,
+}
+
+#[cfg(feature = "skia")]
+impl Label {
+    pub fn new(text: impl Into<String>, style: aurora_text::TextStyle) -> Self {
+        Self {
+            text: text.into(),
+            style,
+            color: None,
+            align: TextAlign::Left,
+            max_lines: None,
+            vertical_center: false,
+        }
+    }
+
+    pub fn color(mut self, rgba: [u8; 4]) -> Self {
+        self.color = Some(rgba);
+        self
+    }
+
+    pub fn align(mut self, align: TextAlign) -> Self {
+        self.align = align;
+        self
+    }
+
+    pub fn single_line(mut self) -> Self {
+        self.max_lines = Some(1);
+        self
+    }
+
+    pub fn max_lines(mut self, lines: usize) -> Self {
+        self.max_lines = Some(lines.max(1));
+        self
+    }
+
+    pub fn vertical_center(mut self) -> Self {
+        self.vertical_center = true;
+        self
+    }
 }
 
 pub struct Node {
@@ -91,6 +263,11 @@ pub struct Node {
     /// Relative to the parent's original origin, even when partially clipped.
     pub bounds: Rect,
     pub fill: Option<Fill>,
+    pub radius: f32,
+    pub stroke: Option<Stroke>,
+    pub image: Option<Image>,
+    pub opacity: f32,
+    pub clip_children: bool,
     pub interactive: bool,
     pub semantics: Option<Semantics>,
     pub children: Vec<Node>,
@@ -104,6 +281,11 @@ impl Node {
             label: None,
             bounds,
             fill: None,
+            radius: 0.0,
+            stroke: None,
+            image: None,
+            opacity: 1.0,
+            clip_children: false,
             interactive: false,
             semantics: None,
             children: Vec::new(),
@@ -117,15 +299,29 @@ impl Node {
     fn record(&self, theme: &Theme, origin: (i32, i32), clip: Rect) -> Branch {
         let bounds = self.bounds.translated(origin.0, origin.1);
         let visible = bounds.intersect(clip)?;
+        let fill = self.fill.as_ref().map(|fill| fill.resolve(theme));
+        let color = match &fill {
+            Some(ResolvedFill::Solid(rgba)) => Some(*rgba),
+            _ => None,
+        };
         Some(Arc::new(Item {
             id: self.id,
             bounds,
             visible,
+            color,
+            fill,
+            radius: self.radius.max(0.0),
+            stroke: self.stroke,
+            image: self.image.clone(),
+            opacity: self.opacity.clamp(0.0, 1.0),
+            clip_children: self.clip_children,
             interactive: self.interactive && !self.semantics.as_ref().is_some_and(|s| s.disabled),
             semantics: self.semantics.clone(),
-            color: self.fill.map(|fill| fill.resolve(theme)),
             #[cfg(feature = "skia")]
-            label: self.label.clone().map(|l| (l, theme.text)),
+            label: self.label.clone().map(|l| {
+                let c = l.color.unwrap_or(theme.text);
+                (l, c)
+            }),
             children: self
                 .children
                 .iter()
@@ -144,6 +340,18 @@ struct Item {
     bounds: Rect,
     visible: Rect,
     color: Option<[u8; 4]>,
+    #[serde(skip)]
+    fill: Option<ResolvedFill>,
+    #[serde(skip)]
+    radius: f32,
+    #[serde(skip)]
+    stroke: Option<Stroke>,
+    #[serde(skip)]
+    image: Option<Image>,
+    #[serde(skip)]
+    opacity: f32,
+    #[serde(skip)]
+    clip_children: bool,
     interactive: bool,
     semantics: Option<Semantics>,
     #[cfg(feature = "skia")]
@@ -160,6 +368,7 @@ impl Item {
             child.visit(f);
         }
     }
+
     fn hit(&self, x: i32, y: i32) -> Option<u64> {
         if !self.visible.contains(x, y) {
             return None;
@@ -170,6 +379,13 @@ impl Item {
             .flatten()
             .find_map(|i| i.hit(x, y))
             .or_else(|| self.interactive.then_some(self.id))
+    }
+
+    fn is_painted(&self) -> bool {
+        let base = self.fill.is_some() || self.stroke.is_some() || self.image.is_some();
+        #[cfg(feature = "skia")]
+        let base = base || self.label.is_some();
+        base
     }
 }
 
@@ -184,6 +400,7 @@ impl Snapshot {
         }
         serde_json::to_string(&items)
     }
+
     pub fn hit_test(&self, x: i32, y: i32) -> Option<u64> {
         self.0.as_ref()?.hit(x, y)
     }
@@ -205,17 +422,25 @@ fn compare(a: &Branch, b: &Branch, damage: &mut Vec<Rect>) {
     if Arc::ptr_eq(a, b) {
         return;
     }
-    let changed = a.color != b.color || (a.color.is_some() && a.visible != b.visible);
+    let subtree_changed = a.opacity != b.opacity
+        || (a.clip_children != b.clip_children
+            || (a.clip_children && (a.radius != b.radius || a.bounds != b.bounds)));
+    if subtree_changed {
+        merge(damage, a.visible);
+        merge(damage, b.visible);
+        return;
+    }
+    let geometry_changed = a.bounds != b.bounds || a.visible != b.visible;
+    let changed = a.fill != b.fill
+        || a.radius != b.radius
+        || a.stroke != b.stroke
+        || a.image != b.image
+        || ((a.fill.is_some() || a.stroke.is_some() || a.image.is_some()) && geometry_changed);
     #[cfg(feature = "skia")]
-    let changed = changed
-        || a.label != b.label
-        || (a.label.is_some() && (a.bounds != b.bounds || a.visible != b.visible));
+    let changed = changed || a.label != b.label || (a.label.is_some() && geometry_changed);
     if changed {
         for item in [a, b] {
-            let painted = item.color.is_some();
-            #[cfg(feature = "skia")]
-            let painted = painted || item.label.is_some();
-            if painted {
+            if item.is_painted() {
                 merge(damage, item.visible);
             }
         }
@@ -368,6 +593,58 @@ mod tests {
         assert_eq!(
             root.snapshot(&theme).damage_since(&b),
             [Rect::new(5, 5, 15, 15)]
+        );
+    }
+
+    #[test]
+    fn gradient_stroke_image_and_opacity_edits_emit_exact_damage() {
+        let theme = Theme::from(&Settings::default());
+        let icon: Arc<[u8]> = Arc::from(vec![255u8; 16]);
+        let mut root = Node::new(0, Rect::xywh(0, 0, 200, 200));
+        let mut card = Node::new(1, Rect::xywh(10, 20, 80, 40));
+        card.radius = 12.0;
+        card.fill = Some(Fill::LinearGradient {
+            angle_deg: 135.0,
+            stops: vec![
+                GradientStop::new(0.0, [0x40, 0x6E, 0xFF, 255]),
+                GradientStop::new(1.0, [0x8B, 0x5C, 0xF6, 255]),
+            ],
+        });
+        card.stroke = Some(Stroke::new([255, 255, 255, 32], 1.0));
+        card.image = Some(Image::AlphaMask {
+            width: 4,
+            height: 4,
+            alpha: Arc::clone(&icon),
+            tint: [255, 255, 255, 255],
+        });
+        root.children.push(card);
+        let mut scene = Scene::new(root, theme);
+        let s0 = scene.snapshot();
+        // Sharing the exact same Arc mask produces zero damage.
+        scene
+            .edit(&[0], |n| {
+                n.image = Some(Image::AlphaMask {
+                    width: 4,
+                    height: 4,
+                    alpha: Arc::clone(&icon),
+                    tint: [255, 255, 255, 255],
+                });
+            })
+            .unwrap();
+        assert!(scene.snapshot().damage_since(&s0).is_empty());
+
+        // Changing stroke color damages only the card.
+        scene
+            .edit(&[0], |n| n.stroke = Some(Stroke::new([34, 197, 138, 255], 2.0)))
+            .unwrap();
+        let s1 = scene.snapshot();
+        assert_eq!(s1.damage_since(&s0), [Rect::xywh(10, 20, 80, 40)]);
+
+        // Changing opacity damages the subtree bounds.
+        scene.edit(&[0], |n| n.opacity = 0.5).unwrap();
+        assert_eq!(
+            scene.snapshot().damage_since(&s1),
+            [Rect::xywh(10, 20, 80, 40)]
         );
     }
 }

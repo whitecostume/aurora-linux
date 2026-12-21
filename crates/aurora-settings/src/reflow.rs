@@ -355,7 +355,14 @@ impl Paint<'_> {
         );
     }
 
-    fn nav(&mut self, col: &mut Column, current: Tab, query: &str) {
+    fn nav(
+        &mut self,
+        col: &mut Column,
+        current: Tab,
+        query: &mut aurora_text::TextInput,
+        focused: bool,
+        ime: &crate::account_ime::InputMethod,
+    ) {
         let mut y = layout::NAV_PAD_Y;
         let x = layout::NAV_PAD_X;
         let reference_accounts = current == Tab::Accounts && self.scale == 1.0;
@@ -369,22 +376,44 @@ impl Paint<'_> {
             color(self.theme.text_3),
         );
         let style = self.style(10.0, 14.0);
-        let (label, ink) = if query.is_empty() {
-            (i18n::t(TextKey::NavSearch), self.theme.text_3)
+        let line_h = self.px(14);
+        let text_box = rect(x + 28, y + (search.height - line_h) / 2, width - 37, line_h);
+        if focused || !query.is_empty() || ime.has_preedit() {
+            let input_style = aurora_text::InputStyle {
+                font_size: style.font_size,
+                line_height: style.line_height,
+                family: "Inter",
+                text: color(self.theme.text),
+                placeholder: color(self.theme.text_3),
+                background: TextColor::rgba(0, 0, 0, 0),
+                border: TextColor::rgba(0, 0, 0, 0),
+                accent: color(self.theme.accent),
+                radius: 0.0,
+                padding: 0.0,
+            };
+            ime.draw_field(
+                &mut col.canvas,
+                self.text,
+                query,
+                InputRect::new(text_box.x, text_box.y, text_box.width, text_box.height),
+                &input_style,
+                focused,
+                focused,
+                i18n::t(TextKey::NavSearch),
+            );
         } else {
-            (query, self.theme.text)
-        };
-        self.text(
-            col,
-            label,
-            rect(x + 28, y + (search.height - self.px(14)) / 2, width - 37, 0),
-            style,
-            ink,
-        );
+            self.text(
+                col,
+                i18n::t(TextKey::NavSearch),
+                rect(text_box.x, text_box.y, text_box.width, 0),
+                style,
+                self.theme.text_3,
+            );
+        }
         col.control(search, Action::NavFocus);
         y += search.height + 11;
 
-        let shown = layout::filter(query);
+        let shown = layout::filter(query.text());
         if shown.is_empty() {
             y += self.text(
                 col,
@@ -1086,7 +1115,13 @@ impl App {
                 paint.px(900 + sound_rows * layout::ROW_H + hardware_rows * 100)
             },
         );
-        paint.nav(&mut nav, self.tab, &self.nav_query);
+        paint.nav(
+            &mut nav,
+            self.tab,
+            &mut self.nav_query,
+            self.nav_focused,
+            &self.account_ime,
+        );
         let gutter = if reference_accounts { 0 } else { SCROLL_GUTTER };
         let body_width = (body_w - 2 * side_pad - gutter).max(1);
         let bounds = if self.tab == Tab::Accounts {
