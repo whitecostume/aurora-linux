@@ -17,7 +17,10 @@ jq -e '.build == "release" and .backend == "drm" and (.layout_changed | not)' "$
     echo "Run inside an unlocked release DRM session with current sampling support." >&2
     exit 1
 }
-jq '{backend,build,beta,renderer,outputs}' "$out/session.json"
+jq '{backend,build,beta,perf_osd,renderer,outputs}' "$out/session.json"
+if jq -e '.perf_osd == true' "$out/session.json" >/dev/null; then
+    echo "For idle and direct scanout baselines, start the compositor with AURORA_PERF_OSD=0." >&2
+fi
 uname -srmo >"$out/kernel.txt"
 if command -v systemd-detect-virt >/dev/null; then
     systemd-detect-virt >"$out/virtualization.txt" || true

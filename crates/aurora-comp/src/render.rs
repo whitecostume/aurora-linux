@@ -1,7 +1,8 @@
 //! Shared GLES scene and output-independent effects. Backends own their
 //! framebuffer, presentation and timing, never a second copy of the scene.
 use super::*;
-use smithay::backend::renderer::utils::{DamageBag, DamageSnapshot};
+mod window_cache;
+pub(super) use window_cache::{WindowCache, render_window_textures, render_x11_window_textures};
 
 type SurfaceElement = WaylandSurfaceRenderElement<GlesRenderer>;
 
@@ -22,7 +23,7 @@ fn build_scene_elements(renderer: &mut GlesRenderer, state: &mut App, scale: f64
     let ime_popup_elements =
         collect_ime_popup_elements(renderer, &state.ime_popups, &state.windows, scale);
     let layer_elements = collect_layer_elements(renderer, &state.layers, scale);
-    let x11_popup_elements = collect_x11_popup_elements(renderer, state, scale);
+    let x11_popup_elements = collect_x11_popup_elements(renderer, state, scale, (0, 0).into());
     // The icon is a client surface, drawn
     // above the layers and below the cursor.
     let dnd_icon_elements = collect_dnd_icon_elements(
@@ -263,20 +264,42 @@ pub(super) fn render_scene(
     let scale = state.effective_scale(output_size);
     state.scene_scale = scale;
     state.prepare_perf_osd(renderer, scale);
-    // Single-output virtual sessions exercise the same element stack as
-    // KMS, including the same shadow, focus, glass and layer ordering.
-    if state.layout.outputs.len() == 1
-        && !state.separate_cursor
-        && let Some(elements) =
-            crate::planes::Desktop::default().elements(state, renderer, 0, output_size)
+    // A virtual framebuffer uses one pixel density for the whole desktop.
+    // On matching outputs, exercise the KMS stacks and clip each separately.
+    let stacks = if !state.separate_cursor && state.layout.outputs.iter().all(|o| o.scale == scale)
     {
+        let mut desktops = std::mem::take(&mut state.virtual_desktops);
+        desktops.resize_with(state.layout.outputs.len(), crate::planes::Desktop::default);
+        let stacks = desktops
+            .iter_mut()
+            .enumerate()
+            .map(|(index, desktop)| desktop.elements(state, renderer, index, output_size))
+            .collect::<Option<Vec<_>>>();
+        state.virtual_desktops = desktops;
+        stacks
+    } else {
+        None
+    };
+    if let Some(stacks) = stacks {
         let shape = state.current_cursor_shape();
         state.ensure_cursor(renderer, shape);
         let damage = Rectangle::from_size(output_size);
         let mut framebuffer = renderer.bind(target)?;
         let mut frame = renderer.render(&mut framebuffer, output_size, Transform::Normal)?;
         frame.clear(state.background_color(), &[damage])?;
-        draw_render_elements(&mut frame, scale, &elements, &[damage])?;
+        for (index, elements) in stacks.iter().enumerate() {
+            use smithay::backend::renderer::element::utils::{Relocate, RelocateRenderElement};
+            let region = state.layout.output_source(index, scale);
+            if region == damage {
+                draw_render_elements(&mut frame, scale, elements, &[damage])?;
+            } else {
+                let local: Vec<_> = elements
+                    .iter()
+                    .map(|e| RelocateRenderElement::from_element(e, region.loc, Relocate::Relative))
+                    .collect();
+                draw_render_elements(&mut frame, scale, &local, &[region])?;
+            }
+        }
         draw_osd_and_cursor(&mut frame, state, shape, scale, &[damage])?;
         let _ = frame.finish()?;
     } else {
@@ -657,11 +680,12 @@ fn collect_layer_elements(
 /// shadow or Mica: a menu paints its own border and any inset would move its
 /// items away from where the X11 client hit-tests them. The list is drawn
 /// after the X11 toplevels, so popups are above the windows that own them.
-fn collect_x11_popup_elements(
+pub(super) fn collect_x11_popup_elements(
     renderer: &mut GlesRenderer,
     state: &App,
     scale: f64,
-) -> Vec<Vec<WaylandSurfaceRenderElement<GlesRenderer>>> {
+    offset: Point<i32, Logical>,
+) -> Vec<Vec<SurfaceElement>> {
     state
         .x11_popups
         .iter()
@@ -674,7 +698,7 @@ fn collect_x11_popup_elements(
             Some(render_elements_from_surface_tree(
                 renderer,
                 surface,
-                popup.geometry.loc.to_physical_precise_round(scale),
+                (popup.geometry.loc - offset).to_physical_precise_round(scale),
                 scale,
                 1.0,
                 Kind::Unspecified,
@@ -719,19 +743,28 @@ fn collect_xdg_popup_elements(
             if !window.render_visible {
                 return Vec::new();
             }
-            PopupManager::popups_for_surface(window.surface())
-                .flat_map(|(popup, location)| {
-                    let origin = window.visual_content_origin() + location - popup.geometry().loc;
-                    render_elements_from_surface_tree(
-                        renderer,
-                        popup.wl_surface(),
-                        origin.to_physical_precise_round(scale),
-                        scale,
-                        window.alpha(),
-                        Kind::Unspecified,
-                    )
-                })
-                .collect()
+            xdg_popups(renderer, window, scale, (0, 0).into())
+        })
+        .collect()
+}
+
+pub(super) fn xdg_popups(
+    renderer: &mut GlesRenderer,
+    window: &Window,
+    scale: f64,
+    offset: Point<i32, Logical>,
+) -> Vec<SurfaceElement> {
+    PopupManager::popups_for_surface(window.surface())
+        .flat_map(|(popup, location)| {
+            let origin = window.visual_content_origin() + location - popup.geometry().loc;
+            render_elements_from_surface_tree(
+                renderer,
+                popup.wl_surface(),
+                (origin - offset).to_physical_precise_round(scale),
+                scale,
+                window.alpha(),
+                Kind::Unspecified,
+            )
         })
         .collect()
 }
@@ -1860,13 +1893,26 @@ pub(super) fn build_acrylic_blur(
 }
 
 /// Resolve every enabled acrylic layer to a physical, on-screen region.
-pub(super) fn acrylic_targets(app: &App, screen: Size<i32, Physical>) -> Vec<AcrylicTarget> {
+pub(super) fn acrylic_targets(
+    app: &App,
+    screen: Size<i32, Physical>,
+    output: Option<usize>,
+) -> Vec<AcrylicTarget> {
     if app.settings.opaque_panels() {
         return Vec::new();
     }
     let screen = Rectangle::from_size(screen);
+    let (origin, scale) = output
+        .map(|i| {
+            let o = &app.layout.outputs[i];
+            (o.position, o.scale)
+        })
+        .unwrap_or(((0, 0).into(), app.scene_scale));
     let mut targets = Vec::new();
     for (index, layer) in app.layers.iter().enumerate() {
+        if output.is_some_and(|i| layer.output != i) {
+            continue;
+        }
         let acrylic = with_states(layer.surface.wl_surface(), |states| {
             states.data_map.get::<AcrylicData>().map(AcrylicData::get)
         });
@@ -1883,19 +1929,19 @@ pub(super) fn acrylic_targets(app: &App, screen: Size<i32, Physical>) -> Vec<Acr
         };
         let global = Rectangle::new(
             Point::from((
-                layer.position.x + region.loc.x,
-                layer.position.y + region.loc.y,
+                layer.position.x + region.loc.x - origin.x,
+                layer.position.y + region.loc.y - origin.y,
             )),
             region.size,
         )
-        .to_physical_precise_round(app.scene_scale);
+        .to_physical_precise_round(scale);
         let Some(destination) = global.intersection(screen) else {
             continue;
         };
         targets.push(AcrylicTarget {
             layer: index,
             destination,
-            radius: acrylic.radius * app.scene_scale as f32,
+            radius: acrylic.radius * scale as f32,
             tint: acrylic.tint,
             opacity: acrylic.opacity,
             texture: None,
@@ -1907,7 +1953,7 @@ pub(super) fn acrylic_targets(app: &App, screen: Size<i32, Physical>) -> Vec<Acr
 /// Resolve acrylic layers, reusing a cached texture when only the wallpaper
 /// is visible behind the region.
 pub(super) fn resolve_acrylic(app: &mut App, screen: Size<i32, Physical>) -> Vec<AcrylicTarget> {
-    let mut targets = acrylic_targets(app, screen);
+    let mut targets = acrylic_targets(app, screen, None);
     for target in &mut targets {
         let destination = target.destination;
         let Some(scene_key) = backdrop_key(app, destination) else {
@@ -1939,6 +1985,38 @@ fn sample_extent(rect: Rectangle<i32, Physical>) -> Rectangle<i32, Physical> {
     )
 }
 
+// Track the actual contributors in stacking order, including popups. A
+// commit on a large window can leave every pixel behind a panel unchanged.
+#[derive(PartialEq)]
+struct SampleGeometry {
+    id: smithay::backend::renderer::element::Id,
+    geometry: Rectangle<i32, Physical>,
+    src: Rectangle<f64, BufferCoord>,
+    transform: Transform,
+    alpha: f32,
+}
+
+struct SamplePart {
+    placement: SampleGeometry,
+    commit: smithay::backend::renderer::utils::CommitCounter,
+}
+
+pub(super) struct LocalBackdrop {
+    sample: Rectangle<i32, Physical>,
+    destination: Rectangle<i32, Physical>,
+    parts: Vec<SamplePart>,
+    texture: GlesTexture,
+}
+
+fn intersects_sample(
+    geometry: Rectangle<i32, Physical>,
+    sample: Rectangle<i32, Physical>,
+    mut damage: Rectangle<i32, Physical>,
+) -> bool {
+    damage.loc += geometry.loc;
+    damage.overlaps(sample)
+}
+
 /// Replay just the intersecting elements into a small sample texture.
 /// The input excludes shell layers, including the requesting panel.
 pub(super) fn local_backdrops(
@@ -1947,22 +2025,58 @@ pub(super) fn local_backdrops(
     index: usize,
     stack: &[crate::planes::OutputElement],
     targets: &mut [AcrylicTarget],
+    cache: &mut HashMap<usize, LocalBackdrop>,
 ) -> Result<()> {
     use smithay::backend::renderer::element::utils::{Relocate, RelocateRenderElement};
     let scale = app.layout.outputs[index].scale;
-    let output = app.layout.output_source(index, scale);
+    let output = Rectangle::from_size(app.layout.outputs[index].mode_size);
+    let mut previous = std::mem::take(cache);
     for target in targets {
-        if app.layers[target.layer].output != index || target.texture.is_some() {
-            continue;
-        }
         let destination = target.destination;
-        anyhow::ensure!(
-            output.contains_rect(destination),
-            "Acrylic crosses an output boundary"
-        );
         let sample = sample_extent(destination)
             .intersection(output)
-            .expect("visible acrylic");
+            .context("acrylic outside output")?;
+        let old = previous
+            .remove(&target.layer)
+            .filter(|b| b.sample == sample && b.destination == destination);
+        let mut parts = Vec::new();
+        let mut reusable = old.is_some();
+        for e in stack {
+            let geometry = e.geometry(scale.into());
+            if !geometry.overlaps(sample) {
+                continue;
+            }
+            let part = SamplePart {
+                placement: SampleGeometry {
+                    id: e.id().clone(),
+                    geometry,
+                    src: e.src(),
+                    transform: e.transform(),
+                    alpha: e.alpha(),
+                },
+                commit: e.current_commit(),
+            };
+            if reusable {
+                reusable = old
+                    .as_ref()
+                    .and_then(|b| b.parts.get(parts.len()))
+                    .is_some_and(|before| {
+                        before.placement == part.placement
+                            && (part.commit == before.commit
+                                || !e
+                                    .damage_since(scale.into(), Some(before.commit))
+                                    .iter()
+                                    .any(|d| intersects_sample(geometry, sample, *d)))
+                    });
+            }
+            parts.push(part);
+        }
+        if let Some(mut hit) = old.filter(|b| reusable && b.parts.len() == parts.len()) {
+            hit.parts = parts;
+            target.texture = Some(hit.texture.clone());
+            cache.insert(target.layer, hit);
+            continue;
+        }
         let size = sample.size.to_logical(1).to_buffer(1, Transform::Normal);
         let mut input = match app.acrylic_inputs.iter().position(|t| t.size() == size) {
             Some(slot) => app.acrylic_inputs.swap_remove(slot),
@@ -1995,7 +2109,18 @@ pub(super) fn local_backdrops(
         if app.acrylic_inputs.len() < 4 && i64::from(size.w) * i64::from(size.h) <= 1_048_576 {
             app.acrylic_inputs.push(input);
         }
-        save_backdrop(app, target, texture);
+        if cache.len() < 8 {
+            cache.insert(
+                target.layer,
+                LocalBackdrop {
+                    sample,
+                    destination,
+                    parts,
+                    texture: texture.clone(),
+                },
+            );
+        }
+        target.texture = Some(texture);
     }
     Ok(())
 }
@@ -2081,7 +2206,7 @@ fn backdrop_key(app: &App, region: Rectangle<i32, Physical>) -> Option<BackdropK
             .to_physical_precise_round(app.scene_scale)
             .overlaps(region)
         {
-            let revision = app.window_texture_cache.entries.get(&w.id)?.revision;
+            let revision = app.window_texture_cache.revision(w.id)?;
             windows.push(Contributor {
                 id: w.id,
                 revision,
@@ -2254,356 +2379,6 @@ fn kawase_pass_from(
     let _ = frame
         .finish()
         .map_err(|err| anyhow::anyhow!("finishing blur pass: {err:?}"))?;
-    Ok(())
-}
-
-#[allow(clippy::too_many_arguments)]
-#[derive(Default)]
-pub(super) struct WindowCache {
-    entries: HashMap<u64, CachedWindow>,
-    serial: u64,
-}
-impl WindowCache {
-    pub(super) fn damage(&self, id: u64) -> Option<DamageSnapshot<i32, Physical>> {
-        self.entries.get(&id).map(|entry| entry.damage.snapshot())
-    }
-    pub(super) fn revision(&self, id: u64) -> Option<u64> {
-        self.entries.get(&id).map(|w| w.revision)
-    }
-    pub(super) fn get(&self, id: &u64) -> Option<&GlesTexture> {
-        self.entries.get(id).map(|w| &w.texture)
-    }
-}
-struct CachedWindow {
-    damage: DamageBag<i32, Physical>,
-    texture: GlesTexture,
-    key: WindowKey,
-    revision: u64,
-}
-#[derive(PartialEq)]
-struct PartKey {
-    id: smithay::backend::renderer::element::Id,
-    commit: smithay::backend::renderer::utils::CommitCounter,
-    geometry: Rectangle<i32, Physical>,
-    src: Rectangle<f64, BufferCoord>,
-    transform: Transform,
-}
-
-// Window position, opacity and animated size belong to the composition
-// pass. Only changes in client-local pixels need another offscreen pass.
-#[derive(PartialEq)]
-struct WindowKey {
-    theme: Theme,
-    scale: f64,
-    focused: bool,
-    decorated: bool,
-    chrome: f32,
-    controls: [f32; 4],
-    title: String,
-    app_id: String,
-    title_ready: bool,
-    icon_ready: bool,
-    offset: Point<i32, Logical>,
-    tree: Vec<PartKey>,
-}
-#[allow(clippy::too_many_arguments)]
-pub(super) fn render_window_textures(
-    renderer: &mut GlesRenderer,
-    windows: &[Window],
-    active: Option<&WlSurface>,
-    theme: Theme,
-    glyphs: Option<&ControlGlyphs>,
-    cache: &mut WindowCache,
-    scale: f64,
-    trees: &[Vec<SurfaceElement>],
-) -> Result<Vec<Option<u64>>> {
-    let mut ids = Vec::with_capacity(windows.len());
-    let mut live = HashSet::new();
-    for (window, tree) in windows.iter().zip(trees) {
-        if !window.render_visible || window.content_size.w <= 0 {
-            ids.push(None);
-            continue;
-        }
-        live.insert(window.id);
-        let buffer: Size<i32, BufferCoord> = window
-            .frame_size()
-            .to_f64()
-            .to_physical(scale)
-            .to_i32_round()
-            .to_logical(1)
-            .to_buffer(1, Transform::Normal);
-        let focused = active.is_some_and(|active| active.id() == window.surface().id());
-        let origin = window
-            .visual_surface_origin()
-            .to_physical_precise_round(scale);
-        let key = WindowKey {
-            theme,
-            scale,
-            focused,
-            decorated: window.decorated(),
-            chrome: window.chrome(),
-            controls: window.control_fades.map(HoverFade::value),
-            title: window.title.clone(),
-            app_id: window.app_id.clone(),
-            offset: window.surface_offset,
-            title_ready: window.title_texture.is_some(),
-            icon_ready: window.icon_texture.is_some(),
-            tree: tree
-                .iter()
-                .map(|element| {
-                    let mut geometry = element.geometry(scale.into());
-                    geometry.loc -= origin;
-                    PartKey {
-                        id: element.id().clone(),
-                        commit: element.current_commit(),
-                        geometry,
-                        src: element.src(),
-                        transform: element.transform(),
-                    }
-                })
-                .collect(),
-        };
-        if cache
-            .entries
-            .get(&window.id)
-            .is_some_and(|entry| entry.texture.size() == buffer && entry.key == key)
-        {
-            ids.push(Some(window.id));
-            continue;
-        }
-        let bounds = Rectangle::from_size(window.frame_size().to_physical_precise_round(scale));
-        let (mut texture, mut history, clip) = match cache.entries.remove(&window.id) {
-            Some(mut old) if old.texture.size() == buffer => {
-                // Compare every other field after removing the commit delta.
-                // Any change to the tree, title, chrome or sampling geometry
-                // invalidates the whole backing, including translucent edges.
-                let inset = if window.decorated() {
-                    Point::from((BORDER, FRAME_TOP))
-                } else {
-                    Point::from((0, 0))
-                };
-                let offset: Point<i32, Physical> =
-                    (inset - window.surface_offset).to_physical_precise_round(scale);
-                let mut dirty: Option<Rectangle<i32, Physical>> = None;
-                for ((before, after), el) in old.key.tree.iter_mut().zip(&key.tree).zip(tree) {
-                    if before.commit != after.commit {
-                        for mut change in el.damage_since(scale.into(), Some(before.commit)) {
-                            change.loc += after.geometry.loc + offset;
-                            if let Some(clipped) = bounds.intersection(change) {
-                                dirty = Some(dirty.map_or(clipped, |area| area.merge(clipped)));
-                            }
-                        }
-                        before.commit = after.commit;
-                    }
-                }
-                let partial = if old.key == key { dirty } else { None };
-                (old.texture, old.damage, partial)
-            }
-            _ => (
-                renderer
-                    .create_buffer(DrmFourcc::Argb8888, buffer)
-                    .map_err(|err| anyhow::anyhow!("creating window texture: {err:?}"))?,
-                DamageBag::new(8),
-                None,
-            ),
-        };
-        render_window_texture(
-            renderer,
-            window,
-            &mut texture,
-            focused,
-            theme,
-            glyphs,
-            scale,
-            clip,
-        )?;
-        history.add([clip.unwrap_or(bounds)]);
-        cache.serial = cache.serial.wrapping_add(1);
-        cache.entries.insert(
-            window.id,
-            CachedWindow {
-                damage: history,
-                texture,
-                key,
-                revision: cache.serial,
-            },
-        );
-        ids.push(Some(window.id));
-    }
-    cache.entries.retain(|id, _| live.contains(id));
-    Ok(ids)
-}
-
-/// Pre-render X11 windows with the Aurora frame and titlebar, mirroring
-/// `render_window_textures` for Wayland windows.
-fn render_x11_window_textures(
-    renderer: &mut GlesRenderer,
-    windows: &mut [X11Window],
-    active: Option<u64>,
-    theme: Theme,
-    glyphs: Option<&ControlGlyphs>,
-    cache: &mut HashMap<u64, GlesTexture>,
-    scale: f64,
-) -> Result<Vec<Option<u64>>> {
-    let mut ids = Vec::with_capacity(windows.len());
-    let mut live = HashSet::new();
-    for window in windows.iter_mut() {
-        if window.x11.is_minimized() && window.dock.progress.is_settled() {
-            ids.push(None);
-            continue;
-        }
-        let fullscreen = window.x11.is_fullscreen();
-        let frame_size = if fullscreen {
-            window.geometry.size
-        } else {
-            Size::from((
-                window.geometry.size.w + 2 * BORDER,
-                window.geometry.size.h + FRAME_TOP + BORDER,
-            ))
-        };
-        if frame_size.w <= 0 || frame_size.h <= 0 {
-            ids.push(None);
-            continue;
-        }
-        live.insert(window.id);
-        let buffer: Size<i32, BufferCoord> = frame_size
-            .to_f64()
-            .to_physical(scale)
-            .to_i32_round()
-            .to_logical(1)
-            .to_buffer(1, Transform::Normal);
-        let mut texture = match cache.remove(&window.id) {
-            Some(texture) if texture.size() == buffer => texture,
-            _ => renderer
-                .create_buffer(DrmFourcc::Argb8888, buffer)
-                .map_err(|err| anyhow::anyhow!("creating an X11 window texture: {err:?}"))?,
-        };
-        let focused = active == Some(window.id);
-        render_x11_window_texture(
-            renderer,
-            window,
-            &mut texture,
-            focused,
-            theme,
-            glyphs,
-            scale,
-        )?;
-        cache.insert(window.id, texture);
-        ids.push(Some(window.id));
-    }
-    cache.retain(|id, _| live.contains(id));
-    Ok(ids)
-}
-
-fn render_x11_window_texture(
-    renderer: &mut GlesRenderer,
-    window: &mut X11Window,
-    texture: &mut GlesTexture,
-    focused: bool,
-    theme: Theme,
-    glyphs: Option<&ControlGlyphs>,
-    scale: f64,
-) -> Result<()> {
-    let fullscreen = window.x11.is_fullscreen();
-    let frame_size = if fullscreen {
-        window.geometry.size
-    } else {
-        Size::from((
-            window.geometry.size.w + 2 * BORDER,
-            window.geometry.size.h + FRAME_TOP + BORDER,
-        ))
-    };
-    let physical: Size<i32, Physical> = frame_size.to_physical_precise_round(scale);
-    let content_offset: Point<i32, Logical> = if fullscreen {
-        Point::from((0, 0))
-    } else {
-        Point::from((BORDER, FRAME_TOP))
-    };
-    // Upload the title and icon textures lazily, like the Wayland titlebar.
-    if !fullscreen
-        && window.title_texture.is_none()
-        && let Some(bitmap) = window.title_bitmap.as_ref()
-    {
-        match upload_texture(renderer, bitmap) {
-            Some(uploaded) => window.title_texture = Some(uploaded),
-            None => window.title_bitmap = None,
-        }
-    }
-    if !fullscreen {
-        App::ensure_x11_icon(window, scale);
-        if window.icon_texture.is_none()
-            && let Some(bitmap) = window.icon_bitmap.as_ref()
-        {
-            match upload_texture(renderer, bitmap) {
-                Some(uploaded) => window.icon_texture = Some(uploaded),
-                None => window.icon_bitmap = None,
-            }
-        }
-    }
-    let elements: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
-        render_elements_from_surface_tree(
-            renderer,
-            &window.surface,
-            content_offset.to_physical_precise_round(scale),
-            scale,
-            1.0,
-            Kind::Unspecified,
-        );
-    let damage = [Rectangle::from_size(physical)];
-    {
-        let mut target = renderer
-            .bind(texture)
-            .map_err(|err| anyhow::anyhow!("binding an X11 window texture: {err:?}"))?;
-        let mut frame = renderer
-            .render(&mut target, physical, Transform::Normal)
-            .map_err(|err| anyhow::anyhow!("starting an X11 window frame: {err:?}"))?;
-        frame
-            .clear(Color32F::TRANSPARENT, &damage)
-            .map_err(|err| anyhow::anyhow!("clearing an X11 window texture: {err:?}"))?;
-        draw_frame_rect(
-            &mut frame,
-            Rectangle::new(Point::from((0, 0)), frame_size),
-            !fullscreen,
-            // X11 windows have no geometry spring: they are composited at their
-            // own size, so the chrome is either fully there or absent.
-            if fullscreen { 0.0 } else { 1.0 },
-            !fullscreen,
-            [0.; 4],
-            1.0,
-            theme,
-            glyphs,
-            scale,
-            &damage,
-        )
-        .map_err(|err| anyhow::anyhow!("drawing an X11 window frame: {err:?}"))?;
-        if !fullscreen {
-            draw_titlebar_content_at(
-                &mut frame,
-                window.title_texture.as_ref(),
-                window.icon_texture.as_ref(),
-                &titlebar::layout(0, 0, frame_size.w),
-                Point::from((0, 0)),
-                1.0,
-                focused,
-                scale,
-                &damage,
-            )
-            .map_err(|err| anyhow::anyhow!("drawing an X11 window title: {err:?}"))?;
-        }
-        for element in &elements {
-            let geometry = element.geometry(Scale::from(scale));
-            if geometry.size.w <= 0 || geometry.size.h <= 0 {
-                continue;
-            }
-            let local_damage = [Rectangle::from_size(geometry.size)];
-            element
-                .draw(&mut frame, element.src(), geometry, &local_damage, &[])
-                .map_err(|err| anyhow::anyhow!("drawing X11 window content: {err:?}"))?;
-        }
-        let _ = frame
-            .finish()
-            .map_err(|err| anyhow::anyhow!("finishing an X11 window texture: {err:?}"))?;
-    }
     Ok(())
 }
 
@@ -3437,4 +3212,24 @@ pub(super) fn acrylic_uniforms(
         Uniform::new("noise_amount", 0.018),
         Uniform::new("saturation", 1.15),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn glass_damage_is_relative_to_the_element_and_includes_the_filter_guard() {
+        let panel = Rectangle::new((100, 200).into(), (300, 44).into());
+        let sample = sample_extent(panel);
+        let window = Rectangle::new((-50, 150).into(), (900, 500).into());
+        let changed =
+            |x, y| intersects_sample(window, sample, Rectangle::new((x, y).into(), (1, 1).into()));
+        assert!(changed(150, 50));
+        assert!(changed(148, 48));
+        assert!(changed(451, 95));
+        assert!(!changed(146, 50));
+        assert!(!changed(150, 97));
+        assert!(!changed(700, 200));
+    }
 }

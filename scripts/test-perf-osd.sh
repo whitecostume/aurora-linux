@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Compare the actual release feature sets, with no runtime HUD override.
+# Compare both feature sets and the beta benchmark opt-out.
 set -euo pipefail
+unset AURORA_PERF_OSD
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 source scripts/lib-wait.sh
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
@@ -37,7 +38,7 @@ scene() {
     mkdir -m 700 "$XDG_RUNTIME_DIR"
     echo "$settings" >"$XDG_CONFIG_HOME/aurora/settings.json"
     local args=(--backend headless --socket "$WAYLAND_DISPLAY" --size 1440x900 --no-xwayland --exit-after-ms 20000)
-    if [[ "$name" != idle ]]; then
+    if [[ "$name" != idle* ]]; then
         args+=(--screenshot "$out/$name.png" --screenshot-frame 95)
     fi
     "$tmp/$build/aurora-comp" "${args[@]}" "$@" >"$out/$name.log" 2>&1 &
@@ -52,10 +53,16 @@ scene() {
             "$tmp/beta/aurora-shell" >"$out/$name-shell.log" 2>&1 &
             client=$!
             wait_for_log "$out/$name.log" 'new layer surface.*"aurora-dock".*trusted.*true' 70 ;;
-        idle)
-            "$tmp/beta/aurora-comp" --perf-sample-ms 3200 >"$out/idle.json"
-            jq -e '.frames == 0' "$out/idle.json" >/dev/null
-            grep -q 'FPS 0"' "$out/idle.log"
+        idle*)
+            "$tmp/beta/aurora-comp" --perf-sample-ms 3200 >"$out/$name.json"
+            jq -e '.frames == 0 and .beta' "$out/$name.json" >/dev/null
+            if [[ "$name" == idle ]]; then
+                jq -e '.perf_osd == true' "$out/$name.json" >/dev/null
+                grep -q 'FPS 0"' "$out/$name.log"
+            else
+                jq -e '.perf_osd == false' "$out/$name.json" >/dev/null
+                ! grep -q 'beta performance OSD' "$out/$name.log" || exit 1
+            fi
             kill "$comp"
             wait "$comp" || true
             comp=
@@ -72,6 +79,9 @@ scene() {
 }
 
 scene stable stable '{"dark":true}'
+AURORA_PERF_OSD=0 scene disabled beta '{"dark":true}'
+AURORA_PERF_OSD=0 scene idle-disabled beta '{"dark":true}'
+compare -metric AE "$out/stable.png" "$out/disabled.png" null: 2>"$out/disabled-diff.txt"
 scene dark beta '{"dark":true}'
 scene desktop-dark beta '{"dark":true,"accent":0}'
 scene desktop-light beta '{"dark":false,"accent":1}'

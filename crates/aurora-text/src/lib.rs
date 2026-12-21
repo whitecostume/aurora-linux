@@ -640,24 +640,31 @@ impl TextRenderer {
     }
 
     pub fn new() -> Self {
-        const DESIGN: [&str; 4] = [
-            "/usr/share/fonts/aurora/InterVariable.ttf",
-            "/usr/share/fonts/aurora/NotoSansSC-VF.ttf",
-            "/usr/share/fonts/aurora/JetBrainsMono-Regular.ttf",
-            "/usr/share/fonts/aurora/JetBrainsMono-Bold.ttf",
-        ];
+        let directory = std::path::PathBuf::from("/usr/share/fonts/aurora");
+        // Scene tests stage the image fonts without modifying the host.
+        #[cfg(debug_assertions)]
+        let directory = std::env::var_os("AURORA_TEST_FONT_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or(directory);
+        let design = [
+            "InterVariable.ttf",
+            "NotoSansSC-VF.ttf",
+            "JetBrainsMono-Regular.ttf",
+            "JetBrainsMono-Bold.ttf",
+        ]
+        .map(|name| directory.join(name));
 
         // A release image has exactly the delivery's four faces. Build the
         // database from those alone instead of `FontSystem::new()`'s full
         // system scan, so a distro Inter/Noto CJK cannot win the family
         // lookup. The variable `wght` axis is applied by cosmic-text's swash
         // path, so 250/550/650 are real weights, not synthetic ones.
-        if DESIGN.iter().all(|path| Path::new(path).is_file()) {
+        if design.iter().all(|path| path.is_file()) {
             let mut db = fontdb::Database::new();
-            for path in DESIGN {
+            for path in &design {
                 let _ = db.load_font_file(path);
             }
-            if db.len() >= DESIGN.len() {
+            if db.len() >= design.len() {
                 db.set_sans_serif_family("Inter");
                 db.set_monospace_family("JetBrains Mono");
                 return Self {

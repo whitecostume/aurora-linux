@@ -51,7 +51,7 @@ trap cleanup EXIT
 SOCKET="wayland-multi-$$-$RANDOM"
 COMP_LOG="$(mktemp)"
 SHELL_LOG="$(mktemp)"
-RUST_LOG="${RUST_LOG:-aurora_comp=info,smithay=error}" \
+RUST_LOG="${RUST_LOG:-aurora_comp=info,smithay=error},aurora_comp::planes=trace" \
     "$CARGO_TARGET_DIR/debug/aurora-comp" \
     --backend headless \
     --socket "$SOCKET" \
@@ -96,8 +96,14 @@ if [[ ! -s "$DUAL_OUT" ]]; then
     cat "$COMP_LOG" >&2
     exit 1
 fi
-# The second output must be registered (the compositor logs one line per
-# extra output; smithay's own wl_output log is at info level and filtered).
+# Each connector must also build its own stack before capture.
+for output in 0 1; do
+    grep -q "output elements ready output=$output " "$COMP_LOG" || {
+        echo "Missing element stack for output $output" >&2
+        exit 1
+    }
+done
+# Smithay's own wl_output log is at info level and filtered.
 if ! grep -q "registered output" "$COMP_LOG"; then
     echo "Multi-output test failed: the second output was not registered" >&2
     cat "$COMP_LOG" >&2

@@ -111,6 +111,7 @@ capture workspace-split-before-drag
 move 500 167
 button 1
 move 1550 300
+capture during-drag
 button 0
 for _ in {1..40}; do
     if [[ -s "$AURORA_SESSION_FILE" ]]; then
@@ -369,6 +370,11 @@ def crop(scene, x, y, w=1, h=1):
         "convert", os.path.join(folder, scene+".png"), "-crop", f"{w}x{h}+{x}+{y}",
         "+repage", "-depth", "8", "rgb:-"
     ])
+# The green client must span both sides of the seam until the button is
+# released. Sample below its header, clear of both Docks and the pointer.
+for x in (1380, 1610):
+    red, green, blue = crop("during-drag", x, 440)
+    assert green > blue + 30 and blue > red + 30, f"drag clipped at x={x}"
 full = "secondary-fullscreen"
 assert crop(full, 24, 90, 45, 45) == crop("after-drag", 24, 90, 45, 45), "primary Dock changed"
 assert crop(full, 5, 2, 115, 28) == crop("after-drag", 5, 2, 115, 28), "primary ribbon changed"

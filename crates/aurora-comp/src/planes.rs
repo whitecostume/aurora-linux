@@ -277,7 +277,57 @@ struct Identity {
 #[derive(Default)]
 pub(super) struct Desktop {
     ids: HashMap<(u64, u8), Identity>,
+    backdrops: HashMap<usize, render::LocalBackdrop>,
     wallpaper: Option<(Option<WallpaperKey>, TextureBuffer<GlesTexture>)>,
+}
+
+struct WindowLayer<'a> {
+    id: u64,
+    rect: Rectangle<i32, Logical>,
+    alpha: f32,
+    radius: f32,
+    focused: bool,
+    cache: &'a render::WindowCache,
+    native: Option<&'a Window>,
+}
+
+// Stationary windows are clipped to their workspace output. During a move
+// the same backing follows the pointer across connectors, including shadows.
+fn window_layers(app: &App, index: usize) -> impl Iterator<Item = WindowLayer<'_>> {
+    let moving =
+        |s: &WlSurface| matches!(&app.grab, Some(Grab::Move { surface, .. }) if surface == s);
+    let x11 = app.x11_windows.iter().rev().filter_map(move |w| {
+        let alpha = w.dock.alpha();
+        if alpha <= 0.
+            || (!moving(&w.surface) && (w.output != index || !app.x11_on_active_workspace(w)))
+        {
+            return None;
+        }
+        Some(WindowLayer {
+            id: w.id,
+            rect: w.dock.frame(app.x11_frame_rect(w)),
+            alpha,
+            radius: w.radius(),
+            focused: !w.x11.is_fullscreen() && app.active_x11 == Some(w.id),
+            cache: &app.x11_texture_cache,
+            native: None,
+        })
+    });
+    let wayland = app
+        .windows
+        .iter()
+        .rev()
+        .filter(move |w| w.render_visible && (w.output == index || moving(w.surface())))
+        .map(|w| WindowLayer {
+            id: w.id,
+            rect: Rectangle::new(w.visual_position(), w.visual_frame_size()),
+            alpha: w.alpha(),
+            radius: w.radius(),
+            focused: w.decorated() && app.active.as_ref() == Some(w.surface()),
+            cache: &app.window_texture_cache,
+            native: Some(w),
+        });
+    x11.chain(wayland)
 }
 
 impl Desktop {
@@ -300,27 +350,21 @@ impl Desktop {
             || app.dnd_icon.is_some()
             || !app.ime_popups.is_empty()
             || app.workspace_motion(index).is_some()
-            || (app.grab.is_some() && app.layout.outputs.len() > 1)
-            || !app.x11_windows.is_empty()
-            || !app.x11_popups.is_empty()
-            || app.scene_scale != scale
-            || app.windows.iter().any(|w| {
-                w.render_visible
-                    && PopupManager::popups_for_surface(w.surface())
-                        .next()
-                        .is_some()
-            })
         {
             return None;
         }
         let theme = Theme::from(&app.settings);
         app.ensure_wallpaper(renderer, screen, theme.dark).ok()?;
         app.ensure_shadow_texture(renderer);
-        app.ensure_control_glyphs(renderer, scale, theme);
+        // Share backing textures at the densest scale. Each connector
+        // independently projects them into its own physical coordinates.
+        let backing = app.scene_scale;
+        app.ensure_control_glyphs(renderer, backing, theme);
         render::ensure_rounded_program(app, renderer);
         render::ensure_shadow_program(app, renderer);
         render::ensure_acrylic_program(app, renderer);
-        let trees = render::collect_window_elements_with(renderer, &mut app.windows, scale, false);
+        let trees =
+            render::collect_window_elements_with(renderer, &mut app.windows, backing, false);
         render::render_window_textures(
             renderer,
             &app.windows,
@@ -328,11 +372,22 @@ impl Desktop {
             theme,
             app.control_glyphs.as_ref(),
             &mut app.window_texture_cache,
-            scale,
+            backing,
             &trees,
         )
         .ok()?;
-        let mut acrylic = render::resolve_acrylic(app, screen);
+        render::render_x11_window_textures(
+            renderer,
+            &mut app.x11_windows,
+            app.active_x11,
+            theme,
+            app.control_glyphs.as_ref(),
+            &mut app.x11_texture_cache,
+            backing,
+        )
+        .ok()?;
+        let mut acrylic =
+            render::acrylic_targets(app, app.layout.outputs[index].mode_size, Some(index));
         let output = &app.layout.outputs[index];
         let offset = output.position;
         let mut elements = Vec::new();
@@ -353,27 +408,38 @@ impl Desktop {
             ids.insert(key, entry);
             id
         };
-        for w in app
-            .windows
-            .iter()
+        // Match the sampled scene's stacking order. Override-redirect menus
+        // have global coordinates. XDG popups stay just above their parent.
+        for popup in render::collect_x11_popup_elements(renderer, app, scale, offset)
+            .into_iter()
             .rev()
-            .filter(|w| w.render_visible && w.output == index)
         {
-            let rect = Rectangle::new(w.visual_position() - offset, w.visual_frame_size());
+            elements.extend(popup.into_iter().map(OutputElement::from));
+        }
+        let x11_menus = elements.len();
+        let mut xdg_menus = 0;
+        for layer in window_layers(app, index) {
+            if let Some(window) = layer.native {
+                let popups = render::xdg_popups(renderer, window, scale, offset);
+                xdg_menus += popups.len();
+                elements.extend(popups.into_iter().map(OutputElement::from));
+            }
+            let mut rect = layer.rect;
+            rect.loc -= offset;
             if rect.size.w <= 0 || rect.size.h <= 0 {
                 continue;
             }
             let physical: Rectangle<i32, Physical> = rect.to_physical_precise_round(scale);
-            let texture = app.window_texture_cache.get(&w.id)?;
-            let revision = app.window_texture_cache.revision(w.id)?;
+            let texture = layer.cache.get(&layer.id)?;
+            let revision = layer.cache.revision(layer.id)?;
             let exact = physical.size
                 == texture
                     .size()
                     .to_logical(1, Transform::Normal)
                     .to_physical(1);
             let id = identify(
-                (w.id, 1),
-                Pixels::Body(if exact { 0 } else { revision }, w.radius()),
+                (layer.id, 1),
+                Pixels::Body(if exact { 0 } else { revision }, layer.radius),
                 texture,
             );
             let size = physical.size;
@@ -383,21 +449,21 @@ impl Desktop {
                 texture,
                 rect,
                 scale,
-                w.alpha(),
+                layer.alpha,
                 app.rounded_program.as_ref()?,
                 vec![
                     Uniform::new("size", (size.w as f32, size.h as f32)),
-                    Uniform::new("radius", w.radius()),
+                    Uniform::new("radius", layer.radius),
                 ],
             );
             if exact && let OutputElement::Effect(shader) = &mut body {
-                shader.history = app.window_texture_cache.damage(w.id);
+                shader.history = layer.cache.damage(layer.id);
             }
             elements.push(body);
-            if w.decorated() && app.active.as_ref() == Some(w.surface()) {
-                let (strips, color) = render::focus_strips(rect, w.alpha(), theme);
+            if layer.focused {
+                let (strips, color) = render::focus_strips(rect, layer.alpha, theme);
                 for (i, strip) in strips.into_iter().enumerate() {
-                    let id = identify((w.id, 3 + i as u8), Pixels::Ring(color), texture);
+                    let id = identify((layer.id, 3 + i as u8), Pixels::Ring(color), texture);
                     elements.push(
                         SolidColorRenderElement::new(
                             id,
@@ -414,18 +480,18 @@ impl Desktop {
             let extent: Size<i32, Physical> = shadow.to_physical_precise_round(scale).size;
             let inset = (extent.w - size.w) as f32 * 0.5;
             let texture = app.shadow_texture.as_ref()?;
-            let id = identify((w.id, 2), Pixels::Shadow(w.radius(), inset), texture);
+            let id = identify((layer.id, 2), Pixels::Shadow(layer.radius, inset), texture);
             elements.push(effect(
                 renderer,
                 id,
                 texture,
                 shadow,
                 scale,
-                w.alpha() * if theme.dark { 0.26 } else { 0.13 },
+                layer.alpha * if theme.dark { 0.26 } else { 0.13 },
                 app.shadow_program.as_ref()?,
                 vec![
                     Uniform::new("size", (extent.w as f32, extent.h as f32)),
-                    Uniform::new("radius", w.radius()),
+                    Uniform::new("radius", layer.radius),
                     Uniform::new("inset", inset),
                     Uniform::new("sigma", SHADOW_SIGMA),
                 ],
@@ -449,7 +515,7 @@ impl Desktop {
         }
         let src = app
             .layout
-            .output_source(index, scale)
+            .output_source(index, backing)
             .to_f64()
             .to_logical(1.);
         elements.push(
@@ -463,7 +529,15 @@ impl Desktop {
             )
             .into(),
         );
-        render::local_backdrops(app, renderer, index, &elements, &mut acrylic).ok()?;
+        render::local_backdrops(
+            app,
+            renderer,
+            index,
+            &elements,
+            &mut acrylic,
+            &mut self.backdrops,
+        )
+        .ok()?;
         let mut overlays = Vec::new();
         let mut layers: Vec<_> = app
             .layers
@@ -485,8 +559,7 @@ impl Desktop {
             if let Some(a) = acrylic.iter().find(|a| a.layer == n) {
                 let texture = a.texture.as_ref()?;
                 let id = identify((n as u64, 0), Pixels::Glass(a.radius, a.tint), texture);
-                let mut rect = a.destination;
-                rect.loc -= offset.to_physical_precise_round(scale);
+                let rect = a.destination;
                 let logical = rect.to_f64().to_logical(scale).to_i32_round();
                 if logical.to_physical_precise_round(scale) != rect {
                     return None;
@@ -504,6 +577,9 @@ impl Desktop {
             }
         }
         overlays.extend(elements);
+        tracing::trace!(
+            "output elements ready output={index} scale={scale} x11_menus={x11_menus} xdg_menus={xdg_menus}"
+        );
         self.ids = ids;
         Some(overlays)
     }

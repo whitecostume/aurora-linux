@@ -285,7 +285,7 @@ if $dialog_scene; then
     clicks+=(--test-click 40,700 --test-click 40,700 --test-click 421,103 \
              --test-click 1346,49 --test-click 40,700 --test-click 1414,49)
 fi
-RUST_LOG="${RUST_LOG:-aurora_comp=info,smithay=error}" \
+RUST_LOG="${RUST_LOG:-aurora_comp=info,smithay=error},aurora_comp::planes=trace" \
     "$CARGO_TARGET_DIR/debug/aurora-comp" \
     --backend headless \
     --socket "$SOCKET" \
@@ -459,6 +459,10 @@ maps="$(grep -c "X11 popup mapped" "$COMP_LOG" 2>/dev/null || true)"
 }
 grep -q "X11 popup surface associated" "$COMP_LOG" || {
     echo "X11 popup test failed: the popup wl_surface was never associated" >&2
+    exit 1
+}
+grep -Eq 'output elements ready .*x11_menus=[2-9]' "$COMP_LOG" || {
+    echo "Menu and submenu did not reach the output element stack" >&2
     exit 1
 }
 grep -q "POPUP-CLICK 90 55" "$FIXTURE_LOG" || {

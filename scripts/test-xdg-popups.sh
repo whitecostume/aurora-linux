@@ -30,6 +30,7 @@ run_scene() {
         extra=(--test-lock --test-lock-password demo --screenshot-on-unlock)
     fi
     rm -f "$shot" "$AURORA_SESSION_FILE"
+    RUST_LOG="${RUST_LOG:-aurora_comp=info},aurora_comp::planes=trace" \
     AURORA_LOCK_DEV_PASSWORD=demo "$CARGO_TARGET_DIR/debug/aurora-comp" --backend headless --size 1440x900 \
         --no-xwayland --socket popup-test --test-click-frame "$click_frame" "${extra[@]}" \
         --test-click 300,300 --test-click "$target" \
@@ -57,6 +58,8 @@ run_scene() {
     grep -q 'popup frame callback' "$TMP/client.log" || fail "popup animation stalled"
     # Parent content ends at x=896. The popup must remain visible at x=990.
     if [[ "$mode" == visible ]]; then
+        grep -Eq 'output elements ready .*xdg_menus=[1-9]' "$TMP/comp.log" \
+            || fail "popup did not reach the output element stack"
         [[ "$(convert "$shot" -format '%[pixel:p{990,175}]' info:)" == *'255,0,255'* ]] \
             || fail "popup clipped to parent frame"
     else

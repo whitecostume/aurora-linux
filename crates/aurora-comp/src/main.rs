@@ -2698,13 +2698,14 @@ struct App {
     wallpaper_key: Option<WallpaperKey>,
     /// Native DRM state; `None` for the winit/headless backends.
     drm: crate::drm::DrmHandle,
+    virtual_desktops: Vec<planes::Desktop>,
     window_texture_cache: render::WindowCache,
     /// Four window-control glyphs in the three design colours, rebuilt only
     /// when the theme or scale changes.
     control_glyphs: Option<ControlGlyphs>,
     /// X11 windows are pre-rendered into their own textures so they share the
     /// same frame, titlebar and rounded-corner rendering as native windows.
-    x11_texture_cache: HashMap<u64, GlesTexture>,
+    x11_texture_cache: render::WindowCache,
     /// Offscreen scene target for the winit backend. Acrylic layers must
     /// sample the composited scene before they are drawn, and a window
     /// framebuffer cannot be sampled as a texture.
@@ -12024,7 +12025,11 @@ fn setup_session_with_outputs(
         ipc_wake: None,
         control_pending: Vec::new(),
         live_perf: live_perf::LivePerf::new(args.backend),
-        perf_osd: aurora_common::DEVELOPMENT_IMAGE.then(perf_osd::PerfOsd::new),
+        // Opt out at session start so the sampler itself cannot wake an
+        // idle compositor or prevent primary-plane scanout during benchmarks.
+        perf_osd: (aurora_common::DEVELOPMENT_IMAGE
+            && std::env::var_os("AURORA_PERF_OSD").as_deref() != Some(std::ffi::OsStr::new("0")))
+        .then(perf_osd::PerfOsd::new),
         pending_screenshot: None,
         snap_preview: None,
         test_click,
@@ -12115,9 +12120,10 @@ fn setup_session_with_outputs(
         wallpaper: None,
         wallpaper_key: None,
         drm: crate::drm::empty_handle(),
+        virtual_desktops: Vec::new(),
         window_texture_cache: Default::default(),
         control_glyphs: None,
-        x11_texture_cache: HashMap::new(),
+        x11_texture_cache: Default::default(),
         scene_texture: None,
         acrylic_program: None,
         acrylic_program_failed: false,

@@ -20,7 +20,7 @@ DEBIAN_FRONTEND=noninteractive $SUDO apt-get install -y -qq \
     libdbus-1-dev libpolkit-gobject-1-dev libglib2.0-dev libsqlite3-dev libflatpak-dev \
     libpam0g-dev \
     libvulkan1 mesa-vulkan-drivers vulkan-tools imagemagick \
-    weston foot seatd xwayland x11-apps xclip bubblewrap squashfs-tools flatpak gnupg fcitx5 fcitx5-pinyin \
+    weston foot seatd xwayland x11-apps x11-utils xclip bubblewrap squashfs-tools flatpak gnupg fcitx5 fcitx5-pinyin \
     python3-dbus python3-gi python3-fonttools python3-pil \
     dbus polkitd woff2 \
     fonts-inter fonts-noto-cjk fonts-noto-color-emoji fonts-jetbrains-mono

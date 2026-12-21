@@ -45,7 +45,8 @@ impl App {
     pub(super) fn poll_control(&mut self) {
         self.advance_barriers(false);
         self.poll_ime();
-        self.live_perf.poll(&self.layout, self.locked);
+        self.live_perf
+            .poll(&self.layout, self.locked, self.perf_osd.is_some());
         for _ in 0..ACCEPT_BUDGET {
             let (stream, _) = match self.control_listener.accept() {
                 Ok(connection) => connection,

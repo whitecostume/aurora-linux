@@ -345,7 +345,7 @@ impl LivePerf {
         }
     }
 
-    pub(super) fn poll(&mut self, layout: &OutputLayout, locked: bool) {
+    pub(super) fn poll(&mut self, layout: &OutputLayout, locked: bool, perf_osd: bool) {
         let Some(mut sample) = self
             .pending
             .take_if(|s| locked || Instant::now() >= s.deadline)
@@ -367,6 +367,7 @@ impl LivePerf {
         }
         .into();
         report["beta"] = aurora_common::DEVELOPMENT_IMAGE.into();
+        report["perf_osd"] = perf_osd.into();
         report["gpu_elapsed_ms"] = if sample.gpu.ms.is_empty() {
             serde_json::Value::Null
         } else {
