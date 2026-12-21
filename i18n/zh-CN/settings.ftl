@@ -413,3 +413,7 @@ processor-threads = { $arg0 } · { $arg1 } 线程
 processor = 处理器
 memory = 内存
 graphics = 图形
+page-drivers-subtitle = 查看当前绑定的图形驱动和 Aurora 镜像选项。
+page-printers-subtitle = 管理 CUPS 队列，设置默认打印机并打印测试页。
+page-startup-subtitle = 管理当前账户登录桌面时运行的应用。
+page-storage-subtitle = 查看系统和用户存储的容量。

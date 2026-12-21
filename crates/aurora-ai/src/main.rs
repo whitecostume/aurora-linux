@@ -30,6 +30,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
+use aurora_ai::l10n;
 use aurora_ai::{
     AiAction, AiError, AiPlan, AiRequest, AiResponse, DisplayAction, History, MAX_REQUEST_BYTES,
     PathError, Planner, SOCKET_NAME, ScreenshotMode, Session, SettingKey, UndoOp, UndoOutcome,
@@ -38,7 +39,6 @@ use aurora_ai::{
     request_screenshot, rollback, safe_source, unique_destination,
 };
 use aurora_apps::Registry;
-use aurora_ai::l10n;
 use aurora_common::i18n;
 use aurora_common::settings::Settings;
 
@@ -203,7 +203,10 @@ fn handle_connection(
                                 &writer,
                                 &AiResponse::Error {
                                     plan_id: None,
-                                    message: aurora_i18n::error(l10n::t(l10n::Key::AiAuditFailed), error),
+                                    message: aurora_i18n::error(
+                                        l10n::t(l10n::Key::AiAuditFailed),
+                                        error,
+                                    ),
                                 },
                             )?;
                             continue;
@@ -380,7 +383,7 @@ fn execute(
         }
     }
     let detail = tidy_done_summary(plan, &undo)
-        .unwrap_or_else(|| details.join(l10n::t(l10n::Key::AiListSeparator)));
+        .unwrap_or_else(|| details.join(&l10n::t(l10n::Key::AiListSeparator)));
     // A cancel can arrive while the last action runs. Decide under the session
     // lock so a completed plan is not reported as cancelled, or vice versa.
     let cancelled = {
@@ -522,7 +525,11 @@ fn undo(
         return Ok(());
     };
     let outcome = apply_undo_record(&record);
-    let detail = rollback_detail(&outcome, l10n::Key::AiUndoRestored, l10n::Key::AiUndoPartial);
+    let detail = rollback_detail(
+        &outcome,
+        l10n::Key::AiUndoRestored,
+        l10n::Key::AiUndoPartial,
+    );
     let result = if outcome.failures.is_empty() {
         "done"
     } else {
@@ -580,7 +587,7 @@ fn rollback_detail(outcome: &UndoOutcome, success: l10n::Key, partial: l10n::Key
             "{restored} · {}",
             l10n::one(
                 partial,
-                outcome.failures.join(l10n::t(l10n::Key::AiListSeparator))
+                outcome.failures.join(&l10n::t(l10n::Key::AiListSeparator))
             )
         )
     }
@@ -629,10 +636,10 @@ fn execute_action(action: &AiAction, undo: &mut UndoRecord) -> Result<String> {
                     .take(3)
                     .cloned()
                     .collect::<Vec<_>>()
-                    .join(l10n::t(l10n::Key::AiListSeparator));
+                    .join(&l10n::t(l10n::Key::AiListSeparator));
                 if matches.len() > 3 {
                     sample.push(' ');
-                    sample.push_str(l10n::t(l10n::Key::AiListMore));
+                    sample.push_str(&l10n::t(l10n::Key::AiListMore));
                 }
                 Ok(l10n::two(l10n::Key::AiFilesFound, matches.len(), sample))
             }
@@ -691,7 +698,7 @@ fn execute_action(action: &AiAction, undo: &mut UndoRecord) -> Result<String> {
                     aurora_search::shorten_home(destination),
                 ));
             }
-            Ok(details.join(l10n::t(l10n::Key::AiListSeparator)))
+            Ok(details.join(&l10n::t(l10n::Key::AiListSeparator)))
         }
         AiAction::RenameFile { path, name } => {
             if !valid_new_name(name) {
@@ -704,7 +711,9 @@ fn execute_action(action: &AiAction, undo: &mut UndoRecord) -> Result<String> {
             let source =
                 safe_source(&roots, path).map_err(|error| source_error(error, path, path))?;
             let Some(parent) = source.parent() else {
-                return Err(AiError::Rejected(l10n::t(l10n::Key::AiPathOutside).to_string()).into());
+                return Err(
+                    AiError::Rejected(l10n::t(l10n::Key::AiPathOutside).to_string()).into(),
+                );
             };
             let target = parent.join(name);
             if fs::symlink_metadata(&target).is_ok() {
@@ -745,7 +754,7 @@ fn execute_action(action: &AiAction, undo: &mut UndoRecord) -> Result<String> {
                 // There is no image editor in the executor. Say so in the
                 // same detail the toast/history shows; never claim annotation.
                 detail.push_str(" · ");
-                detail.push_str(l10n::t(l10n::Key::AiScreenshotAnnotateNote));
+                detail.push_str(&l10n::t(l10n::Key::AiScreenshotAnnotateNote));
             }
             Ok(detail)
         }

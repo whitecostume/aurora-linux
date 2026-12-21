@@ -108,7 +108,12 @@ impl<'a> DefaultsPage<'a> {
         );
         let header = translate(self.card.header(), offset);
         if header.y + paint.px(16) > 0 {
-            paint.card_header(column, header, &tr::t(tr::Key::FilesAndLinks), &self.summary);
+            paint.card_header(
+                column,
+                header,
+                &tr::t(tr::Key::FilesAndLinks),
+                &self.summary,
+            );
         }
         for (index, entry) in self.rows.iter().enumerate() {
             if visible(entry.bounds, offset, height) {

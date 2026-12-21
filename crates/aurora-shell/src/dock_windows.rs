@@ -446,7 +446,7 @@ impl Shell {
             "dock.windows",
         )?;
         if let Some((_, panel)) = menu.close.as_mut() {
-            let close = i18n::t(TextKey::LauncherClose);
+            let close = l10n::t(l10n::Key::LauncherClose);
             Self::paint_window_panel(
                 &mut self.text,
                 panel,
@@ -455,7 +455,7 @@ impl Shell {
                 tint,
                 opaque,
                 [(
-                    close,
+                    close.as_str(),
                     None,
                     menu.keyboard_selection || menu.close_hover,
                     menu.keyboard_selection,

@@ -616,13 +616,9 @@ impl Layout<'_> {
     }
 
     fn button(&mut self, at: Rect, key: K, kind: Button, enabled: bool, control: Control) {
-        self.page.elements.push(Element::Button(
-            at,
-            tr::t(key).into(),
-            kind,
-            enabled,
-            control,
-        ));
+        self.page
+            .elements
+            .push(Element::Button(at, tr::t(key), kind, enabled, control));
     }
 
     fn back(&mut self) {
@@ -912,7 +908,7 @@ impl Layout<'_> {
             let role_text = if last_admin {
                 format!("{} · {}", role(user.admin), tr::t(K::AccountLastAdmin))
             } else {
-                role(user.admin).into()
+                role(user.admin)
             };
             view.row(Row::new(tr::t(K::AccountType), role_text).action(
                 K::AccountChangeType,
@@ -940,7 +936,7 @@ impl Layout<'_> {
             let title = if has_sessions {
                 tr::one(K::AccountSessionCount, user.sessions.len())
             } else {
-                tr::t(K::AccountNoSessions).into()
+                tr::t(K::AccountNoSessions)
             };
             let detail = if has_sessions {
                 tr::t(K::AccountLocalSession)

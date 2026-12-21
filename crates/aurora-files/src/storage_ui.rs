@@ -495,13 +495,9 @@ impl App {
                         Device::Mounted(mount) => (
                             device.name(),
                             aurora_i18n::common::files_open(),
-                            mount
-                                .can_unmount()
-                                .then(|| files::t(Key::DeviceUnmount)),
+                            mount.can_unmount().then(|| files::t(Key::DeviceUnmount)),
                         ),
-                        Device::Available(_) => {
-                            (device.name(), files::t(Key::DeviceMount), None)
-                        }
+                        Device::Available(_) => (device.name(), files::t(Key::DeviceMount), None),
                     })
                     .collect();
                 if rows.is_empty() {
@@ -519,9 +515,7 @@ impl App {
                         (
                             mount.name().into(),
                             aurora_i18n::common::files_open(),
-                            mount
-                                .can_unmount()
-                                .then(|| files::t(Key::ShareDisconnect)),
+                            mount.can_unmount().then(|| files::t(Key::ShareDisconnect)),
                         )
                     })
                     .collect();

@@ -3014,13 +3014,10 @@ mod tests {
 
     #[test]
     fn every_editor_key_keeps_its_placeholder_count() {
-        // A translation that drops or adds `{}` would shift the values the
-        // `one`/`two`/`three` helpers insert. English is the reference: every
-        // row was authored with the same number of values.
         for key in editor::ALL {
-            let expected = editor::text(Language::En, *key).matches("{}").count();
+            let expected = editor::text(Language::En, *key).matches("$arg").count();
             for language in Language::ALL {
-                let actual = editor::text(language, *key).matches("{}").count();
+                let actual = editor::text(language, *key).matches("$arg").count();
                 assert_eq!(
                     actual, expected,
                     "{key:?} has {actual} placeholders in {language:?}, English has {expected}"

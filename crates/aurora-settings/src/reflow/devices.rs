@@ -7,8 +7,7 @@ use smithay_client_toolkit::seat::keyboard::Keysym;
 
 use super::{Card, Column, Paint, Rect, Row, color, fill, rect, stroke};
 use crate::{
-    Action, TextColor, WEIGHT_LABEL, WEIGHT_TITLE, draw_polyline, layout,
-    timer_label, tr,
+    Action, TextColor, WEIGHT_LABEL, WEIGHT_TITLE, draw_polyline, layout, timer_label, tr,
 };
 
 pub fn device_key(focus: Option<&Action>, key: Keysym, speed: i32) -> Option<Action> {
@@ -240,7 +239,8 @@ impl Paint<'_> {
         let mut card = Card::new(self, bounds);
         let enabled = tr::t(tr::Key::Enabled);
         let badge_style = self.style(8.0, 11.0).weight(WEIGHT_TITLE);
-        let badge_w = self.text.measure_styled(&enabled, badge_style).ceil() as i32 + 2 * self.px(6);
+        let badge_w =
+            self.text.measure_styled(&enabled, badge_style).ceil() as i32 + 2 * self.px(6);
         let badge_h = self.px(11) + 2 * self.px(3);
         let width = card.inner.width - badge_w - self.px(12);
         let rows = [

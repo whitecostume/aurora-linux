@@ -413,3 +413,7 @@ processor-threads = { $arg0 } · { $arg1 } потоков
 processor = Процессор
 memory = Память
 graphics = Графика
+page-drivers-subtitle = View bound graphics drivers and Aurora image options.
+page-printers-subtitle = Manage CUPS queues, choose a default printer and print a test page.
+page-startup-subtitle = Manage applications that start when you sign in.
+page-storage-subtitle = Check system and user storage capacity.

@@ -396,7 +396,10 @@ impl Frame {
         let hint = l10n::switcher_release_for(app.settings.language);
         let cancel = aurora_i18n::common::switcher_cancel_for(app.settings.language);
         let kbd = TextStyle::new(8.5, 11.0, "JetBrains Mono");
-        for (key, label, align_right) in [("Alt", hint.as_str(), false), ("Esc", cancel.as_str(), true)] {
+        for (key, label, align_right) in [
+            ("Alt", hint.as_str(), false),
+            ("Esc", cancel.as_str(), true),
+        ] {
             let key_width = app.text_renderer.measure_styled(key, kbd).ceil() as i32 + 10;
             let max_label = layout.panel.size.w / 2 - INSET - key_width - 9;
             let label_width =

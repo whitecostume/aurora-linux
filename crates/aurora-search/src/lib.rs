@@ -212,7 +212,7 @@ fn setting_score(page: &aurora_common::pages::Page, needle: &str) -> Option<u8> 
         Some(1)
     } else if label.contains(needle) {
         Some(2)
-    } else if page.matches(needle) {
+    } else if aurora_i18n::page_matches(page, needle) {
         Some(3)
     } else {
         None

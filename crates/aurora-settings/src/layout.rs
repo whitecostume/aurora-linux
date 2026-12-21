@@ -216,7 +216,7 @@ pub fn filter(query: &str) -> Vec<usize> {
     PAGES
         .iter()
         .enumerate()
-        .filter(|(_, page)| page.info.matches(&needle))
+        .filter(|(_, page)| aurora_i18n::page_matches(page.info, &needle))
         .map(|(index, _)| index)
         .collect()
 }

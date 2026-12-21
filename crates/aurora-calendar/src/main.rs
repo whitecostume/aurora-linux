@@ -16,10 +16,10 @@ use aurora_common::{
     i18n,
     settings::{CalendarEdit, Settings},
 };
-use l10n::{Key, t};
 use aurora_ics::Agenda;
 use aurora_text::{Movement, TextInput, TextRenderer, WaylandClipboard};
 use chrono::{Datelike, Days, Local, Months, NaiveDate};
+use l10n::{Key, t};
 use smithay_client_toolkit::{
     compositor::CompositorState,
     output::OutputState,

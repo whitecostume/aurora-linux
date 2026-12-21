@@ -60,12 +60,6 @@ impl Page {
     pub fn matches(&self, needle: &str) -> bool {
         self.label.to_lowercase().contains(needle)
             || self.english.to_lowercase().contains(needle)
-            || crate::i18n::page_label(self.id)
-                .to_lowercase()
-                .contains(needle)
-            || crate::i18n::group_label(self.group)
-                .to_lowercase()
-                .contains(needle)
             || self
                 .keywords
                 .iter()
@@ -326,30 +320,6 @@ mod tests {
         assert_eq!(index, 9, "语言 is the tenth page");
         assert_eq!(PAGES[index - 1].id, PageId::Updates);
         assert_eq!(PAGES[index + 1].id, PageId::Accessibility);
-    }
-
-    #[test]
-    fn a_page_matches_its_label_in_each_interface_language() {
-        let _guard = crate::i18n::TEST_LOCK
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let appearance = PAGES
-            .iter()
-            .find(|page| page.id == PageId::Appearance)
-            .expect("appearance page");
-        let language = PAGES
-            .iter()
-            .find(|page| page.id == PageId::Language)
-            .expect("language page");
-        crate::i18n::set_language(crate::i18n::Language::De);
-        assert!(appearance.matches("darstellung"));
-        assert!(language.matches("sprache"));
-        crate::i18n::set_language(crate::i18n::Language::Ja);
-        assert!(appearance.matches("外観"));
-        assert!(language.matches("言語"));
-        crate::i18n::set_language(crate::i18n::Language::Fr);
-        assert!(appearance.matches("apparence"));
-        crate::i18n::set_language(crate::i18n::Language::ZhCn);
     }
 
     #[test]

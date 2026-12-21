@@ -122,7 +122,7 @@ impl GpuStage {
 const TIME_ELAPSED_EXT: u32 = 0x88BF;
 const GPU_DISJOINT_EXT: u32 = 0x8FBB;
 const QUERY_COUNTER_BITS_EXT: u32 = 0x8864;
-const SLOTS: usize = 4;
+const SLOTS: usize = 8;
 const MAX_STAGE_QUERIES: usize = 8;
 
 #[derive(Clone, Copy, Default)]
@@ -638,6 +638,12 @@ impl LivePerf {
             let slot = &mut sample.gpu.slots[slot_idx];
             if rendered && slot.used > 0 {
                 slot.busy = true;
+                // `DrmCompositor::render_frame` flushes the GL stream before
+                // returning, so the trailing `EndQuery(GL_TIME_ELAPSED)` from
+                // `end_stage(Composite)` would otherwise sit unflushed until
+                // the next frame — inflating `composite` by the full inter-frame
+                // idle gap on llvmpipe/SVGA3D and starving query readiness.
+                let _ = renderer.with_context(|gl| unsafe { gl.Flush() });
             } else {
                 slot.busy = false;
                 slot.used = 0;

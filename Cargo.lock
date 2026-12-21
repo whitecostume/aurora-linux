@@ -796,6 +796,7 @@ version = "0.1.0"
 dependencies = [
  "aurora-apps",
  "aurora-common",
+ "aurora-i18n",
 ]
 
 [[package]]

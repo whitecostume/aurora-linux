@@ -132,7 +132,7 @@ impl Shell {
             .iter()
             .map(|category| {
                 let label = category_label(*category);
-                let width = self.measure_launcher_text(label, style);
+                let width = self.measure_launcher_text(&label, style);
                 (width + padding).max(chrome::LAUNCH_CHIP_W)
             })
             .collect()
@@ -530,10 +530,13 @@ impl Shell {
 
             let mut note = SceneNode::new(ids.next(), region_rect(layout.recent_label));
             note.label = Some(
-                SceneLabel::new(crate::l10n::t(crate::l10n::Key::LauncherRecentNote), text_style(10.5, 15.0))
-                    .color(palette.tertiary.as_rgba())
-                    .align(TextAlign::Right)
-                    .single_line(),
+                SceneLabel::new(
+                    crate::l10n::t(crate::l10n::Key::LauncherRecentNote),
+                    text_style(10.5, 15.0),
+                )
+                .color(palette.tertiary.as_rgba())
+                .align(TextAlign::Right)
+                .single_line(),
             );
             root.children.push(note);
         }

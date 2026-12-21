@@ -67,26 +67,10 @@ mod tr {
     pub fn page_subtitle(id: aurora_common::pages::PageId) -> String {
         use aurora_common::pages::PageId;
         match id {
-            PageId::Drivers => aurora_common::i18n::hardware_copy(
-                "查看当前绑定的图形驱动和 Aurora 镜像选项。",
-                "View bound graphics drivers and Aurora image options.",
-            )
-            .to_string(),
-            PageId::Printers => aurora_common::i18n::hardware_copy(
-                "管理 CUPS 队列，设置默认打印机并打印测试页。",
-                "Manage CUPS queues, choose a default printer and print a test page.",
-            )
-            .to_string(),
-            PageId::Startup => aurora_common::i18n::hardware_copy(
-                "管理当前账户登录桌面时运行的应用。",
-                "Manage applications that start when you sign in.",
-            )
-            .to_string(),
-            PageId::Storage => aurora_common::i18n::hardware_copy(
-                "查看系统和用户存储的容量。",
-                "Check system and user storage capacity.",
-            )
-            .to_string(),
+            PageId::Drivers => t(Key::PageDriversSubtitle),
+            PageId::Printers => t(Key::PagePrintersSubtitle),
+            PageId::Startup => t(Key::PageStartupSubtitle),
+            PageId::Storage => t(Key::PageStorageSubtitle),
             PageId::Accessibility => String::new(),
             PageId::Appearance => t(Key::PageAppearanceSubtitle),
             PageId::Wallpaper => t(Key::PageWallpaperSubtitle),
@@ -856,13 +840,10 @@ impl UpdateInfo {
 
     fn headline(&self) -> (String, String) {
         if self.phase == "unknown" {
-            return (
-                tr::t(tr::Key::UpdateServiceUnreachable).into(),
-                String::new(),
-            );
+            return (tr::t(tr::Key::UpdateServiceUnreachable), String::new());
         }
         if !self.error.is_empty() {
-            return (tr::t(tr::Key::UpdateFailed).into(), self.error.clone());
+            return (tr::t(tr::Key::UpdateFailed), self.error.clone());
         }
         let (headline, detail) = match self.phase.as_str() {
             "idle" if self.update_available => (
@@ -6030,12 +6011,7 @@ impl App {
                 } else {
                     String::new()
                 };
-                page.title_note(
-                    &mut canvas,
-                    &mut self.text,
-                    available,
-                    &reboot_note,
-                );
+                page.title_note(&mut canvas, &mut self.text, available, &reboot_note);
                 let row = layout::row(available, 0);
                 page.row(&mut canvas, &mut self.text, row, &headline, &detail);
                 let right = row.control.x + row.control.width;

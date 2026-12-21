@@ -597,7 +597,8 @@ impl Planner {
     }
 
     fn display_plan(&self, prompt: &str) -> AiPlan {
-        let summary = aurora_i18n::common::t(aurora_i18n::common::Key::AiSuggestionDisplay).to_string();
+        let summary =
+            aurora_i18n::common::t(aurora_i18n::common::Key::AiSuggestionDisplay).to_string();
         AiPlan {
             id: new_plan_id(),
             prompt: prompt.to_string(),
@@ -690,7 +691,10 @@ impl Planner {
         };
         let target = parent.join(name);
         if fs::symlink_metadata(&target).is_ok() {
-            return Err(AiError::Rejected(l10n::one(l10n::Key::AiRenameExists, name)));
+            return Err(AiError::Rejected(l10n::one(
+                l10n::Key::AiRenameExists,
+                name,
+            )));
         }
         let old_name = path.file_name().unwrap_or_default().to_string_lossy();
         Ok(AiPlan {
@@ -1179,7 +1183,9 @@ impl Session {
     /// Verify the nonce and move the plan to `Executing`.
     pub fn approve(&mut self, plan_id: &str, nonce: &str) -> Result<AiPlan, AiError> {
         let Some(pending) = self.plans.get_mut(plan_id) else {
-            return Err(AiError::Rejected(l10n::t(l10n::Key::AiPlanGone).to_string()));
+            return Err(AiError::Rejected(
+                l10n::t(l10n::Key::AiPlanGone).to_string(),
+            ));
         };
         if pending.state != PlanState::AwaitingApproval {
             return Err(AiError::Rejected(
@@ -1208,7 +1214,9 @@ impl Session {
     /// current action; the executor checks `is_cancelled` between steps.
     pub fn cancel(&mut self, plan_id: &str) -> Result<(), AiError> {
         let Some(pending) = self.plans.get_mut(plan_id) else {
-            return Err(AiError::Rejected(l10n::t(l10n::Key::AiPlanGone).to_string()));
+            return Err(AiError::Rejected(
+                l10n::t(l10n::Key::AiPlanGone).to_string(),
+            ));
         };
         if matches!(pending.state, PlanState::Done | PlanState::Cancelled) {
             return Err(AiError::Rejected(
@@ -1745,7 +1753,8 @@ pub fn control_request(
     if line.trim().is_empty() {
         return Err(l10n::t(l10n::Key::AiControlUnavailable).to_string());
     }
-    serde_json::from_str(line.trim()).map_err(|error| l10n::one(l10n::Key::AiControlRejected, error))
+    serde_json::from_str(line.trim())
+        .map_err(|error| l10n::one(l10n::Key::AiControlRejected, error))
 }
 
 /// Ask the compositor for a screen capture and verify it wrote the file.
@@ -1779,7 +1788,8 @@ pub fn list_outputs(socket: &Path) -> Result<Vec<OutputInfo>, String> {
     if !response.ok {
         return Err(l10n::one(l10n::Key::AiDisplayFailed, response.error));
     }
-    serde_json::from_str(&response.data).map_err(|error| l10n::one(l10n::Key::AiDisplayFailed, error))
+    serde_json::from_str(&response.data)
+        .map_err(|error| l10n::one(l10n::Key::AiDisplayFailed, error))
 }
 
 /// Bring the second output online by re-applying its current scale.
@@ -2258,7 +2268,8 @@ mod tests {
         let (planner, root, downloads, _) = file_planner("tidy-locale");
         fs::write(downloads.join("a.txt"), b"a").expect("a");
         for language in Language::ALL {
-            let label = aurora_i18n::common::text(language, aurora_i18n::common::Key::AiSuggestionArchive);
+            let label =
+                aurora_i18n::common::text(language, aurora_i18n::common::Key::AiSuggestionArchive);
             assert!(
                 planner.plan(&label).is_ok(),
                 "{language:?} chip {label:?} was not recognized"

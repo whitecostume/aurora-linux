@@ -32,7 +32,6 @@ LANG_COMPARE_PATTERNS = [
 # - Skia presentation probe fixture
 ALLOWLIST_PREFIXES = (
     "crates/aurora-common/src/i18n.rs",
-    "crates/aurora-common/src/i18n_apps/",
     "crates/aurora-i18n/",
     "crates/aurora-i18n-build/",
     "crates/aurora-text/",

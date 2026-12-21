@@ -7,3 +7,4 @@ license.workspace = true
 [dependencies]
 aurora-apps = { path = "../aurora-apps" }
 aurora-common = { path = "../aurora-common" }
+aurora-i18n.workspace = true

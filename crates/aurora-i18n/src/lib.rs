@@ -77,6 +77,13 @@ pub fn ai_chip_label(key: common::Key) -> String {
     common::attr(key, "chip")
 }
 
+/// Whether a lower-cased query matches a settings page in the current language.
+pub fn page_matches(page: &aurora_common::pages::Page, needle: &str) -> bool {
+    page.matches(needle)
+        || page_label(page.id).to_lowercase().contains(needle)
+        || group_label(page.group).to_lowercase().contains(needle)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -229,5 +236,36 @@ mod tests {
             ""
         );
         assert_eq!(bundle.missing_log_count(), 2);
+    }
+
+    #[test]
+    fn page_matches_localized_labels_in_each_language() {
+        let _guard = GLOBAL_LOCK.lock().unwrap();
+        let prev_lang = language();
+        let prev_pseudo = pseudo_locale();
+        set_pseudo_locale(false);
+
+        let appearance = aurora_common::pages::PAGES
+            .iter()
+            .find(|page| page.id == aurora_common::pages::PageId::Appearance)
+            .expect("appearance page");
+        let lang_page = aurora_common::pages::PAGES
+            .iter()
+            .find(|page| page.id == aurora_common::pages::PageId::Language)
+            .expect("language page");
+
+        set_language(Language::De);
+        assert!(page_matches(appearance, "darstellung"));
+        assert!(page_matches(lang_page, "sprache"));
+
+        set_language(Language::Ja);
+        assert!(page_matches(appearance, "外観"));
+        assert!(page_matches(lang_page, "言語"));
+
+        set_language(Language::Fr);
+        assert!(page_matches(appearance, "apparence"));
+
+        set_pseudo_locale(prev_pseudo);
+        set_language(prev_lang);
     }
 }

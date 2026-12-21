@@ -610,14 +610,20 @@ pub fn generate(component: &str, i18n_root: impl AsRef<Path>) -> Result<PathBuf>
             .map_err(|errs| anyhow::anyhow!("{}", errs.join("\n")))?;
         let shared_terms = common_terms.get(lang);
         if let Some(shared) = shared_terms
-            && parsed.term_refs.iter().any(|t| shared.contains(t) && !parsed.terms.contains(t))
+            && parsed
+                .term_refs
+                .iter()
+                .any(|t| shared.contains(t) && !parsed.terms.contains(t))
         {
             uses_common_term = true;
         }
         for (id, msg) in &parsed.messages {
             if let Some(val) = &msg.value {
                 if let Some(shared) = shared_terms
-                    && val.terms.iter().any(|t| shared.contains(t) && !parsed.terms.contains(t))
+                    && val
+                        .terms
+                        .iter()
+                        .any(|t| shared.contains(t) && !parsed.terms.contains(t))
                 {
                     uses_common_term = true;
                 }
@@ -630,7 +636,10 @@ pub fn generate(component: &str, i18n_root: impl AsRef<Path>) -> Result<PathBuf>
             }
             for (attr, meta) in &msg.attributes {
                 if let Some(shared) = shared_terms
-                    && meta.terms.iter().any(|t| shared.contains(t) && !parsed.terms.contains(t))
+                    && meta
+                        .terms
+                        .iter()
+                        .any(|t| shared.contains(t) && !parsed.terms.contains(t))
                 {
                     uses_common_term = true;
                 }
@@ -742,7 +751,7 @@ fn render_rust_module(
     // Key enum for all messages in this component.
     writeln!(
         out,
-        "#[allow(dead_code)]\n#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]"
+        "#[allow(dead_code, clippy::enum_variant_names)]\n#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]"
     )
     .unwrap();
     writeln!(out, "pub enum Key {{").unwrap();

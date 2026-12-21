@@ -8,7 +8,6 @@ pub mod accounts;
 pub mod backlight;
 pub mod calendar;
 pub mod i18n;
-pub mod i18n_apps;
 pub mod ipc;
 pub mod notifications;
 pub mod pages;

@@ -17,11 +17,11 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use aurora_common::{i18n, settings::Settings, theme::Theme};
-use picker_l10n::Key as PickerKey;
 use aurora_text::{
     Canvas, TextColor, TextRenderer, TextStyle, TextWeight, WEIGHT_BODY, WEIGHT_LABEL, WEIGHT_TITLE,
 };
 use clap::Parser;
+use picker_l10n::Key as PickerKey;
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState},
     delegate_compositor, delegate_keyboard, delegate_output, delegate_pointer, delegate_registry,
@@ -754,14 +754,10 @@ impl App {
         let style = TextStyle::new(12.0, 18.0, "Inter").weight(WEIGHT_LABEL);
         let cancel_label = aurora_i18n::common::files_cancel();
         let primary_label = self.primary_label();
-        let cancel = (self
-            .text
-            .measure_styled(&cancel_label, style)
-            .ceil() as i32
-            + 24)
-            .max(BUTTON_W);
-        let primary = (self.text.measure_styled(&primary_label, style).ceil() as i32 + 24)
-            .max(BUTTON_W);
+        let cancel =
+            (self.text.measure_styled(&cancel_label, style).ceil() as i32 + 24).max(BUTTON_W);
+        let primary =
+            (self.text.measure_styled(&primary_label, style).ceil() as i32 + 24).max(BUTTON_W);
         let bounds = aurora_ui::PixelRect::new(
             INSET,
             self.action_y(),

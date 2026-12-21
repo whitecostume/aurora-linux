@@ -143,14 +143,6 @@ impl ComponentBundle {
         attr: Option<&str>,
         args: &[(&str, Arg<'_>)],
     ) -> String {
-        self.ensure_loaded(lang, pseudo);
-
-        let guard = self
-            .state
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let state = guard.as_ref().expect("bundle initialized above");
-
         let fluent_args = if args.is_empty() {
             None
         } else {
@@ -161,56 +153,97 @@ impl ComponentBundle {
             Some(map)
         };
 
-        if let Some(text) = format_from_bundle(&state.active, id, attr, fluent_args.as_ref()) {
-            return text;
-        }
-
-        // Fall back to English and record this missing key at most once.
-        self.log_missing_once(lang, id, attr);
-        if let Some(text) = format_from_bundle(&state.english, id, attr, fluent_args.as_ref()) {
-            return text;
-        }
-
-        // Never surface raw message IDs in the UI (ADR-0005 §6).
-        String::new()
-    }
-
-    fn ensure_loaded(&self, lang: Language, pseudo: bool) {
+        // Fast path: format under the read lock if the requested bundle is already active
+        // (or if requesting plain English, which is always loaded as the fallback bundle).
         {
             let guard = self
                 .state
                 .read()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if let Some(state) = guard.as_ref()
-                && state.active_lang == lang
-                && state.active_pseudo == pseudo
-            {
-                return;
+            if let Some(state) = guard.as_ref() {
+                if lang == Language::En && !pseudo {
+                    return self.format_with_fallback(
+                        &state.english,
+                        &state.english,
+                        lang,
+                        id,
+                        attr,
+                        fluent_args.as_ref(),
+                    );
+                }
+                if state.active_lang == lang && state.active_pseudo == pseudo {
+                    return self.format_with_fallback(
+                        &state.active,
+                        &state.english,
+                        lang,
+                        id,
+                        attr,
+                        fluent_args.as_ref(),
+                    );
+                }
             }
         }
 
+        // Slow path: swap the active bundle and format while still holding the write lock
+        // so another thread cannot replace `state.active` before we read from it.
         let mut guard = self
             .state
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some(state) = guard.as_ref()
-            && state.active_lang == lang
-            && state.active_pseudo == pseudo
-        {
-            return;
+        let needs_load = match guard.as_ref() {
+            Some(state) => state.active_lang != lang || state.active_pseudo != pseudo,
+            None => true,
+        };
+        if needs_load {
+            let english = match guard.take() {
+                Some(existing) => existing.english,
+                None => self.build_bundle(Language::En, false),
+            };
+            let active = self.build_bundle(lang, pseudo);
+            *guard = Some(LoadedState {
+                active_lang: lang,
+                active_pseudo: pseudo,
+                active,
+                english,
+            });
+        }
+        let state = guard.as_ref().expect("bundle initialized above");
+        let primary = if lang == Language::En && !pseudo {
+            &state.english
+        } else {
+            &state.active
+        };
+        self.format_with_fallback(
+            primary,
+            &state.english,
+            lang,
+            id,
+            attr,
+            fluent_args.as_ref(),
+        )
+    }
+
+    fn format_with_fallback(
+        &self,
+        active: &FluentBundle<FluentResource>,
+        english: &FluentBundle<FluentResource>,
+        lang: Language,
+        id: &str,
+        attr: Option<&str>,
+        fluent_args: Option<&FluentArgs<'_>>,
+    ) -> String {
+        if let Some(text) = format_from_bundle(active, id, attr, fluent_args) {
+            return text;
         }
 
-        let english = match guard.take() {
-            Some(existing) => existing.english,
-            None => self.build_bundle(Language::En, false),
-        };
-        let active = self.build_bundle(lang, pseudo);
-        *guard = Some(LoadedState {
-            active_lang: lang,
-            active_pseudo: pseudo,
-            active,
-            english,
-        });
+        // Fall back to English and record this missing key at most once.
+        self.log_missing_once(lang, id, attr);
+        if let Some(text) = format_from_bundle(english, id, attr, fluent_args) {
+            return text;
+        }
+
+        // Never surface raw message IDs in the UI (ADR-0005 §6).
+        String::new()
     }
 
     fn build_bundle(&self, lang: Language, pseudo: bool) -> FluentBundle<FluentResource> {

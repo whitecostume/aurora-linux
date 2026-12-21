@@ -224,9 +224,7 @@ impl Chooser {
             let style = TextStyle::new(11. * scale, 16. * scale, "Inter").weight(WEIGHT_LABEL);
             let label = self.label();
             let w = layout::scaled(110, scale).max(
-                text.measure_styled(&label, style).ceil() as i32
-                    + layout::scaled(20, scale)
-                    + 2,
+                text.measure_styled(&label, style).ceil() as i32 + layout::scaled(20, scale) + 2,
             );
             let h = layout::scaled(34, scale);
             result.push((

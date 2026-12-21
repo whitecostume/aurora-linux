@@ -92,5 +92,31 @@ systemctl enable vboxservice.service
 install -d /etc/dracut.conf.d
 printf 'add_drivers+=" vboxguest vboxvideo "\n' > /etc/dracut.conf.d/20-aurora-virtualbox.conf
 
+# VirtualBox 7.2 HDA (STAC9221) on Windows WASAPI stalls under PipeWire's ALSA
+# timer-based scheduling (tsched): the DMA hw_ptr stays at 0, hanging both pure
+# audio streams and browser video synchronized to the audio clock (VB6).
+# Period-driven scheduling avoids the stall without affecting non-VirtualBox
+# hardware or generic images.
+install -d /usr/share/wireplumber/wireplumber.conf.d
+cat > /usr/share/wireplumber/wireplumber.conf.d/51-aurora-virtualbox-hda.conf <<'EOF'
+monitor.alsa.rules = [
+  {
+    matches = [
+      {
+        node.name = "~alsa_output.*"
+        alsa.driver_name = "snd_hda_intel"
+        cpu.vm.name = "oracle"
+      }
+    ]
+    actions = {
+      update-props = {
+        api.alsa.disable-tsched = true
+      }
+    }
+  }
+]
+EOF
+chmod 0644 /usr/share/wireplumber/wireplumber.conf.d/51-aurora-virtualbox-hda.conf
+
 dnf clean all
 echo "Installed VirtualBox Guest Additions for $kver"

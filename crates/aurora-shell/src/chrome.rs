@@ -2282,7 +2282,7 @@ mod drawer_tests {
     #[test]
     fn the_three_tabs_are_the_designs_three() {
         assert_eq!(DrawerTab::CHOICES.len(), 3);
-        let labels: Vec<&str> = DrawerTab::CHOICES.iter().map(|tab| tab.label()).collect();
+        let labels: Vec<String> = DrawerTab::CHOICES.iter().map(|tab| tab.label()).collect();
         assert_eq!(labels, ["AI", "通知", "快捷设置"]);
     }
 }

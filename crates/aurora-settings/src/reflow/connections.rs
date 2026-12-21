@@ -210,7 +210,7 @@ impl ConnectionPage {
         bounds: Rect,
         bluetooth: &BluetoothPage,
     ) -> Self {
-        let mut page = Self::new(paint, bounds, &tr::t(tr::Key::Adapter));
+        let mut page = Self::new(paint, bounds, tr::t(tr::Key::Adapter));
         let status = bluetooth.status.as_ref();
         let adapter = status.and_then(|status| status.adapter());
         let devices = status.map_or(&[][..], |status| status.devices.as_slice());

@@ -245,6 +245,19 @@ for line in 'ConditionVirtualization=oracle' 'ConditionPathExists=/usr/bin/VBoxC
         exit 1
     }
 done
+# VB6: the VirtualBox variant disables ALSA tsched on the emulated HDA output
+# so PipeWire does not stall with hw_ptr stuck at 0; the generic image must not
+# carry this override.
+vbox_wp_conf="$DEST/usr/share/wireplumber/wireplumber.conf.d/51-aurora-virtualbox-hda.conf"
+if [[ -e "$vbox_wp_conf" ]]; then
+    echo "Image test failed: generic image must not ship VirtualBox WirePlumber override" >&2
+    exit 1
+fi
+grep -q '51-aurora-virtualbox-hda.conf' "$ROOT/image/install-virtualbox.sh" &&
+    grep -q 'api.alsa.disable-tsched = true' "$ROOT/image/install-virtualbox.sh" || {
+    echo "Image test failed: install-virtualbox.sh lacks the VB6 WirePlumber disable-tsched rule" >&2
+    exit 1
+}
 # The shell must not appear before the boot lock. It is still pulled in by the
 # session unit, but its ExecStartPre waits for the unlock marker that
 # `aurora-session` writes only after PAM accepted the password.

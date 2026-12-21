@@ -1301,7 +1301,10 @@ fn main() -> Result<()> {
         Ok(client) => shell.ai.client = Some(client),
         Err(error) => {
             eprintln!("aurora-ai unavailable: {error:#}");
-            shell.ai.error = Some(aurora_i18n::error(l10n::t(l10n::Key::AiServiceUnavailable), error));
+            shell.ai.error = Some(aurora_i18n::error(
+                l10n::t(l10n::Key::AiServiceUnavailable),
+                error,
+            ));
         }
     }
 
@@ -8200,7 +8203,7 @@ impl Shell {
         let status_h = self.clip_status.map_or(0, |status| {
             let text_h =
                 self.text
-                    .measure_wrapped_styled(i18n::t(status), note_style, status_w as f32);
+                    .measure_wrapped_styled(&l10n::t(status), note_style, status_w as f32);
             text_h + scaled(12) + 2
         });
         let foot_h = CLIP_FOOT - 13 + privacy_h + if status_h > 0 { status_h + 8 } else { 0 };
@@ -8211,7 +8214,7 @@ impl Shell {
         });
         let empty_style = style(10.0, 15.0);
         let empty_h = self.text.measure_wrapped_styled(
-            empty,
+            &empty,
             empty_style,
             (inner - 2 * scaled(8)).max(1) as f32,
         );
@@ -8335,7 +8338,7 @@ impl Shell {
                 );
             }
             let bitmap = self.text.rasterize_styled(
-                label,
+                &label,
                 caption_style,
                 if enabled {
                     palette.tertiary
@@ -8354,11 +8357,11 @@ impl Shell {
         let now = aurora_clipboard::now();
         let mut rows = Vec::new();
         if !recording || self.clipboard.is_empty() {
-            let text_w = self.text.measure_styled(empty, empty_style).ceil() as i32;
+            let text_w = self.text.measure_styled(&empty, empty_style).ceil() as i32;
             let left = ((inner - text_w) / 2).max(scaled(8));
             self.text.draw_styled(
                 &mut canvas,
-                empty,
+                &empty,
                 x + inset + left,
                 list_top
                     + if recording {
@@ -8533,7 +8536,7 @@ impl Shell {
             );
             self.text.draw_styled(
                 &mut canvas,
-                i18n::t(status),
+                &l10n::t(status),
                 x + inset + scaled(8),
                 status_y + scaled(6),
                 status_w as f32,
@@ -9378,8 +9381,7 @@ impl Shell {
             .map(|date| agenda.on(date))
             .unwrap_or_default();
         let content_w = calendar::WIDTH - 2 * px(calendar::PAD);
-        let empty =
-            aurora_i18n::common::calendar_empty();
+        let empty = aurora_i18n::common::calendar_empty();
         let empty_height = if entries.is_empty() {
             self.text
                 .measure_wrapped_styled(&empty, style(9.5, 13.0), (content_w - 12) as f32)
@@ -9961,10 +9963,10 @@ impl Shell {
             let badge_space = badge_w + 5 * i32::from(badge.is_some());
             let label_limit = (region.width as i32 - badge_space).max(1);
             let text_width =
-                (self.text.measure_styled(label, style).ceil() as i32).min(label_limit);
+                (self.text.measure_styled(&label, style).ceil() as i32).min(label_limit);
             let text_x = region.x as i32 + (region.width as i32 - text_width - badge_space) / 2;
             let bitmap = self.text.rasterize_styled(
-                label,
+                &label,
                 style,
                 if active {
                     palette.text.as_rgba()
@@ -11196,10 +11198,10 @@ impl Shell {
     fn ai_chip_regions(
         &mut self,
         area: Region,
-        labels: [&'static str; 3],
+        labels: [String; 3],
         kind: AiChipStyle,
         scale: f32,
-    ) -> ([(Region, &'static str); 3], i32) {
+    ) -> ([(Region, String); 3], i32) {
         let px = |value| chrome::drawer_px(value, scale);
         let (height, pad, font, _) = kind.metrics();
         let style = TextStyle::new(font * scale, 11.0 * scale, "Inter");
@@ -11208,7 +11210,7 @@ impl Shell {
         let height = px(height);
         let gap = px(4);
         let chips = labels.map(|label| {
-            let width = (self.text.measure_styled(label, style).ceil() as i32 + 2 * px(pad))
+            let width = (self.text.measure_styled(&label, style).ceil() as i32 + 2 * px(pad))
                 .min(area.width as i32);
             if x != left && x + width > left + area.width as i32 {
                 x = left;
@@ -11224,7 +11226,7 @@ impl Shell {
     fn paint_ai_chips(
         &mut self,
         canvas: &mut Canvas,
-        chips: &[(Region, &'static str); 3],
+        chips: &[(Region, String); 3],
         palette: &ShellPalette,
         kind: AiChipStyle,
         scale: f32,
@@ -12285,7 +12287,12 @@ impl Shell {
         };
         match client.send(&AiRequest::History { limit: 20 }) {
             Ok(()) => self.ai.history_requested = true,
-            Err(error) => self.ai.error = Some(aurora_i18n::error(l10n::t(l10n::Key::AiHistoryReadFailed), error)),
+            Err(error) => {
+                self.ai.error = Some(aurora_i18n::error(
+                    l10n::t(l10n::Key::AiHistoryReadFailed),
+                    error,
+                ))
+            }
         }
     }
 
@@ -12306,7 +12313,9 @@ impl Shell {
                 self.ai.input.clear();
                 eprintln!("ai plan requested");
             }
-            Err(error) => self.ai.error = Some(aurora_i18n::error(l10n::t(l10n::Key::AiPlanFailed), error)),
+            Err(error) => {
+                self.ai.error = Some(aurora_i18n::error(l10n::t(l10n::Key::AiPlanFailed), error))
+            }
         }
         if let Err(error) = self.draw_drawer() {
             eprintln!("drawer draw failed: {error:?}");
@@ -12365,7 +12374,10 @@ impl Shell {
                         });
                         if let Err(error) = self.open_ai_modal(plan, qh) {
                             self.ai.pending = None;
-                            self.ai.error = Some(aurora_i18n::error(l10n::t(l10n::Key::AiApprovalFailed), error));
+                            self.ai.error = Some(aurora_i18n::error(
+                                l10n::t(l10n::Key::AiApprovalFailed),
+                                error,
+                            ));
                         }
                     }
                     AiResponse::Started { total, .. } => {
@@ -12624,7 +12636,8 @@ impl Shell {
             }) {
                 Ok(()) => eprintln!("ai cancel requested: {plan_id}"),
                 Err(error) => {
-                    self.ai.error = Some(aurora_i18n::error(l10n::t(l10n::Key::AiExecFailed), error));
+                    self.ai.error =
+                        Some(aurora_i18n::error(l10n::t(l10n::Key::AiExecFailed), error));
                 }
             },
             None => self.ai.error = Some(l10n::t(l10n::Key::AiDisconnected).to_string()),
@@ -12664,7 +12677,8 @@ impl Shell {
             }) {
                 Ok(()) => eprintln!("ai undo requested: {}", undo.plan_id),
                 Err(error) => {
-                    self.ai.error = Some(aurora_i18n::error(l10n::t(l10n::Key::AiExecFailed), error));
+                    self.ai.error =
+                        Some(aurora_i18n::error(l10n::t(l10n::Key::AiExecFailed), error));
                 }
             },
             None => self.ai.error = Some(l10n::t(l10n::Key::AiDisconnected).to_string()),
@@ -12705,7 +12719,10 @@ impl Shell {
                     self.ai.error = None;
                     eprintln!("ai execute approved");
                 }
-                Err(error) => self.ai.error = Some(aurora_i18n::error(l10n::t(l10n::Key::AiExecFailed), error)),
+                Err(error) => {
+                    self.ai.error =
+                        Some(aurora_i18n::error(l10n::t(l10n::Key::AiExecFailed), error))
+                }
             }
         } else {
             self.ai.error = Some(l10n::t(l10n::Key::AiDisconnected).to_string());
@@ -12931,9 +12948,12 @@ impl Shell {
             Region::new(allow.x as i32 + 10, allow.y as i32 + 9, 12, 12),
             palette.on_accent,
         );
-        let allow_label =
-            self.text
-                .rasterize_styled(&allow_text, allow_style, palette.on_accent.as_rgba(), 160.0);
+        let allow_label = self.text.rasterize_styled(
+            &allow_text,
+            allow_style,
+            palette.on_accent.as_rgba(),
+            160.0,
+        );
         canvas.blend_bitmap(&allow_label, allow.x as i32 + 28, allow.y as i32 + 8);
         regions.push((allow, AiModalAction::Allow));
 
