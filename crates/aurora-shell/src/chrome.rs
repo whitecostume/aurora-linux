@@ -69,9 +69,14 @@ pub fn clock_style(scale: f32) -> aurora_text::TextStyle {
 
 pub fn clock_line(clock: Region, height: i32, style: aurora_text::TextStyle) -> Region {
     let line_height = style.line_height.ceil() as i32;
+    let y = if cfg!(feature = "skia-ribbon") {
+        ((height as f32 - style.line_height) * 0.5).round() as i32
+    } else {
+        (height - line_height) / 2
+    };
     Region::new(
         clock.x as i32 + CLOCK_PAD,
-        (height - line_height) / 2,
+        y,
         clock.width as i32 - 2 * CLOCK_PAD,
         line_height,
     )
@@ -786,8 +791,13 @@ pub fn launch_layout_paged_widths(
     let columns = launcher_columns(width, scale) as i32;
     let foot_h = scaled(18);
 
+    let head_inset = if cfg!(feature = "skia-ribbon") || scale > 1.0 {
+        4
+    } else {
+        0
+    };
     let orb = Region::new(
-        left + if scale > 1.0 { 4 } else { 0 },
+        left + head_inset,
         top + (head_h - 34) / 2,
         34,
         34,
@@ -799,7 +809,7 @@ pub fn launch_layout_paged_widths(
         scaled(24),
     );
     let esc_w = if scale > 1.0 { scaled(76) } else { 60 };
-    let esc_right = left + column - if scale > 1.0 { 4 } else { 0 };
+    let esc_right = left + column - head_inset;
     let esc = Region::new(
         esc_right - esc_w,
         top + (head_h - scaled(20)) / 2,
@@ -823,9 +833,11 @@ pub fn launch_layout_paged_widths(
         chip_x += width + 6;
     }
 
-    // The design's vertical flow: a section is a 15 px line box, a 9 px gap,
-    // then its cards/grid; sections are 22 px apart.
-    let label_h = scaled(15);
+    // The design's vertical flow: `.launch-sec` inherits `line-height: 1.45`
+    // (`11px * 1.45 ≈ 16 px`), a 9 px gap, then its cards/grid; sections are
+    // 22 px apart. Under `skia-ribbon` match Chromium's exact 16 px line box,
+    // 6 px `.app-grid` row gap and `repeat(6, 1fr)` remainder distribution.
+    let label_h = scaled(if cfg!(feature = "skia-ribbon") { 16 } else { 15 });
     let label_gap = 9;
     let section_gap = 22;
     let list_top = chip_top + chip_h + 22;
@@ -846,7 +858,11 @@ pub fn launch_layout_paged_widths(
     let apps_label = Region::new(left + 4, apps_top, column - 8, label_h);
     let grid_top = apps_top + label_h + label_gap;
     let gap = 6;
-    let row_step = tile_h + if scale > 1.0 { gap } else { 0 };
+    let row_step = tile_h + if cfg!(feature = "skia-ribbon") || scale > 1.0 {
+        gap
+    } else {
+        0
+    };
     let rows = if scale > 1.0 {
         ((height - grid_top - 30 - foot_h + gap) / row_step).clamp(1, 4)
     } else {
@@ -863,12 +879,15 @@ pub fn launch_layout_paged_widths(
         if row_index >= rows {
             break;
         }
-        tile_regions.push(Region::new(
-            left + column_index * (tile_w + gap),
-            grid_top + row_index * row_step,
-            tile_w,
-            tile_h,
-        ));
+        let (x, w) = if cfg!(feature = "skia-ribbon") {
+            let col_start = |c: i32| left + (c * (column + gap) + columns / 2) / columns;
+            let x0 = col_start(column_index);
+            let x1 = col_start(column_index + 1) - gap;
+            (x0, (x1 - x0).max(1))
+        } else {
+            (left + column_index * (tile_w + gap), tile_w)
+        };
+        tile_regions.push(Region::new(x, grid_top + row_index * row_step, w, tile_h));
     }
 
     // The AI card sits where the grid would be, so the two never overlap.
@@ -1021,12 +1040,13 @@ mod launcher_tests {
         let layout = launch_layout(1440, 900, 5, 4, 12);
         assert_eq!(layout.search.width, 580.0, "the design's search width");
         assert_eq!(layout.search.height, 54.0);
-        // Centred: (1440 - 1040) / 2 = 200.
-        assert_eq!(layout.orb.x, 200.0);
+        // Centred: (1440 - 1040) / 2 = 200; `.launch-head` adds `padding: 0 4px` under Skia.
+        let inset = if cfg!(feature = "skia-ribbon") { 4.0 } else { 0.0 };
+        assert_eq!(layout.orb.x, 200.0 + inset);
         assert_eq!(layout.orb.y, 86.0);
-        assert_eq!(layout.title.x, 245.0, "34 px orb + 11 px gap");
+        assert_eq!(layout.title.x, 245.0 + inset, "34 px orb + 11 px gap");
         // The Esc hint is at the right edge of the column.
-        assert_eq!(layout.esc.x + layout.esc.width, 200.0 + 1040.0);
+        assert_eq!(layout.esc.x + layout.esc.width, 200.0 + 1040.0 - inset);
     }
 
     #[test]
@@ -1050,8 +1070,13 @@ mod launcher_tests {
             assert!(tile.x >= 200.0);
             assert!(tile.x + tile.width <= 200.0 + 1040.0);
         }
-        // Second row starts below the first.
-        assert_eq!(layout.tiles[6].y - layout.tiles[0].y, LAUNCH_TILE_H as f64);
+        // Second row starts below the first (with 6 px CSS gap under Skia).
+        let expected_step = if cfg!(feature = "skia-ribbon") {
+            (LAUNCH_TILE_H + 6) as f64
+        } else {
+            LAUNCH_TILE_H as f64
+        };
+        assert_eq!(layout.tiles[6].y - layout.tiles[0].y, expected_step);
         // Columns advance by the tile width plus the 6 px gap.
         let step = layout.tiles[1].x - layout.tiles[0].x;
         assert_eq!(step, layout.tiles[0].width + 6.0);
@@ -1075,9 +1100,9 @@ mod launcher_tests {
     fn the_ai_card_occupies_the_grid_area_rather_than_overlapping_it() {
         let layout = launch_layout(1440, 900, 5, 0, 0);
         assert_eq!(layout.tiles.len(), 0);
-        // The section is a 15 px line box followed by a 9 px gap, so the card
-        // starts 24 px below the label's top.
-        assert_eq!(layout.ai.y, layout.apps_label.y + 24.0);
+        // The section is a 15 px (16 px under Skia) line box followed by a 9 px gap.
+        let sec_step = if cfg!(feature = "skia-ribbon") { 25.0 } else { 24.0 };
+        assert_eq!(layout.ai.y, layout.apps_label.y + sec_step);
         assert_eq!(layout.ai.width, 1040.0, "the card is full width");
     }
 

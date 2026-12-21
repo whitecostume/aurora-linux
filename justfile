@@ -360,6 +360,9 @@ skia-shared:
 skia-reference: skia-present skia-clock
     bash scripts/skia-reference.sh
 
+skia-launcher-reference: skia-launcher
+    bash scripts/skia-launcher-reference.sh
+
 perf-skia:
     bash scripts/skia.sh perf
 

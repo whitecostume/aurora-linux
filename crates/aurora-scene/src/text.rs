@@ -91,13 +91,12 @@ impl SkiaTextRenderer {
         ts.set_font_families(&families)
             .set_font_style(font_style)
             .set_font_size(size)
-            // Full hinting rounds individual advances, accumulating several
-            // pixels of error in small tabular runs at fractional text sizes.
-            .set_font_hinting(if style.tabular_numerals && size < 16. {
-                skia_safe::FontHinting::Slight
-            } else {
-                skia_safe::FontHinting::Normal
-            })
+            // Linux Chromium (`--disable-lcd-text`) uses grayscale AA with
+            // Normal FreeType hinting across sizes; switching small tabular
+            // runs to Slight drifted ±3–4 px from Chrome at 10.5–13.125 px.
+            .set_font_edging(skia_safe::font::Edging::AntiAlias)
+            .set_subpixel(true)
+            .set_font_hinting(skia_safe::FontHinting::Normal)
             .set_height(style.line_height / style.font_size)
             .set_height_override(true)
             .set_half_leading(true)

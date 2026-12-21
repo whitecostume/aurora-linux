@@ -125,7 +125,7 @@ for name in ("dark", "light", "blue", "violet", "amber", "reduce-motion",
         assert x+w == 1227, (name, x+w)
     assert y <= b and b+d <= y+h, name
     if name not in ("live", "fallback"):
-        assert c == {"large": 130, "largest": 156}.get(name, 104), name
+        assert c == {"large": 134, "largest": 154}.get(name, 108), name
     data = subprocess.check_output(["convert", str(out / (name+".png")), "-crop",
         f"{c}x{d}+{a}+{b}", "+repage", "-depth", "8", "gray:-"])
     # Both ends must contain real glyphs in the composited frame.

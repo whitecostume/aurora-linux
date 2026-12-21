@@ -22,15 +22,21 @@ stop() {
 }
 trap 'stop; rm -rf -- "$tmp"' EXIT
 bash scripts/install-assets.sh --destdir "$tmp/assets" >/dev/null
-# Seed minimal desktop entries so the launcher grid always renders tiles.
+# Seed all 12 Studio desktop entries so the 2x6 launcher grid renders real PNG icons.
 mkdir -p "$tmp/assets/usr/share/applications"
 for entry in \
-    "aurora-files:Files:文件管理器:files:Utility" \
+    "aurora-files:Files:文件管理器:files:System" \
     "aurora-term:Terminal:终端:terminal:System" \
     "aurora-editor:Editor:文本编辑器:editor:Development" \
     "aurora-store:Store:应用商店:store:System" \
+    "aurora-browser:Browser:网页浏览器:browser:Network" \
     "aurora-settings:Settings:系统设置:settings:Settings" \
-    "aurora-calendar:Calendar:日程安排:calendar:Office"; do
+    "aurora-photos:照片:图片管理:photos:Graphics" \
+    "aurora-music:音乐:本地播放:music:AudioVideo" \
+    "aurora-mail:邮件:收发邮件:mail:Network" \
+    "aurora-calendar:日历:日程安排:calendar:Office" \
+    "aurora-calc:计算器:快速计算:calc:Utility" \
+    "aurora-ai:Aurora AI:智能助手:ai:Utility"; do
     IFS=: read -r id name comment icon cat <<<"$entry"
     cat >"$tmp/assets/usr/share/applications/$id.desktop" <<EOF
 [Desktop Entry]
@@ -42,6 +48,12 @@ Icon=$icon
 Categories=$cat;
 EOF
 done
+# Seed 4 recent files matching the 4-card recent strip in prototype.html.
+mkdir -p "$tmp/recent-docs/Documents" "$tmp/recent-docs/Projects"
+touch "$tmp/recent-docs/Documents/设计笔记.md" \
+      "$tmp/recent-docs/Projects/项目" \
+      "$tmp/recent-docs/Documents/设计系统参考.html" \
+      "$tmp/recent-docs/Projects/aurora-shell.log"
 export XDG_DATA_DIRS="$tmp/assets/usr/share"
 programs=(aurora-comp aurora-ime)
 if [[ ${AURORA_SKIA_FCITX:-0} == 1 ]]; then programs+=(aurora-appd); fi
@@ -57,7 +69,16 @@ run() {
     export AURORA_LAUNCHER_SCENE_JSON="$out/$name-scene.json"
     rm -f "$AURORA_LAUNCHER_SCENE_JSON"
     mkdir -m 700 "$XDG_RUNTIME_DIR"
-    mkdir -p "$XDG_CONFIG_HOME/aurora"
+    mkdir -p "$XDG_CONFIG_HOME/aurora" "$XDG_DATA_HOME"
+    cat >"$XDG_DATA_HOME/recently-used.xbel" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<xbel version="1.0" xmlns:mime="http://www.freedesktop.org/standards/shared-mime-info">
+  <bookmark href="file://$tmp/recent-docs/Projects/aurora-shell.log" visited="2026-12-20T10:00:00Z"><title>aurora ~ %</title><info><metadata><mime:mime-type type="text/plain"/></metadata></info></bookmark>
+  <bookmark href="file://$tmp/recent-docs/Documents/设计系统参考.html" visited="2026-12-20T11:00:00Z"><title>设计系统参考</title><info><metadata><mime:mime-type type="text/html"/></metadata></info></bookmark>
+  <bookmark href="file://$tmp/recent-docs/Projects/项目" visited="2026-12-21T14:28:00Z"><title>项目</title><info><metadata><mime:mime-type type="inode/directory"/></metadata></info></bookmark>
+  <bookmark href="file://$tmp/recent-docs/Documents/设计笔记.md" visited="2026-12-21T15:06:00Z"><title>设计笔记.md</title><info><metadata><mime:mime-type type="text/markdown"/></metadata></info></bookmark>
+</xbel>
+EOF
     printf '{"language":"zh-CN","dark":%s,"accent":%s,"reduce_motion":%s,"reduce_transparency":%s,"text_size":%s}\n' \
         "$@" >"$XDG_CONFIG_HOME/aurora/settings.json"
     # Click the launcher icon on the left Dock (x=45, y=98) to open full-screen Launcher.
@@ -119,8 +140,12 @@ for name in ("dark", "light", "blue", "violet", "amber", "reduce-motion", "reduc
     for i in range(5):
         chip = nodes[f"launcher.chip.{i}"]
         assert chip["bottom"] - chip["top"] == 28, (name, i, chip)
+    recents = [v for k, v in nodes.items() if k.startswith("launcher.recent.")]
+    assert len(recents) == 4, (name, len(recents))
+    for card in recents:
+        assert card["bottom"] - card["top"] == 56, (name, card)
     tiles = [v for k, v in nodes.items() if k.startswith("launcher.tile.")]
-    assert len(tiles) >= 6, (name, len(tiles))
+    assert len(tiles) == 12, (name, len(tiles))
     for tile in tiles:
         assert tile["bottom"] - tile["top"] == 116, (name, tile)
 

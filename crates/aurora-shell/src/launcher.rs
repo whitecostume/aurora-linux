@@ -304,6 +304,11 @@ impl Shell {
         let mut orb = SceneNode::new(ids.next(), region_rect(layout.orb));
         orb.radius = 11.0;
         orb.fill = Some(orb_gradient());
+        orb.semantics = Some(Semantics {
+            role: "img".into(),
+            label: "launcher.orb".into(),
+            disabled: false,
+        });
         if let Some(icon) = self.dock_icon("aurora", 16) {
             let mut glyph = SceneNode::new(ids.next(), SceneRect::xywh(8, 8, 18, 18));
             glyph.image = Some(alpha_mask_icon(&icon, [255, 255, 255, 255]));
