@@ -92,9 +92,18 @@ The extra case requires Fcitx5, its pinyin addon and a working sandbox.
 Check `out/skia-ribbon/` for 1440 × 900 captures
 and layout logs. Run this separately from WSL suites that reap compositors.
 
-`just skia-shared` links a candidate shared object from the verified
-archive, checks relocations and exported binding symbols, and records
-the result in `out/skia-shared/`. The probe still links statically.
+`just skia-launcher` captures the full `aurora-scene` + Skia launcher at
+1440 × 900 across dark/light themes, four accents, reduced motion and
+transparency, 125% and 150% text sizes, shipped 56 px PNG app icons, mock
+text-input-v3 composition into the Ask AI card, missing-font fallback, and
+optional sandboxed Fcitx5 pinyin (`AURORA_SKIA_FCITX=1`). It asserts the
+exported scene layout JSON (`out/skia-launcher/*-scene.json`) directly.
+
+`just skia-shared` links `libaurora-skia.so.159` from the verified archive,
+checks relocations and exported binding symbols, dynamically links and runs
+a runtime probe (`C_SkFontMgr_NewCustomEmpty` + SONAME verification), and
+records the result in `out/skia-shared/`. The client probes still link
+statically until default packaging switches over.
 
 ## Raster benchmark
 
