@@ -4,9 +4,9 @@ The default feature set records logical geometry, hit regions, semantics
 and resolved theme colors. `Scene::edit` records a subtree by child index
 path. Snapshots share unchanged branches and can outlive an edit. The
 optional `skia` feature replays rectangles and SkParagraph labels. The
-`present` feature adds an xdg-toplevel diagnostic client. No installed
-client uses this crate at runtime. The shell can opt into a clock comparison
-in its test build.
+`present` feature adds an xdg-toplevel diagnostic client. The shell's
+optional `skia-clock` feature paints the live clock. Default builds and
+the image continue to use the existing renderer.
 
 Run these recipes from the workspace root on x86_64 Linux with the normal
 development packages installed.
@@ -69,6 +69,22 @@ and writes Chrome ink bounds and pixel differences to
 `out/skia-clock/comparison.json`. These clock differences are diagnostic.
 The one-pixel tolerance above applies only to the mixed-script probe.
 
+`just skia-shell` checks and builds a release shell with `skia-clock`
+and saves it as `out/skia-shell/aurora-shell`. It reads the packaged fonts
+from `/usr/share/fonts/aurora` once. It measures and paints the same
+paragraph and caches its bitmap until the text, size or color changes.
+A missing font directory or an unresolved run falls back to the existing
+text renderer before layout. Use the normal session installation and
+trusted sibling layout for deployment.
+
+`just skia-ribbon` stages the compositor and a test shell with
+`skia-clock-test`. Only that test feature accepts a fixture time and
+a staged font directory in the Skia path. The headless scene captures the
+default shell, the live Skia clock, the fixed design time in both themes,
+four accents, reduced motion and transparency, enlarged text, a calendar
+click and missing fonts. Check `out/skia-ribbon/` for 1440 × 900 captures
+and layout logs. Run this separately from WSL suites that reap compositors.
+
 `just skia-shared` links a candidate shared object from the verified
 archive, checks relocations and exported binding symbols, and records
 the result in `out/skia-shared/`. The probe still links statically.
@@ -100,8 +116,16 @@ The driver accepts `AURORA_PERF_ROUNDS` (default 5) and `AURORA_PERF_MS`
   `drag_phases` for frames with a snap preview, the first frame after it
   disappears, and ordinary crossing frames. Check the sample counts before
   interpreting percentiles for these short phases.
-- Output geometry is 1440 × 900 at 1× per connector with a 128 px vertical
-  offset on the secondary. These are debug llvmpipe measurements.
+- Each output is 1440 × 900 logical pixels. The secondary starts at
+  (1440, 128). The three crossing runs use 1×, 1.5× and 2× on the secondary
+  (`dual-drag`, `dual-150-drag`, `dual-200-drag`). The primary stays at 1×.
+  The driver checks physical modes, connector position, scale, movement,
+  cache hits and phase coverage. These debug llvmpipe runs use one virtual
+  framebuffer at maximum density. Physical DRM uses each output's scale.
+- `just mixed-drag` separately checks both mixed layouts. It samples the
+  window on both sides of the seam, moves the preview between outputs,
+  checks restoration after release and verifies the logical drop position.
+  See `out/multi-output-150/` and `out/multi-output-200/` for screenshots.
 
 Each directory in `out/perf-scenes/` retains logs, raw samples and
 `results.json` with per-scene medians. The driver rejects missing workload,
