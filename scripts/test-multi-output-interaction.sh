@@ -8,6 +8,13 @@ export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
 cargo build --quiet -p aurora-comp -p aurora-shell -p aurora-portal -p aurora-test-client
 tmp=$(mktemp -d /tmp/aurora-multi-interaction.XXXXXX)
 out="$tmp/captures"
+scale="${1:-1}"
+case "$scale" in
+    1) size=2880x1028; report=multi-output ;;
+    1.5) size=4320x1542; report=multi-output-150 ;;
+    2) size=5760x2056; report=multi-output-200 ;;
+    *) exit 2 ;;
+esac
 export XDG_RUNTIME_DIR="$tmp/run" XDG_CONFIG_HOME="$tmp/config"
 export XDG_DATA_HOME="$tmp/data" XDG_STATE_HOME="$tmp/state"
 export AURORA_SESSION_FILE="$tmp/session.json" WAYLAND_DISPLAY=aurora-multi-interaction
@@ -21,8 +28,8 @@ cleanup() {
     for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done
     for pid in "${pids[@]}"; do wait "$pid" 2>/dev/null || true; done
     # Preserve screenshots after timing-sensitive checks on the native FS.
-    mkdir -p "$PWD/out/multi-output"
-    cp -R "$out/." "$PWD/out/multi-output/"
+    mkdir -p "$PWD/out/$report"
+    cp -R "$out/." "$PWD/out/$report/"
     rm -rf "$tmp"
     return "$status"
 }
@@ -86,7 +93,7 @@ PY
 }
 capture() {
     control screenshot "{\"path\":\"$out/$1.png\"}" >/dev/null
-    [[ $(identify -format '%wx%h' "$out/$1.png") == 2880x1028 ]]
+    [[ $(identify -format '%wx%h' "$out/$1.png") == "$size" ]]
 }
 geometry() {
     python3 - "$AURORA_SESSION_FILE" <<'PY'
@@ -98,7 +105,7 @@ PY
 }
 
 # Use the same virtual connector name on both attachments, as on DRM.
-control display.attach '{"spec":"1440x900+1440+128"}' >/dev/null
+control display.attach "{\"spec\":\"1440x900+1440+128@$scale\"}" >/dev/null
 wait_for_log "$tmp/shell.log" "dock created for output 1"
 capture before
 # Match the dual-none reference: the primary stays on 1 while the secondary
@@ -126,6 +133,41 @@ for _ in {1..40}; do
 done
 [[ "$x $y $w $h $workspace" == '1528 283 800 520 1' ]]
 capture after-drag
+# Validate actual framebuffer pixels before continuing the 1x-only cases.
+python3 - "$out" "$scale" <<'PY_DRAG'
+import os, subprocess, sys
+folder, scale = sys.argv[1], float(sys.argv[2])
+def crop(scene, x, y, w=1, h=1):
+    x, y, w, h = (round(n * scale) for n in (x, y, w, h))
+    return subprocess.check_output([
+        "convert", os.path.join(folder, scene+".png"), "-crop", f"{w}x{h}+{x}+{y}",
+        "+repage", "-depth", "8", "rgb:-"
+    ])
+# The preview belongs to one output at a time. Sample exposed wallpaper
+# above the moving frame, outside the ribbon and the window shadow.
+for x, scene, other in ((1000, "preview-primary", "preview-secondary"),
+                         (2010, "preview-secondary", "preview-primary")):
+    def sample(name):
+        return crop(name, x, 195, 12, 12)
+    clear = sample("workspace-split-before-drag")
+    assert sample(scene) != clear, f"missing snap preview at {x}"
+    assert sample(other) == sample("during-drag") == clear, f"stale preview at {x}"
+# The green client must span both sides of the seam until the button is
+# released. Sample below its header, clear of both Docks and the pointer.
+for x in (1380, 1610):
+    red, green, blue = crop("during-drag", x, 440)[:3]
+    assert green > blue + 30 and blue > red + 30, f"drag clipped at x={x}"
+# The previous position on the primary must return to wallpaper, including
+# the trailing edge of the shadow when the window lands on the secondary.
+for x in (1170, 1220, 1380):
+    assert crop("after-drag", x, 440, 20, 60) == crop(
+        "workspace-split-before-drag", x, 440, 20, 60
+    ), f"stale drag pixels at x={x}"
+PY_DRAG
+if [[ $scale != 1 ]]; then
+    echo "Mixed scale 1x + ${scale}x drag and restoration passed"
+    exit 0
+fi
 
 # Right-click and open the launcher from the actual secondary Dock.
 click 1480 292 273
@@ -374,26 +416,6 @@ def crop(scene, x, y, w=1, h=1):
         "convert", os.path.join(folder, scene+".png"), "-crop", f"{w}x{h}+{x}+{y}",
         "+repage", "-depth", "8", "rgb:-"
     ])
-# The preview belongs to one output at a time. Sample exposed wallpaper
-# above the moving frame, outside the ribbon and the window shadow.
-for x, scene, other in ((1000, "preview-primary", "preview-secondary"),
-                         (2010, "preview-secondary", "preview-primary")):
-    def sample(name):
-        return crop(name, x, 195, 12, 12)
-    clear = sample("workspace-split-before-drag")
-    assert sample(scene) != clear, f"missing snap preview at {x}"
-    assert sample(other) == sample("during-drag") == clear, f"stale preview at {x}"
-# The green client must span both sides of the seam until the button is
-# released. Sample below its header, clear of both Docks and the pointer.
-for x in (1380, 1610):
-    red, green, blue = crop("during-drag", x, 440)
-    assert green > blue + 30 and blue > red + 30, f"drag clipped at x={x}"
-# The previous position on the primary must return to wallpaper, including
-# the trailing edge of the shadow when the window lands on the secondary.
-for x in (1170, 1220, 1380):
-    assert crop("after-drag", x, 440, 20, 60) == crop(
-        "workspace-split-before-drag", x, 440, 20, 60
-    ), f"stale drag pixels at x={x}"
 full = "secondary-fullscreen"
 assert crop(full, 24, 90, 45, 45) == crop("after-drag", 24, 90, 45, 45), "primary Dock changed"
 assert crop(full, 5, 2, 115, 28) == crop("after-drag", 5, 2, 115, 28), "primary ribbon changed"

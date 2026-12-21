@@ -2,7 +2,7 @@
 //! framebuffer, presentation and timing, never a second copy of the scene.
 use super::*;
 mod window_cache;
-pub(super) use window_cache::{WindowCache, render_window_textures, render_x11_window_textures};
+pub(super) use window_cache::{WindowCache, render_window_textures};
 
 type SurfaceElement = WaylandSurfaceRenderElement<GlesRenderer>;
 
@@ -359,15 +359,15 @@ pub(super) fn render_scene(
     state.scene_scale = scale;
     state.prepare_perf_osd(renderer, scale);
     // A virtual framebuffer uses one pixel density for the whole desktop.
-    // On matching outputs, exercise the KMS stacks and clip each separately.
-    let stacks = if !state.separate_cursor && state.layout.outputs.iter().all(|o| o.scale == scale)
-    {
+    // Project both stacks at the shared target density, including acrylic
+    // samples. Client configuration still uses each connector's own scale.
+    let stacks = if !state.separate_cursor {
         let mut desktops = std::mem::take(&mut state.virtual_desktops);
         desktops.resize_with(state.layout.outputs.len(), crate::planes::Desktop::default);
         let stacks = desktops
             .iter_mut()
             .enumerate()
-            .map(|(index, desktop)| desktop.elements(state, renderer, index, output_size))
+            .map(|(index, desktop)| desktop.elements(state, renderer, index, output_size, scale))
             .collect::<Option<Vec<_>>>();
         state.virtual_desktops = desktops;
         stacks
@@ -486,15 +486,6 @@ fn draw_sampled_scene(
     let overview = state.overview;
     let theme = Theme::from(&state.settings);
     state.ensure_control_glyphs(renderer, scale, theme);
-    render_x11_window_textures(
-        renderer,
-        &mut state.windows,
-        state.active.as_ref(),
-        theme,
-        state.control_glyphs.as_ref(),
-        &mut state.x11_texture_cache,
-        scale,
-    )?;
     let overview_cards = if overview {
         state.overview_cards()
     } else {
@@ -512,9 +503,9 @@ fn draw_sampled_scene(
     ensure_rounded_program(state, renderer);
     ensure_shadow_program(state, renderer);
     let control_glyphs = state.control_glyphs.as_ref();
-    let window_textures = render_window_textures(
+    render_window_textures(
         renderer,
-        &state.windows,
+        &mut state.windows,
         state.active.as_ref(),
         theme,
         control_glyphs,
@@ -553,7 +544,6 @@ fn draw_sampled_scene(
                     index,
                     window,
                     &window_elements,
-                    &window_textures,
                     &xdg_popup_elements,
                     theme,
                     output_size,
@@ -1149,7 +1139,7 @@ fn draw_x11_window(
             draw_focus_ring(frame, frame_rect, focused, alpha, theme, scale, &[damage])
                 .map_err(|err| anyhow::anyhow!("drawing an X11 focus ring: {err}"))?;
         }
-        if let Some(texture) = state.x11_texture_cache.get(&window.id) {
+        if let Some(texture) = state.window_texture_cache.get(&window.id) {
             let destination = frame_rect.to_physical_precise_round(scale);
             let source = Rectangle::from_size(texture.size()).to_f64();
             let local_damage = [Rectangle::from_size(destination.size)];
@@ -1192,7 +1182,6 @@ fn draw_workspace_window(
     index: usize,
     window: &XdgWindow,
     window_elements: &[Vec<WaylandSurfaceRenderElement<GlesRenderer>>],
-    window_textures: &[Option<u64>],
     popup_elements: &[Vec<WaylandSurfaceRenderElement<GlesRenderer>>],
     theme: Theme,
     size: Size<i32, Physical>,
@@ -1233,9 +1222,7 @@ fn draw_workspace_window(
                 &[damage],
             )?;
         }
-        if let Some(texture) =
-            window_textures[index].and_then(|id| state.window_texture_cache.get(&id))
-        {
+        if let Some(texture) = state.window_texture_cache.get(&window.id) {
             let destination = geometry.to_physical_precise_round(scale);
             let source = Rectangle::from_size(texture.size()).to_f64();
             let uniforms = [
@@ -1617,7 +1604,7 @@ fn draw_overview(
             }
             OverviewWindow::X11(index) => {
                 let window = state.windows[index].x11();
-                if let Some(texture) = state.x11_texture_cache.get(&card.id) {
+                if let Some(texture) = state.window_texture_cache.get(&card.id) {
                     // The cached X11 texture includes the Aurora chrome. Use
                     // its content rectangle to match native miniatures.
                     let source = if window.x11.is_fullscreen() {
@@ -2010,17 +1997,15 @@ pub(super) fn acrylic_targets(
     app: &App,
     screen: Size<i32, Physical>,
     output: Option<usize>,
+    scale: f64,
 ) -> Vec<AcrylicTarget> {
     if app.settings.opaque_panels() {
         return Vec::new();
     }
     let screen = Rectangle::from_size(screen);
-    let (origin, scale) = output
-        .map(|i| {
-            let o = &app.layout.outputs[i];
-            (o.position, o.scale)
-        })
-        .unwrap_or(((0, 0).into(), app.scene_scale));
+    let origin = output
+        .map(|i| app.layout.outputs[i].position)
+        .unwrap_or((0, 0).into());
     let mut targets = Vec::new();
     for (index, layer) in app.layers.iter().enumerate() {
         if output.is_some_and(|i| layer.output != i) {
@@ -2066,7 +2051,7 @@ pub(super) fn acrylic_targets(
 /// Resolve acrylic layers, reusing a cached texture when only the wallpaper
 /// is visible behind the region.
 pub(super) fn resolve_acrylic(app: &mut App, screen: Size<i32, Physical>) -> Vec<AcrylicTarget> {
-    let mut targets = acrylic_targets(app, screen, None);
+    let mut targets = acrylic_targets(app, screen, None, app.scene_scale);
     for target in &mut targets {
         let destination = target.destination;
         let Some(scene_key) = backdrop_key(app, destination) else {
@@ -2135,14 +2120,14 @@ fn intersects_sample(
 pub(super) fn local_backdrops(
     app: &mut App,
     renderer: &mut GlesRenderer,
-    index: usize,
+    extent: Size<i32, Physical>,
+    scale: f64,
     stack: &[crate::planes::OutputElement],
     targets: &mut [AcrylicTarget],
     cache: &mut HashMap<usize, LocalBackdrop>,
 ) -> Result<()> {
     use smithay::backend::renderer::element::utils::{Relocate, RelocateRenderElement};
-    let scale = app.layout.outputs[index].scale;
-    let output = Rectangle::from_size(app.layout.outputs[index].mode_size);
+    let output = Rectangle::from_size(extent);
     let mut previous = std::mem::take(cache);
     for target in targets {
         let destination = target.destination;

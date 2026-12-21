@@ -31,8 +31,26 @@ const CHIP_GAP: i32 = 3;
 /// Tray and tool buttons; the design's `.tb-tool` / `.tray` boxes.
 const TOOL_W: i32 = 24;
 const TRAY_W: i32 = 25;
-/// The AI chip is the only ribbon control wider than it is tall.
-const AI_W: i32 = 46;
+// .ai-chip has two 1px borders, 7px insets, 11px sparkle, 5px gap
+// and the 10px Inter label in the 1440px desktop delivery.
+const AI_INSETS: i32 = 2 * (1 + 7) + 11 + 5;
+
+pub fn ai_style(scale: f32) -> aurora_text::TextStyle {
+    aurora_text::TextStyle::new(9.5 * scale, 12. * scale, "Inter").weight(aurora_text::WEIGHT_TITLE)
+}
+// The staged ribbon follows .c-right and .user-btn. The original build
+// keeps its existing tray hit targets until the feature is promoted.
+const TRAY_GAP: i32 = if cfg!(feature = "skia-clock") { 2 } else { 0 };
+const USER_TAIL: i32 = if cfg!(feature = "skia-clock") {
+    5 + 10 + 4
+} else {
+    0
+};
+const USER_INSET: i32 = if cfg!(feature = "skia-clock") {
+    3 + 1
+} else {
+    0
+};
 const AI_H: i32 = 23;
 /// prototype.html .c-time has 7 px of padding at each end of a single line.
 pub const CLOCK_PAD: i32 = 7;
@@ -77,7 +95,13 @@ pub fn ribbon_layout(
     workspace_count: u32,
     app_width: i32,
     clock_width: i32,
+    ai_label_width: i32,
 ) -> RibbonLayout {
+    let ai_width = if cfg!(feature = "skia-clock") {
+        AI_INSETS + ai_label_width.max(10)
+    } else {
+        46
+    };
     let count = workspace_count.clamp(1, 9) as i32;
     let mut chips = Vec::with_capacity(count as usize);
     let mut x = RIBBON_PAD;
@@ -89,12 +113,12 @@ pub fn ribbon_layout(
 
     // .c-right grows leftwards as the localized date or text size changes.
     let right = width - RIBBON_PAD;
-    let avatar = Region::new(right - AVATAR_W, 4, AVATAR_W, 24);
-    let bell = Region::new(avatar.x as i32 - 2 - TRAY_W, 4, TRAY_W, 24);
-    let battery = Region::new(bell.x as i32 - TRAY_W, 4, TRAY_W, 24);
-    let volume = Region::new(battery.x as i32 - TRAY_W, 4, TRAY_W, 24);
-    let wifi = Region::new(volume.x as i32 - TRAY_W, 4, TRAY_W, 24);
-    let ai = Region::new(wifi.x as i32 - 2 - AI_W, 4, AI_W, AI_H);
+    let avatar = Region::new(right - USER_TAIL - AVATAR_W, 4, AVATAR_W, 24);
+    let bell = Region::new(avatar.x as i32 - USER_INSET - 2 - TRAY_W, 4, TRAY_W, 24);
+    let battery = Region::new(bell.x as i32 - TRAY_GAP - TRAY_W, 4, TRAY_W, 24);
+    let volume = Region::new(battery.x as i32 - TRAY_GAP - TRAY_W, 4, TRAY_W, 24);
+    let wifi = Region::new(volume.x as i32 - TRAY_GAP - TRAY_W, 4, TRAY_W, 24);
+    let ai = Region::new(wifi.x as i32 - 2 - ai_width, 4, ai_width, AI_H);
     let clock_w = clock_width + 2 * CLOCK_PAD;
     let clock = Region::new(ai.x as i32 - 2 - clock_w, 5, clock_w, 22);
 
@@ -351,9 +375,11 @@ mod tests {
                     let text = format!("{date} · {time}");
                     let old = current.measure_styled(&text, style).ceil() as i32;
                     let width = skia.measure_styled(&text, style).ceil() as i32;
-                    let layout = ribbon_layout(1440, 4, 64, width);
+                    let label = current.measure_styled("AI", ai_style(scale)).ceil() as i32;
+                    let layout = ribbon_layout(1440, 4, 64, width, label);
                     let line = clock_line(layout.clock, METRICS.topbar_h, style);
-                    assert_eq!(layout.clock.x + layout.clock.width, 1252.);
+                    assert_eq!(layout.clock.x + layout.clock.width + 2., layout.ai.x);
+                    assert!(layout.ai.width >= (AI_INSETS + label) as f64);
                     assert_eq!(layout.clock.height, 22.);
                     assert_eq!(line.width as i32, width);
                     assert!(
@@ -370,9 +396,10 @@ mod tests {
                         !paragraph.did_exceed_max_lines(),
                         "{text} truncated at {width}"
                     );
-                    let bitmap = skia.rasterize_styled(&text, style, [255; 4], width as f32);
+                    let bitmap = skia.try_single_line(&text, style, [255; 4]).unwrap();
+                    assert_eq!(bitmap.width as i32, width);
                     assert!(bitmap.pixels.as_chunks::<4>().0.iter().any(|p| p[3] > 0));
-                    let old_layout = ribbon_layout(1440, 4, 64, old);
+                    let old_layout = ribbon_layout(1440, 4, 64, old, label);
                     let old_line = clock_line(old_layout.clock, METRICS.topbar_h, style);
                     let row = measurements.len() as i32 * METRICS.topbar_h;
                     let previous_bitmap =
@@ -385,7 +412,7 @@ mod tests {
                     new_strip.blend_bitmap(&bitmap, line.x as i32, row + line.y as i32);
                     measurements.push(serde_json::json!({"text":text,"font_size":style.font_size,
                     "text_scale":scale,"old_width":old,"skia_width":width,"delta":width-old,
-                    "line_x":line.x,"line_y":line.y,"line_height":style.line_height}));
+                    "clock_right":layout.clock.x + layout.clock.width,"line_x":line.x,"line_y":line.y,"line_height":style.line_height}));
                 }
             }
         }
@@ -404,7 +431,7 @@ mod tests {
 
     #[test]
     fn the_ribbon_left_group_starts_at_the_padding_and_the_chips_do_not_overlap() {
-        let layout = ribbon_layout(1440, 4, 32, 104);
+        let layout = ribbon_layout(1440, 4, 32, 104, 10);
         assert_eq!(layout.chips.len(), 4);
         assert_eq!(layout.chips[0], Region::new(12, 6, 26, 20));
         for pair in layout.chips.windows(2) {
@@ -426,11 +453,11 @@ mod tests {
     #[test]
     fn the_right_hand_group_is_pinned_to_the_right_edge_at_any_width() {
         for width in [1280, 1440, 1920, 3840] {
-            let layout = ribbon_layout(width, 4, 32, 104);
+            let layout = ribbon_layout(width, 4, 32, 104, 10);
             assert_eq!(
                 layout.avatar.x + layout.avatar.width,
-                width as f64 - 12.0,
-                "the avatar must sit 12 px from the right edge at {width}"
+                width as f64 - 12.0 - f64::from(USER_TAIL),
+                "the user button must sit 12 px from the right edge at {width}"
             );
             // Left to right: clock, AI, wifi, volume, battery, bell, avatar.
             let order = [
@@ -453,9 +480,17 @@ mod tests {
 
     #[test]
     fn a_narrow_output_keeps_the_right_group_on_screen() {
-        let layout = ribbon_layout(800, 4, 900, 230);
+        let layout = ribbon_layout(800, 4, 900, 230, 10);
         assert_eq!(layout.clock.width, 244.0);
-        assert_eq!(layout.clock.x + layout.clock.width, 800.0 - 188.0);
+        assert_eq!(
+            layout.clock.x + layout.clock.width,
+            800.0
+                - if cfg!(feature = "skia-clock") {
+                    213.
+                } else {
+                    188.
+                }
+        );
         assert_eq!(
             layout.overview.x + layout.overview.width + 9.0,
             layout.clock.x

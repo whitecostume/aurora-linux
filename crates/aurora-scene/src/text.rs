@@ -91,7 +91,13 @@ impl SkiaTextRenderer {
         ts.set_font_families(&families)
             .set_font_style(font_style)
             .set_font_size(size)
-            .set_font_hinting(skia_safe::FontHinting::Normal)
+            // Full hinting rounds individual advances, accumulating several
+            // pixels of error in small tabular runs at fractional text sizes.
+            .set_font_hinting(if style.tabular_numerals && size < 16. {
+                skia_safe::FontHinting::Slight
+            } else {
+                skia_safe::FontHinting::Normal
+            })
             .set_height(style.line_height / style.font_size)
             .set_height_override(true)
             .set_half_leading(true)
@@ -178,6 +184,25 @@ impl SkiaTextRenderer {
             ),
             lines,
         )
+    }
+
+    /// Measure and paint the same unwrapped run. Missing glyphs must
+    /// fall back before the caller places its hit target.
+    pub fn try_single_line(
+        &self,
+        text: &str,
+        style: TextStyle,
+        color: [u8; 4],
+    ) -> Option<TextBitmap> {
+        let mut p = self.layout(text, style, color, f32::INFINITY, false);
+        if p.unresolved_glyphs() != Some(0) || p.line_number() != 1 {
+            return None;
+        }
+        Some(bitmap(
+            &p,
+            p.longest_line(),
+            style.line_height.ceil() as i32 + 4,
+        ))
     }
 
     pub fn rasterize_styled(

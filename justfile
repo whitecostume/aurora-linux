@@ -345,6 +345,12 @@ skia-present:
 skia-clock:
     bash scripts/skia.sh clock
 
+skia-shell:
+    bash scripts/skia.sh shell
+
+skia-ribbon:
+    bash scripts/skia.sh ribbon
+
 skia-shared:
     bash scripts/skia.sh shared
 
@@ -421,6 +427,10 @@ clean-build:
 # Multi-output layout and per-output scale.
 multi-output:
     ./scripts/test-multi-output.sh
+
+mixed-drag:
+    dbus-run-session -- bash ./scripts/test-multi-output-interaction.sh 1.5
+    dbus-run-session -- bash ./scripts/test-multi-output-interaction.sh 2
 
 multi-output-interaction:
     dbus-run-session -- bash ./scripts/test-multi-output-interaction.sh

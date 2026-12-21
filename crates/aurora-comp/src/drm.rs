@@ -1224,6 +1224,7 @@ impl DrmRuntime {
                                     &mut self.renderer,
                                     output,
                                     scene_size,
+                                    app.layout.outputs[output].scale,
                                 )
                             })
                     })

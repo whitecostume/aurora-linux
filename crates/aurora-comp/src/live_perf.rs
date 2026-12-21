@@ -468,6 +468,7 @@ impl LivePerf {
             .map(|o| {
                 serde_json::json!({
                     "name": o.name, "width": o.mode_size.w, "height": o.mode_size.h,
+                    "x": o.position.x, "y": o.position.y,
                     "refresh_mhz": o.refresh_mhz, "scale": o.scale,
                 })
             })
@@ -500,8 +501,8 @@ impl crate::App {
             sample.after_preview_ms.push(ms);
         }
         sample.cache = [
-            self.window_texture_cache.stats.since(sample.cache_start[0]),
-            self.x11_texture_cache.stats.since(sample.cache_start[1]),
+            self.window_texture_cache.stats[0].since(sample.cache_start[0]),
+            self.window_texture_cache.stats[1].since(sample.cache_start[1]),
         ];
         // A pointer crossing alone is not evidence of window movement.
         let Some(crate::Grab::Move { surface, .. }) = &self.grab else {
@@ -511,15 +512,12 @@ impl crate::App {
         let rect = self
             .windows
             .iter()
-            .filter_map(crate::ManagedWindow::as_xdg)
-            .find(|w| w.render_visible && w.surface() == surface)
-            .map(|w| crate::Rectangle::new(w.visual_position(), w.visual_frame_size()))
-            .or_else(|| {
-                self.windows
-                    .iter()
-                    .filter_map(crate::ManagedWindow::as_x11)
-                    .find(|w| &w.surface == surface)
-                    .map(|w| self.x11_frame_rect(w))
+            .find(|w| w.surface() == surface)
+            .and_then(|w| match w {
+                crate::ManagedWindow::Xdg(w) => w
+                    .render_visible
+                    .then(|| crate::Rectangle::new(w.visual_position(), w.visual_frame_size())),
+                crate::ManagedWindow::X11(w) => Some(self.x11_frame_rect(w)),
             });
         if let Some(rect) = rect
             && let Some(sample) = &mut self.live_perf.pending

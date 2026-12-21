@@ -9,7 +9,8 @@ name = "aurora-shell"
 path = "src/main.rs"
 
 [features]
-skia-clock-test = ["dep:aurora-scene"]
+skia-clock = ["dep:aurora-scene"]
+skia-clock-test = ["skia-clock"]
 
 [dependencies]
 aurora-scene = { workspace = true, optional = true, features = ["skia"] }

@@ -30,15 +30,22 @@ case "${1:-}" in
         verify "$file"
         cargo fetch --locked --target "$target"
         exit 0 ;;
-    check|perf|present|shared|clock) ;;
-    *) echo "usage: $0 fetch|check|perf|present|shared|clock" >&2; exit 2 ;;
+    check|perf|present|shared|clock|ribbon|shell) ;;
+    *) echo "usage: $0 fetch|check|perf|present|shared|clock|ribbon|shell" >&2; exit 2 ;;
 esac
 [[ -f $file ]] || { echo "Run just skia-fetch first" >&2; exit 1; }
 verify "$file"
 unset SKIA_SOURCE_DIR SKIA_LIBRARY_SEARCH_PATH FORCE_SKIA_BUILD FORCE_SKIA_BINARIES_DOWNLOAD
 export SKIA_BINARIES_URL="file://$file"
 args=(--frozen --release --target "$target" -p aurora-scene)
-if [[ $1 == clock ]]; then
+if [[ $1 == shell ]]; then
+    shell_args=(--frozen --release --target "$target" -p aurora-shell --features skia-clock)
+    cargo clippy "${shell_args[@]}" --all-targets -- -D warnings
+    cargo build "${shell_args[@]}"
+    # Keep the non-fixture binary available after the ribbon scene rebuilds.
+    mkdir -p out/skia-shell
+    cp "${CARGO_TARGET_DIR:-$PWD/target}/$target/release/aurora-shell" out/skia-shell/
+elif [[ $1 == clock || $1 == ribbon ]]; then
     tmp=$(mktemp -d)
     trap 'rm -rf -- "$tmp"' EXIT
     bash scripts/install-assets.sh --destdir "$tmp" --only fonts
@@ -46,7 +53,16 @@ if [[ $1 == clock ]]; then
     export AURORA_CLOCK_REPORT="$PWD/out/skia-clock"
     clock_args=(--frozen --release --target "$target" -p aurora-shell --features skia-clock-test)
     cargo clippy "${clock_args[@]}" --tests -- -D warnings
-    cargo test "${clock_args[@]}" skia_clock_migration -- --nocapture
+    if [[ $1 == clock ]]; then
+        cargo test "${clock_args[@]}" skia_clock_migration -- --nocapture
+    else
+        cargo build --frozen -p aurora-comp -p aurora-shell
+        cargo build "${clock_args[@]}"
+        # Cargo may relink the same target with the production feature set
+        # while the scene stages its assets. Pin the tested executable now.
+        cp "${CARGO_TARGET_DIR:-$PWD/target}/$target/release/aurora-shell" "$tmp/aurora-shell"
+        bash scripts/test-skia-ribbon.sh "$tmp/aurora-shell"
+    fi
 elif [[ $1 == shared ]]; then
     # The archives contain overlapping third-party objects. Export all
     # binding entry points but let the linker select their dependencies.

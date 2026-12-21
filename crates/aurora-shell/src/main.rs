@@ -8,6 +8,8 @@ mod ai_client;
 mod calendar;
 mod chrome;
 mod clipboard_watch;
+#[cfg(feature = "skia-clock")]
+mod clock;
 mod dock_windows;
 mod media;
 mod pacing;
@@ -1205,6 +1207,8 @@ fn main() -> Result<()> {
         configured: false,
         exit: false,
         text: TextRenderer::new(),
+        #[cfg(feature = "skia-clock")]
+        skia_clock: clock::Clock::new(),
         clock: clock_string(),
         last_tick: Instant::now(),
         socket: None,
@@ -2178,6 +2182,8 @@ struct Shell {
     configured: bool,
     exit: bool,
     text: TextRenderer,
+    #[cfg(feature = "skia-clock")]
+    skia_clock: clock::Clock,
     clock: String,
     last_tick: Instant,
 
@@ -6301,7 +6307,7 @@ impl Shell {
         let number_style = TextStyle::new(9.5 * scale, 12.0 * scale, "JetBrains Mono");
         let app_style = TextStyle::new(11.5 * scale, 16.0 * scale, "Inter").weight(WEIGHT_LABEL);
         let clock_style = chrome::clock_style(scale);
-        let ai_style = TextStyle::new(9.5 * scale, 12.0 * scale, "Inter").weight(WEIGHT_TITLE);
+        let ai_style = chrome::ai_style(scale);
         let now = chrono::Local::now();
         let date = i18n::month_day(
             now.month(),
@@ -6309,13 +6315,30 @@ impl Shell {
             now.weekday().num_days_from_monday() as usize,
         );
         let clock = format!("{date} · {}", now.format("%H:%M"));
+        #[cfg(feature = "skia-clock-test")]
+        let clock = std::env::var("AURORA_TEST_CLOCK").unwrap_or(clock);
+        #[cfg(feature = "skia-clock")]
+        let skia_run = self
+            .skia_clock
+            .render(&clock, clock_style, palette.secondary.as_rgba());
+        #[cfg(not(feature = "skia-clock"))]
+        let skia_run: Option<&aurora_text::TextBitmap> = None;
+        let clock_width = skia_run
+            .map(|run| run.width as i32)
+            .unwrap_or_else(|| self.text.measure_styled(&clock, clock_style).ceil() as i32);
         let layout = ribbon_layout(
             width,
             self.workspace_count,
             self.text.measure_styled(&app_name, app_style).ceil() as i32,
-            self.text.measure_styled(&clock, clock_style).ceil() as i32,
+            clock_width,
+            if cfg!(feature = "skia-clock") {
+                self.text.measure_styled("AI", ai_style).ceil() as i32
+            } else {
+                0
+            },
         );
         let line_y = |style: TextStyle| (height - style.line_height.ceil() as i32) / 2;
+        let clock_line = chrome::clock_line(layout.clock, height, clock_style);
         let mut canvas = Canvas::new_transparent(width, height);
         let mut ribbon_regions: Vec<(Region, RibbonAction)> = Vec::new();
         let mut workspace_regions: Vec<(Region, u32)> = Vec::new();
@@ -6357,6 +6380,29 @@ impl Shell {
         // The hairline along the bottom edge is what makes the ribbon read as
         // a separate band from the wallpaper.
         canvas.fill_rect(0, height - 1, width, 1, palette.hairline);
+        let fallback;
+        let bitmap = if let Some(run) = skia_run {
+            run
+        } else {
+            fallback = self.text.rasterize_styled(
+                &clock,
+                clock_style,
+                palette.secondary.as_rgba(),
+                clock_width as f32,
+            );
+            &fallback
+        };
+        if aurora_text::LayoutDump::from_env().enabled() {
+            println!(
+                "ribbon clock backend={} width={clock_width}",
+                if skia_run.is_some() {
+                    "skia"
+                } else {
+                    "current"
+                }
+            );
+        }
+        canvas.blend_bitmap(bitmap, clock_line.x as i32, clock_line.y as i32);
 
         // Workspace chips: the number in mono 9.5, the active one carrying a
         // 4 px accent dot before it. The design's active chip is a 6 px-radius
@@ -6453,18 +6499,9 @@ impl Shell {
             ribbon_regions.push((region, action));
         }
 
-        // #clockBtn is one tabular line and one hit target, including both
-        // ends of the date even when a longer locale pushes it to the left.
-        let clock_line = chrome::clock_line(layout.clock, height, clock_style);
-        let bitmap = self.text.rasterize_styled(
-            &clock,
-            clock_style,
-            palette.secondary.as_rgba(),
-            clock_line.width as f32,
-        );
-        canvas.blend_bitmap(&bitmap, clock_line.x as i32, clock_line.y as i32);
         let dump = aurora_text::LayoutDump::from_env();
         dump.rect("ribbon.clock", layout.clock.rect());
+        dump.rect("ribbon.ai", layout.ai.rect());
         dump.rect("ribbon.clock.line", clock_line.rect());
         dump.rect("ribbon.app", layout.app_name.rect());
         dump.rect("ribbon.overview", layout.overview.rect());
@@ -6492,7 +6529,11 @@ impl Shell {
         );
         // .ai-chip: 7 px inset, 11 px sparkle and a 5 px gap before AI.
         let sparkle = Region::new(ai.x as i32 + 7, ai.y as i32, 11, ai.height as i32);
-        self.paint_system_icon(&mut canvas, "sparkle", sparkle, palette.text);
+        if cfg!(feature = "skia-clock") {
+            self.paint_status_icon(&mut canvas, "sparkle", sparkle, 11, palette.text);
+        } else {
+            self.paint_system_icon(&mut canvas, "sparkle", sparkle, palette.text);
+        }
         let label = self.text.rasterize_styled(
             "AI",
             ai_style,
@@ -6593,6 +6634,22 @@ impl Shell {
             avatar.rect(),
             aurora_text::layout::Align::Center,
         );
+        #[cfg(feature = "skia-clock")]
+        {
+            // .user-btn includes the chevron and padding in its hit target.
+            self.paint_status_icon(
+                &mut canvas,
+                "chevron",
+                Region::new(avatar.x as i32 + 29, 11, 10, 10),
+                10,
+                palette.tertiary,
+            );
+            ribbon_regions.push((
+                Region::new(avatar.x as i32 - 1, 3, 44, 26),
+                RibbonAction::Avatar,
+            ));
+        }
+        #[cfg(not(feature = "skia-clock"))]
         ribbon_regions.push((layout.avatar, RibbonAction::Avatar));
 
         // The fade applies to the fullscreen output only: the design keeps the

@@ -291,7 +291,6 @@ struct WindowLayer<'a> {
     alpha: f32,
     radius: f32,
     focused: bool,
-    cache: &'a render::WindowCache,
     native: Option<&'a XdgWindow>,
 }
 
@@ -318,7 +317,6 @@ fn window_layers(app: &App, index: usize) -> impl Iterator<Item = WindowLayer<'_
                     alpha,
                     radius: w.radius(),
                     focused: !w.x11.is_fullscreen() && app.active.as_ref() == Some(&w.surface),
-                    cache: &app.x11_texture_cache,
                     native: None,
                 })
             }
@@ -330,7 +328,6 @@ fn window_layers(app: &App, index: usize) -> impl Iterator<Item = WindowLayer<'_
                 alpha: w.alpha(),
                 radius: w.radius(),
                 focused: w.decorated() && app.active.as_ref() == Some(w.surface()),
-                cache: &app.window_texture_cache,
                 native: Some(w),
             }),
         })
@@ -345,8 +342,8 @@ impl Desktop {
         renderer: &mut GlesRenderer,
         index: usize,
         screen: Size<i32, Physical>,
+        scale: f64,
     ) -> Option<Vec<OutputElement>> {
-        let scale = app.layout.outputs[index].scale;
         if app.locked
             || app.display_blanked
             || app.pending_lock_confirmation.is_some()
@@ -372,7 +369,7 @@ impl Desktop {
             render::collect_window_elements_with(renderer, &mut app.windows, backing, false);
         render::render_window_textures(
             renderer,
-            &app.windows,
+            &mut app.windows,
             app.active.as_ref(),
             theme,
             app.control_glyphs.as_ref(),
@@ -381,18 +378,8 @@ impl Desktop {
             &trees,
         )
         .ok()?;
-        render::render_x11_window_textures(
-            renderer,
-            &mut app.windows,
-            app.active.as_ref(),
-            theme,
-            app.control_glyphs.as_ref(),
-            &mut app.x11_texture_cache,
-            backing,
-        )
-        .ok()?;
-        let mut acrylic =
-            render::acrylic_targets(app, app.layout.outputs[index].mode_size, Some(index));
+        let extent = app.layout.output_source(index, scale).size;
+        let mut acrylic = render::acrylic_targets(app, extent, Some(index), scale);
         let output = &app.layout.outputs[index];
         let offset = output.position;
         let mut elements = Vec::new();
@@ -435,8 +422,8 @@ impl Desktop {
                 continue;
             }
             let physical: Rectangle<i32, Physical> = rect.to_physical_precise_round(scale);
-            let texture = layer.cache.get(&layer.id)?;
-            let revision = layer.cache.revision(layer.id)?;
+            let texture = app.window_texture_cache.get(&layer.id)?;
+            let revision = app.window_texture_cache.revision(layer.id)?;
             let exact = physical.size
                 == texture
                     .size()
@@ -462,7 +449,7 @@ impl Desktop {
                 ],
             );
             if exact && let OutputElement::Effect(shader) = &mut body {
-                shader.history = layer.cache.damage(layer.id);
+                shader.history = app.window_texture_cache.damage(layer.id);
             }
             elements.push(body);
             if layer.focused {
@@ -570,7 +557,8 @@ impl Desktop {
         render::local_backdrops(
             app,
             renderer,
-            index,
+            extent,
+            scale,
             &elements,
             &mut acrylic,
             if preview.is_some() {

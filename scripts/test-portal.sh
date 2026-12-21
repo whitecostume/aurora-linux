@@ -5,6 +5,9 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
+source scripts/lib-wait.sh
+# Python drives the D-Bus frontend and never needs direct compositor access.
+unset AURORA_TEST_SCREENSHOT_CLIENT
 
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
 cargo build --quiet -p aurora-comp -p aurora-shell -p aurora-portal -p aurora-files
@@ -14,13 +17,8 @@ if [[ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]] || ! command -v busctl >/dev/null; t
     exit 0
 fi
 
-if [[ -n "${XDG_RUNTIME_DIR:-}" && -d "${XDG_RUNTIME_DIR}" ]]; then
-    RUNTIME_DIR="$XDG_RUNTIME_DIR"
-else
-    RUNTIME_DIR="$(mktemp -d /tmp/aurora-test.XXXXXX)"
-    chmod 700 "$RUNTIME_DIR"
-    export XDG_RUNTIME_DIR="$RUNTIME_DIR"
-fi
+export XDG_RUNTIME_DIR
+XDG_RUNTIME_DIR="$(mktemp -d /tmp/aurora-portal-test.XXXXXX)"
 
 OUT="${1:-out/frame-portal.png}"
 mkdir -p "$(dirname "$OUT")"
@@ -37,19 +35,24 @@ SHELL_PID=""
 PORTAL_PID=""
 
 cleanup() {
-    if [[ -n "$PORTAL_PID" ]]; then
-        kill "$PORTAL_PID" 2>/dev/null || true
-    fi
-    if [[ -n "$SHELL_PID" ]]; then
-        kill "$SHELL_PID" 2>/dev/null || true
-    fi
-    if [[ -n "$COMP_PID" ]]; then
-        kill "$COMP_PID" 2>/dev/null || true
-    fi
+    local pid
+    for pid in "$PORTAL_PID" "$SHELL_PID" "$COMP_PID"; do
+        [[ -z "$pid" ]] || kill "$pid" 2>/dev/null || true
+    done
+    for pid in "$PORTAL_PID" "$SHELL_PID" "$COMP_PID"; do
+        [[ -z "$pid" ]] || wait "$pid" 2>/dev/null || true
+    done
+    fusermount3 -u -z "$XDG_RUNTIME_DIR/aurora/doc" 2>/dev/null || true
     rm -f "$COMP_LOG" "$SHELL_LOG" "$PORTAL_LOG"
-    rm -rf "$DOWNLOADS"
+    rm -rf "$DOWNLOADS" "$XDG_RUNTIME_DIR"
 }
 trap cleanup EXIT
+
+fail() {
+    echo "Portal test failed: $1" >&2
+    cat "$COMP_LOG" "$SHELL_LOG" "$PORTAL_LOG" >&2
+    exit 1
+}
 
 busctl --user status "$SERVICE" >/dev/null 2>&1 && {
     echo "Portal test failed: $SERVICE is already owned" >&2
@@ -60,33 +63,20 @@ RUST_LOG="${RUST_LOG:-aurora_comp=info,smithay=error}" \
     "$CARGO_TARGET_DIR/debug/aurora-comp" \
     --backend headless \
     --socket "$SOCKET" \
-    --screenshot "$OUT" \
-    --screenshot-frame 150 \
-    --exit-after-frames 240 \
     >"$COMP_LOG" 2>&1 &
 COMP_PID=$!
 
-sleep 0.4
+wait_for_log "$COMP_LOG" "headless first frame rendered" 200 || fail "compositor did not render"
 WAYLAND_DISPLAY="$SOCKET" "$CARGO_TARGET_DIR/debug/aurora-shell" \
     >"$SHELL_LOG" 2>&1 &
 SHELL_PID=$!
+wait_for_socket aurora-notify.sock || fail "shell notification socket did not appear"
 
-sleep 0.4
 AURORA_TEST_PORTAL_FRONTEND=/usr/bin/python3 \
     WAYLAND_DISPLAY="$SOCKET" "$CARGO_TARGET_DIR/debug/aurora-portal" >"$PORTAL_LOG" 2>&1 &
 PORTAL_PID=$!
 
-for _ in $(seq 1 40); do
-    if busctl --user status "$SERVICE" >/dev/null 2>&1; then
-        break
-    fi
-    sleep 0.05
-done
-if ! busctl --user status "$SERVICE" >/dev/null 2>&1; then
-    echo "Portal test failed: service did not appear" >&2
-    cat "$PORTAL_LOG" >&2
-    exit 1
-fi
+gdbus wait --session --timeout 10 "$SERVICE" || fail "backend did not appear"
 
 settings_reply="$(busctl --user call "$SERVICE" /org/freedesktop/portal/desktop \
     org.freedesktop.impl.portal.Settings ReadAll as 1 'org.gnome.desktop.wm.*')"
@@ -98,6 +88,7 @@ settings_reply="$(busctl --user call "$SERVICE" /org/freedesktop/portal/desktop 
 busctl --user call "$SERVICE" /org/freedesktop/portal/desktop \
     org.freedesktop.impl.portal.Notification AddNotification \
     sssssasa{sv} n1 org.example.App "" Portal "Hello via D-Bus" 0 0
+wait_for_log "$SHELL_LOG" "notification shown" 100 || fail "toast was not shown"
 
 # Two connections use the same test executable. Only the current owner of
 # the frontend bus name can reach capture. Never replace an existing owner.
@@ -111,68 +102,34 @@ def capture(bus):
         "org.example.App", "", dbus.Dictionary(signature="sv"),
         dbus_interface="org.freedesktop.impl.portal.Screenshot")
 code, result = capture(dbus.SessionBus(private=True))
-assert code == 2 and not result, result
+assert code == 2 and not result, (code, result)
 code, result = capture(frontend)
-assert code == 0, result
+assert code == 0, (code, result)
 print(result["uri"])
 PY
-)"
+)" || fail "screenshot request returned an unexpected response"
 SHOT_PATH="${SHOT_URI#file://}"
 
 touch "$DOWNLOADS/reveal me.txt"
 busctl --user call org.freedesktop.FileManager1 /org/freedesktop/FileManager1 \
     org.freedesktop.FileManager1 ShowItems ass 1 "file://$DOWNLOADS/reveal%20me.txt" ''
 
-wait "$COMP_PID" || true
-COMP_PID=""
-kill "$PORTAL_PID" 2>/dev/null || true
-wait "$PORTAL_PID" 2>/dev/null || true
-PORTAL_PID=""
-kill "$SHELL_PID" 2>/dev/null || true
-wait "$SHELL_PID" 2>/dev/null || true
-SHELL_PID=""
+wait_for_log "$COMP_LOG" "mapped window" 100 || fail "the file manager did not open"
 
-if [[ ! -s "$OUT" ]]; then
-    echo "Portal test failed: no screenshot" >&2
-    cat "$COMP_LOG" >&2
-    cat "$SHELL_LOG" >&2
-    exit 1
-fi
-if ! grep -q "notification shown" "$SHELL_LOG"; then
-    echo "Portal test failed: toast was not shown" >&2
-    cat "$SHELL_LOG" >&2
-    cat "$PORTAL_LOG" >&2
-    exit 1
-fi
-if ! grep -q "mapped window" "$COMP_LOG"; then
-    echo "Portal test failed: the file manager did not open" >&2
-    cat "$PORTAL_LOG" "$COMP_LOG" >&2
-    exit 1
-fi
-
-if [[ -z "$SHOT_PATH" || ! -s "$SHOT_PATH" ]]; then
-    echo "Portal test failed: screenshot portal returned no file" >&2
-    echo "$SHOT_URI" >&2
-    cat "$PORTAL_LOG" >&2
-    cat "$COMP_LOG" >&2
-    exit 1
-fi
+[[ -s "$SHOT_PATH" ]] || fail "screenshot portal returned no file ($SHOT_URI)"
 if [[ "$(identify -format '%wx%h' "$SHOT_PATH" 2>/dev/null)" != "1280x800" ]]; then
     echo "Portal test failed: screenshot has unexpected dimensions" >&2
     identify "$SHOT_PATH" >&2 || true
     exit 1
 fi
-if ! grep -q "portal screenshot written" "$COMP_LOG"; then
-    echo "Portal test failed: compositor did not handle the screenshot request" >&2
-    cat "$COMP_LOG" >&2
-    exit 1
-fi
+grep -q "portal screenshot written" "$COMP_LOG" || fail "compositor did not handle the screenshot request"
+
+# Capture the toast through the portal so a scheduled capture cannot end
+# the headless session while the screenshot requester is still running.
+cp "$SHOT_PATH" "$OUT"
 
 white_pixels="$(convert "$OUT" -crop 380x120+890+0 +repage -format %c histogram:info:- \
     | awk '$0 ~ /2[0-5][0-9],2[0-5][0-9],2[0-5][0-9]/ { gsub(":", "", $1); total += $1 } END { print total + 0 }')"
-if (( white_pixels < 30 )); then
-    echo "Portal test failed: only $white_pixels toast text pixels" >&2
-    exit 1
-fi
+(( white_pixels >= 30 )) || fail "only $white_pixels toast text pixels"
 
-echo "Portal test passed: $OUT (text pixels=$white_pixels, screenshot=$SHOT_PATH)"
+echo "Portal test passed: $OUT (text pixels=$white_pixels)"

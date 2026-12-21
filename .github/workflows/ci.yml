@@ -68,7 +68,7 @@ jobs:
             libpipewire-0.3-dev libspa-0.2-dev \
             libfontconfig1-dev libfreetype-dev libharfbuzz-dev libxml2-dev \
             libx11-dev libxcb1-dev libxrandr-dev libxi-dev libxcursor-dev \
-            dbus-daemon dbus-user-session libglib2.0-bin bubblewrap xdg-dbus-proxy iproute2 \
+            dbus-daemon dbus-user-session libglib2.0-bin apparmor-profiles bubblewrap xdg-dbus-proxy iproute2 \
             fuse3 xdg-desktop-portal pipewire pipewire-bin \
             libdbus-1-dev libpolkit-gobject-1-dev libglib2.0-dev libsqlite3-dev libflatpak-dev \
             libpam0g-dev \
@@ -114,6 +114,13 @@ jobs:
       - name: Prepare security scenes
         id: security
         run: |
+          # Noble ships this profile as opt-in. Bubblewrap needs it to bring
+          # up loopback inside the sandbox's private network namespace.
+          if [[ -f /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]] &&
+             [[ $(</proc/sys/kernel/apparmor_restrict_unprivileged_userns) == 1 ]]; then
+            sudo apparmor_parser -r /usr/share/apparmor/extra-profiles/bwrap-userns-restrict
+          fi
+          bwrap --unshare-user --unshare-net --ro-bind / / -- /usr/bin/true
           sudo systemctl start "user@$(id -u).service"
           test -S "/run/user/$(id -u)/bus"
           test -c /dev/fuse

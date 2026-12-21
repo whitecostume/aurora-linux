@@ -69,21 +69,22 @@ export XDG_CURRENT_DESKTOP=Aurora
 
 pipewire >"$PW_LOG" 2>&1 &
 pw_pid=$!
+trap 'kill "$pw_pid" 2>/dev/null || true' EXIT
 for _ in $(seq 1 200); do
     [[ -S "$XDG_RUNTIME_DIR/pipewire-0" ]] && break
     sleep 0.02
 done
+test -S "$XDG_RUNTIME_DIR/pipewire-0"
 "$PORTAL" >"$PORTAL_LOG" 2>&1 &
 portal_pid=$!
+trap 'kill "$portal_pid" "$pw_pid" 2>/dev/null || true' EXIT
+gdbus wait --session --timeout 10 org.freedesktop.impl.portal.desktop.aurora
 /usr/libexec/xdg-desktop-portal >"$XDP_LOG" 2>&1 &
 xdp_pid=$!
 trap 'kill "$portal_pid" "$xdp_pid" "$pw_pid" 2>/dev/null || true' EXIT
 
-for _ in $(seq 1 300); do
-    gdbus introspect --session --dest org.freedesktop.portal.Desktop \
-        --object-path /org/freedesktop/portal/desktop >/dev/null 2>&1 && break
-    sleep 0.02
-done
+# Wait without activating a second frontend on this private bus.
+gdbus wait --session --timeout 10 org.freedesktop.portal.Desktop
 python3 "$HELPER" >"$FRONT_LOG" 2>&1
 python3 "$HELPER" --network-displays >>"$FRONT_LOG" 2>&1
 pw-cli ls Node >"$NODE_LOG" 2>&1 || true

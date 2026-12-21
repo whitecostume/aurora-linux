@@ -50,12 +50,14 @@ fonts = Path("probe.html").read_text().split("body {")[0]
 with Path("clock.html").open("w") as dest:
     print(fonts, """body{margin:0;background:black;color:white;font-family:LocalInter,LocalCJK;
       text-rendering:optimizeLegibility}
-      .row{height:32px;display:flex;justify-content:flex-end;align-items:center;padding-right:188px}
+      .row{height:32px;display:flex;justify-content:flex-end;align-items:center;box-sizing:border-box;border-bottom:1px solid transparent}
       .c-time{height:22px;padding:0 7px;display:flex;align-items:center;font-variant-numeric:tabular-nums}
       </style>""", file=dest)
     for row in rows:
-        size, height = row["font_size"], row["line_height"]
-        print(f'<div class="row"><span class="c-time" style="font-size:{size}px;line-height:{height}px">'
+        size = row["font_size"]
+        # Isolate text shaping from the width of the adjacent scaled AI label.
+        right = 1440 - row["clock_right"]
+        print(f'<div class="row" style="padding-right:{right}px"><span class="c-time" style="font-size:{size}px">'
               f'{html.escape(row["text"])}</span></div>', file=dest)
 PY_CLOCK
 "$chrome" --user-data-dir="$tmp/profile" --disable-gpu --disable-lcd-text \

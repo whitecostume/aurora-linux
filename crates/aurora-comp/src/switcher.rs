@@ -285,30 +285,18 @@ impl Frame {
                 6.0,
                 color(theme.surface_2),
             );
-            let (title, app_id, preview) = if let Some(window) = app
-                .windows
-                .iter()
-                .filter_map(ManagedWindow::as_xdg)
-                .find(|window| window.id == id)
-            {
-                let preview = app.window_texture_cache.get(&id).cloned().or_else(|| {
-                    hidden_thumbnail(renderer, window, theme, app.control_glyphs.as_ref())
-                });
-                (&window.title, &window.app_id, preview)
-            } else if let Some(window) = app
-                .windows
-                .iter()
-                .filter_map(ManagedWindow::as_x11)
-                .find(|window| window.id == id)
-            {
-                (
-                    &window.title,
-                    &window.app_id,
-                    app.x11_texture_cache.get(&id).cloned(),
-                )
-            } else {
+            let Some(window) = app.windows.iter().find(|w| w.id == id) else {
                 continue;
             };
+            let (title, app_id) = (&window.title, &window.app_id);
+            let preview = app.window_texture_cache.get(&id).cloned().or_else(|| {
+                hidden_thumbnail(
+                    renderer,
+                    window.as_xdg()?,
+                    theme,
+                    app.control_glyphs.as_ref(),
+                )
+            });
             if let Some(texture) = preview {
                 let size = texture.size();
                 let ratio = overview::fit_scale(PREVIEW_WIDTH, PREVIEW_HEIGHT, (size.w, size.h));

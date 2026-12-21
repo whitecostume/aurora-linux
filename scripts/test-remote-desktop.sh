@@ -76,7 +76,7 @@ set -euo pipefail
 export AURORA_PORTAL_AUTO_APPROVE=1
 "$PORTAL" >"$PORTAL_LOG" 2>&1 &
 portal_pid=$!
-trap 'kill "$portal_pid" 2>/dev/null || true' EXIT
+trap 'kill "$portal_pid" 2>/dev/null || true; wait "$portal_pid" 2>/dev/null || true' EXIT
 
 for _ in $(seq 1 200); do
     gdbus introspect --session --dest "$SERVICE" --object-path "$OBJECT" \
@@ -194,14 +194,14 @@ export XDG_CURRENT_DESKTOP=Aurora
 export AURORA_PORTAL_AUTO_APPROVE=1
 "$PORTAL" >"$PORTAL_LOG" 2>&1 &
 portal_pid=$!
+trap 'kill "$portal_pid" 2>/dev/null || true' EXIT
+gdbus wait --session --timeout 10 org.freedesktop.impl.portal.desktop.aurora
 /usr/libexec/xdg-desktop-portal >"$XDP_LOG" 2>&1 &
 xdp_pid=$!
 trap 'kill "$portal_pid" "$xdp_pid" 2>/dev/null || true' EXIT
-for _ in $(seq 1 200); do
-    gdbus introspect --session --dest org.freedesktop.portal.Desktop \
-        --object-path /org/freedesktop/portal/desktop >/dev/null 2>&1 && break
-    sleep 0.02
-done
+# Introspection before name ownership would auto-start a second frontend
+# without the fixture's portal directory and desktop environment.
+gdbus wait --session --timeout 10 org.freedesktop.portal.Desktop
 python3 "$HELPER" >"$FRONT_LOG" 2>&1
 SCRIPT
     if ! env PORTAL="$CARGO_TARGET_DIR/debug/aurora-portal" \

@@ -2642,9 +2642,6 @@ struct App {
     /// Four window-control glyphs in the three design colours, rebuilt only
     /// when the theme or scale changes.
     control_glyphs: Option<ControlGlyphs>,
-    /// X11 windows are pre-rendered into their own textures so they share the
-    /// same frame, titlebar and rounded-corner rendering as native windows.
-    x11_texture_cache: render::WindowCache,
     /// Offscreen scene target for the winit backend. Acrylic layers must
     /// sample the composited scene before they are drawn, and a window
     /// framebuffer cannot be sampled as a texture.
@@ -7007,10 +7004,7 @@ impl App {
                 stream,
                 request.duration_ms,
                 self.locked,
-                [
-                    self.window_texture_cache.stats,
-                    self.x11_texture_cache.stats,
-                ],
+                self.window_texture_cache.stats,
             );
             return;
         }
@@ -11840,7 +11834,6 @@ fn setup_session_with_outputs(
         virtual_damage: None,
         window_texture_cache: Default::default(),
         control_glyphs: None,
-        x11_texture_cache: Default::default(),
         scene_texture: None,
         acrylic_program: None,
         acrylic_program_failed: false,

@@ -74,10 +74,16 @@ def drag(cross):
     return move, lambda: portal.NotifyPointerButton(session, {}, 272, 0)
 
 
+# Hold the logical desktop and pointer path fixed. Vary only the physical
+# density of the second connector, and reject a silently ignored scale.
+seams = {"dual-drag": 1, "dual-150-drag": 1.5, "dual-200-drag": 2}
+
+
 def measure(scene, processes):
     dual = scene.startswith("dual-")
     dragging = scene.endswith("-drag")
-    cross = scene == "dual-drag"
+    cross = scene in seams
+    scale = seams.get(scene, 1)
     root = tmp / scene
     root.mkdir(mode=0o700)
     config = root / "config"
@@ -99,7 +105,7 @@ def measure(scene, processes):
 
     options = ["--no-xwayland", "--test-place", "130,150"] if dragging else []
     if dual:
-        options += ["--output", "1440x900+1440+128"]
+        options += ["--output", f"1440x900+1440+128@{scale}"]
     comp = launch("aurora-comp", "--backend", "headless", "--size", "1440x900",
                   "--socket", env["WAYLAND_DISPLAY"], *options)
     ready("headless first frame rendered")
@@ -145,6 +151,12 @@ def measure(scene, processes):
         if (report["backend"] != "headless" or report["layout_changed"] or report["perf_osd"]
                 or len(report["outputs"]) != (2 if dual else 1) or frames < duration // 100):
             raise RuntimeError(f"Invalid scene or too few frames in {path}")
+        expected = [(1440, 900, 1, 0, 0)]
+        if dual:
+            expected.append((1440 * scale, 900 * scale, scale, 1440, 128))
+        if [(o["width"], o["height"], o["scale"], o["x"], o["y"])
+                for o in report["outputs"]] != expected:
+            raise RuntimeError(f"Wrong output geometry or scale in {path}")
         stats = report["window_cache"]["wayland" if dragging else "x11"]
         if dragging:
             crossing = report["cross_output_move_frames"]
@@ -168,7 +180,7 @@ def measure(scene, processes):
 
 
 results = []
-scenes = ("x11-tile", "x11-full", "single-drag", "dual-local-drag", "dual-drag")
+scenes = ("x11-tile", "x11-full", "single-drag", "dual-local-drag", *seams)
 only = os.environ.get("AURORA_PERF_SCENE")
 if only and only not in scenes:
     sys.exit(f"Expected one of {scenes}")
@@ -191,7 +203,7 @@ for scene in sorted({r["scene"] for r in results}):
     group = [r for r in results if r["scene"] == scene]
     summary[scene] = {key: statistics.median(r["render_ms"][key] for r in group)
                       for key in ("p50", "p95", "p99")}
-    if scene == "dual-drag":
+    if scene in seams:
         phases = {}
         for phase in ("preview", "after_preview", "crossing"):
             measured = [r["drag_phases"][phase] for r in group if r["drag_phases"][phase]["frames"]]
@@ -200,7 +212,10 @@ for scene in sorted({r["scene"] for r in results}):
             if measured:
                 phases[phase].update({key: statistics.median(r["render_ms"][key] for r in measured)
                                       for key in ("p50", "p95", "max")})
+        if not all(p["frames"] for p in phases.values()):
+            raise RuntimeError(f"Missing snap preview or crossing samples for {scene}")
         summary[scene]["phases"] = phases
+        summary[scene]["outputs"] = group[0]["outputs"]
     summary[scene]["cpu_percent"] = statistics.median(r["cpu_percent"] for r in group)
 (out / "results.json").write_text(json.dumps({"rounds": rounds, "duration_ms": duration,
     "medians": summary, "samples": results}, indent=2) + "\n")
