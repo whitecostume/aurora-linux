@@ -228,6 +228,8 @@ pub(crate) fn render_window_textures(
                     continue;
                 }
                 let fullscreen = window.x11.is_fullscreen();
+                let chrome = window.chrome();
+                let decorated = !fullscreen || chrome > 0.001;
                 let frame_size = if fullscreen {
                     window.geometry.size
                 } else {
@@ -241,13 +243,16 @@ pub(crate) fn render_window_textures(
                 }
                 live.insert(window.id);
                 let physical: Size<i32, Physical> = frame_size.to_physical_precise_round(scale);
-                let content_offset: Point<i32, Logical> = if fullscreen {
-                    Point::from((0, 0))
+                let content_offset: Point<i32, Logical> = if decorated {
+                    Point::from((
+                        (BORDER as f32 * chrome).round() as i32,
+                        (FRAME_TOP as f32 * chrome).round() as i32,
+                    ))
                 } else {
-                    Point::from((BORDER, FRAME_TOP))
+                    Point::from((0, 0))
                 };
                 // Upload the title and icon textures lazily, like the Wayland titlebar.
-                if !fullscreen
+                if decorated
                     && window.title_texture.is_none()
                     && let Some(bitmap) = window.title_bitmap.as_ref()
                 {
@@ -256,7 +261,7 @@ pub(crate) fn render_window_textures(
                         None => window.title_bitmap = None,
                     }
                 }
-                if !fullscreen {
+                if decorated {
                     App::ensure_x11_icon(window, scale);
                     if window.icon_texture.is_none()
                         && let Some(bitmap) = window.icon_bitmap.as_ref()
@@ -282,8 +287,8 @@ pub(crate) fn render_window_textures(
                     theme,
                     scale,
                     focused,
-                    decorated: !fullscreen,
-                    chrome: if fullscreen { 0. } else { 1. },
+                    decorated,
+                    chrome,
                     controls: [0.; 4],
                     title: window.title.clone(),
                     app_id: window.app_id.clone(),
@@ -320,11 +325,9 @@ pub(crate) fn render_window_textures(
                                 draw_frame_rect(
                                     frame,
                                     Rectangle::new(Point::from((0, 0)), frame_size),
-                                    !fullscreen,
-                                    // X11 windows have no geometry spring: they are composited at their
-                                    // own size, so the chrome is either fully there or absent.
-                                    if fullscreen { 0.0 } else { 1.0 },
-                                    !fullscreen,
+                                    decorated,
+                                    chrome,
+                                    decorated,
                                     [0.; 4],
                                     1.0,
                                     theme,
@@ -335,14 +338,14 @@ pub(crate) fn render_window_textures(
                                 .map_err(|err| {
                                     anyhow::anyhow!("drawing an X11 window frame: {err:?}")
                                 })?;
-                                if !fullscreen {
+                                if decorated && chrome > 0.05 {
                                     draw_titlebar_content_at(
                                         frame,
                                         window.title_texture.as_ref(),
                                         window.icon_texture.as_ref(),
                                         &titlebar::layout(0, 0, frame_size.w),
                                         Point::from((0, 0)),
-                                        1.0,
+                                        chrome,
                                         focused,
                                         scale,
                                         &damage,

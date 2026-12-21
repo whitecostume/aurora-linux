@@ -16,7 +16,8 @@ pub(super) struct Switcher {
     selected: usize,
     output: usize,
     workspace: u32,
-    opened: Instant,
+    progress: Spring,
+    selection: Spring,
 }
 
 struct Layout {
@@ -35,8 +36,46 @@ impl Layout {
 }
 
 impl Switcher {
-    pub(super) fn entering(&self) -> bool {
-        self.opened.elapsed() < Duration::from_millis(180)
+    fn new(ids: Vec<u64>, selected: usize, output: usize, workspace: u32, reduced: bool) -> Self {
+        let mut progress = Spring::new(SpringConfig::SNAPPY, if reduced { 1.0 } else { 0.0 });
+        if !reduced {
+            progress.set_target(1.0);
+        }
+        Self {
+            ids,
+            selected,
+            output,
+            workspace,
+            progress,
+            selection: Spring::new(SpringConfig::SNAPPY, selected as f32),
+        }
+    }
+
+    pub(super) fn step(&mut self, dt: f32, reduced: bool) {
+        if reduced {
+            self.snap();
+        } else {
+            self.progress.step(dt);
+            self.selection.step(dt);
+        }
+    }
+
+    pub(super) fn snap(&mut self) {
+        self.progress.snap_to(1.0);
+        self.selection.snap_to(self.selected as f32);
+    }
+
+    pub(super) fn animating(&self) -> bool {
+        !self.progress.is_settled() || !self.selection.is_settled()
+    }
+
+    fn set_selected(&mut self, index: usize, reduced: bool) {
+        self.selected = index;
+        if reduced {
+            self.selection.snap_to(index as f32);
+        } else {
+            self.selection.set_target(index as f32);
+        }
     }
     fn layout(&self, output: Rectangle<i32, Logical>) -> Layout {
         let count = ((output.size.w - 48) / (CARD_WIDTH + GAP)).clamp(1, 5) as usize;
@@ -92,9 +131,11 @@ impl App {
     }
 
     pub(super) fn move_switcher(&mut self, backwards: bool) {
+        let reduced = self.settings.reduce_motion;
         if let Some(switcher) = self.switcher.as_mut() {
             let offset = if backwards { switcher.ids.len() - 1 } else { 1 };
-            switcher.selected = (switcher.selected + offset) % switcher.ids.len();
+            let next = (switcher.selected + offset) % switcher.ids.len();
+            switcher.set_selected(next, reduced);
         } else {
             let active = self.active_window().map(|w| (w.id, w.output));
             let output = active.map_or_else(
@@ -113,13 +154,8 @@ impl App {
                 .map_or(0, |index| {
                     (index + if backwards { ids.len() - 1 } else { 1 }) % ids.len()
                 });
-            self.switcher = Some(Switcher {
-                ids,
-                selected,
-                output,
-                workspace: self.active_workspace(output),
-                opened: Instant::now(),
-            });
+            let workspace = self.active_workspace(output);
+            self.switcher = Some(Switcher::new(ids, selected, output, workspace, reduced));
             self.send_shell_event(ShellEvent::DismissOverlays);
             info!(output, "opening Alt+Tab switcher");
         }
@@ -183,11 +219,12 @@ impl App {
         if switcher.ids.len() < 2 {
             self.finish_switcher(false);
         } else {
-            switcher.selected = switcher
+            let next = switcher
                 .ids
                 .iter()
                 .position(|id| *id == selected)
                 .unwrap_or_else(|| switcher.selected.min(switcher.ids.len() - 1));
+            switcher.set_selected(next, self.settings.reduce_motion);
         }
     }
 }
@@ -242,13 +279,14 @@ impl Frame {
                 color(theme.text_2),
             );
         }
+        let gliding = !app.settings.reduce_motion && !switcher.selection.is_settled();
         let mut thumbnails = Vec::new();
         for (slot, index) in (layout.first..layout.first + layout.count).enumerate() {
             let id = switcher.ids[index];
             let card = layout.card(slot);
             let local = card.loc - layout.panel.loc;
             let (x, y) = (local.x as f32, local.y as f32);
-            let selected = index == switcher.selected;
+            let selected = !gliding && index == switcher.selected;
             let hover = card.contains(app.pointer_location.to_i32_round());
             let background = if selected {
                 theme.accent_soft
@@ -327,6 +365,28 @@ impl Frame {
             );
             canvas.blend_bitmap(&label, local.x + 29, local.y + 118);
         }
+        // Smooth spring selection highlight while cycling cards with Tab.
+        if gliding && layout.count > 0 {
+            let slot_f = (switcher.selection.position() - layout.first as f32)
+                .clamp(0.0, (layout.count - 1) as f32);
+            let gx = INSET as f32 + slot_f * (CARD_WIDTH + GAP) as f32;
+            canvas.fill_rounded_rect(
+                gx,
+                49.0,
+                CARD_WIDTH as f32,
+                CARD_HEIGHT as f32,
+                10.0,
+                color(theme.accent_soft),
+            );
+            canvas.stroke_rounded_rect(
+                gx,
+                49.0,
+                CARD_WIDTH as f32,
+                CARD_HEIGHT as f32,
+                10.0,
+                color(theme.accent),
+            );
+        }
         let footer_y = PANEL_HEIGHT - INSET - 15;
         let footer = TextStyle::new(9.0, 14.0, "Inter");
         let hint = text(app.settings.language, TextKey::SwitcherRelease);
@@ -391,17 +451,13 @@ impl Frame {
                 false,
             )
             .map_err(|err| anyhow::anyhow!("uploading window switcher: {err}"))?;
-        let opacity = if app.settings.reduce_motion {
+        let p = if app.settings.reduce_motion {
             1.0
         } else {
-            (switcher.opened.elapsed().as_secs_f32() / 0.12).clamp(0.0, 1.0)
+            switcher.progress.position().clamp(0.0, 1.0)
         };
-        let grow = if app.settings.reduce_motion {
-            1.0
-        } else {
-            let elapsed = (switcher.opened.elapsed().as_secs_f32() / 0.18).clamp(0.0, 1.0);
-            1.0 - 0.02 * (1.0 - elapsed).powi(3)
-        };
+        let opacity = p;
+        let grow = 0.98 + 0.02 * p;
         let scrim = if app.settings.dark {
             premul(2.0 / 255.0, 5.0 / 255.0, 6.0 / 255.0, 0.52 * opacity)
         } else {
@@ -546,13 +602,7 @@ mod tests {
 
     #[test]
     fn cards_keep_the_delivered_size_on_an_offset_narrow_output() {
-        let switcher = Switcher {
-            ids: (1..=6).collect(),
-            selected: 5,
-            output: 1,
-            workspace: 0,
-            opened: Instant::now(),
-        };
+        let switcher = Switcher::new((1..=6).collect(), 5, 1, 0, true);
         let output = Rectangle::new(Point::from((1440, 0)), Size::from((800, 600)));
         let layout = switcher.layout(output);
         assert_eq!(layout.count, 3);
@@ -561,5 +611,27 @@ mod tests {
         assert_eq!(layout.panel.loc, Point::from((1519, 180)));
         assert_eq!(layout.card(2).size, Size::from((196, 144)));
         assert_eq!(layout.card(2).loc, Point::from((1946, 229)));
+        assert!(!switcher.animating());
+    }
+
+    #[test]
+    fn switcher_springs_enter_and_reverse_selection_mid_flight() {
+        let mut switcher = Switcher::new(vec![1, 2, 3, 4], 1, 0, 0, false);
+        assert!(switcher.animating());
+        switcher.set_selected(3, false);
+        for _ in 0..4 {
+            switcher.step(1. / 60., false);
+        }
+        let mid = switcher.selection.position();
+        assert!(mid > 1.1 && mid < 2.9);
+        // Reverse selection mid-flight without jumping.
+        switcher.set_selected(0, false);
+        assert_eq!(switcher.selection.position(), mid);
+        for _ in 0..180 {
+            switcher.step(1. / 60., false);
+        }
+        assert!(!switcher.animating());
+        assert_eq!(switcher.selection.position().round() as i32, 0);
+        assert!((switcher.progress.position() - 1.0).abs() < 0.01);
     }
 }

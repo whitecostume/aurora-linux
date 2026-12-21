@@ -404,6 +404,45 @@ fn disjoint_regions(rects: impl IntoIterator<Item = Region>) -> Vec<Region> {
     out
 }
 
+/// Draw front-to-back `elements` back-to-front while subtracting accumulated
+/// `opaque_regions` from each lower element's damage (matching DRM's
+/// `OutputDamageTracker::render_output`, which Smithay's `draw_render_elements`
+/// skips for partially occluded elements like wallpaper, shadows and previews).
+fn draw_occluded_elements<E: RenderElement<GlesRenderer>>(
+    frame: &mut GlesFrame<'_, '_>,
+    scale: f64,
+    elements: &[E],
+    damage: &[Region],
+) -> Result<(), smithay::backend::renderer::gles::GlesError> {
+    let scale = Scale::from(scale);
+    let mut opaque: Vec<Region> = Vec::new();
+    let mut draws: Vec<(&E, Region, Vec<Region>)> = Vec::with_capacity(elements.len());
+    for element in elements {
+        let geometry = element.geometry(scale);
+        let mut visible: Vec<Region> = damage
+            .iter()
+            .filter_map(|d| d.intersection(geometry))
+            .collect();
+        if !visible.is_empty() && !opaque.is_empty() {
+            visible = Region::subtract_rects_many(visible, opaque.iter().copied());
+        }
+        if !visible.is_empty() {
+            for rect in &mut visible {
+                rect.loc -= geometry.loc;
+            }
+            draws.push((element, geometry, visible));
+        }
+        for mut region in element.opaque_regions(scale) {
+            region.loc += geometry.loc;
+            opaque.push(region);
+        }
+    }
+    for (element, geometry, local_damage) in draws.into_iter().rev() {
+        element.draw(frame, element.src(), geometry, &local_damage, &[])?;
+    }
+    Ok(())
+}
+
 /// Shared by winit, headless and DRM. The latter holds the device mutably here,
 /// including on page flips between timer ticks. Reloading settings here
 /// would re-borrow that device to configure libinput and panic.
@@ -486,13 +525,13 @@ pub(super) fn render_scene(
                 continue;
             }
             if region == damage {
-                draw_render_elements(&mut frame, scale, elements, &clips)?;
+                draw_occluded_elements(&mut frame, scale, elements, &clips)?;
             } else {
                 let local: Vec<_> = elements
                     .iter()
                     .map(|e| RelocateRenderElement::from_element(e, region.loc, Relocate::Relative))
                     .collect();
-                draw_render_elements(&mut frame, scale, &local, &clips)?;
+                draw_occluded_elements(&mut frame, scale, &local, &clips)?;
             }
         }
         draw_osd_and_cursor(&mut frame, state, shape, scale, &[damage])?;
@@ -622,6 +661,53 @@ fn draw_sampled_scene(
         if let Some(preview) = state.snap_preview {
             draw_snap_preview(&mut frame, preview, scale, &[damage])
                 .map_err(|err| anyhow::anyhow!("drawing offscreen snap preview: {err}"))?;
+        }
+        for closing in &state.closing_windows {
+            if closing.workspace != state.active_workspace(closing.output) || closing.alpha() <= 0.0
+            {
+                continue;
+            }
+            let rect = closing.visual_rect();
+            let alpha = closing.alpha();
+            draw_shadow_rect(
+                &mut frame,
+                rect,
+                alpha,
+                theme.dark,
+                state.shadow_program.as_ref(),
+                state.shadow_texture.as_ref(),
+                closing.radius,
+                scale,
+                &[damage],
+            )
+            .map_err(|err| anyhow::anyhow!("drawing closing window shadow: {err}"))?;
+            let destination = rect.to_physical_precise_round(scale);
+            let source = Rectangle::from_size(closing.texture.size()).to_f64();
+            let local_damage = [Rectangle::from_size(destination.size)];
+            let uniforms = [
+                Uniform::new(
+                    "size",
+                    (destination.size.w as f32, destination.size.h as f32),
+                ),
+                Uniform::new("radius", closing.radius),
+            ];
+            frame
+                .render_texture_from_to(
+                    &closing.texture,
+                    source,
+                    destination,
+                    &local_damage,
+                    &[],
+                    Transform::Normal,
+                    alpha,
+                    state.rounded_program.as_ref(),
+                    if state.rounded_program.is_some() {
+                        &uniforms
+                    } else {
+                        &[]
+                    },
+                )
+                .map_err(|err| anyhow::anyhow!("drawing closing window snapshot: {err:?}"))?;
         }
         for (index, entry) in state.windows.iter().enumerate() {
             match entry {
@@ -1190,7 +1276,7 @@ fn draw_x11_window(
     if state.overview && window.output == state.overview_output {
         return Ok(());
     }
-    let alpha = window.dock.alpha();
+    let alpha = window.alpha();
     if alpha <= 0.0 {
         return Ok(());
     }
@@ -2308,7 +2394,7 @@ pub(super) fn local_backdrops(
             if !app.wallpaper_opaque {
                 frame.clear(app.background_color(), &[damage])?;
             }
-            draw_render_elements(&mut frame, scale, &local, &[damage])?;
+            draw_occluded_elements(&mut frame, scale, &local, &[damage])?;
             let _ = frame.finish()?;
         }
         let offset = destination.loc - sample.loc;
@@ -2406,6 +2492,7 @@ fn backdrop_key(app: &App, region: Rectangle<i32, Physical>) -> Option<BackdropK
         || !app.ime_popups.is_empty()
         || !app.windows.iter().all(|w| w.as_x11().is_none())
         || !app.x11_popups.is_empty()
+        || !app.closing_windows.is_empty()
         || app.snap_preview.is_some()
         || (app.grab.is_some() && app.layout.outputs.len() > 1)
         || (0..app.layout.outputs.len()).any(|idx| app.workspace_motion(idx).is_some())

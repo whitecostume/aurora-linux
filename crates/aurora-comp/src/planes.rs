@@ -125,6 +125,7 @@ impl App {
             || self.overview
             || self.switcher.is_some()
             || self.snap_preview.is_some()
+            || !self.closing_windows.is_empty()
             || self.dnd_icon.is_some()
             || !self.ime_popups.is_empty()
             || self.workspace_motion(index).is_some()
@@ -260,10 +261,7 @@ impl Element for Effect {
 /// physical coordinates. Excludes the 1 px straight-edge AA band and all four
 /// corner squares (`ceil(radius) + 1`) so Smithay can cull occluded wallpaper,
 /// shadow and snap-preview pixels without touching anti-aliased edges.
-fn rounded_opaque_regions(
-    size: Size<i32, Physical>,
-    radius: f32,
-) -> Vec<Rectangle<i32, Physical>> {
+fn rounded_opaque_regions(size: Size<i32, Physical>, radius: f32) -> Vec<Rectangle<i32, Physical>> {
     if size.w <= 2 || size.h <= 2 {
         return Vec::new();
     }
@@ -345,7 +343,7 @@ fn window_layers(app: &App, index: usize) -> impl Iterator<Item = WindowLayer<'_
         .rev()
         .filter_map(move |entry| match entry {
             ManagedWindow::X11(w) => {
-                let alpha = w.dock.alpha();
+                let alpha = w.alpha();
                 if alpha <= 0.
                     || (!moving(&w.surface)
                         && (w.output != index || !app.window_on_active_workspace(w)))
@@ -536,6 +534,67 @@ impl Desktop {
                 vec![
                     Uniform::new("size", (extent.w as f32, extent.h as f32)),
                     Uniform::new("radius", layer.radius),
+                    Uniform::new("inset", inset),
+                    Uniform::new("sigma", SHADOW_SIGMA),
+                ],
+            ));
+        }
+        // Closing window offscreen fade-out snapshots (X11 and self-closing
+        // Wayland clients) sit just behind live windows so they never cover
+        // newly focused content while sharing the same rounded + shadow shaders.
+        let active_ws = app.active_workspace(index);
+        for closing in app
+            .closing_windows
+            .iter()
+            .rev()
+            .filter(|c| c.output == index && c.workspace == active_ws && c.alpha() > 0.0)
+        {
+            let mut rect = closing.visual_rect();
+            rect.loc -= offset;
+            if rect.size.w <= 0 || rect.size.h <= 0 {
+                continue;
+            }
+            let alpha = closing.alpha();
+            let physical: Rectangle<i32, Physical> = rect.to_physical_precise_round(scale);
+            let size = physical.size;
+            let id = identify(
+                (closing.id, 7),
+                Pixels::Body(0, closing.radius),
+                &closing.texture,
+            );
+            elements.push(effect(
+                renderer,
+                id,
+                &closing.texture,
+                rect,
+                scale,
+                alpha,
+                app.rounded_program.as_ref()?,
+                vec![
+                    Uniform::new("size", (size.w as f32, size.h as f32)),
+                    Uniform::new("radius", closing.radius),
+                ],
+            ));
+            let shadow = render::expand_rect(rect, SHADOW_MARGIN);
+            let extent: Size<i32, Physical> = shadow.to_physical_precise_round(scale).size;
+            let inset = (extent.w - size.w) as f32 * 0.5;
+            let texture = app.shadow_texture.as_ref()?;
+            let id = identify(
+                (closing.id, 8),
+                Pixels::Shadow(closing.radius, inset),
+                texture,
+            );
+            elements.push(effect(
+                renderer,
+                id,
+                texture,
+                shadow,
+                scale,
+                alpha * if theme.dark { 0.26 } else { 0.13 },
+                app.shadow_program.as_ref()?,
+                vec![
+                    Uniform::new("size", (extent.w as f32, extent.h as f32)),
+                    Uniform::new("radius", closing.radius),
                     Uniform::new("inset", inset),
                     Uniform::new("sigma", SHADOW_SIGMA),
                 ],
