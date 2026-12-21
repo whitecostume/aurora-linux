@@ -2713,6 +2713,7 @@ struct App {
     acrylic_program_failed: bool,
     /// Dual-Kawase chains cached per acrylic region size.
     acrylic_chains: HashMap<(i32, i32), MicaChain>,
+    acrylic_inputs: Vec<GlesTexture>,
     /// Last built backdrop per region, reused while only the wallpaper shows
     /// behind it. The value keeps the wallpaper key it was built from.
     acrylic_cache: AcrylicCache,
@@ -10470,6 +10471,15 @@ impl App {
     /// A skipped frame must still release clients that asked for a callback;
     /// otherwise a client waiting for its next animation frame would stall
     /// even though the compositor is idle.
+    fn send_output_callbacks(&self, output: usize) {
+        let time = self.start.elapsed().as_millis() as u32;
+        self.frame_roots(|surface, index| {
+            if index == output {
+                send_frames_surface_tree(surface, time)
+            }
+        });
+    }
+
     fn send_frame_callbacks(&self) {
         let time = self.start.elapsed().as_millis() as u32;
         self.frame_roots(|surface, _| send_frames_surface_tree(surface, time));
@@ -12112,6 +12122,7 @@ fn setup_session_with_outputs(
         acrylic_program: None,
         acrylic_program_failed: false,
         acrylic_chains: HashMap::new(),
+        acrylic_inputs: Vec::new(),
         acrylic_cache: HashMap::new(),
         start: Instant::now(),
         last_tick: Instant::now(),
@@ -12251,7 +12262,10 @@ fn run_winit(args: Args) -> Result<()> {
             state.tick_animations();
             state.send_frame_callbacks();
         } else {
-            captured = render_winit(&mut state, &mut backend, &args)?;
+            state.live_perf.begin_gpu(backend.renderer());
+            let result = render_winit(&mut state, &mut backend, &args);
+            state.live_perf.end_gpu(backend.renderer(), result.is_ok());
+            captured = result?;
             state.frames += 1;
             state.finish_virtual_frame();
             state.record_render(frame_started, args.frame_skip_enabled());
@@ -12435,7 +12449,7 @@ fn run_headless(args: Args) -> Result<()> {
         }
         let frame_started = Instant::now();
         let mut captured = false;
-        // DRM advances these on its timer, outside the presenter borrow.
+        // DRM advances these before drawing, outside the presenter borrow.
         // Do the same here, including when an idle frame is skipped.
         state.poll_settings();
         state.tick_animations();
@@ -12449,14 +12463,17 @@ fn run_headless(args: Args) -> Result<()> {
             let drm = state.drm.clone();
             #[cfg(debug_assertions)]
             let _presenter = drm.borrow_mut();
-            captured = render_scene(
+            state.live_perf.begin_gpu(&mut renderer);
+            let result = render_scene(
                 &mut state,
                 &mut renderer,
                 &mut target,
                 output_size,
                 buffer_size,
                 &args,
-            )?;
+            );
+            state.live_perf.end_gpu(&mut renderer, result.is_ok());
+            captured = result?;
             state.frames += 1;
             state.finish_virtual_frame();
             state.record_render(frame_started, args.frame_skip_enabled());

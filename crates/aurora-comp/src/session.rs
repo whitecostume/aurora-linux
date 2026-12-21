@@ -170,6 +170,10 @@ impl SessionStore {
         self.dirty = true;
     }
 
+    pub fn flush_deadline(&self) -> Option<Instant> {
+        self.dirty.then(|| self.last_write + self.interval)
+    }
+
     /// Write now if anything changed and the interval elapsed. Called from the
     /// frame loop, so a move is persisted within a second.
     pub fn flush_if_due(&mut self) {

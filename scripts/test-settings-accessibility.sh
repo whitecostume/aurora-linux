@@ -234,6 +234,30 @@ backtab 1
 expect_layout "$before" 'focus=language-ru'
 stop_scene
 
+# settings.html .row .sw, 1120x720 including SSD. The fourth row
+# precedes the HDR badge, below the three selector rows.
+configure '{"text_size":100}'
+scene display 1440x900 display-standard --test-place 160,90
+expect_layout 0 'settings-standard page=Display width=1118 height=684'
+expect_layout 0 'settings-vrr rows=5 row_height=44 x=1047 y=447 width=28 height=16 on=false'
+capture display-vrr-off
+for variant in dark light blue violet amber reduced-motion reduced-transparency; do
+    before=$(wc -l <"$app_log")
+    case "$variant" in
+        dark) extras='' ;;
+        light) extras=',"dark":false' ;;
+        blue) extras=',"accent":0' ;;
+        violet) extras=',"accent":1' ;;
+        amber) extras=',"accent":3' ;;
+        reduced-motion) extras=',"reduce_motion":true' ;;
+        reduced-transparency) extras=',"reduce_transparency":true' ;;
+    esac
+    configure "{\"text_size\":100,\"fullscreen_vrr\":true$extras}"
+    expect_layout "$before" 'settings-vrr rows=5 .*on=true'
+    capture "display-vrr-$variant"
+done
+stop_scene
+
 configure '{"text_size":125}'
 scene display 1440x900 display-wide
 expect_layout 0 'page=Display width=1118 height=684 nav=224 scale=1.25 .*display_rows=5 trigger_height=33'

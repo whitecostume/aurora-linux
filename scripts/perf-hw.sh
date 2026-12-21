@@ -45,7 +45,7 @@ measure() {
     ' "$path.tmp" >"$path"
     rm -f -- "$path.tmp"
     jq '{scene, frames, render_ms, frame_ms, estimated_missed_refresh_percent,
-         loop_wakeups, cpu_percent, rss_kb, peak_rss_kb}' "$path"
+         gpu_elapsed_ms, gpu_samples, presentation, drm_planes, loop_wakeups, cpu_percent, rss_kb, peak_rss_kb}' "$path"
 }
 for ((round=1; round<=rounds; ++round)); do
     measure idle 'Leave the desktop static, with no video or animations.'

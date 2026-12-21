@@ -1,6 +1,7 @@
 //! Shared GLES scene and output-independent effects. Backends own their
 //! framebuffer, presentation and timing, never a second copy of the scene.
 use super::*;
+use smithay::backend::renderer::utils::{DamageBag, DamageSnapshot};
 
 type SurfaceElement = WaylandSurfaceRenderElement<GlesRenderer>;
 
@@ -164,7 +165,9 @@ fn render_locked_offscreen(
             .map_err(|err| anyhow::anyhow!("copying offscreen texture for screencopy: {err}"))
     })?;
 
-    state.send_frame_callbacks();
+    if !state.separate_cursor {
+        state.send_frame_callbacks();
+    }
 
     let capture_due = args
         .screenshot
@@ -260,6 +263,69 @@ pub(super) fn render_scene(
     let scale = state.effective_scale(output_size);
     state.scene_scale = scale;
     state.prepare_perf_osd(renderer, scale);
+    // Single-output virtual sessions exercise the same element stack as
+    // KMS, including the same shadow, focus, glass and layer ordering.
+    if state.layout.outputs.len() == 1
+        && !state.separate_cursor
+        && let Some(elements) =
+            crate::planes::Desktop::default().elements(state, renderer, 0, output_size)
+    {
+        let shape = state.current_cursor_shape();
+        state.ensure_cursor(renderer, shape);
+        let damage = Rectangle::from_size(output_size);
+        let mut framebuffer = renderer.bind(target)?;
+        let mut frame = renderer.render(&mut framebuffer, output_size, Transform::Normal)?;
+        frame.clear(state.background_color(), &[damage])?;
+        draw_render_elements(&mut frame, scale, &elements, &[damage])?;
+        draw_osd_and_cursor(&mut frame, state, shape, scale, &[damage])?;
+        let _ = frame.finish()?;
+    } else {
+        draw_sampled_scene(state, renderer, target, output_size, scale)?;
+    }
+
+    flush_screencopies(state, renderer, false, |renderer, region| {
+        renderer
+            .copy_texture(target, region, DrmFourcc::Argb8888)
+            .map_err(|err| anyhow::anyhow!("copying offscreen texture for screencopy: {err}"))
+    })?;
+
+    if !state.separate_cursor {
+        state.send_frame_callbacks();
+    }
+
+    let capture_due = args.screenshot.as_ref().filter(|_| {
+        unlocked_screenshot_due(args, state.frames, state.unlocked_after_lock)
+            || (args.screenshot_on_dnd && state.test_dnd_ready)
+            || (args.screenshot_on_dnd_end && state.test_dnd_end_ready)
+    });
+    if let Some((path, mut stream)) = state.pending_screenshot.take() {
+        match capture_offscreen(renderer, target, buffer_size, &path) {
+            Ok(()) => {
+                info!(path = %path.display(), "portal screenshot written");
+                respond_control(&mut stream, true, "");
+            }
+            Err(err) => {
+                warn!(%err, "portal screenshot failed");
+                respond_control(&mut stream, false, &format!("{err}"));
+            }
+        }
+    }
+    if let Some(path) = capture_due {
+        capture_offscreen(renderer, target, buffer_size, path)?;
+        info!(path = %path.display(), "headless screenshot written");
+        return Ok(true);
+    }
+
+    Ok(false)
+}
+
+fn draw_sampled_scene(
+    state: &mut App,
+    renderer: &mut GlesRenderer,
+    target: &mut GlesTexture,
+    output_size: Size<i32, Physical>,
+    scale: f64,
+) -> Result<()> {
     let background = state.background_color();
     let accent = state.accent_color();
     let dark = state.settings.dark;
@@ -476,38 +542,7 @@ pub(super) fn render_scene(
             .map_err(|err| anyhow::anyhow!("finishing the offscreen switcher frame: {err}"))?;
     }
 
-    flush_screencopies(state, renderer, false, |renderer, region| {
-        renderer
-            .copy_texture(target, region, DrmFourcc::Argb8888)
-            .map_err(|err| anyhow::anyhow!("copying offscreen texture for screencopy: {err}"))
-    })?;
-
-    state.send_frame_callbacks();
-
-    let capture_due = args.screenshot.as_ref().filter(|_| {
-        unlocked_screenshot_due(args, state.frames, state.unlocked_after_lock)
-            || (args.screenshot_on_dnd && state.test_dnd_ready)
-            || (args.screenshot_on_dnd_end && state.test_dnd_end_ready)
-    });
-    if let Some((path, mut stream)) = state.pending_screenshot.take() {
-        match capture_offscreen(renderer, target, buffer_size, &path) {
-            Ok(()) => {
-                info!(path = %path.display(), "portal screenshot written");
-                respond_control(&mut stream, true, "");
-            }
-            Err(err) => {
-                warn!(%err, "portal screenshot failed");
-                respond_control(&mut stream, false, &format!("{err}"));
-            }
-        }
-    }
-    if let Some(path) = capture_due {
-        capture_offscreen(renderer, target, buffer_size, path)?;
-        info!(path = %path.display(), "headless screenshot written");
-        return Ok(true);
-    }
-
-    Ok(false)
+    Ok(())
 }
 
 pub(super) fn layer_rank(layer: Layer) -> u8 {
@@ -1516,6 +1551,7 @@ pub(super) fn render_window_texture(
     theme: Theme,
     glyphs: Option<&ControlGlyphs>,
     scale: f64,
+    clip: Option<Rectangle<i32, Physical>>,
 ) -> Result<()> {
     // The backing texture is allocated at the configured size. Using the
     // animated destination as the viewport here cropped the client twice.
@@ -1537,7 +1573,7 @@ pub(super) fn render_window_texture(
             Kind::Unspecified,
         );
 
-    let damage = [Rectangle::from_size(physical)];
+    let damage = [clip.unwrap_or_else(|| Rectangle::from_size(physical))];
     {
         let mut target = renderer
             .bind(texture)
@@ -1548,40 +1584,43 @@ pub(super) fn render_window_texture(
         frame
             .clear(Color32F::TRANSPARENT, &damage)
             .map_err(|err| anyhow::anyhow!("clearing window texture: {err:?}"))?;
-        draw_frame_rect(
-            &mut frame,
-            Rectangle::from_size(logical),
-            window.decorated(),
-            window.chrome(),
-            true,
-            window.control_fades.map(HoverFade::value),
-            1.0,
-            theme,
-            glyphs,
-            scale,
-            &damage,
-        )
-        .map_err(|err| anyhow::anyhow!("drawing window frame: {err:?}"))?;
-        draw_window_title_at(
-            &mut frame,
-            window,
-            Point::from((0, 0)),
-            1.0,
-            focused,
-            scale,
-            &damage,
-        )
-        .map_err(|err| anyhow::anyhow!("drawing window title: {err:?}"))?;
-        for element in &elements {
-            let geometry = element.geometry(Scale::from(scale));
-            if geometry.size.w <= 0 || geometry.size.h <= 0 {
-                continue;
+        with_scene_clip(&mut frame, physical, clip, |frame| {
+            draw_frame_rect(
+                frame,
+                Rectangle::from_size(logical),
+                window.decorated(),
+                window.chrome(),
+                true,
+                window.control_fades.map(HoverFade::value),
+                1.0,
+                theme,
+                glyphs,
+                scale,
+                &damage,
+            )
+            .map_err(|err| anyhow::anyhow!("drawing window frame: {err:?}"))?;
+            draw_window_title_at(
+                frame,
+                window,
+                Point::from((0, 0)),
+                1.0,
+                focused,
+                scale,
+                &damage,
+            )
+            .map_err(|err| anyhow::anyhow!("drawing window title: {err:?}"))?;
+            for element in &elements {
+                let geometry = element.geometry(Scale::from(scale));
+                if geometry.size.w <= 0 || geometry.size.h <= 0 {
+                    continue;
+                }
+                let local_damage = [Rectangle::from_size(geometry.size)];
+                element
+                    .draw(frame, element.src(), geometry, &local_damage, &[])
+                    .map_err(|err| anyhow::anyhow!("drawing window content: {err:?}"))?;
             }
-            let local_damage = [Rectangle::from_size(geometry.size)];
-            element
-                .draw(&mut frame, element.src(), geometry, &local_damage, &[])
-                .map_err(|err| anyhow::anyhow!("drawing window content: {err:?}"))?;
-        }
+            Ok(())
+        })?;
         let _ = frame
             .finish()
             .map_err(|err| anyhow::anyhow!("finishing window texture: {err:?}"))?;
@@ -1709,7 +1748,8 @@ fn ensure_scene_texture(
 }
 
 fn create_acrylic_chain(renderer: &mut GlesRenderer, width: i32, height: i32) -> Result<MicaChain> {
-    let (mut width, mut height) = (width.max(1), height.max(1));
+    let output = (width.max(1), height.max(1));
+    let (mut width, mut height) = output;
     let mut downs = Vec::new();
     let mut sizes = Vec::new();
     for _ in 0..4 {
@@ -1738,10 +1778,7 @@ fn create_acrylic_chain(renderer: &mut GlesRenderer, width: i32, height: i32) ->
     }
     ups.push(
         renderer
-            .create_buffer(
-                DrmFourcc::Argb8888,
-                Size::<i32, BufferCoord>::from((width, height)),
-            )
+            .create_buffer(DrmFourcc::Argb8888, Size::<i32, BufferCoord>::from(output))
             .map_err(|err| anyhow::anyhow!("allocating an acrylic target: {err:?}"))?,
     );
     Ok(MicaChain { downs, ups })
@@ -1769,6 +1806,13 @@ pub(super) fn build_acrylic_blur(
         }
         _ => create_acrylic_chain(renderer, key.0, key.1)?,
     };
+    // Two panels can have the same dimensions but different backdrops.
+    // Reuse intermediate targets, never overwrite a cached final texture.
+    if let Some(last) = chain.ups.last_mut()
+        && !last.is_unique_reference()
+    {
+        *last = renderer.create_buffer(DrmFourcc::Argb8888, Size::from(key))?;
+    }
     let program = app
         .blur_program
         .as_ref()
@@ -1884,6 +1928,92 @@ pub(super) fn resolve_acrylic(app: &mut App, screen: Size<i32, Physical>) -> Vec
     targets
 }
 
+// Only the first Kawase pass samples the desktop. Half-texel offsets
+// plus linear interpolation need a guard on both sides. Later passes
+// sample the private pyramid, never neighbouring windows.
+fn sample_extent(rect: Rectangle<i32, Physical>) -> Rectangle<i32, Physical> {
+    let guard = 2;
+    Rectangle::new(
+        rect.loc - Point::from((guard, guard)),
+        Size::from((rect.size.w + 2 * guard, rect.size.h + 2 * guard)),
+    )
+}
+
+/// Replay just the intersecting elements into a small sample texture.
+/// The input excludes shell layers, including the requesting panel.
+pub(super) fn local_backdrops(
+    app: &mut App,
+    renderer: &mut GlesRenderer,
+    index: usize,
+    stack: &[crate::planes::OutputElement],
+    targets: &mut [AcrylicTarget],
+) -> Result<()> {
+    use smithay::backend::renderer::element::utils::{Relocate, RelocateRenderElement};
+    let scale = app.layout.outputs[index].scale;
+    let output = app.layout.output_source(index, scale);
+    for target in targets {
+        if app.layers[target.layer].output != index || target.texture.is_some() {
+            continue;
+        }
+        let destination = target.destination;
+        anyhow::ensure!(
+            output.contains_rect(destination),
+            "Acrylic crosses an output boundary"
+        );
+        let sample = sample_extent(destination)
+            .intersection(output)
+            .expect("visible acrylic");
+        let size = sample.size.to_logical(1).to_buffer(1, Transform::Normal);
+        let mut input = match app.acrylic_inputs.iter().position(|t| t.size() == size) {
+            Some(slot) => app.acrylic_inputs.swap_remove(slot),
+            None => renderer.create_buffer(DrmFourcc::Argb8888, size)?,
+        };
+        {
+            let shift = output.loc - sample.loc;
+            let damage = Rectangle::from_size(sample.size);
+            let local: Vec<_> = stack
+                .iter()
+                .filter(|e| {
+                    let mut geo = e.geometry(scale.into());
+                    geo.loc += shift;
+                    geo.overlaps(damage)
+                })
+                .map(|e| RelocateRenderElement::from_element(e, shift, Relocate::Relative))
+                .collect();
+            let mut bound = renderer.bind(&mut input)?;
+            let mut frame = renderer.render(&mut bound, sample.size, Transform::Normal)?;
+            frame.clear(app.background_color(), &[damage])?;
+            draw_render_elements(&mut frame, scale, &local, &[damage])?;
+            let _ = frame.finish()?;
+        }
+        let offset = destination.loc - sample.loc;
+        let region = Rectangle::new(
+            Point::from((offset.x, offset.y)),
+            Size::from((destination.size.w, destination.size.h)),
+        );
+        let texture = build_acrylic_blur(app, renderer, &input, region)?;
+        if app.acrylic_inputs.len() < 4 && i64::from(size.w) * i64::from(size.h) <= 1_048_576 {
+            app.acrylic_inputs.push(input);
+        }
+        save_backdrop(app, target, texture);
+    }
+    Ok(())
+}
+
+fn save_backdrop(app: &mut App, target: &mut AcrylicTarget, texture: GlesTexture) {
+    let rect = target.destination;
+    let key = (rect.loc.x, rect.loc.y, rect.size.w, rect.size.h);
+    if let Some(scene) = backdrop_key(app, rect) {
+        if app.acrylic_cache.len() >= 8 && !app.acrylic_cache.contains_key(&key) {
+            app.acrylic_cache.clear();
+        }
+        app.acrylic_cache.insert(key, (scene, texture.clone()));
+    } else {
+        app.acrylic_cache.remove(&key);
+    }
+    target.texture = Some(texture);
+}
+
 /// Blur the regions that could not be served from the cache.
 fn build_dynamic_acrylic(
     app: &mut App,
@@ -1896,29 +2026,12 @@ fn build_dynamic_acrylic(
             continue;
         }
         let destination = target.destination;
-        let scene_key = backdrop_key(app, destination);
-        let key = (
-            destination.loc.x,
-            destination.loc.y,
-            destination.size.w,
-            destination.size.h,
-        );
         let region: Rectangle<i32, BufferCoord> = Rectangle::new(
             Point::from((destination.loc.x, destination.loc.y)),
             Size::from((destination.size.w, destination.size.h)),
         );
         match build_acrylic_blur(app, renderer, scene, region) {
-            Ok(texture) => {
-                if let Some(scene_key) = scene_key {
-                    if app.acrylic_cache.len() >= 8 {
-                        app.acrylic_cache.clear();
-                    }
-                    app.acrylic_cache.insert(key, (scene_key, texture.clone()));
-                } else {
-                    app.acrylic_cache.remove(&key);
-                }
-                target.texture = Some(texture);
-            }
+            Ok(texture) => save_backdrop(app, target, texture),
             Err(err) => warn!(%err, "acrylic backdrop failed; drawing the layer without it"),
         }
     }
@@ -1944,12 +2057,13 @@ struct Contributor {
 // geometry and every intersecting client revision. Untracked effects bypass
 // the cache rather than leaving stale pixels after a popup or X11 move.
 fn backdrop_key(app: &App, region: Rectangle<i32, Physical>) -> Option<BackdropKey> {
+    let region = sample_extent(region);
     if app.overview
         || !app.ime_popups.is_empty()
         || !app.x11_windows.is_empty()
         || !app.x11_popups.is_empty()
         || app.snap_preview.is_some()
-        || app.grab.is_some()
+        || (app.grab.is_some() && app.layout.outputs.len() > 1)
         || (0..app.layout.outputs.len()).any(|idx| app.workspace_motion(idx).is_some())
     {
         return None;
@@ -2099,7 +2213,7 @@ fn kawase_pass_from(
     tint: Color32F,
     noise: f32,
 ) -> Result<()> {
-    let source_size = source_rect.size;
+    let source_size = source.size();
     let target_size = target.size();
     let destination: Rectangle<i32, Physical> =
         Rectangle::from_size(Size::from((target_size.w.max(1), target_size.h.max(1))));
@@ -2150,6 +2264,9 @@ pub(super) struct WindowCache {
     serial: u64,
 }
 impl WindowCache {
+    pub(super) fn damage(&self, id: u64) -> Option<DamageSnapshot<i32, Physical>> {
+        self.entries.get(&id).map(|entry| entry.damage.snapshot())
+    }
     pub(super) fn revision(&self, id: u64) -> Option<u64> {
         self.entries.get(&id).map(|w| w.revision)
     }
@@ -2158,6 +2275,7 @@ impl WindowCache {
     }
 }
 struct CachedWindow {
+    damage: DamageBag<i32, Physical>,
     texture: GlesTexture,
     key: WindowKey,
     revision: u64,
@@ -2253,11 +2371,41 @@ pub(super) fn render_window_textures(
             ids.push(Some(window.id));
             continue;
         }
-        let mut texture = match cache.entries.remove(&window.id) {
-            Some(entry) if entry.texture.size() == buffer => entry.texture,
-            _ => renderer
-                .create_buffer(DrmFourcc::Argb8888, buffer)
-                .map_err(|err| anyhow::anyhow!("creating window texture: {err:?}"))?,
+        let bounds = Rectangle::from_size(window.frame_size().to_physical_precise_round(scale));
+        let (mut texture, mut history, clip) = match cache.entries.remove(&window.id) {
+            Some(mut old) if old.texture.size() == buffer => {
+                // Compare every other field after removing the commit delta.
+                // Any change to the tree, title, chrome or sampling geometry
+                // invalidates the whole backing, including translucent edges.
+                let inset = if window.decorated() {
+                    Point::from((BORDER, FRAME_TOP))
+                } else {
+                    Point::from((0, 0))
+                };
+                let offset: Point<i32, Physical> =
+                    (inset - window.surface_offset).to_physical_precise_round(scale);
+                let mut dirty: Option<Rectangle<i32, Physical>> = None;
+                for ((before, after), el) in old.key.tree.iter_mut().zip(&key.tree).zip(tree) {
+                    if before.commit != after.commit {
+                        for mut change in el.damage_since(scale.into(), Some(before.commit)) {
+                            change.loc += after.geometry.loc + offset;
+                            if let Some(clipped) = bounds.intersection(change) {
+                                dirty = Some(dirty.map_or(clipped, |area| area.merge(clipped)));
+                            }
+                        }
+                        before.commit = after.commit;
+                    }
+                }
+                let partial = if old.key == key { dirty } else { None };
+                (old.texture, old.damage, partial)
+            }
+            _ => (
+                renderer
+                    .create_buffer(DrmFourcc::Argb8888, buffer)
+                    .map_err(|err| anyhow::anyhow!("creating window texture: {err:?}"))?,
+                DamageBag::new(8),
+                None,
+            ),
         };
         render_window_texture(
             renderer,
@@ -2267,11 +2415,14 @@ pub(super) fn render_window_textures(
             theme,
             glyphs,
             scale,
+            clip,
         )?;
+        history.add([clip.unwrap_or(bounds)]);
         cache.serial = cache.serial.wrapping_add(1);
         cache.entries.insert(
             window.id,
             CachedWindow {
+                damage: history,
                 texture,
                 key,
                 revision: cache.serial,

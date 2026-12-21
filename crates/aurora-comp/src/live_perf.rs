@@ -56,7 +56,59 @@ struct Planes {
     missing_damage: u64,
 }
 
+#[derive(Default)]
+struct Presentation {
+    // Motion arriving while a flip is outstanding belongs to the next
+    // submission. Keep the two timestamps separate and per connector.
+    motion: Option<Duration>,
+    submitted_motion: Option<Duration>,
+    motion_to_flip: Vec<f64>,
+    last: Option<Duration>,
+    intervals: Vec<f64>,
+    variable: bool,
+    flips: u64,
+}
+
+impl Presentation {
+    fn submit(&mut self, queued: bool) {
+        self.submitted_motion = self.motion.take().filter(|_| queued);
+    }
+
+    fn record(&mut self, stamp: Option<Duration>, variable: bool) {
+        if let (Some(time), Some(input)) = (stamp, self.submitted_motion.take())
+            && let Some(delta) = time.checked_sub(input)
+        {
+            self.motion_to_flip.push(delta.as_secs_f64() * 1000.);
+        }
+        self.flips += 1;
+        self.variable |= variable;
+        if let (Some(time), Some(previous)) = (stamp, self.last)
+            && let Some(delta) = time.checked_sub(previous)
+        {
+            self.intervals.push(delta.as_secs_f64() * 1000.);
+        }
+        self.last = stamp;
+    }
+}
+
+// GL_EXT_disjoint_timer_query. Use ES 3 query objects only when the
+// context exposes both the extension and the core entry points.
+const TIME_ELAPSED_EXT: u32 = 0x88BF;
+const GPU_DISJOINT_EXT: u32 = 0x8FBB;
+const QUERY_COUNTER_BITS_EXT: u32 = 0x8864;
+const SLOTS: usize = 4;
+
+#[derive(Default)]
+struct GpuSample {
+    submitted: [bool; SLOTS],
+    active: Option<usize>,
+    ms: Vec<f64>,
+    disjoint: u64,
+}
+
 struct Sample {
+    gpu: GpuSample,
+    presentation: std::collections::HashMap<usize, Presentation>,
     planes: Planes,
     stream: UnixStream,
     deadline: Instant,
@@ -67,6 +119,9 @@ struct Sample {
 }
 
 pub(super) struct LivePerf {
+    // Query names are local to the one renderer context and recycled
+    // between samples. Destroying the context releases the entire ring.
+    queries: Option<[u32; SLOTS]>,
     backend: &'static str,
     renderer: Option<String>,
     pending: Option<Sample>,
@@ -84,6 +139,7 @@ impl LivePerf {
                 Backend::Headless => "headless",
                 Backend::Winit => "winit",
             },
+            queries: None,
             renderer: None,
             pending: None,
         }
@@ -97,6 +153,29 @@ impl LivePerf {
                 // SAFETY: the context is current here. Copy the driver's
                 // NUL-terminated string before returning from the callback.
                 unsafe {
+                    let ext = gl.GetString(ffi::EXTENSIONS);
+                    let version = gl.GetString(ffi::VERSION);
+                    if !version.is_null()
+                        && CStr::from_ptr(version.cast())
+                            .to_bytes()
+                            .starts_with(b"OpenGL ES 3.")
+                        && !ext.is_null()
+                        && CStr::from_ptr(ext.cast())
+                            .to_bytes()
+                            .split(|b| *b == b' ')
+                            .any(|s| s == b"GL_EXT_disjoint_timer_query")
+                        && gl.BeginQuery.is_loaded()
+                        && gl.EndQuery.is_loaded()
+                        && gl.GenQueries.is_loaded()
+                        && gl.GetQueryiv.is_loaded()
+                        && gl.GetQueryObjectuiv.is_loaded()
+                    {
+                        let mut bits = 0;
+                        gl.GetQueryiv(TIME_ELAPSED_EXT, QUERY_COUNTER_BITS_EXT, &mut bits);
+                        if bits >= 32 {
+                            self.queries = Some([0; SLOTS]);
+                        }
+                    }
                     let ptr = gl.GetString(ffi::RENDERER);
                     (!ptr.is_null())
                         .then(|| CStr::from_ptr(ptr.cast()).to_string_lossy().into_owned())
@@ -104,6 +183,74 @@ impl LivePerf {
             })
             .ok()
             .flatten();
+    }
+
+    pub(super) fn begin_gpu(&mut self, renderer: &mut GlesRenderer) {
+        let Some(sample) = &mut self.pending else {
+            return;
+        };
+        let Some(queries) = self.queries.as_mut() else {
+            return;
+        };
+        let gpu = &mut sample.gpu;
+        let _ = renderer.with_context(|gl| {
+            // SAFETY: identify checked the current renderer and entry points.
+            // Every id belongs to this context. Never read QUERY_RESULT
+            // until the driver has reported availability.
+            unsafe {
+                if queries[0] == 0 {
+                    gl.GenQueries(SLOTS as i32, queries.as_mut_ptr());
+                }
+                let before = gpu.ms.len();
+                for (&query, busy) in queries.iter().zip(&mut gpu.submitted) {
+                    if !*busy {
+                        continue;
+                    }
+                    let mut available = 0;
+                    gl.GetQueryObjectuiv(query, ffi::QUERY_RESULT_AVAILABLE, &mut available);
+                    if available == 0 {
+                        continue;
+                    }
+                    let mut ns = 0;
+                    gl.GetQueryObjectuiv(query, ffi::QUERY_RESULT, &mut ns);
+                    if ns != u32::MAX {
+                        gpu.ms.push(f64::from(ns) / 1_000_000.);
+                    }
+                    *busy = false;
+                }
+                let mut disjoint = 0;
+                gl.GetIntegerv(GPU_DISJOINT_EXT, &mut disjoint);
+                if disjoint != 0 {
+                    gpu.ms.truncate(before);
+                    gpu.submitted.fill(false);
+                    gpu.disjoint += 1;
+                }
+                if let Some(slot) = gpu.submitted.iter().position(|busy| !*busy)
+                    && queries[slot] != 0
+                {
+                    gl.BeginQuery(TIME_ELAPSED_EXT, queries[slot]);
+                    gpu.active = Some(slot);
+                }
+            }
+        });
+    }
+
+    pub(super) fn end_gpu(&mut self, renderer: &mut GlesRenderer, rendered: bool) {
+        let Some(sample) = &mut self.pending else {
+            return;
+        };
+        if let Some(slot) = sample.gpu.active.take() {
+            // SAFETY: the matching begin succeeded in this renderer before
+            // drawing. Close it even on a failed or direct-scanout frame.
+            if renderer
+                .with_context(|gl| unsafe { gl.EndQuery(TIME_ELAPSED_EXT) })
+                .is_ok()
+            {
+                sample.gpu.submitted[slot] = rendered;
+            } else {
+                self.queries = None;
+            }
+        }
     }
 
     pub(super) fn start(&mut self, mut stream: UnixStream, ms: Option<u64>, locked: bool) {
@@ -122,6 +269,7 @@ impl LivePerf {
         recorder.measured_start = Some(now);
         recorder.cpu_start_ticks = process_cpu_ticks();
         self.pending = Some(Sample {
+            gpu: GpuSample::default(),
             stream,
             deadline: now + Duration::from_millis(ms),
             last_frame: None,
@@ -129,6 +277,7 @@ impl LivePerf {
             layout_changed: false,
             wakeups: 0,
             planes: Planes::default(),
+            presentation: Default::default(),
         });
         tracing::debug!("live performance sample started for {ms} ms");
     }
@@ -152,6 +301,35 @@ impl LivePerf {
             s.planes.overlay_planes += overlays as u64;
             s.planes.damage_pixels += area.unwrap_or(0);
             s.planes.missing_damage += u64::from(area.is_none());
+        }
+    }
+
+    pub(super) fn motion(&mut self, output: usize, time_us: u64) {
+        if let Some(sample) = &mut self.pending {
+            sample.presentation.entry(output).or_default().motion =
+                Some(Duration::from_micros(time_us));
+        }
+    }
+
+    pub(super) fn submitted(&mut self, output: usize, queued: bool) {
+        if let Some(sample) = &mut self.pending {
+            sample
+                .presentation
+                .entry(output)
+                .or_default()
+                .submit(queued);
+        }
+    }
+
+    pub(super) fn presented(&mut self, output: usize, stamp: Option<Duration>, variable: bool) {
+        if let Some(sample) = self.pending.as_mut()
+            && Instant::now() < sample.deadline
+        {
+            sample
+                .presentation
+                .entry(output)
+                .or_default()
+                .record(stamp, variable);
         }
     }
 
@@ -189,11 +367,42 @@ impl LivePerf {
         }
         .into();
         report["beta"] = aurora_common::DEVELOPMENT_IMAGE.into();
+        report["gpu_elapsed_ms"] = if sample.gpu.ms.is_empty() {
+            serde_json::Value::Null
+        } else {
+            crate::perf_stats(&sample.gpu.ms)
+        };
+        report["gpu_samples"] = sample.gpu.ms.len().into();
+        report["gpu_timer_supported"] = self.queries.is_some().into();
+        report["gpu_disjoint_events"] = sample.gpu.disjoint.into();
         report["drm_planes"] = serde_json::json!(sample.planes);
         report["loop_wakeups"] = sample.wakeups.into();
         report["compositor_pid"] = std::process::id().into();
-        report["estimated_missed_refresh_percent"] =
-            missed_refreshes(&sample.recorder.frame_ms, output.refresh_mhz).into();
+        // KMS can flip buffers without invoking a compositor draw. Keep
+        // the hardware clock separate from the CPU render-start cadence.
+        report["presentation"] = layout
+            .outputs
+            .iter()
+            .enumerate()
+            .filter_map(|(index, o)| {
+                let stats = sample.presentation.get(&index)?;
+                Some(serde_json::json!({"output":o.name,"flips":stats.flips,
+                "variable_refresh":stats.variable,"interval_count":stats.intervals.len(),
+                "pointer_samples":stats.motion_to_flip.len(),
+                "pointer_to_flip_ms":(!stats.motion_to_flip.is_empty()).then(||crate::perf_stats(&stats.motion_to_flip)),
+                "interval_ms":(!stats.intervals.is_empty()).then(||crate::perf_stats(&stats.intervals))}))
+            })
+            .collect();
+        report["estimated_missed_refresh_percent"] = if self.backend == "drm" {
+            sample
+                .presentation
+                .get(&layout.primary)
+                .filter(|stats| !stats.variable)
+                .and_then(|stats| missed_refreshes(&stats.intervals, output.refresh_mhz))
+        } else {
+            missed_refreshes(&sample.recorder.frame_ms, output.refresh_mhz)
+        }
+        .into();
         report["renderer"] = serde_json::json!(self.renderer);
         report["layout_changed"] = sample.layout_changed.into();
         report["outputs"] = layout
@@ -231,4 +440,31 @@ fn cadence_uses_the_actual_output_period() {
     assert_eq!(missed_refreshes(&[], 60_000), None);
     assert_eq!(missed_refreshes(&[16.6, 33.3, 16.7], 60_000), Some(25.));
     assert_eq!(missed_refreshes(&[8.3, 16.7], 120_000), Some(33.333));
+}
+
+#[test]
+fn hardware_cadence_does_not_bridge_missing_timestamps() {
+    let mut stats = Presentation::default();
+    for t in [Some(10), Some(20), None, Some(60)] {
+        stats.record(t.map(Duration::from_millis), false);
+    }
+    assert_eq!(stats.flips, 4);
+    assert_eq!(stats.intervals, [10.0]);
+}
+
+#[test]
+fn motion_after_submission_belongs_to_the_next_flip() {
+    let mut stats = Presentation {
+        motion: Some(Duration::from_millis(10)),
+        ..Default::default()
+    };
+    stats.submit(true);
+    stats.motion = Some(Duration::from_millis(15));
+    stats.record(Some(Duration::from_millis(17)), false);
+    stats.submit(true);
+    stats.record(Some(Duration::from_millis(25)), false);
+    stats.motion = Some(Duration::from_millis(26));
+    stats.submit(false);
+    stats.record(Some(Duration::from_millis(40)), false);
+    assert_eq!(stats.motion_to_flip, [7., 10.]);
 }

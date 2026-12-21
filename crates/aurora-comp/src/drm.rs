@@ -606,9 +606,15 @@ pub(crate) fn run(args: Args) -> Result<()> {
             break;
         }
         let timeout = state.drm_timeout(fallback);
+        let idle = !state.animating();
         event_loop
             .dispatch(timeout, &mut state)
             .map_err(|err| anyhow::anyhow!("DRM event loop: {err}"))?;
+        if idle {
+            // Input delivered after a long sleep can start a spring. Its
+            // first step must not include the time spent asleep.
+            state.last_tick = Instant::now();
+        }
         state.live_perf.wakeup();
     }
     Ok(())
@@ -1096,6 +1102,9 @@ impl DrmRuntime {
                     .is_some_and(|since| since.elapsed() > Duration::from_millis(250))
                 {
                     warn!("DRM page-flip timed out; retrying");
+                    surface.feedback = None;
+                    surface.dirty = true;
+                    surface.presenter.reset_buffers();
                     surface.frame_pending = false;
                     surface.pending_since = None;
                 } else {
@@ -1172,170 +1181,185 @@ impl DrmRuntime {
         let mut scene_buffer_cache = None;
         let mut presented = 0;
         let mut composited = false;
-        for index in due {
-            let surface = &mut device.surfaces[index];
-            let output = surface.output_index;
-            let request = app.settings.fullscreen_vrr
-                && !app.locked
-                && !app.display_blanked
-                && !app.overview
-                && app.switcher.is_none()
-                && app.fullscreen_target(output).is_some();
-            // Avoid a connector property query per frame. Never blank a display
-            // to switch VRR on outputs that require a modeset.
-            if surface.vrr_request != Some(request) {
-                surface.vrr_request = Some(request);
-                surface.presenter.with_compositor(|compositor| {
-                    if compositor.vrr_enabled() != request
-                        && (!request
-                            || matches!(
-                                compositor.vrr_supported(surface.connector_handle),
-                                Ok(smithay::backend::drm::VrrSupport::Supported)
-                            ))
-                        && let Err(err) = compositor.use_vrr(request)
-                    {
-                        warn!(output, ?err, "could not change VRR");
+        app.live_perf.begin_gpu(&mut self.renderer);
+        let result = (|| -> Result<()> {
+            for index in due {
+                let surface = &mut device.surfaces[index];
+                let output = surface.output_index;
+                let request = app.settings.fullscreen_vrr
+                    && !app.locked
+                    && !app.display_blanked
+                    && !app.overview
+                    && app.switcher.is_none()
+                    && app.frontmost_fullscreen(output);
+                // Avoid a connector property query per frame. Never blank a display
+                // to switch VRR on outputs that require a modeset.
+                if surface.vrr_request != Some(request) {
+                    surface.vrr_request = Some(request);
+                    surface.presenter.with_compositor(|compositor| {
+                        if compositor.vrr_enabled() != request
+                            && (!request
+                                || matches!(
+                                    compositor.vrr_supported(surface.connector_handle),
+                                    Ok(smithay::backend::drm::VrrSupport::Supported)
+                                ))
+                            && let Err(err) = compositor.use_vrr(request)
+                        {
+                            warn!(output, ?err, "could not change VRR");
+                        }
+                    });
+                }
+                let mut elements = Vec::new();
+                if !capture
+                    && let Some(cursor) = surface.planes.cursor(app, &mut self.renderer, output)
+                {
+                    elements.push(cursor);
+                }
+                let native = (!capture)
+                    .then(|| {
+                        app.scanout_elements(&mut self.renderer, output)
+                            .or_else(|| {
+                                surface.planes.scene.elements(
+                                    app,
+                                    &mut self.renderer,
+                                    output,
+                                    scene_size,
+                                )
+                            })
+                    })
+                    .flatten();
+                if let Some(native) = native {
+                    surface.planes.backdrop = None;
+                    if let Some(osd) = surface.planes.osd(app, &mut self.renderer, output) {
+                        elements.push(osd);
                     }
-                });
-            }
-            let mut elements = Vec::new();
-            if !capture && let Some(cursor) = surface.planes.cursor(app, &mut self.renderer, output)
-            {
-                elements.push(cursor);
-            }
-            let native = (!capture)
-                .then(|| {
-                    app.scanout_elements(&mut self.renderer, output)
-                        .or_else(|| {
-                            surface.planes.scene.elements(
+                    elements.extend(native);
+                } else {
+                    if surface.planes.backdrop.is_none() {
+                        if scene_buffer_cache.is_none() {
+                            if device.scene.as_ref().is_none_or(|(scale, texture)| {
+                                *scale != scene_scale || texture.size() != scene_buffer
+                            }) {
+                                let texture = self
+                                    .renderer
+                                    .create_buffer(DrmFourcc::Argb8888, scene_buffer)
+                                    .map_err(|err| {
+                                        anyhow::anyhow!("creating the DRM scene target: {err:?}")
+                                    })?;
+                                device.scene = Some((scene_scale, texture));
+                            }
+                            let texture = &mut device.scene.as_mut().expect("scene target").1;
+                            app.separate_cursor = !capture;
+                            let result = render_scene(
                                 app,
                                 &mut self.renderer,
-                                output,
+                                texture,
                                 scene_size,
-                            )
-                        })
-                })
-                .flatten();
-            if let Some(native) = native {
-                surface.planes.backdrop = None;
-                elements.extend(native);
-            } else {
-                if surface.planes.backdrop.is_none() {
-                    if scene_buffer_cache.is_none() {
-                        if device.scene.as_ref().is_none_or(|(scale, texture)| {
-                            *scale != scene_scale || texture.size() != scene_buffer
-                        }) {
-                            let texture = self
-                                .renderer
-                                .create_buffer(DrmFourcc::Argb8888, scene_buffer)
-                                .map_err(|err| {
-                                    anyhow::anyhow!("creating the DRM scene target: {err:?}")
-                                })?;
-                            device.scene = Some((scene_scale, texture));
+                                scene_buffer,
+                                &self.args,
+                            );
+                            app.separate_cursor = false;
+                            captured = result?;
+                            composited = true;
+                            scene_buffer_cache = Some(TextureBuffer::from_texture(
+                                &self.renderer,
+                                texture.clone(),
+                                1,
+                                Transform::Normal,
+                                None,
+                            ));
                         }
-                        let texture = &mut device.scene.as_mut().expect("scene target").1;
-                        app.separate_cursor = !capture;
-                        let result = render_scene(
-                            app,
-                            &mut self.renderer,
-                            texture,
-                            scene_size,
-                            scene_buffer,
-                            &self.args,
-                        );
-                        app.separate_cursor = false;
-                        captured = result?;
-                        composited = true;
-                        scene_buffer_cache = Some(TextureBuffer::from_texture(
-                            &self.renderer,
-                            texture.clone(),
-                            1,
-                            Transform::Normal,
-                            None,
-                        ));
+                        surface.planes.backdrop.clone_from(&scene_buffer_cache);
                     }
-                    surface.planes.backdrop.clone_from(&scene_buffer_cache);
+                    // Source coordinates are texture pixels (buffer scale 1).
+                    // Smithay applies the connector's own fractional scale once.
+                    let region = app.layout.output_source(output, scene_scale);
+                    let source = Rectangle::new(
+                        Point::from((region.loc.x as f64, region.loc.y as f64)),
+                        Size::from((region.size.w as f64, region.size.h as f64)),
+                    );
+                    elements.push(
+                        TextureRenderElement::from_texture_buffer(
+                            (0., 0.),
+                            surface.planes.backdrop.as_ref().unwrap(),
+                            None,
+                            Some(source),
+                            Some(app.layout.outputs[output].logical_size),
+                            Kind::Unspecified,
+                        )
+                        .into(),
+                    );
+                    if capture {
+                        surface.planes.backdrop = None;
+                    }
                 }
-                // Source coordinates are texture pixels (buffer scale 1).
-                // Smithay applies the connector's own fractional scale once.
-                let region = app.layout.output_source(output, scene_scale);
-                let source = Rectangle::new(
-                    Point::from((region.loc.x as f64, region.loc.y as f64)),
-                    Size::from((region.size.w as f64, region.size.h as f64)),
-                );
-                elements.push(
-                    TextureRenderElement::from_texture_buffer(
-                        (0., 0.),
-                        surface.planes.backdrop.as_ref().unwrap(),
-                        None,
-                        Some(source),
-                        Some(app.layout.outputs[output].logical_size),
-                        Kind::Unspecified,
+                surface.clock.start(now);
+                let frame = surface
+                    .presenter
+                    .render_frame(
+                        &mut self.renderer,
+                        &elements,
+                        Color32F::TRANSPARENT,
+                        FrameFlags::DEFAULT,
                     )
-                    .into(),
-                );
-                if capture {
-                    surface.planes.backdrop = None;
-                }
-            }
-            surface.clock.start(now);
-            let frame = surface
-                .presenter
-                .render_frame(
-                    &mut self.renderer,
-                    &elements,
-                    Color32F::TRANSPARENT,
-                    FrameFlags::DEFAULT,
-                )
-                .map_err(|err| anyhow::anyhow!("DRM render_frame: {err:?}"))?;
-            surface.dirty = false;
-            if !frame.is_empty {
-                let direct = matches!(&frame.primary_element, PrimaryPlaneElement::Element(_));
-                let cursor = frame.cursor_element.is_some();
-                let area =
-                    frame
-                        .damage_from_age(&mut surface.damage, 1, [])
-                        .ok()
-                        .map(|(regions, _)| {
+                    .map_err(|err| anyhow::anyhow!("DRM render_frame: {err:?}"))?;
+                surface.dirty = false;
+                if !frame.is_empty {
+                    let direct = matches!(&frame.primary_element, PrimaryPlaneElement::Element(_));
+                    let cursor = frame.cursor_element.is_some();
+                    let area = frame.damage_from_age(&mut surface.damage, 1, []).ok().map(
+                        |(regions, _)| {
                             regions
                                 .into_iter()
                                 .flatten()
                                 .map(|r| r.size.w as u64 * r.size.h as u64)
                                 .sum::<u64>()
-                        });
-                composited |= !direct && (!pointer_only || !cursor);
-                tracing::debug!(
-                    output,
-                    direct,
-                    cursor,
-                    overlays = frame.overlay_elements.len(),
-                    ?area,
-                    "DRM plane assignment"
-                );
-                app.live_perf
-                    .plane(direct, cursor, frame.overlay_elements.len(), area);
-                if frame.needs_sync()
-                    && let PrimaryPlaneElement::Swapchain(element) = &frame.primary_element
-                {
-                    let _ = element.sync.wait();
+                        },
+                    );
+                    composited |= !direct && (!pointer_only || !cursor);
+                    tracing::debug!(
+                        output,
+                        direct,
+                        cursor,
+                        overlays = frame.overlay_elements.len(),
+                        ?area,
+                        "DRM plane assignment"
+                    );
+                    let overlays = frame.overlay_elements.len();
+                    if frame.needs_sync()
+                        && let PrimaryPlaneElement::Swapchain(element) = &frame.primary_element
+                    {
+                        let _ = element.sync.wait();
+                    }
+                    surface
+                        .presenter
+                        .queue_frame(lock_request.clone())
+                        .map_err(|err| anyhow::anyhow!("DRM queue_frame: {err:?}"))?;
+                    app.live_perf.plane(direct, cursor, overlays, area);
+                    app.live_perf.submitted(output, true);
+                    surface.feedback = Some(app.feedback(surface.output_index));
+                    surface.frame_pending = true;
+                    surface.pending_since = Some(std::time::Instant::now());
+                    presented += 1;
+                } else {
+                    app.live_perf.submitted(output, false);
+                    // A no-damage commit may still carry presentation
+                    // feedback. No actual flip will ever arrive for it.
+                    drop(app.feedback(output));
                 }
-                surface
-                    .presenter
-                    .queue_frame(lock_request.clone())
-                    .map_err(|err| anyhow::anyhow!("DRM queue_frame: {err:?}"))?;
-                surface.feedback = Some(app.feedback(surface.output_index));
-                surface.frame_pending = true;
-                surface.pending_since = Some(std::time::Instant::now());
-                presented += 1;
+                surface.clock.rendered(now.elapsed());
+                if !capture {
+                    app.send_output_callbacks(output);
+                }
             }
-            surface.clock.rendered(now.elapsed());
-        }
 
+            Ok(())
+        })();
+        app.live_perf
+            .end_gpu(&mut self.renderer, composited && result.is_ok());
+        result?;
         if presented == 0 {
             app.advance_barriers(true);
-        }
-        if scene_buffer_cache.is_none() {
-            app.send_frame_callbacks();
         }
         app.frames += 1;
         if composited {
@@ -1468,6 +1492,7 @@ impl DrmRuntime {
         crtc: crtc::Handle,
         lock_request: Option<ObjectId>,
         metadata: Option<smithay::backend::drm::DrmEventMetadata>,
+        perf: &mut crate::live_perf::LivePerf,
     ) {
         if let Some(device) = self.devices.get_mut(&node)
             && let Some(surface) = device
@@ -1477,11 +1502,14 @@ impl DrmRuntime {
         {
             surface.clock.flipped(Instant::now());
             if let Ok(Some(request)) = surface.presenter.frame_submitted() {
+                let variable = surface.presenter.with_compositor(|c| c.vrr_enabled());
+                let stamp = metadata.as_ref().and_then(|data| match data.time {
+                    smithay::backend::drm::DrmEventTime::Monotonic(time) => Some(time),
+                    _ => None,
+                });
+                perf.presented(surface.output_index, stamp, variable);
                 if let Some(feedback) = surface.feedback.take() {
-                    feedback.present(
-                        metadata,
-                        surface.presenter.with_compositor(|c| c.vrr_enabled()),
-                    );
+                    feedback.present(metadata, variable);
                 }
                 if request.is_some() && request == lock_request {
                     surface.lock_frame_presented = true;
@@ -1529,6 +1557,10 @@ impl DrmRuntime {
             }
             for surface in &mut device.surfaces {
                 surface.presenter.reset_buffers();
+                surface.vrr_request = None;
+                surface.feedback = None;
+                surface.clock = Default::default();
+                surface.dirty = true;
                 surface.frame_pending = false;
                 surface.pending_since = None;
                 surface.lock_frame_presented = false;
@@ -1687,7 +1719,7 @@ impl App {
                 .pending_lock_confirmation
                 .as_ref()
                 .map(|confirmation| confirmation.ext_session_lock().id());
-            runtime.submit_vblank(node, crtc, lock_request, metadata);
+            runtime.submit_vblank(node, crtc, lock_request, metadata, &mut self.live_perf);
         }
         self.advance_barriers(true);
     }
@@ -1983,6 +2015,21 @@ impl App {
         runtime.apply_mode(index, size)
     }
 
+    fn frontmost_fullscreen(&self, output: usize) -> bool {
+        // Match the renderer's stacking order. A normal window over a
+        // fullscreen app must restore the fixed refresh policy.
+        if let Some(window) = self.x11_windows.iter().rev().find(|w| {
+            w.output == output && self.x11_on_active_workspace(w) && !w.x11.is_minimized()
+        }) {
+            return window.x11.is_fullscreen();
+        }
+        self.windows
+            .iter()
+            .rev()
+            .find(|w| w.output == output && w.render_visible && w.mapped)
+            .is_some_and(|w| w.fullscreen && !w.closing && !w.minimizing)
+    }
+
     fn drm_timeout(&self, fallback: bool) -> Option<Duration> {
         let now = Instant::now();
         let guard = self.drm.borrow();
@@ -1991,6 +2038,7 @@ impl App {
             .control_pending
             .iter()
             .map(|p| p.expires)
+            .chain(self.session.flush_deadline())
             .chain(self.live_perf.deadline())
             .chain(self.ime.deadline())
             .chain(self.commit_deadline())
@@ -2056,6 +2104,7 @@ impl App {
     }
 
     fn drm_poll(&mut self) {
+        self.session.flush_if_due();
         self.poll_shell();
         self.poll_notifications();
         self.poll_control();
@@ -2131,6 +2180,8 @@ fn drm_input_event(app: &mut App, event: InputEvent<LibinputInputBackend>) {
             location.x = (location.x + event.delta_x()).clamp(0.0, app.output_size().w as f64);
             location.y = (location.y + event.delta_y()).clamp(0.0, app.output_size().h as f64);
             app.on_pointer_motion(location, (event.time() / 1000) as u32);
+            app.live_perf
+                .motion(app.workspace_input_output(), event.time());
         }
         InputEvent::PointerMotionAbsolute { event } => {
             let location = Point::from((
@@ -2138,6 +2189,8 @@ fn drm_input_event(app: &mut App, event: InputEvent<LibinputInputBackend>) {
                 event.y_transformed(app.output_size().h),
             ));
             app.on_pointer_motion(location, (event.time() / 1000) as u32);
+            app.live_perf
+                .motion(app.workspace_input_output(), event.time());
         }
         InputEvent::PointerButton { event } => {
             app.on_pointer_button(

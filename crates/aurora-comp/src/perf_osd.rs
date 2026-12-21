@@ -322,6 +322,14 @@ impl App {
         }
     }
 
+    pub(super) fn osd_plane(&self) -> Option<(&GlesTexture, Point<i32, Logical>)> {
+        let (_, _, texture) = self.perf_osd.as_ref()?.texture.as_ref()?;
+        let output = self.layout.primary().rect();
+        Some((
+            texture,
+            Point::from((METRICS.dock_left, output.size.h - BOTTOM - HEIGHT)),
+        ))
+    }
     pub(super) fn draw_perf_osd(&self, frame: &mut GlesFrame<'_, '_>) -> Result<()> {
         let Some((_, scale, texture)) = self.perf_osd.as_ref().and_then(|o| o.texture.as_ref())
         else {

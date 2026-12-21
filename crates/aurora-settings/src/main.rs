@@ -2279,6 +2279,7 @@ fn main() -> Result<()> {
                 || disk.reduce_motion != app.settings.reduce_motion
                 || disk.reduce_transparency != app.settings.reduce_transparency
                 || disk.hide_dock_on_maximize != app.settings.hide_dock_on_maximize
+                || (app.tab == Tab::Display && disk.fullscreen_vrr != app.settings.fullscreen_vrr)
                 || (app.tab == Tab::Wallpaper && disk.wallpaper != app.settings.wallpaper)
                 || (app.tab == Tab::Pointer && disk.pointer != app.settings.pointer)
                 || (app.tab == Tab::Power && disk.power != app.settings.power)
@@ -4088,6 +4089,21 @@ impl App {
                         let on = self.settings.fullscreen_vrr;
                         let right = row.control.x + row.control.width;
                         let mid = row.rect.y + ROW_MID;
+                        if env::var_os("AURORA_LAYOUT_DUMP").is_some() {
+                            eprintln!(
+                                "settings-vrr rows={} row_height={} x={} y={} width={} height={} on={on} dark={} accent={} motion={} transparency={}",
+                                rows.len(),
+                                row.rect.height,
+                                right - widgets::SWITCH_W,
+                                mid - widgets::SWITCH_H / 2,
+                                widgets::SWITCH_W,
+                                widgets::SWITCH_H,
+                                self.settings.dark,
+                                self.settings.accent,
+                                self.settings.reduce_motion,
+                                self.settings.reduce_transparency
+                            );
+                        }
                         page.switch(
                             &mut canvas,
                             right,

@@ -558,7 +558,17 @@ fn hidden_thumbnail(
         .to_logical(1)
         .to_buffer(1, Transform::Normal);
     let mut texture = renderer.create_buffer(DrmFourcc::Argb8888, buffer).ok()?;
-    render_window_texture(renderer, window, &mut texture, false, theme, glyphs, scale).ok()?;
+    render_window_texture(
+        renderer,
+        window,
+        &mut texture,
+        false,
+        theme,
+        glyphs,
+        scale,
+        None,
+    )
+    .ok()?;
     Some(texture)
 }
 
