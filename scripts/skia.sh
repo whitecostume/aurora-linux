@@ -71,24 +71,36 @@ elif [[ $1 == clock || $1 == ribbon || $1 == launcher ]]; then
         fi
     fi
 elif [[ $1 == shared ]]; then
-    # The archives contain overlapping third-party objects. Export all
-    # binding entry points but let the linker select their dependencies.
+    # Derive the SONAME major directly from the pinned rust-skia version so the
+    # shared library ABI tag never drifts from skia-bindings.
+    soname_ver="${version#*.}"
+    soname_ver="${soname_ver%%.*}"
+    soname="libaurora-skia.so.${soname_ver}"
+    # The upstream static archives overlap on third-party harfbuzz objects and
+    # mark C++ Skia symbols STV_HIDDEN. Promote only the symbols declared in
+    # bindings.rs in temporary unpacked copies and link with -Wl,-Bsymbolic so
+    # internal PC-relative calls stay local while Rust clients resolve both C_*
+    # and direct C++ Skia entry points dynamically.
     tmp=$(mktemp -d)
     trap 'rm -rf -- "$tmp"' EXIT
     tar -xzf "$file" -C "$tmp"
     d="$tmp/skia-binaries"
-    so="$tmp/libaurora-skia.so.159"
-    g++ -shared -Wl,-z,defs -Wl,-soname,libaurora-skia.so.159 -o "$so" \
+    python3 scripts/skia-promote-exports.py "$d" "$tmp/undef.rsp"
+    so="$tmp/$soname"
+    g++ -shared -Wl,-z,defs -Wl,-Bsymbolic "-Wl,-soname,$soname" -o "$so" \
+        "@$tmp/undef.rsp" \
         -Wl,--whole-archive "$d/libskia-bindings.a" -Wl,--no-whole-archive \
         -Wl,--start-group "$d"/lib{skia,skparagraph,skresources,skshaper,skunicode_core,skunicode_icu,svg}.a -Wl,--end-group \
         -lfontconfig -lfreetype -lEGL -lGL -lwayland-client -lX11 -ldl -pthread -lz
+    readelf -d "$so" | grep -q "Library soname: \[$soname\]"
     ldd -r "$so" >"$tmp/dependencies.txt" 2>&1
     if grep -E 'undefined symbol|not found' "$tmp/dependencies.txt"; then exit 1; fi
     nm -D --defined-only "$so" >"$tmp/exports.txt"
-    grep -w C_SkSurfaces_WrapPixels "$tmp/exports.txt"
-    grep -w C_SkFontMgr_NewCustomEmpty "$tmp/exports.txt"
-    # Verify real dynamic linking, SONAME matching and runtime symbol execution.
-    ln -sf libaurora-skia.so.159 "$tmp/libaurora-skia.so"
+    grep -w C_SkSurfaces_WrapPixels "$tmp/exports.txt" >/dev/null
+    grep -w C_SkFontMgr_NewCustomEmpty "$tmp/exports.txt" >/dev/null
+    grep -q '_ZN8SkCanvas8drawRectERK6SkRectRK7SkPaint' "$tmp/exports.txt"
+    # Verify C-level dynamic linking, SONAME matching and runtime symbol call.
+    ln -sf "$soname" "$tmp/libaurora-skia.so"
     cat >"$tmp/probe.c" <<'EOF'
 #define _GNU_SOURCE
 #include <dlfcn.h>
@@ -110,12 +122,115 @@ int main(void) {
 }
 EOF
     gcc -O2 "$tmp/probe.c" -L"$tmp" -laurora-skia -ldl -Wl,-rpath,'$ORIGIN' -o "$tmp/skia-dyn-probe"
-    readelf -d "$tmp/skia-dyn-probe" | grep -q 'Shared library: \[libaurora-skia\.so\.159\]'
+    readelf -d "$tmp/skia-dyn-probe" | grep -q "Shared library: \[$soname\]"
     "$tmp/skia-dyn-probe" | tee "$tmp/runtime.txt"
     grep -q 'dynamic-skia ok' "$tmp/runtime.txt"
-    mkdir -p out/skia-shared
-    cp "$so" "$tmp/dependencies.txt" "$tmp/exports.txt" "$tmp/runtime.txt" out/skia-shared/
-    stat -c '%n %s bytes' out/skia-shared/libaurora-skia.so.159
+
+    out_dir="$PWD/out/skia-shared"
+    mkdir -p "$out_dir"
+    cp "$so" "$tmp/dependencies.txt" "$tmp/exports.txt" "$tmp/runtime.txt" "$out_dir/"
+    ln -sf "$soname" "$out_dir/libaurora-skia.so"
+
+    # Build a stub archive tarball (exact bindings.rs + empty .a stubs) so
+    # Cargo links real Rust binaries dynamically against libaurora-skia.so.159
+    # without bundling static Skia archives into libskia_bindings.rlib.
+    mkdir -p "$tmp/stub/skia-binaries"
+    cp "$d/bindings.rs" "$d/key.txt" "$d/tag.txt" "$d/LICENSE_SKIA" "$tmp/stub/skia-binaries/"
+    for a in "$d"/*.a; do
+        ar crs "$tmp/stub/skia-binaries/$(basename "$a")"
+    done
+    stub="$out_dir/skia-binaries-stub.tar.gz"
+    tar -czf "$tmp/stub.tar.gz" -C "$tmp/stub" skia-binaries
+    cp "$tmp/stub.tar.gz" "$stub"
+
+    shared_target="${CARGO_TARGET_DIR:-$PWD/target}-skia-shared"
+    (
+        export CARGO_TARGET_DIR="$shared_target"
+        export SKIA_BINARIES_URL="file://$stub"
+        export RUSTFLAGS="-L native=$out_dir -l dylib=aurora-skia -C link-arg=-Wl,-rpath,$out_dir"
+        cargo test --frozen --release --target "$target" -p aurora-scene --features skia --lib
+        cargo build --frozen --release --target "$target" -p aurora-shell --features skia-ribbon
+    )
+    dyn_shell="$shared_target/$target/release/aurora-shell"
+    readelf -d "$dyn_shell" | grep -q "Shared library: \[$soname\]"
+    ldd -r "$dyn_shell" >"$tmp/shell-dyn-deps.txt" 2>&1
+    if grep -E 'undefined symbol|not found' "$tmp/shell-dyn-deps.txt"; then
+        cat "$tmp/shell-dyn-deps.txt" >&2
+        exit 1
+    fi
+    cp "$dyn_shell" "$out_dir/aurora-shell"
+
+    # Build default (no-Skia) and static-Skia aurora-shell for an exact
+    # stripped image-size comparison matching scripts/build-image.sh. Both
+    # write to the same target output path, so snapshot the no-Skia binary
+    # before rebuilding with --features skia-ribbon.
+    cargo build --frozen --release --target "$target" -p aurora-shell
+    cp "${CARGO_TARGET_DIR:-$PWD/target}/$target/release/aurora-shell" "$tmp/shell.noskia"
+    noskia_shell="$tmp/shell.noskia"
+    cargo build --frozen --release --target "$target" -p aurora-shell --features skia-ribbon
+    static_shell="${CARGO_TARGET_DIR:-$PWD/target}/$target/release/aurora-shell"
+    mkdir -p out/skia-shell
+    cp "$static_shell" out/skia-shell/
+
+    strip --strip-all "$noskia_shell" -o "$tmp/shell.noskia.stripped"
+    strip --strip-all "$static_shell" -o "$tmp/shell.static.stripped"
+    strip --strip-all "$dyn_shell" -o "$tmp/shell.dyn.stripped"
+    strip --strip-unneeded "$out_dir/$soname" -o "$tmp/skia.so.stripped"
+
+    python3 - "$out_dir/size-report.json" "$soname" \
+        "$noskia_shell" "$tmp/shell.noskia.stripped" \
+        "$static_shell" "$tmp/shell.static.stripped" \
+        "$dyn_shell" "$tmp/shell.dyn.stripped" \
+        "$out_dir/$soname" "$tmp/skia.so.stripped" \
+        "$(wc -l < "$out_dir/exports.txt")" <<'PY'
+import json, os, sys
+(
+    out_path, soname,
+    noskia_u, noskia_s,
+    static_u, static_s,
+    dyn_u, dyn_s,
+    so_u, so_s,
+    exports_n,
+) = sys.argv[1:]
+ns, ss, ds, sos = map(os.path.getsize, (noskia_s, static_s, dyn_s, so_s))
+static_delta = ss - ns
+dyn_delta = ds - ns
+ui_bins = 14
+static_14 = static_delta * ui_bins
+shared_14 = sos + dyn_delta * ui_bins
+report = {
+    "soname": soname,
+    "exported_symbols": int(exports_n),
+    "unstripped_bytes": {
+        "aurora_shell_no_skia": os.path.getsize(noskia_u),
+        "aurora_shell_static_skia": os.path.getsize(static_u),
+        "aurora_shell_dynamic_skia": os.path.getsize(dyn_u),
+        "libaurora_skia_so": os.path.getsize(so_u),
+    },
+    "stripped_bytes": {
+        "aurora_shell_no_skia": ns,
+        "aurora_shell_static_skia": ss,
+        "aurora_shell_dynamic_skia": ds,
+        "libaurora_skia_so": sos,
+    },
+    "per_binary_stripped_delta_bytes": {
+        "static_skia": static_delta,
+        "dynamic_skia": dyn_delta,
+    },
+    "break_even_binaries": round(sos / (static_delta - dyn_delta), 2),
+    "projected_14_ui_binaries_stripped_delta_bytes": {
+        "static_skia": static_14,
+        "shared_skia": shared_14,
+        "savings_bytes": static_14 - shared_14,
+        "savings_pct": round((static_14 - shared_14) * 100.0 / static_14, 1),
+    },
+}
+with open(out_path, "w", encoding="utf-8") as f:
+    json.dump(report, f, indent=2)
+    f.write("\n")
+print(json.dumps(report, indent=2))
+PY
+    stat -c '%n %s bytes' "$out_dir/$soname"
 elif [[ $1 == present ]]; then
     cargo build "${args[@]}" --features present --bin aurora-skia-probe
     bash scripts/test-skia-present.sh

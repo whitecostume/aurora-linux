@@ -796,12 +796,7 @@ pub fn launch_layout_paged_widths(
     } else {
         0
     };
-    let orb = Region::new(
-        left + head_inset,
-        top + (head_h - 34) / 2,
-        34,
-        34,
-    );
+    let orb = Region::new(left + head_inset, top + (head_h - 34) / 2, 34, 34);
     let title = Region::new(
         orb.x as i32 + 45,
         top + (head_h - scaled(24)) / 2,
@@ -837,7 +832,11 @@ pub fn launch_layout_paged_widths(
     // (`11px * 1.45 ≈ 16 px`), a 9 px gap, then its cards/grid; sections are
     // 22 px apart. Under `skia-ribbon` match Chromium's exact 16 px line box,
     // 6 px `.app-grid` row gap and `repeat(6, 1fr)` remainder distribution.
-    let label_h = scaled(if cfg!(feature = "skia-ribbon") { 16 } else { 15 });
+    let label_h = scaled(if cfg!(feature = "skia-ribbon") {
+        16
+    } else {
+        15
+    });
     let label_gap = 9;
     let section_gap = 22;
     let list_top = chip_top + chip_h + 22;
@@ -858,11 +857,12 @@ pub fn launch_layout_paged_widths(
     let apps_label = Region::new(left + 4, apps_top, column - 8, label_h);
     let grid_top = apps_top + label_h + label_gap;
     let gap = 6;
-    let row_step = tile_h + if cfg!(feature = "skia-ribbon") || scale > 1.0 {
-        gap
-    } else {
-        0
-    };
+    let row_step = tile_h
+        + if cfg!(feature = "skia-ribbon") || scale > 1.0 {
+            gap
+        } else {
+            0
+        };
     let rows = if scale > 1.0 {
         ((height - grid_top - 30 - foot_h + gap) / row_step).clamp(1, 4)
     } else {
@@ -1041,7 +1041,11 @@ mod launcher_tests {
         assert_eq!(layout.search.width, 580.0, "the design's search width");
         assert_eq!(layout.search.height, 54.0);
         // Centred: (1440 - 1040) / 2 = 200; `.launch-head` adds `padding: 0 4px` under Skia.
-        let inset = if cfg!(feature = "skia-ribbon") { 4.0 } else { 0.0 };
+        let inset = if cfg!(feature = "skia-ribbon") {
+            4.0
+        } else {
+            0.0
+        };
         assert_eq!(layout.orb.x, 200.0 + inset);
         assert_eq!(layout.orb.y, 86.0);
         assert_eq!(layout.title.x, 245.0 + inset, "34 px orb + 11 px gap");
@@ -1101,7 +1105,11 @@ mod launcher_tests {
         let layout = launch_layout(1440, 900, 5, 0, 0);
         assert_eq!(layout.tiles.len(), 0);
         // The section is a 15 px (16 px under Skia) line box followed by a 9 px gap.
-        let sec_step = if cfg!(feature = "skia-ribbon") { 25.0 } else { 24.0 };
+        let sec_step = if cfg!(feature = "skia-ribbon") {
+            25.0
+        } else {
+            24.0
+        };
         assert_eq!(layout.ai.y, layout.apps_label.y + sec_step);
         assert_eq!(layout.ai.width, 1040.0, "the card is full width");
     }

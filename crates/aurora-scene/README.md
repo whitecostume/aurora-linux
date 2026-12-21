@@ -99,11 +99,24 @@ text-input-v3 composition into the Ask AI card, missing-font fallback, and
 optional sandboxed Fcitx5 pinyin (`AURORA_SKIA_FCITX=1`). It asserts the
 exported scene layout JSON (`out/skia-launcher/*-scene.json`) directly.
 
-`just skia-shared` links `libaurora-skia.so.159` from the verified archive,
-checks relocations and exported binding symbols, dynamically links and runs
-a runtime probe (`C_SkFontMgr_NewCustomEmpty` + SONAME verification), and
-records the result in `out/skia-shared/`. The client probes still link
-statically until default packaging switches over.
+`just skia-launcher-reference` runs `just skia-launcher`, then serves the
+in-place design checkout's `prototype.html` over localhost to Linux Chrome for
+Testing 159.0.8154.112 with the staged image fonts, captures 1440 × 900 dark
+and light reference PNGs and DOM bounding boxes, and compares them against
+`out/skia-launcher/{dark,light}-scene.json` and PNGs (reporting logical
+geometry deltas at a 0.5 px threshold plus CIEDE2000 mean/P95/P99 and
+difference heatmaps under `out/reference/skia-launcher-159.0.8154.112/`).
+
+`just skia-shared` links `libaurora-skia.so.159` from the verified archive
+(promoting `bindings.rs` hidden C++ symbols to `STV_DEFAULT` in temporary
+unpacked archive copies and linking with `-Wl,-Bsymbolic`), checks SONAME,
+relocations and exported C/C++ binding symbols, runs a C `dladdr` runtime
+probe, builds and executes real Rust `aurora-scene` unit tests and
+`aurora-shell` (`--features skia-ribbon`) dynamically linked against
+`libaurora-skia.so.159` via a stub-archive tarball, and writes stripped
+no-Skia / static-Skia / dynamic-Skia size comparisons to
+`out/skia-shared/size-report.json`. Default workspace builds and image
+packaging remain unchanged until cutover.
 
 ## Raster benchmark
 
