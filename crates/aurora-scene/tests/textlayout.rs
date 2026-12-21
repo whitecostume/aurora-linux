@@ -170,7 +170,9 @@ fn wrapped_labels_and_input_share_the_packaged_text_engine() {
 
 #[test]
 fn skia_input_handles_combining_marks_long_scroll_and_preedit_underline() {
-    use aurora_text::{InputRect, InputRenderer, InputStyle, TextInput, draw_text_input_with_preedit};
+    use aurora_text::{
+        InputRect, InputRenderer, InputStyle, TextInput, draw_text_input_with_preedit,
+    };
 
     let path = std::path::Path::new(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -231,6 +233,11 @@ fn skia_input_handles_combining_marks_long_scroll_and_preedit_underline() {
     );
     let pixels = preedit_canvas.into_pixels();
     // text_y = (28 - 20)/2 = 4, underline y = 23.
-    let underlined = (0..160).filter(|&x| pixels[(23 * 160 + x) * 4 + 3] > 200).count();
-    assert!(underlined >= 20, "expected preedit underline pixels, got {underlined}");
+    let underlined = (0..160)
+        .filter(|&x| pixels[(23 * 160 + x) * 4 + 3] > 200)
+        .count();
+    assert!(
+        underlined >= 20,
+        "expected preedit underline pixels, got {underlined}"
+    );
 }

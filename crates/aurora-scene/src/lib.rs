@@ -635,7 +635,9 @@ mod tests {
 
         // Changing stroke color damages only the card.
         scene
-            .edit(&[0], |n| n.stroke = Some(Stroke::new([34, 197, 138, 255], 2.0)))
+            .edit(&[0], |n| {
+                n.stroke = Some(Stroke::new([34, 197, 138, 255], 2.0))
+            })
             .unwrap();
         let s1 = scene.snapshot();
         assert_eq!(s1.damage_since(&s0), [Rect::xywh(10, 20, 80, 40)]);

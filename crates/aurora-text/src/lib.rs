@@ -1389,7 +1389,16 @@ pub fn draw_text_input(
     focused: bool,
     placeholder: &str,
 ) -> i32 {
-    draw_text_input_with_preedit(canvas, renderer, input, rect, style, focused, placeholder, None)
+    draw_text_input_with_preedit(
+        canvas,
+        renderer,
+        input,
+        rect,
+        style,
+        focused,
+        placeholder,
+        None,
+    )
 }
 
 /// Draw a single-line text field with an optional IME preedit character range.

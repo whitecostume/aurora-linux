@@ -118,7 +118,12 @@ pub fn snapshot_image(
     if width <= 0 || height <= 0 || scale <= 0.0 {
         return Err("invalid snapshot surface dimensions or scale");
     }
-    let info = ImageInfo::new((width, height), ColorType::RGBA8888, AlphaType::Premul, None);
+    let info = ImageInfo::new(
+        (width, height),
+        ColorType::RGBA8888,
+        AlphaType::Premul,
+        None,
+    );
     let mut surface =
         surfaces::raster(&info, None, None).ok_or("failed to allocate offscreen Skia surface")?;
     replay(
@@ -157,7 +162,12 @@ pub fn composite_transformed_argb8888(
         return Err("invalid destination ARGB8888 buffer");
     }
     let opacity = opacity.clamp(0.0, 1.0);
-    let info = ImageInfo::new((width, height), ColorType::BGRA8888, AlphaType::Premul, None);
+    let info = ImageInfo::new(
+        (width, height),
+        ColorType::BGRA8888,
+        AlphaType::Premul,
+        None,
+    );
     let mut surface = surfaces::wrap_pixels(&info, pixels, stride, None)
         .ok_or("Skia rejected destination ARGB8888 buffer")?;
     let canvas = surface.canvas();
@@ -230,7 +240,10 @@ fn build_linear_gradient(
         (cx - dx * span, cy - dy * span),
         (cx + dx * span, cy + dy * span),
     );
-    let colors: Vec<Color4f> = stops.iter().map(|s| Color4f::from(sk_color(s.color))).collect();
+    let colors: Vec<Color4f> = stops
+        .iter()
+        .map(|s| Color4f::from(sk_color(s.color)))
+        .collect();
     let positions: Vec<f32> = stops.iter().map(|s| s.offset).collect();
     let ramp = gradient::Colors::new(&colors, Some(&positions), TileMode::Clamp, None);
     let g = gradient::Gradient::new(ramp, gradient::Interpolation::default());
@@ -315,11 +328,9 @@ fn draw(
                     AlphaType::Unpremul,
                     None,
                 );
-                if let Some(img) = images::raster_from_data(
-                    &info,
-                    Data::new_copy(pixels),
-                    *width as usize * 4,
-                ) {
+                if let Some(img) =
+                    images::raster_from_data(&info, Data::new_copy(pixels), *width as usize * 4)
+                {
                     let mut img_paint = Paint::default();
                     img_paint.set_anti_alias(true);
                     canvas.draw_image_rect_with_sampling_options(

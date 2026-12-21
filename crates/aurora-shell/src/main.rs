@@ -10663,13 +10663,7 @@ impl Shell {
         );
         let clamped_caret = caret_x.min(text_rect.x + text_rect.width - 2);
         if focused && show_caret {
-            canvas.fill_rect(
-                clamped_caret,
-                text_rect.y + px(2),
-                2,
-                px(10),
-                palette.text,
-            );
+            canvas.fill_rect(clamped_caret, text_rect.y + px(2), 2, px(10), palette.text);
         }
         if focused {
             *ime_rect = Some([clamped_caret, text_rect.y, 1, text_rect.height.max(1)]);

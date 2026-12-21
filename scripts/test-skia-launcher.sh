@@ -25,12 +25,12 @@ bash scripts/install-assets.sh --destdir "$tmp/assets" >/dev/null
 # Seed minimal desktop entries so the launcher grid always renders tiles.
 mkdir -p "$tmp/assets/usr/share/applications"
 for entry in \
-    "aurora-files:Files:文件管理器:aurora-files:Utility" \
-    "aurora-term:Terminal:终端:aurora-term:System" \
-    "aurora-editor:Editor:文本编辑器:aurora-editor:Development" \
-    "aurora-store:Store:应用商店:aurora-store:System" \
-    "aurora-settings:Settings:系统设置:aurora-settings:Settings" \
-    "aurora-calendar:Calendar:日程安排:aurora-calendar:Office"; do
+    "aurora-files:Files:文件管理器:files:Utility" \
+    "aurora-term:Terminal:终端:terminal:System" \
+    "aurora-editor:Editor:文本编辑器:editor:Development" \
+    "aurora-store:Store:应用商店:store:System" \
+    "aurora-settings:Settings:系统设置:settings:Settings" \
+    "aurora-calendar:Calendar:日程安排:calendar:Office"; do
     IFS=: read -r id name comment icon cat <<<"$entry"
     cat >"$tmp/assets/usr/share/applications/$id.desktop" <<EOF
 [Desktop Entry]

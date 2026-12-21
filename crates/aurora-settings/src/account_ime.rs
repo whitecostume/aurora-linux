@@ -109,7 +109,9 @@ impl App {
         };
         let (field, purpose): (&TextInput, ImePurpose) = match active {
             ActiveField::NavSearch => (&self.nav_query, ImePurpose::Normal),
-            ActiveField::AccountDisplay => (&*self.accounts.field(Field::Display), ImePurpose::Name),
+            ActiveField::AccountDisplay => {
+                (&*self.accounts.field(Field::Display), ImePurpose::Name)
+            }
             ActiveField::Hardware(field) => (
                 &*self.hardware.field(field),
                 match field {

@@ -211,6 +211,22 @@ impl Shell {
         }
     }
 
+    /// `prototype.html:73,86`: `--scrim: rgba(2,5,6,.52)` dark, `rgba(232,240,236,.6)` light.
+    #[cfg(feature = "skia-ribbon")]
+    fn skia_launcher_scrim(&self, theme: &aurora_common::theme::Theme) -> [u8; 4] {
+        if self.settings.opaque_panels() {
+            if theme.high_contrast {
+                theme.ink
+            } else {
+                theme.surface
+            }
+        } else if theme.dark {
+            [0x02, 0x05, 0x06, 133]
+        } else {
+            [0xE8, 0xF0, 0xEC, 153]
+        }
+    }
+
     /// The launcher: the design's full-screen application grid.
     ///
     /// A 1040 px column starting 86 px down, over a blurred scrim — explicitly
@@ -366,8 +382,12 @@ impl Shell {
         // ---- Search Bar (.launch-search) -----------------------------------
         let search_focused = focus == LauncherFocus::Search;
         if search_focused {
-            root.children
-                .push(scene_focus_ring(ids.next(), layout.search, 16.0, theme.focus));
+            root.children.push(scene_focus_ring(
+                ids.next(),
+                layout.search,
+                16.0,
+                theme.focus,
+            ));
         }
         let search_rect = region_rect(layout.search);
         let mut search_node = SceneNode::new(ids.next(), search_rect);
@@ -383,7 +403,12 @@ impl Shell {
         if let Some(icon) = self.dock_icon("search", 16) {
             let mut mag = SceneNode::new(
                 ids.next(),
-                SceneRect::xywh(16, ((layout.search.height - 16.0) * 0.5).round() as i32, 16, 16),
+                SceneRect::xywh(
+                    16,
+                    ((layout.search.height - 16.0) * 0.5).round() as i32,
+                    16,
+                    16,
+                ),
             );
             mag.image = Some(alpha_mask_icon(&icon, palette.tertiary.as_rgba()));
             search_node.children.push(mag);
@@ -737,8 +762,10 @@ impl Shell {
                 let icon_x = ((tile.width - icon_size as f64) * 0.5).round() as i32;
                 let content_h = 56 + 9 + scaled(15) + 3 + scaled(12);
                 let icon_y = (tile.height as i32 - content_h) / 2;
-                let mut icon_node =
-                    SceneNode::new(ids.next(), SceneRect::xywh(icon_x, icon_y, icon_size, icon_size));
+                let mut icon_node = SceneNode::new(
+                    ids.next(),
+                    SceneRect::xywh(icon_x, icon_y, icon_size, icon_size),
+                );
                 icon_node.radius = 16.0;
                 match self.app_icon(LauncherAction::Desktop(entry.index)) {
                     Some(icon) => icon_node.image = Some(rgba_icon(&icon)),
@@ -807,7 +834,8 @@ impl Shell {
                 root.children.push(dot_node);
             }
             if layout.dots.len() > 1 {
-                for (region, glyph, direction) in [(layout.prev, "‹", -1), (layout.next, "›", 1)] {
+                for (region, glyph, direction) in [(layout.prev, "‹", -1), (layout.next, "›", 1)]
+                {
                     if focus == LauncherFocus::Page(direction) {
                         root.children
                             .push(scene_focus_ring(ids.next(), region, 5.0, theme.focus));
@@ -893,7 +921,7 @@ impl Shell {
         }
 
         // ---- Rasterize or reuse cached Skia snapshot, then composite -------
-        let scrim = self.launcher_scrim(&theme, scale);
+        let scrim = self.skia_launcher_scrim(&theme);
         let fonts = self.ribbon_text.engine().expect("checked above");
         let Some(launcher) = self.launcher.as_mut() else {
             return Ok(());
@@ -902,14 +930,9 @@ impl Shell {
             cache.size == (width, height) && snapshot.damage_since(&cache.snapshot).is_empty()
         });
         if !reuse {
-            let image = aurora_scene::raster::snapshot_image(
-                &snapshot,
-                Some(fonts),
-                width,
-                height,
-                1.0,
-            )
-            .map_err(|err| anyhow::anyhow!("Skia launcher raster failed: {err}"))?;
+            let image =
+                aurora_scene::raster::snapshot_image(&snapshot, Some(fonts), width, height, 1.0)
+                    .map_err(|err| anyhow::anyhow!("Skia launcher raster failed: {err}"))?;
             launcher.scene_cache = Some(LauncherSceneCache {
                 snapshot,
                 image,
@@ -1134,7 +1157,10 @@ impl Shell {
         for section in layout {
             let group = &groups[section.group];
             if std::env::var_os("AURORA_LAYOUT_DUMP").is_some() {
-                dump_region(&format!("launcher.group.{:?}", group.source), section.header);
+                dump_region(
+                    &format!("launcher.group.{:?}", group.source),
+                    section.header,
+                );
             }
             let mut heading = SceneNode::new(
                 ids.next(),
@@ -1184,8 +1210,7 @@ impl Shell {
                 });
 
                 let icon_y = (row.height as i32 - 20) / 2;
-                let mut icon_node =
-                    SceneNode::new(ids.next(), SceneRect::xywh(12, icon_y, 20, 20));
+                let mut icon_node = SceneNode::new(ids.next(), SceneRect::xywh(12, icon_y, 20, 20));
                 icon_node.radius = 6.0;
                 match &hit.target {
                     aurora_search::Target::App(index) => {
@@ -2142,7 +2167,10 @@ impl Shell {
         for section in layout {
             let group = &groups[section.group];
             if std::env::var_os("AURORA_LAYOUT_DUMP").is_some() {
-                dump_region(&format!("launcher.group.{:?}", group.source), section.header);
+                dump_region(
+                    &format!("launcher.group.{:?}", group.source),
+                    section.header,
+                );
             }
             let heading = self.text.rasterize_styled(
                 source_label(group.source),
@@ -2287,7 +2315,8 @@ mod skia_tests {
     fn launcher_scene_exports_semantics_and_isolates_tile_damage() {
         let settings = aurora_common::settings::Settings::default();
         let theme = aurora_common::theme::Theme::from(&settings);
-        let layout = chrome::launch_layout_paged_widths(1440, 900, &[46, 46, 46, 46, 46], 4, 12, 12, 1.0);
+        let layout =
+            chrome::launch_layout_paged_widths(1440, 900, &[46, 46, 46, 46, 46], 4, 12, 12, 1.0);
 
         let build = |selected_tile: usize| {
             let mut root = SceneNode::new(1, SceneRect::xywh(0, 0, 1440, 900));
@@ -2323,7 +2352,11 @@ mod skia_tests {
 
         let s1 = build(1);
         let dmg = s1.damage_since(&s0);
-        assert_eq!(dmg.len(), 2, "expected damage only for old and new selected tiles: {dmg:?}");
+        assert_eq!(
+            dmg.len(),
+            2,
+            "expected damage only for old and new selected tiles: {dmg:?}"
+        );
         assert!(dmg.iter().all(|r| r.width() < 200 && r.height() == 116));
 
         let json: serde_json::Value = serde_json::from_str(&s0.layout_json().unwrap()).unwrap();
