@@ -6,6 +6,7 @@ use smithay::backend::renderer::utils::{DamageBag, DamageSnapshot};
 pub(crate) struct WindowCache {
     entries: HashMap<u64, CachedWindow>,
     serial: u64,
+    pub(crate) stats: crate::live_perf::CacheStats,
 }
 impl WindowCache {
     pub(crate) fn damage(&self, id: u64) -> Option<DamageSnapshot<i32, Physical>> {
@@ -72,6 +73,7 @@ impl WindowCache {
             .get(&id)
             .is_some_and(|entry| entry.texture.size() == buffer && entry.key == key)
         {
+            self.stats.hits += 1;
             return Ok(());
         }
         let scale = key.scale;
@@ -112,7 +114,10 @@ impl WindowCache {
             ),
         };
         paint(renderer, &mut texture, clip)?;
-        history.add([clip.unwrap_or(bounds)]);
+        let damage = clip.unwrap_or(bounds);
+        self.stats
+            .updated(damage.size.w, damage.size.h, damage != bounds);
+        history.add([damage]);
         self.serial = self.serial.wrapping_add(1);
         self.entries.insert(
             id,

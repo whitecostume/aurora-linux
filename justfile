@@ -332,6 +332,19 @@ boot-splash:
 perf:
     ./scripts/test-perf.sh
 
+# Fetch once on a connected x86_64 Linux host, then verify and build offline.
+skia-fetch:
+    bash scripts/skia.sh fetch
+
+skia:
+    bash scripts/skia.sh check
+
+perf-skia:
+    bash scripts/skia.sh perf
+
+perf-scenes:
+    bash scripts/test-perf-scenes.sh
+
 # Guided release measurements in the current DRM desktop.
 perf-hw:
     bash scripts/perf-hw.sh

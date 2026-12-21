@@ -1,0 +1,18 @@
+[package]
+name = "aurora-scene"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+skia = ["dep:skia-safe"]
+
+[dependencies]
+aurora-common.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+skia-safe = { workspace = true, optional = true }
+
+[[example]]
+name = "raster-perf"
+required-features = ["skia"]

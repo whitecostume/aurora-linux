@@ -7,6 +7,7 @@ members = [
     "crates/aurora-motion",
     "crates/aurora-text",
     "crates/aurora-ui",
+    "crates/aurora-scene",
     "crates/aurora-comp",
     "crates/aurora-test-client",
     "crates/aurora-shell",
@@ -46,6 +47,8 @@ edition = "2024"
 license = "Apache-2.0"
 
 [workspace.dependencies]
+# Match the exact upstream Linux archive verified by scripts/skia.sh.
+skia-safe = { version = "=0.159.0", features = ["gl", "egl", "wayland", "textlayout", "svg", "x11", "no-compile"] }
 aurora-ui = { path = "crates/aurora-ui" }
 aurora-text = { path = "crates/aurora-text" }
 aurora-motion = { path = "crates/aurora-motion" }

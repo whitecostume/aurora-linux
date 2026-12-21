@@ -367,7 +367,7 @@ impl App {
             osd.frames += 1;
         }
         aurora_common::profile_frame();
-        self.live_perf.record(started);
+        self.record_live_frame(started);
     }
 }
 

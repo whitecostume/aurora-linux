@@ -1,0 +1,4 @@
+# Direct --all-features builds must not fall back to a network binary.
+# scripts/skia.sh sets a verified file:// URL for the optional backend.
+[env]
+SKIA_BINARIES_URL = "file:///nonexistent/aurora-run-just-skia-fetch-and-just-skia"

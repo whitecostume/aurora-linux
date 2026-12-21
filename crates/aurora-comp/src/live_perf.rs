@@ -106,7 +106,41 @@ struct GpuSample {
     disjoint: u64,
 }
 
+/// Counts backing-texture operations. Two outputs may reuse one backing
+/// within a frame. This area is independent of KMS plane damage.
+#[derive(Default, Clone, Copy, serde::Serialize)]
+pub(crate) struct CacheStats {
+    pub(crate) hits: u64,
+    partial: u64,
+    full: u64,
+    painted_pixels: u64,
+}
+
+impl CacheStats {
+    pub(crate) fn updated(&mut self, width: i32, height: i32, partial: bool) {
+        self.partial += u64::from(partial);
+        self.full += u64::from(!partial);
+        self.painted_pixels = self
+            .painted_pixels
+            .wrapping_add(width as u64 * height as u64);
+    }
+
+    fn since(self, base: Self) -> Self {
+        Self {
+            hits: self.hits.wrapping_sub(base.hits),
+            partial: self.partial.wrapping_sub(base.partial),
+            full: self.full.wrapping_sub(base.full),
+            painted_pixels: self.painted_pixels.wrapping_sub(base.painted_pixels),
+        }
+    }
+}
+
 struct Sample {
+    cache_start: [CacheStats; 2],
+    cache: [CacheStats; 2],
+    last_move: Option<(i32, i32)>,
+    move_frames: u64,
+    cross_output_move_frames: u64,
     gpu: GpuSample,
     presentation: std::collections::HashMap<usize, Presentation>,
     planes: Planes,
@@ -253,7 +287,13 @@ impl LivePerf {
         }
     }
 
-    pub(super) fn start(&mut self, mut stream: UnixStream, ms: Option<u64>, locked: bool) {
+    pub(super) fn start(
+        &mut self,
+        mut stream: UnixStream,
+        ms: Option<u64>,
+        locked: bool,
+        cache_start: [CacheStats; 2],
+    ) {
         let Some(ms) = ms.filter(|ms| SAMPLE_MS.contains(ms)) else {
             return respond_control(&mut stream, false, BAD_DURATION);
         };
@@ -269,6 +309,11 @@ impl LivePerf {
         recorder.measured_start = Some(now);
         recorder.cpu_start_ticks = process_cpu_ticks();
         self.pending = Some(Sample {
+            cache_start,
+            cache: Default::default(),
+            last_move: None,
+            move_frames: 0,
+            cross_output_move_frames: 0,
             gpu: GpuSample::default(),
             stream,
             deadline: now + Duration::from_millis(ms),
@@ -280,17 +325,6 @@ impl LivePerf {
             presentation: Default::default(),
         });
         tracing::debug!("live performance sample started for {ms} ms");
-    }
-
-    pub(super) fn record(&mut self, started: Instant) {
-        if let Some(sample) = &mut self.pending
-            && started < sample.deadline
-        {
-            let previous = sample.last_frame.replace(started).unwrap_or(started);
-            sample
-                .recorder
-                .record(started.elapsed(), started.duration_since(previous));
-        }
     }
 
     pub(super) fn plane(&mut self, direct: bool, cursor: bool, overlays: usize, area: Option<u64>) {
@@ -377,6 +411,10 @@ impl LivePerf {
         report["gpu_timer_supported"] = self.queries.is_some().into();
         report["gpu_disjoint_events"] = sample.gpu.disjoint.into();
         report["drm_planes"] = serde_json::json!(sample.planes);
+        report["window_cache"] =
+            serde_json::json!({"wayland": sample.cache[0], "x11": sample.cache[1]});
+        report["move_frames"] = sample.move_frames.into();
+        report["cross_output_move_frames"] = sample.cross_output_move_frames.into();
         report["loop_wakeups"] = sample.wakeups.into();
         report["compositor_pid"] = std::process::id().into();
         // KMS can flip buffers without invoking a compositor draw. Keep
@@ -418,6 +456,75 @@ impl LivePerf {
             .collect();
         respond_control_data(&mut sample.stream, true, "", &report.to_string());
     }
+}
+
+impl crate::App {
+    pub(super) fn record_live_frame(&mut self, started: Instant) {
+        let Some(sample) = self
+            .live_perf
+            .pending
+            .as_mut()
+            .filter(|s| started < s.deadline)
+        else {
+            return;
+        };
+        let previous = sample.last_frame.replace(started).unwrap_or(started);
+        sample
+            .recorder
+            .record(started.elapsed(), started.duration_since(previous));
+        sample.cache = [
+            self.window_texture_cache.stats.since(sample.cache_start[0]),
+            self.x11_texture_cache.stats.since(sample.cache_start[1]),
+        ];
+        // A pointer crossing alone is not evidence of window movement.
+        let Some(crate::Grab::Move { surface, .. }) = &self.grab else {
+            sample.last_move = None;
+            return;
+        };
+        let rect = self
+            .windows
+            .iter()
+            .find(|w| w.render_visible && w.surface() == surface)
+            .map(|w| crate::Rectangle::new(w.visual_position(), w.visual_frame_size()))
+            .or_else(|| {
+                self.x11_windows
+                    .iter()
+                    .find(|w| &w.surface == surface)
+                    .map(|w| self.x11_frame_rect(w))
+            });
+        if let Some(rect) = rect
+            && let Some(sample) = &mut self.live_perf.pending
+            && sample
+                .last_move
+                .replace((rect.loc.x, rect.loc.y))
+                .is_some_and(|last| last != (rect.loc.x, rect.loc.y))
+        {
+            sample.move_frames += 1;
+            if self
+                .layout
+                .outputs
+                .iter()
+                .filter(|o| rect.overlaps(o.rect()))
+                .nth(1)
+                .is_some()
+            {
+                sample.cross_output_move_frames += 1;
+            }
+        }
+    }
+}
+
+#[test]
+fn cache_samples_exclude_warmup_and_distinguish_damage() {
+    let mut stats = CacheStats::default();
+    stats.updated(800, 520, false);
+    let start = stats;
+    stats.hits += 2;
+    stats.updated(64, 64, true);
+    stats.updated(800, 520, false);
+    let delta = stats.since(start);
+    assert_eq!((delta.hits, delta.partial, delta.full), (2, 1, 1));
+    assert_eq!(delta.painted_pixels, 800 * 520 + 64 * 64);
 }
 
 // This is a cadence estimate for continuous motion. Static gaps are not

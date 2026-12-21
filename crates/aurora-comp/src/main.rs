@@ -7192,8 +7192,15 @@ impl App {
         }
         // A sample must not wake an idle desktop or create its own first frame.
         if request.kind == "perf.sample" {
-            self.live_perf
-                .start(stream, request.duration_ms, self.locked);
+            self.live_perf.start(
+                stream,
+                request.duration_ms,
+                self.locked,
+                [
+                    self.window_texture_cache.stats,
+                    self.x11_texture_cache.stats,
+                ],
+            );
             return;
         }
         self.note_scene_change();
