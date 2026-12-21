@@ -18,12 +18,21 @@ impl WindowCache {
     pub(crate) fn get(&self, id: &u64) -> Option<&GlesTexture> {
         self.entries.get(id).map(|w| &w.texture)
     }
+    pub(crate) fn is_opaque(&self, id: u64) -> bool {
+        self.entries.get(&id).is_some_and(|w| w.opaque)
+    }
+    /// Take ownership of a cached window texture (for example to drive a
+    /// closing fade-out snapshot after an X11 client unmaps).
+    pub(crate) fn take(&mut self, id: u64) -> Option<GlesTexture> {
+        self.entries.remove(&id).map(|w| w.texture)
+    }
 }
 struct CachedWindow {
     damage: DamageBag<i32, Physical>,
     texture: GlesTexture,
     key: WindowKey,
     revision: u64,
+    opaque: bool,
 }
 #[derive(PartialEq)]
 struct PartKey {
@@ -86,6 +95,10 @@ impl WindowCache {
         }
         let scale = key.scale;
         let bounds = Rectangle::from_size(size);
+        let opaque = (key.decorated && key.chrome > 0.001 && key.theme.surface[3] == 255)
+            || tree
+                .iter()
+                .any(|el| el.opaque_regions(scale.into()).contains(&bounds));
         let (mut texture, mut history, clip) = match self.entries.remove(&id) {
             Some(mut old) if old.texture.size() == buffer => {
                 // Compare every other field after removing the commit delta.
@@ -133,6 +146,7 @@ impl WindowCache {
                 texture,
                 key,
                 revision: self.serial,
+                opaque,
             },
         );
         Ok(())

@@ -282,6 +282,23 @@ impl OutputLayout {
             .fold(1.0_f64, f64::max)
     }
 
+    /// Fastest refresh rate across all connected outputs in mHz (fallback 60 Hz).
+    /// Virtual backends pace their shared frame clock to this rate so mixed
+    /// refresh arrangements (for example 60 Hz + 144 Hz) hit the fastest display.
+    pub fn max_refresh_mhz(&self) -> i32 {
+        self.outputs
+            .iter()
+            .map(|output| output.refresh_mhz)
+            .filter(|&mhz| mhz > 0)
+            .max()
+            .unwrap_or(60_000)
+    }
+
+    /// Rounded fastest refresh rate in Hz (at least 1 Hz).
+    pub fn max_refresh_hz(&self) -> u32 {
+        ((self.max_refresh_mhz() as u32 + 500) / 1000).max(1)
+    }
+
     /// Index of the output whose rectangle contains `surface`, given the
     /// desktop position of the surface's top-left corner.
     #[allow(dead_code)]
@@ -301,15 +318,31 @@ fn logical_from_mode(mode: Size<i32, smithay::utils::Physical>, scale: f64) -> S
     ))
 }
 
-/// Size, desktop position and scale parsed from one `--output` entry.
-pub(crate) type OutputGeometry = (Size<i32, Logical>, Point<i32, Logical>, f64);
+/// Size, desktop position, scale and optional refresh rate parsed from one
+/// `--output` / `display.attach` entry.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct OutputSpecParts {
+    pub size: Size<i32, Logical>,
+    pub position: Point<i32, Logical>,
+    pub scale: f64,
+    pub refresh_mhz: Option<i32>,
+}
 
-/// Parse one `--outputs` entry: `WIDTHxHEIGHT` or `WIDTHxHEIGHT+X+Y`, with an
-/// optional `@SCALE` suffix for the logical scale.
-pub(crate) fn parse_output_spec(value: &str) -> Option<OutputGeometry> {
-    let (rest, scale) = match value.rsplit_once('@') {
+/// Parse one `--output` entry: `WIDTHxHEIGHT[+X+Y][@SCALE][~HZ]`.
+pub(crate) fn parse_output_spec(value: &str) -> Option<OutputSpecParts> {
+    let (rest, refresh_mhz) = match value.rsplit_once('~') {
+        Some((rest, hz)) => {
+            let hz = hz.parse::<u32>().ok()?;
+            if !(1..=1000).contains(&hz) {
+                return None;
+            }
+            (rest, Some((hz * 1000) as i32))
+        }
+        None => (value, None),
+    };
+    let (rest, scale) = match rest.rsplit_once('@') {
         Some((rest, scale)) => (rest, scale.parse::<f64>().ok()?),
-        None => (value, 1.0),
+        None => (rest, 1.0),
     };
     let (size_part, position) = match rest.split_once('+') {
         Some((size, offset)) => {
@@ -322,11 +355,12 @@ pub(crate) fn parse_output_spec(value: &str) -> Option<OutputGeometry> {
         None => (rest, Point::from((0, 0))),
     };
     let (width, height) = size_part.split_once('x')?;
-    Some((
-        Size::from((width.parse::<i32>().ok()?, height.parse::<i32>().ok()?)),
+    Some(OutputSpecParts {
+        size: Size::from((width.parse::<i32>().ok()?, height.parse::<i32>().ok()?)),
         position,
         scale,
-    ))
+        refresh_mhz,
+    })
 }
 
 #[cfg(test)]
@@ -404,16 +438,61 @@ mod tests {
     fn output_specs_are_parsed() {
         assert_eq!(
             parse_output_spec("1024x768"),
-            Some((Size::from((1024, 768)), Point::from((0, 0)), 1.0))
+            Some(OutputSpecParts {
+                size: Size::from((1024, 768)),
+                position: Point::from((0, 0)),
+                scale: 1.0,
+                refresh_mhz: None,
+            })
         );
         assert_eq!(
             parse_output_spec("1024x768+1280+0"),
-            Some((Size::from((1024, 768)), Point::from((1280, 0)), 1.0))
+            Some(OutputSpecParts {
+                size: Size::from((1024, 768)),
+                position: Point::from((1280, 0)),
+                scale: 1.0,
+                refresh_mhz: None,
+            })
         );
         assert_eq!(
             parse_output_spec("1920x1080@1.5"),
-            Some((Size::from((1920, 1080)), Point::from((0, 0)), 1.5))
+            Some(OutputSpecParts {
+                size: Size::from((1920, 1080)),
+                position: Point::from((0, 0)),
+                scale: 1.5,
+                refresh_mhz: None,
+            })
+        );
+        assert_eq!(
+            parse_output_spec("1440x900+1440+128@2~144"),
+            Some(OutputSpecParts {
+                size: Size::from((1440, 900)),
+                position: Point::from((1440, 128)),
+                scale: 2.0,
+                refresh_mhz: Some(144_000),
+            })
+        );
+        assert_eq!(
+            parse_output_spec("1440x900~120"),
+            Some(OutputSpecParts {
+                size: Size::from((1440, 900)),
+                position: Point::from((0, 0)),
+                scale: 1.0,
+                refresh_mhz: Some(120_000),
+            })
         );
         assert!(parse_output_spec("1280").is_none());
+        assert!(parse_output_spec("1440x900~0").is_none());
+        assert!(parse_output_spec("1440x900~abc").is_none());
+    }
+
+    #[test]
+    fn mixed_refresh_layout_reports_fastest_virtual_clock() {
+        let mut layout = OutputLayout::new(output("Aurora-0", 1440, 900));
+        let mut secondary = output("Aurora-1", 1440, 900);
+        secondary.refresh_mhz = 144_000;
+        layout.push(secondary, None);
+        assert_eq!(layout.max_refresh_mhz(), 144_000);
+        assert_eq!(layout.max_refresh_hz(), 144);
     }
 }

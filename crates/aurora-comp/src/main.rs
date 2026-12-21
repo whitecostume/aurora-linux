@@ -7117,8 +7117,8 @@ impl App {
             "display.attach" => {
                 // Runtime attach, used by DRM hotplug and by tests that need a
                 // second output without restarting.
-                let Some((size, position, scale)) = output::parse_output_spec(&request.spec) else {
-                    respond_control(&mut stream, false, "spec must be WxH[+X+Y][@SCALE]");
+                let Some(parts) = output::parse_output_spec(&request.spec) else {
+                    respond_control(&mut stream, false, "spec must be WxH[+X+Y][@SCALE][~HZ]");
                     return;
                 };
                 let name = (self.layout.outputs.len()..)
@@ -7132,11 +7132,11 @@ impl App {
                     .expect("available virtual output name");
                 let spec = OutputSpec {
                     name,
-                    size,
-                    mode_size: size.to_physical_precise_round(scale),
-                    position,
-                    scale,
-                    refresh_mhz: 60_000,
+                    size: parts.size,
+                    mode_size: parts.size.to_physical_precise_round(parts.scale),
+                    position: parts.position,
+                    scale: parts.scale,
+                    refresh_mhz: parts.refresh_mhz.unwrap_or(60_000),
                     physical_mm: Size::from((344, 194)),
                     make: "Aurora".to_string(),
                     model: "Aurora Virtual Output".to_string(),
@@ -11383,13 +11383,18 @@ impl OutputSpec {
         let (width, height) = args.parse_size()?;
         let scale = args.output_scale.clamp(0.5, 4.0);
         let size = Size::from((width as i32, height as i32));
+        let refresh_mhz = if args.refresh > 0 {
+            (args.refresh.clamp(1, 1000) * 1000) as i32
+        } else {
+            60_000
+        };
         Ok(Self {
             name: "Aurora-0".to_string(),
             size,
             mode_size: size.to_physical_precise_round(scale),
             position: Point::from((0, 0)),
             scale,
-            refresh_mhz: 60_000,
+            refresh_mhz,
             physical_mm: Size::from((344, 194)),
             make: "Aurora".to_string(),
             model: "Aurora Virtual Output".to_string(),
@@ -11406,25 +11411,28 @@ fn virtual_output_specs(args: &Args) -> Result<Vec<OutputSpec>> {
     let mut specs = vec![primary.clone()];
     let mut next_x = primary.size.w;
     for value in &args.additional_outputs {
-        let Some((size, position, scale)) = output::parse_output_spec(value) else {
+        let Some(parts) = output::parse_output_spec(value) else {
             warn!(
                 value,
-                "ignoring an output spec that is not WIDTHxHEIGHT[+X+Y][@SCALE]"
+                "ignoring an output spec that is not WIDTHxHEIGHT[+X+Y][@SCALE][~HZ]"
             );
             continue;
         };
         let mut spec = primary.clone();
         spec.name = format!("Aurora-{}", specs.len());
-        spec.size = size;
-        spec.scale = scale.clamp(0.5, 4.0);
-        spec.mode_size = size.to_physical_precise_round(spec.scale);
+        spec.size = parts.size;
+        spec.scale = parts.scale.clamp(0.5, 4.0);
+        spec.mode_size = parts.size.to_physical_precise_round(spec.scale);
+        if let Some(refresh_mhz) = parts.refresh_mhz {
+            spec.refresh_mhz = refresh_mhz;
+        }
         // An explicit `+X+Y` wins; otherwise continue to the right.
         spec.position = if value.contains('+') {
-            position
+            parts.position
         } else {
             Point::from((next_x, 0))
         };
-        next_x = spec.position.x + size.w;
+        next_x = spec.position.x + parts.size.w;
         specs.push(spec);
     }
     Ok(specs)
@@ -12149,8 +12157,8 @@ fn run_headless(args: Args) -> Result<()> {
         spawn_installer(&args.socket, &session_runtime_dir);
     }
 
-    let refresh = if args.refresh == 0 { 60 } else { args.refresh };
-    let frame_interval = Duration::from_secs_f64(1.0 / refresh as f64);
+    let mut refresh = state.layout.max_refresh_hz();
+    let mut frame_interval = Duration::from_secs_f64(1.0 / refresh as f64);
     info!(refresh, "headless frame clock");
 
     let mut clients = Vec::new();
@@ -12303,6 +12311,12 @@ fn run_headless(args: Args) -> Result<()> {
             break;
         }
 
+        let active_refresh = state.layout.max_refresh_hz();
+        if active_refresh != refresh {
+            refresh = active_refresh;
+            frame_interval = Duration::from_secs_f64(1.0 / refresh as f64);
+            info!(refresh, "headless frame clock updated");
+        }
         let deadline = last_frame + frame_interval;
         if let Some(sleep) = deadline.checked_duration_since(Instant::now()) {
             std::thread::sleep(sleep);

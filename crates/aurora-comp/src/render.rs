@@ -321,15 +321,87 @@ fn virtual_damage(
     if !valid {
         return Ok(vec![full]);
     }
-    // Never draw overlapping translucent fragments twice.
-    let mut merged: Vec<Region> = Vec::new();
-    for mut rect in dirty.into_iter().filter_map(|r| r.intersection(full)) {
-        while let Some(i) = merged.iter().position(|r| r.overlaps(rect)) {
-            rect = rect.merge(merged.swap_remove(i));
-        }
-        merged.push(rect);
+    // Never draw overlapping translucent fragments twice, and avoid inflating
+    // partially overlapping regions (such as a dragged window plus a snap
+    // preview) into one giant bounding box by splitting into disjoint strips.
+    Ok(disjoint_regions(
+        dirty.into_iter().filter_map(|r| r.intersection(full)),
+    ))
+}
+
+/// Subtract `cut` from `rect`, pushing up to four non-overlapping strips.
+fn subtract_region(rect: Region, cut: Region, out: &mut Vec<Region>) {
+    let Some(hit) = rect.intersection(cut) else {
+        out.push(rect);
+        return;
+    };
+    let rx2 = rect.loc.x + rect.size.w;
+    let ry2 = rect.loc.y + rect.size.h;
+    let hx2 = hit.loc.x + hit.size.w;
+    let hy2 = hit.loc.y + hit.size.h;
+    // Top strip above `hit`.
+    if hit.loc.y > rect.loc.y {
+        out.push(Rectangle::new(
+            rect.loc,
+            Size::from((rect.size.w, hit.loc.y - rect.loc.y)),
+        ));
     }
-    Ok(merged)
+    // Bottom strip below `hit`.
+    if hy2 < ry2 {
+        out.push(Rectangle::new(
+            Point::from((rect.loc.x, hy2)),
+            Size::from((rect.size.w, ry2 - hy2)),
+        ));
+    }
+    // Left strip alongside `hit`.
+    if hit.loc.x > rect.loc.x {
+        out.push(Rectangle::new(
+            Point::from((rect.loc.x, hit.loc.y)),
+            Size::from((hit.loc.x - rect.loc.x, hit.size.h)),
+        ));
+    }
+    // Right strip alongside `hit`.
+    if hx2 < rx2 {
+        out.push(Rectangle::new(
+            Point::from((hx2, hit.loc.y)),
+            Size::from((rx2 - hx2, hit.size.h)),
+        ));
+    }
+}
+
+/// Decompose dirty rectangles into pairwise-disjoint rectangles with the exact
+/// same union (falling back to AABB merge only if the list exceeds 16 strips).
+fn disjoint_regions(rects: impl IntoIterator<Item = Region>) -> Vec<Region> {
+    let mut out: Vec<Region> = Vec::new();
+    let mut scratch: Vec<Region> = Vec::new();
+    for rect in rects {
+        if rect.size.w <= 0 || rect.size.h <= 0 {
+            continue;
+        }
+        let mut pending = vec![rect];
+        for existing in &out {
+            scratch.clear();
+            for piece in pending.drain(..) {
+                subtract_region(piece, *existing, &mut scratch);
+            }
+            std::mem::swap(&mut pending, &mut scratch);
+            if pending.is_empty() {
+                break;
+            }
+        }
+        out.extend(pending);
+        if out.len() > 16 {
+            let mut merged: Vec<Region> = Vec::new();
+            for mut r in out.drain(..) {
+                while let Some(i) = merged.iter().position(|m| m.overlaps(r)) {
+                    r = r.merge(merged.swap_remove(i));
+                }
+                merged.push(r);
+            }
+            out = merged;
+        }
+    }
+    out
 }
 
 /// Shared by winit, headless and DRM. The latter holds the device mutably here,
@@ -2132,6 +2204,7 @@ fn intersects_sample(
 
 /// Replay just the intersecting elements into a small sample texture.
 /// The input excludes shell layers, including the requesting panel.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn local_backdrops(
     app: &mut App,
     renderer: &mut GlesRenderer,
@@ -2139,22 +2212,42 @@ pub(super) fn local_backdrops(
     scale: f64,
     stack: &[crate::planes::OutputElement],
     targets: &mut [AcrylicTarget],
-    cache: &mut HashMap<usize, LocalBackdrop>,
+    steady_cache: &mut HashMap<usize, LocalBackdrop>,
+    preview_cache: &mut HashMap<usize, LocalBackdrop>,
+    preview_physical: Option<Rectangle<i32, Physical>>,
+    preview_ids: Option<&[smithay::backend::renderer::element::Id; 5]>,
 ) -> Result<()> {
     use smithay::backend::renderer::element::utils::{Relocate, RelocateRenderElement};
     let output = Rectangle::from_size(extent);
-    let mut previous = std::mem::take(cache);
+    let mut prev_steady = std::mem::take(steady_cache);
+    let mut prev_preview = std::mem::take(preview_cache);
+    let is_preview_el = |e: &crate::planes::OutputElement| {
+        preview_ids.is_some_and(|ids| ids.iter().any(|id| id == e.id()))
+    };
     for target in targets {
         let destination = target.destination;
         let sample = sample_extent(destination)
             .intersection(output)
             .context("acrylic outside output")?;
-        let old = previous
+        // A transient snap preview stays inside the work area. Only panels
+        // whose visible destination overlaps the preview need a separate blur
+        // entry; untouched panels (such as the top ribbon) keep their steady
+        // texture and Id across preview enter and exit.
+        let use_preview = preview_physical.is_some_and(|p| p.overlaps(destination));
+        let (prev_map, active_map) = if use_preview {
+            (&mut prev_preview, &mut *preview_cache)
+        } else {
+            (&mut prev_steady, &mut *steady_cache)
+        };
+        let old = prev_map
             .remove(&target.layer)
             .filter(|b| b.sample == sample && b.destination == destination);
         let mut parts = Vec::new();
         let mut reusable = old.is_some();
         for e in stack {
+            if !use_preview && is_preview_el(e) {
+                continue;
+            }
             let geometry = e.geometry(scale.into());
             if !geometry.overlaps(sample) {
                 continue;
@@ -2187,7 +2280,7 @@ pub(super) fn local_backdrops(
         if let Some(mut hit) = old.filter(|b| reusable && b.parts.len() == parts.len()) {
             hit.parts = parts;
             target.texture = Some(hit.texture.clone());
-            cache.insert(target.layer, hit);
+            active_map.insert(target.layer, hit);
             continue;
         }
         let size = sample.size.to_logical(1).to_buffer(1, Transform::Normal);
@@ -2201,6 +2294,9 @@ pub(super) fn local_backdrops(
             let local: Vec<_> = stack
                 .iter()
                 .filter(|e| {
+                    if !use_preview && is_preview_el(e) {
+                        return false;
+                    }
                     let mut geo = e.geometry(scale.into());
                     geo.loc += shift;
                     geo.overlaps(damage)
@@ -2209,7 +2305,9 @@ pub(super) fn local_backdrops(
                 .collect();
             let mut bound = renderer.bind(&mut input)?;
             let mut frame = renderer.render(&mut bound, sample.size, Transform::Normal)?;
-            frame.clear(app.background_color(), &[damage])?;
+            if !app.wallpaper_opaque {
+                frame.clear(app.background_color(), &[damage])?;
+            }
             draw_render_elements(&mut frame, scale, &local, &[damage])?;
             let _ = frame.finish()?;
         }
@@ -2222,8 +2320,8 @@ pub(super) fn local_backdrops(
         if app.acrylic_inputs.len() < 4 && i64::from(size.w) * i64::from(size.h) <= 1_048_576 {
             app.acrylic_inputs.push(input);
         }
-        if cache.len() < 8 {
-            cache.insert(
+        if active_map.len() < 8 {
+            active_map.insert(
                 target.layer,
                 LocalBackdrop {
                     sample,
@@ -2234,6 +2332,14 @@ pub(super) fn local_backdrops(
             );
         }
         target.texture = Some(texture);
+    }
+    // Keep untouched entries from the inactive cache so a one-frame preview
+    // does not evict steady backdrops (or vice versa during one drag).
+    for (layer, entry) in prev_steady {
+        steady_cache.entry(layer).or_insert(entry);
+    }
+    for (layer, entry) in prev_preview {
+        preview_cache.entry(layer).or_insert(entry);
     }
     Ok(())
 }
@@ -3371,5 +3477,25 @@ mod tests {
         assert!(!changed(146, 50));
         assert!(!changed(150, 97));
         assert!(!changed(700, 200));
+    }
+
+    #[test]
+    fn disjoint_regions_preserve_exact_union_without_aabb_bloat() {
+        let preview = Rectangle::new((0, 64).into(), (1440, 1736).into());
+        let window = Rectangle::new((800, 400).into(), (1400, 900).into());
+        let parts = disjoint_regions([preview, window]);
+        // Pairwise disjoint.
+        for (i, a) in parts.iter().enumerate() {
+            for b in &parts[i + 1..] {
+                assert!(!a.overlaps(*b), "overlap between {a:?} and {b:?}");
+            }
+        }
+        // Exact area equals |A| + |B| - |A ∩ B|, strictly smaller than AABB merge.
+        let area = |r: Region| i64::from(r.size.w) * i64::from(r.size.h);
+        let total: i64 = parts.iter().copied().map(area).sum();
+        let expected = area(preview) + area(window) - area(preview.intersection(window).unwrap());
+        let aabb = area(preview.merge(window));
+        assert_eq!(total, expected);
+        assert!(total < aabb);
     }
 }

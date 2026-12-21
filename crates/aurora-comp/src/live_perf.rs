@@ -398,7 +398,13 @@ impl LivePerf {
             return respond_control(&mut sample.stream, false, "session locked");
         }
         let output = &layout.outputs[layout.primary];
-        let refresh = (output.refresh_mhz.max(0) as u32 + 500) / 1000;
+        let virtual_mhz = layout.max_refresh_mhz();
+        let effective_mhz = if self.backend == "drm" {
+            output.refresh_mhz
+        } else {
+            virtual_mhz
+        };
+        let refresh = (effective_mhz.max(0) as u32 + 500) / 1000;
         let mut report = sample
             .recorder
             .report(self.backend, refresh, sample.recorder.seen);
@@ -457,7 +463,7 @@ impl LivePerf {
                 .filter(|stats| !stats.variable)
                 .and_then(|stats| missed_refreshes(&stats.intervals, output.refresh_mhz))
         } else {
-            missed_refreshes(&sample.recorder.frame_ms, output.refresh_mhz)
+            missed_refreshes(&sample.recorder.frame_ms, effective_mhz)
         }
         .into();
         report["renderer"] = serde_json::json!(self.renderer);

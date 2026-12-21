@@ -369,6 +369,11 @@ perf-skia:
 perf-scenes:
     bash scripts/test-perf-scenes.sh
 
+# Release-optimised high-refresh (90/120/144 Hz & mixed 60+144 Hz) 2x seam drag
+# suite with >=100 after_preview samples per scene.
+perf-scenes-hr:
+    AURORA_PERF_PROFILE=perf AURORA_PERF_GROUP=high-refresh bash scripts/test-perf-scenes.sh
+
 # Guided release measurements in the current DRM desktop.
 perf-hw:
     bash scripts/perf-hw.sh

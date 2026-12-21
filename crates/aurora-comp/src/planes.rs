@@ -203,7 +203,10 @@ impl App {
     }
 }
 
-use smithay::backend::renderer::{gles::element::TextureShaderElement, utils::CommitCounter};
+use smithay::backend::renderer::{
+    gles::element::TextureShaderElement,
+    utils::{CommitCounter, OpaqueRegions},
+};
 
 /// Smithay assigns a fresh id to each shader element. Keep a stable id for
 /// identical source pixels and uniforms so the output tracker can reuse them.
@@ -211,6 +214,7 @@ type History = smithay::backend::renderer::utils::DamageSnapshot<i32, Physical>;
 #[derive(Debug)]
 pub(super) struct Effect {
     history: Option<History>,
+    opaque: Vec<Rectangle<i32, Physical>>,
     id: Id,
     shader: TextureShaderElement,
 }
@@ -238,6 +242,9 @@ impl Element for Effect {
             self.shader.damage_since(scale, commit)
         }
     }
+    fn opaque_regions(&self, _scale: Scale<f64>) -> OpaqueRegions<i32, Physical> {
+        OpaqueRegions::from_slice(&self.opaque)
+    }
     fn src(&self) -> Rectangle<f64, BufferCoord> {
         self.shader.src()
     }
@@ -247,6 +254,40 @@ impl Element for Effect {
     fn alpha(&self) -> f32 {
         self.shader.alpha()
     }
+}
+
+/// Conservative opaque interior of a rounded-window shader element in local
+/// physical coordinates. Excludes the 1 px straight-edge AA band and all four
+/// corner squares (`ceil(radius) + 1`) so Smithay can cull occluded wallpaper,
+/// shadow and snap-preview pixels without touching anti-aliased edges.
+fn rounded_opaque_regions(
+    size: Size<i32, Physical>,
+    radius: f32,
+) -> Vec<Rectangle<i32, Physical>> {
+    if size.w <= 2 || size.h <= 2 {
+        return Vec::new();
+    }
+    if radius <= 0.0 {
+        return vec![Rectangle::new(
+            Point::from((1, 1)),
+            Size::from((size.w - 2, size.h - 2)),
+        )];
+    }
+    let margin = (radius.ceil() as i32 + 1).max(1);
+    let mut regions = Vec::with_capacity(2);
+    if size.w > 2 * margin {
+        regions.push(Rectangle::new(
+            Point::from((margin, 1)),
+            Size::from((size.w - 2 * margin, size.h - 2)),
+        ));
+    }
+    if size.h > 2 * margin {
+        regions.push(Rectangle::new(
+            Point::from((1, margin)),
+            Size::from((size.w - 2, size.h - 2 * margin)),
+        ));
+    }
+    regions
 }
 impl RenderElement<GlesRenderer> for Effect {
     fn draw(
@@ -454,8 +495,13 @@ impl Desktop {
                     Uniform::new("radius", layer.radius),
                 ],
             );
-            if exact && let OutputElement::Effect(shader) = &mut body {
-                shader.history = app.window_texture_cache.damage(layer.id);
+            if let OutputElement::Effect(shader) = &mut body {
+                if exact {
+                    shader.history = app.window_texture_cache.damage(layer.id);
+                }
+                if layer.alpha >= 1.0 && app.window_texture_cache.is_opaque(layer.id) {
+                    shader.opaque = rounded_opaque_regions(size, layer.radius);
+                }
             }
             elements.push(body);
             if layer.focused {
@@ -500,6 +546,10 @@ impl Desktop {
         // The front-to-back stack places the border above the fill, behind
         // window shadows, and includes both in local acrylic samples.
         let preview = app.snap_preview.filter(|rect| rect.overlaps(output.rect()));
+        let preview_physical = preview.map(|mut rect| {
+            rect.loc -= offset;
+            rect.to_physical_precise_round(scale)
+        });
         if let Some(mut rect) = preview {
             rect.loc -= offset;
             let ids = self
@@ -554,9 +604,10 @@ impl Desktop {
             )
             .into(),
         );
-        // A one-frame preview must not evict the ribbon and Dock samples
-        // needed on the following frame. Recheck contributor damage in both
-        // caches, and release transient textures when the drag ends.
+        // Only switch an acrylic panel to `preview_backdrops` when the snap
+        // preview overlaps that panel's own destination. Panels outside the
+        // work area (such as the top ribbon or an untouched Dock) keep their
+        // steady texture and element Id across preview enter and exit.
         if app.grab.is_none() {
             self.preview_backdrops.clear();
         }
@@ -567,11 +618,10 @@ impl Desktop {
             scale,
             &elements,
             &mut acrylic,
-            if preview.is_some() {
-                &mut self.preview_backdrops
-            } else {
-                &mut self.backdrops
-            },
+            &mut self.backdrops,
+            &mut self.preview_backdrops,
+            preview_physical,
+            self.preview_ids.as_ref(),
         )
         .ok()?;
         let mut overlays = Vec::new();
@@ -645,8 +695,34 @@ fn effect(
     );
     Effect {
         history: None,
+        opaque: Vec::new(),
         id,
         shader: TextureShaderElement::new(inner, program.clone(), uniforms),
     }
     .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rounded_opaque_regions_exclude_corners_and_edges() {
+        let regions = rounded_opaque_regions(Size::from((1600, 1040)), 10.0);
+        assert_eq!(regions.len(), 2);
+        // Every opaque pixel lies strictly outside the 11 px corner squares.
+        for rect in &regions {
+            assert!(rect.loc.x >= 1 && rect.loc.y >= 1);
+            assert!(rect.loc.x + rect.size.w <= 1599);
+            assert!(rect.loc.y + rect.size.h <= 1039);
+            assert!(!rect.overlaps(Rectangle::new((0, 0).into(), (11, 11).into())));
+            assert!(!rect.overlaps(Rectangle::new((1589, 1029).into(), (11, 11).into())));
+        }
+        // Zero radius covers almost the full rectangle.
+        let square = rounded_opaque_regions(Size::from((1600, 1040)), 0.0);
+        assert_eq!(
+            square,
+            vec![Rectangle::new((1, 1).into(), (1598, 1038).into())]
+        );
+    }
 }

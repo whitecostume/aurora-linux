@@ -40,7 +40,7 @@ def display_for(pid):
             continue
 
 
-def drag(cross):
+def drag(cross, sweep_hz=1.0, amplitude=None):
     bus = dbus.SessionBus()
     service = "org.freedesktop.impl.portal.desktop.aurora"
     path = "/org/freedesktop/portal/desktop"
@@ -66,24 +66,43 @@ def drag(cross):
         nonlocal x, y
         # The two local runs use the same trajectory with and without
         # a second, static output. Only the seam run traverses both screens.
-        center, amplitude = (1440, 600) if cross else (720, 260)
-        dest = round(center + amplitude * math.sin(2 * math.pi * elapsed))
+        center = 1440 if cross else 720
+        span = amplitude if amplitude is not None else (600 if cross else 260)
+        dest = round(center + span * math.sin(2 * math.pi * sweep_hz * elapsed))
         portal.NotifyPointerMotion(session, {}, float(dest - x), float(300 - y))
         x, y = dest, 300
 
     return move, lambda: portal.NotifyPointerButton(session, {}, 272, 0)
 
 
-# Hold the logical desktop and pointer path fixed. Vary only the physical
-# density of the second connector, and reject a silently ignored scale.
-seams = {"dual-drag": 1, "dual-150-drag": 1.5, "dual-200-drag": 2}
+# Hold the logical desktop and pointer path fixed. Vary physical density and
+# virtual refresh cadence, and reject any silently ignored scale or refresh.
+# Each entry maps scene -> (secondary_scale, primary_hz, secondary_hz, sweep_hz, amplitude).
+seams = {
+    "dual-drag": (1, 60, 60, 1.0, 600),
+    "dual-150-drag": (1.5, 60, 60, 1.0, 600),
+    "dual-200-drag": (2, 60, 60, 1.0, 600),
+    "dual-200-drag-90hz": (2, 90, 90, 4.5, 110),
+    "dual-200-drag-120hz": (2, 120, 120, 4.5, 110),
+    "dual-200-drag-144hz": (2, 144, 144, 4.5, 110),
+    "dual-200-drag-mixed": (2, 60, 144, 4.5, 110),
+}
+high_refresh_scenes = (
+    "dual-200-drag-90hz",
+    "dual-200-drag-120hz",
+    "dual-200-drag-144hz",
+    "dual-200-drag-mixed",
+)
 
 
 def measure(scene, processes):
     dual = scene.startswith("dual-")
-    dragging = scene.endswith("-drag")
+    dragging = "drag" in scene
     cross = scene in seams
-    scale = seams.get(scene, 1)
+    scale, primary_hz, secondary_hz, sweep_hz, amplitude = seams.get(
+        scene, (1, 60, 60, 1.0, None)
+    )
+    clock_hz = max(primary_hz, secondary_hz) if dual else primary_hz
     root = tmp / scene
     root.mkdir(mode=0o700)
     config = root / "config"
@@ -104,8 +123,13 @@ def measure(scene, processes):
         wait_for(lambda: message in (out / f"{scene}-aurora-comp.log").read_text(), message)
 
     options = ["--no-xwayland", "--test-place", "130,150"] if dragging else []
+    if primary_hz != 60:
+        options += ["--refresh", str(primary_hz)]
     if dual:
-        options += ["--output", f"1440x900+1440+128@{scale}"]
+        spec = f"1440x900+1440+128@{scale}"
+        if secondary_hz != primary_hz:
+            spec += f"~{secondary_hz}"
+        options += ["--output", spec]
     comp = launch("aurora-comp", "--backend", "headless", "--size", "1440x900",
                   "--socket", env["WAYLAND_DISPLAY"], *options)
     ready("headless first frame rendered")
@@ -115,7 +139,7 @@ def measure(scene, processes):
         launch("aurora-portal")
         launch("aurora-test-client", "--color", "1FC97A")
         ready("test hook: placed window")
-        move, release = drag(cross)
+        move, release = drag(cross, sweep_hz=sweep_hz, amplitude=amplitude)
     else:
         ready("X11 window manager started")
         env["DISPLAY"] = wait_for(lambda: display_for(comp.pid), "XWayland socket")
@@ -123,11 +147,14 @@ def measure(scene, processes):
         ready("X11 window mapped")
 
     start = time.monotonic()
+    # Pace pointer updates at least twice the virtual clock (down to 3 ms) so
+    # 90/120/144 Hz runs move every frame and cross the snap seam cleanly.
+    tick_sleep = min(0.008, max(0.003, 0.5 / clock_hz))
 
     def tick():
         if dragging:
             move(time.monotonic() - start)
-        time.sleep(.008)
+        time.sleep(tick_sleep)
 
     while time.monotonic() - start < 1:
         tick()
@@ -151,12 +178,16 @@ def measure(scene, processes):
         if (report["backend"] != "headless" or report["layout_changed"] or report["perf_osd"]
                 or len(report["outputs"]) != (2 if dual else 1) or frames < duration // 100):
             raise RuntimeError(f"Invalid scene or too few frames in {path}")
-        expected = [(1440, 900, 1, 0, 0)]
+        expected = [(1440, 900, 1, 0, 0, primary_hz * 1000)]
         if dual:
-            expected.append((1440 * scale, 900 * scale, scale, 1440, 128))
-        if [(o["width"], o["height"], o["scale"], o["x"], o["y"])
+            expected.append((1440 * scale, 900 * scale, scale, 1440, 128, secondary_hz * 1000))
+        if [(o["width"], o["height"], o["scale"], o["x"], o["y"], o["refresh_mhz"])
                 for o in report["outputs"]] != expected:
-            raise RuntimeError(f"Wrong output geometry or scale in {path}")
+            raise RuntimeError(f"Wrong output geometry, scale or refresh in {path}")
+        if report["refresh"] != clock_hz:
+            raise RuntimeError(
+                f"Expected virtual clock {clock_hz} Hz, got {report['refresh']} in {path}"
+            )
         stats = report["window_cache"]["wayland" if dragging else "x11"]
         if dragging:
             crossing = report["cross_output_move_frames"]
@@ -180,11 +211,25 @@ def measure(scene, processes):
 
 
 results = []
-scenes = ("x11-tile", "x11-full", "single-drag", "dual-local-drag", *seams)
+base_scenes = ("x11-tile", "x11-full", "single-drag", "dual-local-drag",
+               "dual-drag", "dual-150-drag", "dual-200-drag")
+all_scenes = (*base_scenes, *high_refresh_scenes)
+group = os.environ.get("AURORA_PERF_GROUP", "base")
 only = os.environ.get("AURORA_PERF_SCENE")
-if only and only not in scenes:
-    sys.exit(f"Expected one of {scenes}")
-for scene in (only,) if only else scenes:
+if only:
+    if only not in all_scenes:
+        sys.exit(f"Expected one of {all_scenes}")
+    selected = (only,)
+elif group == "high-refresh":
+    selected = high_refresh_scenes
+elif group == "all":
+    selected = all_scenes
+elif group == "base":
+    selected = base_scenes
+else:
+    sys.exit("Expected AURORA_PERF_GROUP=base|high-refresh|all")
+
+for scene in selected:
     processes = []
     try:
         results.extend(measure(scene, processes))
@@ -200,13 +245,15 @@ for scene in (only,) if only else scenes:
 
 summary = {}
 for scene in sorted({r["scene"] for r in results}):
-    group = [r for r in results if r["scene"] == scene]
-    summary[scene] = {key: statistics.median(r["render_ms"][key] for r in group)
+    group_rows = [r for r in results if r["scene"] == scene]
+    summary[scene] = {key: statistics.median(r["render_ms"][key] for r in group_rows)
                       for key in ("p50", "p95", "p99")}
+    summary[scene]["refresh_hz"] = group_rows[0]["refresh"]
+    summary[scene]["build"] = group_rows[0]["build"]
     if scene in seams:
         phases = {}
         for phase in ("preview", "after_preview", "crossing"):
-            measured = [r["drag_phases"][phase] for r in group if r["drag_phases"][phase]["frames"]]
+            measured = [r["drag_phases"][phase] for r in group_rows if r["drag_phases"][phase]["frames"]]
             phases[phase] = {"frames": sum(r["frames"] for r in measured),
                              "rounds": len(measured)}
             if measured:
@@ -214,9 +261,20 @@ for scene in sorted({r["scene"] for r in results}):
                                       for key in ("p50", "p95", "max")})
         if not all(p["frames"] for p in phases.values()):
             raise RuntimeError(f"Missing snap preview or crossing samples for {scene}")
+        if scene in high_refresh_scenes and rounds >= 5 and duration >= 3000:
+            if phases["after_preview"]["frames"] < 100:
+                raise RuntimeError(
+                    f"Expected >=100 after_preview frames for {scene}, got "
+                    f"{phases['after_preview']['frames']}"
+                )
         summary[scene]["phases"] = phases
-        summary[scene]["outputs"] = group[0]["outputs"]
-    summary[scene]["cpu_percent"] = statistics.median(r["cpu_percent"] for r in group)
-(out / "results.json").write_text(json.dumps({"rounds": rounds, "duration_ms": duration,
-    "medians": summary, "samples": results}, indent=2) + "\n")
+        summary[scene]["outputs"] = group_rows[0]["outputs"]
+    summary[scene]["cpu_percent"] = statistics.median(r["cpu_percent"] for r in group_rows)
+(out / "results.json").write_text(json.dumps({
+    "profile": os.environ.get("AURORA_PERF_PROFILE", "debug"),
+    "rounds": rounds,
+    "duration_ms": duration,
+    "medians": summary,
+    "samples": results,
+}, indent=2) + "\n")
 print("Per-round medians (ms and CPU %)", summary)
