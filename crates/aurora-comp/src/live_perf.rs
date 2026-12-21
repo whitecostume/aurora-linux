@@ -2,9 +2,12 @@
 //! pending while the normal event loop runs, including entirely idle periods.
 
 use std::{
+    collections::{HashMap, HashSet},
     ffi::CStr,
+    fs,
     io::{BufRead, BufReader, Write},
     os::unix::net::UnixStream,
+    path::Path,
     time::{Duration, Instant},
 };
 
@@ -91,19 +94,264 @@ impl Presentation {
     }
 }
 
+/// Non-overlapping render phases timed on both CPU and GPU (when the context
+/// supports `GL_EXT_disjoint_timer_query`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(usize)]
+pub(crate) enum GpuStage {
+    Windows = 0,
+    Blur = 1,
+    Composite = 2,
+    Shell = 3,
+}
+
+impl GpuStage {
+    const COUNT: usize = 4;
+    const ALL: [(Self, &'static str); Self::COUNT] = [
+        (Self::Windows, "windows"),
+        (Self::Blur, "blur"),
+        (Self::Composite, "composite"),
+        (Self::Shell, "shell"),
+    ];
+}
+
 // GL_EXT_disjoint_timer_query. Use ES 3 query objects only when the
 // context exposes both the extension and the core entry points.
+// GL_TIME_ELAPSED_EXT cannot nest, so each frame slot owns a small sequence
+// of non-overlapping stage queries whose durations sum to the frame's GPU time.
 const TIME_ELAPSED_EXT: u32 = 0x88BF;
 const GPU_DISJOINT_EXT: u32 = 0x8FBB;
 const QUERY_COUNTER_BITS_EXT: u32 = 0x8864;
 const SLOTS: usize = 4;
+const MAX_STAGE_QUERIES: usize = 8;
+
+#[derive(Clone, Copy, Default)]
+struct StageSlot {
+    used: usize,
+    busy: bool,
+    stages: [Option<GpuStage>; MAX_STAGE_QUERIES],
+}
 
 #[derive(Default)]
 struct GpuSample {
-    submitted: [bool; SLOTS],
-    active: Option<usize>,
+    slots: [StageSlot; SLOTS],
+    current_slot: Option<usize>,
+    active_stage: Option<(GpuStage, usize)>,
+    cpu_stage_start: Option<(GpuStage, Instant)>,
+    cpu_frame_stage_ms: [f64; GpuStage::COUNT],
+    cpu_frame_stage_used: [bool; GpuStage::COUNT],
     ms: Vec<f64>,
+    stage_ms: [Vec<f64>; GpuStage::COUNT],
+    cpu_stage_ms: [Vec<f64>; GpuStage::COUNT],
     disjoint: u64,
+}
+
+impl GpuSample {
+    /// Fold one frame's completed `(stage, ms)` GPU samples into the per-stage
+    /// histograms and the whole-frame `gpu_elapsed_ms` series.
+    fn record_gpu_frame(&mut self, entries: &[(GpuStage, f64)]) {
+        if entries.is_empty() {
+            return;
+        }
+        let mut totals = [0.0_f64; GpuStage::COUNT];
+        let mut seen = [false; GpuStage::COUNT];
+        let mut frame_total = 0.0;
+        for &(stage, ms) in entries {
+            totals[stage as usize] += ms;
+            seen[stage as usize] = true;
+            frame_total += ms;
+        }
+        for i in 0..GpuStage::COUNT {
+            if seen[i] {
+                self.stage_ms[i].push(totals[i]);
+            }
+        }
+        self.ms.push(frame_total);
+    }
+
+    fn flush_cpu_frame(&mut self, rendered: bool) {
+        if rendered {
+            for i in 0..GpuStage::COUNT {
+                if self.cpu_frame_stage_used[i] {
+                    self.cpu_stage_ms[i].push(self.cpu_frame_stage_ms[i]);
+                }
+            }
+        }
+        self.cpu_frame_stage_ms = [0.0; GpuStage::COUNT];
+        self.cpu_frame_stage_used = [false; GpuStage::COUNT];
+        self.cpu_stage_start = None;
+    }
+}
+
+/// Process GPU memory snapshot parsed from Linux DRM `/proc/<pid>/fdinfo/*`
+/// (`Documentation/gpu/drm-usage-stats.rst`), deduplicated by `(driver, client_id)`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct GpuMemory {
+    pub(crate) driver: String,
+    pub(crate) clients: usize,
+    pub(crate) vram_kb: u64,
+    pub(crate) gtt_kb: u64,
+    pub(crate) resident_kb: u64,
+    pub(crate) total_kb: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+struct GpuMemoryDelta {
+    vram_kb: i64,
+    gtt_kb: i64,
+    resident_kb: i64,
+    total_kb: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct DrmFdinfo {
+    driver: String,
+    client_id: Option<String>,
+    vram_kb: u64,
+    gtt_kb: u64,
+    resident_kb: u64,
+    total_kb: u64,
+}
+
+fn parse_size_kb(raw: &str) -> Option<u64> {
+    let mut parts = raw.split_whitespace();
+    let value: u64 = parts.next()?.parse().ok()?;
+    let unit = parts.next().unwrap_or("B");
+    Some(match unit {
+        "B" => value.div_ceil(1024),
+        "KiB" | "KB" | "kB" => value,
+        "MiB" | "MB" => value.saturating_mul(1024),
+        "GiB" | "GB" => value.saturating_mul(1024 * 1024),
+        _ => return None,
+    })
+}
+
+fn parse_drm_fdinfo(content: &str) -> Option<DrmFdinfo> {
+    let mut driver: Option<String> = None;
+    let mut client_id: Option<String> = None;
+    let mut vram_mem = 0u64;
+    let mut vram_res = 0u64;
+    let mut gtt_mem = 0u64;
+    let mut gtt_res = 0u64;
+    let mut resident = 0u64;
+    let mut total = 0u64;
+    let mut has_memory_key = false;
+
+    for line in content.lines() {
+        let Some((key, val)) = line.split_once(':') else {
+            continue;
+        };
+        let key = key.trim();
+        let val = val.trim();
+        if key == "drm-driver" {
+            driver = Some(val.to_string());
+        } else if key == "drm-client-id" {
+            client_id = Some(val.to_string());
+        } else if let Some(region) = key.strip_prefix("drm-resident-") {
+            if let Some(kb) = parse_size_kb(val) {
+                has_memory_key = true;
+                resident = resident.saturating_add(kb);
+                if region.starts_with("vram") || region.starts_with("local") {
+                    vram_res = vram_res.saturating_add(kb);
+                } else if region.starts_with("gtt") || region.starts_with("system") {
+                    gtt_res = gtt_res.saturating_add(kb);
+                }
+            }
+        } else if let Some(region) = key.strip_prefix("drm-total-") {
+            if let Some(kb) = parse_size_kb(val) {
+                has_memory_key = true;
+                total = total.saturating_add(kb);
+                if region.starts_with("vram") || region.starts_with("local") {
+                    // Fallback if driver only reports total without resident/memory.
+                    if vram_mem == 0 && vram_res == 0 {
+                        vram_mem = vram_mem.saturating_add(kb);
+                    }
+                } else if (region.starts_with("gtt") || region.starts_with("system"))
+                    && gtt_mem == 0
+                    && gtt_res == 0
+                {
+                    gtt_mem = gtt_mem.saturating_add(kb);
+                }
+            }
+        } else if let Some(region) = key.strip_prefix("drm-memory-")
+            && let Some(kb) = parse_size_kb(val)
+        {
+            has_memory_key = true;
+            if region.starts_with("vram") || region.starts_with("local") {
+                vram_mem = vram_mem.saturating_add(kb);
+            } else if region.starts_with("gtt") || region.starts_with("system") {
+                gtt_mem = gtt_mem.saturating_add(kb);
+            }
+        }
+    }
+
+    let driver = driver?;
+    if !has_memory_key {
+        return None;
+    }
+    let vram_kb = if vram_res > 0 { vram_res } else { vram_mem };
+    let gtt_kb = if gtt_res > 0 { gtt_res } else { gtt_mem };
+    let resident_kb = if resident > 0 {
+        resident
+    } else {
+        vram_kb.saturating_add(gtt_kb)
+    };
+    let total_kb = if total > 0 { total } else { resident_kb };
+    Some(DrmFdinfo {
+        driver,
+        client_id,
+        vram_kb,
+        gtt_kb,
+        resident_kb,
+        total_kb,
+    })
+}
+
+fn aggregate_drm_fdinfo(entries: impl IntoIterator<Item = DrmFdinfo>) -> Option<GpuMemory> {
+    let mut seen: HashSet<(String, String)> = HashSet::new();
+    let mut driver: Option<String> = None;
+    let mut clients = 0usize;
+    let mut vram_kb = 0u64;
+    let mut gtt_kb = 0u64;
+    let mut resident_kb = 0u64;
+    let mut total_kb = 0u64;
+
+    for entry in entries {
+        if let Some(cid) = &entry.client_id
+            && !seen.insert((entry.driver.clone(), cid.clone()))
+        {
+            continue;
+        }
+        driver.get_or_insert(entry.driver);
+        clients += 1;
+        vram_kb = vram_kb.saturating_add(entry.vram_kb);
+        gtt_kb = gtt_kb.saturating_add(entry.gtt_kb);
+        resident_kb = resident_kb.saturating_add(entry.resident_kb);
+        total_kb = total_kb.saturating_add(entry.total_kb);
+    }
+
+    driver.map(|driver| GpuMemory {
+        driver,
+        clients,
+        vram_kb,
+        gtt_kb,
+        resident_kb,
+        total_kb,
+    })
+}
+
+pub(crate) fn read_process_gpu_memory(pid: u32) -> Option<GpuMemory> {
+    let dir = Path::new("/proc").join(pid.to_string()).join("fdinfo");
+    let entries = fs::read_dir(dir).ok()?;
+    let mut parsed = Vec::new();
+    for entry in entries.flatten() {
+        if let Ok(content) = fs::read_to_string(entry.path())
+            && let Some(info) = parse_drm_fdinfo(&content)
+        {
+            parsed.push(info);
+        }
+    }
+    aggregate_drm_fdinfo(parsed)
 }
 
 /// Counts backing-texture operations. Two outputs may reuse one backing
@@ -146,7 +394,8 @@ struct Sample {
     after_preview_ms: Vec<f64>,
     crossing_ms: Vec<f64>,
     gpu: GpuSample,
-    presentation: std::collections::HashMap<usize, Presentation>,
+    gpu_memory_start: Option<GpuMemory>,
+    presentation: HashMap<usize, Presentation>,
     planes: Planes,
     stream: UnixStream,
     deadline: Instant,
@@ -159,7 +408,7 @@ struct Sample {
 pub(super) struct LivePerf {
     // Query names are local to the one renderer context and recycled
     // between samples. Destroying the context releases the entire ring.
-    queries: Option<[u32; SLOTS]>,
+    queries: Option<[[u32; MAX_STAGE_QUERIES]; SLOTS]>,
     backend: &'static str,
     renderer: Option<String>,
     pending: Option<Sample>,
@@ -211,7 +460,7 @@ impl LivePerf {
                         let mut bits = 0;
                         gl.GetQueryiv(TIME_ELAPSED_EXT, QUERY_COUNTER_BITS_EXT, &mut bits);
                         if bits >= 32 {
-                            self.queries = Some([0; SLOTS]);
+                            self.queries = Some([[0; MAX_STAGE_QUERIES]; SLOTS]);
                         }
                     }
                     let ptr = gl.GetString(ffi::RENDERER);
@@ -223,10 +472,13 @@ impl LivePerf {
             .flatten();
     }
 
+    /// Reap completed per-stage GPU timer slots from previous frames and
+    /// reserve one fresh slot for the upcoming frame.
     pub(super) fn begin_gpu(&mut self, renderer: &mut GlesRenderer) {
         let Some(sample) = &mut self.pending else {
             return;
         };
+        sample.gpu.flush_cpu_frame(false);
         let Some(queries) = self.queries.as_mut() else {
             return;
         };
@@ -236,57 +488,160 @@ impl LivePerf {
             // Every id belongs to this context. Never read QUERY_RESULT
             // until the driver has reported availability.
             unsafe {
-                if queries[0] == 0 {
-                    gl.GenQueries(SLOTS as i32, queries.as_mut_ptr());
+                if queries[0][0] == 0 {
+                    gl.GenQueries((SLOTS * MAX_STAGE_QUERIES) as i32, queries[0].as_mut_ptr());
                 }
-                let before = gpu.ms.len();
-                for (&query, busy) in queries.iter().zip(&mut gpu.submitted) {
-                    if !*busy {
+                let before_total = gpu.ms.len();
+                let before_stages = [
+                    gpu.stage_ms[0].len(),
+                    gpu.stage_ms[1].len(),
+                    gpu.stage_ms[2].len(),
+                    gpu.stage_ms[3].len(),
+                ];
+                let mut frame_entries = Vec::with_capacity(MAX_STAGE_QUERIES);
+                for (slot_idx, slot_queries) in queries.iter().enumerate() {
+                    let used = gpu.slots[slot_idx].used;
+                    if !gpu.slots[slot_idx].busy || used == 0 {
                         continue;
                     }
-                    let mut available = 0;
-                    gl.GetQueryObjectuiv(query, ffi::QUERY_RESULT_AVAILABLE, &mut available);
-                    if available == 0 {
+                    let mut all_ready = true;
+                    for &query in &slot_queries[..used] {
+                        let mut available = 0;
+                        gl.GetQueryObjectuiv(query, ffi::QUERY_RESULT_AVAILABLE, &mut available);
+                        if available == 0 {
+                            all_ready = false;
+                            break;
+                        }
+                    }
+                    if !all_ready {
                         continue;
                     }
-                    let mut ns = 0;
-                    gl.GetQueryObjectuiv(query, ffi::QUERY_RESULT, &mut ns);
-                    if ns != u32::MAX {
-                        gpu.ms.push(f64::from(ns) / 1_000_000.);
+                    frame_entries.clear();
+                    for (&query, stage) in slot_queries[..used]
+                        .iter()
+                        .zip(&gpu.slots[slot_idx].stages[..used])
+                    {
+                        let mut ns = 0;
+                        gl.GetQueryObjectuiv(query, ffi::QUERY_RESULT, &mut ns);
+                        if ns != u32::MAX
+                            && let Some(stage) = *stage
+                        {
+                            frame_entries.push((stage, f64::from(ns) / 1_000_000.));
+                        }
                     }
-                    *busy = false;
+                    gpu.slots[slot_idx] = StageSlot::default();
+                    gpu.record_gpu_frame(&frame_entries);
                 }
                 let mut disjoint = 0;
                 gl.GetIntegerv(GPU_DISJOINT_EXT, &mut disjoint);
                 if disjoint != 0 {
-                    gpu.ms.truncate(before);
-                    gpu.submitted.fill(false);
+                    gpu.ms.truncate(before_total);
+                    for i in 0..GpuStage::COUNT {
+                        gpu.stage_ms[i].truncate(before_stages[i]);
+                    }
+                    for slot in &mut gpu.slots {
+                        slot.busy = false;
+                        slot.used = 0;
+                        slot.stages = [None; MAX_STAGE_QUERIES];
+                    }
                     gpu.disjoint += 1;
                 }
-                if let Some(slot) = gpu.submitted.iter().position(|busy| !*busy)
-                    && queries[slot] != 0
-                {
-                    gl.BeginQuery(TIME_ELAPSED_EXT, queries[slot]);
-                    gpu.active = Some(slot);
+                gpu.current_slot = gpu.slots.iter().position(|s| !s.busy);
+                if let Some(slot_idx) = gpu.current_slot {
+                    gpu.slots[slot_idx].used = 0;
+                    gpu.slots[slot_idx].stages = [None; MAX_STAGE_QUERIES];
                 }
+                gpu.active_stage = None;
             }
         });
+    }
+
+    pub(crate) fn begin_stage(&mut self, renderer: &mut GlesRenderer, stage: GpuStage) {
+        let Some(sample) = &mut self.pending else {
+            return;
+        };
+        let gpu = &mut sample.gpu;
+        if gpu.cpu_stage_start.is_none() {
+            gpu.cpu_stage_start = Some((stage, Instant::now()));
+        }
+        let Some(queries) = self.queries.as_ref() else {
+            return;
+        };
+        if gpu.active_stage.is_some() {
+            return;
+        }
+        let Some(slot_idx) = gpu.current_slot else {
+            return;
+        };
+        let slot = &mut gpu.slots[slot_idx];
+        if slot.used >= MAX_STAGE_QUERIES {
+            return;
+        }
+        let q_idx = slot.used;
+        let query = queries[slot_idx][q_idx];
+        if query == 0 {
+            return;
+        }
+        if renderer
+            .with_context(|gl| unsafe { gl.BeginQuery(TIME_ELAPSED_EXT, query) })
+            .is_ok()
+        {
+            slot.stages[q_idx] = Some(stage);
+            gpu.active_stage = Some((stage, q_idx));
+        }
+    }
+
+    pub(crate) fn end_stage(&mut self, renderer: &mut GlesRenderer, stage: GpuStage) {
+        let Some(sample) = &mut self.pending else {
+            return;
+        };
+        let gpu = &mut sample.gpu;
+        if let Some((active, started)) = gpu.cpu_stage_start
+            && active == stage
+        {
+            gpu.cpu_stage_start = None;
+            gpu.cpu_frame_stage_ms[stage as usize] += started.elapsed().as_secs_f64() * 1000.;
+            gpu.cpu_frame_stage_used[stage as usize] = true;
+        }
+        let Some((active, _)) = gpu.active_stage else {
+            return;
+        };
+        if active != stage {
+            return;
+        }
+        gpu.active_stage = None;
+        if renderer
+            .with_context(|gl| unsafe { gl.EndQuery(TIME_ELAPSED_EXT) })
+            .is_ok()
+        {
+            if let Some(slot_idx) = gpu.current_slot {
+                gpu.slots[slot_idx].used += 1;
+            }
+        } else {
+            self.queries = None;
+        }
     }
 
     pub(super) fn end_gpu(&mut self, renderer: &mut GlesRenderer, rendered: bool) {
         let Some(sample) = &mut self.pending else {
             return;
         };
-        if let Some(slot) = sample.gpu.active.take() {
-            // SAFETY: the matching begin succeeded in this renderer before
-            // drawing. Close it even on a failed or direct-scanout frame.
-            if renderer
-                .with_context(|gl| unsafe { gl.EndQuery(TIME_ELAPSED_EXT) })
-                .is_ok()
-            {
-                sample.gpu.submitted[slot] = rendered;
+        // Safety net if a stage returned early via `?`.
+        if let Some((stage, _)) = sample.gpu.active_stage {
+            self.end_stage(renderer, stage);
+        }
+        let Some(sample) = &mut self.pending else {
+            return;
+        };
+        sample.gpu.flush_cpu_frame(rendered);
+        if let Some(slot_idx) = sample.gpu.current_slot.take() {
+            let slot = &mut sample.gpu.slots[slot_idx];
+            if rendered && slot.used > 0 {
+                slot.busy = true;
             } else {
-                self.queries = None;
+                slot.busy = false;
+                slot.used = 0;
+                slot.stages = [None; MAX_STAGE_QUERIES];
             }
         }
     }
@@ -312,6 +667,7 @@ impl LivePerf {
         // Idle CPU must cover the entire sample even if no frame is drawn.
         recorder.measured_start = Some(now);
         recorder.cpu_start_ticks = process_cpu_ticks();
+        let gpu_memory_start = read_process_gpu_memory(std::process::id());
         self.pending = Some(Sample {
             cache_start,
             cache: Default::default(),
@@ -323,6 +679,7 @@ impl LivePerf {
             after_preview_ms: Vec::new(),
             crossing_ms: Vec::new(),
             gpu: GpuSample::default(),
+            gpu_memory_start,
             stream,
             deadline: now + Duration::from_millis(ms),
             last_frame: None,
@@ -424,6 +781,20 @@ impl LivePerf {
         report["gpu_samples"] = sample.gpu.ms.len().into();
         report["gpu_timer_supported"] = self.queries.is_some().into();
         report["gpu_disjoint_events"] = sample.gpu.disjoint.into();
+        report["gpu_stages_ms"] = stage_report(&sample.gpu.stage_ms);
+        report["cpu_stages_ms"] = stage_report(&sample.gpu.cpu_stage_ms);
+        let gpu_memory_end = read_process_gpu_memory(std::process::id());
+        let gpu_memory_delta = match (&sample.gpu_memory_start, &gpu_memory_end) {
+            (Some(start), Some(end)) => Some(GpuMemoryDelta {
+                vram_kb: end.vram_kb as i64 - start.vram_kb as i64,
+                gtt_kb: end.gtt_kb as i64 - start.gtt_kb as i64,
+                resident_kb: end.resident_kb as i64 - start.resident_kb as i64,
+                total_kb: end.total_kb as i64 - start.total_kb as i64,
+            }),
+            _ => None,
+        };
+        report["gpu_memory_kb"] = serde_json::json!(gpu_memory_end);
+        report["gpu_memory_delta_kb"] = serde_json::json!(gpu_memory_delta);
         report["drm_planes"] = serde_json::json!(sample.planes);
         report["window_cache"] =
             serde_json::json!({"wayland": sample.cache[0], "x11": sample.cache[1]});
@@ -442,20 +813,14 @@ impl LivePerf {
         report["loop_wakeups"] = sample.wakeups.into();
         report["compositor_pid"] = std::process::id().into();
         // KMS can flip buffers without invoking a compositor draw. Keep
-        // the hardware clock separate from the CPU render-start cadence.
-        report["presentation"] = layout
-            .outputs
-            .iter()
-            .enumerate()
-            .filter_map(|(index, o)| {
-                let stats = sample.presentation.get(&index)?;
-                Some(serde_json::json!({"output":o.name,"flips":stats.flips,
-                "variable_refresh":stats.variable,"interval_count":stats.intervals.len(),
-                "pointer_samples":stats.motion_to_flip.len(),
-                "pointer_to_flip_ms":(!stats.motion_to_flip.is_empty()).then(||crate::perf_stats(&stats.motion_to_flip)),
-                "interval_ms":(!stats.intervals.is_empty()).then(||crate::perf_stats(&stats.intervals))}))
-            })
-            .collect();
+        // the hardware clock separate from the CPU render-start cadence and
+        // evaluate each output against its own refresh rate.
+        let mut distinct_rates = HashSet::new();
+        for o in &layout.outputs {
+            distinct_rates.insert(o.refresh_mhz);
+        }
+        report["multi_output_mixed_refresh"] = (distinct_rates.len() > 1).into();
+        report["presentation"] = presentation_report(layout, &sample.presentation);
         report["estimated_missed_refresh_percent"] = if self.backend == "drm" {
             sample
                 .presentation
@@ -481,6 +846,59 @@ impl LivePerf {
             .collect();
         respond_control_data(&mut sample.stream, true, "", &report.to_string());
     }
+}
+
+fn stage_report(series: &[Vec<f64>; GpuStage::COUNT]) -> serde_json::Value {
+    let mut map = serde_json::Map::new();
+    for (stage, name) in GpuStage::ALL {
+        let values = &series[stage as usize];
+        map.insert(
+            name.to_string(),
+            if values.is_empty() {
+                serde_json::Value::Null
+            } else {
+                serde_json::json!({
+                    "samples": values.len(),
+                    "stats": crate::perf_stats(values),
+                })
+            },
+        );
+    }
+    serde_json::Value::Object(map)
+}
+
+fn presentation_report(
+    layout: &OutputLayout,
+    presentation: &HashMap<usize, Presentation>,
+) -> serde_json::Value {
+    serde_json::Value::Array(
+        layout
+            .outputs
+            .iter()
+            .enumerate()
+            .filter_map(|(index, o)| {
+                let stats = presentation.get(&index)?;
+                let refresh_hz = (o.refresh_mhz.max(0) as u32 + 500) / 1000;
+                let missed = (!stats.variable)
+                    .then(|| missed_refreshes(&stats.intervals, o.refresh_mhz))
+                    .flatten();
+                Some(serde_json::json!({
+                    "output": o.name,
+                    "refresh_mhz": o.refresh_mhz,
+                    "refresh_hz": refresh_hz,
+                    "flips": stats.flips,
+                    "variable_refresh": stats.variable,
+                    "interval_count": stats.intervals.len(),
+                    "missed_refresh_percent": missed,
+                    "pointer_samples": stats.motion_to_flip.len(),
+                    "pointer_to_flip_ms": (!stats.motion_to_flip.is_empty())
+                        .then(|| crate::perf_stats(&stats.motion_to_flip)),
+                    "interval_ms": (!stats.intervals.is_empty())
+                        .then(|| crate::perf_stats(&stats.intervals)),
+                }))
+            })
+            .collect(),
+    )
 }
 
 impl crate::App {
@@ -550,19 +968,6 @@ impl crate::App {
     }
 }
 
-#[test]
-fn cache_samples_exclude_warmup_and_distinguish_damage() {
-    let mut stats = CacheStats::default();
-    stats.updated(800, 520, false);
-    let start = stats;
-    stats.hits += 2;
-    stats.updated(64, 64, true);
-    stats.updated(800, 520, false);
-    let delta = stats.since(start);
-    assert_eq!((delta.hits, delta.partial, delta.full), (2, 1, 1));
-    assert_eq!(delta.painted_pixels, 800 * 520 + 64 * 64);
-}
-
 // This is a cadence estimate for continuous motion. Static gaps are not
 // dropped frames, and presentation feedback is the authoritative clock.
 fn missed_refreshes(intervals: &[f64], refresh_mhz: i32) -> Option<f64> {
@@ -579,36 +984,188 @@ fn missed_refreshes(intervals: &[f64], refresh_mhz: i32) -> Option<f64> {
     ))
 }
 
-#[test]
-fn cadence_uses_the_actual_output_period() {
-    assert_eq!(missed_refreshes(&[], 60_000), None);
-    assert_eq!(missed_refreshes(&[16.6, 33.3, 16.7], 60_000), Some(25.));
-    assert_eq!(missed_refreshes(&[8.3, 16.7], 120_000), Some(33.333));
-}
-
-#[test]
-fn hardware_cadence_does_not_bridge_missing_timestamps() {
-    let mut stats = Presentation::default();
-    for t in [Some(10), Some(20), None, Some(60)] {
-        stats.record(t.map(Duration::from_millis), false);
-    }
-    assert_eq!(stats.flips, 4);
-    assert_eq!(stats.intervals, [10.0]);
-}
-
-#[test]
-fn motion_after_submission_belongs_to_the_next_flip() {
-    let mut stats = Presentation {
-        motion: Some(Duration::from_millis(10)),
-        ..Default::default()
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::output::OutputState;
+    use smithay::{
+        output::{Output, PhysicalProperties, Subpixel},
+        utils::Size,
     };
-    stats.submit(true);
-    stats.motion = Some(Duration::from_millis(15));
-    stats.record(Some(Duration::from_millis(17)), false);
-    stats.submit(true);
-    stats.record(Some(Duration::from_millis(25)), false);
-    stats.motion = Some(Duration::from_millis(26));
-    stats.submit(false);
-    stats.record(Some(Duration::from_millis(40)), false);
-    assert_eq!(stats.motion_to_flip, [7., 10.]);
+
+    #[test]
+    fn cache_samples_exclude_warmup_and_distinguish_damage() {
+        let mut stats = CacheStats::default();
+        stats.updated(800, 520, false);
+        let start = stats;
+        stats.hits += 2;
+        stats.updated(64, 64, true);
+        stats.updated(800, 520, false);
+        let delta = stats.since(start);
+        assert_eq!((delta.hits, delta.partial, delta.full), (2, 1, 1));
+        assert_eq!(delta.painted_pixels, 800 * 520 + 64 * 64);
+    }
+
+    #[test]
+    fn cadence_uses_the_actual_output_period() {
+        assert_eq!(missed_refreshes(&[], 60_000), None);
+        assert_eq!(missed_refreshes(&[16.6, 33.3, 16.7], 60_000), Some(25.));
+        assert_eq!(missed_refreshes(&[8.3, 16.7], 120_000), Some(33.333));
+        assert_eq!(missed_refreshes(&[6.94, 6.95, 6.94], 144_000), Some(0.));
+    }
+
+    #[test]
+    fn hardware_cadence_does_not_bridge_missing_timestamps() {
+        let mut stats = Presentation::default();
+        for t in [Some(10), Some(20), None, Some(60)] {
+            stats.record(t.map(Duration::from_millis), false);
+        }
+        assert_eq!(stats.flips, 4);
+        assert_eq!(stats.intervals, [10.0]);
+    }
+
+    #[test]
+    fn motion_after_submission_belongs_to_the_next_flip() {
+        let mut stats = Presentation {
+            motion: Some(Duration::from_millis(10)),
+            ..Default::default()
+        };
+        stats.submit(true);
+        stats.motion = Some(Duration::from_millis(15));
+        stats.record(Some(Duration::from_millis(17)), false);
+        stats.submit(true);
+        stats.record(Some(Duration::from_millis(25)), false);
+        stats.motion = Some(Duration::from_millis(26));
+        stats.submit(false);
+        stats.record(Some(Duration::from_millis(40)), false);
+        assert_eq!(stats.motion_to_flip, [7., 10.]);
+    }
+
+    #[test]
+    fn fdinfo_parses_amdgpu_xe_generic_and_deduplicates_clients() {
+        let amdgpu = "\
+pos:\t0
+flags:\t02100002
+drm-driver:\tamdgpu
+drm-client-id:\t42
+drm-memory-vram:\t128 MiB
+drm-memory-gtt:\t32768 KiB
+drm-resident-vram:\t96 MiB
+drm-total-vram:\t128 MiB
+drm-total-gtt:\t32 MiB
+";
+        let dup = amdgpu;
+        let parsed_a = parse_drm_fdinfo(amdgpu).expect("amdgpu parsed");
+        let parsed_dup = parse_drm_fdinfo(dup).expect("amdgpu dup parsed");
+        let agg = aggregate_drm_fdinfo([parsed_a, parsed_dup]).expect("aggregated");
+        assert_eq!(agg.driver, "amdgpu");
+        assert_eq!(agg.clients, 1, "same drm-client-id must not double-count");
+        assert_eq!(agg.vram_kb, 96 * 1024);
+        assert_eq!(agg.gtt_kb, 32 * 1024);
+        assert_eq!(agg.total_kb, 160 * 1024);
+
+        let intel_xe = "\
+drm-driver:\txe
+drm-client-id:\t7
+drm-resident-local0:\t64 MiB
+drm-resident-system0:\t12288 KiB
+drm-total-local0:\t80 MiB
+drm-total-system0:\t16 MiB
+";
+        let xe = parse_drm_fdinfo(intel_xe).expect("xe parsed");
+        assert_eq!(xe.driver, "xe");
+        assert_eq!(xe.vram_kb, 64 * 1024);
+        assert_eq!(xe.gtt_kb, 12288);
+        assert_eq!(xe.resident_kb, 64 * 1024 + 12288);
+        assert_eq!(xe.total_kb, 96 * 1024);
+
+        let generic = "\
+drm-driver:\tvirtio_gpu
+drm-client-id:\t3
+drm-resident-memory:\t4096 KiB
+drm-total-memory:\t8192 KiB
+";
+        let virtio = parse_drm_fdinfo(generic).expect("virtio_gpu parsed");
+        assert_eq!(virtio.resident_kb, 4096);
+        assert_eq!(virtio.total_kb, 8192);
+
+        // Non-DRM fdinfo (such as pipes or sockets) is ignored cleanly.
+        assert!(parse_drm_fdinfo("pos:\t0\nflags:\t02000002\n").is_none());
+    }
+
+    #[test]
+    fn gpu_stage_aggregation_sums_multi_output_calls_per_frame() {
+        let mut gpu = GpuSample::default();
+        // Frame 1: dual-output frame runs Blur twice + Windows + Composite.
+        gpu.record_gpu_frame(&[
+            (GpuStage::Windows, 0.8),
+            (GpuStage::Blur, 0.5),
+            (GpuStage::Blur, 0.7),
+            (GpuStage::Composite, 2.0),
+        ]);
+        // Frame 2: cached windows, only Composite runs.
+        gpu.record_gpu_frame(&[(GpuStage::Composite, 1.5)]);
+
+        assert_eq!(gpu.ms.len(), 2);
+        assert!((gpu.ms[0] - 4.0).abs() < 1e-6);
+        assert!((gpu.ms[1] - 1.5).abs() < 1e-6);
+        assert_eq!(gpu.stage_ms[GpuStage::Windows as usize], vec![0.8]);
+        assert_eq!(gpu.stage_ms[GpuStage::Blur as usize], vec![1.2]);
+        assert_eq!(gpu.stage_ms[GpuStage::Composite as usize], vec![2.0, 1.5]);
+        assert!(gpu.stage_ms[GpuStage::Shell as usize].is_empty());
+    }
+
+    #[test]
+    fn mixed_refresh_presentation_tracks_each_output_independently() {
+        let make_output = |name: &str, refresh_mhz: i32| {
+            let output = Output::new(
+                name.to_string(),
+                PhysicalProperties {
+                    size: Size::from((344, 194)),
+                    subpixel: Subpixel::Unknown,
+                    make: "Aurora".into(),
+                    model: "Test".into(),
+                },
+            );
+            OutputState::new(output, None, Size::from((1920, 1080)), 1.0, refresh_mhz)
+        };
+        let mut layout = OutputLayout::new(make_output("DP-1", 60_000));
+        layout.push(make_output("DP-2", 144_000), None);
+        layout.push(make_output("HDMI-A-1", 120_000), None);
+
+        let mut pres: HashMap<usize, Presentation> = HashMap::new();
+        // DP-1 (60 Hz): drops one refresh (33.3 ms gap among 16.67 ms flips).
+        let p0 = pres.entry(0).or_default();
+        for us in [0u64, 16_667, 50_000, 66_667] {
+            p0.record(Some(Duration::from_micros(us)), false);
+        }
+        // DP-2 (144 Hz): clean independent 6.944 ms cadence (0% missed).
+        let p1 = pres.entry(1).or_default();
+        for step in 0u64..10 {
+            p1.record(Some(Duration::from_micros(step * 6_944)), false);
+        }
+        // HDMI-A-1 (120 Hz VRR): variable refresh omits missed percentage.
+        let p2 = pres.entry(2).or_default();
+        for us in [0u64, 9_500, 21_000] {
+            p2.record(Some(Duration::from_micros(us)), true);
+        }
+
+        let report = presentation_report(&layout, &pres);
+        let rows = report.as_array().expect("presentation array");
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0]["output"], "DP-1");
+        assert_eq!(rows[0]["refresh_hz"], 60);
+        assert_eq!(rows[0]["flips"], 4);
+        assert_eq!(rows[0]["missed_refresh_percent"], 25.0);
+
+        assert_eq!(rows[1]["output"], "DP-2");
+        assert_eq!(rows[1]["refresh_hz"], 144);
+        assert_eq!(rows[1]["flips"], 10);
+        assert_eq!(rows[1]["missed_refresh_percent"], 0.0);
+
+        assert_eq!(rows[2]["output"], "HDMI-A-1");
+        assert_eq!(rows[2]["refresh_hz"], 120);
+        assert_eq!(rows[2]["variable_refresh"], true);
+        assert!(rows[2]["missed_refresh_percent"].is_null());
+    }
 }

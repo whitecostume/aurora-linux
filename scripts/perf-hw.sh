@@ -48,7 +48,15 @@ measure() {
     ' "$path.tmp" >"$path"
     rm -f -- "$path.tmp"
     jq '{scene, frames, render_ms, frame_ms, estimated_missed_refresh_percent,
-         gpu_elapsed_ms, gpu_samples, presentation, drm_planes, loop_wakeups, cpu_percent, rss_kb, peak_rss_kb}' "$path"
+         multi_output_mixed_refresh, gpu_elapsed_ms, gpu_samples, gpu_stages_ms,
+         cpu_stages_ms, gpu_memory_kb, gpu_memory_delta_kb, presentation,
+         drm_planes, loop_wakeups, cpu_percent, rss_kb, peak_rss_kb}' "$path"
+    if jq -e '(.outputs | length) > 1 and (.scene == "drag" or .scene == "blur")' "$path" >/dev/null; then
+        jq -r '
+            "Multi-output cadence (mixed_refresh=\(.multi_output_mixed_refresh)): " +
+            ([.presentation[] | "\(.output)@\(.refresh_hz)Hz flips=\(.flips) missed=\(.missed_refresh_percent // "vrr")%"] | join(", "))
+        ' "$path"
+    fi
 }
 for ((round=1; round<=rounds; ++round)); do
     measure idle 'Leave the desktop static, with no video or animations.'

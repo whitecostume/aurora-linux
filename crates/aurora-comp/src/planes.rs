@@ -411,7 +411,9 @@ impl Desktop {
         if prepare_windows {
             let trees =
                 render::collect_window_elements_with(renderer, &mut app.windows, backing, false);
-            render::render_window_textures(
+            app.live_perf
+                .begin_stage(renderer, crate::live_perf::GpuStage::Windows);
+            let windows_result = render::render_window_textures(
                 renderer,
                 &mut app.windows,
                 app.active.as_ref(),
@@ -420,8 +422,10 @@ impl Desktop {
                 &mut app.window_texture_cache,
                 backing,
                 &trees,
-            )
-            .ok()?;
+            );
+            app.live_perf
+                .end_stage(renderer, crate::live_perf::GpuStage::Windows);
+            windows_result.ok()?;
         }
         let extent = app.layout.output_source(index, scale).size;
         let mut acrylic = render::acrylic_targets(app, extent, Some(index), scale);
@@ -670,7 +674,9 @@ impl Desktop {
         if app.grab.is_none() {
             self.preview_backdrops.clear();
         }
-        render::local_backdrops(
+        app.live_perf
+            .begin_stage(renderer, crate::live_perf::GpuStage::Blur);
+        let blur_result = render::local_backdrops(
             app,
             renderer,
             extent,
@@ -681,8 +687,10 @@ impl Desktop {
             &mut self.preview_backdrops,
             preview_physical,
             self.preview_ids.as_ref(),
-        )
-        .ok()?;
+        );
+        app.live_perf
+            .end_stage(renderer, crate::live_perf::GpuStage::Blur);
+        blur_result.ok()?;
         let mut overlays = Vec::new();
         let mut layers: Vec<_> = app
             .layers

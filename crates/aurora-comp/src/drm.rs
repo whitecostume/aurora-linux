@@ -1296,15 +1296,18 @@ impl DrmRuntime {
                     }
                 }
                 surface.clock.start(now);
-                let frame = surface
-                    .presenter
-                    .render_frame(
-                        &mut self.renderer,
-                        &elements,
-                        Color32F::TRANSPARENT,
-                        FrameFlags::DEFAULT,
-                    )
-                    .map_err(|err| anyhow::anyhow!("DRM render_frame: {err:?}"))?;
+                app.live_perf
+                    .begin_stage(&mut self.renderer, crate::live_perf::GpuStage::Composite);
+                let frame_result = surface.presenter.render_frame(
+                    &mut self.renderer,
+                    &elements,
+                    Color32F::TRANSPARENT,
+                    FrameFlags::DEFAULT,
+                );
+                app.live_perf
+                    .end_stage(&mut self.renderer, crate::live_perf::GpuStage::Composite);
+                let frame =
+                    frame_result.map_err(|err| anyhow::anyhow!("DRM render_frame: {err:?}"))?;
                 surface.dirty = false;
                 if !frame.is_empty {
                     let direct = matches!(&frame.primary_element, PrimaryPlaneElement::Element(_));

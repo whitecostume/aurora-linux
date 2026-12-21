@@ -496,46 +496,59 @@ pub(super) fn render_scene(
             Rectangle::new(loc, Size::from((size.w, size.h)))
         });
         let dirty = virtual_damage(state, target, &stacks, scale, damage, cursor)?;
-        let mut framebuffer = renderer.bind(target)?;
-        let mut frame = renderer.render(&mut framebuffer, output_size, Transform::Normal)?;
-        // Each stack ends in a full-output wallpaper. Avoid writing the
-        // same high-DPI pixels twice. A cursor or merged rectangle that
-        // touches a gap still needs the background underneath.
-        let clear: Vec<_> = dirty
-            .iter()
-            .copied()
-            .filter(|rect| {
-                !state.wallpaper_opaque
-                    || !(0..stacks.len()).any(|index| {
-                        state.layout.output_source(index, scale).intersection(*rect) == Some(*rect)
-                    })
-            })
-            .collect();
-        if !clear.is_empty() {
-            frame.clear(state.background_color(), &clear)?;
-        }
-        for (index, elements) in stacks.iter().enumerate() {
-            use smithay::backend::renderer::element::utils::{Relocate, RelocateRenderElement};
-            let region = state.layout.output_source(index, scale);
-            let clips: Vec<_> = dirty
+        state
+            .live_perf
+            .begin_stage(renderer, crate::live_perf::GpuStage::Composite);
+        let draw_res: Result<()> = (|| {
+            let mut framebuffer = renderer.bind(target)?;
+            let mut frame = renderer.render(&mut framebuffer, output_size, Transform::Normal)?;
+            // Each stack ends in a full-output wallpaper. Avoid writing the
+            // same high-DPI pixels twice. A cursor or merged rectangle that
+            // touches a gap still needs the background underneath.
+            let clear: Vec<_> = dirty
                 .iter()
-                .filter_map(|r| r.intersection(region))
+                .copied()
+                .filter(|rect| {
+                    !state.wallpaper_opaque
+                        || !(0..stacks.len()).any(|index| {
+                            state.layout.output_source(index, scale).intersection(*rect)
+                                == Some(*rect)
+                        })
+                })
                 .collect();
-            if clips.is_empty() {
-                continue;
+            if !clear.is_empty() {
+                frame.clear(state.background_color(), &clear)?;
             }
-            if region == damage {
-                draw_occluded_elements(&mut frame, scale, elements, &clips)?;
-            } else {
-                let local: Vec<_> = elements
+            for (index, elements) in stacks.iter().enumerate() {
+                use smithay::backend::renderer::element::utils::{Relocate, RelocateRenderElement};
+                let region = state.layout.output_source(index, scale);
+                let clips: Vec<_> = dirty
                     .iter()
-                    .map(|e| RelocateRenderElement::from_element(e, region.loc, Relocate::Relative))
+                    .filter_map(|r| r.intersection(region))
                     .collect();
-                draw_occluded_elements(&mut frame, scale, &local, &clips)?;
+                if clips.is_empty() {
+                    continue;
+                }
+                if region == damage {
+                    draw_occluded_elements(&mut frame, scale, elements, &clips)?;
+                } else {
+                    let local: Vec<_> = elements
+                        .iter()
+                        .map(|e| {
+                            RelocateRenderElement::from_element(e, region.loc, Relocate::Relative)
+                        })
+                        .collect();
+                    draw_occluded_elements(&mut frame, scale, &local, &clips)?;
+                }
             }
-        }
-        draw_osd_and_cursor(&mut frame, state, shape, scale, &[damage])?;
-        let _ = frame.finish()?;
+            draw_osd_and_cursor(&mut frame, state, shape, scale, &[damage])?;
+            let _ = frame.finish()?;
+            Ok(())
+        })();
+        state
+            .live_perf
+            .end_stage(renderer, crate::live_perf::GpuStage::Composite);
+        draw_res?;
     } else {
         state.virtual_damage = None;
         draw_sampled_scene(state, renderer, target, output_size, scale)?;
@@ -629,7 +642,10 @@ fn draw_sampled_scene(
     ensure_rounded_program(state, renderer);
     ensure_shadow_program(state, renderer);
     let control_glyphs = state.control_glyphs.as_ref();
-    render_window_textures(
+    state
+        .live_perf
+        .begin_stage(renderer, crate::live_perf::GpuStage::Windows);
+    let win_res = render_window_textures(
         renderer,
         &mut state.windows,
         state.active.as_ref(),
@@ -638,7 +654,11 @@ fn draw_sampled_scene(
         &mut state.window_texture_cache,
         scale,
         &window_elements,
-    )?;
+    );
+    state
+        .live_perf
+        .end_stage(renderer, crate::live_perf::GpuStage::Windows);
+    win_res?;
     let mut acrylic = resolve_acrylic(state, output_size);
     let mut layer_order = (0..state.layers.len()).collect::<Vec<_>>();
     layer_order.sort_by_key(|index| layer_rank(state.layers[*index].layer));
@@ -647,7 +667,10 @@ fn draw_sampled_scene(
 
     let mut switcher_frame = switcher::Frame::prepare(state, renderer)?;
 
-    {
+    state
+        .live_perf
+        .begin_stage(renderer, crate::live_perf::GpuStage::Composite);
+    let scene_res: Result<()> = (|| {
         let mut framebuffer = renderer
             .bind(target)
             .map_err(|err| anyhow::anyhow!("binding offscreen target: {err}"))?;
@@ -785,15 +808,29 @@ fn draw_sampled_scene(
         let _ = frame
             .finish()
             .map_err(|err| anyhow::anyhow!("finishing offscreen scene: {err}"))?;
-    }
+        Ok(())
+    })();
+    state
+        .live_perf
+        .end_stage(renderer, crate::live_perf::GpuStage::Composite);
+    scene_res?;
 
     if needs_backdrop {
         // A window (or the overview, a snap preview or an IME popup) sits
         // behind at least one acrylic layer, so its blur must sample the scene
         // that was just rendered: finish the scene, build the missing
         // backdrops and draw the layers in a second pass.
+        state
+            .live_perf
+            .begin_stage(renderer, crate::live_perf::GpuStage::Blur);
         build_dynamic_acrylic(state, renderer, target, &mut acrylic);
-        {
+        state
+            .live_perf
+            .end_stage(renderer, crate::live_perf::GpuStage::Blur);
+        state
+            .live_perf
+            .begin_stage(renderer, crate::live_perf::GpuStage::Shell);
+        let shell_res: Result<()> = (|| {
             let mut framebuffer = renderer
                 .bind(target)
                 .map_err(|err| anyhow::anyhow!("binding offscreen target: {err}"))?;
@@ -819,7 +856,12 @@ fn draw_sampled_scene(
             let _ = frame
                 .finish()
                 .map_err(|err| anyhow::anyhow!("finishing offscreen overlay: {err}"))?;
-        }
+            Ok(())
+        })();
+        state
+            .live_perf
+            .end_stage(renderer, crate::live_perf::GpuStage::Shell);
+        shell_res?;
     }
 
     if let Some(switcher) = switcher_frame.as_mut() {
