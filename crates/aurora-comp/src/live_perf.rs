@@ -141,6 +141,10 @@ struct Sample {
     last_move: Option<(i32, i32)>,
     move_frames: u64,
     cross_output_move_frames: u64,
+    preview_visible: bool,
+    preview_ms: Vec<f64>,
+    after_preview_ms: Vec<f64>,
+    crossing_ms: Vec<f64>,
     gpu: GpuSample,
     presentation: std::collections::HashMap<usize, Presentation>,
     planes: Planes,
@@ -314,6 +318,10 @@ impl LivePerf {
             last_move: None,
             move_frames: 0,
             cross_output_move_frames: 0,
+            preview_visible: false,
+            preview_ms: Vec::new(),
+            after_preview_ms: Vec::new(),
+            crossing_ms: Vec::new(),
             gpu: GpuSample::default(),
             stream,
             deadline: now + Duration::from_millis(ms),
@@ -413,6 +421,16 @@ impl LivePerf {
         report["drm_planes"] = serde_json::json!(sample.planes);
         report["window_cache"] =
             serde_json::json!({"wayland": sample.cache[0], "x11": sample.cache[1]});
+        for (key, times) in [
+            ("preview", &sample.preview_ms),
+            ("after_preview", &sample.after_preview_ms),
+            ("crossing", &sample.crossing_ms),
+        ] {
+            report["drag_phases"][key] = serde_json::json!({
+                "frames": times.len(),
+                "render_ms": crate::perf_stats(times),
+            });
+        }
         report["move_frames"] = sample.move_frames.into();
         report["cross_output_move_frames"] = sample.cross_output_move_frames.into();
         report["loop_wakeups"] = sample.wakeups.into();
@@ -469,9 +487,18 @@ impl crate::App {
             return;
         };
         let previous = sample.last_frame.replace(started).unwrap_or(started);
+        let elapsed = started.elapsed();
         sample
             .recorder
-            .record(started.elapsed(), started.duration_since(previous));
+            .record(elapsed, started.duration_since(previous));
+        let ms = elapsed.as_secs_f64() * 1000.;
+        let preview = self.snap_preview.is_some();
+        let after_preview = std::mem::replace(&mut sample.preview_visible, preview) && !preview;
+        if preview {
+            sample.preview_ms.push(ms);
+        } else if after_preview {
+            sample.after_preview_ms.push(ms);
+        }
         sample.cache = [
             self.window_texture_cache.stats.since(sample.cache_start[0]),
             self.x11_texture_cache.stats.since(sample.cache_start[1]),
@@ -484,11 +511,13 @@ impl crate::App {
         let rect = self
             .windows
             .iter()
+            .filter_map(crate::ManagedWindow::as_xdg)
             .find(|w| w.render_visible && w.surface() == surface)
             .map(|w| crate::Rectangle::new(w.visual_position(), w.visual_frame_size()))
             .or_else(|| {
-                self.x11_windows
+                self.windows
                     .iter()
+                    .filter_map(crate::ManagedWindow::as_x11)
                     .find(|w| &w.surface == surface)
                     .map(|w| self.x11_frame_rect(w))
             });
@@ -509,6 +538,9 @@ impl crate::App {
                 .is_some()
             {
                 sample.cross_output_move_frames += 1;
+                if !preview && !after_preview {
+                    sample.crossing_ms.push(ms);
+                }
             }
         }
     }

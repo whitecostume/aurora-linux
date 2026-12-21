@@ -145,7 +145,7 @@ fn draw(
             label.style,
             *color,
             bounds.width(),
-            false,
+            None,
             scale,
         );
         canvas.save();

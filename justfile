@@ -342,10 +342,13 @@ skia:
 skia-present:
     bash scripts/skia.sh present
 
+skia-clock:
+    bash scripts/skia.sh clock
+
 skia-shared:
     bash scripts/skia.sh shared
 
-skia-reference: skia-present
+skia-reference: skia-present skia-clock
     bash scripts/skia-reference.sh
 
 perf-skia:

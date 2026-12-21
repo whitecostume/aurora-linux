@@ -168,7 +168,11 @@ def measure(scene, processes):
 
 
 results = []
-for scene in ("x11-tile", "x11-full", "single-drag", "dual-local-drag", "dual-drag"):
+scenes = ("x11-tile", "x11-full", "single-drag", "dual-local-drag", "dual-drag")
+only = os.environ.get("AURORA_PERF_SCENE")
+if only and only not in scenes:
+    sys.exit(f"Expected one of {scenes}")
+for scene in (only,) if only else scenes:
     processes = []
     try:
         results.extend(measure(scene, processes))
@@ -187,6 +191,16 @@ for scene in sorted({r["scene"] for r in results}):
     group = [r for r in results if r["scene"] == scene]
     summary[scene] = {key: statistics.median(r["render_ms"][key] for r in group)
                       for key in ("p50", "p95", "p99")}
+    if scene == "dual-drag":
+        phases = {}
+        for phase in ("preview", "after_preview", "crossing"):
+            measured = [r["drag_phases"][phase] for r in group if r["drag_phases"][phase]["frames"]]
+            phases[phase] = {"frames": sum(r["frames"] for r in measured),
+                             "rounds": len(measured)}
+            if measured:
+                phases[phase].update({key: statistics.median(r["render_ms"][key] for r in measured)
+                                      for key in ("p50", "p95", "max")})
+        summary[scene]["phases"] = phases
     summary[scene]["cpu_percent"] = statistics.median(r["cpu_percent"] for r in group)
 (out / "results.json").write_text(json.dumps({"rounds": rounds, "duration_ms": duration,
     "medians": summary, "samples": results}, indent=2) + "\n")

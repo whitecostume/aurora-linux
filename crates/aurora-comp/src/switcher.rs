@@ -77,24 +77,10 @@ impl App {
             .windows
             .iter()
             .rev()
-            .filter(|window| {
-                window.output == output
-                    && window.workspace == self.active_workspace(output)
-                    && window.mapped
-                    && !window.closing
+            .filter(|w| {
+                w.output == output && w.workspace == self.active_workspace(output) && w.listed()
             })
-            .map(|window| window.id)
-            .chain(
-                self.x11_windows
-                    .iter()
-                    .rev()
-                    .filter(|window| {
-                        window.output == output
-                            && self.x11_on_active_workspace(window)
-                            && window.x11.is_mapped()
-                    })
-                    .map(|window| window.id),
-            )
+            .map(|w| w.id)
             .collect();
         ids.sort_by_key(|id| {
             self.switcher_mru
@@ -110,17 +96,7 @@ impl App {
             let offset = if backwards { switcher.ids.len() - 1 } else { 1 };
             switcher.selected = (switcher.selected + offset) % switcher.ids.len();
         } else {
-            let active = self
-                .active
-                .as_ref()
-                .and_then(|surface| self.index_of(surface))
-                .map(|index| (self.windows[index].id, self.windows[index].output))
-                .or_else(|| {
-                    self.x11_windows
-                        .iter()
-                        .find(|window| Some(window.id) == self.active_x11)
-                        .map(|window| (window.id, window.output))
-                });
+            let active = self.active_window().map(|w| (w.id, w.output));
             let output = active.map_or_else(
                 || {
                     self.layout
@@ -171,11 +147,6 @@ impl App {
             .filter(|index| self.windows[*index].id != id)
         {
             self.set_fullscreen(index, false);
-        }
-        if let Some(index) = self.x11_windows.iter().position(|window| {
-            Some(window.id) == self.active_x11 && window.id != id && window.x11.is_fullscreen()
-        }) {
-            self.set_x11_fullscreen(index, false);
         }
         self.apply_shell_command(ShellCommand::Activate { id });
         info!(id, "Alt+Tab activated window");
@@ -314,21 +285,30 @@ impl Frame {
                 6.0,
                 color(theme.surface_2),
             );
-            let (title, app_id, preview) =
-                if let Some(window) = app.windows.iter().find(|window| window.id == id) {
-                    let preview = app.window_texture_cache.get(&id).cloned().or_else(|| {
-                        hidden_thumbnail(renderer, window, theme, app.control_glyphs.as_ref())
-                    });
-                    (&window.title, &window.app_id, preview)
-                } else if let Some(window) = app.x11_windows.iter().find(|window| window.id == id) {
-                    (
-                        &window.title,
-                        &window.app_id,
-                        app.x11_texture_cache.get(&id).cloned(),
-                    )
-                } else {
-                    continue;
-                };
+            let (title, app_id, preview) = if let Some(window) = app
+                .windows
+                .iter()
+                .filter_map(ManagedWindow::as_xdg)
+                .find(|window| window.id == id)
+            {
+                let preview = app.window_texture_cache.get(&id).cloned().or_else(|| {
+                    hidden_thumbnail(renderer, window, theme, app.control_glyphs.as_ref())
+                });
+                (&window.title, &window.app_id, preview)
+            } else if let Some(window) = app
+                .windows
+                .iter()
+                .filter_map(ManagedWindow::as_x11)
+                .find(|window| window.id == id)
+            {
+                (
+                    &window.title,
+                    &window.app_id,
+                    app.x11_texture_cache.get(&id).cloned(),
+                )
+            } else {
+                continue;
+            };
             if let Some(texture) = preview {
                 let size = texture.size();
                 let ratio = overview::fit_scale(PREVIEW_WIDTH, PREVIEW_HEIGHT, (size.w, size.h));
@@ -540,7 +520,7 @@ impl Frame {
 
 fn hidden_thumbnail(
     renderer: &mut GlesRenderer,
-    window: &Window,
+    window: &XdgWindow,
     theme: Theme,
     glyphs: Option<&ControlGlyphs>,
 ) -> Option<GlesTexture> {

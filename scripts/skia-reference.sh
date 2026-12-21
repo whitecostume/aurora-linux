@@ -39,5 +39,28 @@ for scale in 120 150 180 240; do
         --virtual-time-budget=1500 --screenshot="$out/chrome-$scale.png" "file://$PWD/probe.html" \
         >"$out/chrome-$scale.log" 2>&1
 done
+# A monochrome text strip isolates the delivered .c-time font, padding
+# and tabular figures from wallpaper and the compositor blur.
+python3 - "$OLDPWD/out/skia-clock/metrics.json" <<'PY_CLOCK'
+import html, json, sys
+from pathlib import Path
+rows = json.loads(Path(sys.argv[1]).read_text())
+assert len(rows) == 18
+fonts = Path("probe.html").read_text().split("body {")[0]
+with Path("clock.html").open("w") as dest:
+    print(fonts, """body{margin:0;background:black;color:white;font-family:LocalInter,LocalCJK;
+      text-rendering:optimizeLegibility}
+      .row{height:32px;display:flex;justify-content:flex-end;align-items:center;padding-right:188px}
+      .c-time{height:22px;padding:0 7px;display:flex;align-items:center;font-variant-numeric:tabular-nums}
+      </style>""", file=dest)
+    for row in rows:
+        size, height = row["font_size"], row["line_height"]
+        print(f'<div class="row"><span class="c-time" style="font-size:{size}px;line-height:{height}px">'
+              f'{html.escape(row["text"])}</span></div>', file=dest)
+PY_CLOCK
+"$chrome" --user-data-dir="$tmp/profile" --disable-gpu --disable-lcd-text \
+    --disable-background-networking --window-size=1440,576 --force-device-scale-factor=1 \
+    --virtual-time-budget=1500 --screenshot="$out/clock.png" "file://$PWD/clock.html" \
+    >"$out/clock.log" 2>&1
 cd - >/dev/null
 python3 scripts/compare-skia.py "$out"

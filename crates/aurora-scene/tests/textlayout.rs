@@ -106,3 +106,64 @@ fn shipped_font_shapes_latin_and_cjk_with_no_system_fallback() {
     assert_eq!(text.line_number(), 2);
     assert!(text.longest_line() > 0.);
 }
+
+#[test]
+fn wrapped_labels_and_input_share_the_packaged_text_engine() {
+    use aurora_text::{
+        InputRect, InputRenderer, InputStyle, TextInput, WEIGHT_BODY, WEIGHT_LABEL, WEIGHT_MEDIUM,
+        WEIGHT_STRONG, WEIGHT_THIN, draw_text_input,
+    };
+    let path = std::path::Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../resources/assets/fonts/NotoSansSC-VF.ttf"
+    ));
+    let mut engine = SkiaTextRenderer::from_files(&[("Noto Sans SC", path)]).unwrap();
+    for weight in [
+        WEIGHT_THIN,
+        WEIGHT_BODY,
+        WEIGHT_MEDIUM,
+        WEIGHT_LABEL,
+        WEIGHT_TITLE,
+        WEIGHT_STRONG,
+    ] {
+        let style = aurora_text::TextStyle::new(16., 24., "Noto Sans SC").weight(weight);
+        let text = "Aurora 极光\n第二行\n第三行";
+        let (bitmap, lines) = engine.rasterize_wrapped_styled(text, style, [255; 4], 160., 2);
+        assert_eq!((lines, bitmap.height), (2, 52));
+        assert_eq!(engine.measure_wrapped_styled(text, style, 160.), 72);
+        assert!(
+            engine
+                .layout(text, style, [255; 4], 160., true)
+                .did_exceed_max_lines()
+        );
+    }
+    let style = InputStyle {
+        font_size: 16.,
+        line_height: 24.,
+        family: "Noto Sans SC",
+        text: TextColor::rgb(255, 255, 255),
+        placeholder: TextColor::rgb(130, 130, 130),
+        background: TextColor::rgb(20, 20, 20),
+        border: TextColor::rgb(80, 80, 80),
+        accent: TextColor::rgb(0, 140, 250),
+        radius: 4.,
+        padding: 6.,
+    };
+    assert_eq!(engine.input_metrics("", &style, 80.).caret_x, [0.]);
+    let text = "A极𠀀光B  ";
+    let m = engine.input_metrics(text, &style, 20.);
+    assert_eq!(m.caret_x.len(), text.chars().count() + 1);
+    assert!(m.caret_x.windows(2).all(|x| x[0] <= x[1]));
+    assert!(m.caret_x[4] > m.caret_x[3] && m.caret_x[7] > m.caret_x[5]);
+    let mut input = TextInput::new();
+    input.set_text("Aurora 极光 Aurora 极光");
+    let mut canvas = Canvas::new_transparent(120, 40);
+    let rect = InputRect::new(4, 4, 100, 32);
+    let x = draw_text_input(&mut canvas, &mut engine, &mut input, rect, &style, true, "");
+    assert!(input.scroll() > 0. && (10..=98).contains(&x));
+    input.pointer_press(0, false);
+    input.pointer_press(2, true);
+    assert_eq!(input.selection(), Some((0, 2)));
+    let x = draw_text_input(&mut canvas, &mut engine, &mut input, rect, &style, true, "");
+    assert!((10..=98).contains(&x));
+}

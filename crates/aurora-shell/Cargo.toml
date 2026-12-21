@@ -8,7 +8,11 @@ license.workspace = true
 name = "aurora-shell"
 path = "src/main.rs"
 
+[features]
+skia-clock-test = ["dep:aurora-scene"]
+
 [dependencies]
+aurora-scene = { workspace = true, optional = true, features = ["skia"] }
 aurora-ui.workspace = true
 anyhow.workspace = true
 aurora-ai = { path = "../aurora-ai" }

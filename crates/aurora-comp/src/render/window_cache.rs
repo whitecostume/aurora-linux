@@ -151,7 +151,7 @@ fn parts(tree: &[SurfaceElement], scale: f64, origin: Point<i32, Physical>) -> V
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_window_textures(
     renderer: &mut GlesRenderer,
-    windows: &[Window],
+    windows: &[ManagedWindow],
     active: Option<&WlSurface>,
     theme: Theme,
     glyphs: Option<&ControlGlyphs>,
@@ -161,7 +161,11 @@ pub(crate) fn render_window_textures(
 ) -> Result<Vec<Option<u64>>> {
     let mut ids = Vec::with_capacity(windows.len());
     let mut live = HashSet::new();
-    for (window, tree) in windows.iter().zip(trees) {
+    for (entry, tree) in windows.iter().zip(trees) {
+        let ManagedWindow::Xdg(window) = entry else {
+            ids.push(None);
+            continue;
+        };
         if !window.render_visible || window.content_size.w <= 0 {
             ids.push(None);
             continue;
@@ -207,18 +211,19 @@ pub(crate) fn render_window_textures(
 /// `render_window_textures` for Wayland windows.
 pub(crate) fn render_x11_window_textures(
     renderer: &mut GlesRenderer,
-    windows: &mut [X11Window],
-    active: Option<u64>,
+    windows: &mut [ManagedWindow],
+    active: Option<&WlSurface>,
     theme: Theme,
     glyphs: Option<&ControlGlyphs>,
     cache: &mut WindowCache,
     scale: f64,
-) -> Result<Vec<Option<u64>>> {
-    let mut ids = Vec::with_capacity(windows.len());
+) -> Result<()> {
     let mut live = HashSet::new();
-    for window in windows.iter_mut() {
+    for entry in windows.iter_mut() {
+        let ManagedWindow::X11(window) = entry else {
+            continue;
+        };
         if window.x11.is_minimized() && window.dock.progress.is_settled() {
-            ids.push(None);
             continue;
         }
         let fullscreen = window.x11.is_fullscreen();
@@ -231,7 +236,6 @@ pub(crate) fn render_x11_window_textures(
             ))
         };
         if frame_size.w <= 0 || frame_size.h <= 0 {
-            ids.push(None);
             continue;
         }
         live.insert(window.id);
@@ -271,7 +275,7 @@ pub(crate) fn render_x11_window_textures(
                 1.0,
                 Kind::Unspecified,
             );
-        let focused = active == Some(window.id);
+        let focused = active == Some(&window.surface);
         let key = WindowKey {
             theme,
             scale,
@@ -362,8 +366,7 @@ pub(crate) fn render_x11_window_textures(
                 Ok(())
             },
         )?;
-        ids.push(Some(window.id));
     }
     cache.entries.retain(|id, _| live.contains(id));
-    Ok(ids)
+    Ok(())
 }

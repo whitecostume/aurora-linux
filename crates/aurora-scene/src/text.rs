@@ -1,14 +1,16 @@
 //! SkParagraph adapter for the existing aurora-text style and bitmap contracts.
 use anyhow::{Context, Result};
-use aurora_text::{Canvas, TextBitmap, TextColor, TextStyle};
+use aurora_text::{
+    Canvas, InputMetrics, InputRenderer, InputStyle, TextBitmap, TextColor, TextStyle,
+};
 use skia_safe::{
     AlphaType, Color, ColorType, FontArguments, FontMgr, FontStyle, ImageInfo,
     font_arguments::{VariationPosition, variation_position::Coordinate},
     font_style::{Slant, Width},
     icu, surfaces,
     textlayout::{
-        FontCollection, Paragraph, ParagraphBuilder, ParagraphStyle, StrutStyle,
-        TextStyle as SkStyle, TypefaceFontProvider,
+        FontCollection, Paragraph, ParagraphBuilder, ParagraphStyle, RectHeightStyle,
+        RectWidthStyle, StrutStyle, TextStyle as SkStyle, TypefaceFontProvider,
     },
 };
 use std::path::Path;
@@ -55,21 +57,35 @@ impl SkiaTextRenderer {
         width: f32,
         single: bool,
     ) -> Paragraph {
-        self.layout_at_scale(text, style, color, width, single, 1.)
+        self.layout_at_scale(text, style, color, width, single.then_some(1), 1.)
     }
 
     pub(crate) fn layout_at_scale(
         &self,
         text: &str,
         style: TextStyle,
+        color: [u8; 4],
+        width: f32,
+        limit: Option<usize>,
+        scale: f32,
+    ) -> Paragraph {
+        self.paragraph(text, style, style.family, color, width, limit, scale)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn paragraph(
+        &self,
+        text: &str,
+        style: TextStyle,
+        family: &str,
         [r, g, b, a]: [u8; 4],
         width: f32,
-        single: bool,
+        limit: Option<usize>,
         scale: f32,
     ) -> Paragraph {
         let mut ts = SkStyle::new();
         let weight = i32::from(style.weight.0);
-        let families = [style.family, "Inter", "Noto Sans SC"];
+        let families = [family, "Inter", "Noto Sans SC"];
         let font_style = FontStyle::new(weight.into(), Width::NORMAL, Slant::Upright);
         let size = style.font_size * scale;
         ts.set_font_families(&families)
@@ -119,8 +135,8 @@ impl SkiaTextRenderer {
             .set_text_style(&ts)
             .set_apply_rounding_hack(false)
             .set_letter_spacing_by_css_spec(true);
-        if single {
-            paragraph.set_max_lines(1).set_ellipsis("…");
+        if let Some(lines) = limit {
+            paragraph.set_max_lines(lines.max(1)).set_ellipsis("…");
         }
         let mut builder = ParagraphBuilder::new(&paragraph, self.fonts.clone());
         builder.add_text(text);
@@ -141,6 +157,27 @@ impl SkiaTextRenderer {
         self.layout(text, style, [0; 4], width, false)
             .height()
             .ceil() as i32
+    }
+
+    pub fn rasterize_wrapped_styled(
+        &self,
+        text: &str,
+        style: TextStyle,
+        rgba: [u8; 4],
+        width: f32,
+        max_lines: usize,
+    ) -> (TextBitmap, usize) {
+        let limit = max_lines.max(1);
+        let p = self.layout_at_scale(text, style, rgba, width, Some(limit), 1.);
+        let lines = p.line_number().clamp(1, limit);
+        (
+            bitmap(
+                &p,
+                width,
+                style.line_height.ceil() as i32 * limit as i32 + 4,
+            ),
+            lines,
+        )
     }
 
     pub fn rasterize_styled(
@@ -175,6 +212,57 @@ impl SkiaTextRenderer {
         let height = p.height().ceil() as i32;
         canvas.blend_bitmap(&bitmap(&p, max_width, height), x, y);
         height
+    }
+}
+
+impl InputRenderer for SkiaTextRenderer {
+    fn input_metrics(&mut self, text: &str, style: &InputStyle<'_>, _width: f32) -> InputMetrics {
+        // The field scrolls over a complete single line. Shaping against
+        // its viewport would wrap or truncate the caret positions.
+        let p = self.paragraph(
+            text,
+            TextStyle::new(style.font_size, style.line_height, "Inter"),
+            style.family,
+            [0; 4],
+            f32::INFINITY,
+            None,
+            1.,
+        );
+        let mut caret_x = vec![0.];
+        let mut utf16 = 0;
+        let mut x = 0_f32;
+        // SkParagraph ranges count UTF-16 code units, TextInput counts
+        // scalar values. A surrogate pair advances exactly one caret.
+        for ch in text.chars() {
+            let next = utf16 + ch.len_utf16();
+            for region in
+                p.get_rects_for_range(utf16..next, RectHeightStyle::Tight, RectWidthStyle::Tight)
+            {
+                x = x.max(region.rect.right);
+            }
+            caret_x.push(x);
+            utf16 = next;
+        }
+        InputMetrics { width: x, caret_x }
+    }
+
+    fn input_bitmap(
+        &mut self,
+        text: &str,
+        style: &InputStyle<'_>,
+        color: TextColor,
+        width: f32,
+    ) -> TextBitmap {
+        let p = self.paragraph(
+            text,
+            TextStyle::new(style.font_size, style.line_height, "Inter"),
+            style.family,
+            color.as_rgba(),
+            width,
+            Some(1),
+            1.,
+        );
+        bitmap(&p, width, style.line_height.ceil() as i32 + 4)
     }
 }
 

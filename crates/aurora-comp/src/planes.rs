@@ -130,9 +130,10 @@ impl App {
             || self.workspace_motion(index).is_some()
             || self.grab.is_some()
             || self
-                .x11_windows
+                .windows
                 .iter()
-                .any(|w| w.output == index && self.x11_on_active_workspace(w))
+                .filter_map(ManagedWindow::as_x11)
+                .any(|w| w.output == index && self.window_on_active_workspace(w))
             || self.x11_popups.iter().any(|p| self.x11_popup_visible(p))
             || (self.perf_osd.is_some() && self.layout.primary == index)
         {
@@ -141,6 +142,7 @@ impl App {
         let top = self
             .windows
             .iter()
+            .filter_map(ManagedWindow::as_xdg)
             .rev()
             .find(|w| w.render_visible && w.output == index)?;
         if top.decorated()
@@ -277,6 +279,8 @@ struct Identity {
 #[derive(Default)]
 pub(super) struct Desktop {
     ids: HashMap<(u64, u8), Identity>,
+    preview_ids: Option<[Id; 5]>,
+    preview_backdrops: HashMap<usize, render::LocalBackdrop>,
     backdrops: HashMap<usize, render::LocalBackdrop>,
     wallpaper: Option<(Option<WallpaperKey>, TextureBuffer<GlesTexture>)>,
 }
@@ -288,7 +292,7 @@ struct WindowLayer<'a> {
     radius: f32,
     focused: bool,
     cache: &'a render::WindowCache,
-    native: Option<&'a Window>,
+    native: Option<&'a XdgWindow>,
 }
 
 // Stationary windows are clipped to their workspace output. During a move
@@ -296,38 +300,40 @@ struct WindowLayer<'a> {
 fn window_layers(app: &App, index: usize) -> impl Iterator<Item = WindowLayer<'_>> {
     let moving =
         |s: &WlSurface| matches!(&app.grab, Some(Grab::Move { surface, .. }) if surface == s);
-    let x11 = app.x11_windows.iter().rev().filter_map(move |w| {
-        let alpha = w.dock.alpha();
-        if alpha <= 0.
-            || (!moving(&w.surface) && (w.output != index || !app.x11_on_active_workspace(w)))
-        {
-            return None;
-        }
-        Some(WindowLayer {
-            id: w.id,
-            rect: w.dock.frame(app.x11_frame_rect(w)),
-            alpha,
-            radius: w.radius(),
-            focused: !w.x11.is_fullscreen() && app.active_x11 == Some(w.id),
-            cache: &app.x11_texture_cache,
-            native: None,
-        })
-    });
-    let wayland = app
-        .windows
+    app.windows
         .iter()
         .rev()
-        .filter(move |w| w.render_visible && (w.output == index || moving(w.surface())))
-        .map(|w| WindowLayer {
-            id: w.id,
-            rect: Rectangle::new(w.visual_position(), w.visual_frame_size()),
-            alpha: w.alpha(),
-            radius: w.radius(),
-            focused: w.decorated() && app.active.as_ref() == Some(w.surface()),
-            cache: &app.window_texture_cache,
-            native: Some(w),
-        });
-    x11.chain(wayland)
+        .filter_map(move |entry| match entry {
+            ManagedWindow::X11(w) => {
+                let alpha = w.dock.alpha();
+                if alpha <= 0.
+                    || (!moving(&w.surface)
+                        && (w.output != index || !app.window_on_active_workspace(w)))
+                {
+                    return None;
+                }
+                Some(WindowLayer {
+                    id: w.id,
+                    rect: w.dock.frame(app.x11_frame_rect(w)),
+                    alpha,
+                    radius: w.radius(),
+                    focused: !w.x11.is_fullscreen() && app.active.as_ref() == Some(&w.surface),
+                    cache: &app.x11_texture_cache,
+                    native: None,
+                })
+            }
+            ManagedWindow::Xdg(w) => (w.render_visible
+                && (w.output == index || moving(w.surface())))
+            .then(|| WindowLayer {
+                id: w.id,
+                rect: Rectangle::new(w.visual_position(), w.visual_frame_size()),
+                alpha: w.alpha(),
+                radius: w.radius(),
+                focused: w.decorated() && app.active.as_ref() == Some(w.surface()),
+                cache: &app.window_texture_cache,
+                native: Some(w),
+            }),
+        })
 }
 
 impl Desktop {
@@ -346,7 +352,6 @@ impl Desktop {
             || app.pending_lock_confirmation.is_some()
             || app.overview
             || app.switcher.is_some()
-            || app.snap_preview.is_some()
             || app.dnd_icon.is_some()
             || !app.ime_popups.is_empty()
             || app.workspace_motion(index).is_some()
@@ -378,8 +383,8 @@ impl Desktop {
         .ok()?;
         render::render_x11_window_textures(
             renderer,
-            &mut app.x11_windows,
-            app.active_x11,
+            &mut app.windows,
+            app.active.as_ref(),
             theme,
             app.control_glyphs.as_ref(),
             &mut app.x11_texture_cache,
@@ -497,6 +502,33 @@ impl Desktop {
                 ],
             ));
         }
+        // A pointer crossing the seam can arm snap for just one frame.
+        // Keep output damage history alive across both edges of the preview.
+        // The front-to-back stack places the border above the fill, behind
+        // window shadows, and includes both in local acrylic samples.
+        let preview = app.snap_preview.filter(|rect| rect.overlaps(output.rect()));
+        if let Some(mut rect) = preview {
+            rect.loc -= offset;
+            let ids = self
+                .preview_ids
+                .get_or_insert_with(|| std::array::from_fn(|_| Id::new()));
+            for ((part, color), id) in render::snap_parts(rect, scale)
+                .into_iter()
+                .zip(ids.iter())
+                .rev()
+            {
+                elements.push(
+                    SolidColorRenderElement::new(
+                        id.clone(),
+                        part,
+                        CommitCounter::default(),
+                        color,
+                        Kind::Unspecified,
+                    )
+                    .into(),
+                );
+            }
+        }
         if self
             .wallpaper
             .as_ref()
@@ -529,13 +561,23 @@ impl Desktop {
             )
             .into(),
         );
+        // A one-frame preview must not evict the ribbon and Dock samples
+        // needed on the following frame. Recheck contributor damage in both
+        // caches, and release transient textures when the drag ends.
+        if app.grab.is_none() {
+            self.preview_backdrops.clear();
+        }
         render::local_backdrops(
             app,
             renderer,
             index,
             &elements,
             &mut acrylic,
-            &mut self.backdrops,
+            if preview.is_some() {
+                &mut self.preview_backdrops
+            } else {
+                &mut self.backdrops
+            },
         )
         .ok()?;
         let mut overlays = Vec::new();

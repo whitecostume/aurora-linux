@@ -173,6 +173,37 @@ id=$(control snapshot '{}' | jq -er '.windows[] | select(.title == "Workspace Ey
 snapshot '.active == $id and .windows[0].workspace == 0'
 capture visible
 
+# Map a native client over an existing X11 window. Check the actual overlap,
+# the order published to Shell and pointer targeting on both sides.
+"$bin/aurora-test-client" --app-id org.aurora.StackTest --color 285DEC >"$tmp/native.log" 2>&1 &
+native=$!
+pids+=("$native")
+front_native='(.windows | length == 2) and .windows[-1].app_id == "org.aurora.StackTest" and .windows[-1].active and .windows[-1].id == .active'
+front_x11='(.windows | length == 2) and .windows[-1].id == $id and .active == $id and .windows[-1].active'
+snapshot "$front_native"
+capture native-front
+overlap() { convert "$out/$1.png" -crop 30x30+310+230 +repage -depth 8 rgb:- | cksum; }
+click 330 240
+snapshot "$front_native"
+click 230 123
+snapshot "$front_x11"
+capture x11-front
+[[ $(overlap native-front) != "$(overlap x11-front)" ]]
+click 330 240
+snapshot "$front_x11"
+click 160 250
+snapshot "$front_native"
+capture native-raised
+[[ $(overlap native-front) == "$(overlap native-raised)" ]]
+key 56 1; key 15 1; key 15 0; key 56 0
+snapshot "$front_x11"
+key 56 1; key 15 1; key 15 0; key 56 0
+snapshot "$front_native"
+kill "$native"
+wait "$native" || true
+unset 'pids[-1]'
+snapshot '(.windows | length == 1) and .active == $id'
+
 # Transfer an actual UTF-8 selection in each direction. The native holder
 # uses a space before charset, while XWayland translates UTF8_STRING without it.
 hold_native() {
@@ -222,6 +253,7 @@ capture hidden
 pixel() { convert "$out/$1.png" -format '%[pixel:p{330,240}]' info:; }
 [[ $(pixel visible) != "$(pixel hidden)" ]]
 
+switches=$(grep -c "opening Alt+Tab switcher" "$tmp/comp.log" || true)
 # Alt+Tab has only the new window to choose from on workspace 2.
 xeyes -geometry 200x140+600+170 -title 'Second Eyes' >"$tmp/second.log" 2>&1 &
 second=$!
@@ -229,7 +261,16 @@ pids+=("$second")
 snapshot 'any(.windows[]; .title == "Second Eyes" and .workspace == 1 and .active)'
 key 56 1; key 15 1; key 15 0; key 56 0
 snapshot 'any(.windows[]; .title == "Second Eyes" and .active)'
-! grep -q "opening Alt+Tab switcher" "$tmp/comp.log"
+[[ $(grep -c "opening Alt+Tab switcher" "$tmp/comp.log" || true) == "$switches" ]]
+# Super+Left must route through the same snap shortcut as an XDG window.
+# 1440 - 88 logical work area, then two one-pixel frame borders.
+key 125 1; key 105 1; key 105 0; key 125 0
+for _ in {1..50}; do
+    width=$(LC_ALL=C xwininfo -name 'Second Eyes' | awk '/Width:/ { print $2 }')
+    [[ "$width" == 674 ]] && break
+    sleep .05
+done
+[[ "$width" == 674 ]] || { echo "Unexpected snapped X11 width $width" >&2; exit 1; }
 kill "$second"
 wait "$second" || true
 unset 'pids[-1]'

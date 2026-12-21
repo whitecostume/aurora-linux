@@ -793,6 +793,7 @@ dependencies = [
  "aurora-motion",
  "aurora-mpris",
  "aurora-net",
+ "aurora-scene",
  "aurora-search",
  "aurora-text",
  "aurora-ui",

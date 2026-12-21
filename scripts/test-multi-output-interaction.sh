@@ -110,6 +110,10 @@ capture workspace-split-before-drag
 # the first output. Local work area on the right starts at (1440+88,128+32).
 move 500 167
 button 1
+move 1435 300
+capture preview-primary
+move 1445 300
+capture preview-secondary
 move 1550 300
 capture during-drag
 button 0
@@ -370,6 +374,15 @@ def crop(scene, x, y, w=1, h=1):
         "convert", os.path.join(folder, scene+".png"), "-crop", f"{w}x{h}+{x}+{y}",
         "+repage", "-depth", "8", "rgb:-"
     ])
+# The preview belongs to one output at a time. Sample exposed wallpaper
+# above the moving frame, outside the ribbon and the window shadow.
+for x, scene, other in ((1000, "preview-primary", "preview-secondary"),
+                         (2010, "preview-secondary", "preview-primary")):
+    def sample(name):
+        return crop(name, x, 195, 12, 12)
+    clear = sample("workspace-split-before-drag")
+    assert sample(scene) != clear, f"missing snap preview at {x}"
+    assert sample(other) == sample("during-drag") == clear, f"stale preview at {x}"
 # The green client must span both sides of the seam until the button is
 # released. Sample below its header, clear of both Docks and the pointer.
 for x in (1380, 1610):

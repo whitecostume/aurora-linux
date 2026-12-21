@@ -5,7 +5,8 @@ and resolved theme colors. `Scene::edit` records a subtree by child index
 path. Snapshots share unchanged branches and can outlive an edit. The
 optional `skia` feature replays rectangles and SkParagraph labels. The
 `present` feature adds an xdg-toplevel diagnostic client. No installed
-client depends on this crate yet.
+client uses this crate at runtime. The shell can opt into a clock comparison
+in its test build.
 
 Run these recipes from the workspace root on x86_64 Linux with the normal
 development packages installed.
@@ -54,7 +55,19 @@ the SHA-256 pinned headless shell on first use. See
 `out/reference/skia-probe-159.0.8154.112/comparison.json` for ink bounds
 and RGB differences. The vertical edges must match and horizontal edges
 may differ by one physical pixel. This covers one diagnostic line only.
-Product design checks, editable text and IME remain separate.
+Product design checks and IME remain separate. The Skia text tests cover
+line limits, ellipsis, six weights and the shared single-line input painter.
+Caret offsets in the LTR test are Unicode scalar indices converted to UTF-16
+for SkParagraph.
+
+`just skia-clock` runs the shell's ribbon layout with two languages, three
+times and three text sizes. It checks the clock button anchor, line fit,
+glyph availability and stable width across digit changes. Both renderers
+use the same staged fonts. Inspect `out/skia-clock/{current,skia}.png` and
+`metrics.json` for the 18 rows. `just skia-reference` also runs this test
+and writes Chrome ink bounds and pixel differences to
+`out/skia-clock/comparison.json`. These clock differences are diagnostic.
+The one-pixel tolerance above applies only to the mixed-script probe.
 
 `just skia-shared` links a candidate shared object from the verified
 archive, checks relocations and exported binding symbols, and records
@@ -83,6 +96,10 @@ The driver accepts `AURORA_PERF_ROUNDS` (default 5) and `AURORA_PERF_MS`
   The frame decoration can stay cached in both cases.
 - The single-output and dual-output local runs use the same drag on the
   primary. The crossing run uses a wider sweep centered on the seam.
+  Use `AURORA_PERF_SCENE=dual-drag just perf-scenes` to isolate it. Inspect
+  `drag_phases` for frames with a snap preview, the first frame after it
+  disappears, and ordinary crossing frames. Check the sample counts before
+  interpreting percentiles for these short phases.
 - Output geometry is 1440 × 900 at 1× per connector with a 128 px vertical
   offset on the secondary. These are debug llvmpipe measurements.
 

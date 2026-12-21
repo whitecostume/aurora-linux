@@ -639,13 +639,9 @@ impl TextRenderer {
         ))
     }
 
-    pub fn new() -> Self {
-        let directory = std::path::PathBuf::from("/usr/share/fonts/aurora");
-        // Scene tests stage the image fonts without modifying the host.
-        #[cfg(debug_assertions)]
-        let directory = std::env::var_os("AURORA_TEST_FONT_DIR")
-            .map(std::path::PathBuf::from)
-            .unwrap_or(directory);
+    /// Load only the four packaged faces so probes can compare engines
+    /// without a host font silently replacing a missing delivery file.
+    pub fn from_design_dir(directory: &Path) -> Option<Self> {
         let design = [
             "InterVariable.ttf",
             "NotoSansSC-VF.ttf",
@@ -667,11 +663,25 @@ impl TextRenderer {
             if db.len() >= design.len() {
                 db.set_sans_serif_family("Inter");
                 db.set_monospace_family("JetBrains Mono");
-                return Self {
+                return Some(Self {
                     font_system: FontSystem::new_with_locale_and_db("zh-CN".to_string(), db),
                     cache: SwashCache::new(),
-                };
+                });
             }
+        }
+
+        None
+    }
+
+    pub fn new() -> Self {
+        let directory = std::path::PathBuf::from("/usr/share/fonts/aurora");
+        // Scene tests stage the image fonts without modifying the host.
+        #[cfg(debug_assertions)]
+        let directory = std::env::var_os("AURORA_TEST_FONT_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or(directory);
+        if let Some(renderer) = Self::from_design_dir(&directory) {
+            return renderer;
         }
 
         // Development fallback: a host without the installed delivery fonts
@@ -1317,6 +1327,47 @@ impl InputRect {
     }
 }
 
+/// Keep caret placement, selection and scrolling in one control when
+/// switching the shaping engine. Offsets are Unicode scalar indices.
+pub trait InputRenderer {
+    fn input_metrics(&mut self, text: &str, style: &InputStyle<'_>, width: f32) -> InputMetrics;
+    fn input_bitmap(
+        &mut self,
+        text: &str,
+        style: &InputStyle<'_>,
+        color: TextColor,
+        width: f32,
+    ) -> TextBitmap;
+}
+
+impl InputRenderer for TextRenderer {
+    fn input_metrics(&mut self, text: &str, style: &InputStyle<'_>, width: f32) -> InputMetrics {
+        self.measure_input(
+            text,
+            style.font_size,
+            style.line_height,
+            style.family,
+            width,
+        )
+    }
+    fn input_bitmap(
+        &mut self,
+        text: &str,
+        style: &InputStyle<'_>,
+        color: TextColor,
+        width: f32,
+    ) -> TextBitmap {
+        self.rasterize(
+            text,
+            style.font_size,
+            style.line_height,
+            style.family,
+            color.as_rgba(),
+            width,
+        )
+    }
+}
+
 /// Draw a single-line text field into `canvas` at `rect`.
 ///
 /// The field renders into its own canvas and is composited in one go, so text
@@ -1325,7 +1376,7 @@ impl InputRect {
 /// blinks otherwise (`TextInput::tick`).
 pub fn draw_text_input(
     canvas: &mut Canvas,
-    renderer: &mut TextRenderer,
+    renderer: &mut impl InputRenderer,
     input: &mut TextInput,
     rect: InputRect,
     style: &InputStyle<'_>,
@@ -1365,13 +1416,7 @@ pub fn draw_text_input(
 
     let avail = (width as f32 - style.padding * 2.0).max(1.0);
     let display = input.display_text().into_owned();
-    let metrics = renderer.measure_input(
-        &display,
-        style.font_size,
-        style.line_height,
-        style.family,
-        avail,
-    );
+    let metrics = renderer.input_metrics(&display, style, avail);
     let caret_index = input.cursor().min(metrics.caret_x.len().saturating_sub(1));
 
     // Keep the caret inside the visible area. The scroll is remembered on the
@@ -1402,22 +1447,13 @@ pub fn draw_text_input(
 
     let text_y = ((height as f32 - style.line_height) / 2.0).round() as i32;
     if display.is_empty() {
-        let bitmap = renderer.rasterize(
-            placeholder,
-            style.font_size,
-            style.line_height,
-            style.family,
-            style.placeholder.as_rgba(),
-            avail,
-        );
+        let bitmap = renderer.input_bitmap(placeholder, style, style.placeholder, avail);
         field.blend_bitmap(&bitmap, style.padding as i32, text_y);
     } else {
-        let bitmap = renderer.rasterize(
+        let bitmap = renderer.input_bitmap(
             &display,
-            style.font_size,
-            style.line_height,
-            style.family,
-            style.text.as_rgba(),
+            style,
+            style.text,
             metrics.width.ceil().max(avail) + 1.0,
         );
         field.blend_bitmap(

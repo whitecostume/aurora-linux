@@ -6300,7 +6300,7 @@ impl Shell {
         let scale = self.settings.text_size.factor();
         let number_style = TextStyle::new(9.5 * scale, 12.0 * scale, "JetBrains Mono");
         let app_style = TextStyle::new(11.5 * scale, 16.0 * scale, "Inter").weight(WEIGHT_LABEL);
-        let clock_style = TextStyle::new(10.5 * scale, 13.0 * scale, "Inter").tabular(true);
+        let clock_style = chrome::clock_style(scale);
         let ai_style = TextStyle::new(9.5 * scale, 12.0 * scale, "Inter").weight(WEIGHT_TITLE);
         let now = chrono::Local::now();
         let date = i18n::month_day(
@@ -6455,12 +6455,7 @@ impl Shell {
 
         // #clockBtn is one tabular line and one hit target, including both
         // ends of the date even when a longer locale pushes it to the left.
-        let clock_line = Region::new(
-            layout.clock.x as i32 + chrome::CLOCK_PAD,
-            line_y(clock_style),
-            layout.clock.width as i32 - 2 * chrome::CLOCK_PAD,
-            clock_style.line_height.ceil() as i32,
-        );
+        let clock_line = chrome::clock_line(layout.clock, height, clock_style);
         let bitmap = self.text.rasterize_styled(
             &clock,
             clock_style,

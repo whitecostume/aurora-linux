@@ -2018,16 +2018,8 @@ impl App {
     fn frontmost_fullscreen(&self, output: usize) -> bool {
         // Match the renderer's stacking order. A normal window over a
         // fullscreen app must restore the fixed refresh policy.
-        if let Some(window) = self.x11_windows.iter().rev().find(|w| {
-            w.output == output && self.x11_on_active_workspace(w) && !w.x11.is_minimized()
-        }) {
-            return window.x11.is_fullscreen();
-        }
-        self.windows
-            .iter()
-            .rev()
-            .find(|w| w.output == output && w.render_visible && w.mapped)
-            .is_some_and(|w| w.fullscreen && !w.closing && !w.minimizing)
+        self.top_window(output)
+            .is_some_and(crate::ManagedWindow::fullscreen)
     }
 
     fn drm_timeout(&self, fallback: bool) -> Option<Duration> {

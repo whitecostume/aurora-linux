@@ -486,10 +486,10 @@ fn draw_sampled_scene(
     let overview = state.overview;
     let theme = Theme::from(&state.settings);
     state.ensure_control_glyphs(renderer, scale, theme);
-    let x11_textures = render_x11_window_textures(
+    render_x11_window_textures(
         renderer,
-        &mut state.x11_windows,
-        state.active_x11,
+        &mut state.windows,
+        state.active.as_ref(),
         theme,
         state.control_glyphs.as_ref(),
         &mut state.x11_texture_cache,
@@ -545,26 +545,26 @@ fn draw_sampled_scene(
             draw_snap_preview(&mut frame, preview, scale, &[damage])
                 .map_err(|err| anyhow::anyhow!("drawing offscreen snap preview: {err}"))?;
         }
-        draw_workspace_windows(
-            &mut frame,
-            state,
-            &window_elements,
-            &window_textures,
-            &xdg_popup_elements,
-            theme,
-            output_size,
-            scale,
-            damage,
-        )?;
-        draw_x11_windows(
-            &mut frame,
-            state,
-            &x11_textures,
-            theme,
-            output_size,
-            scale,
-            damage,
-        )?;
+        for (index, entry) in state.windows.iter().enumerate() {
+            match entry {
+                ManagedWindow::Xdg(window) => draw_workspace_window(
+                    &mut frame,
+                    state,
+                    index,
+                    window,
+                    &window_elements,
+                    &window_textures,
+                    &xdg_popup_elements,
+                    theme,
+                    output_size,
+                    scale,
+                    damage,
+                )?,
+                ManagedWindow::X11(window) => {
+                    draw_x11_window(&mut frame, state, window, theme, output_size, scale, damage)?
+                }
+            }
+        }
 
         // Keep popups above X11 toplevels, below
         // the shell layers, the drag icon and the cursor.
@@ -843,12 +843,15 @@ pub(super) fn upload_texture(
 /// Separate popup elements preserve their extent beyond the rounded window.
 fn collect_xdg_popup_elements(
     renderer: &mut GlesRenderer,
-    windows: &[Window],
+    windows: &[ManagedWindow],
     scale: f64,
 ) -> Vec<Vec<WaylandSurfaceRenderElement<GlesRenderer>>> {
     windows
         .iter()
-        .map(|window| {
+        .map(|entry| {
+            let ManagedWindow::Xdg(window) = entry else {
+                return Vec::new();
+            };
             if !window.render_visible {
                 return Vec::new();
             }
@@ -859,7 +862,7 @@ fn collect_xdg_popup_elements(
 
 pub(super) fn xdg_popups(
     renderer: &mut GlesRenderer,
-    window: &Window,
+    window: &XdgWindow,
     scale: f64,
     offset: Point<i32, Logical>,
 ) -> Vec<SurfaceElement> {
@@ -880,13 +883,16 @@ pub(super) fn xdg_popups(
 
 pub(super) fn collect_window_elements_with(
     renderer: &mut GlesRenderer,
-    windows: &mut [Window],
+    windows: &mut [ManagedWindow],
     scale: f64,
     include_hidden: bool,
 ) -> Vec<Vec<WaylandSurfaceRenderElement<GlesRenderer>>> {
     windows
         .iter_mut()
-        .map(|window| {
+        .map(|entry| {
+            let ManagedWindow::Xdg(window) = entry else {
+                return Vec::new();
+            };
             if !include_hidden && !window.render_visible {
                 return Vec::new();
             }
@@ -937,7 +943,7 @@ pub(super) fn collect_window_elements_with(
 fn collect_ime_popup_elements(
     renderer: &mut GlesRenderer,
     popups: &[ImePopupSurface],
-    windows: &[Window],
+    windows: &[ManagedWindow],
     scale: f64,
 ) -> Vec<WaylandSurfaceRenderElement<GlesRenderer>> {
     let mut elements = Vec::new();
@@ -950,12 +956,13 @@ fn collect_ime_popup_elements(
         };
         let parent_window = windows
             .iter()
+            .filter_map(ManagedWindow::as_xdg)
             .find(|window| window.surface() == &parent.surface);
         if parent_window.is_some_and(|window| !window.render_visible) {
             continue;
         }
         let base = parent_window
-            .map(Window::visual_surface_origin)
+            .map(XdgWindow::visual_surface_origin)
             .unwrap_or(parent.location.loc);
         let location = popup.location();
         let origin = Point::from((base.x + location.x, base.y + location.y))
@@ -989,7 +996,7 @@ pub(super) fn premul(r: f32, g: f32, b: f32, a: f32) -> Color32F {
 
 fn draw_window_title<F: Frame<TextureId = GlesTexture>>(
     frame: &mut F,
-    window: &Window,
+    window: &XdgWindow,
     focused: bool,
     scale: f64,
     damage: &[Rectangle<i32, Physical>],
@@ -1012,7 +1019,7 @@ fn draw_window_title<F: Frame<TextureId = GlesTexture>>(
 
 fn draw_window_title_at<F: Frame<TextureId = GlesTexture>>(
     frame: &mut F,
-    window: &Window,
+    window: &XdgWindow,
     origin: Point<i32, Logical>,
     alpha: f32,
     focused: bool,
@@ -1091,12 +1098,11 @@ fn draw_titlebar_content_at<F: Frame<TextureId = GlesTexture>>(
     Ok(())
 }
 
-/// XWayland keeps its own stacking order, but shares the Dock transform
-/// and output clip with native windows on every renderer.
-fn draw_x11_windows(
+/// XWayland entries use the same stack order as native windows.
+fn draw_x11_window(
     frame: &mut GlesFrame<'_, '_>,
     state: &App,
-    x11_textures: &[Option<u64>],
+    window: &X11Window,
     theme: Theme,
     size: Size<i32, Physical>,
     scale: f64,
@@ -1104,88 +1110,87 @@ fn draw_x11_windows(
 ) -> Result<()> {
     let rounded_program = state.rounded_program.as_ref();
     let shadow_program = state.shadow_program.as_ref();
-    for (index, window) in state.x11_windows.iter().enumerate() {
-        if state.overview && window.output == state.overview_output {
-            continue;
-        }
-        let alpha = window.dock.alpha();
-        if alpha <= 0.0 {
-            continue;
-        }
-        let output = &state.layout.outputs[window.output];
-        let moving =
-            matches!(&state.grab, Some(Grab::Move { surface, .. }) if surface == &window.surface);
-        let offset = if moving {
-            0
-        } else if let Some(offset) = state.x11_workspace_offset(window) {
-            offset
-        } else {
-            continue;
-        };
-        let mut frame_rect = window.dock.frame(state.x11_frame_rect(window));
-        frame_rect.loc.x += offset;
-        let clip = (state.layout.outputs.len() > 1 && !moving)
-            .then(|| output.rect().to_physical_precise_round(scale));
-        with_scene_clip(frame, size, clip, |frame| {
-            let focused = state.active_x11 == Some(window.id);
-            draw_shadow_rect(
-                frame,
-                frame_rect,
-                alpha,
-                theme.dark,
-                shadow_program,
-                state.shadow_texture.as_ref(),
-                window.radius(),
-                scale,
-                &[damage],
-            )
-            .map_err(|err| anyhow::anyhow!("drawing an X11 shadow: {err}"))?;
-            if !window.x11.is_fullscreen() {
-                draw_focus_ring(frame, frame_rect, focused, alpha, theme, scale, &[damage])
-                    .map_err(|err| anyhow::anyhow!("drawing an X11 focus ring: {err}"))?;
-            }
-            if let Some(texture) =
-                x11_textures[index].and_then(|id| state.x11_texture_cache.get(&id))
-            {
-                let destination = frame_rect.to_physical_precise_round(scale);
-                let source = Rectangle::from_size(texture.size()).to_f64();
-                let local_damage = [Rectangle::from_size(destination.size)];
-                let uniforms = [
-                    Uniform::new(
-                        "size",
-                        (destination.size.w as f32, destination.size.h as f32),
-                    ),
-                    Uniform::new("radius", window.radius()),
-                ];
-                frame
-                    .render_texture_from_to(
-                        texture,
-                        source,
-                        destination,
-                        &local_damage,
-                        &[],
-                        Transform::Normal,
-                        alpha,
-                        rounded_program,
-                        if rounded_program.is_some() {
-                            &uniforms
-                        } else {
-                            &[]
-                        },
-                    )
-                    .map_err(|err| anyhow::anyhow!("compositing an X11 window: {err:?}"))?;
-            }
-
-            Ok(())
-        })?;
+    if state.overview && window.output == state.overview_output {
+        return Ok(());
     }
+    let alpha = window.dock.alpha();
+    if alpha <= 0.0 {
+        return Ok(());
+    }
+    let output = &state.layout.outputs[window.output];
+    let moving =
+        matches!(&state.grab, Some(Grab::Move { surface, .. }) if surface == &window.surface);
+    let offset = if moving {
+        0
+    } else if let Some(offset) = state.x11_workspace_offset(window) {
+        offset
+    } else {
+        return Ok(());
+    };
+    let mut frame_rect = window.dock.frame(state.x11_frame_rect(window));
+    frame_rect.loc.x += offset;
+    let clip = (state.layout.outputs.len() > 1 && !moving)
+        .then(|| output.rect().to_physical_precise_round(scale));
+    with_scene_clip(frame, size, clip, |frame| {
+        let focused = state.active.as_ref() == Some(&window.surface);
+        draw_shadow_rect(
+            frame,
+            frame_rect,
+            alpha,
+            theme.dark,
+            shadow_program,
+            state.shadow_texture.as_ref(),
+            window.radius(),
+            scale,
+            &[damage],
+        )
+        .map_err(|err| anyhow::anyhow!("drawing an X11 shadow: {err}"))?;
+        if !window.x11.is_fullscreen() {
+            draw_focus_ring(frame, frame_rect, focused, alpha, theme, scale, &[damage])
+                .map_err(|err| anyhow::anyhow!("drawing an X11 focus ring: {err}"))?;
+        }
+        if let Some(texture) = state.x11_texture_cache.get(&window.id) {
+            let destination = frame_rect.to_physical_precise_round(scale);
+            let source = Rectangle::from_size(texture.size()).to_f64();
+            let local_damage = [Rectangle::from_size(destination.size)];
+            let uniforms = [
+                Uniform::new(
+                    "size",
+                    (destination.size.w as f32, destination.size.h as f32),
+                ),
+                Uniform::new("radius", window.radius()),
+            ];
+            frame
+                .render_texture_from_to(
+                    texture,
+                    source,
+                    destination,
+                    &local_damage,
+                    &[],
+                    Transform::Normal,
+                    alpha,
+                    rounded_program,
+                    if rounded_program.is_some() {
+                        &uniforms
+                    } else {
+                        &[]
+                    },
+                )
+                .map_err(|err| anyhow::anyhow!("compositing an X11 window: {err:?}"))?;
+        }
+
+        Ok(())
+    })?;
+
     Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_workspace_windows(
+fn draw_workspace_window(
     frame: &mut GlesFrame<'_, '_>,
     state: &App,
+    index: usize,
+    window: &XdgWindow,
     window_elements: &[Vec<WaylandSurfaceRenderElement<GlesRenderer>>],
     window_textures: &[Option<u64>],
     popup_elements: &[Vec<WaylandSurfaceRenderElement<GlesRenderer>>],
@@ -1194,87 +1199,86 @@ fn draw_workspace_windows(
     scale: f64,
     damage: Rectangle<i32, Physical>,
 ) -> Result<()> {
-    for (index, window) in state.windows.iter().enumerate() {
-        if !window.render_visible || (state.overview && window.output == state.overview_output) {
-            continue;
-        }
-        let moving =
-            matches!(&state.grab, Some(Grab::Move { surface, .. }) if surface == window.surface());
-        let clip = (state.layout.outputs.len() > 1 && !moving).then(|| {
-            state.layout.outputs[window.output]
-                .rect()
-                .to_physical_precise_round(scale)
-        });
-        with_scene_clip(frame, size, clip, |frame| {
-            let focused = state.active.as_ref() == Some(window.surface());
-            draw_window_shadow(
+    if !window.render_visible || (state.overview && window.output == state.overview_output) {
+        return Ok(());
+    }
+    let moving =
+        matches!(&state.grab, Some(Grab::Move { surface, .. }) if surface == window.surface());
+    let clip = (state.layout.outputs.len() > 1 && !moving).then(|| {
+        state.layout.outputs[window.output]
+            .rect()
+            .to_physical_precise_round(scale)
+    });
+    with_scene_clip(frame, size, clip, |frame| {
+        let focused = state.active.as_ref() == Some(window.surface());
+        draw_window_shadow(
+            frame,
+            window,
+            window.alpha(),
+            theme.dark,
+            state.shadow_program.as_ref(),
+            state.shadow_texture.as_ref(),
+            scale,
+            &[damage],
+        )?;
+        let geometry = Rectangle::new(window.visual_position(), window.visual_frame_size());
+        if window.decorated() {
+            draw_focus_ring(
                 frame,
-                window,
+                geometry,
+                focused,
                 window.alpha(),
-                theme.dark,
-                state.shadow_program.as_ref(),
-                state.shadow_texture.as_ref(),
+                theme,
                 scale,
                 &[damage],
             )?;
-            let geometry = Rectangle::new(window.visual_position(), window.visual_frame_size());
-            if window.decorated() {
-                draw_focus_ring(
-                    frame,
-                    geometry,
-                    focused,
-                    window.alpha(),
-                    theme,
-                    scale,
-                    &[damage],
-                )?;
-            }
-            if let Some(texture) =
-                window_textures[index].and_then(|id| state.window_texture_cache.get(&id))
-            {
-                let destination = geometry.to_physical_precise_round(scale);
-                let source = Rectangle::from_size(texture.size()).to_f64();
-                let uniforms = [
-                    Uniform::new(
-                        "size",
-                        (destination.size.w as f32, destination.size.h as f32),
-                    ),
-                    Uniform::new("radius", window.radius()),
-                ];
-                frame.render_texture_from_to(
-                    texture,
-                    source,
-                    destination,
-                    &[Rectangle::from_size(destination.size)],
-                    &[],
-                    Transform::Normal,
-                    window.alpha(),
-                    state.rounded_program.as_ref(),
-                    if state.rounded_program.is_some() {
-                        &uniforms
-                    } else {
-                        &[]
-                    },
-                )?;
-            } else {
-                draw_window_frame(
-                    frame,
-                    window,
-                    window.alpha(),
-                    theme,
-                    state.control_glyphs.as_ref(),
-                    window.visual_position(),
-                    scale,
-                    &[damage],
-                )?;
-                draw_window_title(frame, window, focused, scale, &[damage])?;
-                draw_render_elements(frame, 1.0, &window_elements[index], &[damage])?;
-            }
-            draw_render_elements(frame, 1.0, &popup_elements[index], &[damage])?;
-            Ok(())
-        })
-        .context("drawing a workspace window")?;
-    }
+        }
+        if let Some(texture) =
+            window_textures[index].and_then(|id| state.window_texture_cache.get(&id))
+        {
+            let destination = geometry.to_physical_precise_round(scale);
+            let source = Rectangle::from_size(texture.size()).to_f64();
+            let uniforms = [
+                Uniform::new(
+                    "size",
+                    (destination.size.w as f32, destination.size.h as f32),
+                ),
+                Uniform::new("radius", window.radius()),
+            ];
+            frame.render_texture_from_to(
+                texture,
+                source,
+                destination,
+                &[Rectangle::from_size(destination.size)],
+                &[],
+                Transform::Normal,
+                window.alpha(),
+                state.rounded_program.as_ref(),
+                if state.rounded_program.is_some() {
+                    &uniforms
+                } else {
+                    &[]
+                },
+            )?;
+        } else {
+            draw_window_frame(
+                frame,
+                window,
+                window.alpha(),
+                theme,
+                state.control_glyphs.as_ref(),
+                window.visual_position(),
+                scale,
+                &[damage],
+            )?;
+            draw_window_title(frame, window, focused, scale, &[damage])?;
+            draw_render_elements(frame, 1.0, &window_elements[index], &[damage])?;
+        }
+        draw_render_elements(frame, 1.0, &popup_elements[index], &[damage])?;
+        Ok(())
+    })
+    .context("drawing a workspace window")?;
+
     Ok(())
 }
 
@@ -1583,7 +1587,7 @@ fn draw_overview(
 
         let title_texture = match card.window {
             OverviewWindow::Wayland(index) => {
-                let window = &state.windows[index];
+                let window = state.windows[index].xdg();
                 let origin: Point<i32, Physical> = window
                     .visual_content_origin()
                     .to_physical_precise_round(scale);
@@ -1612,7 +1616,7 @@ fn draw_overview(
                 window.title_texture.as_ref()
             }
             OverviewWindow::X11(index) => {
-                let window = &state.x11_windows[index];
+                let window = state.windows[index].x11();
                 if let Some(texture) = state.x11_texture_cache.get(&card.id) {
                     // The cached X11 texture includes the Aurora chrome. Use
                     // its content rectangle to match native miniatures.
@@ -1687,7 +1691,7 @@ fn draw_overview(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_window_texture(
     renderer: &mut GlesRenderer,
-    window: &Window,
+    window: &XdgWindow,
     texture: &mut GlesTexture,
     focused: bool,
     theme: Theme,
@@ -2294,7 +2298,7 @@ fn backdrop_key(app: &App, region: Rectangle<i32, Physical>) -> Option<BackdropK
     let region = sample_extent(region);
     if app.overview
         || !app.ime_popups.is_empty()
-        || !app.x11_windows.is_empty()
+        || !app.windows.iter().all(|w| w.as_x11().is_none())
         || !app.x11_popups.is_empty()
         || app.snap_preview.is_some()
         || (app.grab.is_some() && app.layout.outputs.len() > 1)
@@ -2303,7 +2307,12 @@ fn backdrop_key(app: &App, region: Rectangle<i32, Physical>) -> Option<BackdropK
         return None;
     }
     let mut windows = Vec::new();
-    for w in app.windows.iter().filter(|w| w.render_visible) {
+    for w in app
+        .windows
+        .iter()
+        .filter_map(ManagedWindow::as_xdg)
+        .filter(|w| w.render_visible)
+    {
         if PopupManager::popups_for_surface(w.surface())
             .next()
             .is_some()
@@ -2762,7 +2771,7 @@ pub(super) fn resize_cursor(edges: ResizeEdges) -> CursorShape {
 #[allow(clippy::too_many_arguments)]
 fn draw_window_shadow(
     frame: &mut GlesFrame<'_, '_>,
-    window: &Window,
+    window: &XdgWindow,
     alpha: f32,
     dark: bool,
     program: Option<&GlesTexProgram>,
@@ -2834,7 +2843,7 @@ fn draw_shadow_rect(
 #[allow(clippy::too_many_arguments)]
 fn draw_window_frame<F: Frame<TextureId = GlesTexture>>(
     frame: &mut F,
-    window: &Window,
+    window: &XdgWindow,
     alpha: f32,
     theme: Theme,
     glyphs: Option<&ControlGlyphs>,
@@ -3078,8 +3087,18 @@ fn draw_snap_preview<F: Frame>(
     scale: f64,
     damage: &[Rectangle<i32, Physical>],
 ) -> Result<(), F::Error> {
+    for (part, color) in snap_parts(rect, scale) {
+        frame.draw_solid(part, damage, color)?;
+    }
+    Ok(())
+}
+
+pub(super) fn snap_parts(
+    rect: Rectangle<i32, Logical>,
+    scale: f64,
+) -> [(Rectangle<i32, Physical>, Color32F); 5] {
     let rect = rect.to_physical_precise_round(scale);
-    frame.draw_solid(rect, damage, premul(0.25, 0.45, 1.0, 0.16))?;
+    let fill = premul(0.25, 0.45, 1.0, 0.16);
 
     let border = premul(0.35, 0.55, 1.0, 0.55);
     let thickness = (2.0 * scale).round().max(1.0) as i32;
@@ -3095,10 +3114,13 @@ fn draw_snap_preview<F: Frame>(
             Size::from((thickness, rect.size.h)),
         ),
     ];
-    for strip in strips {
-        frame.draw_solid(strip, damage, border)?;
-    }
-    Ok(())
+    [
+        (rect, fill),
+        (strips[0], border),
+        (strips[1], border),
+        (strips[2], border),
+        (strips[3], border),
+    ]
 }
 
 fn capture_offscreen(

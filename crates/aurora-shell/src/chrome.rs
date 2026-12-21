@@ -37,6 +37,23 @@ const AI_H: i32 = 23;
 /// prototype.html .c-time has 7 px of padding at each end of a single line.
 pub const CLOCK_PAD: i32 = 7;
 const AVATAR_W: i32 = 24;
+
+/// prototype.html .c-time inherits Inter and uses 10.5 px tabular digits.
+/// Preserve the shell's existing 13 px line box during backend comparison.
+pub fn clock_style(scale: f32) -> aurora_text::TextStyle {
+    aurora_text::TextStyle::new(10.5 * scale, 13. * scale, "Inter").tabular(true)
+}
+
+pub fn clock_line(clock: Region, height: i32, style: aurora_text::TextStyle) -> Region {
+    let line_height = style.line_height.ceil() as i32;
+    Region::new(
+        clock.x as i32 + CLOCK_PAD,
+        (height - line_height) / 2,
+        clock.width as i32 - 2 * CLOCK_PAD,
+        line_height,
+    )
+}
+
 /// The ribbon's controls, in surface-local coordinates.
 ///
 /// `width` is the surface width the compositor assigned, which for an
@@ -313,6 +330,77 @@ pub fn app_display_name(app_id: &str) -> String {
 mod tests {
     use super::*;
     use aurora_common::settings::Settings;
+
+    #[cfg(feature = "skia-clock-test")]
+    #[test]
+    fn skia_clock_migration() {
+        use aurora_scene::text::SkiaTextRenderer;
+        let dir = std::path::PathBuf::from(
+            std::env::var_os("AURORA_TEST_FONT_DIR").expect("run just skia-clock"),
+        );
+        let skia = SkiaTextRenderer::from_dir(&dir).unwrap();
+        let mut current = aurora_text::TextRenderer::from_design_dir(&dir).unwrap();
+        let mut measurements = Vec::new();
+        let mut old_strip = aurora_text::Canvas::new_transparent(1440, 32 * 18);
+        let mut new_strip = aurora_text::Canvas::new_transparent(1440, 32 * 18);
+        for scale in [1., 1.25, 1.5] {
+            let style = clock_style(scale);
+            for date in ["12月4日 周五", "Fri, Dec 4"] {
+                let mut previous = None;
+                for time in ["15:08", "11:11", "00:00"] {
+                    let text = format!("{date} · {time}");
+                    let old = current.measure_styled(&text, style).ceil() as i32;
+                    let width = skia.measure_styled(&text, style).ceil() as i32;
+                    let layout = ribbon_layout(1440, 4, 64, width);
+                    let line = clock_line(layout.clock, METRICS.topbar_h, style);
+                    assert_eq!(layout.clock.x + layout.clock.width, 1252.);
+                    assert_eq!(layout.clock.height, 22.);
+                    assert_eq!(line.width as i32, width);
+                    assert!(
+                        line.y >= layout.clock.y
+                            && line.y + line.height <= layout.clock.y + layout.clock.height
+                    );
+                    if let Some(prev) = previous {
+                        assert_eq!(width, prev, "clock jumps when digits change");
+                    }
+                    previous = Some(width);
+                    let mut paragraph = skia.layout(&text, style, [255; 4], width as f32, true);
+                    assert_eq!(paragraph.unresolved_glyphs(), Some(0));
+                    assert!(
+                        !paragraph.did_exceed_max_lines(),
+                        "{text} truncated at {width}"
+                    );
+                    let bitmap = skia.rasterize_styled(&text, style, [255; 4], width as f32);
+                    assert!(bitmap.pixels.as_chunks::<4>().0.iter().any(|p| p[3] > 0));
+                    let old_layout = ribbon_layout(1440, 4, 64, old);
+                    let old_line = clock_line(old_layout.clock, METRICS.topbar_h, style);
+                    let row = measurements.len() as i32 * METRICS.topbar_h;
+                    let previous_bitmap =
+                        current.rasterize_styled(&text, style, [255; 4], old as f32);
+                    old_strip.blend_bitmap(
+                        &previous_bitmap,
+                        old_line.x as i32,
+                        row + old_line.y as i32,
+                    );
+                    new_strip.blend_bitmap(&bitmap, line.x as i32, row + line.y as i32);
+                    measurements.push(serde_json::json!({"text":text,"font_size":style.font_size,
+                    "text_scale":scale,"old_width":old,"skia_width":width,"delta":width-old,
+                    "line_x":line.x,"line_y":line.y,"line_height":style.line_height}));
+                }
+            }
+        }
+
+        if let Some(dir) = std::env::var_os("AURORA_CLOCK_REPORT") {
+            let dir = std::path::PathBuf::from(dir);
+            old_strip.save(&dir.join("current.png")).unwrap();
+            new_strip.save(&dir.join("skia.png")).unwrap();
+            std::fs::write(
+                dir.join("metrics.json"),
+                serde_json::to_vec_pretty(&measurements).unwrap(),
+            )
+            .unwrap();
+        }
+    }
 
     #[test]
     fn the_ribbon_left_group_starts_at_the_padding_and_the_chips_do_not_overlap() {

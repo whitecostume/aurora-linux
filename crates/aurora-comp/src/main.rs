@@ -1677,44 +1677,19 @@ struct OverviewTextures {
     columns: Vec<GlesTexture>,
 }
 
-/// A mapped X11 toplevel. X11 clients are managed by the X11 WM inside the
-/// XWayland server; the compositor only needs to draw their Wayland surface and
-/// keep a stable id for the taskbar.
+mod window;
+use window::{ManagedWindow, WindowLookup, WindowState};
+
 struct X11Window {
-    dock: DockMotion,
-    /// Stable compositor-side id, shared with the Wayland window id space so
-    /// the taskbar can address either kind with one number.
-    id: u64,
-    output: usize,
-    workspace: u32,
+    common: WindowState,
     surface: WlSurface,
-    /// The X11 handle: focus state, geometry, maximize/fullscreen and close
-    /// requests go through it.
     x11: X11Surface,
-    title: String,
-    app_id: String,
     geometry: Rectangle<i32, Logical>,
-    /// Position chosen by the compositor (X11 windows are not freely placed by
-    /// the client under a reparenting WM).
-    position: Point<i32, Logical>,
-    /// Geometry to return to when leaving maximize.
-    restore: Option<(Point<i32, Logical>, Size<i32, Logical>)>,
     fullscreen_restore: Option<(FullscreenRestore, Rectangle<i32, Logical>)>,
-    /// True while `_NET_WM_STATE_MAXIMIZED_*` is set. The radius shader needs
-    /// it: a maximised X11 window is square in the design, like a Wayland one.
-    maximized: bool,
-    title_bitmap: Option<TextBitmap>,
-    title_texture: Option<GlesTexture>,
-    /// The 16 px application icon, decoded at the output scale.
-    icon_bitmap: Option<TextBitmap>,
-    icon_texture: Option<GlesTexture>,
-    /// `(app_id, physical px)` the bitmap was decoded for; re-decodes when a
-    /// late app id or a scale change invalidates it.
-    icon_key: Option<(String, i32)>,
 }
 
 impl X11Window {
-    /// The frame shader's corner radius, matching [`Window::radius`]: a
+    /// The frame shader's corner radius, matching [`XdgWindow::radius`]: a
     /// maximised or fullscreen X11 window is square in the design.
     fn radius(&self) -> f32 {
         frame_radius(self.maximized, !self.x11.is_fullscreen())
@@ -1756,27 +1731,18 @@ struct FullscreenRestore {
     maximized: bool,
 }
 
-struct Window {
-    id: u64,
-    workspace: u32,
-    /// Index into `layout.outputs`; drives `wl_surface.enter` and which
-    /// configuration (maximize/snap bounds) applies.
-    output: usize,
+struct XdgWindow {
+    common: WindowState,
     toplevel: ToplevelSurface,
-    position: Point<i32, Logical>,
     content_size: Size<i32, Logical>,
     /// The visible frame starts inside the wl_surface when a client commits
     /// its own shadow margins outside xdg_surface.window_geometry.
     surface_offset: Point<i32, Logical>,
-    title: String,
-    app_id: String,
     mapped: bool,
     /// True when the client negotiated `zxdg_decoration_manager_v1` and we
     /// draw the titlebar. CSD clients keep their own decorations; we only add
     /// a shadow around them.
     ssd: bool,
-    maximized: bool,
-    restore: Option<(Point<i32, Logical>, Size<i32, Logical>)>,
     /// A fullscreen toplevel fills its output and is drawn without Aurora's
     /// titlebar or resize border. It is a distinct state from maximize: the
     /// client receives `xdg_toplevel.state.fullscreen`, and installers, media
@@ -1807,18 +1773,9 @@ struct Window {
     render_visible: bool,
     minimized: bool,
     minimizing: bool,
-    dock: DockMotion,
     closing: bool,
     close_sent: bool,
 
-    title_bitmap: Option<TextBitmap>,
-    title_texture: Option<GlesTexture>,
-    /// The 16 px application icon, decoded at the output scale.
-    icon_bitmap: Option<TextBitmap>,
-    icon_texture: Option<GlesTexture>,
-    /// `(app_id, physical px)` the bitmap was decoded for; re-decodes when a
-    /// late app id or a scale change invalidates it.
-    icon_key: Option<(String, i32)>,
     /// Control under the pointer. Hover is a per-window property so the
     /// cached window texture and the direct path draw the same state.
     hovered_control: Option<titlebar::Control>,
@@ -1920,22 +1877,15 @@ fn dock_frame(
     )
 }
 
-impl Window {
+impl XdgWindow {
     fn new(toplevel: ToplevelSurface, id: u64) -> Self {
         Self {
-            id,
-            workspace: 0,
-            output: 0,
+            common: WindowState::new(id, 0, 0, (80, 80).into(), String::new(), String::new()),
             toplevel,
-            position: Point::from((80, 80)),
             content_size: Size::from((800, 520)),
             surface_offset: Point::from((0, 0)),
-            title: String::new(),
-            app_id: String::new(),
             mapped: false,
             ssd: false,
-            maximized: false,
-            restore: None,
             fullscreen: false,
             fullscreen_restore: None,
             geometry_configure: None,
@@ -1953,14 +1903,8 @@ impl Window {
             render_visible: true,
             minimized: false,
             minimizing: false,
-            dock: DockMotion::default(),
             closing: false,
             close_sent: false,
-            title_bitmap: None,
-            title_texture: None,
-            icon_bitmap: None,
-            icon_texture: None,
-            icon_key: None,
             hovered_control: None,
             control_fades: [HoverFade::default(); 4],
             restore_sent: false,
@@ -2403,17 +2347,13 @@ struct App {
     seat: Seat<Self>,
     keyboard: KeyboardHandle<Self>,
 
-    windows: Vec<Window>,
+    windows: Vec<ManagedWindow>,
     /// Server side of the Wayland connection, owned by the backend loop that
     /// drives it. The DRM loop has no per-iteration Wayland source wakeup, so
     /// it flushes from its own timer instead.
     display: Option<Display<App>>,
     display_handle: DisplayHandle,
     active: Option<WlSurface>,
-    /// The focused X11 window, if the last focus change came from XWayland.
-    /// X11 has its own `_NET_ACTIVE_WINDOW`, so it is tracked separately from
-    /// `active` (which is the Wayland surface used for xdg-toplevel state).
-    active_x11: Option<u64>,
     layer_keyboard_focus: Option<WlSurface>,
     workspace_count: u32,
     disconnected_workspaces: HashMap<String, u32>,
@@ -2469,8 +2409,6 @@ struct App {
     x11_loop_handle: Option<smithay::reexports::calloop::LoopHandle<'static, App>>,
     /// The XWayland server's Wayland client, needed by `X11Wm::start_wm`.
     x11_client: Option<Client>,
-    /// X11 toplevels mapped into the compositor.
-    x11_windows: Vec<X11Window>,
     /// Override-redirect X11 windows (menus, tooltips, combo popups). They
     /// follow X11 root coordinates and never enter the taskbar, overview,
     /// snap or maximize paths.
@@ -2754,11 +2692,11 @@ impl XdgShellHandler for App {
         surface.send_configure();
         let id = self.next_window_id;
         self.next_window_id = self.next_window_id.wrapping_add(1);
-        let mut window = Window::new(surface, id);
+        let mut window = XdgWindow::new(surface, id);
         let output = self.workspace_input_output();
         window.workspace = self.active_workspace(output);
         window.output = output;
-        self.windows.push(window);
+        self.windows.push(ManagedWindow::Xdg(Box::new(window)));
         self.announce_surface_output(&wl_surface, output);
         self.shell_dirty = true;
         // While locked, the lock surface keeps the keyboard and pointer; a
@@ -2823,13 +2761,13 @@ impl XdgShellHandler for App {
         if let Some(index) = self.index_of(&wl_surface) {
             // A fullscreen toplevel is pinned to its output; moving it would
             // only leave a hole in the fullscreen presentation.
-            if self.windows[index].fullscreen
-                || !self.window_on_active_workspace(&self.windows[index])
+            if self.windows[index].xdg().fullscreen
+                || !self.window_on_active_workspace(self.windows[index].xdg())
             {
                 return;
             }
             let index = self.focus_window_at(index);
-            let window = &self.windows[index];
+            let window = self.windows[index].xdg();
             let offset = Point::from((
                 self.pointer_location.x as i32 - window.position.x,
                 self.pointer_location.y as i32 - window.position.y,
@@ -2851,7 +2789,8 @@ impl XdgShellHandler for App {
         let Some(index) = self.index_of(surface.wl_surface()) else {
             return;
         };
-        if self.windows[index].fullscreen || !self.window_on_active_workspace(&self.windows[index])
+        if self.windows[index].xdg().fullscreen
+            || !self.window_on_active_workspace(self.windows[index].xdg())
         {
             return;
         }
@@ -2895,7 +2834,7 @@ impl XdgShellHandler for App {
             },
             _ => return,
         };
-        let window = &self.windows[index];
+        let window = self.windows[index].xdg();
         self.grab = Some(Grab::Resize {
             surface: window.surface().clone(),
             edges,
@@ -2909,7 +2848,7 @@ impl XdgShellHandler for App {
     fn maximize_request(&mut self, surface: ToplevelSurface) {
         if let Some(index) = self.index_of(surface.wl_surface())
             && !self.windows[index].maximized
-            && !self.windows[index].fullscreen
+            && !self.windows[index].xdg().fullscreen
         {
             self.toggle_maximize(index);
         }
@@ -2939,9 +2878,9 @@ impl XdgShellHandler for App {
 
     fn minimize_request(&mut self, surface: ToplevelSurface) {
         if let Some(index) = self.index_of(surface.wl_surface())
-            && self.windows[index].mapped
-            && !self.windows[index].minimized
-            && !self.windows[index].minimizing
+            && self.windows[index].xdg().mapped
+            && !self.windows[index].xdg().minimized
+            && !self.windows[index].xdg().minimizing
         {
             self.begin_minimize(index);
         }
@@ -2970,7 +2909,7 @@ impl XdgShellHandler for App {
 impl XdgDecorationHandler for App {
     fn new_decoration(&mut self, toplevel: ToplevelSurface) {
         if let Some(index) = self.index_of(toplevel.wl_surface()) {
-            self.windows[index].ssd = true;
+            self.windows[index].xdg_mut().ssd = true;
         }
         toplevel.with_pending_state(|state| {
             state.decoration_mode = Some(DecorationMode::ServerSide);
@@ -2986,7 +2925,7 @@ impl XdgDecorationHandler for App {
             DecorationMode::ServerSide
         };
         if let Some(index) = self.index_of(toplevel.wl_surface()) {
-            self.windows[index].ssd = mode == DecorationMode::ServerSide;
+            self.windows[index].xdg_mut().ssd = mode == DecorationMode::ServerSide;
         }
         toplevel.with_pending_state(|state| {
             state.decoration_mode = Some(mode);
@@ -2996,7 +2935,7 @@ impl XdgDecorationHandler for App {
 
     fn unset_mode(&mut self, toplevel: ToplevelSurface) {
         if let Some(index) = self.index_of(toplevel.wl_surface()) {
-            self.windows[index].ssd = true;
+            self.windows[index].xdg_mut().ssd = true;
         }
         toplevel.with_pending_state(|state| {
             state.decoration_mode = Some(DecorationMode::ServerSide);
@@ -3725,6 +3664,7 @@ impl InputMethodHandler for App {
         if let Some(window) = self
             .windows
             .iter()
+            .filter_map(ManagedWindow::as_xdg)
             .find(|window| window.surface() == parent)
         {
             return Rectangle::new(window.visual_surface_origin(), window.content_size);
@@ -3766,8 +3706,7 @@ impl App {
 
     fn index_of(&self, surface: &WlSurface) -> Option<usize> {
         self.windows
-            .iter()
-            .position(|window| window.surface().id() == surface.id())
+            .find_xdg(|window| window.surface().id() == surface.id())
     }
 
     /// The focused window, if it is fullscreen.
@@ -3778,8 +3717,9 @@ impl App {
     /// the same time.
     fn fullscreen_window(&self) -> Option<usize> {
         let active = self.active.as_ref()?;
-        let index = self.index_of(active)?;
-        self.windows[index].fullscreen.then_some(index)
+        self.windows
+            .iter()
+            .position(|window| window.surface() == active && window.fullscreen())
     }
 
     fn focus(&mut self, surface: &WlSurface) {
@@ -3787,67 +3727,72 @@ impl App {
             return;
         }
         self.layer_keyboard_focus = None;
-        self.active_x11 = None;
-        for window in &self.x11_windows {
-            let _ = window.x11.set_activated(false);
-        }
         for window in &self.windows {
-            let activated = window.surface().id() == surface.id();
-            window.toplevel.with_pending_state(|state| {
-                if activated {
-                    state.states.set(xdg_toplevel::State::Activated);
-                } else {
-                    state.states.unset(xdg_toplevel::State::Activated);
-                }
-            });
-            window.toplevel.send_configure();
+            window.set_activated(window.surface() == surface);
         }
-
         let serial = self.next_serial();
         let keyboard = self.keyboard.clone();
         keyboard.set_focus(self, Some(surface.clone()), serial);
         set_data_device_focus(&self.display_handle, &self.seat, surface.client());
         self.active = Some(surface.clone());
-        if let Some(id) = self.index_of(surface).map(|index| self.windows[index].id) {
+        if let Some(id) = self.active_id() {
             self.remember_switcher_focus(id);
         }
         self.shell_dirty = true;
     }
 
     fn raise_window(&mut self, index: usize) -> usize {
-        if index + 1 < self.windows.len() {
-            let window = self.windows.remove(index);
-            self.windows.push(window);
-        }
-        self.windows.len().saturating_sub(1)
+        self.windows[index..].rotate_left(1);
+        self.windows.len() - 1
     }
 
     fn focus_window_at(&mut self, index: usize) -> usize {
         let index = self.raise_window(index);
-        if let Some(window) = self.windows.get(index) {
+        if let Some(window) = self.windows.get(index).and_then(ManagedWindow::as_xdg) {
             let surface = window.surface().clone();
             self.focus(&surface);
         }
         index
     }
 
-    fn hit_test(&self, location: Point<f64, Logical>) -> Option<(usize, Hit)> {
+    // Keep stack indices throughout. Filtering first and then enumerating
+    // would address the wrong protocol whenever windows interleave.
+    fn window_hit(&self, location: Point<f64, Logical>) -> Option<(usize, Hit)> {
         let point = Point::from((location.x.floor() as i32, location.y.floor() as i32));
-        for (index, window) in self.windows.iter().enumerate().rev() {
-            if !self.window_on_active_workspace(window)
-                || !self.layout.outputs[window.output].contains(location)
-                || !window.mapped
-                || !window.render_visible
-                || window.minimizing
-            {
-                continue;
-            }
-            let hit = window.hit(point);
-            if hit != Hit::None {
-                return Some((index, hit));
-            }
-        }
-        None
+        self.windows
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(index, window)| {
+                if !self.window_on_active_workspace(window)
+                    || !self.layout.outputs[window.output].contains(location)
+                {
+                    return None;
+                }
+                let hit = match window {
+                    ManagedWindow::Xdg(w) if w.mapped && w.render_visible && !w.minimizing => {
+                        w.hit(point)
+                    }
+                    ManagedWindow::X11(w)
+                        if !w.x11.is_minimized()
+                            && self.x11_workspace_offset(w) == Some(0)
+                            && self.x11_frame_rect(w).contains(point) =>
+                    {
+                        if w.geometry.contains(point) {
+                            Hit::Content
+                        } else {
+                            Hit::Titlebar
+                        }
+                    }
+                    _ => Hit::None,
+                };
+                (hit != Hit::None).then_some((index, hit))
+            })
+    }
+
+    fn hit_test(&self, location: Point<f64, Logical>) -> Option<(usize, Hit)> {
+        self.window_hit(location)
+            .filter(|(i, _)| matches!(self.windows[*i], ManagedWindow::Xdg(_)))
     }
 
     /// Popups can extend beyond the parent's frame. Test their input regions
@@ -3856,7 +3801,12 @@ impl App {
         &self,
         location: Point<f64, Logical>,
     ) -> Option<(WlSurface, Point<f64, Logical>)> {
-        for window in self.windows.iter().rev() {
+        let lowest = self.window_hit(location).map_or(0, |(i, _)| i);
+        for window in self.windows[lowest..]
+            .iter()
+            .rev()
+            .filter_map(ManagedWindow::as_xdg)
+        {
             if !self.window_on_active_workspace(window)
                 || !self.layout.outputs[window.output].contains(location)
                 || !window.mapped
@@ -3876,21 +3826,13 @@ impl App {
                     return Some((surface, origin.to_f64()));
                 }
             }
-            if window.hit(Point::from((
-                location.x.floor() as i32,
-                location.y.floor() as i32,
-            ))) != Hit::None
-            {
-                return None;
-            }
         }
         None
     }
 
     fn x11_index_of(&self, surface: &WlSurface) -> Option<usize> {
-        self.x11_windows
-            .iter()
-            .position(|window| window.surface.id() == surface.id())
+        self.windows
+            .find_x11(|window| window.surface.id() == surface.id())
     }
 
     /// The X11 window's frame rectangle, including the Aurora titlebar unless
@@ -3917,30 +3859,14 @@ impl App {
         )
     }
 
-    /// Topmost X11 window under `location`. X11 surfaces are composited above
-    /// Wayland windows, so they are tested first.
+    /// The first hit in either protocol owns this point.
     fn x11_hit_test(&self, location: Point<f64, Logical>) -> Option<usize> {
-        let point = Point::from((location.x.floor() as i32, location.y.floor() as i32));
-        self.x11_windows
-            .iter()
-            .enumerate()
-            .rev()
-            .find(|(_, window)| {
-                self.x11_on_active_workspace(window)
-                    && self.layout.outputs[window.output].contains(location)
-                    && !window.x11.is_minimized()
-                    && self.x11_workspace_offset(window).is_some_and(|offset| {
-                        // Until the workspace slide settles, X11 still hit
-                        // tests in root coordinates. Keep clicks away from a
-                        // client whose displayed geometry is in flight.
-                        offset == 0 && self.x11_frame_rect(window).contains(point)
-                    })
-            })
-            .map(|(index, _)| index)
+        let (index, _) = self.window_hit(location)?;
+        self.windows[index].as_x11().map(|_| index)
     }
 
     fn x11_resize_edges(&self, index: usize, location: Point<f64, Logical>) -> Option<ResizeEdges> {
-        let window = &self.x11_windows[index];
+        let window = self.windows[index].x11();
         if window.maximized || window.x11.is_fullscreen() {
             return None;
         }
@@ -3983,12 +3909,16 @@ impl App {
             return false;
         }
         if let Some(id) = popup.owner {
-            return self.x11_windows.iter().any(|window| {
-                window.id == id
-                    && self.x11_on_active_workspace(window)
-                    && !window.x11.is_minimized()
-                    && !self.overview_on_output(window.output)
-            });
+            return self
+                .windows
+                .iter()
+                .filter_map(ManagedWindow::as_x11)
+                .any(|window| {
+                    window.id == id
+                        && self.window_on_active_workspace(window)
+                        && !window.x11.is_minimized()
+                        && !self.overview_on_output(window.output)
+                });
         }
         let output = self.layout.output_for_position(popup.geometry.loc);
         popup.workspace == self.active_workspace(output) && !self.overview_on_output(output)
@@ -4020,15 +3950,17 @@ impl App {
         let owner = x11
             .is_transient_for()
             .and_then(|parent| {
-                self.x11_windows
+                self.windows
                     .iter()
+                    .filter_map(ManagedWindow::as_x11)
                     .find(|w| w.x11.window_id() == parent)
             })
             .map(|window| window.id)
             .or_else(|| {
                 let pid = x11.get_client_pid().ok()?;
-                self.x11_windows
+                self.windows
                     .iter()
+                    .filter_map(ManagedWindow::as_x11)
                     .rev()
                     .find(|window| window.x11.get_client_pid().ok() == Some(pid))
                     .map(|window| window.id)
@@ -4139,8 +4071,9 @@ impl App {
         let (output, workspace) = surface
             .is_transient_for()
             .and_then(|parent| {
-                self.x11_windows
+                self.windows
                     .iter()
+                    .filter_map(ManagedWindow::as_x11)
                     .find(|w| w.x11.window_id() == parent)
             })
             .map_or_else(
@@ -4163,7 +4096,7 @@ impl App {
             // MapRequest promoted the window before the association arrived;
             // refresh in place instead of adding a second entry.
             {
-                let entry = &mut self.x11_windows[index];
+                let entry = self.windows[index].x11_mut();
                 entry.x11 = surface;
                 entry.title = title;
                 entry.app_id = app_id;
@@ -4172,70 +4105,38 @@ impl App {
                 entry.output = output;
             }
             self.announce_surface_output(&wl_surface, output);
-            self.rasterize_x11_title(index);
+            self.rasterize_title(index);
             self.note_scene_change();
             return;
         }
         let id = self.next_window_id;
         self.next_window_id = self.next_window_id.wrapping_add(1);
         info!(id, %title, %app_id, "X11 window mapped");
-        self.x11_windows.push(X11Window {
-            dock: DockMotion::default(),
-            id,
-            output,
-            workspace,
+        self.windows.push(ManagedWindow::X11(Box::new(X11Window {
+            common: WindowState::new(id, output, workspace, position, title, app_id),
             surface: wl_surface.clone(),
             x11: surface,
-            title,
-            app_id,
             geometry,
-            position,
-            restore: None,
             fullscreen_restore: None,
-            maximized: false,
-            title_bitmap: None,
-            title_texture: None,
-            icon_bitmap: None,
-            icon_texture: None,
-            icon_key: None,
-        });
+        })));
         self.announce_surface_output(&wl_surface, output);
         // The X11 WM has already mapped the window; make it the active one so
         // a freshly launched app receives keyboard input.
-        let index = self.x11_windows.len() - 1;
-        self.rasterize_x11_title(index);
+        let index = self.windows.len() - 1;
+        self.rasterize_title(index);
         self.raise_x11_window(index, true);
         self.shell_dirty = true;
     }
 
     /// Focus an X11 window: keyboard, pointer and `_NET_ACTIVE_WINDOW`.
     fn focus_x11(&mut self, index: usize) {
-        if self.locked || !self.x11_on_active_workspace(&self.x11_windows[index]) {
+        if self.locked || !self.window_on_active_workspace(self.windows[index].x11()) {
             return;
         }
-        let _ = self.x11_windows[index].x11.set_suspended(false);
-        // Deactivate the Wayland side.
-        self.layer_keyboard_focus = None;
-        for window in &self.windows {
-            window.toplevel.with_pending_state(|state| {
-                state.states.unset(xdg_toplevel::State::Activated);
-            });
-            window.toplevel.send_configure();
-        }
-        self.active = None;
-        for (candidate, window) in self.x11_windows.iter().enumerate() {
-            let _ = window.x11.set_activated(candidate == index);
-        }
-        let window = &self.x11_windows[index];
-        let surface = window.surface.clone();
-        let id = window.id;
-        info!(id, "X11 window focused");
-        let serial = self.next_serial();
-        let keyboard = self.keyboard.clone();
-        keyboard.set_focus(self, Some(surface.clone()), serial);
-        set_data_device_focus(&self.display_handle, &self.seat, surface.client());
-        self.active_x11 = Some(id);
-        self.remember_switcher_focus(id);
+        let _ = self.windows[index].x11().x11.set_suspended(false);
+        let surface = self.windows[index].x11().surface.clone();
+        info!(id = self.windows[index].id, "X11 window focused");
+        self.focus(&surface);
         self.note_scene_change();
         self.shell_dirty = true;
     }
@@ -4267,31 +4168,34 @@ impl App {
     fn raise_x11_window(&mut self, index: usize, focus_dialog: bool) -> usize {
         // Rendering, pointer hit testing and focus all follow this stack.
         // Raise owned dialogs with their window even if the parent mapped last.
-        let toplevels: Vec<_> = self.x11_windows.iter().map(|w| w.x11.window_id()).collect();
-        let window = self.x11_windows.remove(index);
-        if window.x11.is_minimized() {
-            let _ = window.x11.set_suspended(false);
+        let toplevels: Vec<_> = self
+            .windows
+            .iter()
+            .filter_map(ManagedWindow::as_x11)
+            .map(|w| w.x11.window_id())
+            .collect();
+        let id = self.windows[index].id;
+        let window = self.windows.remove(index);
+        if let ManagedWindow::X11(w) = &window
+            && w.x11.is_minimized()
+        {
+            let _ = w.x11.set_suspended(false);
         }
-        let id = window.id;
-        let mut parent = Vec::from([window]);
+        let mut parent = vec![window];
         while let Some(window) = parent.pop() {
-            let children: Vec<_> = self
-                .x11_windows
-                .extract_if(.., |dialog| {
-                    Self::x11_dialog_for(dialog, &window, &toplevels)
-                })
-                .collect();
-            self.x11_windows.push(window);
+            let children: Vec<_> = self.windows.extract_if(.., |dialog| {
+                matches!(dialog, ManagedWindow::X11(d) if Self::x11_dialog_for(d, window.x11(), &toplevels))
+            }).collect();
+            self.windows.push(window);
             parent.extend(children.into_iter().rev());
         }
         self.sync_x11_stack();
         let index = self
-            .x11_windows
-            .iter()
-            .position(|window| window.id == id)
+            .windows
+            .find_x11(|window| window.id == id)
             .expect("raised X11 window is in the stack");
         let focus = if focus_dialog {
-            self.x11_windows.len() - 1
+            self.windows.len() - 1
         } else {
             index
         };
@@ -4307,10 +4211,16 @@ impl App {
                 && !window.x11.is_minimized()
         };
         let order = self
-            .x11_windows
+            .windows
             .iter()
+            .filter_map(ManagedWindow::as_x11)
             .filter(|window| !visible(window))
-            .chain(self.x11_windows.iter().filter(|window| visible(window)))
+            .chain(
+                self.windows
+                    .iter()
+                    .filter_map(ManagedWindow::as_x11)
+                    .filter(|window| visible(window)),
+            )
             .map(|window| &window.x11);
         if let Some(wm) = self.x11_wm.as_mut()
             && let Err(err) = wm.update_stacking_order_upwards(order)
@@ -4323,23 +4233,15 @@ impl App {
     /// focus, clear the active id and the keyboard focus so the taskbar and
     /// the seat do not point at a dead surface.
     fn forget_x11_window(&mut self, surface: &WlSurface) {
-        let gone = self
-            .x11_windows
-            .iter()
-            .find(|entry| entry.surface.id() == surface.id())
-            .map(|entry| entry.id);
-        let Some(id) = gone else {
+        let Some(index) = self.x11_index_of(surface) else {
             return;
         };
-        self.x11_windows
-            .retain(|entry| entry.surface.id() != surface.id());
-        self.switcher_mru.retain(|entry| *entry != id);
-        if self.active_x11 == Some(id) {
-            self.active_x11 = None;
-            let serial = self.next_serial();
-            let keyboard = self.keyboard.clone();
-            keyboard.set_focus(self, None::<WlSurface>, serial);
-            set_data_device_focus(&self.display_handle, &self.seat, None);
+        let was_active = self.active.as_ref() == Some(surface);
+        let gone = self.windows.remove(index);
+        self.switcher_mru.retain(|entry| *entry != gone.id);
+        if was_active {
+            self.active = None;
+            self.focus_workspace(gone.output);
         }
         self.note_scene_change();
         self.shell_dirty = true;
@@ -4349,13 +4251,13 @@ impl App {
     /// output's work area inside the Aurora decorations.
     fn set_x11_maximized(&mut self, index: usize, maximized: bool) {
         let output = {
-            let window = &self.x11_windows[index];
+            let window = self.windows[index].x11();
             if window.x11.is_fullscreen() {
                 return;
             }
             self.maximized_area(window.output)
         };
-        let window = &mut self.x11_windows[index];
+        let window = self.windows[index].x11_mut();
         if maximized {
             if window.restore.is_none() {
                 window.restore = Some((window.position, window.geometry.size));
@@ -4388,14 +4290,14 @@ impl App {
     /// Fullscreen an X11 window: no Aurora frame, the whole output, state
     /// reflected through `_NET_WM_STATE_FULLSCREEN`.
     fn set_x11_fullscreen(&mut self, index: usize, fullscreen: bool) {
-        if self.x11_windows[index].x11.is_fullscreen() == fullscreen {
+        if self.windows[index].x11().x11.is_fullscreen() == fullscreen {
             return;
         }
-        let output_index = self.x11_windows[index].output;
+        let output_index = self.windows[index].output;
         let output = self.layout.outputs[output_index].rect();
         let area = self.work_area_for_output(output_index);
         let maximized_area = self.maximized_area(output_index);
-        let window = &mut self.x11_windows[index];
+        let window = self.windows[index].x11_mut();
         if let Err(error) = window.x11.set_fullscreen(fullscreen) {
             warn!(%error, "changing _NET_WM_STATE_FULLSCREEN failed");
             return;
@@ -4506,6 +4408,9 @@ impl App {
     }
 
     fn apply_snap(&mut self, index: usize, zone: SnapZone) {
+        if self.windows[index].fullscreen() {
+            return;
+        }
         info!(?zone, "snapping window");
         let reduce_motion = self.settings.reduce_motion;
         if zone == SnapZone::Top {
@@ -4517,7 +4422,22 @@ impl App {
 
         let output = self.work_area_for_window(index);
         let frame = zone.rect(output);
-        let window = &mut self.windows[index];
+        if let ManagedWindow::X11(w) = &mut self.windows[index] {
+            let geometry = x11_maximized_geometry(frame);
+            if let Err(error) = w.x11.configure(geometry) {
+                warn!(%error,"snapping X11 window failed");
+                return;
+            }
+            let _ = w.x11.set_maximized(false);
+            w.maximized = false;
+            w.geometry = geometry;
+            w.position = frame.loc;
+            self.rasterize_title(index);
+            self.shell_dirty = true;
+            self.note_scene_change();
+            return;
+        }
+        let window = self.windows[index].xdg_mut();
         let size = if window.decorated() {
             Size::from((
                 (frame.size.w - 2 * BORDER).max(320),
@@ -4576,11 +4496,11 @@ impl App {
         // geometry into the window texture and draw Aurora's shadow once.
         let geometry = geometry
             .and_then(|rect| rect.intersection(Rectangle::from_size(size)))
-            .filter(|_| !self.windows[index].ssd)
+            .filter(|_| !self.windows[index].xdg().ssd)
             .unwrap_or_else(|| Rectangle::from_size(size));
         let size = geometry.size;
 
-        let newly_mapped = !self.windows[index].mapped;
+        let newly_mapped = !self.windows[index].xdg().mapped;
         // The app-id is needed before the first position is chosen so a
         // remembered layout can be applied on map.
         let metadata_app_id = metadata.as_ref().and_then(|(_, app_id)| app_id.clone());
@@ -4594,6 +4514,7 @@ impl App {
                     !self
                         .windows
                         .iter()
+                        .filter_map(ManagedWindow::as_xdg)
                         .any(|window| window.mapped && !window.closing && window.app_id == *app_id)
                 })
                 .and_then(|app_id| self.session.lookup(app_id))
@@ -4601,7 +4522,7 @@ impl App {
                     let output = self
                         .layout
                         .output_for_position(Point::from((saved.x, saved.y)));
-                    let frame_inset = if self.windows[index].ssd {
+                    let frame_inset = if self.windows[index].xdg().ssd {
                         Size::from((2 * BORDER, FRAME_TOP + BORDER))
                     } else {
                         Size::from((0, 0))
@@ -4627,7 +4548,7 @@ impl App {
                         // stage-three.html centers the standalone window. Keep
                         // the ribbon clear on outputs shorter than the baseline.
                         let output = self.layout.outputs[self.windows[index].output].rect();
-                        let frame = frame_size_for(size, self.windows[index].chrome());
+                        let frame = frame_size_for(size, self.windows[index].xdg().chrome());
                         output.loc
                             + Point::from((
                                 (output.size.w - frame.w) / 2,
@@ -4663,7 +4584,7 @@ impl App {
             });
             area = self.maximized_area(output);
         }
-        let keep_clear_of_shell = !self.windows[index].fullscreen && self.grab.is_none();
+        let keep_clear_of_shell = !self.windows[index].xdg().fullscreen && self.grab.is_none();
         let mut title_changed = false;
         let mut app_id_changed = false;
         let mut title_width_changed = false;
@@ -4671,7 +4592,7 @@ impl App {
 
         let mut mapped_now = false;
         {
-            let window = &mut self.windows[index];
+            let window = self.windows[index].xdg_mut();
             // The client has committed this size. While a configure we sent is
             // still animating, the springs are heading somewhere else and the
             // last texture is being scaled into the interpolated rectangle:
@@ -4815,7 +4736,7 @@ impl App {
                 self.windows[index].workspace = self.active_workspace(output);
             }
             let previous_output = std::mem::replace(&mut self.windows[index].output, output);
-            let surface = self.windows[index].surface().clone();
+            let surface = self.windows[index].xdg().surface().clone();
             if output != previous_output {
                 self.layout.outputs[previous_output].output.leave(&surface);
             }
@@ -4825,13 +4746,13 @@ impl App {
         }
 
         if newly_mapped {
-            if self.windows[index].maximized && !self.windows[index].fullscreen {
+            if self.windows[index].maximized && !self.windows[index].xdg().fullscreen {
                 let output = self.windows[index].output;
                 self.fit_maximized(index, self.maximized_area(output), reduce_motion);
             }
-            let surface = self.windows[index].surface().clone();
+            let surface = self.windows[index].xdg().surface().clone();
             if !self.locked {
-                if self.window_on_active_workspace(&self.windows[index]) {
+                if self.window_on_active_workspace(self.windows[index].xdg()) {
                     self.focus(&surface);
                 } else if self.active.as_ref() == Some(&surface) {
                     self.focus_workspace(self.windows[index].output);
@@ -4851,7 +4772,7 @@ impl App {
         // Build the snapshot in a scope that releases the `self.windows` borrow
         // before `self.session` is touched mutably.
         let saved = {
-            let Some(window) = self.windows.get(index) else {
+            let Some(window) = self.windows.get(index).and_then(ManagedWindow::as_xdg) else {
                 return;
             };
             if window.app_id.is_empty() || !window.mapped {
@@ -4979,40 +4900,22 @@ impl App {
             .enumerate()
             .map(|(rank, &id)| (id, rank))
             .collect();
-        let wayland_active_id = self.active.as_ref().and_then(|active| {
-            self.windows
-                .iter()
-                .find(|window| window.surface().id() == active.id())
-                .map(|window| window.id)
-        });
-        let mut windows: Vec<WindowInfo> = self
+        let active_id = self.active_id();
+        let windows = self
             .windows
             .iter()
-            .filter(|window| window.mapped && !window.closing)
-            .map(|window| WindowInfo {
-                id: window.id,
-                title: window.title.clone(),
-                app_id: window.app_id.clone(),
-                workspace: window.workspace,
-                output: window.output as u32,
-                active: Some(window.id) == wayland_active_id,
-                minimized: window.minimized,
-                mru_rank: focus_ranks.get(&window.id).copied(),
+            .filter(|w| w.listed())
+            .map(|w| WindowInfo {
+                id: w.id,
+                title: w.title.clone(),
+                app_id: w.app_id.clone(),
+                workspace: w.workspace,
+                output: w.output as u32,
+                active: Some(w.id) == active_id,
+                minimized: w.minimized(),
+                mru_rank: focus_ranks.get(&w.id).copied(),
             })
             .collect();
-        for window in &self.x11_windows {
-            windows.push(WindowInfo {
-                id: window.id,
-                title: window.title.clone(),
-                app_id: window.app_id.clone(),
-                workspace: window.workspace,
-                output: window.output as u32,
-                active: self.active_x11 == Some(window.id),
-                minimized: window.x11.is_minimized(),
-                mru_rank: focus_ranks.get(&window.id).copied(),
-            });
-        }
-        let active_id = wayland_active_id.or(self.active_x11);
 
         ShellEvent::Snapshot {
             windows,
@@ -5027,25 +4930,8 @@ impl App {
                 .collect(),
             maximized_outputs: (0..self.layout.outputs.len())
                 .filter(|output| {
-                    if let Some(window) = self.x11_windows.iter().rev().find(|window| {
-                        window.output == *output
-                            && self.x11_on_active_workspace(window)
-                            && !window.x11.is_minimized()
-                    }) {
-                        return window.maximized && !window.x11.is_fullscreen();
-                    }
-                    self.windows
-                        .iter()
-                        .rev()
-                        .find(|window| {
-                            window.output == *output
-                                && self.window_on_active_workspace(window)
-                                && window.mapped
-                                && !window.closing
-                                && !window.minimized
-                                && !window.minimizing
-                        })
-                        .is_some_and(|window| window.maximized && !window.fullscreen)
+                    self.top_window(*output)
+                        .is_some_and(|w| w.maximized && !w.fullscreen())
                 })
                 .map(|output| output as u32)
                 .collect(),
@@ -5057,37 +4943,16 @@ impl App {
         info!(?command, "shell command");
         match command {
             ShellCommand::Activate { id } => {
-                if let Some(index) = self.windows.iter().position(|window| window.id == id) {
-                    let window = &self.windows[index];
-                    self.switch_workspace_on(window.output, window.workspace);
-                    if self.windows[index].minimized || self.windows[index].minimizing {
-                        let index = self.raise_window(index);
-                        self.restore_window(index);
-                    } else {
-                        self.focus_window_at(index);
-                    }
-                } else if let Some(index) =
-                    self.x11_windows.iter().position(|window| window.id == id)
-                {
-                    let window = &self.x11_windows[index];
-                    self.switch_workspace_on(window.output, window.workspace);
-                    // Restoring workspace focus may change the stacking order.
-                    if let Some(index) = self.x11_windows.iter().position(|window| window.id == id)
-                    {
-                        self.raise_x11_window(index, true);
+                if let Some(w) = self.windows.iter().find(|w| w.id == id) {
+                    self.switch_workspace_on(w.output, w.workspace);
+                    if let Some(index) = self.windows.iter().position(|w| w.id == id) {
+                        self.activate_window(index);
                     }
                 }
             }
             ShellCommand::Close { id } => {
-                if let Some(window) = self.windows.iter().find(|window| window.id == id) {
-                    // The client may keep its window open for unsaved work.
-                    // Leave it visible and let destruction remove it from the Dock.
-                    window.toplevel.send_close();
-                } else if let Some(index) =
-                    self.x11_windows.iter().position(|window| window.id == id)
-                    && let Err(err) = self.x11_windows[index].x11.close()
-                {
-                    warn!(%err, "closing an X11 window failed");
+                if let Some(w) = self.windows.iter().find(|w| w.id == id) {
+                    w.request_close();
                 }
             }
             ShellCommand::ForceClose { ids } => self.force_close_windows(&ids),
@@ -5120,7 +4985,9 @@ impl App {
                         continue;
                     }
                     let work = self.maximized_area(output);
-                    self.windows[index].work_top = work.loc.y;
+                    if let ManagedWindow::Xdg(w) = &mut self.windows[index] {
+                        w.work_top = work.loc.y;
+                    }
                     if !self.windows[index].maximized {
                         continue;
                     }
@@ -5158,17 +5025,15 @@ impl App {
                 }
             }
             ShellCommand::SetFullscreen { id, fullscreen } => {
-                if let Some(index) = self.windows.iter().position(|window| window.id == id) {
+                if let Some(index) = self.windows.iter().position(|w| w.id == id) {
                     self.set_fullscreen(index, fullscreen);
-                } else if let Some(index) =
-                    self.x11_windows.iter().position(|window| window.id == id)
-                {
-                    self.set_x11_fullscreen(index, fullscreen);
                 }
             }
             ShellCommand::SetMaximized { id, maximized } => {
-                if let Some(index) = self.windows.iter().position(|window| window.id == id)
-                    && self.windows[index].maximized != maximized
+                if let Some(index) = self
+                    .windows
+                    .iter()
+                    .position(|w| w.id == id && w.maximized != maximized)
                 {
                     self.toggle_maximize(index);
                 }
@@ -5198,7 +5063,11 @@ impl App {
         let mut scopes: HashMap<String, Vec<OwnedFd>> = HashMap::new();
         let mut seen = HashSet::new();
         for id in ids {
-            let process = if let Some(window) = self.windows.iter().find(|window| window.id == *id)
+            let process = if let Some(window) = self
+                .windows
+                .iter()
+                .filter_map(ManagedWindow::as_xdg)
+                .find(|window| window.id == *id)
             {
                 window.surface().client().and_then(|client| {
                     let state = client.get_data::<ClientState>()?;
@@ -5207,8 +5076,9 @@ impl App {
             } else {
                 // XRes obtains the local PID from the server. _NET_WM_PID
                 // is a client property and cannot authorize signalling it.
-                self.x11_windows
+                self.windows
                     .iter()
+                    .filter_map(ManagedWindow::as_x11)
                     .find(|window| window.id == *id)
                     .and_then(|window| window.x11.get_client_pid().ok())
                     .and_then(|pid| i32::try_from(pid).ok())
@@ -5387,8 +5257,13 @@ impl App {
         // The maximum width is the delivered `W - 188` up to the flex gap
         // before the control cluster. The rasterizer ellipsizes at this
         // width, so a long title can never paint under the buttons.
-        let window = &self.windows[index];
-        let available = window.titlebar_layout().title.width.max(1.0);
+        let available = match &self.windows[index] {
+            ManagedWindow::Xdg(w) => w.titlebar_layout(),
+            ManagedWindow::X11(w) => titlebar::layout(0, 0, w.geometry.size.w + 2 * BORDER),
+        }
+        .title
+        .width
+        .max(1.);
         let color = Theme::from(&self.settings).text;
         let style = titlebar::text_style(self.settings.text_size);
         let bitmap = self
@@ -5396,26 +5271,6 @@ impl App {
             .rasterize_styled(&title, style, color, available);
         self.windows[index].title_bitmap = Some(bitmap);
         self.windows[index].title_texture = None;
-    }
-
-    /// Rasterize an X11 window title with the same font settings as native
-    /// windows, so both kinds share one titlebar look.
-    fn rasterize_x11_title(&mut self, index: usize) {
-        let title = self.x11_windows[index].title.clone();
-        if title.is_empty() {
-            self.x11_windows[index].title_bitmap = None;
-            self.x11_windows[index].title_texture = None;
-            return;
-        }
-        let frame_width = self.x11_windows[index].geometry.size.w + 2 * BORDER;
-        let available = titlebar::layout(0, 0, frame_width).title.width.max(1.0);
-        let color = Theme::from(&self.settings).text;
-        let style = titlebar::text_style(self.settings.text_size);
-        let bitmap = self
-            .text_renderer
-            .rasterize_styled(&title, style, color, available);
-        self.x11_windows[index].title_bitmap = Some(bitmap);
-        self.x11_windows[index].title_texture = None;
     }
 
     /// The theme icon name for an app id.
@@ -5463,7 +5318,7 @@ impl App {
 
     /// Refresh a window's icon bitmap if its app id or the output scale
     /// changed. Called from the render pass where the scale is known.
-    fn ensure_window_icon(window: &mut Window, scale: f64) {
+    fn ensure_window_icon(window: &mut XdgWindow, scale: f64) {
         let target = (titlebar::ICON as f64 * scale).round().max(1.0) as i32;
         let key = (window.app_id.clone(), target);
         if window.icon_key.as_ref() == Some(&key) {
@@ -5486,12 +5341,15 @@ impl App {
     }
 
     fn toggle_maximize(&mut self, index: usize) {
+        if let ManagedWindow::X11(w) = &self.windows[index] {
+            return self.set_x11_maximized(index, !w.maximized);
+        }
         // Maximize fills the output's *usable* area, not the whole desktop and
         // not the whole output: the ribbon and the Dock must stay visible.
         // Resolved before the mutable borrow of the window starts.
         let work_area = self.maximized_area(self.windows[index].output);
         let reduce_motion = self.settings.reduce_motion;
-        let window = &mut self.windows[index];
+        let window = self.windows[index].xdg_mut();
         info!(
             id = window.id,
             maximize = !window.maximized,
@@ -5543,11 +5401,14 @@ impl App {
     /// previous geometry (which always has the decoration inset baked in) is
     /// stored so leaving fullscreen restores the decorated size.
     fn set_fullscreen(&mut self, index: usize, fullscreen: bool) {
+        if matches!(self.windows[index], ManagedWindow::X11(_)) {
+            return self.set_x11_fullscreen(index, fullscreen);
+        }
         let output = self.window_output(index);
         let reduce_motion = self.settings.reduce_motion;
         let normal_area = self.work_area_for_window(index);
         let maximized_area = self.maximized_area(self.windows[index].output);
-        let window = &mut self.windows[index];
+        let window = self.windows[index].xdg_mut();
         if window.fullscreen == fullscreen {
             return;
         }
@@ -5689,7 +5550,7 @@ impl App {
             // must enter the popup surface, not the window underneath it.
             Some(focus)
         } else if let Some(index) = self.x11_hit_test(location) {
-            let window = &self.x11_windows[index];
+            let window = self.windows[index].x11();
             let offset: Point<i32, Logical> = if window.x11.is_fullscreen() {
                 Point::from((0, 0))
             } else {
@@ -5703,7 +5564,7 @@ impl App {
         } else {
             match self.hit_test(location) {
                 Some((index, Hit::Content)) => {
-                    let window = &self.windows[index];
+                    let window = self.windows[index].xdg();
                     let origin = window.visual_surface_origin();
                     Some((window.surface().clone(), origin.to_f64()))
                 }
@@ -5825,7 +5686,7 @@ impl App {
         // stalled event stream from turning into an enormous spring kick.
         let vx = (self.drag_velocity.x as f32).clamp(-2500.0, 2500.0);
         let vy = (self.drag_velocity.y as f32).clamp(-2500.0, 2500.0);
-        let window = &mut self.windows[index];
+        let window = self.windows[index].xdg_mut();
         window.pos_x.set_velocity(vx);
         window.pos_y.set_velocity(vy);
     }
@@ -5850,7 +5711,11 @@ impl App {
             next = Some((self.windows[index].id, control));
         }
         let mut changed = false;
-        for window in &mut self.windows {
+        for window in self
+            .windows
+            .iter_mut()
+            .filter_map(ManagedWindow::as_xdg_mut)
+        {
             let value = match next {
                 Some((id, control)) if id == window.id => Some(control),
                 _ => None,
@@ -5915,39 +5780,20 @@ impl App {
 
         if let Some(Grab::Move { surface, offset }) = self.grab.clone() {
             self.track_drag_velocity(location, time);
-            if let Some(index) = self.index_of(&surface) {
-                let frame = self.windows[index].frame_size();
-                // Drag within the whole desktop so a window can be moved onto
-                // another monitor, then adopt the output it landed on.
+            if let Some(index) = self.windows.iter().position(|w| w.surface() == &surface) {
+                let frame = match &self.windows[index] {
+                    ManagedWindow::Xdg(w) => w.frame_size(),
+                    ManagedWindow::X11(w) => self.x11_frame_rect(w).size,
+                };
                 let desktop = self.output_size();
                 let x = (location.x as i32 - offset.x).clamp(0, (desktop.w - frame.w).max(0));
                 let y = (location.y as i32 - offset.y).clamp(0, (desktop.h - frame.h).max(0));
                 let output = self.layout.output_for_position(Point::from((x, y)));
                 let top = self.work_area_for_output(output).loc.y;
-                let y = y.max(top);
-                self.windows[index].work_top = top;
-                self.windows[index].position = Point::from((x, y));
-                self.windows[index].pos_x.snap_to(x as f32);
-                self.windows[index].pos_y.snap_to(y as f32);
-            } else if let Some(index) = self.x11_index_of(&surface) {
-                // X11 windows have no springs: move them with a configure so
-                // the client and the compositor agree on the position.
-                let frame = self.x11_frame_rect(&self.x11_windows[index]);
-                let content = self.x11_windows[index].geometry.size;
-                let desktop = self.output_size();
-                let x = (location.x as i32 - offset.x).clamp(0, (desktop.w - frame.size.w).max(0));
-                let y = (location.y as i32 - offset.y).clamp(0, (desktop.h - frame.size.h).max(0));
-                let output = self.layout.output_for_position(Point::from((x, y)));
-                let y = y.max(self.work_area_for_output(output).loc.y);
-                let position = Point::from((x, y));
-                let content_loc = position + Point::from((BORDER, FRAME_TOP));
-                let geometry = Rectangle::new(content_loc, content);
-                let window = &mut self.x11_windows[index];
-                if window.x11.configure(geometry).is_ok() {
-                    window.position = position;
-                    window.geometry = geometry;
+                let position = Point::from((x, y.max(top)));
+                if self.windows[index].move_frame(position, top) {
+                    self.note_scene_change();
                 }
-                self.note_scene_change();
             }
             self.snap_preview = self.snap_zone_at(location).map(|zone| {
                 let output = self
@@ -5993,7 +5839,7 @@ impl App {
                     (320, 200).into(),
                     (i32::MAX, i32::MAX).into(),
                 );
-                let window = &mut self.windows[index];
+                let window = self.windows[index].xdg_mut();
                 window.maximized = false;
                 window.set_geometry(geometry.loc, geometry.size, window.decorated(), true);
                 window.toplevel.with_pending_state(|state| {
@@ -6009,11 +5855,8 @@ impl App {
                 return;
             }
             if let Some(index) = self.x11_index_of(&surface) {
-                let top = self
-                    .work_area_for_output(self.x11_windows[index].output)
-                    .loc
-                    .y;
-                let window = &mut self.x11_windows[index];
+                let top = self.work_area_for_output(self.windows[index].output).loc.y;
+                let window = self.windows[index].x11_mut();
                 let min = window.x11.min_size().unwrap_or_else(|| (1, 1).into());
                 let max = window
                     .x11
@@ -6058,15 +5901,13 @@ impl App {
         if let Some(focus) = self.xdg_popup_hit(location) {
             return Some(focus);
         }
-        if let Some((index, hit)) = self.hit_test(location)
-            && hit == Hit::Content
-        {
-            let window = &self.windows[index];
-            let origin = window.visual_surface_origin();
-            return Some((
-                window.surface().clone(),
-                Point::from((origin.x as f64, origin.y as f64)),
-            ));
+        if let Some((index, Hit::Content)) = self.window_hit(location) {
+            let w = &self.windows[index];
+            let origin = match w {
+                ManagedWindow::Xdg(w) => w.visual_surface_origin(),
+                ManagedWindow::X11(w) => w.geometry.loc,
+            };
+            return Some((w.surface().clone(), origin.to_f64()));
         }
         None
     }
@@ -6791,10 +6632,9 @@ impl App {
             let parent = self.x11_popups[index].x11.is_transient_for();
             if let Some(parent) = parent
                 && let Some(window_index) = self
-                    .x11_windows
-                    .iter()
-                    .position(|window| window.x11.window_id() == parent)
-                && self.active_x11 != Some(self.x11_windows[window_index].id)
+                    .windows
+                    .find_x11(|window| window.x11.window_id() == parent)
+                && self.active_id() != Some(self.windows[window_index].id)
             {
                 self.focus_x11(window_index);
             }
@@ -6807,11 +6647,10 @@ impl App {
             && state == ButtonState::Pressed
             && let Some(index) = self.x11_hit_test(location)
         {
-            // Raise and focus the clicked X11 window. It is composited above
-            // the Wayland windows, so it takes precedence over `hit_test`.
+            // A click on the parent must still let XWayland raise its dialogs.
             let index = self.raise_x11_window(index, false);
             if let Some(edges) = self.x11_resize_edges(index, location) {
-                let window = &self.x11_windows[index];
+                let window = self.windows[index].x11();
                 self.grab = Some(Grab::Resize {
                     surface: window.surface.clone(),
                     edges,
@@ -6822,7 +6661,7 @@ impl App {
                 return;
             }
             let (surface, position, fullscreen) = {
-                let window = &self.x11_windows[index];
+                let window = self.windows[index].x11();
                 (
                     window.surface.clone(),
                     window.position,
@@ -6832,7 +6671,7 @@ impl App {
             let point: Point<i32, Logical> =
                 Point::from((location.x.floor() as i32, location.y.floor() as i32));
             if !fullscreen && point.y < position.y + FRAME_TOP {
-                let window = &self.x11_windows[index];
+                let window = self.windows[index].x11();
                 let layout =
                     titlebar::layout(position.x, position.y, self.x11_frame_rect(window).size.w);
                 if let Some(control) = titlebar::Control::ALL.into_iter().find(|control| {
@@ -6855,15 +6694,10 @@ impl App {
                                 warn!(%err, "minimizing an X11 window failed");
                             } else {
                                 let _ = window.x11.set_activated(false);
-                                let window = self.x11_windows.remove(index);
-                                self.x11_windows.insert(0, window);
+                                let output = window.output;
+                                self.windows[..=index].rotate_right(1);
                                 self.sync_x11_stack();
-                                self.active_x11 = None;
-                                let serial = self.next_serial();
-                                self.keyboard
-                                    .clone()
-                                    .set_focus(self, None::<WlSurface>, serial);
-                                set_data_device_focus(&self.display_handle, &self.seat, None);
+                                self.focus_workspace(output);
                             }
                         }
                     }
@@ -6915,7 +6749,7 @@ impl App {
                     return;
                 }
                 Hit::Resize(edges) => {
-                    let window = &self.windows[index];
+                    let window = self.windows[index].xdg();
                     self.grab = Some(Grab::Resize {
                         surface: window.surface().clone(),
                         edges,
@@ -6927,7 +6761,7 @@ impl App {
                     return;
                 }
                 Hit::Titlebar => {
-                    let window = &self.windows[index];
+                    let window = self.windows[index].xdg();
                     let surface = window.surface().clone();
                     let offset = Point::from((
                         location.x as i32 - window.position.x,
@@ -7006,60 +6840,36 @@ impl App {
 
         if state == ButtonState::Released {
             if let Some(Grab::Move { surface, .. }) = self.grab.clone()
-                && let Some(index) = self.index_of(&surface)
+                && let Some(index) = self.windows.iter().position(|w| w.surface() == &surface)
             {
-                // A title drag can reach the next output before the frame's
-                // left edge crosses the seam. The pointer determines the drop.
-                let output = self
-                    .layout
-                    .output_at(location)
-                    .unwrap_or(self.windows[index].output);
+                // The pointer can reach the new output before the left edge.
+                let old = self.windows[index].output;
+                let output = self.layout.output_at(location).unwrap_or(old);
                 let area = if self.windows[index].maximized {
                     self.maximized_area(output)
                 } else {
                     self.work_area_for_output(output)
                 };
-                let zone = self.snap_zone_at(location);
-                let workspace = self.active_workspace(output);
-                let window = &mut self.windows[index];
-                let position = session::clamp_frame(window.position, window.frame_size(), area);
-                window.position = position;
-                window.work_top = area.loc.y;
-                if window.output != output {
-                    self.layout.outputs[window.output].output.leave(&surface);
-                    window.output = output;
-                    window.workspace = workspace;
-                    self.announce_surface_output(&surface, output);
-                    self.sync_x11_stack();
-                    self.shell_dirty = true;
-                    self.shell_dirty = true;
-                }
-                if let Some(zone) = zone {
-                    // The snap continues at the velocity of the drag.
-                    self.hand_off_drag_velocity(index, time);
-                    self.apply_snap(index, zone);
-                } else {
-                    let window = &mut self.windows[index];
-                    window.pos_x.snap_to(position.x as f32);
-                    window.pos_y.snap_to(position.y as f32);
-                }
-            } else if let Some(Grab::Move { surface, .. }) = self.grab.clone()
-                && let Some(index) = self.x11_index_of(&surface)
-                && let Some(output) = self.layout.output_at(location)
-            {
-                let area = self.work_area_for_output(output);
-                let workspace = self.active_workspace(output);
-                let frame = self.x11_frame_rect(&self.x11_windows[index]);
-                let position = session::clamp_frame(frame.loc, frame.size, area);
-                let window = &mut self.x11_windows[index];
-                let offset = window.geometry.loc - window.position;
-                let geometry = Rectangle::new(position + offset, window.geometry.size);
-                if window.x11.configure(geometry).is_ok() {
-                    window.position = position;
-                    window.geometry = geometry;
-                    window.output = output;
-                    window.workspace = workspace;
-                    self.announce_surface_output(&surface, output);
+                let frame = match &self.windows[index] {
+                    ManagedWindow::Xdg(w) => w.frame_size(),
+                    ManagedWindow::X11(w) => self.x11_frame_rect(w).size,
+                };
+                let position = session::clamp_frame(self.windows[index].position, frame, area);
+                if self.windows[index].move_frame(position, area.loc.y) {
+                    if old != output {
+                        self.layout.outputs[old].output.leave(&surface);
+                        self.windows[index].output = output;
+                        self.windows[index].workspace = self.active_workspace(output);
+                        self.announce_surface_output(&surface, output);
+                        self.sync_x11_stack();
+                        self.shell_dirty = true;
+                    }
+                    if let Some(zone) = self.snap_zone_at(location) {
+                        if matches!(self.windows[index], ManagedWindow::Xdg(_)) {
+                            self.hand_off_drag_velocity(index, time);
+                        }
+                        self.apply_snap(index, zone);
+                    }
                 }
             }
             // A finished drag or resize is the moment worth persisting.
@@ -7486,16 +7296,9 @@ impl App {
 
         // Restore a fullscreen window before moving it to the remaining
         // WorkArea, including when a different window last showed a capsule.
-        for window in 0..self.windows.len() {
-            if self.windows[window].fullscreen && self.windows[window].output == index {
-                self.set_fullscreen(window, false);
-            }
-        }
-        for window in 0..self.x11_windows.len() {
-            if self.x11_windows[window].output == index
-                && self.x11_windows[window].x11.is_fullscreen()
-            {
-                self.set_x11_fullscreen(window, false);
+        for i in 0..self.windows.len() {
+            if self.windows[i].output == index && self.windows[i].fullscreen() {
+                self.set_fullscreen(i, false);
             }
         }
         self.finish_switcher(false);
@@ -7554,19 +7357,6 @@ impl App {
                 window.output = primary;
                 // Keep visible windows visible and preserve the hidden group
                 // that would otherwise collide with the primary's selection.
-                if window.workspace == state.workspace {
-                    window.workspace = primary_workspace;
-                } else if window.workspace == primary_workspace {
-                    window.workspace = state.workspace;
-                }
-            } else if window.output > index {
-                window.output -= 1;
-            }
-        }
-        for window in &mut self.x11_windows {
-            if window.output == index {
-                window.dock.center = None;
-                window.output = primary;
                 if window.workspace == state.workspace {
                     window.workspace = primary_workspace;
                 } else if window.workspace == primary_workspace {
@@ -7886,9 +7676,12 @@ impl App {
         let reduce_motion = self.settings.reduce_motion;
         let mut changed = false;
         for index in 0..self.windows.len() {
+            if self.windows[index].as_xdg().is_none() {
+                continue;
+            }
             let output = self.windows[index].output;
             let area = self.work_area_for_output(output);
-            let window = &mut self.windows[index];
+            let window = self.windows[index].xdg_mut();
             window.work_top = area.loc.y;
             if window.fullscreen {
                 let rect = self.layout.outputs[output].rect();
@@ -7921,8 +7714,11 @@ impl App {
                 changed = true;
             }
         }
-        for index in 0..self.x11_windows.len() {
-            let window = &self.x11_windows[index];
+        for index in 0..self.windows.len() {
+            if self.windows[index].as_x11().is_none() {
+                continue;
+            }
+            let window = self.windows[index].x11();
             let area = self.work_area_for_output(window.output);
             let frame = self.x11_frame_rect(window);
             let geometry = if window.x11.is_fullscreen() {
@@ -7936,7 +7732,7 @@ impl App {
                     window.geometry.size,
                 )
             };
-            let window = &mut self.x11_windows[index];
+            let window = self.windows[index].x11_mut();
             if window.geometry != geometry && window.x11.configure(geometry).is_ok() {
                 window.geometry = geometry;
                 window.position = x11_frame_position(&window.x11, geometry.loc);
@@ -7953,6 +7749,9 @@ impl App {
     /// restore a geometry that no longer fits.
     fn persist_all_windows(&mut self) {
         for index in 0..self.windows.len() {
+            if self.windows[index].as_xdg().is_none() {
+                continue;
+            }
             self.persist_window(index);
         }
     }
@@ -7983,9 +7782,9 @@ impl App {
         }
 
         let Some(index) = self
-            .active
-            .as_ref()
-            .and_then(|active| self.index_of(active))
+            .windows
+            .iter()
+            .position(|w| Some(w.surface()) == self.active.as_ref())
         else {
             return false;
         };
@@ -8085,7 +7884,7 @@ impl App {
     /// and the view switch's Grid button 140 px from the right; both at the
     /// toolbar's vertical centre.
     fn inject_files_click(&mut self) {
-        let Some(window) = self.windows.first() else {
+        let Some(window) = self.windows.iter().find_map(ManagedWindow::as_xdg) else {
             return;
         };
         let origin = window.position;
@@ -8123,13 +7922,13 @@ impl App {
         // it again after the placement, and the drag point computed from the
         // requested position would point somewhere else. Clamp here first so
         // the two agree.
-        let frame = self.windows[index].frame_size();
+        let frame = self.windows[index].xdg().frame_size();
         let desktop = self.layout.desktop_size;
         let x = x.clamp(0, (desktop.w - frame.w).max(0));
         let y = y.clamp(0, (desktop.h - frame.h).max(0));
         let output = self.layout.output_for_position(Point::from((x, y)));
         let workspace = self.active_workspace(output);
-        let window = &mut self.windows[index];
+        let window = self.windows[index].xdg_mut();
         if window.output != output {
             window.workspace = workspace;
         }
@@ -8162,15 +7961,13 @@ impl App {
         if !self.test_dnd_placed {
             let Some(files) = self
                 .windows
-                .iter()
-                .position(|window| window.mapped && window.app_id == "org.aurora.Files")
+                .find_xdg(|window| window.mapped && window.app_id == "org.aurora.Files")
             else {
                 return;
             };
             let Some(target) = self
                 .windows
-                .iter()
-                .position(|window| window.mapped && window.app_id == target_app)
+                .find_xdg(|window| window.mapped && window.app_id == target_app)
             else {
                 return;
             };
@@ -8181,8 +7978,8 @@ impl App {
             //   source frame: x = desktop.w - files.w .. desktop.w
             //   target frame: y = desktop.h - target.h .. desktop.h
             let desktop = self.layout.desktop_size;
-            let files_frame = self.windows[files].frame_size();
-            let target_frame = self.windows[target].frame_size();
+            let files_frame = self.windows[files].xdg().frame_size();
+            let target_frame = self.windows[target].xdg().frame_size();
             // A client commit clamps the frame below the ribbon and right
             // of the Dock. Apply that constraint before injecting the press
             // so delayed commits don't move the row out from under it.
@@ -8203,8 +8000,8 @@ impl App {
             self.test_dnd_at = Some(Instant::now());
             info!(
                 %spec,
-                files = ?self.windows[files].frame_rect(),
-                target = ?self.windows[target].frame_rect(),
+                files = ?self.windows[files].xdg().frame_rect(),
+                target = ?self.windows[target].xdg().frame_rect(),
                 "test dnd: both windows placed"
             );
             return;
@@ -8214,26 +8011,24 @@ impl App {
         };
         let Some(files) = self
             .windows
-            .iter()
-            .position(|window| window.mapped && window.app_id == "org.aurora.Files")
+            .find_xdg(|window| window.mapped && window.app_id == "org.aurora.Files")
         else {
             return;
         };
         let Some(target) = self
             .windows
-            .iter()
-            .position(|window| window.mapped && window.app_id == target_app)
+            .find_xdg(|window| window.mapped && window.app_id == target_app)
         else {
             return;
         };
-        let files_origin = self.windows[files].content_origin();
-        let target_origin = self.windows[target].content_origin();
+        let files_origin = self.windows[files].xdg().content_origin();
+        let target_origin = self.windows[target].xdg().content_origin();
         // A point outside both windows: left of the source (pinned to the
         // right edge) and above the target (pinned to the bottom edge). The
         // lazy drag source starts on this motion because the file manager
         // sees surface-local coordinates past its own bounds.
-        let files_left = self.windows[files].frame_rect().loc.x;
-        let target_top = self.windows[target].frame_rect().loc.y;
+        let files_left = self.windows[files].xdg().frame_rect().loc.x;
+        let target_top = self.windows[target].xdg().frame_rect().loc.y;
         let outside = Point::from((
             f64::from((files_left / 2).max(1)),
             f64::from((target_top / 2).max(1)),
@@ -8633,8 +8428,7 @@ impl App {
             && !self.test_maximize_done
             && let Some(index) = self
                 .windows
-                .iter()
-                .position(|window| !window.maximized && window.mapped)
+                .find_xdg(|window| !window.maximized && window.mapped)
         {
             self.test_maximize_done = true;
             info!("test hook: maximizing window");
@@ -8643,7 +8437,7 @@ impl App {
 
         if let Some(point) = self.test_place
             && !self.test_place_done
-            && let Some(index) = self.windows.iter().position(|window| window.mapped)
+            && let Some(index) = self.windows.find_xdg(|window| window.mapped)
         {
             self.test_place_done = true;
             self.place_test_window(index, point.x.round() as i32, point.y.round() as i32);
@@ -8656,11 +8450,15 @@ impl App {
 
         if self.test_unfocus
             && !self.test_unfocus_done
-            && self.windows.iter().any(|window| window.mapped)
+            && self
+                .windows
+                .iter()
+                .filter_map(ManagedWindow::as_xdg)
+                .any(|window| window.mapped)
         {
             self.test_unfocus_done = true;
             self.active = None;
-            self.active_x11 = None;
+
             self.note_scene_change();
             info!("test hook: cleared the active window");
         }
@@ -8669,12 +8467,12 @@ impl App {
             && !self.test_hover_done
             // The hook targets the final cell centre. During opening it
             // can still fall on the resize border or a different control.
-            && let Some(index) = self.windows.iter().position(|window| {
+            && let Some(index) = self.windows.find_xdg(|window| {
                 window.mapped && window.opacity.is_settled() && window.slide.is_settled()
                     && window.pos_x.is_settled() && window.pos_y.is_settled()
             })
         {
-            let cell = self.windows[index].titlebar_layout().controls[control.index()].cell;
+            let cell = self.windows[index].xdg().titlebar_layout().controls[control.index()].cell;
             self.test_hover_done = true;
             let point = Point::from((cell.center_x() as f64, cell.center_y() as f64));
             self.on_pointer_motion(point, 0);
@@ -8696,14 +8494,15 @@ impl App {
             // first mapped frame can still sit below the target titlebar.
             match self.test_click_control_step {
                 0 => {
-                    if let Some(index) = self.windows.iter().position(|window| {
+                    if let Some(index) = self.windows.find_xdg(|window| {
                         window.mapped
                             && window.slide.is_settled()
                             && window.pos_x.is_settled()
                             && window.pos_y.is_settled()
                     }) {
-                        let cell =
-                            self.windows[index].titlebar_layout().controls[control.index()].cell;
+                        let cell = self.windows[index].xdg().titlebar_layout().controls
+                            [control.index()]
+                        .cell;
                         let point = Point::from((cell.center_x() as f64, cell.center_y() as f64));
                         self.test_click_control_step = 1;
                         self.on_pointer_motion(point, 0);
@@ -8727,12 +8526,17 @@ impl App {
             // is centred, and the titlebar height is a constant the redesign
             // changed from 36 to 34. Fixed frame numbers do not work here —
             // `frames` only advances on drawn frames.
-            if let Some(window) = self.windows.iter().find(|window| {
-                window.mapped
-                    && window.slide.is_settled()
-                    && window.pos_x.is_settled()
-                    && window.pos_y.is_settled()
-            }) {
+            if let Some(window) =
+                self.windows
+                    .iter()
+                    .filter_map(ManagedWindow::as_xdg)
+                    .find(|window| {
+                        window.mapped
+                            && window.slide.is_settled()
+                            && window.pos_x.is_settled()
+                            && window.pos_y.is_settled()
+                    })
+            {
                 let x = (window.position.x + window.content_size.w / 2) as f64;
                 let y = window.position.y as f64 + (TITLEBAR_HEIGHT / 2) as f64;
                 match self.test_double_click_step {
@@ -8764,7 +8568,12 @@ impl App {
         if self.test_resize {
             match self.frames {
                 60 => {
-                    if let Some(window) = self.windows.iter().find(|window| window.mapped) {
+                    if let Some(window) = self
+                        .windows
+                        .iter()
+                        .filter_map(ManagedWindow::as_xdg)
+                        .find(|window| window.mapped)
+                    {
                         let corner =
                             window.visual_position() + window.visual_frame_size().to_point();
                         self.on_pointer_motion((corner - Point::from((3, 3))).to_f64(), 0);
@@ -8780,7 +8589,7 @@ impl App {
         if self.test_switcher {
             if self.frames == 54
                 && std::env::var_os("AURORA_TEST_SWITCHER_MINIMIZED").is_some()
-                && let Some(index) = self.windows.iter().position(|window| {
+                && let Some(index) = self.windows.find_xdg(|window| {
                     window.mapped && Some(window.surface()) != self.active.as_ref()
                 })
             {
@@ -8948,10 +8757,9 @@ impl App {
         }
 
         if let Some(zone) = self.test_snap {
-            if self.windows.is_empty() {
+            let Some(window) = self.windows.iter().find_map(ManagedWindow::as_xdg) else {
                 return;
-            }
-            let window = &self.windows[0];
+            };
             let start = Point::from((
                 (window.position.x + 100) as f64,
                 (window.position.y + 18) as f64,
@@ -9231,11 +9039,6 @@ impl App {
                     self.fit_maximized(index, work, self.settings.reduce_motion);
                 }
             }
-            for index in 0..self.x11_windows.len() {
-                if self.x11_windows[index].maximized {
-                    self.set_x11_maximized(index, true);
-                }
-            }
         }
         aurora_common::i18n::set_language(self.settings.language);
         self.settings_mtime = mtime;
@@ -9251,8 +9054,13 @@ impl App {
         );
         self.apply_pointer_settings();
         if self.settings.reduce_motion {
-            for window in &mut self.windows {
-                window.dock.progress.snap_to(window.dock.progress.target());
+            for window in self
+                .windows
+                .iter_mut()
+                .filter_map(ManagedWindow::as_xdg_mut)
+            {
+                let progress = &mut window.dock.progress;
+                progress.snap_to(progress.target());
                 window.opacity.snap_to(window.opacity.target());
                 window.slide.snap_to(window.slide.target());
                 window.pos_x.snap_to(window.pos_x.target());
@@ -9266,21 +9074,7 @@ impl App {
             }
             self.update_workspace_projection();
         }
-        for window in &mut self.windows {
-            window.title_bitmap = None;
-            window.title_texture = None;
-        }
-        for index in 0..self.x11_windows.len() {
-            self.rasterize_x11_title(index);
-        }
-        let titles = self
-            .windows
-            .iter()
-            .enumerate()
-            .filter(|(_, window)| !window.title.is_empty())
-            .map(|(index, _)| index)
-            .collect::<Vec<_>>();
-        for index in titles {
+        for index in 0..self.windows.len() {
             self.rasterize_title(index);
         }
     }
@@ -9387,14 +9181,7 @@ impl App {
             .active
             .as_ref()
             .filter(|surface| surface.is_alive())
-            .cloned()
-            .or_else(|| {
-                let id = self.active_x11?;
-                self.x11_windows
-                    .iter()
-                    .find(|window| window.id == id && window.surface.is_alive())
-                    .map(|window| window.surface.clone())
-            });
+            .cloned();
         self.keyboard
             .clone()
             .set_focus(self, active.clone(), serial);
@@ -9515,7 +9302,10 @@ impl App {
     }
 
     fn fit_maximized(&mut self, index: usize, work: Rectangle<i32, Logical>, reduce_motion: bool) {
-        let window = &mut self.windows[index];
+        if matches!(self.windows[index], ManagedWindow::X11(_)) {
+            return self.set_x11_maximized(index, true);
+        }
+        let window = self.windows[index].xdg_mut();
         let decorated = window.decorated();
         let inset = frame_size_for(Size::from((0, 0)), if decorated { 1.0 } else { 0.0 });
         let size = Size::from((
@@ -9532,8 +9322,8 @@ impl App {
     /// The output a surface belongs to. Surfaces that carry no assignment
     /// fall back to the primary output.
     fn output_for_surface(&self, surface: &WlSurface) -> usize {
-        if let Some(index) = self.index_of(surface) {
-            return self.windows[index].output;
+        if let Some(w) = self.windows.iter().find(|w| w.surface() == surface) {
+            return w.output;
         }
         if let Some(layer) = self
             .layers
@@ -9577,13 +9367,13 @@ impl App {
     /// that now contains them; the fractional scale follows the new output.
     fn refresh_surface_outputs(&mut self) {
         let mut entries: Vec<(WlSurface, usize)> = Vec::new();
-        for window in &self.windows {
+        for window in self.windows.iter().filter_map(ManagedWindow::as_xdg) {
             entries.push((window.surface().clone(), window.output));
         }
         for layer in &self.layers {
             entries.push((layer.surface.wl_surface().clone(), layer.output));
         }
-        for window in &self.x11_windows {
+        for window in self.windows.iter().filter_map(ManagedWindow::as_x11) {
             let output = self.layout.output_for_position(window.position);
             entries.push((window.surface.clone(), output));
         }
@@ -9815,11 +9605,7 @@ impl App {
             .workspace
     }
 
-    fn window_on_active_workspace(&self, window: &Window) -> bool {
-        window.workspace == self.active_workspace(window.output)
-    }
-
-    fn x11_on_active_workspace(&self, window: &X11Window) -> bool {
+    fn window_on_active_workspace(&self, window: &WindowState) -> bool {
         window.workspace == self.active_workspace(window.output)
     }
 
@@ -9833,10 +9619,11 @@ impl App {
     }
 
     fn update_workspace_projection(&mut self) {
-        if self.windows.is_empty() {
-            return;
-        }
-        for window in &mut self.windows {
+        for window in self
+            .windows
+            .iter_mut()
+            .filter_map(ManagedWindow::as_xdg_mut)
+        {
             let output = &self.layout.outputs[window.output];
             let gesture = self
                 .workspace_gesture
@@ -9859,25 +9646,16 @@ impl App {
         self.windows
             .iter()
             .enumerate()
-            .filter(move |(_, window)| {
-                window.output == self.overview_output
-                    && window.workspace == workspace
-                    && window.mapped
-                    && !window.minimized
-                    && !window.closing
+            .filter(move |(_, w)| {
+                w.output == self.overview_output
+                    && w.workspace == workspace
+                    && w.listed()
+                    && !w.minimized()
             })
-            .map(|(index, _)| OverviewWindow::Wayland(index))
-            .chain(
-                self.x11_windows
-                    .iter()
-                    .enumerate()
-                    .filter(move |(_, window)| {
-                        window.output == self.overview_output
-                            && window.workspace == workspace
-                            && !window.x11.is_minimized()
-                    })
-                    .map(|(index, _)| OverviewWindow::X11(index)),
-            )
+            .map(|(index, w)| match w {
+                ManagedWindow::Xdg(_) => OverviewWindow::Wayland(index),
+                ManagedWindow::X11(_) => OverviewWindow::X11(index),
+            })
     }
 
     /// How many thumbnails each of the four columns holds.
@@ -9913,11 +9691,11 @@ impl App {
             {
                 let (id, content_size) = match window {
                     OverviewWindow::Wayland(index) => {
-                        let window = &self.windows[index];
+                        let window = self.windows[index].xdg();
                         (window.id, window.content_size)
                     }
                     OverviewWindow::X11(index) => {
-                        let window = &self.x11_windows[index];
+                        let window = self.windows[index].x11();
                         (window.id, window.geometry.size)
                     }
                 };
@@ -9973,12 +9751,7 @@ impl App {
         self.grab = None;
         if self.overview {
             let cards = self.overview_cards();
-            let active_id = self
-                .active
-                .as_ref()
-                .and_then(|surface| self.index_of(surface))
-                .map(|index| self.windows[index].id)
-                .or(self.active_x11);
+            let active_id = self.active_id();
             self.overview_selected = cards
                 .iter()
                 .position(|card| Some(card.id) == active_id)
@@ -10105,60 +9878,43 @@ impl App {
 
     /// Move a window to another workspace from the overview.
     fn move_window_to_workspace(&mut self, index: usize, workspace: u32) {
-        if workspace as usize >= overview::COLUMNS || index >= self.windows.len() {
+        if workspace >= self.workspace_count || index >= self.windows.len() {
             return;
         }
-        if self.windows[index].workspace == workspace {
+        let window = &mut self.windows[index];
+        if window.workspace == workspace {
             return;
         }
         info!(
-            id = self.windows[index].id,
-            from = self.windows[index].workspace,
+            id = window.id,
+            from = window.workspace,
             to = workspace,
             "moving window to workspace"
         );
-        self.windows[index].workspace = workspace;
-        if self.active.as_ref() == Some(self.windows[index].surface())
-            && !self.window_on_active_workspace(&self.windows[index])
+        window.workspace = workspace;
+        let output = window.output;
+        let x11 = matches!(window, ManagedWindow::X11(_));
+        if self.active.as_ref() == Some(window.surface())
+            && workspace != self.active_workspace(output)
         {
-            self.focus_workspace(self.windows[index].output);
+            self.focus_workspace(output);
         }
         self.update_workspace_projection();
-        if self.overview && self.windows[index].output == self.overview_output {
+        if self.overview_on_output(output) {
             self.rasterize_overview_text();
         }
-        self.persist_window(index);
+        if x11 {
+            self.sync_x11_stack();
+        } else {
+            self.persist_window(index);
+        }
         self.shell_dirty = true;
         self.note_scene_change();
     }
 
     fn move_window_by_id_to_workspace(&mut self, id: u64, workspace: u32) {
-        if workspace >= self.workspace_count {
-            return;
-        }
-        if let Some(index) = self.windows.iter().position(|window| window.id == id) {
+        if let Some(index) = self.windows.iter().position(|w| w.id == id) {
             self.move_window_to_workspace(index, workspace);
-        } else if let Some(index) = self.x11_windows.iter().position(|window| window.id == id) {
-            let (output, from) = {
-                let window = &mut self.x11_windows[index];
-                (
-                    window.output,
-                    std::mem::replace(&mut window.workspace, workspace),
-                )
-            };
-            if from == workspace {
-                return;
-            }
-            info!(id, from, to = workspace, "moving X11 window to workspace");
-            if self.active_x11 == Some(id) && workspace != self.active_workspace(output) {
-                self.focus_workspace(output);
-            }
-            self.sync_x11_stack();
-            if self.overview_on_output(output) {
-                self.rasterize_overview_text();
-            }
-            self.shell_dirty = true;
-            self.note_scene_change();
         }
     }
 
@@ -10246,44 +10002,13 @@ impl App {
     }
 
     fn fullscreen_target(&self, output: usize) -> Option<FullscreenPublished> {
-        // X11 toplevels are drawn after Wayland toplevels. Choose the last
-        // visible fullscreen window in that order for this output only.
-        let output_name = &self.layout.outputs[output].name;
-        self.x11_windows
-            .iter()
-            .rev()
-            .find(|window| {
-                window.output == output
-                    && window.x11.is_fullscreen()
-                    && self.x11_on_active_workspace(window)
-                    && !window.x11.is_minimized()
-            })
-            .map(|window| FullscreenPublished {
-                id: window.id,
-                output_name: output_name.clone(),
-                app_id: window.app_id.clone(),
-                title: window.title.clone(),
-            })
-            .or_else(|| {
-                self.windows
-                    .iter()
-                    .rev()
-                    .find(|window| {
-                        window.output == output
-                            && window.fullscreen
-                            && self.window_on_active_workspace(window)
-                            && window.mapped
-                            && !window.minimized
-                            && !window.minimizing
-                            && !window.closing
-                    })
-                    .map(|window| FullscreenPublished {
-                        id: window.id,
-                        output_name: output_name.clone(),
-                        app_id: window.app_id.clone(),
-                        title: window.title.clone(),
-                    })
-            })
+        let w = self.top_window(output).filter(|w| w.fullscreen())?;
+        Some(FullscreenPublished {
+            id: w.id,
+            output_name: self.layout.outputs[output].name.clone(),
+            app_id: w.app_id.clone(),
+            title: w.title.clone(),
+        })
     }
 
     fn sync_fullscreen_outputs(&mut self) {
@@ -10318,55 +10043,16 @@ impl App {
         if self.locked {
             return;
         }
-        // X11 is composited above Wayland, so use the same order for the
-        // initial focus after switching to a workspace.
-        if let Some(index) = self.x11_windows.iter().rposition(|window| {
-            window.output == output
-                && self.x11_on_active_workspace(window)
-                && !window.x11.is_minimized()
-        }) {
-            self.focus_x11(index);
-        } else if let Some(surface) = self
-            .windows
-            .iter()
-            .rev()
-            .find(|window| {
-                window.output == output
-                    && self.window_on_active_workspace(window)
-                    && window.mapped
-                    && !window.closing
-                    && !window.minimized
-                    && !window.minimizing
-            })
-            .map(|window| window.surface().clone())
-        {
+        if let Some(window) = self.top_window(output) {
+            let surface = window.surface().clone();
             self.focus(&surface);
         } else {
-            if let Some(index) = self
-                .active
-                .as_ref()
-                .and_then(|active| self.index_of(active))
-            {
-                let window = &self.windows[index];
-                if window.output != output {
+            if let Some(w) = self.active_window() {
+                if w.output != output {
                     return;
                 }
-                window.toplevel.with_pending_state(|state| {
-                    state.states.unset(xdg_toplevel::State::Activated);
-                });
-                window.toplevel.send_configure();
+                w.set_activated(false);
             }
-            if let Some(window) = self
-                .x11_windows
-                .iter()
-                .find(|window| Some(window.id) == self.active_x11)
-            {
-                if window.output != output {
-                    return;
-                }
-                let _ = window.x11.set_activated(false);
-            }
-            self.active_x11 = None;
             self.active = None;
             if self.layer_keyboard_focus.is_none() {
                 let serial = self.next_serial();
@@ -10410,21 +10096,29 @@ impl App {
                     .as_ref()
                     .is_some_and(|transition| !transition.progress.is_settled())
             })
-            || self.x11_windows.iter().any(|window| {
-                !window.dock.progress.is_settled()
-                    || window.dock.progress.target() != f32::from(window.x11.is_minimized())
-            })
-            || self.windows.iter().any(|window| {
-                window.control_fades.iter().any(|fade| !fade.is_settled())
-                    || !window.dock.progress.is_settled()
-                    || !window.opacity.is_settled()
-                    || !window.slide.is_settled()
-                    || !window.pos_x.is_settled()
-                    || !window.pos_y.is_settled()
-                    || !window.size_w.is_settled()
-                    || !window.size_h.is_settled()
-                    || !window.chrome.is_settled()
-            })
+            || self
+                .windows
+                .iter()
+                .filter_map(ManagedWindow::as_x11)
+                .any(|window| {
+                    !window.dock.progress.is_settled()
+                        || window.dock.progress.target() != f32::from(window.x11.is_minimized())
+                })
+            || self
+                .windows
+                .iter()
+                .filter_map(ManagedWindow::as_xdg)
+                .any(|window| {
+                    window.control_fades.iter().any(|fade| !fade.is_settled())
+                        || !window.dock.progress.is_settled()
+                        || !window.opacity.is_settled()
+                        || !window.slide.is_settled()
+                        || !window.pos_x.is_settled()
+                        || !window.pos_y.is_settled()
+                        || !window.size_w.is_settled()
+                        || !window.size_h.is_settled()
+                        || !window.chrome.is_settled()
+                })
     }
 
     /// Sample the reasons to draw, consuming the one-shot ones.
@@ -10454,7 +10148,7 @@ impl App {
             if let Some(index) = self.index_of(&target) {
                 self.focus_window_at(index);
             } else if let Some(index) = self.x11_index_of(&target)
-                && self.x11_on_active_workspace(&self.x11_windows[index])
+                && self.window_on_active_workspace(self.windows[index].x11())
             {
                 self.focus_x11(index);
             }
@@ -10511,7 +10205,12 @@ impl App {
             }
             return;
         }
-        for window in self.windows.iter().filter(|window| window.render_visible) {
+        for window in self
+            .windows
+            .iter()
+            .filter_map(ManagedWindow::as_xdg)
+            .filter(|window| window.render_visible)
+        {
             visit(window.surface(), window.output);
             for (popup, _) in PopupManager::popups_for_surface(window.surface()) {
                 visit(popup.wl_surface(), window.output);
@@ -10520,7 +10219,7 @@ impl App {
         for layer in &self.layers {
             visit(layer.surface.wl_surface(), layer.output);
         }
-        for window in &self.x11_windows {
+        for window in self.windows.iter().filter_map(ManagedWindow::as_x11) {
             visit(&window.surface, window.output);
         }
         for popup in self
@@ -10548,24 +10247,29 @@ impl App {
         self.overview_progress.step(dt);
         // XWayland can also set _NET_WM_STATE_HIDDEN on the client's
         // request. Sample the WM state instead of relying on an SSD click.
-        for index in 0..self.x11_windows.len() {
-            let window = &self.x11_windows[index];
+        for index in 0..self.windows.len() {
+            if self.windows[index].as_x11().is_none() {
+                continue;
+            }
+            let window = self.windows[index].x11();
             let minimized = window.x11.is_minimized();
             if window.dock.progress.target() != f32::from(minimized) {
                 let center = self.dock_center(window.id, window.output);
                 info!(id=window.id,minimized,target=?center,"X11 Dock transition");
-                self.x11_windows[index].dock.retarget(
-                    minimized,
-                    center,
-                    self.settings.reduce_motion,
-                );
+                self.windows[index]
+                    .dock
+                    .retarget(minimized, center, self.settings.reduce_motion);
             }
-            self.x11_windows[index]
+            self.windows[index]
                 .dock
                 .step(dt, self.settings.reduce_motion);
         }
         let mut minimized_changed = false;
-        for window in &mut self.windows {
+        for window in self
+            .windows
+            .iter_mut()
+            .filter_map(ManagedWindow::as_xdg_mut)
+        {
             for fade in &mut window.control_fades {
                 fade.step(dt, self.settings.reduce_motion);
             }
@@ -10627,7 +10331,7 @@ impl App {
     }
 
     fn begin_close(&mut self, index: usize) {
-        let window = &mut self.windows[index];
+        let window = self.windows[index].xdg_mut();
         if window.closing {
             return;
         }
@@ -10658,7 +10362,7 @@ impl App {
     fn begin_minimize(&mut self, index: usize) {
         let center = self.dock_center(self.windows[index].id, self.windows[index].output);
         {
-            let window = &mut self.windows[index];
+            let window = self.windows[index].xdg_mut();
             if window.minimized || window.minimizing || window.closing {
                 return;
             }
@@ -10674,7 +10378,7 @@ impl App {
         }
         self.shell_dirty = true;
 
-        if self.active.as_ref() == Some(self.windows[index].surface()) {
+        if self.active.as_ref() == Some(self.windows[index].xdg().surface()) {
             self.focus_workspace(self.windows[index].output);
         }
     }
@@ -10682,7 +10386,7 @@ impl App {
     fn restore_window(&mut self, index: usize) {
         let center = self.dock_center(self.windows[index].id, self.windows[index].output);
         let surface = {
-            let window = &mut self.windows[index];
+            let window = self.windows[index].xdg_mut();
             window
                 .dock
                 .retarget(false, center, self.settings.reduce_motion);
@@ -10908,12 +10612,15 @@ impl XwmHandler for App {
             && !self.drm_session_inactive()
             && self.x11_wm.as_ref().is_some_and(|wm| wm.id() == xwm)
             && self.keyboard.current_focus().is_some_and(|focus| {
-                self.x11_windows.iter().any(|window| {
-                    window.surface == focus
-                        && self.active_x11 == Some(window.id)
-                        && self.x11_on_active_workspace(window)
-                        && !window.x11.is_minimized()
-                })
+                self.windows
+                    .iter()
+                    .filter_map(ManagedWindow::as_x11)
+                    .any(|window| {
+                        window.surface == focus
+                            && self.active_id() == Some(window.id)
+                            && self.window_on_active_workspace(window)
+                            && !window.x11.is_minimized()
+                    })
             })
     }
 
@@ -11124,7 +10831,7 @@ impl XwmHandler for App {
             let output = self.layout.output_for_position(position);
             let workspace = self.active_workspace(output);
             let moving = matches!(&self.grab, Some(Grab::Move { surface: grabbed, .. }) if grabbed == &surface);
-            let entry = &mut self.x11_windows[index];
+            let entry = self.windows[index].x11_mut();
             entry.geometry = constrained;
             entry.position = position;
             if entry.output != output && !moving {
@@ -11152,9 +10859,10 @@ impl XwmHandler for App {
         let mut output = None;
         let mut changed = None;
         if let Some((index, entry)) = self
-            .x11_windows
+            .windows
             .iter_mut()
             .enumerate()
+            .filter_map(|(i, w)| w.as_x11_mut().map(|w| (i, w)))
             .find(|(_, entry)| entry.surface.id() == surface.id())
         {
             entry.title = title;
@@ -11163,7 +10871,7 @@ impl XwmHandler for App {
             changed = Some(index);
         }
         if let Some(index) = changed {
-            self.rasterize_x11_title(index);
+            self.rasterize_title(index);
             self.note_scene_change();
             self.shell_dirty = true;
         }
@@ -11930,7 +11638,7 @@ fn setup_session_with_outputs(
         display: None,
         display_handle: dh.clone(),
         active: None,
-        active_x11: None,
+
         layer_keyboard_focus: None,
         workspace_count: 4,
         disconnected_workspaces: HashMap::new(),
@@ -11958,7 +11666,7 @@ fn setup_session_with_outputs(
         x11_clipboard_formats: Vec::new(),
         x11_loop_handle: None,
         x11_client: None,
-        x11_windows: Vec::new(),
+
         x11_popups: Vec::new(),
         locked: false,
         lock_client: None,

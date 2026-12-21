@@ -73,3 +73,35 @@ for units in (120, 150, 180, 240):
 ((reference or out) / "comparison.json").write_text(json.dumps(results, indent=2) + "\n")
 if regressions:
     raise ValueError(f"Chromium text bounds regressed at scales (120ths): {regressions}")
+
+
+if reference:
+    clock = Path("out/skia-clock")
+    rows = json.loads((clock / "metrics.json").read_text())
+
+    def strip(path):
+        # Compare white text over black at the shell's actual logical x/y.
+        return subprocess.check_output([
+            "convert", str(path), "-background", "black", "-alpha", "remove",
+            "-crop", "200x576+1060+0", "+repage", "-depth", "8", "rgb:-",
+        ])
+
+    def bounds(data):
+        coords = [i for i, v in enumerate(data[::3]) if v > 100]
+        if not coords:
+            raise ValueError("empty clock row")
+        xs = [i % 200 + 1060 for i in coords]
+        return [min(xs), min(coords) // 200, max(xs) + 1, max(coords) // 200 + 1]
+
+    step = 200 * 32 * 3
+    chrome = strip(reference / "clock.png")
+    for mode in ("current", "skia"):
+        data = strip(clock / f"{mode}.png")
+        if len(data) != len(chrome) or len(data) != len(rows) * step:
+            raise ValueError("clock strip size mismatch")
+        for i, row in enumerate(rows):
+            region = slice(i * step, (i + 1) * step)
+            row["chrome_bounds"] = bounds(chrome[region])
+            row[f"{mode}_bounds"] = bounds(data[region])
+            row[f"{mode}_vs_chrome"] = delta(data[region], chrome[region])
+    (clock / "comparison.json").write_text(json.dumps(rows, indent=2, ensure_ascii=False) + "\n")
