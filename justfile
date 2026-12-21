@@ -3,6 +3,11 @@ set shell := ["bash", "-lc"]
 # Debug scenes use sibling binaries. Installed release builds ignore this.
 export AURORA_DEV_UNSIGNED := "1"
 
+# Shell and scene builds link dynamically against out/skia-shared/libaurora-skia.so.<N>.
+skia_shared := justfile_directory() / "out/skia-shared"
+export AURORA_SKIA_SHARED_DIR := env("AURORA_SKIA_SHARED_DIR", skia_shared)
+export SKIA_BINARIES_URL := env("SKIA_BINARIES_URL", "file://" + skia_shared + "/skia-binaries-stub.tar.gz")
+
 default: check
 
 # Install the Linux toolchain and development packages (Ubuntu 24.04).
@@ -16,7 +21,7 @@ line-endings:
     ./scripts/test-line-endings.sh
 
 # Format, lint and test the whole workspace.
-check: line-endings
+check: line-endings skia-shared-lib
     cargo fmt --all -- --check
     cargo clippy --workspace --all-targets -- -D warnings
     cargo test --workspace
@@ -335,6 +340,9 @@ perf:
 # Fetch once on a connected x86_64 Linux host, then verify and build offline.
 skia-fetch:
     bash scripts/skia.sh fetch
+
+skia-shared-lib:
+    bash scripts/skia.sh ensure-shared
 
 skia:
     bash scripts/skia.sh check

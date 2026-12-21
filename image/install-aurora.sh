@@ -9,6 +9,7 @@
 #   install-aurora.sh --from <built-binaries-dir> --destdir <root> [--cosign-key <file>]
 #   install-aurora.sh --list
 #   install-aurora.sh --list-binaries   (Cargo targets only)
+#   install-aurora.sh --list-libraries  (shared libraries staged alongside binaries)
 #
 # Every Aurora executable is installed as `/usr/bin/<name>`, resources keep
 # their `resources/` subdirectory under `/usr/share/aurora/`, and the systemd,
@@ -45,6 +46,10 @@ while (( $# > 0 )); do
         ;;
     --list-binaries)
         LIST_ONLY=2
+        shift
+        ;;
+    --list-libraries)
+        LIST_ONLY=3
         shift
         ;;
     --list)
@@ -95,6 +100,12 @@ BINARIES=(
     aurora-store
     aurora-polkit-agent
     aurora-ai
+)
+
+# Shared libraries built alongside Aurora's executables and installed under
+# /usr/lib/aurora (resolved by `$ORIGIN/../lib/aurora` in release binaries).
+LIBRARIES=(
+    libaurora-skia.so.159
 )
 
 # Resources, as (source relative to the repository, destination under the root).
@@ -159,9 +170,16 @@ if (( LIST_ONLY == 2 )); then
     exit 0
 fi
 
+if (( LIST_ONLY == 3 )); then
+    printf '%s\n' "${LIBRARIES[@]}"
+    exit 0
+fi
+
 if (( LIST_ONLY )); then
     echo "binaries:"
     printf '  /usr/bin/%s\n' "${BINARIES[@]}"
+    echo "libraries:"
+    printf '  /usr/lib/aurora/%s\n' "${LIBRARIES[@]}"
     echo "resources:"
     for entry in "${RESOURCES[@]}"; do
         printf '  %s\n' "${entry##*:}"
@@ -179,6 +197,7 @@ if [[ ! -d "$FROM" ]]; then
 fi
 
 install -d "$DESTDIR/usr/bin" \
+    "$DESTDIR/usr/lib/aurora" \
     "$DESTDIR/usr/lib/systemd/system" \
     "$DESTDIR/usr/share/aurora" \
     "$DESTDIR/usr/share/dbus-1/system.d" \
@@ -197,8 +216,19 @@ for binary in "${BINARIES[@]}"; do
         missing=1
     fi
 done
+for library in "${LIBRARIES[@]}"; do
+    if [[ -s "$FROM/$library" ]]; then
+        install -m 0755 "$FROM/$library" "$DESTDIR/usr/lib/aurora/$library"
+    else
+        echo "missing shared library: $FROM/$library" >&2
+        missing=1
+    fi
+done
 if (( missing )); then
     exit 1
+fi
+if [[ -s "$FROM/LICENSE_SKIA" ]]; then
+    install -D -m 0644 "$FROM/LICENSE_SKIA" "$DESTDIR/usr/share/licenses/aurora/LICENSE_SKIA"
 fi
 ln -sfn aurora-appd "$DESTDIR/usr/bin/aurora-flatpak-network-bwrap"
 

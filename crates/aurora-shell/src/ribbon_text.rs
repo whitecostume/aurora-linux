@@ -1,19 +1,18 @@
-//! Shared typography for the live ribbon. The fallback always measures
-//! the same run it paints, including when a packaged face lacks a glyph.
+//! Shared Skia typography for the live ribbon and launcher.
+//! Installed images load the vendored faces from `/usr/share/fonts/aurora` so
+//! metrics stay pinned to Chromium; development hosts without that directory
+//! fall back to Skia's FontConfig manager.
 use super::{Region, ribbon_canvas::RibbonCanvas};
-use aurora_text::{TextBitmap, TextColor, TextRenderer, TextStyle};
-
-#[cfg(feature = "skia-ribbon")]
 use aurora_scene::text::SkiaTextRenderer;
+use aurora_text::{TextBitmap, TextColor, TextRenderer, TextStyle};
+use std::path::PathBuf;
 
 pub struct RibbonText {
-    #[cfg(feature = "skia-ribbon")]
-    engine: Option<SkiaTextRenderer>,
-    #[cfg(feature = "skia-ribbon")]
+    engine: SkiaTextRenderer,
+    packaged_fonts: bool,
     runs: std::collections::VecDeque<Run>,
 }
 
-#[cfg(feature = "skia-ribbon")]
 struct Run {
     text: String,
     style: TextStyle,
@@ -21,39 +20,68 @@ struct Run {
     bitmap: Option<TextBitmap>,
 }
 
+fn find_packaged_fonts() -> Option<SkiaTextRenderer> {
+    #[cfg(feature = "skia-clock-test")]
+    if let Some(dir) = std::env::var_os("AURORA_TEST_FONT_DIR") {
+        let path = PathBuf::from(dir);
+        return SkiaTextRenderer::from_dir(&path)
+            .map_err(|err| {
+                eprintln!(
+                    "Skia packaged fonts unavailable at {}, using system FontConfig: {err:#}",
+                    path.display()
+                );
+            })
+            .ok();
+    }
+
+    let mut candidates = vec![PathBuf::from("/usr/share/fonts/aurora")];
+    if let Some(dirs) = std::env::var_os("XDG_DATA_DIRS") {
+        for dir in std::env::split_paths(&dirs) {
+            let candidate = dir.join("fonts/aurora");
+            if !candidates.contains(&candidate) {
+                candidates.push(candidate);
+            }
+        }
+    }
+    for dir in &candidates {
+        if let Ok(engine) = SkiaTextRenderer::from_dir(dir) {
+            return Some(engine);
+        }
+    }
+    eprintln!(
+        "Skia packaged fonts unavailable in /usr/share/fonts/aurora, using system FontConfig"
+    );
+    None
+}
+
 impl RibbonText {
     pub fn new() -> Self {
-        #[cfg(feature = "skia-ribbon")]
-        let engine = {
-            let dir = std::path::PathBuf::from("/usr/share/fonts/aurora");
-            #[cfg(feature = "skia-clock-test")]
-            let dir = std::env::var_os("AURORA_TEST_FONT_DIR")
-                .map(std::path::PathBuf::from)
-                .unwrap_or(dir);
-            SkiaTextRenderer::from_dir(&dir)
-                .map_err(|err| {
-                    eprintln!("Skia ribbon unavailable, using system text renderer: {err:#}");
-                })
-                .ok()
+        let (engine, packaged_fonts) = match find_packaged_fonts() {
+            Some(engine) => (engine, true),
+            None => (SkiaTextRenderer::from_system(), false),
         };
         Self {
-            #[cfg(feature = "skia-ribbon")]
             engine,
-            #[cfg(feature = "skia-ribbon")]
+            packaged_fonts,
             runs: Default::default(),
         }
     }
 
-    #[cfg(feature = "skia-ribbon")]
-    pub fn engine(&self) -> Option<&SkiaTextRenderer> {
-        self.engine.as_ref()
+    pub fn engine(&self) -> &SkiaTextRenderer {
+        &self.engine
+    }
+
+    pub fn backend_label(&self) -> &'static str {
+        if self.packaged_fonts {
+            "skia"
+        } else {
+            "skia-system"
+        }
     }
 
     // The app title is untrusted. Cap retained strings and never allocate a
     // screen-spanning unbounded bitmap from a long client-supplied title.
-    #[cfg(feature = "skia-ribbon")]
     fn run(&mut self, text: &str, style: TextStyle, color: [u8; 4]) -> Option<&TextBitmap> {
-        let engine = self.engine.as_ref()?;
         if text.is_empty() || text.len() > 512 {
             return None;
         }
@@ -71,14 +99,9 @@ impl RibbonText {
             text: text.into(),
             style,
             color,
-            bitmap: engine.try_single_line(text, style, color),
+            bitmap: self.engine.try_single_line(text, style, color),
         });
         self.runs.back()?.bitmap.as_ref()
-    }
-
-    #[cfg(not(feature = "skia-ribbon"))]
-    fn run(&mut self, _: &str, _: TextStyle, _: [u8; 4]) -> Option<&TextBitmap> {
-        None
     }
 
     pub fn input<'a>(
@@ -88,18 +111,13 @@ impl RibbonText {
         text: &str,
         style: &aurora_text::InputStyle<'_>,
     ) -> &'a mut dyn aurora_text::InputRenderer {
-        #[cfg(feature = "skia-ribbon")]
-        if let Some(engine) = &mut self.engine {
-            let style = TextStyle::new(style.font_size, style.line_height, "Inter");
-            if engine.has_all_glyphs(text, style) {
-                if aurora_text::LayoutDump::from_env().enabled() {
-                    println!("{role} backend=skia");
-                }
-                return engine;
+        let text_style = TextStyle::new(style.font_size, style.line_height, "Inter");
+        if self.engine.has_all_glyphs(text, text_style) {
+            if aurora_text::LayoutDump::from_env().enabled() {
+                println!("{role} backend={}", self.backend_label());
             }
+            return &mut self.engine;
         }
-        #[cfg(not(feature = "skia-ribbon"))]
-        let _ = (role, text, style);
         fallback
     }
 
@@ -130,11 +148,12 @@ impl RibbonText {
     ) {
         let rgba = color.as_rgba();
         let width = bounds.width as f32;
+        let label = self.backend_label();
         let run = self.run(text, style, rgba);
         if aurora_text::LayoutDump::from_env().enabled() {
             println!(
                 "ribbon {role} backend={} width={width}",
-                if run.is_some() { "skia" } else { "current" }
+                if run.is_some() { label } else { "current" }
             );
         }
         if let Some(bitmap) = run {
@@ -152,12 +171,9 @@ impl RibbonText {
                 canvas.blend_bitmap(bitmap, x.round() as i32, y.round() as i32);
                 return;
             }
-            #[cfg(feature = "skia-ribbon")]
-            if let Some(engine) = &self.engine {
-                let clipped = engine.rasterize_styled(text, style, rgba, width);
-                canvas.blend_bitmap(&clipped, x.round() as i32, y.round() as i32);
-                return;
-            }
+            let clipped = self.engine.rasterize_styled(text, style, rgba, width);
+            canvas.blend_bitmap(&clipped, x.round() as i32, y.round() as i32);
+            return;
         }
         let (x, y, span) = if center {
             let rect = aurora_text::layout::text_rect(

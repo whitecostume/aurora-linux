@@ -49,6 +49,16 @@ impl SkiaTextRenderer {
         Ok(Self { fonts })
     }
 
+    /// Fallback backed by the host FontConfig database for development/CI runs
+    /// where `/usr/share/fonts/aurora` is not staged. Installed images always
+    /// load the vendored TTF faces via [`Self::from_dir`].
+    pub fn from_system() -> Self {
+        icu::init();
+        let mut fonts = FontCollection::new();
+        fonts.set_default_font_manager(FontMgr::new(), None);
+        Self { fonts }
+    }
+
     pub fn layout(
         &self,
         text: &str,

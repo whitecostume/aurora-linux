@@ -51,6 +51,19 @@ done
 systemd-analyze verify --man=no aurora-login@tty1.service aurora-login@tty5.service
 manifest=$(/usr/lib/aurora/install-aurora.sh --list-binaries)
 test -n "$manifest"
+libs=$(/usr/lib/aurora/install-aurora.sh --list-libraries)
+test -n "$libs"
+while read -r lib; do
+    test -s "/usr/lib/aurora/$lib"
+    lib_deps=$(ldd -r "/usr/lib/aurora/$lib" 2>&1) || { echo "$lib: $lib_deps" >&2; exit 1; }
+    if grep -Eq 'undefined symbol|not found' <<<"$lib_deps"; then
+        echo "$lib: $lib_deps" >&2
+        exit 1
+    fi
+done <<<"$libs"
+test -s /usr/share/licenses/aurora/LICENSE_SKIA
+readelf -d /usr/bin/aurora-shell | grep -q 'Shared library: \[libaurora-skia\.so\.[0-9]\+\]'
+readelf -d /usr/bin/aurora-shell | grep -qF 'Library runpath: [$ORIGIN/../lib/aurora]'
 count=0
 while read -r binary; do
     test -x "/usr/bin/$binary"
@@ -61,5 +74,5 @@ while read -r binary; do
     fi
     ((++count))
 done <<<"$manifest"
-echo "Fedora image runtime passed: $count executables, login units, greeter account and PAM files"
+echo "Fedora image runtime passed: $count executables, shared Skia library, login units, greeter account and PAM files"
 CHECK

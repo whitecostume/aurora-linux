@@ -100,6 +100,7 @@ jobs:
           IMAGE_VARIANT: ${{ matrix.variant }}
         run: |
           cd "$AURORA_RELEASE_WORK_DIR/aurora-source"
+          bash scripts/skia.sh fetch
           bash scripts/publish.sh build "$GITHUB_REF_NAME" "$IMAGE_VARIANT"
 
       - name: Clean release workspace

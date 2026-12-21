@@ -36,6 +36,9 @@ trap 'rm -rf "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME"' EXIT
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO" || exit 2
+# shellcheck source=scripts/lib-skia.sh
+source "$REPO/scripts/lib-skia.sh"
+aurora_skia_env "$REPO"
 
 # A killed test can leak a compositor; it would hold the shell socket and
 # poison the next run.

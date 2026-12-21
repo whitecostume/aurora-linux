@@ -74,9 +74,19 @@ if ! command -v cosign >/dev/null 2>&1; then
 fi
 
 echo "building the workspace components"
+# Prepare the verified shared Skia library and stub archive before building
+# release binaries. Release executables resolve /usr/lib/aurora via $ORIGIN
+# so no build-host path leaks into the image.
+# shellcheck source=scripts/lib-skia.sh
+source "$ROOT/scripts/lib-skia.sh"
+aurora_skia_env "$ROOT"
+export AURORA_SKIA_RPATH='$ORIGIN/../lib/aurora'
+
 # Only compile Cargo targets. Executable scripts are installed from resources.
 mapfile -t names < <(./image/install-aurora.sh --list-binaries)
+mapfile -t libs < <(./image/install-aurora.sh --list-libraries)
 (( ${#names[@]} > 0 )) || { echo "Empty image binary manifest" >&2; exit 1; }
+(( ${#libs[@]} > 0 )) || { echo "Empty image library manifest" >&2; exit 1; }
 
 build_args=()
 if [[ "$development" == true ]]; then
@@ -88,7 +98,7 @@ done
 cargo build --locked --quiet --release "${build_args[@]}"
 
 # The Containerfile copies this directory; it must contain exactly the
-# binaries the install script expects, and nothing else.
+# binaries and shared libraries the install script expects, and nothing else.
 STAGING="$ROOT/image/aurora"
 rm -rf "$STAGING"
 mkdir -p "$STAGING"
@@ -104,8 +114,29 @@ for name in "${names[@]}"; do
     strip --strip-all "$source" -o "$STAGING/$name"
     staged=$((staged + 1))
 done
+for lib in "${libs[@]}"; do
+    source="$AURORA_SKIA_SHARED_DIR/$lib"
+    if [[ ! -s "$source" ]]; then
+        echo "missing shared library: $source" >&2
+        exit 1
+    fi
+    strip --strip-unneeded "$source" -o "$STAGING/$lib"
+done
+if [[ -s "$AURORA_SKIA_SHARED_DIR/LICENSE_SKIA" ]]; then
+    cp "$AURORA_SKIA_SHARED_DIR/LICENSE_SKIA" "$STAGING/LICENSE_SKIA"
+fi
+skia_soname="$(bash "$ROOT/scripts/skia.sh" soname)"
+readelf -d "$STAGING/aurora-shell" | grep -q "Shared library: \[$skia_soname\]" || {
+    echo "staged aurora-shell does not link $skia_soname" >&2
+    exit 1
+}
+readelf -d "$STAGING/aurora-shell" | grep -qF 'Library runpath: [$ORIGIN/../lib/aurora]' || {
+    echo "staged aurora-shell has unexpected RUNPATH" >&2
+    readelf -d "$STAGING/aurora-shell" | grep -E 'RUNPATH|RPATH' >&2 || true
+    exit 1
+}
 
-echo "staged $staged binaries in $STAGING"
+echo "staged $staged binaries and ${#libs[@]} shared libraries in $STAGING"
 
 # X2: content-trust data for the binaries the compositor checks by digest.
 # The signing seed never goes into the repository (default:

@@ -85,6 +85,21 @@ jobs:
           restore-keys: |
             cargo-${{ runner.os }}-
 
+      - name: Cache the pinned Linux Skia archive
+        uses: actions/cache@v4
+        with:
+          path: out/skia
+          key: skia-x86_64-${{ hashFiles('scripts/skia.sh') }}
+
+      - name: Prepare shared libaurora-skia
+        run: |
+          just skia-fetch
+          bash scripts/skia.sh ensure-shared
+          {
+            echo "AURORA_SKIA_SHARED_DIR=$PWD/out/skia-shared"
+            echo "SKIA_BINARIES_URL=file://$PWD/out/skia-shared/skia-binaries-stub.tar.gz"
+          } >> "$GITHUB_ENV"
+
       # A Windows checkout can rewrite tracked scripts with CRLF; a CRLF
       # shebang is unexecutable in the image. This also catches a committed
       # CRLF blob before it reaches a release.
@@ -100,16 +115,8 @@ jobs:
       - name: Unit tests
         run: cargo test --locked --workspace
 
-      - name: Cache the pinned Linux Skia archive
-        uses: actions/cache@v4
-        with:
-          path: out/skia
-          key: skia-x86_64-${{ hashFiles('scripts/skia.sh') }}
-
       - name: Verify Skia and test the release raster backend offline
-        run: |
-          just skia-fetch
-          just skia
+        run: just skia
 
       - name: Prepare security scenes
         id: security

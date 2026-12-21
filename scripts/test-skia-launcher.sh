@@ -114,7 +114,7 @@ run reduce-transparency skia true 2 false true 100
 run large skia true 2 false false 125
 run largest skia true 2 false false 150
 run ime skia true 2 true false 100
-AURORA_TEST_FONT_DIR="$tmp/absent" run fallback current true 2 true false 100
+AURORA_TEST_FONT_DIR="$tmp/absent" run fallback skia-system true 2 true false 100
 
 python3 - "$out" <<'PY'
 import json, re, subprocess, sys
@@ -165,8 +165,9 @@ assert not re.search(r'launcher search "ni"', ime_log)
 ime_nodes = load_scene("ime")
 assert "launcher.ai" in ime_nodes, "expected Ask AI fallback card after unmatched Chinese query"
 
-# Fallback mode must not write a Skia scene JSON and must report backend=current.
-assert not (out / "fallback-scene.json").exists()
+# System FontConfig fallback still renders via Skia + aurora-scene and writes valid scene JSON.
+fallback_nodes = load_scene("fallback")
+assert "launcher.search" in fallback_nodes and len([k for k in fallback_nodes if k.startswith("launcher.tile.")]) == 12
 
 # Pixel sanity: dark vs light launcher backgrounds differ clearly and glyphs render inside title & search.
 def mean_luma(name, crop):

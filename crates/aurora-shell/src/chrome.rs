@@ -43,19 +43,10 @@ pub fn ai_label_slot(scale: f32, measured: i32) -> i32 {
 pub fn ai_style(scale: f32) -> aurora_text::TextStyle {
     aurora_text::TextStyle::new(9.5 * scale, 12. * scale, "Inter").weight(aurora_text::WEIGHT_TITLE)
 }
-// The staged ribbon follows .c-right and .user-btn. The original build
-// keeps its existing tray hit targets until the feature is promoted.
-const TRAY_GAP: i32 = if cfg!(feature = "skia-ribbon") { 2 } else { 0 };
-const USER_TAIL: i32 = if cfg!(feature = "skia-ribbon") {
-    5 + 10 + 4
-} else {
-    0
-};
-const USER_INSET: i32 = if cfg!(feature = "skia-ribbon") {
-    3 + 1
-} else {
-    0
-};
+// .c-right and .user-btn spacing from prototype.html.
+const TRAY_GAP: i32 = 2;
+const USER_TAIL: i32 = 5 + 10 + 4;
+const USER_INSET: i32 = 3 + 1;
 const AI_H: i32 = 23;
 /// prototype.html .c-time has 7 px of padding at each end of a single line.
 pub const CLOCK_PAD: i32 = 7;
@@ -69,11 +60,7 @@ pub fn clock_style(scale: f32) -> aurora_text::TextStyle {
 
 pub fn clock_line(clock: Region, height: i32, style: aurora_text::TextStyle) -> Region {
     let line_height = style.line_height.ceil() as i32;
-    let y = if cfg!(feature = "skia-ribbon") {
-        ((height as f32 - style.line_height) * 0.5).round() as i32
-    } else {
-        (height - line_height) / 2
-    };
+    let y = ((height as f32 - style.line_height) * 0.5).round() as i32;
     Region::new(
         clock.x as i32 + CLOCK_PAD,
         y,
@@ -108,16 +95,12 @@ pub fn ribbon_layout(
     clock_width: i32,
     ai_label_width: i32,
 ) -> RibbonLayout {
-    let ai_width = if cfg!(feature = "skia-ribbon") {
-        AI_INSETS + ai_label_width.max(10)
-    } else {
-        46
-    };
+    let ai_width = AI_INSETS + ai_label_width.max(10);
     let count = workspace_count.clamp(1, 9) as i32;
     let mut chips = Vec::with_capacity(count as usize);
     let mut x = RIBBON_PAD;
     for i in 0..count {
-        let chip = if cfg!(feature = "skia-ribbon") && i as u32 != active_workspace {
+        let chip = if i as u32 != active_workspace {
             20
         } else {
             CHIP_W
@@ -126,7 +109,7 @@ pub fn ribbon_layout(
         x += chip + CHIP_GAP;
     }
     // .c-topbar gap and .c-app padding-left.
-    let app_x = x + 9 - CHIP_GAP + if cfg!(feature = "skia-ribbon") { 3 } else { 0 };
+    let app_x = x + 9 - CHIP_GAP + 3;
 
     // .c-right grows leftwards as the localized date or text size changes.
     let right = width - RIBBON_PAD;
@@ -464,16 +447,12 @@ mod tests {
         // The app name follows the chips with the design's 9 px gap, then the
         // two tool buttons.
         let last_chip = layout.chips.last().unwrap();
-        if cfg!(feature = "skia-ribbon") {
-            assert_eq!(last_chip.width, 20.);
-            assert_eq!(layout.app_name.x, 119.);
-            for i in 0..4 {
-                let shifted = ribbon_layout(1440, 4, i, 32, 104, 10);
-                assert_eq!(shifted.chips[i as usize].width, 26.);
-                assert_eq!(shifted.app_name, layout.app_name);
-            }
-        } else {
-            assert_eq!(layout.app_name.x, last_chip.x + last_chip.width + 9.0);
+        assert_eq!(last_chip.width, 20.);
+        assert_eq!(layout.app_name.x, 119.);
+        for i in 0..4 {
+            let shifted = ribbon_layout(1440, 4, i, 32, 104, 10);
+            assert_eq!(shifted.chips[i as usize].width, 26.);
+            assert_eq!(shifted.app_name, layout.app_name);
         }
         assert_eq!(layout.search.x, layout.app_name.x + 32.0 + 9.0);
         assert_eq!(layout.overview.x, layout.search.x + 24.0 + 9.0);
@@ -511,15 +490,7 @@ mod tests {
     fn a_narrow_output_keeps_the_right_group_on_screen() {
         let layout = ribbon_layout(800, 4, 0, 900, 230, 10);
         assert_eq!(layout.clock.width, 244.0);
-        assert_eq!(
-            layout.clock.x + layout.clock.width,
-            800.0
-                - if cfg!(feature = "skia-ribbon") {
-                    213.
-                } else {
-                    188.
-                }
-        );
+        assert_eq!(layout.clock.x + layout.clock.width, 800.0 - 213.);
         assert_eq!(
             layout.overview.x + layout.overview.width + 9.0,
             layout.clock.x
@@ -791,11 +762,7 @@ pub fn launch_layout_paged_widths(
     let columns = launcher_columns(width, scale) as i32;
     let foot_h = scaled(18);
 
-    let head_inset = if cfg!(feature = "skia-ribbon") || scale > 1.0 {
-        4
-    } else {
-        0
-    };
+    let head_inset = 4;
     let orb = Region::new(left + head_inset, top + (head_h - 34) / 2, 34, 34);
     let title = Region::new(
         orb.x as i32 + 45,
@@ -830,13 +797,9 @@ pub fn launch_layout_paged_widths(
 
     // The design's vertical flow: `.launch-sec` inherits `line-height: 1.45`
     // (`11px * 1.45 ≈ 16 px`), a 9 px gap, then its cards/grid; sections are
-    // 22 px apart. Under `skia-ribbon` match Chromium's exact 16 px line box,
-    // 6 px `.app-grid` row gap and `repeat(6, 1fr)` remainder distribution.
-    let label_h = scaled(if cfg!(feature = "skia-ribbon") {
-        16
-    } else {
-        15
-    });
+    // 22 px apart. Match Chromium's exact 16 px line box, 6 px `.app-grid`
+    // row gap and `repeat(6, 1fr)` remainder distribution.
+    let label_h = scaled(16);
     let label_gap = 9;
     let section_gap = 22;
     let list_top = chip_top + chip_h + 22;
@@ -857,12 +820,7 @@ pub fn launch_layout_paged_widths(
     let apps_label = Region::new(left + 4, apps_top, column - 8, label_h);
     let grid_top = apps_top + label_h + label_gap;
     let gap = 6;
-    let row_step = tile_h
-        + if cfg!(feature = "skia-ribbon") || scale > 1.0 {
-            gap
-        } else {
-            0
-        };
+    let row_step = tile_h + gap;
     let rows = if scale > 1.0 {
         ((height - grid_top - 30 - foot_h + gap) / row_step).clamp(1, 4)
     } else {
@@ -871,7 +829,6 @@ pub fn launch_layout_paged_widths(
         ((height - used) / tile_h).clamp(1, 4)
     };
     let per_page = (columns * rows) as usize;
-    let tile_w = (column - gap * (columns - 1)) / columns;
     let mut tile_regions = Vec::with_capacity(visible);
     for index in 0..visible {
         let column_index = index as i32 % columns;
@@ -879,14 +836,10 @@ pub fn launch_layout_paged_widths(
         if row_index >= rows {
             break;
         }
-        let (x, w) = if cfg!(feature = "skia-ribbon") {
-            let col_start = |c: i32| left + (c * (column + gap) + columns / 2) / columns;
-            let x0 = col_start(column_index);
-            let x1 = col_start(column_index + 1) - gap;
-            (x0, (x1 - x0).max(1))
-        } else {
-            (left + column_index * (tile_w + gap), tile_w)
-        };
+        let col_start = |c: i32| left + (c * (column + gap) + columns / 2) / columns;
+        let x0 = col_start(column_index);
+        let x1 = col_start(column_index + 1) - gap;
+        let (x, w) = (x0, (x1 - x0).max(1));
         tile_regions.push(Region::new(x, grid_top + row_index * row_step, w, tile_h));
     }
 
@@ -971,7 +924,7 @@ pub fn search_layout(
     scale: f32,
     mut offset: usize,
 ) -> Vec<SearchGroupLayout> {
-    let left = grid.orb.x as i32 - if scale > 1.0 { 4 } else { 0 };
+    let left = grid.orb.x as i32 - 4;
     let column = grid.recent_label.width as i32 + 8;
     let mut y = grid.recent_label.y as i32;
     let bottom = height - (44.0 * scale).round() as i32;
@@ -1040,17 +993,12 @@ mod launcher_tests {
         let layout = launch_layout(1440, 900, 5, 4, 12);
         assert_eq!(layout.search.width, 580.0, "the design's search width");
         assert_eq!(layout.search.height, 54.0);
-        // Centred: (1440 - 1040) / 2 = 200; `.launch-head` adds `padding: 0 4px` under Skia.
-        let inset = if cfg!(feature = "skia-ribbon") {
-            4.0
-        } else {
-            0.0
-        };
-        assert_eq!(layout.orb.x, 200.0 + inset);
+        // Centred: (1440 - 1040) / 2 = 200; `.launch-head` adds `padding: 0 4px`.
+        assert_eq!(layout.orb.x, 204.0);
         assert_eq!(layout.orb.y, 86.0);
-        assert_eq!(layout.title.x, 245.0 + inset, "34 px orb + 11 px gap");
+        assert_eq!(layout.title.x, 249.0, "34 px orb + 11 px gap");
         // The Esc hint is at the right edge of the column.
-        assert_eq!(layout.esc.x + layout.esc.width, 200.0 + 1040.0 - inset);
+        assert_eq!(layout.esc.x + layout.esc.width, 200.0 + 1040.0 - 4.0);
     }
 
     #[test]
@@ -1074,13 +1022,11 @@ mod launcher_tests {
             assert!(tile.x >= 200.0);
             assert!(tile.x + tile.width <= 200.0 + 1040.0);
         }
-        // Second row starts below the first (with 6 px CSS gap under Skia).
-        let expected_step = if cfg!(feature = "skia-ribbon") {
+        // Second row starts below the first with the 6 px CSS gap.
+        assert_eq!(
+            layout.tiles[6].y - layout.tiles[0].y,
             (LAUNCH_TILE_H + 6) as f64
-        } else {
-            LAUNCH_TILE_H as f64
-        };
-        assert_eq!(layout.tiles[6].y - layout.tiles[0].y, expected_step);
+        );
         // Columns advance by the tile width plus the 6 px gap.
         let step = layout.tiles[1].x - layout.tiles[0].x;
         assert_eq!(step, layout.tiles[0].width + 6.0);
@@ -1104,13 +1050,8 @@ mod launcher_tests {
     fn the_ai_card_occupies_the_grid_area_rather_than_overlapping_it() {
         let layout = launch_layout(1440, 900, 5, 0, 0);
         assert_eq!(layout.tiles.len(), 0);
-        // The section is a 15 px (16 px under Skia) line box followed by a 9 px gap.
-        let sec_step = if cfg!(feature = "skia-ribbon") {
-            25.0
-        } else {
-            24.0
-        };
-        assert_eq!(layout.ai.y, layout.apps_label.y + sec_step);
+        // The section is a 16 px line box followed by a 9 px gap.
+        assert_eq!(layout.ai.y, layout.apps_label.y + 25.0);
         assert_eq!(layout.ai.width, 1040.0, "the card is full width");
     }
 

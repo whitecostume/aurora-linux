@@ -9,14 +9,11 @@ name = "aurora-shell"
 path = "src/main.rs"
 
 [features]
-skia-clock = ["skia-ribbon"]
-skia-launcher = ["skia-ribbon"]
-skia-ribbon = ["dep:aurora-scene", "dep:skia-safe"]
-skia-clock-test = ["skia-ribbon"]
+skia-clock-test = []
 
 [dependencies]
-skia-safe = { workspace = true, optional = true }
-aurora-scene = { workspace = true, optional = true, features = ["skia"] }
+skia-safe.workspace = true
+aurora-scene = { workspace = true, features = ["skia"] }
 aurora-ui.workspace = true
 anyhow.workspace = true
 aurora-ai = { path = "../aurora-ai" }

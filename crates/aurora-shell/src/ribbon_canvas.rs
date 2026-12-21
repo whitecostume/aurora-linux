@@ -1,25 +1,19 @@
-//! One backplate, icon and glyph compositor for the entire top bar.
+//! One Skia backplate, icon and glyph compositor for the entire top bar.
 //! The buffer is shared with the shell's hover/press feedback pass.
 use super::{Canvas, IconImage, Region, TextColor};
+use anyhow::Context;
 use aurora_text::TextBitmap;
-#[cfg(feature = "skia-ribbon")]
 use skia_safe::{self as sk, AlphaType, ColorType, ImageInfo, Paint, gradient};
 
 pub struct RibbonCanvas<'a> {
-    #[cfg(feature = "skia-ribbon")]
     pub target: &'a sk::Canvas,
-    #[cfg(not(feature = "skia-ribbon"))]
-    pub target: &'a mut Canvas,
 }
 
-#[cfg(feature = "skia-ribbon")]
 fn color([r, g, b, a]: [u8; 4]) -> sk::Color {
     sk::Color::from_argb(a, r, g, b)
 }
 
-#[cfg(feature = "skia-ribbon")]
 pub fn surface(buffer: &mut Canvas) -> anyhow::Result<sk::Borrows<'_, sk::Surface>> {
-    use anyhow::Context;
     let info = ImageInfo::new(
         (buffer.width, buffer.height),
         ColorType::RGBA8888,
@@ -33,7 +27,6 @@ pub fn surface(buffer: &mut Canvas) -> anyhow::Result<sk::Borrows<'_, sk::Surfac
 
 /// Convert premultiplied RGBA8888 pixels written by Skia back to the straight
 /// alpha representation expected by `Canvas` / `Shell::submit_pixels`.
-#[cfg(feature = "skia-ribbon")]
 pub fn unpremultiply(buffer: &mut Canvas) {
     for pixel in buffer.pixels_mut().as_chunks_mut::<4>().0 {
         let a = u32::from(pixel[3]);
@@ -47,27 +40,15 @@ pub fn unpremultiply(buffer: &mut Canvas) {
 
 impl RibbonCanvas<'_> {
     pub fn fill(&mut self, r: Region, radius: f32, tint: TextColor) {
-        #[cfg(feature = "skia-ribbon")]
         self.round(r, radius, Paint::default().set_color(color(tint.as_rgba())));
-        #[cfg(not(feature = "skia-ribbon"))]
-        self.target.fill_rounded_rect(
-            r.x as f32,
-            r.y as f32,
-            r.width as f32,
-            r.height as f32,
-            radius,
-            tint,
-        );
     }
 
-    #[cfg(feature = "skia-ribbon")]
     fn round(&self, r: Region, radius: f32, paint: &mut Paint) {
         let rect = sk::Rect::from_xywh(r.x as f32, r.y as f32, r.width as f32, r.height as f32);
         self.target
             .draw_round_rect(rect, radius, radius, paint.set_anti_alias(true));
     }
 
-    #[cfg(feature = "skia-ribbon")]
     pub fn outline(&self, r: Region, radius: f32, tint: [u8; 4]) {
         let rect = Region::from_floats(r.x + 0.5, r.y + 0.5, r.width - 1., r.height - 1.);
         self.round(
@@ -80,7 +61,6 @@ impl RibbonCanvas<'_> {
         );
     }
 
-    #[cfg(feature = "skia-ribbon")]
     pub fn gradient(&self, r: Region, radius: f32, angle: f32, stops: [[u8; 4]; 2]) {
         // CSS measures angles clockwise from vertical. Project the corners
         // onto the gradient axis so a 120° chip also works with larger text.
@@ -102,65 +82,52 @@ impl RibbonCanvas<'_> {
 
     pub fn icon(&mut self, image: Option<IconImage>, cell: Region, tint: TextColor, size: f32) {
         let Some(image) = image else { return };
-        #[cfg(not(feature = "skia-ribbon"))]
+        let mask: Vec<_> = image
+            .pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|p| p[3])
+            .collect();
+        let info = ImageInfo::new(
+            (image.width, image.height),
+            ColorType::Alpha8,
+            AlphaType::Premul,
+            None,
+        );
+        if let Some(icon) =
+            sk::images::raster_from_data(&info, sk::Data::new_copy(&mask), image.width as usize)
         {
-            let _ = size;
-            super::paint_tinted_icon(self.target, &image, cell, tint);
-        }
-        #[cfg(feature = "skia-ribbon")]
-        {
-            let mask: Vec<_> = image
-                .pixels
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .map(|p| p[3])
-                .collect();
-            let info = ImageInfo::new(
-                (image.width, image.height),
-                ColorType::Alpha8,
-                AlphaType::Premul,
+            // The theme ships 16px PNGs. Preserve fractional CSS sizes
+            // (.tb-tool 13px, .tray 13.5px) when sampling the mask.
+            let x = cell.x as f32 + (cell.width as f32 - size) * 0.5;
+            let y = cell.y as f32 + (cell.height as f32 - size) * 0.5;
+            let dst = sk::Rect::from_xywh(x, y, size, size);
+            self.target.draw_image_rect_with_sampling_options(
+                icon,
                 None,
+                dst,
+                sk::FilterMode::Linear,
+                Paint::default()
+                    .set_anti_alias(true)
+                    .set_color(color(tint.as_rgba())),
             );
-            if let Some(icon) =
-                sk::images::raster_from_data(&info, sk::Data::new_copy(&mask), image.width as usize)
-            {
-                // The theme ships 16px PNGs. Preserve fractional CSS sizes
-                // (.tb-tool 13px, .tray 13.5px) when sampling the mask.
-                let x = cell.x as f32 + (cell.width as f32 - size) * 0.5;
-                let y = cell.y as f32 + (cell.height as f32 - size) * 0.5;
-                let dst = sk::Rect::from_xywh(x, y, size, size);
-                self.target.draw_image_rect_with_sampling_options(
-                    icon,
-                    None,
-                    dst,
-                    sk::FilterMode::Linear,
-                    Paint::default()
-                        .set_anti_alias(true)
-                        .set_color(color(tint.as_rgba())),
-                );
-            }
         }
     }
 
     pub fn blend_bitmap(&mut self, bitmap: &TextBitmap, x: i32, y: i32) {
-        #[cfg(not(feature = "skia-ribbon"))]
-        self.target.blend_bitmap(bitmap, x, y);
-        #[cfg(feature = "skia-ribbon")]
-        {
-            let info = ImageInfo::new(
-                (bitmap.width as i32, bitmap.height as i32),
-                ColorType::RGBA8888,
-                AlphaType::Unpremul,
-                None,
-            );
-            if let Some(image) = sk::images::raster_from_data(
-                &info,
-                sk::Data::new_copy(&bitmap.pixels),
-                bitmap.width as usize * 4,
-            ) {
-                self.target.draw_image(image, (x as f32, y as f32), None);
-            }
+        let info = ImageInfo::new(
+            (bitmap.width as i32, bitmap.height as i32),
+            ColorType::RGBA8888,
+            AlphaType::Unpremul,
+            None,
+        );
+        if let Some(image) = sk::images::raster_from_data(
+            &info,
+            sk::Data::new_copy(&bitmap.pixels),
+            bitmap.width as usize * 4,
+        ) {
+            self.target.draw_image(image, (x as f32, y as f32), None);
         }
     }
 }

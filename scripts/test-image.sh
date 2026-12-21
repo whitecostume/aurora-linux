@@ -14,6 +14,8 @@ cd "$ROOT"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
 
 source "$ROOT/scripts/lib-design.sh"
+source "$ROOT/scripts/lib-skia.sh"
+aurora_skia_env "$ROOT"
 
 # Build the components the image ships. `--list` is checked first so a missing
 # entry in the install script is reported without waiting for a build.
@@ -21,9 +23,15 @@ echo "=== image manifest ==="
 ./image/install-aurora.sh --list
 
 mapfile -t names < <(./image/install-aurora.sh --list-binaries)
+mapfile -t libs < <(./image/install-aurora.sh --list-libraries)
 mapfile -t binaries < <(./image/install-aurora.sh --list | awk '/^  \/usr\/bin\// { print $1 }')
+mapfile -t lib_paths < <(./image/install-aurora.sh --list | awk '/^  \/usr\/lib\/aurora\// { print $1 }')
 (( ${#binaries[@]} >= 13 )) || {
     echo "Image test failed: the manifest lists only ${#binaries[@]} binaries" >&2
+    exit 1
+}
+(( ${#libs[@]} >= 1 )) || {
+    echo "Image test failed: the manifest lists no shared libraries" >&2
     exit 1
 }
 
@@ -43,12 +51,16 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Stage the built binaries under one directory, as `just image` does.
+# Stage the built binaries and shared libraries under one directory, as `just image` does.
 STAGING="$ROOT_DIR/staging"
 mkdir -p "$STAGING"
 for name in "${names[@]}"; do
     cp "$CARGO_TARGET_DIR/debug/$name" "$STAGING/$name"
 done
+for lib in "${libs[@]}"; do
+    cp "$AURORA_SKIA_SHARED_DIR/$lib" "$STAGING/$lib"
+done
+cp "$AURORA_SKIA_SHARED_DIR/LICENSE_SKIA" "$STAGING/LICENSE_SKIA"
 
 DEST="$ROOT_DIR/root"
 ./image/install-aurora.sh --from "$STAGING" --destdir "$DEST" >/dev/null
@@ -73,6 +85,32 @@ for path in "${binaries[@]}"; do
         exit 1
     }
 done
+for path in "${lib_paths[@]}"; do
+    [[ -s "$DEST$path" ]] || {
+        echo "Image test failed: shared library $path is missing or empty" >&2
+        exit 1
+    }
+done
+[[ -s "$DEST/usr/share/licenses/aurora/LICENSE_SKIA" ]] || {
+    echo "Image test failed: LICENSE_SKIA is missing" >&2
+    exit 1
+}
+skia_soname="$(bash "$ROOT/scripts/skia.sh" soname)"
+readelf -d "$DEST/usr/bin/aurora-shell" | grep -q "Shared library: \[$skia_soname\]" || {
+    echo "Image test failed: aurora-shell is not dynamically linked against $skia_soname" >&2
+    exit 1
+}
+if ldd -r "$DEST/usr/lib/aurora/$skia_soname" 2>&1 | grep -E 'undefined symbol|not found'; then
+    echo "Image test failed: $skia_soname has unresolved runtime dependencies" >&2
+    exit 1
+fi
+if LD_LIBRARY_PATH="$DEST/usr/lib/aurora" ldd -r "$DEST/usr/bin/aurora-shell" 2>&1 \
+    | grep -E 'undefined symbol|not found'; then
+    echo "Image test failed: aurora-shell has unresolved symbols against staged $skia_soname" >&2
+    exit 1
+fi
+grep -q 'mesa-libGL' image/Containerfile
+grep -qF "AURORA_SKIA_RPATH='\$ORIGIN/../lib/aurora'" scripts/build-image.sh
 [[ "$(readlink "$DEST/usr/bin/aurora-flatpak-network-bwrap")" == aurora-appd ]]
 grep -qx 'nameserver 10.0.2.3' "$DEST/usr/share/aurora/network-resolv.conf"
 grep -qx 'Exec=/usr/bin/aurora-app-installer %f' "$DEST/usr/share/applications/aurora-appimage-install.desktop"
@@ -341,13 +379,23 @@ if grep -q '^User=root' "$DEST/usr/lib/systemd/system/aurora-session@.service"; 
     exit 1
 fi
 
-# 6) A missing binary is a hard failure, not a silently smaller image.
+# 6) A missing binary or shared library is a hard failure, not a silently smaller image.
 INCOMPLETE="$ROOT_DIR/incomplete"
 mkdir -p "$INCOMPLETE"
 cp "$STAGING"/aurora-comp "$INCOMPLETE/"
 if ./image/install-aurora.sh --from "$INCOMPLETE" --destdir "$ROOT_DIR/partial" \
     >/dev/null 2>&1; then
     echo "Image test failed: installing with missing binaries succeeded" >&2
+    exit 1
+fi
+MISSING_LIB="$ROOT_DIR/missing-lib"
+mkdir -p "$MISSING_LIB"
+for name in "${names[@]}"; do
+    cp "$STAGING/$name" "$MISSING_LIB/$name"
+done
+if ./image/install-aurora.sh --from "$MISSING_LIB" --destdir "$ROOT_DIR/partial-lib" \
+    >/dev/null 2>&1; then
+    echo "Image test failed: installing without $skia_soname succeeded" >&2
     exit 1
 fi
 

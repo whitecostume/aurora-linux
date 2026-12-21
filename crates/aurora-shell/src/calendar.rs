@@ -319,12 +319,7 @@ mod tests {
         assert_eq!(x, 926);
         assert_eq!(x + WIDTH, 1250);
         // The calendar uses its own CSS right inset, independent of .c-right.
-        let right = if cfg!(feature = "skia-ribbon") {
-            1227.
-        } else {
-            1252.
-        };
-        assert_eq!(clock.x + clock.width, right);
+        assert_eq!(clock.x + clock.width, 1227.);
         assert_eq!(y, 38);
         // The clock above it stays readable: the panel starts below it.
         assert!(f64::from(y) > clock.y + clock.height);

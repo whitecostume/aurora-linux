@@ -23,6 +23,7 @@ Fedora RPMs, Flatpak apps, and runtimes are distributed under their respective u
 | --- | --- | --- |
 | [Smithay](https://github.com/Smithay/smithay) | Wayland compositor framework | [MIT](https://crates.io/crates/smithay/0.7.0) |
 | [Smithay Client Toolkit](https://github.com/Smithay/client-toolkit) and [wayland-rs](https://github.com/Smithay/wayland-rs) | Wayland client tools and protocol bindings for the shell and apps | [MIT](https://crates.io/crates/smithay-client-toolkit/0.19.2) · [MIT](https://crates.io/crates/wayland-client/0.31.15) |
+| [Skia](https://skia.org/) and [rust-skia](https://github.com/rust-skia/rust-skia) | Shared 2D graphics and text layout engine (`libaurora-skia.so.159`) for the shell and client scene tree | [BSD-3-Clause](https://github.com/google/skia/blob/main/LICENSE) · [MIT](https://crates.io/crates/skia-safe/0.159.0) |
 | [COSMIC Text](https://github.com/pop-os/cosmic-text) | Text shaping, layout, and rendering | [MIT or Apache-2.0](https://crates.io/crates/cosmic-text/0.19.0) |
 | [Alacritty Terminal](https://github.com/alacritty/alacritty) | Terminal emulation for Aurora Terminal | [Apache-2.0](https://crates.io/crates/alacritty_terminal/0.26.0) |
 | [PipeWire Rust bindings](https://gitlab.freedesktop.org/pipewire/pipewire-rs) | PipeWire integration | [MIT](https://crates.io/crates/pipewire/0.10.1) |

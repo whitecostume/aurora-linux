@@ -794,7 +794,6 @@ struct Launcher {
     acrylic: Option<OrgAuroraAcrylicV1>,
     appear: Spring,
     closing: bool,
-    #[cfg(feature = "skia-ribbon")]
     scene_cache: Option<launcher::LauncherSceneCache>,
 }
 
@@ -3976,7 +3975,6 @@ impl Shell {
             mode,
             acrylic,
             closing: false,
-            #[cfg(feature = "skia-ribbon")]
             scene_cache: None,
             appear: {
                 let mut appear = Spring::new(SpringConfig::SNAPPY, 0.0);
@@ -5245,15 +5243,11 @@ impl Shell {
             self.ribbon_text
                 .width(&mut self.text, &app_name, app_style, palette.text),
             clock_width,
-            if cfg!(feature = "skia-ribbon") {
-                chrome::ai_label_slot(
-                    scale,
-                    self.ribbon_text
-                        .width(&mut self.text, "AI", ai_style, palette.text),
-                )
-            } else {
-                0
-            },
+            chrome::ai_label_slot(
+                scale,
+                self.ribbon_text
+                    .width(&mut self.text, "AI", ai_style, palette.text),
+            ),
         );
         let line_y = |style: TextStyle| (height - style.line_height.ceil() as i32) / 2;
         let clock_line = chrome::clock_line(layout.clock, height, clock_style);
@@ -5263,13 +5257,11 @@ impl Shell {
 
         // The design's gradient runs from rgba(8,13,16,.88) at the top to .42
         // at the bottom, over a 22 px blur. The blur is the compositor's
-        // acrylic; the gradient is ours. Under `skia-ribbon`, omit the opaque
-        // backing whenever compositor acrylic is active and transparency is
-        // allowed so wallpaper light bleeds through the topbar glass cleanly.
-        let translucent_skia = cfg!(feature = "skia-ribbon")
-            && self.ribbons[index].acrylic.is_some()
-            && !self.settings.opaque_panels();
-        if !translucent_skia {
+        // acrylic; the gradient is ours. Omit the opaque backing whenever
+        // compositor acrylic is active and transparency is allowed so wallpaper
+        // light bleeds through the topbar glass cleanly.
+        let translucent = self.ribbons[index].acrylic.is_some() && !self.settings.opaque_panels();
+        if !translucent {
             let base = if theme.dark {
                 [0x04u8, 0x07, 0x0A]
             } else {
@@ -5284,36 +5276,15 @@ impl Shell {
             );
         }
         let (top, bottom) = chrome::ribbon_gradient(&theme);
-        #[cfg(feature = "skia-ribbon")]
         let mut surface = ribbon_canvas::surface(&mut pixels)?;
         let mut canvas = ribbon_canvas::RibbonCanvas {
-            #[cfg(feature = "skia-ribbon")]
             target: surface.canvas(),
-            #[cfg(not(feature = "skia-ribbon"))]
-            target: &mut pixels,
         };
-        #[cfg(feature = "skia-ribbon")]
-        {
-            canvas.gradient(Region::new(0, 0, width, height), 0., 180., [top, bottom]);
-            if aurora_text::LayoutDump::from_env().enabled() {
-                println!("ribbon surface backend=skia");
-            }
-        }
-        #[cfg(not(feature = "skia-ribbon"))]
-        for y in 0..height {
-            let t = y as f32 / (height.max(2) - 1) as f32;
-            let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * t).round() as u8;
-            canvas.target.fill_rect(
-                0,
-                y,
-                width,
-                1,
-                TextColor::rgba(
-                    mix(top[0], bottom[0]),
-                    mix(top[1], bottom[1]),
-                    mix(top[2], bottom[2]),
-                    mix(top[3], bottom[3]),
-                ),
+        canvas.gradient(Region::new(0, 0, width, height), 0., 180., [top, bottom]);
+        if aurora_text::LayoutDump::from_env().enabled() {
+            println!(
+                "ribbon surface backend={}",
+                self.ribbon_text.backend_label()
             );
         }
         // The hairline along the bottom edge is what makes the ribbon read as
@@ -5342,18 +5313,7 @@ impl Shell {
             if active {
                 canvas.fill(*region, 6., palette.card);
                 // .ws-chip.on inset hairline and ::before accent dot.
-                #[cfg(feature = "skia-ribbon")]
                 canvas.outline(*region, 6., palette.hairline.as_rgba());
-                #[cfg(not(feature = "skia-ribbon"))]
-                for y in [region.y, region.y + region.height - 1.] {
-                    canvas.target.fill_rect(
-                        region.x as i32 + 3,
-                        y as i32,
-                        region.width as i32 - 6,
-                        1,
-                        palette.hairline,
-                    );
-                }
                 canvas.fill(
                     Region::new(region.x as i32 + 6, region.y as i32 + 8, 4, 4),
                     2.,
@@ -5417,14 +5377,7 @@ impl Shell {
             (layout.overview, RibbonAction::Overview, "grid"),
         ] {
             // .tb-tool is transparent until hovered.
-            #[cfg(not(feature = "skia-ribbon"))]
-            canvas.fill(region, 5., palette.button_dim);
-            let tint = if cfg!(feature = "skia-ribbon") {
-                palette.tertiary
-            } else {
-                palette.secondary
-            };
-            canvas.icon(self.dock_icon(glyph, 16), region, tint, 13.);
+            canvas.icon(self.dock_icon(glyph, 16), region, palette.tertiary, 13.);
             ribbon_regions.push((region, action));
         }
 
@@ -5437,46 +5390,17 @@ impl Shell {
         ribbon_regions.push((layout.clock, RibbonAction::Clock));
 
         let ai = layout.ai;
-        #[cfg(feature = "skia-ribbon")]
-        {
-            // prototype.html .ai-chip uses its own two stops across accents.
-            canvas.gradient(ai, 6., 120., [[64, 110, 255, 41], [139, 92, 246, 51]]);
-            canvas.outline(ai, 6., [139, 92, 246, 71]);
-        }
-        #[cfg(not(feature = "skia-ribbon"))]
-        {
-            let accent = palette.accent.as_rgba();
-            let violet = (0x8B, 0x5C, 0xF6);
-            canvas.target.fill_rounded_rect_with(
-                ai.x as f32,
-                ai.y as f32,
-                ai.width as f32,
-                ai.height as f32,
-                6.0,
-                |x, _| {
-                    let t = ((x - ai.x as f32) / ai.width as f32).clamp(0.0, 1.0);
-                    let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * t).round() as u8;
-                    TextColor::rgba(
-                        mix(accent[0], violet.0),
-                        mix(accent[1], violet.1),
-                        mix(accent[2], violet.2),
-                        46,
-                    )
-                },
-            );
-        }
+        // prototype.html .ai-chip uses its own two stops across accents.
+        canvas.gradient(ai, 6., 120., [[64, 110, 255, 41], [139, 92, 246, 51]]);
+        canvas.outline(ai, 6., [139, 92, 246, 71]);
         // .ai-chip: 7 px inset, 11 px sparkle and a 5 px gap before AI.
         let sparkle = Region::new(ai.x as i32 + 7, ai.y as i32, 11, ai.height as i32);
-        if cfg!(feature = "skia-ribbon") {
-            canvas.icon(
-                self.status_icon("sparkle", 11),
-                sparkle,
-                TextColor::rgba(155, 123, 255, 255),
-                11.,
-            );
-        } else {
-            canvas.icon(self.dock_icon("sparkle", 16), sparkle, palette.text, 16.);
-        }
+        canvas.icon(
+            self.status_icon("sparkle", 11),
+            sparkle,
+            TextColor::rgba(155, 123, 255, 255),
+            11.,
+        );
         self.ribbon_text.draw(
             &mut self.text,
             &mut canvas,
@@ -5537,7 +5461,6 @@ impl Shell {
                 diameter.into(),
                 diameter.into(),
             );
-            #[cfg(feature = "skia-ribbon")]
             canvas.fill(
                 Region::from_floats(
                     badge.x - 1.5,
@@ -5567,27 +5490,11 @@ impl Shell {
 
         // The avatar is the design's gradient disc with the user's initial.
         let avatar = layout.avatar;
-        #[cfg(feature = "skia-ribbon")]
         canvas.gradient(
             avatar,
             12.,
             135.,
             [[74, 123, 255, 255], [34, 197, 138, 255]],
-        );
-        #[cfg(not(feature = "skia-ribbon"))]
-        canvas.target.fill_rounded_rect_with(
-            avatar.x as f32,
-            avatar.y as f32,
-            avatar.width as f32,
-            avatar.height as f32,
-            avatar.width as f32 * 0.5,
-            |x, y| {
-                let t = ((x - avatar.x as f32 + y - avatar.y as f32)
-                    / (avatar.width as f32 + avatar.height as f32))
-                    .clamp(0.0, 1.0);
-                let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * t).round() as u8;
-                TextColor::rgba(mix(0x4A, 0x22), mix(0x7B, 0xC5), mix(0xFF, 0x8A), 255)
-            },
         );
         let initial = self
             .user_name()
@@ -5605,29 +5512,21 @@ impl Shell {
             avatar,
             true,
         );
-        #[cfg(feature = "skia-ribbon")]
-        {
-            // .user-btn includes the chevron and padding in its hit target.
-            canvas.icon(
-                self.status_icon("chevron", 10),
-                Region::new(avatar.x as i32 + 29, 11, 10, 10),
-                palette.tertiary,
-                10.,
-            );
-            ribbon_regions.push((
-                Region::new(avatar.x as i32 - 1, 3, 44, 26),
-                RibbonAction::Avatar,
-            ));
-        }
-        #[cfg(not(feature = "skia-ribbon"))]
-        ribbon_regions.push((layout.avatar, RibbonAction::Avatar));
+        // .user-btn includes the chevron and padding in its hit target.
+        canvas.icon(
+            self.status_icon("chevron", 10),
+            Region::new(avatar.x as i32 + 29, 11, 10, 10),
+            palette.tertiary,
+            10.,
+        );
+        ribbon_regions.push((
+            Region::new(avatar.x as i32 - 1, 3, 44, 26),
+            RibbonAction::Avatar,
+        ));
 
-        #[cfg(feature = "skia-ribbon")]
-        {
-            drop(surface);
-            if translucent_skia {
-                ribbon_canvas::unpremultiply(&mut pixels);
-            }
+        drop(surface);
+        if translucent {
+            ribbon_canvas::unpremultiply(&mut pixels);
         }
         let mut canvas = pixels;
         // The fade applies to the fullscreen output only: the design keeps the

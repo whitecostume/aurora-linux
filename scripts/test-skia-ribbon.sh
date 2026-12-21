@@ -22,7 +22,6 @@ stop() {
 trap 'stop; rm -rf -- "$tmp"' EXIT
 bash scripts/install-assets.sh --destdir "$tmp/assets" >/dev/null
 export XDG_DATA_DIRS="$tmp/assets/usr/share"
-stage_scene_binaries "$tmp/current" aurora-comp aurora-shell
 programs=(aurora-comp aurora-ime aurora-test-client)
 if [[ ${AURORA_SKIA_FCITX:-0} == 1 ]]; then programs+=(aurora-appd); fi
 stage_scene_binaries "$tmp/skia" "${programs[@]}"
@@ -75,7 +74,6 @@ run() {
 }
 run ime skia skia true 2 true false 100
 run app skia skia true 2 true false 100
-run before current current true 2 false false 100
 run live skia skia true 2 false false 100
 export AURORA_TEST_CLOCK="12月4日 周五 · 15:08"
 run dark skia skia true 2 false false 100
@@ -88,7 +86,7 @@ run reduce-transparency skia skia true 2 false true 100
 run large skia skia true 2 false false 125
 run largest skia skia true 2 false false 150
 run click skia skia true 2 false false 100
-AURORA_TEST_FONT_DIR="$tmp/absent" run fallback skia current true 2 false false 100
+AURORA_TEST_FONT_DIR="$tmp/absent" run fallback skia skia-system true 2 false false 100
 python3 - "$out" <<'PY'
 import re, subprocess, sys
 from pathlib import Path
@@ -111,7 +109,7 @@ assert not re.search(r'launcher search "ni"', ime)
 for name in ("dark", "light", "blue", "violet", "amber", "reduce-motion",
              "reduce-transparency", "large", "largest", "click", "fallback", "live"):
     content = (out / (name+".log")).read_text()
-    backend = "current" if name == "fallback" else "skia"
+    backend = "skia-system" if name == "fallback" else "skia"
     for role in ("clock","workspace","ai","avatar"):
         assert f"ribbon {role} backend={backend}" in content, (name,role)
     x, y, w, h = box(name, "clock")

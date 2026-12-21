@@ -4,6 +4,8 @@ set -uo pipefail
 export PATH="$HOME/.cargo/bin:$PATH"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HOME/aurora-target}"
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=scripts/lib-skia.sh
+source "$REPO/scripts/lib-skia.sh"
 
 case "${1:-env}" in
 env)
@@ -28,6 +30,7 @@ env)
     done
     ;;
 check)
+    aurora_skia_env "$REPO"
     cd "$REPO"
     echo "=== cargo check (workspace, all targets) ==="
     cargo check --workspace --all-targets 2>&1 | tail -80
@@ -37,10 +40,12 @@ check-comp)
     cargo check -p aurora-comp --all-targets 2>&1 | tail -80
     ;;
 clippy)
+    aurora_skia_env "$REPO"
     cd "$REPO"
     cargo clippy --workspace --all-targets -- -D warnings 2>&1 | tail -80
     ;;
 test)
+    aurora_skia_env "$REPO"
     cd "$REPO"
     cargo test --workspace 2>&1 | tail -60
     ;;

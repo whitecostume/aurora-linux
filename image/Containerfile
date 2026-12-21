@@ -72,10 +72,14 @@ RUN reposdir=""; \
     dnf install -y $reposdir \
         systemd-udev \
         libwayland-server \
+        libwayland-client \
+        libX11 \
+        libstdc++ \
         xorg-x11-server-Xwayland \
         xwayland-satellite \
         mesa-dri-drivers \
         mesa-libEGL \
+        mesa-libGL \
         mesa-libGLES \
         libseat \
         libinput \

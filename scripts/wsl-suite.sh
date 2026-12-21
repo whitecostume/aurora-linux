@@ -9,6 +9,9 @@ export XDG_RUNTIME_DIR=/tmp/aurora-suite
 mkdir -p "$XDG_RUNTIME_DIR"; chmod 700 "$XDG_RUNTIME_DIR"
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO" || exit 2
+# shellcheck source=scripts/lib-skia.sh
+source "$REPO/scripts/lib-skia.sh"
+aurora_skia_env "$REPO"
 
 eval "$(dbus-launch --sh-syntax)"
 

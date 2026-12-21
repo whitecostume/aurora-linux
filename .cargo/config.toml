@@ -1,4 +1,6 @@
-# Direct --all-features builds must not fall back to a network binary.
-# scripts/skia.sh sets a verified file:// URL for the optional backend.
+# Never let skia-bindings fall back to an unverified network download.
+# Run `just skia-fetch` once on a connected host; `just` recipes,
+# `scripts/build-image.sh` and `scripts/skia.sh ensure-shared` verify the
+# archive and point SKIA_BINARIES_URL at the shared-library stub tarball.
 [env]
-SKIA_BINARIES_URL = "file:///nonexistent/aurora-run-just-skia-fetch-and-just-skia"
+SKIA_BINARIES_URL = "file:///nonexistent/aurora-run-just-skia-fetch-and-just-skia-shared"
