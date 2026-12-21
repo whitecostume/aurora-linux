@@ -253,8 +253,12 @@ size = int(sys.argv[3])
 def rect(name):
     return tuple(map(int, re.findall(rf"layout name=ribbon\.{name} x=(\d+) y=(\d+) w=(\d+) h=(\d+)", log)[-1]))
 x, y, w, h = rect("clock")
+ai_x, _, ai_w, _ = rect("ai")
 left, top, width, height = rect(r"clock\.line")
-assert (x + w, y, h) == (frame.width - 188, 5, 22), (x, y, w, h)
+assert (x + w + 2, y, h) == (ai_x, 5, 22), (x, y, w, h, ai_x)
+assert ai_x + ai_w == frame.width - 169 and ai_w >= 42, (ai_x, ai_w)
+if size == 100:
+    assert x + w == frame.width - 213, (x, y, w, h)
 assert (left, width, height) == (x + 7, w - 14, math.ceil(13 * size / 100))
 assert abs(2 * top + height - 32) <= 1
 ox, _, ow, _ = rect("overview")

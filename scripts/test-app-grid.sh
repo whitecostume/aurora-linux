@@ -248,8 +248,8 @@ page_icon() {
 for method in next previous wheel-down wheel-up; do
     out="$OUT_DIR/frame-grid-page-$method.png"
     case "$method" in
-        next) clicks=(--test-click 760,756); expected='255,0,204' ;;
-        previous) clicks=(--test-click 760,756 --test-click 680,408); expected='46,160,110' ;;
+        next) clicks=(--test-click 760,777); expected='255,0,204' ;;
+        previous) clicks=(--test-click 760,777 --test-click 680,411); expected='46,160,110' ;;
         wheel-down) clicks=(--test-click 284,320,scroll); expected='255,0,204' ;;
         wheel-up) clicks=(--test-click 284,320,scroll --test-click 284,320,scroll-up); expected='46,160,110' ;;
     esac

@@ -3909,8 +3909,17 @@ impl Shell {
                     launcher.selected = 0;
                     // A mode change can change the panel height; the surface
                     // is resized so the client-side size matches the layer.
-                    if launcher.width != size.0 || launcher.height != size.1 {
+                    if mode == OverlayMode::Apps {
+                        launcher.surface.set_anchor(
+                            Anchor::LEFT | Anchor::RIGHT | Anchor::TOP | Anchor::BOTTOM,
+                        );
+                        launcher.surface.set_size(0, 0);
+                        launcher.surface.set_exclusive_zone(-1);
+                        launcher.surface.commit();
+                    } else if launcher.width != size.0 || launcher.height != size.1 {
+                        launcher.surface.set_anchor(Anchor::empty());
                         launcher.surface.set_size(size.0, size.1);
+                        launcher.surface.set_exclusive_zone(0);
                         launcher.surface.commit();
                         let _ = launcher
                             .pool
@@ -3930,15 +3939,24 @@ impl Shell {
             Some("aurora-launcher"),
             output.as_ref(),
         );
-        layer.set_anchor(Anchor::empty());
         let (overlay_w, overlay_h) = match mode {
             OverlayMode::Control => (360, 460),
             // The application list is a Launchpad-style fullscreen grid.
             OverlayMode::Apps => output_size,
             OverlayMode::Windows => (520, 400),
         };
-        layer.set_size(overlay_w, overlay_h);
-        layer.set_exclusive_zone(0);
+        if mode == OverlayMode::Apps {
+            // Anchor to all four output edges and ignore exclusive zones so
+            // opening the launcher before wl_output finishes still fills the
+            // real output size and follows live modesets.
+            layer.set_anchor(Anchor::LEFT | Anchor::RIGHT | Anchor::TOP | Anchor::BOTTOM);
+            layer.set_size(0, 0);
+            layer.set_exclusive_zone(-1);
+        } else {
+            layer.set_anchor(Anchor::empty());
+            layer.set_size(overlay_w, overlay_h);
+            layer.set_exclusive_zone(0);
+        }
         layer.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
         layer.commit();
 
@@ -6268,11 +6286,28 @@ impl LayerShellHandler for Shell {
             .is_some_and(|launcher| launcher.surface.wl_surface() == layer.wl_surface());
         if is_launcher {
             if let Some(launcher) = self.launcher.as_mut() {
-                if configure.new_size.0 > 0 {
+                let mut resized = false;
+                if configure.new_size.0 > 0 && configure.new_size.0 != launcher.width {
                     launcher.width = configure.new_size.0;
+                    resized = true;
                 }
-                if configure.new_size.1 > 0 {
+                if configure.new_size.1 > 0 && configure.new_size.1 != launcher.height {
                     launcher.height = configure.new_size.1;
+                    resized = true;
+                }
+                if resized {
+                    let _ = launcher
+                        .pool
+                        .resize((launcher.width as usize * launcher.height as usize * 4).max(1));
+                    launcher.scene_cache = None;
+                    if let Some(acrylic) = &launcher.acrylic {
+                        acrylic.set_region(
+                            0.0,
+                            0.0,
+                            f64::from(launcher.width),
+                            f64::from(launcher.height),
+                        );
+                    }
                 }
             }
             if let Err(err) = self.draw_launcher() {
