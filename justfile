@@ -20,8 +20,13 @@ setup:
 line-endings:
     ./scripts/test-line-endings.sh
 
+# Verify Fluent catalogues across all nine languages and block new hard-coded UI strings.
+i18n-check:
+    ./scripts/test-i18n-catalogue.sh
+    ./scripts/test-i18n-hardcoding.sh
+
 # Format, lint and test the whole workspace.
-check: line-endings skia-shared-lib
+check: line-endings i18n-check skia-shared-lib
     cargo fmt --all -- --check
     cargo clippy --workspace --all-targets -- -D warnings
     cargo test --workspace

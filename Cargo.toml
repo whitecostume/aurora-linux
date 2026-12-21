@@ -2,6 +2,8 @@
 resolver = "3"
 members = [
     "crates/aurora-common",
+    "crates/aurora-i18n-build",
+    "crates/aurora-i18n",
     "crates/aurora-search",
     "crates/aurora-ai",
     "crates/aurora-motion",
@@ -56,6 +58,16 @@ aurora-text = { path = "crates/aurora-text" }
 aurora-scene = { path = "crates/aurora-scene" }
 aurora-motion = { path = "crates/aurora-motion" }
 aurora-common = { path = "crates/aurora-common" }
+aurora-i18n-build = { path = "crates/aurora-i18n-build" }
+fluent-bundle = "0.16"
+fluent-syntax = "0.12"
+unic-langid = "0.9"
+icu_decimal = { version = "2.4", default-features = false }
+icu_locale_core = "2.4"
+icu_provider = { version = "2.4", default-features = false, features = ["alloc", "sync"] }
+fixed_decimal = { version = "0.7", features = ["ryu"] }
+zerovec = { version = "0.11", default-features = false, features = ["alloc"] }
+writeable = "0.6"
 anyhow = "1"
 async-channel = "2"
 futures-lite = "2"

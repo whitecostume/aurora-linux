@@ -1,0 +1,16 @@
+[package]
+name = "aurora-i18n-build"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "aurora-i18n-check"
+path = "src/bin/aurora-i18n-check.rs"
+
+[dependencies]
+anyhow.workspace = true
+fluent-syntax.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

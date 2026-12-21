@@ -1,0 +1,26 @@
+[package]
+name = "aurora-i18n"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+aurora-common.workspace = true
+fixed_decimal.workspace = true
+fluent-bundle.workspace = true
+fluent-syntax.workspace = true
+icu_decimal.workspace = true
+icu_locale_core.workspace = true
+icu_provider.workspace = true
+unic-langid.workspace = true
+writeable.workspace = true
+zerovec.workspace = true
+
+[build-dependencies]
+aurora-i18n-build.workspace = true
+
+[dev-dependencies]
+# Cargo resolver 3 keeps dev-dependency features isolated from normal/release
+# builds: unit tests cross-check our 9-language baked CLDR provider against
+# upstream ICU4X CLDR data without linking 270+ unused locales into releases.
+icu_decimal = { version = "2.4", features = ["compiled_data"] }
