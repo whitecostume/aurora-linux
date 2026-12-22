@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Drive the compositor's actual Alt+Tab path at the Studio reference size.
+# Drive the compositor's actual Alt+Tab path at the Studio and smaller desktop sizes.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
@@ -25,7 +25,7 @@ mkdir -p "$XDG_DATA_HOME/aurora"
 ln -s "$PWD/resources/assets/wallpapers" "$XDG_DATA_HOME/aurora/backgrounds"
 
 run_scene() {
-    local name="$1" settings="$2" output screen
+    local name="$1" settings="$2" size="${3:-1440x900}" output screen
     output="out/frame-switcher-$name.png"
     screen="wayland-switcher-$name"
     printf '%s\n' "$settings" >"$XDG_CONFIG_HOME/aurora/settings.json"
@@ -33,7 +33,7 @@ run_scene() {
     local -a fixture_env=()
     [[ "$name" == minimized ]] && fixture_env+=(AURORA_TEST_SWITCHER_MINIMIZED=1)
     env "${fixture_env[@]}" RUST_LOG=aurora_comp=info,smithay=error "$CARGO_TARGET_DIR/debug/aurora-comp" \
-        --backend headless --no-xwayland --size 1440x900 --socket "$screen" \
+        --backend headless --no-xwayland --size "$size" --socket "$screen" \
         --screenshot "$output" --screenshot-frame 136 --exit-after-frames 145 --test-switcher \
         >"$TMP/comp.log" 2>&1 &
     local comp=$!
@@ -62,7 +62,7 @@ run_scene() {
     kill "$shell" "${client_pids[@]}" 2>/dev/null || true
     wait "$shell" "${client_pids[@]}" 2>/dev/null || true
     [[ -s "$output" ]] || { cat "$TMP/comp.log" >&2; return 1; }
-    python3 - "$TMP/comp.log" "$output" "$name" <<'PY'
+    python3 - "$TMP/comp.log" "$output" "$name" "$size" <<'PY'
 from pathlib import Path
 import re
 import subprocess
@@ -82,17 +82,19 @@ if sys.argv[3] == "fullscreen":
     assert re.search(r"toggling fullscreen.*?fullscreen=false", log), log
 
 raw = subprocess.check_output(["convert", sys.argv[2], "-depth", "8", "rgb:-"])
-assert len(raw) == 1440 * 900 * 3
+width, height = map(int, sys.argv[4].split("x"))
+assert len(raw) == width * height * 3
 # .switcher is 438×239, centered. Two live client buffers must appear in its
 # 180×102 previews, in different slots, rather than as label-only tiles.
 def dominant(left):
-    pixels = [raw[(y * 1440 + x) * 3 : (y * 1440 + x) * 3 + 3]
-              for y in range(408, 473) for x in range(left + 20, left + 160)]
+    pixels = [raw[(y * width + x) * 3 : (y * width + x) * 3 + 3]
+              for y in range(height // 2 - 42, height // 2 + 23) for x in range(left + 20, left + 160)]
     red = sum(r > 160 and r > 2 * g and r > 2 * b for r, g, b in pixels)
     blue = sum(b > 160 and b > 2 * r and b > 1.5 * g for r, g, b in pixels)
     return "red" if red > 1800 else "blue" if blue > 1800 else (red, blue)
 
-assert {dominant(528), dominant(732)} == {"red", "blue"}, (dominant(528), dominant(732))
+previews = (dominant(width // 2 - 192), dominant(width // 2 + 12))
+assert set(previews) == {"red", "blue"}, previews
 PY
     echo "Alt+Tab scene passed: $output"
 }
@@ -106,3 +108,4 @@ run_scene reduced-motion '{"reduce_motion":true}'
 run_scene reduced-transparency '{"reduce_transparency":true}'
 run_scene minimized '{"reduce_motion":true}'
 run_scene fullscreen '{"reduce_motion":true}'
+run_scene small '{"dark":true,"accent":2}' 1280x800

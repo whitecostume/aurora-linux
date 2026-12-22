@@ -27,7 +27,7 @@ if [[ ${AURORA_SKIA_FCITX:-0} == 1 ]]; then programs+=(aurora-appd); fi
 stage_scene_binaries "$tmp/skia" "${programs[@]}"
 ln "$1" "$tmp/skia/aurora-shell"
 run() {
-    local name=$1 bin=$2 backend=$3
+    local name=$1 bin=$2 backend=$3 size=${SCENE_SIZE:-1440x900}
     shift 3
     export XDG_RUNTIME_DIR="$tmp/run-$name" WAYLAND_DISPLAY=wayland-clock
     export XDG_CONFIG_HOME="$XDG_RUNTIME_DIR/config" XDG_DATA_HOME="$XDG_RUNTIME_DIR/data"
@@ -43,7 +43,7 @@ run() {
         args=(--test-click-frame 100 --test-click 1160,15 --screenshot "$out/click.png" --screenshot-frame 165)
     fi
     : >"$out/$name.log"
-    "$tmp/$bin/aurora-comp" --backend headless --no-xwayland --size 1440x900 \
+    "$tmp/$bin/aurora-comp" --backend headless --no-xwayland --size "$size" \
         --socket "$WAYLAND_DISPLAY" "${args[@]}" >"$out/$name-comp.log" 2>&1 & comp=$!
     wait_for_socket "$WAYLAND_DISPLAY"
     if [[ $name == ime ]]; then
@@ -70,13 +70,14 @@ run() {
         capture_headless "$out/$name.png"
     fi
     stop
-    [[ $(identify -format '%wx%h' "$out/$name.png") == 1440x900 ]]
+    [[ $(identify -format '%wx%h' "$out/$name.png") == "$size" ]]
 }
 run ime skia skia true 2 true false 100
 run app skia skia true 2 true false 100
 run live skia skia true 2 false false 100
 export AURORA_TEST_CLOCK="12月4日 周五 · 15:08"
 run dark skia skia true 2 false false 100
+SCENE_SIZE=1280x800 run small skia skia true 2 false false 100
 run light skia skia false 2 false false 100
 run blue skia skia true 0 false false 100
 run violet skia skia true 1 false false 100
@@ -106,7 +107,7 @@ assert box("ime", "clock")[1] == 5
 ime = (out/"ime.log").read_text()
 assert "layout name=launcher.search x=200 y=140 w=580 h=54" in ime
 assert not re.search(r'launcher search "ni"', ime)
-for name in ("dark", "light", "blue", "violet", "amber", "reduce-motion",
+for name in ("small", "dark", "light", "blue", "violet", "amber", "reduce-motion",
              "reduce-transparency", "large", "largest", "click", "fallback", "live"):
     content = (out / (name+".log")).read_text()
     backend = "skia-system" if name == "fallback" else "skia"
@@ -116,11 +117,12 @@ for name in ("dark", "light", "blue", "violet", "amber", "reduce-motion",
     a, b, c, d = box(name, "clock.line")
     ai, _, chip, _ = box(name, "ai")
     assert (x+w+2, y, h, a-x, w-c) == (ai, 5, 22, 7, 14), name
-    assert ai+chip == 1271 and chip >= 42, name
+    width = 1280 if name == "small" else 1440
+    assert ai+chip == width - 169 and chip >= 42, name
     if name in ("large", "largest"):
         assert chip > 42, name
     elif name != "fallback":
-        assert x+w == 1227, (name, x+w)
+        assert x+w == width - 213, (name, x+w)
     assert y <= b and b+d <= y+h, name
     if name not in ("live", "fallback"):
         assert c == {"large": 134, "largest": 154}.get(name, 108), name

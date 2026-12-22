@@ -35,7 +35,8 @@ fail() {
 scene() {
     local name="$1" settings="$2"
     shift 2
-    local socket="wayland-menu-$name"
+    local socket="wayland-menu-$name" size=${SCENE_SIZE:-1440x900}
+    local width=${size%x*}
     local frames=(--screenshot "$OUT/$name.png" --screenshot-frame 155)
     # Keep the compositor advancing to the synthetic click frames even
     # when the desktop is idle and captures are requested over IPC.
@@ -44,9 +45,9 @@ scene() {
     rm -f "$OUT/$name.png"
     NO_COLOR=1 RUST_LOG=aurora_comp=info,smithay=error \
         "$CARGO_TARGET_DIR/debug/aurora-comp" --backend headless --no-xwayland \
-        --size 1440x900 --socket "$socket" "${frames[@]}" \
+        --size "$size" --socket "$socket" "${frames[@]}" \
         --exit-after-ms 20000 --test-click-frame 60 \
-        --test-click 1416,16 "$@" >"$TMP/comp.log" 2>&1 &
+        --test-click "$((width-24)),16" "$@" >"$TMP/comp.log" 2>&1 &
     COMP_PID=$!
     wait_for_socket "$socket" || fail "Wayland didn't start"
     WAYLAND_DISPLAY="$socket" "$CARGO_TARGET_DIR/debug/aurora-shell" >"$TMP/shell.log" 2>&1 &
@@ -58,7 +59,7 @@ scene() {
     else
         wait "$COMP_PID" || fail "the compositor exited during $name"
         [[ -s "$OUT/$name.png" ]] || fail "no screenshot for $name"
-        [[ "$(identify -format '%wx%h' "$OUT/$name.png")" == 1440x900 ]] || fail "wrong reference size"
+        [[ "$(identify -format '%wx%h' "$OUT/$name.png")" == "$size" ]] || fail "wrong reference size"
     fi
     COMP_PID=""
     kill "$SHELL_PID" 2>/dev/null || true
@@ -133,6 +134,14 @@ assert ink_widths[1] > ink_widths[0], (kind, ink_widths)
 PY
 }
 
+SCENE_SIZE=1280x800 scene user-menu-small '{"dark":true,"text_size":100}'
+grep -q 'layout name=session.menu x=1060 y=36 w=210 h=253' "$TMP/shell.log" || fail "compact menu bounds"
+# The slide emits intermediate rows too. Check each settled position.
+for y in 94 124 154 193 223 253; do
+    grep -Fq "layout name=session.menu.row x=1066 y=$y w=198 h=30" "$TMP/shell.log" || fail "compact row at $y"
+done
+SCENE_SIZE=1280x800 scene power-small '{"dark":true,"text_size":100}' --test-click 1110,268
+grep -q 'layout name=session.power x=515 y=336 w=250 h=128' "$TMP/shell.log" || fail "compact dialog bounds"
 scene user-menu-dark '{"dark":true,"text_size":100}'
 scene power-off-dark '{"dark":true,"text_size":100}' --test-click 1270,268
 scene restart-light '{"dark":false,"text_size":100}' --test-click 1270,238

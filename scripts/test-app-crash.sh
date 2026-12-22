@@ -77,7 +77,7 @@ scene() {
         --test-click-frame 100 "$@" >"$tmp/comp.log" 2>&1 &
     comp=$!
     wait_for_socket "$WAYLAND_DISPLAY"
-    "$bin/aurora-shell" >"$tmp/shell.log" 2>&1 &
+    AURORA_LAYOUT_DUMP=1 "$bin/aurora-shell" >"$tmp/shell.log" 2>&1 &
     shell=$!
     wait_for_log "$tmp/comp.log" 'shell connected'
     if [[ "$name" == stack-* && "$name" != stack-missing ]]; then
@@ -115,6 +115,8 @@ PY
     [[ $(identify -format '%wx%h' "$out/$name.png") == "$size" ]]
 }
 
+scene small 1280x800 '{"dark":true}'
+grep -q 'layout name=session.crash x=440 y=322 w=400 h=156' "$tmp/shell.log"
 scene dark 1440x900 '{"dark":true}' --test-click 1010,510
 scene light 1440x900 '{"dark":false}'
 scene blue 1440x900 '{"accent":0}'

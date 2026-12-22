@@ -5,7 +5,7 @@
 #
 # One private session bus, mock StatusNotifierItem + DBusMenu clients
 # (`aurora-sni-mock`), and the real compositor + shell at the Studio reference
-# size (1440x900) plus narrow collapse (800x600):
+# size (1440x900), 1280x800 and narrow collapse (800x600):
 #
 #   1. empty           — 0 items: no `.app-tray` regions, clock anchor recorded.
 #   2. default         — 2 items: clock anchor identical to `empty`, both items
@@ -319,6 +319,15 @@ read -r mx my mw mh < <(layout_rect "$TMP/shell-menu.log" "tray.menu")
 read -r qx qy qw qh < <(layout_rect "$TMP/shell-menu.log" "tray.menu.row.3")
 grep -q "layout name=tray.menu.sep.2 " "$TMP/shell-menu.log" ||
     fail "tray menu missing separator row"
+
+# At 1280x800 the menu follows the same ribbon item, not a fixed desktop x.
+run_live_scene small 1280x800 "$DARK" "$TMP/frame-small.png" 2
+read -r ix iy iw ih < <(layout_rect "$TMP/shell-small.log" "ribbon.tray.item.0")
+run_click_scene small-menu 1280x800 "$DARK" "$OUT_DIR/frame-sni-small-menu.png" 2 "$((ix+iw/2)),$((iy+ih/2)),right"
+read -r smx smy smw smh < <(layout_rect "$TMP/shell-small-menu.log" "tray.menu")
+(( smx == mx - 160 && smy == 36 && smw == 172 && smh == 103 )) ||
+    fail "1280x800 tray menu geometry wrong: $smx $smy $smw $smh"
+layout_rect "$TMP/shell-small-menu.log" "tray.menu.row.3" >/dev/null || fail "missing last menu row"
 
 # 5) Right-click then click Quit Mock row → DBusMenu Event + mock exits + tray shrinks to 1.
 quit_cx=$((qx + qw / 2))

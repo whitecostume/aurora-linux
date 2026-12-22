@@ -85,25 +85,28 @@ run_scene() {
     CLIENT_PIDS=()
 }
 
+WIDE_LOG="$TMP/wide.log"
+WIDE_OUT="$(dirname "$OUT")/frame-overview-wide.png"
 PLAIN_LOG="$TMP/plain.log"
 DRAG_LOG="$TMP/drag.log"
 
 # `--test-overview` opens the overview at frame 90; the screenshot is after it.
-run_scene "$OUT" "--test-overview" 150 "$PLAIN_LOG"
+run_scene "$WIDE_OUT" "--test-overview --size 1440x900" 150 "$WIDE_LOG"
+run_scene "$OUT" "--test-overview --size 1280x800" 150 "$PLAIN_LOG"
 # The drag scene opens at 50, grabs at 60, drags at 64 and releases at 68, so
 # 120 is well after the reassignment.
 run_scene "$DRAG_OUT" "--test-overview-drag" 120 "$DRAG_LOG"
 
 fail() {
     echo "Overview test failed: $1" >&2
-    for log in "$PLAIN_LOG" "$DRAG_LOG"; do
+    for log in "$WIDE_LOG" "$PLAIN_LOG" "$DRAG_LOG"; do
         echo "--- $(basename "$log") ---" >&2
         grep -iE "overview|thumbnail|workspace|moving window" "$log" 2>/dev/null | tail -20 >&2 || true
     done
     exit 1
 }
 
-for file in "$OUT" "$DRAG_OUT"; do
+for file in "$WIDE_OUT" "$OUT" "$DRAG_OUT"; do
     [[ -s "$file" ]] || fail "missing screenshot: $file"
 done
 
@@ -115,26 +118,22 @@ mean() {
     convert "$1" -crop "$4x$5+$2+$3" +repage -format '%[fx:mean]' info:
 }
 
-# The four columns at 1280x800: the layout gives a 100 px left pad and 24 px
-# right on a 1440 desktop, and the columns divide what is left. Rather than
-# hardcode them, sample the four vertical bands the design puts them in and
-# require all four to differ from the wallpaper behind — an overview that drew
-# one column and stopped would leave 3 and 4 as wallpaper.
-#
-# Each band is sampled 40 px below the column top, inside the header area, where
-# every column paints its own background.
-for x in 140 440 740 1040; do
-    band="$(mean "$OUT" "$x" 140 60 30)"
-    edge="$(mean "$OUT" "$x" 60 60 10)"
-    [[ "$band" != "$edge" ]] || fail "column near x=$x is not painted (both $band)"
-done
-
-# The active column carries the accent tint, so column 1's background differs
-# from column 2's. Both are painted, so this is a tint check, not an emptiness
-# check.
-c1="$(mean "$OUT" 200 200 80 80)"
-c2="$(mean "$OUT" 500 200 80 80)"
-[[ "$c1" != "$c2" ]] || fail "the active workspace column is not highlighted"
+# Sample the four workspace headers at the same inset in each column.
+check_columns() {
+    local file="$1" size="$2" step="$3" x band edge c1 c2
+    [[ "$(identify -format '%wx%h' "$file")" == "$size" ]] || fail "wrong size: $file"
+    for x in 140 "$((140 + step))" "$((140 + 2 * step))" "$((140 + 3 * step))"; do
+        band="$(mean "$file" "$x" 140 60 30)"
+        edge="$(mean "$file" "$x" 60 60 10)"
+        [[ "$band" != "$edge" ]] || fail "$size: column near x=$x is not painted (both $band)"
+    done
+    c1="$(mean "$file" 200 200 80 80)"
+    c2="$(mean "$file" "$((200 + step))" 200 80 80)"
+    [[ "$c1" != "$c2" ]] || fail "$size: the active workspace column is not highlighted"
+}
+grep -q "opening overview" "$WIDE_LOG" || fail "the wide scene did not open the overview"
+check_columns "$OUT" 1280x800 300
+check_columns "$WIDE_OUT" 1440x900 340
 
 # Thumbnails: the clients paint blue and green, and the miniatures keep those
 # hues, so both colours must be present inside the first column.

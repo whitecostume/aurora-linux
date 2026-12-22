@@ -234,7 +234,7 @@ impl crate::Shell {
         };
         use aurora_text::{TextStyle, WEIGHT_LABEL, WEIGHT_STRONG, WEIGHT_TITLE};
         use chrono::Datelike;
-        use smithay_client_toolkit::shell::WaylandSurface;
+        use smithay_client_toolkit::{reexports::client::Proxy, shell::WaylandSurface};
 
         let palette = self.palette();
         let theme = aurora_common::theme::Theme::from(&self.settings);
@@ -294,6 +294,20 @@ impl crate::Shell {
         let resize = panel.height != height as u32;
         let offset = ((1.0 - appear) * -6.0).round() as i32;
         let panel_reg = Region::new(shadow, shadow + offset, WIDTH, layout.height);
+
+        // .cal owns its glass colour. Only blur the backdrop behind the live card.
+        if let Some(acrylic) = &panel.acrylic {
+            acrylic.set_region(panel_reg.x, panel_reg.y, panel_reg.width, panel_reg.height);
+            acrylic.set_tint(0., 0., 0., 0.);
+            acrylic.set_enabled(i32::from(
+                !self.settings.opaque_panels()
+                    && appear > 0.
+                    && (acrylic.version() >= 2 || appear == 1.),
+            ));
+            if acrylic.version() >= 2 {
+                acrylic.set_opacity(f64::from(appear));
+            }
+        }
 
         let mut ids = IdGen(2);
         let mut root = SceneNode::new(1, SceneRect::xywh(0, 0, width, height));

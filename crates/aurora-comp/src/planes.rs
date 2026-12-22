@@ -484,7 +484,10 @@ impl Desktop {
                     .to_physical(1);
             let id = identify(
                 (layer.id, 1),
-                Pixels::Body(if exact { 0 } else { revision }, layer.radius),
+                Pixels::Body(
+                    if exact { 0 } else { revision },
+                    layer.radius * scale as f32,
+                ),
                 texture,
             );
             let size = physical.size;
@@ -498,7 +501,7 @@ impl Desktop {
                 app.rounded_program.as_ref()?,
                 vec![
                     Uniform::new("size", (size.w as f32, size.h as f32)),
-                    Uniform::new("radius", layer.radius),
+                    Uniform::new("radius", layer.radius * scale as f32),
                 ],
             );
             if let OutputElement::Effect(shader) = &mut body {
@@ -506,7 +509,7 @@ impl Desktop {
                     shader.history = app.window_texture_cache.damage(layer.id);
                 }
                 if layer.alpha >= 1.0 && app.window_texture_cache.is_opaque(layer.id) {
-                    shader.opaque = rounded_opaque_regions(size, layer.radius);
+                    shader.opaque = rounded_opaque_regions(size, layer.radius * scale as f32);
                 }
             }
             elements.push(body);
@@ -566,7 +569,7 @@ impl Desktop {
             let size = physical.size;
             let id = identify(
                 (closing.id, 7),
-                Pixels::Body(0, closing.radius),
+                Pixels::Body(0, closing.radius * scale as f32),
                 &closing.texture,
             );
             elements.push(effect(
@@ -579,7 +582,7 @@ impl Desktop {
                 app.rounded_program.as_ref()?,
                 vec![
                     Uniform::new("size", (size.w as f32, size.h as f32)),
-                    Uniform::new("radius", closing.radius),
+                    Uniform::new("radius", closing.radius * scale as f32),
                 ],
             ));
             let shadow = render::expand_rect(rect, SHADOW_MARGIN);

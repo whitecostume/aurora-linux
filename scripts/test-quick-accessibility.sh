@@ -214,6 +214,15 @@ for variant in light blue violet amber reduced-motion reduced-transparency; do
 done
 
 write_settings 150 '"dark":false,"high_contrast":true'
+desktop 1280x800 small
+modified 125 30
+expect 'quick.tile.wifi x=17 y=130 w=119 h=99'
+expect 'quick.media .* h=81'
+tab 5
+focus 'Switch(Wifi)'
+geometry 150 800 1
+capture small-150
+
 desktop 800x600 compact
 "$bin/aurora-calendar" >"$tmp/calendar.log" 2>&1 &
 calendar_pid=$!

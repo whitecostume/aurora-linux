@@ -712,7 +712,7 @@ fn draw_sampled_scene(
                     "size",
                     (destination.size.w as f32, destination.size.h as f32),
                 ),
-                Uniform::new("radius", closing.radius),
+                Uniform::new("radius", closing.radius * scale as f32),
             ];
             frame
                 .render_texture_from_to(
@@ -1375,7 +1375,7 @@ fn draw_x11_window(
                     "size",
                     (destination.size.w as f32, destination.size.h as f32),
                 ),
-                Uniform::new("radius", window.radius()),
+                Uniform::new("radius", window.radius() * scale as f32),
             ];
             frame
                 .render_texture_from_to(
@@ -1457,7 +1457,7 @@ fn draw_workspace_window(
                     "size",
                     (destination.size.w as f32, destination.size.h as f32),
                 ),
-                Uniform::new("radius", window.radius()),
+                Uniform::new("radius", window.radius() * scale as f32),
             ];
             frame.render_texture_from_to(
                 texture,

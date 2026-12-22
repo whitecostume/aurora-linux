@@ -121,7 +121,8 @@ grep -q 'state=confirm' "$tmp/files.log"
 key 1 1; key 1 0
 
 # The prototype's .app-menu opens four pixels from the pointer and is
-# 172×66: two 28 px rows and five pixels of padding and border on each side.
+# 172×103 for a running app: Open, Unpin, a 9 px .app-menu-sep, Quit,
+# and five pixels of padding and border at each end.
 # Settings are reloaded live.
 for variant in dark light mint blue violet amber reduce-motion reduce-transparency; do
     case "$variant" in
@@ -156,9 +157,9 @@ for variant in ('dark', 'light', 'mint', 'blue', 'violet', 'amber',
     menu = Image.open(out / f'dock-{variant}.png').convert('RGB')
     baseline = Image.open(out / f'dock-baseline-{variant}.png').convert('RGB')
     diff = ImageChops.difference(menu, baseline)
-    for y in (178, 224):
+    for y in (168, 199, 238, 270):
         assert diff.crop((98, y, 122, y + 1)).getbbox(), (variant, y)
-    assert not diff.crop((98, 241, 122, 250)).getbbox(), variant
+    assert not diff.crop((98, 271, 122, 282)).getbbox(), variant
 PY
 kill "$files"
 wait "$files" || true

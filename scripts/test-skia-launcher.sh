@@ -87,7 +87,7 @@ EOF
         args=(--test-click-frame 50 --test-click 45,98 --test-ime --screenshot "$out/$name.png" --screenshot-frame 150)
     fi
     : >"$out/$name.log"
-    "$tmp/skia/aurora-comp" --backend headless --no-xwayland --size 1440x900 \
+    "$tmp/skia/aurora-comp" --backend headless --no-xwayland --size "${SCENE_SIZE:-1440x900}" \
         --socket "$WAYLAND_DISPLAY" "${args[@]}" >"$out/$name-comp.log" 2>&1 & comp=$!
     wait_for_socket "$WAYLAND_DISPLAY"
     if [[ $name == ime ]]; then
@@ -96,7 +96,7 @@ EOF
     "$tmp/skia/aurora-shell" >"$out/$name.log" 2>&1 & shell=$!
     wait "$comp"; comp=
     stop
-    [[ $(identify -format '%wx%h' "$out/$name.png") == 1440x900 ]]
+    [[ $(identify -format '%wx%h' "$out/$name.png") == "${SCENE_SIZE:-1440x900}" ]]
     grep -q "launcher surface backend=$backend" "$out/$name.log" || {
         echo "missing launcher surface backend=$backend in $name.log" >&2
         tail -40 "$out/$name.log" >&2
@@ -104,6 +104,7 @@ EOF
     }
 }
 
+SCENE_SIZE=1280x800 run small skia true 2 false false 100
 run dark skia true 2 false false 100
 run light skia false 2 false false 100
 run blue skia true 0 false false 100
@@ -131,11 +132,11 @@ def load_scene(name):
             by_label[sem["label"]] = item["bounds"]
     return by_label
 
-# Structural assertions from prototype.html at 1440x900, 100% text size.
-for name in ("dark", "light", "blue", "violet", "amber", "reduce-motion", "reduce-transparency"):
+# Structural assertions from prototype.html at both desktop sizes, 100% text size.
+for name in ("small", "dark", "light", "blue", "violet", "amber", "reduce-motion", "reduce-transparency"):
     nodes = load_scene(name)
     search = nodes["launcher.search"]
-    assert (search["left"], search["top"], search["right"] - search["left"], search["bottom"] - search["top"]) == (200, 140, 580, 54), (name, search)
+    assert (search["left"], search["top"], search["right"] - search["left"], search["bottom"] - search["top"]) == (120 if name == "small" else 200, 140, 580, 54), (name, search)
     assert "launcher.title" in nodes and "launcher.footer" in nodes, name
     for i in range(5):
         chip = nodes[f"launcher.chip.{i}"]

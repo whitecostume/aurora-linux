@@ -381,6 +381,16 @@ wait_for_log "$TMP/shell.log" 'calendar closed' || fail "Escape did not dismiss 
 kill "$SHELL_PID" "$COMP_PID"
 wait "$SHELL_PID" "$COMP_PID" 2>/dev/null || true
 
+write_settings '{"text_size":100,"dark":true,"reduce_motion":true}'
+desktop 1280x800 small
+toggle
+wait_for_log "$TMP/shell.log" 'layout name=calendar.flyout.panel' || fail "no 1280x800 flyout"
+capture small-100
+check_clock small-100 100
+geometry 1280x800 28 22
+kill "$SHELL_PID" "$COMP_PID"
+wait "$SHELL_PID" "$COMP_PID" 2>/dev/null || true
+
 write_settings '{"text_size":150,"dark":false,"high_contrast":true,"reduce_motion":true,"many":true}'
 desktop 800x600 narrow
 "$bin/aurora-calendar" "$TODAY" >"$TMP/app.log" 2>&1 &
