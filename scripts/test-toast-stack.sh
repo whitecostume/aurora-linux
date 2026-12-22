@@ -109,6 +109,7 @@ run_scene() {
     fi
 }
 
+WIDE="${STACK%.png}-wide.png"
 ONE_LOG="$TMP/one.log"
 STACK_LOG="$TMP/stack.log"
 HOVER_LOG="$TMP/hover.log"
@@ -119,6 +120,7 @@ DISMISS_LOG="$TMP/dismiss.log"
 run_scene "$ONE" "--test-toasts 1" "" 60 90 "$ONE_LOG"
 # Four toasts at frames 30/35/40/45: the fourth evicts the oldest.
 run_scene "$STACK" "--test-toasts 4" "" 80 120 "$STACK_LOG"
+run_scene "$WIDE" "--size 1440x900 --test-toasts 4" "" 80 120 "$TMP/wide.log"
 # The deadline is 4.2 s; frame 400 at 60 Hz is 6.6 s. The pointer parks on
 # the card at frame 60, which is inside the first card's life.
 run_scene "$HOVER" "--test-toasts 1 --test-toast-hover" "" 400 430 "$HOVER_LOG"
@@ -138,7 +140,7 @@ fail() {
     exit 1
 }
 
-for file in "$ONE" "$STACK" "$HOVER" "$FULL" "$DISMISS"; do
+for file in "$ONE" "$WIDE" "$STACK" "$HOVER" "$FULL" "$DISMISS"; do
     [[ -s "$file" ]] || fail "missing screenshot: $file"
 done
 
@@ -191,6 +193,24 @@ one_top="$(mean "$ONE" 1000 700 200 20)"
 stack_top="$(mean "$STACK" 1000 700 200 20)"
 [[ "$one_top" != "$stack_top" ]] ||
     fail "the stack did not grow upwards (both crops are $one_top)"
+
+# At either size all three countdown bars must be in the right-hand
+# column. Check the intervening gaps too, so a single tall card fails.
+python3 - "$STACK" "$WIDE" <<'PY'
+import sys
+from PIL import Image
+for path, size in zip(sys.argv[1:], [(1280, 800), (1440, 900)]):
+    img = Image.open(path).convert("RGB")
+    assert img.size == size, (path, img.size)
+    w, h = size
+    # Body wrapping depends on the installed fonts. Cards can have either
+    # one or two lines (52 or 61 px) with an 8 px gap between them.
+    def green(y):
+        return sum(g - r > 50 for r, g, b in img.crop((w - 352, y, w - 16, y + 1)).getdata())
+    bars = [y for y in range(h - 220, h) if green(y) > 160 and green(y + 1) < 20]
+    assert len(bars) == 3 and bars[-1] == h - 17, (path, bars)
+    assert all(b - a in (60, 69) for a, b in zip(bars, bars[1:])), (path, bars)
+PY
 
 # --- scene 3: hover freezes the countdown --------------------------------
 grep -q "toast paused" "$TMP/shell-hover.log" ||

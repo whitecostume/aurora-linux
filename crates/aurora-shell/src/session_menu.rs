@@ -324,11 +324,8 @@ impl Shell {
         if let Some(acrylic) = &menu.acrylic {
             acrylic.set_region(rect.x, rect.y, rect.width, rect.height);
             acrylic.set_tint(0.0, 0.0, 0.0, 0.0);
-            // The acrylic source excludes chrome. A full-output blur would
-            // cover the ribbon and Dock instead of dimming them in place.
-            acrylic.set_enabled(i32::from(
-                menu.confirm.is_none() && !self.settings.reduce_transparency && opacity >= 1.0,
-            ));
+            acrylic.set_corner_radius(if menu.confirm.is_some() { 0.0 } else { 12.0 });
+            acrylic.set_enabled(i32::from(!self.settings.opaque_panels() && opacity >= 1.0));
         }
         if let Some(action) = menu.confirm {
             self.paint_power_confirmation(&mut scene, &mut menu, &theme, &copy, action);

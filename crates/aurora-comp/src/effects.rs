@@ -223,7 +223,7 @@ mod tests {
 
     #[test]
     fn truncated_gaussian_recovers_css_sigma_after_resampling() {
-        for radius in [8., 22., 30., 34., 36., 40., 46.] {
+        for radius in [3., 5., 8., 22., 30., 34., 36., 40., 46.] {
             for scale in [1., 1.25, 1.5, 2.] {
                 let sigma = radius * scale;
                 let step = (1 << levels(sigma)) as f32;

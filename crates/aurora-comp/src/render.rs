@@ -827,41 +827,66 @@ fn draw_sampled_scene(
         state
             .live_perf
             .end_stage(renderer, crate::live_perf::GpuStage::Blur);
-        state
-            .live_perf
-            .begin_stage(renderer, crate::live_perf::GpuStage::Shell);
-        let shell_res: Result<()> = (|| {
-            let mut framebuffer = renderer
-                .bind(target)
-                .map_err(|err| anyhow::anyhow!("binding offscreen target: {err}"))?;
-            let mut frame = renderer
-                .render(&mut framebuffer, output_size, Transform::Normal)
-                .map_err(|err| anyhow::anyhow!("starting offscreen overlay: {err}"))?;
-            draw_scene_layers(
-                &mut frame,
-                &layer_order,
-                &layer_elements,
-                &acrylic,
-                state.acrylic_program.as_ref(),
-                &[damage],
-            )?;
-            if !dnd_icon_elements.is_empty() {
-                draw_render_elements(&mut frame, 1.0, &dnd_icon_elements, &[damage])
-                    .map_err(|err| anyhow::anyhow!("drawing offscreen drag icon: {err}"))?;
+        // Finish the frame before sampling it. Each modal sees the layers
+        // below it, but never itself, a drag icon or the hardware cursor.
+        let mut start = 0;
+        for end in 0..=layer_order.len() {
+            let next = layer_order.get(end).and_then(|&layer| {
+                acrylic
+                    .iter()
+                    .position(|a| a.include_layers && a.layer == layer)
+            });
+            if next.is_none() && end != layer_order.len() {
+                continue;
             }
-            if switcher_frame.is_none() {
-                draw_osd_and_cursor(&mut frame, state, cursor_shape, scale, &[damage])
-                    .map_err(|err| anyhow::anyhow!("drawing offscreen cursor: {err}"))?;
+            if end > start || next.is_none() {
+                state
+                    .live_perf
+                    .begin_stage(renderer, crate::live_perf::GpuStage::Shell);
+                let shell_res: Result<()> = (|| {
+                    let mut framebuffer = renderer
+                        .bind(target)
+                        .map_err(|err| anyhow::anyhow!("binding offscreen target: {err}"))?;
+                    let mut frame = renderer
+                        .render(&mut framebuffer, output_size, Transform::Normal)
+                        .map_err(|err| anyhow::anyhow!("starting offscreen overlay: {err}"))?;
+                    draw_scene_layers(
+                        &mut frame,
+                        &layer_order[start..end],
+                        &layer_elements,
+                        &acrylic,
+                        state.acrylic_program.as_ref(),
+                        &[damage],
+                    )?;
+                    if next.is_none() && !dnd_icon_elements.is_empty() {
+                        draw_render_elements(&mut frame, 1.0, &dnd_icon_elements, &[damage])
+                            .map_err(|err| anyhow::anyhow!("drawing offscreen drag icon: {err}"))?;
+                    }
+                    if next.is_none() && switcher_frame.is_none() {
+                        draw_osd_and_cursor(&mut frame, state, cursor_shape, scale, &[damage])
+                            .map_err(|err| anyhow::anyhow!("drawing offscreen cursor: {err}"))?;
+                    }
+                    let _ = frame
+                        .finish()
+                        .map_err(|err| anyhow::anyhow!("finishing offscreen overlay: {err}"))?;
+                    Ok(())
+                })();
+                state
+                    .live_perf
+                    .end_stage(renderer, crate::live_perf::GpuStage::Shell);
+                shell_res?;
             }
-            let _ = frame
-                .finish()
-                .map_err(|err| anyhow::anyhow!("finishing offscreen overlay: {err}"))?;
-            Ok(())
-        })();
-        state
-            .live_perf
-            .end_stage(renderer, crate::live_perf::GpuStage::Shell);
-        shell_res?;
+            if let Some(index) = next {
+                state
+                    .live_perf
+                    .begin_stage(renderer, crate::live_perf::GpuStage::Blur);
+                blur_backdrop(state, renderer, target, &mut acrylic[index]);
+                state
+                    .live_perf
+                    .end_stage(renderer, crate::live_perf::GpuStage::Blur);
+            }
+            start = end;
+        }
     }
 
     if let Some(switcher) = switcher_frame.as_mut() {
@@ -2265,8 +2290,20 @@ pub(super) fn acrylic_targets(
             continue;
         };
         let radius_scale = anim.scale_x.min(anim.scale_y);
+        // The session menu expands its blur region to the whole output for
+        // prototype.html .power-backdrop, which also blurs the ribbon and Dock.
+        let include_layers = layer.namespace == "aurora-session-menu" && region == layer_rect;
+        let filter = if include_layers {
+            effects::Filter {
+                sigma: (if app.settings.dark { 5. } else { 3. }) * scale as f32,
+                saturation: 1.,
+            }
+        } else {
+            effects::Filter::for_layer(&layer.namespace, scale)
+        };
         targets.push(AcrylicTarget {
-            filter: effects::Filter::for_layer(&layer.namespace, scale),
+            include_layers,
+            filter,
             layer: index,
             destination,
             radius: acrylic.radius * radius_scale * scale as f32,
@@ -2283,6 +2320,10 @@ pub(super) fn acrylic_targets(
 pub(super) fn resolve_acrylic(app: &mut App, screen: Size<i32, Physical>) -> Vec<AcrylicTarget> {
     let mut targets = acrylic_targets(app, screen, None, app.scene_scale);
     for target in &mut targets {
+        // The backdrop key does not track commits from lower Shell layers.
+        if target.include_layers {
+            continue;
+        }
         let destination = target.destination;
         let Some(scene_key) = backdrop_key(app, destination, target.filter) else {
             continue;
@@ -2510,18 +2551,27 @@ fn build_dynamic_acrylic(
     targets: &mut [AcrylicTarget],
 ) {
     for target in targets.iter_mut() {
-        if target.texture.is_some() {
-            continue;
+        if target.texture.is_none() && !target.include_layers {
+            blur_backdrop(app, renderer, scene, target);
         }
-        let destination = target.destination;
-        let region: Rectangle<i32, BufferCoord> = Rectangle::new(
-            Point::from((destination.loc.x, destination.loc.y)),
-            Size::from((destination.size.w, destination.size.h)),
-        );
-        match build_acrylic_blur(app, renderer, scene, region, target.filter) {
-            Ok(texture) => save_backdrop(app, target, texture),
-            Err(err) => warn!(%err, "acrylic backdrop failed; drawing the layer without it"),
-        }
+    }
+}
+
+fn blur_backdrop(
+    app: &mut App,
+    renderer: &mut GlesRenderer,
+    scene: &GlesTexture,
+    target: &mut AcrylicTarget,
+) {
+    let destination = target.destination;
+    let region: Rectangle<i32, BufferCoord> = Rectangle::new(
+        Point::from((destination.loc.x, destination.loc.y)),
+        Size::from((destination.size.w, destination.size.h)),
+    );
+    match build_acrylic_blur(app, renderer, scene, region, target.filter) {
+        Ok(texture) if target.include_layers => target.texture = Some(texture),
+        Ok(texture) => save_backdrop(app, target, texture),
+        Err(err) => warn!(%err, "acrylic backdrop failed; drawing the layer without it"),
     }
 }
 

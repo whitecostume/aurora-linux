@@ -38,14 +38,13 @@ cleanup() {
     [[ -n "$SHELL_PID" ]] && kill "$SHELL_PID" 2>/dev/null || true
     [[ -n "$COMP_PID" ]] && kill "$COMP_PID" 2>/dev/null || true
     rm -rf "$HOME_DIR"
-    rm -f "${COMP_LOG:-}" "${SHELL_LOG:-}"
 }
 trap cleanup EXIT
 
 start_compositor() {
     local out="$1" extra="$2" frame="$3"
-    COMP_LOG="$(mktemp)"
-    SHELL_LOG="$(mktemp)"
+    COMP_LOG="$HOME_DIR/comp.log"
+    SHELL_LOG="$HOME_DIR/shell.log"
     SOCKET="wayland-osd-$$-$RANDOM"
     RUST_LOG="${RUST_LOG:-aurora_comp=info,smithay=error}" \
         env -u XDG_CONFIG_HOME HOME="$HOME_DIR" \
@@ -87,49 +86,52 @@ fail() {
 # start_compositor sleeps 0.9s (~54 frames at 60fps). The OSD lives 4s, so
 # frame 110 (~1.8s in, about 0.9s after the message) is safely inside it and
 # leaves time for the layer configure round-trip.
-start_compositor "$OSD_OUT" "" 110
-"$CARGO_TARGET_DIR/debug/aurora-notify" --kind volume --value 65
-stop
-[[ -s "$OSD_OUT" ]] || fail "missing OSD screenshot"
-grep -q "osd shown" "$SHELL_LOG" || fail "the shell never showed an OSD"
-grep -q "notification shown" "$SHELL_LOG" && fail "an OSD was rendered as a toast"
+for size in 1280x800 1440x900; do
+    shot="$OSD_OUT"
+    if [[ "$size" == 1440x900 ]]; then shot="${OSD_OUT%.png}-wide.png"; fi
+    rm -f "$shot"
+    width=${size%x*}
+    height=${size#*x}
+    start_compositor "$shot" "--size $size" 110
+    "$CARGO_TARGET_DIR/debug/aurora-notify" --kind volume --value 65
+    stop
+    [[ "$(identify -format '%wx%h' "$shot")" == "$size" ]] || fail "wrong OSD size for $shot"
+    grep -q "osd shown" "$SHELL_LOG" || fail "the shell never showed an OSD"
+    grep -q "notification shown" "$SHELL_LOG" && fail "an OSD was rendered as a toast"
 
-# The level bar: 244 px wide at surface-x 56, 8 px tall at surface-y 44. The
-# OSD surface is 320x76 anchored bottom with a 96 px margin on a 1280x800
-# output, so it sits at (480, 628) and the bar row is y = 675.
-#
-# The assertion is deliberately colour-agnostic. It used to count "accent-blue"
-# pixels, which silently stopped matching when P0 moved the accent to mint; the
-# discriminator that actually holds is saturation — the accent is a saturated
-# colour, the unfilled track is grey — so any of the four accents passes.
-BAR_ROW="$(convert "$OSD_OUT" -crop 244x1+536+675 +repage txt:- |
-    awk -F'[(,)]' 'NR > 1 {
-        r = $2 + 0; g = $3 + 0; b = $4 + 0;
-        hi = r; if (g > hi) hi = g; if (b > hi) hi = b;
-        lo = r; if (g < lo) lo = g; if (b < lo) lo = b;
-        if (hi - lo > 60 && hi > 120) { count += 1; last = NR - 2 }
-    } END { print count + 0, last + 0 }')"
+    # The level bar: 244 px wide at surface-x 56, 8 px tall at surface-y 44. The
+    # OSD surface is 320x76 anchored bottom with a 96 px margin on a 1280x800
+    # output, so it sits at (480, 628) and the bar row is y = 675.
+    #
+    # The assertion is deliberately colour-agnostic. It used to count "accent-blue"
+    # pixels, which silently stopped matching when P0 moved the accent to mint; the
+    # discriminator that actually holds is saturation — the accent is a saturated
+    # colour, the unfilled track is grey — so any of the four accents passes.
+    BAR_ROW="$(convert "$shot" -crop "244x1+$(((width - 320) / 2 + 56))+$((height - 96 - 76 + 47))" +repage txt:- |
+        awk -F'[(,)]' 'NR > 1 {
+            r = $2 + 0; g = $3 + 0; b = $4 + 0;
+            hi = r; if (g > hi) hi = g; if (b > hi) hi = b;
+            lo = r; if (g < lo) lo = g; if (b < lo) lo = b;
+            if (hi - lo > 60 && hi > 120) { count += 1; last = NR - 2 }
+        } END { print count + 0, last + 0 }')"
 
-read -r filled_px filled_end <<<"$BAR_ROW"
-(( filled_px > 100 )) ||
-    fail "no saturated level bar in the OSD (only $filled_px coloured pixels)"
+    read -r filled_px filled_end <<<"$BAR_ROW"
+    (( filled_px > 100 )) ||
+        fail "no saturated level bar in the OSD (only $filled_px coloured pixels)"
 
-# 65% of 244 px is 159. A bar stuck at 0 or 100 is as wrong as a missing one,
-# so the fill has to land near the value the message carried.
-if (( filled_end < 145 || filled_end > 175 )); then
-    fail "the level bar fills to x=$filled_end, expected ~159 for 65%"
-fi
-toast_pixels="$(convert "$OSD_OUT" -crop 336x90+924+700 +repage -format %c histogram:info:- \
-    | awk -F'[(,)]' '{ if ($2+0 > 200 && $3+0 > 200 && $4+0 > 200) total += $1+0 }
-        END { print total + 0 }')"
-(( toast_pixels < 30 )) || fail "an OSD leaked into the toast corner"
+    # 65% of 244 px is 159. A bar stuck at 0 or 100 is as wrong as a missing one,
+    # so the fill has to land near the value the message carried.
+    if (( filled_end < 145 || filled_end > 175 )); then
+        fail "the level bar fills to x=$filled_end, expected ~159 for 65%"
+    fi
+    toast_pixels="$(convert "$shot" -crop "336x90+$((width - 356))+$((height - 100))" +repage -format %c histogram:info:- \
+        | awk -F'[(,)]' '{ if ($2+0 > 200 && $3+0 > 200 && $4+0 > 200) total += $1+0 }
+            END { print total + 0 }')"
+    (( toast_pixels < 30 )) || fail "an OSD leaked into the toast corner"
+done
 
 # --- Scene 2: quick settings --------------------------------------------
-# Super+A ("control centre" before the redesign) now opens the smart centre on
-# its quick-settings pane: the design moved the tiles, sliders and the two
-# footer actions into the drawer. The old launcher panel is still the only
-# power UI, so its buttons stay until P3's user menu lands, but nothing the
-# user can press opens it — testing its layout here would pin a fallback.
+# Super+A should open the quick-settings pane in the smart centre.
 start_compositor "$CONTROL_OUT" "--test-control-centre" 110
 stop
 [[ -s "$CONTROL_OUT" ]] || fail "missing quick-settings screenshot"
@@ -173,4 +175,4 @@ if "$CARGO_TARGET_DIR/debug/aurora-power" --dry-run hibernate >/dev/null 2>&1; t
     exit 1
 fi
 
-echo "OSD test passed: $OSD_OUT (level bar $filled_px px to $filled_end), $CONTROL_OUT (quick pane sd=$quick_sd) and the logind calls"
+echo "OSD test passed: $OSD_OUT and $shot (level bar $filled_px px to $filled_end), $CONTROL_OUT (quick pane sd=$quick_sd) and the logind calls"

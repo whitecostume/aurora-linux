@@ -1489,6 +1489,7 @@ fn resolve_work_area(
 
 /// One acrylic layer resolved to physical screen coordinates for this frame.
 struct AcrylicTarget {
+    include_layers: bool,
     filter: effects::Filter,
     layer: usize,
     destination: Rectangle<i32, Physical>,

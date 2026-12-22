@@ -137,7 +137,7 @@ run_scene() {
     "$CARGO_TARGET_DIR/debug/aurora-comp" \
         --backend headless \
         --socket "$socket" \
-        --size 1440x900 \
+        --size "${SCENE_SIZE:-1440x900}" \
         --screenshot "$out" \
         --screenshot-frame "$frame" \
         --exit-after-frames "$exit_frame" \
@@ -313,18 +313,23 @@ grep -q '"status": "done"' "$XDG_STATE_HOME/aurora/ai-history.json" 2>/dev/null 
 
 # 4. The tidy plan's four real steps, counts and paths in the 520 px modal.
 printf '{"text_size":100}\n' >"$SETTINGS_FILE"
-reset_ai_session
-seed_downloads
-run_scene out/frame-ai-tidy-modal.png 200 280 "$TMP/shell-tidy-modal.log" \
-    AURORA_AI_TAB=1 AURORA_AI_PROMPT="整理下载文件夹，按项目归档"
-grep -q "ai modal open" "$TMP/shell-tidy-modal.log" \
-    || fail "the tidy permission modal did not open"
-# The 520 x 323 card is centred at y=288; its four 34 px rows start at 390, so
-# the step icons are at 401/435/469/503. All four are accent-tinted, which
-# proves the real four-step plan was painted rather than a one-line summary.
-for step in 0 1 2 3; do
-    icon="$(count_accent out/frame-ai-tidy-modal.png "12x12+478+$((401 + step * 34))")"
-    [[ "$icon" -gt 3 ]] || fail "tidy modal step $((step + 1)) is missing"
+for size in 1280x800 1440x900; do
+    modal=out/frame-ai-tidy-modal.png
+    if [[ "$size" == 1280x800 ]]; then modal=out/frame-ai-tidy-modal-small.png; fi
+    reset_ai_session
+    seed_downloads
+    SCENE_SIZE="$size" run_scene "$modal" 200 280 "$TMP/shell-tidy-modal.log" \
+        AURORA_AI_TAB=1 AURORA_AI_PROMPT="整理下载文件夹，按项目归档"
+    grep -q "ai modal open" "$TMP/shell-tidy-modal.log" \
+        || fail "the tidy permission modal did not open"
+    # The four 34 px rows start 102 px below the centred card's top.
+    x=$(((${size%x*} - 520) / 2 + 18))
+    y=$(((${size#*x} - 323) / 2 + 113))
+    [[ "$(identify -format '%wx%h' "$modal")" == "$size" ]] || fail "wrong size for $modal"
+    for step in 0 1 2 3; do
+        icon="$(count_accent "$modal" "12x12+$x+$((y + step * 34))")"
+        [[ "$icon" -gt 3 ]] || fail "tidy modal step $((step + 1)) is missing"
+    done
 done
 
 # 5. The progress card mid-execution, with the real 4-file count.

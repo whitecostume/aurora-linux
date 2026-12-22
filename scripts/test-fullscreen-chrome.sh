@@ -26,11 +26,12 @@ cargo build --quiet -p aurora-comp -p aurora-shell -p aurora-test-client
 
 WINDOWED="${1:-out/frame-chrome-windowed.png}"
 FULL="${2:-out/frame-chrome-fullscreen.png}"
+WIDE="${FULL%.png}-wide.png"
 EXITING="${3:-out/frame-chrome-exiting.png}"
 LATE="${4:-out/frame-chrome-capsule-hidden.png}"
 mkdir -p "$(dirname "$WINDOWED")" "$(dirname "$FULL")" "$(dirname "$EXITING")" \
     "$(dirname "$LATE")"
-rm -f "$WINDOWED" "$FULL" "$EXITING" "$LATE"
+rm -f "$WINDOWED" "$FULL" "$WIDE" "$EXITING" "$LATE"
 
 if [[ -n "${XDG_RUNTIME_DIR:-}" && -d "${XDG_RUNTIME_DIR}" ]]; then
     RUNTIME_DIR="$XDG_RUNTIME_DIR"
@@ -123,6 +124,7 @@ run_scene "$WINDOWED" "" "" "$WINDOWED_LOG"
 # pins it open to capture its layout. The hide timer is covered by the late
 # scene below, which is the one that must *not* hold.
 run_scene "$FULL" "--fullscreen" "" "$FULL_LOG" 150 200 hold
+run_scene "$WIDE" "--fullscreen" "--size 1440x900" "$TMP/wide.log" 150 200 hold
 # `--test-escape` injects Escape into whatever has keyboard focus. Coming out
 # of fullscreen must not depend on the shell: F11/Escape are compositor
 # shortcuts, so this exercises the real path.
@@ -134,7 +136,7 @@ run_scene "$LATE" "--fullscreen" "" "$LATE_LOG" 300 360
 
 fail() {
     echo "Fullscreen chrome test failed: $1" >&2
-    for log in "$WINDOWED_LOG" "$FULL_LOG" "$EXITING_LOG" "$LATE_LOG"; do
+    for log in "$WINDOWED_LOG" "$FULL_LOG" "$TMP/wide.log" "$EXITING_LOG" "$LATE_LOG"; do
         echo "--- $(basename "$log") ---" >&2
         tail -25 "$log" >&2 || true
     done
@@ -146,7 +148,7 @@ fail() {
     exit 1
 }
 
-for file in "$WINDOWED" "$FULL" "$EXITING" "$LATE"; do
+for file in "$WINDOWED" "$FULL" "$WIDE" "$EXITING" "$LATE"; do
     [[ -s "$file" ]] || fail "missing screenshot: $file"
 done
 
@@ -201,10 +203,14 @@ done
 
 # The capsule is at the top right: a light chip over the client's dark header.
 # Its title text makes the chip brighter than the header beside it.
-chip_centre="$(pixel "$FULL" 1150 16)"
-header_plain="$(pixel "$FULL" 700 16)"
-[[ "$chip_centre" != "$header_plain" ]] ||
-    fail "the fullscreen capsule is missing at the top right"
+for file in "$FULL" "$WIDE"; do
+    width="$(identify -format %w "$file")"
+    chip_centre="$(pixel "$file" "$((width - 130))" 16)"
+    header_plain="$(pixel "$file" 700 16)"
+    [[ "$chip_centre" != "$header_plain" ]] ||
+        fail "the fullscreen capsule is missing at the top right in $file"
+    is_client "$file" 40 200 || fail "fullscreen still shows the Dock in $file"
+done
 
 # And it must disappear on its own: the design hides it three seconds after the
 # pointer last moves, so a scene captured at 5 s must no longer show it. The

@@ -433,6 +433,10 @@ impl Desktop {
         }
         let extent = app.layout.output_source(index, scale).size;
         let mut acrylic = render::acrylic_targets(app, extent, Some(index), scale);
+        // Only the sampled path can blur already composited Shell layers.
+        if acrylic.iter().any(|target| target.include_layers) {
+            return None;
+        }
         let output = &app.layout.outputs[index];
         let offset = output.position;
         let mut elements = Vec::new();

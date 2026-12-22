@@ -42,6 +42,7 @@ fi
 
 EMPTY="${1:-out/frame-mpris-empty.png}"
 QUICK="${2:-out/frame-mpris-quick.png}"
+QUICK_SMALL="${QUICK%.png}-small.png"
 PLAY="${3:-out/frame-mpris-play.png}"
 NEXT="${4:-out/frame-mpris-next.png}"
 LOCK_EMPTY="${5:-out/frame-mpris-lock-empty.png}"
@@ -51,7 +52,7 @@ NOART="${8:-out/frame-mpris-noart.png}"
 mkdir -p "$(dirname "$EMPTY")" "$(dirname "$QUICK")" "$(dirname "$PLAY")" \
     "$(dirname "$NEXT")" "$(dirname "$LOCK_EMPTY")" "$(dirname "$LOCK")" \
     "$(dirname "$LOCK_PLAY")" "$(dirname "$NOART")"
-rm -f "$EMPTY" "$QUICK" "$PLAY" "$NEXT" "$LOCK_EMPTY" "$LOCK" "$LOCK_PLAY" "$NOART"
+rm -f "$EMPTY" "$QUICK" "$QUICK_SMALL" "$PLAY" "$NEXT" "$LOCK_EMPTY" "$LOCK" "$LOCK_PLAY" "$NOART"
 
 TMP="$(mktemp -d /tmp/aurora-mpris.XXXXXX)"
 export XDG_RUNTIME_DIR="$TMP/runtime"
@@ -151,9 +152,7 @@ run_shell_scene() {
         --screenshot-frame 140
         --exit-after-frames 190
         --no-xwayland
-        # The design's reference surface; the media card's coordinates below
-        # are measured from this size like the delivered screens.
-        --size 1440x900
+        --size "${4:-1440x900}"
     )
     [[ -n "$click" ]] && args+=(--test-click "$click")
     RUST_LOG="${RUST_LOG:-aurora_comp=info,smithay=error}" \
@@ -312,10 +311,16 @@ fi
 grep -q "media art loaded: file://$ART" "$TMP/shell-quick.log" ||
     fail "the quick card did not decode the file:// cover"
 
-art_pixel="$(pixel "$QUICK" 1081 "$media_center_y")"
-IFS=, read -r ar ag ab <<<"$art_pixel"
-(( ar > 200 && ag < 70 && ab > 120 )) ||
-    fail "the album tile is not the decoded magenta cover ($art_pixel)"
+run_shell_scene quick-small "$QUICK_SMALL" "" 1280x800
+# The drawer is right-aligned, so the cover centre tracks the right edge.
+for file in "$QUICK" "$QUICK_SMALL"; do
+    [[ -s "$file" ]] || fail "missing screenshot: $file"
+    width="$(identify -format %w "$file")"
+    art_pixel="$(pixel "$file" "$((width - 359))" "$media_center_y")"
+    IFS=, read -r ar ag ab <<<"$art_pixel"
+    (( ar > 200 && ag < 70 && ab > 120 )) ||
+        fail "expected the decoded magenta cover in $file ($art_pixel)"
+done
 
 card_diff="$(crop_diff "$EMPTY" "$QUICK" "369x52+1055+315")"
 [[ -n "$card_diff" ]] && (( card_diff > 500 )) ||

@@ -165,6 +165,28 @@ for y in 103 133 163 202 232 262; do
     awk -v ink="$ink" 'BEGIN { exit !(ink > 0.01) }' || fail "missing menu row near y=$y"
 done
 
+# A wallpaper-only sample would erase the Dock and ribbon. Check both the
+# remaining contrast and the loss of sharp edges under .power-backdrop.
+python3 - "$OUT" <<'PY'
+import sys
+from PIL import Image, ImageChops
+
+for name in ("power-small", "power-off-dark", "restart-light", "power-opaque"):
+    img = Image.open(f"{sys.argv[1]}/{name}.png").convert("L")
+    for part, box, contrast in (("dock", (10, 85, 62, 260), 45),
+                                ("ribbon", (10, 3, 180, 30), 10)):
+        area = img.crop(box)
+        low, high = area.getextrema()
+        assert high - low >= contrast, (name, part, low, high)
+        left = area.crop((0, 0, area.width - 1, area.height))
+        right = area.crop((1, 0, area.width, area.height))
+        edge = ImageChops.difference(left, right).getextrema()[1]
+        if name == "power-opaque":
+            assert edge > 40, (name, part, edge)
+        else:
+            assert edge < (35 if name == "restart-light" else 14), (name, part, edge)
+PY
+
 for name in power-off-dark restart-light; do
     # The amber countdown sits inside the 250 × 128 centered confirmation.
     amber="$(convert "$OUT/$name.png" -crop 70x35+603+423 +repage -format %c histogram:info:- |
