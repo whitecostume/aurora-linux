@@ -87,6 +87,79 @@ pub struct RibbonLayout {
     pub avatar: Region,
 }
 
+/// Third-party SNI tray layout inside `.c-right`, placed immediately to the
+/// left of `#clockBtn` (`prototype.html` `.app-tray`, `.app-tray-sep`,
+/// `.tray-app`, `.tray-overflow`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct AppTrayLayout {
+    pub items: Vec<Region>,
+    pub overflow: Option<Region>,
+    pub separator: Option<Region>,
+    /// Leftmost pixel occupied by the third-party tray (or `clock_x` when empty).
+    pub left_edge: i32,
+}
+
+/// Inline cap from `docs/system-tray.md`: 4 items at ≥960 px, 2 items on narrow outputs.
+pub fn app_tray_inline_cap(output_width: i32) -> usize {
+    if output_width < 960 { 2 } else { 4 }
+}
+
+/// Lay out the third-party SNI tray to the left of `clock_x`.
+///
+/// When `item_count == 0`, returns an empty layout with `left_edge == clock_x`
+/// so every existing ribbon and calendar coordinate stays pixel-identical.
+pub fn app_tray_layout(
+    output_width: i32,
+    clock_x: i32,
+    item_count: usize,
+    overflow_label_width: i32,
+) -> AppTrayLayout {
+    if item_count == 0 {
+        return AppTrayLayout {
+            items: Vec::new(),
+            overflow: None,
+            separator: None,
+            left_edge: clock_x,
+        };
+    }
+    let cap = app_tray_inline_cap(output_width);
+    let visible = item_count.min(cap);
+    // `.c-right` gap (2) + `.app-tray-sep` right margin (3) + sep width (1).
+    let sep_x = clock_x - TRAY_GAP - 3 - 1;
+    let separator = Region::new(sep_x, 10, 1, 12);
+    // `.app-tray-sep` left margin (3) + `.app-tray` gap (2).
+    let mut right = sep_x - 3 - TRAY_GAP;
+
+    let overflow = if item_count > cap {
+        let width = (overflow_label_width + 10).max(TRAY_W);
+        let region = Region::new(right - width, 4, width, 24);
+        right = region.x as i32 - TRAY_GAP;
+        Some(region)
+    } else {
+        None
+    };
+
+    let mut items = Vec::with_capacity(visible);
+    for _ in 0..visible {
+        let region = Region::new(right - TRAY_W, 4, TRAY_W, 24);
+        right = region.x as i32 - TRAY_GAP;
+        items.push(region);
+    }
+    items.reverse();
+
+    let left_edge = items
+        .first()
+        .or(overflow.as_ref())
+        .map_or(sep_x, |first| first.x as i32);
+
+    AppTrayLayout {
+        items,
+        overflow,
+        separator: Some(separator),
+        left_edge,
+    }
+}
+
 pub fn ribbon_layout(
     width: i32,
     workspace_count: u32,
@@ -271,14 +344,52 @@ pub const APP_MENU_WIDTH: i32 = 172;
 pub const APP_MENU_INSET: i32 = 5;
 pub const APP_MENU_ROW_HEIGHT: i32 = 28;
 
-pub fn app_menu_region(x: i32, y: i32, width: i32, height: i32, rows: usize, scale: f32) -> Region {
+/// prototype.html `.app-menu-sep` / `.tray-menu-sep`: 1 px hairline with 4 px vertical margin.
+pub const MENU_SEPARATOR_HEIGHT: i32 = 9;
+
+pub fn app_menu_region_with_separators(
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    rows: usize,
+    separators: usize,
+    scale: f32,
+) -> Region {
     const EDGE: i32 = 4;
     let menu_width =
         ((APP_MENU_WIDTH as f32 * scale).round() as i32).min((width - 2 * EDGE).max(1));
-    let menu_height = 2 * APP_MENU_INSET + rows as i32 * app_menu_row_height(scale);
+    let menu_height = 2 * APP_MENU_INSET
+        + rows as i32 * app_menu_row_height(scale)
+        + separators as i32 * MENU_SEPARATOR_HEIGHT;
     Region::new(
         (x + EDGE).clamp(EDGE, (width - menu_width - EDGE).max(EDGE)),
         (y + EDGE).clamp(EDGE, (height - menu_height - EDGE).max(EDGE)),
+        menu_width,
+        menu_height,
+    )
+}
+
+/// Anchor a ribbon dropdown (`.tray-menu` / `.tray-overflow-menu`) at `top: 36px`,
+/// right-aligned to `anchor_right_x` and clamped ≥ 4 px inside the output.
+pub fn tray_menu_region(
+    anchor_right_x: i32,
+    width: i32,
+    height: i32,
+    rows: usize,
+    separators: usize,
+    scale: f32,
+) -> Region {
+    const EDGE: i32 = 4;
+    const TOP: i32 = 36;
+    let menu_width =
+        ((APP_MENU_WIDTH as f32 * scale).round() as i32).min((width - 2 * EDGE).max(1));
+    let menu_height = 2 * APP_MENU_INSET
+        + rows as i32 * app_menu_row_height(scale)
+        + separators as i32 * MENU_SEPARATOR_HEIGHT;
+    Region::new(
+        (anchor_right_x - menu_width).clamp(EDGE, (width - menu_width - EDGE).max(EDGE)),
+        TOP.clamp(EDGE, (height - menu_height - EDGE).max(EDGE)),
         menu_width,
         menu_height,
     )
@@ -2284,5 +2395,41 @@ mod drawer_tests {
         assert_eq!(DrawerTab::CHOICES.len(), 3);
         let labels: Vec<String> = DrawerTab::CHOICES.iter().map(|tab| tab.label()).collect();
         assert_eq!(labels, ["AI", "通知", "快捷设置"]);
+    }
+
+    #[test]
+    fn app_tray_is_empty_with_zero_items_and_collapses_at_design_caps() {
+        let empty = app_tray_layout(1440, 1109, 0, 0);
+        assert!(empty.items.is_empty());
+        assert!(empty.overflow.is_none());
+        assert!(empty.separator.is_none());
+        assert_eq!(empty.left_edge, 1109);
+
+        let two = app_tray_layout(1440, 1109, 2, 0);
+        assert_eq!(two.items.len(), 2);
+        assert!(two.overflow.is_none());
+        assert!(two.separator.is_some());
+        assert_eq!(two.items[0].width, 25.0);
+        assert_eq!(two.items[0].height, 24.0);
+        assert!(two.items[0].x < two.items[1].x);
+        assert!(two.items[1].x + two.items[1].width < two.separator.unwrap().x);
+
+        let wide_overflow = app_tray_layout(1440, 1109, 6, 14);
+        assert_eq!(wide_overflow.items.len(), 4);
+        assert!(wide_overflow.overflow.is_some());
+        assert!(wide_overflow.left_edge < 1109);
+
+        let narrow_overflow = app_tray_layout(800, 480, 6, 14);
+        assert_eq!(narrow_overflow.items.len(), 2);
+        assert!(narrow_overflow.overflow.is_some());
+
+        let menu = tray_menu_region(1080, 1440, 900, 3, 1, 1.0);
+        assert_eq!(menu.y, 36.0);
+        assert_eq!(menu.width, 172.0);
+        assert_eq!(menu.x + menu.width, 1080.0);
+        assert_eq!(
+            menu.height,
+            (2 * APP_MENU_INSET + 3 * APP_MENU_ROW_HEIGHT + MENU_SEPARATOR_HEIGHT) as f64
+        );
     }
 }

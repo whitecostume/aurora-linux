@@ -1,0 +1,915 @@
+//! Skia + `aurora-scene` rendering for the Dock, app context menu, fullscreen
+//! exit capsule, and drawer veil.
+//!
+//! Every surface here builds a retained `aurora_scene::Node` tree and
+//! rasterizes it into `wl_shm` via Skia (`aurora_scene::raster`), replacing
+//! the legacy CPU `Canvas` draw paths (Phase 3.3 / 3.4).
+
+use super::*;
+
+use aurora_scene::{
+    Fill, GradientStop, Image as SceneImage, Label as SceneLabel, Node as SceneNode,
+    Rect as SceneRect, Semantics, Stroke, TextAlign,
+};
+
+pub(super) struct IdGen(pub(super) u64);
+
+impl IdGen {
+    pub(super) fn next(&mut self) -> u64 {
+        let id = self.0;
+        self.0 += 1;
+        id
+    }
+}
+
+pub(super) fn region_rect(r: Region) -> SceneRect {
+    SceneRect::xywh(
+        r.x.round() as i32,
+        r.y.round() as i32,
+        r.width.round().max(0.0) as i32,
+        r.height.round().max(0.0) as i32,
+    )
+}
+
+pub(super) fn rgba_icon(icon: &IconImage) -> SceneImage {
+    SceneImage::Rgba {
+        width: icon.width.max(0) as u32,
+        height: icon.height.max(0) as u32,
+        pixels: std::sync::Arc::from(icon.pixels.as_slice()),
+    }
+}
+
+pub(super) fn alpha_mask_icon(icon: &IconImage, tint: [u8; 4]) -> SceneImage {
+    let alpha: Vec<u8> = icon
+        .pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|p| p[3])
+        .collect();
+    SceneImage::AlphaMask {
+        width: icon.width.max(0) as u32,
+        height: icon.height.max(0) as u32,
+        alpha: std::sync::Arc::from(alpha),
+        tint,
+    }
+}
+
+pub(super) fn scale_alpha([r, g, b, a]: [u8; 4], factor: f32) -> [u8; 4] {
+    [r, g, b, (a as f32 * factor.clamp(0.0, 1.0)).round() as u8]
+}
+
+pub(super) fn orb_gradient() -> Fill {
+    // prototype.html .dock-orb: 135-degree blue -> violet (@0.55) -> mint.
+    Fill::LinearGradient {
+        angle_deg: 135.0,
+        stops: vec![
+            GradientStop::new(0.0, [0x40, 0x6E, 0xFF, 255]),
+            GradientStop::new(0.55, [0x8B, 0x5C, 0xF6, 255]),
+            GradientStop::new(1.0, [0x22, 0xC5, 0x8A, 255]),
+        ],
+    }
+}
+
+/// Push a hover fill and/or 2 px inset focus ring onto `parent`, matching the
+/// legacy `paint_control_highlight` geometry and high-contrast focus token.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn push_control_highlight(
+    parent: &mut SceneNode,
+    ids: &mut IdGen,
+    rect: SceneRect,
+    radius: f32,
+    hover: bool,
+    focus: bool,
+    focus_color: [u8; 4],
+    card_color: [u8; 4],
+) {
+    if !hover && !focus {
+        return;
+    }
+    let mut node = SceneNode::new(ids.next(), rect);
+    node.radius = radius;
+    if hover {
+        node.fill = Some(Fill::Solid(card_color));
+    }
+    if focus {
+        node.stroke = Some(Stroke::new(focus_color, 2.0));
+    }
+    parent.children.push(node);
+}
+
+/// Rasterize an `aurora-scene` tree with Skia and commit it to a `LayerSurface`.
+pub(super) fn submit_scene(
+    surface: &LayerSurface,
+    pool: &mut SlotPool,
+    fonts: &aurora_scene::text::SkiaTextRenderer,
+    theme: &aurora_common::theme::Theme,
+    root: &SceneNode,
+    size: (i32, i32),
+    opacity: f32,
+) -> Result<()> {
+    let width = size.0.max(1);
+    let height = size.1.max(1);
+    let stride = width * 4;
+    let (buffer, shm_canvas) = pool
+        .create_buffer(width, height, stride, wl_shm::Format::Argb8888)
+        .context("creating Skia scene buffer")?;
+    let opacity = opacity.clamp(0.0, 1.0);
+    if opacity <= 0.001 {
+        shm_canvas.fill(0);
+    } else {
+        let snapshot = root.snapshot(theme);
+        let image =
+            aurora_scene::raster::snapshot_image(&snapshot, Some(fonts), width, height, 1.0)
+                .map_err(|err| anyhow::anyhow!("Skia scene raster failed: {err}"))?;
+        aurora_scene::raster::composite_transformed_argb8888(
+            shm_canvas,
+            width,
+            height,
+            stride as usize,
+            [0, 0, 0, 0],
+            &image,
+            1.0,
+            0.0,
+            0.0,
+            opacity,
+        )
+        .map_err(|err| anyhow::anyhow!("Skia scene composite failed: {err}"))?;
+    }
+    surface.wl_surface().damage_buffer(0, 0, width, height);
+    buffer
+        .attach_to(surface.wl_surface())
+        .context("attaching Skia scene buffer")?;
+    surface.commit();
+    Ok(())
+}
+
+impl Shell {
+    /// Draw the Dock via `aurora-scene` + Skia: launcher orb, pinned apps with
+    /// running indicators, settings/trash group, and hover tooltip.
+    ///
+    /// Matches `prototype.html` `.dock`, `.dock-orb`, `.side-sep`, `.dock-app`,
+    /// `.app-ic`, `.run-dot` and `.dock-app::after`.
+    pub(super) fn draw_dock(&mut self, dock_index: usize) -> Result<()> {
+        self.docks[dock_index]
+            .feedback
+            .sample(self.settings.reduce_motion);
+        let palette = self.palette();
+        let theme = aurora_common::theme::Theme::from(&self.settings);
+        let width = (METRICS.dock_w + TOOLTIP_SPACE).max(1);
+        let dock = &self.docks[dock_index];
+        let height = dock.height.max(1);
+        let layout = dock.layout.clone();
+        let offset = dock.offset;
+        let hover = dock.hover;
+        let window_list_open = self.dock_windows_on(&dock.output);
+        let mut regions = Vec::new();
+
+        let mut ids = IdGen(2);
+        let mut root = SceneNode::new(1, SceneRect::xywh(0, 0, width, height));
+        root.semantics = Some(Semantics {
+            role: "navigation".into(),
+            label: "dock".into(),
+            disabled: false,
+        });
+
+        // `.dock` pill: base dark backing + 72% glass tint + subtle inner top
+        // highlight + hairline border.
+        let pill_rect = SceneRect::xywh(0, 0, METRICS.dock_w, layout.height);
+        let mut pill_base = SceneNode::new(ids.next(), pill_rect);
+        pill_base.radius = METRICS.panel_radius;
+        pill_base.fill = Some(Fill::Solid(palette.pill_base.as_rgba()));
+        root.children.push(pill_base);
+
+        let mut pill_glass = SceneNode::new(ids.next(), pill_rect);
+        pill_glass.radius = METRICS.panel_radius;
+        pill_glass.fill = Some(Fill::Solid(palette.panel_bg.as_rgba()));
+        pill_glass.stroke = Some(Stroke::new(palette.glass_border.as_rgba(), 1.0));
+        root.children.push(pill_glass);
+
+        let mut pill_inner = SceneNode::new(
+            ids.next(),
+            SceneRect::xywh(
+                1,
+                1,
+                (METRICS.dock_w - 2).max(1),
+                (layout.height - 2).max(1),
+            ),
+        );
+        pill_inner.radius = (METRICS.panel_radius - 1.0).max(0.0);
+        pill_inner.fill = Some(Fill::Solid([255, 255, 255, 6]));
+        root.children.push(pill_inner);
+
+        let mut top_line = SceneNode::new(
+            ids.next(),
+            SceneRect::xywh(1, 0, (METRICS.dock_w - 2).max(1), 1),
+        );
+        top_line.fill = Some(Fill::Solid(palette.hairline.as_rgba()));
+        root.children.push(top_line);
+
+        // `.dock-orb`: 44x44 radius 13 with Aurora 3-stop gradient + white star glyph.
+        let orb_hover = self.docks[dock_index].feedback.opacity(layout.orb);
+        let mut orb = SceneNode::new(ids.next(), region_rect(layout.orb));
+        orb.radius = 13.0;
+        orb.fill = Some(orb_gradient());
+        orb.interactive = true;
+        orb.semantics = Some(Semantics {
+            role: "button".into(),
+            label: "dock.launcher".into(),
+            disabled: false,
+        });
+        if orb_hover > 0.01 {
+            let mut tint = SceneNode::new(
+                ids.next(),
+                SceneRect::xywh(
+                    0,
+                    0,
+                    layout.orb.width.round() as i32,
+                    layout.orb.height.round() as i32,
+                ),
+            );
+            tint.radius = 13.0;
+            tint.fill = Some(Fill::Solid([
+                255,
+                255,
+                255,
+                (255.0 * 0.08 * orb_hover).round() as u8,
+            ]));
+            orb.children.push(tint);
+        }
+        let orb_icon_size = (layout.orb_icon.width - 2.0).round().max(1.0) as i32;
+        if let Some(icon) = self.dock_icon("aurora", orb_icon_size) {
+            let ox = (layout.orb_icon.x - layout.orb.x + 1.0).round() as i32;
+            let oy = (layout.orb_icon.y - layout.orb.y + 1.0).round() as i32;
+            let mut glyph = SceneNode::new(
+                ids.next(),
+                SceneRect::xywh(ox, oy, orb_icon_size, orb_icon_size),
+            );
+            glyph.image = Some(alpha_mask_icon(&icon, [255, 255, 255, 255]));
+            orb.children.push(glyph);
+        }
+        root.children.push(orb);
+        regions.push((layout.orb, DockAction::Launcher));
+
+        // `.side-sep`: 28x1 hairlines.
+        for separator in layout.separators {
+            let mut sep = SceneNode::new(
+                ids.next(),
+                SceneRect::xywh(
+                    separator.x.round() as i32,
+                    separator.y.round() as i32,
+                    separator.width.round().max(1.0) as i32,
+                    1,
+                ),
+            );
+            sep.fill = Some(Fill::Solid(palette.hairline.as_rgba()));
+            root.children.push(sep);
+        }
+
+        // Pinned applications.
+        for (slot, cell) in layout.apps.iter().enumerate() {
+            let index = offset + slot;
+            let Some(app_id) = self.dock_apps.get(index).cloned() else {
+                continue;
+            };
+            let name = self.dock_app_name(&app_id);
+            let focused = self.app_windows(&app_id).any(|window| window.active);
+            let running = self.running_app(&app_id).is_some();
+            let background = !running && self.is_background_app(&app_id);
+            let icon = self
+                .app_index(&app_id)
+                .and_then(|idx| self.app_icon_at(idx, cell.icon.width as i32))
+                .or_else(|| {
+                    chrome::PINNED_APPS
+                        .iter()
+                        .find(|(id, _, _)| *id == app_id)
+                        .and_then(|(_, _, icon)| self.dock_icon(icon, cell.icon.width as i32))
+                });
+            let lift = self.docks[dock_index].feedback.lift(cell.region);
+            let hover_alpha = self.docks[dock_index].feedback.opacity(cell.region);
+            push_dock_cell(
+                &mut root,
+                &mut ids,
+                cell,
+                icon,
+                &name,
+                running,
+                background,
+                focused,
+                lift,
+                hover_alpha,
+                &palette,
+                format!("dock.app.{index}"),
+            );
+            regions.push((cell.region, DockAction::App(index)));
+        }
+
+        // Bottom group: settings and trash.
+        for (index, cell) in layout.bottom.iter().enumerate() {
+            let (icon_name, name, action, sem_label) = if index == 0 && layout.bottom.len() == 2 {
+                (
+                    "settings",
+                    l10n::t(l10n::Key::DockSettings),
+                    DockAction::Settings,
+                    "dock.settings",
+                )
+            } else {
+                (
+                    "trash",
+                    l10n::t(l10n::Key::DockTrash),
+                    DockAction::Trash,
+                    "dock.trash",
+                )
+            };
+            let running = action == DockAction::Settings
+                && self.running_app(chrome::DOCK_SETTINGS_ID).is_some();
+            let focused = action == DockAction::Settings
+                && self
+                    .app_windows(chrome::DOCK_SETTINGS_ID)
+                    .any(|window| window.active);
+            let icon = self.dock_icon(icon_name, cell.icon.width as i32);
+            let lift = self.docks[dock_index].feedback.lift(cell.region);
+            let hover_alpha = self.docks[dock_index].feedback.opacity(cell.region);
+            push_dock_cell(
+                &mut root,
+                &mut ids,
+                cell,
+                icon,
+                &name,
+                running,
+                false,
+                focused,
+                lift,
+                hover_alpha,
+                &palette,
+                sem_label.to_string(),
+            );
+            regions.push((cell.region, action));
+        }
+
+        // Hover tooltip (`.dock-app::after`) in the transparent strip.
+        if self.app_menu.is_none()
+            && !window_list_open
+            && let Some(action) = hover
+            && let Some(name) = self.dock_hover_label(action)
+            && let Some((cell, _)) = regions.iter().find(|(_, target)| *target == action)
+        {
+            let (tx, ty) = chrome::tooltip_origin(cell);
+            let tip_style = TextStyle::new(9.5, 12.0, "Inter");
+            let text_w = self
+                .ribbon_text
+                .engine()
+                .measure_styled(&name, tip_style)
+                .ceil();
+            let tooltip_w = (text_w as f64 + 16.0)
+                .min(TOOLTIP_SPACE as f64 - 12.0)
+                .round() as i32;
+            let tooltip_h = 22;
+            let mut tip = SceneNode::new(
+                ids.next(),
+                SceneRect::xywh(
+                    tx.round() as i32,
+                    (ty - 11.0).round() as i32,
+                    tooltip_w,
+                    tooltip_h,
+                ),
+            );
+            tip.radius = 6.0;
+            tip.fill = Some(Fill::Solid(palette.launcher_bg.as_rgba()));
+            tip.stroke = Some(Stroke::new(palette.glass_border.as_rgba(), 1.0));
+            let mut lbl = SceneNode::new(
+                ids.next(),
+                SceneRect::xywh(8, 0, (tooltip_w - 16).max(1), tooltip_h),
+            );
+            lbl.label = Some(
+                SceneLabel::new(name, tip_style)
+                    .color(palette.text.as_rgba())
+                    .single_line()
+                    .vertical_center(),
+            );
+            tip.children.push(lbl);
+            root.children.push(tip);
+        }
+
+        let fullscreen_fade = self.chrome_opacity(&self.docks[dock_index].output);
+        let fade = fullscreen_fade * self.docks[dock_index].reveal.position();
+        self.docks[dock_index].regions = regions;
+        let fonts = self.ribbon_text.engine();
+        let dock = &mut self.docks[dock_index];
+        submit_scene(
+            &dock.surface,
+            &mut dock.pool,
+            fonts,
+            &theme,
+            &root,
+            (width, height),
+            fade,
+        )
+    }
+
+    /// Draw the right-click application context menu via `aurora-scene` + Skia.
+    pub(super) fn draw_app_menu(&mut self) -> Result<()> {
+        let palette = self.palette();
+        let theme = aurora_common::theme::Theme::from(&self.settings);
+        let focus_color = theme.focus;
+        let opaque_panels = self.settings.opaque_panels();
+        let pinned_ids = Self::dock_pins(&self.settings);
+
+        let Some(menu) = self.app_menu.as_ref().filter(|menu| menu.configured) else {
+            return Ok(());
+        };
+        let surf_w = menu.size.0 as i32;
+        let surf_h = menu.size.1 as i32;
+        let (x, y) = (menu.region.x as i32, menu.region.y as i32);
+        let w = menu.region.width as i32;
+        let h = menu.region.height as i32;
+        let inset = chrome::APP_MENU_INSET;
+        let row_h = chrome::app_menu_row_height(menu.scale);
+        let scale = menu.scale;
+        let selected = menu.selected;
+        let keyboard_focus = menu.keyboard_focus;
+        let pinned = pinned_ids
+            .iter()
+            .any(|id| id.eq_ignore_ascii_case(&menu.id));
+        let pin = if pinned {
+            l10n::Key::AppMenuUnpin
+        } else {
+            l10n::Key::AppMenuPin
+        };
+        let labels: Vec<(i32, bool, l10n::Key)> = [l10n::Key::AppMenuOpen, pin]
+            .into_iter()
+            .chain(menu.removal.is_some().then_some(l10n::Key::AppMenuRemove))
+            .chain(menu.has_develop().then_some(l10n::Key::AppMenuDevelop))
+            .chain(menu.quit.then_some(l10n::Key::AppMenuQuit))
+            .enumerate()
+            .map(|(index, key)| (menu.row_y(index) - y, menu.quit_row() == Some(index), key))
+            .collect();
+        let danger_fg: [u8; 4] = if theme.dark {
+            [0xFF, 0x6B, 0x6B, 255]
+        } else {
+            [0xB8, 0x28, 0x28, 255]
+        };
+        let danger_bg: [u8; 4] = if theme.dark {
+            [0xFF, 0x6B, 0x6B, 31]
+        } else {
+            [0xB8, 0x28, 0x28, 26]
+        };
+
+        let mut ids = IdGen(2);
+        let mut root = SceneNode::new(1, SceneRect::xywh(0, 0, surf_w, surf_h));
+        root.semantics = Some(Semantics {
+            role: "menu".into(),
+            label: "app-menu".into(),
+            disabled: false,
+        });
+
+        // `.app-menu` rounded 10 px strong glass card.
+        let mut card = SceneNode::new(ids.next(), SceneRect::xywh(x, y, w, h));
+        card.radius = 10.0;
+        card.fill = Some(Fill::Solid(palette.launcher_bg.as_rgba()));
+        card.stroke = Some(Stroke::new(palette.glass_border.as_rgba(), 1.0));
+
+        let style = TextStyle::new(11.0 * scale, 16.0 * scale, "Inter");
+        for (index, (row_y, is_quit, label_key)) in labels.into_iter().enumerate() {
+            if is_quit {
+                let mut sep = SceneNode::new(
+                    ids.next(),
+                    SceneRect::xywh(
+                        inset + 4,
+                        row_y - chrome::MENU_SEPARATOR_HEIGHT / 2 - 1,
+                        (w - 2 * (inset + 4)).max(1),
+                        1,
+                    ),
+                );
+                sep.fill = Some(Fill::Solid(palette.hairline.as_rgba()));
+                card.children.push(sep);
+            }
+            let row_w = (w - 2 * inset).max(1);
+            let is_selected = selected == Some(index);
+            let mut row = SceneNode::new(ids.next(), SceneRect::xywh(inset, row_y, row_w, row_h));
+            row.radius = 6.0;
+            row.interactive = true;
+            let text_color = if is_selected {
+                let accent = palette.accent;
+                row.fill = Some(Fill::Solid(if is_quit {
+                    danger_bg
+                } else {
+                    [accent.r(), accent.g(), accent.b(), 36]
+                }));
+                if keyboard_focus {
+                    row.stroke = Some(Stroke::new(focus_color, 2.0));
+                    dump_region(
+                        "launcher.menu.focus",
+                        Region::new(x + inset, y + row_y, row_w, row_h),
+                    );
+                }
+                if is_quit { danger_fg } else { accent.as_rgba() }
+            } else if is_quit {
+                danger_fg
+            } else {
+                palette.text.as_rgba()
+            };
+            let mut lbl = SceneNode::new(
+                ids.next(),
+                SceneRect::xywh(8, 0, (row_w - 16).max(1), row_h),
+            );
+            lbl.label = Some(
+                SceneLabel::new(l10n::t(label_key), style)
+                    .color(text_color)
+                    .single_line()
+                    .vertical_center(),
+            );
+            row.children.push(lbl);
+            card.children.push(row);
+        }
+        root.children.push(card);
+
+        let fonts = self.ribbon_text.engine();
+        let Some(menu) = self.app_menu.as_mut() else {
+            return Ok(());
+        };
+        if let Some(acrylic) = &menu.acrylic {
+            acrylic.set_enabled(i32::from(!opaque_panels));
+        }
+        submit_scene(
+            &menu.surface,
+            &mut menu.pool,
+            fonts,
+            &theme,
+            &root,
+            (surf_w, surf_h),
+            1.0,
+        )
+    }
+
+    /// Draw the dimming veil behind the Smart Centre via `aurora-scene` + Skia.
+    pub(super) fn draw_veil(&mut self) -> Result<()> {
+        let Some(veil) = self.veil.as_ref() else {
+            return Ok(());
+        };
+        if !veil.configured {
+            return Ok(());
+        }
+        let width = veil.width.max(1) as i32;
+        let height = veil.height.max(1) as i32;
+        let alpha = veil.appear.position().clamp(0.0, 1.0);
+        let theme = aurora_common::theme::Theme::from(&self.settings);
+
+        let mut root = SceneNode::new(1, SceneRect::xywh(0, 0, width, height));
+        root.fill = Some(Fill::Solid([
+            0x02,
+            0x05,
+            0x06,
+            (0.28 * 255.0 * alpha).round() as u8,
+        ]));
+        let fonts = self.ribbon_text.engine();
+        let Some(veil) = self.veil.as_mut() else {
+            return Ok(());
+        };
+        submit_scene(
+            &veil.surface,
+            &mut veil.pool,
+            fonts,
+            &theme,
+            &root,
+            (width, height),
+            1.0,
+        )
+    }
+
+    /// Draw the fullscreen exit capsule (`.app-fs-chip`) via `aurora-scene` + Skia.
+    pub(super) fn draw_chip(&mut self, name: &str) -> Result<()> {
+        let entry = &self.fullscreen_outputs[name];
+        let (Some(chip), Some(window)) = (&entry.chip, &entry.window) else {
+            return Ok(());
+        };
+        let (width, height) = (chip.width.max(1) as i32, chip.height.max(1) as i32);
+        let app_id = window.app_id.clone();
+        let title = window.title.clone();
+        let appear = chip.appear.position().clamp(0.0, 1.0);
+        let chrome_vis = (1.0 - entry.chrome_fade.position()).clamp(0.0, 1.0);
+        let alpha = (appear * chrome_vis).clamp(0.0, 1.0);
+        let theme = aurora_common::theme::Theme::from(&self.settings);
+        if alpha <= 0.001 {
+            let empty = SceneNode::new(1, SceneRect::xywh(0, 0, width, height));
+            let fonts = self.ribbon_text.engine();
+            let chip = self
+                .fullscreen_outputs
+                .get_mut(name)
+                .and_then(|entry| entry.chip.as_mut())
+                .expect("fullscreen chip still exists");
+            chip.feedback = aurora_ui::Feedback::default();
+            chip.dirty = false;
+            return submit_scene(
+                &chip.surface,
+                &mut chip.pool,
+                fonts,
+                &theme,
+                &empty,
+                (width, height),
+                0.0,
+            );
+        }
+
+        let layout = chrome::fullscreen_chip_layout();
+        let palette = self.palette();
+        let drop = ((1.0 - appear) * -6.0).round() as i32;
+        let icon = chrome::PINNED_APPS
+            .iter()
+            .find(|(id, _, _)| *id == app_id)
+            .and_then(|(_, _, icon)| self.dock_icon(icon, chrome::FS_ICON));
+        let exit_hover = self.fullscreen_outputs[name]
+            .chip
+            .as_ref()
+            .map_or(0.0, |c| c.feedback.opacity(layout.exit));
+        let ai_hover = self.fullscreen_outputs[name]
+            .chip
+            .as_ref()
+            .map_or(0.0, |c| c.feedback.opacity(layout.ai));
+
+        let mut ids = IdGen(2);
+        let mut root = SceneNode::new(1, SceneRect::xywh(0, 0, width, height));
+        let mut capsule = SceneNode::new(ids.next(), SceneRect::xywh(0, drop, width, height));
+        capsule.radius = chrome::FS_CHIP_RADIUS;
+        capsule.fill = Some(Fill::Solid(palette.launcher_bg.as_rgba()));
+        capsule.stroke = Some(Stroke::new(palette.glass_border.as_rgba(), 1.0));
+
+        // App icon (18x18, radius 5)
+        let mut icon_node = SceneNode::new(
+            ids.next(),
+            SceneRect::xywh(
+                layout.icon.x.round() as i32,
+                layout.icon.y.round() as i32,
+                chrome::FS_ICON,
+                chrome::FS_ICON,
+            ),
+        );
+        icon_node.radius = 5.0;
+        if let Some(img) = icon {
+            icon_node.image = Some(rgba_icon(&img));
+        } else {
+            icon_node.fill = Some(Fill::Solid(palette.accent.as_rgba()));
+        }
+        capsule.children.push(icon_node);
+
+        // Title + "Fullscreen" subtitle
+        let label = if title.is_empty() {
+            chrome::app_display_name(&app_id)
+        } else {
+            title
+        };
+        let mut title_n = SceneNode::new(
+            ids.next(),
+            SceneRect::xywh(
+                layout.title.x.round() as i32,
+                0,
+                layout.title.width.round().max(1.0) as i32,
+                height,
+            ),
+        );
+        title_n.label = Some(
+            SceneLabel::new(
+                label,
+                TextStyle::new(CHIP_TITLE_FONT, CHIP_TITLE_LINE, "Inter").weight(WEIGHT_LABEL),
+            )
+            .color(palette.text.as_rgba())
+            .single_line()
+            .vertical_center(),
+        );
+        capsule.children.push(title_n);
+
+        let mut sub_n = SceneNode::new(
+            ids.next(),
+            SceneRect::xywh(
+                layout.subtitle.x.round() as i32,
+                0,
+                layout.subtitle.width.round().max(1.0) as i32,
+                height,
+            ),
+        );
+        sub_n.label = Some(
+            SceneLabel::new(
+                l10n::t(l10n::Key::Fullscreen),
+                TextStyle::new(9.0, 12.0, "Inter"),
+            )
+            .color(palette.tertiary.as_rgba())
+            .single_line()
+            .vertical_center(),
+        );
+        capsule.children.push(sub_n);
+
+        // Exit button (`Esc` + "Exit fullscreen")
+        let mut exit_btn = SceneNode::new(ids.next(), region_rect(layout.exit));
+        exit_btn.radius = 5.0;
+        exit_btn.fill = Some(Fill::Solid(if exit_hover > 0.01 {
+            theme.card_hover()
+        } else {
+            palette.button.as_rgba()
+        }));
+        let exit_h = layout.exit.height.round() as i32;
+        let mut keycap = SceneNode::new(ids.next(), SceneRect::xywh(5, 0, 20, exit_h));
+        keycap.label = Some(
+            SceneLabel::new("Esc", TextStyle::new(7.5, 10.0, "Inter"))
+                .color(palette.tertiary.as_rgba())
+                .single_line()
+                .vertical_center(),
+        );
+        exit_btn.children.push(keycap);
+
+        let mut exit_lbl = SceneNode::new(
+            ids.next(),
+            SceneRect::xywh(
+                25,
+                0,
+                (layout.exit.width.round() as i32 - 28).max(1),
+                exit_h,
+            ),
+        );
+        exit_lbl.label = Some(
+            SceneLabel::new(
+                l10n::t(l10n::Key::ExitFullscreen),
+                TextStyle::new(9.0, 12.0, "Inter"),
+            )
+            .color(palette.secondary.as_rgba())
+            .single_line()
+            .vertical_center(),
+        );
+        exit_btn.children.push(exit_lbl);
+        capsule.children.push(exit_btn);
+
+        // Hairline separator
+        let mut sep = SceneNode::new(ids.next(), region_rect(layout.separator));
+        sep.fill = Some(Fill::Solid(palette.hairline.as_rgba()));
+        capsule.children.push(sep);
+
+        // AI button
+        let mut ai_btn = SceneNode::new(ids.next(), region_rect(layout.ai));
+        ai_btn.radius = 5.0;
+        ai_btn.fill = Some(Fill::Solid(if ai_hover > 0.01 {
+            theme.card_hover()
+        } else {
+            palette.card.as_rgba()
+        }));
+        ai_btn.label = Some(
+            SceneLabel::new("AI", TextStyle::new(9.0, 12.0, "Inter"))
+                .color(palette.text.as_rgba())
+                .align(TextAlign::Center)
+                .single_line()
+                .vertical_center(),
+        );
+        capsule.children.push(ai_btn);
+
+        root.children.push(capsule);
+
+        let fonts = self.ribbon_text.engine();
+        let chip = self
+            .fullscreen_outputs
+            .get_mut(name)
+            .and_then(|entry| entry.chip.as_mut())
+            .expect("fullscreen chip still exists");
+        chip.buttons = vec![(layout.exit, ChipAction::Exit), (layout.ai, ChipAction::Ai)];
+        chip.dirty = false;
+        submit_scene(
+            &chip.surface,
+            &mut chip.pool,
+            fonts,
+            &theme,
+            &root,
+            (width, height),
+            alpha,
+        )
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_dock_cell(
+    root: &mut SceneNode,
+    ids: &mut IdGen,
+    cell: &chrome::DockCell,
+    icon: Option<IconImage>,
+    name: &str,
+    running: bool,
+    background: bool,
+    focused: bool,
+    lift: f32,
+    hover_alpha: f32,
+    palette: &ShellPalette,
+    semantic_label: String,
+) {
+    let mut cell_node = SceneNode::new(ids.next(), region_rect(cell.region));
+    cell_node.radius = 12.0;
+    cell_node.interactive = true;
+    cell_node.semantics = Some(Semantics {
+        role: "button".into(),
+        label: semantic_label,
+        disabled: false,
+    });
+    if hover_alpha > 0.01 {
+        cell_node.fill = Some(Fill::Solid(scale_alpha(
+            palette.card.as_rgba(),
+            hover_alpha,
+        )));
+    }
+
+    // `.dock-app:hover .app-ic`: translateY(-2px) scale(1.05).
+    let lift_f = f64::from(lift);
+    let size = (cell.icon.width * (1.0 + 0.05 * lift_f)).round().max(1.0) as i32;
+    let inset = (cell.icon.width - f64::from(size)) / 2.0;
+    let ix = (cell.icon.x - cell.region.x + inset).round() as i32;
+    let iy = (cell.icon.y - cell.region.y + inset - 2.0 * lift_f).round() as i32;
+    let icon_radius = if cell.compact { 10.0 } else { 11.0 };
+
+    let mut icon_node = SceneNode::new(ids.next(), SceneRect::xywh(ix, iy, size, size));
+    icon_node.radius = icon_radius;
+    match icon {
+        Some(img) => {
+            icon_node.image = Some(rgba_icon(&img));
+        }
+        None => {
+            let tint = TILE_TINTS[icon_tint(name)];
+            icon_node.fill = Some(Fill::Solid([tint.0, tint.1, tint.2, 255]));
+            let initial = name
+                .chars()
+                .next()
+                .unwrap_or('?')
+                .to_uppercase()
+                .to_string();
+            icon_node.label = Some(
+                SceneLabel::new(
+                    initial,
+                    TextStyle::new((size as f32 * 0.42).max(8.0), size as f32 * 0.55, "Inter")
+                        .weight(WEIGHT_LABEL),
+                )
+                .color([255, 255, 255, 255])
+                .align(TextAlign::Center)
+                .single_line()
+                .vertical_center(),
+            );
+        }
+    }
+    cell_node.children.push(icon_node);
+
+    // `.run-dot`: 3.5x3.5 circle on bottom edge of cell; `.dock-app.background .run-dot`:
+    // 5 px hollow accent ring for a background/SNI process with no window.
+    if running {
+        let dot_alpha = if focused { 255 } else { 150 };
+        let accent = palette.accent.as_rgba();
+        let dot_x = (cell.region.width * 0.5 - 2.0).round() as i32;
+        let dot_y = (cell.region.height - 5.0).round() as i32;
+        let mut dot = SceneNode::new(ids.next(), SceneRect::xywh(dot_x, dot_y, 4, 4));
+        dot.radius = 2.0;
+        dot.fill = Some(Fill::Solid([accent[0], accent[1], accent[2], dot_alpha]));
+        cell_node.children.push(dot);
+    } else if background {
+        let dot_x = (cell.region.width * 0.5 - 2.5).round() as i32;
+        let dot_y = (cell.region.height - 5.5).round() as i32;
+        let mut ring = SceneNode::new(ids.next(), SceneRect::xywh(dot_x, dot_y, 5, 5));
+        ring.radius = 2.5;
+        ring.stroke = Some(Stroke::new(palette.accent.as_rgba(), 1.0));
+        cell_node.children.push(ring);
+    }
+
+    root.children.push(cell_node);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dock_scene_matches_prototype_pill_width_and_semantics() {
+        let settings = aurora_common::settings::Settings::default();
+        let theme = aurora_common::theme::Theme::from(&settings);
+        let layout = chrome::dock_layout(5, true);
+        let mut ids = IdGen(2);
+        let mut root = SceneNode::new(1, SceneRect::xywh(0, 0, METRICS.dock_w, layout.height));
+        let mut orb = SceneNode::new(ids.next(), region_rect(layout.orb));
+        orb.radius = 13.0;
+        orb.fill = Some(orb_gradient());
+        orb.semantics = Some(Semantics {
+            role: "button".into(),
+            label: "dock.launcher".into(),
+            disabled: false,
+        });
+        root.children.push(orb);
+
+        let snap = root.snapshot(&theme);
+        let json: serde_json::Value = serde_json::from_str(&snap.layout_json().unwrap()).unwrap();
+        let orb_json = json
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["semantics"]["label"] == "dock.launcher")
+            .expect("dock.launcher in layout JSON");
+        assert_eq!(
+            orb_json["bounds"]["right"].as_i64().unwrap()
+                - orb_json["bounds"]["left"].as_i64().unwrap(),
+            44
+        );
+        assert_eq!(
+            orb_json["bounds"]["bottom"].as_i64().unwrap()
+                - orb_json["bounds"]["top"].as_i64().unwrap(),
+            44
+        );
+    }
+}

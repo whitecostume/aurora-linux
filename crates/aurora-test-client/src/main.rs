@@ -108,6 +108,31 @@ use acrylic_protocol::org_aurora_acrylic_manager_v1::{
     Event as AcrylicManagerEvent, OrgAuroraAcrylicManagerV1,
 };
 
+/// Aurora's private surface animation protocol, used here only to prove that an
+/// ordinary client cannot bind it.
+mod anim_protocol {
+    #[allow(unused_imports, clippy::single_component_path_imports)]
+    use wayland_client;
+    #[allow(unused_imports)]
+    use wayland_client::protocol::*;
+
+    pub mod __interfaces {
+        #[allow(unused_imports, clippy::single_component_path_imports)]
+        use wayland_backend;
+        #[allow(unused_imports)]
+        use wayland_client::protocol::__interfaces::*;
+        wayland_scanner::generate_interfaces!("../../resources/protocols/aurora-anim-v1.xml");
+    }
+    #[allow(unused_imports)]
+    use self::__interfaces::*;
+
+    wayland_scanner::generate_client_code!("../../resources/protocols/aurora-anim-v1.xml");
+}
+
+use anim_protocol::org_aurora_anim_manager_v1::{
+    Event as AnimManagerEvent, OrgAuroraAnimManagerV1,
+};
+
 #[derive(Debug, Parser)]
 #[command(name = "aurora-test-client")]
 struct Args {
@@ -1315,6 +1340,9 @@ fn probe_trusted_capabilities() -> Result<()> {
         }
     );
 
+    let anim_rejected = probe_bind::<OrgAuroraAnimManagerV1>(1..=1)?;
+    println!("anim={}", if anim_rejected { "rejected" } else { "bound" });
+
     let screencopy_rejected = probe_bind::<ZwlrScreencopyManagerV1>(1..=1)?;
     println!(
         "screencopy={}",
@@ -1325,7 +1353,7 @@ fn probe_trusted_capabilities() -> Result<()> {
         }
     );
 
-    if !screencopy_rejected || !acrylic_rejected || !data_control_hidden {
+    if !screencopy_rejected || !acrylic_rejected || !anim_rejected || !data_control_hidden {
         anyhow::bail!("trusted capability gate failed");
     }
     // `ext-session-lock-v1` is filtered to the canonical `aurora-lock`, so an
@@ -1352,7 +1380,7 @@ fn probe_trusted_capabilities() -> Result<()> {
         anyhow::bail!("the session-lock global must be hidden from ordinary clients");
     }
     println!(
-        "capability probe: screencopy=rejected acrylic=rejected data-control=hidden session-lock=hidden"
+        "capability probe: screencopy=rejected acrylic=rejected anim=rejected data-control=hidden session-lock=hidden"
     );
     Ok(())
 }
@@ -1410,6 +1438,18 @@ impl Dispatch<OrgAuroraAcrylicManagerV1, ()> for TrustProbe {
         _state: &mut Self,
         _proxy: &OrgAuroraAcrylicManagerV1,
         _event: AcrylicManagerEvent,
+        _data: &(),
+        _connection: &Connection,
+        _queue: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<OrgAuroraAnimManagerV1, ()> for TrustProbe {
+    fn event(
+        _state: &mut Self,
+        _proxy: &OrgAuroraAnimManagerV1,
+        _event: AnimManagerEvent,
         _data: &(),
         _connection: &Connection,
         _queue: &QueueHandle<Self>,

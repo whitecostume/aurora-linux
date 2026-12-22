@@ -698,6 +698,11 @@ dnd:
 mpris:
     ./scripts/test-mpris.sh
 
+# SNI third-party system tray: ribbon icons, left-click activate, right-click
+# DBusMenu, overflow collapse (1440x900 + 800x600), and light/opaque states.
+sni:
+    ./scripts/test-sni.sh
+
 # Session lock: ext-session-lock-v1 UI, no content leak, PAM unlock.
 lock:
     ./scripts/test-lock.sh

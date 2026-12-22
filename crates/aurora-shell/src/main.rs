@@ -12,6 +12,7 @@ mod ai_client;
 mod calendar;
 mod chrome;
 mod clipboard_watch;
+mod dock;
 mod dock_windows;
 mod launcher;
 mod media;
@@ -22,6 +23,7 @@ mod ribbon_canvas;
 mod ribbon_text;
 mod search_ime;
 mod session_menu;
+mod tray;
 
 use aurora_ai::{AiAction, AiHistoryEntry, AiPlan, AiRequest, AiResponse};
 use aurora_mpris::Control as MediaControl;
@@ -53,6 +55,33 @@ mod acrylic_protocol {
 
 use acrylic_protocol::org_aurora_acrylic_manager_v1::OrgAuroraAcrylicManagerV1;
 use acrylic_protocol::org_aurora_acrylic_v1::OrgAuroraAcrylicV1;
+
+mod anim_protocol {
+    #[allow(unused_imports, clippy::single_component_path_imports)]
+    use wayland_client;
+    use wayland_client::protocol::*;
+
+    pub mod __interfaces {
+        use wayland_client::protocol::__interfaces::*;
+        wayland_scanner::generate_interfaces!("../../resources/protocols/aurora-anim-v1.xml");
+    }
+    use self::__interfaces::*;
+
+    wayland_scanner::generate_client_code!("../../resources/protocols/aurora-anim-v1.xml");
+}
+
+use anim_protocol::org_aurora_anim_manager_v1::OrgAuroraAnimManagerV1;
+use anim_protocol::org_aurora_surface_anim_v1::{
+    Curve as AnimCurve, Event as SurfaceAnimEvent, OrgAuroraSurfaceAnimV1,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AnimTarget {
+    Launcher,
+    Drawer,
+    Veil,
+    Calendar,
+}
 
 use std::{
     collections::BTreeMap,
@@ -151,13 +180,6 @@ enum LauncherAction {
     /// recent card.
     OpenFile(PathBuf),
     Window(u64),
-    /// Control-centre actions. They update the panel in place instead of
-    /// closing it.
-    ToggleDark,
-    ToggleMotion,
-    ToggleTransparency,
-    LockNow,
-    OpenSettings,
     /// Grid paging. The value is the direction (-1 / +1).
     Page(i32),
     /// A category chip, by index into `Category::CHOICES`.
@@ -188,6 +210,7 @@ struct AppMenu {
     launcher: bool,
     dock_source: Option<(wl_output::WlOutput, DockAction, Region)>,
     removal: Option<String>,
+    quit: bool,
     region: Region,
     size: (u32, u32),
     scale: f32,
@@ -198,11 +221,41 @@ struct AppMenu {
 
 impl AppMenu {
     fn row_count(&self) -> usize {
-        2 + usize::from(self.removal.is_some()) + usize::from(self.has_develop())
+        2 + usize::from(self.removal.is_some())
+            + usize::from(self.has_develop())
+            + usize::from(self.quit)
     }
 
     fn has_develop(&self) -> bool {
         self.launcher && aurora_common::DEVELOPMENT_IMAGE
+    }
+
+    fn quit_row(&self) -> Option<usize> {
+        self.quit.then(|| self.row_count() - 1)
+    }
+
+    fn row_y(&self, row: usize) -> i32 {
+        let inset = chrome::APP_MENU_INSET;
+        let row_h = chrome::app_menu_row_height(self.scale);
+        let sep = if self.quit_row() == Some(row) {
+            chrome::MENU_SEPARATOR_HEIGHT
+        } else {
+            0
+        };
+        self.region.y as i32 + inset + row as i32 * row_h + sep
+    }
+
+    fn hit_row(&self, x: f64, y: f64) -> Option<usize> {
+        let inset = f64::from(chrome::APP_MENU_INSET);
+        if x < self.region.x + inset || x >= self.region.x + self.region.width - inset {
+            return None;
+        }
+        let row_h = chrome::app_menu_row_height(self.scale);
+        let yi = y as i32;
+        (0..self.row_count()).find(|&row| {
+            let top = self.row_y(row);
+            (top..top + row_h).contains(&yi)
+        })
     }
 }
 
@@ -212,6 +265,8 @@ enum RibbonAction {
     Workspace(u32),
     Search,
     Overview,
+    TrayItem(usize),
+    TrayOverflow,
     Clock,
     Ai,
     Wifi,
@@ -219,6 +274,36 @@ enum RibbonAction {
     Battery,
     Notifications,
     Avatar,
+}
+
+static LAUNCHED_APPS: std::sync::OnceLock<std::sync::Mutex<Vec<(String, u32)>>> =
+    std::sync::OnceLock::new();
+static PROCESS_CHANGE_TX: std::sync::OnceLock<
+    smithay_client_toolkit::reexports::calloop::channel::Sender<()>,
+> = std::sync::OnceLock::new();
+
+fn launched_apps() -> &'static std::sync::Mutex<Vec<(String, u32)>> {
+    LAUNCHED_APPS.get_or_init(|| std::sync::Mutex::new(Vec::new()))
+}
+
+fn register_launched_child(app_id: &str, pid: u32) {
+    launched_apps()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push((app_id.to_owned(), pid));
+    if let Some(tx) = PROCESS_CHANGE_TX.get() {
+        let _ = tx.send(());
+    }
+}
+
+fn unregister_launched_child(pid: u32) {
+    launched_apps()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|(_, tracked)| *tracked != pid);
+    if let Some(tx) = PROCESS_CHANGE_TX.get() {
+        let _ = tx.send(());
+    }
 }
 
 /// Fallback tile colours for apps without a usable icon. Fixed so the same app
@@ -664,7 +749,6 @@ fn blit_cover(canvas: &mut Canvas, icon: &IconImage, x: i32, y: i32, size: i32, 
 enum OverlayMode {
     Apps,
     Windows,
-    Control,
 }
 
 /// One application as the launcher shows it.
@@ -796,6 +880,7 @@ struct Launcher {
     file_index: Option<aurora_search::FileIndex>,
     mode: OverlayMode,
     acrylic: Option<OrgAuroraAcrylicV1>,
+    anim: Option<OrgAuroraSurfaceAnimV1>,
     appear: Spring,
     closing: bool,
     scene_cache: Option<launcher::LauncherSceneCache>,
@@ -873,6 +958,7 @@ struct CalendarFlyout {
     event_scroll: i32,
     event_scroll_max: i32,
     focus: Option<CalendarControl>,
+    anim: Option<OrgAuroraSurfaceAnimV1>,
     appear: Spring,
     closing: bool,
     configured: bool,
@@ -1150,6 +1236,11 @@ fn main() -> Result<()> {
         .bind::<OrgAuroraAcrylicManagerV1, _, _>(&qh, 1..=2, ())
         .map_err(|err| eprintln!("acrylic manager unavailable: {err}"))
         .ok();
+    // Optional: compositor-driven surface animation channel (3.1).
+    let anim_manager = globals
+        .bind::<OrgAuroraAnimManagerV1, _, _>(&qh, 1..=1, ())
+        .map_err(|err| eprintln!("surface animation manager unavailable: {err}"))
+        .ok();
 
     // Two persistent surfaces, one per design band.
     //
@@ -1212,6 +1303,7 @@ fn main() -> Result<()> {
         dnd_switch: aurora_ui::Switches::default(),
         chrome_input_enabled: Vec::new(),
         acrylic_manager,
+        anim_manager,
         configured: false,
         exit: false,
         text: TextRenderer::new(),
@@ -1266,6 +1358,7 @@ fn main() -> Result<()> {
             modal: None,
         },
         media: media::MediaCache::default(),
+        tray: tray::TrayState::default(),
     };
 
     // The Wayland clipboard connection and transfers run off the paint loop.
@@ -1326,6 +1419,43 @@ fn main() -> Result<()> {
         Ok(handle) => shell.media.set_handle(handle),
         Err(error) => eprintln!("MPRIS poller not started: {error:#}"),
     }
+
+    // Third-party StatusNotifierItem tray watcher on its own thread.
+    let (sni_tx, sni_channel) = smithay_client_toolkit::reexports::calloop::channel::channel();
+    let _sni_source =
+        event_loop
+            .handle()
+            .insert_source(sni_channel, |event, _, shell: &mut Shell| {
+                if let smithay_client_toolkit::reexports::calloop::channel::Event::Msg(items) =
+                    event
+                {
+                    shell.handle_sni_items(items);
+                }
+            });
+    match aurora_sni::spawn_watch(Duration::from_millis(500), move |items| {
+        let _ = sni_tx.send(items);
+    }) {
+        Ok(handle) => shell.tray.handle = Some(handle),
+        Err(error) => eprintln!("SNI watcher not started: {error:#}"),
+    }
+
+    // Refresh the Dock immediately when a tracked background child exits.
+    let (proc_tx, proc_channel) = smithay_client_toolkit::reexports::calloop::channel::channel();
+    let _ = PROCESS_CHANGE_TX.set(proc_tx);
+    let _proc_source =
+        event_loop
+            .handle()
+            .insert_source(proc_channel, |event, _, shell: &mut Shell| {
+                if matches!(
+                    event,
+                    smithay_client_toolkit::reexports::calloop::channel::Event::Msg(())
+                ) {
+                    if let Err(err) = shell.refresh_dock() {
+                        eprintln!("dock refresh after process exit failed: {err:?}");
+                    }
+                    shell.dirty = true;
+                }
+            });
 
     let (quick_tx, quick_channel) = smithay_client_toolkit::reexports::calloop::channel::channel();
     let quick_qh = qh.clone();
@@ -1414,7 +1544,9 @@ fn main() -> Result<()> {
             .as_ref()
             .is_some_and(|l| l.feedback.animating());
         let mut launcher_finished = false;
-        if let Some(launcher) = shell.launcher.as_mut() {
+        if let Some(launcher) = shell.launcher.as_mut()
+            && launcher.anim.is_none()
+        {
             if !launcher.appear.is_settled() {
                 launcher.appear.step(dt);
                 launcher_animating = true;
@@ -1425,6 +1557,7 @@ fn main() -> Result<()> {
         }
         if launcher_finished && let Some(launcher) = shell.launcher.take() {
             Shell::destroy_overlay_acrylic(launcher.acrylic);
+            Shell::destroy_surface_anim(launcher.anim);
             eprintln!("launcher closed");
         }
 
@@ -1692,6 +1825,7 @@ struct SmartCentre {
     scrollable: DrawerScroll,
     pointer: Option<(f64, f64)>,
     acrylic: Option<OrgAuroraAcrylicV1>,
+    anim: Option<OrgAuroraSurfaceAnimV1>,
     /// 0 -> hidden, 1 -> open. The drawer slides in 26 px while it fades.
     appear: Spring,
     closing: bool,
@@ -1911,6 +2045,7 @@ struct Veil {
     pool: SlotPool,
     width: u32,
     height: u32,
+    anim: Option<OrgAuroraSurfaceAnimV1>,
     appear: Spring,
     closing: bool,
     /// The compositor has sent its size. A buffer must not be attached before
@@ -1961,6 +2096,9 @@ enum DrawerAction {
     AiUndo,
     /// A transport button on the quick-settings media card.
     Media(MediaControl),
+    /// Clicking the cover/title area of the quick-settings media card raises
+    /// the MPRIS player when it advertises `CanRaise`.
+    MediaRaise,
 }
 
 /// The AI tab's three prompt chips, in the design's order.
@@ -2189,6 +2327,7 @@ struct Shell {
     /// Tracked so regions are only rewritten when a state actually changes.
     chrome_input_enabled: Vec<bool>,
     acrylic_manager: Option<OrgAuroraAcrylicManagerV1>,
+    anim_manager: Option<OrgAuroraAnimManagerV1>,
     /// True once both surfaces have been configured at least once.
     configured: bool,
     exit: bool,
@@ -2269,6 +2408,8 @@ struct Shell {
     /// The MPRIS player on the quick-settings card, its decoded cover and the
     /// background poller behind both.
     media: media::MediaCache,
+    /// Third-party SNI system tray watcher state and dropdown menus.
+    tray: tray::TrayState,
 }
 
 /// The fullscreen control capsule.
@@ -2388,6 +2529,22 @@ impl Shell {
         if let Some(acrylic) = acrylic {
             acrylic.destroy();
         }
+    }
+
+    fn destroy_surface_anim(anim: Option<OrgAuroraSurfaceAnimV1>) {
+        if let Some(anim) = anim {
+            anim.destroy();
+        }
+    }
+
+    fn create_surface_anim(
+        &self,
+        surface: &wl_surface::WlSurface,
+        target: AnimTarget,
+        qh: &QueueHandle<Self>,
+    ) -> Option<OrgAuroraSurfaceAnimV1> {
+        let manager = self.anim_manager.as_ref()?;
+        Some(manager.get_animation(surface, qh, target))
     }
 
     /// Move the ribbon's blur region to the width the compositor assigned.
@@ -2834,17 +2991,23 @@ impl Shell {
             return;
         }
         launcher.closing = true;
-        launcher.appear.set_target(0.0);
         if reduce_motion {
             launcher.appear.snap_to(0.0);
         } else {
             launcher
                 .surface
                 .set_keyboard_interactivity(KeyboardInteractivity::None);
+            if let Some(anim) = launcher.anim.as_ref() {
+                anim.animate_transform(0.0, 10.0, 0.995, 0.995, 0.5, 0.5, AnimCurve::EaseOut, 220);
+                anim.animate_opacity(0.0, AnimCurve::EaseStandard, 200);
+            } else {
+                launcher.appear.set_target(0.0);
+            }
             launcher.surface.commit();
         }
         if reduce_motion && let Some(launcher) = self.launcher.take() {
             Shell::destroy_overlay_acrylic(launcher.acrylic);
+            Shell::destroy_surface_anim(launcher.anim);
             eprintln!("launcher closed");
         }
     }
@@ -3558,303 +3721,6 @@ impl Shell {
         Ok(())
     }
 
-    /// The control centre: appearance toggles, session state (battery,
-    /// network, workspace count) and shortcuts to Settings or the lock
-    /// screen. It reads sysfs directly, so it still works before any portal or
-    /// D-Bus service is up.
-    fn draw_control_centre(&mut self) -> Result<()> {
-        let palette = self.palette();
-        // Take everything needed from the launcher up front and release the
-        // borrow: the drawing code below needs `&mut self.text` at the same
-        // time, so holding `self.launcher.as_mut()` would not compile.
-        let (width, height, appearance) = {
-            let Some(launcher) = self.launcher.as_mut() else {
-                return Ok(());
-            };
-            let width = launcher.width.max(1) as i32;
-            let height = launcher.height.max(1) as i32;
-            launcher.buttons.clear();
-            launcher.close = Region::new(width - 40, 16, 24, 24);
-            (width, height, launcher.appear.position().clamp(0.0, 1.0))
-        };
-        let mut buttons: Vec<(Region, LauncherAction)> = Vec::new();
-
-        let mut canvas = Canvas::new_transparent(width, height);
-        canvas.fill_rounded_rect(
-            0.0,
-            0.0,
-            width as f32,
-            height as f32,
-            20.0,
-            palette.launcher_bg,
-        );
-        canvas.fill_rounded_rect(24.0, 0.0, 48.0, 2.0, 1.0, palette.accent);
-
-        self.text.draw(
-            &mut canvas,
-            "Control centre",
-            24,
-            24,
-            260.0,
-            18.0,
-            24.0,
-            "Inter",
-            TextWeight::BOLD,
-            palette.text,
-        );
-        canvas.fill_rounded_rect((width - 40) as f32, 16.0, 24.0, 24.0, 8.0, palette.button);
-        let close_bitmap =
-            self.text
-                .rasterize("×", 16.0, 18.0, "Inter", palette.secondary.as_rgba(), 24.0);
-        canvas.blend_bitmap(&close_bitmap, width - 36, 18);
-
-        // Session status card.
-        let battery = battery_state();
-        let network = self.network_summary();
-        let bluetooth = self.bluetooth_summary();
-        canvas.fill_rounded_rect(20.0, 64.0, (width - 40) as f32, 56.0, 14.0, palette.card);
-        let (battery_text, battery_detail): (String, &str) = match battery {
-            Some((percent, charging)) => (
-                format!("{percent}%"),
-                if charging { "Charging" } else { "On battery" },
-            ),
-            None => ("AC".to_string(), "No battery"),
-        };
-        self.text.draw(
-            &mut canvas,
-            "Battery",
-            36,
-            76,
-            120.0,
-            11.0,
-            14.0,
-            "Inter",
-            TextWeight::NORMAL,
-            palette.secondary,
-        );
-        self.text.draw(
-            &mut canvas,
-            &battery_text,
-            36,
-            90,
-            120.0,
-            15.0,
-            18.0,
-            "Inter",
-            TextWeight::MEDIUM,
-            palette.text,
-        );
-        let battery_hint = self.text.rasterize(
-            battery_detail,
-            11.0,
-            14.0,
-            "Inter",
-            palette.secondary.as_rgba(),
-            120.0,
-        );
-        canvas.blend_bitmap(&battery_hint, 100, 92);
-
-        self.text.draw(
-            &mut canvas,
-            "Network",
-            width - 148,
-            76,
-            120.0,
-            11.0,
-            14.0,
-            "Inter",
-            TextWeight::NORMAL,
-            palette.secondary,
-        );
-        self.text.draw(
-            &mut canvas,
-            &network,
-            width - 148,
-            90,
-            128.0,
-            15.0,
-            18.0,
-            "Inter",
-            TextWeight::MEDIUM,
-            palette.text,
-        );
-        // The Bluetooth line only exists when the machine has an adapter: a
-        // row that always said "No adapter" would be noise on every desktop
-        // without one.
-        if let Some(bluetooth) = bluetooth {
-            self.text.draw(
-                &mut canvas,
-                "Bluetooth",
-                width - 148,
-                112,
-                120.0,
-                10.0,
-                14.0,
-                "Inter",
-                TextWeight::NORMAL,
-                palette.secondary,
-            );
-            self.text.draw(
-                &mut canvas,
-                &bluetooth,
-                width - 148,
-                125,
-                150.0,
-                11.0,
-                15.0,
-                "Inter",
-                TextWeight::MEDIUM,
-                palette.text,
-            );
-        }
-
-        // Appearance toggles.
-        let toggles = [
-            ("Dark mode", self.settings.dark, LauncherAction::ToggleDark),
-            (
-                "Reduce motion",
-                self.settings.reduce_motion,
-                LauncherAction::ToggleMotion,
-            ),
-            (
-                "Reduce transparency",
-                self.settings.reduce_transparency,
-                LauncherAction::ToggleTransparency,
-            ),
-        ];
-        let row_height = 44.0f32;
-        for (index, (label, on, action)) in toggles.iter().enumerate() {
-            let row = 136.0 + index as f32 * (row_height + 6.0);
-            canvas.fill_rounded_rect(
-                20.0,
-                row,
-                (width - 40) as f32,
-                row_height,
-                12.0,
-                palette.card,
-            );
-            self.text.draw(
-                &mut canvas,
-                label,
-                36,
-                row as i32 + 13,
-                (width - 140) as f32,
-                13.0,
-                18.0,
-                "Inter",
-                TextWeight::NORMAL,
-                palette.text,
-            );
-            let switch_x = (width - 84) as f32;
-            let switch_y = row + 12.0;
-            canvas.fill_rounded_rect(
-                switch_x,
-                switch_y,
-                44.0,
-                20.0,
-                10.0,
-                if *on {
-                    palette.accent
-                } else {
-                    palette.search_bg
-                },
-            );
-            let knob_x = if *on { switch_x + 26.0 } else { switch_x + 4.0 };
-            canvas.fill_rounded_rect(
-                knob_x,
-                switch_y + 3.0,
-                14.0,
-                14.0,
-                7.0,
-                TextColor::rgba(255, 255, 255, 240),
-            );
-            buttons.push((
-                Region::new(20, row as i32, width - 40, row_height as i32),
-                action.clone(),
-            ));
-        }
-
-        // Actions.
-        let action_row = 136.0 + toggles.len() as f32 * (row_height + 6.0) + 8.0;
-        for (index, (label, action)) in [
-            ("Lock screen", LauncherAction::LockNow),
-            ("All settings", LauncherAction::OpenSettings),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let x = 20.0 + index as f32 * ((width as f32 - 48.0) / 2.0 + 8.0);
-            let button_w = (width as f32 - 48.0) / 2.0;
-            canvas.fill_rounded_rect(
-                x,
-                action_row,
-                button_w,
-                38.0,
-                12.0,
-                if index == 0 {
-                    palette.accent
-                } else {
-                    palette.button
-                },
-            );
-            let color = if index == 0 {
-                TextColor::rgba(255, 255, 255, 250)
-            } else {
-                palette.text
-            };
-            self.text.draw(
-                &mut canvas,
-                label,
-                x as i32 + 14,
-                action_row as i32 + 10,
-                button_w - 24.0,
-                12.0,
-                18.0,
-                "Inter",
-                TextWeight::MEDIUM,
-                color,
-            );
-            buttons.push((
-                Region::new(x as i32, action_row as i32, button_w as i32, 38),
-                action,
-            ));
-        }
-
-        let stride = width * 4;
-        let Some(launcher) = self.launcher.as_mut() else {
-            return Ok(());
-        };
-        launcher.buttons = buttons;
-        launcher.feedback.paint(
-            &mut canvas,
-            &aurora_common::theme::Theme::from(&self.settings),
-            launcher.buttons.iter().map(|(r, _)| r.rounded(8.)),
-        );
-        let pixels = canvas.into_pixels();
-        let (buffer, shm_canvas) = launcher
-            .pool
-            .create_buffer(width, height, stride, wl_shm::Format::Argb8888)
-            .context("creating control-centre buffer")?;
-        let dst = shm_canvas.as_chunks_mut::<4>().0;
-        let src = pixels.as_chunks::<4>().0;
-        for (dst, src) in dst.iter_mut().zip(src.iter()) {
-            let alpha = (src[3] as f32 * appearance).round() as u32;
-            dst[0] = (src[2] as u32 * alpha / 255) as u8;
-            dst[1] = (src[1] as u32 * alpha / 255) as u8;
-            dst[2] = (src[0] as u32 * alpha / 255) as u8;
-            dst[3] = alpha as u8;
-        }
-        launcher
-            .surface
-            .wl_surface()
-            .damage_buffer(0, 0, width, height);
-        buffer
-            .attach_to(launcher.surface.wl_surface())
-            .context("attaching control-centre buffer")?;
-        launcher.surface.commit();
-        Ok(())
-    }
-
     fn reload_apps(&mut self) {
         self.pacing.apps_dirty = false;
         let apps = aurora_apps::Registry::load();
@@ -3886,6 +3752,23 @@ impl Shell {
             .as_ref()
             .and_then(|output| self.docks.iter().find(|dock| &dock.output == output))
             .map_or(self.screen_size, |dock| dock.size);
+        // Mid-flight reversal: re-opening the same closing launcher reverses
+        // the compositor animation in place with zero surface recreation.
+        if let Some(launcher) = self.launcher.as_mut()
+            && launcher.closing
+            && launcher.output == output
+            && launcher.mode == mode
+            && let Some(anim) = launcher.anim.as_ref()
+        {
+            launcher.closing = false;
+            launcher
+                .surface
+                .set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+            anim.animate_transform(0.0, 0.0, 1.0, 1.0, 0.5, 0.5, AnimCurve::EaseOut, 500);
+            anim.animate_opacity(1.0, AnimCurve::EaseStandard, 280);
+            launcher.surface.commit();
+            return Ok(());
+        }
         if self
             .launcher
             .as_ref()
@@ -3893,6 +3776,7 @@ impl Shell {
             && let Some(launcher) = self.launcher.take()
         {
             Self::destroy_overlay_acrylic(launcher.acrylic);
+            Self::destroy_surface_anim(launcher.anim);
         }
         // Decide from a short immutable borrow; acting on it needs `&mut self`.
         let existing_mode = self.launcher.as_ref().map(|launcher| launcher.mode);
@@ -3904,7 +3788,6 @@ impl Shell {
                 self.close_launcher();
             } else {
                 let size = match mode {
-                    OverlayMode::Control => (360, 460),
                     OverlayMode::Apps => output_size,
                     OverlayMode::Windows => (520, 400),
                 };
@@ -3947,7 +3830,6 @@ impl Shell {
             output.as_ref(),
         );
         let (overlay_w, overlay_h) = match mode {
-            OverlayMode::Control => (360, 460),
             // The application list is a Launchpad-style fullscreen grid.
             OverlayMode::Apps => output_size,
             OverlayMode::Windows => (520, 400),
@@ -3978,6 +3860,25 @@ impl Shell {
             overlay_h as f64,
             20.0,
         );
+        let anim = if mode == OverlayMode::Apps {
+            self.create_surface_anim(layer.wl_surface(), AnimTarget::Launcher, qh)
+        } else {
+            None
+        };
+        if let Some(anim) = anim.as_ref() {
+            anim.set_from_transform(0.0, 10.0, 0.995, 0.995, 0.5, 0.5);
+            anim.set_from_opacity(0.0);
+            anim.animate_transform(0.0, 0.0, 1.0, 1.0, 0.5, 0.5, AnimCurve::EaseOut, 500);
+            anim.animate_opacity(1.0, AnimCurve::EaseStandard, 280);
+        }
+        let appear = {
+            let mut appear = Spring::new(SpringConfig::SNAPPY, 0.0);
+            appear.set_target(1.0);
+            if self.settings.reduce_motion || anim.is_some() {
+                appear.snap_to(1.0);
+            }
+            appear
+        };
         self.launcher = Some(Launcher {
             feedback: aurora_ui::Feedback::default(),
             output,
@@ -3999,16 +3900,10 @@ impl Shell {
             file_index: None,
             mode,
             acrylic,
+            anim,
             closing: false,
             scene_cache: None,
-            appear: {
-                let mut appear = Spring::new(SpringConfig::SNAPPY, 0.0);
-                appear.set_target(1.0);
-                if self.settings.reduce_motion {
-                    appear.snap_to(1.0);
-                }
-                appear
-            },
+            appear,
         });
         eprintln!("launcher open");
         // Read the recent list once per open. The file only changes when
@@ -4648,13 +4543,6 @@ impl Shell {
         if self
             .launcher
             .as_ref()
-            .is_some_and(|launcher| launcher.mode == OverlayMode::Control)
-        {
-            return self.draw_control_centre();
-        }
-        if self
-            .launcher
-            .as_ref()
             .is_some_and(|launcher| launcher.mode == OverlayMode::Apps)
         {
             return self.draw_app_grid();
@@ -5140,37 +5028,6 @@ impl Shell {
                 }
                 self.drawer_request = Some(chrome::DrawerTab::Ai);
             }
-            LauncherAction::ToggleDark => {
-                self.edit_settings(|settings| settings.dark = !settings.dark);
-                self.dirty = true;
-                if let Err(err) = self.draw_launcher() {
-                    eprintln!("control redraw failed: {err:?}");
-                }
-            }
-            LauncherAction::ToggleMotion => {
-                self.edit_settings(|settings| settings.reduce_motion = !settings.reduce_motion);
-                self.dirty = true;
-                if let Err(err) = self.draw_launcher() {
-                    eprintln!("control redraw failed: {err:?}");
-                }
-            }
-            LauncherAction::ToggleTransparency => {
-                self.edit_settings(|settings| {
-                    settings.reduce_transparency = !settings.reduce_transparency
-                });
-                self.update_acrylic();
-                self.dirty = true;
-                if let Err(err) = self.draw_launcher() {
-                    eprintln!("control redraw failed: {err:?}");
-                }
-            }
-            LauncherAction::LockNow => {
-                self.start_lock_client();
-            }
-            LauncherAction::OpenSettings => {
-                self.launch_action(LauncherAction::Settings);
-                self.close_launcher();
-            }
         }
     }
 
@@ -5261,7 +5118,7 @@ impl Shell {
         let clock_width =
             self.ribbon_text
                 .width(&mut self.text, &clock, clock_style, palette.secondary);
-        let layout = ribbon_layout(
+        let mut layout = ribbon_layout(
             width,
             self.workspace_count,
             workspace,
@@ -5274,6 +5131,85 @@ impl Shell {
                     .width(&mut self.text, "AI", ai_style, palette.text),
             ),
         );
+        let tray_cap = chrome::app_tray_inline_cap(width);
+        let overflow_count = self.tray.items.len().saturating_sub(tray_cap);
+        let overflow_label = (overflow_count > 0).then(|| format!("+{overflow_count}"));
+        let overflow_style =
+            TextStyle::new(9.5 * scale, 12.0 * scale, "JetBrains Mono").weight(WEIGHT_LABEL);
+        let overflow_label_width = overflow_label.as_deref().map_or(0, |label| {
+            self.ribbon_text
+                .width(&mut self.text, label, overflow_style, palette.secondary)
+        });
+        let tray_layout = chrome::app_tray_layout(
+            width,
+            layout.clock.x as i32,
+            self.tray.items.len(),
+            overflow_label_width,
+        );
+        if std::env::var_os("AURORA_LAYOUT_DUMP").is_some() {
+            eprintln!(
+                "layout name=ribbon.clock x={} y={} w={} h={}",
+                layout.clock.x as i32,
+                layout.clock.y as i32,
+                layout.clock.width as i32,
+                layout.clock.height as i32,
+            );
+            for (i, region) in tray_layout.items.iter().enumerate() {
+                eprintln!(
+                    "layout name=ribbon.tray.item.{i} x={} y={} w={} h={}",
+                    region.x as i32, region.y as i32, region.width as i32, region.height as i32,
+                );
+            }
+            if let Some(region) = tray_layout.overflow {
+                eprintln!(
+                    "layout name=ribbon.tray.overflow x={} y={} w={} h={}",
+                    region.x as i32, region.y as i32, region.width as i32, region.height as i32,
+                );
+            }
+            if let Some(region) = tray_layout.separator {
+                eprintln!(
+                    "layout name=ribbon.tray.sep x={} y={} w={} h={}",
+                    region.x as i32, region.y as i32, region.width as i32, region.height as i32,
+                );
+            }
+        }
+        // Keep a long window title clear of the third-party tray just as it
+        // clears the clock when the tray is empty.
+        if !tray_layout.items.is_empty() {
+            let max_app_w =
+                (tray_layout.left_edge - layout.app_name.x as i32 - 2 * 24 - 3 * 9).max(0);
+            if layout.app_name.width as i32 > max_app_w {
+                layout.app_name.width = f64::from(max_app_w);
+                layout.search.x = layout.app_name.x + layout.app_name.width + 9.0;
+                layout.overview.x = layout.search.x + 24.0 + 9.0;
+            }
+        }
+        let tray_icons: Vec<Option<IconImage>> = self
+            .tray
+            .items
+            .iter()
+            .take(tray_layout.items.len())
+            .cloned()
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|item| self.tray_icon_for_item(&item))
+            .collect();
+        let tray_titles: Vec<String> = self
+            .tray
+            .items
+            .iter()
+            .take(tray_layout.items.len())
+            .map(|item| item.title.clone())
+            .collect();
+        let tray_keys: Vec<String> = self
+            .tray
+            .items
+            .iter()
+            .take(tray_layout.items.len())
+            .map(|item| item.key.clone())
+            .collect();
+        let active_tray_key = self.tray.active_item_key().map(str::to_owned);
+        let overflow_open = self.tray.overflow_open();
         let line_y = |style: TextStyle| (height - style.line_height.ceil() as i32) / 2;
         let clock_line = chrome::clock_line(layout.clock, height, clock_style);
         let mut pixels = Canvas::new_transparent(width, height);
@@ -5412,6 +5348,57 @@ impl Shell {
         dump.rect("ribbon.clock.line", clock_line.rect());
         dump.rect("ribbon.app", layout.app_name.rect());
         dump.rect("ribbon.overview", layout.overview.rect());
+
+        // Third-party SNI tray (`.app-tray`, `.tray-app`, `.tray-overflow`, `.app-tray-sep`).
+        for (slot, region) in tray_layout.items.iter().enumerate() {
+            let expanded = active_tray_key.as_deref() == tray_keys.get(slot).map(String::as_str);
+            if expanded {
+                let a = palette.accent;
+                canvas.fill(*region, 5., TextColor::rgba(a.r(), a.g(), a.b(), 36));
+                canvas.outline(*region, 5., [a.r(), a.g(), a.b(), 107]);
+            }
+            if let Some(Some(image)) = tray_icons.get(slot) {
+                canvas.color_icon(image, *region, 16., 4.);
+            } else {
+                let title = tray_titles.get(slot).map_or("?", String::as_str);
+                let tint = TILE_TINTS[icon_tint(title)];
+                let icon_box = Region::new(
+                    region.x as i32 + (region.width as i32 - 16) / 2,
+                    region.y as i32 + (region.height as i32 - 16) / 2,
+                    16,
+                    16,
+                );
+                canvas.fill(icon_box, 4., TextColor::rgba(tint.0, tint.1, tint.2, 255));
+            }
+            dump.rect(&format!("ribbon.tray.{slot}"), region.rect());
+            ribbon_regions.push((*region, RibbonAction::TrayItem(slot)));
+        }
+        if let (Some(overflow), Some(label)) = (tray_layout.overflow, overflow_label.as_deref()) {
+            let color = if overflow_open {
+                let a = palette.accent;
+                canvas.fill(overflow, 5., TextColor::rgba(a.r(), a.g(), a.b(), 36));
+                canvas.outline(overflow, 5., [a.r(), a.g(), a.b(), 107]);
+                palette.accent
+            } else {
+                palette.secondary
+            };
+            self.ribbon_text.draw(
+                &mut self.text,
+                &mut canvas,
+                "tray-overflow",
+                label,
+                overflow_style,
+                color,
+                overflow,
+                true,
+            );
+            dump.rect("ribbon.tray.overflow", overflow.rect());
+            ribbon_regions.push((overflow, RibbonAction::TrayOverflow));
+        }
+        if let Some(sep) = tray_layout.separator {
+            canvas.fill(sep, 0., palette.hairline);
+        }
+
         ribbon_regions.push((layout.clock, RibbonAction::Clock));
 
         let ai = layout.ai;
@@ -5607,6 +5594,18 @@ impl Shell {
                 apps.push(id.to_owned());
             }
         }
+        // Keep unpinned background apps (alive via aurora-appd or SNI) on the
+        // Dock until they actually quit (`docs/system-tray.md` §2).
+        for bg_id in self.background_app_ids() {
+            let id = chrome::canonical_app_id(&bg_id);
+            let id = self
+                .app_index(id)
+                .map(|index| chrome::canonical_app_id(&self.apps.entries()[index].id))
+                .unwrap_or(id);
+            if !id.is_empty() && !apps.iter().any(|app| app.eq_ignore_ascii_case(id)) {
+                apps.push(id.to_owned());
+            }
+        }
         let settings = apps
             .iter()
             .any(|id| id.eq_ignore_ascii_case(chrome::DOCK_SETTINGS_ID));
@@ -5692,303 +5691,6 @@ impl Shell {
     }
 
     /// Draw the Dock: the launcher orb, the pinned apps with running dots, and
-    /// the settings and trash group, plus the hover tooltip.
-    fn draw_dock(&mut self, dock_index: usize) -> Result<()> {
-        self.docks[dock_index]
-            .feedback
-            .sample(self.settings.reduce_motion);
-        let palette = self.palette();
-        let width = (METRICS.dock_w + TOOLTIP_SPACE).max(1);
-        let dock = &self.docks[dock_index];
-        let height = dock.height.max(1);
-        let mut canvas = Canvas::new_transparent(width, height);
-        let layout = dock.layout.clone();
-        let offset = dock.offset;
-        let hover = dock.hover;
-        let window_list_open = self.dock_windows_on(&dock.output);
-        let mut regions = Vec::new();
-
-        // The pill: glass 74 %, radius 20, hairline border, and the design's
-        // inner top highlight (one row of white at 10 %) for the machined edge.
-        //
-        // The design stacks `rgba(14,21,24,.72)` over a 30 px blur. The shell
-        // does not assume the compositor granted the acrylic object (an older
-        // compositor has no such global, and `reduce_transparency` switches it
-        // off), so it paints a darker base underneath: over a dark wallpaper a
-        // 72 % mid-tone panel is invisible, and the Dock has to read as a
-        // surface either way.
-        canvas.fill_rounded_rect(
-            0.0,
-            0.0,
-            METRICS.dock_w as f32,
-            layout.height as f32,
-            METRICS.panel_radius,
-            palette.pill_base,
-        );
-        canvas.fill_rounded_rect(
-            0.0,
-            0.0,
-            METRICS.dock_w as f32,
-            layout.height as f32,
-            METRICS.panel_radius,
-            palette.panel_bg,
-        );
-        canvas.fill_rounded_rect(
-            1.0,
-            1.0,
-            METRICS.dock_w as f32 - 2.0,
-            layout.height as f32 - 2.0,
-            METRICS.panel_radius - 1.0,
-            TextColor::rgba(255, 255, 255, 6),
-        );
-        canvas.fill_rect(1, 0, METRICS.dock_w - 2, 1, palette.hairline);
-
-        // The orb: the design's 135-degree blue-violet-mint gradient with the
-        // star glyph in white.
-        let orb = layout.orb;
-        canvas.fill_rounded_rect_with(
-            orb.x as f32,
-            orb.y as f32,
-            orb.width as f32,
-            orb.height as f32,
-            13.0,
-            |x, y| {
-                let t = ((x - orb.x as f32 + y - orb.y as f32)
-                    / (orb.width as f32 + orb.height as f32))
-                    .clamp(0.0, 1.0);
-                // Three stops: blue at 0, violet at 0.55, mint at 1.
-                let (a, b, u) = if t < 0.55 {
-                    ((0x40u8, 0x6Eu8, 0xFFu8), (0x8Bu8, 0x5Cu8, 0xF6u8), t / 0.55)
-                } else {
-                    (
-                        (0x8Bu8, 0x5Cu8, 0xF6u8),
-                        (0x22u8, 0xC5u8, 0x8Au8),
-                        (t - 0.55) / 0.45,
-                    )
-                };
-                let mix = |p: u8, q: u8| (p as f32 + (q as f32 - p as f32) * u).round() as u8;
-                TextColor::rgba(mix(a.0, b.0), mix(a.1, b.1), mix(a.2, b.2), 255)
-            },
-        );
-        self.paint_system_icon(
-            &mut canvas,
-            "aurora",
-            Region::from_floats(
-                layout.orb_icon.x + 1.0,
-                layout.orb_icon.y + 1.0,
-                layout.orb_icon.width - 2.0,
-                layout.orb_icon.height - 2.0,
-            ),
-            TextColor::rgba(255, 255, 255, 255),
-        );
-        regions.push((layout.orb, DockAction::Launcher));
-
-        for separator in layout.separators {
-            canvas.fill_rect(
-                separator.x as i32,
-                separator.y as i32,
-                separator.width as i32,
-                1,
-                palette.hairline,
-            );
-        }
-
-        // Pinned applications. Running state comes from the window list, which
-        // the compositor publishes on every change; a minimized window keeps
-        // its dot, which is how the design distinguishes "open" from "hidden".
-        for (slot, cell) in layout.apps.iter().enumerate() {
-            let index = offset + slot;
-            let Some(app_id) = self.dock_apps.get(index).cloned() else {
-                continue;
-            };
-            let name = self.dock_app_name(&app_id);
-            let focused = self.app_windows(&app_id).any(|window| window.active);
-            let running = self.running_app(&app_id).is_some();
-            let icon = self
-                .app_index(&app_id)
-                .and_then(|index| self.app_icon_at(index, cell.icon.width as i32))
-                .or_else(|| {
-                    chrome::PINNED_APPS
-                        .iter()
-                        .find(|(id, _, _)| *id == app_id)
-                        .and_then(|(_, _, icon)| self.dock_icon(icon, cell.icon.width as i32))
-                });
-            Self::paint_dock_cell(
-                &mut self.text,
-                &mut canvas,
-                cell,
-                icon,
-                &name,
-                running,
-                focused,
-                &self.docks[dock_index].feedback,
-                &palette,
-            );
-            regions.push((cell.region, DockAction::App(index)));
-        }
-
-        // Settings and trash.
-        for (index, cell) in layout.bottom.iter().enumerate() {
-            let (icon, name, action) = if index == 0 && layout.bottom.len() == 2 {
-                (
-                    "settings",
-                    l10n::t(l10n::Key::DockSettings),
-                    DockAction::Settings,
-                )
-            } else {
-                ("trash", l10n::t(l10n::Key::DockTrash), DockAction::Trash)
-            };
-            let running = action == DockAction::Settings
-                && self.running_app(chrome::DOCK_SETTINGS_ID).is_some();
-            let focused = action == DockAction::Settings
-                && self
-                    .app_windows(chrome::DOCK_SETTINGS_ID)
-                    .any(|window| window.active);
-
-            let icon = self.dock_icon(icon, cell.icon.width as i32);
-            Self::paint_dock_cell(
-                &mut self.text,
-                &mut canvas,
-                cell,
-                icon,
-                &name,
-                running,
-                focused,
-                &self.docks[dock_index].feedback,
-                &palette,
-            );
-            regions.push((cell.region, action));
-        }
-
-        // The tooltip lives in the transparent strip. It is drawn last so it
-        // is on top, and never inside the pill's input region.
-        if self.app_menu.is_none()
-            && !window_list_open
-            && let Some(action) = hover
-            && let Some(name) = self.dock_hover_label(action)
-            && let Some((cell, _)) = regions.iter().find(|(_, target)| *target == action)
-        {
-            let (x, y) = chrome::tooltip_origin(cell);
-            let bitmap =
-                self.text
-                    .rasterize(&name, 9.5, 12.0, "Inter", palette.text.as_rgba(), 140.0);
-            let tooltip_w = (bitmap.width as f64 + 16.0).min(TOOLTIP_SPACE as f64 - 12.0);
-            let tooltip_h = 22.0;
-            canvas.fill_rounded_rect(
-                x as f32,
-                (y - tooltip_h * 0.5) as f32,
-                tooltip_w as f32,
-                tooltip_h as f32,
-                6.0,
-                palette.launcher_bg,
-            );
-            canvas.stroke_rounded_rect(
-                x as f32,
-                (y - tooltip_h * 0.5) as f32,
-                tooltip_w as f32,
-                tooltip_h as f32,
-                6.0,
-                palette.glass_border,
-            );
-            canvas.blend_bitmap(&bitmap, x as i32 + 8, (y - 6.0) as i32);
-        }
-
-        let fullscreen_fade = self.chrome_opacity(&self.docks[dock_index].output);
-        let dock = &mut self.docks[dock_index];
-        let fade = fullscreen_fade * dock.reveal.position();
-        dock.regions = regions;
-        dock.feedback.paint(
-            &mut canvas,
-            &aurora_common::theme::Theme::from(&self.settings),
-            dock.regions.iter().map(|(r, action)| {
-                if *action == DockAction::Launcher {
-                    r.rounded(13.)
-                } else {
-                    r.dock_icon()
-                }
-            }),
-        );
-        Shell::submit_pixels(&dock.surface, &mut dock.pool, width, height, canvas, fade)
-    }
-
-    /// One Dock cell: hover background, the icon (or its initial), and the
-    /// running dot.
-    #[allow(clippy::too_many_arguments)]
-    fn paint_dock_cell(
-        text: &mut TextRenderer,
-        canvas: &mut Canvas,
-        cell: &chrome::DockCell,
-        icon: Option<IconImage>,
-        name: &str,
-        running: bool,
-        focused: bool,
-        feedback: &aurora_ui::Feedback,
-        palette: &ShellPalette,
-    ) {
-        // prototype.html .dock-app:hover .app-ic, centred inside a
-        // stationary cell. Request the cached icon at its original size.
-        let lift = f64::from(feedback.lift(cell.region));
-        feedback.paint_background(canvas, cell.region, 12., palette.card);
-        let size = (cell.icon.width * (1. + 0.05 * lift)).round() as i32;
-        let inset = (cell.icon.width - f64::from(size)) / 2.;
-        let box_ = Region::from_floats(
-            (cell.icon.x + inset).round(),
-            (cell.icon.y + inset - 2. * lift).round(),
-            size.into(),
-            size.into(),
-        );
-        match icon {
-            Some(image) => {
-                let image = if size == image.width && size == image.height {
-                    image
-                } else {
-                    resize_icon(&image, size, size)
-                };
-                blit_rgba(canvas, &image, box_.x as i32, box_.y as i32, size, size);
-            }
-            None => {
-                let tint = TILE_TINTS[icon_tint(name)];
-                canvas.fill_rounded_rect(
-                    box_.x as f32,
-                    box_.y as f32,
-                    box_.width as f32,
-                    box_.height as f32,
-                    if cell.compact { 10.0 } else { 11.0 },
-                    TextColor::rgba(tint.0, tint.1, tint.2, 255),
-                );
-                let initial = name
-                    .chars()
-                    .next()
-                    .unwrap_or('?')
-                    .to_uppercase()
-                    .to_string();
-                let bitmap = text.rasterize(
-                    &initial,
-                    (size as f32 * 0.42).max(8.0),
-                    size as f32 * 0.55,
-                    "Inter",
-                    TextColor::rgba(255, 255, 255, 255).as_rgba(),
-                    size as f32,
-                );
-                canvas.blend_bitmap(&bitmap, box_.x as i32 + size / 3, box_.y as i32 + size / 5);
-            }
-        }
-        if running {
-            // 3.5 px dot, sitting on the cell's bottom edge; focused windows
-            // get the full accent, background ones a dimmer copy.
-            let dot = if focused { 255 } else { 150 };
-            let accent = palette.accent.as_rgba();
-            canvas.fill_rounded_rect(
-                (cell.region.x + cell.region.width * 0.5 - 1.75) as f32,
-                (cell.region.y + cell.region.height - 4.5) as f32,
-                3.5,
-                3.5,
-                1.75,
-                TextColor::rgba(accent[0], accent[1], accent[2], dot),
-            );
-        }
-    }
-
     /// The decoded icon for a Dock name at `size`, cached.
     fn dock_icon(&mut self, name: &'static str, size: i32) -> Option<IconImage> {
         if let Some(cached) = self.dock_icons.get(name, size) {
@@ -6124,6 +5826,8 @@ impl LayerShellHandler for Shell {
             .is_some_and(|menu| menu.surface.wl_surface() == layer.wl_surface())
         {
             self.close_app_menu();
+        } else if self.tray_menu_matches(layer.wl_surface()) {
+            self.close_tray_menu();
         } else if self
             .dock_windows
             .as_ref()
@@ -6234,6 +5938,9 @@ impl LayerShellHandler for Shell {
         }
 
         if self.configure_dock_windows(layer.wl_surface()) {
+            return;
+        }
+        if self.configure_tray_menu(layer.wl_surface(), configure.new_size) {
             return;
         }
 
@@ -6698,6 +6405,10 @@ impl PointerHandler for Shell {
                 self.app_menu_pointer(event);
                 continue;
             }
+            if self.tray_menu_matches(&event.surface) {
+                self.tray_menu_pointer(event, qh);
+                continue;
+            }
             if self
                 .dock_windows
                 .as_ref()
@@ -7105,15 +6816,10 @@ impl PointerHandler for Shell {
                         .iter()
                         .find(|(region, _)| region.contains(x, y))
                     {
-                        // Appearance switches and category chips change what the
-                        // open overlay shows, so they must not close it;
+                        // Category chips and paging change what the open
+                        // launcher shows, so they must not close it;
                         // launching something must.
                         let keeps_open = match action {
-                            LauncherAction::ToggleDark
-                            | LauncherAction::ToggleMotion
-                            | LauncherAction::ToggleTransparency => {
-                                launcher.mode == OverlayMode::Control
-                            }
                             LauncherAction::Category(_) | LauncherAction::Page(_) => {
                                 launcher.mode == OverlayMode::Apps
                             }
@@ -7226,8 +6932,9 @@ impl PointerHandler for Shell {
                         });
                     }
                     Some((_, ChipAction::Ai)) => {
-                        eprintln!("chip: AI wants the smart centre (P2)");
-                        self.open_control_centre(qh);
+                        if let Err(err) = self.open_drawer(chrome::DrawerTab::Ai, qh) {
+                            eprintln!("fullscreen chip AI drawer failed: {err:?}");
+                        }
                     }
                     None => {}
                 }
@@ -7274,19 +6981,38 @@ impl PointerHandler for Shell {
             let Some(ribbon_index) = ribbon_index else {
                 continue;
             };
-            if button != 0x110 {
+            if button != 0x110 && button != 0x111 {
                 continue;
             }
-            let action = self.ribbons[ribbon_index]
+            let hit = self.ribbons[ribbon_index]
                 .regions
                 .iter()
                 .find(|(region, _)| region.contains(x, y))
-                .map(|(_, action)| *action);
+                .copied();
+            if button == 0x111 {
+                if let Some((region, RibbonAction::TrayItem(slot))) = hit
+                    && let Some(key) = self.tray.items.get(slot).map(|item| item.key.clone())
+                {
+                    let output = self.ribbons[ribbon_index].output.clone();
+                    let anchor_right_x = (region.x + region.width).round() as i32;
+                    if let Err(err) = self.open_tray_menu(&key, &output, anchor_right_x, qh) {
+                        eprintln!("could not open tray menu: {err:#}");
+                    }
+                }
+                continue;
+            }
+            let action = hit.map(|(_, action)| action);
             if !matches!(action, Some(RibbonAction::Clock)) {
                 self.close_calendar();
             }
-            if let Some(action) = action {
-                self.activate_ribbon(action, ribbon_index, qh);
+            if !matches!(
+                action,
+                Some(RibbonAction::TrayItem(_) | RibbonAction::TrayOverflow)
+            ) {
+                self.close_tray_menu();
+            }
+            if let Some((region, action)) = hit {
+                self.activate_ribbon(action, region, ribbon_index, qh);
             }
         }
     }
@@ -7313,7 +7039,15 @@ impl Shell {
     fn dock_hover_label(&self, action: DockAction) -> Option<String> {
         Some(match action {
             DockAction::Launcher => l10n::t(l10n::Key::DockLauncher).to_owned(),
-            DockAction::App(index) => self.dock_app_name(self.dock_apps.get(index)?),
+            DockAction::App(index) => {
+                let id = self.dock_apps.get(index)?;
+                let name = self.dock_app_name(id);
+                if self.running_app(id).is_none() && self.is_background_app(id) {
+                    l10n::one(l10n::Key::DockBackgroundRunning, &name)
+                } else {
+                    name
+                }
+            }
             DockAction::Settings => l10n::t(l10n::Key::DockSettings).to_owned(),
             DockAction::Trash => l10n::t(l10n::Key::DockTrash).to_owned(),
         })
@@ -7329,6 +7063,7 @@ impl Shell {
         qh: &QueueHandle<Self>,
     ) -> Result<()> {
         self.close_app_menu();
+        self.close_tray_menu();
         self.close_dock_windows();
         let dock = dock_source.map(|(index, _, _)| &self.docks[index]);
         let (output, size) = if let Some(dock) = dock {
@@ -7341,18 +7076,21 @@ impl Shell {
         let dock_source = dock_source
             .map(|(index, action, region)| (self.docks[index].output.clone(), action, region));
         let removal = launcher.then(|| self.removable_launcher_ref(&id)).flatten();
+        let quit = !launcher && (self.running_app(&id).is_some() || self.is_background_app(&id));
         let scale = if launcher {
             self.settings.text_size.factor()
         } else {
             1.0
         };
-        let region = chrome::app_menu_region(
+        let region = chrome::app_menu_region_with_separators(
             x,
             y,
             size.0 as i32,
             size.1 as i32,
             2 + usize::from(removal.is_some())
-                + usize::from(launcher && aurora_common::DEVELOPMENT_IMAGE),
+                + usize::from(launcher && aurora_common::DEVELOPMENT_IMAGE)
+                + usize::from(quit),
+            usize::from(quit),
             scale,
         );
         let pool = SlotPool::new(size.0 as usize * size.1 as usize * 4, &self.shm)?;
@@ -7388,6 +7126,7 @@ impl Shell {
             launcher,
             dock_source,
             removal,
+            quit,
             region,
             size,
             scale,
@@ -7409,133 +7148,12 @@ impl Shell {
         }
     }
 
-    fn draw_app_menu(&mut self) -> Result<()> {
-        let palette = self.palette();
-        let [r, g, b, a] = aurora_common::theme::Theme::from(&self.settings).focus;
-        let focus_color = TextColor::rgba(r, g, b, a);
-        let Some(menu) = self.app_menu.as_mut().filter(|menu| menu.configured) else {
-            return Ok(());
-        };
-        let mut canvas = Canvas::new_transparent(menu.size.0 as i32, menu.size.1 as i32);
-        let (x, y) = (menu.region.x as i32, menu.region.y as i32);
-        let w = menu.region.width as i32;
-        let h = menu.region.height as i32;
-        let inset = chrome::APP_MENU_INSET;
-        let row_h = chrome::app_menu_row_height(menu.scale);
-        // prototype.html `.app-menu` uses the strong glass and `.app-menu button` has a 6 px radius.
-        canvas.fill_rounded_rect(
-            x as f32,
-            y as f32,
-            w as f32,
-            h as f32,
-            10.0,
-            palette.launcher_bg,
-        );
-        canvas.stroke_rounded_rect(
-            x as f32,
-            y as f32,
-            w as f32,
-            h as f32,
-            10.0,
-            palette.glass_border,
-        );
-        let pinned = Self::dock_pins(&self.settings)
-            .iter()
-            .any(|id| id.eq_ignore_ascii_case(&menu.id));
-        let pin = if pinned {
-            l10n::Key::AppMenuUnpin
-        } else {
-            l10n::Key::AppMenuPin
-        };
-        for (index, label) in [l10n::Key::AppMenuOpen, pin]
-            .into_iter()
-            .chain(menu.removal.is_some().then_some(l10n::Key::AppMenuRemove))
-            .chain(menu.has_develop().then_some(l10n::Key::AppMenuDevelop))
-            .enumerate()
-        {
-            let top = y + inset + index as i32 * row_h;
-            let selected = menu.selected == Some(index);
-            let color = if selected {
-                let accent = palette.accent;
-                canvas.fill_rounded_rect(
-                    (x + inset) as f32,
-                    top as f32,
-                    (w - 2 * inset) as f32,
-                    row_h as f32,
-                    6.0,
-                    TextColor::rgba(accent.r(), accent.g(), accent.b(), 36),
-                );
-                if menu.keyboard_focus {
-                    for inset in [0.0, 1.0] {
-                        canvas.stroke_rounded_rect(
-                            (x + chrome::APP_MENU_INSET) as f32 + inset,
-                            top as f32 + inset,
-                            (w - 2 * chrome::APP_MENU_INSET) as f32 - 2.0 * inset,
-                            row_h as f32 - 2.0 * inset,
-                            6.0 - inset,
-                            focus_color,
-                        );
-                    }
-                    dump_region(
-                        "launcher.menu.focus",
-                        Region::new(
-                            x + chrome::APP_MENU_INSET,
-                            top,
-                            w - 2 * chrome::APP_MENU_INSET,
-                            row_h,
-                        ),
-                    );
-                }
-                accent
-            } else {
-                palette.text
-            };
-            let style = TextStyle::new(11.0 * menu.scale, 16.0 * menu.scale, "Inter");
-            let label = self.text.rasterize_styled(
-                &l10n::t(label),
-                style,
-                color.as_rgba(),
-                (w - 2 * (inset + 8)).max(1) as f32,
-            );
-            canvas.blend_bitmap(
-                &label,
-                x + inset + 8,
-                top + (row_h - style.line_height.ceil() as i32) / 2,
-            );
-        }
-        if let Some(acrylic) = &menu.acrylic {
-            acrylic.set_enabled(i32::from(!self.settings.opaque_panels()));
-        }
-        let controls = (0..menu.row_count() as i32).map(|row| {
-            Region::new(x + inset, y + inset + row * row_h, w - 2 * inset, row_h).custom()
-        });
-        menu.feedback.paint(
-            &mut canvas,
-            &aurora_common::theme::Theme::from(&self.settings),
-            controls,
-        );
-        Self::submit_pixels(
-            &menu.surface,
-            &mut menu.pool,
-            menu.size.0 as i32,
-            menu.size.1 as i32,
-            canvas,
-            1.0,
-        )
-    }
-
     fn app_menu_pointer(&mut self, event: &PointerEvent) {
         let Some(menu) = self.app_menu.as_mut() else {
             return;
         };
         let (x, y) = event.position;
-        let offset = y as i32 - menu.region.y as i32 - chrome::APP_MENU_INSET;
-        let inset = f64::from(chrome::APP_MENU_INSET);
-        let row_h = chrome::app_menu_row_height(menu.scale);
-        let row = (x >= menu.region.x + inset
-            && x < menu.region.x + menu.region.width - inset
-            && (0..menu.row_count() as i32 * row_h).contains(&offset))
-        .then(|| (offset / row_h) as usize);
+        let row = menu.hit_row(x, y);
         match event.kind {
             PointerEventKind::Motion { .. } | PointerEventKind::Enter { .. }
                 if menu.selected != row =>
@@ -7558,8 +7176,13 @@ impl Shell {
         };
         let (id, launcher) = (menu.id.clone(), menu.launcher);
         let removal = menu.removal.clone();
+        let is_quit = menu.quit_row().is_some() && row == menu.quit_row();
         let develop = menu.has_develop() && row == Some(menu.row_count() - 1);
         self.close_app_menu();
+        if is_quit {
+            self.quit_app(&id);
+            return;
+        }
         if develop {
             if let Some(index) = self.app_index(&id) {
                 Self::spawn_desktop(&self.apps.entries()[index], true);
@@ -7655,6 +7278,17 @@ impl Shell {
                         .map(|window| window.id)
                     {
                         self.queue_command(ShellCommand::Activate { id });
+                    } else if let Some(sni_key) = self
+                        .matching_sni_item_for_app(&app_id)
+                        .map(|item| item.key.clone())
+                        && let Some(handle) = &self.tray.handle
+                    {
+                        // Restore a tray-resident app directly via SNI Activate
+                        // instead of spawning a second sandboxed instance.
+                        if let Err(err) = handle.activate(&sni_key, 0, 0) {
+                            eprintln!("SNI restore for {app_id} failed: {err:#}");
+                            self.spawn_app_id(&app_id);
+                        }
                     } else {
                         self.spawn_app_id(&app_id);
                     }
@@ -7724,12 +7358,98 @@ impl Shell {
 
     fn watch_desktop_child(app_id: &str, mut child: std::process::Child) {
         let app_id = app_id.to_owned();
-        let field = format!("COREDUMP_PID={}", child.id());
+        let pid = child.id();
+        let field = format!("COREDUMP_PID={pid}");
+        register_launched_child(&app_id, pid);
         std::thread::spawn(move || {
             if let Ok(status) = child.wait() {
                 aurora_common::ipc::report_app_crash(&app_id, status, false, Some(&field));
             }
+            unregister_launched_child(pid);
         });
+    }
+
+    fn tracked_pids_for_app(&self, app_id: &str) -> Vec<u32> {
+        let target = chrome::canonical_app_id(app_id);
+        let guard = launched_apps().lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .iter()
+            .filter(|(id, _)| {
+                let canonical = chrome::canonical_app_id(id);
+                canonical.eq_ignore_ascii_case(target)
+                    || self.app_index(canonical).is_some()
+                        && self.app_index(canonical) == self.app_index(target)
+            })
+            .map(|(_, pid)| *pid)
+            .collect()
+    }
+
+    fn background_app_ids(&self) -> Vec<String> {
+        let mut ids: Vec<String> = launched_apps()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .map(|(id, _)| id.clone())
+            .collect();
+        // Also surface any installed app that registered an SNI tray item even
+        // if it was launched outside the shell (e.g. autostart or terminal).
+        for item in &self.tray.items {
+            if !item.id.is_empty()
+                && let Some(index) = self.app_index(&item.id)
+            {
+                let id = self.apps.entries()[index].id.clone();
+                if !ids
+                    .iter()
+                    .any(|existing| existing.eq_ignore_ascii_case(&id))
+                {
+                    ids.push(id);
+                }
+            }
+        }
+        ids
+    }
+
+    fn is_background_app(&self, app_id: &str) -> bool {
+        !self.tracked_pids_for_app(app_id).is_empty()
+            || self.matching_sni_item_for_app(app_id).is_some()
+    }
+
+    /// Terminate an app's background processes / windows from the Dock "Quit" menu.
+    fn quit_app(&mut self, app_id: &str) {
+        let window_ids: Vec<u64> = self.app_windows(app_id).map(|w| w.id).collect();
+        let pids = self.tracked_pids_for_app(app_id);
+        let sni_pid = self
+            .matching_sni_item_for_app(app_id)
+            .and_then(|item| item.pid);
+        eprintln!(
+            "dock quit app_id={app_id} windows={} tracked_pids={:?} sni_pid={:?}",
+            window_ids.len(),
+            pids,
+            sni_pid
+        );
+        for pid in pids {
+            if let Ok(pid) = i32::try_from(pid)
+                && pid > 1
+            {
+                // SAFETY: `pid` is a child process spawned by this shell user.
+                // `aurora-appd` runs `bwrap`/`flatpak` with `--die-with-parent`,
+                // so SIGTERM tears down the entire sandboxed app tree cleanly.
+                unsafe {
+                    libc::kill(pid, libc::SIGTERM);
+                }
+            }
+        }
+        if let Some(pid) = sni_pid
+            && let Ok(pid) = i32::try_from(pid)
+            && pid > 1
+        {
+            unsafe {
+                libc::kill(pid, libc::SIGTERM);
+            }
+        }
+        if !window_ids.is_empty() {
+            self.queue_command(ShellCommand::ForceClose { ids: window_ids });
+        }
     }
 
     /// Open the file manager, optionally straight into the trash.
@@ -7751,8 +7471,32 @@ impl Shell {
     /// not exist yet, so those three open the control centre — the closest
     /// working surface — rather than queueing a command nothing handles. When
     /// the drawer lands, only these three arms change.
-    fn activate_ribbon(&mut self, action: RibbonAction, index: usize, qh: &QueueHandle<Self>) {
+    fn activate_ribbon(
+        &mut self,
+        action: RibbonAction,
+        region: Region,
+        index: usize,
+        qh: &QueueHandle<Self>,
+    ) {
         match action {
+            RibbonAction::TrayItem(slot) => {
+                if let Some(key) = self.tray.items.get(slot).map(|item| item.key.clone()) {
+                    let output = self.ribbons[index].output.clone();
+                    let anchor_right_x = (region.x + region.width).round() as i32;
+                    let cx = (region.x + region.width * 0.5).round() as i32;
+                    let cy = (region.y + region.height * 0.5).round() as i32;
+                    self.activate_tray_item(&key, cx, cy, &output, anchor_right_x, qh);
+                }
+            }
+            RibbonAction::TrayOverflow => {
+                let output = self.ribbons[index].output.clone();
+                let width = self.ribbons[index].width.max(1) as i32;
+                let cap = chrome::app_tray_inline_cap(width);
+                let anchor_right_x = (region.x + region.width).round() as i32;
+                if let Err(err) = self.open_tray_overflow(&output, anchor_right_x, cap, qh) {
+                    eprintln!("could not open tray overflow: {err:#}");
+                }
+            }
             RibbonAction::Workspace(workspace) => {
                 let output = Some(self.output_index(&self.ribbons[index].output));
                 self.queue_command(ShellCommand::SwitchWorkspace {
@@ -8658,7 +8402,12 @@ impl Shell {
         }
         if let Some(existing) = self.calendar.as_mut() {
             existing.closing = false;
-            existing.appear.set_target(1.0);
+            if let Some(anim) = existing.anim.as_ref() {
+                anim.animate_transform(0.0, 0.0, 1.0, 1.0, 0.5, 0.0, AnimCurve::SpringSnappy, 0);
+                anim.animate_opacity(1.0, AnimCurve::SpringSnappy, 0);
+            } else {
+                existing.appear.set_target(1.0);
+            }
             existing
                 .surface
                 .set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
@@ -8693,9 +8442,16 @@ impl Shell {
 
         let pool_size = ((calendar::WIDTH + shadow * 2) * surface_height * 4) as usize;
         let pool = SlotPool::new(pool_size, &self.shm).context("creating the calendar pool")?;
+        let anim = self.create_surface_anim(layer.wl_surface(), AnimTarget::Calendar, qh);
+        if let Some(anim) = anim.as_ref() {
+            anim.set_from_transform(0.0, -8.0, 1.0, 1.0, 0.5, 0.0);
+            anim.set_from_opacity(0.0);
+            anim.animate_transform(0.0, 0.0, 1.0, 1.0, 0.5, 0.0, AnimCurve::SpringSnappy, 0);
+            anim.animate_opacity(1.0, AnimCurve::SpringSnappy, 0);
+        }
         let mut appear = Spring::new(SpringConfig::SNAPPY, 0.0);
         appear.set_target(1.0);
-        if self.settings.reduce_motion {
+        if self.settings.reduce_motion || anim.is_some() {
             appear.snap_to(1.0);
         }
         self.calendar = Some(CalendarFlyout {
@@ -8715,6 +8471,7 @@ impl Shell {
             event_scroll: 0,
             event_scroll_max: 0,
             focus: None,
+            anim,
             appear,
             closing: false,
             configured: false,
@@ -8866,12 +8623,19 @@ impl Shell {
             return;
         };
         if self.settings.reduce_motion {
-            self.calendar = None;
+            if let Some(calendar) = self.calendar.take() {
+                Self::destroy_surface_anim(calendar.anim);
+            }
             eprintln!("calendar closed");
             return;
         }
         calendar.closing = true;
-        calendar.appear.set_target(0.0);
+        if let Some(anim) = calendar.anim.as_ref() {
+            anim.animate_transform(0.0, -8.0, 1.0, 1.0, 0.5, 0.0, AnimCurve::SpringSnappy, 0);
+            anim.animate_opacity(0.0, AnimCurve::SpringSnappy, 0);
+        } else {
+            calendar.appear.set_target(0.0);
+        }
         // A closing frame must not take focus back from the next overlay.
         calendar
             .surface
@@ -8884,6 +8648,9 @@ impl Shell {
         let Some(calendar) = self.calendar.as_mut() else {
             return;
         };
+        if calendar.anim.is_some() {
+            return;
+        }
         calendar.appear.step(dt);
         if calendar.closing && calendar.appear.is_settled() {
             self.calendar = None;
@@ -8927,13 +8694,22 @@ impl Shell {
             }
             drawer.tab = tab;
             drawer.closing = false;
-            drawer.appear.set_target(1.0);
+            if let Some(anim) = drawer.anim.as_ref() {
+                anim.animate_transform(0.0, 0.0, 1.0, 1.0, 1.0, 0.5, AnimCurve::EaseOut, 280);
+                anim.animate_opacity(1.0, AnimCurve::EaseStandard, 200);
+            } else {
+                drawer.appear.set_target(1.0);
+            }
             drawer
                 .surface
                 .set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
             if let Some(veil) = self.veil.as_mut() {
                 veil.closing = false;
-                veil.appear.set_target(1.0);
+                if let Some(anim) = veil.anim.as_ref() {
+                    anim.animate_opacity(1.0, AnimCurve::EaseStandard, 240);
+                } else {
+                    veil.appear.set_target(1.0);
+                }
             }
             if tab == chrome::DrawerTab::Ai {
                 self.ai.history_requested = false;
@@ -8962,21 +8738,26 @@ impl Shell {
         veil_layer.commit();
         let veil_pool = SlotPool::new((width as usize * height as usize * 4).max(1), &self.shm)
             .context("creating the veil pool")?;
+        let veil_anim = self.create_surface_anim(veil_layer.wl_surface(), AnimTarget::Veil, qh);
+        if let Some(anim) = veil_anim.as_ref() {
+            anim.set_from_opacity(0.0);
+            anim.animate_opacity(1.0, AnimCurve::EaseStandard, 240);
+        }
+        let mut veil_appear = Spring::new(SpringConfig::SNAPPY, 0.0);
+        veil_appear.set_target(1.0);
+        if self.settings.reduce_motion || veil_anim.is_some() {
+            veil_appear.snap_to(1.0);
+        }
         self.veil = Some(Veil {
             surface: veil_layer,
             pool: veil_pool,
             width,
             height,
-            appear: Spring::new(SpringConfig::SNAPPY, 0.0),
+            anim: veil_anim,
+            appear: veil_appear,
             closing: false,
             configured: false,
         });
-        if let Some(veil) = self.veil.as_mut() {
-            veil.appear.set_target(1.0);
-            if self.settings.reduce_motion {
-                veil.appear.snap_to(1.0);
-            }
-        }
 
         let surface = self.compositor_state.create_surface(qh);
         let layer = self.layer_shell.create_layer_surface(
@@ -9010,9 +8791,16 @@ impl Shell {
             height as f64,
             0.0,
         );
+        let drawer_anim = self.create_surface_anim(layer.wl_surface(), AnimTarget::Drawer, qh);
+        if let Some(anim) = drawer_anim.as_ref() {
+            anim.set_from_transform(26.0, 0.0, 1.0, 1.0, 1.0, 0.5);
+            anim.set_from_opacity(0.0);
+            anim.animate_transform(0.0, 0.0, 1.0, 1.0, 1.0, 0.5, AnimCurve::EaseOut, 280);
+            anim.animate_opacity(1.0, AnimCurve::EaseStandard, 200);
+        }
         let mut appear = Spring::new(SpringConfig::SNAPPY, 0.0);
         appear.set_target(1.0);
-        if self.settings.reduce_motion {
+        if self.settings.reduce_motion || drawer_anim.is_some() {
             appear.snap_to(1.0);
         }
         self.drawer = Some(SmartCentre {
@@ -9028,6 +8816,7 @@ impl Shell {
             scrollable: DrawerScroll::default(),
             pointer: None,
             acrylic,
+            anim: drawer_anim,
             appear,
             closing: false,
             configured: false,
@@ -9246,28 +9035,40 @@ impl Shell {
                 return;
             }
             drawer.closing = true;
-            drawer.appear.set_target(0.0);
             if reduce_motion {
                 drawer.appear.snap_to(0.0);
             } else {
                 drawer
                     .surface
                     .set_keyboard_interactivity(KeyboardInteractivity::None);
+                if let Some(anim) = drawer.anim.as_ref() {
+                    anim.animate_transform(26.0, 0.0, 1.0, 1.0, 1.0, 0.5, AnimCurve::EaseOut, 200);
+                    anim.animate_opacity(0.0, AnimCurve::EaseStandard, 180);
+                } else {
+                    drawer.appear.set_target(0.0);
+                }
                 drawer.surface.commit();
             }
         }
         if let Some(veil) = self.veil.as_mut() {
             veil.closing = true;
-            veil.appear.set_target(0.0);
             if reduce_motion {
                 veil.appear.snap_to(0.0);
+            } else if let Some(anim) = veil.anim.as_ref() {
+                anim.animate_opacity(0.0, AnimCurve::EaseStandard, 180);
+                veil.surface.commit();
+            } else {
+                veil.appear.set_target(0.0);
             }
         }
         if reduce_motion {
             if let Some(drawer) = self.drawer.take() {
                 Shell::destroy_overlay_acrylic(drawer.acrylic);
+                Shell::destroy_surface_anim(drawer.anim);
             }
-            self.veil = None;
+            if let Some(veil) = self.veil.take() {
+                Shell::destroy_surface_anim(veil.anim);
+            }
             eprintln!("smart centre closed");
         }
     }
@@ -9276,24 +9077,28 @@ impl Shell {
     fn drawer_animating(&self) -> bool {
         self.drawer
             .as_ref()
-            .is_some_and(|drawer| !drawer.appear.is_settled())
+            .is_some_and(|drawer| drawer.anim.is_none() && !drawer.appear.is_settled())
             || self
                 .veil
                 .as_ref()
-                .is_some_and(|veil| !veil.appear.is_settled())
+                .is_some_and(|veil| veil.anim.is_none() && !veil.appear.is_settled())
     }
 
     /// Advance the drawer's springs and drop it once closed.
     fn tick_drawer(&mut self, dt: f32) {
         let mut finished = false;
-        if let Some(drawer) = self.drawer.as_mut() {
+        if let Some(drawer) = self.drawer.as_mut()
+            && drawer.anim.is_none()
+        {
             drawer.appear.step(dt);
             if drawer.closing && drawer.appear.is_settled() {
                 finished = true;
             }
         }
         let mut veil_finished = false;
-        if let Some(veil) = self.veil.as_mut() {
+        if let Some(veil) = self.veil.as_mut()
+            && veil.anim.is_none()
+        {
             veil.appear.step(dt);
             if veil.closing && veil.appear.is_settled() {
                 veil_finished = true;
@@ -9301,10 +9106,11 @@ impl Shell {
         }
         if finished && let Some(drawer) = self.drawer.take() {
             Shell::destroy_overlay_acrylic(drawer.acrylic);
+            Shell::destroy_surface_anim(drawer.anim);
             eprintln!("smart centre closed");
         }
-        if veil_finished {
-            self.veil = None;
+        if veil_finished && let Some(veil) = self.veil.take() {
+            Shell::destroy_surface_anim(veil.anim);
         }
     }
 
@@ -9312,32 +9118,6 @@ impl Shell {
     fn drawer_size(&self) -> (u32, u32) {
         let (width, height) = self.screen_size;
         (width.max(1), height.max(1))
-    }
-
-    /// `.veil` only dims the desktop. `.drawer` owns the moving blur.
-    fn draw_veil(&mut self) -> Result<()> {
-        let Some(veil) = self.veil.as_ref() else {
-            return Ok(());
-        };
-        if !veil.configured {
-            return Ok(());
-        }
-        let (width, height) = (veil.width.max(1) as i32, veil.height.max(1) as i32);
-        let alpha = veil.appear.position().clamp(0.0, 1.0);
-        let mut canvas = Canvas::new_transparent(width, height);
-        // `rgba(2,5,6,.28)` from the design, scaled by the open animation.
-        let [r, g, b, _] = [0x02u8, 0x05, 0x06, 255u8];
-        canvas.fill_rect(
-            0,
-            0,
-            width,
-            height,
-            TextColor::rgba(r, g, b, (0.28 * 255.0 * alpha).round() as u8),
-        );
-        let Some(veil) = self.veil.as_mut() else {
-            return Ok(());
-        };
-        Shell::submit_pixels(&veil.surface, &mut veil.pool, width, height, canvas, 1.0)
     }
 
     /// Paint the calendar flyout.
@@ -11996,6 +11776,13 @@ impl Shell {
                 text_width,
             );
             canvas.blend_bitmap(&media_sub, text_x, text_y + px(12) + 1);
+            if snapshot.can_raise {
+                let raise_w = (controls[0].x - media.x - 4.0).max(1.0);
+                regions.push((
+                    Region::from_floats(media.x, media.y, raise_w, media.height),
+                    DrawerAction::MediaRaise,
+                ));
+            }
 
             // `.mctrl`: previous, play/pause, next. The design's glyphs are
             // 11 px, and the `.play` triangle is 9 px. `Can*` decides both the
@@ -13345,6 +13132,13 @@ impl Shell {
                     eprintln!("drawer redraw failed: {err:?}");
                 }
             }
+            DrawerAction::MediaRaise => {
+                if let Err(err) = self.media.raise() {
+                    eprintln!("media raise failed: {err:#}");
+                } else {
+                    self.close_drawer();
+                }
+            }
             DrawerAction::ClearAll => {
                 self.history.clear();
                 if let Some(drawer) = self.drawer.as_mut()
@@ -13414,23 +13208,6 @@ impl Shell {
             self.draw_ribbon(index)?;
         }
         Ok(())
-    }
-
-    /// Show the control centre, toggling it if it is already the open overlay.
-    fn open_control_centre(&mut self, qh: &QueueHandle<Self>) {
-        let already = self
-            .launcher
-            .as_ref()
-            .is_some_and(|launcher| launcher.mode == OverlayMode::Control);
-        let result = if already {
-            self.close_launcher();
-            Ok(())
-        } else {
-            self.toggle_launcher(OverlayMode::Control, qh)
-        };
-        if let Err(err) = result {
-            eprintln!("overlay toggle failed: {err:?}");
-        }
     }
 
     // --- fullscreen -------------------------------------------------------
@@ -13693,201 +13470,6 @@ impl Shell {
             input_enabled: true,
         });
         eprintln!("fullscreen chip opened on {name}");
-    }
-
-    /// Paint the capsule: app icon, name, the `Esc` hint and the AI button.
-    fn draw_chip(&mut self, name: &str) -> Result<()> {
-        let entry = &self.fullscreen_outputs[name];
-        let (Some(chip), Some(window)) = (&entry.chip, &entry.window) else {
-            return Ok(());
-        };
-        let (width, height) = (chip.width.max(1) as i32, chip.height.max(1) as i32);
-        let app_id = window.app_id.clone();
-        let title = window.title.clone();
-        let appear = chip.appear.position().clamp(0.0, 1.0);
-        // The capsule has its own visibility: it fades in when summoned and
-        // out when the pointer has been still. Unlike the chrome fade it can
-        // cycle many times inside one fullscreen session, so the two springs
-        // are multiplied rather than one replacing the other.
-        let chrome = (1.0 - entry.chrome_fade.position()).clamp(0.0, 1.0);
-        let alpha = (appear * chrome).clamp(0.0, 1.0);
-        if alpha <= 0.001 {
-            // Nothing to paint. Clearing the buffer is what actually removes
-            // the capsule from the screen; skipping the draw would leave the
-            // last frame up.
-            let chip = self
-                .fullscreen_outputs
-                .get_mut(name)
-                .and_then(|entry| entry.chip.as_mut())
-                .expect("fullscreen chip still exists");
-            chip.feedback = aurora_ui::Feedback::default();
-            chip.dirty = false;
-            let canvas = Canvas::new_transparent(width, height);
-            return Shell::submit_pixels(&chip.surface, &mut chip.pool, width, height, canvas, 1.0);
-        }
-        let layout = chrome::fullscreen_chip_layout();
-        let palette = self.palette();
-        let mut canvas = Canvas::new_transparent(width, height);
-        let tint = |color: TextColor| {
-            let [r, g, b, a] = color.as_rgba();
-            TextColor::rgba(r, g, b, (a as f32 * alpha).round() as u8)
-        };
-        // The design slides the capsule down 6 px as it appears, which reads as
-        // it dropping out of the screen edge it was summoned from.
-        let drop = ((1.0 - appear) * -6.0).round() as i32;
-        canvas.fill_rounded_rect(
-            0.0,
-            drop as f32,
-            width as f32,
-            height as f32,
-            chrome::FS_CHIP_RADIUS,
-            tint(palette.launcher_bg),
-        );
-        canvas.stroke_rounded_rect(
-            0.0,
-            drop as f32,
-            width as f32,
-            height as f32,
-            chrome::FS_CHIP_RADIUS,
-            tint(palette.glass_border),
-        );
-
-        // The app's own tile, from the pinned set when it is one of ours,
-        // otherwise the accent square the Dock uses as a fallback.
-        let icon = chrome::PINNED_APPS
-            .iter()
-            .find(|(id, _, _)| *id == app_id)
-            .and_then(|(_, _, icon)| self.dock_icon(icon, chrome::FS_ICON));
-        match icon {
-            Some(icon) => blit_rgba(
-                &mut canvas,
-                &icon,
-                layout.icon.x as i32,
-                layout.icon.y as i32 + drop,
-                chrome::FS_ICON,
-                chrome::FS_ICON,
-            ),
-            None => {
-                canvas.fill_rounded_rect(
-                    layout.icon.x as f32,
-                    layout.icon.y as f32 + drop as f32,
-                    chrome::FS_ICON as f32,
-                    chrome::FS_ICON as f32,
-                    5.0,
-                    tint(palette.accent),
-                );
-            }
-        }
-
-        // Name, then the design's muted "全屏" sub-label beside it.
-        let label = if title.is_empty() {
-            chrome::app_display_name(&app_id)
-        } else {
-            title
-        };
-        let bitmap = self.text.rasterize(
-            &label,
-            CHIP_TITLE_FONT,
-            CHIP_TITLE_LINE,
-            "Inter",
-            tint(palette.text).as_rgba(),
-            layout.title.width as f32,
-        );
-        canvas.blend_bitmap(
-            &bitmap,
-            layout.title.x as i32,
-            layout.title.y as i32 + (height - bitmap.height as i32) / 2 + drop,
-        );
-        let sub = self.text.rasterize(
-            &l10n::t(l10n::Key::Fullscreen),
-            9.0,
-            12.0,
-            "Inter",
-            tint(palette.tertiary).as_rgba(),
-            layout.subtitle.width as f32,
-        );
-        canvas.blend_bitmap(
-            &sub,
-            layout.subtitle.x as i32,
-            layout.subtitle.y as i32 + (height - sub.height as i32) / 2 + drop,
-        );
-
-        // The exit button: a key cap plus "退出全屏", on the design's 5 px
-        // radius. The whole button is the target, not just the label.
-        canvas.fill_rounded_rect(
-            layout.exit.x as f32,
-            layout.exit.y as f32 + drop as f32,
-            layout.exit.width as f32,
-            layout.exit.height as f32,
-            5.0,
-            tint(palette.button),
-        );
-        let keycap = self.text.rasterize(
-            "Esc",
-            7.5,
-            10.0,
-            "Inter",
-            tint(palette.tertiary).as_rgba(),
-            20.0,
-        );
-        let exit_label = self.text.rasterize(
-            &l10n::t(l10n::Key::ExitFullscreen),
-            9.0,
-            12.0,
-            "Inter",
-            tint(palette.secondary).as_rgba(),
-            44.0,
-        );
-        // The two are laid out by hand: a 5 px inset, the cap, a 4 px gap, the
-        // label. Measuring both would need the rasterizer's advance widths,
-        // which this path does not expose.
-        let exit_text_y = layout.exit.y as i32 + (layout.exit.height as i32 - 12) / 2;
-        canvas.blend_bitmap(&keycap, layout.exit.x as i32 + 5, exit_text_y + drop);
-        canvas.blend_bitmap(
-            &exit_label,
-            layout.exit.x as i32 + 5 + 20,
-            exit_text_y + drop,
-        );
-
-        // Separator, then the AI button with the Aurora orb.
-        canvas.fill_rect(
-            layout.separator.x as i32,
-            layout.separator.y as i32 + drop,
-            layout.separator.width as i32,
-            layout.separator.height as i32,
-            tint(palette.hairline),
-        );
-        canvas.fill_rounded_rect(
-            layout.ai.x as f32,
-            layout.ai.y as f32 + drop as f32,
-            layout.ai.width as f32,
-            layout.ai.height as f32,
-            5.0,
-            tint(palette.card),
-        );
-        let ai = self
-            .text
-            .rasterize("AI", 9.0, 12.0, "Inter", tint(palette.text).as_rgba(), 16.0);
-        canvas.blend_bitmap(
-            &ai,
-            layout.ai.x as i32 + (layout.ai.width as i32 - ai.width as i32) / 2,
-            layout.ai.y as i32 + (layout.ai.height as i32 - ai.height as i32) / 2 + drop,
-        );
-
-        let chip = self
-            .fullscreen_outputs
-            .get_mut(name)
-            .and_then(|entry| entry.chip.as_mut())
-            .expect("fullscreen chip still exists");
-        chip.buttons = vec![(layout.exit, ChipAction::Exit), (layout.ai, ChipAction::Ai)];
-        chip.dirty = false;
-        chip.feedback.paint(
-            &mut canvas,
-            &aurora_common::theme::Theme::from(&self.settings),
-            chip.buttons.iter().map(|(r, _)| r.rounded(6.)),
-        );
-        let surface = chip.surface.clone();
-        Shell::submit_pixels(&surface, &mut chip.pool, width, height, canvas, 1.0)
     }
 
     /// Summon the capsule because the pointer reached the top edge.
@@ -14155,6 +13737,9 @@ impl KeyboardHandler for Shell {
         if self.dock_windows_key(event.keysym, qh) {
             return;
         }
+        if self.tray_menu_key(event.keysym, qh) {
+            return;
+        }
         if let Some(menu) = self.app_menu.as_mut() {
             match event.keysym {
                 Keysym::Right => {
@@ -14338,30 +13923,6 @@ impl KeyboardHandler for Shell {
 
         match self.launcher.as_ref().map(|launcher| launcher.mode) {
             Some(OverlayMode::Apps) => self.launcher_key(event, qh),
-            Some(OverlayMode::Control) => {
-                let launcher = self.launcher.as_mut().expect("launcher is open");
-                match event.keysym {
-                    Keysym::Escape => self.close_launcher(),
-                    Keysym::Return | Keysym::KP_Enter => {
-                        if let Some((_, action)) = launcher.buttons.get(launcher.selected).cloned()
-                        {
-                            self.launch_action(action);
-                        }
-                    }
-                    Keysym::Up | Keysym::Down | Keysym::Home => {
-                        let step = if event.keysym == Keysym::Up { -1 } else { 1 };
-                        launcher.selected = if event.keysym == Keysym::Home {
-                            0
-                        } else {
-                            list_neighbour(launcher.selected, launcher.buttons.len(), step)
-                        };
-                        if let Err(err) = self.draw_launcher() {
-                            eprintln!("control centre redraw failed: {err:?}");
-                        }
-                    }
-                    _ => {}
-                }
-            }
             _ if event.keysym == Keysym::Escape => self.close_launcher(),
             _ => {}
         }
@@ -14402,32 +13963,6 @@ impl ProvidesRegistryState for Shell {
     }
 
     registry_handlers![OutputState, SeatState];
-}
-
-/// Read the first battery from sysfs. Returns `(percent, charging)`.
-fn battery_state() -> Option<(u8, bool)> {
-    let entries = fs::read_dir("/sys/class/power_supply").ok()?;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let is_battery = fs::read_to_string(path.join("type"))
-            .map(|kind| kind.trim() == "Battery")
-            .unwrap_or(false);
-        if !is_battery {
-            continue;
-        }
-        let percent = fs::read_to_string(path.join("capacity"))
-            .ok()
-            .and_then(|value| value.trim().parse::<u8>().ok())
-            .unwrap_or(0);
-        let charging = fs::read_to_string(path.join("status"))
-            .map(|status| {
-                let status = status.trim();
-                status == "Charging" || status == "Full"
-            })
-            .unwrap_or(false);
-        return Some((percent, charging));
-    }
-    None
 }
 
 /// The default sink's level, cached the same way.
@@ -14564,6 +14099,66 @@ impl Dispatch<OrgAuroraAcrylicV1, ()> for Shell {
         _connection: &Connection,
         _queue: &QueueHandle<Self>,
     ) {
+    }
+}
+
+impl Dispatch<OrgAuroraAnimManagerV1, ()> for Shell {
+    fn event(
+        _state: &mut Self,
+        _proxy: &OrgAuroraAnimManagerV1,
+        _event: anim_protocol::org_aurora_anim_manager_v1::Event,
+        _data: &(),
+        _connection: &Connection,
+        _queue: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+impl Dispatch<OrgAuroraSurfaceAnimV1, AnimTarget> for Shell {
+    fn event(
+        state: &mut Self,
+        _proxy: &OrgAuroraSurfaceAnimV1,
+        event: SurfaceAnimEvent,
+        target: &AnimTarget,
+        _connection: &Connection,
+        _queue: &QueueHandle<Self>,
+    ) {
+        let SurfaceAnimEvent::Settled { .. } = event;
+        match target {
+            AnimTarget::Launcher => {
+                if state.launcher.as_ref().is_some_and(|l| l.closing)
+                    && let Some(launcher) = state.launcher.take()
+                {
+                    Shell::destroy_overlay_acrylic(launcher.acrylic);
+                    Shell::destroy_surface_anim(launcher.anim);
+                    eprintln!("launcher closed");
+                }
+            }
+            AnimTarget::Drawer => {
+                if state.drawer.as_ref().is_some_and(|d| d.closing)
+                    && let Some(drawer) = state.drawer.take()
+                {
+                    Shell::destroy_overlay_acrylic(drawer.acrylic);
+                    Shell::destroy_surface_anim(drawer.anim);
+                    eprintln!("smart centre closed");
+                }
+            }
+            AnimTarget::Veil => {
+                if state.veil.as_ref().is_some_and(|v| v.closing)
+                    && let Some(veil) = state.veil.take()
+                {
+                    Shell::destroy_surface_anim(veil.anim);
+                }
+            }
+            AnimTarget::Calendar => {
+                if state.calendar.as_ref().is_some_and(|c| c.closing)
+                    && let Some(calendar) = state.calendar.take()
+                {
+                    Shell::destroy_surface_anim(calendar.anim);
+                    eprintln!("calendar closed");
+                }
+            }
+        }
     }
 }
 

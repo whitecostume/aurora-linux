@@ -134,6 +134,7 @@ fi
 if [[ "$DENY_STATUS" -ne 0 ]] \
     || ! grep -q "screencopy=rejected" "$DENY_LOG" \
     || ! grep -q "acrylic=rejected" "$DENY_LOG" \
+    || ! grep -q "anim=rejected" "$DENY_LOG" \
     || ! grep -q "data-control=hidden" "$DENY_LOG" \
     || ! grep -q "session-lock=hidden" "$DENY_LOG"; then
     echo "Capability gate test failed: untrusted client was not denied" >&2
@@ -149,6 +150,11 @@ fi
 if ! grep -q "rejecting acrylic manager bind from an untrusted client" <<<"$CLEAN_LOG"; then
     echo "Capability gate test failed: compositor logged no acrylic rejection" >&2
     grep -i "acrylic" <<<"$CLEAN_LOG" >&2 || true
+    exit 1
+fi
+if ! grep -q "rejecting surface animation manager bind from an untrusted client" <<<"$CLEAN_LOG"; then
+    echo "Capability gate test failed: compositor logged no animation manager rejection" >&2
+    grep -i "animation" <<<"$CLEAN_LOG" >&2 || true
     exit 1
 fi
 

@@ -26,6 +26,7 @@ aurora-i18n.workspace = true
 aurora-ics = { path = "../aurora-ics" }
 aurora-motion = { path = "../aurora-motion" }
 aurora-mpris = { path = "../aurora-mpris" }
+aurora-sni.workspace = true
 aurora-net = { path = "../aurora-net" }
 aurora-search = { path = "../aurora-search" }
 aurora-text = { path = "../aurora-text" }

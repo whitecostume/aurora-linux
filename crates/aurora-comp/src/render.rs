@@ -10,7 +10,7 @@ struct SceneElements {
     window_elements: Vec<Vec<SurfaceElement>>,
     xdg_popup_elements: Vec<Vec<SurfaceElement>>,
     ime_popup_elements: Vec<SurfaceElement>,
-    layer_elements: Vec<Vec<SurfaceElement>>,
+    layer_elements: Vec<Vec<surface_anim::AnimatedLayerElement>>,
     x11_popup_elements: Vec<Vec<SurfaceElement>>,
     dnd_icon_elements: Vec<SurfaceElement>,
 }
@@ -972,18 +972,30 @@ fn collect_layer_elements(
     renderer: &mut GlesRenderer,
     layers: &[LayerWindow],
     scale: f64,
-) -> Vec<Vec<WaylandSurfaceRenderElement<GlesRenderer>>> {
+) -> Vec<Vec<surface_anim::AnimatedLayerElement>> {
     layers
         .iter()
         .map(|layer| {
-            render_elements_from_surface_tree(
+            let anim = surface_anim::snapshot(layer.surface.wl_surface());
+            if anim.opacity <= 0.001 {
+                return Vec::new();
+            }
+            let shifted = Point::<f64, Logical>::from((
+                layer.position.x as f64 + anim.dx as f64,
+                layer.position.y as f64 + anim.dy as f64,
+            ));
+            let pos = shifted.to_physical_precise_round(scale);
+            render_elements_from_surface_tree::<_, WaylandSurfaceRenderElement<GlesRenderer>>(
                 renderer,
                 layer.surface.wl_surface(),
-                layer.position.to_physical_precise_round(scale),
+                pos,
                 scale,
-                1.0,
+                anim.opacity,
                 Kind::Unspecified,
             )
+            .into_iter()
+            .filter_map(|elem| surface_anim::wrap_element(elem, &anim, pos, layer.size, scale))
+            .collect()
         })
         .collect()
 }
@@ -2232,7 +2244,9 @@ pub(super) fn acrylic_targets(
         let Some(acrylic) = acrylic else {
             continue;
         };
-        if !acrylic.enabled || acrylic.opacity == 0.0 {
+        let anim = surface_anim::snapshot(layer.surface.wl_surface());
+        let effective_opacity = acrylic.opacity * anim.opacity;
+        if !acrylic.enabled || effective_opacity <= 0.001 {
             continue;
         }
         let layer_rect = Rectangle::from_size(layer.size);
@@ -2240,23 +2254,21 @@ pub(super) fn acrylic_targets(
         let Some(region) = local.intersection(layer_rect) else {
             continue;
         };
-        let global = Rectangle::new(
-            Point::from((
-                layer.position.x + region.loc.x - origin.x,
-                layer.position.y + region.loc.y - origin.y,
-            )),
-            region.size,
-        )
-        .to_physical_precise_round(scale);
+        let layer_rel = Point::from((layer.position.x - origin.x, layer.position.y - origin.y));
+        let Some(transformed) = anim.transform_rect(layer_rel, layer.size, region) else {
+            continue;
+        };
+        let global = transformed.to_physical_precise_round(scale);
         let Some(destination) = global.intersection(screen) else {
             continue;
         };
+        let radius_scale = anim.scale_x.min(anim.scale_y);
         targets.push(AcrylicTarget {
             layer: index,
             destination,
-            radius: acrylic.radius * scale as f32,
+            radius: acrylic.radius * radius_scale * scale as f32,
             tint: acrylic.tint,
-            opacity: acrylic.opacity,
+            opacity: effective_opacity,
             texture: None,
         });
     }
@@ -2661,7 +2673,7 @@ fn draw_acrylic_backdrop(
 fn draw_scene_layers(
     frame: &mut GlesFrame<'_, '_>,
     order: &[usize],
-    elements: &[Vec<WaylandSurfaceRenderElement<GlesRenderer>>],
+    elements: &[Vec<surface_anim::AnimatedLayerElement>],
     acrylic: &[AcrylicTarget],
     program: Option<&GlesTexProgram>,
     damage: &[Rectangle<i32, Physical>],

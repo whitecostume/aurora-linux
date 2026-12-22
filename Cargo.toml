@@ -35,6 +35,7 @@ members = [
     "crates/aurora-net",
     "crates/aurora-bt",
     "crates/aurora-mpris",
+    "crates/aurora-sni",
     "crates/aurora-audio",
     "crates/aurora-ics",
     "crates/aurora-calendar",
@@ -58,6 +59,7 @@ aurora-text = { path = "crates/aurora-text" }
 aurora-scene = { path = "crates/aurora-scene" }
 aurora-motion = { path = "crates/aurora-motion" }
 aurora-common = { path = "crates/aurora-common" }
+aurora-sni = { path = "crates/aurora-sni" }
 aurora-i18n = { path = "crates/aurora-i18n" }
 aurora-i18n-build = { path = "crates/aurora-i18n-build" }
 fluent-bundle = "0.16"

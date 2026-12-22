@@ -1,0 +1,18 @@
+[package]
+name = "aurora-sni"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "aurora_sni"
+path = "src/lib.rs"
+
+# Test fixture: a fake StatusNotifierItem + DBusMenu app on a private bus.
+[[bin]]
+name = "aurora-sni-mock"
+path = "src/bin/mock-tray.rs"
+
+[dependencies]
+anyhow.workspace = true
+zbus.workspace = true

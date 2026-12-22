@@ -64,6 +64,22 @@ impl MediaCache {
             .context("the MPRIS poller is not running")?;
         handle.control(&snapshot.player, action)
     }
+
+    /// Ask the player currently on the card to raise its main window.
+    pub fn raise(&self) -> Result<()> {
+        let snapshot = self
+            .snapshot
+            .as_ref()
+            .context("no MPRIS player is on the card")?;
+        if !snapshot.can_raise {
+            anyhow::bail!("the player does not advertise CanRaise");
+        }
+        let handle = self
+            .handle
+            .as_ref()
+            .context("the MPRIS poller is not running")?;
+        handle.raise(&snapshot.player)
+    }
 }
 
 /// Start the poller, decode art on its thread, and report changes.

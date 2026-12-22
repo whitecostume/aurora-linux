@@ -130,4 +130,36 @@ impl RibbonCanvas<'_> {
             self.target.draw_image(image, (x as f32, y as f32), None);
         }
     }
+
+    /// Draw a full-colour RGBA8888 icon (e.g. a third-party SNI `IconPixmap`)
+    /// centred inside `cell` at `size`×`size` with rounded corners (`radius`).
+    pub fn color_icon(&mut self, image: &IconImage, cell: Region, size: f32, radius: f32) {
+        let info = ImageInfo::new(
+            (image.width, image.height),
+            ColorType::RGBA8888,
+            AlphaType::Unpremul,
+            None,
+        );
+        let Some(raster) = sk::images::raster_from_data(
+            &info,
+            sk::Data::new_copy(&image.pixels),
+            image.width as usize * 4,
+        ) else {
+            return;
+        };
+        let x = cell.x as f32 + (cell.width as f32 - size) * 0.5;
+        let y = cell.y as f32 + (cell.height as f32 - size) * 0.5;
+        let dst = sk::Rect::from_xywh(x, y, size, size);
+        let rrect = sk::RRect::new_rect_xy(dst, radius, radius);
+        self.target.save();
+        self.target.clip_rrect(rrect, sk::ClipOp::Intersect, true);
+        self.target.draw_image_rect_with_sampling_options(
+            raster,
+            None,
+            dst,
+            sk::FilterMode::Linear,
+            Paint::default().set_anti_alias(true),
+        );
+        self.target.restore();
+    }
 }

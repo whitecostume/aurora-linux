@@ -1,0 +1,179 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="aurora_anim_v1">
+  <copyright>
+    Copyright (c) 2026 Aurora contributors
+
+    Permission is hereby granted, free of charge, to any person obtaining a
+    copy of this software and associated documentation files (the "Software"),
+    to deal in the Software without restriction, including without limitation
+    the rights to use, copy, modify, merge, publish, distribute, sublicense,
+    and/or sell copies of the Software, and to permit persons to whom the
+    Software is furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice (including the next
+    paragraph) shall be included in all copies or substantial portions of the
+    Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL
+    THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+    FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+    DEALINGS IN THE SOFTWARE.
+  </copyright>
+
+  <description summary="compositor-driven surface animations">
+    This protocol lets a trusted Aurora shell component delegate transform,
+    opacity and clip animations for its surfaces and subsurfaces to the
+    compositor. The client paints its content once and declares target states
+    with aurora-motion curve tokens; the compositor interpolates at display
+    refresh / presentation time, handles mid-flight retargeting and reversal,
+    and enforces the global reduce_motion accessibility setting.
+
+    Warning! The protocol described in this file is a private Aurora
+    extension restricted to trusted binaries. Backward incompatible changes
+    may be made without bumping the major version.
+  </description>
+
+  <interface name="org_aurora_anim_manager_v1" version="1">
+    <description summary="manager for compositor-driven surface animations">
+      An interface for creating animation controllers bound to surfaces.
+    </description>
+
+    <request name="destroy" type="destructor">
+      <description summary="destroy the manager">
+        Destroy the manager object. Existing animation objects remain valid.
+      </description>
+    </request>
+
+    <request name="get_animation">
+      <description summary="create an animation controller for a surface">
+        Attach or reset compositor-driven animation state for the given
+        wl_surface (including layer surfaces and subsurfaces). The surface must
+        belong to the same client.
+      </description>
+      <arg name="id" type="new_id" interface="org_aurora_surface_anim_v1"/>
+      <arg name="surface" type="object" interface="wl_surface"/>
+    </request>
+  </interface>
+
+  <interface name="org_aurora_surface_anim_v1" version="1">
+    <description summary="animation controller for a surface">
+      Controls compositor-side translation, scaling, opacity and clip
+      transitions for one wl_surface. Retargeting a channel while it is in
+      flight continues smoothly from the current visual state (preserving
+      spring velocity for spring curves).
+    </description>
+
+    <enum name="curve">
+      <description summary="interpolation curve token from aurora-motion">
+        Selects either an analytic spring preset or a timed easing curve.
+        Duration is ignored for instant and spring curves.
+      </description>
+      <entry name="instant" value="0" summary="snap immediately to target"/>
+      <entry name="spring_snappy" value="1" summary="SpringConfig::SNAPPY (420, 30, 1)"/>
+      <entry name="spring_gentle" value="2" summary="SpringConfig::GENTLE (220, 26, 1)"/>
+      <entry name="ease_out" value="3" summary="CubicBezier(0.16, 1.0, 0.3, 1.0)"/>
+      <entry name="ease_standard" value="4" summary="CubicBezier(0.25, 0.1, 0.25, 1.0)"/>
+      <entry name="linear" value="5" summary="linear interpolation"/>
+    </enum>
+
+    <request name="set_from_transform">
+      <description summary="seed initial transform when idle">
+        Sets the current transform immediately when the transform channel is
+        not already animating. Ignored if a transform transition is in flight
+        so mid-flight reversals stay continuous.
+      </description>
+      <arg name="dx" type="fixed" summary="logical x offset"/>
+      <arg name="dy" type="fixed" summary="logical y offset"/>
+      <arg name="scale_x" type="fixed" summary="horizontal scale factor"/>
+      <arg name="scale_y" type="fixed" summary="vertical scale factor"/>
+      <arg name="anchor_x" type="fixed" summary="normalized horizontal pivot (0.0..1.0)"/>
+      <arg name="anchor_y" type="fixed" summary="normalized vertical pivot (0.0..1.0)"/>
+    </request>
+
+    <request name="set_from_opacity">
+      <description summary="seed initial opacity when idle">
+        Sets the current opacity immediately when the opacity channel is idle.
+      </description>
+      <arg name="opacity" type="fixed" summary="opacity in 0.0..1.0"/>
+    </request>
+
+    <request name="set_from_clip">
+      <description summary="seed initial clip rectangle when idle">
+        Sets the current surface-local clip rectangle when the clip channel is
+        idle. Negative width or height clears clipping.
+      </description>
+      <arg name="x" type="fixed"/>
+      <arg name="y" type="fixed"/>
+      <arg name="width" type="fixed"/>
+      <arg name="height" type="fixed"/>
+    </request>
+
+    <request name="animate_transform">
+      <description summary="animate translation and scale to target">
+        Starts or retargets translation (logical px) and scale around the
+        normalized pivot (anchor_x, anchor_y). Under reduce_motion, snaps to
+        target immediately and emits settled.
+      </description>
+      <arg name="dx" type="fixed"/>
+      <arg name="dy" type="fixed"/>
+      <arg name="scale_x" type="fixed"/>
+      <arg name="scale_y" type="fixed"/>
+      <arg name="anchor_x" type="fixed"/>
+      <arg name="anchor_y" type="fixed"/>
+      <arg name="curve" type="uint" enum="curve"/>
+      <arg name="duration_ms" type="uint"/>
+    </request>
+
+    <request name="animate_opacity">
+      <description summary="animate opacity to target">
+        Starts or retargets surface opacity (0.0..1.0). Also scales any
+        attached acrylic backdrop opacity on the same surface.
+      </description>
+      <arg name="opacity" type="fixed"/>
+      <arg name="curve" type="uint" enum="curve"/>
+      <arg name="duration_ms" type="uint"/>
+    </request>
+
+    <request name="animate_clip">
+      <description summary="animate surface-local clip rectangle">
+        Starts or retargets a surface-local clip rectangle. Negative width or
+        height disables clipping immediately.
+      </description>
+      <arg name="x" type="fixed"/>
+      <arg name="y" type="fixed"/>
+      <arg name="width" type="fixed"/>
+      <arg name="height" type="fixed"/>
+      <arg name="curve" type="uint" enum="curve"/>
+      <arg name="duration_ms" type="uint"/>
+    </request>
+
+    <request name="snap">
+      <description summary="snap all channels to their current targets">
+        Immediately completes all active transitions on this surface.
+      </description>
+    </request>
+
+    <request name="clear">
+      <description summary="reset animation state to identity">
+        Resets transform to identity, opacity to 1.0 and clears clipping.
+      </description>
+    </request>
+
+    <request name="destroy" type="destructor">
+      <description summary="destroy the animation controller">
+        Detaches animation state from the surface, restoring identity rendering.
+      </description>
+    </request>
+
+    <event name="settled">
+      <description summary="all animations on this surface have settled">
+        Sent when the last active channel reaches its target (or immediately
+        when reduce_motion snaps an animation).
+      </description>
+      <arg name="serial" type="uint"/>
+    </event>
+  </interface>
+</protocol>

@@ -395,13 +395,18 @@ fn run(
         appimage.map_or(program, Path::as_os_str),
         &resolved.signature,
     )?;
-    let dbus_proxy = if policy.portals {
+    let dbus_proxy = if appimage.is_some() {
+        DbusProxy::start_for_appimage(&policy)?
+    } else if policy.portals {
         Some(DbusProxy::start(&space, &policy.dbus_talk)?)
     } else {
         None
     };
 
     let mut sandbox = Sandbox::new(space, policy);
+    if let Some(proxy) = dbus_proxy.as_ref() {
+        sandbox.set_bus_socket(Some(proxy.socket().to_path_buf()));
+    }
     eprintln!(
         "aurora-appd: launching {} with app space {} ({}, signature {})",
         id,

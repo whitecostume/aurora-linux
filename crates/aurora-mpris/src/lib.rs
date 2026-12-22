@@ -136,6 +136,7 @@ pub struct MediaSnapshot {
     pub can_pause: bool,
     pub can_go_next: bool,
     pub can_go_previous: bool,
+    pub can_raise: bool,
 }
 
 impl MediaSnapshot {
@@ -233,12 +234,30 @@ impl MprisClient {
         };
         // Identity lives on the root interface, which only the winner needs.
         // A player that omits it keeps the bus-name suffix as its name.
-        if let Ok(properties) = self.get_all(&best.player, ROOT_INTERFACE)
-            && let Some(identity) = text(&properties, "Identity")
-        {
-            best.identity = identity;
+        if let Ok(properties) = self.get_all(&best.player, ROOT_INTERFACE) {
+            if let Some(identity) = text(&properties, "Identity") {
+                best.identity = identity;
+            }
+            best.can_raise = flag(&properties, "CanRaise");
         }
         Ok(Some(best))
+    }
+
+    /// Ask the player to raise/show its main window via `org.mpris.MediaPlayer2.Raise`.
+    pub fn raise(&self, player: &str) -> Result<()> {
+        if !player.starts_with(PLAYER_PREFIX) {
+            bail!("{player} is not an MPRIS player name");
+        }
+        self.connection
+            .call_method(
+                Some(player),
+                PLAYER_PATH,
+                Some(ROOT_INTERFACE),
+                "Raise",
+                &(),
+            )
+            .with_context(|| format!("calling Raise on {player}"))?;
+        Ok(())
     }
 
     /// Send one transport command. D-Bus errors are returned, never panics:
@@ -357,6 +376,7 @@ fn snapshot_from_properties(
         can_pause: can_control && flag(properties, "CanPause"),
         can_go_next: can_control && flag(properties, "CanGoNext"),
         can_go_previous: can_control && flag(properties, "CanGoPrevious"),
+        can_raise: false,
     })
 }
 
@@ -434,9 +454,15 @@ fn microseconds(value: &OwnedValue) -> Option<u64> {
         })
 }
 
+/// An action queued to the MPRIS poller thread.
+enum WatchCommand {
+    Control(String, Control),
+    Raise(String),
+}
+
 /// A handle to the poller's transport queue.
 pub struct WatchHandle {
-    control: std::sync::mpsc::Sender<(String, Control)>,
+    control: std::sync::mpsc::Sender<WatchCommand>,
 }
 
 impl WatchHandle {
@@ -445,7 +471,14 @@ impl WatchHandle {
     /// than a panic.
     pub fn control(&self, player: &str, action: Control) -> Result<()> {
         self.control
-            .send((player.to_string(), action))
+            .send(WatchCommand::Control(player.to_string(), action))
+            .map_err(|_| anyhow::anyhow!("the MPRIS poller has stopped"))
+    }
+
+    /// Queue `org.mpris.MediaPlayer2.Raise()` for `player`.
+    pub fn raise(&self, player: &str) -> Result<()> {
+        self.control
+            .send(WatchCommand::Raise(player.to_string()))
             .map_err(|_| anyhow::anyhow!("the MPRIS poller has stopped"))
     }
 }
@@ -476,7 +509,7 @@ where
 fn watch_loop(
     interval: Duration,
     report: &mut impl FnMut(Option<MediaSnapshot>),
-    receiver: std::sync::mpsc::Receiver<(String, Control)>,
+    receiver: std::sync::mpsc::Receiver<WatchCommand>,
 ) {
     let mut client: Option<MprisClient> = None;
     let mut connect_error_logged = false;
@@ -487,12 +520,20 @@ fn watch_loop(
         let mut control_received = false;
         loop {
             match receiver.try_recv() {
-                Ok((player, action)) => {
+                Ok(WatchCommand::Control(player, action)) => {
                     control_received = true;
                     if let Some(client) = client.as_ref()
                         && let Err(err) = client.control(&player, action)
                     {
                         eprintln!("MPRIS {} failed: {err:#}", action.label());
+                    }
+                }
+                Ok(WatchCommand::Raise(player)) => {
+                    control_received = true;
+                    if let Some(client) = client.as_ref()
+                        && let Err(err) = client.raise(&player)
+                    {
+                        eprintln!("MPRIS raise failed: {err:#}");
                     }
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => break,
@@ -719,6 +760,7 @@ mod tests {
             can_pause: true,
             can_go_next: true,
             can_go_previous: true,
+            can_raise: false,
         };
         let playing = snapshot("org.mpris.MediaPlayer2.b", PlaybackStatus::Playing);
         let paused = snapshot("org.mpris.MediaPlayer2.a", PlaybackStatus::Paused);
@@ -746,6 +788,7 @@ mod tests {
             can_pause: true,
             can_go_next: false,
             can_go_previous: false,
+            can_raise: false,
         };
         let chosen = best_player(vec![
             snapshot("org.mpris.MediaPlayer2.zeta"),
@@ -775,6 +818,7 @@ mod tests {
             can_pause: true,
             can_go_next: false,
             can_go_previous: false,
+            can_raise: false,
         };
         assert!(snapshot.allows(Control::PlayPause));
         snapshot.status = PlaybackStatus::Paused;

@@ -29,6 +29,8 @@ use seccompiler::{BpfProgram, SeccompAction, SeccompFilter, TargetArch};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
+pub mod sni_gate;
+
 /// A validated reverse-DNS-ish application identifier.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AppId(String);
@@ -494,6 +496,8 @@ fn admin_manifest_trusted(path: &Path) -> bool {
 pub struct DbusProxy {
     child: Child,
     socket: PathBuf,
+    gate: Option<sni_gate::SniBusGate>,
+    _private_dir: Option<tempfile::TempDir>,
 }
 
 impl DbusProxy {
@@ -502,37 +506,60 @@ impl DbusProxy {
             .context("portals requested but DBUS_SESSION_BUS_ADDRESS is not set")?;
         let socket = space.runtime().join("bus");
         let _ = fs::remove_file(&socket);
-        let proxy =
-            env::var_os("AURORA_DBUS_PROXY").unwrap_or_else(|| OsString::from("xdg-dbus-proxy"));
-        let mut command = Command::new(proxy);
-        command
-            .arg(&address)
-            .arg(&socket)
-            .arg("--filter")
-            .arg("--talk=org.freedesktop.portal.Desktop")
-            .arg("--see=org.freedesktop.portal.Desktop");
-        for name in extra_talk {
-            validate_bus_name(name)?;
-            command.arg(format!("--talk={name}"));
-            command.arg(format!("--see={name}"));
+        let child = spawn_xdg_dbus_proxy(&address, &socket, true, false, extra_talk)?;
+        Ok(Self {
+            child,
+            socket,
+            gate: None,
+            _private_dir: None,
+        })
+    }
+
+    /// Start a per-launch filtered bus for a sandboxed AppImage exposing
+    /// `org.kde.StatusNotifierWatcher`, strictly gated
+    /// `org.kde.StatusNotifierItem-<pid>-<seq>` ownership, MPRIS, and (when
+    /// enabled) XDG portals.
+    ///
+    /// Returns `Ok(None)` when the session has no `DBUS_SESSION_BUS_ADDRESS`
+    /// or `xdg-dbus-proxy` is unavailable, so offline/headless tests still run.
+    pub fn start_for_appimage(policy: &AppPolicy) -> Result<Option<Self>> {
+        let Some(address) = env::var_os("DBUS_SESSION_BUS_ADDRESS") else {
+            return Ok(None);
+        };
+        if address.is_empty() {
+            return Ok(None);
         }
-        command.stdout(Stdio::null()).stderr(Stdio::null());
-        let mut child = command.spawn().context("starting xdg-dbus-proxy")?;
-        for _ in 0..200 {
-            if socket.exists() {
-                return Ok(Self { child, socket });
+        // Keep the upstream proxy socket in a private per-launch host tempdir
+        // that is never mounted into the sandbox; the sandbox only ever sees
+        // `gate_socket` through `SniBusGate`.
+        let private_dir = tempfile::Builder::new()
+            .prefix("aurora-appd-bus-")
+            .tempdir()
+            .context("creating private AppImage D-Bus proxy directory")?;
+        let _ = fs::set_permissions(private_dir.path(), fs::Permissions::from_mode(0o700));
+        let upstream_socket = private_dir.path().join("upstream.sock");
+        let gate_socket = private_dir.path().join("bus");
+        let child = match spawn_xdg_dbus_proxy(
+            &address,
+            &upstream_socket,
+            policy.portals,
+            true,
+            &policy.dbus_talk,
+        ) {
+            Ok(child) => child,
+            Err(err) if !policy.portals => {
+                eprintln!("aurora-appd: AppImage tray/MPRIS bus proxy unavailable: {err:#}");
+                return Ok(None);
             }
-            if let Some(status) = child.try_wait().context("polling xdg-dbus-proxy")? {
-                bail!("xdg-dbus-proxy exited during startup: {status}");
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        let _ = child.kill();
-        let _ = child.wait();
-        bail!(
-            "xdg-dbus-proxy did not create its socket at {}",
-            socket.display()
-        );
+            Err(err) => return Err(err),
+        };
+        let gate = sni_gate::SniBusGate::start(gate_socket.clone(), upstream_socket)?;
+        Ok(Some(Self {
+            child,
+            socket: gate_socket,
+            gate: Some(gate),
+            _private_dir: Some(private_dir),
+        }))
     }
 
     pub fn socket(&self) -> &Path {
@@ -540,10 +567,62 @@ impl DbusProxy {
     }
 
     pub fn stop(&mut self) {
+        if let Some(mut gate) = self.gate.take() {
+            gate.stop();
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
         let _ = fs::remove_file(&self.socket);
     }
+}
+
+fn spawn_xdg_dbus_proxy(
+    address: &OsStr,
+    socket: &Path,
+    portals: bool,
+    tray_and_mpris: bool,
+    extra_talk: &[String],
+) -> Result<Child> {
+    let proxy =
+        env::var_os("AURORA_DBUS_PROXY").unwrap_or_else(|| OsString::from("xdg-dbus-proxy"));
+    let mut command = Command::new(proxy);
+    command.arg(address).arg(socket).arg("--filter");
+    if portals {
+        command
+            .arg("--talk=org.freedesktop.portal.Desktop")
+            .arg("--see=org.freedesktop.portal.Desktop");
+    }
+    if tray_and_mpris {
+        command
+            .arg("--talk=org.kde.StatusNotifierWatcher")
+            .arg("--see=org.kde.StatusNotifierWatcher")
+            // `SniBusGate` strictly restricts `org.kde.*` ownership to
+            // `org.kde.StatusNotifierItem-<pid>-<seq>` before forwarding here.
+            .arg("--own=org.kde.*")
+            .arg("--own=org.mpris.MediaPlayer2.*");
+    }
+    for name in extra_talk {
+        validate_bus_name(name)?;
+        command.arg(format!("--talk={name}"));
+        command.arg(format!("--see={name}"));
+    }
+    command.stdout(Stdio::null()).stderr(Stdio::null());
+    let mut child = command.spawn().context("starting xdg-dbus-proxy")?;
+    for _ in 0..200 {
+        if socket.exists() {
+            return Ok(child);
+        }
+        if let Some(status) = child.try_wait().context("polling xdg-dbus-proxy")? {
+            bail!("xdg-dbus-proxy exited during startup: {status}");
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    bail!(
+        "xdg-dbus-proxy did not create its socket at {}",
+        socket.display()
+    );
 }
 
 impl Drop for DbusProxy {
@@ -954,6 +1033,7 @@ pub struct Sandbox {
     policy: AppPolicy,
     managed_network: bool,
     host_runtime: Option<PathBuf>,
+    bus_socket: Option<PathBuf>,
     /// The trusted input method: same filesystem/network sandbox, but it keeps
     /// the caller's cgroup (a user service, not an app scope) because the
     /// compositor only grants the IME capability outside app scopes, and its
@@ -974,11 +1054,13 @@ pub fn managed_network_resolver() -> Result<PathBuf> {
 impl Sandbox {
     pub fn new(space: AppSpace, policy: AppPolicy) -> Self {
         let host_runtime = env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
+        let bus_socket = policy.portals.then(|| space.runtime().join("bus"));
         Self {
             space,
             policy,
             managed_network: false,
             host_runtime,
+            bus_socket,
             trusted_ime: false,
         }
     }
@@ -1002,6 +1084,7 @@ impl Sandbox {
                 ..AppPolicy::default()
             },
             host_runtime,
+            bus_socket: None,
             trusted_ime: true,
         }
     }
@@ -1017,6 +1100,11 @@ impl Sandbox {
     /// The caller has already placed the payload in a private network namespace.
     pub fn set_managed_network(&mut self, managed: bool) {
         self.managed_network = managed;
+    }
+
+    /// Override the filtered D-Bus socket bound at `/run/app/bus`.
+    pub fn set_bus_socket(&mut self, socket: Option<PathBuf>) {
+        self.bus_socket = socket;
     }
 
     /// Resolve the FUSE document directory for this app when the portal has
@@ -1232,11 +1320,8 @@ impl Sandbox {
                 .arg("/run/app/wayland-0");
         }
 
-        if self.policy.portals {
-            command
-                .arg("--ro-bind")
-                .arg(self.space.runtime().join("bus"))
-                .arg("/run/app/bus");
+        if let Some(bus) = &self.bus_socket {
+            command.arg("--ro-bind").arg(bus).arg("/run/app/bus");
         }
 
         if self.policy.gpu && Path::new("/dev/dri").exists() {
@@ -1281,11 +1366,20 @@ impl Sandbox {
         if wayland.is_some() {
             set("WAYLAND_DISPLAY", OsStr::new("wayland-0"));
         }
-        if self.policy.portals {
+        if self.bus_socket.is_some() {
             set(
                 "DBUS_SESSION_BUS_ADDRESS",
                 OsStr::new("unix:path=/run/app/bus"),
             );
+        }
+        if appimage.is_some() {
+            // Keep per-app temporary sockets (such as Chromium's SingletonSocket)
+            // inside the app's own isolated runtime directory so a second launch
+            // can hand off to the existing instance without sharing host `/tmp`.
+            let app_tmp = self.space.runtime().join("tmp");
+            let _ = fs::create_dir_all(&app_tmp);
+            let _ = fs::set_permissions(&app_tmp, fs::Permissions::from_mode(0o700));
+            set("TMPDIR", OsStr::new("/run/app/tmp"));
         }
         if self.trusted_ime {
             // Remove user-writable data directories from the addon search
@@ -1448,10 +1542,21 @@ fn build_flatpak_command(
             .arg("--unshare=network")
             .arg("--nosocket=session-bus")
             .arg("--no-talk-name=org.freedesktop.Flatpak");
-    } else if policy.network {
-        command.arg("--share=network");
     } else {
-        command.arg("--unshare=network");
+        if policy.network {
+            command.arg("--share=network");
+        } else {
+            command.arg("--unshare=network");
+        }
+        // Grant the hardened shell tray watcher universally so third-party
+        // Flatpaks whose manifests omit StatusNotifierWatcher still integrate
+        // without hardcoding package IDs or widening other D-Bus permissions.
+        command.arg("--talk-name=org.kde.StatusNotifierWatcher");
+        for name in &policy.dbus_talk {
+            if validate_bus_name(name).is_ok() {
+                command.arg(format!("--talk-name={name}"));
+            }
+        }
     }
     if policy.wayland {
         command.arg("--socket=wayland");
@@ -1828,6 +1933,31 @@ mod tests {
             .collect::<Vec<_>>();
         assert!(arguments.contains(&"--share=network".to_string()));
         assert!(!arguments.contains(&"--unshare=network".to_string()));
+        assert!(arguments.contains(&"--talk-name=org.kde.StatusNotifierWatcher".to_string()));
+    }
+
+    #[test]
+    fn flatpak_command_forwards_policy_dbus_talk_except_when_isolated() {
+        let id = AppId::parse("org.example.TrayApp").unwrap();
+        let policy = AppPolicy {
+            dbus_talk: vec!["org.example.Helper".to_string()],
+            ..AppPolicy::default()
+        };
+        let normal = flatpak_command(&id, &policy, &[], None, FlatpakTarget::default());
+        let normal_args: Vec<String> = normal
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(normal_args.contains(&"--talk-name=org.kde.StatusNotifierWatcher".to_string()));
+        assert!(normal_args.contains(&"--talk-name=org.example.Helper".to_string()));
+
+        let isolated = isolated_flatpak_command(&id, &policy, &[], None, FlatpakTarget::default());
+        let isolated_args: Vec<String> = isolated
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(!isolated_args.contains(&"--talk-name=org.kde.StatusNotifierWatcher".to_string()));
+        assert!(!isolated_args.contains(&"--talk-name=org.example.Helper".to_string()));
     }
 
     #[test]

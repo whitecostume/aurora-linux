@@ -99,8 +99,8 @@ if ! grep -q "rejecting layer surface from untrusted client" "$COMP_LOG"; then
     # acrylic manager bind is gated by the same executable-identity check and
     # raises a protocol error first (this is what WSL2 does, because
     # /proc/<pid>/exe is unreadable there). Either rejection proves the gate.
-    if grep -q "rejecting acrylic manager bind from an untrusted client" "$COMP_LOG"; then
-        echo "note: rogue shell was rejected at the acrylic bind before layer-shell" >&2
+    if grep -qE "rejecting (acrylic|surface animation) manager bind from an untrusted client" "$COMP_LOG"; then
+        echo "note: rogue shell was rejected at trusted manager bind before layer-shell" >&2
     else
         echo "Layer trust test failed: untrusted layer surface was not rejected" >&2
         cat "$COMP_LOG" >&2

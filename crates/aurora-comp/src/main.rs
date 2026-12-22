@@ -16,6 +16,7 @@ mod render;
 use render::*;
 mod schedule;
 mod session;
+mod surface_anim;
 mod switcher;
 pub(crate) mod l10n {
     include!(concat!(env!("OUT_DIR"), "/i18n_comp.rs"));
@@ -2026,6 +2027,7 @@ struct App {
     pending_screenshot: Option<(PathBuf, UnixStream)>,
     snap_preview: Option<Rectangle<i32, Logical>>,
     closing_windows: Vec<ClosingWindow>,
+    surface_anims: Vec<surface_anim::SurfaceAnimData>,
     test_click: Vec<(Point<f64, Logical>, TestPointerAction)>,
     /// Test-only: place the first window's frame at this point.
     test_place: Option<Point<f64, Logical>>,
@@ -9673,6 +9675,10 @@ impl App {
     fn animating(&self) -> bool {
         !self.overview_progress.is_settled()
             || !self.closing_windows.is_empty()
+            || self
+                .surface_anims
+                .iter()
+                .any(surface_anim::SurfaceAnimData::is_moving)
             || (!self.settings.reduce_motion
                 && self
                     .switcher
@@ -9841,6 +9847,24 @@ impl App {
         }
         self.closing_windows.retain(|c| !c.settled());
         if had_closing && self.closing_windows.is_empty() {
+            self.note_scene_change();
+        }
+        let mut anim_changed = false;
+        let mut settled_events = Vec::new();
+        for anim in &self.surface_anims {
+            let (changed, settled) = anim.step(dt, self.settings.reduce_motion);
+            anim_changed |= changed;
+            if let Some(event) = settled {
+                settled_events.push(event);
+            }
+        }
+        for (resource, serial) in settled_events {
+            resource.settled(serial);
+            anim_changed = true;
+        }
+        self.surface_anims
+            .retain(surface_anim::SurfaceAnimData::is_alive);
+        if anim_changed {
             self.note_scene_change();
         }
         // XWayland can also set _NET_WM_STATE_HIDDEN on the client's
@@ -11090,6 +11114,8 @@ fn setup_session_with_outputs(
     // a shell material, not an app capability, so it follows the same
     // executable-identity gate as screencopy and data-control.
     let _acrylic_global = dh.create_global::<App, OrgAuroraAcrylicManagerV1, ()>(2, ());
+    // Compositor-driven surface animations for trusted shell components (3.1).
+    let _anim_global = dh.create_global::<App, surface_anim::OrgAuroraAnimManagerV1, ()>(1, ());
     let xdg_shell_state = XdgShellState::new::<App>(&dh);
     let xdg_decoration_state = XdgDecorationState::new::<App>(&dh);
     let mut outputs = outputs.into_iter();
@@ -11363,6 +11389,7 @@ fn setup_session_with_outputs(
         pending_screenshot: None,
         snap_preview: None,
         closing_windows: Vec::new(),
+        surface_anims: Vec::new(),
         test_click,
         test_place,
         test_place_done: false,

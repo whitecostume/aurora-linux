@@ -388,6 +388,7 @@ dependencies = [
  "anyhow",
  "aurora-apps",
  "aurora-common",
+ "aurora-sni",
  "clap",
  "ed25519-dalek",
  "hex",
@@ -850,6 +851,7 @@ dependencies = [
  "aurora-net",
  "aurora-scene",
  "aurora-search",
+ "aurora-sni",
  "aurora-text",
  "aurora-ui",
  "chrono",
@@ -864,6 +866,14 @@ dependencies = [
  "wayland-protocols",
  "wayland-protocols-wlr",
  "wayland-scanner",
+ "zbus",
+]
+
+[[package]]
+name = "aurora-sni"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
  "zbus",
 ]
 

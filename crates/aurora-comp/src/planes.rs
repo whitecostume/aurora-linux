@@ -10,6 +10,7 @@ use smithay::backend::renderer::element::{
 render_elements! {
     pub(super) OutputElement<=GlesRenderer>;
     Surface=WaylandSurfaceRenderElement<GlesRenderer>,
+    Anim=surface_anim::AnimatedLayerElement,
     Texture=TextureRenderElement<GlesTexture>,
     Effect=Effect,
     Ring=SolidColorRenderElement,
@@ -178,6 +179,9 @@ impl App {
         layers.sort_by_key(|l| layer_rank(l.layer));
         let mut elements: Vec<OutputElement> = Vec::new();
         for layer in layers.into_iter().rev() {
+            if !surface_anim::snapshot(layer.surface.wl_surface()).is_identity() {
+                return None;
+            }
             if !self.settings.opaque_panels()
                 && with_states(layer.surface.wl_surface(), |s| {
                     s.data_map.get::<AcrylicData>().is_some_and(|a| {
@@ -700,15 +704,29 @@ impl Desktop {
             .collect();
         layers.sort_by_key(|(_, l)| layer_rank(l.layer));
         for (n, l) in layers.into_iter().rev() {
-            let pos = (l.position - offset).to_physical_precise_round(scale);
-            overlays.extend(render_elements_from_surface_tree::<_, OutputElement>(
-                renderer,
-                l.surface.wl_surface(),
-                pos,
-                scale,
-                1.,
-                Kind::Unspecified,
+            let anim = surface_anim::snapshot(l.surface.wl_surface());
+            if anim.opacity <= 0.001 {
+                continue;
+            }
+            let shifted = Point::<f64, Logical>::from((
+                (l.position.x - offset.x) as f64 + anim.dx as f64,
+                (l.position.y - offset.y) as f64 + anim.dy as f64,
             ));
+            let pos = shifted.to_physical_precise_round(scale);
+            let tree =
+                render_elements_from_surface_tree::<_, WaylandSurfaceRenderElement<GlesRenderer>>(
+                    renderer,
+                    l.surface.wl_surface(),
+                    pos,
+                    scale,
+                    anim.opacity,
+                    Kind::Unspecified,
+                );
+            for elem in tree {
+                if let Some(wrapped) = surface_anim::wrap_element(elem, &anim, pos, l.size, scale) {
+                    overlays.push(OutputElement::Anim(wrapped));
+                }
+            }
             if let Some(a) = acrylic.iter().find(|a| a.layer == n) {
                 let texture = a.texture.as_ref()?;
                 let id = identify((n as u64, 0), Pixels::Glass(a.radius, a.tint), texture);

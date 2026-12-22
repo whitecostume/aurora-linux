@@ -87,6 +87,15 @@ impl Root {
     fn can_quit(&self) -> bool {
         false
     }
+
+    #[zbus(property)]
+    fn can_raise(&self) -> bool {
+        true
+    }
+
+    fn raise(&self) {
+        println!("raised");
+    }
 }
 
 struct PlayerObject(Shared);
