@@ -119,3 +119,20 @@ ai-modal-subtitle = Требуется подтверждение · можно 
 ai-modal-scope = Затрагивает только ваш App Space; каждый шаг пишется в журнал.
 ai-allow = Разрешить и выполнить
 ai-cancel = Отмена
+
+# L3 session menu and crash dialog labels
+session-lock = Заблокировать экран
+session-settings = Настройки
+session-overview = Обзор окон
+session-account-local = Локальная учётная запись
+session-hint-power-off = Секунд до выключения · Можно отменить
+session-hint-restart = Секунд до перезагрузки · Можно отменить
+session-warning-unsaved = Несохранённые документы могут быть потеряны.
+session-power-now = Выключить сейчас
+crash-title = Сбой приложения
+crash-ok = ОК
+crash-stack-show = Показать стек
+crash-stack-hide = Скрыть стек
+crash-stack-select-all = Выбрать всё
+crash-stack-copy = Копировать
+crash-stack-empty = Трассировка стека недоступна.

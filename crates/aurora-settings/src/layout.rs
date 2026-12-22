@@ -640,15 +640,15 @@ mod tests {
         let mut seen = Vec::new();
         for page in PAGES {
             assert!(
-                !seen.contains(&page.info.label),
+                !seen.contains(&page.info.english),
                 "duplicate {}",
-                page.info.label
+                page.info.english
             );
-            seen.push(page.info.label);
+            seen.push(page.info.english);
             assert!(
                 page.info.group < pages::GROUPS.len(),
                 "{} has no group",
-                page.info.label
+                page.info.english
             );
         }
         // Every group has at least one page, or its heading would be orphaned.

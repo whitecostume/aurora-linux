@@ -7,8 +7,8 @@ use crate::{
     Action, Tab,
     hardware::{Control, Data, Field, Page},
     layout,
+    tr::{Key, t},
 };
-use aurora_common::i18n::hardware_copy as t;
 
 // settings-hardware.css .hw-row, .hw-tools, .hw-button, .hw-field, .hw-meter.
 const ROW_GAP: i32 = 12;
@@ -26,7 +26,7 @@ enum Tone {
     Primary,
     Danger,
 }
-type Tool = (&'static str, Option<Action>, Tone);
+type Tool = (String, Option<Action>, Tone);
 
 struct Entry {
     name: String,
@@ -51,27 +51,27 @@ impl Entry {
     }
 }
 
-fn tool(caption: &'static str, action: Control) -> Tool {
+fn tool(caption: String, action: Control) -> Tool {
     (caption, Some(Action::Hardware(action)), Tone::Default)
 }
 
-fn primary(caption: &'static str, action: Control) -> Tool {
+fn primary(caption: String, action: Control) -> Tool {
     (caption, Some(Action::Hardware(action)), Tone::Primary)
 }
 
 fn remove(action: Control) -> Tool {
     (
-        t("移除", "Remove"),
+        t(Key::HwRemove),
         Some(Action::Hardware(action)),
         Tone::Danger,
     )
 }
 
 fn refresh() -> Tool {
-    tool(t("刷新", "Refresh"), Control::Refresh)
+    tool(t(Key::HwRefresh), Control::Refresh)
 }
 fn back() -> Tool {
-    tool(t("返回", "Back"), Control::Back)
+    tool(t(Key::HwBack), Control::Back)
 }
 
 impl Paint<'_> {
@@ -85,101 +85,86 @@ impl Paint<'_> {
         focus: Option<&Action>,
     ) {
         let mut card = Card::new(self, bounds);
-        let mut title = t("暂时不可用", "Unavailable");
+        let mut title = t(Key::HwUnavailable);
         let mut note = "";
         let mut entries = Vec::new();
         let mut tools = Vec::new();
         let mut y = card.inner.y;
         if page.busy() {
-            title = t("正在处理", "Working");
-            entries.push(entry(
-                t("请稍候", "Please wait"),
-                t("正在读取状态。", "Reading current status."),
-            ));
-            tools.push((t("刷新", "Refresh"), None, Tone::Default));
+            title = t(Key::HwWorking);
+            entries.push(entry(t(Key::HwPleaseWait), t(Key::HwReadingStatus)));
+            tools.push((t(Key::HwRefresh), None, Tone::Default));
         } else if page.add_printer {
-            title = t("添加 IPP 打印机", "Add IPP Printer");
-            tools.extend([back(), primary(t("添加", "Add"), Control::Submit)]);
+            title = t(Key::HwAddIppPrinter);
+            tools.extend([back(), primary(t(Key::HwAdd), Control::Submit)]);
             let field_h = self.px(14 + FIELD_GAP + ROW_GAP) + self.hardware_button_height();
             y += 2 * field_h;
         } else if let Some(name) = &page.remove_printer {
-            title = t("移除打印机", "Remove Printer");
-            entries.push(entry(
-                name,
-                t(
-                    "此操作将移除该打印队列，并取消队列中未完成的作业。",
-                    "This removes the print queue and cancels its unfinished jobs.",
-                ),
-            ));
+            title = t(Key::HwRemovePrinter);
+            entries.push(entry(name, t(Key::HwRemovePrinterNote)));
             tools.extend([back(), remove(Control::RemovePrinter(name.clone()))]);
         } else {
             match &page.data {
                 Some(Data::Drivers(devices)) => {
-                    title = t("图形设备", "Graphics Devices");
+                    title = t(Key::HwGraphicsDevices);
                     entries.extend(devices.iter().map(|(name, driver)| {
                         let driver = if driver.is_empty() {
-                            t("未绑定驱动", "No driver bound").into()
+                            t(Key::HwNoDriverBound)
                         } else {
-                            format!("{} · {driver}", t("内核驱动", "Kernel driver"))
+                            format!("{} · {driver}", t(Key::HwKernelDriver))
                         };
                         entry(name, driver)
                     }));
                     if entries.is_empty() {
                         entries.push(entry(
-                            t("未检测到图形设备", "No graphics devices detected"),
-                            t("系统未报告 DRM 显卡。", "The system reported no DRM cards."),
+                            t(Key::HwNoGraphicsDevices),
+                            t(Key::HwNoDrmCards),
                         ));
                     }
                 }
                 Some(Data::Printers(queues)) => {
-                    title = t("已安装的打印机", "Installed Printers");
+                    title = t(Key::HwInstalledPrinters);
                     note = "CUPS";
                     entries.extend(queues.iter().map(|queue| {
                         let mut tools = Vec::new();
                         if !queue.default {
                             tools.push(tool(
-                                t("设为默认", "Set Default"),
+                                t(Key::HwSetDefault),
                                 Control::DefaultPrinter(queue.name.clone()),
                             ));
                         }
                         tools.push(tool(
-                            t("打印测试页", "Print Test Page"),
+                            t(Key::HwPrintTestPage),
                             Control::TestPrinter(queue.name.clone()),
                         ));
                         tools.push(remove(Control::ConfirmRemove(queue.name.clone())));
                         let detail = if queue.default {
-                            format!("{} · {}", queue.description, t("默认", "Default"))
+                            format!("{} · {}", queue.description, t(Key::HwDefaultTag))
                         } else {
                             queue.description.clone()
                         };
                         entry(&queue.name, detail).tools(tools)
                     }));
                     if entries.is_empty() {
-                        entries.push(entry(
-                            t("没有已安装的队列", "No installed queues"),
-                            t(
-                                "添加支持 IPP Everywhere 的打印机。",
-                                "Add a printer that supports IPP Everywhere.",
-                            ),
-                        ));
+                        entries.push(entry(t(Key::HwNoQueues), t(Key::HwAddIppHint)));
                     }
                     tools.extend([
                         refresh(),
-                        primary(t("添加 IPP 打印机", "Add IPP Printer"), Control::Add),
+                        primary(t(Key::HwAddIppPrinter), Control::Add),
                     ]);
                 }
                 Some(Data::Startup(items)) => {
-                    title = t("登录时启动", "Start at Sign-In");
+                    title = t(Key::HwStartAtSignin);
                     entries.extend(items.iter().map(|item| {
                         let status = if item.enabled {
-                            t("已启用", "Enabled")
+                            t(Key::HwEnabled)
                         } else {
-                            t("已停用", "Disabled")
+                            t(Key::HwDisabled)
                         };
                         let caption = if item.enabled {
-                            t("停用", "Disable")
+                            t(Key::HwDisable)
                         } else {
-                            t("启用", "Enable")
+                            t(Key::HwEnable)
                         };
                         let mut tools = vec![tool(
                             caption,
@@ -192,35 +177,35 @@ impl Paint<'_> {
                     }));
                     if entries.is_empty() {
                         entries.push(entry(
-                            t("没有启动项", "No startup apps"),
-                            t("从已安装的应用中添加。", "Add an installed application."),
+                            t(Key::HwNoStartupApps),
+                            t(Key::HwAddInstalledAppHint),
                         ));
                     }
                     tools.extend([
                         refresh(),
-                        primary(t("添加应用", "Add Application"), Control::Add),
+                        primary(t(Key::HwAddApplication), Control::Add),
                     ]);
                 }
                 Some(Data::Candidates(items)) => {
-                    title = t("选择已安装的应用", "Choose an Installed Application");
+                    title = t(Key::HwChooseInstalledApp);
                     entries.extend(items.iter().map(|item| {
                         entry(&item.name, &item.id).tools(vec![tool(
-                            t("添加", "Add"),
+                            t(Key::HwAdd),
                             Control::StartupAdd(item.id.clone()),
                         )])
                     }));
                     if entries.is_empty() {
-                        entries.push(entry(t("没有可添加的应用", "No applications to add"), ""));
+                        entries.push(entry(t(Key::HwNoAppsToAdd), ""));
                     }
                     tools.push(back());
                 }
                 Some(Data::Storage(volumes)) => {
-                    title = t("已挂载存储", "Mounted Storage");
+                    title = t(Key::HwMountedStorage);
                     entries.extend(volumes.iter().map(|volume| {
                         let name = if volume.mountpoint == "/" {
-                            t("系统卷", "System Volume")
+                            t(Key::HwSystemVolume)
                         } else {
-                            t("用户存储", "User Storage")
+                            t(Key::HwUserStorage)
                         };
                         let gib = |bytes| {
                             aurora_i18n::format_fixed_current(bytes as f64 / 1073741824.0, 1)
@@ -231,7 +216,7 @@ impl Paint<'_> {
                             volume.name,
                             volume.filesystem,
                             gib(volume.available),
-                            t("可用", "available"),
+                            t(Key::HwAvailable),
                             gib(volume.total)
                         );
                         let mut row = entry(name, detail);
@@ -242,25 +227,22 @@ impl Paint<'_> {
                 }
                 None => {
                     entries.push(entry(
-                        t("无法读取当前状态", "Could not read current status"),
-                        t(
-                            "请检查服务或设备，然后重试。",
-                            "Check the service or device and try again.",
-                        ),
+                        t(Key::HwReadStatusFailed),
+                        t(Key::HwCheckServiceRetry),
                     ));
-                    tools.push(tool(t("重试", "Retry"), Control::Refresh));
+                    tools.push(tool(t(Key::HwRetry), Control::Refresh));
                 }
             }
         }
-        y = self.hardware_card(col, card, title, note, entries, &tools, compact, y);
+        y = self.hardware_card(col, card, &title, note, entries, &tools, compact, y);
         if page.add_printer && !page.busy() {
             card = Card::new(self, bounds);
             let origin = card.inner;
             for (index, (field, label, hint)) in [
-                (Field::Name, t("队列名称", "Queue Name"), "Office"),
+                (Field::Name, t(Key::HwQueueName), "Office"),
                 (
                     Field::Address,
-                    t("IPP 地址", "IPP Address"),
+                    t(Key::HwIppAddress),
                     "ipp://printer.local/ipp/print",
                 ),
             ]
@@ -271,7 +253,7 @@ impl Paint<'_> {
                 let y = origin.y + index as i32 * (self.px(14 + FIELD_GAP + ROW_GAP) + h);
                 self.text(
                     col,
-                    label,
+                    &label,
                     rect(origin.x, y, origin.width, 0),
                     self.style(10.5, 14.).weight(WEIGHT_LABEL),
                     self.theme.text,
@@ -314,33 +296,14 @@ impl Paint<'_> {
             y = self.hardware_card(
                 col,
                 card,
-                t("系统镜像", "System Images"),
+                &t(Key::HwSystemImages),
                 "",
                 vec![
-                    entry(
-                        t("通用", "Generic"),
-                        t(
-                            "Intel、AMD、虚拟显卡与 Nouveau。",
-                            "Intel, AMD, virtual GPUs and Nouveau.",
-                        ),
-                    ),
-                    entry(
-                        "NVIDIA R580",
-                        t("Pascal GTX 10 系列。", "Pascal GTX 10 series."),
-                    ),
-                    entry(
-                        "NVIDIA Open",
-                        t(
-                            "Turing 及更新的 NVIDIA 显卡。",
-                            "Turing and newer NVIDIA GPUs.",
-                        ),
-                    ),
-                    entry(
-                        t("系统更新", "System Updates"),
-                        t("更新当前 Aurora 镜像。", "Update the current Aurora image."),
-                    )
-                    .tools(vec![(
-                        t("打开更新", "Open Updates"),
+                    entry(t(Key::HwGeneric), t(Key::HwGenericDesc)),
+                    entry("NVIDIA R580", t(Key::HwNvidiaR580Desc)),
+                    entry("NVIDIA Open", t(Key::HwNvidiaOpenDesc)),
+                    entry(t(Key::HwSystemUpdates), t(Key::HwUpdateImageDesc)).tools(vec![(
+                        t(Key::HwOpenUpdates),
                         Some(Action::Tab(Tab::Updates)),
                         Tone::Default,
                     )]),
@@ -351,16 +314,8 @@ impl Paint<'_> {
             );
         }
         if tab == Tab::Startup && matches!(&page.data, Some(Data::Startup(_))) && !page.busy() {
-            y += self.hardware_message(
-                col,
-                bounds,
-                y,
-                t(
-                    "更改在下次登录时生效。",
-                    "Changes take effect the next time you sign in.",
-                ),
-                false,
-            );
+            let note = t(Key::HwStartupSigninNote);
+            y += self.hardware_message(col, bounds, y, &note, false);
         }
         if let Some((error, message)) = &page.message {
             y += self.hardware_message(col, bounds, y, message, *error);

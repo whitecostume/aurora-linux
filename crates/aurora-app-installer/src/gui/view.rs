@@ -1,30 +1,119 @@
 //! Format-specific labels and metadata for the shared installer layout.
-use aurora_apps::{PackageInstaller, Permission};
-use aurora_common::i18n::{self, Language};
+use aurora_apps::{PackageInstaller, Risk};
 
 use super::{App, State};
 use crate::{
+    appimage::install::Phase,
     backend::{Package, Stage},
-    copy, flatpak_copy,
+    strings,
 };
 
+pub(super) struct PermissionRow {
+    pub label: String,
+    pub risk: Risk,
+}
+
 pub(super) struct Presentation {
-    pub rows: [&'static str; 6],
+    pub rows: [String; 6],
     pub eyebrow: String,
     pub glyph: &'static str,
     pub metadata: String,
     pub extra_metadata: Option<String>,
-    pub permissions: Vec<Permission>,
+    pub permissions: Vec<PermissionRow>,
     pub progress: (String, String),
     pub show_error: bool,
 }
 
+fn state_rows(state: State) -> [String; 6] {
+    use strings::Key;
+    let keys = match state {
+        State::Checking => [
+            Key::InstallerCheckingTitle,
+            Key::InstallerCheckingDescription,
+            Key::InstallerCheckingStatus,
+            Key::InstallerCheckingDetail,
+            Key::InstallerCheckingSecondary,
+            Key::InstallerCheckingPrimary,
+        ],
+        State::Confirm => [
+            Key::InstallerConfirmTitle,
+            Key::InstallerConfirmDescription,
+            Key::InstallerConfirmStatus,
+            Key::InstallerConfirmDetail,
+            Key::InstallerConfirmSecondary,
+            Key::InstallerConfirmPrimary,
+        ],
+        State::Replace => [
+            Key::InstallerReplaceTitle,
+            Key::InstallerReplaceDescription,
+            Key::InstallerReplaceStatus,
+            Key::InstallerReplaceDetail,
+            Key::InstallerReplaceSecondary,
+            Key::InstallerReplacePrimary,
+        ],
+        State::Installing => {
+            return [
+                strings::t(Key::InstallerInstallingTitle),
+                strings::t(Key::InstallerInstallingDescription),
+                strings::t(Key::InstallerInstallingStatus),
+                strings::installer_progress_copied("46"),
+                strings::t(Key::InstallerInstallingSecondary),
+                strings::t(Key::InstallerInstallingPrimary),
+            ];
+        }
+        State::Success => [
+            Key::InstallerSuccessTitle,
+            Key::InstallerSuccessDescription,
+            Key::InstallerSuccessStatus,
+            Key::InstallerSuccessDetail,
+            Key::InstallerSuccessSecondary,
+            Key::InstallerSuccessPrimary,
+        ],
+        State::Error => [
+            Key::InstallerErrorTitle,
+            Key::InstallerErrorDescription,
+            Key::InstallerErrorStatus,
+            Key::InstallerErrorDetail,
+            Key::InstallerErrorSecondary,
+            Key::InstallerErrorPrimary,
+        ],
+        State::CancelConfirm => [
+            Key::InstallerCancelConfirmTitle,
+            Key::InstallerCancelConfirmDescription,
+            Key::InstallerCancelConfirmStatus,
+            Key::InstallerCancelConfirmDetail,
+            Key::InstallerCancelConfirmSecondary,
+            Key::InstallerCancelConfirmPrimary,
+        ],
+        State::Cancelled => [
+            Key::InstallerCancelledTitle,
+            Key::InstallerCancelledDescription,
+            Key::InstallerCancelledStatus,
+            Key::InstallerCancelledDetail,
+            Key::InstallerCancelledSecondary,
+            Key::InstallerCancelledPrimary,
+        ],
+    };
+    keys.map(strings::t)
+}
+
+fn appimage_progress(phase: Phase, fraction: f32) -> (String, String) {
+    use strings::Key;
+    let heading = match phase {
+        Phase::Copy => strings::t(Key::InstallerInstallingStatus),
+        Phase::Metadata => strings::t(Key::InstallerPhaseMetadata),
+        Phase::Register => strings::t(Key::InstallerPhaseRegister),
+    };
+    let percent = format!("{:.0}", fraction * 100.0);
+    (heading, strings::installer_progress_copied(&percent))
+}
+
 impl Presentation {
     pub fn for_app(app: &App) -> Self {
-        let mut rows = copy::rows(app.state.name());
+        use strings::Key;
+        let mut rows = state_rows(app.state);
         let flatpak = matches!(app.format, PackageInstaller::Flatpak);
         let flat_reference = app.flatpak();
-        let flat_copy = flatpak_copy::text();
         let kind = if flatpak {
             app.path
                 .extension()
@@ -33,57 +122,54 @@ impl Presentation {
         } else {
             "AppImage"
         };
-        let mut permissions = Vec::new();
+        let mut raw_permissions = Vec::new();
         if flatpak {
             match app.state {
                 State::Confirm | State::Replace => {
                     if app.state == State::Replace {
-                        rows[1] = flat_copy.replace;
+                        rows[1] = strings::t(Key::InstallerFlatpakReplace);
                     }
-                    rows[2] = flat_copy.permissions;
-                    rows[3] = flat_copy.unknown;
+                    rows[2] = strings::t(Key::InstallerFlatpakPermissions);
+                    rows[3] = strings::t(Key::InstallerFlatpakUnknown);
                     if let Some(reference) = flat_reference
                         && reference.from_bundle
                     {
-                        permissions = reference.permissions();
-                        permissions.sort_by_key(|permission| std::cmp::Reverse(permission.risk));
-                        rows[3] = if permissions.is_empty() {
-                            flat_copy.none
+                        raw_permissions = reference.permissions();
+                        raw_permissions
+                            .sort_by_key(|permission| std::cmp::Reverse(permission.risk));
+                        rows[3] = if raw_permissions.is_empty() {
+                            strings::t(Key::InstallerFlatpakNone)
                         } else {
-                            ""
+                            String::new()
                         };
                     }
                 }
-                State::Installing => rows[1] = flat_copy.installing,
+                State::Installing => rows[1] = strings::t(Key::InstallerFlatpakInstalling),
                 State::CancelConfirm => {
-                    rows[1] = flat_copy.cancel_description;
-                    rows[2] = flat_copy.cancel_status;
-                    rows[3] = flat_copy.cancel_detail;
+                    rows[1] = strings::t(Key::InstallerFlatpakCancelDescription);
+                    rows[2] = strings::t(Key::InstallerFlatpakCancelStatus);
+                    rows[3] = strings::t(Key::InstallerFlatpakCancelDetail);
                 }
                 State::Cancelled => {
-                    rows[1] = flat_copy.cancelled;
-                    rows[2] = flat_copy.cancelled_status;
-                    rows[3] = flat_copy.cancelled_detail;
+                    rows[1] = strings::t(Key::InstallerFlatpakCancelled);
+                    rows[2] = strings::t(Key::InstallerFlatpakCancelledStatus);
+                    rows[3] = strings::t(Key::InstallerFlatpakCancelledDetail);
                 }
                 State::Error => {
-                    rows[1] = flat_copy.failed;
-                    rows[2] = flat_copy.error;
-                    rows[3] = flat_copy.error_detail;
+                    rows[1] = strings::t(Key::InstallerFlatpakFailed);
+                    rows[2] = strings::t(Key::InstallerFlatpakError);
+                    rows[3] = strings::t(Key::InstallerFlatpakErrorDetail);
                 }
                 State::Success if flat_reference.is_some_and(|reference| reference.is_runtime) => {
-                    rows[1] = flat_copy.runtime_success;
-                    rows[2] = flat_copy.scope;
-                    rows[3] = "";
-                    rows[5] = rows[4];
+                    rows[1] = strings::t(Key::InstallerFlatpakRuntimeSuccess);
+                    rows[2] = strings::t(Key::InstallerFlatpakScope);
+                    rows[3] = String::new();
+                    rows[5] = rows[4].clone();
                 }
                 _ => {}
             }
         }
-        let eyebrow = if i18n::language() == Language::ZhCn {
-            format!("本地应用 · {kind}")
-        } else {
-            format!("Local app · {kind}")
-        };
+        let eyebrow = strings::installer_eyebrow(kind);
         let metadata = if flatpak {
             flat_reference.map_or_else(
                 || format!("{kind} · —"),
@@ -103,31 +189,41 @@ impl Presentation {
             "AppImage · —".to_string()
         };
         let progress = match app.stage {
-            Stage::AppImage(phase) => copy::progress(phase, app.progress),
-            Stage::Resolve => (flat_copy.resolve.to_owned(), flat_copy.scope.to_owned()),
+            Stage::AppImage(phase) => appimage_progress(phase, app.progress),
+            Stage::Resolve => (
+                strings::t(Key::InstallerFlatpakResolve),
+                strings::t(Key::InstallerFlatpakScope),
+            ),
             stage @ (Stage::Download | Stage::Deploy) => {
                 let label = if matches!(stage, Stage::Deploy) {
-                    flat_copy.deploy
+                    strings::t(Key::InstallerFlatpakDeploy)
                 } else {
-                    flat_copy.download
+                    strings::t(Key::InstallerFlatpakDownload)
                 };
                 let percent = format!("{:.0}%", app.progress * 100.0);
                 let detail = app
                     .progress_target
                     .as_ref()
                     .map_or_else(|| percent.clone(), |target| format!("{target} · {percent}"));
-                (label.to_owned(), detail)
+                (label, detail)
             }
         };
 
-        for permission in &mut permissions {
-            permission.label = match permission.label {
-                "Network access" => flat_copy.examples[0],
-                "Full access to your home folder" => flat_copy.examples[1],
-                "Wayland display" => flat_copy.examples[2],
-                other => other,
-            };
-        }
+        let permissions = raw_permissions
+            .into_iter()
+            .map(|permission| {
+                let label = match permission.label {
+                    "Network access" => strings::t(Key::InstallerPermNetwork),
+                    "Full access to your home folder" => strings::t(Key::InstallerPermHome),
+                    "Wayland display" => strings::t(Key::InstallerPermWayland),
+                    other => other.to_string(),
+                };
+                PermissionRow {
+                    label,
+                    risk: permission.risk,
+                }
+            })
+            .collect();
         Self {
             rows,
             eyebrow,
@@ -135,7 +231,7 @@ impl Presentation {
             metadata,
             extra_metadata: flat_reference
                 .and_then(|reference| reference.runtime())
-                .map(|runtime| format!("{} · {}", flat_copy.runtime, runtime)),
+                .map(|runtime| format!("{} · {}", strings::t(Key::InstallerFlatpakRuntime), runtime)),
             permissions,
             progress,
             show_error: flatpak,

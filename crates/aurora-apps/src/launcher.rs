@@ -34,14 +34,15 @@ impl Category {
         Category::System,
     ];
 
-    pub fn label(self) -> &'static str {
-        match self {
-            Category::All => "全部",
-            Category::Frequent => "常用",
-            Category::Productivity => "效率",
-            Category::Creative => "创作",
-            Category::System => "系统",
-        }
+    pub fn label(self) -> String {
+        use aurora_i18n::common::{self, Key};
+        common::t(match self {
+            Category::All => Key::CatAll,
+            Category::Frequent => Key::CatFrequent,
+            Category::Productivity => Key::CatProductivity,
+            Category::Creative => Key::CatCreative,
+            Category::System => Key::CatSystem,
+        })
     }
 }
 
@@ -345,7 +346,7 @@ mod tests {
     #[test]
     fn the_five_chips_are_the_designs_five() {
         assert_eq!(Category::CHOICES.len(), 5);
-        let labels: Vec<&str> = Category::CHOICES.iter().map(|c| c.label()).collect();
+        let labels: Vec<String> = Category::CHOICES.iter().map(|c| c.label()).collect();
         assert_eq!(labels, ["全部", "常用", "效率", "创作", "系统"]);
     }
 

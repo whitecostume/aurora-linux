@@ -11,73 +11,15 @@ const INSET: i32 = 12;
 const LINE_HEIGHT: i32 = 18;
 const FONT_SIZE: f32 = 12.0;
 
-pub(super) fn labels(language: i18n::Language) -> [&'static str; 5] {
-    use i18n::Language::*;
-    match language {
-        ZhCn => [
-            "展开堆栈",
-            "收起堆栈",
-            "全选",
-            "复制",
-            "此应用没有可用的堆栈。",
-        ],
-        En => [
-            "Show stack",
-            "Hide stack",
-            "Select all",
-            "Copy",
-            "No stack trace is available for this app.",
-        ],
-        Ja => [
-            "スタックを表示",
-            "スタックを隠す",
-            "すべて選択",
-            "コピー",
-            "スタックトレースはありません。",
-        ],
-        It => [
-            "Mostra stack",
-            "Nascondi stack",
-            "Seleziona tutto",
-            "Copia",
-            "Nessuna traccia dello stack disponibile.",
-        ],
-        De => [
-            "Stapel anzeigen",
-            "Stapel ausblenden",
-            "Alles auswählen",
-            "Kopieren",
-            "Keine Stapelspur verfügbar.",
-        ],
-        Fr => [
-            "Afficher la pile",
-            "Masquer la pile",
-            "Tout sélectionner",
-            "Copier",
-            "Aucune trace de la pile disponible.",
-        ],
-        Es => [
-            "Mostrar pila",
-            "Ocultar pila",
-            "Seleccionar todo",
-            "Copiar",
-            "No hay un seguimiento de pila disponible.",
-        ],
-        Ru => [
-            "Показать стек",
-            "Скрыть стек",
-            "Выбрать всё",
-            "Копировать",
-            "Трассировка стека недоступна.",
-        ],
-        PtBr => [
-            "Mostrar pilha",
-            "Ocultar pilha",
-            "Selecionar tudo",
-            "Copiar",
-            "Nenhum rastreamento de pilha disponível.",
-        ],
-    }
+pub(super) fn labels(language: i18n::Language) -> [String; 5] {
+    use l10n::Key;
+    [
+        l10n::text(language, Key::CrashStackShow),
+        l10n::text(language, Key::CrashStackHide),
+        l10n::text(language, Key::CrashStackSelectAll),
+        l10n::text(language, Key::CrashStackCopy),
+        l10n::text(language, Key::CrashStackEmpty),
+    ]
 }
 
 pub(super) struct Stack {
@@ -105,8 +47,9 @@ impl Stack {
             libc::SIGTRAP => "SIGTRAP",
             _ => "Signal",
         };
+        let empty_trace = labels(language)[4].clone();
         let trace = if report.trace.is_empty() {
-            labels(language)[4]
+            empty_trace.as_str()
         } else {
             &report.trace
         };

@@ -15,3 +15,16 @@ font-ready = Installa per questo account. Riapri le app per aggiornare l’elenc
 font-installed = Carattere installato per questo account.
 font-choose-valid = Seleziona un file .ttf valido.
 font-write-failed = Impossibile scrivere nella cartella dei caratteri. Controlla spazio e permessi.
+
+# L3 network and camera permission dialog labels
+picker-perm-title = Permessi di Aurora
+picker-perm-network-heading = Consentire l’accesso alla rete?
+picker-perm-network-request = richiede l’accesso alla rete.
+picker-perm-network-note = L’app resta offline finché non consenti l’accesso.
+picker-perm-deny = Non consentire
+picker-perm-once = Solo questa volta
+picker-perm-always = Consenti sempre
+picker-perm-camera-heading = Consentire l’accesso alla fotocamera?
+picker-perm-camera-request = richiede l’accesso alla fotocamera.
+picker-perm-camera-note = Il sistema ricorderà la scelta per questa app.
+picker-perm-allow = Consenti

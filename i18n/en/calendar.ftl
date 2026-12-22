@@ -31,3 +31,6 @@ missing-title = Enter an event title.
 missing-date = Enter a valid date.
 invalid-times = End time must be after start time.
 save-error = Could not save the event.
+
+# L3 localized timezone choice
+shanghai-choice = Shanghai (UTC+08)

@@ -48,12 +48,13 @@ impl Item {
     /// English "Folder" in a Chinese window is the one string that gives away
     /// a half-finished translation.
     pub fn kind(&self) -> String {
+        use aurora_i18n::common::{self, Key};
         if self.is_dir {
-            return "文件夹".to_string();
+            return common::t(Key::FileKindFolder);
         }
         match self.extension().as_str() {
-            "" => "文本".to_string(),
-            extension => format!("{} 文件", extension.to_uppercase()),
+            "" => common::t(Key::FileKindText),
+            extension => common::file_kind_extension(extension.to_uppercase()),
         }
     }
 }

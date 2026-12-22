@@ -31,3 +31,6 @@ missing-title = Introduce un título.
 missing-date = Introduce una fecha válida.
 invalid-times = La hora de fin debe ser posterior al inicio.
 save-error = No se pudo guardar el evento.
+
+# L3 localized timezone choice
+shanghai-choice = Shanghái (UTC+08)

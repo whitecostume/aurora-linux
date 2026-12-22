@@ -119,3 +119,20 @@ ai-modal-subtitle = Se necesita tu confirmación · cancelable cuando quieras
 ai-modal-scope = Solo afecta a tu App Space; cada paso se audita.
 ai-allow = Permitir y ejecutar
 ai-cancel = Cancelar
+
+# L3 session menu and crash dialog labels
+session-lock = Bloquear pantalla
+session-settings = Ajustes
+session-overview = Vista de ventanas
+session-account-local = Cuenta local
+session-hint-power-off = Segundos hasta apagar · Puedes cancelar
+session-hint-restart = Segundos hasta reiniciar · Puedes cancelar
+session-warning-unsaved = Puedes perder los documentos sin guardar.
+session-power-now = Apagar ahora
+crash-title = La app se cerró inesperadamente
+crash-ok = Aceptar
+crash-stack-show = Mostrar pila
+crash-stack-hide = Ocultar pila
+crash-stack-select-all = Seleccionar todo
+crash-stack-copy = Copiar
+crash-stack-empty = No hay un seguimiento de pila disponible.

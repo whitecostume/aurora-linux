@@ -31,3 +31,6 @@ missing-title = Введите название события.
 missing-date = Введите корректную дату.
 invalid-times = Время окончания должно быть позже начала.
 save-error = Не удалось сохранить событие.
+
+# L3 localized timezone choice
+shanghai-choice = Шанхай (UTC+08)

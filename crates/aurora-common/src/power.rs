@@ -91,14 +91,6 @@ impl PowerSettings {
             && self.suspend_minutes() < self.blank_minutes()
     }
 
-    pub fn blank_label(&self) -> String {
-        label(self.blank_minutes())
-    }
-
-    pub fn suspend_label(&self) -> String {
-        label(self.suspend_minutes())
-    }
-
     /// Index into [`BLANK_CHOICES`] for the current value; a hand-edited value
     /// that is not on the list still picks the nearest entry for the arrows.
     pub fn blank_choice(&self) -> usize {
@@ -117,16 +109,6 @@ impl PowerSettings {
     pub fn cycle_suspend(&mut self, forward: bool) {
         let index = cycle(&SUSPEND_CHOICES, self.suspend_choice(), forward);
         self.suspend_minutes = SUSPEND_CHOICES[index];
-    }
-}
-
-/// The label the settings page shows. It is Chinese because that is the only
-/// consumer: the compositor logs the numeric minutes, and a second English
-/// label would be a string nobody reads.
-fn label(minutes: u32) -> String {
-    match minutes {
-        0 => "从不".to_string(),
-        other => format!("{other} 分钟"),
     }
 }
 
@@ -271,13 +253,6 @@ mod tests {
         assert_eq!(policy.blank_minutes, *BLANK_CHOICES.last().unwrap());
         policy.cycle_blank(false);
         assert_eq!(policy.blank_minutes, BLANK_CHOICES[BLANK_CHOICES.len() - 2]);
-    }
-
-    #[test]
-    fn labels_are_the_settings_pages_wording() {
-        assert_eq!(settings(0, 0, false).blank_label(), "从不");
-        assert_eq!(settings(1, 1, false).blank_label(), "1 分钟");
-        assert_eq!(settings(10, 30, false).suspend_label(), "30 分钟");
     }
 
     #[test]

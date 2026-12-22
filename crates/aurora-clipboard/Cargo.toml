@@ -9,6 +9,7 @@ name = "aurora_clipboard"
 path = "src/lib.rs"
 
 [dependencies]
+aurora-i18n.workspace = true
 base64.workspace = true
 serde.workspace = true
 serde_json.workspace = true

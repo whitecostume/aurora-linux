@@ -103,12 +103,12 @@ enum ConfirmMode {
 }
 
 impl ConfirmMode {
-    fn title(self) -> &'static str {
+    fn title(self) -> String {
         match self {
-            Self::Remote => "Remote control request",
-            Self::ScreenCast => "Screen sharing request",
-            Self::Network => network_labels()[0],
-            Self::Camera => camera_labels()[0],
+            Self::Remote => "Remote control request".to_string(),
+            Self::ScreenCast => "Screen sharing request".to_string(),
+            Self::Network => picker_l10n::t(picker_l10n::Key::PickerPermTitle),
+            Self::Camera => picker_l10n::t(picker_l10n::Key::PickerPermTitle),
         }
     }
 
@@ -129,52 +129,30 @@ impl ConfirmMode {
     }
 }
 
-fn network_labels() -> [&'static str; 7] {
-    if i18n::language() == i18n::Language::ZhCn {
-        [
-            "Aurora 权限",
-            "允许应用联网？",
-            "正在请求访问网络。",
-            "未授权前，应用保持离线。",
-            "不允许",
-            "仅本次",
-            "始终允许",
-        ]
-    } else {
-        [
-            "Aurora permissions",
-            "Allow network access?",
-            "is requesting network access.",
-            "The app stays offline until you allow it.",
-            "Don't allow",
-            "Just once",
-            "Always allow",
-        ]
-    }
+fn network_labels() -> [String; 7] {
+    use picker_l10n::{Key, t};
+    [
+        t(Key::PickerPermTitle),
+        t(Key::PickerPermNetworkHeading),
+        t(Key::PickerPermNetworkRequest),
+        t(Key::PickerPermNetworkNote),
+        t(Key::PickerPermDeny),
+        t(Key::PickerPermOnce),
+        t(Key::PickerPermAlways),
+    ]
 }
 
-fn camera_labels() -> [&'static str; 7] {
-    if i18n::language() == i18n::Language::ZhCn {
-        [
-            "Aurora 权限",
-            "允许应用使用摄像头？",
-            "正在请求使用摄像头。",
-            "系统会记住你对该应用的决定。",
-            "",
-            "不允许",
-            "允许",
-        ]
-    } else {
-        [
-            "Aurora permissions",
-            "Allow camera access?",
-            "is requesting camera access.",
-            "The system remembers your decision for this app.",
-            "",
-            "Don't allow",
-            "Allow",
-        ]
-    }
+fn camera_labels() -> [String; 7] {
+    use picker_l10n::{Key, t};
+    [
+        t(Key::PickerPermTitle),
+        t(Key::PickerPermCameraHeading),
+        t(Key::PickerPermCameraRequest),
+        t(Key::PickerPermCameraNote),
+        String::new(),
+        t(Key::PickerPermDeny),
+        t(Key::PickerPermAllow),
+    ]
 }
 
 #[derive(Parser)]
@@ -285,7 +263,7 @@ fn main() -> Result<()> {
     window.set_title(if installing_font {
         font::Installer::title()
     } else if let Some(mode) = confirm_mode {
-        mode.title().to_string()
+        mode.title()
     } else {
         chooser_title(args.save, args.directory)
     });
@@ -850,7 +828,7 @@ impl App {
         canvas.fill_rect(0, 0, width, 2, TextColor::rgb(0x40, 0x6E, 0xFF));
         self.text.draw(
             &mut canvas,
-            mode.title(),
+            &mode.title(),
             28,
             20,
             width as f32 - 56.0,
@@ -933,7 +911,7 @@ impl App {
         canvas.fill_rect(0, 0, width, height, color(theme.surface));
         self.text.draw_styled(
             &mut canvas,
-            labels[1],
+            &labels[1],
             NETWORK_INSET,
             NETWORK_TITLE_Y,
             text_width,
@@ -969,7 +947,7 @@ impl App {
         );
         self.text.draw_styled(
             &mut canvas,
-            labels[3],
+            &labels[3],
             NETWORK_INSET,
             NETWORK_HINT_Y,
             text_width,

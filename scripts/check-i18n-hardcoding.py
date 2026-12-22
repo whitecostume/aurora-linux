@@ -25,17 +25,16 @@ LANG_COMPARE_PATTERNS = [
     re.compile(rf"matches!\s*\([^;{{}}]*language\s*\(\s*\)[^;{{}}]*{LANG_VARIANT}"),
 ]
 
-# Intentional allowlist (ADR-0005 §5 / development-plan L1):
-# - Existing shared catalogues (migrated and removed in L2/L4)
+# Intentional allowlist (ADR-0005 §5 / development-plan L1/L3):
 # - Localization infrastructure crates
-# - Typography font specimens (`aurora-text`) and AI intent vocabularies (`aurora-ai`, moved in L3)
-# - Skia presentation probe fixture
+# - Typography font specimens (`aurora-text`)
+# - Deterministic CI test fixtures (`aurora-ime`, `aurora-scene` probe)
 ALLOWLIST_PREFIXES = (
     "crates/aurora-common/src/i18n.rs",
     "crates/aurora-i18n/",
     "crates/aurora-i18n-build/",
     "crates/aurora-text/",
-    "crates/aurora-ai/",
+    "crates/aurora-ime/src/bin/ime.rs",
     "crates/aurora-scene/src/probe/",
 )
 

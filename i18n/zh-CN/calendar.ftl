@@ -31,3 +31,6 @@ missing-title = 请输入日程标题。
 missing-date = 请选择日期。
 invalid-times = 结束时间必须晚于开始时间。
 save-error = 无法保存日程。
+
+# L3 localized timezone choice
+shanghai-choice = 上海（UTC+08）

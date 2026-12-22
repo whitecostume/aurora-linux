@@ -459,14 +459,13 @@ impl Planner {
         if let Some((key, value)) = self.setting_intent(&lower) {
             return Ok(self.setting_plan(prompt, key, value));
         }
-        if let Some(target) = strip_prefix(prompt, &["打开", "启动", "open", "launch", "run"]) {
+        if let Some(target) = strip_intent_prefix(prompt, l10n::Key::AiIntentOpen) {
             let Some(entry) = find_app(&self.registry, target) else {
                 return Err(AiError::NoMatch(l10n::one(l10n::Key::AiNoSuchApp, target)));
             };
             return Ok(self.open_plan(prompt, entry));
         }
-        if let Some(query) = strip_prefix(prompt, &["搜索", "查找", "寻找", "search", "find"])
-        {
+        if let Some(query) = strip_intent_prefix(prompt, l10n::Key::AiIntentSearch) {
             if self.roots.is_empty() {
                 return Err(AiError::Unsupported(
                     l10n::t(l10n::Key::AiNoSearchDirs).to_string(),
@@ -484,42 +483,18 @@ impl Planner {
         if label_matches(lower, aurora_i18n::common::Key::AiSuggestionArchive) {
             return true;
         }
-        has_any(lower, &["整理", "归档", "tidy", "organize", "sort"])
-            && has_any(lower, &["下载", "download"])
+        has_intent(lower, l10n::Key::AiIntentTidyVerb)
+            && has_intent(lower, l10n::Key::AiIntentTidyTarget)
     }
 
     fn is_display_intent(&self, lower: &str) -> bool {
         label_matches(lower, aurora_i18n::common::Key::AiSuggestionDisplay)
-            || has_any(
-                lower,
-                &[
-                    "第二块屏",
-                    "第二块屏幕",
-                    "第二显示器",
-                    "副屏",
-                    "双屏",
-                    "扩展屏",
-                    "second display",
-                    "second screen",
-                    "second monitor",
-                    "dual display",
-                    "dual monitor",
-                ],
-            )
+            || has_intent(lower, l10n::Key::AiIntentDisplay)
     }
 
     fn is_screenshot_intent(&self, lower: &str) -> bool {
         label_matches(lower, aurora_i18n::common::Key::AiSuggestionScreenshot)
-            || has_any(
-                lower,
-                &[
-                    "截屏",
-                    "截图",
-                    "screenshot",
-                    "screen shot",
-                    "screen capture",
-                ],
-            )
+            || has_intent(lower, l10n::Key::AiIntentScreenshot)
     }
 
     fn tidy_plan(&self, prompt: &str) -> Result<AiPlan, AiError> {
@@ -627,17 +602,7 @@ impl Planner {
         let path = pictures
             .join("Screenshots")
             .join(format!("aurora-ai-{}.png", now()));
-        let annotate = has_any(
-            &prompt.to_lowercase(),
-            &[
-                "标注",
-                "annotate",
-                "annotation",
-                "mark up",
-                "markup",
-                "highlight",
-            ],
-        );
+        let annotate = has_intent(&prompt.to_lowercase(), l10n::Key::AiIntentAnnotate);
         let mut steps = vec![AiPlanStep {
             label: l10n::one(
                 l10n::Key::AiScreenshotStep,
@@ -791,9 +756,9 @@ impl Planner {
     }
 
     fn setting_intent(&self, lower: &str) -> Option<(SettingKey, bool)> {
-        let off = has_any(lower, &["关闭", "关掉", "停用", "disable", "off"]);
-        let on = has_any(lower, &["开启", "启用", "打开", "enable", "on"]);
-        if has_any(lower, &["减少动效", "动画", "reduce motion", "motion"]) {
+        let off = has_intent(lower, l10n::Key::AiIntentOff);
+        let on = has_intent(lower, l10n::Key::AiIntentOn);
+        if has_intent(lower, l10n::Key::AiIntentMotion) {
             let value = if off {
                 false
             } else if on {
@@ -803,7 +768,7 @@ impl Planner {
             };
             return Some((SettingKey::ReduceMotion, value));
         }
-        if has_any(lower, &["透明", "transparency"]) {
+        if has_intent(lower, l10n::Key::AiIntentTransparency) {
             let value = if off {
                 false
             } else if on {
@@ -813,13 +778,13 @@ impl Planner {
             };
             return Some((SettingKey::ReduceTransparency, value));
         }
-        if has_any(lower, &["深色", "夜间", "dark"]) {
+        if has_intent(lower, l10n::Key::AiIntentDark) {
             return Some((SettingKey::Dark, true));
         }
-        if has_any(lower, &["浅色", "light"]) {
+        if has_intent(lower, l10n::Key::AiIntentLight) {
             return Some((SettingKey::Dark, false));
         }
-        if has_any(lower, &["主题", "theme"]) {
+        if has_intent(lower, l10n::Key::AiIntentTheme) {
             return Some((SettingKey::Dark, !self.settings.dark));
         }
         None
@@ -971,52 +936,56 @@ fn canonical_destination(documents: &Path, text: &str) -> Result<PathBuf, AiErro
 }
 
 fn parse_rename(prompt: &str) -> Option<(&str, &str)> {
-    let trimmed = prompt.trim();
-    let lower = trimmed.to_lowercase();
-    if let Some(rest) = lower.strip_prefix("rename ") {
-        let offset = "rename ".len();
-        let original = &trimmed[offset..];
-        if let Some(index) = rest.find(" to ") {
-            return non_empty_pair(&original[..index], &original[index + 4..]);
-        }
-    }
-    if let Some(rest) = trimmed.strip_prefix('把')
-        && let Some(index) = rest.find("重命名为")
-    {
-        return non_empty_pair(&rest[..index], &rest[index + "重命名为".len()..]);
-    }
-    if let Some(rest) = trimmed.strip_prefix("重命名") {
-        if let Some(index) = rest.find(" 为 ") {
-            return non_empty_pair(&rest[..index], &rest[index + " 为 ".len()..]);
-        }
-        if let Some(index) = rest.rfind('为') {
-            return non_empty_pair(&rest[..index], &rest[index + '为'.len_utf8()..]);
-        }
-    }
-    None
+    parse_pair_intent(prompt, l10n::Key::AiIntentRenamePatterns)
 }
 
 fn parse_move(prompt: &str) -> Option<(&str, &str)> {
+    parse_pair_intent(prompt, l10n::Key::AiIntentMovePatterns)
+}
+
+fn parse_pair_intent(prompt: &str, key: l10n::Key) -> Option<(&str, &str)> {
     let trimmed = prompt.trim();
     let lower = trimmed.to_lowercase();
-    if let Some(rest) = lower.strip_prefix("move ") {
-        let offset = "move ".len();
-        let original = &trimmed[offset..];
-        if let Some(index) = rest.find(" to ") {
-            return non_empty_pair(&original[..index], &original[index + 4..]);
-        }
-    }
-    if let Some(rest) = trimmed.strip_prefix('把') {
-        for marker in ["移动到", "移到"] {
-            if let Some(index) = rest.find(marker) {
-                return non_empty_pair(&rest[..index], &rest[index + marker.len()..]);
+    for language in Language::ALL {
+        let patterns = l10n::text(language, key);
+        for entry in patterns.split('|').filter(|s| !s.is_empty()) {
+            let Some((prefix, separator)) = entry.split_once('>') else {
+                continue;
+            };
+            let prefix_lower = prefix.to_lowercase();
+            let sep_lower = separator.to_lowercase();
+            if !lower.starts_with(&prefix_lower) {
+                continue;
+            }
+            let prefix_chars = prefix.chars().count();
+            let orig_offset = trimmed
+                .char_indices()
+                .nth(prefix_chars)
+                .map(|(idx, _)| idx)
+                .unwrap_or(trimmed.len());
+            let rest_lower = &lower[prefix_lower.len()..];
+            let rest_orig = &trimmed[orig_offset..];
+            let match_pos = if sep_lower.chars().count() == 1 {
+                rest_lower.rfind(&sep_lower)
+            } else {
+                rest_lower.find(&sep_lower)
+            };
+            if let Some(lower_idx) = match_pos {
+                let before_chars = rest_lower[..lower_idx].chars().count();
+                let sep_chars = sep_lower.chars().count();
+                let orig_split = rest_orig
+                    .char_indices()
+                    .nth(before_chars)
+                    .map(|(idx, _)| idx)
+                    .unwrap_or(rest_orig.len());
+                let orig_after = rest_orig[orig_split..]
+                    .char_indices()
+                    .nth(sep_chars)
+                    .map(|(idx, _)| orig_split + idx)
+                    .unwrap_or(rest_orig.len());
+                return non_empty_pair(&rest_orig[..orig_split], &rest_orig[orig_after..]);
             }
         }
-    }
-    if let Some(rest) = trimmed.strip_prefix("移动")
-        && let Some(index) = rest.find('到')
-    {
-        return non_empty_pair(&rest[..index], &rest[index + '到'.len_utf8()..]);
     }
     None
 }
@@ -1085,28 +1054,40 @@ fn find_app<'a>(registry: &'a Registry, target: &str) -> Option<&'a AppEntry> {
 ///
 /// Matching is case-insensitive for the English verbs but the returned text is
 /// the user's original spelling.
-fn strip_prefix<'a>(prompt: &'a str, prefixes: &[&str]) -> Option<&'a str> {
+fn strip_intent_prefix(prompt: &str, key: l10n::Key) -> Option<&str> {
     let lower = prompt.to_lowercase();
-    for prefix in prefixes {
-        if lower.starts_with(prefix) {
-            // The prefixes are ASCII verbs or Chinese characters, whose UTF-8
-            // byte length does not change under lowercasing, so slicing the
-            // original by the prefix's byte length preserves the user's case
-            // in the argument.
-            let rest = &prompt[prefix.len()..];
-            let rest = rest.trim_start_matches(|character: char| {
-                character.is_whitespace() || character == '，' || character == ','
-            });
-            if !rest.is_empty() {
-                return Some(rest);
+    for language in Language::ALL {
+        let words = l10n::text(language, key);
+        for prefix in words.split('|').filter(|s| !s.is_empty()) {
+            let prefix_lower = prefix.to_lowercase();
+            if lower.starts_with(&prefix_lower) {
+                let prefix_chars = prefix.chars().count();
+                let orig_offset = prompt
+                    .char_indices()
+                    .nth(prefix_chars)
+                    .map(|(idx, _)| idx)
+                    .unwrap_or(prompt.len());
+                let rest = &prompt[orig_offset..];
+                let rest = rest.trim_start_matches(|character: char| {
+                    character.is_whitespace() || character == '，' || character == ','
+                });
+                if !rest.is_empty() {
+                    return Some(rest);
+                }
             }
         }
     }
     None
 }
 
-fn has_any(haystack: &str, needles: &[&str]) -> bool {
-    needles.iter().any(|needle| haystack.contains(needle))
+fn has_intent(haystack: &str, key: l10n::Key) -> bool {
+    Language::ALL.iter().any(|language| {
+        let words = l10n::text(*language, key).to_lowercase();
+        words
+            .split('|')
+            .filter(|needle| !needle.is_empty())
+            .any(|needle| haystack.contains(needle))
+    })
 }
 
 fn shorten(text: &str, max: usize) -> String {

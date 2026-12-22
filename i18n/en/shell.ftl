@@ -119,3 +119,20 @@ ai-modal-subtitle = Needs your approval · cancel any time
 ai-modal-scope = Only affects your App Space; every step is written to the audit log.
 ai-allow = Allow and run
 ai-cancel = Cancel
+
+# L3 session menu and crash dialog labels
+session-lock = Lock screen
+session-settings = Settings
+session-overview = Window overview
+session-account-local = Local account
+session-hint-power-off = Seconds until shutdown · You can cancel
+session-hint-restart = Seconds until restart · You can cancel
+session-warning-unsaved = Unsaved documents may be lost.
+session-power-now = Shut down now
+crash-title = App closed unexpectedly
+crash-ok = OK
+crash-stack-show = Show stack
+crash-stack-hide = Hide stack
+crash-stack-select-all = Select all
+crash-stack-copy = Copy
+crash-stack-empty = No stack trace is available for this app.

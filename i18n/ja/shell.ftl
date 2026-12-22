@@ -119,3 +119,20 @@ ai-modal-subtitle = 確認が必要です · いつでもキャンセルでき�
 ai-modal-scope = 影響するのはあなたの App Space のみ。各ステップは監査ログに記録されます。
 ai-allow = 許可して実行
 ai-cancel = キャンセル
+
+# L3 session menu and crash dialog labels
+session-lock = 画面をロック
+session-settings = 設定
+session-overview = ウィンドウ一覧
+session-account-local = ローカルアカウント
+session-hint-power-off = 秒後にシャットダウン · キャンセルできます
+session-hint-restart = 秒後に再起動 · キャンセルできます
+session-warning-unsaved = 保存していない変更が失われる場合があります。
+session-power-now = 今すぐシャットダウン
+crash-title = アプリが予期せず終了しました
+crash-ok = OK
+crash-stack-show = スタックを表示
+crash-stack-hide = スタックを隠す
+crash-stack-select-all = すべて選択
+crash-stack-copy = コピー
+crash-stack-empty = スタックトレースはありません。

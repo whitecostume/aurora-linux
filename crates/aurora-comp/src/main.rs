@@ -17,6 +17,9 @@ use render::*;
 mod schedule;
 mod session;
 mod switcher;
+pub(crate) mod l10n {
+    include!(concat!(env!("OUT_DIR"), "/i18n_comp.rs"));
+}
 mod timing;
 mod titlebar;
 mod vulkan_probe;
@@ -7338,15 +7341,10 @@ impl App {
     }
 
     fn report_power_failure(&mut self) {
-        let (title, body) = if self.settings.language == aurora_common::i18n::Language::ZhCn {
-            ("电源操作失败", "系统未能执行此操作，请查看系统日志。")
-        } else {
-            ("Power action failed", "Check the system log for details.")
-        };
-        self.send_shell_event(ShellEvent::Notification {
-            title: title.into(),
-            body: body.into(),
-        });
+        let lang = self.settings.language;
+        let title = aurora_i18n::common::text(lang, aurora_i18n::common::Key::PowerActionFailed);
+        let body = l10n::text(lang, l10n::Key::CompPowerFailedBody);
+        self.send_shell_event(ShellEvent::Notification { title, body });
     }
 
     fn handle_snap_shortcut(&mut self, keycode: u32) -> bool {
@@ -9387,11 +9385,14 @@ impl App {
         } else {
             [0x5C, 0x62, 0x70, 0xFF]
         };
+        let lang = self.settings.language;
+        let title_str = l10n::text(lang, l10n::Key::CompOverviewTitle);
+        let footer_str = l10n::text(lang, l10n::Key::CompOverviewFooter);
         let title = self
             .text_renderer
-            .rasterize("工作区", 14.0, 18.0, "Inter", color, 200.0);
+            .rasterize(&title_str, 14.0, 18.0, "Inter", color, 200.0);
         let footer = self.text_renderer.rasterize(
-            "Esc 关闭 · 拖动缩略图分配工作区 · 点击列切换",
+            &footer_str,
             8.5,
             11.0,
             "Inter",
@@ -9402,16 +9403,16 @@ impl App {
         let active = self.active_workspace(self.overview_output);
         let columns = (0..overview::COLUMNS)
             .map(|index| {
-                // The design shows the number and a status: "当前" on the
-                // active column, the window count otherwise, "空" when there
+                // The design shows the number and a status: "Current" on the
+                // active column, the window count otherwise, "Empty" when there
                 // is nothing to count.
                 let count = counts.get(index).copied().unwrap_or(0);
                 let status = if index as u32 == active {
-                    "当前".to_string()
+                    l10n::text(lang, l10n::Key::CompOverviewCurrent)
                 } else if count == 0 {
-                    "空".to_string()
+                    l10n::text(lang, l10n::Key::CompOverviewEmpty)
                 } else {
-                    format!("{count} 个窗口")
+                    l10n::comp_overview_window_count_for(lang, count as i64)
                 };
                 let label = format!("0{}  {status}", index + 1);
                 self.text_renderer

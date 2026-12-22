@@ -120,8 +120,8 @@ bootc-image-builder never runs `install-to-disk`, so the `virtualbox` variant en
 
 ### VirtualBox performance samples
 
-Keep the controller on VMSVGA. The exported VM starts with 3D disabled,
-128 MiB of video memory and HDA playback enabled. Recording is disabled.
+Keep the controller on VMSVGA. The exported VM starts with 3D acceleration
+enabled, 256 MiB of video memory and HDA playback enabled. Recording is disabled.
 For a fresh import, check that tty1 shows the greeter and Ctrl+Alt+F6 reaches
 text login. Resize the host window at the greeter and again after login.
 With guest auto-resize enabled, the desktop should follow within one second

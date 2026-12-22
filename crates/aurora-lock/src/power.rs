@@ -1,6 +1,6 @@
 use std::process::Child;
 
-use aurora_common::{i18n, power::SessionPowerAction, theme::Theme};
+use aurora_common::{power::SessionPowerAction, theme::Theme};
 use aurora_text::{Canvas, TextColor, TextRenderer, TextStyle, WEIGHT_LABEL, WEIGHT_TITLE};
 
 use super::{
@@ -56,16 +56,13 @@ pub(super) fn confirmation(width: i32, scale: f32) -> (Rect, [Rect; 2]) {
     )
 }
 
-fn label(action: SessionPowerAction) -> &'static str {
-    let chinese = i18n::language() == i18n::Language::ZhCn;
-    match (action, chinese) {
-        (SessionPowerAction::Sleep, true) => "睡眠",
-        (SessionPowerAction::Restart, true) => "重启",
-        (SessionPowerAction::PowerOff, true) => "关机",
-        (SessionPowerAction::Sleep, false) => "Sleep",
-        (SessionPowerAction::Restart, false) => "Restart",
-        (SessionPowerAction::PowerOff, false) => "Shut down",
-    }
+fn label(action: SessionPowerAction) -> String {
+    use aurora_i18n::common::{self, Key};
+    common::t(match action {
+        SessionPowerAction::Sleep => Key::PowerSleep,
+        SessionPowerAction::Restart => Key::PowerRestart,
+        SessionPowerAction::PowerOff => Key::PowerOff,
+    })
 }
 
 impl Power {
@@ -183,14 +180,11 @@ impl Power {
             }
         }
         let (panel, buttons) = confirmation(width, scale);
-        let chinese = i18n::language() == i18n::Language::ZhCn;
-        let title = match (self.confirmation, self.failed, chinese) {
-            (Some(SessionPowerAction::Restart), _, true) => "确认重启？",
-            (Some(SessionPowerAction::Restart), _, false) => "Restart?",
-            (Some(_), _, true) => "确认关机？",
-            (Some(_), _, false) => "Shut down?",
-            (None, true, true) => "电源操作失败",
-            (None, true, false) => "Power action failed",
+        use aurora_i18n::common::{self, Key};
+        let title = match (self.confirmation, self.failed) {
+            (Some(SessionPowerAction::Restart), _) => common::t(Key::PowerConfirmRestart),
+            (Some(_), _) => common::t(Key::PowerConfirmOff),
+            (None, true) => common::t(Key::PowerActionFailed),
             _ => return,
         };
         super::dump_rect("lock.power.confirmation", panel);
@@ -199,7 +193,7 @@ impl Power {
         let pad = scaled(12, scale);
         text.draw_styled(
             canvas,
-            title,
+            &title,
             panel.x as i32 + pad,
             panel.y as i32 + pad,
             panel.width as f32 - 2.0 * pad as f32,
@@ -209,7 +203,7 @@ impl Power {
         if let Some(action) = self.confirmation {
             for (index, (rect, label)) in buttons
                 .into_iter()
-                .zip([if chinese { "取消" } else { "Cancel" }, label(action)])
+                .zip([common::t(Key::CommonCancel), label(action)])
                 .enumerate()
             {
                 paint_box(
@@ -245,7 +239,7 @@ impl Power {
                 super::draw_centered(
                     text,
                     canvas,
-                    label,
+                    &label,
                     (rect.x + rect.width / 2.0) as i32,
                     (rect.y + (rect.height - f64::from(scaled(16, scale))) / 2.0) as i32,
                     TextStyle::new(11.0 * scale, 16.0 * scale, "Inter").weight(WEIGHT_LABEL),

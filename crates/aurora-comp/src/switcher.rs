@@ -1,9 +1,7 @@
 use super::*;
 use aurora_text::{Canvas, WEIGHT_LABEL, WEIGHT_TITLE};
 
-mod l10n {
-    include!(concat!(env!("OUT_DIR"), "/i18n_comp.rs"));
-}
+use crate::l10n;
 
 // `prototype.html` .switcher, .switcher-card and .switcher-preview.
 const CARD_WIDTH: i32 = 196;

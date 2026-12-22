@@ -73,3 +73,21 @@ ai-control-unavailable = デスクトップ制御サービスに接続できま�
 ai-control-rejected = デスクトップ制御サービスが拒否しました：{ $arg0 }
 ai-cancel-requested = キャンセルを要求しました
 ai-undo-restored = { $arg0 } 件を元に戻しました
+
+# L3 per-language AI intent vocabularies
+ai-intent-open = 開く|起動
+ai-intent-search = 検索|探す
+ai-intent-tidy-verb = 整理|片付け
+ai-intent-tidy-target = ダウンロード
+ai-intent-display = 2台目のディスプレイ|セカンドディスプレイ|外部ディスプレイ|デュアルディスプレイ
+ai-intent-screenshot = スクリーンショット|画面キャプチャ
+ai-intent-annotate = 注釈|マークアップ
+ai-intent-off = オフ|無効
+ai-intent-on = オン|有効
+ai-intent-motion = 視差効果を減らす|アニメーション
+ai-intent-transparency = 透明度
+ai-intent-dark = ダーク
+ai-intent-light = ライト
+ai-intent-theme = テーマ
+ai-intent-rename-patterns = |名前を変更 > に |
+ai-intent-move-patterns = |移動 > へ |

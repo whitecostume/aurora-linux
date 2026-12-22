@@ -73,3 +73,21 @@ ai-control-unavailable = Impossibile raggiungere il servizio di controllo del de
 ai-control-rejected = Il servizio di controllo ha rifiutato: { $arg0 }
 ai-cancel-requested = Annullamento richiesto
 ai-undo-restored = { $arg0 } azioni ripristinate
+
+# L3 per-language AI intent vocabularies
+ai-intent-open = apri|avvia
+ai-intent-search = cerca|trova
+ai-intent-tidy-verb = riordina|organizza
+ai-intent-tidy-target = download|scaricati
+ai-intent-display = secondo schermo|secondo monitor|doppio schermo
+ai-intent-screenshot = schermata|screenshot
+ai-intent-annotate = annotazione|annota|evidenzia
+ai-intent-off = disattiva|spegni
+ai-intent-on = attiva|accendi
+ai-intent-motion = riduci movimento|animazioni
+ai-intent-transparency = trasparenza
+ai-intent-dark = scuro
+ai-intent-light = chiaro
+ai-intent-theme = tema
+ai-intent-rename-patterns = |rinomina > in |
+ai-intent-move-patterns = |sposta > in |

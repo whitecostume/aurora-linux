@@ -15,3 +15,16 @@ font-ready = Instala para esta cuenta. Vuelve a abrir las aplicaciones si es nec
 font-installed = La fuente se instaló para esta cuenta.
 font-choose-valid = Elige un archivo .ttf válido.
 font-write-failed = No se puede escribir en la carpeta de fuentes. Comprueba el espacio y los permisos.
+
+# L3 network and camera permission dialog labels
+picker-perm-title = Permisos de Aurora
+picker-perm-network-heading = ¿Permitir el acceso a la red?
+picker-perm-network-request = solicita acceso a la red.
+picker-perm-network-note = La aplicación permanecerá sin conexión hasta que lo permitas.
+picker-perm-deny = No permitir
+picker-perm-once = Solo una vez
+picker-perm-always = Permitir siempre
+picker-perm-camera-heading = ¿Permitir el acceso a la cámara?
+picker-perm-camera-request = solicita acceso a la cámara.
+picker-perm-camera-note = El sistema recordará tu decisión para esta aplicación.
+picker-perm-allow = Permitir

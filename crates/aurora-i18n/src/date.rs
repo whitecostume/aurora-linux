@@ -7,6 +7,16 @@ use aurora_common::i18n::{Language, language};
 
 use crate::common::{self, Key};
 
+const WEEKDAYS_NARROW_KEYS: [Key; 7] = [
+    Key::DateWeekdayNarrowMon,
+    Key::DateWeekdayNarrowTue,
+    Key::DateWeekdayNarrowWed,
+    Key::DateWeekdayNarrowThu,
+    Key::DateWeekdayNarrowFri,
+    Key::DateWeekdayNarrowSat,
+    Key::DateWeekdayNarrowSun,
+];
+
 const WEEKDAYS_SHORT_KEYS: [Key; 7] = [
     Key::DateWeekdayShort1,
     Key::DateWeekdayShort2,
@@ -114,6 +124,11 @@ const SHORT_MONTH_KEYS: [Key; 12] = [
 
 fn month_index(month: u32) -> usize {
     (month.clamp(1, 12) - 1) as usize
+}
+
+/// Narrow weekday header for the compact calendar popover grid, Monday = 0.
+pub fn weekday_narrow(index: usize) -> String {
+    common::t(WEEKDAYS_NARROW_KEYS[index % 7])
 }
 
 /// The short weekday name, Monday = 0.

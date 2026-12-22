@@ -119,3 +119,20 @@ ai-modal-subtitle = 需要你的确认 · 可随时取消
 ai-modal-scope = 只会影响你的 App Space；每一步都会写入审计日志。
 ai-allow = 允许并执行
 ai-cancel = 取消
+
+# L3 session menu and crash dialog labels
+session-lock = 锁定屏幕
+session-settings = 设置
+session-overview = 窗口概览
+session-account-local = 本地账户
+session-hint-power-off = 秒后自动关机 · 可随时取消
+session-hint-restart = 秒后自动重启 · 可随时取消
+session-warning-unsaved = 未保存的文档可能会丢失。
+session-power-now = 立即关机
+crash-title = 应用意外退出
+crash-ok = 确定
+crash-stack-show = 展开堆栈
+crash-stack-hide = 收起堆栈
+crash-stack-select-all = 全选
+crash-stack-copy = 复制
+crash-stack-empty = 此应用没有可用的堆栈。

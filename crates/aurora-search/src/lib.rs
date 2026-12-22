@@ -42,12 +42,13 @@ pub enum Source {
 
 impl Source {
     /// The section heading the launcher paints above this group.
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::App => "应用",
-            Self::Setting => "设置",
-            Self::File => "文件",
-        }
+    pub fn label(self) -> String {
+        use aurora_i18n::common::{self, Key};
+        common::t(match self {
+            Self::App => Key::SearchSourceApp,
+            Self::Setting => Key::SearchSourceSetting,
+            Self::File => Key::SearchSourceFile,
+        })
     }
 }
 
@@ -196,8 +197,8 @@ fn setting_hits(needle: &str) -> Vec<Hit> {
         .map(|(_, index)| {
             let page = &aurora_common::pages::PAGES[index];
             Hit {
-                title: page.label.to_string(),
-                subtitle: aurora_common::pages::GROUPS[page.group].to_string(),
+                title: aurora_i18n::page_label(page.id),
+                subtitle: aurora_i18n::group_label(page.group),
                 target: Target::Setting(index),
             }
         })
@@ -205,7 +206,7 @@ fn setting_hits(needle: &str) -> Vec<Hit> {
 }
 
 fn setting_score(page: &aurora_common::pages::Page, needle: &str) -> Option<u8> {
-    let label = page.label.to_lowercase();
+    let label = aurora_i18n::page_label(page.id).to_lowercase();
     if label == needle {
         Some(0)
     } else if label.starts_with(needle) {
@@ -292,7 +293,7 @@ fn file_hits(needle: &str, recents: &[RecentItem], files: Option<&FileIndex>) ->
             Hit {
                 title: candidate.title,
                 subtitle: if candidate.recent {
-                    format!("最近 · {parent}")
+                    aurora_i18n::common::search_recent_parent(&parent)
                 } else {
                     parent
                 },

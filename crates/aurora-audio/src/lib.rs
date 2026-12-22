@@ -30,7 +30,7 @@ pub struct Snapshot {
 impl Snapshot {
     pub fn summary(&self) -> String {
         if self.muted {
-            "已静音".to_string()
+            aurora_i18n::common::t(aurora_i18n::common::Key::AudioMuted)
         } else {
             format!("{}%", self.volume)
         }

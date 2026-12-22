@@ -20,7 +20,7 @@ pub use aurora_common::i18n::{
 pub use bundle::{Arg, ComponentBundle};
 pub use date::{
     greeter_date, lock_date, month_day, month_year, relative_time, short_date, short_date_for,
-    today_date, weekday_long, weekday_short,
+    today_date, weekday_long, weekday_narrow, weekday_short,
 };
 pub use number::{
     format_bytes_binary, format_bytes_binary_current, format_bytes_decimal,
@@ -41,10 +41,9 @@ pub fn error(prefix: impl AsRef<str>, err: impl std::fmt::Display) -> String {
     common::common_error_line(prefix.as_ref(), err.to_string())
 }
 
-/// The localized label of a settings page (used by Settings and the Shell launcher).
-pub fn page_label(id: aurora_common::pages::PageId) -> String {
+fn page_key(id: aurora_common::pages::PageId) -> common::Key {
     use aurora_common::pages::PageId;
-    common::t(match id {
+    match id {
         PageId::Drivers => common::Key::PageDriversLabel,
         PageId::Startup => common::Key::PageStartupLabel,
         PageId::Storage => common::Key::PageStorageLabel,
@@ -65,7 +64,12 @@ pub fn page_label(id: aurora_common::pages::PageId) -> String {
         PageId::Defaults => common::Key::PageDefaultsLabel,
         PageId::About => common::Key::PageAboutLabel,
         PageId::Language => common::Key::PageLanguageLabel,
-    })
+    }
+}
+
+/// The localized label of a settings page (used by Settings and the Shell launcher).
+pub fn page_label(id: aurora_common::pages::PageId) -> String {
+    common::t(page_key(id))
 }
 
 /// The localized heading of a settings navigation group.
@@ -84,10 +88,19 @@ pub fn ai_chip_label(key: common::Key) -> String {
     common::attr(key, "chip")
 }
 
-/// Whether a lower-cased query matches a settings page in the current language.
+/// Whether a lower-cased query matches a settings page in the current language
+/// (via its localized label, `.keywords` attribute, group heading, or English
+/// name and keywords).
 pub fn page_matches(page: &aurora_common::pages::Page, needle: &str) -> bool {
+    let key = page_key(page.id);
     page.matches(needle)
         || page_label(page.id).to_lowercase().contains(needle)
+        || common::attr(key, "keywords")
+            .to_lowercase()
+            .contains(needle)
+        || common::attr_for(Language::En, key, "keywords")
+            .to_lowercase()
+            .contains(needle)
         || group_label(page.group).to_lowercase().contains(needle)
 }
 

@@ -31,3 +31,6 @@ missing-title = 予定のタイトルを入力してください。
 missing-date = 有効な日付を入力してください。
 invalid-times = 終了時刻は開始時刻より後にしてください。
 save-error = 予定を保存できませんでした。
+
+# L3 localized timezone choice
+shanghai-choice = 上海 (UTC+08)

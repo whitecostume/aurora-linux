@@ -73,3 +73,21 @@ ai-control-unavailable = 无法连接桌面控制服务
 ai-control-rejected = 桌面控制服务拒绝了请求：{ $arg0 }
 ai-cancel-requested = 已请求取消
 ai-undo-restored = 已恢复 { $arg0 } 项操作
+
+# L3 per-language AI intent vocabularies
+ai-intent-open = 打开|启动
+ai-intent-search = 搜索|查找|寻找
+ai-intent-tidy-verb = 整理|归档
+ai-intent-tidy-target = 下载
+ai-intent-display = 第二块屏|第二块屏幕|第二显示器|副屏|双屏|扩展屏
+ai-intent-screenshot = 截屏|截图
+ai-intent-annotate = 标注
+ai-intent-off = 关闭|关掉|停用
+ai-intent-on = 开启|启用|打开
+ai-intent-motion = 减少动效|动画
+ai-intent-transparency = 透明
+ai-intent-dark = 深色|夜间
+ai-intent-light = 浅色
+ai-intent-theme = 主题
+ai-intent-rename-patterns = |把>重命名为|重命名> 为 |重命名>为|
+ai-intent-move-patterns = |把>移动到|把>移到|移动>到|

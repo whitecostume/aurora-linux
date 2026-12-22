@@ -1276,20 +1276,20 @@ pub fn appimage_id(name: &str) -> String {
 /// wall of `image/*` variants. These are the types where "which app opens
 /// this?" is a question someone actually asks.
 pub const DEFAULT_TYPES: [(&str, &str); 14] = [
-    ("网页", "text/html"),
-    ("纯文本", "text/plain"),
+    ("Web pages", "text/html"),
+    ("Plain text", "text/plain"),
     ("PDF", "application/pdf"),
-    ("图片", "image/png"),
-    ("照片（JPEG）", "image/jpeg"),
-    ("音频", "audio/mpeg"),
-    ("视频", "video/mp4"),
-    ("压缩包", "application/zip"),
+    ("Images", "image/png"),
+    ("Photos (JPEG)", "image/jpeg"),
+    ("Audio", "audio/mpeg"),
+    ("Video", "video/mp4"),
+    ("Archives", "application/zip"),
     ("JSON", "application/json"),
-    ("字体", "font/ttf"),
-    ("文件夹", "inode/directory"),
-    ("脚本", "application/x-shellscript"),
-    ("种子文件", "application/x-bittorrent"),
-    ("未知文件", "application/octet-stream"),
+    ("Fonts", "font/ttf"),
+    ("Folders", "inode/directory"),
+    ("Scripts", "application/x-shellscript"),
+    ("Torrents", "application/x-bittorrent"),
+    ("Unknown files", "application/octet-stream"),
 ];
 
 /// The page row that covers `mime`, if the page offers a setting for it.
@@ -1330,10 +1330,11 @@ impl DefaultRow {
     /// What the row says when nothing is configured: the first candidate is
     /// still what would open the file, so say so rather than "None".
     pub fn description(&self) -> String {
+        use aurora_i18n::common::{self, Key};
         match &self.current {
             Some(name) => name.clone(),
-            None if self.candidates.is_empty() => "没有应用".to_string(),
-            None => format!("{}（第一个匹配）", self.candidates[0]),
+            None if self.candidates.is_empty() => common::t(Key::DefaultAppNone),
+            None => common::default_app_first_match(&self.candidates[0]),
         }
     }
 

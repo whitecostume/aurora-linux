@@ -73,3 +73,21 @@ ai-control-unavailable = Could not reach the desktop control service
 ai-control-rejected = The desktop control service refused: { $arg0 }
 ai-cancel-requested = Cancellation requested
 ai-undo-restored = Restored { $arg0 } actions
+
+# L3 per-language AI intent vocabularies
+ai-intent-open = open|launch|run
+ai-intent-search = search|find
+ai-intent-tidy-verb = tidy|organize|sort
+ai-intent-tidy-target = download
+ai-intent-display = second display|second screen|second monitor|dual display|dual monitor
+ai-intent-screenshot = screenshot|screen shot|screen capture
+ai-intent-annotate = annotate|annotation|mark up|markup|highlight
+ai-intent-off = disable|off
+ai-intent-on = enable|on
+ai-intent-motion = reduce motion|motion
+ai-intent-transparency = transparency
+ai-intent-dark = dark
+ai-intent-light = light
+ai-intent-theme = theme
+ai-intent-rename-patterns = |rename > to |
+ai-intent-move-patterns = |move > to |

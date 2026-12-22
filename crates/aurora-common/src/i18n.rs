@@ -164,15 +164,6 @@ pub fn set_pseudo_locale(enabled: bool) {
     );
 }
 
-/// Legacy two-language helper for hardware settings pages (retired in L3).
-pub fn hardware_copy(chinese: &'static str, english: &'static str) -> &'static str {
-    if language() == Language::ZhCn {
-        chinese
-    } else {
-        english
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

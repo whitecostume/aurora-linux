@@ -31,3 +31,6 @@ missing-title = Saisissez un titre.
 missing-date = Saisissez une date valide.
 invalid-times = La fin doit être postérieure au début.
 save-error = Impossible d’enregistrer l’événement.
+
+# L3 localized timezone choice
+shanghai-choice = Shanghai (UTC+08)

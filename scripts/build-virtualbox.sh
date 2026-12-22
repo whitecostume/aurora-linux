@@ -183,7 +183,7 @@ trap 'cleanup_vm; rm -f -- "$config"' EXIT
 
 "${vbox[@]}" createvm --name "$vm" --ostype Fedora_64 --register
 "${vbox[@]}" modifyvm "$vm" --firmware efi --cpus "$CPUS" --memory "$MEMORY_MB" \
-    --vram 128 --graphicscontroller vmsvga --accelerate3d off \
+    --vram 256 --graphicscontroller vmsvga --accelerate3d on \
     --nic1 nat --usb off --clipboard-mode bidirectional \
     --audio-enabled on --audio-driver default --audio-controller hda \
     --audio-codec stac9221 --audio-out on --audio-in off \

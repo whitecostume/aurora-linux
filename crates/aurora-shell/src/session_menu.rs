@@ -32,19 +32,11 @@ const CRASH_ICON_GAP: i32 = 10;
 const CRASH_BUTTON_WIDTH: i32 = 96;
 const CRASH_BUTTON_HEIGHT: i32 = 34;
 
-fn crash_labels(language: i18n::Language) -> (&'static str, &'static str) {
-    use i18n::Language::*;
-    match language {
-        ZhCn => ("应用意外退出", "确定"),
-        En => ("App closed unexpectedly", "OK"),
-        Ja => ("アプリが予期せず終了しました", "OK"),
-        It => ("Chiusura imprevista dell’app", "OK"),
-        De => ("App wurde unerwartet beendet", "OK"),
-        Fr => ("L’app s’est fermée inopinément", "OK"),
-        Es => ("La app se cerró inesperadamente", "Aceptar"),
-        Ru => ("Сбой приложения", "ОК"),
-        PtBr => ("O app fechou inesperadamente", "OK"),
-    }
+fn crash_labels(language: i18n::Language) -> (String, String) {
+    (
+        l10n::text(language, l10n::Key::CrashTitle),
+        l10n::text(language, l10n::Key::CrashOk),
+    )
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,188 +63,39 @@ const MENU: [(Action, &str, &str); 6] = [
 ];
 
 struct MenuLabels {
-    rows: [&'static str; 6],
-    account: &'static str,
-    titles: [&'static str; 2],
-    hints: [&'static str; 2],
-    warning: &'static str,
-    cancel: &'static str,
-    power_now: &'static str,
+    rows: [String; 6],
+    account: String,
+    titles: [String; 2],
+    hints: [String; 2],
+    warning: String,
+    cancel: String,
+    power_now: String,
 }
 
 fn labels(language: i18n::Language) -> MenuLabels {
-    use i18n::Language::*;
-    let (rows, account, titles, hints, warning, cancel, power_now) = match language {
-        ZhCn => (
-            ["锁定屏幕", "设置", "窗口概览", "睡眠", "重启", "关机"],
-            "本地账户",
-            ["确认关机？", "确认重启？"],
-            ["秒后自动关机 · 可随时取消", "秒后自动重启 · 可随时取消"],
-            "未保存的文档可能会丢失。",
-            "取消",
-            "立即关机",
-        ),
-        En => (
-            [
-                "Lock screen",
-                "Settings",
-                "Window overview",
-                "Sleep",
-                "Restart",
-                "Shut down",
-            ],
-            "Local account",
-            ["Shut down?", "Restart?"],
-            [
-                "Seconds until shutdown · You can cancel",
-                "Seconds until restart · You can cancel",
-            ],
-            "Unsaved documents may be lost.",
-            "Cancel",
-            "Shut down now",
-        ),
-        Ja => (
-            [
-                "画面をロック",
-                "設定",
-                "ウィンドウ一覧",
-                "スリープ",
-                "再起動",
-                "シャットダウン",
-            ],
-            "ローカルアカウント",
-            ["シャットダウンしますか？", "再起動しますか？"],
-            [
-                "秒後にシャットダウン · キャンセルできます",
-                "秒後に再起動 · キャンセルできます",
-            ],
-            "保存していない変更が失われる場合があります。",
-            "キャンセル",
-            "今すぐシャットダウン",
-        ),
-        It => (
-            [
-                "Blocca schermo",
-                "Impostazioni",
-                "Panoramica finestre",
-                "Sospendi",
-                "Riavvia",
-                "Spegni",
-            ],
-            "Account locale",
-            ["Spegnere?", "Riavviare?"],
-            [
-                "Secondi allo spegnimento · Puoi annullare",
-                "Secondi al riavvio · Puoi annullare",
-            ],
-            "I documenti non salvati potrebbero andare persi.",
-            "Annulla",
-            "Spegni ora",
-        ),
-        De => (
-            [
-                "Bildschirm sperren",
-                "Einstellungen",
-                "Fensterübersicht",
-                "Ruhezustand",
-                "Neu starten",
-                "Ausschalten",
-            ],
-            "Lokales Konto",
-            ["Ausschalten?", "Neu starten?"],
-            [
-                "Sekunden bis zum Ausschalten · Abbruch möglich",
-                "Sekunden bis zum Neustart · Abbruch möglich",
-            ],
-            "Ungespeicherte Dokumente können verloren gehen.",
-            "Abbrechen",
-            "Jetzt ausschalten",
-        ),
-        Fr => (
-            [
-                "Verrouiller l’écran",
-                "Paramètres",
-                "Vue des fenêtres",
-                "Mettre en veille",
-                "Redémarrer",
-                "Éteindre",
-            ],
-            "Compte local",
-            ["Éteindre ?", "Redémarrer ?"],
-            [
-                "Secondes avant extinction · Annulation possible",
-                "Secondes avant redémarrage · Annulation possible",
-            ],
-            "Les documents non enregistrés peuvent être perdus.",
-            "Annuler",
-            "Éteindre maintenant",
-        ),
-        Es => (
-            [
-                "Bloquear pantalla",
-                "Ajustes",
-                "Vista de ventanas",
-                "Suspender",
-                "Reiniciar",
-                "Apagar",
-            ],
-            "Cuenta local",
-            ["¿Apagar?", "¿Reiniciar?"],
-            [
-                "Segundos hasta apagar · Puedes cancelar",
-                "Segundos hasta reiniciar · Puedes cancelar",
-            ],
-            "Puedes perder los documentos sin guardar.",
-            "Cancelar",
-            "Apagar ahora",
-        ),
-        Ru => (
-            [
-                "Заблокировать экран",
-                "Настройки",
-                "Обзор окон",
-                "Спящий режим",
-                "Перезагрузить",
-                "Выключить",
-            ],
-            "Локальная учётная запись",
-            ["Выключить?", "Перезагрузить?"],
-            [
-                "Секунд до выключения · Можно отменить",
-                "Секунд до перезагрузки · Можно отменить",
-            ],
-            "Несохранённые документы могут быть потеряны.",
-            "Отмена",
-            "Выключить сейчас",
-        ),
-        PtBr => (
-            [
-                "Bloquear tela",
-                "Configurações",
-                "Visão geral das janelas",
-                "Suspender",
-                "Reiniciar",
-                "Desligar",
-            ],
-            "Conta local",
-            ["Desligar?", "Reiniciar?"],
-            [
-                "Segundos até desligar · Você pode cancelar",
-                "Segundos até reiniciar · Você pode cancelar",
-            ],
-            "Documentos não salvos podem ser perdidos.",
-            "Cancelar",
-            "Desligar agora",
-        ),
-    };
+    use aurora_i18n::common::{self, Key as CommonKey};
+    use l10n::Key;
     MenuLabels {
-        rows,
-        account,
-        titles,
-        hints,
-        warning,
-        cancel,
-        power_now,
+        rows: [
+            l10n::text(language, Key::SessionLock),
+            l10n::text(language, Key::SessionSettings),
+            l10n::text(language, Key::SessionOverview),
+            common::text(language, CommonKey::PowerSleep),
+            common::text(language, CommonKey::PowerRestart),
+            common::text(language, CommonKey::PowerOff),
+        ],
+        account: l10n::text(language, Key::SessionAccountLocal),
+        titles: [
+            common::text(language, CommonKey::PowerConfirmOff),
+            common::text(language, CommonKey::PowerConfirmRestart),
+        ],
+        hints: [
+            l10n::text(language, Key::SessionHintPowerOff),
+            l10n::text(language, Key::SessionHintRestart),
+        ],
+        warning: l10n::text(language, Key::SessionWarningUnsaved),
+        cancel: common::text(language, CommonKey::CommonCancel),
+        power_now: l10n::text(language, Key::SessionPowerNow),
     }
 }
 
@@ -591,7 +434,7 @@ impl Shell {
         canvas.blend_bitmap(&name, x + px(49), y + px(15));
         self.text.draw_styled(
             canvas,
-            copy.account,
+            &copy.account,
             x + px(49),
             y + px(32),
             px(145) as f32,
@@ -639,7 +482,7 @@ impl Shell {
             );
             self.text.draw_styled(
                 canvas,
-                copy.rows[index],
+                &copy.rows[index],
                 x + px(35),
                 top + px(8),
                 px(150) as f32,
@@ -724,7 +567,6 @@ impl Shell {
             icon_style,
             color(theme.surface),
         );
-        let title = aurora_i18n::pseudo_string(title);
         let title = self.text.rasterize_styled(
             &title,
             TextStyle::new(18.0, 24.0, "Inter").weight(WEIGHT_TITLE),
@@ -770,7 +612,6 @@ impl Shell {
             8.0,
             color(button),
         );
-        let okay = aurora_i18n::pseudo_string(okay);
         let label = TextStyle::new(13.0, 20.0, "Inter").weight(WEIGHT_LABEL);
         let label_x = bx
             + ((CRASH_BUTTON_WIDTH as f32 - self.text.measure_styled(&okay, label)) / 2.0).round()
@@ -792,7 +633,7 @@ impl Shell {
         let [show, hide, select, copy, _] = crash_stack::labels(self.settings.language);
         let left = x + CRASH_PADDING;
         let right = x + dialog_width - CRASH_PADDING;
-        let toggle = if stack.expanded { hide } else { show };
+        let toggle = if stack.expanded { &hide } else { &show };
         self.crash_button(
             canvas,
             menu,
@@ -821,7 +662,7 @@ impl Shell {
                 theme,
                 (right, tools_y),
                 true,
-                copy,
+                &copy,
                 Action::CopyStack,
             );
             self.crash_button(
@@ -830,7 +671,7 @@ impl Shell {
                 theme,
                 (right - copy_width - 8, tools_y),
                 true,
-                select,
+                &select,
                 Action::SelectStack,
             );
         }
@@ -847,7 +688,6 @@ impl Shell {
         label: &str,
         action: Action,
     ) -> i32 {
-        let label = aurora_i18n::pseudo_string(label);
         let style = TextStyle::new(13.0, 20.0, "Inter").weight(WEIGHT_LABEL);
         let w = self.text.measure_styled(&label, style).ceil() as i32 + 26;
         let x = if align_right { edge - w } else { edge };
@@ -929,7 +769,7 @@ impl Shell {
         let muted = color(theme.text_3);
         self.text.draw_styled(
             canvas,
-            copy.titles[index],
+            &copy.titles[index],
             x + px(10),
             y + px(10),
             content_width,
@@ -938,7 +778,7 @@ impl Shell {
         );
         self.text.draw_styled(
             canvas,
-            copy.warning,
+            &copy.warning,
             x + px(10),
             y + px(25),
             content_width,
@@ -960,7 +800,7 @@ impl Shell {
         );
         self.text.draw_styled(
             canvas,
-            copy.hints[index],
+            &copy.hints[index],
             x + px(10),
             y + px(77),
             content_width,
@@ -971,9 +811,9 @@ impl Shell {
         menu.regions.clear();
         let mut right = x + w - px(10);
         for (index, (label, action)) in [
-            (copy.cancel, Action::Cancel),
-            (copy.rows[4], Action::Restart),
-            (copy.power_now, Action::PowerOff),
+            (copy.cancel.as_str(), Action::Cancel),
+            (copy.rows[4].as_str(), Action::Restart),
+            (copy.power_now.as_str(), Action::PowerOff),
         ]
         .into_iter()
         .enumerate()

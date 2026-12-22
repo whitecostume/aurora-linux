@@ -4,7 +4,7 @@ mod view;
 use super::{
     appimage::install,
     backend::{Control, ICON_SIZE, Launch, Package, Progress, Stage},
-    flatpak_copy,
+    strings,
 };
 use anyhow::{Context, Result};
 use aurora_apps::{PackageInstaller, Risk};
@@ -170,7 +170,7 @@ pub fn run(path: PathBuf, format: PackageInstaller) -> Result<()> {
         WindowDecorations::RequestServer,
         &qh,
     );
-    window.set_title(flatpak_copy::text().title);
+    window.set_title(strings::t(strings::Key::InstallerFlatpakTitle));
     window.set_app_id("org.aurora.AppInstaller");
     window.set_min_size(Some((WIDTH as u32, HEIGHT as u32)));
     window.set_max_size(Some((WIDTH as u32, HEIGHT as u32)));
@@ -255,7 +255,8 @@ pub fn run(path: PathBuf, format: PackageInstaller) -> Result<()> {
             let settings = Settings::load();
             app.theme = Theme::from(&settings);
             i18n::set_language(settings.language);
-            app.window.set_title(flatpak_copy::text().title);
+            app.window
+                .set_title(strings::t(strings::Key::InstallerFlatpakTitle));
             app.dirty = true;
         }
         if app.configured && app.dirty {
@@ -534,7 +535,7 @@ impl App {
             self.theme.text_2,
         );
         paragraph(
-            rows[0],
+            &rows[0],
             INSET,
             42,
             BODY_W as f32,
@@ -544,7 +545,7 @@ impl App {
             self.theme.text,
         );
         paragraph(
-            rows[1],
+            &rows[1],
             INSET,
             78,
             BODY_W as f32,
@@ -635,7 +636,7 @@ impl App {
             if self.state == State::Installing {
                 &view.progress.0
             } else {
-                rows[2]
+                &rows[2]
             },
             24,
             234,
@@ -650,7 +651,7 @@ impl App {
         let mut detail = if self.state == State::Installing {
             view.progress.1
         } else {
-            rows[3].to_string()
+            rows[3].clone()
         };
         let detail_style = TextStyle::new(11.0, 18.0, "Inter");
         if view.show_error
@@ -676,7 +677,7 @@ impl App {
             .take(PERMISSION_ROWS)
             .enumerate()
         {
-            let label = permission.label;
+            let label = &permission.label;
             let label = ellipsize(&mut self.text, &format!("• {label}"), detail_style, 502.0);
             let ink = if permission.risk == Risk::High {
                 self.theme.danger
@@ -773,7 +774,7 @@ impl App {
                 }
             }
             let style = TextStyle::new(11.0, 16.0, "Inter").weight(WEIGHT_LABEL);
-            let label = rows[index + 4];
+            let label = &rows[index + 4];
             let width = self.text.measure_styled(label, style);
             self.text.draw_styled(
                 &mut canvas,

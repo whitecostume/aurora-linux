@@ -1,6 +1,5 @@
 use crate::l10n::{Key, one, t};
 use aurora_common::{
-    i18n::{self, Language},
     settings::{CalendarRepeat, Settings},
     theme::Theme,
 };
@@ -513,11 +512,7 @@ impl Painter<'_> {
         );
         let new = t(Key::New);
         let right_width = self.button_width(&new, true).min(width - 2 * pad);
-        let title = if i18n::language() == Language::ZhCn {
-            format!("{}年{}月", date.year(), date.month())
-        } else {
-            aurora_i18n::month_year(date.year(), date.month())
-        };
+        let title = aurora_i18n::month_year(date.year(), date.month());
         let title_width = self
             .text
             .measure_styled(&title, self.metrics.style(MONTH))
@@ -666,16 +661,7 @@ impl Painter<'_> {
         let x = pad + i32::from(!stack);
         let width = (width - x - pad).max(1);
         let weekday = date.weekday().num_days_from_monday() as usize;
-        let heading = if i18n::language() == Language::ZhCn {
-            format!(
-                "{}月{}日{}",
-                date.month(),
-                date.day(),
-                aurora_i18n::weekday_long(weekday)
-            )
-        } else {
-            aurora_i18n::month_day(date.month(), date.day(), weekday)
-        };
+        let heading = aurora_i18n::month_day(date.month(), date.day(), weekday);
         let heading_height =
             self.text
                 .measure_wrapped_styled(&heading, metrics.style(HEADING), width as f32);
@@ -1291,8 +1277,8 @@ fn zone_name(zone: &str) -> String {
 }
 
 fn zone_choice(index: usize) -> String {
-    if index == 0 && i18n::language() == Language::ZhCn {
-        "上海（UTC+08）".to_string()
+    if index == 0 {
+        t(Key::ShanghaiChoice)
     } else {
         zone_name(ZONES[index])
     }

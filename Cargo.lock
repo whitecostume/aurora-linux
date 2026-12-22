@@ -371,6 +371,7 @@ dependencies = [
  "aurora-apps",
  "aurora-common",
  "aurora-i18n",
+ "aurora-i18n-build",
  "aurora-text",
  "aurora-ui",
  "image",
@@ -415,6 +416,7 @@ name = "aurora-audio"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "aurora-i18n",
  "serde",
  "serde_json",
 ]
@@ -450,6 +452,7 @@ dependencies = [
 name = "aurora-clipboard"
 version = "0.1.0"
 dependencies = [
+ "aurora-i18n",
  "base64 0.22.1",
  "serde",
  "serde_json",
@@ -548,6 +551,7 @@ dependencies = [
 name = "aurora-files-core"
 version = "0.1.0"
 dependencies = [
+ "aurora-i18n",
  "chrono",
  "image",
  "libc",

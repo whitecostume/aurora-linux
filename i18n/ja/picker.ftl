@@ -15,3 +15,16 @@ font-ready = 現在のアカウントにインストールします。アプリ�
 font-installed = 現在のアカウントにフォントをインストールしました。
 font-choose-valid = 有効な .ttf ファイルを選択してください。
 font-write-failed = フォントフォルダーに書き込めません。空き容量と権限を確認してください。
+
+# L3 network and camera permission dialog labels
+picker-perm-title = Aurora 権限
+picker-perm-network-heading = ネットワークアクセスを許可しますか？
+picker-perm-network-request = がネットワークへのアクセスを要求しています。
+picker-perm-network-note = 許可するまでアプリはオフラインのままになります。
+picker-perm-deny = 許可しない
+picker-perm-once = 今回のみ
+picker-perm-always = 常に許可
+picker-perm-camera-heading = カメラへのアクセスを許可しますか？
+picker-perm-camera-request = がカメラの使用を要求しています。
+picker-perm-camera-note = このアプリに対する選択は記憶されます。
+picker-perm-allow = 許可

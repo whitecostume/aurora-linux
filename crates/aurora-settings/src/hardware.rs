@@ -113,11 +113,7 @@ impl Page {
                 self.add_printer = false;
                 self.remove_printer = None;
                 if matches!(operation, Operation::Mutate) {
-                    self.message = Some((
-                        false,
-                        aurora_common::i18n::hardware_copy("操作已完成。", "Operation completed.")
-                            .into(),
-                    ));
+                    self.message = Some((false, crate::tr::t(crate::tr::Key::HwOpCompleted)));
                 }
             }
             Err(error) => self.message = Some((true, format!("{error:#}"))),

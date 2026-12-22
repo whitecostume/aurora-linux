@@ -3806,7 +3806,7 @@ impl App {
                     // narrower container makes that unavoidable; the design
                     // requires `Português (Brasil)` to fit the 1120 baseline.
                     let name_x = rect.x + layout::LANG_ROW_PAD_X;
-                    let tag_width = if *language == Language::ZhCn {
+                    let tag_width = if *language == Language::default() {
                         self.text
                             .measure_styled(&tr::t(tr::Key::DefaultTag), tag_style)
                             .ceil() as i32
@@ -7994,8 +7994,9 @@ mod tests {
             Language::It,
             Language::PtBr,
         ];
-        for (chinese, mime) in aurora_apps::DEFAULT_TYPES {
+        for (_, mime) in aurora_apps::DEFAULT_TYPES {
             let key = default_type_key(mime).expect("a key for every curated type");
+            let chinese = tr::text(Language::ZhCn, key);
             for language in translated {
                 let label = tr::text(language, key);
                 assert!(

@@ -31,3 +31,6 @@ missing-title = Gib einen Titel ein.
 missing-date = Gib ein gültiges Datum ein.
 invalid-times = Das Ende muss nach dem Beginn liegen.
 save-error = Der Termin konnte nicht gespeichert werden.
+
+# L3 localized timezone choice
+shanghai-choice = Shanghai (UTC+08)

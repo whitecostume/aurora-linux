@@ -1,9 +1,10 @@
 pub mod appimage;
 mod backend;
-mod copy;
 pub mod flatpak;
-mod flatpak_copy;
 mod gui;
+pub(crate) mod strings {
+    include!(concat!(env!("OUT_DIR"), "/i18n_installer.rs"));
+}
 
 use std::path::PathBuf;
 

@@ -78,13 +78,7 @@ impl Entry {
     /// A relative label rather than a clock time because the list is ordered
     /// newest-first and the only question it answers is "how old is this".
     pub fn age_label(&self, now: u64) -> String {
-        let elapsed = now.saturating_sub(self.at);
-        match elapsed {
-            0..=59 => "刚刚".to_string(),
-            60..=3599 => format!("{} 分钟前", elapsed / 60),
-            3600..=86_399 => format!("{} 小时前", elapsed / 3600),
-            _ => format!("{} 天前", elapsed / 86_400),
-        }
+        aurora_i18n::relative_time(now.saturating_sub(self.at))
     }
 
     /// What kind of content this is, for the row's icon and its second line.
@@ -140,14 +134,15 @@ pub enum Kind {
 
 impl Kind {
     /// The word the design puts on the row's second line ("文本 · 刚刚").
-    pub fn label(self) -> &'static str {
-        match self {
-            Kind::Text => "文本",
-            Kind::Link => "链接",
-            Kind::Command => "命令",
-            Kind::Path => "路径",
-            Kind::Image => "图片",
-        }
+    pub fn label(self) -> String {
+        use aurora_i18n::common::{self, Key};
+        common::t(match self {
+            Kind::Text => Key::ClipKindText,
+            Kind::Link => Key::ClipKindLink,
+            Kind::Command => Key::ClipKindCommand,
+            Kind::Path => Key::ClipKindPath,
+            Kind::Image => Key::ClipKindImage,
+        })
     }
 
     /// A single glyph for the row, for the same reason the file manager draws

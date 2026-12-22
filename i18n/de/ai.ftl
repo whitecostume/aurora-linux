@@ -73,3 +73,21 @@ ai-control-unavailable = Der Desktop-Steuerdienst ist nicht erreichbar
 ai-control-rejected = Der Desktop-Steuerdienst hat abgelehnt: { $arg0 }
 ai-cancel-requested = Abbruch angefordert
 ai-undo-restored = { $arg0 } Aktionen wiederhergestellt
+
+# L3 per-language AI intent vocabularies
+ai-intent-open = öffne|öffnen|starte|starten
+ai-intent-search = suche|suchen|finde|finden
+ai-intent-tidy-verb = aufräumen|ordnen|sortieren
+ai-intent-tidy-target = download
+ai-intent-display = zweiten bildschirm|zweiter bildschirm|zweitmonitor|dual-monitor
+ai-intent-screenshot = bildschirmfoto|screenshot
+ai-intent-annotate = anmerken|markieren|hervorheben
+ai-intent-off = deaktivieren|ausschalten|aus
+ai-intent-on = aktivieren|einschalten
+ai-intent-motion = bewegung reduzieren|animationen
+ai-intent-transparency = transparenz
+ai-intent-dark = dunkel
+ai-intent-light = hell
+ai-intent-theme = thema|design
+ai-intent-rename-patterns = |umbenennen > in |
+ai-intent-move-patterns = |verschieben > nach |

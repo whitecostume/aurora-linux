@@ -9506,13 +9506,12 @@ impl Shell {
         };
         let week_style = style(8.0, 11.0);
         for index in 0..7 {
-            let label = aurora_i18n::weekday_short((week_start + index) % 7);
-            let label = label.strip_prefix('周').unwrap_or(&label);
+            let label = aurora_i18n::weekday_narrow((week_start + index) % 7);
             let (x, width) = column(index as i32);
-            let label_width = self.text.measure_styled(label, week_style).ceil() as i32;
+            let label_width = self.text.measure_styled(&label, week_style).ceil() as i32;
             self.text.draw_styled(
                 &mut canvas,
-                label,
+                &label,
                 x + (width - label_width) / 2,
                 top + layout.week_y,
                 width as f32,
