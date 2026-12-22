@@ -1104,20 +1104,12 @@ fn blend_sidebar_icon(
     color: TextColor,
     opacity: f32,
 ) {
-    let [r, g, b, a] = color.as_rgba();
-    let base = (a as f32 / 255.0) * opacity.clamp(0.0, 1.0);
-    for row in 0..mask.height {
-        for column in 0..mask.width {
-            let index = (row * mask.width + column) as usize;
-            let Some(alpha) = mask.alpha.get(index) else {
-                continue;
-            };
-            let alpha = (*alpha as f32 / 255.0 * base * 255.0).round() as u8;
-            if alpha > 0 {
-                canvas.blend_pixel(x + column, y + row, TextColor::rgba(r, g, b, alpha));
-            }
-        }
-    }
+    canvas.blend_mask(
+        &mask.alpha,
+        (mask.width, mask.height),
+        (x, y),
+        aurora_ui::fade_color(color, opacity),
+    );
 }
 
 impl App {
@@ -4690,8 +4682,7 @@ fn draw_folder_glyph(canvas: &mut RasterSurface, x: i32, y: i32, size: i32, colo
     canvas.fill_rounded_rect(x as f32, y as f32 + s * 0.30, s, s * 0.58, 4.0, colour);
 }
 
-/// The design's `I.warn` triangle, stroked at the app's scale with a 3×3
-/// supersampled outline so the diagonals are smooth without an SVG decoder.
+/// The design's `I.warn` triangle with round joins at the app's scale.
 fn draw_warning_glyph(canvas: &mut RasterSurface, x: i32, y: i32, size: i32, colour: TextColor) {
     let s = size as f32;
     // The triangle is a little inset and its base sits above the box line;
@@ -4700,52 +4691,12 @@ fn draw_warning_glyph(canvas: &mut RasterSurface, x: i32, y: i32, size: i32, col
     let (bx, by) = (x as f32 + s * 0.06, y as f32 + s * 0.90);
     let (cx, cy) = (x as f32 + s * 0.94, y as f32 + s * 0.90);
     let stroke = (s * 0.045).max(1.0);
-    let offsets = [0.17_f32, 0.5, 0.83];
-    for py in y..(y + size) {
-        for px in x..(x + size) {
-            let mut hits = 0;
-            for oy in offsets {
-                for ox in offsets {
-                    let sx = px as f32 + ox;
-                    let sy = py as f32 + oy;
-                    if segment_distance(sx, sy, ax, ay, bx, by) <= stroke
-                        || segment_distance(sx, sy, bx, by, cx, cy) <= stroke
-                        || segment_distance(sx, sy, cx, cy, ax, ay) <= stroke
-                    {
-                        hits += 1;
-                    }
-                }
-            }
-            if hits > 0 {
-                let alpha = u32::from(colour.a()) * hits as u32 / 9;
-                canvas.blend_pixel(
-                    px,
-                    py,
-                    TextColor::rgba(colour.r(), colour.g(), colour.b(), alpha as u8),
-                );
-            }
-        }
-    }
+    canvas.stroke_path(&[(ax, ay), (bx, by), (cx, cy)], true, 2. * stroke, colour);
     // The exclamation inside the triangle: a 2 px bar and a dot, as the SVG
     // draws them at this size.
     let bar_x = (x as f32 + s * 0.50).round() as i32 - 1;
     canvas.fill_rect(bar_x, y + (s * 0.36) as i32, 2, (s * 0.24) as i32, colour);
     canvas.fill_rect(bar_x, y + (s * 0.70) as i32, 2, 2, colour);
-}
-
-/// Distance from a point to a line segment, for the warning triangle's
-/// rounded stroke.
-fn segment_distance(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
-    let (dx, dy) = (bx - ax, by - ay);
-    let length_squared = dx * dx + dy * dy;
-    let t = if length_squared == 0.0 {
-        0.0
-    } else {
-        ((px - ax) * dx + (py - ay) * dy) / length_squared
-    }
-    .clamp(0.0, 1.0);
-    let (qx, qy) = (ax + t * dx, ay + t * dy);
-    ((px - qx).powi(2) + (py - qy).powi(2)).sqrt()
 }
 
 /// Bytes available to an unprivileged writer on the filesystem holding

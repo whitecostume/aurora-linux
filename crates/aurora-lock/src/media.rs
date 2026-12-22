@@ -68,7 +68,7 @@ pub fn spawn(report: Sender<Option<MediaSnapshot>>) -> Result<WatchHandle> {
 pub struct Glyph {
     width: i32,
     height: i32,
-    pixels: Vec<u8>,
+    alpha: Vec<u8>,
 }
 
 /// The four transport glyphs, decoded once per lock process.
@@ -109,15 +109,11 @@ fn load_glyph(name: &str, size: i32) -> Option<Glyph> {
         image::imageops::FilterType::Triangle,
     );
     let (width, height) = (image.width() as i32, image.height() as i32);
-    let mut pixels = Vec::with_capacity((width * height * 4).max(0) as usize);
-    for pixel in image.pixels() {
-        let [r, g, b, a] = pixel.0;
-        pixels.extend_from_slice(&[r, g, b, a]);
-    }
+    let alpha = image.pixels().map(|p| p[3]).collect();
     Some(Glyph {
         width,
         height,
-        pixels,
+        alpha,
     })
 }
 
@@ -158,24 +154,7 @@ pub fn paint_glyph(
     center_y: f64,
     tint: TextColor,
 ) {
-    let [r, g, b, tint_alpha] = tint.as_rgba();
     let left = (center_x - f64::from(glyph.width) * 0.5).round() as i32;
     let top = (center_y - f64::from(glyph.height) * 0.5).round() as i32;
-    for row in 0..glyph.height {
-        for column in 0..glyph.width {
-            let index = ((row * glyph.width + column) * 4) as usize;
-            if index + 4 > glyph.pixels.len() {
-                continue;
-            }
-            let alpha = glyph.pixels[index + 3] as u32 * tint_alpha as u32 / 255;
-            if alpha == 0 {
-                continue;
-            }
-            canvas.blend_pixel(
-                left + column,
-                top + row,
-                TextColor::rgba(r, g, b, alpha as u8),
-            );
-        }
-    }
+    canvas.blend_mask(&glyph.alpha, (glyph.width, glyph.height), (left, top), tint);
 }

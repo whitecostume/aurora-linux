@@ -467,19 +467,14 @@ impl Paint<'_> {
                 preview.width - 2 * padding,
                 preview_h,
             );
-            col.canvas.fill_rounded_rect_with(
-                swatch.x as f32,
-                swatch.y as f32,
-                swatch.width as f32,
-                swatch.height as f32,
-                6.0,
-                |x, y| {
-                    let t = ((x - swatch.x as f32) + (y - swatch.y as f32))
-                        / (swatch.width + swatch.height) as f32;
-                    let mix =
-                        |i| (f32::from(from[i]) * (1.0 - t) + f32::from(to[i]) * t).round() as u8;
-                    TextColor::rgb(mix(0), mix(1), mix(2))
-                },
+            col.canvas.fill_linear_gradient(
+                swatch.into(),
+                6.,
+                swatch.width as f32 / (swatch.width + swatch.height) as f32,
+                [
+                    (0., TextColor::rgb(from[0], from[1], from[2])),
+                    (1., TextColor::rgb(to[0], to[1], to[2])),
+                ],
             );
             stroke(&mut col.canvas, swatch, 6.0, color(self.theme.hairline));
             self.center(

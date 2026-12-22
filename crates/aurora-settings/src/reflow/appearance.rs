@@ -116,19 +116,19 @@ impl Paint<'_> {
                 TextColor::rgba(255, 255, 255, 26),
             )
         };
-        col.canvas.fill_rounded_rect_with(
-            at.x as f32,
-            at.y as f32,
-            at.width as f32,
-            at.height as f32,
-            6.0,
-            |x, _| match dark {
-                Some(true) => dark_ink,
-                Some(false) => light,
-                None if x < (at.x + at.width / 2) as f32 => TextColor::rgba(11, 16, 20, 128),
-                None => TextColor::rgba(243, 247, 245, 128),
-            },
-        );
+        if let Some(dark) = dark {
+            fill(&mut col.canvas, at, 6., if dark { dark_ink } else { light });
+        } else {
+            let left = TextColor::rgba(11, 16, 20, 128);
+            let right = TextColor::rgba(243, 247, 245, 128);
+            let split = (at.width / 2) as f32 / at.width as f32;
+            col.canvas.fill_linear_gradient(
+                at.into(),
+                6.,
+                1.,
+                [(0., left), (split, left), (split, right), (1., right)],
+            );
+        }
         stroke(&mut col.canvas, at, 6.0, color(self.theme.hairline));
         fill(
             &mut col.canvas,

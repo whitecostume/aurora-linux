@@ -1073,13 +1073,11 @@ impl App {
         let content_x = 24.0;
         let content_width = (list_width - 48) as f32;
         let icon_y = list_top as f32 + 24.0;
-        canvas.fill_rounded_rect_with(
-            content_x,
-            icon_y,
-            SKELETON_ICON,
-            SKELETON_ICON,
-            9.0,
-            |sample_x, _| skeleton_tint(hairline, content_x, SKELETON_ICON, sample_x),
+        canvas.fill_linear_gradient(
+            Rect::new(content_x, icon_y, SKELETON_ICON, SKELETON_ICON),
+            9.,
+            1.,
+            skeleton_stops(hairline),
         );
         let bars_x = content_x + SKELETON_ICON + 10.0;
         let bars_width = content_width - SKELETON_ICON - 10.0;
@@ -1123,9 +1121,12 @@ impl App {
         width: f32,
         hairline: [u8; 4],
     ) {
-        canvas.fill_rounded_rect_with(x, y, width, SKELETON_BAR_HEIGHT, 3.0, |sample_x, _| {
-            skeleton_tint(hairline, x, width, sample_x)
-        });
+        canvas.fill_linear_gradient(
+            Rect::new(x, y, width, SKELETON_BAR_HEIGHT),
+            3.,
+            1.,
+            skeleton_stops(hairline),
+        );
     }
 
     /// `sempty`: the search-empty title, body and "browse categories" button,
@@ -1303,10 +1304,9 @@ fn tile_tint(id: &str) -> TextColor {
 /// The skeleton's `hairline-2 → card → hairline-2` band (`states.html`
 /// `.skeleton`), as a horizontal tint that peaks in the middle. The tile and
 /// the bars share it, exactly as the delivery reuses the one class.
-fn skeleton_tint(hairline: [u8; 4], x: f32, width: f32, sample_x: f32) -> TextColor {
-    let position = ((sample_x - x) / width.max(1.0)).clamp(0.0, 1.0);
-    let alpha = 14.0 + 26.0 * (1.0 - (2.0 * position - 1.0).abs());
-    TextColor::rgba(hairline[0], hairline[1], hairline[2], alpha as u8)
+fn skeleton_stops([r, g, b, _]: [u8; 4]) -> [(f32, TextColor); 3] {
+    let edge = TextColor::rgba(r, g, b, 14);
+    [(0., edge), (0.5, TextColor::rgba(r, g, b, 40)), (1., edge)]
 }
 
 /// One line of a running Flatpak command's output. Both streams are read on

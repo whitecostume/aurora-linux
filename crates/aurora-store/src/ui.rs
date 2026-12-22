@@ -963,24 +963,29 @@ impl App {
             aurora_text::LayoutDump::from_env().rect("store.wallpaper", r);
         }
         // `.hero::before` composites the Studio wallpaper toward the figure.
-        canvas.fill_rounded_rect_with(r.x, r.y, r.width, r.height, 12.0, |x, y| {
-            let fx = ((x - r.x) / r.width).clamp(0.0, 1.0);
-            let fy = ((y - r.y) / r.height).clamp(0.0, 1.0);
-            let base = [15.0, 39.0, 33.0];
-            let s = ((fx - 0.35) * 1.5).clamp(0.0, 1.0);
-            let p = backdrop
-                .map(|image| {
-                    image
-                        .get_pixel(
-                            (fx * (image.width() - 1) as f32) as u32,
-                            ((0.27 + fy * 0.42) * (image.height() - 1) as f32) as u32,
-                        )
-                        .0
-                })
-                .unwrap_or([15, 39, 33, 255]);
-            let channel = |i| (base[i] * (1.0 - s) + p[i] as f32 * s) as u8;
-            TextColor::rgb(channel(0), channel(1), channel(2))
-        });
+        let base = TextColor::rgb(15, 39, 33);
+        if let Some(image) = backdrop {
+            canvas.with_rounded_clip(r, 12., |c| {
+                c.blend_rgba_scaled(
+                    image.as_raw(),
+                    image.dimensions(),
+                    (r.x.round() as i32, r.y.round() as i32),
+                    (r.width.round() as u32, r.height.round() as u32),
+                );
+                c.fill_linear_gradient(
+                    r,
+                    0.,
+                    1.,
+                    [
+                        (0., base),
+                        (0.35, base),
+                        (1., TextColor::rgba(15, 39, 33, 6)),
+                    ],
+                );
+            });
+        } else {
+            canvas.fill_rounded_rect(r.x, r.y, r.width, r.height, 12., base);
+        }
         canvas.stroke_rounded_rect(
             r.x,
             r.y,

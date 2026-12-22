@@ -242,8 +242,37 @@ impl RasterSurface {
             &Paint::default(),
         );
     }
-    pub fn blend_pixel(&mut self, x: i32, y: i32, color: Color) {
-        self.fill_rect(x, y, 1, 1, color)
+    /// The PNG supplies coverage only. Skia applies both tint and opacity.
+    pub fn blend_mask(
+        &mut self,
+        alpha: &[u8],
+        (w, h): (i32, i32),
+        (x, y): (i32, i32),
+        tint: Color,
+    ) {
+        if w <= 0 || h <= 0 || w as usize * h as usize > alpha.len() {
+            return;
+        }
+        let src = ImageInfo::new((w, h), ColorType::Alpha8, AlphaType::Premul, None);
+        if let Some(image) =
+            images::raster_from_data(&src, sk::Data::new_copy(alpha), src.min_row_bytes())
+        {
+            self.skia()
+                .draw_image(image, (x as f32, y as f32), Some(&tint.paint()));
+        }
+    }
+
+    pub fn stroke_path(&mut self, points: &[(f32, f32)], closed: bool, width: f32, tint: Color) {
+        let points: Vec<_> = points.iter().copied().map(sk::Point::from).collect();
+        let path = sk::Path::polygon(&points, closed, None, None);
+        let mut paint = tint.paint();
+        paint
+            .set_anti_alias(true)
+            .set_style(sk::paint::Style::Stroke)
+            .set_stroke_width(width)
+            .set_stroke_cap(sk::paint::Cap::Round)
+            .set_stroke_join(sk::paint::Join::Round);
+        self.skia().draw_path(&path, &paint);
     }
     pub fn fill_rect(&mut self, x: i32, y: i32, w: i32, h: i32, color: Color) {
         if w > 0 && h > 0 {
@@ -283,43 +312,71 @@ impl RasterSurface {
                 .set_stroke_width(1.),
         );
     }
-    pub fn fill_rounded_rect_with<F: Fn(f32, f32) -> Color>(
+    pub fn with_rounded_clip(&mut self, rect: Rect, radius: f32, draw: impl FnOnce(&mut Self)) {
+        let bounds = Bounds::from_xywh(rect.x, rect.y, rect.width, rect.height);
+        let saved = self.skia().save();
+        self.skia()
+            .clip_rrect(RRect::new_rect_xy(bounds, radius, radius), None, true);
+        draw(self);
+        self.skia().restore_to_count(saved);
+    }
+
+    /// x_weight is the horizontal share of the colour change across the box.
+    pub fn fill_linear_gradient<const N: usize>(
         &mut self,
-        x: f32,
-        y: f32,
-        w: f32,
-        h: f32,
-        r: f32,
-        color_at: F,
+        rect: Rect,
+        radius: f32,
+        x_weight: f32,
+        stops: [(f32, Color); N],
     ) {
-        let (left, top) = ((x.floor() as i32).max(0), (y.floor() as i32).max(0));
-        let (right, bottom) = (
-            ((x + w).ceil() as i32).min(self.width),
-            ((y + h).ceil() as i32).min(self.height),
-        );
-        if left >= right || top >= bottom {
+        if rect.width <= 0. || rect.height <= 0. || N < 2 {
             return;
         }
-        let mut tile = Vec::with_capacity((right - left) as usize * (bottom - top) as usize * 4);
-        for row in top..bottom {
-            for col in left..right {
-                tile.extend_from_slice(&color_at(col as f32 + 0.5, row as f32 + 0.5).as_rgba());
-            }
+        let colors = stops.map(|(_, c)| sk::Color4f::from(c.sk_color()));
+        let positions = stops.map(|(p, _)| p);
+        let ramp = gradient::Colors::new(&colors, Some(&positions), sk::TileMode::Clamp, None);
+        let gradient = gradient::Gradient::new(ramp, gradient::Interpolation::default());
+        // Skia projects onto an axis. Invert its squared length so the bottom
+        // right is at stop 1 even for a wide, shallow preview.
+        let gx = x_weight / rect.width;
+        let gy = (1. - x_weight) / rect.height;
+        let scale = 1. / (gx * gx + gy * gy);
+        let ends = ((rect.x, rect.y), (rect.x + gx * scale, rect.y + gy * scale));
+        let shader = gradient::shaders::linear_gradient(ends, &gradient, None);
+        self.skia().draw_round_rect(
+            Bounds::from_xywh(rect.x, rect.y, rect.width, rect.height),
+            radius,
+            radius,
+            Paint::default().set_anti_alias(true).set_shader(shader),
+        );
+    }
+
+    /// CSS ellipse centre and radii as fractions of the border box.
+    pub fn fill_radial_gradient(
+        &mut self,
+        rect: Rect,
+        radius: f32,
+        center: (f32, f32),
+        radii: (f32, f32),
+        colors: [Color; 2],
+    ) {
+        if rect.width <= 0. || rect.height <= 0. || radii.0 <= 0. || radii.1 <= 0. {
+            return;
         }
-        self.skia().save();
-        self.skia().clip_rrect(
-            RRect::new_rect_xy(Bounds::from_xywh(x, y, w, h), r, r),
-            None,
-            true,
-        );
-        self.blend_rgba(
-            &tile,
-            (right - left) as u32,
-            (bottom - top) as u32,
-            left,
-            top,
-        );
-        self.skia().restore();
+        let colors = colors.map(|c| sk::Color4f::from(c.sk_color()));
+        let ramp = gradient::Colors::new_evenly_spaced(&colors, sk::TileMode::Clamp, None);
+        let gradient = gradient::Gradient::new(ramp, gradient::Interpolation::default());
+        let shader = gradient::shaders::radial_gradient(((0., 0.), 1.), &gradient, None);
+        self.with_rounded_clip(rect, radius, |target| {
+            target
+                .skia()
+                .translate((
+                    rect.x + rect.width * center.0,
+                    rect.y + rect.height * center.1,
+                ))
+                .scale((rect.width * radii.0, rect.height * radii.1))
+                .draw_paint(Paint::default().set_shader(shader));
+        });
     }
 }
 
@@ -409,6 +466,46 @@ mod tests {
             assert_eq!(&row[32..36], &[7, 12, 31, 64]);
             assert_eq!(&row[36..], &[88, 0, 0, 255]);
         }
+    }
+
+    #[test]
+    fn gradient_weights_are_independent_of_aspect_ratio() {
+        let mut page = RasterSurface::new_transparent(101, 11);
+        let black = Color::rgb(0, 0, 0);
+        let white = Color::rgb(255, 255, 255);
+        page.fill_linear_gradient(
+            Rect::new(0., 0., 101., 11.),
+            0.,
+            0.5,
+            [(0., black), (0.5, white), (1., black)],
+        );
+        let pixels = page.into_pixels();
+        let red = |x: usize, y: usize| pixels[4 * (101 * y + x)];
+        assert_eq!(red(50, 5), 255);
+        assert!(red(0, 10) > 240 && red(100, 0) > 240);
+        assert!(red(0, 0) < 15 && red(100, 10) < 15);
+    }
+
+    #[test]
+    fn radial_gradient_restores_clip_and_transform() {
+        let mut page = RasterSurface::new_transparent(32, 20);
+        page.fill_radial_gradient(
+            Rect::new(2., 2., 25., 15.),
+            6.,
+            (0.5, 0.5),
+            (0.4, 0.4),
+            [Color::rgb(255, 0, 0), Color::rgb(0, 0, 255)],
+        );
+        page.fill_rect(31, 19, 1, 1, Color::rgb(0, 255, 0));
+        let pixels = page.into_pixels();
+        let pixel = |x: usize, y: usize| {
+            let i = 4 * (32 * y + x);
+            &pixels[i..i + 4]
+        };
+        assert_eq!(pixel(2, 2), [0; 4]);
+        assert_eq!(pixel(14, 9), [255, 0, 0, 255]);
+        assert_eq!(pixel(14, 16), [0, 0, 255, 255]);
+        assert_eq!(pixel(31, 19), [0, 255, 0, 255]);
     }
 
     #[test]

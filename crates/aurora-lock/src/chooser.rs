@@ -267,16 +267,12 @@ impl Chooser {
                     let selected = i == self.selected;
                     let palette = avatar_colors(self.accounts[i].avatar);
                     if selected || palette.is_some() {
-                        canvas.fill_rounded_rect_with(x + 10., y + 10., 20., 20., 10., |cx, cy| {
-                            let t = ((cx - x - 10.) + (cy - y - 10.)) / 40.;
-                            let mix = |a: u8, b: u8| {
-                                (f32::from(a) + (f32::from(b) - f32::from(a)) * t) as u8
-                            };
-                            palette.map_or_else(
-                                || TextColor::rgb(mix(74, 34), mix(123, 197), mix(255, 138)),
-                                |(fill, _)| fill,
-                            )
-                        });
+                        super::paint_avatar(
+                            canvas,
+                            aurora_text::Rect::new(x + 10., y + 10., 20., 20.),
+                            palette.map(|p| p.0),
+                            TextColor::rgb(34, 197, 138),
+                        );
                     } else {
                         canvas.fill_rounded_rect(
                             x + 10.,

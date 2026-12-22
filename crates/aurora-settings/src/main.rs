@@ -1293,34 +1293,25 @@ fn timer_label(minutes: u32) -> String {
 }
 
 /// A 1 px line between two points, used by the nav's linear icons.
+fn wallpaper_gradient(canvas: &mut RasterSurface, rect: aurora_text::Rect, dark: bool) {
+    let (from, to) = if dark {
+        (TextColor::rgb(5, 9, 11), TextColor::rgb(30, 75, 60))
+    } else {
+        (TextColor::rgb(244, 248, 246), TextColor::rgb(200, 222, 214))
+    };
+    canvas.fill_linear_gradient(rect, 8., 0.35, [(0., from), (1., to)]);
+}
+
 fn draw_line(canvas: &mut RasterSurface, x0: i32, y0: i32, x1: i32, y1: i32, color: TextColor) {
-    let dx = (x1 - x0).abs();
-    let sx = if x0 < x1 { 1 } else { -1 };
-    let dy = -(y1 - y0).abs();
-    let sy = if y0 < y1 { 1 } else { -1 };
-    let mut error = dx + dy;
-    let (mut x, mut y) = (x0, y0);
-    loop {
-        canvas.fill_rect(x, y, 1, 1, color);
-        if x == x1 && y == y1 {
-            break;
-        }
-        let doubled = 2 * error;
-        if doubled >= dy {
-            error += dy;
-            x += sx;
-        }
-        if doubled <= dx {
-            error += dx;
-            y += sy;
-        }
-    }
+    draw_polyline(canvas, &[(x0, y0), (x1, y1)], color);
 }
 
 fn draw_polyline(canvas: &mut RasterSurface, points: &[(i32, i32)], color: TextColor) {
-    for pair in points.windows(2) {
-        draw_line(canvas, pair[0].0, pair[0].1, pair[1].0, pair[1].1, color);
-    }
+    let path: Vec<_> = points
+        .iter()
+        .map(|&(x, y)| (x as f32 + 0.5, y as f32 + 0.5))
+        .collect();
+    canvas.stroke_path(&path, false, 1., color);
 }
 
 fn stroke_circle(canvas: &mut RasterSurface, x: i32, y: i32, size: i32, color: TextColor) {
@@ -3405,32 +3396,7 @@ impl App {
                     // The preview is the wallpaper's own two endpoints: ink to
                     // a lit corner for Studio Dark, white to a cool grey for
                     // Studio Light.
-                    canvas.fill_rounded_rect_with(
-                        x as f32,
-                        desk.rows_top as f32,
-                        preview_w as f32,
-                        WALL_PREVIEW_H as f32,
-                        8.0,
-                        |px, py| {
-                            let t = ((px - x as f32) / preview_w as f32 * 0.35
-                                + (py - desk.rows_top as f32) / WALL_PREVIEW_H as f32 * 0.65)
-                                .clamp(0.0, 1.0);
-                            let (from, to) = if *choice == Wallpaper::Dark {
-                                ((0x05u8, 0x09u8, 0x0Bu8), (0x1Eu8, 0x4Bu8, 0x3Cu8))
-                            } else {
-                                ((0xF4u8, 0xF8u8, 0xF6u8), (0xC8u8, 0xDEu8, 0xD6u8))
-                            };
-                            let mix = |a: u8, b: u8| {
-                                (f32::from(a) + (f32::from(b) - f32::from(a)) * t).round() as u8
-                            };
-                            TextColor::rgba(
-                                mix(from.0, to.0),
-                                mix(from.1, to.1),
-                                mix(from.2, to.2),
-                                255,
-                            )
-                        },
-                    );
+                    wallpaper_gradient(&mut canvas, rect.rect(), *choice == Wallpaper::Dark);
                     if selected {
                         canvas.stroke_rounded_rect(
                             x as f32,
@@ -3960,33 +3926,18 @@ impl App {
                     width: monitor.rect.width - 2 * layout::CARD_PAD,
                     height: MONITOR_H,
                 };
-                let [ar, ag, ab, _] = accent.as_rgba();
-                let [ir, ig, ib, _] = info.as_rgba();
-                canvas.fill_rounded_rect_with(
-                    map.x as f32,
-                    map.y as f32,
-                    map.width as f32,
-                    map.height as f32,
-                    10.0,
-                    |px, py| {
-                        // A 160-degree wash: 18 % of the tint over the window,
-                        // so the screen box reads against it rather than
-                        // sitting on a saturated block.
-                        let t = ((px - map.x as f32) / map.width as f32 * 0.6
-                            + (py - map.y as f32) / map.height as f32 * 0.4)
-                            .clamp(0.0, 1.0);
-                        let mix = |a: u8, b: u8| {
-                            (f32::from(a) * (1.0 - t) + f32::from(b) * t).round() as u8
-                        };
-                        let wash = |tint: u8, base: u8| {
-                            (f32::from(base) * 0.82 + f32::from(tint) * 0.18).round() as u8
-                        };
-                        TextColor::rgb(
-                            wash(mix(ar, ir), 0x0C),
-                            wash(mix(ag, ig), 0x12),
-                            wash(mix(ab, ib), 0x16),
-                        )
-                    },
+                let wash = |c: TextColor| {
+                    let [r, g, b, _] = c.as_rgba();
+                    let channel = |tint: u8, base: u8| {
+                        (f32::from(base) * 0.82 + f32::from(tint) * 0.18).round() as u8
+                    };
+                    TextColor::rgb(channel(r, 12), channel(g, 18), channel(b, 22))
+                };
+                canvas.fill_linear_gradient(
+                    map.into(),
+                    10.,
+                    0.6,
+                    [(0., wash(accent)), (1., wash(info))],
                 );
                 let screen_w = 230.min(map.width - 40);
                 let screen_h = 112;
@@ -4954,21 +4905,14 @@ impl App {
                         width: mode_w - 14,
                         height: POWER_MODE_H - 30,
                     };
-                    canvas.fill_rounded_rect_with(
-                        preview.x as f32,
-                        preview.y as f32,
-                        preview.width as f32,
-                        preview.height as f32,
-                        6.0,
-                        |px, py| {
-                            let t = ((px - preview.x as f32) / preview.width as f32 * 0.4
-                                + (py - preview.y as f32) / preview.height as f32 * 0.6)
-                                .clamp(0.0, 1.0);
-                            let mix = |a: u8, b: u8| {
-                                (f32::from(a) * (1.0 - t) + f32::from(b) * t).round() as u8
-                            };
-                            TextColor::rgb(mix(from.0, to.0), mix(from.1, to.1), mix(from.2, to.2))
-                        },
+                    canvas.fill_linear_gradient(
+                        preview.into(),
+                        6.,
+                        0.4,
+                        [
+                            (0., TextColor::rgb(from.0, from.1, from.2)),
+                            (1., TextColor::rgb(to.0, to.1, to.2)),
+                        ],
                     );
                     // The selected mode gets the design's accent ring.
                     if index == 0 {

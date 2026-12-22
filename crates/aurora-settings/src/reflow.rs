@@ -767,22 +767,17 @@ impl Paint<'_> {
         let base = self.theme.surface;
         let tint = self.theme.info;
         let accent = self.theme.accent;
-        col.canvas.fill_rounded_rect_with(
-            at.x as f32,
-            at.y as f32,
-            at.width as f32,
-            at.height as f32,
-            10.0,
-            |x, y| {
-                let position = (x - at.x as f32) / at.width as f32 * 0.6
-                    + (y - at.y as f32) / at.height as f32 * 0.4;
-                let wash = |i: usize| {
-                    ((1.0 - position) * (f32::from(base[i]) * 0.82 + f32::from(tint[i]) * 0.18)
-                        + position * (f32::from(base[i]) * 0.92 + f32::from(accent[i]) * 0.08))
-                        .round() as u8
-                };
-                TextColor::rgb(wash(0), wash(1), wash(2))
-            },
+        let wash = |c: [u8; 4], amount: f32| {
+            let channel = |i: usize| {
+                (f32::from(base[i]) * (1. - amount) + f32::from(c[i]) * amount).round() as u8
+            };
+            TextColor::rgb(channel(0), channel(1), channel(2))
+        };
+        col.canvas.fill_linear_gradient(
+            at.into(),
+            10.,
+            0.6,
+            [(0., wash(tint, 0.18)), (1., wash(accent, 0.08))],
         );
         stroke(&mut col.canvas, at, 10.0, color(self.theme.hairline));
         let screen_w = 230.min(at.width - 32).max(20);

@@ -32,30 +32,23 @@ impl WallpaperPreviews {
         }
     }
 
-    fn sample(&self, at: Rect, dark: bool, x: f32, y: f32) -> TextColor {
+    fn paint(&self, canvas: &mut aurora_text::RasterSurface, at: Rect, dark: bool) {
         let source = if dark { &self.dark } else { &self.light };
-        let tx = (x - at.x as f32) / at.width as f32;
-        let ty = (y - at.y as f32) / at.height as f32;
-        if let Some(pixels) = source {
-            let scale = (at.width as f32 / SAMPLE_WIDTH as f32)
-                .max(at.height as f32 / SAMPLE_HEIGHT as f32);
-            let x = SAMPLE_WIDTH as f32 / 2.0 + (tx - 0.5) * at.width as f32 / scale;
-            let y = SAMPLE_HEIGHT as f32 / 2.0 + (ty - 0.5) * at.height as f32 / scale;
-            let index = (y as usize * SAMPLE_WIDTH + x as usize) * 4;
-            if let Some(pixel) = pixels.get(index..index + 3) {
-                return TextColor::rgb(pixel[0], pixel[1], pixel[2]);
-            }
-        }
-        let (from, to): ([u8; 3], [u8; 3]) = if dark {
-            ([5, 9, 11], [30, 75, 60])
-        } else {
-            ([244, 248, 246], [200, 222, 214])
+        let Some(pixels) = source else {
+            return crate::wallpaper_gradient(canvas, at.into(), dark);
         };
-        let blend = |i: usize| {
-            (f32::from(from[i]) + (f32::from(to[i]) - f32::from(from[i])) * (tx * 0.35 + ty * 0.65))
-                .round() as u8
-        };
-        TextColor::rgb(blend(0), blend(1), blend(2))
+        let scale =
+            (at.width as f32 / SAMPLE_WIDTH as f32).max(at.height as f32 / SAMPLE_HEIGHT as f32);
+        let w = (SAMPLE_WIDTH as f32 * scale).ceil() as i32;
+        let h = (SAMPLE_HEIGHT as f32 * scale).ceil() as i32;
+        canvas.with_rounded_clip(at.into(), 8., |c| {
+            c.blend_rgba_scaled(
+                pixels,
+                (SAMPLE_WIDTH as u32, SAMPLE_HEIGHT as u32),
+                (at.x + (at.width - w) / 2, at.y + (at.height - h) / 2),
+                (w as u32, h as u32),
+            )
+        });
     }
 }
 
@@ -102,14 +95,7 @@ impl Paint<'_> {
             );
             let dark = choice == Wallpaper::Dark;
             let selected = settings.wallpaper.is_dark(settings.dark) == dark;
-            col.canvas.fill_rounded_rect_with(
-                at.x as f32,
-                at.y as f32,
-                at.width as f32,
-                at.height as f32,
-                8.0,
-                |x, y| previews.sample(at, dark, x, y),
-            );
+            previews.paint(&mut col.canvas, at, dark);
             stroke(
                 &mut col.canvas,
                 at,
@@ -314,22 +300,12 @@ impl Paint<'_> {
     }
 
     fn lock_preview(&mut self, col: &mut Column, at: Rect, opaque: bool) {
-        col.canvas.fill_rounded_rect_with(
-            at.x as f32,
-            at.y as f32,
-            at.width as f32,
-            at.height as f32,
-            10.0,
-            |x, y| {
-                let dx = ((x - at.x as f32) / at.width as f32 - 0.7) / 0.9;
-                let dy = ((y - at.y as f32) / at.height as f32 - 0.2) / 0.8;
-                let depth = (1.0 - (dx * dx + dy * dy).sqrt() / 0.65).max(0.0) * 0.18;
-                TextColor::rgb(
-                    (5.0 + 56.0 * depth) as u8,
-                    (8.0 + 211.0 * depth) as u8,
-                    (9.0 + 151.0 * depth) as u8,
-                )
-            },
+        col.canvas.fill_radial_gradient(
+            at.into(),
+            10.,
+            (0.7, 0.2),
+            (0.9 * 0.65, 0.8 * 0.65),
+            [TextColor::rgb(15, 46, 36), TextColor::rgb(5, 8, 9)],
         );
         stroke(&mut col.canvas, at, 10.0, color(self.theme.hairline));
         let width = self.px(LOCK_CARD_WIDTH).min(at.width * 9 / 10);

@@ -345,6 +345,8 @@ fn load_hero() -> Option<RgbaImage> {
         .map(|image| {
             image
                 .resize(960, 600, image::imageops::FilterType::Triangle)
+                // .hero uses the strip from 27% to 69% of the Studio wallpaper.
+                .crop_imm(0, 162, 960, 252)
                 .into_rgba8()
         })
 }

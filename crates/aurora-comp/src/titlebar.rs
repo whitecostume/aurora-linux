@@ -233,29 +233,20 @@ fn minimize_bitmap(rgba: [u8; 4], scale: f64) -> TextBitmap {
     let overlap = |pixel: i32, start: f64, end: f64| {
         ((f64::from(pixel + 1)).min(end) - f64::from(pixel).max(start)).clamp(0.0, 1.0)
     };
-    let mut canvas = RasterSurface::new_transparent(size, size);
+    let mut mask = vec![0; (size * size) as usize];
     for py in 0..size {
         let cy = overlap(py, y0, y1);
-        if cy <= 0.0 {
-            continue;
-        }
         for px in 0..size {
-            let coverage = overlap(px, x0, x1) * cy;
-            if coverage <= 0.0 {
-                continue;
-            }
-            canvas.blend_pixel(
-                px,
-                py,
-                TextColor::rgba(
-                    rgba[0],
-                    rgba[1],
-                    rgba[2],
-                    (f64::from(rgba[3]) * coverage).round() as u8,
-                ),
-            );
+            mask[(py * size + px) as usize] = (255. * overlap(px, x0, x1) * cy).round() as u8;
         }
     }
+    let mut canvas = RasterSurface::new_transparent(size, size);
+    canvas.blend_mask(
+        &mask,
+        (size, size),
+        (0, 0),
+        TextColor::rgba(rgba[0], rgba[1], rgba[2], rgba[3]),
+    );
     TextBitmap {
         width: size as u32,
         height: size as u32,
@@ -338,74 +329,29 @@ pub fn vector_glyph_bitmap(control: Control, rgba: [u8; 4], scale: f64) -> TextB
     let scale = scale.max(0.25);
     let size = (GLYPH as f64 * scale).round().max(1.0) as i32;
     let mut canvas = RasterSurface::new_transparent(size, size);
-    let segments: &[(f32, f32, f32, f32)] = match control {
-        // path "M9 4H4v5M15 4h5v5M9 20H4v-5M15 20h5v-5" on the 24 grid.
+    // Draw each continuous contour once so shared corners keep a single alpha.
+    let paths: &[&[(f32, f32)]] = match control {
         Control::Fullscreen => &[
-            (3.75, 1.666_7, 1.666_7, 1.666_7),
-            (1.666_7, 1.666_7, 1.666_7, 3.75),
-            (6.25, 1.666_7, 8.333_3, 1.666_7),
-            (8.333_3, 1.666_7, 8.333_3, 3.75),
-            (3.75, 8.333_3, 1.666_7, 8.333_3),
-            (1.666_7, 8.333_3, 1.666_7, 6.25),
-            (6.25, 8.333_3, 8.333_3, 8.333_3),
-            (8.333_3, 8.333_3, 8.333_3, 6.25),
+            &[(9., 4.), (4., 4.), (4., 9.)],
+            &[(15., 4.), (20., 4.), (20., 9.)],
+            &[(9., 20.), (4., 20.), (4., 15.)],
+            &[(15., 20.), (20., 20.), (20., 15.)],
         ],
-        // path "M5 12h14".
-        Control::Minimize => &[(2.083_3, 5.0, 7.916_7, 5.0)],
-        // rect x=5.5 y=5.5 w=13 h=13 rx=1.6; at 10 px the 0.67 px radius is
-        // below one physical pixel, so straight edges are exact.
-        Control::Maximize => &[
-            (2.291_7, 2.291_7, 7.708_3, 2.291_7),
-            (7.708_3, 2.291_7, 7.708_3, 7.708_3),
-            (7.708_3, 7.708_3, 2.291_7, 7.708_3),
-            (2.291_7, 7.708_3, 2.291_7, 2.291_7),
-        ],
-        // path "m6 6 12 12M18 6 6 18".
-        Control::Close => &[(2.5, 2.5, 7.5, 7.5), (7.5, 2.5, 2.5, 7.5)],
+        Control::Minimize => &[&[(5., 12.), (19., 12.)]],
+        Control::Maximize => &[&[(5.5, 5.5), (18.5, 5.5), (18.5, 18.5), (5.5, 18.5)]],
+        Control::Close => &[&[(6., 6.), (18., 18.)], &[(18., 6.), (6., 18.)]],
     };
-    let half_stroke = GLYPH_STROKE * 0.5;
-    // One physical pixel spans 1/scale logical units, so the analytic
-    // coverage falloff is half a pixel wide in each direction.
-    let falloff = 0.5 / scale as f32;
-    for py in 0..size {
-        for px in 0..size {
-            let x = (px as f32 + 0.5) / scale as f32;
-            let y = (py as f32 + 0.5) / scale as f32;
-            let mut coverage = 0.0_f32;
-            for &(ax, ay, bx, by) in segments {
-                let distance = distance_to_segment(x, y, ax, ay, bx, by);
-                // max(), not sum: the corners of the maximise square share a
-                // point with both edges and must not double their alpha.
-                coverage = coverage.max((half_stroke + falloff - distance).clamp(0.0, 1.0));
-            }
-            if coverage > 0.0 {
-                canvas.blend_pixel(
-                    px,
-                    py,
-                    TextColor::rgba(rgba[0], rgba[1], rgba[2], (rgba[3] as f32 * coverage) as u8),
-                );
-            }
-        }
+    let factor = GLYPH as f32 * scale as f32 / 24.;
+    canvas.skia().scale((factor, factor));
+    let color = TextColor::rgba(rgba[0], rgba[1], rgba[2], rgba[3]);
+    for points in paths {
+        canvas.stroke_path(points, control == Control::Maximize, 1.8, color);
     }
     TextBitmap {
         width: size as u32,
         height: size as u32,
         pixels: canvas.into_pixels(),
     }
-}
-
-fn distance_to_segment(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
-    let dx = bx - ax;
-    let dy = by - ay;
-    let length_sq = dx * dx + dy * dy;
-    let t = if length_sq <= f32::EPSILON {
-        0.0
-    } else {
-        (((px - ax) * dx + (py - ay) * dy) / length_sq).clamp(0.0, 1.0)
-    };
-    let cx = ax + dx * t;
-    let cy = ay + dy * t;
-    ((px - cx).powi(2) + (py - cy).powi(2)).sqrt()
 }
 
 #[cfg(test)]

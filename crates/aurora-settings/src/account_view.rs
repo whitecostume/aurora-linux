@@ -514,17 +514,14 @@ fn avatar_draw(
         }
     } else {
         // settings-accounts.css .account-avatar uses the greeter gradient.
-        canvas.fill_rounded_rect_with(
-            at.x as f32,
-            at.y as f32,
-            at.width as f32,
-            at.height as f32,
+        canvas.fill_linear_gradient(
+            at.into(),
             radius,
-            |x, y| {
-                let t = (x + y - (at.x + at.y) as f32) / (at.width + at.height) as f32;
-                let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * t) as u8;
-                TextColor::rgb(mix(74, 34), mix(123, 197), mix(255, 138))
-            },
+            at.width as f32 / (at.width + at.height) as f32,
+            [
+                (0., TextColor::rgb(74, 123, 255)),
+                (1., TextColor::rgb(34, 197, 138)),
+            ],
         );
         TextColor::rgb(255, 255, 255)
     };

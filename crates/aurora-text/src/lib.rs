@@ -207,6 +207,12 @@ pub struct InputRect {
     pub height: i32,
 }
 
+impl From<InputRect> for Rect {
+    fn from(r: InputRect) -> Self {
+        Self::new(r.x as f32, r.y as f32, r.width as f32, r.height as f32)
+    }
+}
+
 impl InputRect {
     pub fn new(x: i32, y: i32, width: i32, height: i32) -> Self {
         Self {
@@ -882,7 +888,7 @@ mod tests {
         let mut source = RasterSurface::new_transparent(4, 4);
         for y in 0..4 {
             for x in 0..2 {
-                source.blend_pixel(x, y, Color::rgba(255, 255, 255, 255));
+                source.fill_rect(x, y, 1, 1, Color::rgba(255, 255, 255, 255));
             }
         }
         let mut target = RasterSurface::new_transparent(4, 4);
@@ -920,7 +926,7 @@ mod tests {
         // The settings window draws at 1.0 in a large window; that path must
         // not go through the box filter and change any pixel.
         let mut source = RasterSurface::new_transparent(3, 3);
-        source.blend_pixel(1, 1, Color::rgba(40, 110, 255, 200));
+        source.fill_rect(1, 1, 1, 1, Color::rgba(40, 110, 255, 200));
         let mut scaled = RasterSurface::new_transparent(3, 3);
         scaled.draw_surface_scaled(&source, 0, 0, 1.0);
         let mut plain = RasterSurface::new_transparent(3, 3);
@@ -1090,13 +1096,25 @@ mod tests {
         );
     }
     #[test]
+    fn mask_combines_tint_and_coverage_and_clips_at_edges() {
+        let mut target = RasterSurface::new_transparent(3, 1);
+        let tint = Color::rgba(255, 0, 0, 128);
+        target.blend_mask(&[0, 128, 255], (3, 1), (-1, 0), tint);
+        target.blend_mask(&[255], (2, 1), (1, 0), tint);
+        assert_eq!(
+            target.into_pixels(),
+            [255, 0, 0, 64, 255, 0, 0, 128, 0, 0, 0, 0]
+        );
+    }
+    #[test]
     fn a_gradient_fill_keeps_the_rounded_edge() {
         let mut canvas = RasterSurface::new_transparent(40, 40);
-        canvas.fill_rounded_rect_with(4.0, 4.0, 32.0, 32.0, 8.0, |_, y| {
-            // Top of the rect is opaque red, bottom is opaque blue.
-            let t = ((y - 4.0) / 32.0).clamp(0.0, 1.0);
-            Color::rgba(255, (255.0 * (1.0 - t)) as u8, (255.0 * t) as u8, 255)
-        });
+        canvas.fill_linear_gradient(
+            Rect::new(4., 4., 32., 32.),
+            8.,
+            0.,
+            [(0., Color::rgb(255, 255, 0)), (1., Color::rgb(255, 0, 255))],
+        );
 
         let pixels = canvas.into_pixels();
         let at = |x: i32, y: i32| {
@@ -1114,7 +1132,7 @@ mod tests {
         let bottom = at(20, 32);
         assert_eq!(top[3], 255);
         assert_eq!(bottom[3], 255);
-        assert!(top[1] > 200, "the top row should still be red: {top:?}");
+        assert!(top[1] > 200, "the top row should still be yellow: {top:?}");
         assert!(bottom[2] > 200, "the bottom row should be blue: {bottom:?}");
 
         // The corner outside the 8 px radius stays untouched.

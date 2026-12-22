@@ -410,26 +410,19 @@ fn lock_background(
     // prototype.html .lock-veil: composite the theme-specific stops over the
     // wallpaper once per configure instead of blending them on each keypress.
     let (top, bottom) = if settings.dark {
-        ([3.0, 6.0, 8.0, 0.22], [3.0, 6.0, 8.0, 0.58])
+        (TextColor::rgba(3, 6, 8, 56), TextColor::rgba(3, 6, 8, 148))
     } else {
-        ([240.0, 246.0, 243.0, 0.26], [232.0, 240.0, 236.0, 0.62])
+        (
+            TextColor::rgba(240, 246, 243, 66),
+            TextColor::rgba(232, 240, 236, 158),
+        )
     };
-    for y in 0..height {
-        let t = (y as f32 + 0.5) / height as f32;
-        let mix = |channel: usize| top[channel] + (bottom[channel] - top[channel]) * t;
-        canvas.fill_rect(
-            0,
-            y,
-            width,
-            1,
-            TextColor::rgba(
-                mix(0) as u8,
-                mix(1) as u8,
-                mix(2) as u8,
-                (mix(3) * 255.0) as u8,
-            ),
-        );
-    }
+    canvas.fill_linear_gradient(
+        aurora_text::Rect::new(0., 0., width as f32, height as f32),
+        0.,
+        0.,
+        [(0., top), (1., bottom)],
+    );
     canvas
 }
 
@@ -773,72 +766,60 @@ fn draw_centered(
 /// The lock card has no real cover in the delivery, so this is the only album
 /// artwork it paints.
 fn paint_album_placeholder(canvas: &mut RasterSurface, album: layout::Rect, radius: f32) {
-    canvas.fill_rounded_rect_with(
-        album.x as f32,
-        album.y as f32,
-        album.width as f32,
-        album.height as f32,
+    let rect = album.rect();
+    paint_studio_gradient(canvas, rect, radius);
+    // .album::after fades to transparent at 70% of the 60% ellipse.
+    canvas.fill_radial_gradient(
+        rect,
         radius,
-        |x, y| {
-            let t = ((x - album.x as f32 + y - album.y as f32)
-                / (album.width as f32 + album.height as f32))
-                .clamp(0.0, 1.0);
-            let (a, b, u) = if t < 0.55 {
-                ((0x40u8, 0x6Eu8, 0xFFu8), (0x8Bu8, 0x5Cu8, 0xF6u8), t / 0.55)
-            } else {
-                (
-                    (0x8Bu8, 0x5Cu8, 0xF6u8),
-                    (0x22u8, 0xC5u8, 0x8Au8),
-                    (t - 0.55) / 0.45,
-                )
-            };
-            let mix = |p: u8, q: u8| (p as f32 + (q as f32 - p as f32) * u).round() as u8;
-            TextColor::rgba(mix(a.0, b.0), mix(a.1, b.1), mix(a.2, b.2), 255)
-        },
+        (0.30, 0.20),
+        (0.42, 0.42),
+        [
+            TextColor::rgba(255, 255, 255, 102),
+            TextColor::rgba(255, 255, 255, 0),
+        ],
     );
-    // `::after{radial-gradient(60% 60% at 30% 20%,rgba(255,255,255,.4),transparent 70%)}`.
-    let focus_x = album.x as f32 + album.width as f32 * 0.30;
-    let focus_y = album.y as f32 + album.height as f32 * 0.20;
-    let radius_x = (album.width as f32 * 0.60).max(1.0);
-    let radius_y = (album.height as f32 * 0.60).max(1.0);
-    for py in album.y as i32..(album.y as i32 + album.height as i32) {
-        for px in album.x as i32..(album.x as i32 + album.width as i32) {
-            if !rounded_pixel_inside(px, py, album, radius) {
-                continue;
-            }
-            let dx = (px as f32 + 0.5 - focus_x) / radius_x;
-            let dy = (py as f32 + 0.5 - focus_y) / radius_y;
-            let distance = (dx * dx + dy * dy).sqrt();
-            let falloff = (1.0 - distance / 0.7).clamp(0.0, 1.0);
-            let alpha = (0.4 * 255.0 * falloff).round() as u8;
-            if alpha > 0 {
-                canvas.blend_pixel(px, py, TextColor::rgba(255, 255, 255, alpha));
-            }
-        }
-    }
-    // `box-shadow:inset 0 1px 0 rgba(255,255,255,.25)`.
-    for px in album.x as i32..(album.x as i32 + album.width as i32) {
-        if rounded_pixel_inside(px, album.y as i32, album, radius) {
-            canvas.blend_pixel(px, album.y as i32, TextColor::rgba(255, 255, 255, 64));
-        }
-    }
+    canvas.with_rounded_clip(rect, radius, |c| {
+        c.fill_rect(
+            album.x as i32,
+            album.y as i32,
+            album.width as i32,
+            1,
+            TextColor::rgba(255, 255, 255, 64),
+        )
+    });
 }
 
-fn rounded_pixel_inside(px: i32, py: i32, rect: layout::Rect, radius: f32) -> bool {
-    let x = px as f32 + 0.5;
-    let y = py as f32 + 0.5;
-    let radius = radius
-        .min(rect.width as f32 * 0.5)
-        .min(rect.height as f32 * 0.5);
-    let cx = x.clamp(
-        rect.x as f32 + radius,
-        rect.x as f32 + rect.width as f32 - radius,
+fn paint_studio_gradient(canvas: &mut RasterSurface, rect: aurora_text::Rect, radius: f32) {
+    canvas.fill_linear_gradient(
+        rect,
+        radius,
+        rect.width / (rect.width + rect.height),
+        [
+            (0., TextColor::rgb(64, 110, 255)),
+            (0.55, TextColor::rgb(139, 92, 246)),
+            (1., TextColor::rgb(34, 197, 138)),
+        ],
     );
-    let cy = y.clamp(
-        rect.y as f32 + radius,
-        rect.y as f32 + rect.height as f32 - radius,
-    );
-    (x - cx).powi(2) + (y - cy).powi(2) <= radius * radius
+}
+
+fn paint_avatar(
+    canvas: &mut RasterSurface,
+    rect: aurora_text::Rect,
+    fill: Option<TextColor>,
+    end: TextColor,
+) {
+    let radius = rect.width * 0.5;
+    if let Some(color) = fill {
+        canvas.fill_rounded_rect(rect.x, rect.y, rect.width, rect.height, radius, color);
+    } else {
+        canvas.fill_linear_gradient(
+            rect,
+            radius,
+            0.5,
+            [(0., TextColor::rgb(74, 123, 255)), (1., end)],
+        );
+    }
 }
 
 fn dump_rect(name: &str, rect: layout::Rect) {
@@ -951,28 +932,7 @@ fn draw_surface(
     );
 
     // The top-left mark: the gradient orb, then AURORA STUDIO in tracked caps.
-    canvas.fill_rounded_rect_with(
-        layout.mark.x as f32,
-        layout.mark.y as f32,
-        layout.mark.width as f32,
-        layout.mark.height as f32,
-        7.0,
-        |x, y| {
-            let t = ((x - layout.mark.x as f32) + (y - layout.mark.y as f32))
-                / (layout.mark.width as f32 + layout.mark.height as f32);
-            let (a, b, u) = if t < 0.55 {
-                ((0x40u8, 0x6Eu8, 0xFFu8), (0x8Bu8, 0x5Cu8, 0xF6u8), t / 0.55)
-            } else {
-                (
-                    (0x8Bu8, 0x5Cu8, 0xF6u8),
-                    (0x22u8, 0xC5u8, 0x8Au8),
-                    (t - 0.55) / 0.45,
-                )
-            };
-            let mix = |p: u8, q: u8| (f32::from(p) + (f32::from(q) - f32::from(p)) * u) as u8;
-            TextColor::rgba(mix(a.0, b.0), mix(a.1, b.1), mix(a.2, b.2), 255)
-        },
-    );
+    paint_studio_gradient(&mut canvas, layout.mark.rect(), 7.);
     // The mark's glyph: a four-point star, the same shape the ribbon's orb
     // uses, drawn as two crossed diamonds so it needs no icon theme here.
     let (cx, cy) = (
@@ -1128,24 +1088,16 @@ fn draw_surface(
         width: layout.avatar.width,
         height: layout.avatar.height,
     };
-    canvas.fill_rounded_rect_with(
-        avatar.x as f32,
-        avatar.y as f32,
-        avatar.width as f32,
-        avatar.height as f32,
-        avatar.width as f32 * 0.5,
-        |x, y| {
-            let t = ((x - avatar.x as f32) + (y - avatar.y as f32))
-                / (avatar.width as f32 + avatar.height as f32);
-            let mix = |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * t) as u8;
-            if chooser.empty() {
-                border
-            } else if let Some((fill, _)) = palette {
-                fill
-            } else {
-                TextColor::rgba(mix(0x4A, 0x22), mix(0x7B, 0xC5), mix(0xFF, 0x8A), 255)
-            }
-        },
+    let fill = if chooser.empty() {
+        Some(border)
+    } else {
+        palette.map(|p| p.0)
+    };
+    paint_avatar(
+        &mut canvas,
+        avatar.rect(),
+        fill,
+        TextColor::rgb(34, 197, 138),
     );
     let (name, sub) = if let Some(user) = account {
         let subtitle = if chooser.greeter || chooser.switch {
@@ -1576,22 +1528,11 @@ fn draw_surface(
     for (index, dot) in layout.users.iter().enumerate() {
         if index == 0 {
             // The current user is the gradient disc, like the avatar.
-            canvas.fill_rounded_rect_with(
-                dot.x as f32,
-                dot.y as f32,
-                dot.width as f32,
-                dot.height as f32,
-                dot.width as f32 * 0.5,
-                |x, y| {
-                    let t = ((x - dot.x as f32) + (y - dot.y as f32))
-                        / (dot.width as f32 + dot.height as f32);
-                    let mix =
-                        |a: u8, b: u8| (f32::from(a) + (f32::from(b) - f32::from(a)) * t) as u8;
-                    palette.map_or_else(
-                        || TextColor::rgba(mix(0x4A, 0x7B), mix(0x7B, 0xC5), mix(0xFF, 0x8A), 255),
-                        |(fill, _)| fill,
-                    )
-                },
+            paint_avatar(
+                &mut canvas,
+                dot.rect(),
+                palette.map(|p| p.0),
+                TextColor::rgb(123, 197, 138),
             );
         } else {
             canvas.fill_rounded_rect(
