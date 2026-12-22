@@ -9,8 +9,8 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use aurora_appd::{
-    APPIMAGE_PAYLOAD, AppId, AppPolicy, AppSpace, AuditLog, DbusProxy, Sandbox, SignatureState,
-    apply_seccomp, flatpak_command,
+    APPIMAGE_PAYLOAD, AppId, AppPolicy, AppSpace, AuditLog, DbusProxy, FlatpakBusGate, Sandbox,
+    SignatureState, apply_seccomp, flatpak_command,
 };
 use aurora_apps::{AppSource, Registry, appimage, appimage_dir, read_appimage_manifest};
 use aurora_common::trust::SignedBinary;
@@ -177,6 +177,9 @@ enum Command {
     /// Internal: raise the OOM score and exec the payload.
     #[command(hide = true)]
     OomExec {
+        /// Optional `DBUS_SESSION_BUS_ADDRESS` override pointing at `FlatpakBusGate`.
+        #[arg(long)]
+        bus_address: Option<String>,
         #[arg(last = true, required = true)]
         command: Vec<OsString>,
     },
@@ -262,6 +265,7 @@ fn main() -> Result<()> {
                 system,
                 arch: arch.as_deref(),
                 branch: branch.as_deref(),
+                bus_address: None,
             },
         ),
         Command::SignPolicy {
@@ -292,7 +296,10 @@ fn main() -> Result<()> {
                 None => bail!("AppImage terminated by a signal"),
             }
         }
-        Command::OomExec { command } => exec_with_oom_priority(command),
+        Command::OomExec {
+            bus_address,
+            command,
+        } => exec_with_oom_priority(bus_address, command),
         Command::Ime { arguments } => run_ime(arguments),
     }
 }
@@ -320,12 +327,17 @@ fn raise_oom_score() {
 
 /// Internal wrapper for commands that must not get the seccomp profile
 /// (Flatpak's own bwrap needs mount/unshare).
-fn exec_with_oom_priority(command: Vec<OsString>) -> Result<()> {
+fn exec_with_oom_priority(bus_address: Option<String>, command: Vec<OsString>) -> Result<()> {
     raise_oom_score();
     let Some((program, args)) = command.split_first() else {
         bail!("no command supplied");
     };
-    let error = ProcessCommand::new(program).args(args).exec();
+    let mut process = ProcessCommand::new(program);
+    process.args(args);
+    if let Some(bus_address) = bus_address {
+        process.env("DBUS_SESSION_BUS_ADDRESS", bus_address);
+    }
+    let error = process.exec();
     Err(error).with_context(|| format!("executing {}", program.to_string_lossy()))
 }
 
@@ -404,7 +416,7 @@ fn run(
         &resolved.signature,
     )?;
     let dbus_proxy = if appimage.is_some() {
-        DbusProxy::start_for_appimage(&policy)?
+        DbusProxy::start_for_appimage(&id, &policy)?
     } else if policy.portals {
         Some(DbusProxy::start(&space, &policy.dbus_talk)?)
     } else {
@@ -532,6 +544,17 @@ fn run_flatpak(
         space.root().display(),
         resolved.signature.label()
     );
+    let bus_gate = match FlatpakBusGate::start(&id, &resolved.policy) {
+        Ok(gate) => gate,
+        Err(err) => {
+            eprintln!("aurora-appd: Flatpak SNI bus gate unavailable for {id}: {err:#}");
+            None
+        }
+    };
+    let target = aurora_appd::FlatpakTarget {
+        bus_address: bus_gate.as_ref().map(FlatpakBusGate::address),
+        ..target
+    };
     let mut command = flatpak_command(&id, &resolved.policy, &arguments, file.as_deref(), target);
     if network_consent::enabled(&resolved) {
         let managed = aurora_appd::isolated_flatpak_command(
@@ -542,6 +565,7 @@ fn run_flatpak(
             target,
         );
         if let Some(status) = network_consent::run(&id, &resolved.policy, &managed, true)? {
+            drop(bus_gate);
             report_crash(&id, status);
             match status.code() {
                 Some(code) => exit(code),
@@ -552,6 +576,7 @@ fn run_flatpak(
     let status = command
         .status()
         .with_context(|| format!("starting flatpak app {id}"))?;
+    drop(bus_gate);
     report_crash(&id, status);
     match status.code() {
         Some(code) => exit(code),

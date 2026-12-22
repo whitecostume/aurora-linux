@@ -88,3 +88,25 @@ else:
 PY
 
 echo "AppImage runtime passed: Type 2 installation and Weston window through the appd sandbox"
+
+# A saved grant must retain the private X11 launcher even if this host
+# cannot provide an isolated forwarder. Inspect the real launch command.
+mkdir -p "$XDG_CONFIG_HOME/aurora/policies"
+printf '{"network":true}\n' >"$XDG_CONFIG_HOME/aurora/policies/westonsmoke.json"
+export AURORA_TEST_BWRAP_ARGS="$tmp/granted-args"
+cat >"$tmp/trace-bwrap" <<'SH'
+#!/bin/sh
+printf '%s\n' "$@" >"$AURORA_TEST_BWRAP_ARGS"
+exec /usr/bin/bwrap "$@"
+SH
+chmod 0755 "$tmp/trace-bwrap"
+kill "$app_pid"
+wait "$app_pid" || true
+AURORA_BWRAP="$tmp/trace-bwrap" "$bin/aurora-appd" app-image --id westonsmoke >"$tmp/app-granted.log" 2>&1 &
+app_pid=$!
+for _ in {1..100}; do
+    [[ -s "$AURORA_TEST_BWRAP_ARGS" ]] && break
+    sleep .1
+done
+grep -qx 'app-image-exec' "$AURORA_TEST_BWRAP_ARGS"
+echo "AppImage runtime passed: saved network grant retains private XWayland"

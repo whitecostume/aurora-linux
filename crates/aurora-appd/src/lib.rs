@@ -522,7 +522,7 @@ impl DbusProxy {
     ///
     /// Returns `Ok(None)` when the session has no `DBUS_SESSION_BUS_ADDRESS`
     /// or `xdg-dbus-proxy` is unavailable, so offline/headless tests still run.
-    pub fn start_for_appimage(policy: &AppPolicy) -> Result<Option<Self>> {
+    pub fn start_for_appimage(id: &AppId, policy: &AppPolicy) -> Result<Option<Self>> {
         let Some(address) = env::var_os("DBUS_SESSION_BUS_ADDRESS") else {
             return Ok(None);
         };
@@ -553,7 +553,11 @@ impl DbusProxy {
             }
             Err(err) => return Err(err),
         };
-        let gate = sni_gate::SniBusGate::start(gate_socket.clone(), upstream_socket)?;
+        let gate_policy = sni_gate::SniGatePolicy {
+            app_id: Some(id.as_str().to_string()),
+            extra_talk: policy.dbus_talk.clone(),
+        };
+        let gate = sni_gate::SniBusGate::start(gate_socket.clone(), upstream_socket, gate_policy)?;
         Ok(Some(Self {
             child,
             socket: gate_socket,
@@ -629,6 +633,75 @@ impl Drop for DbusProxy {
     fn drop(&mut self) {
         self.stop();
     }
+}
+
+/// Per-launch D-Bus gatekeeper placed upstream of `flatpak run`'s own
+/// `xdg-dbus-proxy`.
+///
+/// Flatpak cannot wildcard `org.kde.StatusNotifierItem-<pid>-<seq>` without
+/// `--own-name=org.kde.*`. Routing `flatpak run`'s `DBUS_SESSION_BUS_ADDRESS`
+/// through `SniBusGate` allows Electron/Qt Flatpaks to claim their dynamic
+/// `StatusNotifierItem` bus name while rejecting every other `org.kde.*`
+/// ownership request or method call with `AccessDenied` and preserving
+/// `SCM_RIGHTS` FD passing for portals.
+pub struct FlatpakBusGate {
+    address: String,
+    gate: Option<sni_gate::SniBusGate>,
+    _private_dir: tempfile::TempDir,
+}
+
+impl FlatpakBusGate {
+    /// Start a per-launch gatekeeper pointing at the active session bus socket.
+    ///
+    /// Returns `Ok(None)` when no local Unix session bus socket is available
+    /// (for example in offline/mock test environments); callers must then omit
+    /// `--own-name=org.kde.*` so `org.kde.*` is never left unguarded.
+    pub fn start(id: &AppId, policy: &AppPolicy) -> Result<Option<Self>> {
+        let upstream = session_bus_socket_path();
+        let Some(upstream) = upstream.filter(|path| path.exists()) else {
+            return Ok(None);
+        };
+        let private_dir = tempfile::Builder::new()
+            .prefix("aurora-flatpak-bus-")
+            .tempdir()
+            .context("creating private Flatpak SNI bus gate directory")?;
+        let _ = fs::set_permissions(private_dir.path(), fs::Permissions::from_mode(0o700));
+        let gate_socket = private_dir.path().join("bus");
+        let gate_policy = sni_gate::SniGatePolicy {
+            app_id: Some(id.as_str().to_string()),
+            extra_talk: policy.dbus_talk.clone(),
+        };
+        let gate = sni_gate::SniBusGate::start(gate_socket.clone(), upstream, gate_policy)?;
+        let address = format!("unix:path={}", gate_socket.display());
+        Ok(Some(Self {
+            address,
+            gate: Some(gate),
+            _private_dir: private_dir,
+        }))
+    }
+
+    pub fn address(&self) -> &str {
+        &self.address
+    }
+}
+
+impl Drop for FlatpakBusGate {
+    fn drop(&mut self) {
+        if let Some(mut gate) = self.gate.take() {
+            gate.stop();
+        }
+    }
+}
+
+fn session_bus_socket_path() -> Option<PathBuf> {
+    if let Some(address) = env::var_os("DBUS_SESSION_BUS_ADDRESS")
+        && !address.is_empty()
+    {
+        return address
+            .to_str()
+            .and_then(sni_gate::parse_unix_session_bus_path);
+    }
+    env::var_os("XDG_RUNTIME_DIR").map(|dir| PathBuf::from(dir).join("bus"))
 }
 
 fn validate_bus_name(name: &str) -> Result<()> {
@@ -1477,6 +1550,10 @@ pub struct FlatpakTarget<'a> {
     pub system: bool,
     pub arch: Option<&'a str>,
     pub branch: Option<&'a str>,
+    /// Optional `unix:path=...` session bus address hosted by [`FlatpakBusGate`].
+    /// `--own-name=org.kde.*` is passed to `flatpak run` if and only if this
+    /// gate address is set.
+    pub bus_address: Option<&'a str>,
 }
 
 /// Build a `flatpak run` invocation.
@@ -1520,8 +1597,11 @@ fn build_flatpak_command(
     // bwrap must keep mount/unshare, so this is not the seccomp wrapper.
     let runner = env::current_exe().unwrap_or_else(|_| PathBuf::from("aurora-appd"));
     let mut command = Command::new(runner);
+    command.arg("oom-exec");
+    if let Some(bus_address) = target.bus_address {
+        command.arg("--bus-address").arg(bus_address);
+    }
     command
-        .arg("oom-exec")
         .arg("--")
         .arg(flatpak)
         .arg("run")
@@ -1548,15 +1628,20 @@ fn build_flatpak_command(
         } else {
             command.arg("--unshare=network");
         }
-        // Grant the hardened shell tray watcher universally so third-party
-        // Flatpaks whose manifests omit StatusNotifierWatcher still integrate
-        // without hardcoding package IDs or widening other D-Bus permissions.
-        command.arg("--talk-name=org.kde.StatusNotifierWatcher");
         for name in &policy.dbus_talk {
             if validate_bus_name(name).is_ok() {
                 command.arg(format!("--talk-name={name}"));
             }
         }
+    }
+    // Grant the hardened shell tray watcher universally (including under
+    // managed-network consent launches) so third-party Flatpaks integrate
+    // without hardcoding package IDs. `--own-name=org.kde.*` is enabled only
+    // when `FlatpakBusGate` is actively guarding the upstream session bus so
+    // non-SNI `org.kde.*` requests are always rejected with `AccessDenied`.
+    command.arg("--talk-name=org.kde.StatusNotifierWatcher");
+    if target.bus_address.is_some() {
+        command.arg("--own-name=org.kde.*");
     }
     if policy.wayland {
         command.arg("--socket=wayland");
@@ -1971,14 +2056,30 @@ mod tests {
             .collect();
         assert!(normal_args.contains(&"--talk-name=org.kde.StatusNotifierWatcher".to_string()));
         assert!(normal_args.contains(&"--talk-name=org.example.Helper".to_string()));
+        assert!(!normal_args.contains(&"--own-name=org.kde.*".to_string()));
 
         let isolated = isolated_flatpak_command(&id, &policy, &[], None, FlatpakTarget::default());
         let isolated_args: Vec<String> = isolated
             .get_args()
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
-        assert!(!isolated_args.contains(&"--talk-name=org.kde.StatusNotifierWatcher".to_string()));
+        assert!(isolated_args.contains(&"--talk-name=org.kde.StatusNotifierWatcher".to_string()));
         assert!(!isolated_args.contains(&"--talk-name=org.example.Helper".to_string()));
+        assert!(!isolated_args.contains(&"--own-name=org.kde.*".to_string()));
+
+        // `--own-name=org.kde.*` is passed if and only if `FlatpakBusGate` is active.
+        let gated_target = FlatpakTarget {
+            bus_address: Some("unix:path=/tmp/aurora-flatpak-bus-test/bus"),
+            ..FlatpakTarget::default()
+        };
+        let gated = isolated_flatpak_command(&id, &policy, &[], None, gated_target);
+        let gated_args: Vec<String> = gated
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(gated_args.contains(&"--bus-address".to_string()));
+        assert!(gated_args.contains(&"--talk-name=org.kde.StatusNotifierWatcher".to_string()));
+        assert!(gated_args.contains(&"--own-name=org.kde.*".to_string()));
     }
 
     #[test]

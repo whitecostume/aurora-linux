@@ -1,25 +1,42 @@
-//! Narrow D-Bus gatekeeper for sandboxed AppImage tray (`StatusNotifierItem`)
-//! and media (`MPRIS`) access.
+//! Narrow D-Bus gatekeeper for sandboxed AppImage and Flatpak tray
+//! (`StatusNotifierItem`) and media (`MPRIS`) access.
 //!
 //! `xdg-dbus-proxy` only matches dot-separated well-known name prefixes, so it
-//! cannot allow `org.kde.StatusNotifierItem-<pid>-<seq>` (requested by older
-//! Electron/Chromium clients such as Electron 8) without opening all of
-//! `org.kde.*`. This gatekeeper keeps the `xdg-dbus-proxy` socket private to
-//! `aurora-appd` and sits in front of it: every `org.freedesktop.DBus`
-//! ownership request targeting `org.kde.*` is checked against
-//! [`aurora_sni::is_sni_item_bus_name`] and rejected with `AccessDenied`
-//! before it can ever reach the proxy or the session bus.
+//! cannot allow `org.kde.StatusNotifierItem-<pid>-<seq>` (requested by
+//! Electron/Chromium and Qt clients) without opening all of `org.kde.*` (which
+//! in `xdg-dbus-proxy` implies `own`, `talk`, and `see` for every `org.kde.*`
+//! service). This gatekeeper sits on the session bus socket used by the
+//! sandboxed proxy:
+//!
+//! - Every `org.freedesktop.DBus` ownership/activation request targeting
+//!   `org.kde.*` is permitted only for [`aurora_sni::is_sni_item_bus_name`] or
+//!   the app's own `org.kde.<app>` identifier.
+//! - Every direct method call targeting an `org.kde.*` destination is
+//!   permitted only for `org.kde.StatusNotifierWatcher`, valid
+//!   `StatusNotifierItem` names, the app's own identifier, or names explicitly
+//!   granted in `policy.dbus_talk`.
+//! - Everything else under `org.kde.*` is rejected with `AccessDenied` before
+//!   it can reach the session bus.
+//! - Unix file descriptors (`NEGOTIATE_UNIX_FD` / `SCM_RIGHTS`) are forwarded
+//!   transparently in both directions so Flatpak and AppImage portals
+//!   (`OpenURI`, `FileChooser`, `ScreenCast`, `Secret`) keep working.
 
 use std::{
+    collections::VecDeque,
     fs,
-    io::{self, Read, Write},
-    os::unix::{
-        fs::PermissionsExt,
-        net::{UnixListener, UnixStream},
+    io::{self, Write},
+    mem::size_of,
+    os::{
+        fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
+        unix::{
+            fs::PermissionsExt,
+            net::{UnixListener, UnixStream},
+        },
     },
     path::{Path, PathBuf},
+    ptr,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     thread,
@@ -27,13 +44,25 @@ use std::{
 };
 
 use anyhow::{Context, Result};
-use aurora_sni::is_sni_item_bus_name;
+use aurora_sni::{WATCHER_NAME, is_sni_item_bus_name};
 
 const MAX_DBUS_MESSAGE: usize = 16 * 1024 * 1024;
 const MSG_TYPE_METHOD_CALL: u8 = 1;
 const MSG_TYPE_ERROR: u8 = 3;
+const MAX_FDS_PER_MSG: usize = 32;
 
-/// Active Unix-socket gatekeeper forwarding to a private `xdg-dbus-proxy`.
+/// Per-launch filtering policy for [`SniBusGate`].
+#[derive(Clone, Debug, Default)]
+pub struct SniGatePolicy {
+    /// The sandboxed application's own reverse-DNS identifier (for example
+    /// `org.kde.okular`). If it begins with `org.kde.`, the application keeps
+    /// ownership and talk access to `<app_id>` and `<app_id>.*`.
+    pub app_id: Option<String>,
+    /// Additional well-known names explicitly permitted for talk by policy.
+    pub extra_talk: Vec<String>,
+}
+
+/// Active Unix-socket gatekeeper forwarding to an upstream D-Bus socket.
 pub struct SniBusGate {
     socket: PathBuf,
     stop: Arc<AtomicBool>,
@@ -41,10 +70,13 @@ pub struct SniBusGate {
 }
 
 impl SniBusGate {
-    /// Listen on `client_socket` (bound into the sandbox at `/run/app/bus`)
-    /// and forward validated traffic to `upstream_socket` (the private
-    /// `xdg-dbus-proxy` socket outside the sandbox).
-    pub fn start(client_socket: PathBuf, upstream_socket: PathBuf) -> Result<Self> {
+    /// Listen on `client_socket` and forward validated traffic (including
+    /// `SCM_RIGHTS` file descriptors) to `upstream_socket`.
+    pub fn start(
+        client_socket: PathBuf,
+        upstream_socket: PathBuf,
+        policy: SniGatePolicy,
+    ) -> Result<Self> {
         let _ = fs::remove_file(&client_socket);
         let listener = UnixListener::bind(&client_socket)
             .with_context(|| format!("binding SNI bus gate at {}", client_socket.display()))?;
@@ -55,9 +87,10 @@ impl SniBusGate {
 
         let stop = Arc::new(AtomicBool::new(false));
         let thread_stop = Arc::clone(&stop);
+        let policy = Arc::new(policy);
         let handle = thread::Builder::new()
             .name("aurora-sni-gate".to_string())
-            .spawn(move || accept_loop(listener, upstream_socket, thread_stop))
+            .spawn(move || accept_loop(listener, upstream_socket, policy, thread_stop))
             .context("starting SNI bus gate thread")?;
 
         Ok(Self {
@@ -84,7 +117,52 @@ impl Drop for SniBusGate {
     }
 }
 
-fn accept_loop(listener: UnixListener, upstream_socket: PathBuf, stop: Arc<AtomicBool>) {
+/// Extract the filesystem socket path from a `DBUS_SESSION_BUS_ADDRESS` string
+/// (for example `unix:path=/run/user/1000/bus,guid=...`).
+pub fn parse_unix_session_bus_path(address: &str) -> Option<PathBuf> {
+    for entry in address.split(';') {
+        let Some(rest) = entry.trim().strip_prefix("unix:") else {
+            continue;
+        };
+        for param in rest.split(',') {
+            if let Some(raw) = param.strip_prefix("path=") {
+                let decoded = percent_decode(raw)?;
+                if !decoded.is_empty() {
+                    return Some(PathBuf::from(decoded));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn percent_decode(input: &str) -> Option<String> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return None;
+            }
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok()?;
+            let byte = u8::from_str_radix(hex, 16).ok()?;
+            out.push(byte);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+fn accept_loop(
+    listener: UnixListener,
+    upstream_socket: PathBuf,
+    policy: Arc<SniGatePolicy>,
+    stop: Arc<AtomicBool>,
+) {
     while !stop.load(Ordering::SeqCst) {
         match listener.accept() {
             Ok((client, _)) => {
@@ -92,10 +170,11 @@ fn accept_loop(listener: UnixListener, upstream_socket: PathBuf, stop: Arc<Atomi
                     break;
                 }
                 let upstream = upstream_socket.clone();
+                let conn_policy = Arc::clone(&policy);
                 let _ = thread::Builder::new()
                     .name("aurora-sni-conn".to_string())
                     .spawn(move || {
-                        let _ = bridge_connection(client, &upstream);
+                        let _ = bridge_connection(client, &upstream, &conn_policy);
                     });
             }
             Err(err) if err.kind() == io::ErrorKind::WouldBlock => {
@@ -106,51 +185,73 @@ fn accept_loop(listener: UnixListener, upstream_socket: PathBuf, stop: Arc<Atomi
     }
 }
 
-fn bridge_connection(mut client: UnixStream, upstream_socket: &Path) -> io::Result<()> {
+fn bridge_connection(
+    client: UnixStream,
+    upstream_socket: &Path,
+    policy: &SniGatePolicy,
+) -> io::Result<()> {
     client.set_nonblocking(false)?;
-    let mut upstream = UnixStream::connect(upstream_socket)?;
+    let upstream = UnixStream::connect(upstream_socket)?;
     upstream.set_nonblocking(false)?;
 
-    let mut client_write_for_server = client.try_clone()?;
-    let mut upstream_read = upstream.try_clone()?;
+    let client_writer = Arc::new(Mutex::new(client.try_clone()?));
+    let client_writer_for_server = Arc::clone(&client_writer);
+    let upstream_read = upstream.try_clone()?;
 
-    // Server -> Client: forward verbatim.
+    // Server -> Client: forward bytes and SCM_RIGHTS FDs verbatim.
     let server_to_client = thread::spawn(move || {
         let mut buf = [0u8; 16384];
         loop {
-            match upstream_read.read(&mut buf) {
-                Ok(0) | Err(_) => break,
-                Ok(n) => {
-                    if client_write_for_server.write_all(&buf[..n]).is_err() {
+            match recv_with_fds(&upstream_read, &mut buf) {
+                Ok((0, _)) | Err(_) => break,
+                Ok((n, fds)) => {
+                    let guard = client_writer_for_server
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    if send_all_with_fds(&guard, &buf[..n], &fds).is_err() {
                         break;
                     }
                 }
             }
         }
-        let _ = client_write_for_server.shutdown(std::net::Shutdown::Write);
+        let guard = client_writer_for_server
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _ = guard.shutdown(std::net::Shutdown::Write);
     });
 
     // Client -> Server: pass SASL handshake, then inspect D-Bus binary frames.
-    let mut pending = forward_sasl_handshake(&mut client, &mut upstream)?;
+    let (mut pending, mut pending_fds) = forward_sasl_handshake(&client, &upstream)?;
     let mut read_buf = [0u8; 16384];
     let mut error_serial: u32 = 0x7000_0000;
 
     loop {
         while let Some(msg_len) = dbus_message_len(&pending)? {
             let message: Vec<u8> = pending.drain(..msg_len).collect();
-            if let Some(denied) = check_disallowed_kde_request(&message) {
+            let header = parse_header_info(&message);
+            let fd_count = header
+                .as_ref()
+                .map_or(0, |info| info.unix_fds as usize)
+                .min(pending_fds.len());
+            let msg_fds: Vec<OwnedFd> = pending_fds.drain(..fd_count).collect();
+
+            if let Some(denied) = check_disallowed_kde_message(&message, header.as_ref(), policy) {
+                // Dropping `msg_fds` closes any attached descriptors cleanly.
+                drop(msg_fds);
                 error_serial = error_serial.wrapping_add(1);
-                let reply = build_access_denied_error(error_serial, denied.serial, &denied.name);
-                client.write_all(&reply)?;
+                let reply = build_access_denied_error(error_serial, denied.serial, &denied.reason);
+                let guard = client_writer.lock().unwrap_or_else(|e| e.into_inner());
+                send_all_with_fds(&guard, &reply, &[])?;
             } else {
-                upstream.write_all(&message)?;
+                send_all_with_fds(&upstream, &message, &msg_fds)?;
             }
         }
-        let n = client.read(&mut read_buf)?;
+        let (n, fds) = recv_with_fds(&client, &mut read_buf)?;
         if n == 0 {
             break;
         }
         pending.extend_from_slice(&read_buf[..n]);
+        pending_fds.extend(fds);
     }
 
     let _ = upstream.shutdown(std::net::Shutdown::Write);
@@ -159,19 +260,21 @@ fn bridge_connection(mut client: UnixStream, upstream_socket: &Path) -> io::Resu
 }
 
 /// Forward the D-Bus SASL text preamble (`\0` + lines up to `BEGIN\r\n`) and
-/// return any already-read binary bytes that arrived after `BEGIN\r\n`.
+/// return any already-read binary bytes and FDs that arrived after `BEGIN\r\n`.
 fn forward_sasl_handshake(
-    client: &mut UnixStream,
-    upstream: &mut UnixStream,
-) -> io::Result<Vec<u8>> {
+    client: &UnixStream,
+    upstream: &UnixStream,
+) -> io::Result<(Vec<u8>, VecDeque<OwnedFd>)> {
     let mut buf = Vec::with_capacity(256);
+    let mut fds = VecDeque::new();
     let mut chunk = [0u8; 1024];
     let mut sent_nul = false;
+    let mut upstream_writer = upstream;
 
     loop {
         if !sent_nul && !buf.is_empty() {
             if buf[0] == 0 {
-                upstream.write_all(&[0])?;
+                upstream_writer.write_all(&[0])?;
                 buf.drain(..1);
             }
             sent_nul = true;
@@ -180,26 +283,17 @@ fn forward_sasl_handshake(
         if sent_nul {
             while let Some(pos) = find_crlf(&buf) {
                 let line: Vec<u8> = buf.drain(..pos + 2).collect();
-                // Do not allow FD negotiation through the byte-stream gate; SNI and
-                // MPRIS never pass Unix FDs.
-                if line
-                    .strip_suffix(b"\r\n")
-                    .is_some_and(|s| s.eq_ignore_ascii_case(b"NEGOTIATE_UNIX_FD"))
-                {
-                    client.write_all(b"ERROR \"Unix FD passing disabled on tray gate\"\r\n")?;
-                    continue;
-                }
-                upstream.write_all(&line)?;
+                upstream_writer.write_all(&line)?;
                 if line
                     .strip_suffix(b"\r\n")
                     .is_some_and(|s| s.eq_ignore_ascii_case(b"BEGIN"))
                 {
-                    return Ok(buf);
+                    return Ok((buf, fds));
                 }
             }
         }
 
-        let n = client.read(&mut chunk)?;
+        let (n, received_fds) = recv_with_fds(client, &mut chunk)?;
         if n == 0 {
             return Err(io::Error::new(
                 io::ErrorKind::UnexpectedEof,
@@ -207,6 +301,7 @@ fn forward_sasl_handshake(
             ));
         }
         buf.extend_from_slice(&chunk[..n]);
+        fds.extend(received_fds);
         if buf.len() > 16384 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -214,6 +309,113 @@ fn forward_sasl_handshake(
             ));
         }
     }
+}
+
+fn recv_with_fds(stream: &UnixStream, buf: &mut [u8]) -> io::Result<(usize, Vec<OwnedFd>)> {
+    let cmsg_space =
+        unsafe { libc::CMSG_SPACE((MAX_FDS_PER_MSG * size_of::<RawFd>()) as u32) as usize };
+    let mut cmsg_buf = vec![0u64; cmsg_space.div_ceil(size_of::<u64>())];
+    let mut iov = libc::iovec {
+        iov_base: buf.as_mut_ptr().cast(),
+        iov_len: buf.len(),
+    };
+    let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
+    msg.msg_iov = &mut iov;
+    msg.msg_iovlen = 1;
+    msg.msg_control = cmsg_buf.as_mut_ptr().cast();
+    msg.msg_controllen = cmsg_space;
+
+    let n = loop {
+        let rc = unsafe { libc::recvmsg(stream.as_raw_fd(), &mut msg, libc::MSG_CMSG_CLOEXEC) };
+        if rc < 0 {
+            let err = io::Error::last_os_error();
+            if err.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(err);
+        }
+        break rc as usize;
+    };
+
+    let mut fds = Vec::new();
+    let mut cmsg = unsafe { libc::CMSG_FIRSTHDR(&msg) };
+    while !cmsg.is_null() {
+        let hdr = unsafe { &*cmsg };
+        if hdr.cmsg_level == libc::SOL_SOCKET && hdr.cmsg_type == libc::SCM_RIGHTS {
+            let data = unsafe { libc::CMSG_DATA(cmsg) };
+            let header_offset = (data as usize).saturating_sub(cmsg as usize);
+            let payload_len = (hdr.cmsg_len as usize).saturating_sub(header_offset);
+            let count = payload_len / size_of::<RawFd>();
+            for i in 0..count {
+                let raw = unsafe { ptr::read_unaligned(data.cast::<RawFd>().add(i)) };
+                if raw >= 0 {
+                    // SAFETY: kernel just created this descriptor with MSG_CMSG_CLOEXEC.
+                    fds.push(unsafe { OwnedFd::from_raw_fd(raw) });
+                }
+            }
+        }
+        cmsg = unsafe { libc::CMSG_NXTHDR(&msg, cmsg) };
+    }
+
+    Ok((n, fds))
+}
+
+fn send_all_with_fds(stream: &UnixStream, mut bytes: &[u8], fds: &[OwnedFd]) -> io::Result<()> {
+    let mut first = true;
+    while !bytes.is_empty() {
+        let attach_fds = first && !fds.is_empty();
+        let mut cmsg_buf = if attach_fds {
+            let space = unsafe { libc::CMSG_SPACE((fds.len() * size_of::<RawFd>()) as u32) };
+            vec![0u64; (space as usize).div_ceil(size_of::<u64>())]
+        } else {
+            Vec::new()
+        };
+
+        let mut iov = libc::iovec {
+            iov_base: bytes.as_ptr().cast_mut().cast(),
+            iov_len: bytes.len(),
+        };
+        let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
+        msg.msg_iov = &mut iov;
+        msg.msg_iovlen = 1;
+
+        if attach_fds {
+            let raw_fds: Vec<RawFd> = fds.iter().map(AsRawFd::as_raw_fd).collect();
+            let payload_bytes = raw_fds.len() * size_of::<RawFd>();
+            msg.msg_control = cmsg_buf.as_mut_ptr().cast();
+            msg.msg_controllen = unsafe { libc::CMSG_SPACE(payload_bytes as u32) as usize };
+            let cmsg = unsafe { libc::CMSG_FIRSTHDR(&msg) };
+            unsafe {
+                (*cmsg).cmsg_level = libc::SOL_SOCKET;
+                (*cmsg).cmsg_type = libc::SCM_RIGHTS;
+                (*cmsg).cmsg_len = libc::CMSG_LEN(payload_bytes as u32) as usize;
+                let data = libc::CMSG_DATA(cmsg);
+                ptr::copy_nonoverlapping(raw_fds.as_ptr().cast::<u8>(), data, payload_bytes);
+            }
+        }
+
+        let n = loop {
+            let rc = unsafe { libc::sendmsg(stream.as_raw_fd(), &msg, libc::MSG_NOSIGNAL) };
+            if rc < 0 {
+                let err = io::Error::last_os_error();
+                if err.kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(err);
+            }
+            if rc == 0 {
+                return Err(io::Error::new(
+                    io::ErrorKind::WriteZero,
+                    "sendmsg wrote zero bytes",
+                ));
+            }
+            break rc as usize;
+        };
+
+        bytes = &bytes[n..];
+        first = false;
+    }
+    Ok(())
 }
 
 fn find_crlf(bytes: &[u8]) -> Option<usize> {
@@ -252,47 +454,27 @@ fn dbus_message_len(buf: &[u8]) -> io::Result<Option<usize>> {
     Ok(Some(total))
 }
 
-struct DeniedRequest {
-    serial: u32,
-    name: String,
+#[derive(Debug, Default)]
+struct HeaderInfo {
+    member: Option<String>,
+    destination: Option<String>,
+    unix_fds: u32,
 }
 
-/// Inspect a complete D-Bus message and flag disallowed `org.kde.*` bus-name
-/// requests (anything other than `org.kde.StatusNotifierItem-<pid>-<seq>`).
-fn check_disallowed_kde_request(msg: &[u8]) -> Option<DeniedRequest> {
-    if msg.len() < 16 || msg[1] != MSG_TYPE_METHOD_CALL {
+fn parse_header_info(msg: &[u8]) -> Option<HeaderInfo> {
+    if msg.len() < 16 {
         return None;
     }
     let le = msg[0] == b'l';
-    let body_len = read_u32(&msg[4..8], le) as usize;
-    let serial = read_u32(&msg[8..12], le);
     let fields_len = read_u32(&msg[12..16], le) as usize;
     let fields_end = 16usize.checked_add(fields_len)?;
-    let body_offset = align8(fields_end);
-    if body_offset > msg.len() || body_offset + body_len > msg.len() {
+    if fields_end > msg.len() {
         return None;
     }
-
-    let member = extract_member_header(&msg[16..fields_end], le)?;
-    if !matches!(
-        member.as_str(),
-        "RequestName" | "ReleaseName" | "StartServiceByName"
-    ) {
-        return None;
-    }
-
-    let arg0 = read_dbus_string(&msg[body_offset..body_offset + body_len], le)?;
-    if arg0.starts_with("org.kde.") && !is_sni_item_bus_name(&arg0) {
-        return Some(DeniedRequest { serial, name: arg0 });
-    }
-    None
-}
-
-fn extract_member_header(fields: &[u8], le: bool) -> Option<String> {
+    let fields = &msg[16..fields_end];
+    let mut info = HeaderInfo::default();
     let mut pos = 0usize;
     while pos < fields.len() {
-        // Array element `(yv)` starts at 8-byte alignment relative to message start
-        // (16 is already 8-byte aligned).
         pos = align8(pos);
         if pos >= fields.len() {
             break;
@@ -308,7 +490,7 @@ fn extract_member_header(fields: &[u8], le: bool) -> Option<String> {
             return None;
         }
         let sig = &fields[pos..pos + sig_len];
-        pos += sig_len + 1; // skip NUL
+        pos += sig_len + 1;
 
         match sig {
             b"s" | b"o" => {
@@ -321,10 +503,14 @@ fn extract_member_header(fields: &[u8], le: bool) -> Option<String> {
                 if pos + slen + 1 > fields.len() {
                     return None;
                 }
-                if code == 3 {
-                    return std::str::from_utf8(&fields[pos..pos + slen])
-                        .ok()
-                        .map(str::to_string);
+                if (code == 3 || code == 6)
+                    && let Ok(value) = std::str::from_utf8(&fields[pos..pos + slen])
+                {
+                    if code == 3 {
+                        info.member = Some(value.to_string());
+                    } else {
+                        info.destination = Some(value.to_string());
+                    }
                 }
                 pos += slen + 1;
             }
@@ -337,10 +523,103 @@ fn extract_member_header(fields: &[u8], le: bool) -> Option<String> {
             }
             b"u" => {
                 pos = align4(pos);
+                if pos + 4 > fields.len() {
+                    return None;
+                }
+                let val = read_u32(&fields[pos..pos + 4], le);
+                if code == 9 {
+                    info.unix_fds = val;
+                }
                 pos += 4;
             }
             _ => return None,
         }
+    }
+    Some(info)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct DeniedRequest {
+    serial: u32,
+    name: String,
+    reason: String,
+}
+
+fn is_own_app_bus_name(name: &str, app_id: Option<&str>) -> bool {
+    app_id.is_some_and(|id| {
+        !id.is_empty()
+            && (name == id
+                || name
+                    .strip_prefix(id)
+                    .is_some_and(|rest| rest.starts_with('.')))
+    })
+}
+
+/// Inspect a complete D-Bus message and flag disallowed `org.kde.*` bus-name
+/// requests or method calls.
+fn check_disallowed_kde_message(
+    msg: &[u8],
+    header: Option<&HeaderInfo>,
+    policy: &SniGatePolicy,
+) -> Option<DeniedRequest> {
+    if msg.len() < 16 || msg[1] != MSG_TYPE_METHOD_CALL {
+        return None;
+    }
+    let header = header?;
+    let le = msg[0] == b'l';
+    let body_len = read_u32(&msg[4..8], le) as usize;
+    let serial = read_u32(&msg[8..12], le);
+    let fields_len = read_u32(&msg[12..16], le) as usize;
+    let fields_end = 16usize.checked_add(fields_len)?;
+    let body_offset = align8(fields_end);
+    if body_offset > msg.len() || body_offset + body_len > msg.len() {
+        return None;
+    }
+
+    // 1) Block direct method calls to any `org.kde.*` destination other than
+    //    StatusNotifierWatcher, StatusNotifierItem, the app's own bus name, or
+    //    an explicitly allowed policy.dbus_talk entry.
+    if let Some(dest) = header.destination.as_deref()
+        && dest.starts_with("org.kde.")
+    {
+        let allowed = dest == WATCHER_NAME
+            || is_sni_item_bus_name(dest)
+            || is_own_app_bus_name(dest, policy.app_id.as_deref())
+            || policy.extra_talk.iter().any(|name| name == dest);
+        if !allowed {
+            return Some(DeniedRequest {
+                serial,
+                name: dest.to_string(),
+                reason: format!("Aurora sandbox denied D-Bus call to {dest}"),
+            });
+        }
+    }
+
+    // 2) Block bus-name ownership/activation requests for any `org.kde.*` name
+    //    other than `org.kde.StatusNotifierItem-<pid>-<seq>` or the app's own
+    //    bus name.
+    let member = header.member.as_deref()?;
+    if !matches!(member, "RequestName" | "ReleaseName" | "StartServiceByName") {
+        return None;
+    }
+    if header
+        .destination
+        .as_deref()
+        .is_some_and(|dest| dest != "org.freedesktop.DBus")
+    {
+        return None;
+    }
+
+    let arg0 = read_dbus_string(&msg[body_offset..body_offset + body_len], le)?;
+    if arg0.starts_with("org.kde.")
+        && !is_sni_item_bus_name(&arg0)
+        && !is_own_app_bus_name(&arg0, policy.app_id.as_deref())
+    {
+        return Some(DeniedRequest {
+            serial,
+            reason: format!("Aurora sandbox denied {member} for {arg0}"),
+            name: arg0,
+        });
     }
     None
 }
@@ -359,9 +638,8 @@ fn read_dbus_string(body: &[u8], le: bool) -> Option<String> {
 }
 
 /// Synthesize a minimal little-endian D-Bus `ERROR` reply (`AccessDenied`).
-fn build_access_denied_error(serial: u32, reply_serial: u32, denied_name: &str) -> Vec<u8> {
+fn build_access_denied_error(serial: u32, reply_serial: u32, body_text: &str) -> Vec<u8> {
     let error_name = b"org.freedesktop.DBus.Error.AccessDenied";
-    let body_text = format!("Aurora sandbox denied RequestName for {denied_name}");
     let mut body = Vec::with_capacity(4 + body_text.len() + 1);
     body.extend_from_slice(&(body_text.len() as u32).to_le_bytes());
     body.extend_from_slice(body_text.as_bytes());
@@ -432,25 +710,47 @@ fn pad_to(buf: &mut Vec<u8>, align: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Read;
 
-    fn build_request_name_call(serial: u32, name: &str) -> Vec<u8> {
-        let mut body = Vec::new();
-        body.extend_from_slice(&(name.len() as u32).to_le_bytes());
-        body.extend_from_slice(name.as_bytes());
-        body.push(0);
-        pad_to(&mut body, 4);
-        body.extend_from_slice(&0u32.to_le_bytes());
-
-        // Field 3: MEMBER = "RequestName"
-        let mut fields = vec![3u8, 1u8, b's', 0u8];
-        pad_to(&mut fields, 4);
-        let member = b"RequestName";
-        fields.extend_from_slice(&(member.len() as u32).to_le_bytes());
-        fields.extend_from_slice(member);
+    fn append_string_field(fields: &mut Vec<u8>, code: u8, value: &str) {
+        pad_to(fields, 8);
+        fields.push(code);
+        fields.push(1u8);
+        fields.push(b's');
         fields.push(0u8);
+        pad_to(fields, 4);
+        fields.extend_from_slice(&(value.len() as u32).to_le_bytes());
+        fields.extend_from_slice(value.as_bytes());
+        fields.push(0u8);
+    }
 
-        let mut msg = Vec::new();
-        msg.extend_from_slice(&[b'l', MSG_TYPE_METHOD_CALL, 0, 1]);
+    fn append_u32_field(fields: &mut Vec<u8>, code: u8, value: u32) {
+        pad_to(fields, 8);
+        fields.push(code);
+        fields.push(1u8);
+        fields.push(b'u');
+        fields.push(0u8);
+        pad_to(fields, 4);
+        fields.extend_from_slice(&value.to_le_bytes());
+    }
+
+    fn build_method_call(
+        serial: u32,
+        dest: Option<&str>,
+        member: &str,
+        body: Vec<u8>,
+        unix_fds: u32,
+    ) -> Vec<u8> {
+        let mut fields = Vec::new();
+        append_string_field(&mut fields, 3, member);
+        if let Some(dest) = dest {
+            append_string_field(&mut fields, 6, dest);
+        }
+        if unix_fds > 0 {
+            append_u32_field(&mut fields, 9, unix_fds);
+        }
+
+        let mut msg = vec![b'l', MSG_TYPE_METHOD_CALL, 0, 1];
         msg.extend_from_slice(&(body.len() as u32).to_le_bytes());
         msg.extend_from_slice(&serial.to_le_bytes());
         msg.extend_from_slice(&(fields.len() as u32).to_le_bytes());
@@ -460,28 +760,218 @@ mod tests {
         msg
     }
 
+    fn build_request_name_call(serial: u32, name: &str) -> Vec<u8> {
+        let mut body = Vec::new();
+        body.extend_from_slice(&(name.len() as u32).to_le_bytes());
+        body.extend_from_slice(name.as_bytes());
+        body.push(0);
+        pad_to(&mut body, 4);
+        body.extend_from_slice(&0u32.to_le_bytes());
+        build_method_call(serial, Some("org.freedesktop.DBus"), "RequestName", body, 0)
+    }
+
     #[test]
     fn permits_only_strict_sni_item_names_under_org_kde() {
-        let allowed = build_request_name_call(7, "org.kde.StatusNotifierItem-740462-1");
-        assert_eq!(dbus_message_len(&allowed).unwrap(), Some(allowed.len()));
-        assert!(check_disallowed_kde_request(&allowed).is_none());
+        let policy = SniGatePolicy {
+            app_id: Some("com.qq.QQ".to_string()),
+            extra_talk: Vec::new(),
+        };
 
-        let allowed_mpris = build_request_name_call(8, "org.mpris.MediaPlayer2.chromium.instance3");
-        assert!(check_disallowed_kde_request(&allowed_mpris).is_none());
+        let allowed = build_request_name_call(7, "org.kde.StatusNotifierItem-1234-1");
+        assert_eq!(dbus_message_len(&allowed).unwrap(), Some(allowed.len()));
+        assert!(
+            check_disallowed_kde_message(&allowed, parse_header_info(&allowed).as_ref(), &policy)
+                .is_none()
+        );
+
+        let allowed_mpris = build_request_name_call(8, "org.mpris.MediaPlayer2.qqmusic");
+        assert!(
+            check_disallowed_kde_message(
+                &allowed_mpris,
+                parse_header_info(&allowed_mpris).as_ref(),
+                &policy
+            )
+            .is_none()
+        );
 
         let denied_watcher = build_request_name_call(9, "org.kde.StatusNotifierWatcher");
-        let denied = check_disallowed_kde_request(&denied_watcher).expect("watcher must be denied");
+        let denied = check_disallowed_kde_message(
+            &denied_watcher,
+            parse_header_info(&denied_watcher).as_ref(),
+            &policy,
+        )
+        .unwrap();
         assert_eq!(denied.serial, 9);
         assert_eq!(denied.name, "org.kde.StatusNotifierWatcher");
 
         let denied_wallet = build_request_name_call(10, "org.kde.kwalletd5");
-        assert!(check_disallowed_kde_request(&denied_wallet).is_some());
+        assert!(
+            check_disallowed_kde_message(
+                &denied_wallet,
+                parse_header_info(&denied_wallet).as_ref(),
+                &policy
+            )
+            .is_some()
+        );
+
+        // Talking to StatusNotifierWatcher is allowed; talking to kwalletd5 is denied.
+        let watcher_call = build_method_call(
+            11,
+            Some("org.kde.StatusNotifierWatcher"),
+            "RegisterStatusNotifierItem",
+            Vec::new(),
+            0,
+        );
+        assert!(
+            check_disallowed_kde_message(
+                &watcher_call,
+                parse_header_info(&watcher_call).as_ref(),
+                &policy
+            )
+            .is_none()
+        );
+
+        let wallet_call = build_method_call(12, Some("org.kde.kwalletd5"), "open", Vec::new(), 0);
+        let denied_call = check_disallowed_kde_message(
+            &wallet_call,
+            parse_header_info(&wallet_call).as_ref(),
+            &policy,
+        )
+        .unwrap();
+        assert_eq!(denied_call.serial, 12);
+        assert_eq!(denied_call.name, "org.kde.kwalletd5");
+
+        // A KDE Flatpak may still own and talk to its own reverse-DNS app ID.
+        let kde_policy = SniGatePolicy {
+            app_id: Some("org.kde.okular".to_string()),
+            extra_talk: Vec::new(),
+        };
+        let own_req = build_request_name_call(13, "org.kde.okular");
+        let own_sub = build_request_name_call(14, "org.kde.okular.instance1");
+        let other_kde = build_request_name_call(15, "org.kde.kwalletd5");
+        assert!(
+            check_disallowed_kde_message(
+                &own_req,
+                parse_header_info(&own_req).as_ref(),
+                &kde_policy
+            )
+            .is_none()
+        );
+        assert!(
+            check_disallowed_kde_message(
+                &own_sub,
+                parse_header_info(&own_sub).as_ref(),
+                &kde_policy
+            )
+            .is_none()
+        );
+        assert!(
+            check_disallowed_kde_message(
+                &other_kde,
+                parse_header_info(&other_kde).as_ref(),
+                &kde_policy
+            )
+            .is_some()
+        );
     }
 
     #[test]
     fn synthesized_error_message_has_valid_framing() {
-        let err = build_access_denied_error(100, 9, "org.kde.StatusNotifierWatcher");
-        assert_eq!(dbus_message_len(&err).unwrap(), Some(err.len()));
+        let err = build_access_denied_error(100, 9, "denied");
+        assert_eq!(err[0], b'l');
         assert_eq!(err[1], MSG_TYPE_ERROR);
+        assert_eq!(dbus_message_len(&err).unwrap(), Some(err.len()));
+    }
+
+    #[test]
+    fn parses_unix_session_bus_addresses() {
+        assert_eq!(
+            parse_unix_session_bus_path("unix:path=/run/user/1000/bus"),
+            Some(PathBuf::from("/run/user/1000/bus"))
+        );
+        assert_eq!(
+            parse_unix_session_bus_path("unix:path=/tmp/my%20bus/sock,guid=1234"),
+            Some(PathBuf::from("/tmp/my bus/sock"))
+        );
+        assert_eq!(parse_unix_session_bus_path("unix:abstract=/tmp/foo"), None);
+        assert_eq!(
+            parse_unix_session_bus_path("tcp:host=127.0.0.1,port=99"),
+            None
+        );
+    }
+
+    #[test]
+    fn unix_fd_passthrough_round_trips_through_gate() {
+        let dir = tempfile::Builder::new()
+            .prefix("aurora-sni-gate-fd-")
+            .tempdir()
+            .unwrap();
+        let upstream_path = dir.path().join("upstream.sock");
+        let gate_path = dir.path().join("gate.sock");
+        let upstream_listener = UnixListener::bind(&upstream_path).unwrap();
+
+        let _gate =
+            SniBusGate::start(gate_path.clone(), upstream_path, SniGatePolicy::default()).unwrap();
+
+        let server = thread::spawn(move || {
+            let (mut conn, _) = upstream_listener.accept().unwrap();
+            let mut preamble = [0u8; 64];
+            let mut got = Vec::new();
+            while !got.ends_with(b"BEGIN\r\n") {
+                let n = conn.read(&mut preamble).unwrap();
+                assert!(n > 0);
+                got.extend_from_slice(&preamble[..n]);
+                if got.ends_with(b"NEGOTIATE_UNIX_FD\r\n") {
+                    conn.write_all(b"AGREE_UNIX_FD\r\n").unwrap();
+                }
+            }
+            // Receive client D-Bus frame with 1 attached Unix FD.
+            let mut buf = [0u8; 4096];
+            let (n, fds) = recv_with_fds(&conn, &mut buf).unwrap();
+            assert!(n > 0);
+            assert_eq!(fds.len(), 1);
+            let mut file = fs::File::from(fds.into_iter().next().unwrap());
+            let mut text = String::new();
+            file.read_to_string(&mut text).unwrap();
+            assert_eq!(text, "portal-fd-ok");
+
+            // Send a reply back with a new Unix FD to verify Server -> Client.
+            let (r_end, mut w_end) = UnixStream::pair().unwrap();
+            w_end.write_all(b"reply-fd-ok").unwrap();
+            drop(w_end);
+            let reply_fd: OwnedFd = r_end.into();
+            send_all_with_fds(&conn, b"OK", &[reply_fd]).unwrap();
+        });
+
+        let mut client = UnixStream::connect(&gate_path).unwrap();
+        client.write_all(b"\0NEGOTIATE_UNIX_FD\r\n").unwrap();
+        let mut resp = [0u8; 32];
+        let n = client.read(&mut resp).unwrap();
+        assert_eq!(&resp[..n], b"AGREE_UNIX_FD\r\n");
+        client.write_all(b"BEGIN\r\n").unwrap();
+
+        let (r_end, mut w_end) = UnixStream::pair().unwrap();
+        w_end.write_all(b"portal-fd-ok").unwrap();
+        drop(w_end);
+        let fd: OwnedFd = r_end.into();
+        let call = build_method_call(
+            1,
+            Some("org.freedesktop.portal.Desktop"),
+            "OpenFile",
+            Vec::new(),
+            1,
+        );
+        send_all_with_fds(&client, &call, &[fd]).unwrap();
+
+        let mut reply_buf = [0u8; 32];
+        let (rn, rfds) = recv_with_fds(&client, &mut reply_buf).unwrap();
+        assert_eq!(&reply_buf[..rn], b"OK");
+        assert_eq!(rfds.len(), 1);
+        let mut reply_file = fs::File::from(rfds.into_iter().next().unwrap());
+        let mut reply_text = String::new();
+        reply_file.read_to_string(&mut reply_text).unwrap();
+        assert_eq!(reply_text, "reply-fd-ok");
+
+        server.join().unwrap();
     }
 }
