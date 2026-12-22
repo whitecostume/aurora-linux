@@ -50,7 +50,9 @@ PY
     wait_for_log "$comp_log" "portal screenshot written .*$1.png"
 }
 
-printf '%s\n' '{"dark":true,"accent":2,"language":"zh-CN","text_size":100}' >"$settings"
+# Preference edits only persist changed keys. Seed the value whose
+# preservation the size picker checks before toggling contrast.
+printf '%s\n' '{"dark":true,"accent":2,"language":"zh-CN","text_size":100,"high_contrast":false}' >"$settings"
 desktop wide 1120x720
 comp=${pids[-1]}
 "$bin/aurora-shell" >"$tmp/shell.log" 2>&1 &
