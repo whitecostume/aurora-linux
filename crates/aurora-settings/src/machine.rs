@@ -16,7 +16,7 @@ use crate::tr;
 pub struct Machine {
     pub kernel: Option<String>,
     pub processor: Option<String>,
-    pub memory: Option<String>,
+    pub memory_kib: Option<u64>,
     pub graphics: Option<String>,
 }
 
@@ -31,9 +31,9 @@ impl Machine {
             processor: std::fs::read_to_string("/proc/cpuinfo")
                 .ok()
                 .and_then(|text| parse_processor(&text)),
-            memory: std::fs::read_to_string("/proc/meminfo")
+            memory_kib: std::fs::read_to_string("/proc/meminfo")
                 .ok()
-                .and_then(|text| parse_memory(&text)),
+                .and_then(|text| parse_memory_kib(&text)),
             graphics: Self::read_graphics(),
         }
     }
@@ -57,7 +57,9 @@ impl Machine {
             ),
             (
                 tr::t(tr::Key::Memory),
-                self.memory.clone().unwrap_or_else(unknown),
+                self.memory_kib
+                    .map(format_memory_kib)
+                    .unwrap_or_else(unknown),
             ),
             (
                 tr::t(tr::Key::Graphics),
@@ -102,23 +104,30 @@ pub fn parse_processor(text: &str) -> Option<String> {
     })
 }
 
-/// `MemTotal` from `/proc/meminfo`, in kB, rendered the way a desktop shows
-/// memory: whole GiB under 10 GiB, one decimal above, since a 15.5 GiB
-/// machine should not read as "16".
-pub fn parse_memory(text: &str) -> Option<String> {
+pub fn parse_memory_kib(text: &str) -> Option<u64> {
     let kib = text.lines().find_map(|line| {
         let rest = line.strip_prefix("MemTotal:")?;
         rest.split_whitespace().next()?.parse::<u64>().ok()
     })?;
-    if kib == 0 {
-        return None;
-    }
+    (kib > 0).then_some(kib)
+}
+
+pub fn format_memory_kib(kib: u64) -> String {
     let gib = kib as f64 / 1024.0 / 1024.0;
-    Some(if gib < 10.0 {
-        format!("{gib:.1} GiB")
+    if gib < 10.0 {
+        format!("{} GiB", aurora_i18n::format_fixed_current(gib, 1))
     } else {
-        format!("{gib:.0} GiB")
-    })
+        format!(
+            "{} GiB",
+            aurora_i18n::format_int_current(gib.round() as i64)
+        )
+    }
+}
+
+/// `MemTotal` from `/proc/meminfo`, in kB, formatted in the active locale.
+#[cfg(test)]
+pub fn parse_memory(text: &str) -> Option<String> {
+    parse_memory_kib(text).map(format_memory_kib)
 }
 
 /// A card's bound driver covers built-in drivers and newly attached hardware,

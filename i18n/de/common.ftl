@@ -68,3 +68,108 @@ files-column-size = Größe
 files-open = Öffnen
 files-open-folder = Ordner öffnen
 files-cancel = Abbrechen
+
+# ---- L4 date & relative-time templates ----
+
+date-weekday-short-1 = Mo.
+date-weekday-short-2 = Di.
+date-weekday-short-3 = Mi.
+date-weekday-short-4 = Do.
+date-weekday-short-5 = Fr.
+date-weekday-short-6 = Sa.
+date-weekday-short-7 = So.
+date-weekday-long-1 = Montag
+date-weekday-long-2 = Dienstag
+date-weekday-long-3 = Mittwoch
+date-weekday-long-4 = Donnerstag
+date-weekday-long-5 = Freitag
+date-weekday-long-6 = Samstag
+date-weekday-long-7 = Sonntag
+date-weekday-lock-1 = Montag
+date-weekday-lock-2 = Dienstag
+date-weekday-lock-3 = Mittwoch
+date-weekday-lock-4 = Donnerstag
+date-weekday-lock-5 = Freitag
+date-weekday-lock-6 = Samstag
+date-weekday-lock-7 = Sonntag
+date-month-1 = Januar
+date-month-2 = Februar
+date-month-3 = März
+date-month-4 = April
+date-month-5 = Mai
+date-month-6 = Juni
+date-month-7 = Juli
+date-month-8 = August
+date-month-9 = September
+date-month-10 = Oktober
+date-month-11 = November
+date-month-12 = Dezember
+date-month-short-1 = Jan.
+date-month-short-2 = Feb.
+date-month-short-3 = März
+date-month-short-4 = Apr.
+date-month-short-5 = Mai
+date-month-short-6 = Juni
+date-month-short-7 = Juli
+date-month-short-8 = Aug.
+date-month-short-9 = Sept.
+date-month-short-10 = Okt.
+date-month-short-11 = Nov.
+date-month-short-12 = Dez.
+date-month-genitive-1 = Januar
+date-month-genitive-2 = Februar
+date-month-genitive-3 = März
+date-month-genitive-4 = April
+date-month-genitive-5 = Mai
+date-month-genitive-6 = Juni
+date-month-genitive-7 = Juli
+date-month-genitive-8 = August
+date-month-genitive-9 = September
+date-month-genitive-10 = Oktober
+date-month-genitive-11 = November
+date-month-genitive-12 = Dezember
+date-month-lock-1 = Januar
+date-month-lock-2 = Februar
+date-month-lock-3 = März
+date-month-lock-4 = April
+date-month-lock-5 = Mai
+date-month-lock-6 = Juni
+date-month-lock-7 = Juli
+date-month-lock-8 = August
+date-month-lock-9 = September
+date-month-lock-10 = Oktober
+date-month-lock-11 = November
+date-month-lock-12 = Dezember
+date-short-month-1 = 01
+date-short-month-2 = 02
+date-short-month-3 = 03
+date-short-month-4 = 04
+date-short-month-5 = 05
+date-short-month-6 = 06
+date-short-month-7 = 07
+date-short-month-8 = 08
+date-short-month-9 = 09
+date-short-month-10 = 10
+date-short-month-11 = 11
+date-short-month-12 = 12
+date-short-pad = yes
+date-ribbon = { $weekday_short }, { $day }. { $month_short }
+date-month-year = { $month_name } { $year }
+date-greeter = { $weekday_lock }, { $day }. { $month_lock }
+date-greeter-locked = { $date } · { $locked }
+date-lock = { $weekday_lock }, { $day }. { $month_lock } { $year } · { $locked }
+date-today = Heute: { $day }. { $month_genitive }
+date-short = { $day }.{ $month }.{ $year }
+date-relative-just-now = gerade eben
+date-relative-minutes = { $count ->
+    [one] vor { $count } Min.
+   *[other] vor { $count } Min.
+}
+date-relative-hours = { $count ->
+    [one] vor { $count } Std.
+   *[other] vor { $count } Std.
+}
+date-relative-days = { $count ->
+    [one] vor 1 Tag
+   *[other] vor { $count } Tagen
+}

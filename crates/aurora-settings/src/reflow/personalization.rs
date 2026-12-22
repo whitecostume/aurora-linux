@@ -1,5 +1,4 @@
 use aurora_common::{
-    i18n,
     settings::{Settings, Wallpaper},
     wallpaper::{self, Studio},
 };
@@ -361,7 +360,7 @@ impl Paint<'_> {
         let y = card.y + padding + self.px(26) + self.px(2);
         self.center(
             col,
-            &i18n::lock_date(2026, 12, 4, 4),
+            &aurora_i18n::lock_date(2026, 12, 4, 4),
             rect(card.x, y, width, self.px(11)),
             self.style(8.0, 11.0),
             [196, 209, 204, 255],

@@ -370,6 +370,7 @@ dependencies = [
  "anyhow",
  "aurora-apps",
  "aurora-common",
+ "aurora-i18n",
  "aurora-text",
  "aurora-ui",
  "image",
@@ -401,6 +402,7 @@ name = "aurora-apps"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "aurora-i18n",
  "chrono",
  "libc",
  "serde",

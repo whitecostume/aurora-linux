@@ -9,6 +9,7 @@ aurora-ui.workspace = true
 anyhow.workspace = true
 aurora-apps = { path = "../aurora-apps" }
 aurora-common = { path = "../aurora-common" }
+aurora-i18n.workspace = true
 aurora-text = { path = "../aurora-text" }
 image.workspace = true
 libc.workspace = true

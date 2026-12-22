@@ -223,7 +223,7 @@ impl Paint<'_> {
                             t("用户存储", "User Storage")
                         };
                         let gib = |bytes| {
-                            crate::localize_number(&format!("{:.1}", bytes as f64 / 1073741824.))
+                            aurora_i18n::format_fixed_current(bytes as f64 / 1073741824.0, 1)
                         };
                         let detail = format!(
                             "{} · {} · {} · {} GiB {} / {} GiB",

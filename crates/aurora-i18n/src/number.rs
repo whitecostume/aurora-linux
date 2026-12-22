@@ -153,6 +153,62 @@ pub fn format_fixed_current(value: f64, fraction_digits: u8) -> String {
     format_fixed(language(), value, fraction_digits)
 }
 
+/// Format a byte count with binary IEC units (`B`, `KiB`, `MiB`, `GiB`, `TiB`)
+/// using ICU4X locale decimal/grouping separators.
+pub fn format_bytes_binary(lang: Language, bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit + 1 < UNITS.len() {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{} B", format_u64(lang, bytes))
+    } else {
+        format!("{} {}", format_fixed(lang, value, 1), UNITS[unit])
+    }
+}
+
+/// Format a byte count with binary IEC units in the current process language.
+pub fn format_bytes_binary_current(bytes: u64) -> String {
+    format_bytes_binary(language(), bytes)
+}
+
+/// Format a byte count with decimal SI units (`B`, `KB`, `MB`, `GB`)
+/// using ICU4X locale decimal/grouping separators.
+pub fn format_bytes_decimal(lang: Language, bytes: u64) -> String {
+    if bytes >= 1_000_000_000 {
+        format!(
+            "{} GB",
+            format_fixed(lang, bytes as f64 / 1_000_000_000.0, 1)
+        )
+    } else if bytes >= 1_000_000 {
+        format!("{} MB", format_fixed(lang, bytes as f64 / 1_000_000.0, 1))
+    } else if bytes >= 1_000 {
+        format!("{} KB", format_fixed(lang, bytes as f64 / 1_000.0, 1))
+    } else {
+        format!("{} B", format_u64(lang, bytes))
+    }
+}
+
+/// Format a byte count with decimal SI units in the current process language.
+pub fn format_bytes_decimal_current(bytes: u64) -> String {
+    format_bytes_decimal(language(), bytes)
+}
+
+/// Format a Store package download size (`MB` / `GB`) using ICU4X.
+pub fn format_store_size(lang: Language, bytes: u64) -> String {
+    let megabytes = bytes as f64 / (1024.0 * 1024.0);
+    if megabytes >= 1024.0 {
+        format!("{} GB", format_fixed(lang, megabytes / 1024.0, 1))
+    } else if megabytes >= 10.0 {
+        format!("{} MB", format_int(lang, megabytes.round() as i64))
+    } else {
+        format!("{} MB", format_fixed(lang, megabytes, 1))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -173,6 +229,36 @@ mod tests {
         // Chinese, English, Japanese use decimal point.
         for lang in [Language::ZhCn, Language::En, Language::Ja] {
             assert_eq!(format_fixed(lang, 1.8, 1), "1.8", "{lang:?}");
+        }
+    }
+
+    #[test]
+    fn file_and_store_sizes_use_locale_decimal_commas() {
+        for lang in [Language::De, Language::Ru, Language::PtBr] {
+            assert_eq!(format_bytes_binary(lang, 1536), "1,5 KiB", "{lang:?}");
+            assert_eq!(
+                format_bytes_decimal(lang, 1_800_000_000),
+                "1,8 GB",
+                "{lang:?}"
+            );
+            assert_eq!(
+                format_store_size(lang, 2 * 1024 * 1024 * 1024),
+                "2,0 GB",
+                "{lang:?}"
+            );
+        }
+        for lang in [Language::ZhCn, Language::En, Language::Ja] {
+            assert_eq!(format_bytes_binary(lang, 1536), "1.5 KiB", "{lang:?}");
+            assert_eq!(
+                format_bytes_decimal(lang, 1_800_000_000),
+                "1.8 GB",
+                "{lang:?}"
+            );
+            assert_eq!(
+                format_store_size(lang, 2 * 1024 * 1024 * 1024),
+                "2.0 GB",
+                "{lang:?}"
+            );
         }
     }
 

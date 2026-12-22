@@ -3,7 +3,7 @@ use std::borrow::Cow;
 use aurora_text::{WEIGHT_LABEL, WEIGHT_MEDIUM};
 
 use super::{Card, Column, Paint, Rect, Row, color, fill, rect, stroke};
-use crate::{layout, localize_number, machine::Machine, sound::SoundCard, tr};
+use crate::{layout, machine::Machine, sound::SoundCard, tr};
 
 // settings-accessibility.css .sound-meter, .sound-track, and .info-grid.
 const METER_HEIGHT: i32 = 34;
@@ -229,7 +229,7 @@ impl Paint<'_> {
             (tr::t(tr::Key::Updates), "bootc + cosign".into()),
             (tr::t(tr::Key::Kernel), kernel),
             (tr::t(tr::Key::Processor), cpu),
-            (tr::t(tr::Key::Memory), localize_number(&memory)),
+            (tr::t(tr::Key::Memory), memory),
             (tr::t(tr::Key::Graphics), graphics),
         ];
         let mut card = Card::new(self, bounds);

@@ -282,9 +282,9 @@ fn weekday_string(chooser: &chooser::Chooser) -> String {
     let now = chrono::Local::now();
     let weekday = now.weekday().number_from_monday() as usize - 1;
     if chooser.greeter || chooser.switch {
-        return i18n::greeter_date(now.month(), now.day(), weekday, chooser.switch);
+        return aurora_i18n::greeter_date(now.month(), now.day(), weekday, chooser.switch);
     }
-    i18n::lock_date(now.year(), now.month(), now.day(), weekday)
+    aurora_i18n::lock_date(now.year(), now.month(), now.day(), weekday)
 }
 
 fn username() -> String {

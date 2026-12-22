@@ -4918,25 +4918,7 @@ fn selected_phrase(count: usize) -> String {
 }
 
 fn human_size(bytes: u64) -> String {
-    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
-    let mut value = bytes as f64;
-    let mut unit = 0;
-    while value >= 1024.0 && unit + 1 < UNITS.len() {
-        value /= 1024.0;
-        unit += 1;
-    }
-    if unit == 0 {
-        format!("{bytes} B")
-    } else {
-        // The design uses the locale's decimal separator: `1,8 GB` in German,
-        // Russian and Portuguese, `1.8 GB` in English and the CJK languages.
-        let number = format!("{value:.1}");
-        let number = match i18n::language() {
-            Language::ZhCn | Language::En | Language::Ja => number,
-            _ => number.replace('.', ","),
-        };
-        format!("{number} {}", UNITS[unit])
-    }
+    aurora_i18n::format_bytes_binary_current(bytes)
 }
 
 /// The type-column label, translated here rather than read from
@@ -5206,28 +5188,6 @@ fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
     era * 146_097 + doe - 719_468
 }
 
-/// A short date for rows older than yesterday, in the interface language.
-///
-/// The delivery only defines "today"/"yesterday"; for older trash dates the
-/// numeric day-month-year order (en uses its short month name) is the locale
-/// convention and avoids the untranslated ISO string the MVP shipped.
-fn format_date(language: Language, year: i32, month: u32, day: u32) -> String {
-    const MONTHS_EN: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
-    match language {
-        Language::En => {
-            let month = MONTHS_EN
-                .get(month.saturating_sub(1) as usize)
-                .copied()
-                .unwrap_or("?");
-            format!("{month} {day}, {year}")
-        }
-        Language::ZhCn | Language::Ja => format!("{year:04}/{month:02}/{day:02}"),
-        _ => format!("{day:02}.{month:02}.{year:04}"),
-    }
-}
-
 /// `今天 14:32` / `Yesterday 18:04` for a timestamp within two local days.
 fn relative_day_label(day: i64, now: i64, hour: u32, minute: u32) -> Option<String> {
     let time = format!("{hour:02}:{minute:02}");
@@ -5262,7 +5222,7 @@ fn format_time(time: SystemTime, now: SystemTime) -> String {
     }
     format!(
         "{} {:02}:{:02}",
-        format_date(i18n::language(), local.year, local.month, local.day),
+        aurora_i18n::short_date(local.year, local.month, local.day),
         local.hour,
         local.minute
     )
@@ -6972,11 +6932,26 @@ mod tests {
     fn older_dates_use_the_locale_short_format() {
         let _guard = lock_language();
         i18n::set_pseudo_locale(false);
-        assert_eq!(format_date(Language::En, 2026, 1, 2), "Jan 2, 2026");
-        assert_eq!(format_date(Language::De, 2026, 1, 2), "02.01.2026");
-        assert_eq!(format_date(Language::Ru, 2026, 1, 2), "02.01.2026");
-        assert_eq!(format_date(Language::ZhCn, 2026, 1, 2), "2026/01/02");
-        assert_eq!(format_date(Language::Ja, 2026, 1, 2), "2026/01/02");
+        assert_eq!(
+            aurora_i18n::short_date_for(Language::En, 2026, 1, 2),
+            "Jan 2, 2026"
+        );
+        assert_eq!(
+            aurora_i18n::short_date_for(Language::De, 2026, 1, 2),
+            "02.01.2026"
+        );
+        assert_eq!(
+            aurora_i18n::short_date_for(Language::Ru, 2026, 1, 2),
+            "02.01.2026"
+        );
+        assert_eq!(
+            aurora_i18n::short_date_for(Language::ZhCn, 2026, 1, 2),
+            "2026/01/02"
+        );
+        assert_eq!(
+            aurora_i18n::short_date_for(Language::Ja, 2026, 1, 2),
+            "2026/01/02"
+        );
     }
 
     #[test]
@@ -6987,6 +6962,8 @@ mod tests {
         i18n::set_language(Language::De);
         assert_eq!(human_size(1536), "1,5 KiB");
         i18n::set_language(Language::Ru);
+        assert_eq!(human_size(1536), "1,5 KiB");
+        i18n::set_language(Language::PtBr);
         assert_eq!(human_size(1536), "1,5 KiB");
         i18n::set_language(Language::ZhCn);
     }

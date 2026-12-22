@@ -724,7 +724,7 @@ impl Shell {
             icon_style,
             color(theme.surface),
         );
-        let title = i18n::pseudo_string(title);
+        let title = aurora_i18n::pseudo_string(title);
         let title = self.text.rasterize_styled(
             &title,
             TextStyle::new(18.0, 24.0, "Inter").weight(WEIGHT_TITLE),
@@ -770,7 +770,7 @@ impl Shell {
             8.0,
             color(button),
         );
-        let okay = i18n::pseudo_string(okay);
+        let okay = aurora_i18n::pseudo_string(okay);
         let label = TextStyle::new(13.0, 20.0, "Inter").weight(WEIGHT_LABEL);
         let label_x = bx
             + ((CRASH_BUTTON_WIDTH as f32 - self.text.measure_styled(&okay, label)) / 2.0).round()
@@ -847,7 +847,7 @@ impl Shell {
         label: &str,
         action: Action,
     ) -> i32 {
-        let label = i18n::pseudo_string(label);
+        let label = aurora_i18n::pseudo_string(label);
         let style = TextStyle::new(13.0, 20.0, "Inter").weight(WEIGHT_LABEL);
         let w = self.text.measure_styled(&label, style).ceil() as i32 + 26;
         let x = if align_right { edge - w } else { edge };

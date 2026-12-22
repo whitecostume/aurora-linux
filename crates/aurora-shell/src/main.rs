@@ -692,7 +692,7 @@ fn list_neighbour(index: usize, count: usize, delta_y: i32) -> usize {
 
 /// A compact relative timestamp for an AI history row.
 fn ai_age_label(time: u64) -> String {
-    i18n::relative_time(aurora_ai::now().saturating_sub(time))
+    aurora_i18n::relative_time(aurora_ai::now().saturating_sub(time))
 }
 
 /// The launcher chip label for a category, in the current language.
@@ -5250,7 +5250,7 @@ impl Shell {
         let clock_style = chrome::clock_style(scale);
         let ai_style = chrome::ai_style(scale);
         let now = chrono::Local::now();
-        let date = i18n::month_day(
+        let date = aurora_i18n::month_day(
             now.month(),
             now.day(),
             now.weekday().num_days_from_monday() as usize,
@@ -8493,7 +8493,7 @@ impl Shell {
                 &format!(
                     "{} · {}",
                     clip_kind_label(kind),
-                    i18n::relative_time(now.saturating_sub(entry.at))
+                    aurora_i18n::relative_time(now.saturating_sub(entry.at))
                 ),
                 caption_style,
                 palette.tertiary.as_rgba(),
@@ -9458,7 +9458,7 @@ impl Shell {
         );
         self.text.draw_styled(
             &mut canvas,
-            &i18n::month_year(year, month),
+            &aurora_i18n::month_year(year, month),
             content_x,
             nav_y + (layout.nav - px(16)) / 2,
             (previous.x as i32 - content_x - 8) as f32,
@@ -9506,8 +9506,8 @@ impl Shell {
         };
         let week_style = style(8.0, 11.0);
         for index in 0..7 {
-            let label = i18n::weekday_short((week_start + index) % 7);
-            let label = label.strip_prefix('周').unwrap_or(label);
+            let label = aurora_i18n::weekday_short((week_start + index) % 7);
+            let label = label.strip_prefix('周').unwrap_or(&label);
             let (x, width) = column(index as i32);
             let label_width = self.text.measure_styled(label, week_style).ceil() as i32;
             self.text.draw_styled(
@@ -9682,7 +9682,7 @@ impl Shell {
         let label_y = foot_y + (layout.footer_height - px(12)) / 2;
         self.text.draw_styled(
             &mut canvas,
-            &i18n::today_date(today.month(), today.day()),
+            &aurora_i18n::today_date(today.month(), today.day()),
             content_x,
             label_y,
             (open.x as i32 - content_x - 8) as f32,

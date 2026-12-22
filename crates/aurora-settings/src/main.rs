@@ -625,12 +625,18 @@ impl BluetoothPage {
     }
 }
 
-/// `60000` -> "60 Hz", `59940` -> "59.94 Hz".
+/// `60000` -> "60 Hz", `59940` -> "59.94 Hz" (locale decimal separator via ICU4X).
 fn format_refresh(refresh: i32) -> String {
     if refresh % 1000 == 0 {
-        format!("{} Hz", refresh / 1000)
+        format!(
+            "{} Hz",
+            aurora_i18n::format_int_current(i64::from(refresh / 1000))
+        )
     } else {
-        format!("{:.2} Hz", refresh as f64 / 1000.0)
+        format!(
+            "{} Hz",
+            aurora_i18n::format_fixed_current(refresh as f64 / 1000.0, 2)
+        )
     }
 }
 
@@ -2025,33 +2031,6 @@ fn bt_adapter_detail(adapter: &aurora_bt::Adapter) -> String {
         tr::t(tr::Key::Off)
     };
     format!("{} · {state}", adapter.short_name())
-}
-
-/// ru/de/pt-BR write a decimal comma (localization.md §5). Only the decimal
-/// point between two digits is replaced, so version numbers and file names are
-/// untouched.
-fn localize_number(value: &str) -> String {
-    if !matches!(
-        i18n::language(),
-        Language::De | Language::Ru | Language::PtBr
-    ) {
-        return value.to_string();
-    }
-    let chars: Vec<char> = value.chars().collect();
-    let mut out = String::with_capacity(value.len());
-    for (index, ch) in chars.iter().enumerate() {
-        if *ch == '.'
-            && index > 0
-            && index + 1 < chars.len()
-            && chars[index - 1].is_ascii_digit()
-            && chars[index + 1].is_ascii_digit()
-        {
-            out.push(',');
-        } else {
-            out.push(*ch);
-        }
-    }
-    out
 }
 
 fn main() -> Result<()> {
@@ -6220,7 +6199,7 @@ impl App {
                 let machine_rows = machine.rows();
                 all.push((tr::t(tr::Key::Kernel), machine_rows[0].1.clone()));
                 all.push((tr::t(tr::Key::Processor), machine_rows[1].1.clone()));
-                all.push((tr::t(tr::Key::Memory), localize_number(&machine_rows[2].1)));
+                all.push((tr::t(tr::Key::Memory), machine_rows[2].1.clone()));
                 all.push((tr::t(tr::Key::Graphics), machine_rows[3].1.clone()));
                 for (index, (label, value)) in all.iter().enumerate() {
                     let column = index as i32 % 2;
@@ -8053,19 +8032,19 @@ mod tests {
         let processor = || machine::parse_processor(&cpuinfo).unwrap_or_default();
         i18n::set_language(Language::En);
         assert_eq!(processor(), "Intel(R) Core(TM) i7-1165G7 · 8 threads");
-        assert_eq!(localize_number("7.7 GiB"), "7.7 GiB");
+        assert_eq!(machine::format_memory_kib(8_064_220), "7.7 GiB");
         i18n::set_language(Language::De);
         assert_eq!(processor(), "Intel(R) Core(TM) i7-1165G7 · 8 Threads");
-        assert_eq!(localize_number("7.7 GiB"), "7,7 GiB");
-        assert_eq!(localize_number("16 GiB"), "16 GiB");
+        assert_eq!(machine::format_memory_kib(8_064_220), "7,7 GiB");
+        assert_eq!(machine::format_memory_kib(16_264_916), "16 GiB");
         i18n::set_language(Language::Ru);
         assert_eq!(processor(), "Intel(R) Core(TM) i7-1165G7 · 8 потоков");
-        assert_eq!(localize_number("7.7 GiB"), "7,7 GiB");
+        assert_eq!(machine::format_memory_kib(8_064_220), "7,7 GiB");
         i18n::set_language(Language::PtBr);
-        assert_eq!(localize_number("1.8 GB"), "1,8 GB");
+        assert_eq!(machine::format_memory_kib(8_064_220), "7,7 GiB");
         i18n::set_language(Language::ZhCn);
         assert_eq!(processor(), "Intel(R) Core(TM) i7-1165G7 · 8 线程");
-        assert_eq!(localize_number("7.7 GiB"), "7.7 GiB");
+        assert_eq!(machine::format_memory_kib(8_064_220), "7.7 GiB");
     }
 
     #[test]

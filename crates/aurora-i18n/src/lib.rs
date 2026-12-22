@@ -10,6 +10,7 @@
 //!   supported 1.0 languages.
 
 mod bundle;
+pub mod date;
 mod number;
 mod pseudo;
 
@@ -17,9 +18,15 @@ pub use aurora_common::i18n::{
     Language, PSEUDO_LOCALE_ENV, language, pseudo_locale, set_language, set_pseudo_locale,
 };
 pub use bundle::{Arg, ComponentBundle};
+pub use date::{
+    greeter_date, lock_date, month_day, month_year, relative_time, short_date, short_date_for,
+    today_date, weekday_long, weekday_short,
+};
 pub use number::{
-    format_decimal, format_decimal_current, format_fixed, format_fixed_current, format_int,
-    format_int_current, format_u64, format_u64_current,
+    format_bytes_binary, format_bytes_binary_current, format_bytes_decimal,
+    format_bytes_decimal_current, format_decimal, format_decimal_current, format_fixed,
+    format_fixed_current, format_int, format_int_current, format_store_size, format_u64,
+    format_u64_current,
 };
 pub use pseudo::{pseudo_ftl, pseudo_string};
 
@@ -90,7 +97,7 @@ mod tests {
     use std::sync::Mutex;
 
     // Serialize tests that touch the process-global language/pseudo atomics.
-    static GLOBAL_LOCK: Mutex<()> = Mutex::new(());
+    pub(crate) static GLOBAL_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
     fn common_catalogue_formats_all_languages_without_isolation_marks() {

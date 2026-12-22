@@ -68,3 +68,108 @@ files-column-size = Tamanho
 files-open = Abrir
 files-open-folder = Abrir pasta
 files-cancel = Cancelar
+
+# ---- L4 date & relative-time templates ----
+
+date-weekday-short-1 = seg
+date-weekday-short-2 = ter
+date-weekday-short-3 = qua
+date-weekday-short-4 = qui
+date-weekday-short-5 = sex
+date-weekday-short-6 = sáb.
+date-weekday-short-7 = dom
+date-weekday-long-1 = segunda-feira
+date-weekday-long-2 = terça-feira
+date-weekday-long-3 = quarta-feira
+date-weekday-long-4 = quinta-feira
+date-weekday-long-5 = sexta-feira
+date-weekday-long-6 = sábado
+date-weekday-long-7 = domingo
+date-weekday-lock-1 = segunda-feira
+date-weekday-lock-2 = terça-feira
+date-weekday-lock-3 = quarta-feira
+date-weekday-lock-4 = quinta-feira
+date-weekday-lock-5 = sexta-feira
+date-weekday-lock-6 = sábado
+date-weekday-lock-7 = domingo
+date-month-1 = janeiro
+date-month-2 = fevereiro
+date-month-3 = março
+date-month-4 = abril
+date-month-5 = maio
+date-month-6 = junho
+date-month-7 = julho
+date-month-8 = agosto
+date-month-9 = setembro
+date-month-10 = outubro
+date-month-11 = novembro
+date-month-12 = dezembro
+date-month-short-1 = jan.
+date-month-short-2 = fev.
+date-month-short-3 = mar.
+date-month-short-4 = abr.
+date-month-short-5 = mai.
+date-month-short-6 = jun.
+date-month-short-7 = jul.
+date-month-short-8 = ago.
+date-month-short-9 = set.
+date-month-short-10 = out.
+date-month-short-11 = nov.
+date-month-short-12 = dez.
+date-month-genitive-1 = janeiro
+date-month-genitive-2 = fevereiro
+date-month-genitive-3 = março
+date-month-genitive-4 = abril
+date-month-genitive-5 = maio
+date-month-genitive-6 = junho
+date-month-genitive-7 = julho
+date-month-genitive-8 = agosto
+date-month-genitive-9 = setembro
+date-month-genitive-10 = outubro
+date-month-genitive-11 = novembro
+date-month-genitive-12 = dezembro
+date-month-lock-1 = janeiro
+date-month-lock-2 = fevereiro
+date-month-lock-3 = março
+date-month-lock-4 = abril
+date-month-lock-5 = maio
+date-month-lock-6 = junho
+date-month-lock-7 = julho
+date-month-lock-8 = agosto
+date-month-lock-9 = setembro
+date-month-lock-10 = outubro
+date-month-lock-11 = novembro
+date-month-lock-12 = dezembro
+date-short-month-1 = 01
+date-short-month-2 = 02
+date-short-month-3 = 03
+date-short-month-4 = 04
+date-short-month-5 = 05
+date-short-month-6 = 06
+date-short-month-7 = 07
+date-short-month-8 = 08
+date-short-month-9 = 09
+date-short-month-10 = 10
+date-short-month-11 = 11
+date-short-month-12 = 12
+date-short-pad = yes
+date-ribbon = { $weekday_short }, { $day } de { $month_short }
+date-month-year = { $month_name } de { $year }
+date-greeter = { $weekday_lock }, { $day } de { $month_lock }
+date-greeter-locked = { $date } · { $locked }
+date-lock = { $weekday_lock }, { $day } de { $month_lock } de { $year } · { $locked }
+date-today = Hoje: { $day } de { $month_genitive }
+date-short = { $day }.{ $month }.{ $year }
+date-relative-just-now = agora mesmo
+date-relative-minutes = { $count ->
+    [one] há { $count } min
+   *[other] há { $count } min
+}
+date-relative-hours = { $count ->
+    [one] há { $count } h
+   *[other] há { $count } h
+}
+date-relative-days = { $count ->
+    [one] há 1 dia
+   *[other] há { $count } dias
+}

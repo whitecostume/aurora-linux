@@ -230,16 +230,6 @@ fn normalize_locale(locale: &str) -> String {
     locale.trim().replace('_', "-").to_ascii_lowercase()
 }
 
-/// The decimal separator these languages use. The design's number rule names
-/// ru/de/pt-BR explicitly; the other continental languages on the same rule
-/// use a comma too, while English, Japanese and Chinese keep the point.
-fn decimal_separator(locale: &str) -> char {
-    match normalize_locale(locale).split('-').next().unwrap_or("") {
-        "de" | "fr" | "es" | "it" | "ru" | "pt" => ',',
-        _ => '.',
-    }
-}
-
 impl StoreApp {
     pub fn remote(&self) -> &str {
         self.remote.as_deref().unwrap_or("flathub")
@@ -299,24 +289,12 @@ impl StoreApp {
         self.size_label_in("en")
     }
 
-    /// [`Self::size_label`] with the locale's decimal separator.
+    /// [`Self::size_label`] formatted with ICU4X locale decimal separators.
     pub fn size_label_in(&self, locale: &str) -> String {
         let Some(bytes) = self.size_bytes else {
             return String::new();
         };
-        let megabytes = bytes as f64 / (1024.0 * 1024.0);
-        let label = if megabytes >= 1024.0 {
-            format!("{:.1} GB", megabytes / 1024.0)
-        } else if megabytes >= 10.0 {
-            format!("{megabytes:.0} MB")
-        } else {
-            format!("{megabytes:.1} MB")
-        };
-        if decimal_separator(locale) == ',' {
-            label.replace('.', ",")
-        } else {
-            label
-        }
+        aurora_i18n::format_store_size(aurora_i18n::Language::from_locale(locale), bytes)
     }
 
     /// The line under the name in a list.

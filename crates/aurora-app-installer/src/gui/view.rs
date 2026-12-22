@@ -90,9 +90,15 @@ impl Presentation {
                 |reference| format!("{} · {}", reference.name, reference.branch),
             )
         } else if app.preview {
-            "Type 2 · 24.0 MiB".to_string()
+            format!(
+                "Type 2 · {} MiB",
+                aurora_i18n::format_fixed_current(24.0, 1)
+            )
         } else if let Some(Package::AppImage(source)) = app.source.as_ref() {
-            format!("Type 2 · {:.1} MiB", source.size as f64 / 1048576.0)
+            format!(
+                "Type 2 · {} MiB",
+                aurora_i18n::format_fixed_current(source.size as f64 / 1048576.0, 1)
+            )
         } else {
             "AppImage · —".to_string()
         };

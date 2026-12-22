@@ -516,7 +516,7 @@ impl Painter<'_> {
         let title = if i18n::language() == Language::ZhCn {
             format!("{}年{}月", date.year(), date.month())
         } else {
-            i18n::month_year(date.year(), date.month())
+            aurora_i18n::month_year(date.year(), date.month())
         };
         let title_width = self
             .text
@@ -565,7 +565,7 @@ impl Painter<'_> {
         for index in 0..7 {
             let cell = month_cell(metrics, width, height, index);
             self.centered(
-                i18n::weekday_short(index),
+                &aurora_i18n::weekday_short(index),
                 InputRect::new(
                     cell.x,
                     y + metrics.px(PAD),
@@ -671,10 +671,10 @@ impl Painter<'_> {
                 "{}月{}日{}",
                 date.month(),
                 date.day(),
-                i18n::weekday_long(weekday)
+                aurora_i18n::weekday_long(weekday)
             )
         } else {
-            i18n::month_day(date.month(), date.day(), weekday)
+            aurora_i18n::month_day(date.month(), date.day(), weekday)
         };
         let heading_height =
             self.text
