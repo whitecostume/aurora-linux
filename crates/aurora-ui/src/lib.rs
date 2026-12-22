@@ -187,6 +187,13 @@ impl Transition {
     }
 }
 
+/// A sampled frame of control feedback shared by CPU and Skia painters.
+pub struct ControlEffect {
+    pub bounds: Region,
+    pub tint: Option<(f32, TextColor)>,
+    pub scale: f32,
+}
+
 #[derive(Debug, Default)]
 pub struct Feedback {
     controls: Vec<Control>,
@@ -353,6 +360,22 @@ impl Feedback {
         theme: &Theme,
         controls: impl IntoIterator<Item = Control>,
     ) {
+        for effect in self.effects(theme, controls) {
+            let r = effect.bounds.rect();
+            if let Some((radius, tint)) = effect.tint {
+                canvas.fill_rounded_rect(r.x, r.y, r.width, r.height, radius, tint);
+            }
+            if effect.scale < 1.0 {
+                canvas.shrink_region(r, effect.scale);
+            }
+        }
+    }
+
+    pub fn effects(
+        &mut self,
+        theme: &Theme,
+        controls: impl IntoIterator<Item = Control>,
+    ) -> impl Iterator<Item = ControlEffect> {
         self.controls.clear();
         self.controls.extend(
             controls
@@ -371,26 +394,20 @@ impl Feedback {
         }
         self.sampled = false;
 
-        for t in &self.active {
-            let r = t.control.bounds.rect();
-            if let Hover::Tint(radius) = t.control.hover
-                && t.fade.value() > 0.
-            {
-                let [r1, g, b, _] = theme.text;
-                canvas.fill_rounded_rect(
-                    r.x,
-                    r.y,
-                    r.width,
-                    r.height,
-                    radius,
-                    TextColor::rgba(r1, g, b, (255. * 0.08 * t.fade.value()).round() as u8),
-                );
+        self.active.iter().map(move |t| {
+            let tint = match t.control.hover {
+                Hover::Tint(radius) if t.fade.value() > 0. => {
+                    let [r,g,b,_] = theme.text;
+                    Some((radius, TextColor::rgba(r,g,b,(255. * 0.08 * t.fade.value()).round() as u8)))
+                }
+                _ => None,
+            };
+            ControlEffect {
+                bounds: t.control.bounds,
+                tint,
+                scale: 1. - (1. - PRESS_SCALE) * t.down.position().clamp(0., 1.),
             }
-            let amount = t.down.position().clamp(0., 1.);
-            if amount > 0. {
-                canvas.shrink_region(r, 1. - (1. - PRESS_SCALE) * amount);
-            }
-        }
+        })
     }
 
     fn advance(&mut self, dt: f32, reduced: bool) {

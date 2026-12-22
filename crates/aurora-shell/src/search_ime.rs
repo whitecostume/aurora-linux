@@ -75,42 +75,11 @@ impl SearchIme {
         }));
     }
 
-    pub fn preview(&self, field: &TextInput) -> Option<aurora_ui::ime::ImePreview> {
-        self.session.preview(field)
-    }
-
     pub fn is_entered(&self, surface: &wl_surface::WlSurface) -> bool {
         self.session.is_entered(surface)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub fn draw_field(
-        &self,
-        canvas: &mut Canvas,
-        renderer: &mut (impl aurora_text::InputRenderer + ?Sized),
-        field: &mut TextInput,
-        rect: InputRect,
-        style: &InputStyle<'_>,
-        focused: bool,
-        active_ime: bool,
-        placeholder: &str,
-    ) -> (i32, bool) {
-        self.session.draw_field(
-            canvas,
-            renderer,
-            field,
-            rect,
-            style,
-            focused,
-            active_ime,
-            placeholder,
-        )
-    }
-
-    /// Append a pure `aurora-scene` text-input subtree (selection, IME preedit
-    /// underline, horizontally scrolled label, optional caret) to `parent` with
-    /// zero `aurora_text::Canvas` dependency.
-    ///
+    /// Append the clipped field with selection and IME preedit underline.
     /// Returns `(caret_x_in_parent, show_caret)`.
     #[allow(clippy::too_many_arguments)]
     pub fn push_scene_field(

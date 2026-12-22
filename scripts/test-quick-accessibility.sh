@@ -238,6 +238,9 @@ key 107
 [[ $(cat "$AURORA_FAKE_WPCTL_STATE") == '1.00 0' ]]
 key 102
 [[ $(cat "$AURORA_FAKE_WPCTL_STATE") == '0.00 0' ]]
+# CanRaise makes the cover/title a separate action before transport controls.
+key 15
+focus MediaRaise
 key 15
 focus 'Media(Previous)'
 key 15
@@ -258,8 +261,11 @@ def sample(filename, x, y, width):
     return [data[i:i+3] for i in range(0, len(data), 3)]
 
 # The 62% thumb must have a dark edge over the white high-contrast panel.
-thumb_x = 398 + 41 + round(295 * .62)
-assert sum(max(rgb) < 120 for rgb in sample(sys.argv[2], thumb_x-3, 354, 7)) >= 3
+x, y, w, h = map(int, re.findall(r"layout name=quick\.slider\.brightness x=(\d+) y=(\d+) w=(\d+) h=(\d+)", log)[-1])
+thumb_x = 398 + x + round(w * .62)
+thumb_y = y + h // 2
+assert sum(max(rgb) < 120 for rgb in sample(sys.argv[2], thumb_x-3, thumb_y-7, 7)) >= 3
+assert all(min(rgb) > 220 for rgb in sample(sys.argv[2], thumb_x-2, thumb_y-4, 5))
 # Show the pale ring inside the dark circular transport button.
 x, y, w = map(int, re.findall(r"layout name=quick.focus x=(\d+) y=(\d+) w=(\d+) h=\d+", log)[-1])
 center_x = 398 + x + w // 2

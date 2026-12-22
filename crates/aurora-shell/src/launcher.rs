@@ -10,7 +10,7 @@
 use super::*;
 
 use aurora_scene::{
-    Fill, GradientStop, Image as SceneImage, Label as SceneLabel, Node as SceneNode,
+    Fill, GradientStop, Label as SceneLabel, Node as SceneNode,
     Rect as SceneRect, Semantics, Snapshot as SceneSnapshot, Stroke, TextAlign,
 };
 
@@ -20,38 +20,7 @@ pub(super) struct LauncherSceneCache {
     size: (i32, i32),
 }
 
-fn region_rect(r: Region) -> SceneRect {
-    SceneRect::xywh(
-        r.x.round() as i32,
-        r.y.round() as i32,
-        r.width.round().max(0.0) as i32,
-        r.height.round().max(0.0) as i32,
-    )
-}
-
-fn rgba_icon(icon: &IconImage) -> SceneImage {
-    SceneImage::Rgba {
-        width: icon.width.max(0) as u32,
-        height: icon.height.max(0) as u32,
-        pixels: std::sync::Arc::from(icon.pixels.as_slice()),
-    }
-}
-
-fn alpha_mask_icon(icon: &IconImage, tint: [u8; 4]) -> SceneImage {
-    let alpha: Vec<u8> = icon
-        .pixels
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|p| p[3])
-        .collect();
-    SceneImage::AlphaMask {
-        width: icon.width.max(0) as u32,
-        height: icon.height.max(0) as u32,
-        alpha: std::sync::Arc::from(alpha),
-        tint,
-    }
-}
+use crate::dock::{IdGen, alpha_mask_icon, orb_gradient, region_rect, rgba_icon, scale_alpha as blend_alpha};
 
 fn scene_focus_ring(id: u64, region: Region, radius: f32, color: [u8; 4]) -> SceneNode {
     // `.launcher button:focus-visible { outline: 2px solid var(--launch-focus); outline-offset: 2px }`
@@ -66,31 +35,6 @@ fn scene_focus_ring(id: u64, region: Region, radius: f32, color: [u8; 4]) -> Sce
     node.radius = radius + outset;
     node.stroke = Some(Stroke::new(color, 2.0));
     node
-}
-
-fn blend_alpha([r, g, b, a]: [u8; 4], factor: f32) -> [u8; 4] {
-    [r, g, b, (a as f32 * factor.clamp(0.0, 1.0)).round() as u8]
-}
-
-fn orb_gradient() -> Fill {
-    Fill::LinearGradient {
-        angle_deg: 135.0,
-        stops: vec![
-            GradientStop::new(0.0, [0x40, 0x6E, 0xFF, 255]),
-            GradientStop::new(0.55, [0x8B, 0x5C, 0xF6, 255]),
-            GradientStop::new(1.0, [0x22, 0xC5, 0x8A, 255]),
-        ],
-    }
-}
-
-struct IdGen(u64);
-
-impl IdGen {
-    fn next(&mut self) -> u64 {
-        let id = self.0;
-        self.0 += 1;
-        id
-    }
 }
 
 fn kbd_node(
@@ -381,74 +325,27 @@ impl Shell {
         };
         let input_w = (layout.search.width as i32 - kbd_width - 72).max(1);
         let input_y = layout.search.y as i32 + (layout.search.height as i32 - line_height) / 2;
-        let input_x = layout.search.x as i32 + 44;
+        if aurora_text::LayoutDump::from_env().enabled() {
+            println!("launcher search backend={}", self.ribbon_text.backend_label());
+        }
         let caret = {
             let launcher = self.launcher.as_mut().expect("checked above");
             let active_ime = self.search_ime.is_entered(launcher.surface.wl_surface());
-            let preview_text = if active_ime {
-                self.search_ime
-                    .preview(&launcher.search)
-                    .map(|p| p.field.text().to_owned())
-            } else {
-                None
-            };
-            let placeholder = crate::l10n::t(crate::l10n::Key::LauncherSearch);
-            let probe = preview_text
-                .as_deref()
-                .filter(|t| !t.is_empty())
-                .unwrap_or_else(|| {
-                    if launcher.search.text().is_empty() {
-                        &placeholder
-                    } else {
-                        launcher.search.text()
-                    }
-                });
-            let renderer =
-                self.ribbon_text
-                    .input(&mut self.text, "launcher search", probe, &input_style);
-            let mut input_canvas = Canvas::new_transparent(input_w, line_height.max(1));
-            let local_rect = InputRect::new(0, 0, input_w, line_height.max(1));
-            let (local_caret, show_caret) = self.search_ime.draw_field(
-                &mut input_canvas,
-                renderer,
-                &mut launcher.search,
-                local_rect,
-                &input_style,
-                false,
-                active_ime,
-                &placeholder,
+            // .launch-search: 16px padding, 17px icon and 11px gap.
+            let field = InputRect::new(44, input_y - layout.search.y as i32, input_w, line_height.max(1));
+            let (x, show_caret) = self.search_ime.push_scene_field(
+                &mut search_node, &mut ids, self.ribbon_text.engine_mut(),
+                &mut launcher.search, field, &input_style, active_ime,
+                &crate::l10n::t(crate::l10n::Key::LauncherSearch), "launcher.search.input",
             );
+            let x = x.clamp(field.x, field.x + input_w - 1);
             if search_focused && show_caret {
-                input_canvas.fill_rect(
-                    local_caret.clamp(0, (input_w - 1).max(0)),
-                    2,
-                    1,
-                    (line_height - 4).max(1),
-                    palette.text,
-                );
+                let mut cursor = SceneNode::new(ids.next(),
+                    SceneRect::xywh(x, field.y + 2, 1, (line_height - 4).max(1)));
+                cursor.fill = Some(Fill::Solid(palette.text.as_rgba()));
+                search_node.children.push(cursor);
             }
-            let pixels = input_canvas.into_pixels();
-            let mut input_node = SceneNode::new(
-                ids.next(),
-                SceneRect::xywh(
-                    44,
-                    (layout.search.height as i32 - line_height) / 2,
-                    input_w,
-                    line_height.max(1),
-                ),
-            );
-            input_node.image = Some(SceneImage::Rgba {
-                width: input_w as u32,
-                height: line_height.max(1) as u32,
-                pixels: std::sync::Arc::from(pixels),
-            });
-            input_node.semantics = Some(Semantics {
-                role: "textbox".into(),
-                label: "launcher.search.input".into(),
-                disabled: false,
-            });
-            search_node.children.push(input_node);
-            input_x + local_caret
+            layout.search.x as i32 + x
         };
         search_node.children.push(kbd_node(
             &mut ids,

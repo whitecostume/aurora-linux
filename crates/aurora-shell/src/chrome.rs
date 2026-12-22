@@ -476,8 +476,8 @@ mod tests {
         let skia = SkiaTextRenderer::from_dir(&dir).unwrap();
         let mut current = aurora_text::TextRenderer::from_design_dir(&dir).unwrap();
         let mut measurements = Vec::new();
-        let mut old_strip = aurora_text::Canvas::new_transparent(1440, 32 * 18);
-        let mut new_strip = aurora_text::Canvas::new_transparent(1440, 32 * 18);
+        let mut old_strip = image::RgbaImage::new(1440, 32 * 18);
+        let mut new_strip = image::RgbaImage::new(1440, 32 * 18);
         for scale in [1., 1.25, 1.5] {
             let style = clock_style(scale);
             for date in ["12月4日 周五", "Fri, Dec 4"] {
@@ -517,12 +517,13 @@ mod tests {
                     let row = measurements.len() as i32 * METRICS.topbar_h;
                     let previous_bitmap =
                         current.rasterize_styled(&text, style, [255; 4], old as f32);
-                    old_strip.blend_bitmap(
-                        &previous_bitmap,
-                        old_line.x as i32,
-                        row + old_line.y as i32,
-                    );
-                    new_strip.blend_bitmap(&bitmap, line.x as i32, row + line.y as i32);
+                    for (strip, run, bounds) in [
+                        (&mut old_strip, previous_bitmap, old_line),
+                        (&mut new_strip, bitmap, line),
+                    ] {
+                        let image = image::RgbaImage::from_raw(run.width, run.height, run.pixels).unwrap();
+                        image::imageops::replace(strip, &image, bounds.x as i64, i64::from(row) + bounds.y as i64);
+                    }
                     measurements.push(serde_json::json!({"text":text,"font_size":style.font_size,
                     "text_scale":scale,"old_width":old,"skia_width":width,"delta":width-old,
                     "clock_right":layout.clock.x + layout.clock.width,"line_x":line.x,"line_y":line.y,"line_height":style.line_height}));
@@ -532,8 +533,8 @@ mod tests {
 
         if let Some(dir) = std::env::var_os("AURORA_CLOCK_REPORT") {
             let dir = std::path::PathBuf::from(dir);
-            old_strip.save(&dir.join("current.png")).unwrap();
-            new_strip.save(&dir.join("skia.png")).unwrap();
+            old_strip.save(dir.join("current.png")).unwrap();
+            new_strip.save(dir.join("skia.png")).unwrap();
             std::fs::write(
                 dir.join("metrics.json"),
                 serde_json::to_vec_pretty(&measurements).unwrap(),

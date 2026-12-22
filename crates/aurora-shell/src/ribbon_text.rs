@@ -108,23 +108,6 @@ impl RibbonText {
         self.runs.back()?.bitmap.as_ref()
     }
 
-    pub fn input<'a>(
-        &'a mut self,
-        fallback: &'a mut TextRenderer,
-        role: &str,
-        text: &str,
-        style: &aurora_text::InputStyle<'_>,
-    ) -> &'a mut dyn aurora_text::InputRenderer {
-        let text_style = TextStyle::new(style.font_size, style.line_height, "Inter");
-        if self.engine.has_all_glyphs(text, text_style) {
-            if aurora_text::LayoutDump::from_env().enabled() {
-                println!("{role} backend={}", self.backend_label());
-            }
-            return &mut self.engine;
-        }
-        fallback
-    }
-
     pub fn width(
         &mut self,
         fallback: &mut TextRenderer,

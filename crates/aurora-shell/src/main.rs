@@ -21,6 +21,7 @@ mod overlays;
 mod pacing;
 mod probe;
 mod quick_settings;
+mod menu_scene;
 mod ribbon_canvas;
 mod ribbon_text;
 mod search_ime;
@@ -105,7 +106,7 @@ use aurora_common::{
 };
 use aurora_motion::{Spring, SpringConfig};
 use aurora_text::{
-    Canvas, InputRect, InputStyle, TextColor, TextInput, TextRenderer, TextStyle, TextWeight,
+    InputRect, InputStyle, TextColor, TextInput, TextRenderer, TextStyle, TextWeight,
     WEIGHT_BODY, WEIGHT_LABEL, WEIGHT_STRONG, WEIGHT_TITLE,
 };
 use smithay_client_toolkit::{
@@ -329,7 +330,7 @@ fn icon_tint(name: &str) -> usize {
     }) % TILE_TINTS.len()
 }
 
-/// A decoded RGBA icon ready to blit into a `Canvas`.
+/// A decoded RGBA icon for the scene renderer.
 #[derive(Clone)]
 struct IconImage {
     width: i32,
@@ -405,44 +406,6 @@ fn load_svg_icon(path: &std::path::Path) -> Option<image::RgbaImage> {
     image::RgbaImage::from_raw(width, height, pixels)
 }
 
-/// Nearest-neighbour resize to a square box, keeping the aspect ratio (icons
-/// are usually square already; a non-square one is centred).
-fn resize_icon(icon: &IconImage, width: i32, height: i32) -> IconImage {
-    let mut pixels = vec![0u8; (width * height * 4).max(0) as usize];
-    if icon.width <= 0 || icon.height <= 0 {
-        return IconImage {
-            width,
-            height,
-            pixels,
-        };
-    }
-    let scale = (width as f32 / icon.width as f32).min(height as f32 / icon.height as f32);
-    let target_w = ((icon.width as f32 * scale).round() as i32).max(1);
-    let target_h = ((icon.height as f32 * scale).round() as i32).max(1);
-    let offset_x = (width - target_w) / 2;
-    let offset_y = (height - target_h) / 2;
-    for y in 0..target_h {
-        let source_y = (y as f32 / target_h as f32 * icon.height as f32) as i32;
-        for x in 0..target_w {
-            let source_x = (x as f32 / target_w as f32 * icon.width as f32) as i32;
-            let source = ((source_y.min(icon.height - 1) * icon.width
-                + source_x.min(icon.width - 1))
-                * 4) as usize;
-            let target = (((y + offset_y) * width + (x + offset_x)) * 4) as usize;
-            if source + 4 <= icon.pixels.len() && target + 4 <= pixels.len() {
-                pixels[target..target + 4].copy_from_slice(&icon.pixels[source..source + 4]);
-            }
-        }
-    }
-    IconImage {
-        width,
-        height,
-        pixels,
-    }
-}
-
-/// A 1 px dashed rounded outline, for the design's `.media-empty` strip.
-///
 /// Load a PNG at exactly `size` with a smooth filter. Status glyphs are drawn
 /// at 9–12 px from the 16 px raster; nearest-neighbour would eat the strokes.
 fn load_scaled_icon(path: &PathBuf, size: i32) -> Option<IconImage> {
@@ -456,7 +419,7 @@ fn load_scaled_icon(path: &PathBuf, size: i32) -> Option<IconImage> {
     let mut pixels = Vec::with_capacity((size * size * 4).max(0) as usize);
     for pixel in image.pixels() {
         let [r, g, b, a] = pixel.0;
-        // Straight alpha: `blit_rgba` blends each pixel through the canvas.
+        // Scene images use straight RGBA.
         pixels.extend_from_slice(&[r, g, b, a]);
     }
     Some(IconImage {
@@ -482,51 +445,6 @@ fn status_icon_path(name: &str, data_dirs: &[PathBuf]) -> Option<PathBuf> {
         }
     }
     None
-}
-
-/// Composite a white-alpha glyph in `tint`, centred in `cell`.
-fn paint_tinted_icon(canvas: &mut Canvas, image: &IconImage, cell: Region, tint: TextColor) {
-    // The status icons are white with alpha, so a tinted copy is a multiply.
-    let [r, g, b, a] = tint.as_rgba();
-    let mut pixels = image.pixels.clone();
-    for pixel in pixels.as_chunks_mut::<4>().0 {
-        let alpha = pixel[3] as u32 * a as u32 / 255;
-        pixel[0] = (r as u32 * alpha / 255) as u8;
-        pixel[1] = (g as u32 * alpha / 255) as u8;
-        pixel[2] = (b as u32 * alpha / 255) as u8;
-        pixel[3] = alpha as u8;
-    }
-    let tinted = IconImage {
-        width: image.width,
-        height: image.height,
-        pixels,
-    };
-    let x = cell.x as i32 + (cell.width as i32 - tinted.width) / 2;
-    let y = cell.y as i32 + (cell.height as i32 - tinted.height) / 2;
-    blit_rgba(canvas, &tinted, x, y, tinted.width, tinted.height);
-}
-
-/// Paint the design's `.album` placeholder: the 135° gradient, its inset top
-/// highlight and the `::after` radial sheen.
-/// Composite an RGBA icon into the canvas, scaling alpha like the other blits.
-fn blit_rgba(canvas: &mut Canvas, icon: &IconImage, x: i32, y: i32, width: i32, height: i32) {
-    if icon.width != width || icon.height != height {
-        return;
-    }
-    for row in 0..height {
-        for column in 0..width {
-            let index = ((row * width + column) * 4) as usize;
-            let pixel = &icon.pixels[index..index + 4];
-            if pixel[3] == 0 {
-                continue;
-            }
-            canvas.blend_pixel(
-                x + column,
-                y + row,
-                TextColor::rgba(pixel[0], pixel[1], pixel[2], pixel[3]),
-            );
-        }
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -4400,7 +4318,9 @@ impl Shell {
         let overflow_open = self.tray.overflow_open();
         let line_y = |style: TextStyle| (height - style.line_height.ceil() as i32) / 2;
         let clock_line = chrome::clock_line(layout.clock, height, clock_style);
-        let mut pixels = Canvas::new_transparent(width, height);
+        let mut pixels = vec![0; width as usize * height as usize * 4];
+        let mut surface = ribbon_canvas::surface(&mut pixels, width, height)?;
+        let mut canvas = ribbon_canvas::RibbonCanvas {target: surface.canvas()};
         let mut ribbon_regions: Vec<(Region, RibbonAction)> = Vec::new();
         let mut workspace_regions: Vec<(Region, u32)> = Vec::new();
 
@@ -4416,19 +4336,11 @@ impl Shell {
             } else {
                 [0xF2u8, 0xF6, 0xF4]
             };
-            pixels.fill_rect(
-                0,
-                0,
-                width,
-                height,
+            canvas.fill(Region::new(0,0,width,height), 0.,
                 TextColor::rgba(base[0], base[1], base[2], 255),
             );
         }
         let (top, bottom) = chrome::ribbon_gradient(&theme);
-        let mut surface = ribbon_canvas::surface(&mut pixels)?;
-        let mut canvas = ribbon_canvas::RibbonCanvas {
-            target: surface.canvas(),
-        };
         canvas.gradient(Region::new(0, 0, width, height), 0., 180., [top, bottom]);
         if aurora_text::LayoutDump::from_env().enabled() {
             println!(
@@ -4724,11 +4636,6 @@ impl Shell {
             RibbonAction::Avatar,
         ));
 
-        drop(surface);
-        if translucent {
-            ribbon_canvas::unpremultiply(&mut pixels);
-        }
-        let mut canvas = pixels;
         // The fade applies to the fullscreen output only: the design keeps the
         // other screens' ribbons up while one app is fullscreen.
         let fade = self.chrome_opacity(&self.ribbons[index].output);
@@ -4742,15 +4649,33 @@ impl Shell {
             .iter()
             .map(|(r, _)| r.rounded(6.))
             .chain(ribbon.workspace_regions.iter().map(|(r, _)| r.rounded(6.)));
-        ribbon.feedback.paint(&mut canvas, &theme, controls);
-        Shell::submit_pixels(
-            &ribbon.surface,
-            &mut ribbon.pool,
-            width,
-            height,
-            canvas,
-            fade,
-        )
+        let mut presses = Vec::new();
+        for effect in ribbon.feedback.effects(&theme, controls) {
+            if let Some((radius,tint)) = effect.tint {
+                canvas.fill(effect.bounds, radius, tint);
+            }
+            if effect.scale < 1.0 {
+                presses.push(effect);
+            }
+        }
+        drop(surface);
+        for effect in presses {
+            aurora_text::shrink_region(&mut pixels, width, height, effect.bounds.rect(), effect.scale);
+        }
+        let (buffer, dst) = ribbon.pool.create_buffer(width, height, width * 4, wl_shm::Format::Argb8888)
+            .context("creating ribbon buffer")?;
+        // Skia and wl_shm both use premultiplied BGRA. Fade all four channels together.
+        if fade >= 1.0 {
+            dst.copy_from_slice(&pixels);
+        } else {
+            for (to, from) in dst.iter_mut().zip(pixels) {
+                *to = (from as f32 * fade).round() as u8;
+            }
+        }
+        ribbon.surface.wl_surface().damage_buffer(0, 0, width, height);
+        buffer.attach_to(ribbon.surface.wl_surface()).context("attaching ribbon buffer")?;
+        ribbon.surface.commit();
+        Ok(())
     }
 
     fn edit_settings(&mut self, change: impl FnOnce(&mut Settings)) {
@@ -4904,57 +4829,6 @@ impl Shell {
             status_icon_path(name, &self.data_dirs).and_then(|path| load_scaled_icon(&path, size));
         self.status_icons.insert(name, size, icon.clone());
         icon
-    }
-
-    /// Paint a status glyph loaded at `size`, centred in `cell`.
-    fn paint_status_icon(
-        &mut self,
-        canvas: &mut Canvas,
-        name: &'static str,
-        cell: Region,
-        size: i32,
-        tint: TextColor,
-    ) {
-        let Some(image) = self.status_icon(name, size) else {
-            return;
-        };
-        paint_tinted_icon(canvas, &image, cell, tint);
-    }
-
-    /// Upload a canvas into `pool` and commit it to `surface`.
-    ///
-    fn submit_pixels(
-        surface: &LayerSurface,
-        pool: &mut SlotPool,
-        width: i32,
-        height: i32,
-        canvas: Canvas,
-        fade: f32,
-    ) -> Result<()> {
-        let pixels = canvas.into_pixels();
-        let stride = width * 4;
-        let (buffer, shm_canvas) = pool
-            .create_buffer(width, height, stride, wl_shm::Format::Argb8888)
-            .context("creating chrome buffer")?;
-        let fade = fade.clamp(0.0, 1.0);
-        let dst_pixels = shm_canvas.as_chunks_mut::<4>().0;
-        let src_pixels = pixels.as_chunks::<4>().0;
-        for (dst, src) in dst_pixels.iter_mut().zip(src_pixels.iter()) {
-            // The chrome fade multiplies the premultiplied alpha; scaling the
-            // straight-alpha colour by the faded alpha keeps the compositing
-            // correct as the surface becomes transparent.
-            let alpha = (src[3] as f32 * fade).round() as u32;
-            dst[0] = (src[2] as u32 * alpha / 255) as u8;
-            dst[1] = (src[1] as u32 * alpha / 255) as u8;
-            dst[2] = (src[0] as u32 * alpha / 255) as u8;
-            dst[3] = alpha as u8;
-        }
-        surface.wl_surface().damage_buffer(0, 0, width, height);
-        buffer
-            .attach_to(surface.wl_surface())
-            .context("attaching chrome buffer")?;
-        surface.commit();
-        Ok(())
     }
 
     /// The current user's display name, for the avatar initial.

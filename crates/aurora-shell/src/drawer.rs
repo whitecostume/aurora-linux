@@ -65,7 +65,7 @@ impl Shell {
     }
 
     /// Push a tinted status glyph centred inside `cell` at `size`×`size`.
-    fn push_status_icon(
+    pub(super) fn push_status_icon(
         &mut self,
         parent: &mut SceneNode,
         ids: &mut IdGen,
@@ -2282,15 +2282,16 @@ impl Shell {
                 );
                 th.radius = thumb as f32 * 0.5;
                 th.fill = Some(Fill::Solid([255, 255, 255, 255]));
-                if self.settings.high_contrast || !dark {
-                    th.stroke = Some(Stroke::new(
-                        if self.settings.high_contrast {
-                            palette.text.as_rgba()
-                        } else {
-                            palette.tertiary.as_rgba()
-                        },
-                        1.0,
+                if self.settings.high_contrast {
+                    // .slider input::-webkit-slider-thumb: the 1px high-contrast shadow sits outside the white disc.
+                    let mut edge = SceneNode::new(ids.next(), SceneRect::xywh(
+                        thumb_left - 1, thumb_top - 1, thumb + 2, thumb + 2,
                     ));
+                    edge.radius = th.radius + 1.0;
+                    edge.fill = Some(Fill::Solid(palette.text.as_rgba()));
+                    parent.children.push(edge);
+                } else if !dark {
+                    th.stroke = Some(Stroke::new(palette.tertiary.as_rgba(), 1.0));
                 }
                 parent.children.push(th);
             }

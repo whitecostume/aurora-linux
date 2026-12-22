@@ -5,7 +5,6 @@ const EDGE: i32 = 4;
 const MAX_ROWS: usize = 6;
 const LEAVE_DELAY: Duration = Duration::from_millis(180);
 const PANEL_RADIUS: f32 = 10.0;
-const ROW_RADIUS: f32 = 6.0;
 const LABEL_INSET: i32 = 8;
 const LABEL_GAP: f32 = 4.0;
 
@@ -436,7 +435,7 @@ impl Shell {
             )
         });
         Self::paint_window_panel(
-            &mut self.text,
+            self.ribbon_text.engine(),
             &mut menu.list,
             &palette,
             &theme,
@@ -448,7 +447,7 @@ impl Shell {
         if let Some((_, panel)) = menu.close.as_mut() {
             let close = l10n::t(l10n::Key::LauncherClose);
             Self::paint_window_panel(
-                &mut self.text,
+                self.ribbon_text.engine(),
                 panel,
                 &palette,
                 &theme,
@@ -468,7 +467,7 @@ impl Shell {
 
     #[allow(clippy::too_many_arguments)]
     fn paint_window_panel<'a>(
-        text: &mut TextRenderer,
+        text: &aurora_scene::text::SkiaTextRenderer,
         panel: &mut WindowPanel,
         palette: &ShellPalette,
         theme: &aurora_common::theme::Theme,
@@ -481,23 +480,8 @@ impl Shell {
             return Ok(());
         }
         let (w, h) = (panel.region.width as i32, panel.region.height as i32);
-        let mut canvas = Canvas::new_transparent(w, h);
-        canvas.fill_rounded_rect(
-            0.0,
-            0.0,
-            w as f32,
-            h as f32,
-            PANEL_RADIUS,
-            palette.launcher_bg,
-        );
-        canvas.stroke_rounded_rect(
-            0.0,
-            0.0,
-            w as f32,
-            h as f32,
-            PANEL_RADIUS,
-            palette.glass_border,
-        );
+        let mut scene = menu_scene::MenuScene::new(w,h);
+        scene.panel(Region::new(0,0,w,h), PANEL_RADIUS, palette.launcher_bg.as_rgba(),Some(palette.glass_border.as_rgba()));
         dump_region(name, panel.region);
         let inset = chrome::APP_MENU_INSET;
         let row_h = chrome::APP_MENU_ROW_HEIGHT;
@@ -514,35 +498,8 @@ impl Shell {
                     row_h,
                 ),
             );
-            let color = if selected {
-                let accent = palette.accent;
-                canvas.fill_rounded_rect(
-                    inset as f32,
-                    top as f32,
-                    row_w as f32,
-                    row_h as f32,
-                    ROW_RADIUS,
-                    TextColor::rgba(accent.r(), accent.g(), accent.b(), 36),
-                );
-                if keyboard {
-                    let [r, g, b, a] = theme.focus;
-                    for pad in [0.0, 1.0] {
-                        canvas.stroke_rounded_rect(
-                            inset as f32 + pad,
-                            top as f32 + pad,
-                            row_w as f32 - 2.0 * pad,
-                            row_h as f32 - 2.0 * pad,
-                            ROW_RADIUS - pad,
-                            TextColor::rgba(r, g, b, a),
-                        );
-                    }
-                }
-                accent
-            } else {
-                palette.text
-            };
+            let color = scene.row(Region::new(inset,top,row_w,row_h), selected, keyboard, palette, theme.focus);
             let x = inset + LABEL_INSET;
-            let y = top + (row_h - style.line_height.ceil() as i32) / 2;
             let width = (row_w - 2 * LABEL_INSET).max(1) as f32;
             let mut title_width = width;
             let ordinal = ordinal.map(|ordinal| format!("({ordinal})"));
@@ -550,17 +507,15 @@ impl Shell {
                 let ordinal_width = text.measure_styled(ordinal, style).ceil();
                 title_width = (width - ordinal_width - LABEL_GAP).max(1.0);
                 let offset = text.measure_styled(title, style).ceil().min(title_width) + LABEL_GAP;
-                let bitmap = text.rasterize_styled(ordinal, style, color.as_rgba(), ordinal_width);
-                canvas.blend_bitmap(&bitmap, x + offset as i32, y);
+                scene.label(Region::new(x + offset as i32,top,ordinal_width as i32,row_h),ordinal,style,color,aurora_scene::TextAlign::Left);
             }
-            let bitmap = text.rasterize_styled(title, style, color.as_rgba(), title_width);
-            canvas.blend_bitmap(&bitmap, x, y);
+            scene.label(Region::new(x,top,title_width as i32,row_h),title,style,color,aurora_scene::TextAlign::Left);
         }
         if let Some(acrylic) = &panel.acrylic {
             acrylic.set_tint(tint.0, tint.1, tint.2, tint.3);
             acrylic.set_enabled(i32::from(!opaque));
         }
-        Self::submit_pixels(&panel.surface, &mut panel.pool, w, h, canvas, 1.0)
+        dock::submit_scene(&panel.surface,&mut panel.pool,text,theme,&scene.root,(w,h),1.0)
     }
 
     fn open_window_close(&mut self, index: usize, qh: &QueueHandle<Self>) -> Result<()> {

@@ -81,34 +81,27 @@ pub struct Canvas {
     pixels: Vec<u8>,
 }
 
-impl Canvas {
-    /// An empty, fully transparent canvas for text textures.
-    pub fn new_transparent(width: i32, height: i32) -> Self {
-        Self {
-            width,
-            height,
-            pixels: vec![0u8; (width * height * 4).max(0) as usize],
-        }
+/// Apply press feedback to tightly packed 4-channel pixels. Each channel is
+/// interpolated independently, so premultiplied BGRA works as well as RGBA.
+pub fn shrink_region(pixels: &mut [u8], width: i32, height: i32, rect: Rect, scale: f32) {
+    if width <= 0 || height <= 0 || (width as u64 * height as u64) > (pixels.len() / 4) as u64 {
+        return;
     }
-
-    /// Resample only the pressed control about its centre. Preserve the
-    /// surrounding surface and the untransformed layout used for input.
-    pub fn shrink_region(&mut self, rect: Rect, scale: f32) {
         if !(0.0..1.0).contains(&scale) || scale == 0.0 {
             return;
         }
         let x = (rect.x.round() as i32).max(0);
         let y = (rect.y.round() as i32).max(0);
-        let w = (rect.right().round() as i32).min(self.width) - x;
-        let h = (rect.bottom().round() as i32).min(self.height) - y;
+        let w = (rect.right().round() as i32).min(width) - x;
+        let h = (rect.bottom().round() as i32).min(height) - y;
         if w <= 1 || h <= 1 {
             return;
         }
-        let stride = self.width as usize * 4;
+        let stride = width as usize * 4;
         let start = y as usize * stride + x as usize * 4;
         let (w, h) = (w as usize, h as usize);
         let mut source = Vec::with_capacity(w * h * 4);
-        for row in self.pixels[start..].chunks(stride).take(h) {
+        for row in pixels[start..].chunks(stride).take(h) {
             source.extend_from_slice(&row[..w * 4]);
         }
         // Rounded controls expose their backdrop at the corners. Use the
@@ -119,7 +112,7 @@ impl Canvas {
             let base = pos.floor() as i32;
             (base, pos - base as f32)
         };
-        for (j, row) in self.pixels[start..].chunks_mut(stride).take(h).enumerate() {
+        for (j, row) in pixels[start..].chunks_mut(stride).take(h).enumerate() {
             let (iy, ty) = axis(j, h);
             for (i, pixel) in row[..w * 4].as_chunks_mut::<4>().0.iter_mut().enumerate() {
                 let (ix, tx) = axis(i, w);
@@ -145,6 +138,22 @@ impl Canvas {
                 }
             }
         }
+    }
+
+impl Canvas {
+    /// An empty, fully transparent canvas for text textures.
+    pub fn new_transparent(width: i32, height: i32) -> Self {
+        Self {
+            width,
+            height,
+            pixels: vec![0u8; (width * height * 4).max(0) as usize],
+        }
+    }
+
+    /// Resample only the pressed control about its centre. Preserve the
+    /// surrounding surface and the untransformed layout used for input.
+    pub fn shrink_region(&mut self, rect: Rect, scale: f32) {
+        shrink_region(&mut self.pixels, self.width, self.height, rect, scale);
     }
 
     /// Straight RGBA. An external premultiplied painter can write here

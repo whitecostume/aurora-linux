@@ -378,12 +378,6 @@ impl Shell {
     pub(super) fn draw_tray_menu(&mut self) -> Result<()> {
         let palette = self.palette();
         let theme = aurora_common::theme::Theme::from(&self.settings);
-        let focus_color = TextColor::rgba(
-            theme.focus[0],
-            theme.focus[1],
-            theme.focus[2],
-            theme.focus[3],
-        );
         let Some(popup) = self.tray.popup.as_ref().filter(|p| p.configured) else {
             return Ok(());
         };
@@ -424,162 +418,52 @@ impl Shell {
             TrayPopupKind::ItemMenu { .. } => Vec::new(),
         };
 
-        let mut canvas = Canvas::new_transparent(size.0 as i32, size.1 as i32);
-        // prototype.html `.tray-menu` / `.tray-overflow-menu` inherit `.app-menu`.
-        canvas.fill_rounded_rect(
-            x as f32,
-            y as f32,
-            w as f32,
-            h as f32,
-            10.0,
-            palette.launcher_bg,
-        );
-        canvas.stroke_rounded_rect(
-            x as f32,
-            y as f32,
-            w as f32,
-            h as f32,
-            10.0,
-            palette.glass_border,
-        );
-
+        let size = (size.0 as i32,size.1 as i32);
+        let mut scene = menu_scene::MenuScene::new(size.0,size.1);
+        // prototype.html .tray-menu / .tray-overflow-menu inherit .app-menu.
+        scene.panel(Region::new(x,y,w,h),10.,palette.launcher_bg.as_rgba(),Some(palette.glass_border.as_rgba()));
         let style = TextStyle::new(11.0 * scale, 16.0 * scale, "Inter");
         let popup = self.tray.popup.as_mut().expect("tray popup exists");
-
-        match &popup.kind {
-            TrayPopupKind::ItemMenu { entries, .. } => {
-                for (index, top, height, is_sep) in ranges {
-                    let Some(entry) = entries.get(index) else {
-                        continue;
-                    };
-                    if is_sep {
-                        canvas.fill_rect(
-                            x + inset + 4,
-                            top + height / 2,
-                            (w - 2 * (inset + 4)).max(1),
-                            1,
-                            palette.hairline,
-                        );
-                        continue;
-                    }
-                    let selected = entry.enabled && selected_idx == Some(index);
-                    let color = if !entry.enabled {
-                        let [r, g, b, a] = palette.text.as_rgba();
-                        TextColor::rgba(r, g, b, ((u32::from(a) * 42) / 100) as u8)
-                    } else if selected {
-                        let accent = palette.accent;
-                        canvas.fill_rounded_rect(
-                            (x + inset) as f32,
-                            top as f32,
-                            (w - 2 * inset) as f32,
-                            height as f32,
-                            6.0,
-                            TextColor::rgba(accent.r(), accent.g(), accent.b(), 36),
-                        );
-                        if keyboard_focus {
-                            for ring in [0.0, 1.0] {
-                                canvas.stroke_rounded_rect(
-                                    (x + inset) as f32 + ring,
-                                    top as f32 + ring,
-                                    (w - 2 * inset) as f32 - 2.0 * ring,
-                                    height as f32 - 2.0 * ring,
-                                    6.0 - ring,
-                                    focus_color,
-                                );
-                            }
-                        }
-                        accent
-                    } else {
-                        palette.text
-                    };
-                    let max_w = (w - 2 * (inset + 8)).max(1) as f32;
-                    let bitmap =
-                        self.text
-                            .rasterize_styled(&entry.label, style, color.as_rgba(), max_w);
-                    canvas.blend_bitmap(
-                        &bitmap,
-                        x + inset + 8,
-                        top + (height - style.line_height.ceil() as i32) / 2,
-                    );
-                }
+        for (index,top,height,is_sep) in ranges {
+            if is_sep {
+                scene.panel(Region::new(x+inset+4,top+height/2,(w-2*(inset+4)).max(1),1),0.,palette.hairline.as_rgba(),None);
+                continue;
             }
-            TrayPopupKind::Overflow { items } => {
-                for (index, top, height, _) in ranges {
-                    let Some(item) = items.get(index) else {
-                        continue;
-                    };
-                    let selected = selected_idx == Some(index);
-                    let color = if selected {
-                        let accent = palette.accent;
-                        canvas.fill_rounded_rect(
-                            (x + inset) as f32,
-                            top as f32,
-                            (w - 2 * inset) as f32,
-                            height as f32,
-                            6.0,
-                            TextColor::rgba(accent.r(), accent.g(), accent.b(), 36),
-                        );
-                        if keyboard_focus {
-                            for ring in [0.0, 1.0] {
-                                canvas.stroke_rounded_rect(
-                                    (x + inset) as f32 + ring,
-                                    top as f32 + ring,
-                                    (w - 2 * inset) as f32 - 2.0 * ring,
-                                    height as f32 - 2.0 * ring,
-                                    6.0 - ring,
-                                    focus_color,
-                                );
-                            }
-                        }
-                        accent
-                    } else {
-                        palette.text
-                    };
-                    let icon_x = x + inset + 8;
-                    let icon_y = top + (height - 16) / 2;
-                    if let Some(Some(image)) = overflow_icons.get(index) {
-                        let resized = if image.width == 16 && image.height == 16 {
-                            image.clone()
-                        } else {
-                            resize_icon(image, 16, 16)
-                        };
-                        blit_rgba(&mut canvas, &resized, icon_x, icon_y, 16, 16);
-                    } else {
-                        let tint = TILE_TINTS[icon_tint(&item.title)];
-                        canvas.fill_rounded_rect(
-                            icon_x as f32,
-                            icon_y as f32,
-                            16.0,
-                            16.0,
-                            4.0,
-                            TextColor::rgba(tint.0, tint.1, tint.2, 255),
-                        );
-                    }
-                    let text_x = icon_x + 16 + 7;
-                    let max_w = (x + w - inset - 8 - text_x).max(1) as f32;
-                    let bitmap =
-                        self.text
-                            .rasterize_styled(&item.title, style, color.as_rgba(), max_w);
-                    canvas.blend_bitmap(
-                        &bitmap,
-                        text_x,
-                        top + (height - style.line_height.ceil() as i32) / 2,
-                    );
+            let (label, enabled, overflow) = match &popup.kind {
+                TrayPopupKind::ItemMenu {entries,..} => {
+                    let Some(entry)=entries.get(index) else {continue};
+                    (&entry.label, entry.enabled, false)
                 }
+                TrayPopupKind::Overflow {items} => {
+                    let Some(item)=items.get(index) else {continue};
+                    (&item.title, true, true)
+                }
+            };
+            let row = Region::new(x+inset,top,w-2*inset,height);
+            let ink = if enabled {
+                scene.row(row,selected_idx == Some(index),keyboard_focus,&palette,theme.focus)
+            } else { dock::scale_alpha(palette.text.as_rgba(),0.42) };
+            let mut left = x + inset + 8;
+            if overflow {
+                let icon = Region::new(left, top+(height-16)/2,16,16);
+                if let Some(Some(image)) = overflow_icons.get(index) {
+                    let scale = 16. / image.width.max(image.height).max(1) as f64;
+                    let (iw,ih) = ((image.width as f64*scale).round(),(image.height as f64*scale).round());
+                    let bounds = Region::from_floats(icon.x+(16.-iw)/2.,icon.y+(16.-ih)/2.,iw,ih);
+                    scene.node(bounds).image=Some(dock::rgba_icon(image));
+                } else {
+                    let tint=TILE_TINTS[icon_tint(label)];
+                    scene.panel(icon,4.,[tint.0,tint.1,tint.2,255],None);
+                }
+                left += 16 + 7;
             }
+            scene.label(Region::new(left,top,(x+w-inset-8-left).max(1),height), label,style,ink,aurora_scene::TextAlign::Left);
         }
 
         if let Some(acrylic) = &popup.acrylic {
             acrylic.set_enabled(i32::from(!self.settings.opaque_panels()));
         }
-        Self::submit_pixels(
-            &popup.surface,
-            &mut popup.pool,
-            size.0 as i32,
-            size.1 as i32,
-            canvas,
-            1.0,
-        )
+        dock::submit_scene(&popup.surface,&mut popup.pool,self.ribbon_text.engine(),&theme,&scene.root,size,1.0)
     }
 
     pub(super) fn tray_menu_pointer(&mut self, event: &PointerEvent, qh: &QueueHandle<Self>) {

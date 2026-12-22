@@ -1,6 +1,6 @@
 //! One Skia backplate, icon and glyph compositor for the entire top bar.
 //! The buffer is shared with the shell's hover/press feedback pass.
-use super::{Canvas, IconImage, Region, TextColor};
+use super::{IconImage, Region, TextColor};
 use anyhow::Context;
 use aurora_text::TextBitmap;
 use skia_safe::{self as sk, AlphaType, ColorType, ImageInfo, Paint, gradient};
@@ -13,29 +13,16 @@ fn color([r, g, b, a]: [u8; 4]) -> sk::Color {
     sk::Color::from_argb(a, r, g, b)
 }
 
-pub fn surface(buffer: &mut Canvas) -> anyhow::Result<sk::Borrows<'_, sk::Surface>> {
+pub fn surface(buffer: &mut [u8], width:i32, height:i32) -> anyhow::Result<sk::Borrows<'_, sk::Surface>> {
     let info = ImageInfo::new(
-        (buffer.width, buffer.height),
-        ColorType::RGBA8888,
+        (width, height),
+        ColorType::BGRA8888,
         AlphaType::Premul,
         None,
     );
-    let stride = buffer.width as usize * 4;
-    sk::surfaces::wrap_pixels(&info, buffer.pixels_mut(), stride, None)
+    let stride = width as usize * 4;
+    sk::surfaces::wrap_pixels(&info, buffer, stride, None)
         .context("wrapping ribbon pixels")
-}
-
-/// Convert premultiplied RGBA8888 pixels written by Skia back to the straight
-/// alpha representation expected by `Canvas` / `Shell::submit_pixels`.
-pub fn unpremultiply(buffer: &mut Canvas) {
-    for pixel in buffer.pixels_mut().as_chunks_mut::<4>().0 {
-        let a = u32::from(pixel[3]);
-        if a > 0 && a < 255 {
-            for channel in &mut pixel[..3] {
-                *channel = ((u32::from(*channel) * 255 + a / 2) / a).min(255) as u8;
-            }
-        }
-    }
 }
 
 impl RibbonCanvas<'_> {
