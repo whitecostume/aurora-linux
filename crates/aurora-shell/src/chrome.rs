@@ -474,7 +474,6 @@ mod tests {
         );
         let skia = aurora_text::TextRenderer::from_dir(&dir).unwrap();
         let mut measurements = Vec::new();
-        let mut old_strip = image::RgbaImage::new(1440, 32 * 18);
         let mut new_strip = image::RgbaImage::new(1440, 32 * 18);
         for scale in [1., 1.25, 1.5] {
             let style = clock_style(scale);

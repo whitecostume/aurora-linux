@@ -195,6 +195,8 @@ cpu MHz\t\t: 2800.000
 
     #[test]
     fn memory_is_reported_in_gib_and_rounded_by_scale() {
+        // The process locale is shared with the language-switching tests.
+        let _language = crate::tests::LANGUAGE_LOCK.lock().unwrap();
         // 16 GiB minus the usual reserved hole.
         assert_eq!(
             parse_memory("MemTotal:       16264916 kB\n").as_deref(),

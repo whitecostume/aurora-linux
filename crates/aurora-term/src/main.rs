@@ -1133,21 +1133,12 @@ impl App {
         });
         self.feedback
             .paint(&mut canvas, &self.theme.tokens, controls);
-        let pixels = canvas.into_pixels();
         let stride = width * 4;
         let (buffer, shm_canvas) = self
             .pool
             .create_buffer(width, height, stride, wl_shm::Format::Argb8888)
             .context("creating terminal buffer")?;
-        let dst_pixels = shm_canvas.as_chunks_mut::<4>().0;
-        let src_pixels = pixels.as_chunks::<4>().0;
-        for (dst, src) in dst_pixels.iter_mut().zip(src_pixels.iter()) {
-            let alpha = src[3] as u32;
-            dst[0] = (src[2] as u32 * alpha / 255) as u8;
-            dst[1] = (src[1] as u32 * alpha / 255) as u8;
-            dst[2] = (src[0] as u32 * alpha / 255) as u8;
-            dst[3] = src[3];
-        }
+        canvas.write_argb8888(shm_canvas)?;
 
         self.window.wl_surface().damage_buffer(0, 0, width, height);
         buffer

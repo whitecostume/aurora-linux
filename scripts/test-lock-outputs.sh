@@ -80,9 +80,9 @@ done
 
 # Keep the authenticated client's shared password field across an output
 # change. The final pointer click lands on the newly attached second
-# surface, at the local submit button's centre (867, 527).
+# surface, at the local submit button's centre (866, 560).
 start_compositor hotplug-lock --test-lock --test-lock-password demo --test-lock-type-only \
-    --test-click-frame 900 --test-click 2307,655 \
+    --test-click-frame 900 --test-click 2306,688 \
     --screenshot "$out/unlocked.png" --screenshot-on-unlock
 log="$tmp/hotplug-lock.log"
 wait_for_log "$log" 'lock output configured 1440x900' 100

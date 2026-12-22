@@ -790,15 +790,7 @@ impl App {
         let (buffer, bytes) =
             self.pool
                 .create_buffer(WIDTH, HEIGHT, WIDTH * 4, wl_shm::Format::Argb8888)?;
-        for (source, dest) in canvas
-            .into_pixels()
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .zip(bytes.as_chunks_mut::<4>().0)
-        {
-            dest.copy_from_slice(&[source[2], source[1], source[0], source[3]]);
-        }
+        canvas.write_argb8888(bytes)?;
         buffer.attach_to(self.window.wl_surface())?;
         self.window.wl_surface().damage_buffer(0, 0, WIDTH, HEIGHT);
         self.window.commit();

@@ -269,6 +269,15 @@ impl Theme {
         self.tint_over_window(0.05)
     }
 
+    /// settings.html --card over another card, with its original alpha.
+    pub fn card_overlay(&self) -> [u8; 4] {
+        if self.dark {
+            [255, 255, 255, 13]
+        } else {
+            [11, 26, 22, 11]
+        }
+    }
+
     /// The design's `--card-hover`: 8 % of the text colour, for a row under the
     /// pointer or a control that is not the primary one.
     pub fn card_hover(&self) -> [u8; 4] {

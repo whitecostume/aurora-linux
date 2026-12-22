@@ -848,20 +848,11 @@ impl Dialog {
                 .filter(|(_, action)| *action != Action::Password)
                 .map(|(r, _)| r.rounded(BUTTON_RADIUS)),
         );
-        let pixels = canvas.into_pixels();
         let (buffer, shm_canvas) = self
             .pool
             .create_buffer(width, height, stride, wl_shm::Format::Argb8888)
             .context("creating the dialog buffer")?;
-        let dst = shm_canvas.as_chunks_mut::<4>().0;
-        let src = pixels.as_chunks::<4>().0;
-        for (dst, src) in dst.iter_mut().zip(src.iter()) {
-            let alpha = src[3] as u32;
-            dst[0] = (src[2] as u32 * alpha / 255) as u8;
-            dst[1] = (src[1] as u32 * alpha / 255) as u8;
-            dst[2] = (src[0] as u32 * alpha / 255) as u8;
-            dst[3] = src[3];
-        }
+        canvas.write_argb8888(shm_canvas)?;
         self.window.wl_surface().damage_buffer(0, 0, width, height);
         buffer
             .attach_to(self.window.wl_surface())

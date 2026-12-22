@@ -203,7 +203,11 @@ const ICON_SUBDIRS: [&str; 4] = ["apps", "applications", "mimetypes", "status"];
 pub fn find_icon(name: &str, data_dirs: &[PathBuf]) -> Option<PathBuf> {
     for dir in data_dirs {
         let icons = dir.join("icons");
+        // Skip the per-size, context and extension probes for absent themes.
         for theme in ICON_THEMES {
+            if !icons.join(theme).is_dir() {
+                continue;
+            }
             for size in ICON_SIZES {
                 for subdir in ICON_SUBDIRS {
                     for extension in ["png", "svg", "xpm"] {
@@ -273,7 +277,11 @@ pub fn icon_for_size(name: &str, data_dirs: &[PathBuf], target: i32) -> Option<P
 
     for dir in data_dirs {
         let icons = dir.join("icons");
+        // Skip the per-size, context and extension probes for absent themes.
         for theme in ICON_THEMES {
+            if !icons.join(theme).is_dir() {
+                continue;
+            }
             for size in &order {
                 for subdir in ICON_SUBDIRS {
                     let candidate = icons

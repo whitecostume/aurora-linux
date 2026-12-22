@@ -83,7 +83,7 @@ run_scene() {
         ;;
     unlock)
         args+=(--screenshot-on-unlock --test-lock --test-lock-password demo
-            --test-lock-type-only --test-click-frame 120 --test-click 867,527)
+            --test-lock-type-only --test-click-frame 120 --test-click 866,560)
         ;;
     wrong)
         # The wrong password is typed and submitted; the shot is taken at frame
@@ -198,11 +198,11 @@ done
 
 assert_empty_caret() {
     local shot="$1" theme="$2"
-    # .lock-input is 328x38 at (556,508) in the current card layout.
-    # Its focused native input needs a visible 1x16 caret at x=587 even
+    # .lock-input is 326x38 at (557,541) in the current card layout.
+    # Its focused native input needs a visible 1x16 caret at x=588 even
     # when empty. This distinguishes a typing cursor from the mouse pointer.
     local caret_ink
-    caret_ink="$(convert "$shot" -crop 1x16+587+519 +repage -colorspace Gray \
+    caret_ink="$(convert "$shot" -crop 1x16+588+552 +repage -colorspace Gray \
         -threshold 70% -format '%[fx:mean]' info:)"
     if [[ "$theme" == light ]]; then
         awk -v ink="$caret_ink" 'BEGIN { exit !(ink < 0.1) }' || fail "missing dark caret in $shot"
@@ -263,9 +263,9 @@ wallpaper_scene reduced-transparency '{"reduce_transparency":true}' dark dark
 INPUT="${LOCKED%.png}-input.png"
 run_scene "$INPUT" input "$DATA_ROOT/input.log" "$DATA_ROOT/input-lock.log"
 # Four password bullets must move the caret right from the empty prompt.
-empty_column="$(convert "$INPUT" -crop 1x16+587+519 +repage -colorspace Gray -threshold 70% -format '%[fx:mean]' info:)"
+empty_column="$(convert "$INPUT" -crop 1x16+588+552 +repage -colorspace Gray -threshold 70% -format '%[fx:mean]' info:)"
 awk -v ink="$empty_column" 'BEGIN { exit !(ink < 0.8) }' || fail "caret stayed before the password"
-typed_columns="$(convert "$INPUT" -crop 70x16+588+519 +repage -colorspace Gray -threshold 70% \
+typed_columns="$(convert "$INPUT" -crop 70x16+589+552 +repage -colorspace Gray -threshold 70% \
     -scale 70x1\! -format '%[fx:maxima]' info:)"
 awk -v ink="$typed_columns" 'BEGIN { exit !(ink > 0.95) }' || fail "missing caret after password bullets"
 
@@ -395,12 +395,12 @@ grep -q "session unlocked" "$WRONG_LOG" && fail "a wrong password reached the co
 
 # The card's border is the reliable signal: it goes from a hairline to a 1 px
 # red ring the whole width of the card. The ring is one pixel, so the crop is
-# 40 rows starting a little above the card's measured top (391 on a 1440×900
+# 40 rows starting a little above the card's measured top (420 on a 1440×900
 # output) rather than a single guess at its exact row. The 8 px error text
 # alone is a handful of pixels and would be a threshold nobody can reason
 # about.
 card_colours() {
-    convert "$1" -crop 380x40+530+380 +repage -format %c histogram:info:- |
+    convert "$1" -crop 380x40+530+410 +repage -format %c histogram:info:- |
         awk -F'[(,)]' '{ r=$2+0; g=$3+0; b=$4+0;
             if (r > 120 && r > g + 30 && r > b + 30) total += $1+0 }
             END { print total + 0 }'

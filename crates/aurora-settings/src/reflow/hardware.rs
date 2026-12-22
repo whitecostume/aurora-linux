@@ -6,6 +6,7 @@ use super::{Card, Column, Paint, Rect, Row, color, fill, rect, stroke};
 use crate::{
     Action, Tab,
     hardware::{Control, Data, Field, Page},
+    input_method::{Change, Snapshot},
     layout,
     tr::{Key, t},
 };
@@ -74,6 +75,70 @@ fn back() -> Tool {
     tool(t(Key::HwBack), Control::Back)
 }
 
+fn input_cards(s: &Snapshot) -> [(String, Vec<Entry>); 3] {
+    let switch = |on| t(if on { Key::On } else { Key::Off });
+    let option = |key, value: Option<String>, change| {
+        entry(t(key), "").tools(vec![match value {
+            Some(v) => tool(v, Control::Ime(change)),
+            None => (t(Key::HwUnavailable), None, Tone::Default),
+        }])
+    };
+    [
+        (
+            t(Key::ImePreferences),
+            vec![
+                option(
+                    Key::ImeShortcut,
+                    Some(if s.shortcut.is_empty() {
+                        t(Key::Off)
+                    } else {
+                        s.shortcut.clone()
+                    }),
+                    Change::Shortcut,
+                ),
+                option(
+                    Key::ImeProgram,
+                    Some(switch(s.program == "Program")),
+                    Change::Program,
+                ),
+                option(Key::ImeFuzzy, Some(switch(s.fuzzy)), Change::Fuzzy),
+                option(
+                    Key::ImeCount,
+                    Some(aurora_i18n::format_fixed_current(f64::from(s.count), 0)),
+                    Change::Count,
+                ),
+                option(
+                    Key::ImePunctuation,
+                    s.punctuation.map(switch),
+                    Change::Punctuation,
+                ),
+                option(
+                    Key::ImeConversion,
+                    s.conversion.map(|v| {
+                        t(if v {
+                            Key::ImeTraditional
+                        } else {
+                            Key::ImeSimple
+                        })
+                    }),
+                    Change::Conversion,
+                ),
+            ],
+        ),
+        (
+            t(Key::ImePersonal),
+            vec![entry(t(Key::ImeDictionary), t(Key::ImeLocal)).tools(vec![
+                tool(t(Key::ImeImport), Control::Dictionary(true)),
+                tool(t(Key::ImeExport), Control::Dictionary(false)),
+            ])],
+        ),
+        (
+            t(Key::ImeThird),
+            vec![entry(t(Key::ImeClosed), t(Key::ImePrivacy))],
+        ),
+    ]
+}
+
 impl Paint<'_> {
     pub(super) fn hardware_page(
         &mut self,
@@ -94,6 +159,17 @@ impl Paint<'_> {
             title = t(Key::HwWorking);
             entries.push(entry(t(Key::HwPleaseWait), t(Key::HwReadingStatus)));
             tools.push((t(Key::HwRefresh), None, Tone::Default));
+        } else if let Some(import) = page.dictionary {
+            title = t(if import {
+                Key::ImeImportTitle
+            } else {
+                Key::ImeExportTitle
+            });
+            tools.extend([
+                tool(t(Key::AccountCancel), Control::Back),
+                primary(t(Key::ImeConfirm), Control::Submit),
+            ]);
+            y += self.px(14 + FIELD_GAP + ROW_GAP) + self.hardware_button_height();
         } else if page.add_printer {
             title = t(Key::HwAddIppPrinter);
             tools.extend([back(), primary(t(Key::HwAdd), Control::Submit)]);
@@ -105,6 +181,52 @@ impl Paint<'_> {
             tools.extend([back(), remove(Control::RemovePrinter(name.clone()))]);
         } else {
             match &page.data {
+                Some(Data::InputMethod(snapshot)) => {
+                    title = t(Key::ImeOrder);
+                    note = "Fcitx 5";
+                    for (i, id) in snapshot.active.iter().enumerate() {
+                        let name = match id.as_str() {
+                            "keyboard-us" => t(Key::ImeEnglish),
+                            "pinyin" => t(Key::ImePinyin),
+                            "shuangpin" => t(Key::ImeDouble),
+                            _ => id.clone(),
+                        };
+                        let mut actions = Vec::new();
+                        if i > 0 {
+                            actions.push(tool(
+                                t(Key::ImeUp),
+                                Control::Ime(Change::Move(id.clone(), true)),
+                            ));
+                        }
+                        if i + 1 < snapshot.active.len() {
+                            actions.push(tool(
+                                t(Key::ImeDown),
+                                Control::Ime(Change::Move(id.clone(), false)),
+                            ));
+                        }
+                        if id != "keyboard-us" && snapshot.active.len() > 1 {
+                            actions.push(remove(Control::Ime(Change::Remove(id.clone()))));
+                        }
+                        entries.push(entry(name, id).tools(actions));
+                    }
+                    for (id, key) in [
+                        ("pinyin", Key::ImeAddPinyin),
+                        ("shuangpin", Key::ImeAddDouble),
+                    ] {
+                        if snapshot.available.iter().any(|s| s == id)
+                            && !snapshot.active.iter().any(|s| s == id)
+                        {
+                            tools.push(primary(t(key), Control::Ime(Change::Add(id.into()))));
+                        }
+                    }
+                    tools.push(refresh());
+                }
+                None if tab == Tab::InputMethod => {
+                    entries.push(
+                        entry(t(Key::ImeFailed), t(Key::ImeRetry))
+                            .tools(vec![tool(t(Key::HwRetry), Control::Refresh)]),
+                    );
+                }
                 Some(Data::Drivers(devices)) => {
                     title = t(Key::HwGraphicsDevices);
                     entries.extend(devices.iter().map(|(name, driver)| {
@@ -226,17 +348,34 @@ impl Paint<'_> {
             }
         }
         y = self.hardware_card(col, card, &title, note, entries, &tools, compact, y);
-        if page.add_printer && !page.busy() {
+        if let Some(Data::InputMethod(snapshot)) = &page.data
+            && !page.busy()
+            && page.dictionary.is_none()
+        {
+            for (title, entries) in input_cards(snapshot) {
+                let card = Card::new(
+                    self,
+                    rect(bounds.x, y + self.px(layout::CARD_GAP), bounds.width, 0),
+                );
+                let origin = card.inner.y;
+                y = self.hardware_card(col, card, &title, "", entries, &[], compact, origin);
+            }
+        }
+        if (page.add_printer || page.dictionary.is_some()) && !page.busy() {
             card = Card::new(self, bounds);
             let origin = card.inner;
-            for (index, (field, label, hint)) in [
-                (Field::Name, t(Key::HwQueueName), "Office"),
-                (
-                    Field::Address,
-                    t(Key::HwIppAddress),
-                    "ipp://printer.local/ipp/print",
-                ),
-            ]
+            for (index, (field, label, hint)) in (if page.dictionary.is_some() {
+                vec![(Field::Name, t(Key::ImePath), "")]
+            } else {
+                vec![
+                    (Field::Name, t(Key::HwQueueName), "Office"),
+                    (
+                        Field::Address,
+                        t(Key::HwIppAddress),
+                        "ipp://printer.local/ipp/print",
+                    ),
+                ]
+            })
             .into_iter()
             .enumerate()
             {
@@ -362,7 +501,7 @@ impl Paint<'_> {
             let tools_width = width(self, &entry.tools);
             let stacked = !entry.tools.is_empty()
                 && (compact || tools_width + self.px(110) > card.inner.width);
-            let row = Row::with_text(
+            let mut row = Row::with_text(
                 self,
                 if stacked {
                     card.inner.width
@@ -372,6 +511,14 @@ impl Paint<'_> {
                 Cow::Owned(entry.name),
                 Cow::Owned(entry.detail),
             );
+            // .hw-row has no second line box without a detail span.
+            if row.detail.is_empty() {
+                row.detail_h = 0;
+            }
+            // .hw-row reserves 6 px above and below controls and a hairline.
+            if !stacked && !entry.tools.is_empty() {
+                row.height = row.height.max(h + 2 * self.px(6) + 1);
+            }
             let tool_y = if stacked {
                 y + row.height
             } else {
@@ -388,11 +535,24 @@ impl Paint<'_> {
             y += h;
         }
         card.finish(y - card.inner.y);
+        if std::env::var_os("AURORA_LAYOUT_DUMP").is_some() {
+            eprintln!(
+                "settings-hardware-card x={} y={} width={} height={} rows={}",
+                card.outer.x,
+                card.outer.y,
+                card.outer.width,
+                card.outer.height,
+                rows.len()
+            );
+        }
         self.card(col, card.outer, layout::CARD_RADIUS);
         self.card_header(col, card.header(), title, note);
-        for (index, (row, tools, y, tool_y, stacked, meter)) in rows.into_iter().enumerate() {
+        for (row, tools, y, tool_y, stacked, meter) in rows {
             let at = rect(card.inner.x, y, row.width, row.height);
-            row.draw(self, col, at, index != 0);
+            // The .card-h is the first div, so every .hw-row has a full-width border.
+            col.canvas
+                .fill_rect(at.x, at.y, card.inner.width, 1, color(self.theme.hairline));
+            row.draw(self, col, at, false);
             let x = if stacked {
                 card.inner.x
             } else {
@@ -450,10 +610,13 @@ impl Paint<'_> {
                 self.hardware_button_height(),
             );
             let primary = matches!(tone, Tone::Primary);
+            // settings.html --card is composited again inside .hw-card.
             let background = if primary {
                 self.theme.accent
+            } else if self.theme.high_contrast {
+                self.theme.card_hover()
             } else {
-                self.theme.card()
+                self.theme.card_overlay()
             };
             let ink = match tone {
                 _ if action.is_none() => self.theme.text_3,

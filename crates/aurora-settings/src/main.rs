@@ -2450,13 +2450,18 @@ struct App {
 
 impl App {
     fn reference_accounts(&self) -> bool {
-        matches!(self.tab, Tab::Accounts | Tab::InputMethod) && !reflow::enabled(self.settings.text_size)
+        self.tab == Tab::Accounts && !reflow::enabled(self.settings.text_size)
     }
 
     fn uses_reflow(&self) -> bool {
         matches!(
             self.tab,
-            Tab::Accounts | Tab::InputMethod | Tab::Drivers | Tab::Printers | Tab::Startup | Tab::Storage
+            Tab::Accounts
+                | Tab::InputMethod
+                | Tab::Drivers
+                | Tab::Printers
+                | Tab::Startup
+                | Tab::Storage
         ) || reflow::enabled(self.settings.text_size)
     }
 
@@ -6319,10 +6324,6 @@ impl App {
         self.sync_account_ime();
         let width = self.width.max(1) as i32;
         let height = self.height.max(1) as i32;
-        // Scale the composed page into the window and premultiply it in one
-        // pass. The page canvas is straight-alpha (the text stack's
-        // convention); wl_shm with Argb8888 wants premultiplied, so the two are
-        // combined here rather than materialising an intermediate buffer.
         // The page and its hit regions are both pre-zoom, including reflow.
         let controls = self.regions.iter().filter_map(|(r, action)| {
             if (self.text_size_menu.is_some() && !matches!(action, Action::SetTextSize(_)))
@@ -6350,87 +6351,17 @@ impl App {
         if self.switches.animating() {
             self.feedback.request_frame();
         }
-        let pixels = canvas.into_pixels();
         let stride = width * 4;
         let (buffer, shm_canvas) = self
             .pool
             .create_buffer(width, height, stride, wl_shm::Format::Argb8888)
             .context("creating settings buffer")?;
-        let dst_pixels = shm_canvas.as_chunks_mut::<4>().0;
-        // The page is drawn scaled and centred by `layout::page_origin`; every
-        // other pixel stays the window background so letterboxing reads as a
-        // deliberate margin.
-        let (origin_x, origin_y) = if (page_w, page_h) == (width, height) {
-            (0, 0)
+        if (page_w, page_h) == (width, height) && zoom == 1. {
+            canvas.write_argb8888(shm_canvas)?;
         } else {
-            layout::page_origin(width, height, zoom)
-        };
-        let inverse = 1.0f32 / zoom.max(f32::EPSILON);
-        let dst_w = (page_w as f32 * zoom).ceil() as i32;
-        let dst_h = (page_h as f32 * zoom).ceil() as i32;
-        let src_pixels = pixels.as_chunks::<4>().0;
-        for dst in dst_pixels.iter_mut() {
-            // Premultiplied background everywhere, so the window is opaque even
-            // in the letterbox bands. `Argb8888` on little-endian is byte
-            // order B, G, R, A — writing the straight RGBA order here is what
-            // made the first version of this pass paint every swatch with red
-            // and blue swapped.
-            let [r, g, b, a] = background.as_rgba();
-            let alpha = u32::from(a);
-            dst[0] = (u32::from(b) * alpha / 255) as u8;
-            dst[1] = (u32::from(g) * alpha / 255) as u8;
-            dst[2] = (u32::from(r) * alpha / 255) as u8;
-            dst[3] = a;
+            let origin = layout::page_origin(width, height, zoom);
+            canvas.composite_argb8888(shm_canvas, (width, height), origin, zoom, 1., background)?;
         }
-        for dy in 0..dst_h {
-            let target_y = origin_y + dy;
-            if target_y < 0 || target_y >= height {
-                continue;
-            }
-            let sy0 = (dy as f32 * inverse).floor() as i32;
-            let sy1 = (((dy + 1) as f32 * inverse).ceil() as i32)
-                .min(page_h)
-                .max(sy0 + 1);
-            for dx in 0..dst_w {
-                let target_x = origin_x + dx;
-                if target_x < 0 || target_x >= width {
-                    continue;
-                }
-                let sx0 = (dx as f32 * inverse).floor() as i32;
-                let sx1 = (((dx + 1) as f32 * inverse).ceil() as i32)
-                    .min(page_w)
-                    .max(sx0 + 1);
-                let mut summed = [0u32; 4];
-                let mut count = 0u32;
-                for sy in sy0..sy1 {
-                    for sx in sx0..sx1 {
-                        let index = ((sy * page_w + sx) * 4) as usize;
-                        let [r, g, b, a] = src_pixels[index / 4];
-                        let alpha = u32::from(a);
-                        summed[0] += u32::from(r) * alpha / 255;
-                        summed[1] += u32::from(g) * alpha / 255;
-                        summed[2] += u32::from(b) * alpha / 255;
-                        summed[3] += alpha;
-                        count += 1;
-                    }
-                }
-                if count == 0 || summed[3] == 0 {
-                    continue;
-                }
-                // Straight-alpha average, then premultiply for the buffer —
-                // in the buffer's B, G, R, A byte order, not the canvas's
-                // R, G, B, A.
-                let alpha = summed[3] / count;
-                let index = (target_y * width + target_x) as usize;
-                let dst = &mut dst_pixels[index];
-                let straight = |value: u32| (value * 255 / count / alpha.max(1)).min(255);
-                dst[0] = (straight(summed[2]) * alpha / 255) as u8;
-                dst[1] = (straight(summed[1]) * alpha / 255) as u8;
-                dst[2] = (straight(summed[0]) * alpha / 255) as u8;
-                dst[3] = alpha as u8;
-            }
-        }
-
         self.window.wl_surface().damage_buffer(0, 0, width, height);
         buffer
             .attach_to(self.window.wl_surface())
@@ -6998,8 +6929,13 @@ impl App {
                 return;
             }
             Action::Hardware(control) => {
-                let entering_form = (self.tab == Tab::Printers && control == hardware::Control::Add) || matches!(control,hardware::Control::Dictionary(_));
-                let return_control = self.hardware.dictionary.map_or(hardware::Control::Add, hardware::Control::Dictionary);
+                let entering_form = (self.tab == Tab::Printers
+                    && control == hardware::Control::Add)
+                    || matches!(control, hardware::Control::Dictionary(_));
+                let return_control = self
+                    .hardware
+                    .dictionary
+                    .map_or(hardware::Control::Add, hardware::Control::Dictionary);
                 let leaving_form = control == hardware::Control::Back;
                 if matches!(control, hardware::Control::Field(_)) {
                     self.keyboard_focus = Some(Action::Hardware(control));
@@ -7730,7 +7666,7 @@ mod tests {
 
     /// The process language is global; the tests that change it take this lock
     /// so they cannot observe each other's language.
-    static LANGUAGE_LOCK: Mutex<()> = Mutex::new(());
+    pub(super) static LANGUAGE_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
     fn update_commands_use_the_user_session_and_send_the_reboot_flag() {

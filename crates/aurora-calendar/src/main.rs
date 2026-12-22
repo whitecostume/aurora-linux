@@ -269,15 +269,7 @@ impl App {
             &aurora_common::theme::Theme::from(&self.settings),
             controls,
         );
-        let pixels = frame.canvas.into_pixels();
-        for (dst, src) in output
-            .as_chunks_mut::<4>()
-            .0
-            .iter_mut()
-            .zip(pixels.as_chunks::<4>().0)
-        {
-            *dst = [src[2], src[1], src[0], 255];
-        }
+        frame.canvas.write_argb8888(output)?;
         let surface = self.window.wl_surface();
         buffer.attach_to(surface)?;
         surface.damage_buffer(0, 0, self.width, self.height);

@@ -102,6 +102,7 @@ pub struct Layout {
     pub sub_y: i32,
     pub field: Rect,
     pub error_y: i32,
+    pub help_y: i32,
     pub caps: Option<Rect>,
     pub media: Option<Rect>,
     pub note: Option<Rect>,
@@ -120,6 +121,7 @@ pub fn layout(
     show_media: bool,
     show_note: bool,
     scale: f32,
+    greeter: bool,
 ) -> Layout {
     let width = width.max(1);
     let height = height.max(1);
@@ -131,15 +133,26 @@ pub fn layout(
     let large = scale > 1.0;
     // `.lock-card`: keep the account controls above the media card. Round the
     // outer extent independently so that fractional type sizes do not drift.
-    let card_h = px(CARD_PAD * 2
-        + AVATAR
-        + AVATAR_GAP
-        + NAME_LINE
-        + SUB_LINE
-        + FIELD_GAP
-        + FIELD_H
-        + ERROR_LINE
-        + CAPS_LINE);
+    // prototype.html .lock centres the entire stack. Only greeter.css
+    // and .lock[data-text-size] use an explicitly positioned 197px card.
+    let centered = !large && !greeter;
+    let inset = px(CARD_PAD) + i32::from(centered); // .lock-card border
+    let date_line = if centered { 19 } else { px(DATE_LINE) };
+    let card_h = if centered {
+        // .lock-card in screens/lock.png includes the hidden error and caps
+        // slots as well as a separate .lock-help line.
+        233
+    } else {
+        px(CARD_PAD * 2
+            + AVATAR
+            + AVATAR_GAP
+            + NAME_LINE
+            + SUB_LINE
+            + FIELD_GAP
+            + FIELD_H
+            + ERROR_LINE
+            + CAPS_LINE)
+    };
     let card_w = (CARD_W + px(80) - 80).min((width - 32).max(1));
     let card_x = (width - card_w) / 2;
     // A short output (a 480 px-tall phone-shaped vertical screen, or a split
@@ -150,9 +163,12 @@ pub fn layout(
     } else {
         16
     };
-    let card_y = ((height - card_h) / 2 + 40)
-        .min(height - card_h - bottom)
-        .max(16);
+    let preferred_y = if centered {
+        (height + CLOCK_LINE + DATE_GAP + date_line + CARD_TOP_GAP - card_h) / 2
+    } else {
+        (height - card_h) / 2 + 40
+    };
+    let card_y = preferred_y.min(height - card_h - bottom).max(16);
     let card = Rect::new(card_x, card_y, card_w, card_h);
 
     // `.lock-time` gives up height before the date or password field.
@@ -161,7 +177,7 @@ pub fn layout(
     } else {
         CARD_TOP_GAP
     };
-    let clock_bottom = card_y - card_gap - px(DATE_LINE) - DATE_GAP;
+    let clock_bottom = card_y - card_gap - date_line - DATE_GAP;
     let clock_line = if large {
         (clock_bottom - 66).clamp(42, px(CLOCK_LINE))
     } else {
@@ -172,22 +188,36 @@ pub fn layout(
 
     let avatar = Rect::new(
         center_x - px(AVATAR) / 2,
-        card_y + px(CARD_PAD),
+        card_y + inset,
         px(AVATAR),
         px(AVATAR),
     );
-    let name_y = card_y + px(CARD_PAD + AVATAR + AVATAR_GAP);
-    let sub_y = card_y + px(CARD_PAD + AVATAR + AVATAR_GAP + NAME_LINE);
+    let name_y = card_y + inset + px(AVATAR + AVATAR_GAP);
+    // .lock-name has a 17px line box, .lock-sub adds a 2px margin.
+    let sub_y = card_y + inset + px(AVATAR + AVATAR_GAP + NAME_LINE) + if centered { 3 } else { 0 };
     let field = Rect::new(
-        card_x + px(CARD_PAD),
-        card_y + px(CARD_PAD + AVATAR + AVATAR_GAP + NAME_LINE + SUB_LINE + FIELD_GAP),
-        (card_w - px(CARD_PAD) * 2).max(1),
+        card_x + inset,
+        if centered {
+            sub_y + SUB_LINE + FIELD_GAP
+        } else {
+            card_y + px(CARD_PAD + AVATAR + AVATAR_GAP + NAME_LINE + SUB_LINE + FIELD_GAP)
+        },
+        (card_w - inset * 2).max(1),
         px(FIELD_H),
     );
     let error_y = (field.y + field.height) as i32 + 5;
+    let help_y = if centered {
+        error_y + ERROR_LINE + 4
+    } else {
+        error_y
+    };
     let caps = Some(Rect::new(
-        card_x + px(CARD_PAD),
-        error_y + px(ERROR_LINE),
+        card_x + inset,
+        if centered {
+            help_y + 12 + 7
+        } else {
+            error_y + px(ERROR_LINE)
+        },
         field.width as i32,
         px(CAPS_LINE),
     ));
@@ -234,6 +264,7 @@ pub fn layout(
         sub_y,
         field,
         error_y,
+        help_y,
         caps,
         media,
         note,
@@ -359,16 +390,20 @@ mod tests {
     const REFERENCE: (i32, i32) = (1440, 900);
 
     fn reference() -> Layout {
-        layout(REFERENCE.0, REFERENCE.1, 3, true, true, 1.0)
+        layout(REFERENCE.0, REFERENCE.1, 3, true, true, 1.0, false)
     }
 
     #[test]
     fn the_card_is_the_designs_360_px_box() {
         let layout = reference();
-        assert_eq!(layout.card.width, 360.0);
-        // 2×16 pad + 54 avatar + 7 gap + 16 name + 12 sub + 12 gap + 38
-        // field + 14 error + 12 caps.
-        assert_eq!(layout.card.height, 197.0);
+        assert_eq!(layout.card, Rect::new(540, 420, 360, 233));
+        assert_eq!(layout.avatar, Rect::new(693, 437, 54, 54));
+        assert_eq!(layout.field, Rect::new(557, 541, 326, 38));
+        assert_eq!(layout.clock_baseline_y, 247);
+        assert_eq!(layout.help_y, 602);
+        let login = super::layout(1440, 900, 1, false, false, 1.0, true);
+        assert_eq!(login.card, Rect::new(540, 391, 360, 197));
+        assert_eq!(login.field, Rect::new(556, 508, 328, 38));
         // Horizontally centred on the output.
         let right = f64::from(REFERENCE.0) - (layout.card.x + layout.card.width);
         assert!(
@@ -419,7 +454,7 @@ mod tests {
         // 800×600 is the smallest desktop this session targets; 480 px tall is
         // where the card would otherwise overflow.
         for height in [600, 520, 480] {
-            let layout = layout(800, height, 1, true, true, 1.0);
+            let layout = layout(800, height, 1, true, true, 1.0, false);
             let bottom = layout.card.y + layout.card.height;
             assert!(
                 bottom <= f64::from(height),
@@ -460,7 +495,7 @@ mod tests {
 
     #[test]
     fn the_media_card_and_summary_only_appear_when_asked() {
-        let hidden = layout(REFERENCE.0, REFERENCE.1, 1, false, false, 1.0);
+        let hidden = layout(REFERENCE.0, REFERENCE.1, 1, false, false, 1.0, false);
         assert!(hidden.media.is_none());
         assert!(hidden.note.is_none());
         // The dots are always there: they are how a second account is reached.
@@ -575,7 +610,7 @@ mod tests {
 
     #[test]
     fn the_media_controls_are_hidden_with_the_card() {
-        let layout = layout(1440, 900, 1, false, true, 1.0);
+        let layout = layout(1440, 900, 1, false, true, 1.0, false);
         assert_eq!(layout.media, None);
     }
 }

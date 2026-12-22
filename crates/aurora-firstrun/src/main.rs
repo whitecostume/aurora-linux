@@ -1041,21 +1041,12 @@ fn draw(app: &mut App) -> Result<()> {
         &theme,
         app.regions.iter().rev().map(|(r, _)| r.rounded(8.)),
     );
-    let pixels = canvas.into_pixels();
     let stride = width * 4;
     let (buffer, shm_canvas) = app
         .pool
         .create_buffer(width, height, stride, wl_shm::Format::Argb8888)
         .context("creating wizard buffer")?;
-    let dst = shm_canvas.as_chunks_mut::<4>().0;
-    let src = pixels.as_chunks::<4>().0;
-    for (dst, src) in dst.iter_mut().zip(src.iter()) {
-        let alpha = src[3] as u32;
-        dst[0] = (src[2] as u32 * alpha / 255) as u8;
-        dst[1] = (src[1] as u32 * alpha / 255) as u8;
-        dst[2] = (src[0] as u32 * alpha / 255) as u8;
-        dst[3] = src[3];
-    }
+    canvas.write_argb8888(shm_canvas)?;
     app.window.wl_surface().damage_buffer(0, 0, width, height);
     buffer
         .attach_to(app.window.wl_surface())

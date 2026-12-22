@@ -365,8 +365,14 @@ impl Paint<'_> {
     ) {
         let mut y = layout::NAV_PAD_Y;
         let x = layout::NAV_PAD_X;
-        let reference_accounts = matches!(current, Tab::Accounts | Tab::InputMethod) && self.scale == 1.0;
-        let width = col.width - 2 * x - if reference_accounts { 1 } else { SCROLL_GUTTER };
+        let reference_accounts = current == Tab::Accounts && self.scale == 1.0;
+        let width = col.width
+            - 2 * x
+            - if reference_accounts || current == Tab::InputMethod {
+                1
+            } else {
+                SCROLL_GUTTER
+            };
         let search = rect(x, y, width, self.px(layout::SEARCH_H));
         self.card(col, search, layout::SEARCH_RADIUS);
         draw_search_icon(
@@ -1081,7 +1087,7 @@ impl App {
             theme,
             scale,
         };
-        let reference_accounts = matches!(self.tab, Tab::Accounts | Tab::InputMethod) && scale == 1.0;
+        let reference_accounts = self.tab == Tab::Accounts && scale == 1.0;
         let nav_w = nav_width(width, reference_accounts);
         let body_w = (width - nav_w).max(1);
         let side_pad = paint.px(if width + 2 <= COMPACT_WIDTH {
@@ -1131,7 +1137,11 @@ impl App {
             self.nav_focused,
             &self.account_ime,
         );
-        let gutter = if reference_accounts { 0 } else { SCROLL_GUTTER };
+        let gutter = if reference_accounts || self.tab == Tab::InputMethod {
+            0
+        } else {
+            SCROLL_GUTTER
+        };
         let body_width = (body_w - 2 * side_pad - gutter).max(1);
         let bounds = if self.tab == Tab::Accounts {
             rect(side_pad, paint.px(layout::CONTENT_PAD_Y), body_width, 0)
@@ -1218,14 +1228,15 @@ impl App {
                 width + 2 <= COMPACT_WIDTH,
             ),
             Tab::Appearance => paint.appearance(&mut body, bounds, &self.settings),
-            Tab::InputMethod | Tab::Drivers | Tab::Printers | Tab::Startup | Tab::Storage => paint.hardware_page(
-                &mut body,
-                bounds,
-                &mut self.hardware,
-                self.tab,
-                width + 2 <= COMPACT_WIDTH,
-                self.keyboard_focus.as_ref(),
-            ),
+            Tab::InputMethod | Tab::Drivers | Tab::Printers | Tab::Startup | Tab::Storage => paint
+                .hardware_page(
+                    &mut body,
+                    bounds,
+                    &mut self.hardware,
+                    self.tab,
+                    width + 2 <= COMPACT_WIDTH,
+                    self.keyboard_focus.as_ref(),
+                ),
             Tab::Accessibility
             | Tab::Accounts
             | Tab::Bluetooth
@@ -1349,14 +1360,28 @@ impl App {
                 .filter(|(_, action)| !matches!(action, Action::PointerStep(_)))
                 .count();
             match self.tab {
-                Tab::InputMethod | Tab::Drivers | Tab::Printers | Tab::Startup | Tab::Storage => eprintln!(
-                    "settings-hardware page={:?} rows={} busy={} form={} controls={}",
-                    self.tab,
-                    self.hardware.row_count(),
-                    self.hardware.busy(),
-                    self.hardware.add_printer,
-                    body_stops
-                ),
+                Tab::InputMethod | Tab::Drivers | Tab::Printers | Tab::Startup | Tab::Storage => {
+                    eprintln!(
+                        "settings-hardware page={:?} rows={} busy={} form={} controls={}",
+                        self.tab,
+                        self.hardware.row_count(),
+                        self.hardware.busy(),
+                        self.hardware.add_printer || self.hardware.dictionary.is_some(),
+                        body_stops
+                    );
+                    if self.tab == Tab::InputMethod {
+                        for (bounds, action) in &body.controls {
+                            if let Action::Hardware(crate::hardware::Control::Dictionary(import)) =
+                                action
+                            {
+                                eprintln!(
+                                    "settings-dictionary import={import} {} {} {} {}",
+                                    bounds.x, bounds.y, bounds.width, bounds.height
+                                );
+                            }
+                        }
+                    }
+                }
                 Tab::Sound => eprintln!(
                     "settings-sound hardware={} sink_volume={:?} sink_muted={:?} sink_name={:?}",
                     self.sound.cards().len(),

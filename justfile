@@ -275,6 +275,9 @@ account-service:
 account-sessions:
     bash ./scripts/test-account-service.sh --systemd
 
+settings-input-method:
+    bash ./scripts/test-settings-input-method.sh
+
 settings-accounts:
     bash ./scripts/test-settings-accounts.sh
 
@@ -375,6 +378,11 @@ skia-reference: skia-present skia-clock
 
 skia-launcher-reference: skia-launcher
     bash scripts/skia-launcher-reference.sh
+
+perf-startup: skia-shared-lib
+    cargo build -p aurora-comp
+    cargo build --release -p aurora-settings -p aurora-files -p aurora-store -p aurora-term -p aurora-editor -p aurora-calendar -p aurora-lock -p aurora-polkit-agent -p aurora-installer -p aurora-firstrun -p aurora-picker -p aurora-app-installer
+    bash scripts/perf-startup.sh
 
 perf-skia:
     bash scripts/skia.sh perf
@@ -822,7 +830,7 @@ smoke: golden mica acrylic drm term-input dnd mpris files-drop shell sandbox lay
 # Full regression before a release. `golden` already runs the SSD scene, and
 # the portal/picker/notify/terminal smoke scenes are covered by the focused
 # tests above, so those duplicates are intentionally not listed.
-verify-all: check ui-feedback golden mica drm csd resize double-click titlebar cursor cursor-resize portal portal-file portal-fuse remote-desktop clipboard-portal screencast save-file doc-lifecycle desktop-app pointer snap shell shell-restart launcher app-grid open-with appimage appimage-ui editor editor-accessibility flatpak-installer flatpak-fonts flatpak-local workspace launcher-keyboard launcher-search launcher-global launcher-accessibility ai-protocol ai-ui ai-accessibility minimize restore dock-motion desktop-interaction dock-unsaved switcher settings settings-accounts settings-live accessibility settings-accessibility settings-permissions settings-policy lock lock-outputs lock-accessibility greeter login-handoff osd files files-accessibility files-collections files-ops files-drop network settings-network session xwayland x11-workspaces x11-popups xdg-popups settings-system settings-display multi-output multi-output-interaction display-config hotplug settings-updates store-accessibility image-layout firstrun installer fullscreen text-input boot-splash ime ime-guard ime-fcitx capability-gate policy-signature flatpak update term-input term-accessibility dnd mpris quick-switches quick-accessibility notification-accessibility overview calendar calendar-app clipboard sandbox sandbox-gui layer-trust touch-swipe touchpad-gestures perf frame-skip trust-signature audit-chain ime-sandbox polkit-agent
+verify-all: check ui-feedback golden mica drm csd resize double-click titlebar cursor cursor-resize portal portal-file portal-fuse remote-desktop clipboard-portal screencast save-file doc-lifecycle desktop-app pointer snap shell shell-restart launcher app-grid open-with appimage appimage-ui editor editor-accessibility flatpak-installer flatpak-fonts flatpak-local workspace launcher-keyboard launcher-search launcher-global launcher-accessibility ai-protocol ai-ui ai-accessibility minimize restore dock-motion desktop-interaction dock-unsaved switcher settings settings-accounts settings-input-method settings-live accessibility settings-accessibility settings-permissions settings-policy lock lock-outputs lock-accessibility greeter login-handoff osd files files-accessibility files-collections files-ops files-drop network settings-network session xwayland x11-workspaces x11-popups xdg-popups settings-system settings-display multi-output multi-output-interaction display-config hotplug settings-updates store-accessibility image-layout firstrun installer fullscreen text-input boot-splash ime ime-guard ime-fcitx capability-gate policy-signature flatpak update term-input term-accessibility dnd mpris quick-switches quick-accessibility notification-accessibility overview calendar calendar-app clipboard sandbox sandbox-gui layer-trust touch-swipe touchpad-gestures perf frame-skip trust-signature audit-chain ime-sandbox polkit-agent
 
 # Render typography specimens at 1x/1.5x/2x.
 type:

@@ -45,6 +45,13 @@ locked() {
     scene "$1" "$2" "$3" --screenshot-on-lock
 }
 
+locked dark-100 1440x900 '"text_size":100,"dark":true'
+locked light-100 1440x900 '"text_size":100,"dark":false'
+locked blue-100 1440x900 '"text_size":100,"accent":0'
+locked violet-100 1440x900 '"text_size":100,"accent":1'
+locked amber-100 1440x900 '"text_size":100,"accent":3'
+locked reduced-motion-100 1440x900 '"text_size":100,"reduce_motion":true'
+locked reduced-transparency-100 1440x900 '"text_size":100,"reduce_transparency":true'
 locked dark-125 1440x900 '"text_size":125,"dark":true'
 locked dark-150 1440x900 '"text_size":150,"dark":true'
 locked light-125 1440x900 '"text_size":125,"dark":false'
@@ -108,6 +115,8 @@ from pathlib import Path
 
 output = Path(sys.argv[1])
 for case, width, height, card, field, clock, media in (
+    *((case + "-100", 1440, 900, (540, 420, 360, 233), (557, 541, 326, 38), 112, (26, 822, 280, 54))
+      for case in ("dark", "light", "blue", "violet", "amber", "reduced-motion", "reduced-transparency")),
     ("dark-125", 1440, 900, (530, 367, 380, 246), (550, 513, 340, 48), 140, (26, 808, 305, 68)),
     ("dark-150", 1440, 900, (520, 342, 400, 296), (544, 518, 352, 57), 168, (26, 795, 330, 81)),
     ("compact-dark-125", 800, 600, (210, 217, 380, 246), (230, 363, 340, 48), 100, (26, 508, 305, 68)),

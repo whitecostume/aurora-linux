@@ -283,14 +283,7 @@ pub(super) fn contain_image(canvas: &mut RasterSurface, image: &image::RgbaImage
     );
     let x = (r.center_x() - dw as f32 * 0.5).round() as i32;
     let y = (r.center_y() - dh as f32 * 0.5).round() as i32;
-    // Screenshot thumbnails do not change between animation frames; use a
-    // bounded nearest-neighbour blit instead of reallocating a full bitmap.
-    for dy in 0..dh {
-        for dx in 0..dw {
-            let [r, g, b, a] = image.get_pixel(dx * sw / dw, dy * sh / dh).0;
-            canvas.blend_pixel(x + dx as i32, y + dy as i32, TextColor::rgba(r, g, b, a));
-        }
-    }
+    canvas.blend_rgba_scaled(image.as_raw(), (sw, sh), (x, y), (dw, dh));
 }
 
 impl App {

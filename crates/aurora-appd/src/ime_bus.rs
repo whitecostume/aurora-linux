@@ -21,7 +21,9 @@ impl Bus {
         let lock = File::create(runtime.join("aurora-ime.lock"))?;
         lock.try_lock().context("IME bus already running")?;
         let mut config = tempfile::NamedTempFile::new_in(runtime)?;
-        write!(config, r#"<busconfig>
+        write!(
+            config,
+            r#"<busconfig>
           <listen>unix:path={}</listen><type>session</type><auth>EXTERNAL</auth>
           <policy context="default">
             <allow user="*"/>
@@ -32,17 +34,26 @@ impl Bus {
             <allow send_requested_reply="true"/>
             <allow receive_sender="*"/>
           </policy>
-        </busconfig>"#, socket.display())?;
+        </busconfig>"#,
+            socket.display()
+        )?;
         let mut cmd = Command::new("/usr/bin/dbus-daemon");
-        cmd.arg("--nofork").arg("--print-address=1")
+        cmd.arg("--nofork")
+            .arg("--print-address=1")
             .arg(format!("--config-file={}", config.path().display()))
-            
             .stdout(Stdio::piped());
         crate::network_consent::child_lifetime(&mut cmd);
-        let mut bus = Self { child:cmd.spawn()?, socket, _lock:lock };
+        let mut bus = Self {
+            child: cmd.spawn()?,
+            socket,
+            _lock: lock,
+        };
         let mut address = String::new();
         BufReader::new(bus.child.stdout.take().unwrap()).read_line(&mut address)?;
-        ensure!(address.starts_with("unix:") && bus.socket.exists(), "IME bus failed to start");
+        ensure!(
+            address.starts_with("unix:") && bus.socket.exists(),
+            "IME bus failed to start"
+        );
         Ok(bus)
     }
 }

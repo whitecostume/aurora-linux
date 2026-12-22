@@ -69,7 +69,10 @@ use smithay_client_toolkit::{
         SessionLock, SessionLockHandler, SessionLockState, SessionLockSurface,
         SessionLockSurfaceConfigure,
     },
-    shm::{Shm, ShmHandler, slot::SlotPool},
+    shm::{
+        Shm, ShmHandler,
+        slot::{Buffer, SlotPool},
+    },
 };
 
 fn main() -> Result<ExitCode> {
@@ -325,6 +328,8 @@ struct LockSurfaceState {
     feedback: aurora_ui::Feedback,
     surface: SessionLockSurface,
     pool: SlotPool,
+    buffer: Option<Buffer>,
+    frame: Option<RasterSurface>,
     size: (u32, u32),
     background: Option<RasterSurface>,
 }
@@ -488,6 +493,8 @@ impl Lock {
             feedback: aurora_ui::Feedback::default(),
             surface,
             pool,
+            buffer: None,
+            frame: None,
             size: (0, 0),
             background: None,
         });
@@ -828,10 +835,15 @@ fn draw_surface(
     let (width, height) = surface.size;
     // The compositor clears the locked output before drawing this surface.
     // Its backdrop comes from the cached image, independent of any window.
-    let Some(mut canvas) = surface.background.clone() else {
+    let Some(background) = surface.background.as_ref() else {
         return Ok(());
     };
     let (width, height) = (width as i32, height as i32);
+    let mut canvas = surface
+        .frame
+        .take()
+        .unwrap_or_else(|| RasterSurface::new_transparent(width, height));
+    canvas.draw_surface(background, 0, 0);
     let dark = settings.dark;
     let scale = settings.text_size.factor();
     let px = |value| layout::scaled(value, scale);
@@ -875,6 +887,7 @@ fn draw_surface(
         settings.lock.media,
         settings.lock.notifications,
         scale,
+        chooser.greeter || chooser.switch,
     );
     dump_rect("lock.card", layout.card);
     if !chooser.empty() {
@@ -1292,7 +1305,8 @@ fn draw_surface(
             danger,
             card.width as f32,
         );
-    } else {
+    }
+    if error.is_empty() || layout.help_y != layout.error_y {
         let hint = if chooser.empty() {
             l10n::t(l10n::Key::LockNoAccounts)
         } else if chooser.greeter || chooser.switch {
@@ -1305,7 +1319,11 @@ fn draw_surface(
             &mut canvas,
             &hint,
             (card.x + card.width / 2.0) as i32,
-            error_y,
+            if chooser.empty() {
+                error_y
+            } else {
+                layout.help_y
+            },
             style(8.0, 14.0),
             secondary,
             card.width as f32,
@@ -1577,26 +1595,32 @@ fn draw_surface(
         }
     }
     surface.feedback.paint(&mut canvas, &theme, feedback);
-    let pixels = canvas.into_pixels();
-    let stride = width * 4;
-    let (buffer, shm_canvas) = surface
-        .pool
-        .create_buffer(width, height, stride, wl_shm::Format::Argb8888)
-        .context("creating lock buffer")?;
-    let dst = shm_canvas.as_chunks_mut::<4>().0;
-    let src = pixels.as_chunks::<4>().0;
-    // While the unlock runs, the whole lock surface fades: the wallpaper under
-    // the card fades too, so the desktop appears to come back through it rather
-    // than the card sliding over an opaque backdrop. `rise` has already moved
-    // the card up in its own coordinates.
-    let fade = |alpha: u32| -> u32 { (alpha as f32 * unlock_alpha) as u32 };
-    for (dst, src) in dst.iter_mut().zip(src.iter()) {
-        let alpha = fade(src[3] as u32);
-        dst[0] = (src[2] as u32 * alpha / 255) as u8;
-        dst[1] = (src[1] as u32 * alpha / 255) as u8;
-        dst[2] = (src[0] as u32 * alpha / 255) as u8;
-        dst[3] = alpha as u8;
+    // Never overwrite a slot still held by the compositor. SlotPool
+    // recycles the old allocation after wl_buffer.release.
+    let (buffer, shm_canvas) = match surface.buffer.as_ref().and_then(|b| surface.pool.canvas(b)) {
+        Some(bytes) => (surface.buffer.as_ref().expect("released buffer"), bytes),
+        None => {
+            let (next, bytes) = surface
+                .pool
+                .create_buffer(width, height, width * 4, wl_shm::Format::Argb8888)
+                .context("creating lock buffer")?;
+            (&*surface.buffer.insert(next), bytes)
+        }
+    };
+    if unlock_alpha == 1. {
+        canvas.write_argb8888(shm_canvas)?;
+    } else {
+        // Fade the wallpaper and controls together during unlock.
+        canvas.composite_argb8888(
+            shm_canvas,
+            (width, height),
+            (0, 0),
+            1.,
+            unlock_alpha,
+            TextColor::rgba(0, 0, 0, 0),
+        )?;
     }
+    surface.frame = Some(canvas);
     surface
         .surface
         .wl_surface()
@@ -1643,6 +1667,8 @@ impl SessionLockHandler for Lock {
         if state.size != (width, height) {
             println!("lock output configured {width}x{height}");
             state.size = (width, height);
+            state.buffer = None;
+            state.frame = None;
             state.background = (width > 0 && height > 0)
                 .then(|| lock_background(&self.settings, width as i32, height as i32));
         }
@@ -1987,6 +2013,7 @@ impl PointerHandler for Lock {
                     self.settings.lock.media,
                     false,
                     scale,
+                    self.chooser.greeter || self.chooser.switch,
                 );
                 let (x, y) = event.position;
                 self.caret_epoch = Instant::now();

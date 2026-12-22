@@ -123,9 +123,13 @@ impl Page {
                     self.message = Some((false, crate::tr::t(crate::tr::Key::HwOpCompleted)));
                 }
             }
-            Err(error) if tab==Tab::InputMethod=>{
+            Err(error) if tab == Tab::InputMethod => {
                 eprintln!("input method: {error:#}");
-                if matches!(operation,Operation::Read){self.data=None;}else{self.message=Some((true,crate::tr::t(crate::tr::Key::ImeError)));}
+                if matches!(operation, Operation::Read) {
+                    self.data = None;
+                } else {
+                    self.message = Some((true, crate::tr::t(crate::tr::Key::ImeError)));
+                }
             }
             Err(error) => self.message = Some((true, format!("{error:#}"))),
         }
@@ -147,7 +151,7 @@ impl Page {
         ctrl: bool,
     ) -> bool {
         use smithay_client_toolkit::seat::keyboard::Keysym;
-        let path=self.dictionary.is_some();
+        let path = self.dictionary.is_some();
         let input = self.field(field);
         match key.keysym {
             Keysym::BackSpace => {
@@ -162,11 +166,13 @@ impl Page {
             Keysym::End => input.move_caret(Movement::End, shift),
             Keysym::a if ctrl => input.select_all(),
             _ if !ctrl => {
-                if let Some(text) = key
-                    .utf8
-                    .as_deref()
-                    .filter(|text| if path {!text.chars().any(char::is_control)}else{text.bytes().all(|b| b.is_ascii_graphic())})
-                {
+                if let Some(text) = key.utf8.as_deref().filter(|text| {
+                    if path {
+                        !text.chars().any(char::is_control)
+                    } else {
+                        text.bytes().all(|b| b.is_ascii_graphic())
+                    }
+                }) {
                     input.insert_str(text);
                 } else {
                     return false;
@@ -184,9 +190,9 @@ impl Page {
         self.message = None;
         let operation = match control {
             Control::Field(_) => return,
-            Control::Dictionary(import)=>{
-                self.dictionary=Some(import);
-                self.name=TextInput::new().with_max_chars(4096);
+            Control::Dictionary(import) => {
+                self.dictionary = Some(import);
+                self.name = TextInput::new().with_max_chars(4096);
                 return;
             }
             Control::Add if tab == Tab::Printers => {
@@ -205,7 +211,11 @@ impl Page {
                 self.remove_printer = Some(name);
                 return;
             }
-            Control::Back if self.dictionary.is_some() || self.add_printer || self.remove_printer.is_some() => {
+            Control::Back
+                if self.dictionary.is_some()
+                    || self.add_printer
+                    || self.remove_printer.is_some() =>
+            {
                 self.dictionary = None;
                 self.add_printer = false;
                 self.remove_printer = None;
@@ -214,13 +224,19 @@ impl Page {
             Control::Back | Control::Refresh => Operation::Read,
             _ => Operation::Mutate,
         };
-        let dictionary=self.dictionary;
+        let dictionary = self.dictionary;
         let name = self.name.text().to_owned();
         let address = self.address.text().to_owned();
         self.run(tab, operation, move || {
             match control {
-                Control::Ime(change)=>return input_method::apply(change).map(Data::InputMethod),
-                Control::Submit if tab==Tab::InputMethod=>return input_method::apply(input_method::Change::Dictionary(dictionary.expect("dictionary form"),name)).map(Data::InputMethod),
+                Control::Ime(change) => return input_method::apply(change).map(Data::InputMethod),
+                Control::Submit if tab == Tab::InputMethod => {
+                    return input_method::apply(input_method::Change::Dictionary(
+                        dictionary.expect("dictionary form"),
+                        name,
+                    ))
+                    .map(Data::InputMethod);
+                }
                 Control::Submit => printers::add(&name, &address)?,
                 Control::RemovePrinter(name) => printers::remove(&name)?,
                 Control::DefaultPrinter(name) => printers::make_default(&name)?,

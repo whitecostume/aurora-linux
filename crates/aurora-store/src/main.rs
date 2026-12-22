@@ -1203,15 +1203,17 @@ impl App {
                     "../../resources/assets/icons/png/apps/{name}-{asset_size}.png"
                 ))
             });
-            let icon = [
-                native.and_then(|entry| registry.app_icon_path(entry, size as i32)),
-                aurora_apps::icon_for_size(&app.id, &dirs, size as i32),
-                fallback.and_then(|name| aurora_apps::icon_for_size(name, &dirs, size as i32)),
-                fallback_icon,
-            ]
-            .into_iter()
-            .flatten()
-            .find_map(|path| image::open(path).ok())?;
+            // Stop at the first decodable file. A theme miss can probe dozens
+            // of sizes and categories for each tile on the first frame.
+            let load = |path: PathBuf| image::open(path).ok();
+            let themed =
+                |name: &str| aurora_apps::icon_for_size(name, &dirs, size as i32).and_then(load);
+            let icon = native
+                .and_then(|entry| registry.app_icon_path(entry, size as i32))
+                .and_then(load)
+                .or_else(|| themed(&app.id))
+                .or_else(|| fallback.and_then(themed))
+                .or_else(|| fallback_icon.and_then(load))?;
             Some(
                 icon.resize_exact(size, size, image::imageops::FilterType::Triangle)
                     .into_rgba8(),
@@ -1265,20 +1267,11 @@ impl App {
         let width = self.width as i32;
         let height = self.height as i32;
         let stride = width * 4;
-        let pixels = canvas.into_pixels();
         let (buffer, shm_canvas) = self
             .pool
             .create_buffer(width, height, stride, wl_shm::Format::Argb8888)
             .context("creating store buffer")?;
-        let dst = shm_canvas.as_chunks_mut::<4>().0;
-        let src = pixels.as_chunks::<4>().0;
-        for (dst, src) in dst.iter_mut().zip(src.iter()) {
-            let alpha = src[3] as u32;
-            dst[0] = (src[2] as u32 * alpha / 255) as u8;
-            dst[1] = (src[1] as u32 * alpha / 255) as u8;
-            dst[2] = (src[0] as u32 * alpha / 255) as u8;
-            dst[3] = src[3];
-        }
+        canvas.write_argb8888(shm_canvas)?;
         self.window.wl_surface().damage_buffer(0, 0, width, height);
         buffer
             .attach_to(self.window.wl_surface())

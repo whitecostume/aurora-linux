@@ -96,6 +96,68 @@ impl RasterSurface {
         ));
         pixels
     }
+    /// SHM uses tightly packed little-endian ARGB8888. Keep premultiplied
+    /// colour throughout, including fractional glyph coverage.
+    pub fn write_argb8888(&self, pixels: &mut [u8]) -> Result<()> {
+        let dst = ImageInfo::new(
+            (self.width, self.height),
+            ColorType::BGRA8888,
+            AlphaType::Premul,
+            None,
+        );
+        anyhow::ensure!(
+            pixels.len() >= dst.compute_min_byte_size()
+                && self
+                    .surface
+                    .borrow_mut()
+                    .read_pixels(&dst, pixels, dst.min_row_bytes(), (0, 0)),
+            "invalid ARGB8888 destination"
+        );
+        Ok(())
+    }
+
+    /// Clear reused slots before letterboxing a page or fading the lock screen.
+    pub fn composite_argb8888(
+        &self,
+        pixels: &mut [u8],
+        size: (i32, i32),
+        origin: (i32, i32),
+        scale: f32,
+        opacity: f32,
+        background: Color,
+    ) -> Result<()> {
+        anyhow::ensure!(
+            size.0 > 0 && size.1 > 0 && scale.is_finite() && scale > 0.,
+            "invalid SHM geometry"
+        );
+        let info = ImageInfo::new(size, ColorType::BGRA8888, AlphaType::Premul, None);
+        anyhow::ensure!(
+            pixels.len() >= info.compute_min_byte_size(),
+            "short SHM buffer"
+        );
+        let mut target = surfaces::wrap_pixels(&info, pixels, info.min_row_bytes(), None)
+            .context("wrapping ARGB8888 destination")?;
+        let canvas = target.canvas();
+        let [r, g, b, a] = background.as_rgba();
+        canvas.clear(sk::Color::from_argb(a, r, g, b));
+        let mut paint = Paint::default();
+        paint.set_alpha_f(opacity.clamp(0., 1.));
+        let dst = Bounds::from_xywh(
+            origin.0 as f32,
+            origin.1 as f32,
+            self.width as f32 * scale,
+            self.height as f32 * scale,
+        );
+        canvas.draw_image_rect_with_sampling_options(
+            self.surface.borrow_mut().image_snapshot(),
+            None,
+            dst,
+            sk::FilterMode::Linear,
+            &paint,
+        );
+        Ok(())
+    }
+
     pub fn into_pixels(self) -> Vec<u8> {
         self.rgba()
     }
@@ -127,14 +189,40 @@ impl RasterSurface {
         self.blend_rgba(&b.pixels, b.width, b.height, x, y)
     }
     pub fn blend_rgba(&mut self, pixels: &[u8], width: u32, height: u32, x: i32, y: i32) {
-        if width == 0 || height == 0 || width as u64 * height as u64 > (pixels.len() / 4) as u64 {
+        self.blend_rgba_scaled(pixels, (width, height), (x, y), (width, height));
+    }
+
+    pub fn blend_rgba_scaled(
+        &mut self,
+        pixels: &[u8],
+        (width, height): (u32, u32),
+        (x, y): (i32, i32),
+        (dw, dh): (u32, u32),
+    ) {
+        if dw == 0
+            || dh == 0
+            || width == 0
+            || height == 0
+            || width as u64 * height as u64 > (pixels.len() / 4) as u64
+        {
             return;
         }
         let src = info(width as i32, height as i32, AlphaType::Unpremul);
         if let Some(image) =
             images::raster_from_data(&src, sk::Data::new_copy(pixels), src.min_row_bytes())
         {
-            self.skia().draw_image(image, (x as f32, y as f32), None);
+            if (width, height) == (dw, dh) {
+                self.skia().draw_image(image, (x as f32, y as f32), None);
+            } else {
+                let dst = Bounds::from_xywh(x as f32, y as f32, dw as f32, dh as f32);
+                self.skia().draw_image_rect_with_sampling_options(
+                    image,
+                    None,
+                    dst,
+                    sk::FilterMode::Linear,
+                    &Paint::default(),
+                );
+            }
         }
     }
     pub fn draw_surface(&mut self, source: &Self, x: i32, y: i32) {
@@ -239,5 +327,30 @@ impl RasterSurface {
             top,
         );
         self.skia().restore();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shm_is_premultiplied_bgra_and_never_writes_past_the_frame() {
+        let mut page = RasterSurface::new_transparent(1, 1);
+        page.fill_rect(0, 0, 1, 1, Color::rgba(255, 0, 0, 128));
+        let mut output = [11; 8];
+        assert!(page.write_argb8888(&mut output[..3]).is_err());
+        page.write_argb8888(&mut output).unwrap();
+        assert_eq!(output, [0, 0, 128, 128, 11, 11, 11, 11]);
+        page.composite_argb8888(
+            &mut output,
+            (2, 1),
+            (1, 0),
+            1.,
+            0.5,
+            Color::rgba(0, 0, 0, 0),
+        )
+        .unwrap();
+        assert_eq!(output, [0, 0, 0, 0, 0, 0, 64, 64]);
     }
 }
