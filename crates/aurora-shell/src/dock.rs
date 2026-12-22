@@ -98,6 +98,51 @@ pub(super) fn push_control_highlight(
     parent.children.push(node);
 }
 
+/// Push a dashed rounded-rect outline along the four straight sides of `rect`,
+/// matching `.media-empty` and the missing-icon placeholder border.
+pub(super) fn push_dashed_rounded_rect(
+    parent: &mut SceneNode,
+    ids: &mut IdGen,
+    rect: Region,
+    radius: f32,
+    color: [u8; 4],
+) {
+    let (x, y, w, h) = (
+        rect.x.round() as i32,
+        rect.y.round() as i32,
+        rect.width.round() as i32,
+        rect.height.round() as i32,
+    );
+    let r = (radius.round() as i32).min(w / 2).min(h / 2);
+    let dash = 4;
+    let step = 7;
+    let mut cx = x + r;
+    while cx < x + w - r {
+        let len = dash.min(x + w - r - cx).max(1);
+        for yy in [y, y + h - 1] {
+            let mut seg = SceneNode::new(ids.next(), SceneRect::xywh(cx, yy, len, 1));
+            seg.fill = Some(Fill::Solid(color));
+            parent.children.push(seg);
+        }
+        cx += step;
+    }
+    let mut cy = y + r;
+    while cy < y + h - r {
+        let len = dash.min(y + h - r - cy).max(1);
+        for xx in [x, x + w - 1] {
+            let mut seg = SceneNode::new(ids.next(), SceneRect::xywh(xx, cy, 1, len));
+            seg.fill = Some(Fill::Solid(color));
+            parent.children.push(seg);
+        }
+        cy += step;
+    }
+    // Subtle corner dots so the rounded corners read cleanly.
+    let mut corners = SceneNode::new(ids.next(), SceneRect::xywh(x, y, w, h));
+    corners.radius = radius;
+    corners.stroke = Some(Stroke::new(scale_alpha(color, 0.35), 1.0));
+    parent.children.push(corners);
+}
+
 /// Rasterize an `aurora-scene` tree with Skia and commit it to a `LayerSurface`.
 pub(super) fn submit_scene(
     surface: &LayerSurface,

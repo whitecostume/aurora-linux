@@ -427,7 +427,12 @@ impl Shell {
                 row.radius = 14.0;
                 row.interactive = true;
                 row.fill = Some(Fill::Solid(if selected {
-                    [palette.accent.r(), palette.accent.g(), palette.accent.b(), 48]
+                    [
+                        palette.accent.r(),
+                        palette.accent.g(),
+                        palette.accent.b(),
+                        48,
+                    ]
                 } else {
                     palette.card.as_rgba()
                 }));
@@ -664,12 +669,7 @@ impl Shell {
         for (index, alpha) in [(3_i32, 24u8), (2, 40), (1, 60)] {
             let mut sh = SceneNode::new(
                 ids.next(),
-                SceneRect::xywh(
-                    x - index,
-                    y + index * 3,
-                    card_w + index * 2,
-                    card_h + index,
-                ),
+                SceneRect::xywh(x - index, y + index * 3, card_w + index * 2, card_h + index),
             );
             sh.radius = CLIP_RADIUS + index as f32;
             sh.fill = Some(Fill::Solid([0, 0, 0, alpha]));
@@ -715,7 +715,8 @@ impl Shell {
                 caption_h.max(1),
             ),
         );
-        note_n.label = Some(SceneLabel::new(&note, caption_style).color(palette.tertiary.as_rgba()));
+        note_n.label =
+            Some(SceneLabel::new(&note, caption_style).color(palette.tertiary.as_rgba()));
         root.children.push(note_n);
 
         let mut right = x + card_w - inset;
@@ -891,7 +892,12 @@ impl Shell {
             let text_w = (inner - text_x - scaled(17)).clamp(1, 330);
             let mut prev_n = SceneNode::new(
                 ids.next(),
-                SceneRect::xywh(row.x as i32 + text_x, row.y as i32 + text_y, text_w, scaled(14).max(1)),
+                SceneRect::xywh(
+                    row.x as i32 + text_x,
+                    row.y as i32 + text_y,
+                    text_w,
+                    scaled(14).max(1),
+                ),
             );
             prev_n.label = Some(
                 SceneLabel::new(entry.preview(), style(10.0, 14.0).weight(WEIGHT_LABEL))
@@ -966,20 +972,19 @@ impl Shell {
                     (status_h - scaled(12)).max(1),
                 ),
             );
-            b_lbl.label = Some(
-                SceneLabel::new(l10n::t(status), note_style).color(
-                    if status == l10n::Key::ClipboardCopying {
-                        palette.secondary.as_rgba()
-                    } else {
-                        palette.danger.as_rgba()
-                    },
-                ),
-            );
+            b_lbl.label = Some(SceneLabel::new(l10n::t(status), note_style).color(
+                if status == l10n::Key::ClipboardCopying {
+                    palette.secondary.as_rgba()
+                } else {
+                    palette.danger.as_rgba()
+                },
+            ));
             banner.children.push(b_lbl);
             root.children.push(banner);
         }
         if let Some(icon) = shield_icon {
-            let mut sh_ic = SceneNode::new(ids.next(), SceneRect::xywh(x + inset, foot_y + 1, 11, 11));
+            let mut sh_ic =
+                SceneNode::new(ids.next(), SceneRect::xywh(x + inset, foot_y + 1, 11, 11));
             sh_ic.image = Some(alpha_mask_icon(&icon, palette.accent.as_rgba()));
             root.children.push(sh_ic);
         }
@@ -987,7 +992,8 @@ impl Shell {
             ids.next(),
             SceneRect::xywh(x + inset + 17, foot_y, privacy_w, privacy_h.max(1)),
         );
-        priv_n.label = Some(SceneLabel::new(&privacy, note_style).color(palette.tertiary.as_rgba()));
+        priv_n.label =
+            Some(SceneLabel::new(&privacy, note_style).color(palette.tertiary.as_rgba()));
         root.children.push(priv_n);
 
         if let Some(action) = focus
@@ -1028,6 +1034,13 @@ impl Shell {
             &root,
             (width, height),
             appear,
-        )
+        )?;
+        // A scene test may stop the shell mid-draw. The footer marks the end
+        // of this layout dump once its buffer has been committed.
+        dump_region(
+            "clipboard.footer",
+            Region::new(x + inset, foot_y, inner, privacy_h),
+        );
+        Ok(())
     }
 }

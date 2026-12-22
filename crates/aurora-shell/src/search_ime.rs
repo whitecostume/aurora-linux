@@ -106,6 +106,149 @@ impl SearchIme {
             placeholder,
         )
     }
+
+    /// Append a pure `aurora-scene` text-input subtree (selection, IME preedit
+    /// underline, horizontally scrolled label, optional caret) to `parent` with
+    /// zero `aurora_text::Canvas` dependency.
+    ///
+    /// Returns `(caret_x_in_parent, show_caret)`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn push_scene_field(
+        &self,
+        parent: &mut aurora_scene::Node,
+        ids: &mut crate::dock::IdGen,
+        fonts: &mut aurora_scene::text::SkiaTextRenderer,
+        field: &mut TextInput,
+        rect: InputRect,
+        style: &InputStyle<'static>,
+        active_ime: bool,
+        placeholder: &str,
+        semantic_label: &str,
+    ) -> (i32, bool) {
+        use aurora_scene::{
+            Fill, Label as SceneLabel, Node as SceneNode, Rect as SceneRect, Semantics,
+        };
+        use aurora_text::InputRenderer;
+
+        let (shown_field, preedit_range, show_caret) =
+            if active_ime && let Some(preview) = self.session.preview(field) {
+                (
+                    Some(preview.field),
+                    Some(preview.preedit_range),
+                    preview.show_caret,
+                )
+            } else {
+                (None, None, true)
+            };
+        let mut temp;
+        let active: &mut TextInput = match shown_field {
+            Some(f) => {
+                temp = f;
+                &mut temp
+            }
+            None => field,
+        };
+
+        let inner_x = style.padding.round() as i32;
+        let inner_w = (rect.width - 2 * inner_x).max(1);
+        let text = active.text().to_owned();
+        let text_style = TextStyle::new(style.font_size, style.line_height, style.family);
+
+        let mut viewport = SceneNode::new(
+            ids.next(),
+            SceneRect::xywh(rect.x + inner_x, rect.y, inner_w, rect.height.max(1)),
+        );
+        viewport.clip_children = true;
+        viewport.semantics = Some(Semantics {
+            role: "textbox".into(),
+            label: semantic_label.into(),
+            disabled: false,
+        });
+
+        let caret_local_x = if text.is_empty() {
+            active.set_scroll(0.0);
+            if !placeholder.is_empty() {
+                let mut ph = SceneNode::new(
+                    ids.next(),
+                    SceneRect::xywh(0, 0, inner_w, rect.height.max(1)),
+                );
+                ph.label = Some(
+                    SceneLabel::new(placeholder, text_style)
+                        .color(style.placeholder.as_rgba())
+                        .single_line()
+                        .vertical_center(),
+                );
+                viewport.children.push(ph);
+            }
+            0
+        } else {
+            let metrics = fonts.input_metrics(&text, style, inner_w as f32);
+            let cursor_x = metrics
+                .caret_x
+                .get(active.cursor())
+                .copied()
+                .unwrap_or(metrics.width);
+            let mut scroll = active
+                .scroll()
+                .clamp(0.0, (metrics.width - inner_w as f32).max(0.0));
+            let pad_end = (inner_w as f32 - 2.0).max(0.0);
+            if cursor_x < scroll {
+                scroll = cursor_x;
+            } else if cursor_x > scroll + pad_end {
+                scroll = cursor_x - pad_end;
+            }
+            active.set_scroll(scroll);
+            let scroll_i = scroll.round() as i32;
+
+            if let Some((a, b)) = active.selection() {
+                let start = metrics.caret_x.get(a).copied().unwrap_or(0.0);
+                let end = metrics.caret_x.get(b).copied().unwrap_or(start);
+                let sx = (start - scroll).round() as i32;
+                let sw = (end - start).round().max(1.0) as i32;
+                let [ar, ag, ab, _] = style.accent.as_rgba();
+                let mut sel = SceneNode::new(
+                    ids.next(),
+                    SceneRect::xywh(sx, 1, sw, (rect.height - 2).max(1)),
+                );
+                sel.radius = 2.0;
+                sel.fill = Some(Fill::Solid([ar, ag, ab, 72]));
+                viewport.children.push(sel);
+            }
+
+            if let Some(range) = preedit_range {
+                let start = metrics.caret_x.get(range.start).copied().unwrap_or(0.0);
+                let end = metrics.caret_x.get(range.end).copied().unwrap_or(start);
+                let ux = (start - scroll).round() as i32;
+                let uw = (end - start).round().max(1.0) as i32;
+                let uy = (rect.height - 2).max(0);
+                let mut under = SceneNode::new(ids.next(), SceneRect::xywh(ux, uy, uw, 2));
+                under.fill = Some(Fill::Solid(style.accent.as_rgba()));
+                viewport.children.push(under);
+            }
+
+            let label_w = (metrics.width.ceil() as i32 + 8).max(inner_w);
+            let mut lbl = SceneNode::new(
+                ids.next(),
+                SceneRect::xywh(-scroll_i, 0, label_w, rect.height.max(1)),
+            );
+            lbl.label = Some(
+                SceneLabel::new(&text, text_style)
+                    .color(style.text.as_rgba())
+                    .single_line()
+                    .vertical_center(),
+            );
+            viewport.children.push(lbl);
+            (cursor_x - scroll).round() as i32
+        };
+
+        let final_scroll = active.scroll();
+        if active_ime {
+            field.set_scroll(final_scroll);
+        }
+
+        parent.children.push(viewport);
+        (rect.x + inner_x + caret_local_x, show_caret)
+    }
 }
 
 wayland_client::delegate_noop!(Shell: ignore ZwpTextInputManagerV3);

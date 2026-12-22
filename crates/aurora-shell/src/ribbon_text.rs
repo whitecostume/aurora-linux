@@ -71,6 +71,10 @@ impl RibbonText {
         &self.engine
     }
 
+    pub fn engine_mut(&mut self) -> &mut SkiaTextRenderer {
+        &mut self.engine
+    }
+
     pub fn backend_label(&self) -> &'static str {
         if self.packaged_fonts {
             "skia"

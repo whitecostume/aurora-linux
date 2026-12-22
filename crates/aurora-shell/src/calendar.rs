@@ -234,6 +234,7 @@ impl crate::Shell {
         };
         use aurora_text::{TextStyle, WEIGHT_LABEL, WEIGHT_STRONG, WEIGHT_TITLE};
         use chrono::Datelike;
+        use smithay_client_toolkit::shell::WaylandSurface;
 
         let palette = self.palette();
         let theme = aurora_common::theme::Theme::from(&self.settings);
@@ -455,7 +456,8 @@ impl crate::Shell {
             );
             if day.has_event {
                 let dot_x = (col_w as f32 * 0.5 - 1.5).round() as i32;
-                let mut dot = SceneNode::new(ids.next(), SceneRect::xywh(dot_x, layout.day - 7, 3, 3));
+                let mut dot =
+                    SceneNode::new(ids.next(), SceneRect::xywh(dot_x, layout.day - 7, 3, 3));
                 dot.radius = 1.5;
                 dot.fill = Some(Fill::Solid(if day.today {
                     palette.on_accent.as_rgba()
@@ -483,11 +485,15 @@ impl crate::Shell {
         if entries.is_empty() {
             let mut empty_node = SceneNode::new(
                 ids.next(),
-                SceneRect::xywh(6, 9 - event_scroll, (content_w - 12).max(1), empty_height.max(1)),
+                SceneRect::xywh(
+                    6,
+                    9 - event_scroll,
+                    (content_w - 12).max(1),
+                    empty_height.max(1),
+                ),
             );
-            empty_node.label = Some(
-                SceneLabel::new(&empty, style(9.5, 13.0)).color(palette.tertiary.as_rgba()),
-            );
+            empty_node.label =
+                Some(SceneLabel::new(&empty, style(9.5, 13.0)).color(palette.tertiary.as_rgba()));
             list_node.children.push(empty_node);
         }
         let title_style = style(9.5, 13.0).weight(WEIGHT_LABEL);
@@ -518,8 +524,10 @@ impl crate::Shell {
             list_node.children.push(bar);
 
             let text_y = y + (layout.event_row - px(13) - px(11) - 1) / 2;
-            let mut title_n =
-                SceneNode::new(ids.next(), SceneRect::xywh(text_x, text_y, text_w, px(13).max(1)));
+            let mut title_n = SceneNode::new(
+                ids.next(),
+                SceneRect::xywh(text_x, text_y, text_w, px(13).max(1)),
+            );
             title_n.label = Some(
                 SceneLabel::new(&entry.event.title, title_style)
                     .color(palette.text.as_rgba())
@@ -593,7 +601,12 @@ impl crate::Shell {
 
         let mut open_n = SceneNode::new(
             ids.next(),
-            SceneRect::xywh(open.x as i32 + 8, label_y, (open_w + 1).max(1), px(12).max(1)),
+            SceneRect::xywh(
+                open.x as i32 + 8,
+                label_y,
+                (open_w + 1).max(1),
+                px(12).max(1),
+            ),
         );
         open_n.label = Some(
             SceneLabel::new(&open_label, foot_style)
