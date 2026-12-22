@@ -1830,7 +1830,7 @@ fn draw_overview(
                 let origin: Point<i32, Physical> = window
                     .visual_content_origin()
                     .to_physical_precise_round(scale);
-                for element in &window_elements[index] {
+                for element in window_elements[index].iter().rev() {
                     let base = element.geometry(Scale::from(scale));
                     let relative_x: i32 = base.loc.x - origin.x;
                     let relative_y: i32 = base.loc.y - origin.y;
@@ -1994,16 +1994,11 @@ pub(super) fn render_window_texture(
                 &damage,
             )
             .map_err(|err| anyhow::anyhow!("drawing window title: {err:?}"))?;
-            for element in &elements {
-                let geometry = element.geometry(Scale::from(scale));
-                if geometry.size.w <= 0 || geometry.size.h <= 0 {
-                    continue;
-                }
-                let local_damage = [Rectangle::from_size(geometry.size)];
-                element
-                    .draw(frame, element.src(), geometry, &local_damage, &[])
-                    .map_err(|err| anyhow::anyhow!("drawing window content: {err:?}"))?;
-            }
+            // Smithay supplies the surface tree front-to-back. Use its
+            // compositor helper so the parent cannot cover above-parent
+            // subsurfaces such as Chromium's download bubble.
+            draw_render_elements(frame, scale, &elements, &damage)
+                .map_err(|err| anyhow::anyhow!("drawing window content: {err:?}"))?;
             Ok(())
         })?;
         let _ = frame

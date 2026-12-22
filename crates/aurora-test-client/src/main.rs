@@ -37,7 +37,7 @@ use smithay_client_toolkit::{
             protocol::{
                 wl_compositor, wl_data_device, wl_data_device_manager::DndAction,
                 wl_data_source::WlDataSource, wl_output, wl_pointer, wl_registry, wl_seat, wl_shm,
-                wl_surface,
+                wl_subcompositor, wl_subsurface, wl_surface,
             },
         },
     },
@@ -159,6 +159,10 @@ struct Args {
     #[arg(long)]
     popup: bool,
 
+    /// Draw an opaque child over the parent surface.
+    #[arg(long)]
+    subsurface: bool,
+
     /// Ask for fullscreen. The compositor must cover the whole output with no
     /// titlebar or border, and the client must receive `fullscreen` in its
     /// configure.
@@ -257,7 +261,23 @@ fn main() -> Result<()> {
     }
     let drag_log = env::var_os("AURORA_TEST_DRAG_LOG").map(PathBuf::from);
 
-    let pool = SlotPool::new(1920 * 1080 * 4, &shm).context("creating shm pool")?;
+    let mut pool = SlotPool::new(1920 * 1080 * 4, &shm).context("creating shm pool")?;
+    let _subsurface = if args.subsurface {
+        let subcompositor: wl_subcompositor::WlSubcompositor = globals.bind(&qh, 1..=1, ())?;
+        let child = compositor.create_surface(&qh);
+        let subsurface = subcompositor.get_subsurface(&child, window.wl_surface(), &qh, ());
+        subsurface.set_position(100, 80);
+        let (buffer, pixels) = pool.create_buffer(60, 60, 240, wl_shm::Format::Argb8888)?;
+        for pixel in pixels.as_chunks_mut::<4>().0 {
+            pixel.copy_from_slice(&[255, 255, 0, 255]);
+        }
+        buffer.attach_to(&child)?;
+        child.damage_buffer(0, 0, 60, 60);
+        child.commit();
+        Some((child, subsurface, buffer))
+    } else {
+        None
+    };
     let output_state = OutputState::new(&globals, &qh);
     let seat_state = SeatState::new(&globals, &qh);
     let gestures = if args.gestures {
@@ -673,6 +693,8 @@ impl PopupHandler for Client {
 
 delegate_xdg_popup!(Client);
 delegate_noop!(Client: xdg_positioner::XdgPositioner);
+delegate_noop!(Client: ignore wl_subcompositor::WlSubcompositor);
+delegate_noop!(Client: ignore wl_subsurface::WlSubsurface);
 
 impl CompositorHandler for Client {
     fn scale_factor_changed(

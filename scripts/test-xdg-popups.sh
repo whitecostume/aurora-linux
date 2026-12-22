@@ -41,7 +41,7 @@ run_scene() {
         [[ -S "$XDG_RUNTIME_DIR/popup-test" ]] && break
         sleep 0.02
     done
-    WAYLAND_DISPLAY=popup-test "$CARGO_TARGET_DIR/debug/aurora-test-client" --csd --popup \
+    WAYLAND_DISPLAY=popup-test "$CARGO_TARGET_DIR/debug/aurora-test-client" --csd --popup --subsurface \
         >"$TMP/client.log" 2>&1 &
     CLIENT_PID=$!
     wait "$COMP_PID" || fail "compositor failed"
@@ -58,6 +58,8 @@ run_scene() {
     grep -q 'popup frame callback' "$TMP/client.log" || fail "popup animation stalled"
     # Parent content ends at x=896. The popup must remain visible at x=990.
     if [[ "$mode" == visible ]]; then
+        [[ "$(convert "$shot" -format '%[pixel:p{215,231}]' info:)" == *'0,255,255'* ]] \
+            || fail "parent surface covered its above-parent subsurface"
         grep -Eq 'output elements ready .*xdg_menus=[1-9]' "$TMP/comp.log" \
             || fail "popup did not reach the output element stack"
         [[ "$(convert "$shot" -format '%[pixel:p{990,175}]' info:)" == *'255,0,255'* ]] \
