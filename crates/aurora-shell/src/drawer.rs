@@ -2284,9 +2284,10 @@ impl Shell {
                 th.fill = Some(Fill::Solid([255, 255, 255, 255]));
                 if self.settings.high_contrast {
                     // .slider input::-webkit-slider-thumb: the 1px high-contrast shadow sits outside the white disc.
-                    let mut edge = SceneNode::new(ids.next(), SceneRect::xywh(
-                        thumb_left - 1, thumb_top - 1, thumb + 2, thumb + 2,
-                    ));
+                    let mut edge = SceneNode::new(
+                        ids.next(),
+                        SceneRect::xywh(thumb_left - 1, thumb_top - 1, thumb + 2, thumb + 2),
+                    );
                     edge.radius = th.radius + 1.0;
                     edge.fill = Some(Fill::Solid(palette.text.as_rgba()));
                     parent.children.push(edge);

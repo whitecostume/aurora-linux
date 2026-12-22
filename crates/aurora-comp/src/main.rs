@@ -6,6 +6,8 @@
 
 mod control;
 mod drm;
+mod effects;
+use effects::{BLUR_SHADER, SHADOW_MARGIN, WINDOW_SHADOW_SHADER};
 mod ime_guard;
 mod live_perf;
 mod output;
@@ -768,8 +770,6 @@ const TITLEBAR_HEIGHT: i32 = titlebar::HEIGHT;
 /// to the client content. The maximised design screen starts at y=32 and its
 /// content at y=67, so this is 35, not 34.
 const FRAME_TOP: i32 = BORDER + TITLEBAR_HEIGHT;
-const SHADOW_MARGIN: i32 = 22;
-const SHADOW_SIGMA: f32 = 8.0;
 /// `.win-controls .close:hover{color:#FF6B6B}`: the design uses this literal
 /// in both themes, not the light theme's darker `danger` token.
 const CLOSE_HOVER: [u8; 4] = [0xFF, 0x6B, 0x6B, 0xFF];
@@ -904,109 +904,6 @@ void main() {
     }
 #endif
     gl_FragColor = color * coverage;
-}
-"#;
-
-/// Soft window shadow: one quad around the window, an analytic rounded-rect
-/// distance field and a gaussian falloff. Drawing a few nested translucent
-/// rounded rectangles instead leaves hard steps that read as concentric
-/// rings on a gradient wallpaper.
-const WINDOW_SHADOW_SHADER: &str = r#"
-#version 100
-
-//_DEFINES_
-
-#ifdef GL_FRAGMENT_PRECISION_HIGH
-precision highp float;
-#else
-precision mediump float;
-#endif
-
-uniform sampler2D tex;
-uniform float alpha;
-uniform vec2 size;
-uniform float radius;
-uniform float inset;
-uniform float sigma;
-varying vec2 v_coords;
-
-void main() {
-    vec2 p = v_coords * size;
-    vec2 half_size = size * 0.5;
-    vec2 inner = half_size - vec2(inset);
-    vec2 q = abs(p - half_size) - (inner - vec2(radius));
-    // ensure_shadow_texture uploads one opaque texel. Inside the window
-    // the Gaussian and edge ramp are both 1, including under glass.
-    if (max(q.x, q.y) <= 0.0 && inset >= 2.0) {
-        gl_FragColor = vec4(0.0, 0.0, 0.0, alpha);
-        return;
-    }
-    vec4 base = texture2D(tex, v_coords);
-    float outside = max(length(max(q, vec2(0.0))) - radius, 0.0);
-    float falloff = exp(-(outside * outside) / (2.0 * sigma * sigma));
-    // Fade the quad's own border out so the shadow never shows a hard edge.
-    float edge = min(min(p.x, size.x - p.x), min(p.y, size.y - p.y));
-    falloff *= smoothstep(0.0, 2.0, edge);
-    gl_FragColor = vec4(0.0, 0.0, 0.0, base.a * falloff * alpha);
-}
-"#;
-
-/// Dual-Kawase blur pass. `mode` 0 downsamples (4 diagonal taps), mode 1
-/// upsamples (8 taps), mode 2 upsamples and applies the Mica tint/noise.
-const KAWASE_SHADER: &str = r#"
-#version 100
-
-//_DEFINES_
-
-#ifdef GL_FRAGMENT_PRECISION_HIGH
-precision highp float;
-#else
-precision mediump float;
-#endif
-
-uniform sampler2D tex;
-uniform vec2 texel;
-uniform int mode;
-uniform vec4 tint;
-uniform float noise_amount;
-varying vec2 v_coords;
-
-float hash(vec2 p) {
-    return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
-}
-
-void main() {
-    vec4 color;
-    if (mode == 0) {
-        color = 0.25 * (
-            texture2D(tex, v_coords + vec2(-0.5, -0.5) * texel) +
-            texture2D(tex, v_coords + vec2( 0.5, -0.5) * texel) +
-            texture2D(tex, v_coords + vec2(-0.5,  0.5) * texel) +
-            texture2D(tex, v_coords + vec2( 0.5,  0.5) * texel)
-        );
-    } else {
-        color = (
-            texture2D(tex, v_coords + vec2(-1.0,  0.0) * texel) +
-            texture2D(tex, v_coords + vec2( 1.0,  0.0) * texel) +
-            texture2D(tex, v_coords + vec2( 0.0, -1.0) * texel) +
-            texture2D(tex, v_coords + vec2( 0.0,  1.0) * texel)
-        );
-        color += 0.5 * (
-            texture2D(tex, v_coords + vec2(-1.0, -1.0) * texel) +
-            texture2D(tex, v_coords + vec2( 1.0, -1.0) * texel) +
-            texture2D(tex, v_coords + vec2(-1.0,  1.0) * texel) +
-            texture2D(tex, v_coords + vec2( 1.0,  1.0) * texel)
-        );
-        color /= 6.0;
-    }
-
-    if (mode == 2) {
-        color.rgb = mix(color.rgb, tint.rgb, tint.a);
-        float noise = hash(v_coords * 2048.0) - 0.5;
-        color.rgb += noise * noise_amount;
-        color.a = 1.0;
-    }
-    gl_FragColor = color;
 }
 "#;
 
@@ -1483,18 +1380,12 @@ enum TouchpadSwipeMode {
     Overview,
 }
 
-/// Downsample/upsample textures for the dual-Kawase chain. The final upsample
-/// is the full-size Mica texture used under translucent window frames.
-struct MicaChain {
-    #[allow(dead_code)]
+/// Scratch textures for one downsampled, separable Gaussian.
+struct AcrylicChain {
     downs: Vec<GlesTexture>,
-    ups: Vec<GlesTexture>,
-}
-
-impl MicaChain {
-    fn texture(&self) -> &GlesTexture {
-        self.ups.last().expect("mica chain has an upsample target")
-    }
+    horizontal: GlesTexture,
+    vertical: GlesTexture,
+    output: GlesTexture,
 }
 
 /// Per-surface acrylic description, stored in the surface's `data_map` so it
@@ -1598,6 +1489,7 @@ fn resolve_work_area(
 
 /// One acrylic layer resolved to physical screen coordinates for this frame.
 struct AcrylicTarget {
+    filter: effects::Filter,
     layer: usize,
     destination: Rectangle<i32, Physical>,
     radius: f32,
@@ -2175,8 +2067,8 @@ struct App {
     scene_texture: Option<(Size<i32, BufferCoord>, GlesTexture)>,
     acrylic_program: Option<GlesTexProgram>,
     acrylic_program_failed: bool,
-    /// Dual-Kawase chains cached per acrylic region size.
-    acrylic_chains: HashMap<(i32, i32), MicaChain>,
+    /// Scratch targets keyed by expanded sample size and reduction level.
+    acrylic_chains: HashMap<(i32, i32, u32), AcrylicChain>,
     acrylic_inputs: Vec<GlesTexture>,
     /// Last built backdrop per region, reused while only the wallpaper shows
     /// behind it. The value keeps the wallpaper key it was built from.

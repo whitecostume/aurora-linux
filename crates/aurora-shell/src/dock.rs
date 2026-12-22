@@ -153,7 +153,16 @@ pub(super) fn submit_scene(
     size: (i32, i32),
     opacity: f32,
 ) -> Result<()> {
-    submit_with_effects(surface, pool, fonts, theme, root, size, opacity, std::iter::empty())
+    submit_with_effects(
+        surface,
+        pool,
+        fonts,
+        theme,
+        root,
+        size,
+        opacity,
+        std::iter::empty(),
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -196,7 +205,13 @@ pub(super) fn submit_with_effects(
         .map_err(|err| anyhow::anyhow!("Skia scene composite failed: {err}"))?;
     }
     for effect in effects {
-        aurora_text::shrink_region(shm_canvas, width, height, effect.bounds.rect(), effect.scale);
+        aurora_text::shrink_region(
+            shm_canvas,
+            width,
+            height,
+            effect.bounds.rect(),
+            effect.scale,
+        );
     }
     surface.wl_surface().damage_buffer(0, 0, width, height);
     buffer

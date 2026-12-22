@@ -2021,6 +2021,11 @@ pub(super) fn ensure_shadow_program(app: &mut App, renderer: &mut GlesRenderer) 
             UniformName::new("radius", UniformType::_1f),
             UniformName::new("inset", UniformType::_1f),
             UniformName::new("sigma", UniformType::_1f),
+            UniformName::new("spread", UniformType::_1f),
+            UniformName::new("pixel", UniformType::_1f),
+            UniformName::new("offset", UniformType::_2f),
+            UniformName::new("shadow_color", UniformType::_4f),
+            UniformName::new("ring_color", UniformType::_4f),
         ],
     ) {
         Ok(program) => app.shadow_program = Some(program),
@@ -2039,17 +2044,15 @@ fn ensure_blur_program(app: &mut App, renderer: &mut GlesRenderer) {
         return;
     }
     match renderer.compile_custom_texture_shader(
-        KAWASE_SHADER,
+        BLUR_SHADER,
         &[
             UniformName::new("texel", UniformType::_2f),
-            UniformName::new("mode", UniformType::_1i),
-            UniformName::new("tint", UniformType::_4f),
-            UniformName::new("noise_amount", UniformType::_1f),
+            UniformName::new("decay", UniformType::_1f),
         ],
     ) {
         Ok(program) => app.blur_program = Some(program),
         Err(err) => {
-            warn!(?err, "could not compile dual-Kawase shader; Mica disabled");
+            warn!(?err, "could not compile Gaussian shader; acrylic disabled");
             app.blur_program_failed = true;
         }
     }
@@ -2107,111 +2110,110 @@ fn ensure_scene_texture(
         .clone())
 }
 
-fn create_acrylic_chain(renderer: &mut GlesRenderer, width: i32, height: i32) -> Result<MicaChain> {
-    let output = (width.max(1), height.max(1));
-    let (mut width, mut height) = output;
+fn create_acrylic_chain(
+    renderer: &mut GlesRenderer,
+    sample: Size<i32, BufferCoord>,
+    output: Size<i32, BufferCoord>,
+    mut levels: u32,
+) -> Result<AcrylicChain> {
     let mut downs = Vec::new();
-    let mut sizes = Vec::new();
-    for _ in 0..4 {
-        width = (width / 2).max(8);
-        height = (height / 2).max(8);
-        sizes.push((width, height));
-        downs.push(
-            renderer
-                .create_buffer(
-                    DrmFourcc::Argb8888,
-                    Size::<i32, BufferCoord>::from((width, height)),
-                )
-                .map_err(|err| anyhow::anyhow!("allocating an acrylic target: {err:?}"))?,
-        );
+    let mut size = sample;
+    while levels > 0 {
+        let reduction = 1 << levels.min(2);
+        size = Size::from(((size.w / reduction).max(1), (size.h / reduction).max(1)));
+        downs.push(renderer.create_buffer(DrmFourcc::Argb8888, size)?);
+        levels = levels.saturating_sub(2);
     }
-    let mut ups = Vec::new();
-    for (width, height) in sizes.iter().rev().skip(1) {
-        ups.push(
-            renderer
-                .create_buffer(
-                    DrmFourcc::Argb8888,
-                    Size::<i32, BufferCoord>::from((*width, *height)),
-                )
-                .map_err(|err| anyhow::anyhow!("allocating an acrylic target: {err:?}"))?,
-        );
-    }
-    ups.push(
-        renderer
-            .create_buffer(DrmFourcc::Argb8888, Size::<i32, BufferCoord>::from(output))
-            .map_err(|err| anyhow::anyhow!("allocating an acrylic target: {err:?}"))?,
-    );
-    Ok(MicaChain { downs, ups })
+    Ok(AcrylicChain {
+        downs,
+        horizontal: renderer.create_buffer(DrmFourcc::Argb8888, size)?,
+        vertical: renderer.create_buffer(DrmFourcc::Argb8888, size)?,
+        output: renderer.create_buffer(DrmFourcc::Argb8888, output)?,
+    })
 }
 
-/// Blur a region of the already-rendered scene through a dual-Kawase chain.
-/// The chain textures are cached per region size; a layer toggles between a
-/// couple of sizes, so the cache stays tiny.
+/// Keep the padded neighbourhood until both axes have been filtered.
+/// Crop only on reconstruction, using fractional texels for odd extents.
 pub(super) fn build_acrylic_blur(
     app: &mut App,
     renderer: &mut GlesRenderer,
     scene: &GlesTexture,
     region: Rectangle<i32, BufferCoord>,
+    filter: effects::Filter,
 ) -> Result<GlesTexture> {
     ensure_blur_program(app, renderer);
-    let key = (region.size.w.max(1), region.size.h.max(1));
+    let sample = sample_extent(region, filter)
+        .intersection(Rectangle::from_size(scene.size()))
+        .context("empty blur input")?;
+    let levels = effects::levels(filter.sigma);
+    let key = (sample.size.w, sample.size.h, levels);
     let mut chain = match app.acrylic_chains.remove(&key) {
-        Some(chain)
-            if chain
-                .ups
-                .last()
-                .is_some_and(|texture| texture.size() == Size::<i32, BufferCoord>::from(key)) =>
-        {
-            chain
-        }
-        _ => create_acrylic_chain(renderer, key.0, key.1)?,
+        Some(chain) => chain,
+        None => create_acrylic_chain(renderer, sample.size, region.size, levels)?,
     };
-    // Two panels can have the same dimensions but different backdrops.
-    // Reuse intermediate targets, never overwrite a cached final texture.
-    if let Some(last) = chain.ups.last_mut()
-        && !last.is_unique_reference()
-    {
-        *last = renderer.create_buffer(DrmFourcc::Argb8888, Size::from(key))?;
+    // Equal footprints can have different crops or different contributors.
+    if chain.output.size() != region.size || !chain.output.is_unique_reference() {
+        chain.output = renderer.create_buffer(DrmFourcc::Argb8888, region.size)?;
     }
     let program = app
         .blur_program
         .as_ref()
-        .ok_or_else(|| anyhow::anyhow!("dual-Kawase shader unavailable"))?;
-
-    let clear = Color32F::new(0.0, 0.0, 0.0, 0.0);
+        .context("Gaussian shader unavailable")?;
     let mut source = scene;
-    let mut source_rect = region;
+    let mut source_rect = sample;
     for target in &mut chain.downs {
-        kawase_pass_from(
+        let step = (
+            source_rect.size.w as f32 / target.size().w as f32,
+            source_rect.size.h as f32 / target.size().h as f32,
+        );
+        blur_pass(
             renderer,
             source,
-            source_rect,
+            source_rect.to_f64(),
             target,
-            program,
-            0,
-            clear,
-            0.0,
+            Some(program),
+            (step.0 * 0.25, step.1 * 0.25),
+            0.,
         )?;
         source = target;
         source_rect = Rectangle::from_size(target.size());
     }
-    let ups_len = chain.ups.len();
-    for (index, target) in chain.ups.iter_mut().enumerate() {
-        let final_pass = index + 1 == ups_len;
-        kawase_pass_from(
-            renderer,
-            source,
-            source_rect,
-            target,
-            program,
-            if final_pass { 2 } else { 1 },
-            clear,
-            0.0,
-        )?;
-        source = target;
-        source_rect = Rectangle::from_size(target.size());
-    }
-    let texture = chain.texture().clone();
+    let dx = sample.size.w as f64 / source_rect.size.w as f64;
+    let dy = sample.size.h as f64 / source_rect.size.h as f64;
+    let decay = |step: f64| (-0.5 / effects::kernel_sigma(filter.sigma, step as f32).powi(2)).exp();
+    blur_pass(
+        renderer,
+        source,
+        source_rect.to_f64(),
+        &mut chain.horizontal,
+        Some(program),
+        (1., 0.),
+        decay(dx),
+    )?;
+    blur_pass(
+        renderer,
+        &chain.horizontal,
+        Rectangle::from_size(chain.horizontal.size()).to_f64(),
+        &mut chain.vertical,
+        Some(program),
+        (0., 1.),
+        decay(dy),
+    )?;
+    let offset = region.loc - sample.loc;
+    let crop = Rectangle::new(
+        (offset.x as f64 / dx, offset.y as f64 / dy).into(),
+        (region.size.w as f64 / dx, region.size.h as f64 / dy).into(),
+    );
+    blur_pass(
+        renderer,
+        &chain.vertical,
+        crop,
+        &mut chain.output,
+        None,
+        (0., 0.),
+        0.,
+    )?;
+    let texture = chain.output.clone();
     if app.acrylic_chains.len() >= 16 {
         app.acrylic_chains.clear();
     }
@@ -2264,6 +2266,7 @@ pub(super) fn acrylic_targets(
         };
         let radius_scale = anim.scale_x.min(anim.scale_y);
         targets.push(AcrylicTarget {
+            filter: effects::Filter::for_layer(&layer.namespace, scale),
             layer: index,
             destination,
             radius: acrylic.radius * radius_scale * scale as f32,
@@ -2281,7 +2284,7 @@ pub(super) fn resolve_acrylic(app: &mut App, screen: Size<i32, Physical>) -> Vec
     let mut targets = acrylic_targets(app, screen, None, app.scene_scale);
     for target in &mut targets {
         let destination = target.destination;
-        let Some(scene_key) = backdrop_key(app, destination) else {
+        let Some(scene_key) = backdrop_key(app, destination, target.filter) else {
             continue;
         };
         let key = (
@@ -2299,11 +2302,10 @@ pub(super) fn resolve_acrylic(app: &mut App, screen: Size<i32, Physical>) -> Vec
     targets
 }
 
-// Only the first Kawase pass samples the desktop. Half-texel offsets
-// plus linear interpolation need a guard on both sides. Later passes
-// sample the private pyramid, never neighbouring windows.
-fn sample_extent(rect: Rectangle<i32, Physical>) -> Rectangle<i32, Physical> {
-    let guard = 2;
+// The local render, cache invalidation and full-scene path must agree on
+// the entire neighbourhood influencing the visible panel.
+fn sample_extent<K>(rect: Rectangle<i32, K>, filter: effects::Filter) -> Rectangle<i32, K> {
+    let guard = filter.guard();
     Rectangle::new(
         rect.loc - Point::from((guard, guard)),
         Size::from((rect.size.w + 2 * guard, rect.size.h + 2 * guard)),
@@ -2327,6 +2329,7 @@ struct SamplePart {
 }
 
 pub(super) struct LocalBackdrop {
+    filter: effects::Filter,
     sample: Rectangle<i32, Physical>,
     destination: Rectangle<i32, Physical>,
     parts: Vec<SamplePart>,
@@ -2366,22 +2369,22 @@ pub(super) fn local_backdrops(
     };
     for target in targets {
         let destination = target.destination;
-        let sample = sample_extent(destination)
+        let sample = sample_extent(destination, target.filter)
             .intersection(output)
             .context("acrylic outside output")?;
         // A transient snap preview stays inside the work area. Only panels
-        // whose visible destination overlaps the preview need a separate blur
+        // whose sampling footprint overlaps the preview need a separate blur
         // entry; untouched panels (such as the top ribbon) keep their steady
         // texture and Id across preview enter and exit.
-        let use_preview = preview_physical.is_some_and(|p| p.overlaps(destination));
+        let use_preview = preview_physical.is_some_and(|p| p.overlaps(sample));
         let (prev_map, active_map) = if use_preview {
             (&mut prev_preview, &mut *preview_cache)
         } else {
             (&mut prev_steady, &mut *steady_cache)
         };
-        let old = prev_map
-            .remove(&target.layer)
-            .filter(|b| b.sample == sample && b.destination == destination);
+        let old = prev_map.remove(&target.layer).filter(|b| {
+            b.sample == sample && b.destination == destination && b.filter == target.filter
+        });
         let mut parts = Vec::new();
         let mut reusable = old.is_some();
         for e in stack {
@@ -2456,7 +2459,7 @@ pub(super) fn local_backdrops(
             Point::from((offset.x, offset.y)),
             Size::from((destination.size.w, destination.size.h)),
         );
-        let texture = build_acrylic_blur(app, renderer, &input, region)?;
+        let texture = build_acrylic_blur(app, renderer, &input, region, target.filter)?;
         if app.acrylic_inputs.len() < 4 && i64::from(size.w) * i64::from(size.h) <= 1_048_576 {
             app.acrylic_inputs.push(input);
         }
@@ -2464,6 +2467,7 @@ pub(super) fn local_backdrops(
             active_map.insert(
                 target.layer,
                 LocalBackdrop {
+                    filter: target.filter,
                     sample,
                     destination,
                     parts,
@@ -2487,7 +2491,7 @@ pub(super) fn local_backdrops(
 fn save_backdrop(app: &mut App, target: &mut AcrylicTarget, texture: GlesTexture) {
     let rect = target.destination;
     let key = (rect.loc.x, rect.loc.y, rect.size.w, rect.size.h);
-    if let Some(scene) = backdrop_key(app, rect) {
+    if let Some(scene) = backdrop_key(app, rect, target.filter) {
         if app.acrylic_cache.len() >= 8 && !app.acrylic_cache.contains_key(&key) {
             app.acrylic_cache.clear();
         }
@@ -2514,7 +2518,7 @@ fn build_dynamic_acrylic(
             Point::from((destination.loc.x, destination.loc.y)),
             Size::from((destination.size.w, destination.size.h)),
         );
-        match build_acrylic_blur(app, renderer, scene, region) {
+        match build_acrylic_blur(app, renderer, scene, region, target.filter) {
             Ok(texture) => save_backdrop(app, target, texture),
             Err(err) => warn!(%err, "acrylic backdrop failed; drawing the layer without it"),
         }
@@ -2523,6 +2527,8 @@ fn build_dynamic_acrylic(
 
 #[derive(PartialEq)]
 pub(super) struct BackdropKey {
+    filter: effects::Filter,
+    dark: bool,
     wallpaper: Option<WallpaperKey>,
     windows: Vec<Contributor>,
 }
@@ -2540,8 +2546,12 @@ struct Contributor {
 // invalidate its own backdrop. Include stacking order, shadows, animation
 // geometry and every intersecting client revision. Untracked effects bypass
 // the cache rather than leaving stale pixels after a popup or X11 move.
-fn backdrop_key(app: &App, region: Rectangle<i32, Physical>) -> Option<BackdropKey> {
-    let region = sample_extent(region);
+fn backdrop_key(
+    app: &App,
+    region: Rectangle<i32, Physical>,
+    filter: effects::Filter,
+) -> Option<BackdropKey> {
+    let region = sample_extent(region, filter);
     if app.overview
         || !app.ime_popups.is_empty()
         || !app.windows.iter().all(|w| w.as_x11().is_none())
@@ -2582,6 +2592,8 @@ fn backdrop_key(app: &App, region: Rectangle<i32, Physical>) -> Option<BackdropK
         }
     }
     Some(BackdropKey {
+        filter,
+        dark: app.settings.dark,
         wallpaper: app.wallpaper_key,
         windows,
     })
@@ -2643,17 +2655,15 @@ fn draw_acrylic_backdrop(
     frame: &mut GlesFrame<'_, '_>,
     program: Option<&GlesTexProgram>,
     texture: &GlesTexture,
-    destination: Rectangle<i32, Physical>,
-    radius: f32,
-    tint: Color32F,
-    opacity: f32,
+    target: &AcrylicTarget,
 ) -> Result<()> {
+    let destination = target.destination;
     let Some(program) = program else {
         return Ok(());
     };
     let source = Rectangle::from_size(texture.size()).to_f64();
     let local_damage = [Rectangle::from_size(destination.size)];
-    let uniforms = acrylic_uniforms(destination, radius, tint);
+    let uniforms = acrylic_uniforms(target);
     frame
         .render_texture_from_to(
             texture,
@@ -2662,7 +2672,7 @@ fn draw_acrylic_backdrop(
             &local_damage,
             &[],
             Transform::Normal,
-            opacity,
+            target.opacity,
             Some(program),
             &uniforms,
         )
@@ -2682,15 +2692,7 @@ fn draw_scene_layers(
         if let Some(target) = acrylic.iter().find(|target| target.layer == index)
             && let Some(texture) = target.texture.as_ref()
         {
-            draw_acrylic_backdrop(
-                frame,
-                program,
-                texture,
-                target.destination,
-                target.radius,
-                target.tint,
-                target.opacity,
-            )?;
+            draw_acrylic_backdrop(frame, program, texture, target)?;
         }
         draw_render_elements(frame, 1.0, &elements[index], damage)
             .map_err(|err| anyhow::anyhow!("drawing layer: {err}"))?;
@@ -2698,19 +2700,14 @@ fn draw_scene_layers(
     Ok(())
 }
 
-/// Run one Kawase pass from a sub-rectangle of `source`. Acrylic's first
-/// downsample reads only the backdrop behind the layer out of the full-screen
-/// scene texture.
-#[allow(clippy::too_many_arguments)]
-fn kawase_pass_from(
+fn blur_pass(
     renderer: &mut GlesRenderer,
     source: &GlesTexture,
-    source_rect: Rectangle<i32, BufferCoord>,
+    source_rect: Rectangle<f64, BufferCoord>,
     target: &mut GlesTexture,
-    program: &GlesTexProgram,
-    mode: i32,
-    tint: Color32F,
-    noise: f32,
+    program: Option<&GlesTexProgram>,
+    step: (f32, f32),
+    decay: f32,
 ) -> Result<()> {
     let source_size = source.size();
     let target_size = target.size();
@@ -2728,26 +2725,21 @@ fn kawase_pass_from(
     let uniforms = [
         Uniform::new(
             "texel",
-            (
-                1.0 / source_size.w.max(1) as f32,
-                1.0 / source_size.h.max(1) as f32,
-            ),
+            (step.0 / source_size.w as f32, step.1 / source_size.h as f32),
         ),
-        Uniform::new("mode", mode),
-        Uniform::new("tint", (tint.r(), tint.g(), tint.b(), tint.a())),
-        Uniform::new("noise_amount", noise),
+        Uniform::new("decay", decay),
     ];
     frame
         .render_texture_from_to(
             source,
-            source_rect.to_f64(),
+            source_rect,
             destination,
             &[destination],
             &[],
             Transform::Normal,
             1.0,
-            Some(program),
-            &uniforms,
+            program,
+            if program.is_some() { &uniforms } else { &[] },
         )
         .map_err(|err| anyhow::anyhow!("running blur pass: {err:?}"))?;
     let _ = frame
@@ -3052,20 +3044,13 @@ fn draw_shadow_rect(
     scale: f64,
     damage: &[Rectangle<i32, Physical>],
 ) -> anyhow::Result<()> {
-    let rect: Rectangle<i32, Physical> =
-        expand_rect(frame_rect, SHADOW_MARGIN).to_physical_precise_round(scale);
-    let shadow = (if dark { 0.26 } else { 0.13 }) * alpha;
     if let (Some(program), Some(texture)) = (program, texture) {
-        let inner: Rectangle<i32, Physical> = frame_rect.to_physical_precise_round(scale);
-        let inset = ((rect.size.w - inner.size.w) as f32) * 0.5;
+        let rect: Rectangle<i32, Physical> =
+            expand_rect(frame_rect, SHADOW_MARGIN).to_physical_precise_round(scale);
         let source = Rectangle::from_size(texture.size()).to_f64();
         let local_damage = [Rectangle::from_size(rect.size)];
-        let uniforms = [
-            Uniform::new("size", (rect.size.w as f32, rect.size.h as f32)),
-            Uniform::new("radius", radius),
-            Uniform::new("inset", inset),
-            Uniform::new("sigma", SHADOW_SIGMA),
-        ];
+        let uniforms =
+            effects::Shadow::window(dark).uniforms(rect.size, radius, scale, SHADOW_MARGIN);
         frame
             .render_texture_from_to(
                 texture,
@@ -3074,12 +3059,14 @@ fn draw_shadow_rect(
                 &local_damage,
                 &[],
                 Transform::Normal,
-                shadow,
+                alpha,
                 Some(program),
                 &uniforms,
             )
             .map_err(|err| anyhow::anyhow!("drawing soft shadow: {err:?}"))?;
     } else {
+        let shadow = (if dark { 0.26 } else { 0.13 }) * alpha;
+        let rect = expand_rect(frame_rect, 6).to_physical_precise_round(scale);
         frame
             .draw_solid(rect, damage, premul(0.0, 0.0, 0.0, shadow))
             .map_err(|err| anyhow::anyhow!("drawing flat shadow: {err:?}"))?;
@@ -3584,11 +3571,10 @@ pub(super) fn focus_strips(
     (strips, color)
 }
 
-pub(super) fn acrylic_uniforms(
-    destination: Rectangle<i32, Physical>,
-    radius: f32,
-    tint: Color32F,
-) -> [Uniform<'static>; 5] {
+pub(super) fn acrylic_uniforms(target: &AcrylicTarget) -> [Uniform<'static>; 5] {
+    let destination = target.destination;
+    let radius = target.radius;
+    let tint = target.tint;
     [
         Uniform::new(
             "size",
@@ -3596,8 +3582,8 @@ pub(super) fn acrylic_uniforms(
         ),
         Uniform::new("radius", radius),
         Uniform::new("tint", (tint.r(), tint.g(), tint.b(), tint.a())),
-        Uniform::new("noise_amount", 0.018),
-        Uniform::new("saturation", 1.15),
+        Uniform::new("noise_amount", 0.),
+        Uniform::new("saturation", target.filter.saturation),
     ]
 }
 
@@ -3608,15 +3594,17 @@ mod tests {
     #[test]
     fn glass_damage_is_relative_to_the_element_and_includes_the_filter_guard() {
         let panel = Rectangle::new((100, 200).into(), (300, 44).into());
-        let sample = sample_extent(panel);
+        let sample = sample_extent(panel, effects::Filter::for_layer("aurora-ribbon", 1.));
         let window = Rectangle::new((-50, 150).into(), (900, 500).into());
         let changed =
             |x, y| intersects_sample(window, sample, Rectangle::new((x, y).into(), (1, 1).into()));
         assert!(changed(150, 50));
         assert!(changed(148, 48));
         assert!(changed(451, 95));
-        assert!(!changed(146, 50));
-        assert!(!changed(150, 97));
+        assert!(changed(73, 50));
+        assert!(!changed(72, 50));
+        assert!(changed(150, 170));
+        assert!(!changed(150, 171));
         assert!(!changed(700, 200));
     }
 

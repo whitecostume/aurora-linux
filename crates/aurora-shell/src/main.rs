@@ -17,11 +17,11 @@ mod dock_windows;
 mod drawer;
 mod launcher;
 mod media;
+mod menu_scene;
 mod overlays;
 mod pacing;
 mod probe;
 mod quick_settings;
-mod menu_scene;
 mod ribbon_canvas;
 mod ribbon_text;
 mod search_ime;
@@ -106,8 +106,8 @@ use aurora_common::{
 };
 use aurora_motion::{Spring, SpringConfig};
 use aurora_text::{
-    InputRect, InputStyle, TextColor, TextInput, TextRenderer, TextStyle, TextWeight,
-    WEIGHT_BODY, WEIGHT_LABEL, WEIGHT_STRONG, WEIGHT_TITLE,
+    InputRect, InputStyle, TextColor, TextInput, TextRenderer, TextStyle, TextWeight, WEIGHT_BODY,
+    WEIGHT_LABEL, WEIGHT_STRONG, WEIGHT_TITLE,
 };
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState},
@@ -4320,7 +4320,9 @@ impl Shell {
         let clock_line = chrome::clock_line(layout.clock, height, clock_style);
         let mut pixels = vec![0; width as usize * height as usize * 4];
         let mut surface = ribbon_canvas::surface(&mut pixels, width, height)?;
-        let mut canvas = ribbon_canvas::RibbonCanvas {target: surface.canvas()};
+        let mut canvas = ribbon_canvas::RibbonCanvas {
+            target: surface.canvas(),
+        };
         let mut ribbon_regions: Vec<(Region, RibbonAction)> = Vec::new();
         let mut workspace_regions: Vec<(Region, u32)> = Vec::new();
 
@@ -4336,7 +4338,9 @@ impl Shell {
             } else {
                 [0xF2u8, 0xF6, 0xF4]
             };
-            canvas.fill(Region::new(0,0,width,height), 0.,
+            canvas.fill(
+                Region::new(0, 0, width, height),
+                0.,
                 TextColor::rgba(base[0], base[1], base[2], 255),
             );
         }
@@ -4651,7 +4655,7 @@ impl Shell {
             .chain(ribbon.workspace_regions.iter().map(|(r, _)| r.rounded(6.)));
         let mut presses = Vec::new();
         for effect in ribbon.feedback.effects(&theme, controls) {
-            if let Some((radius,tint)) = effect.tint {
+            if let Some((radius, tint)) = effect.tint {
                 canvas.fill(effect.bounds, radius, tint);
             }
             if effect.scale < 1.0 {
@@ -4660,9 +4664,17 @@ impl Shell {
         }
         drop(surface);
         for effect in presses {
-            aurora_text::shrink_region(&mut pixels, width, height, effect.bounds.rect(), effect.scale);
+            aurora_text::shrink_region(
+                &mut pixels,
+                width,
+                height,
+                effect.bounds.rect(),
+                effect.scale,
+            );
         }
-        let (buffer, dst) = ribbon.pool.create_buffer(width, height, width * 4, wl_shm::Format::Argb8888)
+        let (buffer, dst) = ribbon
+            .pool
+            .create_buffer(width, height, width * 4, wl_shm::Format::Argb8888)
             .context("creating ribbon buffer")?;
         // Skia and wl_shm both use premultiplied BGRA. Fade all four channels together.
         if fade >= 1.0 {
@@ -4672,8 +4684,13 @@ impl Shell {
                 *to = (from as f32 * fade).round() as u8;
             }
         }
-        ribbon.surface.wl_surface().damage_buffer(0, 0, width, height);
-        buffer.attach_to(ribbon.surface.wl_surface()).context("attaching ribbon buffer")?;
+        ribbon
+            .surface
+            .wl_surface()
+            .damage_buffer(0, 0, width, height);
+        buffer
+            .attach_to(ribbon.surface.wl_surface())
+            .context("attaching ribbon buffer")?;
         ribbon.surface.commit();
         Ok(())
     }

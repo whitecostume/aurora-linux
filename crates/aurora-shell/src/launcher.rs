@@ -10,8 +10,8 @@
 use super::*;
 
 use aurora_scene::{
-    Fill, GradientStop, Label as SceneLabel, Node as SceneNode,
-    Rect as SceneRect, Semantics, Snapshot as SceneSnapshot, Stroke, TextAlign,
+    Fill, GradientStop, Label as SceneLabel, Node as SceneNode, Rect as SceneRect, Semantics,
+    Snapshot as SceneSnapshot, Stroke, TextAlign,
 };
 
 pub(super) struct LauncherSceneCache {
@@ -20,7 +20,9 @@ pub(super) struct LauncherSceneCache {
     size: (i32, i32),
 }
 
-use crate::dock::{IdGen, alpha_mask_icon, orb_gradient, region_rect, rgba_icon, scale_alpha as blend_alpha};
+use crate::dock::{
+    IdGen, alpha_mask_icon, orb_gradient, region_rect, rgba_icon, scale_alpha as blend_alpha,
+};
 
 fn scene_focus_ring(id: u64, region: Region, radius: f32, color: [u8; 4]) -> SceneNode {
     // `.launcher button:focus-visible { outline: 2px solid var(--launch-focus); outline-offset: 2px }`
@@ -326,22 +328,38 @@ impl Shell {
         let input_w = (layout.search.width as i32 - kbd_width - 72).max(1);
         let input_y = layout.search.y as i32 + (layout.search.height as i32 - line_height) / 2;
         if aurora_text::LayoutDump::from_env().enabled() {
-            println!("launcher search backend={}", self.ribbon_text.backend_label());
+            println!(
+                "launcher search backend={}",
+                self.ribbon_text.backend_label()
+            );
         }
         let caret = {
             let launcher = self.launcher.as_mut().expect("checked above");
             let active_ime = self.search_ime.is_entered(launcher.surface.wl_surface());
             // .launch-search: 16px padding, 17px icon and 11px gap.
-            let field = InputRect::new(44, input_y - layout.search.y as i32, input_w, line_height.max(1));
+            let field = InputRect::new(
+                44,
+                input_y - layout.search.y as i32,
+                input_w,
+                line_height.max(1),
+            );
             let (x, show_caret) = self.search_ime.push_scene_field(
-                &mut search_node, &mut ids, self.ribbon_text.engine_mut(),
-                &mut launcher.search, field, &input_style, active_ime,
-                &crate::l10n::t(crate::l10n::Key::LauncherSearch), "launcher.search.input",
+                &mut search_node,
+                &mut ids,
+                self.ribbon_text.engine_mut(),
+                &mut launcher.search,
+                field,
+                &input_style,
+                active_ime,
+                &crate::l10n::t(crate::l10n::Key::LauncherSearch),
+                "launcher.search.input",
             );
             let x = x.clamp(field.x, field.x + input_w - 1);
             if search_focused && show_caret {
-                let mut cursor = SceneNode::new(ids.next(),
-                    SceneRect::xywh(x, field.y + 2, 1, (line_height - 4).max(1)));
+                let mut cursor = SceneNode::new(
+                    ids.next(),
+                    SceneRect::xywh(x, field.y + 2, 1, (line_height - 4).max(1)),
+                );
                 cursor.fill = Some(Fill::Solid(palette.text.as_rgba()));
                 search_node.children.push(cursor);
             }

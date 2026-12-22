@@ -499,7 +499,16 @@ impl Frame {
                 Transform::Normal,
                 &scene.size().to_logical(1, Transform::Normal),
             );
-        match build_acrylic_blur(app, renderer, scene, region) {
+        match build_acrylic_blur(
+            app,
+            renderer,
+            scene,
+            region,
+            effects::Filter {
+                sigma: 8. * scale as f32,
+                saturation: 1.,
+            },
+        ) {
             Ok(texture) => self.backdrop = Some(texture),
             Err(err) => debug!(%err, "switcher backdrop unavailable"),
         }

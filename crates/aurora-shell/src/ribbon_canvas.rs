@@ -13,7 +13,11 @@ fn color([r, g, b, a]: [u8; 4]) -> sk::Color {
     sk::Color::from_argb(a, r, g, b)
 }
 
-pub fn surface(buffer: &mut [u8], width:i32, height:i32) -> anyhow::Result<sk::Borrows<'_, sk::Surface>> {
+pub fn surface(
+    buffer: &mut [u8],
+    width: i32,
+    height: i32,
+) -> anyhow::Result<sk::Borrows<'_, sk::Surface>> {
     let info = ImageInfo::new(
         (width, height),
         ColorType::BGRA8888,
@@ -21,8 +25,7 @@ pub fn surface(buffer: &mut [u8], width:i32, height:i32) -> anyhow::Result<sk::B
         None,
     );
     let stride = width as usize * 4;
-    sk::surfaces::wrap_pixels(&info, buffer, stride, None)
-        .context("wrapping ribbon pixels")
+    sk::surfaces::wrap_pixels(&info, buffer, stride, None).context("wrapping ribbon pixels")
 }
 
 impl RibbonCanvas<'_> {

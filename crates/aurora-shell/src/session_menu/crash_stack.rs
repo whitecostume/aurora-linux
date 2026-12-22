@@ -69,13 +69,14 @@ impl Stack {
 
     pub(super) fn paint(
         &mut self,
-        canvas: &mut Canvas,
-        text: &mut TextRenderer,
+        scene: &mut MenuScene,
+        text: &aurora_scene::text::SkiaTextRenderer,
         theme: &Theme,
         view: Region,
     ) {
         self.view = view;
-        self.column_width = text.monospace_advance(FONT_SIZE, "JetBrains Mono").max(1.0);
+        let style = TextStyle::new(FONT_SIZE, LINE_HEIGHT as f32, "JetBrains Mono");
+        self.column_width = text.measure_styled("M", style).max(1.);
         let text_width = (view.width as i32 - 2 * INSET).max(1);
         let columns = (text_width as f32 / self.column_width).floor().max(1.0) as usize;
         self.rows.clear();
@@ -91,23 +92,13 @@ impl Stack {
             .scroll
             .min(self.rows.len().saturating_sub(self.visible));
 
-        canvas.fill_rounded_rect(
-            view.x as f32,
-            view.y as f32,
-            view.width as f32,
-            view.height as f32,
-            8.0,
-            color(theme.surface_2),
-        );
-        canvas.stroke_rounded_rect(
-            view.x as f32,
-            view.y as f32,
-            view.width as f32,
-            view.height as f32,
-            8.0,
-            color(theme.glass_border),
-        );
+        scene.panel(view, 8., theme.surface_2, Some(theme.glass_border));
         let x = view.x as i32 + INSET;
+        let mut viewport = aurora_scene::Node::new(
+            scene.ids.next(),
+            aurora_scene::Rect::xywh(x, view.y as i32 + INSET, text_width, text_height),
+        );
+        viewport.clip_children = true;
         let mut selection_color = theme.accent;
         // The prototype's textarea selects with a 35% accent overlay.
         selection_color[3] = 89;
@@ -138,13 +129,14 @@ impl Stack {
                 let selected_x = x + ((left - start) as f32 * self.column_width).round() as i32;
                 let selected_width =
                     ((right.saturating_sub(left)) as f32 * self.column_width).round() as i32;
-                canvas.fill_rect(
-                    selected_x,
-                    y,
-                    selected_width,
-                    row_height,
-                    color(selection_color),
-                );
+                if selected_width > 0 {
+                    scene.panel(
+                        Region::new(selected_x, y, selected_width, row_height),
+                        0.,
+                        selection_color,
+                        None,
+                    );
+                }
             }
             let line: String = self
                 .document
@@ -153,28 +145,33 @@ impl Stack {
                 .skip(start)
                 .take(end - start)
                 .collect();
-            let bitmap = text.rasterize_styled(
-                &line,
-                TextStyle::new(FONT_SIZE, LINE_HEIGHT as f32, "JetBrains Mono"),
-                theme.text_2,
-                text_width as f32,
+            let mut row = aurora_scene::Node::new(
+                scene.ids.next(),
+                aurora_scene::Rect::xywh(0, row_top, text_width, LINE_HEIGHT),
             );
-            let rows = bitmap.height.min(row_height as u32);
-            let bytes = (bitmap.width * rows * 4) as usize;
-            canvas.blend_rgba(&bitmap.pixels[..bytes], bitmap.width, rows, x, y);
+            row.label = Some(
+                aurora_scene::Label::new(line, style)
+                    .color(theme.text_2)
+                    .single_line(),
+            );
+            viewport.children.push(row);
         }
+        scene.root.children.push(viewport);
         if self.rows.len() > self.visible {
             let track = view.height as i32 - 8;
             let thumb = (track * self.visible as i32 / self.rows.len() as i32).max(18);
             let offset =
                 (track - thumb) * self.scroll as i32 / (self.rows.len() - self.visible) as i32;
-            canvas.fill_rounded_rect(
-                (view.x + view.width - 7.0) as f32,
-                (view.y as i32 + 4 + offset) as f32,
-                4.0,
-                thumb as f32,
-                2.0,
-                color(theme.text_3),
+            scene.panel(
+                Region::new(
+                    (view.x + view.width) as i32 - 7,
+                    view.y as i32 + 4 + offset,
+                    4,
+                    thumb,
+                ),
+                2.,
+                theme.text_3,
+                None,
             );
         }
     }

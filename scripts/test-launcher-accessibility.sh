@@ -100,12 +100,25 @@ call() {
 key_state() { call NotifyKeyboardKeycode "$session" '{}' "$1" "$2" >/dev/null; }
 key() { key_state "$1" 1; key_state "$1" 0; sleep .1; }
 modified() { key_state "$1" 1; key "$2"; key_state "$1" 0; }
+# A previous Escape also logged a close. Wait for the current animation to
+# finish before toggling again, and exclude "launcher opened <path>".
+wait_closed() {
+    local opens
+    opens="$(grep -cx 'launcher open' "$tmp/shell.log")"
+    for _ in $(seq 1 100); do
+        if [[ $(grep -cx 'launcher closed' "$tmp/shell.log" || true) -eq "$opens" ]]; then
+            return
+        fi
+        sleep .1
+    done
+    fail "launcher did not close after opening $opens"
+}
 open_launcher() {
     local count
-    count="$(grep -c 'launcher open' "$tmp/shell.log" || true)"
+    count="$(grep -cx 'launcher open' "$tmp/shell.log" || true)"
     modified 125 57
     for _ in $(seq 1 100); do
-        if [[ $(grep -c 'launcher open' "$tmp/shell.log" || true) -gt "$count" ]] &&
+        if [[ $(grep -cx 'launcher open' "$tmp/shell.log" || true) -gt "$count" ]] &&
             [[ $(grep 'launcher layout focus=' "$tmp/shell.log" | tail -1) == *'focus=Search selected=0 '* ]]; then
             return
         fi
@@ -215,7 +228,7 @@ for theme in dark light blue violet amber reduced-motion reduced-transparency; d
     capture "grid-$theme-150"
 done
 key 1
-expect 'launcher closed'
+wait_closed
 open_launcher
 focus Search 0
 for code in 17 23 33 23; do key "$code"; done # wifi
@@ -262,7 +275,7 @@ capture compact-menu-150
 key 1
 focus Result 0
 key 1
-expect 'launcher closed'
+wait_closed
 key 15
 wait_for_log "$tmp/client.log" 'layout name=calendar.focus.Previous' || fail "Escape did not restore the originating app"
 open_launcher
@@ -285,7 +298,7 @@ key 107
 focus Result 6
 key 28
 expect 'launcher opened .*wifi-05-notes.txt'
-expect 'launcher closed'
+wait_closed
 
 open_launcher
 focus Search 0

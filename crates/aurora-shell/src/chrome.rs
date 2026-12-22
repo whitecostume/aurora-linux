@@ -521,8 +521,14 @@ mod tests {
                         (&mut old_strip, previous_bitmap, old_line),
                         (&mut new_strip, bitmap, line),
                     ] {
-                        let image = image::RgbaImage::from_raw(run.width, run.height, run.pixels).unwrap();
-                        image::imageops::replace(strip, &image, bounds.x as i64, i64::from(row) + bounds.y as i64);
+                        let image =
+                            image::RgbaImage::from_raw(run.width, run.height, run.pixels).unwrap();
+                        image::imageops::replace(
+                            strip,
+                            &image,
+                            bounds.x as i64,
+                            i64::from(row) + bounds.y as i64,
+                        );
                     }
                     measurements.push(serde_json::json!({"text":text,"font_size":style.font_size,
                     "text_scale":scale,"old_width":old,"skia_width":width,"delta":width-old,

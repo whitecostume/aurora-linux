@@ -480,8 +480,13 @@ impl Shell {
             return Ok(());
         }
         let (w, h) = (panel.region.width as i32, panel.region.height as i32);
-        let mut scene = menu_scene::MenuScene::new(w,h);
-        scene.panel(Region::new(0,0,w,h), PANEL_RADIUS, palette.launcher_bg.as_rgba(),Some(palette.glass_border.as_rgba()));
+        let mut scene = menu_scene::MenuScene::new(w, h);
+        scene.panel(
+            Region::new(0, 0, w, h),
+            PANEL_RADIUS,
+            palette.launcher_bg.as_rgba(),
+            Some(palette.glass_border.as_rgba()),
+        );
         dump_region(name, panel.region);
         let inset = chrome::APP_MENU_INSET;
         let row_h = chrome::APP_MENU_ROW_HEIGHT;
@@ -498,7 +503,13 @@ impl Shell {
                     row_h,
                 ),
             );
-            let color = scene.row(Region::new(inset,top,row_w,row_h), selected, keyboard, palette, theme.focus);
+            let color = scene.row(
+                Region::new(inset, top, row_w, row_h),
+                selected,
+                keyboard,
+                palette,
+                theme.focus,
+            );
             let x = inset + LABEL_INSET;
             let width = (row_w - 2 * LABEL_INSET).max(1) as f32;
             let mut title_width = width;
@@ -507,15 +518,35 @@ impl Shell {
                 let ordinal_width = text.measure_styled(ordinal, style).ceil();
                 title_width = (width - ordinal_width - LABEL_GAP).max(1.0);
                 let offset = text.measure_styled(title, style).ceil().min(title_width) + LABEL_GAP;
-                scene.label(Region::new(x + offset as i32,top,ordinal_width as i32,row_h),ordinal,style,color,aurora_scene::TextAlign::Left);
+                scene.label(
+                    Region::new(x + offset as i32, top, ordinal_width as i32, row_h),
+                    ordinal,
+                    style,
+                    color,
+                    aurora_scene::TextAlign::Left,
+                );
             }
-            scene.label(Region::new(x,top,title_width as i32,row_h),title,style,color,aurora_scene::TextAlign::Left);
+            scene.label(
+                Region::new(x, top, title_width as i32, row_h),
+                title,
+                style,
+                color,
+                aurora_scene::TextAlign::Left,
+            );
         }
         if let Some(acrylic) = &panel.acrylic {
             acrylic.set_tint(tint.0, tint.1, tint.2, tint.3);
             acrylic.set_enabled(i32::from(!opaque));
         }
-        dock::submit_scene(&panel.surface,&mut panel.pool,text,theme,&scene.root,(w,h),1.0)
+        dock::submit_scene(
+            &panel.surface,
+            &mut panel.pool,
+            text,
+            theme,
+            &scene.root,
+            (w, h),
+            1.0,
+        )
     }
 
     fn open_window_close(&mut self, index: usize, qh: &QueueHandle<Self>) -> Result<()> {

@@ -307,8 +307,8 @@ impl RenderElement<GlesRenderer> for Effect {
 #[derive(PartialEq)]
 enum Pixels {
     Body(u64, f32),
-    Shadow(f32, f32),
-    Glass(f32, Color32F),
+    Shadow(f32, f64, effects::Shadow),
+    Glass(f32, Color32F, f32),
     Ring(Color32F),
 }
 
@@ -528,23 +528,22 @@ impl Desktop {
             }
             let shadow = render::expand_rect(rect, SHADOW_MARGIN);
             let extent: Size<i32, Physical> = shadow.to_physical_precise_round(scale).size;
-            let inset = (extent.w - size.w) as f32 * 0.5;
+            let style = effects::Shadow::window(theme.dark);
             let texture = app.shadow_texture.as_ref()?;
-            let id = identify((layer.id, 2), Pixels::Shadow(layer.radius, inset), texture);
+            let id = identify(
+                (layer.id, 2),
+                Pixels::Shadow(layer.radius, scale, style),
+                texture,
+            );
             elements.push(effect(
                 renderer,
                 id,
                 texture,
                 shadow,
                 scale,
-                layer.alpha * if theme.dark { 0.26 } else { 0.13 },
+                layer.alpha,
                 app.shadow_program.as_ref()?,
-                vec![
-                    Uniform::new("size", (extent.w as f32, extent.h as f32)),
-                    Uniform::new("radius", layer.radius),
-                    Uniform::new("inset", inset),
-                    Uniform::new("sigma", SHADOW_SIGMA),
-                ],
+                style.uniforms(extent, layer.radius, scale, SHADOW_MARGIN),
             ));
         }
         // Closing window offscreen fade-out snapshots (X11 and self-closing
@@ -585,11 +584,11 @@ impl Desktop {
             ));
             let shadow = render::expand_rect(rect, SHADOW_MARGIN);
             let extent: Size<i32, Physical> = shadow.to_physical_precise_round(scale).size;
-            let inset = (extent.w - size.w) as f32 * 0.5;
+            let style = effects::Shadow::window(theme.dark);
             let texture = app.shadow_texture.as_ref()?;
             let id = identify(
                 (closing.id, 8),
-                Pixels::Shadow(closing.radius, inset),
+                Pixels::Shadow(closing.radius, scale, style),
                 texture,
             );
             elements.push(effect(
@@ -598,14 +597,9 @@ impl Desktop {
                 texture,
                 shadow,
                 scale,
-                alpha * if theme.dark { 0.26 } else { 0.13 },
+                alpha,
                 app.shadow_program.as_ref()?,
-                vec![
-                    Uniform::new("size", (extent.w as f32, extent.h as f32)),
-                    Uniform::new("radius", closing.radius),
-                    Uniform::new("inset", inset),
-                    Uniform::new("sigma", SHADOW_SIGMA),
-                ],
+                style.uniforms(extent, closing.radius, scale, SHADOW_MARGIN),
             ));
         }
         // A pointer crossing the seam can arm snap for just one frame.
@@ -729,7 +723,11 @@ impl Desktop {
             }
             if let Some(a) = acrylic.iter().find(|a| a.layer == n) {
                 let texture = a.texture.as_ref()?;
-                let id = identify((n as u64, 0), Pixels::Glass(a.radius, a.tint), texture);
+                let id = identify(
+                    (n as u64, 0),
+                    Pixels::Glass(a.radius, a.tint, a.filter.saturation),
+                    texture,
+                );
                 let rect = a.destination;
                 let logical = rect.to_f64().to_logical(scale).to_i32_round();
                 if logical.to_physical_precise_round(scale) != rect {
@@ -743,7 +741,7 @@ impl Desktop {
                     scale,
                     a.opacity,
                     app.acrylic_program.as_ref()?,
-                    render::acrylic_uniforms(rect, a.radius, a.tint).into(),
+                    render::acrylic_uniforms(a).into(),
                 ));
             }
         }

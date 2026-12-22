@@ -1,7 +1,9 @@
 use super::*;
+use crate::menu_scene::MenuScene;
 use aurora_common::ipc::{AppCrash, MAX_CRASH_TRACE_BYTES};
 use aurora_common::theme::Theme;
 use aurora_motion::CubicBezier;
+use aurora_scene::{Fill, GradientStop, Stroke, TextAlign};
 
 mod crash_stack;
 
@@ -133,10 +135,6 @@ impl SessionScale {
             self.px(top + ROW_HEIGHT) - self.px(top),
         )
     }
-}
-
-fn color([r, g, b, a]: [u8; 4]) -> TextColor {
-    TextColor::rgba(r, g, b, a)
 }
 
 pub(super) struct SessionMenu {
@@ -283,17 +281,12 @@ impl Shell {
             self.session_menu = Some(menu);
             return;
         }
-        let mut canvas = Canvas::new_transparent(width, height);
+        let mut scene = MenuScene::new(width, height);
         let theme = Theme::from(&self.settings);
         if let Some(mut stack) = menu.crashed_app.take() {
-            self.paint_app_crash(&mut canvas, &mut menu, &theme, &mut stack);
+            self.paint_app_crash(&mut scene, &mut menu, &theme, &mut stack);
             menu.crashed_app = Some(stack);
-            menu.feedback.paint(
-                &mut canvas,
-                &theme,
-                menu.regions.iter().map(|(r, _)| r.custom()),
-            );
-            match Self::submit_pixels(&menu.surface, &mut menu.pool, width, height, canvas, 1.0) {
+            match self.submit_menu(&mut menu, &theme, &scene, 1.) {
                 Ok(()) => self.session_menu = Some(menu),
                 Err(err) => eprintln!("app crash dialog draw failed: {err:?}"),
             }
@@ -338,23 +331,11 @@ impl Shell {
             ));
         }
         if let Some(action) = menu.confirm {
-            self.paint_power_confirmation(&mut canvas, &mut menu, &theme, &copy, action);
+            self.paint_power_confirmation(&mut scene, &mut menu, &theme, &copy, action);
         } else {
-            self.paint_session_menu(&mut canvas, &mut menu, rect, &theme, &copy);
+            self.paint_session_menu(&mut scene, &mut menu, rect, &theme, &copy);
         }
-        menu.feedback.paint(
-            &mut canvas,
-            &theme,
-            menu.regions.iter().map(|(r, _)| r.custom()),
-        );
-        if let Err(err) = Self::submit_pixels(
-            &menu.surface,
-            &mut menu.pool,
-            width,
-            height,
-            canvas,
-            opacity,
-        ) {
+        if let Err(err) = self.submit_menu(&mut menu, &theme, &scene, opacity) {
             Self::destroy_overlay_acrylic(menu.acrylic);
             eprintln!("session menu draw failed: {err:?}");
             return;
@@ -365,9 +346,31 @@ impl Shell {
         self.session_menu = Some(menu);
     }
 
+    fn submit_menu(
+        &self,
+        menu: &mut SessionMenu,
+        theme: &Theme,
+        scene: &MenuScene,
+        opacity: f32,
+    ) -> Result<()> {
+        let effects = menu
+            .feedback
+            .effects(theme, menu.regions.iter().map(|(r, _)| r.custom()));
+        dock::submit_with_effects(
+            &menu.surface,
+            &mut menu.pool,
+            self.ribbon_text.engine(),
+            theme,
+            &scene.root,
+            (menu.size.0 as i32, menu.size.1 as i32),
+            opacity,
+            effects,
+        )
+    }
+
     fn paint_session_menu(
         &mut self,
-        canvas: &mut Canvas,
+        scene: &mut MenuScene,
         menu: &mut SessionMenu,
         rect: Region,
         theme: &Theme,
@@ -379,75 +382,53 @@ impl Shell {
         let px = |value| scale.px(value);
         let dump = aurora_text::LayoutDump::from_env();
         dump.rect("session.menu", rect.rect());
-        let tint = color(theme.text_2);
-        canvas.fill_rounded_rect(
-            x as f32,
-            y as f32,
-            rect.width as f32,
-            rect.height as f32,
-            12.0,
-            color(theme.glass_strong),
-        );
-        canvas.stroke_rounded_rect(
-            x as f32,
-            y as f32,
-            rect.width as f32,
-            rect.height as f32,
-            12.0,
-            color(theme.glass_border),
-        );
+        scene.panel(rect, 12., theme.glass_strong, Some(theme.glass_border));
 
         // .menu-head .ava is a 28 px circle with the local user's initial.
         let name = self.user_name();
         let initial: String = name.chars().take(1).flat_map(char::to_uppercase).collect();
         let avatar = Region::new(x + px(13), y + px(16), px(28), px(28));
-        canvas.fill_rounded_rect_with(
-            avatar.x as f32,
-            avatar.y as f32,
-            avatar.width as f32,
-            avatar.height as f32,
-            avatar.width as f32 / 2.0,
-            |ax, ay| {
-                let progress = ((ax - avatar.x as f32 + ay - avatar.y as f32)
-                    / (2.0 * avatar.width as f32))
-                    .clamp(0.0, 1.0);
-                let mix = |start: f32, end: f32| (start + (end - start) * progress).round() as u8;
-                TextColor::rgb(mix(74.0, 34.0), mix(123.0, 197.0), mix(255.0, 138.0))
-            },
-        );
-        aurora_text::layout::draw_styled_aligned(
-            &mut self.text,
-            canvas,
+        let n = scene.node(avatar);
+        n.radius = avatar.width as f32 / 2.;
+        n.fill = Some(Fill::LinearGradient {
+            angle_deg: 135.,
+            stops: vec![
+                GradientStop::new(0., [74, 123, 255, 255]),
+                GradientStop::new(1., [34, 197, 138, 255]),
+            ],
+        });
+        scene.label(
+            avatar,
             &initial,
-            scale.style(9.5, 14.0).weight(WEIGHT_STRONG),
-            TextColor::rgb(255, 255, 255),
-            avatar.rect(),
-            aurora_text::layout::Align::Center,
+            scale.style(9.5, 14.).weight(WEIGHT_STRONG),
+            [255; 4],
+            TextAlign::Center,
         );
-        // The account name can be longer than the header, even at 100%.
-        let name = self.text.rasterize_styled(
+        scene.label(
+            Region::new(x + px(49), y + px(15), px(145), px(15)),
             &name,
-            scale.style(10.5, 15.0).weight(WEIGHT_LABEL),
+            scale.style(10.5, 15.).weight(WEIGHT_LABEL),
             theme.text,
-            px(145) as f32,
+            TextAlign::Left,
         );
-        canvas.blend_bitmap(&name, x + px(49), y + px(15));
-        self.text.draw_styled(
-            canvas,
+        scene.label(
+            Region::new(x + px(49), y + px(32), px(145), px(12)),
             &copy.account,
-            x + px(49),
-            y + px(32),
-            px(145) as f32,
-            scale.style(8.5, 12.0),
-            color(theme.text_3),
+            scale.style(8.5, 12.),
+            theme.text_3,
+            TextAlign::Left,
         );
         for (inset, top) in [(MENU_INSET, 53), (MENU_INSET + 2, 152)] {
-            canvas.fill_rect(
-                x + px(inset),
-                y + px(top),
-                rect.width as i32 - 2 * px(inset),
-                1,
-                color(theme.hairline),
+            scene.panel(
+                Region::new(
+                    x + px(inset),
+                    y + px(top),
+                    rect.width as i32 - 2 * px(inset),
+                    1,
+                ),
+                0.,
+                theme.hairline,
+                None,
             );
         }
         menu.regions.clear();
@@ -457,56 +438,60 @@ impl Shell {
             dump.rect("session.menu.row", row.rect());
             let hovered = menu.selection == Some(index);
             if hovered {
-                canvas.fill_rounded_rect(
-                    row.x as f32,
-                    row.y as f32,
-                    row.width as f32,
-                    row.height as f32,
-                    6.0,
-                    color(theme.accent_soft),
-                );
+                scene.panel(row, 6., theme.accent_soft, None);
             }
             let ink = if action == Action::PowerOff {
-                color(theme.danger)
+                theme.danger
             } else if hovered {
-                color(theme.text)
+                theme.text
             } else {
-                tint
+                theme.text_2
             };
-            self.paint_status_icon(
-                canvas,
+            let cell = |left, w| Region::new(x + px(left), top, px(w), row.height as i32);
+            self.push_status_icon(
+                &mut scene.root,
+                &mut scene.ids,
                 glyph,
-                Region::new(x + px(14), top, px(GLYPH_SIZE), row.height as i32),
+                cell(14, GLYPH_SIZE),
                 px(GLYPH_SIZE),
                 ink,
             );
-            self.text.draw_styled(
-                canvas,
+            let style = scale.style(8., 12.);
+            let shortcut_width = self
+                .ribbon_text
+                .engine()
+                .measure_styled(shortcut, style)
+                .ceil() as i32;
+            let right = x + px(196);
+            let label_width = (right - shortcut_width - px(35) - x - px(6)).max(1);
+            scene.label(
+                Region::new(x + px(35), top, label_width, row.height as i32),
                 &copy.rows[index],
-                x + px(35),
-                top + px(8),
-                px(150) as f32,
-                scale.style(9.5, 14.0),
+                scale.style(9.5, 14.),
                 ink,
+                TextAlign::Left,
             );
-            let style = scale.style(8.0, 12.0);
-            let shortcut_width = self.text.measure_styled(shortcut, style).ceil() as i32;
-            self.text.draw_styled(
-                canvas,
-                shortcut,
-                x + px(196) - shortcut_width,
-                top + px(9),
-                shortcut_width.max(1) as f32,
-                style,
-                color(theme.text_3),
-            );
+            if shortcut_width > 0 {
+                scene.label(
+                    Region::new(
+                        right - shortcut_width,
+                        top,
+                        shortcut_width,
+                        row.height as i32,
+                    ),
+                    shortcut,
+                    style,
+                    theme.text_3,
+                    TextAlign::Right,
+                );
+            }
             menu.regions.push((row, action));
         }
     }
 
     fn paint_app_crash(
         &mut self,
-        canvas: &mut Canvas,
+        scene: &mut MenuScene,
         menu: &mut SessionMenu,
         theme: &Theme,
         stack: &mut crash_stack::Stack,
@@ -514,7 +499,7 @@ impl Shell {
         let (width, height) = (menu.size.0 as i32, menu.size.1 as i32);
         let mut shade = theme.ink;
         shade[3] = if theme.dark { 128 } else { 46 };
-        canvas.fill_rect(0, 0, width, height, color(shade));
+        scene.panel(Region::new(0, 0, width, height), 0., shade, None);
 
         let (dialog_width, dialog_height) = if stack.expanded {
             (crash_stack::WIDTH, crash_stack::HEIGHT)
@@ -523,119 +508,81 @@ impl Shell {
         };
         let dialog_width = dialog_width.min((width - 32).max(1));
         let (x, y) = ((width - dialog_width) / 2, (height - dialog_height) / 2);
-        let radius = METRICS.window_radius;
-        canvas.fill_rounded_rect(
-            x as f32,
-            y as f32,
-            dialog_width as f32,
-            dialog_height as f32,
-            radius,
-            color(theme.surface),
+        let dialog = Region::new(x, y, dialog_width, dialog_height);
+        aurora_text::LayoutDump::from_env().rect("session.crash", dialog.rect());
+        scene.panel(
+            dialog,
+            METRICS.window_radius,
+            theme.surface,
+            Some(theme.glass_border),
         );
-        canvas.stroke_rounded_rect(
-            x as f32,
-            y as f32,
-            dialog_width as f32,
-            dialog_height as f32,
-            radius,
-            color(theme.glass_border),
-        );
-
         let (title, okay) = crash_labels(self.settings.language);
         let icon_x = x + CRASH_PADDING;
         let icon_y = y + CRASH_PADDING + 2;
         let text_x = icon_x + CRASH_ICON + CRASH_ICON_GAP;
-        let text_width = (x + dialog_width - CRASH_PADDING - text_x).max(1) as f32;
-        canvas.fill_rounded_rect(
-            icon_x as f32,
-            icon_y as f32,
-            CRASH_ICON as f32,
-            CRASH_ICON as f32,
-            10.0,
-            color(theme.danger),
-        );
-        let icon_style = TextStyle::new(13.0, 20.0, "Inter").weight(aurora_text::WEIGHT_STRONG);
-        let mark_x = icon_x
-            + ((CRASH_ICON as f32 - self.text.measure_styled("!", icon_style)) / 2.0).round()
-                as i32;
-        self.text.draw_styled(
-            canvas,
+        let text_width = (x + dialog_width - CRASH_PADDING - text_x).max(1);
+        let icon = Region::new(icon_x, icon_y, CRASH_ICON, CRASH_ICON);
+        scene.panel(icon, 10., theme.danger, None);
+        scene.label(
+            icon,
             "!",
-            mark_x,
-            icon_y,
-            CRASH_ICON as f32,
-            icon_style,
-            color(theme.surface),
+            TextStyle::new(13., 20., "Inter").weight(WEIGHT_STRONG),
+            theme.surface,
+            TextAlign::Center,
         );
-        let title = self.text.rasterize_styled(
+        scene.label(
+            Region::new(text_x, y + CRASH_PADDING, text_width, 24),
             &title,
-            TextStyle::new(18.0, 24.0, "Inter").weight(WEIGHT_TITLE),
+            TextStyle::new(18., 24., "Inter").weight(WEIGHT_TITLE),
             theme.text,
-            text_width,
+            TextAlign::Left,
         );
-        canvas.blend_bitmap(&title, text_x, y + CRASH_PADDING);
         let app_id = stack.report.app_id.as_str();
         let name = self
             .app_index(app_id)
             .map_or(app_id, |index| self.apps.entries()[index].name.as_str());
-        let name = self.text.rasterize_styled(
+        scene.label(
+            Region::new(text_x, y + CRASH_PADDING + 30, text_width, 20),
             name,
-            TextStyle::new(13.0, 20.0, "Inter"),
+            TextStyle::new(13., 20., "Inter"),
             theme.text_2,
-            text_width,
+            TextAlign::Left,
         );
-        canvas.blend_bitmap(&name, text_x, y + CRASH_PADDING + 24 + 6);
 
         let bx = x + dialog_width - CRASH_PADDING - CRASH_BUTTON_WIDTH;
         let by = y + dialog_height - CRASH_PADDING - CRASH_BUTTON_HEIGHT;
-        for inset in [3, 4] {
-            canvas.stroke_rounded_rect(
-                (bx - inset) as f32,
-                (by - inset) as f32,
-                (CRASH_BUTTON_WIDTH + inset * 2) as f32,
-                (CRASH_BUTTON_HEIGHT + inset * 2) as f32,
-                8.0 + inset as f32,
-                color(theme.accent),
-            );
-        }
+        // .crash-actions :focus-visible has a 2px outline with 2px offset.
+        let focus = scene.node(Region::new(
+            bx - 4,
+            by - 4,
+            CRASH_BUTTON_WIDTH + 8,
+            CRASH_BUTTON_HEIGHT + 8,
+        ));
+        focus.radius = 12.;
+        focus.stroke = Some(Stroke::new(theme.accent, 2.));
         let mut button = theme.accent;
         if menu.selection == Some(0) {
             for (value, ink) in button.iter_mut().zip(theme.on_accent) {
                 *value = ((u16::from(*value) * 92 + u16::from(ink) * 8) / 100) as u8;
             }
         }
-        canvas.fill_rounded_rect(
-            bx as f32,
-            by as f32,
-            CRASH_BUTTON_WIDTH as f32,
-            CRASH_BUTTON_HEIGHT as f32,
-            8.0,
-            color(button),
-        );
-        let label = TextStyle::new(13.0, 20.0, "Inter").weight(WEIGHT_LABEL);
-        let label_x = bx
-            + ((CRASH_BUTTON_WIDTH as f32 - self.text.measure_styled(&okay, label)) / 2.0).round()
-                as i32;
-        self.text.draw_styled(
-            canvas,
+        let bounds = Region::new(bx, by, CRASH_BUTTON_WIDTH, CRASH_BUTTON_HEIGHT);
+        scene.panel(bounds, 8., button, None);
+        scene.label(
+            bounds,
             &okay,
-            label_x,
-            by + 7,
-            CRASH_BUTTON_WIDTH as f32,
-            label,
-            color(theme.on_accent),
+            TextStyle::new(13., 20., "Inter").weight(WEIGHT_LABEL),
+            theme.on_accent,
+            TextAlign::Center,
         );
         menu.regions.clear();
-        menu.regions.push((
-            Region::new(bx, by, CRASH_BUTTON_WIDTH, CRASH_BUTTON_HEIGHT),
-            Action::Cancel,
-        ));
+        menu.regions.push((bounds, Action::Cancel));
         let [show, hide, select, copy, _] = crash_stack::labels(self.settings.language);
         let left = x + CRASH_PADDING;
         let right = x + dialog_width - CRASH_PADDING;
         let toggle = if stack.expanded { &hide } else { &show };
         self.crash_button(
-            canvas,
+            scene,
             menu,
             theme,
             (left, by),
@@ -645,8 +592,8 @@ impl Shell {
         );
         if stack.expanded {
             stack.paint(
-                canvas,
-                &mut self.text,
+                scene,
+                self.ribbon_text.engine(),
                 theme,
                 Region::new(
                     left,
@@ -657,7 +604,7 @@ impl Shell {
             );
             let tools_y = y + crash_stack::TOP + crash_stack::VIEW_HEIGHT + 8;
             let copy_width = self.crash_button(
-                canvas,
+                scene,
                 menu,
                 theme,
                 (right, tools_y),
@@ -666,7 +613,7 @@ impl Shell {
                 Action::CopyStack,
             );
             self.crash_button(
-                canvas,
+                scene,
                 menu,
                 theme,
                 (right - copy_width - 8, tools_y),
@@ -680,7 +627,7 @@ impl Shell {
     #[allow(clippy::too_many_arguments)]
     fn crash_button(
         &mut self,
-        canvas: &mut Canvas,
+        scene: &mut MenuScene,
         menu: &mut SessionMenu,
         theme: &Theme,
         (edge, y): (i32, i32),
@@ -689,41 +636,29 @@ impl Shell {
         action: Action,
     ) -> i32 {
         let style = TextStyle::new(13.0, 20.0, "Inter").weight(WEIGHT_LABEL);
-        let w = self.text.measure_styled(label, style).ceil() as i32 + 26;
+        let w = self
+            .ribbon_text
+            .engine()
+            .measure_styled(label, style)
+            .ceil() as i32
+            + 26;
         let x = if align_right { edge - w } else { edge };
         let hover = menu.selection == Some(menu.regions.len());
-        canvas.fill_rounded_rect(
-            x as f32,
-            y as f32,
-            w as f32,
-            34.0,
-            8.0,
-            color(if hover { theme.card() } else { theme.surface }),
+        let bounds = Region::new(x, y, w, 34);
+        scene.panel(
+            bounds,
+            8.,
+            if hover { theme.card() } else { theme.surface },
+            Some(theme.glass_border),
         );
-        canvas.stroke_rounded_rect(
-            x as f32,
-            y as f32,
-            w as f32,
-            34.0,
-            8.0,
-            color(theme.glass_border),
-        );
-        self.text.draw_styled(
-            canvas,
-            label,
-            x + 13,
-            y + 7,
-            (w - 24) as f32,
-            style,
-            color(theme.text),
-        );
-        menu.regions.push((Region::new(x, y, w, 34), action));
+        scene.label(bounds, label, style, theme.text, TextAlign::Center);
+        menu.regions.push((bounds, action));
         w
     }
 
     fn paint_power_confirmation(
         &mut self,
-        canvas: &mut Canvas,
+        scene: &mut MenuScene,
         menu: &mut SessionMenu,
         theme: &Theme,
         copy: &MenuLabels,
@@ -733,11 +668,11 @@ impl Shell {
         let height = menu.size.1 as i32;
         // .power-backdrop uses a different scrim for each theme.
         let scrim = if theme.dark {
-            TextColor::rgba(2, 5, 6, 128)
+            [2, 5, 6, 128]
         } else {
-            TextColor::rgba(11, 26, 22, 46)
+            [11, 26, 22, 46]
         };
-        canvas.fill_rect(0, 0, width, height, scrim);
+        scene.panel(Region::new(0, 0, width, height), 0., scrim, None);
         let scale = SessionScale(self.settings.text_size.factor());
         let px = |value| scale.px(value);
         let w = px(DIALOG_WIDTH);
@@ -746,66 +681,48 @@ impl Shell {
         let y = (height - h) / 2;
         let dump = aurora_text::LayoutDump::from_env();
         dump.rect("session.power", Region::new(x, y, w, h).rect());
-        let content_width = (w - 2 * px(10)) as f32;
-        canvas.fill_rounded_rect(
-            x as f32,
-            y as f32,
-            w as f32,
-            h as f32,
-            8.0,
-            color(theme.surface),
+        scene.panel(
+            Region::new(x, y, w, h),
+            8.,
+            theme.surface,
+            Some(theme.hairline),
         );
-        canvas.stroke_rounded_rect(
-            x as f32,
-            y as f32,
-            w as f32,
-            h as f32,
-            8.0,
-            color(theme.hairline),
-        );
+        let line = |top, height| Region::new(x + px(10), y + px(top), w - 2 * px(10), px(height));
         let index = usize::from(action == Action::Restart);
-        let title = scale.style(9.0, 13.0).weight(WEIGHT_TITLE);
-        let body = scale.style(7.0, 11.2);
-        let muted = color(theme.text_3);
-        self.text.draw_styled(
-            canvas,
+        let title = scale.style(9., 13.).weight(WEIGHT_TITLE);
+        let body = scale.style(7., 11.2);
+        scene.label(
+            line(10, 13),
             &copy.titles[index],
-            x + px(10),
-            y + px(10),
-            content_width,
             title,
-            color(theme.text),
+            theme.text,
+            TextAlign::Left,
         );
-        self.text.draw_styled(
-            canvas,
+        scene.label(
+            line(25, 11),
             &copy.warning,
-            x + px(10),
-            y + px(25),
-            content_width,
             body,
-            muted,
+            theme.text_3,
+            TextAlign::Left,
         );
-        self.text.draw_styled(
-            canvas,
-            &menu.seconds.to_string(),
-            x + px(10),
-            y + px(40),
-            content_width,
-            scale
-                .style(24.0, 32.0)
-                .weight(aurora_text::WEIGHT_LIGHT)
-                .tracking(-0.03)
-                .tabular(true),
-            color(theme.warning),
+        let countdown = scale
+            .style(24., 32.)
+            .weight(aurora_text::WEIGHT_LIGHT)
+            .tracking(-0.03)
+            .tabular(true);
+        scene.label(
+            line(40, 32),
+            &aurora_i18n::format_u64_current(menu.seconds),
+            countdown,
+            theme.warning,
+            TextAlign::Left,
         );
-        self.text.draw_styled(
-            canvas,
+        scene.label(
+            line(77, 11),
             &copy.hints[index],
-            x + px(10),
-            y + px(77),
-            content_width,
             body,
-            muted,
+            theme.text_3,
+            TextAlign::Left,
         );
 
         menu.regions.clear();
@@ -819,7 +736,8 @@ impl Shell {
         .enumerate()
         .rev()
         {
-            let size = self.text.measure_styled(label, body).ceil() as i32 + 2 * px(8);
+            let size =
+                self.ribbon_text.engine().measure_styled(label, body).ceil() as i32 + 2 * px(8);
             let left = right - size;
             let top = y + px(98);
             let fill = if menu.selection == Some(index) {
@@ -827,37 +745,14 @@ impl Shell {
             } else {
                 theme.hairline
             };
-            canvas.fill_rounded_rect(
-                left as f32,
-                top as f32,
-                size as f32,
-                px(BUTTON_HEIGHT) as f32,
-                4.0,
-                color(fill),
-            );
-            canvas.stroke_rounded_rect(
-                left as f32,
-                top as f32,
-                size as f32,
-                px(BUTTON_HEIGHT) as f32,
-                4.0,
-                color(theme.hairline),
-            );
+            let button = Region::new(left, top, size, px(BUTTON_HEIGHT));
+            scene.panel(button, 4., fill, Some(theme.hairline));
             let ink = if action == Action::PowerOff {
                 theme.danger
             } else {
                 theme.text_2
             };
-            self.text.draw_styled(
-                canvas,
-                label,
-                left + px(8),
-                top + px(4),
-                (size - 2 * px(8)) as f32 + 1.0,
-                body,
-                color(ink),
-            );
-            let button = Region::new(left, top, size, px(BUTTON_HEIGHT));
+            scene.label(button, label, body, ink, TextAlign::Center);
             dump.rect("session.power.button", button.rect());
             menu.regions.push((button, action));
             right = left - px(4);

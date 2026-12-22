@@ -397,8 +397,11 @@ impl Feedback {
         self.active.iter().map(move |t| {
             let tint = match t.control.hover {
                 Hover::Tint(radius) if t.fade.value() > 0. => {
-                    let [r,g,b,_] = theme.text;
-                    Some((radius, TextColor::rgba(r,g,b,(255. * 0.08 * t.fade.value()).round() as u8)))
+                    let [r, g, b, _] = theme.text;
+                    Some((
+                        radius,
+                        TextColor::rgba(r, g, b, (255. * 0.08 * t.fade.value()).round() as u8),
+                    ))
                 }
                 _ => None,
             };

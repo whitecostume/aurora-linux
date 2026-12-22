@@ -418,52 +418,101 @@ impl Shell {
             TrayPopupKind::ItemMenu { .. } => Vec::new(),
         };
 
-        let size = (size.0 as i32,size.1 as i32);
-        let mut scene = menu_scene::MenuScene::new(size.0,size.1);
+        let size = (size.0 as i32, size.1 as i32);
+        let mut scene = menu_scene::MenuScene::new(size.0, size.1);
         // prototype.html .tray-menu / .tray-overflow-menu inherit .app-menu.
-        scene.panel(Region::new(x,y,w,h),10.,palette.launcher_bg.as_rgba(),Some(palette.glass_border.as_rgba()));
+        scene.panel(
+            Region::new(x, y, w, h),
+            10.,
+            palette.launcher_bg.as_rgba(),
+            Some(palette.glass_border.as_rgba()),
+        );
         let style = TextStyle::new(11.0 * scale, 16.0 * scale, "Inter");
         let popup = self.tray.popup.as_mut().expect("tray popup exists");
-        for (index,top,height,is_sep) in ranges {
+        for (index, top, height, is_sep) in ranges {
             if is_sep {
-                scene.panel(Region::new(x+inset+4,top+height/2,(w-2*(inset+4)).max(1),1),0.,palette.hairline.as_rgba(),None);
+                scene.panel(
+                    Region::new(
+                        x + inset + 4,
+                        top + height / 2,
+                        (w - 2 * (inset + 4)).max(1),
+                        1,
+                    ),
+                    0.,
+                    palette.hairline.as_rgba(),
+                    None,
+                );
                 continue;
             }
             let (label, enabled, overflow) = match &popup.kind {
-                TrayPopupKind::ItemMenu {entries,..} => {
-                    let Some(entry)=entries.get(index) else {continue};
+                TrayPopupKind::ItemMenu { entries, .. } => {
+                    let Some(entry) = entries.get(index) else {
+                        continue;
+                    };
                     (&entry.label, entry.enabled, false)
                 }
-                TrayPopupKind::Overflow {items} => {
-                    let Some(item)=items.get(index) else {continue};
+                TrayPopupKind::Overflow { items } => {
+                    let Some(item) = items.get(index) else {
+                        continue;
+                    };
                     (&item.title, true, true)
                 }
             };
-            let row = Region::new(x+inset,top,w-2*inset,height);
+            let row = Region::new(x + inset, top, w - 2 * inset, height);
             let ink = if enabled {
-                scene.row(row,selected_idx == Some(index),keyboard_focus,&palette,theme.focus)
-            } else { dock::scale_alpha(palette.text.as_rgba(),0.42) };
+                scene.row(
+                    row,
+                    selected_idx == Some(index),
+                    keyboard_focus,
+                    &palette,
+                    theme.focus,
+                )
+            } else {
+                dock::scale_alpha(palette.text.as_rgba(), 0.42)
+            };
             let mut left = x + inset + 8;
             if overflow {
-                let icon = Region::new(left, top+(height-16)/2,16,16);
+                let icon = Region::new(left, top + (height - 16) / 2, 16, 16);
                 if let Some(Some(image)) = overflow_icons.get(index) {
                     let scale = 16. / image.width.max(image.height).max(1) as f64;
-                    let (iw,ih) = ((image.width as f64*scale).round(),(image.height as f64*scale).round());
-                    let bounds = Region::from_floats(icon.x+(16.-iw)/2.,icon.y+(16.-ih)/2.,iw,ih);
-                    scene.node(bounds).image=Some(dock::rgba_icon(image));
+                    let (iw, ih) = (
+                        (image.width as f64 * scale).round(),
+                        (image.height as f64 * scale).round(),
+                    );
+                    let bounds = Region::from_floats(
+                        icon.x + (16. - iw) / 2.,
+                        icon.y + (16. - ih) / 2.,
+                        iw,
+                        ih,
+                    );
+                    scene.node(bounds).image = Some(dock::rgba_icon(image));
                 } else {
-                    let tint=TILE_TINTS[icon_tint(label)];
-                    scene.panel(icon,4.,[tint.0,tint.1,tint.2,255],None);
+                    let tint = TILE_TINTS[icon_tint(label)];
+                    scene.panel(icon, 4., [tint.0, tint.1, tint.2, 255], None);
                 }
                 left += 16 + 7;
             }
-            scene.label(Region::new(left,top,(x+w-inset-8-left).max(1),height), label,style,ink,aurora_scene::TextAlign::Left);
+            scene.label(
+                Region::new(left, top, (x + w - inset - 8 - left).max(1), height),
+                label,
+                style,
+                ink,
+                aurora_scene::TextAlign::Left,
+            );
         }
 
         if let Some(acrylic) = &popup.acrylic {
             acrylic.set_enabled(i32::from(!self.settings.opaque_panels()));
         }
-        dock::submit_scene(&popup.surface,&mut popup.pool,self.ribbon_text.engine(),&theme,&scene.root,size,1.0)
+        dock::submit_scene(
+            &popup.surface,
+            &mut popup.pool,
+            self.ribbon_text.engine(),
+            &theme,
+            &scene.root,
+            size,
+            1.0,
+        )
     }
 
     pub(super) fn tray_menu_pointer(&mut self, event: &PointerEvent, qh: &QueueHandle<Self>) {
