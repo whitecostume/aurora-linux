@@ -71,12 +71,16 @@ name-exists = { $arg0 } already exists
 open-with-title = Open With
 file-and-type = { $arg0 } — { $arg1 }
 always-use = Always Use
-items-one = { $arg0 } item
-items-few = { $arg0 } items
-items-many = { $arg0 } items
-selected-one = { $arg0 } selected
-selected-few = { $arg0 } selected
-selected-many = { $arg0 } selected
+items-count = {
+    $count ->
+        [one] { $count } item
+       *[other] { $count } items
+}
+selected-count = {
+    $count ->
+        [one] { $count } selected
+       *[other] { $count } selected
+}
 free-space = { $arg0 } available
 status-join = { $arg0 } · { $arg1 }
 status-selected-free = { $arg0 } · { $arg1 } · { $arg2 }
@@ -108,7 +112,11 @@ default-now-opens = { $arg0 } now opens { $arg1 }
 open-failed = Could not run aurora-open: { $arg0 }
 default-save-failed = Could not save the default: { $arg0 }
 nothing-to-drop = Nothing to drop onto
-drag-items = { $arg0 } items
+drag-items = {
+    $count ->
+        [one] { $count } item
+       *[other] { $count } items
+}
 empty-trash-heading = Trash is empty
 empty-trash-body = Deleted files are kept here until you empty the trash.
 empty-folder-heading = This folder is empty

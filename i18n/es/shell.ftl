@@ -30,10 +30,18 @@ launcher-search = Buscar apps, archivos, ajustes o preguntar a Aurora AI…
 launcher-recent = Recientes
 launcher-recent-note = Últimos 7 días
 launcher-all-apps = Todas las apps
-launcher-app-count = { $arg0 } apps
+launcher-app-count = {
+    $count ->
+        [one] { $count } app
+       *[other] { $count } apps
+}
 launcher-hint-grid = ↑↓ seleccionar · Enter abrir · escribir para buscar
 launcher-hint-search = ↑↓ seleccionar · Enter abrir · Esc cerrar
-launcher-more-results = { $arg0 } más
+launcher-more-results = {
+    $count ->
+        [one] { $count } más
+       *[other] { $count } más
+}
 launcher-sources = Aplicaciones · Ajustes · Archivos
 launcher-natural = Apps, archivos, ajustes y lenguaje natural
 launcher-close = Cerrar
@@ -92,7 +100,11 @@ notifications-settings = Ajustes de notificaciones
 notifications-clear-all = Borrar todo
 notifications-empty = No hay notificaciones
 notifications-empty-detail = Las nuevas notificaciones aparecen aquí.
-notifications-count = { $arg0 } elementos
+notifications-count = {
+    $count ->
+        [one] { $count } elemento
+       *[other] { $count } elementos
+}
 notifications-earlier = Anteriores
 notifications-unread = { $arg0 } sin leer
 notifications-mark-read = Marcar todo como leído

@@ -11359,7 +11359,7 @@ impl Shell {
                 .filter(|index| !self.history.notices[**index].read)
                 .count();
             let meta = if layout.empty.is_some() {
-                l10n::one(l10n::Key::NotificationsCount, 0)
+                l10n::notifications_count(0)
             } else if unread > 0 {
                 l10n::one(l10n::Key::NotificationsUnread, unread)
             } else {
@@ -14667,5 +14667,60 @@ mod ai_scope_tests {
             action: DisplayAction::EnableSecond,
         });
         assert_eq!(ai_modal_scope_key(&display), l10n::Key::AiModalScope);
+    }
+
+    #[test]
+    fn shell_count_messages_follow_cldr_plural_rules() {
+        use aurora_common::i18n::Language;
+        // English: 1 -> one, 0/2/5/21 -> other
+        assert_eq!(l10n::launcher_app_count_for(Language::En, 0), "0 apps");
+        assert_eq!(l10n::launcher_app_count_for(Language::En, 1), "1 app");
+        assert_eq!(l10n::launcher_app_count_for(Language::En, 2), "2 apps");
+        assert_eq!(l10n::launcher_app_count_for(Language::En, 5), "5 apps");
+        assert_eq!(l10n::launcher_app_count_for(Language::En, 21), "21 apps");
+
+        // French: 0 and 1 -> one, 2/5/21 -> other
+        assert_eq!(
+            l10n::launcher_app_count_for(Language::Fr, 0),
+            "0 application"
+        );
+        assert_eq!(
+            l10n::launcher_app_count_for(Language::Fr, 1),
+            "1 application"
+        );
+        assert_eq!(
+            l10n::launcher_app_count_for(Language::Fr, 2),
+            "2 applications"
+        );
+        assert_eq!(
+            l10n::launcher_app_count_for(Language::Fr, 5),
+            "5 applications"
+        );
+        assert_eq!(
+            l10n::launcher_app_count_for(Language::Fr, 21),
+            "21 applications"
+        );
+
+        // Russian: 1/21 -> one, 2 -> few, 0/5 -> many
+        assert_eq!(
+            l10n::launcher_app_count_for(Language::Ru, 0),
+            "0 приложений"
+        );
+        assert_eq!(
+            l10n::launcher_app_count_for(Language::Ru, 1),
+            "1 приложение"
+        );
+        assert_eq!(
+            l10n::launcher_app_count_for(Language::Ru, 2),
+            "2 приложения"
+        );
+        assert_eq!(
+            l10n::launcher_app_count_for(Language::Ru, 5),
+            "5 приложений"
+        );
+        assert_eq!(
+            l10n::launcher_app_count_for(Language::Ru, 21),
+            "21 приложение"
+        );
     }
 }

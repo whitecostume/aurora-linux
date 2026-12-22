@@ -1,0 +1,31 @@
+# Desktop entries and polkit policy messages — zh-CN
+
+desktop-aurora-appimage-install-name = 安装 AppImage
+desktop-aurora-appimage-install-comment = 将 AppImage 应用复制到应用列表
+desktop-aurora-editor-name = 文本编辑器
+desktop-aurora-editor-comment = 编辑纯文本文件
+desktop-aurora-files-name = 文件
+desktop-aurora-files-comment = 文件管理器
+desktop-aurora-flatpak-install-name = 安装 Flatpak
+desktop-aurora-flatpak-install-comment = 从 .flatpakref 或 .flatpak 文件安装 Flatpak 应用
+desktop-aurora-font-install-name = 字体安装器
+desktop-aurora-font-install-comment = 预览并为当前用户安装字体
+desktop-aurora-settings-name = 设置
+desktop-aurora-settings-comment = 系统设置
+desktop-aurora-store-name = 应用商店
+desktop-aurora-store-comment = 浏览并安装应用程序
+desktop-aurora-term-name = 终端
+desktop-aurora-term-comment = 命令行
+desktop-org-aurora-calendar-name = 日历
+desktop-org-aurora-calendar-comment = 查看与管理日程
+polkit-accounts-password = 需要身份验证才能修改自己的登录密码
+polkit-accounts-profile = 需要身份验证才能修改自己的显示名称和头像
+polkit-accounts-create = 需要身份验证才能创建本地账户
+polkit-accounts-edit = 需要身份验证才能编辑其他本地账户的资料
+polkit-accounts-reset = 需要身份验证才能重置其他账户的密码
+polkit-accounts-role = 需要身份验证才能更改本地管理员权限
+polkit-accounts-disable = 需要身份验证才能更改账户登录权限
+polkit-accounts-delete = 需要身份验证才能删除本地账户
+polkit-accounts-terminate = 需要身份验证才能结束其他用户的会话
+polkit-accounts-migrate = 需要身份验证才能切换到多用户登录界面
+polkit-update-apply = 需要身份验证才能更新操作系统

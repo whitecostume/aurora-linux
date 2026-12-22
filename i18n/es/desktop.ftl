@@ -1,0 +1,31 @@
+# Desktop entries and polkit policy messages — es
+
+desktop-aurora-appimage-install-name = Instalar AppImage
+desktop-aurora-appimage-install-comment = Copia un AppImage en la lista de aplicaciones
+desktop-aurora-editor-name = Editor de texto
+desktop-aurora-editor-comment = Edita archivos de texto sin formato
+desktop-aurora-files-name = Archivos
+desktop-aurora-files-comment = Gestor de archivos
+desktop-aurora-flatpak-install-name = Instalar Flatpak
+desktop-aurora-flatpak-install-comment = Instala una aplicación Flatpak desde un archivo .flatpakref o .flatpak
+desktop-aurora-font-install-name = Instalador de fuentes
+desktop-aurora-font-install-comment = Previsualiza e instala fuentes para tu cuenta
+desktop-aurora-settings-name = Ajustes
+desktop-aurora-settings-comment = Ajustes del sistema
+desktop-aurora-store-name = Tienda
+desktop-aurora-store-comment = Explora e instala aplicaciones
+desktop-aurora-term-name = Terminal
+desktop-aurora-term-comment = Línea de comandos
+desktop-org-aurora-calendar-name = Calendario
+desktop-org-aurora-calendar-comment = Consulta y gestiona tu agenda
+polkit-accounts-password = Se requiere autenticación para cambiar tu contraseña
+polkit-accounts-profile = Se requiere autenticación para cambiar tu nombre visible y avatar
+polkit-accounts-create = Se requiere autenticación para crear una cuenta local
+polkit-accounts-edit = Se requiere autenticación para editar otra cuenta local
+polkit-accounts-reset = Se requiere autenticación para restablecer la contraseña de otro usuario
+polkit-accounts-role = Se requiere autenticación para cambiar los privilegios de administrador local
+polkit-accounts-disable = Se requiere autenticación para cambiar el acceso de inicio de sesión de la cuenta
+polkit-accounts-delete = Se requiere autenticación para eliminar una cuenta local
+polkit-accounts-terminate = Se requiere autenticación para finalizar la sesión de otro usuario
+polkit-accounts-migrate = Se requiere autenticación para cambiar a la pantalla de inicio multiusuario
+polkit-update-apply = Se requiere autenticación para actualizar el sistema operativo

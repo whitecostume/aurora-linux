@@ -231,7 +231,9 @@ impl Presentation {
             metadata,
             extra_metadata: flat_reference
                 .and_then(|reference| reference.runtime())
-                .map(|runtime| format!("{} · {}", strings::t(Key::InstallerFlatpakRuntime), runtime)),
+                .map(|runtime| {
+                    format!("{} · {}", strings::t(Key::InstallerFlatpakRuntime), runtime)
+                }),
             permissions,
             progress,
             show_error: flatpak,

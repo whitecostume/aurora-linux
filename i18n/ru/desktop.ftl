@@ -1,0 +1,31 @@
+# Desktop entries and polkit policy messages — ru
+
+desktop-aurora-appimage-install-name = Установить AppImage
+desktop-aurora-appimage-install-comment = Скопировать AppImage в список приложений
+desktop-aurora-editor-name = Текстовый редактор
+desktop-aurora-editor-comment = Редактирование текстовых файлов
+desktop-aurora-files-name = Файлы
+desktop-aurora-files-comment = Файловый менеджер
+desktop-aurora-flatpak-install-name = Установить Flatpak
+desktop-aurora-flatpak-install-comment = Установить приложение Flatpak из файла .flatpakref или .flatpak
+desktop-aurora-font-install-name = Установка шрифтов
+desktop-aurora-font-install-comment = Просмотр и установка шрифтов для вашей учётной записи
+desktop-aurora-settings-name = Настройки
+desktop-aurora-settings-comment = Системные настройки
+desktop-aurora-store-name = Магазин
+desktop-aurora-store-comment = Поиск и установка приложений
+desktop-aurora-term-name = Терминал
+desktop-aurora-term-comment = Командная строка
+desktop-org-aurora-calendar-name = Календарь
+desktop-org-aurora-calendar-comment = Просмотр и управление расписанием
+polkit-accounts-password = Для изменения пароля требуется аутентификация
+polkit-accounts-profile = Для изменения отображаемого имени и аватара требуется аутентификация
+polkit-accounts-create = Для создания локальной учётной записи требуется аутентификация
+polkit-accounts-edit = Для редактирования другой локальной учётной записи требуется аутентификация
+polkit-accounts-reset = Для сброса пароля другого пользователя требуется аутентификация
+polkit-accounts-role = Для изменения прав локального администратора требуется аутентификация
+polkit-accounts-disable = Для изменения доступа входа учётной записи требуется аутентификация
+polkit-accounts-delete = Для удаления локальной учётной записи требуется аутентификация
+polkit-accounts-terminate = Для завершения сеанса другого пользователя требуется аутентификация
+polkit-accounts-migrate = Для переключения на многопользовательский экран входа требуется аутентификация
+polkit-update-apply = Для обновления операционной системы требуется аутентификация

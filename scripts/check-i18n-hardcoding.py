@@ -28,13 +28,14 @@ LANG_COMPARE_PATTERNS = [
 # Intentional allowlist (ADR-0005 §5 / development-plan L1/L3):
 # - Localization infrastructure crates
 # - Typography font specimens (`aurora-text`)
-# - Deterministic CI test fixtures (`aurora-ime`, `aurora-scene` probe)
+# - Deterministic CI test fixtures (`aurora-ime`, `aurora-lock` greeter fixture, `aurora-scene` probe)
 ALLOWLIST_PREFIXES = (
     "crates/aurora-common/src/i18n.rs",
     "crates/aurora-i18n/",
     "crates/aurora-i18n-build/",
     "crates/aurora-text/",
     "crates/aurora-ime/src/bin/ime.rs",
+    "crates/aurora-lock/src/greeter_fixture.rs",
     "crates/aurora-scene/src/probe/",
 )
 
@@ -360,7 +361,9 @@ def main() -> int:
 
     current_total = len(violations)
     baseline_total = sum(baseline.values())
-    if current_total < baseline_total:
+    if baseline_total == 0:
+        print("i18n hardcoding OK: 0 violations (strict blocking gate active)")
+    elif current_total < baseline_total:
         print(
             f"i18n hardcoding OK: 0 new violations ({current_total} legacy, "
             f"{baseline_total - current_total} fewer than baseline — run with --update-baseline to ratchet)"

@@ -2030,19 +2030,19 @@ mod tests {
         // page would offer two settings for the same thing.
         assert_eq!(
             default_type_for_mime("image/x-png"),
-            Some(("图片", "image/png"))
+            Some(("Images", "image/png"))
         );
         assert_eq!(
             default_type_for_mime("image/pjpeg"),
-            Some(("照片（JPEG）", "image/jpeg"))
+            Some(("Photos (JPEG)", "image/jpeg"))
         );
         assert_eq!(
             default_type_for_mime("application/xhtml+xml"),
-            Some(("网页", "text/html"))
+            Some(("Web pages", "text/html"))
         );
         assert_eq!(
             default_type_for_mime("text/x-shellscript"),
-            Some(("脚本", "application/x-shellscript"))
+            Some(("Scripts", "application/x-shellscript"))
         );
         // An exact hit works, and a type the page does not offer is None.
         assert_eq!(

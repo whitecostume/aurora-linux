@@ -1,0 +1,31 @@
+# Desktop entries and polkit policy messages — ja
+
+desktop-aurora-appimage-install-name = AppImage をインストール
+desktop-aurora-appimage-install-comment = AppImage をアプリ一覧にコピーします
+desktop-aurora-editor-name = テキストエディター
+desktop-aurora-editor-comment = プレーンテキストファイルを編集します
+desktop-aurora-files-name = ファイル
+desktop-aurora-files-comment = ファイルマネージャー
+desktop-aurora-flatpak-install-name = Flatpak をインストール
+desktop-aurora-flatpak-install-comment = .flatpakref または .flatpak ファイルから Flatpak アプリをインストールします
+desktop-aurora-font-install-name = フォントインストーラー
+desktop-aurora-font-install-comment = フォントをプレビューして現在のアカウントにインストールします
+desktop-aurora-settings-name = 設定
+desktop-aurora-settings-comment = システム設定
+desktop-aurora-store-name = ストア
+desktop-aurora-store-comment = アプリを探してインストールします
+desktop-aurora-term-name = 端末
+desktop-aurora-term-comment = コマンドライン
+desktop-org-aurora-calendar-name = カレンダー
+desktop-org-aurora-calendar-comment = 予定を表示・管理します
+polkit-accounts-password = パスワードを変更するには認証が必要です
+polkit-accounts-profile = 表示名とアバターを変更するには認証が必要です
+polkit-accounts-create = ローカルアカウントを作成するには認証が必要です
+polkit-accounts-edit = 他のローカルアカウントを編集するには認証が必要です
+polkit-accounts-reset = 他のユーザーのパスワードをリセットするには認証が必要です
+polkit-accounts-role = ローカル管理者の権限を変更するには認証が必要です
+polkit-accounts-disable = アカウントのログインアクセスを変更するには認証が必要です
+polkit-accounts-delete = ローカルアカウントを削除するには認証が必要です
+polkit-accounts-terminate = 他のユーザーのセッションを終了するには認証が必要です
+polkit-accounts-migrate = マルチユーザーログイン画面に切り替えるには認証が必要です
+polkit-update-apply = オペレーティングシステムを更新するには認証が必要です

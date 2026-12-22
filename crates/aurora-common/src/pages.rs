@@ -198,11 +198,7 @@ mod tests {
             assert!(!page.flag.is_empty(), "{} has no CLI flag", page.english);
             assert!(!flags.contains(&page.flag), "duplicate flag {}", page.flag);
             flags.push(page.flag);
-            assert!(
-                !names.contains(&page.english),
-                "duplicate {}",
-                page.english
-            );
+            assert!(!names.contains(&page.english), "duplicate {}", page.english);
             names.push(page.english);
             assert!(page.group < GROUPS.len(), "{} has no group", page.english);
         }

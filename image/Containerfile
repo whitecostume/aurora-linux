@@ -190,6 +190,8 @@ COPY resources /usr/lib/resources
 # /usr/lib/aurora location, i.e. /usr/lib/store/index.json. The catalogue lives
 # at the repository root, not under resources/, so it needs its own COPY.
 COPY store /usr/lib/store
+COPY i18n /usr/lib/i18n
+COPY scripts/localize-image-metadata.py /usr/lib/scripts/localize-image-metadata.py
 # P0: the images the desktop shows — the Aurora icon theme and the two 4K
 # wallpapers. This is the packaging subset of the Studio delivery, committed
 # in resources/assets so the image build needs nothing outside this
@@ -204,7 +206,8 @@ COPY scripts/lib-design.sh /usr/lib/aurora/lib-design.sh
 RUN sed -i 's/\r$//' /usr/lib/aurora/install-aurora.sh \
         /usr/lib/image/install-to-disk.sh \
         /usr/lib/aurora/install-assets.sh \
-        /usr/lib/aurora/lib-design.sh
+        /usr/lib/aurora/lib-design.sh \
+        /usr/lib/scripts/localize-image-metadata.py
 # D8: the Flatpak font extension, built from the build host's font packages by
 # scripts/build-image.sh. Flatpak apps resolve fonts against their runtime, so
 # these directories are what makes Inter / JetBrains Mono / Noto CJK visible
@@ -233,7 +236,8 @@ RUN if [ -s /usr/lib/aurora/cosign.pub ]; then \
     && fc-cache -f /usr/share/fonts/aurora \
     && { gtk-update-icon-cache -f -t /usr/share/icons/Aurora 2>/dev/null || true; } \
     && rm -rf /usr/lib/aurora/staging /usr/lib/resources /usr/lib/aurora/resources \
-        /usr/lib/aurora/install-assets.sh /usr/lib/aurora/lib-design.sh
+        /usr/lib/aurora/install-assets.sh /usr/lib/aurora/lib-design.sh \
+        /usr/lib/i18n /usr/lib/scripts
 
 # The build context can be a Windows or SMB checkout: every path there reports
 # 0777 and COPY keeps it, which made the scripts and the public key

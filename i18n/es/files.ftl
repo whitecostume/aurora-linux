@@ -71,12 +71,16 @@ name-exists = { $arg0 } ya existe
 open-with-title = Abrir con
 file-and-type = { $arg0 } — { $arg1 }
 always-use = Usar siempre
-items-one = { $arg0 } elemento
-items-few = { $arg0 } elementos
-items-many = { $arg0 } elementos
-selected-one = { $arg0 } seleccionado
-selected-few = { $arg0 } seleccionados
-selected-many = { $arg0 } seleccionados
+items-count = {
+    $count ->
+        [one] { $count } elemento
+       *[other] { $count } elementos
+}
+selected-count = {
+    $count ->
+        [one] { $count } seleccionado
+       *[other] { $count } seleccionados
+}
 free-space = { $arg0 } disponibles
 status-join = { $arg0 } · { $arg1 }
 status-selected-free = { $arg0 } · { $arg1 } · { $arg2 }
@@ -108,7 +112,11 @@ default-now-opens = { $arg0 } ahora abre { $arg1 }
 open-failed = No se pudo ejecutar aurora-open: { $arg0 }
 default-save-failed = No se pudo guardar la aplicación predeterminada: { $arg0 }
 nothing-to-drop = No hay destino donde soltar
-drag-items = { $arg0 } elementos
+drag-items = {
+    $count ->
+        [one] { $count } elemento
+       *[other] { $count } elementos
+}
 empty-trash-heading = La papelera está vacía
 empty-trash-body = Los archivos eliminados se guardan aquí hasta que vacíes la papelera.
 empty-folder-heading = Esta carpeta está vacía

@@ -689,7 +689,7 @@ impl Shell {
         action: Action,
     ) -> i32 {
         let style = TextStyle::new(13.0, 20.0, "Inter").weight(WEIGHT_LABEL);
-        let w = self.text.measure_styled(&label, style).ceil() as i32 + 26;
+        let w = self.text.measure_styled(label, style).ceil() as i32 + 26;
         let x = if align_right { edge - w } else { edge };
         let hover = menu.selection == Some(menu.regions.len());
         canvas.fill_rounded_rect(
@@ -710,7 +710,7 @@ impl Shell {
         );
         self.text.draw_styled(
             canvas,
-            &label,
+            label,
             x + 13,
             y + 7,
             (w - 24) as f32,

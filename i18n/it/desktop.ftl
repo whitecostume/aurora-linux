@@ -1,0 +1,31 @@
+# Desktop entries and polkit policy messages — it
+
+desktop-aurora-appimage-install-name = Installa AppImage
+desktop-aurora-appimage-install-comment = Copia un AppImage nell’elenco delle applicazioni
+desktop-aurora-editor-name = Editor di testo
+desktop-aurora-editor-comment = Modifica file di testo semplice
+desktop-aurora-files-name = File
+desktop-aurora-files-comment = Gestore file
+desktop-aurora-flatpak-install-name = Installa Flatpak
+desktop-aurora-flatpak-install-comment = Installa un’applicazione Flatpak da un file .flatpakref o .flatpak
+desktop-aurora-font-install-name = Installatore caratteri
+desktop-aurora-font-install-comment = Visualizza in anteprima e installa i caratteri per il tuo account
+desktop-aurora-settings-name = Impostazioni
+desktop-aurora-settings-comment = Impostazioni di sistema
+desktop-aurora-store-name = Store
+desktop-aurora-store-comment = Esplora e installa applicazioni
+desktop-aurora-term-name = Terminale
+desktop-aurora-term-comment = Riga di comando
+desktop-org-aurora-calendar-name = Calendario
+desktop-org-aurora-calendar-comment = Visualizza e gestisci i tuoi impegni
+polkit-accounts-password = È richiesta l’autenticazione per cambiare la password
+polkit-accounts-profile = È richiesta l’autenticazione per modificare il nome visualizzato e l’avatar
+polkit-accounts-create = È richiesta l’autenticazione per creare un account locale
+polkit-accounts-edit = È richiesta l’autenticazione per modificare un altro account locale
+polkit-accounts-reset = È richiesta l’autenticazione per reimpostare la password di un altro utente
+polkit-accounts-role = È richiesta l’autenticazione per modificare i privilegi di amministratore locale
+polkit-accounts-disable = È richiesta l’autenticazione per modificare l’accesso al login dell’account
+polkit-accounts-delete = È richiesta l’autenticazione per eliminare un account locale
+polkit-accounts-terminate = È richiesta l’autenticazione per terminare la sessione di un altro utente
+polkit-accounts-migrate = È richiesta l’autenticazione per passare alla schermata di accesso multiutente
+polkit-update-apply = È richiesta l’autenticazione per aggiornare il sistema operativo

@@ -116,10 +116,7 @@ impl Paint<'_> {
                         entry(name, driver)
                     }));
                     if entries.is_empty() {
-                        entries.push(entry(
-                            t(Key::HwNoGraphicsDevices),
-                            t(Key::HwNoDrmCards),
-                        ));
+                        entries.push(entry(t(Key::HwNoGraphicsDevices), t(Key::HwNoDrmCards)));
                     }
                 }
                 Some(Data::Printers(queues)) => {
@@ -148,10 +145,7 @@ impl Paint<'_> {
                     if entries.is_empty() {
                         entries.push(entry(t(Key::HwNoQueues), t(Key::HwAddIppHint)));
                     }
-                    tools.extend([
-                        refresh(),
-                        primary(t(Key::HwAddIppPrinter), Control::Add),
-                    ]);
+                    tools.extend([refresh(), primary(t(Key::HwAddIppPrinter), Control::Add)]);
                 }
                 Some(Data::Startup(items)) => {
                     title = t(Key::HwStartAtSignin);
@@ -181,10 +175,7 @@ impl Paint<'_> {
                             t(Key::HwAddInstalledAppHint),
                         ));
                     }
-                    tools.extend([
-                        refresh(),
-                        primary(t(Key::HwAddApplication), Control::Add),
-                    ]);
+                    tools.extend([refresh(), primary(t(Key::HwAddApplication), Control::Add)]);
                 }
                 Some(Data::Candidates(items)) => {
                     title = t(Key::HwChooseInstalledApp);

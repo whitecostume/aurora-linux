@@ -131,6 +131,48 @@ if find "$DEST/usr" -type f -perm /022 -print -quit | grep -q .; then
     exit 1
 fi
 
+# 2b) ADR-0005 L3: all 9 desktop entries and both polkit policies carry all 9
+#     languages generated from i18n/<lang>/desktop.ftl at image install time.
+python3 - "$DEST" <<'PY'
+import pathlib, sys
+import xml.etree.ElementTree as ET
+
+dest = pathlib.Path(sys.argv[1])
+localized = ["zh_CN", "ja", "it", "de", "fr", "es", "ru", "pt_BR"]
+
+desktops = sorted((dest / "usr/share/applications").glob("*.desktop"))
+assert len(desktops) == 9, f"expected 9 .desktop files, found {len(desktops)}"
+for df in desktops:
+    lines = df.read_text(encoding="utf-8").splitlines()
+    keys = {line.split("=", 1)[0]: line.split("=", 1)[1] for line in lines if "=" in line and not line.startswith("#")}
+    for field in ("Name", "Comment"):
+        assert keys.get(field), f"{df.name} missing {field}="
+        for lang in localized:
+            k = f"{field}[{lang}]"
+            assert keys.get(k), f"{df.name} missing {k}="
+
+expected_polkit = {
+    "org.aurora.accounts.policy": 10,
+    "org.aurora.update.policy": 1,
+}
+xml_lang_attr = "{http://www.w3.org/XML/1998/namespace}lang"
+for name, expected_actions in expected_polkit.items():
+    pf = dest / "usr/share/polkit-1/actions" / name
+    tree = ET.parse(pf)
+    actions = tree.findall(".//action")
+    assert len(actions) == expected_actions, f"{name}: expected {expected_actions} actions, found {len(actions)}"
+    for action in actions:
+        aid = action.attrib["id"]
+        msgs = action.findall("message")
+        langs = {}
+        for m in msgs:
+            lang = m.attrib.get(xml_lang_attr, "en")
+            assert (m.text or "").strip(), f"{name} {aid} empty message for {lang}"
+            langs[lang] = m.text.strip()
+        for req in ["en"] + localized:
+            assert req in langs, f"{name} {aid} missing xml:lang={req}"
+PY
+
 # 3) systemd, D-Bus and polkit pick up their files from the standard paths.
 for path in \
     "$DEST/usr/lib/systemd/system/aurora-updated.service" \

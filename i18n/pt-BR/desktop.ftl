@@ -1,0 +1,31 @@
+# Desktop entries and polkit policy messages — pt-BR
+
+desktop-aurora-appimage-install-name = Instalar AppImage
+desktop-aurora-appimage-install-comment = Copiar um AppImage para a lista de aplicativos
+desktop-aurora-editor-name = Editor de texto
+desktop-aurora-editor-comment = Editar arquivos de texto simples
+desktop-aurora-files-name = Arquivos
+desktop-aurora-files-comment = Gerenciador de arquivos
+desktop-aurora-flatpak-install-name = Instalar Flatpak
+desktop-aurora-flatpak-install-comment = Instalar um aplicativo Flatpak de um arquivo .flatpakref ou .flatpak
+desktop-aurora-font-install-name = Instalador de fontes
+desktop-aurora-font-install-comment = Visualizar e instalar fontes para sua conta
+desktop-aurora-settings-name = Configurações
+desktop-aurora-settings-comment = Configurações do sistema
+desktop-aurora-store-name = Loja
+desktop-aurora-store-comment = Explorar e instalar aplicativos
+desktop-aurora-term-name = Terminal
+desktop-aurora-term-comment = Linha de comando
+desktop-org-aurora-calendar-name = Calendário
+desktop-org-aurora-calendar-comment = Visualizar e gerenciar sua agenda
+polkit-accounts-password = É necessária autenticação para alterar sua senha
+polkit-accounts-profile = É necessária autenticação para alterar seu nome de exibição e avatar
+polkit-accounts-create = É necessária autenticação para criar uma conta local
+polkit-accounts-edit = É necessária autenticação para editar outra conta local
+polkit-accounts-reset = É necessária autenticação para redefinir a senha de outro usuário
+polkit-accounts-role = É necessária autenticação para alterar os privilégios de administrador local
+polkit-accounts-disable = É necessária autenticação para alterar o acesso de login da conta
+polkit-accounts-delete = É necessária autenticação para excluir uma conta local
+polkit-accounts-terminate = É necessária autenticação para encerrar a sessão de outro usuário
+polkit-accounts-migrate = É necessária autenticação para mudar para a tela de login multiusuário
+polkit-update-apply = É necessária autenticação para atualizar o sistema operacional

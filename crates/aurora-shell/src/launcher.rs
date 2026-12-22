@@ -648,7 +648,7 @@ impl Shell {
             );
             root.children.push(head);
 
-            let count = crate::l10n::one(crate::l10n::Key::LauncherAppCount, results.len());
+            let count = crate::l10n::launcher_app_count(results.len() as i64);
             let mut count_n = SceneNode::new(ids.next(), region_rect(layout.apps_label));
             count_n.label = Some(
                 SceneLabel::new(count, text_style(10.5, 15.0))

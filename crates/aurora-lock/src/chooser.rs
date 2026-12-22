@@ -84,31 +84,7 @@ impl Chooser {
             chooser.switch = mode == "lock";
             chooser.back = mode == "switch";
             chooser.selected = usize::from(chooser.back);
-            let count = match mode.as_str() {
-                "empty" => 0,
-                "overflow" => 7,
-                "single" => 1,
-                _ => 3,
-            };
-            chooser.accounts = [
-                ("陈屿", "chenyu"),
-                ("林澈", "linche"),
-                ("Mira", "mira"),
-                ("Jun", "jun"),
-                ("Yun", "yun"),
-                ("Sora", "sora"),
-                ("Anna", "anna"),
-            ]
-            .into_iter()
-            .take(count)
-            .enumerate()
-            .map(|(i, (name, user))| LocalLoginAccount {
-                username: user.into(),
-                display_name: name.into(),
-                uid: 1000 + i as u32,
-                avatar: if mode == "avatar" { (i + 1) as u8 } else { 0 },
-            })
-            .collect();
+            chooser.accounts = crate::greeter_fixture::fixture_accounts(&mode);
             return chooser;
         }
         chooser

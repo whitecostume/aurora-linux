@@ -71,12 +71,20 @@ name-exists = { $arg0 } уже существует
 open-with-title = Открыть с помощью
 file-and-type = { $arg0 } — { $arg1 }
 always-use = Всегда использовать
-items-one = { $arg0 } элемент
-items-few = { $arg0 } элемента
-items-many = { $arg0 } элементов
-selected-one = выбран { $arg0 } элемент
-selected-few = выбрано { $arg0 } элемента
-selected-many = выбрано { $arg0 } элементов
+items-count = {
+    $count ->
+        [one] { $count } элемент
+        [few] { $count } элемента
+        [many] { $count } элементов
+       *[other] { $count } элементов
+}
+selected-count = {
+    $count ->
+        [one] выбран { $count } элемент
+        [few] выбрано { $count } элемента
+        [many] выбрано { $count } элементов
+       *[other] выбрано { $count } элементов
+}
 free-space = доступно { $arg0 }
 status-join = { $arg0 } · { $arg1 }
 status-selected-free = { $arg0 } · { $arg1 } · { $arg2 }
@@ -108,7 +116,13 @@ default-now-opens = { $arg0 } теперь открывает { $arg1 }
 open-failed = Не удалось запустить aurora-open: { $arg0 }
 default-save-failed = Не удалось сохранить приложение по умолчанию: { $arg0 }
 nothing-to-drop = Нет цели для перемещения
-drag-items = { $arg0 } элементов
+drag-items = {
+    $count ->
+        [one] { $count } элемент
+        [few] { $count } элемента
+        [many] { $count } элементов
+       *[other] { $count } элементов
+}
 empty-trash-heading = Корзина пуста
 empty-trash-body = Удалённые файлы хранятся здесь, пока корзина не будет очищена.
 empty-folder-heading = Эта папка пуста

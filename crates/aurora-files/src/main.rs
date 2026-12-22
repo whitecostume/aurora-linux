@@ -2555,7 +2555,7 @@ impl App {
                 .map(|name| name.to_string_lossy().into_owned())
                 .unwrap_or_default()
         } else {
-            files::one(files::Key::DragItems, drag.paths.len())
+            files::drag_items(drag.paths.len() as i64)
         })
     }
 
@@ -4875,46 +4875,14 @@ fn deleted_seconds(stamp: &str) -> u64 {
     if seconds < 0 { 0 } else { seconds as u64 }
 }
 
-/// Which count row a number uses: 0 = one, 1 = few, 2 = many.
-///
-/// Only Russian distinguishes 2–4 from 5+ in this set; the other languages
-/// repeat the same string in the unused rows. The Russian rule excludes the
-/// 12–14 teens, which take the many form despite ending in 2–4.
-fn plural_form(count: usize) -> usize {
-    if count == 1 {
-        return 0;
-    }
-    if i18n::language() == Language::Ru {
-        let last_two = count % 100;
-        let last = count % 10;
-        if last == 1 && last_two != 11 {
-            return 0;
-        }
-        if (2..=4).contains(&last) && !(12..=14).contains(&last_two) {
-            return 1;
-        }
-    }
-    2
-}
-
-/// `1 item` / `2 items` / `5 элементов` as the status line's noun phrase.
+/// `1 item` / `2 items` / `5 элементов` via Fluent CLDR plural rules.
 fn items_phrase(count: usize) -> String {
-    let key = match plural_form(count) {
-        0 => files::Key::ItemsOne,
-        1 => files::Key::ItemsFew,
-        _ => files::Key::ItemsMany,
-    };
-    files::one(key, count)
+    files::items_count(count as i64)
 }
 
-/// `1 selected` / `выбрано 2 элемента`; the same plural rows as the items.
+/// `1 selected` / `выбрано 2 элемента` via Fluent CLDR plural rules.
 fn selected_phrase(count: usize) -> String {
-    let key = match plural_form(count) {
-        0 => files::Key::SelectedOne,
-        1 => files::Key::SelectedFew,
-        _ => files::Key::SelectedMany,
-    };
-    files::one(key, count)
+    files::selected_count(count as i64)
 }
 
 fn human_size(bytes: u64) -> String {
@@ -6893,21 +6861,53 @@ mod tests {
     fn status_phrases_follow_the_language_plural_rules() {
         let _guard = lock_language();
         i18n::set_pseudo_locale(false);
+        // English: 1 -> one, 0/2/5/21 -> other
         i18n::set_language(Language::En);
+        assert_eq!(items_phrase(0), "0 items");
         assert_eq!(items_phrase(1), "1 item");
         assert_eq!(items_phrase(2), "2 items");
+        assert_eq!(items_phrase(5), "5 items");
+        assert_eq!(items_phrase(21), "21 items");
+        assert_eq!(files::drag_items(1), "1 item");
+        assert_eq!(files::drag_items(2), "2 items");
+        // French: 0 and 1 -> one, 2/5/21 -> other
+        i18n::set_language(Language::Fr);
+        assert_eq!(items_phrase(0), "0 élément");
+        assert_eq!(items_phrase(1), "1 élément");
+        assert_eq!(items_phrase(2), "2 éléments");
+        assert_eq!(items_phrase(5), "5 éléments");
+        assert_eq!(items_phrase(21), "21 éléments");
+        assert_eq!(selected_phrase(0), "0 sélectionné");
+        assert_eq!(selected_phrase(1), "1 sélectionné");
+        assert_eq!(selected_phrase(2), "2 sélectionnés");
+        assert_eq!(selected_phrase(5), "5 sélectionnés");
+        assert_eq!(selected_phrase(21), "21 sélectionnés");
+        assert_eq!(files::drag_items(0), "0 élément");
+        assert_eq!(files::drag_items(1), "1 élément");
+        assert_eq!(files::drag_items(2), "2 éléments");
+        // German
         i18n::set_language(Language::De);
         assert_eq!(items_phrase(1), "1 Element");
         assert_eq!(items_phrase(2), "2 Elemente");
+        // Russian: 1/21 -> one, 2 -> few, 0/5 -> many
         i18n::set_language(Language::Ru);
+        assert_eq!(items_phrase(0), "0 элементов");
         assert_eq!(items_phrase(1), "1 элемент");
         assert_eq!(items_phrase(2), "2 элемента");
         assert_eq!(items_phrase(5), "5 элементов");
         assert_eq!(items_phrase(21), "21 элемент");
         assert_eq!(items_phrase(22), "22 элемента");
         assert_eq!(items_phrase(25), "25 элементов");
+        assert_eq!(selected_phrase(0), "выбрано 0 элементов");
         assert_eq!(selected_phrase(1), "выбран 1 элемент");
         assert_eq!(selected_phrase(2), "выбрано 2 элемента");
+        assert_eq!(selected_phrase(5), "выбрано 5 элементов");
+        assert_eq!(selected_phrase(21), "выбран 21 элемент");
+        assert_eq!(files::drag_items(0), "0 элементов");
+        assert_eq!(files::drag_items(1), "1 элемент");
+        assert_eq!(files::drag_items(2), "2 элемента");
+        assert_eq!(files::drag_items(5), "5 элементов");
+        assert_eq!(files::drag_items(21), "21 элемент");
         i18n::set_language(Language::ZhCn);
     }
 

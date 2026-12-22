@@ -71,12 +71,16 @@ name-exists = { $arg0 } já existe
 open-with-title = Abrir com
 file-and-type = { $arg0 } — { $arg1 }
 always-use = Usar sempre
-items-one = { $arg0 } item
-items-few = { $arg0 } itens
-items-many = { $arg0 } itens
-selected-one = { $arg0 } selecionado
-selected-few = { $arg0 } selecionados
-selected-many = { $arg0 } selecionados
+items-count = {
+    $count ->
+        [one] { $count } item
+       *[other] { $count } itens
+}
+selected-count = {
+    $count ->
+        [one] { $count } selecionado
+       *[other] { $count } selecionados
+}
 free-space = { $arg0 } disponíveis
 status-join = { $arg0 } · { $arg1 }
 status-selected-free = { $arg0 } · { $arg1 } · { $arg2 }
@@ -108,7 +112,11 @@ default-now-opens = { $arg0 } agora abre { $arg1 }
 open-failed = Não foi possível executar aurora-open: { $arg0 }
 default-save-failed = Não foi possível salvar o aplicativo padrão: { $arg0 }
 nothing-to-drop = Nenhum destino para soltar
-drag-items = { $arg0 } itens
+drag-items = {
+    $count ->
+        [one] { $count } item
+       *[other] { $count } itens
+}
 empty-trash-heading = A lixeira está vazia
 empty-trash-body = Os arquivos excluídos ficam aqui até você esvaziar a lixeira.
 empty-folder-heading = Esta pasta está vazia

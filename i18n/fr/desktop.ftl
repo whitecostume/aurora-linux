@@ -1,0 +1,31 @@
+# Desktop entries and polkit policy messages — fr
+
+desktop-aurora-appimage-install-name = Installer un AppImage
+desktop-aurora-appimage-install-comment = Copier un AppImage dans la liste des applications
+desktop-aurora-editor-name = Éditeur de texte
+desktop-aurora-editor-comment = Modifier des fichiers texte brut
+desktop-aurora-files-name = Fichiers
+desktop-aurora-files-comment = Gestionnaire de fichiers
+desktop-aurora-flatpak-install-name = Installer un Flatpak
+desktop-aurora-flatpak-install-comment = Installer une application Flatpak depuis un fichier .flatpakref ou .flatpak
+desktop-aurora-font-install-name = Installateur de polices
+desktop-aurora-font-install-comment = Prévisualiser et installer des polices pour votre compte
+desktop-aurora-settings-name = Paramètres
+desktop-aurora-settings-comment = Paramètres du système
+desktop-aurora-store-name = Boutique
+desktop-aurora-store-comment = Parcourir et installer des applications
+desktop-aurora-term-name = Terminal
+desktop-aurora-term-comment = Ligne de commande
+desktop-org-aurora-calendar-name = Calendrier
+desktop-org-aurora-calendar-comment = Consulter et gérer votre agenda
+polkit-accounts-password = Une authentification est requise pour modifier votre mot de passe
+polkit-accounts-profile = Une authentification est requise pour modifier votre nom affiché et votre avatar
+polkit-accounts-create = Une authentification est requise pour créer un compte local
+polkit-accounts-edit = Une authentification est requise pour modifier un autre compte local
+polkit-accounts-reset = Une authentification est requise pour réinitialiser le mot de passe d’un autre utilisateur
+polkit-accounts-role = Une authentification est requise pour modifier les privilèges d’administrateur local
+polkit-accounts-disable = Une authentification est requise pour modifier l’accès de connexion du compte
+polkit-accounts-delete = Une authentification est requise pour supprimer un compte local
+polkit-accounts-terminate = Une authentification est requise pour terminer la session d’un autre utilisateur
+polkit-accounts-migrate = Une authentification est requise pour passer à l’écran de connexion multi-utilisateur
+polkit-update-apply = Une authentification est requise pour mettre à jour le système d’exploitation

@@ -1,0 +1,31 @@
+# Desktop entries and polkit policy messages — de
+
+desktop-aurora-appimage-install-name = AppImage installieren
+desktop-aurora-appimage-install-comment = Ein AppImage in die Anwendungsliste kopieren
+desktop-aurora-editor-name = Texteditor
+desktop-aurora-editor-comment = Reine Textdateien bearbeiten
+desktop-aurora-files-name = Dateien
+desktop-aurora-files-comment = Dateiverwaltung
+desktop-aurora-flatpak-install-name = Flatpak installieren
+desktop-aurora-flatpak-install-comment = Eine Flatpak-Anwendung aus einer .flatpakref- oder .flatpak-Datei installieren
+desktop-aurora-font-install-name = Schriftarten-Installer
+desktop-aurora-font-install-comment = Schriftarten ansehen und für Ihr Konto installieren
+desktop-aurora-settings-name = Einstellungen
+desktop-aurora-settings-comment = Systemeinstellungen
+desktop-aurora-store-name = Store
+desktop-aurora-store-comment = Anwendungen durchsuchen und installieren
+desktop-aurora-term-name = Terminal
+desktop-aurora-term-comment = Befehlszeile
+desktop-org-aurora-calendar-name = Kalender
+desktop-org-aurora-calendar-comment = Termine ansehen und verwalten
+polkit-accounts-password = Zum Ändern Ihres Passworts ist eine Authentifizierung erforderlich
+polkit-accounts-profile = Zum Ändern Ihres Anzeigenamens und Avatars ist eine Authentifizierung erforderlich
+polkit-accounts-create = Zum Erstellen eines lokalen Kontos ist eine Authentifizierung erforderlich
+polkit-accounts-edit = Zum Bearbeiten eines anderen lokalen Kontos ist eine Authentifizierung erforderlich
+polkit-accounts-reset = Zum Zurücksetzen des Passworts eines anderen Benutzers ist eine Authentifizierung erforderlich
+polkit-accounts-role = Zum Ändern lokaler Administratorrechte ist eine Authentifizierung erforderlich
+polkit-accounts-disable = Zum Ändern des Konto-Anmeldezugriffs ist eine Authentifizierung erforderlich
+polkit-accounts-delete = Zum Löschen eines lokalen Kontos ist eine Authentifizierung erforderlich
+polkit-accounts-terminate = Zum Beenden der Sitzung eines anderen Benutzers ist eine Authentifizierung erforderlich
+polkit-accounts-migrate = Zum Wechseln zum Mehrbenutzer-Anmeldebildschirm ist eine Authentifizierung erforderlich
+polkit-update-apply = Zum Aktualisieren des Betriebssystems ist eine Authentifizierung erforderlich

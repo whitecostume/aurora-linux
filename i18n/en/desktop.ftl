@@ -1,0 +1,31 @@
+# Desktop entries and polkit policy messages — en
+
+desktop-aurora-appimage-install-name = Install AppImage
+desktop-aurora-appimage-install-comment = Copy an AppImage into the application list
+desktop-aurora-editor-name = Text Editor
+desktop-aurora-editor-comment = Edit plain text files
+desktop-aurora-files-name = Files
+desktop-aurora-files-comment = File manager
+desktop-aurora-flatpak-install-name = Install Flatpak
+desktop-aurora-flatpak-install-comment = Install a Flatpak application from a .flatpakref or .flatpak file
+desktop-aurora-font-install-name = Font Installer
+desktop-aurora-font-install-comment = Preview and install fonts for your account
+desktop-aurora-settings-name = Settings
+desktop-aurora-settings-comment = System settings
+desktop-aurora-store-name = Store
+desktop-aurora-store-comment = Browse and install applications
+desktop-aurora-term-name = Terminal
+desktop-aurora-term-comment = Command line
+desktop-org-aurora-calendar-name = Calendar
+desktop-org-aurora-calendar-comment = View and manage your schedule
+polkit-accounts-password = Authentication is required to change your password
+polkit-accounts-profile = Authentication is required to change your display name and avatar
+polkit-accounts-create = Authentication is required to create a local account
+polkit-accounts-edit = Authentication is required to edit another local account
+polkit-accounts-reset = Authentication is required to reset another user's password
+polkit-accounts-role = Authentication is required to change local administrator privileges
+polkit-accounts-disable = Authentication is required to change account login access
+polkit-accounts-delete = Authentication is required to delete a local account
+polkit-accounts-terminate = Authentication is required to end another user's session
+polkit-accounts-migrate = Authentication is required to switch to the multi-user login screen
+polkit-update-apply = Authentication is required to update the operating system

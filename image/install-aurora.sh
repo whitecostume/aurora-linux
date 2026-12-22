@@ -255,6 +255,12 @@ chmod 0755 "$DESTDIR/usr/bin/aurora-session" "$DESTDIR/usr/bin/aurora-install" \
     "$DESTDIR/usr/bin/aurora-flatpak-fonts" \
     "$DESTDIR/usr/bin/aurora-flatpak-preinstall"
 
+# Generate 9-language Name[xx]/Comment[xx] entries for all .desktop files and
+# <message xml:lang="xx"> entries for both polkit policies from i18n/*/desktop.ftl.
+python3 "$HERE/../scripts/localize-image-metadata.py" \
+    --i18n "$HERE/../i18n" \
+    --destdir "$DESTDIR"
+
 # The installer enables this service on its target. Live media use the
 # installer service and existing installations may still use the old entry.
 install -d "$DESTDIR/etc/greetd"

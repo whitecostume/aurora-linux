@@ -30,10 +30,18 @@ launcher-search = Pesquisar apps, arquivos, configurações ou perguntar à Auro
 launcher-recent = Recentes
 launcher-recent-note = Últimos 7 dias
 launcher-all-apps = Todos os apps
-launcher-app-count = { $arg0 } apps
+launcher-app-count = {
+    $count ->
+        [one] { $count } app
+       *[other] { $count } apps
+}
 launcher-hint-grid = ↑↓ selecionar · Enter abrir · digitar para buscar
 launcher-hint-search = ↑↓ selecionar · Enter abrir · Esc fechar
-launcher-more-results = mais { $arg0 }
+launcher-more-results = {
+    $count ->
+        [one] mais { $count }
+       *[other] mais { $count }
+}
 launcher-sources = Apps · Configurações · Arquivos
 launcher-natural = Apps, arquivos, configurações e linguagem natural
 launcher-close = Fechar
@@ -92,7 +100,11 @@ notifications-settings = Configurações de notificação
 notifications-clear-all = Limpar tudo
 notifications-empty = Nenhuma notificação
 notifications-empty-detail = As novas notificações aparecem aqui.
-notifications-count = { $arg0 } itens
+notifications-count = {
+    $count ->
+        [one] { $count } item
+       *[other] { $count } itens
+}
 notifications-earlier = Anteriores
 notifications-unread = { $arg0 } não lidas
 notifications-mark-read = Marcar todas como lidas

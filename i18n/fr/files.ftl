@@ -71,12 +71,16 @@ name-exists = { $arg0 } existe déjà
 open-with-title = Ouvrir avec
 file-and-type = { $arg0 } — { $arg1 }
 always-use = Toujours utiliser
-items-one = { $arg0 } élément
-items-few = { $arg0 } éléments
-items-many = { $arg0 } éléments
-selected-one = { $arg0 } sélectionné
-selected-few = { $arg0 } sélectionnés
-selected-many = { $arg0 } sélectionnés
+items-count = {
+    $count ->
+        [one] { $count } élément
+       *[other] { $count } éléments
+}
+selected-count = {
+    $count ->
+        [one] { $count } sélectionné
+       *[other] { $count } sélectionnés
+}
 free-space = { $arg0 } disponibles
 status-join = { $arg0 } · { $arg1 }
 status-selected-free = { $arg0 } · { $arg1 } · { $arg2 }
@@ -108,7 +112,11 @@ default-now-opens = { $arg0 } ouvre désormais { $arg1 }
 open-failed = Impossible de lancer aurora-open : { $arg0 }
 default-save-failed = Impossible d'enregistrer l'application par défaut : { $arg0 }
 nothing-to-drop = Aucune destination de dépôt
-drag-items = { $arg0 } éléments
+drag-items = {
+    $count ->
+        [one] { $count } élément
+       *[other] { $count } éléments
+}
 empty-trash-heading = La corbeille est vide
 empty-trash-body = Les fichiers supprimés restent ici jusqu'à ce que vous vidiez la corbeille.
 empty-folder-heading = Ce dossier est vide

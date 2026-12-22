@@ -9391,14 +9391,9 @@ impl App {
         let title = self
             .text_renderer
             .rasterize(&title_str, 14.0, 18.0, "Inter", color, 200.0);
-        let footer = self.text_renderer.rasterize(
-            &footer_str,
-            8.5,
-            11.0,
-            "Inter",
-            muted,
-            420.0,
-        );
+        let footer = self
+            .text_renderer
+            .rasterize(&footer_str, 8.5, 11.0, "Inter", muted, 420.0);
         let counts = self.overview_counts();
         let active = self.active_workspace(self.overview_output);
         let columns = (0..overview::COLUMNS)

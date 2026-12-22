@@ -30,10 +30,22 @@ launcher-search = Поиск приложений, файлов, настрое�
 launcher-recent = Недавние
 launcher-recent-note = Последние 7 дней
 launcher-all-apps = Все приложения
-launcher-app-count = { $arg0 } прил.
+launcher-app-count = {
+    $count ->
+        [one] { $count } приложение
+        [few] { $count } приложения
+        [many] { $count } приложений
+       *[other] { $count } приложения
+}
 launcher-hint-grid = ↑↓ выбрать · Enter открыть · ввод для поиска
 launcher-hint-search = ↑↓ выбрать · Enter открыть · Esc закрыть
-launcher-more-results = ещё { $arg0 }
+launcher-more-results = {
+    $count ->
+        [one] ещё { $count } результат
+        [few] ещё { $count } результата
+        [many] ещё { $count } результатов
+       *[other] ещё { $count } результатов
+}
 launcher-sources = Приложения · Настройки · Файлы
 launcher-natural = Приложения, файлы, настройки и естественный язык
 launcher-close = Закрыть
@@ -92,7 +104,13 @@ notifications-settings = Настройки уведомлений
 notifications-clear-all = Очистить всё
 notifications-empty = Нет уведомлений
 notifications-empty-detail = Здесь будут появляться новые уведомления.
-notifications-count = { $arg0 } шт.
+notifications-count = {
+    $count ->
+        [one] { $count } уведомление
+        [few] { $count } уведомления
+        [many] { $count } уведомлений
+       *[other] { $count } уведомлений
+}
 notifications-earlier = Ранее
 notifications-unread = { $arg0 } непрочитанных
 notifications-mark-read = Отметить все как прочитанные

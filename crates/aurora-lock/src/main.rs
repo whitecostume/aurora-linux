@@ -17,6 +17,8 @@
 //! else means the session must not be handed to the desktop.
 
 mod chooser;
+#[cfg(debug_assertions)]
+mod greeter_fixture;
 mod layout;
 mod login;
 mod media;
