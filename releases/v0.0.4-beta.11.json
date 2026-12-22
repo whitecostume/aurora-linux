@@ -1,0 +1,9 @@
+{
+  "variants": [
+    "generic",
+    "nvidia-580",
+    "nvidia-open",
+    "virtualbox"
+  ],
+  "notes": "## What's New\n\n- Aurora's built-in apps now use Skia for text layout and raster drawing. Wallpaper loading and press feedback have also been improved.\n- Settings now includes Fcitx input method controls and custom phrase editing.\n- Calendar events, starred files, recent files, and app launch history now live in separate user data files. Existing entries migrate automatically.\n- Fixed network request forwarding and settings change notifications. Supported Flatpak apps can expose tray icons and menus through Aurora's StatusNotifierItem bridge.\n\n## Known Limitations\n\n- Physical-hardware validation is still pending for variable refresh rate, mixed-refresh displays, and installation, updates, and rollback on NVIDIA images.\n- VirtualBox automatic resizing and clipboard sharing can vary by host. Clipboard sharing requires bidirectional shared clipboard in the VM settings."
+}
