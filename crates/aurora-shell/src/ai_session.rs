@@ -129,6 +129,7 @@ pub(super) struct AiUndo {
 const AI_UNDO_WINDOW: Duration = Duration::from_secs(300);
 
 pub(super) struct AiModal {
+    pub(super) acrylic: Option<OrgAuroraAcrylicV1>,
     pub(super) feedback: aurora_ui::Feedback,
     pub(super) surface: LayerSurface,
     pub(super) pool: SlotPool,
@@ -419,7 +420,21 @@ impl Shell {
             520,
             card_height,
         );
+        // The .modal scrim supplies its own tint on top of the blurred drawer.
+        let acrylic = self.create_acrylic(
+            layer.wl_surface(),
+            qh,
+            0.,
+            0.,
+            f64::from(width),
+            f64::from(height),
+            0.,
+        );
+        if let Some(blur) = &acrylic {
+            blur.set_tint(0., 0., 0., 0.);
+        }
         self.ai.modal = Some(AiModal {
+            acrylic,
             feedback: aurora_ui::Feedback::default(),
             surface: layer,
             pool,
@@ -439,7 +454,8 @@ impl Shell {
     }
 
     fn close_ai_modal(&mut self) {
-        if self.ai.modal.take().is_some() {
+        if let Some(modal) = self.ai.modal.take() {
+            Self::destroy_overlay_acrylic(modal.acrylic);
             eprintln!("ai modal closed");
         }
         // Destroying the exclusive modal clears the compositor's layer focus.

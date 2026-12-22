@@ -111,7 +111,7 @@ pub(super) struct Filter {
 
 impl Filter {
     // prototype.html .c-topbar, .dock, .launcher, .drawer, .cal,
-    // .clip, .switcher, .menu, .toast, .app-menu and .osd.
+    // .clip, .switcher, .menu, .modal, .toast, .app-menu and .osd.
     // The acrylic protocol radius is a corner radius, independent of blur.
     pub fn for_layer(name: &str, scale: f64) -> Self {
         let (blur, saturation) = match name {
@@ -120,6 +120,7 @@ impl Filter {
             "aurora-launcher" => (36., 1.4),
             "aurora-smart-centre" => (46., 1.6),
             "aurora-calendar" | "aurora-clipboard" | "aurora-switcher" => (40., 1.),
+            "aurora-ai-modal" => (10., 1.),
             "aurora-session-menu" => (34., 1.),
             "aurora-toast" => (36., 1.6),
             _ => (30., 1.),
@@ -209,6 +210,7 @@ mod tests {
             ("aurora-launcher", 36., 1.4),
             ("aurora-smart-centre", 46., 1.6),
             ("aurora-calendar", 40., 1.),
+            ("aurora-ai-modal", 10., 1.),
             ("aurora-session-menu", 34., 1.),
             ("aurora-toast", 36., 1.6),
         ] {

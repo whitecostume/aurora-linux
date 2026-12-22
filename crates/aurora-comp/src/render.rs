@@ -2290,10 +2290,11 @@ pub(super) fn acrylic_targets(
             continue;
         };
         let radius_scale = anim.scale_x.min(anim.scale_y);
-        // The session menu expands its blur region to the whole output for
-        // prototype.html .power-backdrop, which also blurs the ribbon and Dock.
-        let include_layers = layer.namespace == "aurora-session-menu" && region == layer_rect;
-        let filter = if include_layers {
+        // Both .power-backdrop and .modal blur the Shell underneath. Only
+        // the full-output region of the session menu is a power confirmation.
+        let power_backdrop = layer.namespace == "aurora-session-menu" && region == layer_rect;
+        let include_layers = power_backdrop || layer.namespace == "aurora-ai-modal";
+        let filter = if power_backdrop {
             effects::Filter {
                 sigma: (if app.settings.dark { 5. } else { 3. }) * scale as f32,
                 saturation: 1.,

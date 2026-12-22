@@ -322,6 +322,17 @@ for size in 1280x800 1440x900; do
         AURORA_AI_TAB=1 AURORA_AI_PROMPT="整理下载文件夹，按项目归档"
     grep -q "ai modal open" "$TMP/shell-tidy-modal.log" \
         || fail "the tidy permission modal did not open"
+    # .modal blurs the drawer too. Sharp glyph edges survive a plain scrim.
+    python3 - "$modal" <<'PY'
+import sys
+from PIL import Image, ImageChops
+im = Image.open(sys.argv[1]).convert("L")
+w = im.width
+left = im.crop((w - 350, 60, w - 50, 210))
+right = im.crop((w - 349, 60, w - 49, 210))
+edge = ImageChops.difference(left, right).getextrema()[1]
+assert edge < 14, f"unblurred drawer behind {sys.argv[1]}: {edge}"
+PY
     # The four 34 px rows start 102 px below the centred card's top.
     x=$(((${size%x*} - 520) / 2 + 18))
     y=$(((${size#*x} - 323) / 2 + 113))

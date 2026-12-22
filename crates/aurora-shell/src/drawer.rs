@@ -2718,6 +2718,10 @@ impl Shell {
             return Ok(());
         };
         let (width, height) = (modal.width as i32, modal.height as i32);
+        if let Some(blur) = &modal.acrylic {
+            blur.set_region(0., 0., f64::from(width), f64::from(height));
+            blur.set_enabled(i32::from(!self.settings.opaque_panels()));
+        }
         let card = modal.card;
         let focus = modal.focus;
         let plan = modal.plan.clone();
