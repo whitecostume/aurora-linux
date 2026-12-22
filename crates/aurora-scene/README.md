@@ -8,9 +8,10 @@ SkParagraph labels, and links dynamically against
 `out/skia-shared/libaurora-skia.so.159` (installed to
 `/usr/lib/aurora/libaurora-skia.so.159` in the bootc image via
 `$ORIGIN/../lib/aurora`). The `present` feature adds an xdg-toplevel
-diagnostic client. `aurora-shell` now renders the top ribbon and full-screen
-launcher with Skia by default; their legacy `Canvas` drawing paths have been
-removed.
+diagnostic client. Shell, compositor decorations and first-party
+clients share SkParagraph through `aurora-text`. Clients can draw directly
+to a Skia `RasterSurface` or replay a retained scene. `just image-layout`
+checks dynamic linkage for each graphical binary.
 
 Run these recipes from the workspace root on x86_64 Linux with the normal
 development packages installed.

@@ -3,7 +3,7 @@ set shell := ["bash", "-lc"]
 # Debug scenes use sibling binaries. Installed release builds ignore this.
 export AURORA_DEV_UNSIGNED := "1"
 
-# Shell and scene builds link dynamically against out/skia-shared/libaurora-skia.so.<N>.
+# The compositor and graphical clients link dynamically against out/skia-shared/libaurora-skia.so.<N>.
 skia_shared := justfile_directory() / "out/skia-shared"
 export AURORA_SKIA_SHARED_DIR := env("AURORA_SKIA_SHARED_DIR", skia_shared)
 export SKIA_BINARIES_URL := env("SKIA_BINARIES_URL", "file://" + skia_shared + "/skia-binaries-stub.tar.gz")

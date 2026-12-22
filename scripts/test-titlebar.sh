@@ -37,6 +37,8 @@ cleanup() {
     rm -rf "$TMP"
 }
 trap cleanup EXIT
+bash scripts/install-assets.sh --destdir "$TMP/assets" --only icons >/dev/null
+export XDG_DATA_DIRS="$TMP/assets/usr/share"
 
 # The compositor configures a fresh toplevel at 800×520, so the frame is
 # 802×556; the 700×470 hand-off frame is 102 px narrower and asserted by

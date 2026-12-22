@@ -4,6 +4,7 @@
 
 use super::dock::{
     IdGen, alpha_mask_icon, orb_gradient, push_control_highlight, region_rect, submit_scene,
+    submit_with_effects,
 };
 use super::*;
 
@@ -17,7 +18,7 @@ impl Shell {
         let palette = self.palette();
         let theme = aurora_common::theme::Theme::from(&self.settings);
         let backdrop = acrylic_tint(&self.settings);
-        let Some(toast) = self.toasts.get(index) else {
+        let Some(toast) = self.toasts.get_mut(index) else {
             return Ok(());
         };
         if !toast.configured {
@@ -32,6 +33,7 @@ impl Shell {
         let life = toast.life_step.clamp(0, TOAST_LIFE_STEPS);
         let opacity = toast.appear.position().clamp(0.0, 1.0);
         let has_acrylic = toast.acrylic.is_some();
+        toast.feedback.sample(theme.reduce_motion);
         let close_hover = toast.feedback.opacity(close);
 
         let mut ids = IdGen(2);
@@ -181,7 +183,7 @@ impl Shell {
         let Some(toast) = self.toasts.get_mut(index) else {
             return Ok(());
         };
-        submit_scene(
+        submit_with_effects(
             &toast.surface,
             &mut toast.pool,
             fonts,
@@ -189,6 +191,7 @@ impl Shell {
             &root,
             (width, height),
             opacity,
+            toast.feedback.effects(&theme, [close.background()]),
         )
     }
 
@@ -494,7 +497,7 @@ impl Shell {
         };
         launcher.selected = selected_idx;
         launcher.buttons = buttons;
-        submit_scene(
+        submit_with_effects(
             &launcher.surface,
             &mut launcher.pool,
             fonts,
@@ -502,6 +505,9 @@ impl Shell {
             &root,
             (width, height),
             opacity,
+            launcher
+                .feedback
+                .effects(&theme, launcher.buttons.iter().map(|(r, _)| r.custom())),
         )
     }
 
@@ -1026,7 +1032,7 @@ impl Shell {
         popover.first = first;
         popover.visible = visible;
         popover.card = Region::new(x, y, card_w, card_h);
-        submit_scene(
+        submit_with_effects(
             &popover.surface,
             &mut popover.pool,
             fonts,
@@ -1034,6 +1040,15 @@ impl Shell {
             &root,
             (width, height),
             appear,
+            popover.feedback.effects(
+                &theme,
+                popover
+                    .rows
+                    .iter()
+                    .copied()
+                    .chain([popover.clear, popover.enable, popover.disable])
+                    .map(|r| r.custom()),
+            ),
         )?;
         // A scene test may stop the shell mid-draw. The footer marks the end
         // of this layout dump once its buffer has been committed.

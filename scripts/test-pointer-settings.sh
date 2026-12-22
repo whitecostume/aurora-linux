@@ -113,7 +113,8 @@ cat >"$XDG_CONFIG_HOME/aurora/settings.json" <<'EOF'
 {
   "dark": true,
   "accent": 0,
-  "reduce_motion": false,
+  "reduce_motion": true,
+  "text_size": 125,
   "reduce_transparency": false,
   "displays": [],
   "pointer": { "speed": -0.5, "acceleration": true }
@@ -142,7 +143,7 @@ NO_COLOR=1 RUST_LOG="${RUST_LOG:-aurora_comp=info,smithay=error}" \
     "$CARGO_TARGET_DIR/debug/aurora-comp" \
     --backend headless \
     --socket "$SOCKET" \
-    --screenshot "$PAGE" \
+    --size 1280x800 --screenshot "$PAGE" \
     --screenshot-frame 100 \
     --exit-after-frames 150 \
     --no-xwayland \
@@ -161,9 +162,9 @@ APP_PID=""
 [[ -s "$PAGE" ]] || fail "no screenshot of the pointer page"
 grep -q "mapped window" "$TMP/page.log" || fail "the settings window never mapped"
 
-accent="$(convert "$PAGE" -crop 700x30+400+305 +repage -format %c histogram:info:- |
+accent="$(convert "$PAGE" -crop 704x12+386+292 +repage -format %c histogram:info:- |
     awk -F'[(,)]' '{ r=$2+0; g=$3+0; b=$4+0;
         if (b > 150 && b > r + 40 && b > g + 30) n += $1+0 } END { print n+0 }')"
-(( accent > 200 )) || fail "the speed slider drew no accent fill ($accent px)"
+(( accent > 600 && accent < 1000 )) || fail "expected a quarter-filled speed slider ($accent px)"
 
 echo "Pointer settings test passed: clamp, profile retention, live file reload, $PAGE (slider)"

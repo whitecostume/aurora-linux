@@ -2,6 +2,7 @@ use std::{
     collections::HashMap,
     env,
     io::Cursor,
+    path::Path,
     process::Command,
     sync::{
         Arc,
@@ -190,7 +191,17 @@ fn load(app: StoreApp) -> Details {
 }
 
 #[derive(Default)]
+enum Hero {
+    #[default]
+    Idle,
+    Loading(Receiver<Option<RgbaImage>>),
+    Ready(RgbaImage),
+    Unavailable,
+}
+
+#[derive(Default)]
 pub(super) struct Media {
+    hero: Hero,
     loaded: HashMap<String, Details>,
     pending: HashMap<String, Receiver<Details>>,
     recent: Vec<String>,
@@ -201,6 +212,24 @@ pub(super) struct Media {
 }
 
 impl Media {
+    // Decode the large local wallpaper once, off the Wayland thread.
+    // The existing solid backing remains visible when neither file exists.
+    pub fn hero(&mut self) -> Option<&RgbaImage> {
+        if matches!(self.hero, Hero::Idle) {
+            let (tx, rx) = mpsc::channel();
+            self.hero = match thread::Builder::new().spawn(move || {
+                let _ = tx.send(load_hero());
+            }) {
+                Ok(_) => Hero::Loading(rx),
+                Err(_) => Hero::Unavailable,
+            };
+        }
+        match &self.hero {
+            Hero::Ready(image) => Some(image),
+            _ => None,
+        }
+    }
+
     pub fn get(&self, id: &str) -> Details {
         self.loaded.get(id).cloned().unwrap_or_default()
     }
@@ -267,6 +296,16 @@ impl Media {
 
     pub fn poll(&mut self) -> bool {
         let mut changed = false;
+        if let Hero::Loading(rx) = &self.hero {
+            match rx.try_recv() {
+                Ok(Some(image)) => {
+                    self.hero = Hero::Ready(image);
+                    changed = true;
+                }
+                Ok(None) | Err(TryRecvError::Disconnected) => self.hero = Hero::Unavailable,
+                Err(TryRecvError::Empty) => {}
+            }
+        }
         changed |= collect(
             &mut self.icon_requests,
             &mut self.icons,
@@ -294,6 +333,20 @@ impl Media {
         }
         changed
     }
+}
+
+fn load_hero() -> Option<RgbaImage> {
+    let system = Path::new(aurora_common::wallpaper::SYSTEM_DIR).join("studio-dark-2560x1600.png");
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../resources/assets/wallpapers/studio-dark-2560x1600.png");
+    [system, source]
+        .into_iter()
+        .find_map(|path| image::open(path).ok())
+        .map(|image| {
+            image
+                .resize(960, 600, image::imageops::FilterType::Triangle)
+                .into_rgba8()
+        })
 }
 
 fn collect<T, V>(

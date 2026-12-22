@@ -126,16 +126,7 @@ if [[ -s "$AURORA_SKIA_SHARED_DIR/LICENSE_SKIA" ]]; then
     cp "$AURORA_SKIA_SHARED_DIR/LICENSE_SKIA" "$STAGING/LICENSE_SKIA"
 fi
 skia_soname="$(bash "$ROOT/scripts/skia.sh" soname)"
-readelf -d "$STAGING/aurora-shell" | grep -q "Shared library: \[$skia_soname\]" || {
-    echo "staged aurora-shell does not link $skia_soname" >&2
-    exit 1
-}
-readelf -d "$STAGING/aurora-shell" | grep -qF 'Library runpath: [$ORIGIN/../lib/aurora]' || {
-    echo "staged aurora-shell has unexpected RUNPATH" >&2
-    readelf -d "$STAGING/aurora-shell" | grep -E 'RUNPATH|RPATH' >&2 || true
-    exit 1
-}
-
+aurora_check_skia_clients "$STAGING" "$skia_soname" release
 echo "staged $staged binaries and ${#libs[@]} shared libraries in $STAGING"
 
 # X2: content-trust data for the binaries the compositor checks by digest.

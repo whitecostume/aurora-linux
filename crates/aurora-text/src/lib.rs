@@ -6,7 +6,7 @@ mod surface;
 pub use Color as TextColor;
 pub use Weight as TextWeight;
 pub use paragraph::TextRenderer;
-pub use surface::{Color, RasterSurface};
+pub use surface::{Color, RasterSurface, shrink_region};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Weight(pub u16);
@@ -74,64 +74,6 @@ impl Palette {
         accent_soft: Color::rgba(0x78, 0xA0, 0xFF, 0x22),
         rule: Color::rgba(0xFF, 0xFF, 0xFF, 0x12),
     };
-}
-
-/// Apply press feedback to tightly packed 4-channel pixels. Each channel is
-/// interpolated independently, so premultiplied BGRA works as well as RGBA.
-pub fn shrink_region(pixels: &mut [u8], width: i32, height: i32, rect: Rect, scale: f32) {
-    if width <= 0 || height <= 0 || (width as u64 * height as u64) > (pixels.len() / 4) as u64 {
-        return;
-    }
-    if !(0.0..1.0).contains(&scale) || scale == 0.0 {
-        return;
-    }
-    let x = (rect.x.round() as i32).max(0);
-    let y = (rect.y.round() as i32).max(0);
-    let w = (rect.right().round() as i32).min(width) - x;
-    let h = (rect.bottom().round() as i32).min(height) - y;
-    if w <= 1 || h <= 1 {
-        return;
-    }
-    let stride = width as usize * 4;
-    let start = y as usize * stride + x as usize * 4;
-    let (w, h) = (w as usize, h as usize);
-    let mut source = Vec::with_capacity(w * h * 4);
-    for row in pixels[start..].chunks(stride).take(h) {
-        source.extend_from_slice(&row[..w * 4]);
-    }
-    // Rounded controls expose their backdrop at the corners. Use the
-    // nearest corner outside the transformed box, never a neighbour's ink.
-    let axis = |i: usize, extent: usize| {
-        let centre = (extent - 1) as f32 * 0.5;
-        let pos = (i as f32 - centre) / scale + centre;
-        let base = pos.floor() as i32;
-        (base, pos - base as f32)
-    };
-    for (j, row) in pixels[start..].chunks_mut(stride).take(h).enumerate() {
-        let (iy, ty) = axis(j, h);
-        for (i, pixel) in row[..w * 4].as_chunks_mut::<4>().0.iter_mut().enumerate() {
-            let (ix, tx) = axis(i, w);
-            let sample = |a: i32, b: i32| {
-                let index = if (0..w as i32).contains(&a) && (0..h as i32).contains(&b) {
-                    b as usize * w + a as usize
-                } else {
-                    (if j < h / 2 { 0 } else { (h - 1) * w }) + if i < w / 2 { 0 } else { w - 1 }
-                };
-                &source[index * 4..index * 4 + 4]
-            };
-            let (tl, tr, bl, br) = (
-                sample(ix, iy),
-                sample(ix + 1, iy),
-                sample(ix, iy + 1),
-                sample(ix + 1, iy + 1),
-            );
-            for c in 0..4 {
-                let lerp = |a: u8, b: u8| a as f32 * (1.0 - tx) + b as f32 * tx;
-                pixel[c] =
-                    (lerp(tl[c], tr[c]) * (1.0 - ty) + lerp(bl[c], br[c]) * ty).round() as u8;
-            }
-        }
-    }
 }
 
 /// A rasterized text run ready for GPU upload.
@@ -747,14 +689,6 @@ fn card(
     // Cheap two-layer shadow; enough to judge visual rhythm without a blur pass.
     canvas.fill_rounded_rect(x, y + 4.0, width, height, radius, palette.card_shadow);
     canvas.fill_rounded_rect(x, y, width, height, radius, palette.card);
-}
-
-fn lerp_color(a: Color, b: Color, t: f32) -> Color {
-    let [ar, ag, ab, aa] = a.as_rgba();
-    let [br, bg, bb, ba] = b.as_rgba();
-    let t = t.clamp(0.0, 1.0);
-    let mix = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
-    Color::rgba(mix(ar, br), mix(ag, bg), mix(ab, bb), mix(aa, ba))
 }
 
 #[cfg(test)]

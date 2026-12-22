@@ -36,6 +36,7 @@ rm -f "$OUT"
 
 APP_ID="org.example.Save"
 HOME_DIR="$(mktemp -d /tmp/aurora-save-home.XXXXXX)"
+export XDG_DATA_HOME="$HOME_DIR/.local/share"
 SERVICE="org.freedesktop.impl.portal.desktop.aurora"
 SOCKET="wayland-save-$$"
 COMP_LOG="$(mktemp)"

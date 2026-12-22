@@ -3,7 +3,7 @@
 
 use super::dock::{
     IdGen, alpha_mask_icon, orb_gradient, push_control_highlight, push_dashed_rounded_rect,
-    region_rect, rgba_icon, scale_alpha, submit_scene,
+    region_rect, rgba_icon, scale_alpha, submit_with_effects,
 };
 use super::*;
 
@@ -604,8 +604,12 @@ impl Shell {
             }
         }
 
-        // Paint hover feedback overlays for interactive controls without `RasterSurface`.
-        if let Some(drawer) = self.drawer.as_ref() {
+        let fonts = self.ribbon_text.engine();
+        let Some(drawer) = self.drawer.as_mut() else {
+            return Ok(());
+        };
+        // The .q-tile:hover tint and the press transform share clipped hit regions.
+        let effects = {
             let fixed = chrome_regions
                 .iter()
                 .chain(&pane_regions)
@@ -615,10 +619,10 @@ impl Shell {
                 .iter()
                 .rev()
                 .map(|(r, a)| (r.clipped(body_content.viewport), a));
-            for (r, action) in fixed.chain(scrolling) {
+            let controls = fixed.chain(scrolling).filter_map(|(r, action)| {
                 let radius = match action {
                     DrawerAction::Slider(_) | DrawerAction::AiFocus | DrawerAction::Notice(_) => {
-                        continue;
+                        return None;
                     }
                     DrawerAction::Switch(_)
                     | DrawerAction::Dnd
@@ -630,6 +634,13 @@ impl Shell {
                     }
                     _ => 6.0,
                 };
+                Some((r, radius))
+            });
+            let effects = drawer
+                .feedback
+                .effects(&theme, controls.clone().map(|(r, _)| r.background()))
+                .collect::<Vec<_>>();
+            for (r, radius) in controls {
                 let hover = drawer.feedback.opacity(r);
                 if hover > 0.01 && r.width > 0.0 && r.height > 0.0 {
                     let mut ov = SceneNode::new(ids.next(), region_rect(r));
@@ -638,11 +649,7 @@ impl Shell {
                     root.children.push(ov);
                 }
             }
-        }
-
-        let fonts = self.ribbon_text.engine();
-        let Some(drawer) = self.drawer.as_mut() else {
-            return Ok(());
+            effects
         };
         if let Some(acrylic) = &drawer.acrylic {
             acrylic.set_region(
@@ -686,7 +693,7 @@ impl Shell {
         drawer.scrollable.data = Some(body_content);
         drawer.scrollable.scroll = body_scroll;
         self.search_ime.sync_ai(drawer, &self.ai, ai_ime_rect);
-        submit_scene(
+        submit_with_effects(
             &drawer.surface,
             &mut drawer.pool,
             fonts,
@@ -694,6 +701,7 @@ impl Shell {
             &root,
             (width, height),
             appear,
+            effects.into_iter(),
         )
     }
 
@@ -2990,7 +2998,7 @@ impl Shell {
             return Ok(());
         };
         modal.regions = regions;
-        submit_scene(
+        submit_with_effects(
             &modal.surface,
             &mut modal.pool,
             fonts,
@@ -2998,6 +3006,9 @@ impl Shell {
             &root,
             (width, height),
             1.0,
+            modal
+                .feedback
+                .effects(&theme, modal.regions.iter().map(|(r, _)| r.custom())),
         )
     }
 }

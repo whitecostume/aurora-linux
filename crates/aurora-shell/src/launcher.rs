@@ -857,6 +857,21 @@ impl Shell {
             project(&mut launcher.search_region);
         }
 
+        // Keep the reusable scene snapshot independent of the press transform.
+        let controls = launcher
+            .buttons
+            .iter()
+            .map(|(r, _)| r.background())
+            .chain([launcher.close.background()]);
+        for effect in launcher.feedback.effects(&theme, controls) {
+            aurora_text::shrink_region(
+                shm_canvas,
+                width,
+                height,
+                effect.bounds.rect(),
+                effect.scale,
+            );
+        }
         launcher
             .surface
             .wl_surface()

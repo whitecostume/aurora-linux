@@ -63,6 +63,19 @@ locked reduced-motion-150 1440x900 '"text_size":150,"reduce_motion":true'
 locked reduced-transparency-150 1440x900 '"text_size":150,"reduce_transparency":true'
 locked dark-high-contrast-150 1440x900 '"text_size":150,"high_contrast":true'
 locked compact-dark-125 800x600 '"text_size":125,"dark":true'
+# The installed wallpaper path is outside XDG_DATA_DIRS. Exercise the
+# asynchronous repaint, including the actual pixels away from the card.
+mkdir -p "$XDG_DATA_HOME/aurora"
+ln -s "$tmp/assets/usr/share/backgrounds/aurora" "$XDG_DATA_HOME/aurora/backgrounds"
+for variant in dark light; do
+    dark=true
+    if [[ $variant == light ]]; then dark=false; fi
+    scene "wallpaper-$variant" 1440x900 "\"text_size\":100,\"dark\":$dark" \
+        --screenshot-frame 145 --exit-after-frames 155
+    convert "$out/wallpaper-$variant.png" -crop 1400x1+20+200 +repage \
+        -format '%[fx:standard_deviation]' info: | awk '{exit !($1 > 0.005)} END {if (!NR) exit 1}'
+done
+unlink "$XDG_DATA_HOME/aurora/backgrounds"
 scene compact-no-media-150 800x600 '"text_size":150' \
     --test-lock-keys +42,15,-42,15 --screenshot-frame 145 --exit-after-frames 155
 grep -q 'media card: none' "$out/compact-no-media-150.log"

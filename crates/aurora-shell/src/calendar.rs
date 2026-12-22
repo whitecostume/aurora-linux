@@ -223,7 +223,9 @@ impl crate::Shell {
     /// month heading, two arrows, a Monday/Sunday-first week row, 28 px day
     /// cells, a clipped scrollable event list, and a footer.
     pub(super) fn draw_calendar(&mut self) -> anyhow::Result<()> {
-        use crate::dock::{IdGen, push_control_highlight, region_rect, submit_scene};
+        use crate::dock::{
+            IdGen, push_control_highlight, region_rect, scale_alpha, submit_with_effects,
+        };
         use crate::{
             CALENDAR_SHADOW, CalendarControl, Region, calendar_month_grid, l10n, week_starts_sunday,
         };
@@ -239,9 +241,10 @@ impl crate::Shell {
         let palette = self.palette();
         let theme = aurora_common::theme::Theme::from(&self.settings);
         let focus_ink = theme.focus;
-        let Some(panel) = self.calendar.as_ref().filter(|panel| panel.configured) else {
+        let Some(panel) = self.calendar.as_mut().filter(|panel| panel.configured) else {
             return Ok(());
         };
+        panel.feedback.sample(theme.reduce_motion);
         let width = panel.width as i32;
         let (year, month, selected) = (panel.year, panel.month, panel.selected);
         let appear = panel.appear.position().clamp(0.0, 1.0);
@@ -383,15 +386,24 @@ impl crate::Shell {
             let mut btn = SceneNode::new(ids.next(), region_rect(region));
             btn.radius = 5.0;
             btn.interactive = true;
-            if scale == 1.0 {
-                btn.fill = Some(Fill::Solid(palette.button_dim.as_rgba()));
+            // prototype.html .cal-head button has a transparent resting state.
+            let hover = panel.feedback.opacity(region);
+            if hover > 0. {
+                btn.fill = Some(Fill::Solid(scale_alpha(theme.card_overlay(), hover)));
             }
             if focus == Some(control) {
                 btn.stroke = Some(Stroke::new(focus_ink, 2.0));
             }
             btn.label = Some(
                 SceneLabel::new(glyph, style(13.0, 16.0))
-                    .color(palette.secondary.as_rgba())
+                    .color(
+                        if hover > 0. {
+                            palette.text
+                        } else {
+                            palette.tertiary
+                        }
+                        .as_rgba(),
+                    )
                     .align(TextAlign::Center)
                     .single_line()
                     .vertical_center(),
@@ -438,6 +450,11 @@ impl crate::Shell {
             let mut day_node = SceneNode::new(ids.next(), region_rect(cell));
             day_node.radius = 5.0;
             day_node.interactive = true;
+            // prototype.html .cal-day:hover keeps today's accent unchanged.
+            let hover = panel.feedback.opacity(cell);
+            if !day.today && hover > 0. {
+                day_node.fill = Some(Fill::Solid(scale_alpha(theme.card_overlay(), hover)));
+            }
             let ink = if day.today {
                 day_node.fill = Some(Fill::Solid(palette.accent.as_rgba()));
                 palette.on_accent.as_rgba()
@@ -706,7 +723,7 @@ impl crate::Shell {
         calendar.event_scroll = event_scroll;
         calendar.event_scroll_max = layout.event_scroll_max;
         calendar.focus = focus;
-        submit_scene(
+        submit_with_effects(
             &calendar.surface,
             &mut calendar.pool,
             fonts,
@@ -714,6 +731,15 @@ impl crate::Shell {
             &root,
             (width, height),
             appear,
+            calendar.feedback.effects(
+                &theme,
+                calendar
+                    .days
+                    .iter()
+                    .filter(|(_, day)| day.is_some())
+                    .map(|(r, _)| r.background())
+                    .chain([previous.background(), next.background(), open.custom()]),
+            ),
         )
     }
 }

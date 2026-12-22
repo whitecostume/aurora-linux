@@ -96,19 +96,21 @@ done
     exit 1
 }
 skia_soname="$(bash "$ROOT/scripts/skia.sh" soname)"
-readelf -d "$DEST/usr/bin/aurora-shell" | grep -q "Shared library: \[$skia_soname\]" || {
-    echo "Image test failed: aurora-shell is not dynamically linked against $skia_soname" >&2
-    exit 1
-}
+aurora_check_skia_clients "$DEST/usr/bin" "$skia_soname" debug
 if ldd -r "$DEST/usr/lib/aurora/$skia_soname" 2>&1 | grep -E 'undefined symbol|not found'; then
     echo "Image test failed: $skia_soname has unresolved runtime dependencies" >&2
     exit 1
 fi
-if LD_LIBRARY_PATH="$DEST/usr/lib/aurora" ldd -r "$DEST/usr/bin/aurora-shell" 2>&1 \
-    | grep -E 'undefined symbol|not found'; then
-    echo "Image test failed: aurora-shell has unresolved symbols against staged $skia_soname" >&2
-    exit 1
-fi
+for name in "${names[@]}"; do
+    deps=$(LD_LIBRARY_PATH="$DEST/usr/lib/aurora" ldd -r "$DEST/usr/bin/$name" 2>&1) || {
+        echo "$name: $deps" >&2
+        exit 1
+    }
+    if grep -Eq 'undefined symbol|not found' <<<"$deps"; then
+        echo "$name: $deps" >&2
+        exit 1
+    fi
+done
 grep -q 'mesa-libGL' image/Containerfile
 grep -qF "AURORA_SKIA_RPATH='\$ORIGIN/../lib/aurora'" scripts/build-image.sh
 [[ "$(readlink "$DEST/usr/bin/aurora-flatpak-network-bwrap")" == aurora-appd ]]

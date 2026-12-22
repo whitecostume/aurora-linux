@@ -118,6 +118,7 @@ PY
 configure 125 true 2
 scene wide 1440x900
 expect_layout 'window=1118x684 .*toolbar=100 text_size=125 .*card_h=90 columns=2'
+expect_layout 'layout name=store.wallpaper '
 capture dark-125
 configure 125 false 2
 sleep .25
@@ -139,6 +140,8 @@ for variant in light blue violet amber reduced-motion reduced-transparency; do
 done
 configure 100 true 2
 expect_layout 'window=1118x684 .*toolbar=80 .*card_h=72 columns=2'
+expect_layout 'layout name=store.wallpaper .*w=862 h=228'
+capture dark-100
 
 # Resize the real SSD corner repeatedly while the last card has keyboard focus.
 # Going back to two columns shortens the list and clamps the scroll position.

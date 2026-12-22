@@ -6,7 +6,6 @@ if [[ ${1:-} != --inside ]]; then
     exec dbus-run-session -- bash scripts/perf-startup.sh --inside
 fi
 export CARGO_TARGET_DIR="$(realpath "${CARGO_TARGET_DIR:-$PWD/target}")"
-source scripts/lib-wait.sh
 export LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
@@ -20,6 +19,7 @@ export AURORA_FILES_START="$tmp/docs" AURORA_FIRSTRUN_MARKER="$tmp/marker"
 mkdir -p "$tmp/docs" "$tmp/bin"
 bash scripts/install-assets.sh --destdir "$tmp" --only fonts >/dev/null
 bash scripts/install-assets.sh --destdir "$tmp" --only icons >/dev/null
+bash scripts/install-assets.sh --destdir "$tmp" --only wallpapers >/dev/null
 export XDG_DATA_DIRS="$tmp/usr/share:/usr/local/share:/usr/share"
 export AURORA_TEST_FONT_DIR="$tmp/usr/share/fonts/aurora"
 python3 scripts/make-test-appimage.py "$tmp/Sample.AppImage"
@@ -29,14 +29,22 @@ cp "$CARGO_TARGET_DIR"/release/aurora-{settings,files,store,term,editor,calendar
 # path used by release binaries. Never modify the host font directories.
 cp "${AURORA_SKIA_SHARED_DIR:-$PWD/out/skia-shared}"/libaurora-skia.so.* "$tmp/bin/"
 export LD_LIBRARY_PATH="$tmp/bin${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-fonts=(--tmpfs /usr/share/fonts)
+# Minimal WSL installations may not even have /usr/share/backgrounds.
+share=(--tmpfs /usr/share)
+for dir in /usr/share/*; do
+    if [[ "$dir" != /usr/share/fonts && "$dir" != /usr/share/backgrounds && -e "$dir" ]]; then
+        share+=(--ro-bind "$dir" "$dir")
+    fi
+done
+fonts=()
 for dir in /usr/share/fonts/*; do
     if [[ -d "$dir" && "$dir" != /usr/share/fonts/aurora ]]; then
         fonts+=(--ro-bind "$dir" "$dir")
     fi
 done
 bwrap --ro-bind / / --bind "$tmp" "$tmp" --dev-bind /dev /dev \
-    "${fonts[@]}" --ro-bind "$AURORA_TEST_FONT_DIR" /usr/share/fonts/aurora \
+    "${share[@]}" "${fonts[@]}" --ro-bind "$AURORA_TEST_FONT_DIR" /usr/share/fonts/aurora \
+    --ro-bind "$tmp/usr/share/backgrounds/aurora" /usr/share/backgrounds/aurora \
     -- python3 -u - <<'PY'
 import os, re, statistics, subprocess, time, threading
 from pathlib import Path
@@ -60,16 +68,20 @@ def measure(name, args, index):
         folder = home/kind.lower()
         folder.mkdir()
         os.environ[f"XDG_{kind}_HOME"] = str(folder)
-    comp = subprocess.Popen([root/"bin/aurora-comp","--backend","headless","--no-xwayland","--socket",socket,"--size","1440x900"],
-                            stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+    log_path = home/"compositor.log"
+    with log_path.open("wb") as output:
+        comp = subprocess.Popen([root/"bin/aurora-comp","--backend","headless","--no-xwayland","--socket",socket,"--size","1440x900"],
+                                stdout=output, stderr=output, env=dict(os.environ, RUST_LOG="info"))
     try:
-        for _ in range(200):
-            if (root/socket).is_socket():
+        # A listening socket can precede wallpaper decode and the first frame.
+        for _ in range(500):
+            if b"headless first frame rendered" in log_path.read_bytes():
                 break
+            if comp.poll() is not None:
+                raise RuntimeError(log_path.read_text()[-500:])
             time.sleep(.01)
-        if not (root/socket).is_socket():
-            raise RuntimeError(f"compositor did not start for {name}")
-        time.sleep(.3)
+        else:
+            raise RuntimeError(f"compositor did not render for {name}")
         binary = root/"bin"/("aurora-"+("lock" if name=="greeter" else name))
         env = dict(os.environ, WAYLAND_DEBUG="client")
         start = time.monotonic_ns()

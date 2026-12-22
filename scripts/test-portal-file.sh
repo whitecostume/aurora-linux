@@ -27,6 +27,7 @@ mkdir -p "$(dirname "$OUT")"
 rm -f "$OUT"
 
 HOME_DIR="$(mktemp -d /tmp/aurora-portal-home.XXXXXX)"
+export XDG_DATA_HOME="$HOME_DIR/.local/share"
 echo "sample" >"$HOME_DIR/sample.txt"
 SERVICE="org.freedesktop.impl.portal.desktop.aurora"
 SOCKET="wayland-portal-file-$$"

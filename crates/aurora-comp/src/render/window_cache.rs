@@ -62,7 +62,8 @@ struct WindowKey {
     controls: [f32; 4],
     title: String,
     app_id: String,
-    title_ready: bool,
+    // Text size can change while the title and texture readiness stay the same.
+    title_size: Option<Size<i32, BufferCoord>>,
     icon_ready: bool,
     offset: Point<i32, Logical>,
     tree: Vec<PartKey>,
@@ -206,7 +207,7 @@ pub(crate) fn render_window_textures(
                     title: window.title.clone(),
                     app_id: window.app_id.clone(),
                     offset: window.surface_offset,
-                    title_ready: window.title_texture.is_some(),
+                    title_size: window.title_texture.as_ref().map(|texture| texture.size()),
                     icon_ready: window.icon_texture.is_some(),
                     tree: parts(tree, scale, origin),
                 };
@@ -292,7 +293,7 @@ pub(crate) fn render_window_textures(
                     controls: [0.; 4],
                     title: window.title.clone(),
                     app_id: window.app_id.clone(),
-                    title_ready: window.title_texture.is_some(),
+                    title_size: window.title_texture.as_ref().map(|texture| texture.size()),
                     icon_ready: window.icon_texture.is_some(),
                     offset: (0, 0).into(),
                     tree: parts(

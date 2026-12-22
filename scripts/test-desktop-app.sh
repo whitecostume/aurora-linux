@@ -22,6 +22,7 @@ mkdir -p "$(dirname "$OUT")"
 rm -f "$OUT"
 
 HOME_DIR="$(mktemp -d /tmp/aurora-desktop-home.XXXXXX)"
+export XDG_DATA_HOME="$HOME_DIR/.local/share"
 APPS_DIR="$HOME_DIR/.local/share/applications"
 mkdir -p "$APPS_DIR"
 cat >"$APPS_DIR/org.example.Zeta.desktop" <<'DESKTOP'

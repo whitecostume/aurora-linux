@@ -2,8 +2,7 @@
 //! exit capsule, and drawer veil.
 //!
 //! Every surface here builds a retained `aurora_scene::Node` tree and
-//! rasterizes it into `wl_shm` via Skia (`aurora_scene::raster`), replacing
-//! the legacy CPU `RasterSurface` draw paths (Phase 3.3 / 3.4).
+//! rasterizes it into `wl_shm` via Skia (`aurora_scene::raster`).
 
 use super::*;
 
@@ -473,7 +472,18 @@ impl Shell {
         self.docks[dock_index].regions = regions;
         let fonts = self.ribbon_text.engine();
         let dock = &mut self.docks[dock_index];
-        submit_scene(
+        // Only .dock-app icons lift. The orb and all hit regions stay fixed.
+        let effects = dock.feedback.effects(
+            &theme,
+            dock.regions.iter().map(|(r, action)| {
+                if *action == DockAction::Launcher {
+                    r.background()
+                } else {
+                    r.dock_icon()
+                }
+            }),
+        );
+        submit_with_effects(
             &dock.surface,
             &mut dock.pool,
             fonts,
@@ -481,6 +491,7 @@ impl Shell {
             &root,
             (width, height),
             fade,
+            effects,
         )
     }
 
@@ -608,7 +619,12 @@ impl Shell {
         if let Some(acrylic) = &menu.acrylic {
             acrylic.set_enabled(i32::from(!opaque_panels));
         }
-        submit_scene(
+        let controls = (0..menu.row_count())
+            .map(|row| {
+                Region::new(x + inset, menu.row_y(row), (w - 2 * inset).max(1), row_h).custom()
+            })
+            .collect::<Vec<_>>();
+        submit_with_effects(
             &menu.surface,
             &mut menu.pool,
             fonts,
@@ -616,6 +632,7 @@ impl Shell {
             &root,
             (surf_w, surf_h),
             1.0,
+            menu.feedback.effects(&theme, controls),
         )
     }
 
@@ -695,14 +712,14 @@ impl Shell {
             .iter()
             .find(|(id, _, _)| *id == app_id)
             .and_then(|(_, _, icon)| self.dock_icon(icon, chrome::FS_ICON));
-        let exit_hover = self.fullscreen_outputs[name]
-            .chip
-            .as_ref()
-            .map_or(0.0, |c| c.feedback.opacity(layout.exit));
-        let ai_hover = self.fullscreen_outputs[name]
-            .chip
-            .as_ref()
-            .map_or(0.0, |c| c.feedback.opacity(layout.ai));
+        let chip = self
+            .fullscreen_outputs
+            .get_mut(name)
+            .and_then(|entry| entry.chip.as_mut())
+            .expect("fullscreen chip still exists");
+        chip.feedback.sample(theme.reduce_motion);
+        let exit_hover = chip.feedback.opacity(layout.exit);
+        let ai_hover = chip.feedback.opacity(layout.ai);
 
         let mut ids = IdGen(2);
         let mut root = SceneNode::new(1, SceneRect::xywh(0, 0, width, height));
@@ -839,14 +856,9 @@ impl Shell {
         root.children.push(capsule);
 
         let fonts = self.ribbon_text.engine();
-        let chip = self
-            .fullscreen_outputs
-            .get_mut(name)
-            .and_then(|entry| entry.chip.as_mut())
-            .expect("fullscreen chip still exists");
         chip.buttons = vec![(layout.exit, ChipAction::Exit), (layout.ai, ChipAction::Ai)];
         chip.dirty = false;
-        submit_scene(
+        submit_with_effects(
             &chip.surface,
             &mut chip.pool,
             fonts,
@@ -854,6 +866,8 @@ impl Shell {
             &root,
             (width, height),
             alpha,
+            chip.feedback
+                .effects(&theme, chip.buttons.iter().map(|(r, _)| r.background())),
         )
     }
 }

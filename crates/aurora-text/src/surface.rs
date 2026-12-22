@@ -1,9 +1,10 @@
 //! CPU-backed Skia render target for SHM clients and compositor textures.
 //! Keep snapshots premultiplied until crossing a straight-RGBA boundary.
-use crate::{Palette, Rect, TextBitmap, lerp_color, shrink_region};
+use crate::{Palette, Rect, TextBitmap};
 use anyhow::{Context, Result};
 use skia_safe::{
-    self as sk, AlphaType, ColorType, ImageInfo, Paint, RRect, Rect as Bounds, images, surfaces,
+    self as sk, AlphaType, ColorType, ImageInfo, Paint, RRect, Rect as Bounds, gradient, images,
+    surfaces,
 };
 use std::{cell::RefCell, path::Path};
 
@@ -31,9 +32,12 @@ impl Color {
     pub const fn a(self) -> u8 {
         self.0[3]
     }
+    fn sk_color(self) -> sk::Color {
+        sk::Color::from_argb(self.a(), self.r(), self.g(), self.b())
+    }
     fn paint(self) -> Paint {
         let mut paint = Paint::default();
-        paint.set_color(sk::Color::from_argb(self.a(), self.r(), self.g(), self.b()));
+        paint.set_color(self.sk_color());
         paint
     }
 }
@@ -67,19 +71,17 @@ impl RasterSurface {
     }
     pub fn new(width: i32, height: i32, palette: Palette) -> Self {
         let mut target = Self::new_transparent(width, height);
-        for y in 0..height {
-            target.fill_rect(
-                0,
-                y,
-                width,
-                1,
-                lerp_color(
-                    palette.background_top,
-                    palette.background_bottom,
-                    y as f32 / (height - 1).max(1) as f32,
-                ),
-            );
-        }
+        // Anchor the stops on pixel centres so the end rows use the exact tokens.
+        let colors = [palette.background_top, palette.background_bottom]
+            .map(|c| sk::Color4f::from(c.sk_color()));
+        let ramp = gradient::Colors::new_evenly_spaced(&colors, sk::TileMode::Clamp, None);
+        let gradient = gradient::Gradient::new(ramp, gradient::Interpolation::default());
+        let ends = ((0., 0.5), (0., target.height.max(2) as f32 - 0.5));
+        let shader = gradient::shaders::linear_gradient(ends, &gradient, None);
+        let bounds = Bounds::from_xywh(0., 0., target.width as f32, target.height as f32);
+        target
+            .skia()
+            .draw_rect(bounds, palette.background_top.paint().set_shader(shader));
         target
     }
     pub fn skia(&mut self) -> &sk::Canvas {
@@ -138,8 +140,7 @@ impl RasterSurface {
         let mut target = surfaces::wrap_pixels(&info, pixels, info.min_row_bytes(), None)
             .context("wrapping ARGB8888 destination")?;
         let canvas = target.canvas();
-        let [r, g, b, a] = background.as_rgba();
-        canvas.clear(sk::Color::from_argb(a, r, g, b));
+        canvas.clear(background.sk_color());
         let mut paint = Paint::default();
         paint.set_alpha_f(opacity.clamp(0., 1.));
         let dst = Bounds::from_xywh(
@@ -175,15 +176,7 @@ impl RasterSurface {
         .with_context(|| format!("writing {}", path.display()))
     }
     pub fn shrink_region(&mut self, rect: Rect, scale: f32) {
-        let target = self.surface.get_mut();
-        let mut map = target.peek_pixels().expect("raster pixels");
-        shrink_region(
-            map.bytes_mut().expect("RGBA pixels"),
-            self.width,
-            self.height,
-            rect,
-            scale,
-        );
+        shrink_surface(self.surface.get_mut(), self.width, self.height, rect, scale);
     }
     pub fn blend_bitmap(&mut self, b: &TextBitmap, x: i32, y: i32) {
         self.blend_rgba(&b.pixels, b.width, b.height, x, y)
@@ -330,9 +323,107 @@ impl RasterSurface {
     }
 }
 
+/// Press feedback for premultiplied Wayland ARGB8888 buffers.
+pub fn shrink_region(pixels: &mut [u8], width: i32, height: i32, rect: Rect, scale: f32) {
+    if width <= 0 || height <= 0 || !(0. < scale && scale < 1.) {
+        return;
+    }
+    let dst = ImageInfo::new(
+        (width, height),
+        ColorType::BGRA8888,
+        AlphaType::Premul,
+        None,
+    );
+    if let Some(mut target) = surfaces::wrap_pixels(&dst, pixels, dst.min_row_bytes(), None) {
+        shrink_surface(&mut target, width, height, rect, scale);
+    }
+}
+
+fn shrink_surface(target: &mut sk::Surface, width: i32, height: i32, rect: Rect, scale: f32) {
+    if !(0. < scale && scale < 1.) {
+        return;
+    }
+    let x = (rect.x.round() as i32).clamp(0, width);
+    let y = (rect.y.round() as i32).clamp(0, height);
+    let w = (rect.right().round() as i32).clamp(0, width) - x;
+    let h = (rect.bottom().round() as i32).clamp(0, height) - y;
+    if w <= 1 || h <= 1 {
+        return;
+    }
+    let Some(image) = target.image_snapshot_with_bounds(sk::IRect::from_xywh(x, y, w, h)) else {
+        return;
+    };
+    let canvas = target.canvas();
+    let mut paint = Paint::default();
+    // Replace, rather than blend, because both the backdrop and the control
+    // already include their final alpha. Never sample a neighbouring control.
+    paint.set_blend_mode(sk::BlendMode::Src);
+    for (sx, left, right) in [(0, 0, w / 2), (w - 1, w / 2, w)] {
+        for (sy, top, bottom) in [(0, 0, h / 2), (h - 1, h / 2, h)] {
+            let src = Bounds::from_xywh(sx as f32, sy as f32, 1., 1.);
+            let dst = Bounds::from_xywh(
+                (x + left) as f32,
+                (y + top) as f32,
+                (right - left) as f32,
+                (bottom - top) as f32,
+            );
+            canvas.draw_image_rect(
+                &image,
+                Some((&src, sk::canvas::SrcRectConstraint::Strict)),
+                dst,
+                &paint,
+            );
+        }
+    }
+    let (dw, dh) = (w as f32 * scale, h as f32 * scale);
+    let dst = Bounds::from_xywh(
+        x as f32 + (w as f32 - dw) * 0.5,
+        y as f32 + (h as f32 - dh) * 0.5,
+        dw,
+        dh,
+    );
+    canvas.draw_image_rect_with_sampling_options(
+        image,
+        None,
+        dst,
+        sk::FilterMode::Linear,
+        paint.set_anti_alias(true),
+    );
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn press_clips_to_the_frame_and_replaces_premultiplied_pixels() {
+        let mut pixels = [7, 12, 31, 64].repeat(10 * 9);
+        pixels[4 * 44..4 * 45].copy_from_slice(&[0, 0, 128, 128]);
+        for row in pixels.as_chunks_mut::<40>().0 {
+            row[36..].copy_from_slice(&[88, 0, 0, 255]);
+        }
+        shrink_region(&mut pixels, 10, 9, Rect::new(-1., -1., 10., 10.), 0.5);
+        assert_eq!(&pixels[4 * 44..4 * 45], &[0, 0, 128, 128]);
+        for row in pixels.as_chunks::<40>().0 {
+            assert_eq!(&row[..4], &[7, 12, 31, 64]);
+            assert_eq!(&row[32..36], &[7, 12, 31, 64]);
+            assert_eq!(&row[36..], &[88, 0, 0, 255]);
+        }
+    }
+
+    #[test]
+    fn gradient_reaches_both_endpoints() {
+        for h in [1, 2, 37] {
+            let pixels = RasterSurface::new(1, h, Palette::DARK).into_pixels();
+            let bottom = if h == 1 {
+                Palette::DARK.background_top
+            } else {
+                Palette::DARK.background_bottom
+            };
+            assert_eq!(pixels[..4], Palette::DARK.background_top.as_rgba());
+            assert_eq!(pixels[pixels.len() - 4..], bottom.as_rgba());
+        }
+    }
 
     #[test]
     fn shm_is_premultiplied_bgra_and_never_writes_past_the_frame() {

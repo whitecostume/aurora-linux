@@ -70,7 +70,7 @@ export XDG_DATA_DIRS="$TMP/share"
 export XDG_CONFIG_HOME="$TMP/home/.config"
 mkdir -p "$XDG_DATA_HOME/applications" "$XDG_DATA_DIRS/applications" "$XDG_CONFIG_HOME"
 mkdir -p "$XDG_CONFIG_HOME/aurora"
-printf '%s\n' '{"dark":true,"accent":2}' >"$XDG_CONFIG_HOME/aurora/settings.json"
+printf '%s\n' '{"dark":true,"accent":2,"text_size":125,"reduce_motion":true}' >"$XDG_CONFIG_HOME/aurora/settings.json"
 
 write_entry() {
     local id="$1" name="$2" exec="$3" mime="$4"
@@ -180,7 +180,7 @@ SOCKET="wayland-openwith-$$-$RANDOM"
 : >"$TMP/comp.log"
 RUST_LOG="${RUST_LOG:-aurora_comp=info,smithay=error}" \
     "$BIN_DIR/aurora-comp" \
-    --backend headless \
+    --backend headless --size 1280x800 \
     --socket "$SOCKET" \
     --exit-after-ms 30000 \
     --no-xwayland \
@@ -202,15 +202,14 @@ wait_for_log "$TMP/comp.log" 'portal screenshot written' 100 || fail "missing sc
 
 # The dialog card is centred on a dimmed listing. Require readable text inside
 # the card and the accent highlight of the selected candidate row.
-dialog_ink="$(convert "$DIALOG_OUT" -crop 420x260+430+270 +repage \
+dialog_ink="$(convert "$DIALOG_OUT" -crop 540x325+228+233 +repage \
     -format %c histogram:info:- | awk -F'[(,)]' '{ r=$2+0; g=$3+0; b=$4+0;
         if (r+g+b > 330) n += $1+0 } END { print n+0 }')"
 (( dialog_ink > 900 )) || fail "the Open With dialog drew no text ($dialog_ink px)"
 
-# The selected candidate row is a translucent accent fill. The card is centred
-# (x 288..704, y 264..520) and the first row sits at y 340..376, so sample
-# that band for the mint tint configured above.
-rows="$(convert "$DIALOG_OUT" -crop 388x36+306+340 +repage \
+# At 125% the first candidate sits below the title and filename. Sample
+# inside its rounded corners for the mint tint configured above.
+rows="$(convert "$DIALOG_OUT" -crop 470x36+262+326 +repage \
     -format %c histogram:info:- | awk -F'[(,)]' '{ r=$2+0; g=$3+0; b=$4+0;
         if (g > r + 16 && g > b + 4) n += $1+0 } END { print n+0 }')"
 (( rows > 400 )) || fail "the dialog shows no highlighted candidate row ($rows px)"

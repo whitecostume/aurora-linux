@@ -151,7 +151,6 @@ pub(super) struct State {
     update_hook: bool,
     opened_updates: bool,
     glyphs: HashMap<(&'static str, bool), Option<image::RgbaImage>>,
-    hero: Option<Option<image::RgbaImage>>,
 }
 
 impl State {
@@ -959,20 +958,10 @@ impl App {
     }
 
     fn hero(&mut self, canvas: &mut RasterSurface, r: Rect, entry: &Entry) {
-        let backdrop = self.ui.hero.get_or_insert_with(|| {
-            let system =
-                Path::new(aurora_common::wallpaper::SYSTEM_DIR).join("studio-dark-2560x1600.png");
-            let source = Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../resources/assets/wallpapers/studio-dark-2560x1600.png");
-            [system, source]
-                .into_iter()
-                .find_map(|path| image::open(path).ok())
-                .map(|image| {
-                    image
-                        .resize(960, 600, image::imageops::FilterType::Triangle)
-                        .into_rgba8()
-                })
-        });
+        let backdrop = self.media.hero();
+        if backdrop.is_some() {
+            aurora_text::LayoutDump::from_env().rect("store.wallpaper", r);
+        }
         // `.hero::before` composites the Studio wallpaper toward the figure.
         canvas.fill_rounded_rect_with(r.x, r.y, r.width, r.height, 12.0, |x, y| {
             let fx = ((x - r.x) / r.width).clamp(0.0, 1.0);
@@ -980,7 +969,6 @@ impl App {
             let base = [15.0, 39.0, 33.0];
             let s = ((fx - 0.35) * 1.5).clamp(0.0, 1.0);
             let p = backdrop
-                .as_ref()
                 .map(|image| {
                     image
                         .get_pixel(

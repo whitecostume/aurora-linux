@@ -198,7 +198,10 @@ fn main() -> Result<ExitCode> {
         let timeout = if lock.chooser.pending.is_some()
             || shaking
             || unlocking
-            || lock.surfaces.iter().any(|s| s.feedback.animating())
+            || lock
+                .surfaces
+                .iter()
+                .any(|s| s.feedback.animating() || s.wallpaper_job.is_some())
         {
             16
         } else if lock.password.is_empty() {
@@ -215,8 +218,13 @@ fn main() -> Result<ExitCode> {
             lock.exit = true;
             break;
         }
+        let mut background_changed = false;
+        for surface in &mut lock.surfaces {
+            background_changed |= surface.poll_wallpaper(&lock.settings);
+        }
         if !lock.unlocked
-            && (caret_before != lock.password_caret()
+            && (background_changed
+                || caret_before != lock.password_caret()
                 || lock.surfaces.iter().any(|s| s.feedback.animating()))
         {
             lock.redraw_all()?;
@@ -332,9 +340,59 @@ struct LockSurfaceState {
     frame: Option<RasterSurface>,
     size: (u32, u32),
     background: Option<RasterSurface>,
+    wallpaper_job: Option<std::thread::JoinHandle<Option<image::RgbaImage>>>,
 }
 
-fn lock_background(settings: &Settings, width: i32, height: i32) -> RasterSurface {
+impl LockSurfaceState {
+    // At most one decode per output. A burst of configure events coalesces
+    // into the latest dimensions without delaying the first opaque frame.
+    fn request_wallpaper(&mut self, settings: &Settings) {
+        let (w, h) = self.size;
+        if w == 0 || h == 0 || self.wallpaper_job.is_some() {
+            return;
+        }
+        let studio = wallpaper::studio_for(settings);
+        self.wallpaper_job = std::thread::Builder::new()
+            .spawn(move || {
+                // prototype.html .lock-wp: 104% cover crop and a 1px Gaussian blur.
+                let decoded = wallpaper::load(studio, w as i32, h as i32, 1.04)?;
+                let image = image::RgbaImage::from_raw(w, h, decoded.pixels)?;
+                Some(image::imageops::blur(&image, 1.0))
+            })
+            .ok();
+    }
+
+    fn poll_wallpaper(&mut self, settings: &Settings) -> bool {
+        if !self
+            .wallpaper_job
+            .as_ref()
+            .is_some_and(|job| job.is_finished())
+        {
+            return false;
+        }
+        let Some(image) = self
+            .wallpaper_job
+            .take()
+            .and_then(|job| job.join().ok().flatten())
+        else {
+            return false;
+        };
+        if image.dimensions() != self.size {
+            self.request_wallpaper(settings);
+            return false;
+        }
+        let (w, h) = self.size;
+        self.background = Some(lock_background(settings, w as i32, h as i32, Some(&image)));
+        true
+    }
+}
+
+fn lock_background(
+    settings: &Settings,
+    width: i32,
+    height: i32,
+    image: Option<&image::RgbaImage>,
+) -> RasterSurface {
     let theme = Theme::from(settings);
     let mut canvas = RasterSurface::new(
         width,
@@ -345,15 +403,8 @@ fn lock_background(settings: &Settings, width: i32, height: i32) -> RasterSurfac
             ..Palette::DARK
         },
     );
-    // prototype.html .lock-wp: the wallpaper fills the viewport, then scales
-    // to 104% about its centre and gets a 1px Gaussian blur.
-    const ZOOM: f32 = 1.04;
-    const BLUR_SIGMA: f32 = 1.0;
-    if let Some(image) = wallpaper::load(wallpaper::studio_for(settings), width, height, ZOOM)
-        .and_then(|decoded| image::RgbaImage::from_raw(width as u32, height as u32, decoded.pixels))
-    {
-        let wallpaper = image::imageops::blur(&image, BLUR_SIGMA);
-        canvas.blend_rgba(wallpaper.as_raw(), width as u32, height as u32, 0, 0);
+    if let Some(image) = image {
+        canvas.blend_rgba(image.as_raw(), width as u32, height as u32, 0, 0);
     }
 
     // prototype.html .lock-veil: composite the theme-specific stops over the
@@ -497,6 +548,7 @@ impl Lock {
             frame: None,
             size: (0, 0),
             background: None,
+            wallpaper_job: None,
         });
     }
 
@@ -1670,7 +1722,8 @@ impl SessionLockHandler for Lock {
             state.buffer = None;
             state.frame = None;
             state.background = (width > 0 && height > 0)
-                .then(|| lock_background(&self.settings, width as i32, height as i32));
+                .then(|| lock_background(&self.settings, width as i32, height as i32, None));
+            state.request_wallpaper(&self.settings);
         }
         let shake_ms = self
             .shake_at
