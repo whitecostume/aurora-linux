@@ -92,10 +92,19 @@ wait_for_log "$SHELL_LOG" "notification shown" 100 || fail "toast was not shown"
 
 # Two connections use the same test executable. Only the current owner of
 # the frontend bus name can reach capture. Never replace an existing owner.
-SHOT_URI="$(/usr/bin/python3 - "$SERVICE" <<'PY'
-import dbus, sys
+white_pixels="$(/usr/bin/python3 - "$SERVICE" "$OUT" <<'PY'
+import shutil
+import sys
+import time
+from pathlib import Path
+from urllib.parse import unquote, urlsplit
+
+import dbus
+from PIL import Image
+
 frontend = dbus.SessionBus(private=True)
 assert frontend.request_name("org.freedesktop.portal.Desktop", dbus.bus.NAME_FLAG_DO_NOT_QUEUE) == 1
+
 def capture(bus):
     backend = bus.get_object(sys.argv[1], "/org/freedesktop/portal/desktop")
     return backend.Screenshot("/org/freedesktop/portal/desktop/request/1/1",
@@ -103,33 +112,36 @@ def capture(bus):
         dbus_interface="org.freedesktop.impl.portal.Screenshot")
 code, result = capture(dbus.SessionBus(private=True))
 assert code == 2 and not result, (code, result)
-code, result = capture(frontend)
-assert code == 0, (code, result)
-print(result["uri"])
+
+# The shell logs the toast before its first visible frame. Poll through the
+# portal during its enter animation so the captured PNG proves it was painted.
+deadline = time.monotonic() + 3
+while True:
+    code, result = capture(frontend)
+    assert code == 0, (code, result)
+    uri = urlsplit(result["uri"])
+    assert uri.scheme == "file" and not uri.netloc, result
+    shot = Path(unquote(uri.path))
+    with Image.open(shot) as image:
+        assert image.size == (1280, 800), image.size
+        # The 336 px card sits 16 px from the bottom and right edges.
+        # Sample its text column, away from the app icon and close button.
+        text = image.crop((980, 723, 1230, 770)).convert("RGB")
+        pixels = sum(min(rgb) >= 200 for rgb in text.getdata())
+    if pixels >= 30 or time.monotonic() >= deadline:
+        shutil.copyfile(shot, sys.argv[2])
+        print(pixels)
+        break
+    time.sleep(0.1)
 PY
 )" || fail "screenshot request returned an unexpected response"
-SHOT_PATH="${SHOT_URI#file://}"
+grep -q "portal screenshot written" "$COMP_LOG" || fail "compositor did not handle the screenshot request"
+(( white_pixels >= 30 )) || fail "only $white_pixels toast text pixels"
 
 touch "$DOWNLOADS/reveal me.txt"
 busctl --user call org.freedesktop.FileManager1 /org/freedesktop/FileManager1 \
     org.freedesktop.FileManager1 ShowItems ass 1 "file://$DOWNLOADS/reveal%20me.txt" ''
 
 wait_for_log "$COMP_LOG" "mapped window" 100 || fail "the file manager did not open"
-
-[[ -s "$SHOT_PATH" ]] || fail "screenshot portal returned no file ($SHOT_URI)"
-if [[ "$(identify -format '%wx%h' "$SHOT_PATH" 2>/dev/null)" != "1280x800" ]]; then
-    echo "Portal test failed: screenshot has unexpected dimensions" >&2
-    identify "$SHOT_PATH" >&2 || true
-    exit 1
-fi
-grep -q "portal screenshot written" "$COMP_LOG" || fail "compositor did not handle the screenshot request"
-
-# Capture the toast through the portal so a scheduled capture cannot end
-# the headless session while the screenshot requester is still running.
-cp "$SHOT_PATH" "$OUT"
-
-white_pixels="$(convert "$OUT" -crop 380x120+890+0 +repage -format %c histogram:info:- \
-    | awk '$0 ~ /2[0-5][0-9],2[0-5][0-9],2[0-5][0-9]/ { gsub(":", "", $1); total += $1 } END { print total + 0 }')"
-(( white_pixels >= 30 )) || fail "only $white_pixels toast text pixels"
 
 echo "Portal test passed: $OUT (text pixels=$white_pixels)"
