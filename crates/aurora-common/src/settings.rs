@@ -6,12 +6,13 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs, io,
-    path::{Path, PathBuf},
+    path::PathBuf,
     time::SystemTime,
 };
 
 use serde::{Deserialize, Serialize};
 
+pub mod data;
 mod storage;
 
 // A newer system can add a spelling to a string enum. Invalid JSON types
@@ -34,13 +35,6 @@ pub use crate::theme::{ACCENTS, ACCENTS_LIGHT};
 pub struct Settings {
     #[serde(flatten)]
     pub extra: BTreeMap<String, serde_json::Value>,
-    /// Mark a session on entry, clear on a controlled exit. Two uncleared
-    /// starts suppress third-party login applications on the next attempt.
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub unfinished_sessions: u8,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub safe_mode_next: bool,
-    pub file_places: FilePlaces,
     pub dark: bool,
     pub accent: usize,
     /// Opt into seamless variable refresh on fullscreen DRM outputs.
@@ -79,18 +73,6 @@ pub struct Settings {
     /// The store's catalogue location. Absent means the built-in default, so
     /// an ordinary settings file does not pin a URL that may later change.
     pub store: StoreSettings,
-    /// Calendar events written before the standalone app was introduced.
-    pub calendar: Vec<CalendarEvent>,
-    /// Editable events and recurring series created in Calendar.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub calendar_series: Vec<CalendarSeries>,
-    /// How often each application has been launched, keyed by desktop id.
-    ///
-    /// The launcher's "常用" chip sorts by this. It lives here rather than in a
-    /// private file because the settings file is already the one piece of
-    /// per-user state every Aurora component reads, and `serde(default)` means
-    /// an older file without the field loads unchanged.
-    pub launches: std::collections::HashMap<String, u32>,
     /// Explicit Dock order. Old accounts inherit the image defaults on first use.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dock_pins: Option<Vec<String>>,
@@ -418,17 +400,10 @@ impl Settings {
     }
 }
 
-fn is_zero(count: &u8) -> bool {
-    *count == 0
-}
-
 impl Default for Settings {
     fn default() -> Self {
         Self {
             extra: BTreeMap::new(),
-            unfinished_sessions: 0,
-            safe_mode_next: false,
-            file_places: FilePlaces::default(),
             dark: true,
             // The redesign's signature accent is mint (index 2). A settings
             // file written by an older build keeps whatever index it stored;
@@ -449,9 +424,6 @@ impl Default for Settings {
             power: crate::power::PowerSettings::default(),
             lock: LockSettings::default(),
             store: StoreSettings::default(),
-            calendar: Vec::new(),
-            calendar_series: Vec::new(),
-            launches: std::collections::HashMap::new(),
             dock_pins: None,
             startup_apps: Default::default(),
             disabled_autostart: Default::default(),
@@ -498,95 +470,9 @@ impl Settings {
         })
     }
 
-    pub fn save_calendar_series(
-        edit: &CalendarEdit,
-        event: CalendarEvent,
-        zone: String,
-        repeat: CalendarRepeat,
-    ) -> io::Result<()> {
-        Self::edit(|settings| settings.write_calendar_series(edit, event, zone, repeat))
-    }
-
-    fn write_calendar_series(
-        &mut self,
-        edit: &CalendarEdit,
-        event: CalendarEvent,
-        zone: String,
-        repeat: CalendarRepeat,
-    ) -> io::Result<()> {
-        let changed = || io::Error::other("the calendar event changed in another window");
-        if let CalendarEdit::Series(original) = edit {
-            let current = self
-                .calendar_series
-                .iter_mut()
-                .find(|item| *item == original);
-            let current = current.ok_or_else(changed)?;
-            *current = CalendarSeries {
-                id: original.id,
-                event,
-                zone,
-                repeat,
-            };
-            return Ok(());
-        }
-        let id = self
-            .calendar_series
-            .iter()
-            .map(|item| item.id)
-            .max()
-            .unwrap_or(0)
-            .checked_add(1)
-            .ok_or_else(|| io::Error::other("calendar event IDs exhausted"))?;
-        if let CalendarEdit::Legacy(original) = edit {
-            let index = self
-                .calendar
-                .iter()
-                .position(|item| item == original)
-                .ok_or_else(changed)?;
-            self.calendar.remove(index);
-        }
-        self.calendar_series.push(CalendarSeries {
-            id,
-            event,
-            zone,
-            repeat,
-        });
-        Ok(())
-    }
-
     pub fn set_clipboard_history(enabled: bool) -> io::Result<()> {
         Self::edit(|settings| {
             settings.clipboard_history = enabled;
-            Ok(())
-        })
-    }
-
-    pub fn set_file_starred(path: &Path, starred: bool) -> io::Result<()> {
-        Self::edit(|settings| {
-            let paths = &mut settings.file_places.starred;
-            paths.retain(|existing| existing != path);
-            if starred {
-                paths.push(path.to_owned());
-            }
-            Ok(())
-        })
-    }
-
-    pub fn record_recent_file(path: &Path) -> io::Result<()> {
-        Self::edit(|settings| {
-            let paths = &mut settings.file_places.recent;
-            paths.retain(|existing| existing.path != path);
-            paths.insert(
-                0,
-                RecentFile {
-                    path: path.to_owned(),
-                    opened: SystemTime::now()
-                        .duration_since(SystemTime::UNIX_EPOCH)
-                        .unwrap_or_default()
-                        .as_secs(),
-                },
-            );
-            paths.truncate(200);
             Ok(())
         })
     }
@@ -791,26 +677,6 @@ mod tests {
         let settings: Settings = serde_json::from_str(json).expect("old file loads");
         assert_eq!(settings.accent, 0);
         assert_eq!(settings.accent_rgb(true), [0x40, 0x6E, 0xFF]);
-    }
-
-    #[test]
-    fn launch_counts_round_trip_and_older_files_still_load() {
-        let mut settings = Settings::default();
-        assert!(
-            settings.launches.is_empty(),
-            "a fresh account has no history"
-        );
-        settings.launches.insert("org.aurora.Files".to_string(), 7);
-        let json = serde_json::to_string(&settings).unwrap();
-        let back: Settings = serde_json::from_str(&json).unwrap();
-        assert_eq!(back.launches.get("org.aurora.Files"), Some(&7));
-
-        // A file written before the field existed must not fail to load; the
-        // whole point of putting it here was that `serde(default)` covers it.
-        let old = r#"{"dark":true,"accent":2,"reduce_motion":false,"displays":[]}"#;
-        let loaded: Settings = serde_json::from_str(old).unwrap();
-        assert!(loaded.launches.is_empty());
-        assert_eq!(loaded.accent, 2, "the rest of the file still applies");
     }
 
     #[test]

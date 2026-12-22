@@ -205,14 +205,15 @@ fn main() -> Result<()> {
     match args.command {
         Command::Autostart => autostart::start(),
         Command::SafeMode => {
-            aurora_common::settings::Settings::edit(|settings| {
+            aurora_common::settings::data::edit_session(|settings| {
                 settings.safe_mode_next = true;
                 Ok(())
             })?;
             Ok(())
         }
         Command::SessionBegin => {
-            let safe = aurora_common::settings::Settings::edit(|settings| {
+            aurora_common::settings::data::migrate();
+            let safe = aurora_common::settings::data::edit_session(|settings| {
                 let safe = settings.unfinished_sessions >= 2 || settings.safe_mode_next;
                 settings.safe_mode_next = false;
                 settings.unfinished_sessions = settings.unfinished_sessions.saturating_add(1);
@@ -222,7 +223,7 @@ fn main() -> Result<()> {
             Ok(())
         }
         Command::SessionClean => {
-            aurora_common::settings::Settings::edit(|settings| {
+            aurora_common::settings::data::edit_session(|settings| {
                 settings.unfinished_sessions = 0;
                 Ok(())
             })?;

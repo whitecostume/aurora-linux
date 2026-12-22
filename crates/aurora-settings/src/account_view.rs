@@ -5,8 +5,8 @@ use aurora_common::{
     theme::{self, Theme},
 };
 use aurora_text::{
-    Canvas, InputRect, InputStyle, TextColor, TextRenderer, TextStyle, TextWeight, WEIGHT_BODY,
-    WEIGHT_LABEL, WEIGHT_TITLE, draw_text_input,
+    InputRect, InputStyle, RasterSurface, TextColor, TextRenderer, TextStyle, TextWeight,
+    WEIGHT_BODY, WEIGHT_LABEL, WEIGHT_TITLE, draw_text_input,
 };
 
 use crate::{
@@ -224,7 +224,7 @@ impl Page {
 
     pub fn draw(
         &self,
-        canvas: &mut Canvas,
+        canvas: &mut RasterSurface,
         text: &mut TextRenderer,
         state: &mut Accounts,
         paint: Draw<'_>,
@@ -450,7 +450,7 @@ pub(crate) struct Draw<'a> {
     pub height: i32,
 }
 
-fn fill(canvas: &mut Canvas, at: Rect, radius: f32, color: [u8; 4]) {
+fn fill(canvas: &mut RasterSurface, at: Rect, radius: f32, color: [u8; 4]) {
     canvas.fill_rounded_rect(
         at.x as f32,
         at.y as f32,
@@ -461,7 +461,7 @@ fn fill(canvas: &mut Canvas, at: Rect, radius: f32, color: [u8; 4]) {
     );
 }
 
-fn stroke(canvas: &mut Canvas, at: Rect, radius: f32, color: [u8; 4]) {
+fn stroke(canvas: &mut RasterSurface, at: Rect, radius: f32, color: [u8; 4]) {
     canvas.stroke_rounded_rect(
         at.x as f32,
         at.y as f32,
@@ -472,7 +472,7 @@ fn stroke(canvas: &mut Canvas, at: Rect, radius: f32, color: [u8; 4]) {
     );
 }
 
-pub(crate) fn person(canvas: &mut Canvas, x: i32, y: i32, size: i32, color: TextColor) {
+pub(crate) fn person(canvas: &mut RasterSurface, x: i32, y: i32, size: i32, color: TextColor) {
     let middle = x + size / 2;
     let head = (size / 3).max(3);
     let h = rect(middle - head / 2, y + size / 9, head, head);
@@ -493,7 +493,7 @@ pub(crate) fn person(canvas: &mut Canvas, x: i32, y: i32, size: i32, color: Text
 }
 
 fn avatar_draw(
-    canvas: &mut Canvas,
+    canvas: &mut RasterSurface,
     text: &mut TextRenderer,
     _colors: &Theme,
     at: Rect,

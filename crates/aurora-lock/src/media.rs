@@ -15,7 +15,7 @@ use std::{collections::HashMap, path::PathBuf};
 
 use anyhow::{Context, Result};
 use aurora_mpris::{Control, MediaSnapshot, WatchHandle};
-use aurora_text::{Canvas, TextColor};
+use aurora_text::{RasterSurface, TextColor};
 use smithay_client_toolkit::reexports::calloop::channel::Sender;
 
 /// The lock screen's current player and the poller behind it.
@@ -152,7 +152,7 @@ fn glyph_path(name: &str) -> Option<PathBuf> {
 
 /// Paint a white-alpha glyph centred on `(center_x, center_y)`.
 pub fn paint_glyph(
-    canvas: &mut Canvas,
+    canvas: &mut RasterSurface,
     glyph: &Glyph,
     center_x: f64,
     center_y: f64,

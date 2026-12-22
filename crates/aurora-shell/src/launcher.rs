@@ -86,10 +86,7 @@ impl Shell {
 
     fn measure_launcher_text(&mut self, text: &str, style: TextStyle) -> i32 {
         let engine = self.ribbon_text.engine();
-        if engine.has_all_glyphs(text, style) {
-            return engine.measure_styled(text, style).ceil() as i32;
-        }
-        self.text.measure_styled(text, style).ceil() as i32
+        engine.measure_styled(text, style).ceil() as i32
     }
 
     pub(super) fn launcher_layout(

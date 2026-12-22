@@ -19,7 +19,8 @@
 //! `aurora_text::draw_text_input`.
 
 use aurora_text::{
-    Canvas, TextColor, TextRenderer, TextStyle, TextWeight, WEIGHT_BODY, WEIGHT_LABEL, WEIGHT_TITLE,
+    RasterSurface, TextColor, TextRenderer, TextStyle, TextWeight, WEIGHT_BODY, WEIGHT_LABEL,
+    WEIGHT_TITLE,
 };
 
 use crate::layout;
@@ -99,7 +100,7 @@ impl Painter {
 
     /// Paint a card's background. The caller draws its heading with
     /// [`Self::title`] so a card can also show a right-aligned note there.
-    pub fn card(&self, canvas: &mut Canvas, card: layout::Card) {
+    pub fn card(&self, canvas: &mut RasterSurface, card: layout::Card) {
         let rect = card.rect;
         canvas.fill_rounded_rect(
             rect.x as f32,
@@ -114,7 +115,7 @@ impl Painter {
     /// A card's heading, at the top-left of its title row.
     pub fn title(
         &self,
-        canvas: &mut Canvas,
+        canvas: &mut RasterSurface,
         text: &mut TextRenderer,
         card: layout::Card,
         label: &str,
@@ -137,7 +138,7 @@ impl Painter {
     /// it put every note one full column-width to the left of the card's edge.
     pub fn title_note(
         &self,
-        canvas: &mut Canvas,
+        canvas: &mut RasterSurface,
         text: &mut TextRenderer,
         card: layout::Card,
         label: &str,
@@ -164,7 +165,7 @@ impl Painter {
     /// A row's label, at its measured place inside the row.
     pub fn label(
         &self,
-        canvas: &mut Canvas,
+        canvas: &mut RasterSurface,
         text: &mut TextRenderer,
         row: layout::Row,
         label: &str,
@@ -183,7 +184,7 @@ impl Painter {
     /// A row's description, directly under its label.
     pub fn detail(
         &self,
-        canvas: &mut Canvas,
+        canvas: &mut RasterSurface,
         text: &mut TextRenderer,
         row: layout::Row,
         detail: &str,
@@ -202,7 +203,7 @@ impl Painter {
     /// Both lines of a row.
     pub fn row(
         &self,
-        canvas: &mut Canvas,
+        canvas: &mut RasterSurface,
         text: &mut TextRenderer,
         row: layout::Row,
         label: &str,
@@ -214,7 +215,7 @@ impl Painter {
 
     /// The 1 px separator the design draws between rows, but not above the
     /// first one.
-    pub fn row_rule(&self, canvas: &mut Canvas, row: layout::Row) {
+    pub fn row_rule(&self, canvas: &mut RasterSurface, row: layout::Row) {
         canvas.fill_rect(
             row.rect.x,
             row.rect.y,
@@ -225,7 +226,14 @@ impl Painter {
     }
 
     /// The design's 28×16 switch, right-aligned against `right`.
-    pub fn switch(&self, canvas: &mut Canvas, right: i32, center_y: i32, on: bool, progress: f32) {
+    pub fn switch(
+        &self,
+        canvas: &mut RasterSurface,
+        right: i32,
+        center_y: i32,
+        on: bool,
+        progress: f32,
+    ) {
         let x = right - SWITCH_W;
         let y = center_y - SWITCH_H / 2;
         canvas.fill_rounded_rect(
@@ -272,7 +280,7 @@ impl Painter {
     /// badges can be laid out right to left.
     pub fn badge(
         &self,
-        canvas: &mut Canvas,
+        canvas: &mut RasterSurface,
         text: &mut TextRenderer,
         right: i32,
         center_y: i32,
@@ -333,7 +341,7 @@ impl Painter {
     /// paints it at 42 % like `.button.disabled`.
     pub fn button(
         &self,
-        canvas: &mut Canvas,
+        canvas: &mut RasterSurface,
         text: &mut TextRenderer,
         rect: layout::Rect,
         label: &str,
@@ -387,7 +395,7 @@ impl Painter {
     /// A primary button: accent fill, on-accent label.
     pub fn primary_button(
         &self,
-        canvas: &mut Canvas,
+        canvas: &mut RasterSurface,
         text: &mut TextRenderer,
         rect: layout::Rect,
         label: &str,
@@ -434,7 +442,7 @@ impl Painter {
     /// A select box: the design's bordered 26 px chip with its value.
     pub fn select(
         &self,
-        canvas: &mut Canvas,
+        canvas: &mut RasterSurface,
         text: &mut TextRenderer,
         rect: layout::Rect,
         value: &str,
@@ -477,7 +485,7 @@ impl Painter {
     /// each option so the caller can register actions.
     pub fn segmented(
         &self,
-        canvas: &mut Canvas,
+        canvas: &mut RasterSurface,
         text: &mut TextRenderer,
         rect: layout::Rect,
         options: &[&str],
@@ -544,7 +552,7 @@ impl Painter {
     /// right. `percent` is 0..=100.
     pub fn slider(
         &self,
-        canvas: &mut Canvas,
+        canvas: &mut RasterSurface,
         text: &mut TextRenderer,
         rect: layout::Rect,
         percent: f32,
@@ -598,7 +606,7 @@ impl Painter {
     /// The design's dashed empty state.
     pub fn empty(
         &self,
-        canvas: &mut Canvas,
+        canvas: &mut RasterSurface,
         text: &mut TextRenderer,
         rect: layout::Rect,
         heading: &str,
@@ -656,7 +664,7 @@ impl Painter {
     /// The design's `.note`: a small accent dot, then one line of text.
     pub fn note(
         &self,
-        canvas: &mut Canvas,
+        canvas: &mut RasterSurface,
         text: &mut TextRenderer,
         x: i32,
         y: i32,

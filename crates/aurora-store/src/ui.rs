@@ -246,7 +246,7 @@ fn contains(rect: Rect, (x, y): (f64, f64)) -> bool {
     aurora_ui::Region::from(rect).contains(x, y)
 }
 
-fn fill(canvas: &mut Canvas, r: Rect, color: TextColor) {
+fn fill(canvas: &mut RasterSurface, r: Rect, color: TextColor) {
     canvas.fill_rect(
         r.x.round() as i32,
         r.y.round() as i32,
@@ -256,14 +256,20 @@ fn fill(canvas: &mut Canvas, r: Rect, color: TextColor) {
     );
 }
 
-fn box_at(canvas: &mut Canvas, r: Rect, radius: f32, color: TextColor, border: Option<TextColor>) {
+fn box_at(
+    canvas: &mut RasterSurface,
+    r: Rect,
+    radius: f32,
+    color: TextColor,
+    border: Option<TextColor>,
+) {
     canvas.fill_rounded_rect(r.x, r.y, r.width, r.height, radius, color);
     if let Some(color) = border {
         canvas.stroke_rounded_rect(r.x, r.y, r.width, r.height, radius, color);
     }
 }
 
-pub(super) fn contain_image(canvas: &mut Canvas, image: &image::RgbaImage, r: Rect) {
+pub(super) fn contain_image(canvas: &mut RasterSurface, image: &image::RgbaImage, r: Rect) {
     let w = r.width.round() as u32;
     let h = r.height.round() as u32;
     if w == 0 || h == 0 {
@@ -465,7 +471,7 @@ impl App {
         (version != installed.version).then_some(version)
     }
 
-    fn glyph(&mut self, canvas: &mut Canvas, name: &'static str, r: Rect) {
+    fn glyph(&mut self, canvas: &mut RasterSurface, name: &'static str, r: Rect) {
         let dark = self.theme.dark;
         let glyph = self.ui.glyphs.entry((name, dark)).or_insert_with(|| {
             let mode = if dark { "dark" } else { "light" };
@@ -501,7 +507,7 @@ impl App {
         self.ui.pointer.is_some_and(|pointer| contains(r, pointer))
     }
 
-    fn ring(&self, canvas: &mut Canvas, rect: Rect, action: &Control) {
+    fn ring(&self, canvas: &mut RasterSurface, rect: Rect, action: &Control) {
         if self.keyboard_focused && self.ui.focus.as_ref() == Some(action) {
             let ink = readable_accent(self.theme);
             canvas.stroke_rounded_rect(rect.x, rect.y, rect.width, rect.height, 8.0, ink);
@@ -525,7 +531,7 @@ impl App {
 
     fn store_button(
         &mut self,
-        canvas: &mut Canvas,
+        canvas: &mut RasterSurface,
         r: Rect,
         label: &str,
         action: Option<Control>,
@@ -582,7 +588,7 @@ impl App {
 
     fn store_line(
         &mut self,
-        canvas: &mut Canvas,
+        canvas: &mut RasterSurface,
         value: &str,
         r: Rect,
         style: TextStyle,
@@ -604,7 +610,7 @@ impl App {
 
     fn store_centered(
         &mut self,
-        canvas: &mut Canvas,
+        canvas: &mut RasterSurface,
         value: &str,
         r: Rect,
         style: TextStyle,
@@ -627,7 +633,7 @@ impl App {
 
     fn frame_head(
         &mut self,
-        canvas: &mut Canvas,
+        canvas: &mut RasterSurface,
         side: f32,
         gutter: f32,
         header: f32,
@@ -815,7 +821,7 @@ impl App {
         self.add_control(search, Control::Search);
     }
 
-    fn sidebar(&mut self, canvas: &mut Canvas, side: f32) {
+    fn sidebar(&mut self, canvas: &mut RasterSurface, side: f32) {
         fill(
             canvas,
             rect(0.0, 0.0, side, self.height as f32),
@@ -901,7 +907,7 @@ impl App {
 
     fn filters<S: AsRef<str>>(
         &mut self,
-        canvas: &mut Canvas,
+        canvas: &mut RasterSurface,
         area: Rect,
         choices: &[(S, Control, bool)],
         right: bool,
@@ -959,7 +965,7 @@ impl App {
         y + height
     }
 
-    fn hero(&mut self, canvas: &mut Canvas, r: Rect, entry: &Entry) {
+    fn hero(&mut self, canvas: &mut RasterSurface, r: Rect, entry: &Entry) {
         let backdrop = self.ui.hero.get_or_insert_with(|| {
             let system =
                 Path::new(aurora_common::wallpaper::SYSTEM_DIR).join("studio-dark-2560x1600.png");
@@ -1080,7 +1086,7 @@ impl App {
 
     fn app_copy(
         &mut self,
-        canvas: &mut Canvas,
+        canvas: &mut RasterSurface,
         r: Rect,
         entry: &Entry,
         subtitle: &str,
@@ -1112,7 +1118,7 @@ impl App {
 
     fn quiet(
         &mut self,
-        canvas: &mut Canvas,
+        canvas: &mut RasterSurface,
         r: Rect,
         title: Key,
         note: Key,
@@ -1163,7 +1169,12 @@ impl App {
         }
     }
 
-    fn discover_view(&mut self, canvas: &mut Canvas, body: Rect, dump: &mut Vec<String>) -> f32 {
+    fn discover_view(
+        &mut self,
+        canvas: &mut RasterSurface,
+        body: Rect,
+        dump: &mut Vec<String>,
+    ) -> f32 {
         let query = self.search.text().trim().to_lowercase();
         let browsing = query.is_empty();
         let mut y = body.y;
@@ -1342,7 +1353,7 @@ impl App {
         y + list_height(rows, card_h)
     }
 
-    fn progress(&mut self, canvas: &mut Canvas, r: Rect, progress: Option<u8>) {
+    fn progress(&mut self, canvas: &mut RasterSurface, r: Rect, progress: Option<u8>) {
         let bar = rect(r.x, r.center_y() - 2.0, 84.0, 4.0);
         box_at(canvas, bar, 2.0, palette_line(self.theme, true), None);
         let width = bar.width * progress.map_or(0.28, |percent| percent as f32 / 100.0);
@@ -1366,7 +1377,7 @@ impl App {
         }
     }
 
-    fn notice(&mut self, canvas: &mut Canvas, r: Rect, message: &str, error: bool) {
+    fn notice(&mut self, canvas: &mut RasterSurface, r: Rect, message: &str, error: bool) {
         let color = if error {
             self.theme.danger
         } else {
@@ -1396,7 +1407,7 @@ impl App {
 
     fn inventory_view(
         &mut self,
-        canvas: &mut Canvas,
+        canvas: &mut RasterSurface,
         body: Rect,
         updates: bool,
         dump: &mut Vec<String>,
@@ -1677,7 +1688,12 @@ impl App {
         (self.jobs.len(), self.queued.len())
     }
 
-    fn queue_view(&mut self, canvas: &mut Canvas, body: Rect, dump: &mut Vec<String>) -> f32 {
+    fn queue_view(
+        &mut self,
+        canvas: &mut RasterSurface,
+        body: Rect,
+        dump: &mut Vec<String>,
+    ) -> f32 {
         let (active, waiting) = self.queue_counts();
         let query = self.search.text().trim().to_lowercase();
         let rows: Vec<_> = self
@@ -1811,7 +1827,7 @@ impl App {
 
     fn detail_view(
         &mut self,
-        canvas: &mut Canvas,
+        canvas: &mut RasterSurface,
         body: Rect,
         entry: &Entry,
         dump: &mut Vec<String>,
@@ -2179,7 +2195,13 @@ impl App {
         y + 36.0
     }
 
-    fn screenshot(&mut self, canvas: &mut Canvas, r: Rect, shot: &media::Shot, thumbnail: bool) {
+    fn screenshot(
+        &mut self,
+        canvas: &mut RasterSurface,
+        r: Rect,
+        shot: &media::Shot,
+        thumbnail: bool,
+    ) {
         box_at(canvas, r, 8.0, panel_fill(self.theme, false), None);
         contain_image(canvas, &shot.image, r.inset(Edges::all(1.0)));
         box_outline(canvas, r, 8.0, palette_line(self.theme, true));
@@ -2200,7 +2222,7 @@ impl App {
         }
     }
 
-    fn gallery(&mut self, canvas: &mut Canvas, entry: &Entry, index: usize) {
+    fn gallery(&mut self, canvas: &mut RasterSurface, entry: &Entry, index: usize) {
         let details = self.media.get(&entry.app.id);
         let Some(image) = details.shots.get(index) else {
             self.ui.shot = None;
@@ -2279,7 +2301,7 @@ impl App {
         );
     }
 
-    pub(super) fn draw_store(&mut self) -> Canvas {
+    pub(super) fn draw_store(&mut self) -> RasterSurface {
         if self.library.loaded
             && let Some(reference) = self.ui.requested_remove.take()
             && let Some(app) = self
@@ -2315,7 +2337,7 @@ impl App {
         self.ui.top = top;
         let mut corrected = false;
         let (mut canvas, body, mut dump) = loop {
-            let mut canvas = Canvas::new_transparent(self.width as i32, self.height as i32);
+            let mut canvas = RasterSurface::new_transparent(self.width as i32, self.height as i32);
             fill(&mut canvas, rect(0.0, 0.0, w, h), col(self.theme.surface));
             let body = rect(
                 side + gutter,
@@ -2814,6 +2836,6 @@ fn remote_label(remote: &str) -> &str {
     }
 }
 
-fn box_outline(canvas: &mut Canvas, r: Rect, radius: f32, color: TextColor) {
+fn box_outline(canvas: &mut RasterSurface, r: Rect, radius: f32, color: TextColor) {
     canvas.stroke_rounded_rect(r.x, r.y, r.width, r.height, radius, color);
 }

@@ -4,7 +4,7 @@ use aurora_common::{
     theme::Theme,
 };
 use aurora_text::{
-    Canvas, InputRect, TextColor, TextRenderer, TextStyle, WEIGHT_LABEL, WEIGHT_TITLE,
+    InputRect, RasterSurface, TextColor, TextRenderer, TextStyle, WEIGHT_LABEL, WEIGHT_TITLE,
 };
 
 use crate::{
@@ -66,7 +66,7 @@ impl Layout {
 }
 
 pub fn draw(
-    canvas: &mut Canvas,
+    canvas: &mut RasterSurface,
     text: &mut TextRenderer,
     settings: &Settings,
     theme: &Theme,
@@ -268,7 +268,7 @@ pub fn draw(
 }
 
 pub fn draw_menu(
-    canvas: &mut Canvas,
+    canvas: &mut RasterSurface,
     text: &mut TextRenderer,
     settings: &Settings,
     theme: &Theme,
@@ -342,7 +342,7 @@ fn color([r, g, b, a]: [u8; 4]) -> TextColor {
     TextColor::rgba(r, g, b, a)
 }
 
-fn round(canvas: &mut Canvas, rect: InputRect, radius: f32, fill: [u8; 4], line: [u8; 4]) {
+fn round(canvas: &mut RasterSurface, rect: InputRect, radius: f32, fill: [u8; 4], line: [u8; 4]) {
     let (x, y, w, h) = (
         rect.x as f32,
         rect.y as f32,
@@ -353,7 +353,7 @@ fn round(canvas: &mut Canvas, rect: InputRect, radius: f32, fill: [u8; 4], line:
     canvas.stroke_rounded_rect(x, y, w, h, radius, color(line));
 }
 
-pub fn focus_ring(canvas: &mut Canvas, rect: InputRect, ink: [u8; 4]) {
+pub fn focus_ring(canvas: &mut RasterSurface, rect: InputRect, ink: [u8; 4]) {
     for offset in FOCUS_OFFSET + 1..=FOCUS_OFFSET + FOCUS_WIDTH {
         canvas.stroke_rounded_rect(
             (rect.x - offset) as f32,

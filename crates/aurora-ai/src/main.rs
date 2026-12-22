@@ -607,13 +607,7 @@ fn execute_action(action: &AiAction, undo: &mut UndoRecord) -> Result<String> {
                 .get(id)
                 .with_context(|| l10n::one(l10n::Key::AiAppGone, id))?;
             let pid = launch_app(entry)?;
-            // The launcher's "常用" ordering is a shared setting; record the
-            // launch here too so an AI launch counts like a manual one.
-            if let Err(error) = Settings::edit(|settings| {
-                let count = settings.launches.entry(id.clone()).or_default();
-                *count = count.saturating_add(1);
-                Ok(())
-            }) {
+            if let Err(error) = aurora_common::settings::data::record_launch(id) {
                 eprintln!("aurora-ai: could not save launch count: {error:#}");
             }
             Ok(l10n::two(l10n::Key::AiLaunched, &entry.name, pid))

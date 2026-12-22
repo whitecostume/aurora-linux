@@ -395,7 +395,7 @@ pub fn text_rect(
 #[allow(clippy::too_many_arguments)]
 pub fn draw_styled_aligned(
     renderer: &mut TextRenderer,
-    canvas: &mut crate::Canvas,
+    canvas: &mut crate::RasterSurface,
     text: &str,
     style: TextStyle,
     color: TextColor,
@@ -744,7 +744,7 @@ mod tests {
         assert_eq!(placed.y, ((34.0_f32 - 16.68) / 2.0).round());
         assert_eq!(placed.height, 16.68);
 
-        // The ink is centred inside the line box cosmic-text gave us; a 34 px
+        // The ink is centred inside the line box SkParagraph gave us; a 34 px
         // row and a 20 px row both put the line box in the middle.
         let short = text_rect(
             &mut renderer,

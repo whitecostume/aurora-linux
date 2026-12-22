@@ -1,5 +1,5 @@
 use aurora_common::settings::{
-    CalendarEdit, CalendarEvent, CalendarRepeat, CalendarSeries, Settings,
+    CalendarEdit, CalendarEvent, CalendarRepeat, CalendarSeries, data::Calendar,
 };
 use chrono::{Datelike, NaiveDate};
 
@@ -28,10 +28,11 @@ impl Entry<'_> {
 }
 
 impl Agenda {
-    pub fn load(settings: &Settings) -> Self {
+    pub fn load() -> Self {
+        let settings = Calendar::snapshot();
         Self {
-            series: settings.calendar_series.clone(),
-            legacy: settings.calendar.clone(),
+            series: settings.calendar_series,
+            legacy: settings.calendar,
             imported: super::load(),
         }
     }

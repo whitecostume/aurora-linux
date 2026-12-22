@@ -474,7 +474,7 @@ mod tests {
             std::env::var_os("AURORA_TEST_FONT_DIR").expect("run just skia-clock"),
         );
         let skia = SkiaTextRenderer::from_dir(&dir).unwrap();
-        let mut current = aurora_text::TextRenderer::from_design_dir(&dir).unwrap();
+        let current = &skia;
         let mut measurements = Vec::new();
         let mut old_strip = image::RgbaImage::new(1440, 32 * 18);
         let mut new_strip = image::RgbaImage::new(1440, 32 * 18);

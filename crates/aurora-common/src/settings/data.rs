@@ -1,0 +1,407 @@
+//! Each document has a single owning application. Readers never trigger a migration.
+//! Lock the destination first, then preferences only while draining legacy keys.
+use super::{
+    CalendarEdit, CalendarEvent, CalendarRepeat, CalendarSeries, FilePlaces, RecentFile, Settings,
+    storage::*,
+};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+use std::{
+    collections::HashMap,
+    fs, io,
+    path::{Path, PathBuf},
+    time::SystemTime,
+};
+
+pub fn directory() -> Option<PathBuf> {
+    std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
+        .map(|p| p.join("aurora"))
+}
+
+trait Document: Serialize + DeserializeOwned + Default {
+    const FILE: &'static str;
+    const KEYS: &'static [&'static str];
+    const PLACES: bool = false;
+    fn path() -> io::Result<PathBuf> {
+        directory()
+            .map(|p| p.join(Self::FILE))
+            .ok_or_else(|| io::Error::other("missing user data directory"))
+    }
+    fn read(path: &Path) -> io::Result<Option<Value>> {
+        match fs::read(path) {
+            Ok(bytes) => {
+                let value: Value = serde_json::from_slice(&bytes)?;
+                if !value.is_object() {
+                    return Err(io::Error::other("expected data object"));
+                }
+                Ok(Some(value))
+            }
+            Err(e) if e.kind() == io::ErrorKind::NotFound && !path.is_symlink() => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+    fn extract(source: &mut Value) -> Value {
+        let mut data = json!({});
+        let parent = if Self::PLACES {
+            source.get_mut("file_places")
+        } else {
+            Some(&mut *source)
+        };
+        if let Some(map) = parent.and_then(Value::as_object_mut) {
+            for &k in Self::KEYS {
+                if let Some(v) = map.remove(k) {
+                    data[k] = v
+                }
+            }
+            if Self::PLACES && map.is_empty() {
+                source.as_object_mut().unwrap().remove("file_places");
+            }
+        }
+        data
+    }
+    fn load_at(path: &Path, settings: &Path) -> io::Result<Self> {
+        if let Some(raw) = Self::read(path)? {
+            return Ok(serde_json::from_value(raw)?);
+        }
+        let mut old = Self::read(settings)?.unwrap_or(json!({}));
+        // A migration could have completed between the two reads.
+        Ok(serde_json::from_value(
+            Self::read(path)?.unwrap_or_else(|| Self::extract(&mut old)),
+        )?)
+    }
+    fn load() -> Self {
+        Self::path()
+            .and_then(|p| Self::load_at(&p, &Settings::required_path()?))
+            .unwrap_or_else(|e| {
+                eprintln!("cannot load {}: {e}", Self::FILE);
+                Self::default()
+            })
+    }
+    fn edit<T>(change: impl FnOnce(&mut Self) -> io::Result<T>) -> io::Result<T> {
+        Self::edit_at(&Self::path()?, &Settings::required_path()?, change)
+    }
+    fn edit_at<T>(
+        path: &Path,
+        settings: &Path,
+        change: impl FnOnce(&mut Self) -> io::Result<T>,
+    ) -> io::Result<T> {
+        let _data = lock_document(path)?;
+        let mut existing = Self::read(path)?;
+        if existing.is_none()
+            || Self::read(settings)?.is_some_and(|mut v| Self::extract(&mut v) != json!({}))
+        {
+            let _prefs = lock_document(settings)?;
+            let (_, mut prefs) = Settings::read_document(settings)?;
+            let old = Self::extract(&mut prefs);
+            if old != json!({}) {
+                // A crash after persisting data but before cleanup leaves two identical copies.
+                // Divergent copies need reconciliation and must never silently overwrite each other.
+                if let Some(ref v) = existing
+                    && Self::KEYS
+                        .iter()
+                        .any(|&k| old.get(k).is_some() && old.get(k) != v.get(k))
+                {
+                    return Err(io::Error::other(format!(
+                        "conflicting legacy data for {}",
+                        Self::FILE
+                    )));
+                }
+                if existing.is_none() {
+                    serde_json::from_value::<Self>(old.clone())?;
+                    replace_document(path, &old)?;
+                    existing = Some(old);
+                }
+                replace_document(settings, &prefs)?;
+            }
+        }
+        let mut raw = existing.unwrap_or(json!({}));
+        let mut value: Self = serde_json::from_value(raw.clone())?;
+        let before = serde_json::to_value(&value)?;
+        let result = change(&mut value)?;
+        let after = serde_json::to_value(value)?;
+        if before != after {
+            merge_changes(&mut raw, &before, &after);
+            replace_document(path, &raw)?;
+        }
+        Ok(result)
+    }
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Calendar {
+    pub calendar: Vec<CalendarEvent>,
+    pub calendar_series: Vec<CalendarSeries>,
+}
+impl Document for Calendar {
+    const FILE: &str = "calendar.json";
+    const KEYS: &[&str] = &["calendar", "calendar_series"];
+}
+impl Calendar {
+    pub fn snapshot() -> Self {
+        Self::load()
+    }
+    pub fn save_calendar_series(
+        edit: &CalendarEdit,
+        event: CalendarEvent,
+        zone: String,
+        repeat: CalendarRepeat,
+    ) -> io::Result<()> {
+        Self::edit(|settings| settings.write_calendar_series(edit, event, zone, repeat))
+    }
+
+    fn write_calendar_series(
+        &mut self,
+        edit: &CalendarEdit,
+        event: CalendarEvent,
+        zone: String,
+        repeat: CalendarRepeat,
+    ) -> io::Result<()> {
+        let changed = || io::Error::other("the calendar event changed in another window");
+        if let CalendarEdit::Series(original) = edit {
+            let current = self
+                .calendar_series
+                .iter_mut()
+                .find(|item| *item == original);
+            let current = current.ok_or_else(changed)?;
+            *current = CalendarSeries {
+                id: original.id,
+                event,
+                zone,
+                repeat,
+            };
+            return Ok(());
+        }
+        let id = self
+            .calendar_series
+            .iter()
+            .map(|item| item.id)
+            .max()
+            .unwrap_or(0)
+            .checked_add(1)
+            .ok_or_else(|| io::Error::other("calendar event IDs exhausted"))?;
+        if let CalendarEdit::Legacy(original) = edit {
+            let index = self
+                .calendar
+                .iter()
+                .position(|item| item == original)
+                .ok_or_else(changed)?;
+            self.calendar.remove(index);
+        }
+        self.calendar_series.push(CalendarSeries {
+            id,
+            event,
+            zone,
+            repeat,
+        });
+        Ok(())
+    }
+}
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Stars {
+    starred: Vec<PathBuf>,
+}
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Visits {
+    recent: Vec<RecentFile>,
+}
+impl Document for Stars {
+    const FILE: &str = "starred.json";
+    const KEYS: &[&str] = &["starred"];
+    const PLACES: bool = true;
+}
+impl Document for Visits {
+    const FILE: &str = "recent.json";
+    const KEYS: &[&str] = &["recent"];
+    const PLACES: bool = true;
+}
+impl FilePlaces {
+    pub fn load() -> Self {
+        Self {
+            starred: Stars::load().starred,
+            recent: Visits::load().recent,
+        }
+    }
+    pub fn set_file_starred(path: &Path, starred: bool) -> io::Result<()> {
+        Stars::edit(|settings| {
+            let paths = &mut settings.starred;
+            paths.retain(|existing| existing != path);
+            if starred {
+                paths.push(path.to_owned());
+            }
+            Ok(())
+        })
+    }
+
+    pub fn record_recent_file(path: &Path) -> io::Result<()> {
+        Visits::edit(|settings| {
+            let paths = &mut settings.recent;
+            paths.retain(|existing| existing.path != path);
+            paths.insert(
+                0,
+                RecentFile {
+                    path: path.to_owned(),
+                    opened: SystemTime::now()
+                        .duration_since(SystemTime::UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_secs(),
+                },
+            );
+            paths.truncate(200);
+            Ok(())
+        })
+    }
+}
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Counts {
+    launches: HashMap<String, u32>,
+}
+impl Document for Counts {
+    const FILE: &str = "launches.json";
+    const KEYS: &[&str] = &["launches"];
+}
+pub fn launches() -> HashMap<String, u32> {
+    Counts::load().launches
+}
+pub fn record_launch(id: &str) -> io::Result<()> {
+    Counts::edit(|s| {
+        let n = s.launches.entry(id.to_owned()).or_default();
+        *n = n.saturating_add(1);
+        Ok(())
+    })
+}
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Session {
+    pub unfinished_sessions: u8,
+    pub safe_mode_next: bool,
+}
+impl Document for Session {
+    const FILE: &str = "session.json";
+    const KEYS: &[&str] = &["unfinished_sessions", "safe_mode_next"];
+}
+pub fn edit_session<T>(change: impl FnOnce(&mut Session) -> io::Result<T>) -> io::Result<T> {
+    Session::edit(change)
+}
+/// Drain dormant documents at login. A broken domain must not block safe mode.
+pub fn migrate() {
+    for result in [
+        Calendar::edit(|_| Ok(())),
+        Stars::edit(|_| Ok(())),
+        Visits::edit(|_| Ok(())),
+        Counts::edit(|_| Ok(())),
+    ] {
+        if let Err(e) = result {
+            eprintln!("user data migration: {e}")
+        }
+    }
+}
+
+/// Watch the directory because a successful save replaces the file inode.
+/// Filter unrelated writes before reloading an open collection.
+pub struct Watch {
+    fd: Option<std::os::fd::OwnedFd>,
+    paths: Vec<PathBuf>,
+    stamps: Vec<Option<SystemTime>>,
+}
+impl Watch {
+    pub fn new(names: &[&str]) -> Self {
+        let dir = directory();
+        let paths: Vec<_> = dir
+            .iter()
+            .flat_map(|p| names.iter().map(move |n| p.join(n)))
+            .collect();
+        let fd = dir.and_then(|p| {
+            fs::create_dir_all(&p).ok()?;
+            crate::wake::directories([p]).ok()
+        });
+        let stamps = Self::times(&paths);
+        Self { fd, paths, stamps }
+    }
+    fn times(paths: &[PathBuf]) -> Vec<Option<SystemTime>> {
+        paths
+            .iter()
+            .map(|p| fs::metadata(p).and_then(|m| m.modified()).ok())
+            .collect()
+    }
+    pub fn source(&self) -> Option<&std::os::fd::OwnedFd> {
+        self.fd.as_ref()
+    }
+    pub fn changed(&mut self) -> bool {
+        if self
+            .fd
+            .as_ref()
+            .is_some_and(|fd| !crate::wake::drain_changes(fd).unwrap_or(true))
+        {
+            return false;
+        }
+        let now = Self::times(&self.paths);
+        if now == self.stamps {
+            return false;
+        }
+        self.stamps = now;
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn migration_is_restartable_and_preserves_unknown_fields() {
+        let tmp = tempfile::tempdir().unwrap();
+        let prefs = tmp.path().join("settings.json");
+        let data = tmp.path().join("data/recent.json");
+        let old = json!({"file_places":{"recent":[{"path":"/a","opened":2,"future":7}],"starred":["/a"],"other":1},"accent":1});
+        fs::write(&prefs, old.to_string()).unwrap();
+        assert_eq!(Visits::load_at(&data, &prefs).unwrap().recent.len(), 1);
+        assert!(!data.exists());
+        Visits::edit_at(&data, &prefs, |_| Ok(())).unwrap();
+        fs::write(&prefs, old.to_string()).unwrap();
+        Visits::edit_at(&data, &prefs, |v| {
+            v.recent[0].opened = 3;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            Visits::read(&data).unwrap().unwrap()["recent"][0]["future"],
+            7
+        );
+        assert_eq!(
+            Visits::read(&prefs).unwrap().unwrap(),
+            json!({"file_places":{"starred":["/a"],"other":1},"accent":1})
+        );
+        for bad in ["{", "null", r#"{"recent":[]}"#] {
+            fs::write(&prefs, old.to_string()).unwrap();
+            fs::write(&data, bad).unwrap();
+            assert!(Visits::edit_at(&data, &prefs, |_| Ok(())).is_err());
+            assert_eq!(fs::read_to_string(&data).unwrap(), bad);
+            assert_eq!(Visits::read(&prefs).unwrap().unwrap(), old);
+        }
+    }
+    #[test]
+    fn concurrent_first_writes_do_not_lose_legacy_counts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let prefs = tmp.path().join("settings.json");
+        let data = tmp.path().join("data/launches.json");
+        fs::write(&prefs, r#"{"launches":{"app":2}}"#).unwrap();
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    Counts::edit_at(&data, &prefs, |v| {
+                        *v.launches.get_mut("app").unwrap() += 1;
+                        Ok(())
+                    })
+                    .unwrap()
+                });
+            }
+        });
+        assert_eq!(Counts::load_at(&data, &prefs).unwrap().launches["app"], 10);
+    }
+}

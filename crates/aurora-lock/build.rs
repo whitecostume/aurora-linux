@@ -9,4 +9,8 @@
 fn main() {
     let _ = bindgen::Builder::default;
     aurora_i18n_build::generate("lock", "../../i18n").expect("generate lock i18n bindings");
+    skia_link::link();
 }
+
+#[path = "../skia_link.rs"]
+mod skia_link;

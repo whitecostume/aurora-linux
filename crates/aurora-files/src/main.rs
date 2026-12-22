@@ -41,8 +41,8 @@ use aurora_files_core::{
 mod storage;
 mod storage_ui;
 use aurora_text::{
-    Canvas, InputRect, InputStyle, LayoutDump, TextColor, TextInput, TextRenderer, TextStyle,
-    TextWeight, WEIGHT_BODY, WEIGHT_LABEL, WEIGHT_TITLE,
+    InputRect, InputStyle, LayoutDump, RasterSurface, TextColor, TextInput, TextRenderer,
+    TextStyle, TextWeight, WEIGHT_BODY, WEIGHT_LABEL, WEIGHT_TITLE,
 };
 use aurora_ui::ime::{ImeOutcome, ImePurpose, ImeTarget, TextInputSession};
 use wayland_client::{Dispatch, delegate_noop};
@@ -421,7 +421,18 @@ fn main() -> Result<()> {
         }
     }
 
+    let mut collections =
+        aurora_common::settings::data::Watch::new(&["starred.json", "recent.json"]);
     while !app.exit {
+        if collections.changed()
+            && matches!(
+                app.browser.history().current(),
+                Location::Recent | Location::Starred
+            )
+        {
+            app.reload_collection();
+            app.redraw(&qh);
+        }
         if app.poll_storage() {
             app.redraw(&qh);
         }
@@ -1086,7 +1097,7 @@ fn load_sidebar_icon(
 /// The mask is straight alpha, so the output is the row colour at
 /// `mask * opacity`; no source RGB is involved.
 fn blend_sidebar_icon(
-    canvas: &mut Canvas,
+    canvas: &mut RasterSurface,
     mask: &SidebarIconMask,
     x: i32,
     y: i32,
@@ -1142,7 +1153,10 @@ impl App {
             if item.is_dir && collection {
                 menu.items.retain(|action| *action != MenuAction::OpenWith);
             }
-            let action = if Settings::load().file_places.starred.contains(&item.path) {
+            let action = if aurora_common::settings::FilePlaces::load()
+                .starred
+                .contains(&item.path)
+            {
                 MenuAction::Unstar
             } else {
                 MenuAction::Star
@@ -1456,7 +1470,7 @@ impl App {
     }
 
     fn reload_collection(&mut self) {
-        let places = Settings::load().file_places;
+        let places = aurora_common::settings::FilePlaces::load();
         let recent = matches!(self.browser.history().current(), Location::Recent);
         let paths: Vec<_> = if recent {
             let mut visits: Vec<_> = places
@@ -2576,7 +2590,7 @@ impl App {
         let text_width = self.text.measure_styled(label, style).ceil() as i32;
         let width = (text_width + 2 * DRAG_CARD_PADDING).clamp(40, 320);
         let height = DRAG_CARD_HEIGHT;
-        let mut canvas = Canvas::new_transparent(width, height);
+        let mut canvas = RasterSurface::new_transparent(width, height);
         canvas.fill_rounded_rect(
             0.0,
             0.0,
@@ -2791,7 +2805,7 @@ impl App {
     /// Draw one UI label the way the delivery does: `white-space:nowrap` plus
     /// `text-overflow:ellipsis`.
     ///
-    /// `TextRenderer::draw` leaves cosmic-text's default word wrap in place,
+    /// `TextRenderer::draw` leaves SkParagraph's default word wrap in place,
     /// which turns an over-long file name into two lines inside a 37 px row.
     /// The rasterizing path sets `Wrap::None` and `Ellipsize::End(Lines(1))`
     /// (aurora-text `rasterize_styled`), so this is the one-line entry point
@@ -2799,7 +2813,7 @@ impl App {
     #[allow(clippy::too_many_arguments)]
     fn draw_line(
         &mut self,
-        canvas: &mut Canvas,
+        canvas: &mut RasterSurface,
         text: &str,
         x: i32,
         y: i32,
@@ -2828,7 +2842,7 @@ impl App {
     #[allow(clippy::too_many_arguments)]
     fn draw_centered_line(
         &mut self,
-        canvas: &mut Canvas,
+        canvas: &mut RasterSurface,
         text: &str,
         center_x: i32,
         y: i32,
@@ -2846,7 +2860,7 @@ impl App {
     #[allow(clippy::too_many_arguments)]
     fn draw_right_line(
         &mut self,
-        canvas: &mut Canvas,
+        canvas: &mut RasterSurface,
         text: &str,
         right_x: i32,
         y: i32,
@@ -2897,7 +2911,7 @@ impl App {
         let accent_soft = colour(theme.accent_soft);
         let folder_tint = TextColor::rgba(warning.r(), warning.g(), warning.b(), 230);
 
-        let mut canvas = Canvas::new_transparent(width, height);
+        let mut canvas = RasterSurface::new_transparent(width, height);
         canvas.fill_rect(0, 0, width, height, background);
         if self.chooser_only {
             self.draw_picker(&mut canvas, width, height);
@@ -4160,7 +4174,7 @@ impl App {
         self.present(canvas, width, height)
     }
 
-    fn present(&mut self, mut canvas: Canvas, width: i32, height: i32) -> Result<()> {
+    fn present(&mut self, mut canvas: RasterSurface, width: i32, height: i32) -> Result<()> {
         let controls = self.regions.iter().filter_map(|(r, action)| {
             if self.prompt.is_some()
                 || (self.storage.visible() && !matches!(action, Action::Storage(_)))
@@ -4234,7 +4248,7 @@ impl App {
     /// Follows the delivery's `.menu`: 210 px wide, 12 px radius, 5 px inner
     /// padding, 30 px rows at 9.5 px `text-2`, a hairline border and the
     /// `card` hover; destructive verbs are `danger` on a 10 % danger tint.
-    fn draw_context_menu(&mut self, canvas: &mut Canvas, width: i32, height: i32) {
+    fn draw_context_menu(&mut self, canvas: &mut RasterSurface, width: i32, height: i32) {
         let Some(menu) = self.context.as_ref() else {
             return;
         };
@@ -4329,7 +4343,7 @@ impl App {
     }
 
     /// The rename / new-folder prompt.
-    fn draw_prompt(&mut self, canvas: &mut Canvas, width: i32, height: i32) {
+    fn draw_prompt(&mut self, canvas: &mut RasterSurface, width: i32, height: i32) {
         // prototype.html .app-size-card keeps the margins and grows the field.
         let scale = self.text_size.factor();
         let field_height = self.px(34);
@@ -4455,7 +4469,7 @@ impl App {
         );
     }
 
-    fn draw_picker(&mut self, canvas: &mut Canvas, width: i32, height: i32) {
+    fn draw_picker(&mut self, canvas: &mut RasterSurface, width: i32, height: i32) {
         // The dialog follows the window theme, so light mode gets a light
         // Open With card instead of a hard-coded dark one.
         let theme = self.theme;
@@ -4683,7 +4697,7 @@ impl App {
 /// font character: the states page renders an SVG silhouette and the shipped
 /// Inter face has no folder glyph, which is why the list tiles draw the same
 /// two shapes instead of "▰".
-fn draw_folder_glyph(canvas: &mut Canvas, x: i32, y: i32, size: i32, colour: TextColor) {
+fn draw_folder_glyph(canvas: &mut RasterSurface, x: i32, y: i32, size: i32, colour: TextColor) {
     let s = size as f32;
     // Tab first, body over it: the overlap is the folder's top edge.
     canvas.fill_rounded_rect(
@@ -4699,7 +4713,7 @@ fn draw_folder_glyph(canvas: &mut Canvas, x: i32, y: i32, size: i32, colour: Tex
 
 /// The design's `I.warn` triangle, stroked at the app's scale with a 3×3
 /// supersampled outline so the diagonals are smooth without an SVG decoder.
-fn draw_warning_glyph(canvas: &mut Canvas, x: i32, y: i32, size: i32, colour: TextColor) {
+fn draw_warning_glyph(canvas: &mut RasterSurface, x: i32, y: i32, size: i32, colour: TextColor) {
     let s = size as f32;
     // The triangle is a little inset and its base sits above the box line;
     // the delivery's 30 px icon next to 9 px copy scales to this 34 px glyph.
@@ -5739,7 +5753,7 @@ impl App {
     /// action.
     fn draw_empty_state(
         &mut self,
-        canvas: &mut Canvas,
+        canvas: &mut RasterSurface,
         content_x: i32,
         content_width: i32,
         list_top: i32,
@@ -5860,7 +5874,7 @@ impl App {
 
     fn draw_collection_empty(
         &mut self,
-        canvas: &mut Canvas,
+        canvas: &mut RasterSurface,
         label: files::Key,
         x: i32,
         width: i32,
@@ -5923,7 +5937,7 @@ impl App {
     /// user can leave without the error card having to offer navigation.
     fn draw_error_state(
         &mut self,
-        canvas: &mut Canvas,
+        canvas: &mut RasterSurface,
         content_x: i32,
         content_width: i32,
         list_top: i32,
@@ -6021,7 +6035,7 @@ impl App {
     /// surface inside the card and the card-hover token under the pointer.
     fn draw_state_button(
         &mut self,
-        canvas: &mut Canvas,
+        canvas: &mut RasterSurface,
         label: &str,
         center_x: i32,
         y: i32,
@@ -6080,7 +6094,7 @@ impl App {
     #[allow(clippy::too_many_arguments)]
     fn draw_centered_paragraph(
         &mut self,
-        canvas: &mut Canvas,
+        canvas: &mut RasterSurface,
         text: &str,
         center_x: i32,
         y: i32,
@@ -6170,7 +6184,10 @@ impl App {
             MenuAction::Star | MenuAction::Unstar => {
                 if let Some(item) = target.and_then(|index| self.browser.item(index)) {
                     let result = std::path::absolute(&item.path).and_then(|path| {
-                        Settings::set_file_starred(&path, action == MenuAction::Star)
+                        aurora_common::settings::FilePlaces::set_file_starred(
+                            &path,
+                            action == MenuAction::Star,
+                        )
                     });
                     match result {
                         Ok(()) => {

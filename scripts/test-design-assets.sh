@@ -154,7 +154,7 @@ if command -v convert >/dev/null 2>&1; then
 fi
 
 # 5) The delivery's exact font sources are vendored and converted at build
-#    time. The WOFF2 files cannot be read by cosmic-text, so the installer must
+#    time. The WOFF2 files cannot be read by the packaged Skia loader, so the installer must
 #    produce TTFs under /usr/share/fonts/aurora; the Containerfile must carry
 #    the conversion tools and must not install the distro faces that used to
 #    shadow them.

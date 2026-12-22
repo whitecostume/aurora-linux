@@ -154,21 +154,16 @@ impl Shell {
         let clock = format!("{date} · {}", now.format("%H:%M"));
         #[cfg(feature = "skia-clock-test")]
         let clock = std::env::var("AURORA_TEST_CLOCK").unwrap_or(clock);
-        let clock_width =
-            self.ribbon_text
-                .width(&mut self.text, &clock, clock_style, palette.secondary);
+        let clock_width = self
+            .ribbon_text
+            .width(&clock, clock_style, palette.secondary);
         let mut layout = ribbon_layout(
             width,
             self.workspace_count,
             workspace,
-            self.ribbon_text
-                .width(&mut self.text, &app_name, app_style, palette.text),
+            self.ribbon_text.width(&app_name, app_style, palette.text),
             clock_width,
-            chrome::ai_label_slot(
-                scale,
-                self.ribbon_text
-                    .width(&mut self.text, "AI", ai_style, palette.text),
-            ),
+            chrome::ai_label_slot(scale, self.ribbon_text.width("AI", ai_style, palette.text)),
         );
         let tray_cap = chrome::app_tray_inline_cap(width);
         let overflow_count = self.tray.items.len().saturating_sub(tray_cap);
@@ -177,7 +172,7 @@ impl Shell {
             TextStyle::new(9.5 * scale, 12.0 * scale, "JetBrains Mono").weight(WEIGHT_LABEL);
         let overflow_label_width = overflow_label.as_deref().map_or(0, |label| {
             self.ribbon_text
-                .width(&mut self.text, label, overflow_style, palette.secondary)
+                .width(label, overflow_style, palette.secondary)
         });
         let tray_layout = chrome::app_tray_layout(
             width,
@@ -289,7 +284,6 @@ impl Shell {
         // a separate band from the wallpaper.
         canvas.fill(Region::new(0, height - 1, width, 1), 0., palette.hairline);
         self.ribbon_text.draw(
-            &mut self.text,
             &mut canvas,
             "clock",
             &clock,
@@ -326,16 +320,13 @@ impl Shell {
             // With the dot present the number starts after it (6 + 4 + 4 px
             // gap); without one it is centred in the chip.
             let number_text = number.to_string();
-            let number_width =
-                self.ribbon_text
-                    .width(&mut self.text, &number_text, number_style, color);
+            let number_width = self.ribbon_text.width(&number_text, number_style, color);
             let number_x = if active {
                 region.x as i32 + 14
             } else {
                 region.x as i32 + (region.width as i32 - number_width) / 2
             };
             self.ribbon_text.draw(
-                &mut self.text,
                 &mut canvas,
                 "workspace",
                 &number_text,
@@ -357,7 +348,6 @@ impl Shell {
             let mut region = layout.app_name;
             region.y = line_y(app_style) as f64;
             self.ribbon_text.draw(
-                &mut self.text,
                 &mut canvas,
                 "app",
                 &app_name,
@@ -420,7 +410,6 @@ impl Shell {
                 palette.secondary
             };
             self.ribbon_text.draw(
-                &mut self.text,
                 &mut canvas,
                 "tray-overflow",
                 label,
@@ -451,7 +440,6 @@ impl Shell {
             11.,
         );
         self.ribbon_text.draw(
-            &mut self.text,
             &mut canvas,
             "ai",
             "AI",
@@ -526,7 +514,6 @@ impl Shell {
             );
             canvas.fill(badge, diameter * 0.5, palette.accent);
             self.ribbon_text.draw(
-                &mut self.text,
                 &mut canvas,
                 "badge",
                 &unread.to_string(),
@@ -552,7 +539,6 @@ impl Shell {
             .map(|c| c.to_uppercase().to_string())
             .unwrap_or_else(|| "A".to_string());
         self.ribbon_text.draw(
-            &mut self.text,
             &mut canvas,
             "avatar",
             &initial,

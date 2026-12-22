@@ -8,7 +8,7 @@
 use std::ops::Range;
 
 use aurora_text::{
-    Canvas, InputRect, InputRenderer, InputStyle, TextInput, draw_text_input_with_preedit,
+    InputRect, InputRenderer, InputStyle, RasterSurface, TextInput, draw_text_input_with_preedit,
 };
 use wayland_client::{
     Dispatch, QueueHandle,
@@ -432,7 +432,7 @@ impl TextInputSession {
     #[allow(clippy::too_many_arguments)]
     pub fn draw_field(
         &self,
-        canvas: &mut Canvas,
+        canvas: &mut RasterSurface,
         renderer: &mut (impl InputRenderer + ?Sized),
         field: &mut TextInput,
         rect: InputRect,

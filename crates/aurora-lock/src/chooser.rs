@@ -249,7 +249,7 @@ impl Chooser {
     #[allow(clippy::too_many_arguments)]
     pub fn paint(
         &self,
-        canvas: &mut Canvas,
+        canvas: &mut RasterSurface,
         text: &mut TextRenderer,
         controls: &[(Focus, Rect)],
         focus: Focus,

@@ -3,7 +3,7 @@
 //!
 //! Every surface here builds a retained `aurora_scene::Node` tree and
 //! rasterizes it into `wl_shm` via Skia (`aurora_scene::raster`), replacing
-//! the legacy CPU `Canvas` draw paths (Phase 3.3 / 3.4).
+//! the legacy CPU `RasterSurface` draw paths (Phase 3.3 / 3.4).
 
 use super::*;
 

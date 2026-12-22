@@ -8,7 +8,7 @@
 use std::{fs, path::PathBuf, time::Duration};
 
 use anyhow::{Context, Result};
-use aurora_text::{Canvas, TextColor, TextRenderer, TextWeight};
+use aurora_text::{RasterSurface, TextColor, TextRenderer, TextWeight};
 use clap::Parser;
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState},
@@ -144,7 +144,7 @@ impl App {
     fn draw(&mut self, _qh: &QueueHandle<Self>) -> Result<()> {
         let width = self.width.max(1) as i32;
         let height = self.height.max(1) as i32;
-        let mut canvas = Canvas::new_transparent(width, height);
+        let mut canvas = RasterSurface::new_transparent(width, height);
         canvas.fill_rect(0, 0, width, height, TextColor::rgb(0x10, 0x13, 0x1A));
         canvas.fill_rect(0, 0, width, 2, TextColor::rgb(0x40, 0x6E, 0xFF));
         self.text.draw(

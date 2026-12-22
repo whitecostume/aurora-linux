@@ -1,7 +1,7 @@
 use std::process::Child;
 
 use aurora_common::{power::SessionPowerAction, theme::Theme};
-use aurora_text::{Canvas, TextColor, TextRenderer, TextStyle, WEIGHT_LABEL, WEIGHT_TITLE};
+use aurora_text::{RasterSurface, TextColor, TextRenderer, TextStyle, WEIGHT_LABEL, WEIGHT_TITLE};
 
 use super::{
     layout::{Rect, scaled},
@@ -145,7 +145,7 @@ impl Power {
     #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &self,
-        canvas: &mut Canvas,
+        canvas: &mut RasterSurface,
         text: &mut TextRenderer,
         theme: Theme,
         icons: &mut media::MediaIcons,
@@ -259,7 +259,7 @@ fn color([r, g, b, a]: [u8; 4]) -> TextColor {
     TextColor::rgba(r, g, b, a)
 }
 
-fn paint_box(canvas: &mut Canvas, rect: Rect, radius: f32, color: TextColor) {
+fn paint_box(canvas: &mut RasterSurface, rect: Rect, radius: f32, color: TextColor) {
     canvas.fill_rounded_rect(
         rect.x as f32,
         rect.y as f32,
@@ -270,7 +270,7 @@ fn paint_box(canvas: &mut Canvas, rect: Rect, radius: f32, color: TextColor) {
     );
 }
 
-fn outline(canvas: &mut Canvas, rect: Rect, radius: f32, color: TextColor) {
+fn outline(canvas: &mut RasterSurface, rect: Rect, radius: f32, color: TextColor) {
     canvas.stroke_rounded_rect(
         rect.x as f32,
         rect.y as f32,

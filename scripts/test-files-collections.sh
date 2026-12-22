@@ -79,7 +79,10 @@ scene starred-dark 205 --test-click 460,270,right --test-click 495,458 --test-cl
 python3 - "$XDG_CONFIG_HOME/aurora/settings.json" "$HOME/notes.txt" <<'PY'
 import json, sys
 with open(sys.argv[1]) as file:
-    places = json.load(file)['file_places']
+    assert "file_places" not in json.load(file)
+import os, pathlib
+data = pathlib.Path(os.environ["XDG_DATA_HOME"]) / "aurora"
+places = {**json.loads((data / "starred.json").read_text()), **json.loads((data / "recent.json").read_text())}
 assert places['starred'] == [sys.argv[2]], places
 assert [item['path'] for item in places['recent']] == [sys.argv[2]], places
 PY
@@ -103,10 +106,10 @@ done
 scene remove-star 145 --test-click 180,296 --test-click 460,270,right
 scene starred-empty 205 --test-click 180,296 --test-click 460,270,right --test-click 494,374
 grep -q 'name=files.collection.empty x=178 y=40 ' "$TMP/files.log"
-python3 - "$XDG_CONFIG_HOME/aurora/settings.json" <<'PY'
+python3 - "$XDG_DATA_HOME/aurora/starred.json" <<'PY'
 import json, sys
 with open(sys.argv[1]) as file:
-    assert not json.load(file)['file_places']['starred']
+    assert not json.load(file)['starred']
 PY
 test -f "$HOME/notes.txt"
 echo 'Files collections passed: open history, add and remove a persistent star, 37 px rows, empty places and design variants'

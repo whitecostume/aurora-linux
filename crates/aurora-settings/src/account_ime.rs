@@ -1,7 +1,7 @@
 //! Wayland `text-input-v3` coordinator for Settings, backed by `aurora_ui::ime`.
 //! Routes IME sessions across the sidebar search box, account display names and
 //! printer fields while keeping password/login fields strictly local.
-use aurora_text::{Canvas, InputRect, InputRenderer, InputStyle, TextInput};
+use aurora_text::{InputRect, InputRenderer, InputStyle, RasterSurface, TextInput};
 use aurora_ui::ime::{ImeOutcome, ImePurpose, ImeTarget, TextInputSession};
 use smithay_client_toolkit::shell::WaylandSurface;
 use wayland_client::{
@@ -52,7 +52,7 @@ impl InputMethod {
     #[allow(clippy::too_many_arguments)]
     pub fn draw_field(
         &self,
-        canvas: &mut Canvas,
+        canvas: &mut RasterSurface,
         renderer: &mut (impl InputRenderer + ?Sized),
         field: &mut TextInput,
         rect: InputRect,

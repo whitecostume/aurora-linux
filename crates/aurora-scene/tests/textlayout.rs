@@ -9,7 +9,7 @@ use skia_safe::{
 };
 
 use aurora_scene::text::SkiaTextRenderer;
-use aurora_text::{Canvas, TextColor, WEIGHT_TITLE};
+use aurora_text::{RasterSurface, TextColor, WEIGHT_TITLE};
 
 #[test]
 fn text_and_theme_changes_repaint_only_the_clipped_label() {
@@ -62,7 +62,7 @@ fn adapter_respects_weight_tracking_and_bitmap_contract() {
     assert_eq!(renderer.measure_styled("", body), 0.);
     let width = renderer.measure_styled(text, body);
     assert!(width > 0. && renderer.measure_styled(text, body.tracking(0.10)) > width + 10.);
-    let mut canvas = Canvas::new_transparent(240, 100);
+    let mut canvas = RasterSurface::new_transparent(240, 100);
     let wrapped = "Aurora\n0123";
     let height = renderer.draw_styled(
         &mut canvas,
@@ -157,7 +157,7 @@ fn wrapped_labels_and_input_share_the_packaged_text_engine() {
     assert!(m.caret_x[4] > m.caret_x[3] && m.caret_x[7] > m.caret_x[5]);
     let mut input = TextInput::new();
     input.set_text("Aurora 极光 Aurora 极光");
-    let mut canvas = Canvas::new_transparent(120, 40);
+    let mut canvas = RasterSurface::new_transparent(120, 40);
     let rect = InputRect::new(4, 4, 100, 32);
     let x = draw_text_input(&mut canvas, &mut engine, &mut input, rect, &style, true, "");
     assert!(input.scroll() > 0. && (10..=98).contains(&x));
@@ -202,7 +202,7 @@ fn skia_input_handles_combining_marks_long_scroll_and_preedit_underline() {
     // 500-char AI prompt scrolls horizontally while keeping caret inside viewport.
     let mut long = TextInput::new().with_max_chars(500);
     long.set_text("极光".repeat(250));
-    let mut canvas = Canvas::new_transparent(240, 32);
+    let mut canvas = RasterSurface::new_transparent(240, 32);
     let rect = InputRect::new(0, 0, 240, 32);
     let caret = draw_text_input_with_preedit(
         &mut canvas,
@@ -220,7 +220,7 @@ fn skia_input_handles_combining_marks_long_scroll_and_preedit_underline() {
     // Preedit range paints the underline at the bottom of the line box.
     let mut composing = TextInput::new();
     composing.set_text("找你好");
-    let mut preedit_canvas = Canvas::new_transparent(160, 28);
+    let mut preedit_canvas = RasterSurface::new_transparent(160, 28);
     draw_text_input_with_preedit(
         &mut preedit_canvas,
         &mut engine,

@@ -2,7 +2,7 @@
 //! region or client-provided content, including while the session is locked.
 
 use super::*;
-use aurora_text::{Canvas, TextColor, WEIGHT_BODY};
+use aurora_text::{RasterSurface, TextColor, WEIGHT_BODY};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 
 // Studio prototype.html .osd / .osd.val. Align the beta strip with .dock.
@@ -271,7 +271,7 @@ fn paint(text: &mut TextRenderer, theme: Theme, scale: f32, fields: &[String]) -
         .collect();
     let width = 2 * px(PAD) + widths.iter().sum::<i32>() + (widths.len() as i32 - 1) * px(GAP);
     let height = px(HEIGHT);
-    let mut canvas = Canvas::new_transparent(width, height);
+    let mut canvas = RasterSurface::new_transparent(width, height);
     canvas.fill_rounded_rect(
         0.,
         0.,

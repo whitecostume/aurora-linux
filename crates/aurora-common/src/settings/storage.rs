@@ -25,11 +25,11 @@ impl Settings {
         Self::read_document(&Self::required_path()?).map(|(settings, _)| settings)
     }
 
-    fn required_path() -> io::Result<std::path::PathBuf> {
+    pub(super) fn required_path() -> io::Result<std::path::PathBuf> {
         Self::path().ok_or_else(|| io::Error::other("settings path is unavailable"))
     }
 
-    fn read_document(path: &Path) -> io::Result<(Self, Value)> {
+    pub(super) fn read_document(path: &Path) -> io::Result<(Self, Value)> {
         let mut file = match fs::File::open(path) {
             Ok(file) => file,
             Err(err) if err.kind() == io::ErrorKind::NotFound && !path.is_symlink() => {
@@ -79,27 +79,13 @@ impl Settings {
     }
 
     fn edit_at<T>(path: &Path, change: impl FnOnce(&mut Self) -> io::Result<T>) -> io::Result<T> {
-        let parent = path
-            .parent()
-            .ok_or_else(|| io::Error::other("missing settings directory"))?;
-        fs::create_dir_all(parent)?;
-        // The JSON inode changes with every atomic replace.
-        let lock = fs::OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(parent.join("settings.lock"))?;
-        lock.lock()?;
+        let _lock = lock_document(path)?;
         let (mut settings, mut document) = Self::read_document(path)?;
         let before = serde_json::to_value(&settings)?;
         let result = change(&mut settings)?;
         let after = serde_json::to_value(settings)?;
         merge_changes(&mut document, &before, &after);
-        let temp = NamedTempFile::new_in(parent)?;
-        serde_json::to_writer_pretty(temp.as_file(), &document)?;
-        temp.as_file().sync_all()?;
-        temp.persist(path)?;
-        fs::File::open(parent)?.sync_all()?;
+        replace_document(path, &document)?;
         Ok(result)
     }
 
@@ -120,7 +106,33 @@ impl Settings {
     }
 }
 
-fn merge_changes(raw: &mut Value, before: &Value, after: &Value) {
+pub(super) fn lock_document(path: &Path) -> io::Result<fs::File> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| io::Error::other("missing settings directory"))?;
+    fs::create_dir_all(parent)?;
+    // The JSON inode changes with every atomic replace.
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path.with_extension("lock"))?;
+    lock.lock()?;
+    Ok(lock)
+}
+pub(super) fn replace_document(path: &Path, document: &Value) -> io::Result<()> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| io::Error::other("missing parent"))?;
+    let temp = NamedTempFile::new_in(parent)?;
+    serde_json::to_writer_pretty(temp.as_file(), &document)?;
+    temp.as_file().sync_all()?;
+    temp.persist(path)?;
+    fs::File::open(parent)?.sync_all()?;
+    Ok(())
+}
+
+pub(super) fn merge_changes(raw: &mut Value, before: &Value, after: &Value) {
     if before == after {
         return;
     }
@@ -194,17 +206,17 @@ mod tests {
         fs::write(&path, future.to_string()).unwrap();
         Settings::edit_at(&path, |settings| {
             assert_eq!(settings.language, Default::default());
-            assert_eq!(settings.calendar_series[0].event.title, "alarm");
+
             assert!(settings.extra.contains_key("future"));
             settings.displays[0].scale = Some(1.5);
             settings.pointer.speed = 0.5;
-            settings.calendar_series[0].event.title = "updated".into();
+
             Ok(())
         })
         .unwrap();
         future["displays"][0]["scale"] = json!(1.5);
         future["pointer"]["speed"] = json!(0.5);
-        future["calendar_series"][0]["title"] = json!("updated");
+
         assert_eq!(Settings::read_document(&path).unwrap().1, future);
     }
 
@@ -239,7 +251,7 @@ mod tests {
             for _ in 0..8 {
                 scope.spawn(|| {
                     Settings::edit_at(&path, |s| {
-                        *s.launches.entry("test".into()).or_default() += 1;
+                        s.accent += 1;
                         Ok(())
                     })
                     .unwrap()
@@ -247,8 +259,8 @@ mod tests {
             }
         });
         assert_eq!(
-            Settings::read_document(&path).unwrap().0.launches["test"],
-            8
+            Settings::read_document(&path).unwrap().0.accent,
+            Settings::default().accent + 8
         );
     }
 }

@@ -1,5 +1,5 @@
 use crate::l10n::Key;
-use aurora_common::settings::{CalendarEdit, CalendarEvent, CalendarRepeat, Settings};
+use aurora_common::settings::{CalendarEdit, CalendarEvent, CalendarRepeat, data::Calendar};
 use aurora_text::{CharFilter, TextInput};
 use chrono::{Datelike, Days, NaiveDate, NaiveTime};
 
@@ -204,7 +204,7 @@ impl Form {
             start,
             end,
         };
-        Settings::save_calendar_series(&self.edit, event, zone, REPEATS[self.repeat]).map_err(
+        Calendar::save_calendar_series(&self.edit, event, zone, REPEATS[self.repeat]).map_err(
             |error| {
                 eprintln!("calendar save failed: {error}");
                 Key::SaveError

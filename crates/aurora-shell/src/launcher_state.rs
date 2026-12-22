@@ -408,7 +408,7 @@ impl Shell {
             };
             aurora_search::search(
                 self.apps.entries(),
-                &self.settings.launches,
+                &self.launches,
                 &query,
                 category,
                 &self.recent_items,
@@ -485,8 +485,7 @@ impl Shell {
             // chip does not reshuffle between identical counts.
             results.sort_by(|a, b| {
                 let weight = |result: &LauncherResult| {
-                    self.settings
-                        .launches
+                    self.launches
                         .get(&self.apps.entries()[result.index].id)
                         .copied()
                         .unwrap_or(0)

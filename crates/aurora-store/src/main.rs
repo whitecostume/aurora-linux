@@ -58,7 +58,7 @@ mod text {
     }
 }
 use aurora_text::{
-    Canvas, InputRect, InputStyle, Movement, TextColor, TextInput, TextRenderer, TextStyle,
+    InputRect, InputStyle, Movement, RasterSurface, TextColor, TextInput, TextRenderer, TextStyle,
     TextWeight, WEIGHT_BODY, WEIGHT_LABEL, WEIGHT_TITLE, draw_text_input, layout::Rect,
 };
 mod library;
@@ -1051,7 +1051,7 @@ impl App {
     #[allow(clippy::too_many_arguments)]
     fn draw_line(
         &mut self,
-        canvas: &mut Canvas,
+        canvas: &mut RasterSurface,
         text: &str,
         x: i32,
         y: i32,
@@ -1068,7 +1068,7 @@ impl App {
     /// One `.btn` (`prototype.html:737`): 30 px high, radius 8, 0 12 px
     /// padding, 10/650. The caller fills `fill`/`color` so primary, default and
     /// danger keep the delivery's three treatments.
-    fn draw_skeleton(&mut self, canvas: &mut Canvas, list_top: i32, list_width: i32) {
+    fn draw_skeleton(&mut self, canvas: &mut RasterSurface, list_top: i32, list_width: i32) {
         let hairline = self.theme.hairline;
         let content_x = 24.0;
         let content_width = (list_width - 48) as f32;
@@ -1115,7 +1115,14 @@ impl App {
 
     /// One skeleton bar: an 8 px `.skeleton` strip whose hairline tint peaks
     /// in the middle and falls off at both ends.
-    fn skeleton_bar(&self, canvas: &mut Canvas, x: f32, y: f32, width: f32, hairline: [u8; 4]) {
+    fn skeleton_bar(
+        &self,
+        canvas: &mut RasterSurface,
+        x: f32,
+        y: f32,
+        width: f32,
+        hairline: [u8; 4],
+    ) {
         canvas.fill_rounded_rect_with(x, y, width, SKELETON_BAR_HEIGHT, 3.0, |sample_x, _| {
             skeleton_tint(hairline, x, width, sample_x)
         });
@@ -1165,7 +1172,13 @@ impl App {
         lines
     }
 
-    fn draw_app_icon(&mut self, canvas: &mut Canvas, app: &StoreApp, name: &str, rect: Rect) {
+    fn draw_app_icon(
+        &mut self,
+        canvas: &mut RasterSurface,
+        app: &StoreApp,
+        name: &str,
+        rect: Rect,
+    ) {
         let size = rect.width as u32;
         let icon = self.icons.entry((app.id.clone(), size)).or_insert_with(|| {
             let fallback = match app.id.as_str() {
@@ -1248,7 +1261,7 @@ impl App {
         self.present(canvas)
     }
 
-    fn present(&mut self, canvas: Canvas) -> Result<()> {
+    fn present(&mut self, canvas: RasterSurface) -> Result<()> {
         let width = self.width as i32;
         let height = self.height as i32;
         let stride = width * 4;

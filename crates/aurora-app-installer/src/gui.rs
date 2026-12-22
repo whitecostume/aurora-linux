@@ -10,7 +10,7 @@ use anyhow::{Context, Result};
 use aurora_apps::{PackageInstaller, Risk};
 use aurora_common::{i18n, settings::Settings, theme::Theme};
 use aurora_text::{
-    Canvas, TextColor, TextRenderer, TextStyle, WEIGHT_BODY, WEIGHT_LABEL, WEIGHT_TITLE,
+    RasterSurface, TextColor, TextRenderer, TextStyle, WEIGHT_BODY, WEIGHT_LABEL, WEIGHT_TITLE,
 };
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState},
@@ -508,7 +508,7 @@ impl App {
         }
     }
     fn draw(&mut self) -> Result<()> {
-        let mut canvas = Canvas::new_transparent(WIDTH, HEIGHT);
+        let mut canvas = RasterSurface::new_transparent(WIDTH, HEIGHT);
         canvas.fill_rect(0, 0, WIDTH, HEIGHT, color(self.theme.surface));
         let view = view::Presentation::for_app(self);
         let rows = view.rows;

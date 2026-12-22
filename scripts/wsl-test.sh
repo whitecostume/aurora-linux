@@ -32,6 +32,7 @@ rm -f "$AURORA_SESSION_FILE"
 export XDG_CONFIG_HOME="/tmp/aurora-config-$$"
 rm -rf "$XDG_CONFIG_HOME"
 mkdir -p "$XDG_CONFIG_HOME"
+    export XDG_DATA_HOME="$XDG_CONFIG_HOME/data"
 trap 'rm -rf "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME"' EXIT
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

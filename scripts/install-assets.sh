@@ -225,7 +225,7 @@ install_wallpapers() {
 
 install_fonts() {
     # The delivery pins Inter 4.001 (WOFF2), Noto Sans SC 2.004 (TTF) and
-    # JetBrains Mono 2.305 (WOFF2). cosmic-text cannot decode WOFF2, so the
+    # JetBrains Mono 2.305 (WOFF2). the packaged Skia loader cannot decode WOFF2, so the
     # image converts the WOFF2 sources at build time and installs the resulting
     # TTFs. The family names are still `Inter`, `Noto Sans SC` and
     # `JetBrains Mono`; `aurora-text` loads the explicit paths under
@@ -249,7 +249,7 @@ install_fonts() {
     done
 
     # The variable source's family name is "Inter Variable"; the design and
-    # every TextStyle use "Inter". Rename the name-table records so fontdb
+    # every TextStyle use "Inter". Rename the name-table records so the font manager
     # finds the delivery's file under the family the UI asks for. This needs
     # fontTools (python3-fonttools in the image).
     if ! python3 -c 'import fontTools' >/dev/null 2>&1; then

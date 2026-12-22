@@ -5,8 +5,8 @@ use aurora_common::{
 };
 use aurora_ics::Agenda;
 use aurora_text::{
-    Canvas, InputRect, InputStyle, TextColor, TextRenderer, TextStyle, WEIGHT_STRONG, WEIGHT_TITLE,
-    draw_text_input,
+    InputRect, InputStyle, RasterSurface, TextColor, TextRenderer, TextStyle, WEIGHT_STRONG,
+    WEIGHT_TITLE, draw_text_input,
 };
 use chrono::{Datelike, NaiveDate};
 
@@ -150,7 +150,7 @@ impl Hit {
 }
 
 pub struct Frame {
-    pub canvas: Canvas,
+    pub canvas: RasterSurface,
     pub hits: Vec<Hit>,
     pub scroll: i32,
     pub scroll_max: i32,
@@ -175,7 +175,7 @@ pub struct Scene<'a> {
 pub fn draw(text: &mut TextRenderer, scene: Scene<'_>) -> Frame {
     let metrics = Metrics(scene.settings.text_size.factor());
     let mut painter = Painter {
-        canvas: Canvas::new_transparent(scene.width, scene.height),
+        canvas: RasterSurface::new_transparent(scene.width, scene.height),
         text,
         palette: Palette::new(scene.settings),
         focus: scene.focus,
@@ -195,7 +195,7 @@ pub fn draw(text: &mut TextRenderer, scene: Scene<'_>) -> Frame {
     let viewport = InputRect::new(0, body_top, scene.width, (scene.height - body_top).max(1));
     dump("calendar.body", viewport, 0);
     let mut body = Painter {
-        canvas: Canvas::new_transparent(viewport.width, viewport.height),
+        canvas: RasterSurface::new_transparent(viewport.width, viewport.height),
         text: painter.text,
         palette,
         focus: scene.focus,
@@ -286,7 +286,7 @@ pub fn draw(text: &mut TextRenderer, scene: Scene<'_>) -> Frame {
         body_top,
     );
     body.agenda(agenda_rect, stack, &entries, &agenda);
-    painter.canvas.blend_canvas(&body.canvas, 0, body_top);
+    painter.canvas.draw_surface(&body.canvas, 0, body_top);
     painter.hits.extend(body.hits.into_iter().map(|mut hit| {
         hit.rect.y += body_top;
         hit.clip = Some(viewport);
@@ -333,7 +333,7 @@ pub fn draw(text: &mut TextRenderer, scene: Scene<'_>) -> Frame {
 
 struct Painter<'a> {
     metrics: Metrics,
-    canvas: Canvas,
+    canvas: RasterSurface,
     text: &'a mut TextRenderer,
     palette: Palette,
     focus: Option<Control>,
@@ -959,7 +959,7 @@ impl Painter<'_> {
         let max_scroll = content_height - box_height;
         let mut scroll = requested_scroll.clamp(0, max_scroll);
         let mut panel = Painter {
-            canvas: Canvas::new_transparent(viewport.width, viewport.height),
+            canvas: RasterSurface::new_transparent(viewport.width, viewport.height),
             text: self.text,
             palette,
             focus: self.focus,
@@ -1118,7 +1118,7 @@ impl Painter<'_> {
             }
         }
         self.canvas
-            .blend_canvas(&panel.canvas, viewport.x, viewport.y);
+            .draw_surface(&panel.canvas, viewport.x, viewport.y);
         self.hits = panel
             .hits
             .into_iter()
@@ -1251,7 +1251,13 @@ fn reveal(scroll: i32, height: i32, rect: InputRect) -> i32 {
     }
 }
 
-fn scroll_indicator(canvas: &mut Canvas, rect: InputRect, value: i32, max: i32, mut ink: [u8; 4]) {
+fn scroll_indicator(
+    canvas: &mut RasterSurface,
+    rect: InputRect,
+    value: i32,
+    max: i32,
+    mut ink: [u8; 4],
+) {
     let height = (rect.height * rect.height / (rect.height + max))
         .max(16)
         .min(rect.height);

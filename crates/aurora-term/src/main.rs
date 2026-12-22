@@ -30,7 +30,7 @@ mod term {
     include!(concat!(env!("OUT_DIR"), "/i18n_term.rs"));
 }
 use aurora_text::{
-    Canvas, RowSpan, TextColor, TextRenderer, TextStyle, TextWeight, WaylandClipboard,
+    RasterSurface, RowSpan, TextColor, TextRenderer, TextStyle, TextWeight, WaylandClipboard,
 };
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use smithay_client_toolkit::{
@@ -670,7 +670,7 @@ impl App {
         }
     }
 
-    fn draw_menu(&mut self, canvas: &mut Canvas) {
+    fn draw_menu(&mut self, canvas: &mut RasterSurface) {
         let Some((x, y, hover)) = self.menu else {
             return;
         };
@@ -935,7 +935,7 @@ impl App {
             )
         };
 
-        let mut canvas = Canvas::new_transparent(width, height);
+        let mut canvas = RasterSurface::new_transparent(width, height);
         canvas.fill_rect(
             0,
             0,
@@ -1160,7 +1160,7 @@ impl App {
 
     fn draw_run(
         &mut self,
-        canvas: &mut Canvas,
+        canvas: &mut RasterSurface,
         text: &str,
         x: i32,
         y: i32,

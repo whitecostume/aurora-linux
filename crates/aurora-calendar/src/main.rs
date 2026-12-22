@@ -57,7 +57,8 @@ fn main() -> Result<()> {
     aurora_common::set_app_oom_score();
     let settings = Settings::load();
     i18n::set_language(settings.language);
-    let agenda = Agenda::load(&settings);
+    let mut data_watch = aurora_common::settings::data::Watch::new(&["calendar.json"]);
+    let agenda = Agenda::load();
     let today = Local::now().date_naive();
     let selected = std::env::args()
         .nth(1)
@@ -145,7 +146,7 @@ fn main() -> Result<()> {
         if refresh.elapsed() >= Duration::from_secs(1) {
             refresh = Instant::now();
             let mtime = Settings::mtime();
-            if mtime != app.last_settings {
+            if data_watch.changed() || mtime != app.last_settings {
                 app.last_settings = mtime;
                 app.reload();
             }
@@ -210,7 +211,7 @@ impl App {
         self.settings = settings;
         i18n::set_language(self.settings.language);
         self.window.set_title(t(Key::Title));
-        self.agenda = Agenda::load(&self.settings);
+        self.agenda = Agenda::load();
         self.dirty = true;
     }
 

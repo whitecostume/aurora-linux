@@ -129,8 +129,8 @@ use aurora_common::{
 };
 use aurora_motion::{Spring, SpringConfig};
 use aurora_text::{
-    InputRect, InputStyle, TextColor, TextInput, TextRenderer, TextStyle, TextWeight, WEIGHT_BODY,
-    WEIGHT_LABEL, WEIGHT_STRONG, WEIGHT_TITLE,
+    InputRect, InputStyle, TextColor, TextInput, TextStyle, TextWeight, WEIGHT_BODY, WEIGHT_LABEL,
+    WEIGHT_STRONG, WEIGHT_TITLE,
 };
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState},
@@ -336,7 +336,6 @@ fn main() -> Result<()> {
         anim_manager,
         configured: false,
         exit: false,
-        text: TextRenderer::new(),
         ribbon_text: ribbon_text::RibbonText::new(),
         clock: clock_string(),
         last_tick: Instant::now(),
@@ -366,6 +365,7 @@ fn main() -> Result<()> {
         overlay_request: None,
         drawer_request: None,
         settings,
+        launches: aurora_common::settings::data::launches(),
         settings_mtime: Settings::mtime(),
         quick_settings: quick_settings::Snapshot::default(),
         quick_settings_tx: None,
@@ -613,12 +613,16 @@ fn main() -> Result<()> {
         }
         shell.tick_session_menu(&qh);
         shell.show_pending_app_crash(&qh);
+        let data_changed = shell.pacing.data.changed();
         let settings_mtime = if shell.pacing.settings_changed() {
             Settings::mtime()
         } else {
             shell.settings_mtime
         };
         let settings_mtime_changed = settings_mtime != shell.settings_mtime;
+        if data_changed || settings_mtime_changed {
+            shell.launches = aurora_common::settings::data::launches();
+        }
         if settings_mtime_changed {
             let was_enabled = shell.settings.clipboard_history;
             shell.settings = Settings::load();
@@ -809,7 +813,7 @@ fn main() -> Result<()> {
         {
             eprintln!("clipboard draw failed: {err:?}");
         }
-        if (launcher_animating || settings_mtime_changed)
+        if (launcher_animating || settings_mtime_changed || data_changed)
             && shell.launcher.is_some()
             && let Err(err) = shell.draw_launcher()
         {
@@ -890,7 +894,6 @@ struct Shell {
     /// True once both surfaces have been configured at least once.
     configured: bool,
     exit: bool,
-    text: TextRenderer,
     ribbon_text: ribbon_text::RibbonText,
     clock: String,
     last_tick: Instant,
@@ -941,6 +944,7 @@ struct Shell {
     /// the request and the main loop acts on it.
     drawer_request: Option<chrome::DrawerTab>,
     settings: Settings,
+    launches: std::collections::HashMap<String, u32>,
     settings_mtime: Option<std::time::SystemTime>,
     quick_settings: quick_settings::Snapshot,
     quick_settings_tx: Option<std::sync::mpsc::Sender<quick_settings::Control>>,

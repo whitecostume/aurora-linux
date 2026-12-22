@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 
 use aurora_net::DeviceKind;
-use aurora_text::{Canvas, InputRect, InputStyle, WEIGHT_LABEL, draw_text_input};
+use aurora_text::{InputRect, InputStyle, RasterSurface, WEIGHT_LABEL, draw_text_input};
 
 use super::{Card, Column, Paint, Rect, Row, color, fill, rect, ring, stroke};
 use crate::{
@@ -549,7 +549,7 @@ fn draw_button(
 
 pub(super) fn draw_prompt(
     paint: &mut Paint<'_>,
-    canvas: &mut Canvas,
+    canvas: &mut RasterSurface,
     regions: &mut Vec<(Region, Action)>,
     viewport: Rect,
     network: &mut NetworkPage,
@@ -636,7 +636,7 @@ pub(super) fn draw_prompt(
         field
     };
     ring(&mut panel.canvas, target, paint.theme);
-    canvas.blend_canvas(&panel.canvas, viewport.x, y);
+    canvas.draw_surface(&panel.canvas, viewport.x, y);
     regions.clear();
     for (at, action) in [
         (field, Action::NetworkPromptField),

@@ -8,7 +8,7 @@ use std::{
 
 use crate::picker_l10n::{self as picker, Key};
 use anyhow::{Context, Result, ensure};
-use aurora_text::{Canvas, TextRenderer, TextStyle, TextWeight, WEIGHT_BODY, WEIGHT_TITLE};
+use aurora_text::{RasterSurface, TextRenderer, TextStyle, TextWeight, WEIGHT_BODY, WEIGHT_TITLE};
 use sha2::{Digest, Sha256};
 
 use super::{App, colour};
@@ -120,7 +120,7 @@ impl Installer {
         false
     }
 
-    pub(super) fn draw(&mut self, app: &mut App, canvas: &mut Canvas) {
+    pub(super) fn draw(&mut self, app: &mut App, canvas: &mut RasterSurface) {
         let theme = app.network_theme;
         let inner_w = WIDTH as i32 - 2 * INSET;
         aurora_text::layout::dump_rect(

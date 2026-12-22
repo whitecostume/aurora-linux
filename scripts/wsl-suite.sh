@@ -39,6 +39,7 @@ for recipe in "$@"; do
     export XDG_CONFIG_HOME="/tmp/aurora-config-$recipe"
     rm -rf "$XDG_CONFIG_HOME"
     mkdir -p "$XDG_CONFIG_HOME"
+    export XDG_DATA_HOME="$XDG_CONFIG_HOME/data"
     sleep 1
     # The sandbox test asserts uid != 0 inside the sandbox, so it must not run
     # as root; it goes through the unprivileged-user helper instead.

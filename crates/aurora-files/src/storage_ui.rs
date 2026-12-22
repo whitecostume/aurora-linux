@@ -448,7 +448,7 @@ impl App {
         }
     }
 
-    pub fn draw_storage_places(&mut self, canvas: &mut Canvas, sidebar: &sidebar::Layout) {
+    pub fn draw_storage_places(&mut self, canvas: &mut RasterSurface, sidebar: &sidebar::Layout) {
         let row = sidebar.items[sidebar::Item::Trash.index()].rect;
         let pitch = row.height as i32 + 2;
         let text = color(self.theme.text_2);
@@ -477,7 +477,7 @@ impl App {
         }
     }
 
-    pub fn draw_storage(&mut self, canvas: &mut Canvas, width: i32, height: i32) {
+    pub fn draw_storage(&mut self, canvas: &mut RasterSurface, width: i32, height: i32) {
         let Some(view) = &self.storage.view else {
             return;
         };
@@ -786,7 +786,7 @@ impl App {
     #[allow(clippy::too_many_arguments)]
     fn storage_button(
         &mut self,
-        canvas: &mut Canvas,
+        canvas: &mut RasterSurface,
         right: i32,
         y: i32,
         height: i32,

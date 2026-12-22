@@ -8,6 +8,7 @@ use std::os::fd::OwnedFd;
 pub(super) struct Pacing {
     pub peers: wake::Peers,
     pub pending: Option<(wl_surface::WlSurface, Instant)>,
+    pub data: aurora_common::settings::data::Watch,
     settings: Option<OwnedFd>,
     settings_dirty: bool,
     apps: Option<OwnedFd>,
@@ -30,8 +31,13 @@ impl Pacing {
         let settings = wake::settings()
             .ok()
             .filter(|fd| peers.register(fd).is_ok());
+        let data = aurora_common::settings::data::Watch::new(&["calendar.json", "launches.json"]);
+        if let Some(fd) = data.source() {
+            peers.register(fd)?;
+        }
         let apps = watch_apps(&peers);
         Ok(Self {
+            data,
             peers,
             pending: None,
             settings,

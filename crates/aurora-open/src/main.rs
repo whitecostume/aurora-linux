@@ -180,7 +180,7 @@ fn main() -> Result<ExitCode> {
         Ok(child) => {
             if path.is_file()
                 && let Ok(absolute) = std::path::absolute(&path)
-                && let Err(err) = aurora_common::settings::Settings::record_recent_file(&absolute)
+                && let Err(err) = aurora_common::settings::FilePlaces::record_recent_file(&absolute)
             {
                 eprintln!("could not record recent file: {err}");
             }

@@ -251,7 +251,7 @@ impl crate::Shell {
         let style = |font, line| TextStyle::new(font * scale, line * scale, "Inter");
 
         let today = chrono::Local::now().date_naive();
-        let agenda = aurora_ics::Agenda::load(&self.settings);
+        let agenda = aurora_ics::Agenda::load();
         let marked: Vec<_> = (1..=days_in_month(year, month))
             .filter(|&day| {
                 chrono::NaiveDate::from_ymd_opt(year, month, day)

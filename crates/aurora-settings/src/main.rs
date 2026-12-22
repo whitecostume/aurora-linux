@@ -97,8 +97,8 @@ use aurora_common::pages;
 use aurora_common::settings::{Settings, TextSize};
 use aurora_net::nm::{NetworkManager, Status as NetworkStatus};
 use aurora_text::{
-    Canvas, InputRect, InputStyle, TextColor, TextInput, TextRenderer, TextStyle, TextWeight,
-    WEIGHT_BODY, WEIGHT_LABEL, WEIGHT_TITLE, draw_text_input,
+    InputRect, InputStyle, RasterSurface, TextColor, TextInput, TextRenderer, TextStyle,
+    TextWeight, WEIGHT_BODY, WEIGHT_LABEL, WEIGHT_TITLE, draw_text_input,
 };
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState},
@@ -1288,7 +1288,7 @@ fn timer_label(minutes: u32) -> String {
 }
 
 /// A 1 px line between two points, used by the nav's linear icons.
-fn draw_line(canvas: &mut Canvas, x0: i32, y0: i32, x1: i32, y1: i32, color: TextColor) {
+fn draw_line(canvas: &mut RasterSurface, x0: i32, y0: i32, x1: i32, y1: i32, color: TextColor) {
     let dx = (x1 - x0).abs();
     let sx = if x0 < x1 { 1 } else { -1 };
     let dy = -(y1 - y0).abs();
@@ -1312,13 +1312,13 @@ fn draw_line(canvas: &mut Canvas, x0: i32, y0: i32, x1: i32, y1: i32, color: Tex
     }
 }
 
-fn draw_polyline(canvas: &mut Canvas, points: &[(i32, i32)], color: TextColor) {
+fn draw_polyline(canvas: &mut RasterSurface, points: &[(i32, i32)], color: TextColor) {
     for pair in points.windows(2) {
         draw_line(canvas, pair[0].0, pair[0].1, pair[1].0, pair[1].1, color);
     }
 }
 
-fn stroke_circle(canvas: &mut Canvas, x: i32, y: i32, size: i32, color: TextColor) {
+fn stroke_circle(canvas: &mut RasterSurface, x: i32, y: i32, size: i32, color: TextColor) {
     canvas.stroke_rounded_rect(
         x as f32,
         y as f32,
@@ -1330,7 +1330,7 @@ fn stroke_circle(canvas: &mut Canvas, x: i32, y: i32, size: i32, color: TextColo
 }
 
 /// The search field's 12 px magnifier (`ICONS.search` in settings.html).
-fn draw_search_icon(canvas: &mut Canvas, x: i32, y: i32, color: TextColor) {
+fn draw_search_icon(canvas: &mut RasterSurface, x: i32, y: i32, color: TextColor) {
     stroke_circle(canvas, x + 1, y + 1, 9, color);
     draw_line(canvas, x + 8, y + 8, x + 11, y + 11, color);
 }
@@ -1341,7 +1341,7 @@ fn draw_search_icon(canvas: &mut Canvas, x: i32, y: i32, color: TextColor) {
 /// this window has no SVG decoder, so the same shapes are composed from 1 px
 /// lines, rounded rectangles and dots. They read as the delivered glyphs at
 /// nav size without shipping a font or an image decoder.
-fn draw_nav_icon(canvas: &mut Canvas, tab: Tab, x: i32, y: i32, color: TextColor) {
+fn draw_nav_icon(canvas: &mut RasterSurface, tab: Tab, x: i32, y: i32, color: TextColor) {
     match tab {
         Tab::Drivers | Tab::Printers => draw_nav_icon(canvas, Tab::Display, x, y, color),
         Tab::Startup => draw_nav_icon(canvas, Tab::Defaults, x, y, color),
@@ -1543,7 +1543,7 @@ fn draw_nav_icon(canvas: &mut Canvas, tab: Tab, x: i32, y: i32, color: TextColor
 /// The design's 14 px check mark, drawn as two 2 px strokes. The language page
 /// uses the SVG `ICONS.check` path; at 14 px a bitmap glyph from a text font
 /// would not line up with the tick's box.
-fn draw_check(canvas: &mut Canvas, x: i32, y: i32, size: i32, color: TextColor) {
+fn draw_check(canvas: &mut RasterSurface, x: i32, y: i32, size: i32, color: TextColor) {
     // Normalised points of `m4.5 12.5 5 5 10-11` in a 24-unit viewBox.
     let points = [(0.1875_f32, 0.5208_f32), (0.3958, 0.7292), (0.8125, 0.2708)];
     let scale = size as f32;
@@ -1566,7 +1566,7 @@ fn draw_check(canvas: &mut Canvas, x: i32, y: i32, size: i32, color: TextColor) 
 }
 
 /// The hint's 12 px globe, the `ICONS.globe` outline at this size.
-fn draw_globe(canvas: &mut Canvas, x: i32, y: i32, size: i32, color: TextColor) {
+fn draw_globe(canvas: &mut RasterSurface, x: i32, y: i32, size: i32, color: TextColor) {
     canvas.stroke_rounded_rect(
         x as f32,
         y as f32,
@@ -1794,7 +1794,7 @@ fn hint_layout<'a>(
 /// `docs/localization.md` survive wrapping.
 #[allow(clippy::too_many_arguments)]
 fn draw_language_hint(
-    canvas: &mut Canvas,
+    canvas: &mut RasterSurface,
     renderer: &mut TextRenderer,
     x: i32,
     top: i32,
@@ -2533,7 +2533,11 @@ impl App {
         true
     }
 
-    fn draw_text_size_menu(&mut self, canvas: &mut Canvas, theme: &aurora_common::theme::Theme) {
+    fn draw_text_size_menu(
+        &mut self,
+        canvas: &mut RasterSurface,
+        theme: &aurora_common::theme::Theme,
+    ) {
         if let Some(selected) = self.text_size_menu
             && let Some((anchor, _)) = self.regions.iter().find(|(_, action)| {
                 *action == Action::Accessibility(accessibility::Control::TextSize)
@@ -2800,7 +2804,7 @@ impl App {
                 self.tab
             );
         }
-        let mut canvas = Canvas::new_transparent(page_w, page_h);
+        let mut canvas = RasterSurface::new_transparent(page_w, page_h);
         canvas.fill_rect(0, 0, page_w, page_h, background);
         canvas.fill_rect(0, 0, SIDEBAR, page_h, sidebar);
         canvas.fill_rect(SIDEBAR, 0, 1, page_h, divider);
@@ -2818,7 +2822,7 @@ impl App {
         let nav_height = nav_rows.last().map_or(page_h, |row| {
             (row.rect.y + row.rect.height + layout::NAV_PAD_Y).max(page_h)
         });
-        let mut nav = Canvas::new_transparent(SIDEBAR, nav_height);
+        let mut nav = RasterSurface::new_transparent(SIDEBAR, nav_height);
         let search = layout::search_rect();
         // `.search { background:var(--card); border:1px solid var(--hairline-2) }`
         nav.fill_rounded_rect(
@@ -2985,7 +2989,7 @@ impl App {
         for (region, _) in &mut self.regions {
             region.y -= f64::from(nav_offset);
         }
-        canvas.blend_canvas(&nav, 0, -nav_offset);
+        canvas.draw_surface(&nav, 0, -nav_offset);
 
         // The page area, from the same layout: 28 px padding inside 880 px of
         // content. The heading is the design's 23 px title at the top of the
@@ -6301,7 +6305,7 @@ impl App {
 
     fn commit_page(
         &mut self,
-        mut canvas: Canvas,
+        mut canvas: RasterSurface,
         zoom: f32,
         background: TextColor,
         page_w: i32,
@@ -6431,7 +6435,14 @@ impl App {
     }
 }
 
-fn draw_toggle(canvas: &mut Canvas, x: i32, y: i32, on: bool, accent: TextColor, progress: f32) {
+fn draw_toggle(
+    canvas: &mut RasterSurface,
+    x: i32,
+    y: i32,
+    on: bool,
+    accent: TextColor,
+    progress: f32,
+) {
     canvas.fill_rounded_rect(
         x as f32,
         y as f32,
@@ -8122,7 +8133,7 @@ mod tests {
             Tab::About,
         ];
         for tab in tabs {
-            let mut canvas = Canvas::new_transparent(16, 16);
+            let mut canvas = RasterSurface::new_transparent(16, 16);
             draw_nav_icon(&mut canvas, tab, 1, 1, TextColor::rgb(0xFF, 0xFF, 0xFF));
             let pixels = canvas.into_pixels();
             assert!(

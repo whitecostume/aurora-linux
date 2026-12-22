@@ -1,5 +1,5 @@
 use super::*;
-use aurora_text::{Canvas, WEIGHT_LABEL, WEIGHT_TITLE};
+use aurora_text::{RasterSurface, WEIGHT_LABEL, WEIGHT_TITLE};
 
 use crate::l10n;
 
@@ -252,7 +252,7 @@ impl Frame {
         let theme = Theme::from(&app.settings);
         let color =
             |value: [u8; 4]| aurora_text::TextColor::rgba(value[0], value[1], value[2], value[3]);
-        let mut canvas = Canvas::new_transparent(layout.panel.size.w, layout.panel.size.h);
+        let mut canvas = RasterSurface::new_transparent(layout.panel.size.w, layout.panel.size.h);
         let width = layout.panel.size.w as f32;
         let height = layout.panel.size.h as f32;
         canvas.fill_rounded_rect(0.0, 0.0, width, height, 18.0, color(theme.glass_strong));

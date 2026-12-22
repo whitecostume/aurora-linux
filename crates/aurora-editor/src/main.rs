@@ -42,8 +42,9 @@ mod editor {
     include!(concat!(env!("OUT_DIR"), "/i18n_editor.rs"));
 }
 use aurora_text::{
-    Canvas, Document, Move as CaretMove, Position, RowSpan, TextColor, TextInput, TextRenderer,
-    TextStyle, TextWeight, WEIGHT_BODY, WEIGHT_TITLE, WaylandClipboard, draw_text_input,
+    Document, Move as CaretMove, Position, RasterSurface, RowSpan, TextColor, TextInput,
+    TextRenderer, TextStyle, TextWeight, WEIGHT_BODY, WEIGHT_TITLE, WaylandClipboard,
+    draw_text_input,
 };
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState},
@@ -924,7 +925,7 @@ impl App {
 
     /// Draw the design's `.ed-rail`: a headed tree of the current
     /// directory, with the open document highlighted.
-    fn draw_rail(&mut self, canvas: &mut Canvas, height: i32) {
+    fn draw_rail(&mut self, canvas: &mut RasterSurface, height: i32) {
         self.feedback.sample(self.palette.tokens.reduce_motion);
         let palette = self.palette;
         let toolbar = self.chrome_px(TOOLBAR);
@@ -1117,7 +1118,7 @@ impl App {
         }
 
         let palette = self.palette;
-        let mut canvas = Canvas::new_transparent(width, height);
+        let mut canvas = RasterSurface::new_transparent(width, height);
         canvas.fill_rect(0, 0, width, height, palette.background);
         self.ensure_caret_visible();
 
@@ -1571,7 +1572,13 @@ impl App {
     }
 
     /// The find bar's input field plus its label.
-    fn draw_prompt(&mut self, mut canvas: Canvas, width: i32, y: i32, label: &str) -> Result<()> {
+    fn draw_prompt(
+        &mut self,
+        mut canvas: RasterSurface,
+        width: i32,
+        y: i32,
+        label: &str,
+    ) -> Result<()> {
         let height = self.height.max(1) as i32;
         let palette = self.palette;
         if self.text_size != TextSize::Normal {
@@ -1662,7 +1669,7 @@ impl App {
         self.commit(canvas, width, height)
     }
 
-    fn draw_path_prompt(&mut self, canvas: &mut Canvas, width: i32, height: i32) {
+    fn draw_path_prompt(&mut self, canvas: &mut RasterSurface, width: i32, height: i32) {
         // prototype.html .app-size-card uses scaled field and text metrics.
         let palette = self.palette;
         let large = self.text_size != TextSize::Normal;
@@ -1763,7 +1770,7 @@ impl App {
         );
     }
 
-    fn commit(&mut self, mut canvas: Canvas, width: i32, height: i32) -> Result<()> {
+    fn commit(&mut self, mut canvas: RasterSurface, width: i32, height: i32) -> Result<()> {
         let stride = width * 4;
         let interactive = self.prompt.is_none();
         let controls = self

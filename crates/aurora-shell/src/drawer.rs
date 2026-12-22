@@ -604,7 +604,7 @@ impl Shell {
             }
         }
 
-        // Paint hover feedback overlays for interactive controls without `Canvas`.
+        // Paint hover feedback overlays for interactive controls without `RasterSurface`.
         if let Some(drawer) = self.drawer.as_ref() {
             let fixed = chrome_regions
                 .iter()

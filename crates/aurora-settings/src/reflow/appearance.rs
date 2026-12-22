@@ -264,7 +264,7 @@ impl Paint<'_> {
 
     pub(super) fn appearance_toggle(
         &mut self,
-        canvas: &mut aurora_text::Canvas,
+        canvas: &mut aurora_text::RasterSurface,
         at: Rect,
         on: bool,
         action: Option<&Action>,

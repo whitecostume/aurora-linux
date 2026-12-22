@@ -2,7 +2,7 @@
 
 use aurora_common::theme::{Theme, on_accent};
 use aurora_text::{
-    Canvas, TextColor, TextRenderer, TextStyle, WEIGHT_LABEL, WEIGHT_MEDIUM, WEIGHT_TITLE,
+    RasterSurface, TextColor, TextRenderer, TextStyle, WEIGHT_LABEL, WEIGHT_MEDIUM, WEIGHT_TITLE,
 };
 use aurora_ui::Region;
 
@@ -70,7 +70,7 @@ fn accent_values(accent: TextColor) -> [u8; 4] {
 }
 
 struct Paint<'a> {
-    canvas: &'a mut Canvas,
+    canvas: &'a mut RasterSurface,
     text: &'a mut TextRenderer,
     regions: &'a mut Vec<(Region, Action)>,
     theme: &'a Theme,
@@ -613,7 +613,7 @@ impl Paint<'_> {
 
 pub fn draw_recovery_entry(
     app: &mut App,
-    canvas: &mut Canvas,
+    canvas: &mut RasterSurface,
     height: i32,
     theme: &Theme,
     accent: TextColor,
@@ -645,7 +645,7 @@ pub fn draw_recovery_entry(
 
 pub fn draw(
     app: &mut App,
-    canvas: &mut Canvas,
+    canvas: &mut RasterSurface,
     x: i32,
     w: i32,
     height: i32,
@@ -717,7 +717,7 @@ mod tests {
             };
             let theme = Theme::from(&settings);
             for (name, page) in &recovery_variants {
-                let mut canvas = Canvas::new_transparent(1440, 900);
+                let mut canvas = RasterSurface::new_transparent(1440, 900);
                 canvas.fill_rect(0, 0, 1440, 900, color(theme.ink));
                 let mut regions = Vec::new();
                 Paint {

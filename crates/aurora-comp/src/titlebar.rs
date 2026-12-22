@@ -17,7 +17,7 @@
 
 use aurora_common::settings::TextSize;
 use aurora_common::theme::METRICS;
-use aurora_text::{Canvas, TextBitmap, TextColor, TextStyle};
+use aurora_text::{RasterSurface, TextBitmap, TextColor, TextStyle};
 
 /// Layer 1 of the window frame: the outer border.
 pub const BORDER: i32 = 1;
@@ -233,7 +233,7 @@ fn minimize_bitmap(rgba: [u8; 4], scale: f64) -> TextBitmap {
     let overlap = |pixel: i32, start: f64, end: f64| {
         ((f64::from(pixel + 1)).min(end) - f64::from(pixel).max(start)).clamp(0.0, 1.0)
     };
-    let mut canvas = Canvas::new_transparent(size, size);
+    let mut canvas = RasterSurface::new_transparent(size, size);
     for py in 0..size {
         let cy = overlap(py, y0, y1);
         if cy <= 0.0 {
@@ -337,7 +337,7 @@ fn glyph_source(control: Control) -> Option<std::path::PathBuf> {
 pub fn vector_glyph_bitmap(control: Control, rgba: [u8; 4], scale: f64) -> TextBitmap {
     let scale = scale.max(0.25);
     let size = (GLYPH as f64 * scale).round().max(1.0) as i32;
-    let mut canvas = Canvas::new_transparent(size, size);
+    let mut canvas = RasterSurface::new_transparent(size, size);
     let segments: &[(f32, f32, f32, f32)] = match control {
         // path "M9 4H4v5M15 4h5v5M9 20H4v-5M15 20h5v-5" on the 24 grid.
         Control::Fullscreen => &[

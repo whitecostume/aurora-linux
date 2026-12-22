@@ -79,8 +79,6 @@ alacritty_terminal = { version = "0.26", default-features = false }
 calloop = "0.14"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 clap = { version = "4", features = ["derive"] }
-cosmic-text = "0.19"
-fontdb = "0.23"
 drm-fourcc = "2.2"
 ed25519-dalek = "2"
 fuser = "0.19"

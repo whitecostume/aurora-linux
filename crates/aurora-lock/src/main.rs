@@ -41,8 +41,8 @@ use aurora_common::settings::Settings;
 use aurora_common::{theme::Theme, wallpaper};
 use aurora_mpris::{Control as MediaControl, MediaSnapshot, PlaybackStatus};
 use aurora_text::{
-    Canvas, Palette, TextColor, TextRenderer, TextStyle, WEIGHT_BODY, WEIGHT_LABEL, WEIGHT_STRONG,
-    WEIGHT_THIN,
+    Palette, RasterSurface, TextColor, TextRenderer, TextStyle, WEIGHT_BODY, WEIGHT_LABEL,
+    WEIGHT_STRONG, WEIGHT_THIN,
 };
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState},
@@ -326,12 +326,12 @@ struct LockSurfaceState {
     surface: SessionLockSurface,
     pool: SlotPool,
     size: (u32, u32),
-    background: Option<Canvas>,
+    background: Option<RasterSurface>,
 }
 
-fn lock_background(settings: &Settings, width: i32, height: i32) -> Canvas {
+fn lock_background(settings: &Settings, width: i32, height: i32) -> RasterSurface {
     let theme = Theme::from(settings);
-    let mut canvas = Canvas::new(
+    let mut canvas = RasterSurface::new(
         width,
         height,
         Palette {
@@ -682,7 +682,7 @@ impl Lock {
 #[allow(clippy::too_many_arguments)]
 fn draw_centered(
     text: &mut TextRenderer,
-    canvas: &mut Canvas,
+    canvas: &mut RasterSurface,
     content: &str,
     center_x: i32,
     y: i32,
@@ -713,7 +713,7 @@ fn draw_centered(
 ///
 /// The lock card has no real cover in the delivery, so this is the only album
 /// artwork it paints.
-fn paint_album_placeholder(canvas: &mut Canvas, album: layout::Rect, radius: f32) {
+fn paint_album_placeholder(canvas: &mut RasterSurface, album: layout::Rect, radius: f32) {
     canvas.fill_rounded_rect_with(
         album.x as f32,
         album.y as f32,
@@ -794,7 +794,7 @@ fn dump_rect(name: &str, rect: layout::Rect) {
     );
 }
 
-fn paint_focus(canvas: &mut Canvas, rect: layout::Rect, radius: f32, color: TextColor) {
+fn paint_focus(canvas: &mut RasterSurface, rect: layout::Rect, radius: f32, color: TextColor) {
     for inset in [0.0, 1.0] {
         canvas.stroke_rounded_rect(
             rect.x as f32 + inset,

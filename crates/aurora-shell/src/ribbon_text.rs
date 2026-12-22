@@ -4,7 +4,7 @@
 //! fall back to Skia's FontConfig manager.
 use super::{Region, ribbon_canvas::RibbonCanvas};
 use aurora_scene::text::SkiaTextRenderer;
-use aurora_text::{TextBitmap, TextColor, TextRenderer, TextStyle};
+use aurora_text::{TextBitmap, TextColor, TextStyle};
 use std::path::PathBuf;
 
 pub struct RibbonText {
@@ -108,23 +108,16 @@ impl RibbonText {
         self.runs.back()?.bitmap.as_ref()
     }
 
-    pub fn width(
-        &mut self,
-        fallback: &mut TextRenderer,
-        text: &str,
-        style: TextStyle,
-        color: TextColor,
-    ) -> i32 {
-        self.run(text, style, color.as_rgba()).map_or_else(
-            || fallback.measure_styled(text, style).ceil() as i32,
-            |b| b.width as i32,
-        )
+    pub fn width(&mut self, text: &str, style: TextStyle, color: TextColor) -> i32 {
+        if let Some(b) = self.run(text, style, color.as_rgba()) {
+            return b.width as i32;
+        }
+        self.engine.measure_styled(text, style).ceil() as i32
     }
 
     #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &mut self,
-        fallback: &mut TextRenderer,
         canvas: &mut RibbonCanvas<'_>,
         role: &str,
         text: &str,
@@ -138,10 +131,7 @@ impl RibbonText {
         let label = self.backend_label();
         let run = self.run(text, style, rgba);
         if aurora_text::LayoutDump::from_env().enabled() {
-            println!(
-                "ribbon {role} backend={} width={width}",
-                if run.is_some() { label } else { "current" }
-            );
+            println!("ribbon {role} backend={} width={width}", label);
         }
         if let Some(bitmap) = run {
             let x = if center {
@@ -164,7 +154,7 @@ impl RibbonText {
         }
         let (x, y, span) = if center {
             let rect = aurora_text::layout::text_rect(
-                fallback,
+                &mut self.engine,
                 text,
                 style,
                 bounds.rect(),
@@ -174,7 +164,7 @@ impl RibbonText {
         } else {
             (bounds.x as i32, bounds.y as i32, width)
         };
-        let bitmap = fallback.rasterize_styled(text, style, rgba, span);
+        let bitmap = self.engine.rasterize_styled(text, style, rgba, span);
         canvas.blend_bitmap(&bitmap, x, y);
     }
 }

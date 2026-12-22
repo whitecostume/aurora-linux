@@ -39,8 +39,8 @@ use std::{
 use anyhow::{Context, Result, bail};
 use aurora_common::{settings::Settings, theme::Theme};
 use aurora_text::{
-    Canvas, CharFilter, InputRect, InputStyle, MemoryClipboard, Movement, TextColor, TextInput,
-    TextRenderer, TextWeight, draw_text_input,
+    CharFilter, InputRect, InputStyle, MemoryClipboard, Movement, RasterSurface, TextColor,
+    TextInput, TextRenderer, TextWeight, draw_text_input,
 };
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState},
@@ -1233,7 +1233,7 @@ fn draw(app: &mut App) -> Result<()> {
             accent = TextColor::rgb(r, g, b);
         }
     }
-    let mut canvas = Canvas::new_transparent(width, height);
+    let mut canvas = RasterSurface::new_transparent(width, height);
     canvas.fill_rect(0, 0, width, height, background);
 
     let rail = 260;

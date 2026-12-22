@@ -7,8 +7,7 @@ license.workspace = true
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
-cosmic-text.workspace = true
-fontdb.workspace = true
+skia-safe.workspace = true
 image.workspace = true
 smithay-client-toolkit = { workspace = true, optional = true }
 zeroize = { version = "1", features = ["alloc"] }

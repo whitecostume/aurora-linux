@@ -28,7 +28,7 @@ use std::{
 
 use anyhow::{Context, Result, bail};
 use aurora_common::settings::Settings;
-use aurora_text::{Canvas, TextColor, TextRenderer, TextWeight};
+use aurora_text::{RasterSurface, TextColor, TextRenderer, TextWeight};
 use serde::{Deserialize, Serialize};
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState},
@@ -585,7 +585,7 @@ fn draw(app: &mut App) -> Result<()> {
         aurora_common::settings::ACCENTS[app.plan.accent.min(3)][2],
     );
 
-    let mut canvas = Canvas::new_transparent(width, height);
+    let mut canvas = RasterSurface::new_transparent(width, height);
     canvas.fill_rect(0, 0, width, height, background);
 
     // Left rail with the step list: the wizard is linear, so showing progress
@@ -1064,7 +1064,7 @@ fn draw(app: &mut App) -> Result<()> {
     Ok(())
 }
 
-fn draw_switch(canvas: &mut Canvas, x: i32, y: i32, on: bool, accent: TextColor) {
+fn draw_switch(canvas: &mut RasterSurface, x: i32, y: i32, on: bool, accent: TextColor) {
     let track = if on {
         TextColor::rgba(accent.r(), accent.g(), accent.b(), 200)
     } else {

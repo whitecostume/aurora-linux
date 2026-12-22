@@ -207,9 +207,14 @@ impl Shell {
         // Title and body share the same text column: 336 − 2×11 padding −
         // 30 icon − 9 gap − 18 close − 6 gap between body and close.
         let width = (chrome::TOAST_W - 2 * chrome::TOAST_PAD - chrome::TOAST_ICON - 9 - 25) as f32;
-        let lines = self
-            .text
-            .wrap_lines(body, TOAST_BODY_FONT, TOAST_BODY_LINE, "Inter", width, 2);
+        let lines = self.ribbon_text.engine_mut().wrap_lines(
+            body,
+            TOAST_BODY_FONT,
+            TOAST_BODY_LINE,
+            "Inter",
+            width,
+            2,
+        );
         lines as i32
     }
 

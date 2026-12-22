@@ -18,7 +18,8 @@ use std::{
 use anyhow::{Context, Result, bail};
 use aurora_common::{i18n, settings::Settings, theme::Theme};
 use aurora_text::{
-    Canvas, TextColor, TextRenderer, TextStyle, TextWeight, WEIGHT_BODY, WEIGHT_LABEL, WEIGHT_TITLE,
+    RasterSurface, TextColor, TextRenderer, TextStyle, TextWeight, WEIGHT_BODY, WEIGHT_LABEL,
+    WEIGHT_TITLE,
 };
 use clap::Parser;
 use picker_l10n::Key as PickerKey;
@@ -461,7 +462,7 @@ impl App {
         let width = self.width.max(1) as i32;
         let height = self.height.max(1) as i32;
         if let Some(mut installer) = self.font_installer.take() {
-            let mut canvas = Canvas::new_transparent(width, height);
+            let mut canvas = RasterSurface::new_transparent(width, height);
             canvas.fill_rect(0, 0, width, height, colour(self.network_theme.surface));
             installer.draw(self, &mut canvas);
             self.font_installer = Some(installer);
@@ -479,7 +480,7 @@ impl App {
                 (self.list_bottom() - LIST_TOP) as f32,
             ),
         );
-        let mut canvas = Canvas::new_transparent(width, height);
+        let mut canvas = RasterSurface::new_transparent(width, height);
         canvas.fill_rect(0, 0, width, height, colour(theme.surface));
 
         let label = |size, line, weight| TextStyle::new(size, line, "Inter").weight(weight);
@@ -683,7 +684,7 @@ impl App {
         self.commit_canvas(canvas, width, height)
     }
 
-    fn commit_canvas(&mut self, canvas: Canvas, width: i32, height: i32) -> Result<()> {
+    fn commit_canvas(&mut self, canvas: RasterSurface, width: i32, height: i32) -> Result<()> {
         let pixels = canvas.into_pixels();
         let stride = width * 4;
         let (buffer, shm_canvas) = self
@@ -746,7 +747,7 @@ impl App {
         (cancel.x, primary.x, cancel.width, primary.width)
     }
 
-    fn panel(&self, canvas: &mut Canvas, x: i32, y: i32, w: i32, h: i32) {
+    fn panel(&self, canvas: &mut RasterSurface, x: i32, y: i32, w: i32, h: i32) {
         let (x, y, w, h) = (x as f32, y as f32, w as f32, h as f32);
         canvas.fill_rounded_rect(x, y, w, h, 8.0, colour(self.network_theme.card()));
         canvas.stroke_rounded_rect(x, y, w, h, 8.0, colour(self.network_theme.glass_border));
@@ -755,7 +756,7 @@ impl App {
     #[allow(clippy::too_many_arguments)]
     fn button(
         &mut self,
-        canvas: &mut Canvas,
+        canvas: &mut RasterSurface,
         x: i32,
         y: i32,
         w: i32,
@@ -798,7 +799,7 @@ impl App {
 
     fn right_label(
         &mut self,
-        canvas: &mut Canvas,
+        canvas: &mut RasterSurface,
         text: &str,
         right: i32,
         y: i32,
@@ -823,7 +824,7 @@ impl App {
         }
         let width = self.width.max(1) as i32;
         let height = self.height.max(1) as i32;
-        let mut canvas = Canvas::new_transparent(width, height);
+        let mut canvas = RasterSurface::new_transparent(width, height);
         canvas.fill_rect(0, 0, width, height, TextColor::rgb(0x0F, 0x11, 0x16));
         canvas.fill_rect(0, 0, width, 2, TextColor::rgb(0x40, 0x6E, 0xFF));
         self.text.draw(
@@ -899,7 +900,7 @@ impl App {
     fn draw_permission(&mut self, app: &str, mode: ConfirmMode, count: usize) -> Result<()> {
         let width = NETWORK_WIDTH as i32;
         let height = NETWORK_HEIGHT as i32;
-        let mut canvas = Canvas::new_transparent(width, height);
+        let mut canvas = RasterSurface::new_transparent(width, height);
         let theme = self.network_theme;
         let color = |[r, g, b, a]: [u8; 4]| TextColor::rgba(r, g, b, a);
         let labels = if mode == ConfirmMode::Camera {
@@ -996,7 +997,12 @@ impl App {
         self.present_consent(canvas, width, height)
     }
 
-    fn present_consent(&mut self, mut canvas: Canvas, width: i32, height: i32) -> Result<()> {
+    fn present_consent(
+        &mut self,
+        mut canvas: RasterSurface,
+        width: i32,
+        height: i32,
+    ) -> Result<()> {
         let options = self
             .confirm
             .as_ref()

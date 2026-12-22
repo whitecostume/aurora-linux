@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use aurora_common::theme::Theme;
 use aurora_motion::{HoverFade, Spring, SpringConfig};
-use aurora_text::{Canvas, InputRect, TextColor};
+use aurora_text::{InputRect, RasterSurface, TextColor};
 use smithay_client_toolkit::seat::pointer::PointerEventKind;
 
 pub use aurora_text::InputRect as PixelRect;
@@ -303,7 +303,7 @@ impl Feedback {
 
     pub fn paint_background(
         &self,
-        canvas: &mut Canvas,
+        canvas: &mut RasterSurface,
         region: Region,
         radius: f32,
         color: TextColor,
@@ -356,7 +356,7 @@ impl Feedback {
 
     pub fn paint(
         &mut self,
-        canvas: &mut Canvas,
+        canvas: &mut RasterSurface,
         theme: &Theme,
         controls: impl IntoIterator<Item = Control>,
     ) {
@@ -539,7 +539,7 @@ mod tests {
     fn surface() -> Feedback {
         let mut result = Feedback::default();
         result.paint(
-            &mut Canvas::new_transparent(160, 80),
+            &mut RasterSurface::new_transparent(160, 80),
             &Theme::from(&Settings::default()),
             [Region::new(10, 10, 100, 32).rounded(8.)],
         );
@@ -575,7 +575,7 @@ mod tests {
         assert_eq!(ui.pressed, None);
         ui.pointer(&button(true), (11., 12.));
         ui.paint(
-            &mut Canvas::new_transparent(160, 80),
+            &mut RasterSurface::new_transparent(160, 80),
             &Theme::from(&Settings::default()),
             [],
         );
@@ -602,7 +602,7 @@ mod tests {
         let region = Region::new(0, 0, 44, 44);
         let control = region.dock_icon();
         let mut ui = Feedback::default();
-        let mut canvas = Canvas::new_transparent(60, 60);
+        let mut canvas = RasterSurface::new_transparent(60, 60);
         let theme = Theme::from(&Settings {
             reduce_motion: true,
             ..Settings::default()
@@ -655,7 +655,7 @@ mod tests {
 
     #[test]
     fn shrink_stays_inside_the_control_and_preserves_the_centre() {
-        let mut canvas = Canvas::new_transparent(120, 60);
+        let mut canvas = RasterSurface::new_transparent(120, 60);
         canvas.fill_rect(10, 10, 100, 38, TextColor::rgb(20, 25, 35));
         canvas.fill_rect(11, 11, 98, 36, TextColor::rgb(210, 210, 210));
         canvas.shrink_region(Region::new(10, 10, 100, 38).rect(), PRESS_SCALE);

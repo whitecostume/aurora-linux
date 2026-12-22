@@ -32,8 +32,8 @@ use aurora_polkit_agent::{
     identity_from_request, process_start_time, username_for_uid,
 };
 use aurora_text::{
-    Canvas, InputRect, InputStyle, TextColor, TextInput, TextRenderer, TextStyle, WEIGHT_LABEL,
-    WEIGHT_TITLE, draw_text_input,
+    InputRect, InputStyle, RasterSurface, TextColor, TextInput, TextRenderer, TextStyle,
+    WEIGHT_LABEL, WEIGHT_TITLE, draw_text_input,
 };
 use aurora_ui::Region;
 use smithay_client_toolkit::{
@@ -710,7 +710,7 @@ impl Dialog {
         let content_width = width - 2 * INSET;
         let content = content_width as f32;
 
-        let mut canvas = Canvas::new_transparent(width, height);
+        let mut canvas = RasterSurface::new_transparent(width, height);
         canvas.fill_rect(0, 0, width, height, rgba(theme.surface));
 
         let (title, message) = if self.prompt.action_id == UPDATE_ACTION {

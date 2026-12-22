@@ -162,9 +162,10 @@ key 33
 key 24
 key 24
 key 28
-python3 - "$settings" <<'PY'
+python3 - "$settings" "$XDG_DATA_HOME/aurora/calendar.json" <<'PY'
 import json, sys
-settings = json.load(open(sys.argv[1]))
+assert not {"calendar", "calendar_series"}.intersection(json.load(open(sys.argv[1])))
+settings = json.load(open(sys.argv[2]))
 event = next(entry for entry in settings["calendar_series"] if entry["title"] == "foo")
 assert event["date"] == "2026-12-08" and event["start"] == event["end"] == "", event
 edited = next(entry for entry in settings["calendar_series"] if entry["id"] == 1)
@@ -177,6 +178,10 @@ set_variant() {
     python3 - "$settings" "$tmp/fixture.json" "$1" <<'PY'
 import json, os, sys
 settings = dict(json.load(open(sys.argv[2])), **json.loads(sys.argv[3]))
+data = os.path.join(os.environ["XDG_DATA_HOME"], "aurora", "calendar.json")
+with open(data + ".new", "w") as stream:
+    json.dump({k: settings.pop(k) for k in ("calendar", "calendar_series")}, stream)
+os.replace(data + ".new", data)
 path = sys.argv[1]
 with open(path + ".new", "w") as stream:
     json.dump(settings, stream)
@@ -214,7 +219,9 @@ kill "$app"
 wait "$app" 2>/dev/null || true
 # The footer is part of the existing ribbon calendar, so opening it here
 # exercises the real Shell launch path, including sibling binary discovery.
-click 1234 16
+wait_for_log "$tmp/shell.log" 'layout name=ribbon.clock'
+clock_x=$(awk '/layout name=ribbon.clock / {split($3,x,"="); split($5,w,"="); center=int(x[2]+w[2]/2)} END {print center}' "$tmp/shell.log")
+click "$clock_x" 16
 wait_for_log "$tmp/shell.log" 'calendar open'
 wait_for_log "$tmp/shell.log" 'layout name=calendar.footer_open'
 read -r footer_x footer_y < <(python3 - "$tmp/shell.log" <<'PY'
@@ -231,7 +238,7 @@ capture from-ribbon
 
 kill "$comp"
 wait "$comp" 2>/dev/null || true
-cp "$tmp/fixture.json" "$settings"
+set_variant '{}'
 desktop 800x600 narrow --exit-after-frames 360 --test-click-frame 145 --test-click 734,111
 calendar narrow
 capture narrow
