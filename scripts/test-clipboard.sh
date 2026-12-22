@@ -110,13 +110,13 @@ run_scene() {
     [[ -s "$out" ]] || fail "no screenshot for $name"
     grep -q "clipboard open entries=" "$TMP/shell.log" \
         || fail "the popover never opened ($name)"
-    if [[ "$name" == text-* && "$name" != text-off ]]; then
+    if [[ "$name" == filled* || ( "$name" == text-* && "$name" != text-off ) ]]; then
         python3 - "$TMP/shell.log" "$size" "$name" <<'PY' || fail "layout checks for $name"
 import re, sys
 log = open(sys.argv[1]).read()
 width, height = map(int, sys.argv[2].split("x"))
 name = sys.argv[3]
-scale = 1.25 if name.endswith("-125") else 1.5
+scale = 1 if name.startswith("filled") else 1.25 if name.endswith("-125") else 1.5
 
 completed, end, _ = log.rpartition("layout name=clipboard.footer ")
 _, start, layout = completed.rpartition("layout name=clipboard.card ")
@@ -146,6 +146,8 @@ NOW="$(date +%s)"
 PNG="$(base64 -w0 resources/assets/icons/png/apps/files-24.png)"
 ENTRIES="[{\"text\":\"aurora@aurora ~ % git status\",\"at\":$((NOW - 5))},{\"text\":\"https://aurora.design/studio\",\"at\":$((NOW - 125))},{\"text\":\"设计评审 16:00 – 17:00\",\"at\":$((NOW - 600))},{\"png\":\"$PNG\",\"at\":$((NOW - 3700))}]"
 run_scene "$FILLED" "$ENTRIES" filled
+SMALL=out/frame-clipboard-small.png
+run_scene "$SMALL" "$ENTRIES" filled-small "" 1280x800
 run_scene "$EMPTY" "[]" empty
 run_scene out/frame-clipboard-off.png '[]' off '{"text_size":100}'
 for appearance in light blue violet amber reduced-motion reduced-transparency; do
@@ -209,6 +211,11 @@ ink() {
 # ---- four rows, each with its own text ------------------------------------
 rows_ink="$(ink "$FILLED" 400x200+520+356 300)"
 (( rows_ink > 700 )) || fail "the history rows drew no text ($rows_ink px)"
+
+orb="$(accent "$SMALL" 26x26+427+267)"
+(( orb > 200 )) || fail "the small popover's accent orb is missing ($orb px)"
+rows_ink="$(ink "$SMALL" 400x200+440+306 300)"
+(( rows_ink > 700 )) || fail "the small history rows drew no text ($rows_ink px)"
 
 # ---- an empty history says so ---------------------------------------------
 empty_ink="$(ink "$EMPTY" 400x60+520+415 300)"

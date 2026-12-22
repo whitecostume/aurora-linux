@@ -6,7 +6,9 @@ export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
 source scripts/lib-wait.sh
 cargo build --quiet -p aurora-comp -p aurora-shell -p aurora-files -p aurora-portal -p aurora-open -p aurora-app-installer
 tmp=$(mktemp -d /tmp/aurora-desktop-interaction.XXXXXX)
+size="${AURORA_TEST_SIZE:-1440x900}"
 out="$PWD/out/desktop-interaction"
+if [[ "$size" != 1440x900 ]]; then out="$out/$size"; fi
 export XDG_RUNTIME_DIR="$tmp/run" XDG_DATA_HOME="$tmp/data" XDG_DATA_DIRS="$tmp/share"
 export XDG_CONFIG_HOME="$tmp/config" XDG_STATE_HOME="$tmp/state" WAYLAND_DISPLAY=aurora-interaction
 export AURORA_SESSION_FILE="$tmp/session.json" AURORA_PORTAL_AUTO_APPROVE=1
@@ -33,7 +35,7 @@ settings() {
         "$@" > "$XDG_CONFIG_HOME/aurora/settings.json"
 }
 settings true 2 true false
-"$bin/aurora-comp" --backend headless --no-xwayland --size 1440x900 --socket "$WAYLAND_DISPLAY" \
+"$bin/aurora-comp" --backend headless --no-xwayland --size "$size" --socket "$WAYLAND_DISPLAY" \
     --test-place 130,150 > "$tmp/comp.log" 2>&1 & pids+=("$!")
 for _ in {1..100}; do [[ ! -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]] || break; sleep .03; done
 "$bin/aurora-shell" > "$tmp/shell.log" 2>&1 & pids+=("$!")
@@ -78,7 +80,7 @@ with socket.socket(socket.AF_UNIX) as control:
     reply = json.loads(control.makefile().readline())
     assert reply['ok'], reply
 PY
-    [[ $(identify -format '%wx%h' "$out/$1.png") == 1440x900 ]]
+    [[ $(identify -format '%wx%h' "$out/$1.png") == "$size" ]]
 }
 source scripts/lib-wait.sh
 wait_for_log "$tmp/comp.log" "test hook: placed window"
@@ -437,4 +439,4 @@ click 120 160 273
 sleep .08
 click 270 166
 expect_files '^$'
-echo "Files, Dock and fullscreen interaction scenes passed at 1440×900 ($out)."
+echo "Files, Dock and fullscreen interaction scenes passed at $size ($out)."

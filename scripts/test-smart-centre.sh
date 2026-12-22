@@ -21,9 +21,12 @@ source "$ROOT/scripts/lib-wait.sh"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
 cargo build --quiet -p aurora-comp -p aurora-shell -p aurora-test-client
 
-CLOSED="${1:-out/frame-drawer-closed.png}"
-QUICK="${2:-out/frame-drawer-quick.png}"
-NOTIF="${3:-out/frame-drawer-notifications.png}"
+size="${AURORA_TEST_SIZE:-1440x900}"
+out=out
+if [[ "$size" != 1440x900 ]]; then out="$out/$size"; fi
+CLOSED="${1:-$out/frame-drawer-closed.png}"
+QUICK="${2:-$out/frame-drawer-quick.png}"
+NOTIF="${3:-$out/frame-drawer-notifications.png}"
 CLOSING="$(dirname "$NOTIF")/frame-drawer-closing.png"
 mkdir -p "$(dirname "$CLOSED")" "$(dirname "$QUICK")" "$(dirname "$NOTIF")"
 rm -f "$CLOSED" "$QUICK" "$NOTIF"
@@ -74,7 +77,7 @@ run_scene() {
     export XDG_STATE_HOME="$TMP/state-$(basename "$log" .log)"
     mkdir -p "$XDG_STATE_HOME"
     : >"$log"
-    local size_args=(--size "${AURORA_TEST_SIZE:-1440x900}")
+    local size_args=(--size "$size")
     RUST_LOG="${RUST_LOG:-aurora_comp=info,smithay=error}" \
         "$CARGO_TARGET_DIR/debug/aurora-comp" \
         --backend headless \
