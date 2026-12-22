@@ -442,7 +442,7 @@ configure '{"text_size":150,"dark":false,"high_contrast":true}'
 expect_layout "$before" 'scale=1.5 .*body_stops=3 stop_height=42 .*visible=true focus=speed$'
 capture pointer-compact-150
 key 106
-expect_settings '(.pointer.speed - 0.1 | fabs) < 0.00001'
+expect_settings '((.pointer.speed // 0) - 0.1 | fabs) < 0.00001'
 key 15
 expect_layout "$before" 'body_stops=3 stop_height=39 .*visible=true focus=adaptive$'
 key 28
@@ -453,7 +453,7 @@ expect_settings '.pointer.acceleration == false'
 key 28
 backtab 1
 expect_layout "$before" 'visible=true focus=adaptive$'
-expect_settings '.pointer.acceleration == false and ((.pointer.speed - 0.1 | fabs) < 0.00001)'
+expect_settings '.pointer.acceleration == false and (((.pointer.speed // 0) - 0.1 | fabs) < 0.00001)'
 key 15
 capture pointer-compact-changed-150
 before=$(wc -l <"$app_log")

@@ -84,12 +84,22 @@ pub fn run(
             return Ok(None);
         }
     };
+    let mut forwarder = if policy.network {
+        match start_forwarder(tap.as_raw_fd()) {
+            Ok(child) => Some(ManagedChild(child)),
+            Err(error) => {
+                eprintln!("aurora-appd: network forwarding failed for {id}: {error}");
+                return Ok(None);
+            }
+        }
+    } else {
+        None
+    };
     host.send(b"ready")?;
     drop(host);
 
     let mut prompt = None;
-    let mut settled = false;
-    let mut forwarder = None;
+    let mut settled = policy.network;
     loop {
         if let Some(status) = application.0.try_wait()? {
             return Ok(Some(status));

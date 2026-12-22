@@ -377,6 +377,12 @@ fn run(
     let resolved = AppPolicy::resolve(&id, policy)?;
     let ask_network = network_consent::enabled(&resolved);
     let policy = resolved.policy;
+    // Keep X11-only AppImages on their private X server after the user saves
+    // a network grant. Sharing the host network would expose abstract sockets.
+    let forward_network = appimage.is_some()
+        && policy.network
+        && policy.wayland
+        && std::env::var_os("WAYLAND_DISPLAY").is_some();
     if resolved.tier_denied {
         eprintln!(
             "aurora-appd: system tier denied for {} (signature {})",
@@ -405,7 +411,13 @@ fn run(
         None
     };
 
-    let mut sandbox = Sandbox::new(space, policy);
+    let mut sandbox = Sandbox::new(
+        space,
+        AppPolicy {
+            network: policy.network && !forward_network,
+            ..policy.clone()
+        },
+    );
     if let Some(proxy) = dbus_proxy.as_ref() {
         sandbox.set_bus_socket(Some(proxy.socket().to_path_buf()));
     }
@@ -421,13 +433,18 @@ fn run(
         resolved.signature.label()
     );
     let status = match (|| {
-        if ask_network {
+        if ask_network || forward_network {
             sandbox.set_managed_network(true);
             let process = sandbox.command_with_appimage(program, args, appimage)?;
-            let managed = network_consent::run(&id, sandbox.policy(), &process, false)?;
+            let managed = network_consent::run(&id, &policy, &process, false)?;
             sandbox.set_managed_network(false);
             if let Some(status) = managed {
                 return Ok(status);
+            }
+            if forward_network {
+                eprintln!(
+                    "aurora-appd: launching {id} offline because isolated forwarding is unavailable"
+                );
             }
         }
         sandbox

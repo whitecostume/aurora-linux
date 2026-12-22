@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use std::{
     collections::HashMap,
     fs, io,
+    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     time::SystemTime,
 };
@@ -309,7 +310,7 @@ pub fn migrate() {
 pub struct Watch {
     fd: Option<std::os::fd::OwnedFd>,
     paths: Vec<PathBuf>,
-    stamps: Vec<Option<SystemTime>>,
+    stamps: Vec<Option<(u64, SystemTime)>>,
 }
 impl Watch {
     pub fn new(names: &[&str]) -> Self {
@@ -322,13 +323,17 @@ impl Watch {
             fs::create_dir_all(&p).ok()?;
             crate::wake::directories([p]).ok()
         });
-        let stamps = Self::times(&paths);
+        let stamps = Self::stamps(&paths);
         Self { fd, paths, stamps }
     }
-    fn times(paths: &[PathBuf]) -> Vec<Option<SystemTime>> {
+    fn stamps(paths: &[PathBuf]) -> Vec<Option<(u64, SystemTime)>> {
+        // Consecutive atomic saves can share a timestamp on coarse clocks.
         paths
             .iter()
-            .map(|p| fs::metadata(p).and_then(|m| m.modified()).ok())
+            .map(|p| {
+                let meta = fs::metadata(p).ok()?;
+                Some((meta.ino(), meta.modified().ok()?))
+            })
             .collect()
     }
     pub fn source(&self) -> Option<&std::os::fd::OwnedFd> {
@@ -342,7 +347,7 @@ impl Watch {
         {
             return false;
         }
-        let now = Self::times(&self.paths);
+        let now = Self::stamps(&self.paths);
         if now == self.stamps {
             return false;
         }
@@ -354,6 +359,34 @@ impl Watch {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn watch_detects_same_timestamp_replacement_and_filters_other_documents() {
+        let tmp = tempfile::tempdir().unwrap();
+        let live = tmp.path().join("calendar.json");
+        let staged = tmp.path().join(".new");
+        fs::write(&live, b"{}").unwrap();
+        let paths = vec![live.clone()];
+        let mut watch = Watch {
+            fd: Some(crate::wake::directories([tmp.path()]).unwrap()),
+            stamps: Watch::stamps(&paths),
+            paths,
+        };
+        fs::write(tmp.path().join("launches.json"), b"{}").unwrap();
+        assert!(!watch.changed());
+        fs::write(&staged, br#"{"calendar":[]}"#).unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&staged)
+            .unwrap()
+            .set_modified(fs::metadata(&live).unwrap().modified().unwrap())
+            .unwrap();
+        fs::rename(staged, &live).unwrap();
+        assert!(watch.changed());
+        assert!(!watch.changed());
+        fs::remove_file(live).unwrap();
+        assert!(watch.changed());
+    }
+
     #[test]
     fn migration_is_restartable_and_preserves_unknown_fields() {
         let tmp = tempfile::tempdir().unwrap();
