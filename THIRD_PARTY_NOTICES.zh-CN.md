@@ -24,7 +24,6 @@ Fedora RPM、Flatpak 应用和运行时各自适用上游许可证。发行镜�
 | [Smithay](https://github.com/Smithay/smithay) | Wayland 合成器框架 | [MIT](https://crates.io/crates/smithay/0.7.0) |
 | [Smithay Client Toolkit](https://github.com/Smithay/client-toolkit) 和 [wayland-rs](https://github.com/Smithay/wayland-rs) | Shell 与应用使用的 Wayland 客户端工具及协议绑定 | [MIT](https://crates.io/crates/smithay-client-toolkit/0.19.2) · [MIT](https://crates.io/crates/wayland-client/0.31.15) |
 | [Skia](https://skia.org/) 与 [rust-skia](https://github.com/rust-skia/rust-skia) | Shell 与客户端场景树共用的二维图形与文字排版引擎（`libaurora-skia.so.159`） | [BSD-3-Clause](https://github.com/google/skia/blob/main/LICENSE) · [MIT](https://crates.io/crates/skia-safe/0.159.0) |
-| [COSMIC Text](https://github.com/pop-os/cosmic-text) | 文本整形、排版与绘制 | [MIT 或 Apache-2.0](https://crates.io/crates/cosmic-text/0.19.0) |
 | [Alacritty Terminal](https://github.com/alacritty/alacritty) | Aurora Terminal 的终端仿真 | [Apache-2.0](https://crates.io/crates/alacritty_terminal/0.26.0) |
 | [PipeWire Rust 绑定](https://gitlab.freedesktop.org/pipewire/pipewire-rs) | 与 PipeWire 集成 | [MIT](https://crates.io/crates/pipewire/0.10.1) |
 

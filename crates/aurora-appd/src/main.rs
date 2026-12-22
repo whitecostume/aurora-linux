@@ -18,6 +18,7 @@ use clap::{Parser, Subcommand};
 
 mod appimage_x11;
 mod autostart;
+mod ime_bus;
 mod network_consent;
 mod wechat_appimage;
 
@@ -580,7 +581,7 @@ fn run_ime(arguments: Vec<OsString>) -> Result<()> {
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
         Err(error) => return Err(error.into()),
     }
-    let sandbox = Sandbox::ime(space);
+    let mut sandbox = Sandbox::ime(space);
     AuditLog::record(
         sandbox.space(),
         &id,
@@ -594,6 +595,8 @@ fn run_ime(arguments: Vec<OsString>) -> Result<()> {
     if !binary.exists() {
         bail!("input method not installed: {}", binary.display());
     }
+    let bus = ime_bus::Bus::start()?;
+    sandbox.set_bus_socket(Some(bus.socket.clone()));
     let mut command = sandbox
         .command(binary.as_os_str(), &arguments)
         .context("building the input-method sandbox")?;
@@ -601,6 +604,7 @@ fn run_ime(arguments: Vec<OsString>) -> Result<()> {
         .status()
         .with_context(|| format!("starting {}", binary.display()))?;
     sandbox.cleanup_document_binding();
+    drop(bus);
     match status.code() {
         Some(code) => exit(code),
         None => bail!("the input method terminated by a signal"),

@@ -70,7 +70,7 @@ impl Stack {
     pub(super) fn paint(
         &mut self,
         scene: &mut MenuScene,
-        text: &aurora_scene::text::SkiaTextRenderer,
+        text: &aurora_text::TextRenderer,
         theme: &Theme,
         view: Region,
     ) {

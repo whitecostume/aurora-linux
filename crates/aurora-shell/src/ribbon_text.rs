@@ -3,12 +3,12 @@
 //! metrics stay pinned to Chromium; development hosts without that directory
 //! fall back to Skia's FontConfig manager.
 use super::{Region, ribbon_canvas::RibbonCanvas};
-use aurora_scene::text::SkiaTextRenderer;
+
 use aurora_text::{TextBitmap, TextColor, TextStyle};
 use std::path::PathBuf;
 
 pub struct RibbonText {
-    engine: SkiaTextRenderer,
+    engine: aurora_text::TextRenderer,
     packaged_fonts: bool,
     runs: std::collections::VecDeque<Run>,
 }
@@ -20,11 +20,11 @@ struct Run {
     bitmap: Option<TextBitmap>,
 }
 
-fn find_packaged_fonts() -> Option<SkiaTextRenderer> {
+fn find_packaged_fonts() -> Option<aurora_text::TextRenderer> {
     #[cfg(feature = "skia-clock-test")]
     if let Some(dir) = std::env::var_os("AURORA_TEST_FONT_DIR") {
         let path = PathBuf::from(dir);
-        return SkiaTextRenderer::from_dir(&path)
+        return aurora_text::TextRenderer::from_dir(&path)
             .map_err(|err| {
                 eprintln!(
                     "Skia packaged fonts unavailable at {}, using system FontConfig: {err:#}",
@@ -44,7 +44,7 @@ fn find_packaged_fonts() -> Option<SkiaTextRenderer> {
         }
     }
     for dir in &candidates {
-        if let Ok(engine) = SkiaTextRenderer::from_dir(dir) {
+        if let Ok(engine) = aurora_text::TextRenderer::from_dir(dir) {
             return Some(engine);
         }
     }
@@ -58,7 +58,7 @@ impl RibbonText {
     pub fn new() -> Self {
         let (engine, packaged_fonts) = match find_packaged_fonts() {
             Some(engine) => (engine, true),
-            None => (SkiaTextRenderer::from_system(), false),
+            None => (aurora_text::TextRenderer::from_system(), false),
         };
         Self {
             engine,
@@ -67,11 +67,11 @@ impl RibbonText {
         }
     }
 
-    pub fn engine(&self) -> &SkiaTextRenderer {
+    pub fn engine(&self) -> &aurora_text::TextRenderer {
         &self.engine
     }
 
-    pub fn engine_mut(&mut self) -> &mut SkiaTextRenderer {
+    pub fn engine_mut(&mut self) -> &mut aurora_text::TextRenderer {
         &mut self.engine
     }
 

@@ -230,3 +230,6 @@ search-source-app = Apps
 search-source-setting = Settings
 search-source-file = Files
 search-recent-parent = Recent · { $parent }
+
+page-input-method-label = Input Method
+    .keywords = input method pinyin shuangpin dictionary fcitx5

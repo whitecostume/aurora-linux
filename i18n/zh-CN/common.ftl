@@ -218,3 +218,6 @@ search-source-app = 应用
 search-source-setting = 设置
 search-source-file = 文件
 search-recent-parent = 最近 · { $parent }
+
+page-input-method-label = 输入法
+    .keywords = 输入法 拼音 双拼 词库 fcitx5

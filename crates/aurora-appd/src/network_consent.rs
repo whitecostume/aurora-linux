@@ -245,7 +245,7 @@ impl Drop for ManagedChild {
     }
 }
 
-fn child_lifetime(command: &mut Command) {
+pub(crate) fn child_lifetime(command: &mut Command) {
     let parent = unsafe { libc::getpid() };
     unsafe { command.pre_exec(move || parent_death(parent)) };
 }

@@ -91,7 +91,8 @@ trait Document: Serialize + DeserializeOwned + Default {
         let _data = lock_document(path)?;
         let mut existing = Self::read(path)?;
         if existing.is_none()
-            || Self::read(settings)?.is_some_and(|mut v| Self::extract(&mut v) != json!({}))
+            // Once migrated, an unreadable preferences file must not prevent edits.
+            || Self::read(settings).is_ok_and(|v| v.is_some_and(|mut v| Self::extract(&mut v) != json!({})))
         {
             let _prefs = lock_document(settings)?;
             let (_, mut prefs) = Settings::read_document(settings)?;
@@ -384,6 +385,22 @@ mod tests {
             assert_eq!(fs::read_to_string(&data).unwrap(), bad);
             assert_eq!(Visits::read(&prefs).unwrap().unwrap(), old);
         }
+    }
+    #[test]
+    fn damaged_preferences_do_not_block_migrated_data() {
+        let tmp = tempfile::tempdir().unwrap();
+        let prefs = tmp.path().join("settings.json");
+        let data = tmp.path().join("data/recent.json");
+        fs::write(&prefs, "{").unwrap();
+        assert!(Visits::edit_at(&data, &prefs, |_| Ok(())).is_err());
+        fs::write(&data, r#"{"recent":[{"path":"/a","opened":1}]}"#).unwrap();
+        Visits::edit_at(&data, &prefs, |v| {
+            v.recent.clear();
+            Ok(())
+        })
+        .unwrap();
+        assert!(Visits::load_at(&data, &prefs).unwrap().recent.is_empty());
+        assert_eq!(fs::read_to_string(prefs).unwrap(), "{");
     }
     #[test]
     fn concurrent_first_writes_do_not_lose_legacy_counts() {

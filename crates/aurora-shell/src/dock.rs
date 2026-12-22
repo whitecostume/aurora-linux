@@ -147,7 +147,7 @@ pub(super) fn push_dashed_rounded_rect(
 pub(super) fn submit_scene(
     surface: &LayerSurface,
     pool: &mut SlotPool,
-    fonts: &aurora_scene::text::SkiaTextRenderer,
+    fonts: &aurora_text::TextRenderer,
     theme: &aurora_common::theme::Theme,
     root: &SceneNode,
     size: (i32, i32),
@@ -169,7 +169,7 @@ pub(super) fn submit_scene(
 pub(super) fn submit_with_effects(
     surface: &LayerSurface,
     pool: &mut SlotPool,
-    fonts: &aurora_scene::text::SkiaTextRenderer,
+    fonts: &aurora_text::TextRenderer,
     theme: &aurora_common::theme::Theme,
     root: &SceneNode,
     size: (i32, i32),

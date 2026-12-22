@@ -365,7 +365,7 @@ impl Paint<'_> {
     ) {
         let mut y = layout::NAV_PAD_Y;
         let x = layout::NAV_PAD_X;
-        let reference_accounts = current == Tab::Accounts && self.scale == 1.0;
+        let reference_accounts = matches!(current, Tab::Accounts | Tab::InputMethod) && self.scale == 1.0;
         let width = col.width - 2 * x - if reference_accounts { 1 } else { SCROLL_GUTTER };
         let search = rect(x, y, width, self.px(layout::SEARCH_H));
         self.card(col, search, layout::SEARCH_RADIUS);
@@ -1081,7 +1081,7 @@ impl App {
             theme,
             scale,
         };
-        let reference_accounts = self.tab == Tab::Accounts && scale == 1.0;
+        let reference_accounts = matches!(self.tab, Tab::Accounts | Tab::InputMethod) && scale == 1.0;
         let nav_w = nav_width(width, reference_accounts);
         let body_w = (width - nav_w).max(1);
         let side_pad = paint.px(if width + 2 <= COMPACT_WIDTH {
@@ -1218,7 +1218,7 @@ impl App {
                 width + 2 <= COMPACT_WIDTH,
             ),
             Tab::Appearance => paint.appearance(&mut body, bounds, &self.settings),
-            Tab::Drivers | Tab::Printers | Tab::Startup | Tab::Storage => paint.hardware_page(
+            Tab::InputMethod | Tab::Drivers | Tab::Printers | Tab::Startup | Tab::Storage => paint.hardware_page(
                 &mut body,
                 bounds,
                 &mut self.hardware,
@@ -1349,7 +1349,7 @@ impl App {
                 .filter(|(_, action)| !matches!(action, Action::PointerStep(_)))
                 .count();
             match self.tab {
-                Tab::Drivers | Tab::Printers | Tab::Startup | Tab::Storage => eprintln!(
+                Tab::InputMethod | Tab::Drivers | Tab::Printers | Tab::Startup | Tab::Storage => eprintln!(
                     "settings-hardware page={:?} rows={} busy={} form={} controls={}",
                     self.tab,
                     self.hardware.row_count(),

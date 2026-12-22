@@ -2,9 +2,7 @@
 mod egl;
 use anyhow::{Context, Result, ensure};
 use aurora_common::{settings::Settings, theme::Theme};
-use aurora_scene::{
-    Fill, Label, Node, Rect, Scene, Snapshot, raster::RasterTarget, text::SkiaTextRenderer,
-};
+use aurora_scene::{Fill, Label, Node, Rect, Scene, Snapshot, raster::RasterTarget};
 use aurora_text::{TextStyle, WEIGHT_TITLE};
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState},
@@ -61,7 +59,7 @@ fn main() -> Result<()> {
     let backend = args.next().context("expected shm or egl")?;
     ensure!(matches!(backend.as_str(), "shm" | "egl"), "unknown backend");
     let dir = args.next().context("font directory")?;
-    let fonts = SkiaTextRenderer::from_dir(dir.as_ref())?;
+    let fonts = aurora_text::TextRenderer::from_dir(dir.as_ref())?;
     let style = TextStyle::new(28., 40., "Inter")
         .weight(WEIGHT_TITLE)
         .tracking(0.02)

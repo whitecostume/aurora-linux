@@ -1,6 +1,6 @@
 //! The fixture owns one EGL display and drops Ganesh before EGL and wl_surface.
 use anyhow::{Context, Result};
-use aurora_scene::{Rect, Snapshot, raster::replay, text::SkiaTextRenderer};
+use aurora_scene::{Rect, Snapshot, raster::replay};
 use egl::API;
 use khronos_egl as egl;
 use skia_safe::{ColorType, gpu};
@@ -88,7 +88,7 @@ impl<'a> Target<'a> {
     pub fn submit(
         &mut self,
         scene: &Snapshot,
-        fonts: &SkiaTextRenderer,
+        fonts: &aurora_text::TextRenderer,
         w: i32,
         h: i32,
         scale: f32,

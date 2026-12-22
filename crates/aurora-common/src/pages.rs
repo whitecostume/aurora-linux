@@ -25,6 +25,7 @@ pub enum PageId {
     Defaults,
     About,
     Language,
+    InputMethod,
     Accessibility,
     Drivers,
     Startup,
@@ -60,7 +61,7 @@ impl Page {
 pub const GROUPS: [&str; 5] = ["personal", "system", "connection", "security", "about"];
 
 /// Every page, in nav order.
-pub const PAGES: [Page; 20] = [
+pub const PAGES: [Page; 21] = [
     Page {
         id: PageId::Appearance,
         english: "Appearance",
@@ -119,6 +120,12 @@ pub const PAGES: [Page; 20] = [
         id: PageId::Language,
         english: "Language",
         flag: "language",
+        group: 1,
+    },
+    Page {
+        id: PageId::InputMethod,
+        english: "Input Method",
+        flag: "input-method",
         group: 1,
     },
     Page {
@@ -231,6 +238,7 @@ mod tests {
                 PageId::Power,
                 PageId::Updates,
                 PageId::Language,
+                PageId::InputMethod,
                 PageId::Accessibility,
                 PageId::Drivers,
                 PageId::Startup,
@@ -243,7 +251,7 @@ mod tests {
             .expect("language page");
         assert_eq!(index, 9, "Language is the tenth page");
         assert_eq!(PAGES[index - 1].id, PageId::Updates);
-        assert_eq!(PAGES[index + 1].id, PageId::Accessibility);
+        assert_eq!(PAGES[index + 1].id, PageId::InputMethod);
     }
 
     #[test]

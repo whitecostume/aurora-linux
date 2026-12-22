@@ -218,3 +218,6 @@ search-source-app = アプリ
 search-source-setting = 設定
 search-source-file = ファイル
 search-recent-parent = 最近 · { $parent }
+
+page-input-method-label = 入力方式
+    .keywords = 入力方式 ピンイン 双拼 辞書 fcitx5

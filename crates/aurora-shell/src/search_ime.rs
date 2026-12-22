@@ -86,7 +86,7 @@ impl SearchIme {
         &self,
         parent: &mut aurora_scene::Node,
         ids: &mut crate::dock::IdGen,
-        fonts: &mut aurora_scene::text::SkiaTextRenderer,
+        fonts: &mut aurora_text::TextRenderer,
         field: &mut TextInput,
         rect: InputRect,
         style: &InputStyle<'static>,

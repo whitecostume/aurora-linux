@@ -23,7 +23,7 @@ pub use aurora_ui::Region;
 const RIBBON_PAD: i32 = 12;
 /// A workspace chip. The design's `.ws-chip` is `min-width:20px; padding:0 6px`
 /// with a 4 px gap between the active dot and the number, so an active chip is
-/// 26 px wide and an inactive one 20. Only the legacy renderer uses fixed widths.
+/// 26 px wide and an inactive one 20.
 const CHIP_W: i32 = 26;
 const CHIP_H: i32 = 20;
 const CHIP_GAP: i32 = 3;
@@ -469,12 +469,10 @@ mod tests {
     #[cfg(feature = "skia-clock-test")]
     #[test]
     fn skia_clock_migration() {
-        use aurora_scene::text::SkiaTextRenderer;
         let dir = std::path::PathBuf::from(
             std::env::var_os("AURORA_TEST_FONT_DIR").expect("run just skia-clock"),
         );
-        let skia = SkiaTextRenderer::from_dir(&dir).unwrap();
-        let current = &skia;
+        let skia = aurora_text::TextRenderer::from_dir(&dir).unwrap();
         let mut measurements = Vec::new();
         let mut old_strip = image::RgbaImage::new(1440, 32 * 18);
         let mut new_strip = image::RgbaImage::new(1440, 32 * 18);
@@ -484,7 +482,6 @@ mod tests {
                 let mut previous = None;
                 for time in ["15:08", "11:11", "00:00"] {
                     let text = format!("{date} · {time}");
-                    let old = current.measure_styled(&text, style).ceil() as i32;
                     let width = skia.measure_styled(&text, style).ceil() as i32;
                     let measured = skia.measure_styled("AI", ai_style(scale)).ceil() as i32;
                     let label = ai_label_slot(scale, measured);
@@ -512,26 +509,18 @@ mod tests {
                     let bitmap = skia.try_single_line(&text, style, [255; 4]).unwrap();
                     assert_eq!(bitmap.width as i32, width);
                     assert!(bitmap.pixels.as_chunks::<4>().0.iter().any(|p| p[3] > 0));
-                    let old_layout = ribbon_layout(1440, 4, 0, 64, old, label);
-                    let old_line = clock_line(old_layout.clock, METRICS.topbar_h, style);
                     let row = measurements.len() as i32 * METRICS.topbar_h;
-                    let previous_bitmap =
-                        current.rasterize_styled(&text, style, [255; 4], old as f32);
-                    for (strip, run, bounds) in [
-                        (&mut old_strip, previous_bitmap, old_line),
-                        (&mut new_strip, bitmap, line),
-                    ] {
-                        let image =
-                            image::RgbaImage::from_raw(run.width, run.height, run.pixels).unwrap();
-                        image::imageops::replace(
-                            strip,
-                            &image,
-                            bounds.x as i64,
-                            i64::from(row) + bounds.y as i64,
-                        );
-                    }
+                    let image =
+                        image::RgbaImage::from_raw(bitmap.width, bitmap.height, bitmap.pixels)
+                            .unwrap();
+                    image::imageops::replace(
+                        &mut new_strip,
+                        &image,
+                        line.x as i64,
+                        i64::from(row) + line.y as i64,
+                    );
                     measurements.push(serde_json::json!({"text":text,"font_size":style.font_size,
-                    "text_scale":scale,"old_width":old,"skia_width":width,"delta":width-old,
+                    "text_scale":scale,"skia_width":width,
                     "clock_right":layout.clock.x + layout.clock.width,"line_x":line.x,"line_y":line.y,"line_height":style.line_height}));
                 }
             }
@@ -539,7 +528,6 @@ mod tests {
 
         if let Some(dir) = std::env::var_os("AURORA_CLOCK_REPORT") {
             let dir = std::path::PathBuf::from(dir);
-            old_strip.save(dir.join("current.png")).unwrap();
             new_strip.save(dir.join("skia.png")).unwrap();
             std::fs::write(
                 dir.join("metrics.json"),

@@ -6,7 +6,7 @@ use std::{
 use anyhow::Result;
 use aurora_text::{Movement, TextInput};
 
-use crate::{Tab, printers, startup_apps, system_storage};
+use crate::{Tab, input_method, printers, startup_apps, system_storage};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Field {
@@ -16,6 +16,8 @@ pub enum Field {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Control {
+    Ime(input_method::Change),
+    Dictionary(bool),
     Refresh,
     Back,
     Add,
@@ -31,6 +33,7 @@ pub enum Control {
 }
 
 pub enum Data {
+    InputMethod(input_method::Snapshot),
     Drivers(Vec<(String, String)>),
     Printers(Vec<printers::Queue>),
     Startup(Vec<startup_apps::Entry>),
@@ -42,6 +45,7 @@ pub enum Data {
 pub struct Page {
     pub data: Option<Data>,
     pub message: Option<(bool, String)>,
+    pub dictionary: Option<bool>,
     pub add_printer: bool,
     pub remove_printer: Option<String>,
     pub name: TextInput,
@@ -57,6 +61,7 @@ enum Operation {
 
 fn read(tab: Tab) -> Result<Data> {
     Ok(match tab {
+        Tab::InputMethod => Data::InputMethod(input_method::read()?),
         Tab::Drivers => Data::Drivers(drivers()?),
         Tab::Printers => Data::Printers(printers::read()?),
         Tab::Startup => Data::Startup(startup_apps::read()?),
@@ -68,13 +73,14 @@ fn read(tab: Tab) -> Result<Data> {
 pub fn is_tab(tab: Tab) -> bool {
     matches!(
         tab,
-        Tab::Drivers | Tab::Printers | Tab::Startup | Tab::Storage
+        Tab::InputMethod | Tab::Drivers | Tab::Printers | Tab::Startup | Tab::Storage
     )
 }
 
 impl Page {
     pub fn row_count(&self) -> i32 {
         self.data.as_ref().map_or(0, |data| match data {
+            Data::InputMethod(snapshot) => snapshot.active.len(),
             Data::Drivers(rows) => rows.len(),
             Data::Printers(rows) => rows.len(),
             Data::Startup(rows) => rows.len(),
@@ -110,11 +116,16 @@ impl Page {
         match result {
             Ok(data) => {
                 self.data = Some(data);
+                self.dictionary = None;
                 self.add_printer = false;
                 self.remove_printer = None;
                 if matches!(operation, Operation::Mutate) {
                     self.message = Some((false, crate::tr::t(crate::tr::Key::HwOpCompleted)));
                 }
+            }
+            Err(error) if tab==Tab::InputMethod=>{
+                eprintln!("input method: {error:#}");
+                if matches!(operation,Operation::Read){self.data=None;}else{self.message=Some((true,crate::tr::t(crate::tr::Key::ImeError)));}
             }
             Err(error) => self.message = Some((true, format!("{error:#}"))),
         }
@@ -136,6 +147,7 @@ impl Page {
         ctrl: bool,
     ) -> bool {
         use smithay_client_toolkit::seat::keyboard::Keysym;
+        let path=self.dictionary.is_some();
         let input = self.field(field);
         match key.keysym {
             Keysym::BackSpace => {
@@ -153,7 +165,7 @@ impl Page {
                 if let Some(text) = key
                     .utf8
                     .as_deref()
-                    .filter(|text| text.bytes().all(|b| b.is_ascii_graphic()))
+                    .filter(|text| if path {!text.chars().any(char::is_control)}else{text.bytes().all(|b| b.is_ascii_graphic())})
                 {
                     input.insert_str(text);
                 } else {
@@ -172,6 +184,11 @@ impl Page {
         self.message = None;
         let operation = match control {
             Control::Field(_) => return,
+            Control::Dictionary(import)=>{
+                self.dictionary=Some(import);
+                self.name=TextInput::new().with_max_chars(4096);
+                return;
+            }
             Control::Add if tab == Tab::Printers => {
                 self.add_printer = true;
                 self.name = TextInput::new().with_max_chars(127);
@@ -188,7 +205,8 @@ impl Page {
                 self.remove_printer = Some(name);
                 return;
             }
-            Control::Back if self.add_printer || self.remove_printer.is_some() => {
+            Control::Back if self.dictionary.is_some() || self.add_printer || self.remove_printer.is_some() => {
+                self.dictionary = None;
                 self.add_printer = false;
                 self.remove_printer = None;
                 return;
@@ -196,10 +214,13 @@ impl Page {
             Control::Back | Control::Refresh => Operation::Read,
             _ => Operation::Mutate,
         };
+        let dictionary=self.dictionary;
         let name = self.name.text().to_owned();
         let address = self.address.text().to_owned();
         self.run(tab, operation, move || {
             match control {
+                Control::Ime(change)=>return input_method::apply(change).map(Data::InputMethod),
+                Control::Submit if tab==Tab::InputMethod=>return input_method::apply(input_method::Change::Dictionary(dictionary.expect("dictionary form"),name)).map(Data::InputMethod),
                 Control::Submit => printers::add(&name, &address)?,
                 Control::RemovePrinter(name) => printers::remove(&name)?,
                 Control::DefaultPrinter(name) => printers::make_default(&name)?,

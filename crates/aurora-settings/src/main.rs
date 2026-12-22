@@ -12,6 +12,7 @@ mod account_view;
 mod accounts;
 mod display;
 mod hardware;
+mod input_method;
 mod layout;
 mod machine;
 mod printers;
@@ -43,6 +44,7 @@ mod tr {
         match id {
             PageId::Accessibility
             | PageId::Accounts
+            | PageId::InputMethod
             | PageId::Drivers
             | PageId::Startup
             | PageId::Storage
@@ -67,6 +69,7 @@ mod tr {
     pub fn page_subtitle(id: aurora_common::pages::PageId) -> String {
         use aurora_common::pages::PageId;
         match id {
+            PageId::InputMethod => t(Key::ImeSubtitle),
             PageId::Drivers => t(Key::PageDriversSubtitle),
             PageId::Printers => t(Key::PagePrintersSubtitle),
             PageId::Startup => t(Key::PageStartupSubtitle),
@@ -1100,6 +1103,7 @@ enum Tab {
     Accounts,
     Language,
     Accessibility,
+    InputMethod,
     Drivers,
     Printers,
     Startup,
@@ -1138,6 +1142,7 @@ pub(crate) fn tab_for(id: pages::PageId) -> Tab {
         pages::PageId::Permissions => Tab::Permissions,
         pages::PageId::Defaults => Tab::Defaults,
         pages::PageId::About => Tab::About,
+        pages::PageId::InputMethod => Tab::InputMethod,
         pages::PageId::Drivers => Tab::Drivers,
         pages::PageId::Printers => Tab::Printers,
         pages::PageId::Startup => Tab::Startup,
@@ -1528,7 +1533,7 @@ fn draw_nav_icon(canvas: &mut RasterSurface, tab: Tab, x: i32, y: i32, color: Te
             canvas.fill_rect(x + 7, y + 4, 1, 1, color);
             canvas.fill_rect(x + 7, y + 6, 1, 5, color);
         }
-        Tab::Language => draw_globe(canvas, x, y, layout::ITEM_ICON, color),
+        Tab::InputMethod | Tab::Language => draw_globe(canvas, x, y, layout::ITEM_ICON, color),
         Tab::Accessibility => {
             // stage-three.html #accessibility .titlebar target glyph.
             stroke_circle(canvas, x + 2, y + 2, 10, color);
@@ -2445,13 +2450,13 @@ struct App {
 
 impl App {
     fn reference_accounts(&self) -> bool {
-        self.tab == Tab::Accounts && !reflow::enabled(self.settings.text_size)
+        matches!(self.tab, Tab::Accounts | Tab::InputMethod) && !reflow::enabled(self.settings.text_size)
     }
 
     fn uses_reflow(&self) -> bool {
         matches!(
             self.tab,
-            Tab::Accounts | Tab::Drivers | Tab::Printers | Tab::Startup | Tab::Storage
+            Tab::Accounts | Tab::InputMethod | Tab::Drivers | Tab::Printers | Tab::Startup | Tab::Storage
         ) || reflow::enabled(self.settings.text_size)
     }
 
@@ -3086,7 +3091,7 @@ impl App {
         });
 
         match self.tab {
-            Tab::Drivers | Tab::Printers | Tab::Startup | Tab::Storage => {
+            Tab::InputMethod | Tab::Drivers | Tab::Printers | Tab::Startup | Tab::Storage => {
                 unreachable!("uses reflow")
             }
             Tab::Accounts => unreachable!("accounts uses the scrollable layout"),
@@ -6993,7 +6998,8 @@ impl App {
                 return;
             }
             Action::Hardware(control) => {
-                let entering_form = self.tab == Tab::Printers && control == hardware::Control::Add;
+                let entering_form = (self.tab == Tab::Printers && control == hardware::Control::Add) || matches!(control,hardware::Control::Dictionary(_));
+                let return_control = self.hardware.dictionary.map_or(hardware::Control::Add, hardware::Control::Dictionary);
                 let leaving_form = control == hardware::Control::Back;
                 if matches!(control, hardware::Control::Field(_)) {
                     self.keyboard_focus = Some(Action::Hardware(control));
@@ -7007,7 +7013,7 @@ impl App {
                     self.reflow.reveal = true;
                 }
                 if leaving_form {
-                    self.keyboard_focus = Some(Action::Hardware(hardware::Control::Add));
+                    self.keyboard_focus = Some(Action::Hardware(return_control));
                     self.reflow.reveal = true;
                 }
                 return;
@@ -7337,7 +7343,7 @@ impl KeyboardHandler for App {
             return;
         }
         if let Some(Action::Hardware(hardware::Control::Field(field))) = self.keyboard_focus
-            && self.hardware.add_printer
+            && (self.hardware.add_printer || self.hardware.dictionary.is_some())
             && (event.keysym == Keysym::Escape
                 || self
                     .hardware
@@ -7345,7 +7351,6 @@ impl KeyboardHandler for App {
         {
             if event.keysym == Keysym::Escape {
                 self.activate_action(Action::Hardware(hardware::Control::Back), true);
-                self.keyboard_focus = Some(Action::Hardware(hardware::Control::Add));
             }
             if let Err(err) = self.draw(qh) {
                 eprintln!("settings redraw failed: {err:#}");

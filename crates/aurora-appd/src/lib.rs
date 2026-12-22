@@ -1748,6 +1748,18 @@ pub fn apply_seccomp() -> Result<()> {
     Ok(())
 }
 
+/// Only appd and trusted desktop clients see the host path. The IME gets
+/// this socket alone, mounted read-only at /run/app/bus.
+pub fn ime_bus_path() -> Result<PathBuf> {
+    let dir = PathBuf::from(env::var_os("XDG_RUNTIME_DIR").context("missing runtime directory")?);
+    anyhow::ensure!(dir.is_absolute() && dir.to_str().is_some_and(|s| s.bytes().all(|b| b.is_ascii_alphanumeric() || b"/_-.".contains(&b))), "invalid IME runtime directory");
+    use std::os::unix::fs::MetadataExt;
+    let meta = fs::symlink_metadata(&dir)?;
+    // SAFETY: geteuid has no preconditions.
+    anyhow::ensure!(meta.is_dir() && meta.uid() == unsafe { libc::geteuid() } && meta.mode() & 0o077 == 0, "unsafe IME runtime directory");
+    Ok(dir.join("aurora-ime.bus"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

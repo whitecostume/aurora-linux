@@ -21,6 +21,7 @@ zeroize.workspace = true
 aurora-net = { path = "../aurora-net" }
 aurora-text = { path = "../aurora-text" }
 libc.workspace = true
+tempfile.workspace = true
 serde_json.workspace = true
 serde.workspace = true
 smithay-client-toolkit.workspace = true
@@ -31,5 +32,4 @@ zbus.workspace = true
 [build-dependencies]
 aurora-i18n-build.workspace = true
 
-[dev-dependencies]
-tempfile.workspace = true
+

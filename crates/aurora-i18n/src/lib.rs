@@ -63,6 +63,7 @@ fn page_key(id: aurora_common::pages::PageId) -> common::Key {
         PageId::Permissions => common::Key::PagePermissionsLabel,
         PageId::Defaults => common::Key::PageDefaultsLabel,
         PageId::About => common::Key::PageAboutLabel,
+        PageId::InputMethod => common::Key::PageInputMethodLabel,
         PageId::Language => common::Key::PageLanguageLabel,
     }
 }

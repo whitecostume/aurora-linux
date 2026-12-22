@@ -96,7 +96,7 @@ pub struct Page {
 /// launcher also needs to turn a query into the flag that opens the page; a
 /// second copy of the strings here would let the search result and the page it
 /// opens drift apart.
-pub const PAGES: [Page; 20] = [
+pub const PAGES: [Page; 21] = [
     Page {
         tab: Tab::Appearance,
         info: &pages::PAGES[0],
@@ -141,44 +141,48 @@ pub const PAGES: [Page; 20] = [
         info: &pages::PAGES[9],
     },
     Page {
-        tab: Tab::Accessibility,
+        tab: Tab::InputMethod,
         info: &pages::PAGES[10],
     },
     Page {
-        tab: Tab::Drivers,
+        tab: Tab::Accessibility,
         info: &pages::PAGES[11],
     },
     Page {
-        tab: Tab::Startup,
+        tab: Tab::Drivers,
         info: &pages::PAGES[12],
     },
     Page {
-        tab: Tab::Storage,
+        tab: Tab::Startup,
         info: &pages::PAGES[13],
     },
     Page {
-        tab: Tab::Network,
+        tab: Tab::Storage,
         info: &pages::PAGES[14],
     },
     Page {
-        tab: Tab::Bluetooth,
+        tab: Tab::Network,
         info: &pages::PAGES[15],
     },
     Page {
-        tab: Tab::Printers,
+        tab: Tab::Bluetooth,
         info: &pages::PAGES[16],
     },
     Page {
-        tab: Tab::Permissions,
+        tab: Tab::Printers,
         info: &pages::PAGES[17],
     },
     Page {
-        tab: Tab::Defaults,
+        tab: Tab::Permissions,
         info: &pages::PAGES[18],
     },
     Page {
-        tab: Tab::About,
+        tab: Tab::Defaults,
         info: &pages::PAGES[19],
+    },
+    Page {
+        tab: Tab::About,
+        info: &pages::PAGES[20],
     },
 ];
 
@@ -705,9 +709,9 @@ mod tests {
             .expect("language row");
         assert_eq!(index, 9);
         assert_eq!(ordered[8], Tab::Updates);
-        assert_eq!(ordered[10], Tab::Accessibility);
-        assert_eq!(ordered[11], Tab::Drivers);
-        assert_eq!(ordered[14], Tab::Network);
+        assert_eq!(ordered[11], Tab::Accessibility);
+        assert_eq!(ordered[12], Tab::Drivers);
+        assert_eq!(ordered[15], Tab::Network);
         // The heading above it belongs to 系统; the language row does not open
         // one itself, so its rectangle starts 30 px (item) plus the design's
         // 2 px nav gap under the previous row.
@@ -817,7 +821,7 @@ mod tests {
         }
         // With 20 rows the nav uses its own scroll region.
         let bottom = rows.last().expect("rows").rect.y + rows.last().unwrap().rect.height;
-        assert_eq!(bottom, 826, "the nav's content height changed");
+        assert_eq!(bottom, 858, "the nav's content height changed");
         // And it fits the column's width.
         for row in &rows {
             assert!(row.rect.x + row.rect.width <= NAV_W);

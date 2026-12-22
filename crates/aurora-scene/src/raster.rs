@@ -1,7 +1,7 @@
 //! CPU replay into a caller-owned, little-endian wl_shm ARGB8888 buffer, plus
 //! cached offscreen snapshot compositing for smooth surface transitions.
 
-use super::{Image, Rect, ResolvedFill, Snapshot, TextAlign, merge, text::SkiaTextRenderer};
+use super::{Image, Rect, ResolvedFill, Snapshot, TextAlign, merge};
 use skia_safe::{
     AlphaType, Color, Color4f, ColorType, Data, FilterMode, Image as SkImage, ImageInfo, Paint,
     QuickReject, RRect, Rect as SkRect, TileMode, canvas::SaveLayerRec, gradient, images, paint,
@@ -41,7 +41,7 @@ impl RasterTarget<'_> {
         &mut self,
         scene: &Snapshot,
         previous: Option<&Snapshot>,
-        fonts: Option<&SkiaTextRenderer>,
+        fonts: Option<&aurora_text::TextRenderer>,
     ) -> Result<Vec<Rect>, &'static str> {
         if self.width <= 0
             || self.height <= 0
@@ -110,7 +110,7 @@ impl RasterTarget<'_> {
 /// without re-shaping text or nearest-neighbour resampling on every frame.
 pub fn snapshot_image(
     scene: &Snapshot,
-    fonts: Option<&SkiaTextRenderer>,
+    fonts: Option<&aurora_text::TextRenderer>,
     width: i32,
     height: i32,
     scale: f32,
@@ -202,7 +202,7 @@ pub fn composite_transformed_argb8888(
 pub fn replay(
     canvas: &skia_safe::Canvas,
     scene: &Snapshot,
-    fonts: Option<&SkiaTextRenderer>,
+    fonts: Option<&aurora_text::TextRenderer>,
     scale: f32,
     damage: &[Rect],
 ) -> Result<(), &'static str> {
@@ -253,7 +253,7 @@ fn build_linear_gradient(
 fn draw(
     canvas: &skia_safe::Canvas,
     item: &super::Item,
-    fonts: Option<&SkiaTextRenderer>,
+    fonts: Option<&aurora_text::TextRenderer>,
     paint: &mut Paint,
     scale: f32,
 ) -> Result<(), &'static str> {

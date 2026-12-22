@@ -35,11 +35,14 @@ mkdir -p "$SPACE/data/fcitx5/addon"
 echo evil >"$SPACE/data/fcitx5/addon/evil.conf"
 
 OUT="$TMP/out"
-if ! HOME="$TMP/home" XDG_RUNTIME_DIR="$TMP/run" \
+if ! HOME="$TMP/home" XDG_DATA_HOME="$TMP/home/.local/share" XDG_RUNTIME_DIR="$TMP/run" \
     AURORA_APPD_IME_BINARY=/bin/sh \
     "$APPD" ime -- -c '
 set -eu
 test "$HOME" = /app/home
+test "$DBUS_SESSION_BUS_ADDRESS" = unix:path=/run/app/bus
+test -S /run/app/bus
+test ! -e /run/user/$(id -u)/bus
 test "$XDG_DATA_DIRS" = /usr/share
 test -d "$XDG_DATA_HOME/fcitx5/addon"
 ls "$XDG_DATA_HOME/fcitx5/addon" | grep -q .

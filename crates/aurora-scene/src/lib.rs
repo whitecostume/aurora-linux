@@ -4,8 +4,6 @@
 use aurora_common::theme::Theme;
 use serde::Serialize;
 use std::sync::Arc;
-#[cfg(feature = "skia")]
-pub mod text;
 
 #[cfg(feature = "skia")]
 pub mod raster;

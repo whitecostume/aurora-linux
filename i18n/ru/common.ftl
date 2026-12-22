@@ -238,3 +238,6 @@ search-source-app = Приложения
 search-source-setting = Настройки
 search-source-file = Файлы
 search-recent-parent = Недавние · { $parent }
+
+page-input-method-label = Метод ввода
+    .keywords = ввод пиньинь шуанпинь словарь fcitx5

@@ -8,7 +8,6 @@ use skia_safe::{
     },
 };
 
-use aurora_scene::text::SkiaTextRenderer;
 use aurora_text::{RasterSurface, TextColor, WEIGHT_TITLE};
 
 #[test]
@@ -43,7 +42,7 @@ fn adapter_respects_weight_tracking_and_bitmap_contract() {
         env!("CARGO_MANIFEST_DIR"),
         "/../../resources/assets/fonts/NotoSansSC-VF.ttf"
     ));
-    let renderer = SkiaTextRenderer::from_files(&[("Noto Sans SC", path)]).unwrap();
+    let renderer = aurora_text::TextRenderer::from_files(&[("Noto Sans SC", path)]).unwrap();
     let body = aurora_text::TextStyle::new(24., 32., "Noto Sans SC");
     let title = body.weight(WEIGHT_TITLE);
     let text = "Aurora 0123";
@@ -117,7 +116,7 @@ fn wrapped_labels_and_input_share_the_packaged_text_engine() {
         env!("CARGO_MANIFEST_DIR"),
         "/../../resources/assets/fonts/NotoSansSC-VF.ttf"
     ));
-    let mut engine = SkiaTextRenderer::from_files(&[("Noto Sans SC", path)]).unwrap();
+    let mut engine = aurora_text::TextRenderer::from_files(&[("Noto Sans SC", path)]).unwrap();
     for weight in [
         WEIGHT_THIN,
         WEIGHT_BODY,
@@ -178,7 +177,7 @@ fn skia_input_handles_combining_marks_long_scroll_and_preedit_underline() {
         env!("CARGO_MANIFEST_DIR"),
         "/../../resources/assets/fonts/NotoSansSC-VF.ttf"
     ));
-    let mut engine = SkiaTextRenderer::from_files(&[("Noto Sans SC", path)]).unwrap();
+    let mut engine = aurora_text::TextRenderer::from_files(&[("Noto Sans SC", path)]).unwrap();
     let style = InputStyle {
         font_size: 14.,
         line_height: 20.,

@@ -467,7 +467,7 @@ impl Shell {
 
     #[allow(clippy::too_many_arguments)]
     fn paint_window_panel<'a>(
-        text: &aurora_scene::text::SkiaTextRenderer,
+        text: &aurora_text::TextRenderer,
         panel: &mut WindowPanel,
         palette: &ShellPalette,
         theme: &aurora_common::theme::Theme,
