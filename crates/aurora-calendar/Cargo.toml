@@ -6,15 +6,13 @@ license.workspace = true
 
 [dependencies]
 aurora-ui.workspace = true
+aurora-scene = { workspace = true, features = ["wayland"] }
 anyhow.workspace = true
 aurora-common = { path = "../aurora-common" }
 aurora-i18n.workspace = true
 aurora-ics = { path = "../aurora-ics" }
-aurora-text = { path = "../aurora-text", features = ["wayland-clipboard"] }
+aurora-text = { path = "../aurora-text" }
 chrono.workspace = true
-smithay-client-toolkit.workspace = true
-wayland-client.workspace = true
-wayland-protocols = { workspace = true, features = ["client"] }
 
 [build-dependencies]
 aurora-i18n-build.workspace = true

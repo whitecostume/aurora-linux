@@ -467,12 +467,10 @@ dependencies = [
  "aurora-i18n",
  "aurora-i18n-build",
  "aurora-ics",
+ "aurora-scene",
  "aurora-text",
  "aurora-ui",
  "chrono",
- "smithay-client-toolkit",
- "wayland-client",
- "wayland-protocols",
 ]
 
 [[package]]

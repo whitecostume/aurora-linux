@@ -4,9 +4,16 @@ use aurora_common::{
     theme::Theme,
 };
 use aurora_ics::Agenda;
+use aurora_scene::{
+    CursorHint, Fill, Label, Node, NodeState, Rect as SceneRect, Semantics, Stroke, TextAlign,
+};
 use aurora_text::{
-    InputRect, InputStyle, RasterSurface, TextColor, TextRenderer, TextStyle, WEIGHT_STRONG,
-    WEIGHT_TITLE, draw_text_input,
+    InputRect, InputStyle, TextColor, TextRenderer, TextStyle, WEIGHT_STRONG, WEIGHT_TITLE,
+};
+use aurora_ui::{
+    ime::ImePreview,
+    scene::{IdGen, scrollbar_nodes, text_input_node},
+    widgets::ScrollState,
 };
 use chrono::{Datelike, NaiveDate};
 
@@ -150,7 +157,7 @@ impl Hit {
 }
 
 pub struct Frame {
-    pub canvas: RasterSurface,
+    pub root: Node,
     pub hits: Vec<Hit>,
     pub scroll: i32,
     pub scroll_max: i32,
@@ -170,39 +177,33 @@ pub struct Scene<'a> {
     pub background_scroll: i32,
     pub reveal_focus: bool,
     pub form: Option<&'a mut Form>,
+    pub title_preedit: Option<ImePreview>,
 }
 
-pub fn draw(text: &mut TextRenderer, scene: Scene<'_>) -> Frame {
+pub fn build(text: &TextRenderer, scene: Scene<'_>) -> Frame {
     let metrics = Metrics(scene.settings.text_size.factor());
-    let mut painter = Painter {
-        canvas: RasterSurface::new_transparent(scene.width, scene.height),
-        text,
-        palette: Palette::new(scene.settings),
-        focus: scene.focus,
-        hover: scene.hover,
-        hits: Vec::new(),
+    let palette = Palette::new(scene.settings);
+    let mut ids = IdGen::new(1);
+
+    let mut root = Node::new(ids.next_id(), SceneRect::xywh(0, 0, scene.width, scene.height));
+    root.fill = Some(Fill::Solid(palette.theme.surface));
+
+    let mut painter = SceneBuilder {
+        ids: &mut ids,
         metrics,
-    };
-    let palette = painter.palette;
-    painter.canvas.fill_rect(
-        0,
-        0,
-        scene.width,
-        scene.height,
-        color(palette.theme.surface),
-    );
-    let body_top = painter.toolbar(scene.width, scene.selected);
-    let viewport = InputRect::new(0, body_top, scene.width, (scene.height - body_top).max(1));
-    dump("calendar.body", viewport, 0);
-    let mut body = Painter {
-        canvas: RasterSurface::new_transparent(viewport.width, viewport.height),
-        text: painter.text,
+        text,
         palette,
         focus: scene.focus,
         hover: scene.hover,
         hits: Vec::new(),
-        metrics,
     };
+
+    let (body_top, toolbar_nodes) = painter.toolbar(scene.width, scene.selected);
+    root.children.extend(toolbar_nodes);
+
+    let viewport = InputRect::new(0, body_top, scene.width, (scene.height - body_top).max(1));
+    dump("calendar.body", viewport, 0);
+
     let stack = scene.width <= STACK_AT;
     let month_width = if stack {
         scene.width
@@ -218,8 +219,8 @@ pub fn draw(text: &mut TextRenderer, scene: Scene<'_>) -> Frame {
     };
     let entries = scene.agenda.on(scene.selected);
     let agenda_width = if stack { scene.width } else { AGENDA };
-    let agenda = body.agenda_layout(agenda_width, stack, scene.selected, &entries);
-    let agenda_height = agenda.height;
+    let agenda_layout = painter.agenda_layout(agenda_width, stack, scene.selected, &entries);
+    let agenda_height = agenda_layout.height;
     let body_height = if stack {
         month_height + agenda_height
     } else {
@@ -238,7 +239,7 @@ pub fn draw(text: &mut TextRenderer, scene: Scene<'_>) -> Frame {
                 .map(|index| month_cell(metrics, month_width, month_height, index)),
             Control::Edit(index) => {
                 let origin = if stack { month_height } else { 0 };
-                agenda.events.get(index).and_then(|item| {
+                agenda_layout.events.get(index).and_then(|item| {
                     let button = item.button?;
                     Some(InputRect::new(
                         0,
@@ -261,7 +262,12 @@ pub fn draw(text: &mut TextRenderer, scene: Scene<'_>) -> Frame {
             .clamp(0, max_scroll);
         }
     }
-    body.month(
+
+    let mut body_node = Node::new(painter.ids.next_id(), to_rect(viewport));
+    body_node.clip_children = true;
+
+    let body_hits_start = painter.hits.len();
+    let month_nodes = painter.month(
         month_width,
         month_height,
         -scroll,
@@ -269,6 +275,8 @@ pub fn draw(text: &mut TextRenderer, scene: Scene<'_>) -> Frame {
         scene.selected,
         scene.agenda,
     );
+    body_node.children.extend(month_nodes);
+
     let agenda_rect = if stack {
         InputRect::new(0, month_height - scroll, scene.width, agenda_height)
     } else {
@@ -285,56 +293,59 @@ pub fn draw(text: &mut TextRenderer, scene: Scene<'_>) -> Frame {
         month_cell(metrics, month_width, month_height, 41),
         body_top,
     );
-    body.agenda(agenda_rect, stack, &entries, &agenda);
-    painter.canvas.draw_surface(&body.canvas, 0, body_top);
-    painter.hits.extend(body.hits.into_iter().map(|mut hit| {
+    let agenda_nodes = painter.agenda(agenda_rect, stack, &entries, &agenda_layout);
+    body_node.children.extend(agenda_nodes);
+    root.children.push(body_node);
+
+    for hit in &mut painter.hits[body_hits_start..] {
         hit.rect.y += body_top;
         hit.clip = Some(viewport);
-        hit
-    }));
-    if max_scroll > 0 {
-        scroll_indicator(
-            &mut painter.canvas,
-            viewport,
-            scroll,
-            max_scroll,
-            palette.muted,
-        );
     }
-    let frame = if let Some(form) = scene.form {
+
+    if max_scroll > 0 {
+        root.children
+            .push(painter.scroll_bar(viewport, scroll, body_height, palette.muted));
+    }
+
+    let (hits, final_scroll, final_max) = if let Some(form) = scene.form {
         painter.hits.clear();
-        painter.form(
+        let (modal_nodes, form_scroll, form_max) = painter.form(
             scene.width,
             scene.height,
             form,
             scene.scroll,
             scene.reveal_focus,
             scene.input_focus,
-        )
+            scene.title_preedit,
+        );
+        root.children.extend(modal_nodes);
+        (painter.hits, form_scroll, form_max)
     } else {
-        Frame {
-            canvas: painter.canvas,
-            hits: painter.hits,
-            scroll,
-            scroll_max: max_scroll,
-        }
+        (painter.hits, scroll, max_scroll)
     };
+
     if let Some(focus) = scene.focus
         && std::env::var_os("AURORA_LAYOUT_DUMP").is_some()
-        && let Some(hit) = frame.hits.iter().find(|hit| hit.control == focus)
+        && let Some(hit) = hits.iter().find(|hit| hit.control == focus)
     {
         dump(&format!("calendar.focus.{focus:?}"), hit.rect, 0);
         if let Some(clip) = hit.clip {
             dump("calendar.focus_clip", clip, 0);
         }
     }
-    frame
+
+    Frame {
+        root,
+        hits,
+        scroll: final_scroll,
+        scroll_max: final_max,
+    }
 }
 
-struct Painter<'a> {
+struct SceneBuilder<'a> {
+    ids: &'a mut IdGen,
     metrics: Metrics,
-    canvas: RasterSurface,
-    text: &'a mut TextRenderer,
+    text: &'a TextRenderer,
     palette: Palette,
     focus: Option<Control>,
     hover: Option<Control>,
@@ -358,33 +369,7 @@ struct EventLayout {
     repeat_y: i32,
 }
 
-impl Painter<'_> {
-    fn label(&mut self, value: &str, rect: InputRect, style: TextStyle, ink: [u8; 4]) -> i32 {
-        let style = self.metrics.style(style);
-        self.text.draw_styled(
-            &mut self.canvas,
-            value,
-            rect.x,
-            rect.y,
-            rect.width.max(1) as f32,
-            style,
-            color(ink),
-        )
-    }
-
-    fn centered(&mut self, value: &str, rect: InputRect, style: TextStyle, ink: [u8; 4]) {
-        let measured = self.metrics.style(style);
-        let width = self.text.measure_styled(value, measured).ceil() as i32;
-        let x = rect.x + (rect.width - width).max(0) / 2;
-        let y = rect.y + (rect.height as f32 - measured.line_height).round() as i32 / 2;
-        self.label(
-            value,
-            InputRect::new(x, y, rect.width - (x - rect.x), rect.height),
-            style,
-            ink,
-        );
-    }
-
+impl SceneBuilder<'_> {
     fn register(&mut self, control: Control, rect: InputRect) {
         self.hits.push(Hit {
             control,
@@ -393,40 +378,55 @@ impl Painter<'_> {
         });
     }
 
-    fn rounded(&mut self, rect: InputRect, radius: f32, fill: [u8; 4], line: [u8; 4]) {
+    fn rect_node(&mut self, rect: InputRect, radius: f32, fill: [u8; 4], line: [u8; 4]) -> Node {
+        let mut node = Node::new(self.ids.next_id(), to_rect(rect));
         if fill[3] > 0 {
-            self.canvas.fill_rounded_rect(
-                rect.x as f32,
-                rect.y as f32,
-                rect.width as f32,
-                rect.height as f32,
-                radius,
-                color(fill),
-            );
+            node.fill = Some(Fill::Solid(fill));
         }
-        self.stroke(rect, radius, line);
-    }
-
-    fn stroke(&mut self, rect: InputRect, radius: f32, line: [u8; 4]) {
-        self.canvas.stroke_rounded_rect(
-            rect.x as f32,
-            rect.y as f32,
-            rect.width as f32,
-            rect.height as f32,
-            radius,
-            color(line),
-        );
-    }
-
-    fn focus_ring(&mut self, control: Control, rect: InputRect) {
-        if self.focus == Some(control) {
-            for offset in [3, 4] {
-                self.stroke(inset(rect, -offset), 7.0 + offset as f32, self.palette.ink);
-            }
+        node.radius = radius;
+        if line[3] > 0 {
+            node.stroke = Some(Stroke::new(line, 1.0));
         }
+        node
     }
 
-    fn button_width(&mut self, value: &str, primary: bool) -> i32 {
+    #[allow(clippy::too_many_arguments)]
+    fn label_node(
+        &mut self,
+        value: &str,
+        rect: InputRect,
+        style: TextStyle,
+        ink: [u8; 4],
+        align: TextAlign,
+        vertical_center: bool,
+        single_line: bool,
+    ) -> Node {
+        let mut node = Node::new(self.ids.next_id(), to_rect(rect));
+        let mut label = Label::new(value, self.metrics.style(style))
+            .color(ink)
+            .align(align);
+        if vertical_center {
+            label = label.vertical_center();
+        }
+        if single_line {
+            label = label.single_line();
+        }
+        node.label = Some(label);
+        node
+    }
+
+    fn focus_ring_node(&mut self, control: Control, rect: InputRect) -> Option<Node> {
+        if self.focus != Some(control) {
+            return None;
+        }
+        let ring = inset(rect, -4);
+        let mut node = Node::new(self.ids.next_id(), to_rect(ring));
+        node.radius = 11.0;
+        node.stroke = Some(Stroke::new(self.palette.ink, 2.0));
+        Some(node)
+    }
+
+    fn button_width(&self, value: &str, primary: bool) -> i32 {
         let style = if primary {
             BODY.weight(WEIGHT_TITLE)
         } else {
@@ -439,14 +439,14 @@ impl Painter<'_> {
             + 2
     }
 
-    fn button(
+    fn button_nodes(
         &mut self,
         value: &str,
         rect: InputRect,
         control: Control,
         primary: bool,
         style: TextStyle,
-    ) {
+    ) -> Vec<Node> {
         let palette = self.palette;
         let (fill, line, ink) = if primary {
             let fill = if self.hover == Some(control) {
@@ -480,22 +480,38 @@ impl Painter<'_> {
                 palette.theme.text,
             )
         };
-        self.rounded(rect, 7.0, fill, line);
-        self.centered(
+        let mut btn = self.rect_node(rect, 7.0, fill, line);
+        btn.interactive = true;
+        btn.cursor = CursorHint::Pointer;
+        btn.semantics = Some(Semantics::new("button", value));
+        btn.state = NodeState {
+            focused: self.focus == Some(control),
+            ..NodeState::default()
+        };
+        let text_style = if primary {
+            style.weight(WEIGHT_TITLE)
+        } else {
+            style
+        };
+        let text_child = self.label_node(
             value,
-            rect,
-            if primary {
-                style.weight(WEIGHT_TITLE)
-            } else {
-                style
-            },
+            InputRect::new(0, 0, rect.width, rect.height),
+            text_style,
             ink,
+            TextAlign::Center,
+            true,
+            true,
         );
-        self.focus_ring(control, rect);
+        btn.children.push(text_child);
         self.register(control, rect);
+        let mut out = vec![btn];
+        if let Some(ring) = self.focus_ring_node(control, rect) {
+            out.push(ring);
+        }
+        out
     }
 
-    fn toolbar(&mut self, width: i32, date: NaiveDate) -> i32 {
+    fn toolbar(&mut self, width: i32, date: NaiveDate) -> (i32, Vec<Node>) {
         let (pad, gap, button) = (
             self.metrics.px(PAD),
             self.metrics.px(GAP),
@@ -534,16 +550,31 @@ impl Painter<'_> {
         let middle_end = if split { width - pad } else { right.x - gap };
         let middle = InputRect::new(middle_x, middle_y, (middle_end - middle_x).max(1), button);
         let arrow = TextStyle::new(18.0, 25.2, "Inter");
-        self.button("‹", prev, Control::Previous, false, arrow);
-        self.button("›", next, Control::Next, false, arrow);
-        self.button(&today, left, Control::Today, false, BODY);
-        self.centered(&title, middle, MONTH, self.palette.theme.text);
-        self.button(&new, right, Control::New, true, BODY);
+
+        let mut nodes = Vec::new();
+        nodes.extend(self.button_nodes("‹", prev, Control::Previous, false, arrow));
+        nodes.extend(self.button_nodes("›", next, Control::Next, false, arrow));
+        nodes.extend(self.button_nodes(&today, left, Control::Today, false, BODY));
+        nodes.push(self.label_node(
+            &title,
+            middle,
+            MONTH,
+            self.palette.theme.text,
+            TextAlign::Center,
+            true,
+            true,
+        ));
+        nodes.extend(self.button_nodes(&new, right, Control::New, true, BODY));
+
         let height = right_y + button + pad + 1;
         dump("calendar.tools.new", right, 0);
-        self.canvas
-            .fill_rect(0, height - 1, width, 1, color(self.palette.line));
-        height
+        nodes.push(self.rect_node(
+            InputRect::new(0, height - 1, width, 1),
+            0.0,
+            self.palette.line,
+            [0; 4],
+        ));
+        (height, nodes)
     }
 
     fn month(
@@ -554,12 +585,14 @@ impl Painter<'_> {
         today: NaiveDate,
         selected: NaiveDate,
         agenda: &Agenda,
-    ) {
+    ) -> Vec<Node> {
         let palette = self.palette;
         let metrics = self.metrics;
+        let mut nodes = Vec::with_capacity(64);
+
         for index in 0..7 {
             let cell = month_cell(metrics, width, height, index);
-            self.centered(
+            nodes.push(self.label_node(
                 &aurora_i18n::weekday_short(index),
                 InputRect::new(
                     cell.x,
@@ -569,10 +602,14 @@ impl Painter<'_> {
                 ),
                 SMALL,
                 palette.theme.text_2,
-            );
+                TextAlign::Center,
+                true,
+                true,
+            ));
         }
+
         let dates = month_days(selected);
-        for (index, date) in dates.into_iter().enumerate() {
+        for (index, date) in dates.iter().copied().enumerate() {
             let mut cell = month_cell(metrics, width, height, index);
             cell.y += y;
             let active = date == selected;
@@ -587,7 +624,16 @@ impl Painter<'_> {
             } else {
                 (palette.card, palette.line)
             };
-            self.rounded(cell, 7.0, fill, line);
+            let mut card = self.rect_node(cell, 7.0, fill, line);
+            card.interactive = true;
+            card.cursor = CursorHint::Pointer;
+            card.semantics = Some(Semantics::new("gridcell", date.to_string()));
+            card.state = NodeState {
+                selected: active,
+                focused: self.focus == Some(control),
+                ..NodeState::default()
+            };
+
             let day = date.day().to_string();
             let is_today = date == today;
             let ink = if is_today {
@@ -597,17 +643,33 @@ impl Painter<'_> {
             } else {
                 palette.theme.text
             };
-            let number = inset(cell, metrics.px(5) + 1);
+            let pad_in = metrics.px(5) + 1;
+            let num_w = (cell.width - 2 * pad_in).max(1);
             let style = if is_today {
                 BODY.weight(WEIGHT_STRONG)
             } else {
                 BODY
             };
-            self.label(&day, number, style, ink);
+            card.children.push(self.label_node(
+                &day,
+                InputRect::new(pad_in, pad_in, num_w, metrics.px(19)),
+                style,
+                ink,
+                TextAlign::Left,
+                false,
+                true,
+            ));
             if is_today {
-                let width = self.text.measure_styled(&day, metrics.style(style)).round() as i32;
-                self.canvas
-                    .fill_rect(number.x, number.y + metrics.px(17), width, 1, color(ink));
+                let underline_w = self
+                    .text
+                    .measure_styled(&day, metrics.style(style))
+                    .round() as i32;
+                card.children.push(self.rect_node(
+                    InputRect::new(pad_in, pad_in + metrics.px(17), underline_w, 1),
+                    0.0,
+                    ink,
+                    [0; 4],
+                ));
             }
             let count = agenda.on(date).len();
             if count > 0 {
@@ -617,37 +679,40 @@ impl Painter<'_> {
                     || self
                         .text
                         .measure_styled(&caption, metrics.style(count_style))
-                        > number.width as f32
+                        > num_w as f32
                 {
                     "•".to_owned()
                 } else {
                     caption
                 };
-                self.label(
+                card.children.push(self.label_node(
                     &caption,
-                    InputRect::new(
-                        number.x,
-                        cell.y + cell.height - metrics.px(20),
-                        number.width,
-                        metrics.px(14),
-                    ),
+                    InputRect::new(pad_in, cell.height - metrics.px(20), num_w, metrics.px(14)),
                     count_style,
                     palette.theme.text_2,
-                );
+                    TextAlign::Left,
+                    false,
+                    true,
+                ));
             }
+            nodes.push(card);
             self.register(control, cell);
         }
+
         if let Some(Control::Day(date)) = self.focus
             && let Some(index) = dates.iter().position(|candidate| *candidate == date)
         {
             let mut rect = month_cell(metrics, width, height, index);
             rect.y += y;
-            self.focus_ring(Control::Day(date), rect);
+            if let Some(ring) = self.focus_ring_node(Control::Day(date), rect) {
+                nodes.push(ring);
+            }
         }
+        nodes
     }
 
     fn agenda_layout(
-        &mut self,
+        &self,
         width: i32,
         stack: bool,
         date: NaiveDate,
@@ -657,7 +722,7 @@ impl Painter<'_> {
         let pad = metrics.px(PAD);
         let gap = metrics.px(GAP);
         let button_height = metrics.px(BUTTON);
-        let inset = gap + 1;
+        let inset_px = gap + 1;
         let x = pad + i32::from(!stack);
         let width = (width - x - pad).max(1);
         let weekday = date.weekday().num_days_from_monday() as usize;
@@ -665,13 +730,12 @@ impl Painter<'_> {
         let heading_height =
             self.text
                 .measure_wrapped_styled(&heading, metrics.style(HEADING), width as f32);
-        // .agenda-head contains a heading and a body line box for the count.
         let body_line = metrics.style(BODY).line_height.round() as i32;
         let list_top = pad + heading_height + body_line + AGENDA_HEAD_MARGIN;
         let mut y = list_top;
         let mut events = Vec::with_capacity(entries.len());
         for entry in entries {
-            let content_width = (width - 2 * inset).max(1);
+            let content_width = (width - 2 * inset_px).max(1);
             let title_height = self.text.measure_wrapped_styled(
                 &entry.event.title,
                 metrics.style(BODY.weight(WEIGHT_TITLE)),
@@ -693,7 +757,7 @@ impl Painter<'_> {
             let detail_height =
                 self.text
                     .measure_wrapped_styled(&when, metrics.style(SMALL), content_width as f32);
-            let actions_y = y + inset + title_height + detail_height.max(body_line) + GAP;
+            let actions_y = y + inset_px + title_height + detail_height.max(body_line) + GAP;
             let mut bottom = actions_y;
             let mut repeat_y = actions_y;
             let button = if entry.imported {
@@ -730,13 +794,13 @@ impl Painter<'_> {
                     }
                 }
                 Some(InputRect::new(
-                    x + inset,
+                    x + inset_px,
                     actions_y,
                     button_width,
                     button_height,
                 ))
             };
-            let card = InputRect::new(x, y, width, bottom + inset - y);
+            let card = InputRect::new(x, y, width, bottom + inset_px - y);
             events.push(EventLayout {
                 card,
                 title_height,
@@ -745,7 +809,7 @@ impl Painter<'_> {
                 button,
                 repeat_y,
             });
-            y = bottom + inset + GAP;
+            y = bottom + inset_px + GAP;
         }
         let height = pad
             + if entries.is_empty() {
@@ -768,32 +832,41 @@ impl Painter<'_> {
         stack: bool,
         entries: &[aurora_ics::Entry<'_>],
         layout: &AgendaLayout,
-    ) {
+    ) -> Vec<Node> {
         let palette = self.palette;
         let metrics = self.metrics;
         let pad = metrics.px(PAD);
         let gap = metrics.px(GAP);
-        self.canvas.fill_rect(
-            rect.x,
-            rect.y,
-            rect.width,
-            rect.height,
-            color(palette.theme.sidebar),
-        );
+
+        let mut nodes = Vec::new();
+        nodes.push(self.rect_node(rect, 0.0, palette.theme.sidebar, [0; 4]));
         let (line_w, line_h) = if stack {
             (rect.width, 1)
         } else {
             (1, rect.height)
         };
-        self.canvas
-            .fill_rect(rect.x, rect.y, line_w, line_h, color(palette.line));
+        nodes.push(self.rect_node(
+            InputRect::new(rect.x, rect.y, line_w, line_h),
+            0.0,
+            palette.line,
+            [0; 4],
+        ));
+
         let mut body = inset(rect, pad);
         if !stack {
             body.x += 1;
             body.width -= 1;
         }
-        self.label(&layout.heading, body, HEADING, palette.theme.text);
-        self.label(
+        nodes.push(self.label_node(
+            &layout.heading,
+            InputRect::new(body.x, body.y, body.width, layout.heading_height),
+            HEADING,
+            palette.theme.text,
+            TextAlign::Left,
+            false,
+            false,
+        ));
+        nodes.push(self.label_node(
             &one(Key::Total, entries.len()),
             InputRect::new(
                 body.x,
@@ -803,15 +876,21 @@ impl Painter<'_> {
             ),
             SMALL,
             palette.muted,
-        );
+            TextAlign::Left,
+            false,
+            true,
+        ));
         if entries.is_empty() {
             let y = rect.y + layout.list_top;
-            self.label(
+            nodes.push(self.label_node(
                 &aurora_i18n::common::calendar_empty(),
                 InputRect::new(body.x, y, body.width, metrics.px(16)),
                 SMALL,
                 palette.muted,
-            );
+                TextAlign::Left,
+                false,
+                true,
+            ));
         }
         for (index, (entry, item)) in entries.iter().zip(&layout.events).enumerate() {
             let place = |mut child: InputRect| {
@@ -820,25 +899,31 @@ impl Painter<'_> {
                 child
             };
             let card = place(item.card);
-            self.rounded(card, 9.0, palette.card, palette.line);
+            nodes.push(self.rect_node(card, 9.0, palette.card, palette.line));
             let content = inset(card, gap + 1);
-            self.label(
+            nodes.push(self.label_node(
                 &entry.event.title,
-                content,
+                InputRect::new(content.x, content.y, content.width, item.title_height),
                 BODY.weight(WEIGHT_TITLE),
                 palette.theme.text,
-            );
-            self.label(
+                TextAlign::Left,
+                false,
+                false,
+            ));
+            nodes.push(self.label_node(
                 &item.when,
                 InputRect::new(
                     content.x,
                     content.y + item.title_height + metrics.px(2),
                     content.width,
-                    metrics.px(16),
+                    metrics.px(32),
                 ),
                 SMALL,
                 palette.muted,
-            );
+                TextAlign::Left,
+                false,
+                false,
+            ));
             let actions = rect.y + item.actions_y;
             if let Some(button) = item.button {
                 let button = place(button);
@@ -850,9 +935,9 @@ impl Painter<'_> {
                 } else {
                     Key::EditSeries
                 });
-                self.button(&edit, button, Control::Edit(index), false, BODY);
+                nodes.extend(self.button_nodes(&edit, button, Control::Edit(index), false, BODY));
                 if repeat != CalendarRepeat::None {
-                    let (x, y, width) = if item.repeat_y == item.actions_y {
+                    let (x, y, w) = if item.repeat_y == item.actions_y {
                         let x = button.x + button.width + gap;
                         (
                             x,
@@ -862,33 +947,42 @@ impl Painter<'_> {
                     } else {
                         (content.x, rect.y + item.repeat_y, content.width)
                     };
-                    self.label(
+                    nodes.push(self.label_node(
                         &t(repeat_label(repeat)),
-                        InputRect::new(x, y, width, metrics.px(16)),
+                        InputRect::new(x, y, w.max(1), metrics.px(16)),
                         SMALL,
                         palette.muted,
-                    );
+                        TextAlign::Left,
+                        false,
+                        false,
+                    ));
                 }
             } else {
-                self.label(
+                nodes.push(self.label_node(
                     &t(Key::Imported),
                     InputRect::new(content.x, actions, content.width, metrics.px(16)),
                     SMALL,
                     palette.muted,
-                );
+                    TextAlign::Left,
+                    false,
+                    false,
+                ));
             }
         }
+        nodes
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn form(
-        mut self,
+        &mut self,
         width: i32,
         height: i32,
         form: &mut Form,
         requested_scroll: i32,
         reveal_focus: bool,
         input_focus: Option<Control>,
-    ) -> Frame {
+        title_preedit: Option<ImePreview>,
+    ) -> (Vec<Node>, i32, i32) {
         let palette = self.palette;
         let metrics = self.metrics;
         let pad = metrics.px(PAD);
@@ -953,28 +1047,15 @@ impl Painter<'_> {
         );
         dump("calendar.form", rect, 0);
         let viewport = inset(rect, 1);
-        self.canvas
-            .fill_rect(0, 0, width, height, color([0, 0, 0, 136]));
-        self.rounded(rect, 14.0, palette.theme.surface, palette.line);
+
         let max_scroll = content_height - box_height;
         let mut scroll = requested_scroll.clamp(0, max_scroll);
-        let mut panel = Painter {
-            canvas: RasterSurface::new_transparent(viewport.width, viewport.height),
-            text: self.text,
-            palette,
-            focus: self.focus,
-            hover: self.hover,
-            hits: Vec::new(),
-            metrics,
-        };
         if reveal_focus {
             let target = match input_focus {
                 Some(Control::Field(field)) => positions
                     .iter()
                     .find(|(key, _, _)| *key == field)
-                    .map(|(_, y, rect)| {
-                        InputRect::new(rect.x, *y, rect.width, rect.y + rect.height - *y)
-                    }),
+                    .map(|(_, y, r)| InputRect::new(r.x, *y, r.width, r.y + r.height - *y)),
                 Some(Control::Save | Control::Cancel) => {
                     Some(InputRect::new(0, footer_y, form_width, button))
                 }
@@ -984,12 +1065,29 @@ impl Painter<'_> {
                 scroll = reveal(scroll, viewport.height, target).clamp(0, max_scroll);
             }
         }
-        panel.label(
+
+        let mut modal_nodes = Vec::new();
+        modal_nodes.push(self.rect_node(
+            InputRect::new(0, 0, width, height),
+            0.0,
+            [0, 0, 0, 136],
+            [0; 4],
+        ));
+        modal_nodes.push(self.rect_node(rect, 14.0, palette.theme.surface, palette.line));
+
+        let mut panel = Node::new(self.ids.next_id(), to_rect(viewport));
+        panel.clip_children = true;
+
+        panel.children.push(self.label_node(
             &heading,
             InputRect::new(pad, pad - scroll, inner_width, heading_height),
             HEADING,
             palette.theme.text,
-        );
+            TextAlign::Left,
+            false,
+            false,
+        ));
+
         let mut dropdown = None;
         for (field, label_y, mut field_rect) in positions {
             field_rect.y -= scroll;
@@ -999,7 +1097,7 @@ impl Painter<'_> {
             if field == Field::Mode {
                 dump("calendar.form.mode", field_rect, 0);
             }
-            panel.label(
+            panel.children.push(self.label_node(
                 &t(field.label()),
                 InputRect::new(
                     field_rect.x,
@@ -1009,11 +1107,13 @@ impl Painter<'_> {
                 ),
                 SMALL,
                 palette.theme.text_2,
-            );
+                TextAlign::Left,
+                false,
+                false,
+            ));
             let control = Control::Field(field);
             if let Some(input) = form.input(field) {
                 let enabled = input_focus == Some(control);
-                panel.rounded(field_rect, 7.0, palette.card, palette.line);
                 let (body, padding) = metrics.form_input();
                 let style = InputStyle {
                     font_size: body.font_size,
@@ -1021,25 +1121,49 @@ impl Painter<'_> {
                     family: body.family,
                     text: color(palette.theme.text),
                     placeholder: color(palette.muted),
-                    background: color([0; 4]),
-                    border: color([0; 4]),
+                    background: color(palette.card),
+                    border: color(palette.line),
                     accent: color(palette.ink),
                     radius: 7.0,
                     padding,
                 };
-                draw_text_input(
-                    &mut panel.canvas,
-                    panel.text,
-                    input,
-                    field_rect,
-                    &style,
-                    enabled,
-                    "",
-                );
-                panel.register(control, field_rect);
+                let input_node = if field == Field::Title
+                    && enabled
+                    && let Some(mut preview) = title_preedit.clone()
+                {
+                    let node = text_input_node(
+                        self.ids,
+                        to_rect(field_rect),
+                        self.text,
+                        &mut preview.field,
+                        &style,
+                        preview.show_caret,
+                        "",
+                        Some(preview.preedit_range),
+                        None,
+                    );
+                    input.set_scroll(preview.field.scroll());
+                    node
+                } else {
+                    text_input_node(
+                        self.ids,
+                        to_rect(field_rect),
+                        self.text,
+                        input,
+                        &style,
+                        enabled,
+                        "",
+                        None,
+                        None,
+                    )
+                };
+                panel.children.push(input_node);
+                self.register(control, field_rect);
             } else if let Some(option) = form.option(field) {
                 let label = option_label(field, option);
-                panel.select_field(field_rect, &label, control, false);
+                panel
+                    .children
+                    .extend(self.select_field_nodes(field_rect, &label, control, false));
                 if let Some((open, highlighted)) = form.choices
                     && open == field
                 {
@@ -1053,40 +1177,50 @@ impl Painter<'_> {
                 } else {
                     form.end.text().to_string()
                 };
-                panel.select_field(field_rect, &text_value, control, true);
+                panel
+                    .children
+                    .extend(self.select_field_nodes(field_rect, &text_value, control, true));
             }
-            panel.focus_ring(control, field_rect);
+            if let Some(ring) = self.focus_ring_node(control, field_rect) {
+                panel.children.push(ring);
+            }
         }
+
         let footer_y = footer_y - scroll;
         if let Some(error) = form.error {
-            panel.label(
+            panel.children.push(self.label_node(
                 &t(error),
                 InputRect::new(pad, error_y - scroll, inner_width, error_height),
                 BODY,
                 palette.error,
-            );
+                TextAlign::Left,
+                false,
+                false,
+            ));
         }
+
         let save = t(Key::Save);
         let cancel = aurora_i18n::common::switcher_cancel();
-        let save_width = panel.button_width(&save, true).min(inner_width / 2);
-        let cancel_width = panel
+        let save_width = self.button_width(&save, true).min(inner_width / 2);
+        let cancel_width = self
             .button_width(&cancel, false)
             .min(inner_width - gap - save_width);
         let save_x = pad + inner_width - save_width;
-        panel.button(
+        panel.children.extend(self.button_nodes(
             &cancel,
             InputRect::new(save_x - gap - cancel_width, footer_y, cancel_width, button),
             Control::Cancel,
             false,
             BODY,
-        );
-        panel.button(
+        ));
+        panel.children.extend(self.button_nodes(
             &save,
             InputRect::new(save_x, footer_y, save_width, button),
             Control::Save,
             true,
             BODY,
-        );
+        ));
+
         if let Some((field, anchor, index)) = dropdown {
             let rows = option_count(field) as i32;
             let menu_height = rows * button + 2;
@@ -1096,106 +1230,129 @@ impl Painter<'_> {
                 anchor.y - menu_height
             }
             .clamp(0, (viewport.height - menu_height).max(0));
-            panel.rounded(
+            panel.children.push(self.rect_node(
                 InputRect::new(anchor.x, y, anchor.width, menu_height),
                 7.0,
                 palette.theme.surface,
                 palette.line,
-            );
+            ));
             for row in 0..rows {
                 let item =
                     InputRect::new(anchor.x + 1, y + 1 + row * button, anchor.width - 2, button);
-                if row as usize == index {
-                    panel.rounded(item, 6.0, palette.selection, [0; 4]);
-                }
-                panel.label(
+                let fill = if row as usize == index {
+                    palette.selection
+                } else {
+                    [0; 4]
+                };
+                let mut cell = self.rect_node(item, 6.0, fill, [0; 4]);
+                cell.interactive = true;
+                cell.cursor = CursorHint::Pointer;
+                let pad_x = self.metrics.px(8) + 1;
+                cell.children.push(self.label_node(
                     &option_label(field, row as usize),
-                    panel.field_label_rect(item, 0),
+                    InputRect::new(pad_x, 0, (item.width - 2 * pad_x).max(1), item.height),
                     BODY,
                     palette.theme.text,
-                );
-                panel.register(Control::Choice(row as usize), item);
+                    TextAlign::Left,
+                    true,
+                    true,
+                ));
+                panel.children.push(cell);
+                self.register(Control::Choice(row as usize), item);
             }
         }
-        self.canvas
-            .draw_surface(&panel.canvas, viewport.x, viewport.y);
-        self.hits = panel
-            .hits
-            .into_iter()
-            .map(|mut hit| {
-                hit.rect.x += viewport.x;
-                hit.rect.y += viewport.y;
-                hit.clip = Some(viewport);
-                hit
-            })
-            .collect();
+
+        modal_nodes.push(panel);
+        for hit in &mut self.hits {
+            hit.rect.x += viewport.x;
+            hit.rect.y += viewport.y;
+            hit.clip = Some(viewport);
+        }
         if max_scroll > 0 {
-            scroll_indicator(
-                &mut self.canvas,
-                viewport,
-                scroll,
-                max_scroll,
-                palette.muted,
-            );
+            modal_nodes.push(self.scroll_bar(viewport, scroll, content_height, palette.muted));
         }
-        Frame {
-            canvas: self.canvas,
-            hits: self.hits,
-            scroll,
-            scroll_max: max_scroll,
-        }
+
+        (modal_nodes, scroll, max_scroll)
     }
 
-    fn field_label_rect(&self, rect: InputRect, trailing: i32) -> InputRect {
-        let inset = self.metrics.px(8) + 1;
-        let y = rect.y + (rect.height - self.metrics.style(BODY).line_height.round() as i32) / 2;
-        InputRect::new(
-            rect.x + inset,
-            y,
-            rect.width - 2 * inset - trailing,
-            rect.height,
-        )
-    }
-
-    fn select_field(&mut self, rect: InputRect, value: &str, control: Control, disabled: bool) {
+    fn select_field_nodes(
+        &mut self,
+        rect: InputRect,
+        value: &str,
+        control: Control,
+        disabled: bool,
+    ) -> Vec<Node> {
         let palette = self.palette;
-        self.rounded(
-            rect,
-            7.0,
-            if self.hover == Some(control) && !disabled {
-                palette.hover
-            } else {
-                palette.card
-            },
-            palette.line,
-        );
+        let fill = if self.hover == Some(control) && !disabled {
+            palette.hover
+        } else {
+            palette.card
+        };
+        let mut box_node = self.rect_node(rect, 7.0, fill, palette.line);
+        box_node.interactive = !disabled;
+        box_node.cursor = if disabled {
+            CursorHint::Default
+        } else {
+            CursorHint::Pointer
+        };
         let select = matches!(
             control,
             Control::Field(Field::Mode | Field::Zone | Field::Repeat)
         );
         let arrow = self.metrics.px(17);
-        self.label(
+        let pad_x = self.metrics.px(8) + 1;
+        let text_w = (rect.width - 2 * pad_x - if select { arrow } else { 0 }).max(1);
+        box_node.children.push(self.label_node(
             value,
-            self.field_label_rect(rect, if select { arrow } else { 0 }),
+            InputRect::new(pad_x, 0, text_w, rect.height),
             BODY,
             if disabled {
                 palette.muted
             } else {
                 palette.theme.text
             },
-        );
+            TextAlign::Left,
+            true,
+            true,
+        ));
         if select {
-            self.centered(
+            box_node.children.push(self.label_node(
                 "⌄",
-                InputRect::new(rect.x + rect.width - arrow - 3, rect.y, arrow, rect.height),
+                InputRect::new(rect.width - arrow - 3, 0, arrow, rect.height),
                 BODY,
                 palette.theme.text_2,
-            );
+                TextAlign::Center,
+                true,
+                true,
+            ));
         }
         if !disabled {
             self.register(control, rect);
         }
+        vec![box_node]
     }
+
+    fn scroll_bar(
+        &mut self,
+        viewport: InputRect,
+        offset: i32,
+        content_height: i32,
+        mut ink: [u8; 4],
+    ) -> Node {
+        let state = ScrollState {
+            offset,
+            content_height,
+            viewport_height: viewport.height,
+        };
+        let track = SceneRect::xywh(viewport.x + viewport.width - 8, viewport.y, 5, viewport.height);
+        let thumb = state.thumb_rect(track).unwrap_or(track);
+        ink[3] = 128;
+        scrollbar_nodes(self.ids, track, thumb, [0; 4], ink, None)
+    }
+}
+
+fn to_rect(r: InputRect) -> SceneRect {
+    SceneRect::xywh(r.x, r.y, r.width, r.height)
 }
 
 fn month_cell(metrics: Metrics, width: i32, height: i32, index: usize) -> InputRect {
@@ -1249,28 +1406,6 @@ fn reveal(scroll: i32, height: i32, rect: InputRect) -> i32 {
     } else {
         scroll
     }
-}
-
-fn scroll_indicator(
-    canvas: &mut RasterSurface,
-    rect: InputRect,
-    value: i32,
-    max: i32,
-    mut ink: [u8; 4],
-) {
-    let height = (rect.height * rect.height / (rect.height + max))
-        .max(16)
-        .min(rect.height);
-    let y = rect.y + (rect.height - height) * value / max;
-    ink[3] = 128;
-    canvas.fill_rounded_rect(
-        (rect.x + rect.width - 8) as f32,
-        y as f32,
-        5.0,
-        height as f32,
-        2.5,
-        color(ink),
-    );
 }
 
 fn zone_name(zone: &str) -> String {
