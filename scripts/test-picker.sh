@@ -94,7 +94,7 @@ scene folder-narrow '{"dark":true,"accent":2,"reduce_motion":true,"reduce_transp
     800x600 79,42 --directory
 # Narrow + high text scale + long directory path & long filename must keep
 # Open, Cancel, Filter, Path, and Copy Path visible and non-overlapping.
-LONG_DIR="$TMP/docs/very-long-project-folder-name-for-narrow-window-uf3-check/nested-assets"
+LONG_DIR="$TMP/long-docs/very-long-project-folder-name-for-narrow-window-uf3-check/nested-assets"
 mkdir -p "$LONG_DIR"
 printf 'BLENDER\n' >"$LONG_DIR/extremely_long_blender_scene_filename_for_narrow_picker_check_2026.blend"
 WAYLAND_DISPLAY=wayland-picker-long AURORA_LAYOUT_DUMP=1 \

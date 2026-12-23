@@ -180,14 +180,14 @@ RUST_LOG="${RUST_LOG:-aurora_comp=info,smithay=error}" \
     --size 1440x900 --test-place 96,96 \
     --socket "$SOCKET2" \
     --test-layout-log "$PICKER_LOG" \
-    --test-layout-action "70:click:picker.row.1" \
-    --test-layout-action "100:click:picker.primary" \
-    --exit-after-frames 220 \
+    --test-layout-action "180:click:picker.row.1" \
+    --test-layout-action "220:click:picker.primary" \
+    --exit-after-frames 320 \
     >"$BLEND_DIR/comp.log" 2>&1 &
 COMP_PID=$!
 sleep 0.3
 HOME="$BLEND_DIR" WAYLAND_DISPLAY="$SOCKET2" AURORA_LAYOUT_DUMP=1 \
-    "$CARGO_TARGET_DIR/debug/aurora-portal" >"$PORTAL_LOG2" 2>"$PICKER_LOG" &
+    "$CARGO_TARGET_DIR/debug/aurora-portal" >"$PICKER_LOG" 2>&1 &
 PORTAL_PID=$!
 for _ in $(seq 1 40); do
     if busctl --user status "$SERVICE" >/dev/null 2>&1; then break; fi

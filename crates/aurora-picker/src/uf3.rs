@@ -326,7 +326,19 @@ fn push_tree_node(
         has_children,
     });
     if is_expanded {
+        // Ensure expanded branches (ancestors of the active directory) are
+        // visited even when a parent like `/tmp` has hundreds of siblings.
+        let mut prioritized: Vec<PathBuf> = Vec::with_capacity(subdirs.len());
+        let mut rest: Vec<PathBuf> = Vec::new();
         for sub in subdirs {
+            if expanded.contains(&sub) {
+                prioritized.push(sub);
+            } else {
+                rest.push(sub);
+            }
+        }
+        prioritized.extend(rest);
+        for sub in prioritized {
             if out.len() >= limit {
                 break;
             }
@@ -365,10 +377,13 @@ fn list_subdirs(dir: &Path) -> Vec<PathBuf> {
     dirs
 }
 
-/// Auto-expand every ancestor of `dir` down from `root` so the active directory
-/// is always visible and synchronized in the tree.
+/// Auto-expand `dir` and every ancestor down from `root` so the active
+/// directory is always visible and synchronized in the tree.
 pub fn expand_ancestors(root: &Path, dir: &Path, expanded: &mut BTreeSet<PathBuf>) {
     expanded.insert(root.to_path_buf());
+    if dir.starts_with(root) {
+        expanded.insert(dir.to_path_buf());
+    }
     let mut cur = dir;
     while cur.starts_with(root) {
         if let Some(parent) = cur.parent() {

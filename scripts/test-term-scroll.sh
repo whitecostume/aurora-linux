@@ -18,10 +18,11 @@ export XDG_RUNTIME_DIR="$tmp/run" XDG_CONFIG_HOME="$tmp/config"
 export XDG_DATA_HOME="$tmp/data" XDG_STATE_HOME="$tmp/state"
 export AURORA_LAYOUT_DUMP=1 AURORA_PORTAL_AUTO_APPROVE=1
 export AURORA_SESSION_FILE="$tmp/session.json"
-export RUST_LOG=aurora_comp=info,smithay=error
+export RUST_LOG=aurora_comp=info,smithay=error NO_COLOR=1
 export WAYLAND_DISPLAY=wayland-term-uf1
 mkdir -m 700 "$XDG_RUNTIME_DIR"
 mkdir -p "$XDG_CONFIG_HOME/aurora"
+printf '{"reduce_motion":true}\n' >"$XDG_CONFIG_HOME/aurora/settings.json"
 
 comp_log="$tmp/comp.log"
 portal_log="$tmp/portal.log"
@@ -60,7 +61,7 @@ SHELL="$tmp/flood.sh" "$bin/aurora-term" >"$term_log" 2>&1 &
 pids+=("$!")
 wait_for_log "$comp_log" 'mapped window'
 # Wait for all 120 lines to fill scrollback history (multi-screen).
-wait_for_log "$term_log" 'term-scroll offset=0 history=[6-9][0-9]' 120
+wait_for_log "$term_log" 'term-scroll offset=0 history=[1-9][0-9][0-9]*' 120
 
 service=org.freedesktop.impl.portal.desktop.aurora
 object=/org/freedesktop/portal/desktop

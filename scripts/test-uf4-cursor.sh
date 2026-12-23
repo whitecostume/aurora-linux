@@ -17,7 +17,7 @@ bin="$tmp/bin"
 stage_scene_binaries "$bin" aurora-comp aurora-portal aurora-test-client
 export XDG_RUNTIME_DIR="$tmp/run" XDG_CONFIG_HOME="$tmp/config"
 export XDG_DATA_HOME="$tmp/data" XDG_STATE_HOME="$tmp/state"
-export AURORA_PORTAL_AUTO_APPROVE=1 AURORA_CURSOR_LOG=1
+export AURORA_PORTAL_AUTO_APPROVE=1 AURORA_CURSOR_LOG=1 NO_COLOR=1
 export AURORA_SESSION_FILE="$tmp/session.json"
 export RUST_LOG=aurora_comp=info,smithay=error
 export WAYLAND_DISPLAY=wayland-uf4-cursor
@@ -102,7 +102,7 @@ shot wl-arrow-back
 # 2) Move onto link (Pointer), then straight OUT of the window onto background:
 #    must immediately revert to Arrow with zero lingering hand!
 move_to $((OX + 120)) $((OY + 120))
-move_to 700 500
+move_to 1100 750
 shot wl-outside-arrow
 
 # 3) Custom magenta wl_surface cursor with hotspot (6, 6) -> verify magenta pixels
@@ -115,11 +115,11 @@ move_to $((OX + 360)) $((OY + 120))
 shot wl-hidden
 
 # 5) Move straight from custom/hidden out of window -> Arrow must be restored!
-move_to 700 500
+move_to 1100 750
 shot wl-outside-after-hidden
 
-# 6) Resize edge (right border x=120+1+400=521) -> Horizontal resize cursor.
-move_to 521 250
+# 6) Resize edge (right border x=120+1+800=921) -> Horizontal resize cursor.
+move_to 921 250
 shot wl-resize
 
 # 7) Titlebar drag (Grab::Move) -> Grabbing cursor.
@@ -163,11 +163,11 @@ arrow = crop_bytes("wl-arrow", 121 + 40 - 16, 135 + 120 - 16)
 pointer = crop_bytes("wl-pointer", 121 + 120 - 16, 135 + 120 - 16)
 text = crop_bytes("wl-text", 121 + 200 - 16, 135 + 120 - 16)
 arrow_back = crop_bytes("wl-arrow-back", 121 + 40 - 16, 135 + 120 - 16)
-outside1 = crop_bytes("wl-outside-arrow", 700 - 16, 500 - 16)
-outside2 = crop_bytes("wl-outside-after-hidden", 700 - 16, 500 - 16)
+outside1 = crop_bytes("wl-outside-arrow", 1100 - 16, 750 - 16)
+outside2 = crop_bytes("wl-outside-after-hidden", 1100 - 16, 750 - 16)
 custom = crop_bytes("wl-custom", 121 + 280 - 10, 135 + 120 - 10, 24, 24)
 hidden = crop_bytes("wl-hidden", 121 + 360 - 16, 135 + 120 - 16)
-resize = crop_bytes("wl-resize", 521 - 16, 250 - 16)
+resize = crop_bytes("wl-resize", 921 - 16, 250 - 16)
 grab = crop_bytes("wl-grab", 300 - 16, 130 - 16)
 
 assert white_count(arrow) >= 20, "arrow cursor missing"
@@ -212,66 +212,75 @@ if command -v Xwayland >/dev/null && python3 -c 'import ctypes; ctypes.CDLL("lib
         DISPLAY="$XDISP" python3 -u - <<'PY' >"$x11_log" 2>&1 &
 import ctypes, time
 libx11 = ctypes.CDLL("libX11.so.6")
+libx11.XOpenDisplay.argtypes = [ctypes.c_char_p]
 libx11.XOpenDisplay.restype = ctypes.c_void_p
+libx11.XDefaultScreen.argtypes = [ctypes.c_void_p]
+libx11.XRootWindow.argtypes = [ctypes.c_void_p, ctypes.c_int]
+libx11.XRootWindow.restype = ctypes.c_ulong
+libx11.XCreateSimpleWindow.argtypes = [
+    ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_int,
+    ctypes.c_uint, ctypes.c_uint, ctypes.c_uint, ctypes.c_ulong, ctypes.c_ulong,
+]
+libx11.XCreateSimpleWindow.restype = ctypes.c_ulong
+libx11.XSelectInput.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_long]
+libx11.XCreateFontCursor.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+libx11.XCreateFontCursor.restype = ctypes.c_ulong
+libx11.XDefineCursor.argtypes = [ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong]
+libx11.XMapWindow.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+libx11.XFlush.argtypes = [ctypes.c_void_p]
+libx11.XNextEvent.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+libx11.XTranslateCoordinates.argtypes = [
+    ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_int, ctypes.c_int,
+    ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_ulong),
+]
 dpy = libx11.XOpenDisplay(None)
 assert dpy, "XOpenDisplay failed"
 scr = libx11.XDefaultScreen(dpy)
 root = libx11.XRootWindow(dpy, scr)
 win = libx11.XCreateSimpleWindow(dpy, root, 0, 0, 360, 260, 0, 0, 0x182028)
-libx11.XSelectInput(dpy, win, 1 << 6)  # PointerMotionMask
 # Standard X11 cursorfont shapes: XC_left_ptr=68, XC_hand2=60, XC_xterm=152
 c_arrow = libx11.XCreateFontCursor(dpy, 68)
 c_hand = libx11.XCreateFontCursor(dpy, 60)
 c_text = libx11.XCreateFontCursor(dpy, 152)
 libx11.XDefineCursor(dpy, win, c_arrow)
+for idx, cur in enumerate((c_arrow, c_hand, c_text)):
+    sub = libx11.XCreateSimpleWindow(dpy, win, idx * 120, 0, 120, 260, 0, 0, 0x182028)
+    libx11.XDefineCursor(dpy, sub, cur)
+    libx11.XMapWindow(dpy, sub)
 libx11.XMapWindow(dpy, win)
 libx11.XFlush(dpy)
-print("x11-mapped", flush=True)
-class XMotionEvent(ctypes.Structure):
-    _fields_ = [
-        ("type", ctypes.c_int), ("serial", ctypes.c_ulong), ("send_event", ctypes.c_int),
-        ("display", ctypes.c_void_p), ("window", ctypes.c_ulong), ("root", ctypes.c_ulong),
-        ("subwindow", ctypes.c_ulong), ("time", ctypes.c_ulong),
-        ("x", ctypes.c_int), ("y", ctypes.c_int), ("x_root", ctypes.c_int), ("y_root", ctypes.c_int),
-        ("state", ctypes.c_uint), ("is_hint", ctypes.c_char), ("same_screen", ctypes.c_int),
-    ]
-class XEvent(ctypes.Union):
-    _fields_ = [("type", ctypes.c_int), ("xmotion", XMotionEvent), ("pad", ctypes.c_long * 24)]
-ev = XEvent()
-last = None
-while True:
-    libx11.XNextEvent(dpy, ctypes.byref(ev))
-    if ev.type == 6:  # MotionNotify
-        x = ev.xmotion.x
-        cur = c_arrow if x < 120 else (c_hand if x < 240 else c_text)
-        if cur != last:
-            last = cur
-            libx11.XDefineCursor(dpy, win, cur)
-            libx11.XFlush(dpy)
+time.sleep(0.35)
+rx, ry, child = ctypes.c_int(), ctypes.c_int(), ctypes.c_ulong()
+libx11.XTranslateCoordinates(dpy, win, root, 0, 0, ctypes.byref(rx), ctypes.byref(ry), ctypes.byref(child))
+print(f"x11-mapped {rx.value} {ry.value}", flush=True)
+time.sleep(60)
 PY
         pids+=("$!")
-        wait_for_log "$x11_log" '^x11-mapped$' 100
-        wait_for_log "$comp_log" 'X11.*mapped|mapped window' 100
+        wait_for_log "$x11_log" '^x11-mapped ' 100
+        wait_for_log "$comp_log" 'X11 window mapped' 100
+        read -r _ XOX XOY < <(grep '^x11-mapped ' "$x11_log" | head -1)
         session="$object/session/uf4/x11"
         [[ $(call CreateSession "$object/request/x11/1" "$session" org.aurora.TestClient '{}') == *'uint32 0'* ]]
         [[ $(call SelectDevices "$object/request/x11/2" "$session" org.aurora.TestClient "{'types': <uint32 3>}") == *'uint32 0'* ]]
         [[ $(call Start "$object/request/x11/3" "$session" org.aurora.TestClient '' '{}') == *'uint32 0'* ]]
-        move_to $((OX + 60)) $((OY + 100))
+        # Move smoothly inside the X11 window (blank -> hand -> text -> blank -> hand -> outside).
+        move_to $((XOX + 60)) $((XOY + 100))
         shot x11-arrow
-        move_to $((OX + 180)) $((OY + 100))
+        call NotifyPointerMotion "$session" '{}' 120.0 0.0 >/dev/null; sleep .25
         shot x11-hand
-        move_to $((OX + 300)) $((OY + 100))
+        call NotifyPointerMotion "$session" '{}' 120.0 0.0 >/dev/null; sleep .25
         shot x11-text
-        move_to $((OX + 60)) $((OY + 100))
+        call NotifyPointerMotion "$session" '{}' -240.0 0.0 >/dev/null; sleep .25
         shot x11-arrow-back
-        move_to $((OX + 180)) $((OY + 100))
-        move_to 700 500
+        call NotifyPointerMotion "$session" '{}' 120.0 0.0 >/dev/null; sleep .15
+        move_to 1100 750
         shot x11-outside
-        python3 - "$tmp/shots" "$comp_log" <<'PY'
+        python3 - "$tmp/shots" "$comp_log" "$XOX" "$XOY" <<'PY'
 import subprocess, sys
 from pathlib import Path
 shots = Path(sys.argv[1])
 log = Path(sys.argv[2]).read_text()
+xox, xoy = int(sys.argv[3]), int(sys.argv[4])
 assert "cursor=surface" in log, "XWayland did not set wl_surface cursor"
 def crop_bytes(name, x, y):
     return subprocess.check_output([
@@ -279,12 +288,15 @@ def crop_bytes(name, x, y):
     ])
 def white_count(rgb):
     return sum(1 for i in range(0, len(rgb), 3) if rgb[i] > 235 and rgb[i+1] > 235 and rgb[i+2] > 235)
-a = crop_bytes("x11-arrow", 121 + 60 - 16, 135 + 100 - 16)
-h = crop_bytes("x11-hand", 121 + 180 - 16, 135 + 100 - 16)
-t = crop_bytes("x11-text", 121 + 300 - 16, 135 + 100 - 16)
-a2 = crop_bytes("x11-arrow-back", 121 + 60 - 16, 135 + 100 - 16)
-out = crop_bytes("x11-outside", 700 - 16, 500 - 16)
-assert a != h and h != t and a != t, "XWayland cursor shapes did not change between arrow/hand/text"
+a = crop_bytes("x11-arrow", xox + 60 - 16, xoy + 100 - 16)
+h = crop_bytes("x11-hand", xox + 180 - 16, xoy + 100 - 16)
+t = crop_bytes("x11-text", xox + 300 - 16, xoy + 100 - 16)
+a2 = crop_bytes("x11-arrow-back", xox + 60 - 16, xoy + 100 - 16)
+out = crop_bytes("x11-outside", 1100 - 16, 750 - 16)
+assert a != h and h != t and a != t, (
+    f"XWayland cursor shapes did not change (origin={xox},{xoy} "
+    f"a==h:{a==h} h==t:{h==t} a==t:{a==t} w=({white_count(a)},{white_count(h)},{white_count(t)}))"
+)
 assert a == a2, "XWayland arrow not restored on blank area"
 assert white_count(out) >= 20, "compositor arrow missing after leaving XWayland link"
 PY

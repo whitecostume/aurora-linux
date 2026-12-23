@@ -791,6 +791,9 @@ impl CompositorHandler for App {
         self.popup_grabs.retain(|grab| !grab.has_ended());
         self.update_window_metadata(surface);
         self.update_layer_metadata(surface);
+        if self.timing.is_cursor_surface(surface) {
+            self.note_scene_change();
+        }
     }
 }
 
@@ -2317,6 +2320,9 @@ impl App {
         }
         if let Some(icon) = self.dnd_icon.as_ref() {
             visit(icon, self.workspace_input_output());
+        }
+        if let Some((cursor, _)) = self.timing.cursor_surface() {
+            visit(&cursor, self.workspace_input_output());
         }
     }
 

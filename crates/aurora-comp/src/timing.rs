@@ -80,6 +80,10 @@ impl Timing {
         matches!(self.cursor_status, CursorImageStatus::Hidden)
     }
 
+    pub(super) fn is_cursor_surface(&self, surface: &WlSurface) -> bool {
+        matches!(&self.cursor_status, CursorImageStatus::Surface(cur) if cur == surface)
+    }
+
     /// Return the client's custom `wl_surface` cursor image and its hotspot
     /// when `wl_pointer.set_cursor` supplied a live surface (UF4: Chrome /
     /// XWayland / Wayland custom cursors).

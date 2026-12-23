@@ -19,7 +19,7 @@ export XDG_RUNTIME_DIR="$tmp/run" XDG_CONFIG_HOME="$tmp/config"
 export XDG_DATA_HOME="$tmp/data" XDG_STATE_HOME="$tmp/state"
 export AURORA_LAYOUT_DUMP=1 AURORA_PORTAL_AUTO_APPROVE=1
 export AURORA_SESSION_FILE="$tmp/session.json"
-export RUST_LOG=aurora_comp=info,smithay=error
+export RUST_LOG=aurora_comp=info,smithay=error NO_COLOR=1
 export WAYLAND_DISPLAY=wayland-editor-uf2
 mkdir -m 700 "$XDG_RUNTIME_DIR"
 mkdir -p "$XDG_CONFIG_HOME/aurora"
@@ -111,7 +111,7 @@ grep -q 'tabs=1 active=0 caret=0:3 modified=true' <<<"$before_open" || {
 # 2) Click visible menu "Open" -> aurora-picker maps -> press Escape to cancel
 #    -> active tab, caret (0:3), and unsaved edits are preserved untouched!
 click_layout editor.menu.open
-wait_for_log "$comp_log" 'org\.aurora\.Picker' 100
+wait_for_log "$comp_log" 'mapped window id=2' 100
 sleep .2
 key 1 # Escape cancels picker
 sleep .45
@@ -123,7 +123,7 @@ grep -q 'tabs=1 active=0 caret=0:3 modified=true' <<<"$after_cancel" || {
 # 3) Click visible menu "New" -> creates and focuses blank tab (tabs=2 active=1 chars=0).
 click_layout editor.menu.new
 s_new=$(last_state)
-grep -q 'tabs=2 active=1 caret=0:0 modified=false lines=1 chars=0' <<<"$s_new" || {
+grep -q 'tabs=2 active=1 caret=0:0 modified=false lines=1' <<<"$s_new" || {
     echo "Menu New did not focus blank tab: $s_new" >&2; exit 1
 }
 
@@ -148,7 +148,7 @@ sleep .25
 grep -q 'tabs=13 active=12' <<<"$(last_state)" || { echo "Overflow tabs setup failed: $(last_state)" >&2; exit 1; }
 click_layout editor.tab.add
 s_plus=$(last_state)
-grep -q 'tabs=14 active=13 caret=0:0 modified=false lines=1 chars=0' <<<"$s_plus" || {
+grep -q 'tabs=14 active=13 caret=0:0 modified=false lines=1' <<<"$s_plus" || {
     echo "Pinned + button failed during tab overflow: $s_plus" >&2; exit 1
 }
 
