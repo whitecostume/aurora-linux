@@ -22,6 +22,7 @@ pub(super) struct Planes {
     osd: Option<(u32, TextureBuffer<GlesTexture>)>,
     cursor: Option<(CursorShape, TextureBuffer<GlesTexture>)>,
     pub(super) backdrop: Option<TextureBuffer<GlesTexture>>,
+    pub(super) cursor_on_output: bool,
 }
 
 impl Planes {
@@ -98,14 +99,84 @@ impl Planes {
             None,
             Kind::Cursor,
         );
-        cursor
+        let overlaps = cursor
             .geometry(output.scale.into())
-            .overlaps(Rectangle::from_size(output.mode_size))
-            .then(|| cursor.into())
+            .overlaps(Rectangle::from_size(output.mode_size));
+        self.cursor_on_output = overlaps;
+        overlaps.then(|| cursor.into())
+    }
+
+    /// True if a pointer-only input event affects this connector: either the
+    /// pointer currently overlaps it or it held the cursor on the previous frame
+    /// (so its hardware/software cursor needs to clear when leaving).
+    pub(super) fn pointer_affects_output(&self, app: &App, index: usize) -> bool {
+        self.cursor_on_output
+            || app
+                .layout
+                .outputs
+                .get(index)
+                .is_some_and(|out| out.rect().contains(app.pointer_location.to_i32_round()))
+    }
+
+    /// Build native per-output elements for DRM direct presentation:
+    /// 1. Lock isolation (`ext-session-lock-v1` only — zero desktop windows, layers, or OSD).
+    /// 2. Fullscreen direct scanout (`scanout_elements`).
+    /// 3. Per-output composited scene (`Desktop::elements`).
+    pub(super) fn native_elements(
+        &mut self,
+        app: &mut App,
+        renderer: &mut GlesRenderer,
+        output: usize,
+        scene_size: Size<i32, Physical>,
+    ) -> Option<Vec<OutputElement>> {
+        if let Some(lock) = app.lock_elements(renderer, output) {
+            return Some(lock);
+        }
+        app.scanout_elements(renderer, output).or_else(|| {
+            self.scene.elements(
+                app,
+                renderer,
+                output,
+                scene_size,
+                app.layout.outputs[output].scale,
+                true,
+            )
+        })
     }
 }
 
 impl App {
+    /// Per-output session-lock elements with strict lock isolation: renders ONLY
+    /// the output's own `ext-session-lock-v1` surface (or an empty black frame
+    /// while awaiting mapping). Desktop windows, Shell layers, and OSD are never
+    /// included.
+    pub(super) fn lock_elements(
+        &self,
+        renderer: &mut GlesRenderer,
+        index: usize,
+    ) -> Option<Vec<OutputElement>> {
+        if !self.locked || self.display_blanked {
+            return None;
+        }
+        let output = self.layout.outputs.get(index)?;
+        let Some(entry) = self
+            .lock_surfaces
+            .iter()
+            .find(|entry| entry.surface.alive() && entry.output == output.output)
+        else {
+            return Some(Vec::new());
+        };
+        let surfaces: Vec<WaylandSurfaceRenderElement<GlesRenderer>> =
+            render_elements_from_surface_tree(
+                renderer,
+                entry.surface.wl_surface(),
+                (0, 0),
+                output.scale,
+                1.0,
+                Kind::Unspecified,
+            );
+        Some(surfaces.into_iter().map(OutputElement::from).collect())
+    }
     pub(super) fn capture_active(&self, args: &Args) -> bool {
         args.screenshot.is_some()
             || self.pending_screenshot.is_some()

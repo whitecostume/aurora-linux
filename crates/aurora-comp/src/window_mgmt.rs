@@ -1015,6 +1015,7 @@ impl App {
             }
             let _ = w.x11.set_maximized(false);
             w.maximized = false;
+            w.snapped = true;
             let from = w.visual_frame();
             w.geometry = geometry;
             w.position = frame.loc;
@@ -1035,6 +1036,7 @@ impl App {
         };
 
         window.maximized = false;
+        window.snapped = true;
         window.set_geometry(frame.loc, size, window.decorated(), reduce_motion);
         window.toplevel.with_pending_state(|state| {
             state.size = Some(size);
@@ -1509,6 +1511,7 @@ impl App {
                 (Point::from((x, y)), Size::from((width, height)))
             });
             window.maximized = false;
+            window.snapped = false;
             window.set_geometry(position, size, window.decorated(), reduce_motion);
             window.toplevel.with_pending_state(|state| {
                 state.size = Some(size);
@@ -1526,6 +1529,7 @@ impl App {
                 (work_area.size.h - inset.h).max(1),
             ));
             window.maximized = true;
+            window.snapped = false;
             window.set_geometry(work_area.loc, size, window.decorated(), reduce_motion);
             window.toplevel.with_pending_state(|state| {
                 state.size = Some(size);
@@ -2720,6 +2724,10 @@ mod work_area_tests {
 
         let f11_evdev = 87;
         assert_eq!(f11_evdev + 8, 95);
+        // B28: Super+F (evdev KEY_F = 33 -> xkb 41) leaves fullscreen for all apps.
+        assert_eq!(33 + 8, 41);
+        assert!("org.aurora.Editor".starts_with("org.aurora."));
+        assert!(!"com.valvesoftware.Game".starts_with("org.aurora."));
 
         // Super+1..4 switch workspaces; handle_snap_shortcut compares against
         // 10..=13, which is digit 1..4 (evdev 2..5) plus 8.

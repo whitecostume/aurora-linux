@@ -205,16 +205,27 @@ impl Shell {
         }
         root.children.push(orb);
 
-        let mut title_node = SceneNode::new(ids.next(), region_rect(layout.title));
+        let title_text = crate::l10n::t(crate::l10n::Key::LauncherTitle);
+        let title_h = (27.55 * scale).round().max(1.0) as i32;
+        let title_style = TextStyle::new(19.0 * scale, title_h as f32, "Inter")
+            .weight(WEIGHT_TITLE)
+            .tracking(-0.01);
+        let title_w = (self
+            .ribbon_text
+            .engine()
+            .measure_styled(&title_text, title_style)
+            .round() as i32)
+            .clamp(1, layout.title.width as i32);
+        let title_y = layout.orb.y as i32 + (layout.orb.height as i32 - title_h) / 2;
+        let mut title_node = SceneNode::new(
+            ids.next(),
+            SceneRect::xywh(layout.title.x as i32, title_y, title_w, title_h),
+        );
         title_node.label = Some(
-            SceneLabel::new(
-                crate::l10n::t(crate::l10n::Key::LauncherTitle),
-                TextStyle::new(19.0 * scale, 24.0 * scale, "Inter")
-                    .weight(WEIGHT_TITLE)
-                    .tracking(-0.01),
-            )
-            .color(palette.text.as_rgba())
-            .single_line(),
+            SceneLabel::new(title_text, title_style)
+                .color(palette.text.as_rgba())
+                .single_line()
+                .vertical_center(),
         );
         title_node.semantics = Some(Semantics {
             role: "heading".into(),
@@ -227,9 +238,12 @@ impl Shell {
         let close_label = crate::l10n::t(crate::l10n::Key::LauncherClose);
         let close_width = self.measure_launcher_text(&close_label, close_style);
         let esc_style = TextStyle::new(8.5 * scale, 11.0 * scale, "JetBrains Mono");
-        let esc_width = self.measure_launcher_text("Esc", esc_style) + 10;
+        // `.esc kbd` has 5 px horizontal padding + 1 px border on each side.
+        let esc_width = self.measure_launcher_text("Esc", esc_style) + 12;
         let esc_total = esc_width + 7 + close_width;
         let esc_start = (layout.esc.x + layout.esc.width) as i32 - esc_total;
+        let esc_h = (15.34 * scale).round().max(1.0) as i32;
+        let esc_y = layout.orb.y as i32 + (layout.orb.height as i32 - esc_h) / 2;
         let esc_hover = self
             .launcher
             .as_ref()
@@ -240,11 +254,21 @@ impl Shell {
             hover.fill = Some(Fill::Solid(blend_alpha(theme.card_hover(), esc_hover)));
             root.children.push(hover);
         }
-        root.children.push(kbd_node(
+        let mut esc_group = SceneNode::new(
+            ids.next(),
+            SceneRect::xywh(esc_start, esc_y, esc_total.max(1), esc_h),
+        );
+        esc_group.interactive = true;
+        esc_group.semantics = Some(Semantics {
+            role: "button".into(),
+            label: "launcher.esc".into(),
+            disabled: false,
+        });
+        let kbd_h = esc_style.line_height.ceil() as i32 + 4;
+        esc_group.children.push(kbd_node(
             &mut ids,
-            esc_start,
-            layout.esc.y as i32
-                + (layout.esc.height as i32 - esc_style.line_height.ceil() as i32 - 5) / 2,
+            0,
+            (esc_h - kbd_h) / 2,
             esc_width,
             "Esc",
             esc_style,
@@ -252,12 +276,7 @@ impl Shell {
         ));
         let mut close_node = SceneNode::new(
             ids.next(),
-            SceneRect::xywh(
-                esc_start + esc_width + 7,
-                layout.esc.y as i32,
-                close_width.max(1),
-                layout.esc.height as i32,
-            ),
+            SceneRect::xywh(esc_width + 7, 0, close_width.max(1), esc_h),
         );
         close_node.label = Some(
             SceneLabel::new(close_label, close_style)
@@ -265,13 +284,8 @@ impl Shell {
                 .single_line()
                 .vertical_center(),
         );
-        close_node.interactive = true;
-        close_node.semantics = Some(Semantics {
-            role: "button".into(),
-            label: "launcher.esc".into(),
-            disabled: false,
-        });
-        root.children.push(close_node);
+        esc_group.children.push(close_node);
+        root.children.push(esc_group);
 
         // ---- Search Bar (.launch-search) -----------------------------------
         let search_focused = focus == LauncherFocus::Search;
@@ -732,28 +746,50 @@ impl Shell {
         } else {
             crate::l10n::t(crate::l10n::Key::LauncherNatural)
         };
-        let foot_style = text_style(9.5, 12.0);
-        let mut foot_l = SceneNode::new(ids.next(), region_rect(layout.foot_left));
-        foot_l.label = Some(
-            SceneLabel::new(left_hint, foot_style)
-                .color(palette.tertiary.as_rgba())
-                .single_line(),
-        );
-        foot_l.semantics = Some(Semantics {
+        let foot_h = (13.775 * scale).round().max(1.0) as i32;
+        let foot_style = TextStyle::new(9.5 * scale, foot_h as f32, "Inter");
+        let foot_x = layout.foot_left.x as i32;
+        let foot_y = layout.foot_left.y as i32;
+        let foot_w = (layout.foot_right.x + layout.foot_right.width - layout.foot_left.x)
+            .round()
+            .max(1.0) as i32;
+        let mut foot_row =
+            SceneNode::new(ids.next(), SceneRect::xywh(foot_x, foot_y, foot_w, foot_h));
+        foot_row.semantics = Some(Semantics {
             role: "note".into(),
             label: "launcher.footer".into(),
             disabled: false,
         });
-        root.children.push(foot_l);
+        let mut foot_l = SceneNode::new(
+            ids.next(),
+            SceneRect::xywh(0, 0, layout.foot_left.width as i32, foot_h),
+        );
+        foot_l.label = Some(
+            SceneLabel::new(left_hint, foot_style)
+                .color(palette.tertiary.as_rgba())
+                .single_line()
+                .vertical_center(),
+        );
+        foot_row.children.push(foot_l);
 
-        let mut foot_r = SceneNode::new(ids.next(), region_rect(layout.foot_right));
+        let mut foot_r = SceneNode::new(
+            ids.next(),
+            SceneRect::xywh(
+                (layout.foot_right.x - layout.foot_left.x) as i32,
+                0,
+                layout.foot_right.width as i32,
+                foot_h,
+            ),
+        );
         foot_r.label = Some(
             SceneLabel::new(right_hint, foot_style)
                 .color(palette.tertiary.as_rgba())
                 .align(TextAlign::Right)
-                .single_line(),
+                .single_line()
+                .vertical_center(),
         );
-        root.children.push(foot_r);
+        foot_row.children.push(foot_r);
+        root.children.push(foot_row);
 
         // ---- Layout dump & optional scene JSON export ----------------------
         let snapshot = root.snapshot(&theme);
@@ -764,7 +800,10 @@ impl Shell {
             );
             eprintln!("launcher layout focus={focus:?} selected={selected} page={page}");
             dump_region("launcher.search", layout.search);
-            dump_region("launcher.footer", layout.foot_left);
+            dump_region(
+                "launcher.footer",
+                chrome::Region::new(foot_x, foot_y, foot_w, foot_h),
+            );
             for (index, region) in layout.chips.iter().enumerate() {
                 dump_region(&format!("launcher.chip.{index}"), *region);
             }

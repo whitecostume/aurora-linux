@@ -179,7 +179,7 @@ date-greeter = { $weekday_lock }, { $day } de { $month_lock }
 date-greeter-locked = { $date } · { $locked }
 date-lock = { $weekday_lock }, { $day } de { $month_lock } de { $year } · { $locked }
 date-today = Hoy: { $day } de { $month_genitive }
-date-short = { $day }.{ $month }.{ $year }
+date-short = { $day }/{ $month }/{ $year }
 date-relative-just-now = ahora mismo
 date-relative-minutes = { $count ->
     [one] hace { $count } min

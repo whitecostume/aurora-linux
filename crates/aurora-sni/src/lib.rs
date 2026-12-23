@@ -151,6 +151,7 @@ struct RegistryState {
 
 struct WatcherObject {
     state: Arc<Mutex<RegistryState>>,
+    wake: mpsc::Sender<Command>,
 }
 
 #[interface(name = "org.kde.StatusNotifierWatcher")]
@@ -222,6 +223,8 @@ impl WatcherObject {
             },
         );
         state.dirty = true;
+        drop(state);
+        let _ = self.wake.send(Command::Wake);
         Ok(())
     }
 
@@ -249,6 +252,7 @@ impl WatcherObject {
 
 /// Commands queued from the shell UI thread to the SNI worker thread.
 enum Command {
+    Wake,
     Activate {
         key: String,
         x: i32,
@@ -319,14 +323,18 @@ where
 {
     let interval = interval.max(Duration::from_millis(100));
     let (sender, receiver) = mpsc::channel();
+    let wake = sender.clone();
     thread::Builder::new()
         .name("aurora-sni".to_string())
-        .spawn(move || watch_loop(interval, &mut report, receiver))
+        .spawn(move || watch_loop(interval, &mut report, receiver, wake))
         .context("starting the SNI watcher thread")?;
     Ok(WatchHandle { sender })
 }
 
-fn connect_watcher(state: Arc<Mutex<RegistryState>>) -> Result<Connection> {
+fn connect_watcher(
+    state: Arc<Mutex<RegistryState>>,
+    wake: mpsc::Sender<Command>,
+) -> Result<Connection> {
     let builder = match std::env::var("AURORA_SNI_BUS").ok() {
         Some(address) => zbus::blocking::connection::Builder::address(address.as_str())
             .with_context(|| format!("invalid SNI bus address {address}"))?,
@@ -336,7 +344,7 @@ fn connect_watcher(state: Arc<Mutex<RegistryState>>) -> Result<Connection> {
     builder
         .name(WATCHER_NAME)
         .context("requesting org.kde.StatusNotifierWatcher")?
-        .serve_at(WATCHER_PATH, WatcherObject { state })
+        .serve_at(WATCHER_PATH, WatcherObject { state, wake })
         .context("serving /StatusNotifierWatcher")?
         .build()
         .context("building SNI watcher connection")
@@ -346,6 +354,7 @@ fn watch_loop(
     interval: Duration,
     report: &mut impl FnMut(Vec<TrayItem>),
     receiver: mpsc::Receiver<Command>,
+    wake: mpsc::Sender<Command>,
 ) {
     let state = Arc::new(Mutex::new(RegistryState::default()));
     let mut connection: Option<Connection> = None;
@@ -357,6 +366,9 @@ fn watch_loop(
         let mut command_handled = false;
         loop {
             match receiver.try_recv() {
+                Ok(Command::Wake) => {
+                    command_handled = true;
+                }
                 Ok(cmd) => {
                     command_handled = true;
                     handle_command(connection.as_ref(), &state, cmd);
@@ -377,9 +389,8 @@ fn watch_loop(
         }
 
         if Instant::now() >= next_poll {
-            next_poll = Instant::now() + interval;
             if connection.is_none() {
-                match connect_watcher(Arc::clone(&state)) {
+                match connect_watcher(Arc::clone(&state), wake.clone()) {
                     Ok(conn) => {
                         eprintln!("SNI watcher ready on {WATCHER_NAME}");
                         connection = Some(conn);
@@ -417,9 +428,41 @@ fn watch_loop(
                     }
                 }
             }
+            next_poll = Instant::now() + interval;
         }
 
-        thread::sleep(Duration::from_millis(25));
+        // Sleep on the channel instead of polling at 40 Hz: when connected
+        // with zero registered tray items, park with zero periodic wakeups
+        // until D-Bus delivers a registration (`Command::Wake`) or the shell
+        // sends a command / drops the handle.
+        let has_items = !state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entries
+            .is_empty();
+        let next_cmd = if connection.is_some() && !has_items {
+            match receiver.recv() {
+                Ok(cmd) => Some(cmd),
+                Err(_) => return,
+            }
+        } else {
+            let wait = if connection.is_none() {
+                Duration::from_secs(2)
+            } else {
+                next_poll.saturating_duration_since(Instant::now())
+            };
+            match receiver.recv_timeout(wait) {
+                Ok(cmd) => Some(cmd),
+                Err(mpsc::RecvTimeoutError::Timeout) => None,
+                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+            }
+        };
+        if let Some(cmd) = next_cmd {
+            if !matches!(cmd, Command::Wake) {
+                handle_command(connection.as_ref(), &state, cmd);
+            }
+            next_poll = Instant::now();
+        }
     }
 }
 
@@ -431,6 +474,7 @@ fn handle_command(connection: Option<&Connection>, state: &Mutex<RegistryState>,
         return;
     };
     match cmd {
+        Command::Wake => {}
         Command::Activate { key, x, y } => {
             let reg = state
                 .lock()

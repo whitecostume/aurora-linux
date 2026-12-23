@@ -129,8 +129,9 @@ fn render_locked_offscreen(
     let scale = state.effective_scale(output_size);
     state.scene_scale = scale;
     state.prepare_perf_osd(renderer, scale);
+    let cursor_shape = state.current_cursor_shape();
     if state.pointer_visible && !state.display_blanked {
-        state.ensure_cursor(renderer, CursorShape::Arrow);
+        state.ensure_cursor(renderer, cursor_shape);
     }
     let elements = if state.display_blanked {
         Vec::new()
@@ -157,7 +158,7 @@ fn render_locked_offscreen(
         draw_render_elements(&mut frame, 1.0, &elements, &[damage])
             .map_err(|err| anyhow::anyhow!("drawing offscreen lock surface: {err}"))?;
         if !state.display_blanked {
-            draw_osd_and_cursor(&mut frame, state, CursorShape::Arrow, scale, &[damage])?;
+            draw_osd_and_cursor(&mut frame, state, cursor_shape, scale, &[damage])?;
         }
         let _ = frame
             .finish()
@@ -652,6 +653,9 @@ fn draw_sampled_scene(
     let overview_workspace = state.active_workspace(state.overview_output);
     ensure_rounded_program(state, renderer);
     ensure_shadow_program(state, renderer);
+    if overview {
+        ensure_overview_card_program(state, renderer);
+    }
     let control_glyphs = state.control_glyphs.as_ref();
     state
         .live_perf
@@ -1623,20 +1627,49 @@ fn draw_overview(
         .draw_solid(full, damage, premul(0.02, 0.025, 0.035, 0.58 * progress))
         .map_err(|err| anyhow::anyhow!("drawing overview backdrop: {err:?}"))?;
 
-    let solid = |frame: &mut GlesFrame<'_, '_>,
-                 rect: Rectangle<i32, Logical>,
-                 color: Color32F|
+    let draw_rounded_card = |frame: &mut GlesFrame<'_, '_>,
+                             dest: Rectangle<i32, Physical>,
+                             radius: f32,
+                             fill: Color32F,
+                             border_width: f32,
+                             border: Color32F|
      -> anyhow::Result<()> {
+        if let (Some(program), Some(texture)) = (
+            state.overview_card_program.as_ref(),
+            state.shadow_texture.as_ref(),
+        ) {
+            frame
+                .render_texture_from_to(
+                    texture,
+                    Rectangle::new(Point::from((0.0, 0.0)), Size::from((1.0, 1.0))),
+                    dest,
+                    damage,
+                    &[],
+                    Transform::Normal,
+                    progress,
+                    Some(program),
+                    &[
+                        Uniform::new("size", (dest.size.w as f32, dest.size.h as f32)),
+                        Uniform::new("radius", radius * scale as f32),
+                        Uniform::new("border_width", border_width * scale as f32),
+                        Uniform::new("fill_color", [fill.r(), fill.g(), fill.b(), fill.a()]),
+                        Uniform::new(
+                            "border_color",
+                            [border.r(), border.g(), border.b(), border.a()],
+                        ),
+                    ],
+                )
+                .map_err(|err| anyhow::anyhow!("drawing rounded overview card: {err:?}"))?;
+            return Ok(());
+        }
         frame
             .draw_solid(
-                rect.to_physical_precise_round(scale),
+                dest,
                 damage,
-                premul(color.r(), color.g(), color.b(), color.a() * progress),
+                premul(fill.r(), fill.g(), fill.b(), fill.a() * progress),
             )
-            .map_err(|err| anyhow::anyhow!("drawing overview rect: {err:?}"))
+            .map_err(|err| anyhow::anyhow!("drawing overview fallback rect: {err:?}"))
     };
-    // The layout works in its own rectangle type so the module has no Smithay
-    // dependency; everything drawn converts here.
     let logical = |rect: overview::Rect| {
         Rectangle::new(
             Point::from((rect.x, rect.y)),
@@ -1654,38 +1687,26 @@ fn draw_overview(
     for (index, column) in layout.columns.iter().enumerate() {
         let active = index as u32 == active_workspace;
         let target = drop_column == Some(index);
-        let (r, g, b, a) = if target {
-            (accent.r(), accent.g(), accent.b(), 0.12)
+        let fill = if target {
+            premul(accent.r(), accent.g(), accent.b(), 0.12)
         } else if active {
-            (accent.r(), accent.g(), accent.b(), 0.07)
+            premul(accent.r(), accent.g(), accent.b(), 0.07)
         } else {
-            (0.10, 0.11, 0.13, 0.55)
+            premul(0.10, 0.11, 0.13, 0.55)
         };
-        solid(frame, logical(column.rect), premul(r, g, b, a))?;
-        // A 1 px edge: the accent line on the active and target columns, a
-        // neutral hairline otherwise.
         let edge = if target || active {
-            premul(accent.r(), accent.g(), accent.b(), 0.55 * progress)
+            premul(accent.r(), accent.g(), accent.b(), 0.55)
         } else {
-            premul(1.0, 1.0, 1.0, 0.10 * progress)
+            premul(1.0, 1.0, 1.0, 0.10)
         };
-        let r = column.rect;
-        for strip in [
-            Rectangle::new(Point::from((r.x, r.y)), Size::from((r.width, 1))),
-            Rectangle::new(
-                Point::from((r.x, r.y + r.height - 1)),
-                Size::from((r.width, 1)),
-            ),
-            Rectangle::new(Point::from((r.x, r.y)), Size::from((1, r.height))),
-            Rectangle::new(
-                Point::from((r.x + r.width - 1, r.y)),
-                Size::from((1, r.height)),
-            ),
-        ] {
-            frame
-                .draw_solid(strip.to_physical_precise_round(scale), damage, edge)
-                .map_err(|err| anyhow::anyhow!("drawing column edge: {err:?}"))?;
-        }
+        draw_rounded_card(
+            frame,
+            logical(column.rect).to_physical_precise_round(scale),
+            overview::COLUMN_RADIUS,
+            fill,
+            1.0,
+            edge,
+        )?;
         // The header's rule, under the number.
         let rule = Rectangle::new(
             Point::from((column.header.x, column.header.y + column.header.height - 1)),
@@ -1795,36 +1816,30 @@ fn draw_overview(
         };
         let alpha = if dragging { 0.40 } else { 0.94 };
         let card_rect = card_rect.to_physical_precise_round(scale);
-        frame
-            .draw_solid(
-                card_rect,
-                damage,
-                premul(0.085, 0.095, 0.12, alpha * progress),
+        let is_selected = slot == selected && !dragging;
+        let card_fill = if is_selected {
+            premul(
+                0.085 + accent.r() * 0.10,
+                0.095 + accent.g() * 0.10,
+                0.12 + accent.b() * 0.10,
+                alpha,
             )
-            .map_err(|err| anyhow::anyhow!("drawing overview card: {err:?}"))?;
-
-        if slot == selected && !dragging {
-            let tint = premul(accent.r(), accent.g(), accent.b(), 0.10 * progress);
-            frame
-                .draw_solid(card_rect, damage, tint)
-                .map_err(|err| anyhow::anyhow!("drawing overview card tint: {err:?}"))?;
-            let border = 2;
-            let x = card_rect.loc.x;
-            let y = card_rect.loc.y;
-            let w = card_rect.size.w;
-            let h = card_rect.size.h;
-            let color = premul(accent.r(), accent.g(), accent.b(), progress);
-            for rect in [
-                Rectangle::new(Point::from((x, y)), Size::from((w, border))),
-                Rectangle::new(Point::from((x, y + h - border)), Size::from((w, border))),
-                Rectangle::new(Point::from((x, y)), Size::from((border, h))),
-                Rectangle::new(Point::from((x + w - border, y)), Size::from((border, h))),
-            ] {
-                frame
-                    .draw_solid(rect, damage, color)
-                    .map_err(|err| anyhow::anyhow!("drawing overview border: {err:?}"))?;
-            }
-        }
+        } else {
+            premul(0.085, 0.095, 0.12, alpha)
+        };
+        let (border_w, border_col) = if is_selected {
+            (2.0, premul(accent.r(), accent.g(), accent.b(), 1.0))
+        } else {
+            (1.0, premul(1.0, 1.0, 1.0, 0.09))
+        };
+        draw_rounded_card(
+            frame,
+            card_rect,
+            overview::MINI_RADIUS,
+            card_fill,
+            border_w,
+            border_col,
+        )?;
 
         // Card geometry is logical; the scene is rendered at `scale`, so the
         // thumbnail's own scale maps scene pixels into card pixels.
@@ -2017,6 +2032,24 @@ pub(super) fn render_window_texture(
             .map_err(|err| anyhow::anyhow!("finishing window texture: {err:?}"))?;
     }
     Ok(())
+}
+
+pub(super) fn ensure_overview_card_program(app: &mut App, renderer: &mut GlesRenderer) {
+    if app.overview_card_program.is_some() {
+        return;
+    }
+    if let Ok(program) = renderer.compile_custom_texture_shader(
+        overview::CARD_SHADER,
+        &[
+            UniformName::new("size", UniformType::_2f),
+            UniformName::new("radius", UniformType::_1f),
+            UniformName::new("border_width", UniformType::_1f),
+            UniformName::new("fill_color", UniformType::_4f),
+            UniformName::new("border_color", UniformType::_4f),
+        ],
+    ) {
+        app.overview_card_program = Some(program);
+    }
 }
 
 pub(super) fn ensure_rounded_program(app: &mut App, renderer: &mut GlesRenderer) {

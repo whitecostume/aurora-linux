@@ -385,6 +385,9 @@ skia-reference: skia-present skia-clock
 skia-launcher-reference: skia-launcher
     bash scripts/skia-launcher-reference.sh
 
+fidelity-gallery: skia-shared-lib
+    bash scripts/test-fidelity-gallery.sh
+
 perf-startup: skia-shared-lib
     cargo build -p aurora-comp
     cargo build --release -p aurora-settings -p aurora-files -p aurora-store -p aurora-term -p aurora-editor -p aurora-calendar -p aurora-lock -p aurora-polkit-agent -p aurora-installer -p aurora-firstrun -p aurora-picker -p aurora-app-installer

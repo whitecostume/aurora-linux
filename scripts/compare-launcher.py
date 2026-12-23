@@ -353,6 +353,10 @@ def main() -> None:
                 f"outside={outside_half_px} full_de2000_mean={regions['full']['mean_de2000']} "
                 f"p99={regions['full']['p99_de2000']} search_mean={regions['search']['mean_de2000']}"
             )
+            if outside_half_px:
+                raise SystemExit(
+                    f"launcher geometry fidelity regression ({mode}): {len(within_half_px)}/{len(geom)} within 0.5px, outside={outside_half_px}"
+                )
     finally:
         httpd.shutdown()
 

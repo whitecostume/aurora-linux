@@ -488,7 +488,7 @@ mod tests {
         // only a darker blue would. That is a design decision, not something to
         // paper over here, so the floor asserted for those two is the 3:1
         // large-text/UI-component minimum and the shortfall is recorded in
-        // linux_ai/docs/ui-redesign-plan.md (Q21).
+        // linux_ai/docs/ui-redesign-plan.md (Q22).
         for (dark, table) in [(true, ACCENTS), (false, ACCENTS_LIGHT)] {
             for rgb in table {
                 let text = on_accent(rgb);

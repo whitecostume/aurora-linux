@@ -26,6 +26,10 @@ skia-safe = { workspace = true, optional = true }
 name = "raster-perf"
 required-features = ["skia"]
 
+[[example]]
+name = "fidelity-gallery"
+required-features = ["skia"]
+
 [[bin]]
 name = "aurora-skia-probe"
 path = "src/probe/main.rs"

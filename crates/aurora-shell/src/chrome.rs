@@ -934,6 +934,10 @@ pub fn launch_layout_paged_widths(
         ((height - used) / tile_h).clamp(1, 4)
     };
     let per_page = (columns * rows) as usize;
+    let tile_w = ((column - gap * (columns - 1)) as f32 / columns as f32)
+        .round()
+        .max(1.0) as i32;
+    let col_step = (column + gap) as f32 / columns as f32;
     let mut tile_regions = Vec::with_capacity(visible);
     for index in 0..visible {
         let column_index = index as i32 % columns;
@@ -941,11 +945,13 @@ pub fn launch_layout_paged_widths(
         if row_index >= rows {
             break;
         }
-        let col_start = |c: i32| left + (c * (column + gap) + columns / 2) / columns;
-        let x0 = col_start(column_index);
-        let x1 = col_start(column_index + 1) - gap;
-        let (x, w) = (x0, (x1 - x0).max(1));
-        tile_regions.push(Region::new(x, grid_top + row_index * row_step, w, tile_h));
+        let x = left + (column_index as f32 * col_step).round() as i32;
+        tile_regions.push(Region::new(
+            x,
+            grid_top + row_index * row_step,
+            tile_w,
+            tile_h,
+        ));
     }
 
     // The AI card sits where the grid would be, so the two never overlap.

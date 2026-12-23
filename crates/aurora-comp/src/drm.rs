@@ -1157,10 +1157,12 @@ impl DrmRuntime {
             && app.switcher.is_none();
         let changed = demand.wants_frame() || !self.args.frame_skip_enabled() || needs_lock_frame;
         if changed {
-            for surface in &mut device.surfaces {
-                surface.dirty = true;
+            for s in &mut device.surfaces {
+                if !pointer_only || s.planes.pointer_affects_output(app, s.output_index) {
+                    s.dirty = true;
+                }
                 if !pointer_only {
-                    surface.planes.backdrop = None;
+                    s.planes.backdrop = None;
                 }
             }
         }
@@ -1215,21 +1217,13 @@ impl DrmRuntime {
                 {
                     elements.push(cursor);
                 }
-                let native = (!capture)
-                    .then(|| {
-                        app.scanout_elements(&mut self.renderer, output)
-                            .or_else(|| {
-                                surface.planes.scene.elements(
-                                    app,
-                                    &mut self.renderer,
-                                    output,
-                                    scene_size,
-                                    app.layout.outputs[output].scale,
-                                    true,
-                                )
-                            })
-                    })
-                    .flatten();
+                let native = if capture {
+                    None
+                } else {
+                    surface
+                        .planes
+                        .native_elements(app, &mut self.renderer, output, scene_size)
+                };
                 if let Some(native) = native {
                     surface.planes.backdrop = None;
                     if let Some(osd) = surface.planes.osd(app, &mut self.renderer, output) {
@@ -1298,10 +1292,15 @@ impl DrmRuntime {
                 surface.clock.start(now);
                 app.live_perf
                     .begin_stage(&mut self.renderer, crate::live_perf::GpuStage::Composite);
+                let clear = if app.locked {
+                    Color32F::new(0.0, 0.0, 0.0, 1.0)
+                } else {
+                    Color32F::TRANSPARENT
+                };
                 let frame_result = surface.presenter.render_frame(
                     &mut self.renderer,
                     &elements,
-                    Color32F::TRANSPARENT,
+                    clear,
                     FrameFlags::DEFAULT,
                 );
                 app.live_perf

@@ -547,7 +547,6 @@ fn watch_loop(
         }
 
         if Instant::now() >= next_poll {
-            next_poll = Instant::now() + interval;
             if client.is_none() {
                 match MprisClient::connect(None) {
                     Ok(connected) => {
@@ -588,9 +587,38 @@ fn watch_loop(
                     }
                 }
             }
+            // Active players poll at the caller's cadence; an idle desktop with
+            // no player backs off to 2 s so the background thread does not wake
+            // the CPU 40 times per second while idle.
+            let idle_period = if last.as_ref().and_then(|s| s.as_ref()).is_some() {
+                interval
+            } else {
+                interval.max(Duration::from_secs(2))
+            };
+            next_poll = Instant::now() + idle_period;
         }
 
-        thread::sleep(Duration::from_millis(25));
+        let wait = next_poll.saturating_duration_since(Instant::now());
+        match receiver.recv_timeout(wait) {
+            Ok(WatchCommand::Control(player, action)) => {
+                if let Some(client) = client.as_ref()
+                    && let Err(err) = client.control(&player, action)
+                {
+                    eprintln!("MPRIS {} failed: {err:#}", action.label());
+                }
+                next_poll = Instant::now();
+            }
+            Ok(WatchCommand::Raise(player)) => {
+                if let Some(client) = client.as_ref()
+                    && let Err(err) = client.raise(&player)
+                {
+                    eprintln!("MPRIS raise failed: {err:#}");
+                }
+                next_poll = Instant::now();
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
+        }
     }
 }
 

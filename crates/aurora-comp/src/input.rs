@@ -2273,19 +2273,21 @@ impl App {
                 state.cancel_dnd();
                 return FilterResult::Intercept(());
             }
-            // F11 (95) and Escape (9) leave fullscreen. These are xkb keycodes
-            // (evdev + 8), the same convention `handle_snap_shortcut` uses.
-            // Both are intercepted only while the *focused* window is the
-            // fullscreen one: Escape has to reach ordinary applications
-            // (dialogs, editors, games), and F11 has to reach a browser that
-            // handles it itself.
+            // B28 (`developer-guide.md` §5.5): F11 (xkb 95) and Super+F (xkb 41)
+            // always leave fullscreen (except the live-ISO installer kiosk).
+            // Escape (xkb 9) only leaves fullscreen for first-party Aurora apps
+            // (`org.aurora.*`), so third-party games and browsers receive Escape.
             if key_state == KeyState::Pressed
-                && (code == 95 || code == 9)
                 && !state.installer_kiosk
                 && let Some(index) = state.fullscreen_window()
             {
-                state.set_fullscreen(index, false);
-                return FilterResult::Intercept(());
+                let universal = code == 95 || (mods.logo && code == 41);
+                let first_party_esc =
+                    code == 9 && state.windows[index].app_id.starts_with("org.aurora.");
+                if universal || first_party_esc {
+                    state.set_fullscreen(index, false);
+                    return FilterResult::Intercept(());
+                }
             }
             if key_state == KeyState::Pressed
                 && mods.ctrl

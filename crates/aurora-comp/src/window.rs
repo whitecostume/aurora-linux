@@ -13,6 +13,7 @@ pub(super) struct WindowState {
     pub title: String,
     pub app_id: String,
     pub maximized: bool,
+    pub snapped: bool,
     pub restore: Option<(Point<i32, Logical>, Size<i32, Logical>)>,
     pub dock: DockMotion,
     pub title_bitmap: Option<TextBitmap>,
@@ -39,6 +40,7 @@ impl WindowState {
             title,
             app_id,
             maximized: false,
+            snapped: false,
             restore: None,
             dock: DockMotion::default(),
             title_bitmap: None,
@@ -382,10 +384,9 @@ impl X11Window {
         }
     }
 
-    /// The frame shader's corner radius, matching [`XdgWindow::radius`]: a
-    /// maximised or fullscreen X11 window is square in the design.
+    /// Square corners for maximised, snapped, or fullscreen windows (`prototype.html`).
     pub fn radius(&self) -> f32 {
-        frame_radius(self.maximized, !self.x11.is_fullscreen())
+        frame_radius(self.maximized || self.snapped, !self.x11.is_fullscreen())
     }
 }
 
@@ -548,9 +549,9 @@ impl XdgWindow {
         self.chrome.position().clamp(0.0, 1.0)
     }
 
-    /// The corner radius the frame shader must use.
+    /// The corner radius the frame shader must use (0 when maximised, snapped, or fullscreen).
     pub fn radius(&self) -> f32 {
-        frame_radius(self.maximized, !self.fullscreen)
+        frame_radius(self.maximized || self.snapped, !self.fullscreen)
     }
 
     /// The animated content size.
@@ -808,6 +809,7 @@ impl ManagedWindow {
             }
         }
         self.position = position;
+        self.snapped = false;
         true
     }
 
@@ -1061,15 +1063,10 @@ mod tests {
         for _ in 0..180 {
             lc.step(1. / 60., false);
         }
-        assert!(lc.settled());
-        assert_eq!(lc.alpha(), 1.0);
-        assert_eq!(lc.chrome(), 1.0);
-
+        assert!(lc.settled() && lc.alpha() == 1.0 && lc.chrome() == 1.0);
         // Reduced motion settles immediately.
         let reduced = WindowLifecycle::opening(true, true);
-        assert!(reduced.settled());
-        assert_eq!(reduced.alpha(), 1.0);
-        assert_eq!(reduced.slide.position(), 0.0);
+        assert!(reduced.settled() && reduced.alpha() == 1.0 && reduced.slide.position() == 0.0);
     }
 
     #[test]

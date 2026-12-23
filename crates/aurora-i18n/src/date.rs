@@ -331,12 +331,16 @@ mod tests {
         assert_eq!(relative_time(86400), "1 day ago");
         assert_eq!(relative_time(172800), "2 days ago");
 
-        // Short dates for Files rows.
+        // Short dates for Files rows (B41: fr/es/it/pt-BR use DD/MM/YYYY).
         assert_eq!(short_date_for(Language::En, 2026, 1, 2), "Jan 2, 2026");
         assert_eq!(short_date_for(Language::ZhCn, 2026, 1, 2), "2026/01/02");
         assert_eq!(short_date_for(Language::Ja, 2026, 1, 2), "2026/01/02");
         assert_eq!(short_date_for(Language::De, 2026, 1, 2), "02.01.2026");
         assert_eq!(short_date_for(Language::Ru, 2026, 1, 2), "02.01.2026");
+        assert_eq!(short_date_for(Language::Fr, 2026, 1, 2), "02/01/2026");
+        assert_eq!(short_date_for(Language::Es, 2026, 1, 2), "02/01/2026");
+        assert_eq!(short_date_for(Language::It, 2026, 1, 2), "02/01/2026");
+        assert_eq!(short_date_for(Language::PtBr, 2026, 1, 2), "02/01/2026");
 
         // en-XA accents words while keeping numeric tokens intact.
         set_language(Language::En);

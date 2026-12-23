@@ -87,11 +87,53 @@ pub const COLUMNS: usize = 4;
 pub const GAP: i32 = 12;
 /// The design's column height.
 pub const COLUMN_HEIGHT: i32 = 560;
-// The design's 15 px column radius and 9 px miniature radius are deliberately
-// not constants here: the overview is drawn with `draw_solid`, which has no
-// corner shape, so every rectangle is square until the overview moves to the
-// rounded-corner shader the windows already use. A constant nobody applies
-// would read as "rounded corners are done".
+/// `prototype.html`: `.ov-col` has a 15 px corner radius; `.ov-mini` has 9 px.
+pub const COLUMN_RADIUS: f32 = 15.0;
+pub const MINI_RADIUS: f32 = 9.0;
+
+/// Rounded filled card + rounded stroke shader for overview columns (15 px) and
+/// window thumbnails (9 px). Uses a 1×1 white dummy texture so Smithay's custom
+/// texture shader pipeline handles positioning, scale, and damage clipping.
+pub const CARD_SHADER: &str = r#"
+#version 100
+//_DEFINES_
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
+uniform sampler2D tex;
+uniform float alpha;
+uniform vec2 size;
+uniform float radius;
+uniform float border_width;
+uniform vec4 fill_color;
+uniform vec4 border_color;
+varying vec2 v_coords;
+
+void main() {
+    vec2 p = v_coords * size;
+    vec2 half_size = size * 0.5;
+    float r = min(radius, min(half_size.x, half_size.y));
+    vec2 q = abs(p - half_size) - (half_size - vec2(r));
+    float d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
+    float outer = clamp(0.5 - d, 0.0, 1.0);
+    if (outer <= 0.001) {
+        discard;
+    }
+    vec4 color = fill_color;
+    if (border_width > 0.0) {
+        float inner = clamp(0.5 - (d + border_width), 0.0, 1.0);
+        float ring = clamp(outer - inner, 0.0, 1.0);
+        color = fill_color * inner + border_color * ring;
+    } else {
+        color = fill_color * outer;
+    }
+    // Keep texture sample referenced so GLES drivers preserve the binding.
+    float t = texture2D(tex, vec2(0.5, 0.5)).a;
+    gl_FragColor = color * (alpha * t);
+}
+"#;
 /// Inner padding of a column, and the gap between its children.
 pub const COLUMN_PAD: i32 = 11;
 pub const COLUMN_GAP: i32 = 9;
