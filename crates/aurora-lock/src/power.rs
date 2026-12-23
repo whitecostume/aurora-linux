@@ -29,18 +29,6 @@ impl Default for Power {
     }
 }
 
-pub fn buttons(width: i32, scale: f32) -> [Rect; 3] {
-    let size = scaled(34, scale);
-    std::array::from_fn(|index| {
-        Rect::new(
-            width - 24 - 3 * size - 8 + index as i32 * (size + 4),
-            22,
-            size,
-            size,
-        )
-    })
-}
-
 fn buttons_for(width: i32, scale: f32, count: usize) -> Vec<Rect> {
     let size = scaled(34, scale);
     let total = count as i32 * size + (count.saturating_sub(1) as i32) * 4;
@@ -334,16 +322,16 @@ mod tests {
 
     #[test]
     fn lock_power_matches_the_reference_and_cancels_without_executing() {
+        let mut power = Power::default();
         assert_eq!(
-            buttons(1440, 1.0),
-            [
+            power.button_rects(1440, 1.0),
+            vec![
                 Rect::new(1306, 22, 34, 34),
                 Rect::new(1344, 22, 34, 34),
                 Rect::new(1382, 22, 34, 34)
             ]
         );
         assert_eq!(confirmation(1440, 1.0).0, Rect::new(1192, 64, 224, 88));
-        let mut power = Power::default();
         power.activate(1);
         assert_eq!(power.confirmation, Some(SessionPowerAction::Restart));
         power.confirm(); // Cancel has initial focus.
