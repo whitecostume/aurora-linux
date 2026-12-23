@@ -103,6 +103,13 @@ impl Compat {
         }
     }
 
+    /// Epoll fd for `wp_security_context_v1` listener sockets so the DRM loop
+    /// wakes immediately when a sandboxed client (such as a Flatpak) connects.
+    pub(super) fn security_context_wake_fd(&self) -> std::io::Result<OwnedFd> {
+        use std::os::fd::AsFd;
+        self.sec_loop.as_fd().try_clone_to_owned()
+    }
+
     /// Pump any client connections arriving on `wp_security_context_v1`
     /// listener sockets and tag them with their unforgeable `SecurityContext`.
     pub(super) fn accept_security_clients(&mut self, dh: &DisplayHandle) {

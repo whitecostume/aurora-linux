@@ -65,6 +65,7 @@ impl Guard {
 
     pub(super) fn focus_changed(&mut self) {
         self.protected = None;
+        self.stalled = false;
         self.responded();
     }
 
@@ -243,9 +244,7 @@ impl Dispatch<ZwpInputMethodV2, InputMethodUserData<App>> for App {
             if state.ime.stalled || state.ime.protected.is_some() || state.locked {
                 return;
             }
-            if !matches!(request, ImeRequest::Commit { .. }) {
-                state.ime.responded();
-            }
+            state.ime.responded();
         }
         let grabbing = matches!(request, ImeRequest::GrabKeyboard { .. });
         InputMethodManagerState::request(state, client, resource, request, data, dh, init);
@@ -310,5 +309,8 @@ mod tests {
         assert_eq!(guard.since, Some(start));
         guard.focus_changed();
         assert!(guard.since.is_none() && guard.pending.is_empty());
+        guard.stalled = true;
+        guard.focus_changed();
+        assert!(!guard.stalled);
     }
 }

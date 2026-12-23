@@ -34,6 +34,10 @@ SPACE="$TMP/home/.local/share/aurora/apps/org.freedesktop.fcitx5"
 mkdir -p "$SPACE/data/fcitx5/addon"
 echo evil >"$SPACE/data/fcitx5/addon/evil.conf"
 
+# A stale bus socket from a crashed/killed prior IME instance must be cleared
+# after acquiring the lock instead of making dbus-daemon fail with EADDRINUSE.
+touch "$TMP/run/aurora-ime.bus"
+
 OUT="$TMP/out"
 if ! HOME="$TMP/home" XDG_DATA_HOME="$TMP/home/.local/share" XDG_RUNTIME_DIR="$TMP/run" \
     AURORA_APPD_IME_BINARY=/bin/sh \

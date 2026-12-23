@@ -20,6 +20,9 @@ impl Bus {
         let runtime = socket.parent().context("missing IME runtime directory")?;
         let lock = File::create(runtime.join("aurora-ime.lock"))?;
         lock.try_lock().context("IME bus already running")?;
+        // A prior SIGKILL or SIGTERM (which skips Drop) can leave a dead socket
+        // file behind; dbus-daemon refuses to bind an existing Unix path.
+        let _ = fs::remove_file(&socket);
         let mut config = tempfile::NamedTempFile::new_in(runtime)?;
         write!(
             config,

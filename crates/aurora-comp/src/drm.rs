@@ -528,6 +528,7 @@ pub(crate) fn run(args: Args) -> Result<()> {
     let mut sockets = vec![
         state.control_listener.as_fd().try_clone_to_owned()?,
         state.notify_listener.as_fd().try_clone_to_owned()?,
+        state.compat.security_context_wake_fd()?,
         peers.source()?,
     ];
     peers.register(&state.shell_listener)?;

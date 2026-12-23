@@ -166,77 +166,20 @@ if "$CARGO_TARGET_DIR/debug/aurora-appd" flatpak --id org.example.Flatpak --file
     exit 1
 fi
 
-# When a session bus is active, Flatpak launches route `DBUS_SESSION_BUS_ADDRESS`
-# through `FlatpakBusGate` (`SniBusGate`) and add `--own-name=org.kde.*` so
-# Electron/Qt Flatpaks can own `org.kde.StatusNotifierItem-<pid>-<seq>` while
-# every other `org.kde.*` ownership request or method call is denied.
-if command -v dbus-daemon >/dev/null 2>&1 && command -v dbus-send >/dev/null 2>&1; then
-    cat >"$TMP/session.conf" <<EOF
-<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
- "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
-<busconfig>
-  <type>session</type>
-  <listen>unix:path=$TMP/session.bus</listen>
-  <auth>EXTERNAL</auth>
-  <policy context="default">
-    <allow user="*"/>
-    <allow own="*"/>
-    <allow send_type="method_call"/>
-    <allow send_type="signal"/>
-    <allow send_type="method_return"/>
-    <allow send_type="error"/>
-    <allow receive_type="method_call"/>
-    <allow receive_type="signal"/>
-    <allow receive_type="method_return"/>
-    <allow receive_type="error"/>
-  </policy>
-</busconfig>
-EOF
-    dbus-daemon --config-file="$TMP/session.conf" --nofork >"$TMP/dbus.log" 2>&1 &
-    DBUS_PID=$!
-    for _ in $(seq 1 50); do [[ -S "$TMP/session.bus" ]] && break; sleep 0.05; done
-    [[ -S "$TMP/session.bus" ]] || { echo "Flatpak test failed: private dbus-daemon did not start" >&2; exit 1; }
-
-    cat >"$TMP/flatpak-sni" <<'FAKE'
-#!/usr/bin/env bash
-set -euo pipefail
-printf '%s\n' "$@" >"$FAKE_ARGS"
-printf '%s\n' "${DBUS_SESSION_BUS_ADDRESS:-}" >"$FAKE_BUS"
-# 1) Valid SNI item name must succeed through SniBusGate.
-out="$(dbus-send --session --print-reply \
-    --dest=org.freedesktop.DBus /org/freedesktop/DBus \
-    org.freedesktop.DBus.RequestName string:org.kde.StatusNotifierItem-42-1 uint32:0)"
-grep -q "uint32 1" <<<"$out"
-# 2) Arbitrary org.kde.* RequestName must be rejected with AccessDenied.
-if err="$(dbus-send --session --print-reply \
-    --dest=org.freedesktop.DBus /org/freedesktop/DBus \
-    org.freedesktop.DBus.RequestName string:org.kde.kwalletd5 uint32:0 2>&1)"; then
-    echo "expected AccessDenied for org.kde.kwalletd5 RequestName, got: $err" >&2
-    exit 1
-fi
-grep -q "AccessDenied" <<<"$err"
-# 3) Direct method call to non-SNI org.kde.* destination must be rejected.
-if err2="$(dbus-send --session --print-reply \
-    --dest=org.kde.kwalletd5 /modules/kwalletd5 \
-    org.freedesktop.DBus.Peer.Ping 2>&1)"; then
-    echo "expected AccessDenied for org.kde.kwalletd5 call, got: $err2" >&2
-    exit 1
-fi
-grep -q "AccessDenied" <<<"$err2"
-FAKE
-    chmod +x "$TMP/flatpak-sni"
-    (
-        export AURORA_FLATPAK="$TMP/flatpak-sni"
-        export FAKE_BUS="$TMP/fake-bus"
-        export DBUS_SESSION_BUS_ADDRESS="unix:path=$TMP/session.bus"
-        "$CARGO_TARGET_DIR/debug/aurora-appd" flatpak --id com.qq.QQ
-    )
-    kill "$DBUS_PID" 2>/dev/null || true
-    wait "$DBUS_PID" 2>/dev/null || true
-
+# Flatpak launches must preserve the real session bus address so Flatpak's own
+# `xdg-dbus-proxy` (running inside bwrap with `/.flatpak-info`) connects
+# directly to the session bus and keeps `org.freedesktop.portal.Flatpak.Spawn`
+# and XDG portal app-ID attribution working. Grant only the hardened
+# `StatusNotifierWatcher` talk permission and never widen to `--own-name=org.kde.*`.
+(
+    export DBUS_SESSION_BUS_ADDRESS="unix:path=$TMP/session.bus"
+    "$CARGO_TARGET_DIR/debug/aurora-appd" flatpak --id com.google.Chrome
     grep -qx -- '--talk-name=org.kde.StatusNotifierWatcher' "$FAKE_ARGS"
-    grep -qx -- '--own-name=org.kde.*' "$FAKE_ARGS"
-    grep -q 'aurora-flatpak-bus-' "$TMP/fake-bus"
-fi
+    if grep -qx -- '--own-name=org.kde.*' "$FAKE_ARGS"; then
+        echo "Flatpak test failed: must not widen D-Bus ownership to org.kde.*" >&2
+        exit 1
+    fi
+    grep -qx "DBUS_SESSION_BUS_ADDRESS=unix:path=$TMP/session.bus" "$FAKE_ENV"
+)
 
-echo "Flatpak test passed: run scope, network policy, app-space audit, SNI bus gate and document forwarding"
+echo "Flatpak test passed: run scope, network policy, app-space audit, session bus identity and document forwarding"
