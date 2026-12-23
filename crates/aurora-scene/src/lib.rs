@@ -5,8 +5,15 @@ use aurora_common::theme::Theme;
 use serde::Serialize;
 use std::sync::Arc;
 
+#[cfg(feature = "present")]
+pub mod egl;
 #[cfg(feature = "skia")]
 pub mod raster;
+pub mod scale;
+#[cfg(feature = "skia")]
+pub mod shm;
+#[cfg(feature = "skia")]
+pub mod worker;
 
 /// Half-open bounds. Empty or inverted boxes clip the whole subtree.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -196,11 +203,83 @@ pub enum TextAlign {
     Right,
 }
 
-#[derive(Clone, Debug, Serialize)]
+/// Pointer shape hint associated with a scene node (UF4).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CursorHint {
+    #[default]
+    Default,
+    Pointer,
+    Text,
+    EwResize,
+    NsResize,
+    NwseResize,
+    NeswResize,
+}
+
+impl CursorHint {
+    fn is_default(&self) -> bool {
+        matches!(self, Self::Default)
+    }
+}
+
+/// Optional interactive/accessibility state carried by a scene node (2.1).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct NodeState {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub selected: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checked: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expanded: Option<bool>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub focused: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+}
+
+impl NodeState {
+    pub fn is_default(&self) -> bool {
+        !self.selected
+            && self.checked.is_none()
+            && self.expanded.is_none()
+            && !self.focused
+            && self.value.is_none()
+    }
+}
+
+/// Result of hit-testing a snapshot at logical coordinates.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HitInfo {
+    pub id: u64,
+    pub name: Option<String>,
+    pub cursor: CursorHint,
+    pub bounds: Rect,
+    pub visible: Rect,
+    pub semantics: Option<Semantics>,
+    pub state: NodeState,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Semantics {
     pub role: String,
     pub label: String,
     pub disabled: bool,
+}
+
+impl Semantics {
+    pub fn new(role: impl Into<String>, label: impl Into<String>) -> Self {
+        Self {
+            role: role.into(),
+            label: label.into(),
+            disabled: false,
+        }
+    }
+
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
 }
 
 #[cfg(feature = "skia")]
@@ -258,6 +337,8 @@ pub struct Node {
     #[cfg(feature = "skia")]
     pub label: Option<Label>,
     pub id: u64,
+    /// Optional stable semantic target name exported into layout JSON (A3 & visual comparison).
+    pub name: Option<String>,
     /// Relative to the parent's original origin, even when partially clipped.
     pub bounds: Rect,
     pub fill: Option<Fill>,
@@ -267,7 +348,9 @@ pub struct Node {
     pub opacity: f32,
     pub clip_children: bool,
     pub interactive: bool,
+    pub cursor: CursorHint,
     pub semantics: Option<Semantics>,
+    pub state: NodeState,
     pub children: Vec<Node>,
 }
 
@@ -275,6 +358,7 @@ impl Node {
     pub fn new(id: u64, bounds: Rect) -> Self {
         Self {
             id,
+            name: None,
             #[cfg(feature = "skia")]
             label: None,
             bounds,
@@ -285,9 +369,36 @@ impl Node {
             opacity: 1.0,
             clip_children: false,
             interactive: false,
+            cursor: CursorHint::Default,
             semantics: None,
+            state: NodeState::default(),
             children: Vec::new(),
         }
+    }
+
+    pub fn with_name(mut self, name: impl Into<String>) -> Self {
+        self.name = Some(name.into());
+        self
+    }
+
+    pub fn with_cursor(mut self, cursor: CursorHint) -> Self {
+        self.cursor = cursor;
+        self
+    }
+
+    pub fn with_state(mut self, state: NodeState) -> Self {
+        self.state = state;
+        self
+    }
+
+    pub fn with_semantics(mut self, semantics: Semantics) -> Self {
+        self.semantics = Some(semantics);
+        self
+    }
+
+    pub fn with_interactive(mut self, interactive: bool) -> Self {
+        self.interactive = interactive;
+        self
     }
 
     pub fn snapshot(&self, theme: &Theme) -> Snapshot {
@@ -302,8 +413,20 @@ impl Node {
             Some(ResolvedFill::Solid(rgba)) => Some(*rgba),
             _ => None,
         };
+        let disabled = self.semantics.as_ref().is_some_and(|s| s.disabled);
+        let interactive = self.interactive && !disabled;
+        let cursor = if disabled {
+            CursorHint::Default
+        } else if self.cursor != CursorHint::Default {
+            self.cursor
+        } else if interactive {
+            CursorHint::Pointer
+        } else {
+            CursorHint::Default
+        };
         Some(Arc::new(Item {
             id: self.id,
+            name: self.name.clone(),
             bounds,
             visible,
             color,
@@ -313,8 +436,10 @@ impl Node {
             image: self.image.clone(),
             opacity: self.opacity.clamp(0.0, 1.0),
             clip_children: self.clip_children,
-            interactive: self.interactive && !self.semantics.as_ref().is_some_and(|s| s.disabled),
+            interactive,
+            cursor,
             semantics: self.semantics.clone(),
+            state: self.state.clone(),
             #[cfg(feature = "skia")]
             label: self.label.clone().map(|l| {
                 let c = l.color.unwrap_or(theme.text);
@@ -335,6 +460,8 @@ type Branch = Option<Arc<Item>>;
 #[derive(Clone, Serialize)]
 struct Item {
     id: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
     bounds: Rect,
     visible: Rect,
     color: Option<[u8; 4]>,
@@ -351,7 +478,11 @@ struct Item {
     #[serde(skip)]
     clip_children: bool,
     interactive: bool,
+    #[serde(skip_serializing_if = "CursorHint::is_default")]
+    cursor: CursorHint,
     semantics: Option<Semantics>,
+    #[serde(skip_serializing_if = "NodeState::is_default")]
+    state: NodeState,
     #[cfg(feature = "skia")]
     #[serde(skip)]
     label: Option<(Label, [u8; 4])>,
@@ -367,7 +498,7 @@ impl Item {
         }
     }
 
-    fn hit(&self, x: i32, y: i32) -> Option<u64> {
+    fn hit_info(&self, x: i32, y: i32) -> Option<HitInfo> {
         if !self.visible.contains(x, y) {
             return None;
         }
@@ -375,8 +506,37 @@ impl Item {
             .iter()
             .rev()
             .flatten()
-            .find_map(|i| i.hit(x, y))
-            .or_else(|| self.interactive.then_some(self.id))
+            .find_map(|i| i.hit_info(x, y))
+            .or_else(|| {
+                self.interactive.then(|| HitInfo {
+                    id: self.id,
+                    name: self.name.clone(),
+                    cursor: self.cursor,
+                    bounds: self.bounds,
+                    visible: self.visible,
+                    semantics: self.semantics.clone(),
+                    state: self.state.clone(),
+                })
+            })
+    }
+
+    fn cursor_at(&self, x: i32, y: i32) -> Option<CursorHint> {
+        if !self.visible.contains(x, y) {
+            return None;
+        }
+        if let Some(c) = self
+            .children
+            .iter()
+            .rev()
+            .flatten()
+            .find_map(|i| i.cursor_at(x, y))
+        {
+            return Some(c);
+        }
+        if self.cursor != CursorHint::Default {
+            return Some(self.cursor);
+        }
+        self.interactive.then_some(CursorHint::Pointer)
     }
 
     fn is_painted(&self) -> bool {
@@ -384,6 +544,12 @@ impl Item {
         #[cfg(feature = "skia")]
         let base = base || self.label.is_some();
         base
+    }
+
+    fn is_opaque_rect(&self) -> bool {
+        self.opacity >= 1.0
+            && self.radius <= 0.0
+            && matches!(self.fill, Some(ResolvedFill::Solid([_, _, _, 255])))
     }
 }
 
@@ -399,33 +565,103 @@ impl Snapshot {
         serde_json::to_string(&items)
     }
 
-    pub fn hit_test(&self, x: i32, y: i32) -> Option<u64> {
-        self.0.as_ref()?.hit(x, y)
+    pub fn bounds(&self) -> Option<Rect> {
+        self.0.as_ref().map(|root| root.bounds)
     }
 
+    pub fn find_by_name(&self, name: &str) -> Option<Rect> {
+        let mut found = None;
+        if let Some(root) = &self.0 {
+            root.visit(&mut |item| {
+                if found.is_none() && item.name.as_deref() == Some(name) {
+                    found = Some(item.visible);
+                }
+            });
+        }
+        found
+    }
+
+    pub fn hit_test(&self, x: i32, y: i32) -> Option<u64> {
+        self.hit_info(x, y).map(|info| info.id)
+    }
+
+    pub fn hit_info(&self, x: i32, y: i32) -> Option<HitInfo> {
+        self.0.as_ref()?.hit_info(x, y)
+    }
+
+    pub fn cursor_at(&self, x: i32, y: i32) -> CursorHint {
+        self.0
+            .as_ref()
+            .and_then(|root| root.cursor_at(x, y))
+            .unwrap_or(CursorHint::Default)
+    }
+
+    pub fn is_same(&self, previous: &Self) -> bool {
+        self.damage_since(previous).is_empty()
+    }
+
+    /// Compute merged logical damage rectangles from `previous` to `self`,
+    /// culling regions completely covered by unchanged opaque frontmost nodes.
     pub fn damage_since(&self, previous: &Self) -> Vec<Rect> {
-        let mut damage = Vec::new();
-        compare(&self.0, &previous.0, &mut damage);
-        damage
+        let mut raw_damage = Vec::new();
+        let mut opaque_occluders = Vec::new();
+        let mut order = 0usize;
+        compare(
+            &self.0,
+            &previous.0,
+            &mut order,
+            &mut raw_damage,
+            &mut opaque_occluders,
+        );
+        let mut merged = Vec::new();
+        for (idx, rect) in raw_damage {
+            let mut pieces = vec![rect];
+            for &(occ_idx, occ_rect) in &opaque_occluders {
+                if occ_idx <= idx {
+                    continue;
+                }
+                let mut next = Vec::with_capacity(pieces.len());
+                for piece in pieces {
+                    subtract_rect(piece, occ_rect, &mut next);
+                }
+                pieces = next;
+                if pieces.is_empty() {
+                    break;
+                }
+            }
+            for piece in pieces {
+                merge(&mut merged, piece);
+            }
+        }
+        merged
     }
 }
 
-fn compare(a: &Branch, b: &Branch, damage: &mut Vec<Rect>) {
+fn compare(
+    a: &Branch,
+    b: &Branch,
+    order: &mut usize,
+    damage: &mut Vec<(usize, Rect)>,
+    occluders: &mut Vec<(usize, Rect)>,
+) {
+    let idx = *order;
+    *order += 1;
     let (Some(a), Some(b)) = (a, b) else {
         if let Some(item) = a.as_ref().or(b.as_ref()) {
-            merge(damage, item.visible);
+            damage.push((idx, item.visible));
         }
         return;
     };
     if Arc::ptr_eq(a, b) {
+        collect_opaque(a, order, occluders);
         return;
     }
     let subtree_changed = a.opacity != b.opacity
         || (a.clip_children != b.clip_children
             || (a.clip_children && (a.radius != b.radius || a.bounds != b.bounds)));
     if subtree_changed {
-        merge(damage, a.visible);
-        merge(damage, b.visible);
+        damage.push((idx, a.visible));
+        damage.push((idx, b.visible));
         return;
     }
     let geometry_changed = a.bounds != b.bounds || a.visible != b.visible;
@@ -439,16 +675,57 @@ fn compare(a: &Branch, b: &Branch, damage: &mut Vec<Rect>) {
     if changed {
         for item in [a, b] {
             if item.is_painted() {
-                merge(damage, item.visible);
+                damage.push((idx, item.visible));
             }
         }
+    } else if a.is_opaque_rect() && b.is_opaque_rect() && a.visible == b.visible {
+        occluders.push((idx, a.visible));
     }
     for i in 0..a.children.len().max(b.children.len()) {
         compare(
             a.children.get(i).unwrap_or(&None),
             b.children.get(i).unwrap_or(&None),
+            order,
             damage,
+            occluders,
         );
+    }
+}
+
+fn collect_opaque(item: &Item, order: &mut usize, occluders: &mut Vec<(usize, Rect)>) {
+    let idx = *order;
+    *order += 1;
+    if item.is_opaque_rect() {
+        occluders.push((idx, item.visible));
+    }
+    for child in item.children.iter().flatten() {
+        collect_opaque(child, order, occluders);
+    }
+}
+
+fn subtract_rect(rect: Rect, occluder: Rect, out: &mut Vec<Rect>) {
+    let Some(cut) = rect.intersect(occluder) else {
+        out.push(rect);
+        return;
+    };
+    if cut == rect {
+        return;
+    }
+    // Top strip
+    if rect.top < cut.top {
+        out.push(Rect::new(rect.left, rect.top, rect.right, cut.top));
+    }
+    // Bottom strip
+    if cut.bottom < rect.bottom {
+        out.push(Rect::new(rect.left, cut.bottom, rect.right, rect.bottom));
+    }
+    // Left strip
+    if rect.left < cut.left {
+        out.push(Rect::new(rect.left, cut.top, cut.left, cut.bottom));
+    }
+    // Right strip
+    if cut.right < rect.right {
+        out.push(Rect::new(cut.right, cut.top, rect.right, cut.bottom));
     }
 }
 
@@ -646,5 +923,73 @@ mod tests {
             scene.snapshot().damage_since(&s1),
             [Rect::xywh(10, 20, 80, 40)]
         );
+    }
+
+    #[test]
+    fn occluded_damage_is_culled_by_unchanged_opaque_frontmost_nodes() {
+        let theme = Theme::from(&Settings::default());
+        let mut root = Node::new(0, Rect::xywh(0, 0, 200, 200));
+        root.fill = Some(Fill::Surface);
+        let mut back = Node::new(1, Rect::xywh(20, 20, 60, 60));
+        back.fill = Some(Fill::Solid([10, 20, 30, 255]));
+        let mut cover = Node::new(2, Rect::xywh(10, 10, 100, 100));
+        cover.fill = Some(Fill::Solid([40, 50, 60, 255]));
+        root.children = vec![back, cover];
+        let mut scene = Scene::new(root, theme);
+        let s0 = scene.snapshot();
+
+        // Editing the completely covered back node produces zero visible damage.
+        scene
+            .edit(&[0], |n| n.fill = Some(Fill::Solid([200, 10, 10, 255])))
+            .unwrap();
+        let s1 = scene.snapshot();
+        assert!(s1.damage_since(&s0).is_empty());
+
+        // Extending the back node outside the cover damages only the exposed strip.
+        scene
+            .edit(&[0], |n| n.bounds = Rect::xywh(20, 20, 120, 60))
+            .unwrap();
+        let s2 = scene.snapshot();
+        assert_eq!(s2.damage_since(&s1), [Rect::new(110, 20, 140, 80)]);
+    }
+
+    #[test]
+    fn hit_info_exports_name_cursor_and_state_and_disables_pointer_when_disabled() {
+        let theme = Theme::from(&Settings::default());
+        let mut root = Node::new(0, Rect::xywh(0, 0, 200, 100));
+        let btn = Node::new(1, Rect::xywh(10, 10, 80, 30))
+            .with_name("action.open")
+            .with_interactive(true)
+            .with_semantics(Semantics::new("button", "Open"))
+            .with_state(NodeState {
+                focused: true,
+                ..NodeState::default()
+            });
+        let input = Node::new(2, Rect::xywh(100, 10, 80, 30))
+            .with_name("input.path")
+            .with_interactive(true)
+            .with_cursor(CursorHint::Text);
+        let disabled_btn = Node::new(3, Rect::xywh(10, 50, 80, 30))
+            .with_interactive(true)
+            .with_cursor(CursorHint::Pointer)
+            .with_semantics(Semantics::new("button", "Disabled").disabled(true));
+        root.children = vec![btn, input, disabled_btn];
+        let snap = root.snapshot(&theme);
+
+        let info = snap.hit_info(20, 20).unwrap();
+        assert_eq!(info.id, 1);
+        assert_eq!(info.name.as_deref(), Some("action.open"));
+        assert_eq!(info.cursor, CursorHint::Pointer);
+        assert!(info.state.focused);
+        assert_eq!(snap.cursor_at(110, 20), CursorHint::Text);
+        assert_eq!(snap.cursor_at(20, 60), CursorHint::Default);
+        assert_eq!(
+            snap.find_by_name("input.path"),
+            Some(Rect::xywh(100, 10, 80, 30))
+        );
+        let json: serde_json::Value = serde_json::from_str(&snap.layout_json().unwrap()).unwrap();
+        assert_eq!(json[1]["name"], "action.open");
+        assert_eq!(json[1]["cursor"], "pointer");
+        assert_eq!(json[1]["state"]["focused"], true);
     }
 }

@@ -24,6 +24,7 @@ zeroize.workspace = true
 smithay-client-toolkit.workspace = true
 wayland-backend.workspace = true
 wayland-client.workspace = true
+wayland-protocols = { workspace = true, features = ["client"] }
 
 [build-dependencies]
 aurora-i18n-build.workspace = true

@@ -246,7 +246,7 @@ elif [[ $1 == clock || $1 == ribbon || $1 == launcher ]]; then
     if [[ $1 == clock ]]; then
         cargo test "${clock_args[@]}" skia_clock_migration -- --nocapture
     else
-        cargo build --frozen -p aurora-comp -p aurora-shell -p aurora-ime -p aurora-test-client
+        cargo build --frozen -p aurora-comp --features aurora-comp/test-hooks -p aurora-shell -p aurora-ime -p aurora-test-client
         cargo build "${clock_args[@]}"
         # Cargo may relink the same target with the production feature set
         # while the scene stages its assets. Pin the tested executable now.

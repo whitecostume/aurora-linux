@@ -10,7 +10,7 @@ fi
 
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
 export LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe AURORA_LAYOUT_DUMP=1
-cargo build --quiet -p aurora-comp -p aurora-lock -p aurora-mpris -p aurora-power
+cargo build --quiet -p aurora-comp --features aurora-comp/test-hooks -p aurora-lock -p aurora-mpris -p aurora-power
 bin="$CARGO_TARGET_DIR/debug"
 out="$ROOT/out/lock-accessibility"
 tmp="$(mktemp -d /tmp/aurora-lock-access.XXXXXX)"

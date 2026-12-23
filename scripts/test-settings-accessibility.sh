@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 source scripts/lib-wait.sh
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
 bin="$CARGO_TARGET_DIR/debug"
-cargo build --quiet -p aurora-comp -p aurora-portal -p aurora-settings -p aurora-net -p aurora-bt
+cargo build --quiet -p aurora-comp --features aurora-comp/test-hooks -p aurora-portal -p aurora-settings -p aurora-net -p aurora-bt
 
 tmp=$(mktemp -d /tmp/aurora-settings-a11y.XXXXXX)
 out="$PWD/out/settings-accessibility"
@@ -50,6 +50,8 @@ import json, socket, sys
 with socket.socket(socket.AF_UNIX) as conn:
     conn.settimeout(20)
     conn.connect(sys.argv[1])
+    conn.sendall(b'{"kind":"hello","min_version":2,"max_version":2}\n')
+    assert json.loads(conn.makefile().readline())["ok"]
     conn.sendall(sys.argv[2].encode() + b"\n")
     reply = json.loads(conn.makefile().readline())
     assert reply["ok"], reply

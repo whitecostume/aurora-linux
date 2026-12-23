@@ -8,6 +8,10 @@ license.workspace = true
 name = "aurora-comp"
 path = "src/main.rs"
 
+[features]
+default = []
+test-hooks = []
+
 [dependencies]
 anyhow.workspace = true
 aurora-apps = { path = "../aurora-apps" }

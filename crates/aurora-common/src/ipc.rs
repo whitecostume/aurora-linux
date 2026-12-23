@@ -10,64 +10,387 @@ pub const NOTIFY_SOCKET_NAME: &str = "aurora-notify.sock";
 pub const APP_CRASH_KIND: &str = "app-crash";
 pub const MAX_CRASH_TRACE_BYTES: usize = 32 * 1024;
 pub const CONTROL_SOCKET_NAME: &str = "aurora-control.sock";
+pub const CONTROL_PROTOCOL_VERSION: u32 = 2;
+pub const CONTROL_PROTOCOL_MIN_VERSION: u32 = 2;
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct ControlRequest {
-    pub kind: String,
-    /// Bounded observation window for `perf.sample` on the live desktop.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub duration_ms: Option<u64>,
-    #[serde(default)]
-    pub path: String,
-    /// Output name for display requests (`kind: "display.apply"`).
-    #[serde(default)]
-    pub output: String,
-    /// Requested scale for `display.scale` / `display.apply`.
-    #[serde(default)]
-    pub scale: Option<f64>,
-    /// Requested mode size in physical pixels for `display.mode`.
-    #[serde(default)]
-    pub width: Option<i32>,
-    #[serde(default)]
-    pub height: Option<i32>,
-    /// Desktop position for `display.position`.
-    #[serde(default)]
-    pub x: Option<i32>,
-    #[serde(default)]
-    pub y: Option<i32>,
-    /// `WIDTHxHEIGHT[+X+Y][@SCALE]` for `display.attach`.
-    #[serde(default)]
-    pub spec: String,
-    /// Evdev keycode for `input.key`. The compositor adds the XKB offset.
-    /// Input requests are accepted only from the portal executable.
-    #[serde(default)]
-    pub keycode: Option<u32>,
-    #[serde(default)]
-    pub pressed: bool,
-    /// Evdev button code for `input.pointer.button`.
-    #[serde(default)]
-    pub button: Option<u32>,
-    /// Smooth scroll deltas for `input.pointer.axis`.
-    #[serde(default)]
-    pub delta_x: Option<f64>,
-    #[serde(default)]
-    pub delta_y: Option<f64>,
-    /// Pointer speed for `pointer.apply`: -1..=1, libinput's own scale.
-    #[serde(default)]
-    pub speed: Option<f64>,
-    /// Adaptive acceleration for `pointer.apply`.
-    #[serde(default)]
-    pub acceleration: Option<bool>,
+/// Structured error code returned by `aurora-control.sock`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ControlErrorCode {
+    IncompatibleVersion,
+    HandshakeRequired,
+    UnknownRequest,
+    MalformedRequest,
+    PermissionDenied,
+    SessionLocked,
+    InvalidArgument,
+    Busy,
+    Timeout,
+    Internal,
+}
+
+/// Payload returned in [`ControlResponse::data`] for a successful `hello`
+/// version handshake.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ControlHello {
+    pub version: u32,
+    pub min_version: u32,
+    pub max_version: u32,
+}
+
+/// Typed control requests accepted over `aurora-control.sock`.
+///
+/// Every connection negotiates a protocol version with [`ControlRequest::Hello`]
+/// before sending one command.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", deny_unknown_fields)]
+pub enum ControlRequest {
+    #[serde(rename = "hello")]
+    Hello { min_version: u32, max_version: u32 },
+    #[serde(rename = "snapshot")]
+    Snapshot,
+    #[serde(rename = "screenshot")]
+    Screenshot { path: String },
+    /// Bounded observation window for live desktop performance sampling.
+    #[serde(rename = "perf.sample")]
+    PerfSample {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        duration_ms: Option<u64>,
+    },
+    #[serde(rename = "display.list")]
+    DisplayList,
+    #[serde(rename = "display.scale")]
+    DisplayScale {
+        #[serde(default)]
+        output: String,
+        scale: f64,
+    },
+    #[serde(rename = "display.mode")]
+    DisplayMode {
+        #[serde(default)]
+        output: String,
+        width: i32,
+        height: i32,
+    },
+    /// `WIDTHxHEIGHT[+X+Y][@SCALE][~HZ]` for runtime virtual output attach.
+    #[serde(rename = "display.attach")]
+    DisplayAttach { spec: String },
+    #[serde(rename = "display.detach")]
+    DisplayDetach {
+        #[serde(default)]
+        output: String,
+    },
+    #[serde(rename = "display.position")]
+    DisplayPosition {
+        #[serde(default)]
+        output: String,
+        x: i32,
+        y: i32,
+    },
+    /// Evdev keycode for remote input. Accepted only from the portal binary.
+    #[serde(rename = "input.key")]
+    InputKey {
+        keycode: u32,
+        #[serde(default)]
+        pressed: bool,
+    },
+    #[serde(rename = "input.pointer.motion")]
+    InputPointerMotion {
+        #[serde(default)]
+        delta_x: f64,
+        #[serde(default)]
+        delta_y: f64,
+    },
+    /// Evdev button code for remote pointer clicks.
+    #[serde(rename = "input.pointer.button")]
+    InputPointerButton {
+        button: u32,
+        #[serde(default)]
+        pressed: bool,
+    },
+    /// Smooth scroll deltas for remote pointer wheel events.
+    #[serde(rename = "input.pointer.axis")]
+    InputPointerAxis {
+        #[serde(default)]
+        delta_x: f64,
+        #[serde(default)]
+        delta_y: f64,
+    },
+    /// Live pointer speed (-1..=1) and adaptive acceleration profile.
+    #[serde(rename = "pointer.apply")]
+    PointerApply {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        speed: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        acceleration: Option<bool>,
+    },
+}
+
+impl ControlRequest {
+    pub const fn kind(&self) -> &'static str {
+        match self {
+            Self::Hello { .. } => "hello",
+            Self::Snapshot => "snapshot",
+            Self::Screenshot { .. } => "screenshot",
+            Self::PerfSample { .. } => "perf.sample",
+            Self::DisplayList => "display.list",
+            Self::DisplayScale { .. } => "display.scale",
+            Self::DisplayMode { .. } => "display.mode",
+            Self::DisplayAttach { .. } => "display.attach",
+            Self::DisplayDetach { .. } => "display.detach",
+            Self::DisplayPosition { .. } => "display.position",
+            Self::InputKey { .. } => "input.key",
+            Self::InputPointerMotion { .. } => "input.pointer.motion",
+            Self::InputPointerButton { .. } => "input.pointer.button",
+            Self::InputPointerAxis { .. } => "input.pointer.axis",
+            Self::PointerApply { .. } => "pointer.apply",
+        }
+    }
+
+    pub const fn is_input(&self) -> bool {
+        matches!(
+            self,
+            Self::InputKey { .. }
+                | Self::InputPointerMotion { .. }
+                | Self::InputPointerButton { .. }
+                | Self::InputPointerAxis { .. }
+        )
+    }
+}
+
+/// Known `kind` tags accepted by [`ControlRequest`].
+const KNOWN_CONTROL_KINDS: &[&str] = &[
+    "hello",
+    "snapshot",
+    "screenshot",
+    "perf.sample",
+    "display.list",
+    "display.scale",
+    "display.mode",
+    "display.attach",
+    "display.detach",
+    "display.position",
+    "input.key",
+    "input.pointer.motion",
+    "input.pointer.button",
+    "input.pointer.axis",
+    "pointer.apply",
+];
+
+/// Decode a single JSON control line, distinguishing unknown requests from
+/// malformed JSON or wrong field shapes.
+pub fn parse_control_request(bytes: &[u8]) -> Result<ControlRequest, (ControlErrorCode, String)> {
+    let value: serde_json::Value = serde_json::from_slice(bytes).map_err(|err| {
+        (
+            ControlErrorCode::MalformedRequest,
+            format!("invalid json: {err}"),
+        )
+    })?;
+    let Some(object) = value.as_object() else {
+        return Err((
+            ControlErrorCode::MalformedRequest,
+            "control request must be a JSON object".to_string(),
+        ));
+    };
+    let Some(kind_value) = object.get("kind") else {
+        return Err((
+            ControlErrorCode::MalformedRequest,
+            "missing request kind".to_string(),
+        ));
+    };
+    let Some(kind) = kind_value.as_str() else {
+        return Err((
+            ControlErrorCode::MalformedRequest,
+            "request kind must be a string".to_string(),
+        ));
+    };
+    let kind = kind.to_owned();
+    if !KNOWN_CONTROL_KINDS.contains(&kind.as_str()) {
+        return Err((
+            ControlErrorCode::UnknownRequest,
+            format!("unsupported request: {kind}"),
+        ));
+    }
+    // Serde's `deny_unknown_fields` does not inspect extra keys on internally
+    // tagged unit variants, so enforce exact key sets for them explicitly.
+    if matches!(kind.as_str(), "snapshot" | "display.list") && object.len() != 1 {
+        return Err((
+            ControlErrorCode::MalformedRequest,
+            format!("malformed {kind} request: unexpected field"),
+        ));
+    }
+    serde_json::from_value(value).map_err(|err| {
+        (
+            ControlErrorCode::MalformedRequest,
+            format!("malformed {kind} request: {err}"),
+        )
+    })
+}
+
+/// Negotiate the highest shared control protocol version in the client's range.
+pub fn negotiate_control_version(min_version: u32, max_version: u32) -> Result<u32, String> {
+    if min_version == 0 || min_version > max_version {
+        return Err(format!(
+            "invalid control protocol version range {min_version}..={max_version}"
+        ));
+    }
+    let negotiated = max_version.min(CONTROL_PROTOCOL_VERSION);
+    if negotiated >= min_version.max(CONTROL_PROTOCOL_MIN_VERSION) {
+        Ok(negotiated)
+    } else {
+        Err(format!(
+            "incompatible control protocol version {min_version}..={max_version}; server supports {CONTROL_PROTOCOL_MIN_VERSION}..={CONTROL_PROTOCOL_VERSION}"
+        ))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ControlResponse {
     pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<ControlErrorCode>,
     #[serde(default)]
     pub error: String,
-    /// JSON payload for queries (`kind: "display.list"`), empty otherwise.
+    /// JSON payload for queries (`display.list`, `snapshot`, `hello`, `perf.sample`).
     #[serde(default)]
     pub data: String,
+}
+
+impl ControlResponse {
+    pub fn ok() -> Self {
+        Self {
+            ok: true,
+            version: Some(CONTROL_PROTOCOL_VERSION),
+            error_code: None,
+            error: String::new(),
+            data: String::new(),
+        }
+    }
+
+    pub fn ok_data(data: impl Into<String>) -> Self {
+        Self {
+            ok: true,
+            version: Some(CONTROL_PROTOCOL_VERSION),
+            error_code: None,
+            error: String::new(),
+            data: data.into(),
+        }
+    }
+
+    pub fn ok_hello(version: u32) -> Self {
+        let payload = ControlHello {
+            version,
+            min_version: CONTROL_PROTOCOL_MIN_VERSION,
+            max_version: CONTROL_PROTOCOL_VERSION,
+        };
+        Self {
+            ok: true,
+            version: Some(version),
+            error_code: None,
+            error: String::new(),
+            data: serde_json::to_string(&payload).unwrap_or_default(),
+        }
+    }
+
+    pub fn err(code: ControlErrorCode, error: impl Into<String>) -> Self {
+        Self {
+            ok: false,
+            version: Some(CONTROL_PROTOCOL_VERSION),
+            error_code: Some(code),
+            error: error.into(),
+            data: String::new(),
+        }
+    }
+}
+
+/// Transport-level failure while talking to `aurora-control.sock`.
+#[derive(Debug)]
+pub enum ControlClientError {
+    Connect(std::io::Error),
+    Io(std::io::Error),
+    Encode(serde_json::Error),
+    Decode(serde_json::Error),
+    EmptyReply,
+}
+
+impl std::fmt::Display for ControlClientError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Connect(err) => write!(f, "connecting to control socket: {err}"),
+            Self::Io(err) => write!(f, "control socket I/O failed: {err}"),
+            Self::Encode(err) => write!(f, "encoding control request: {err}"),
+            Self::Decode(err) => write!(f, "decoding control response: {err}"),
+            Self::EmptyReply => f.write_str("control socket closed without a response"),
+        }
+    }
+}
+
+impl std::error::Error for ControlClientError {}
+
+/// Connect to `aurora-control.sock`, negotiate the current protocol version,
+/// send one typed request and return the server's structured response.
+pub fn control_call(
+    socket: &std::path::Path,
+    request: &ControlRequest,
+    timeout: std::time::Duration,
+) -> Result<ControlResponse, ControlClientError> {
+    control_call_with_versions(
+        socket,
+        CONTROL_PROTOCOL_MIN_VERSION,
+        CONTROL_PROTOCOL_VERSION,
+        request,
+        timeout,
+    )
+}
+
+/// Like [`control_call`], with an explicit version range for handshake tests.
+pub fn control_call_with_versions(
+    socket: &std::path::Path,
+    min_version: u32,
+    max_version: u32,
+    request: &ControlRequest,
+    timeout: std::time::Duration,
+) -> Result<ControlResponse, ControlClientError> {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixStream;
+
+    let mut stream = UnixStream::connect(socket).map_err(ControlClientError::Connect)?;
+    let _ = stream.set_read_timeout(Some(timeout));
+    let _ = stream.set_write_timeout(Some(timeout));
+
+    let write_request = |stream: &mut UnixStream, req: &ControlRequest| {
+        let mut line = serde_json::to_vec(req).map_err(ControlClientError::Encode)?;
+        line.push(b'\n');
+        stream.write_all(&line).map_err(ControlClientError::Io)?;
+        stream.flush().map_err(ControlClientError::Io)
+    };
+
+    let mut reader = BufReader::new(stream.try_clone().map_err(ControlClientError::Io)?);
+    let read_reply =
+        |reader: &mut BufReader<UnixStream>| -> Result<ControlResponse, ControlClientError> {
+            let mut line = String::new();
+            reader
+                .read_line(&mut line)
+                .map_err(ControlClientError::Io)?;
+            if line.trim().is_empty() {
+                return Err(ControlClientError::EmptyReply);
+            }
+            serde_json::from_str(line.trim()).map_err(ControlClientError::Decode)
+        };
+
+    let hello = ControlRequest::Hello {
+        min_version,
+        max_version,
+    };
+    write_request(&mut stream, &hello)?;
+    let hello_reply = read_reply(&mut reader)?;
+    if !hello_reply.ok {
+        return Ok(hello_reply);
+    }
+    write_request(&mut stream, request)?;
+    read_reply(&mut reader)
 }
 
 /// One output as reported by `display.list`.
@@ -632,5 +955,52 @@ mod tests {
             let back: ShellEvent = serde_json::from_str(&json).expect("deserialises");
             assert_eq!(back, event);
         }
+    }
+
+    #[test]
+    fn control_request_distinguishes_unknown_and_malformed_requests() {
+        let ok = parse_control_request(br#"{"kind":"display.scale","output":"eDP-1","scale":1.5}"#)
+            .expect("valid request");
+        assert_eq!(
+            ok,
+            ControlRequest::DisplayScale {
+                output: "eDP-1".to_string(),
+                scale: 1.5,
+            }
+        );
+
+        let (code, _) =
+            parse_control_request(br#"{"kind":"no.such.op"}"#).expect_err("unknown kind");
+        assert_eq!(code, ControlErrorCode::UnknownRequest);
+
+        for malformed in [
+            br#"{"kind":"display.scale","output":"eDP-1"}"#.as_slice(),
+            br#"{"kind":"display.scale","output":"eDP-1","scale":"big"}"#.as_slice(),
+            br#"{"kind":"snapshot","unexpected":1}"#.as_slice(),
+            br#"not json"#.as_slice(),
+            br#"[]"#.as_slice(),
+        ] {
+            let (code, _) = parse_control_request(malformed).expect_err("malformed");
+            assert_eq!(code, ControlErrorCode::MalformedRequest);
+        }
+    }
+
+    #[test]
+    fn control_version_negotiation_accepts_overlap_and_rejects_mismatch() {
+        assert_eq!(
+            negotiate_control_version(CONTROL_PROTOCOL_MIN_VERSION, CONTROL_PROTOCOL_VERSION),
+            Ok(CONTROL_PROTOCOL_VERSION)
+        );
+        assert_eq!(
+            negotiate_control_version(1, CONTROL_PROTOCOL_VERSION + 3),
+            Ok(CONTROL_PROTOCOL_VERSION)
+        );
+        assert!(negotiate_control_version(0, CONTROL_PROTOCOL_VERSION).is_err());
+        assert!(negotiate_control_version(3, 2).is_err());
+        assert!(negotiate_control_version(1, 1).is_err());
+        assert!(
+            negotiate_control_version(CONTROL_PROTOCOL_VERSION + 1, CONTROL_PROTOCOL_VERSION + 2)
+                .is_err()
+        );
     }
 }

@@ -18,7 +18,7 @@ if [[ "${1:-}" != --fixture ]]; then
     # A prebuilt directory is useful when iterating on the mocks. By default
     # the test compiles the actual compositor and lock client from this tree.
     if [[ -z "${AURORA_LOGIN_TEST_BIN_DIR:-}" ]]; then
-        cargo build --quiet -p aurora-comp -p aurora-lock
+        cargo build --quiet -p aurora-comp --features aurora-comp/test-hooks -p aurora-lock
     fi
     tmp="$(mktemp -d /tmp/aurora-login-handoff.XXXXXX)"
     trap 'rm -rf -- "$tmp"' EXIT

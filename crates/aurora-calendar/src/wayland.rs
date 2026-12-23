@@ -100,9 +100,12 @@ impl CompositorHandler for App {
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: &WlSurface,
-        _: i32,
+        surface: &WlSurface,
+        factor: i32,
     ) {
+        if surface == self.window.wl_surface() && self.scene.set_integer_scale(factor) {
+            self.dirty = true;
+        }
     }
     fn transform_changed(
         &mut self,
@@ -157,6 +160,9 @@ impl SeatHandler for App {
         self.clipboard.attach(qh, &seat);
         if capability == Capability::Pointer && self.pointer.is_none() {
             self.pointer = self.seats.get_pointer(qh, &seat).ok();
+            if let Some(pointer) = &self.pointer {
+                self.cursor_shape.attach_pointer(pointer, qh);
+            }
         }
         if capability == Capability::Keyboard && self.keyboard.is_none() {
             self.keyboard = self.seats.get_keyboard(qh, &seat, None).ok();
@@ -176,6 +182,7 @@ impl SeatHandler for App {
         if capability == Capability::Pointer
             && let Some(pointer) = self.pointer.take()
         {
+            self.cursor_shape.detach_pointer();
             pointer.release();
         }
         if capability == Capability::Keyboard {
@@ -207,6 +214,12 @@ impl PointerHandler for App {
             let (x, y) = event.position;
             self.feedback.pointer(&event.kind, event.position);
             let hit = self.hit(x, y);
+            let hint = match hit.map(|h| h.control) {
+                Some(Control::Field(_)) => aurora_ui::CursorHint::Text,
+                Some(_) => aurora_ui::CursorHint::Pointer,
+                None => self.feedback.cursor_hint(),
+            };
+            self.cursor_shape.sync_pointer(&event.kind, hint);
             match event.kind {
                 PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
                     let hover = hit.map(|hit| hit.control);
@@ -455,3 +468,39 @@ delegate_shm!(App);
 delegate_xdg_shell!(App);
 delegate_xdg_window!(App);
 delegate_registry!(App);
+wayland_client::delegate_noop!(
+    App: ignore wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1
+);
+wayland_client::delegate_noop!(
+    App: ignore wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter
+);
+wayland_client::delegate_noop!(
+    App: ignore wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport
+);
+wayland_client::delegate_noop!(
+    App: ignore wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_manager_v1::WpCursorShapeManagerV1
+);
+wayland_client::delegate_noop!(
+    App: ignore wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::WpCursorShapeDeviceV1
+);
+
+impl wayland_client::Dispatch<
+    wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::WpFractionalScaleV1,
+    (),
+> for App
+{
+    fn event(
+        state: &mut Self,
+        _: &wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::WpFractionalScaleV1,
+        event: wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::Event::PreferredScale { scale } = event
+            && state.scene.set_preferred_scale(scale)
+        {
+            state.dirty = true;
+        }
+    }
+}

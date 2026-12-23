@@ -17,14 +17,36 @@ impl PointerHandler for Shell {
             return;
         }
         for event in events {
+            let mut feedback_hint = aurora_ui::CursorHint::Default;
             if let Some((_, feedback)) = self
                 .feedback_surfaces()
                 .find(|(surface, _)| *surface == &event.surface)
             {
                 feedback.pointer(&event.kind, event.position);
+                feedback_hint = feedback.cursor_hint();
             }
             let x = event.position.0;
             let y = event.position.1;
+            let scene_hint = dock::snapshot_for(&event.surface)
+                .map(|snap| snap.cursor_at(x.round() as i32, y.round() as i32))
+                .unwrap_or(aurora_ui::CursorHint::Default);
+            let effective_hint = if scene_hint != aurora_ui::CursorHint::Default {
+                scene_hint
+            } else {
+                feedback_hint
+            };
+            match &event.kind {
+                PointerEventKind::Enter { serial } => {
+                    self.cursor_shape.on_enter(*serial, effective_hint);
+                }
+                PointerEventKind::Motion { .. } => {
+                    self.cursor_shape.set(effective_hint);
+                }
+                PointerEventKind::Leave { .. } => {
+                    self.cursor_shape.on_leave();
+                }
+                _ => {}
+            }
             if self
                 .app_menu
                 .as_ref()

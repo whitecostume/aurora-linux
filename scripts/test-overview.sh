@@ -21,7 +21,7 @@ cd "$ROOT"
 source "$ROOT/scripts/lib-wait.sh"
 
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
-cargo build --quiet -p aurora-comp -p aurora-test-client
+cargo build --quiet -p aurora-comp --features aurora-comp/test-hooks -p aurora-test-client
 
 OUT="${1:-out/frame-overview.png}"
 DRAG_OUT="${2:-out/frame-overview-drag.png}"

@@ -6,7 +6,7 @@ source scripts/lib-wait.sh
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
 export LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe AURORA_APPD_NO_CGROUP=1
 export AURORA_ASSET_DIR="$PWD/resources/assets" RUST_LOG=aurora_comp=info,smithay=error NO_COLOR=1
-cargo build --quiet -p aurora-comp -p aurora-shell -p aurora-appd -p aurora-portal
+cargo build --quiet -p aurora-comp --features aurora-comp/test-hooks -p aurora-shell -p aurora-appd -p aurora-portal
 bin="$CARGO_TARGET_DIR/debug"
 tmp=$(mktemp -d /tmp/aurora-app-crash.XXXXXX)
 out="$PWD/out/app-crash"

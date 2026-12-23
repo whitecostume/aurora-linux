@@ -246,45 +246,103 @@ impl Shell {
         let overflow_open = self.tray.overflow_open();
         let line_y = |style: TextStyle| (height - style.line_height.ceil() as i32) / 2;
         let clock_line = chrome::clock_line(layout.clock, height, clock_style);
-        let mut pixels = vec![0; width as usize * height as usize * 4];
-        let mut surface = ribbon_canvas::surface(&mut pixels, width, height)?;
-        let mut canvas = ribbon_canvas::RibbonCanvas {
-            target: surface.canvas(),
-        };
         let mut ribbon_regions: Vec<(Region, RibbonAction)> = Vec::new();
         let mut workspace_regions: Vec<(Region, u32)> = Vec::new();
 
+        use aurora_scene::{
+            CursorHint, Fill, GradientStop, Label as SceneLabel, Node as SceneNode,
+            Rect as SceneRect, Semantics, Stroke, TextAlign,
+        };
+        use dock::{IdGen, alpha_mask_icon, region_rect, rgba_icon};
+
+        let mut ids = IdGen(2);
+        let mut root = SceneNode::new(1, SceneRect::xywh(0, 0, width, height));
+        root.semantics = Some(Semantics::new("banner", "ribbon"));
+
+        let backend_label = self.ribbon_text.backend_label();
+        let dump_enabled = aurora_text::LayoutDump::from_env().enabled();
+        let push_label = |parent: &mut SceneNode,
+                          ids: &mut IdGen,
+                          role: &str,
+                          text: &str,
+                          style: TextStyle,
+                          color: TextColor,
+                          bounds: Region,
+                          center: bool| {
+            if dump_enabled {
+                println!(
+                    "ribbon {role} backend={backend_label} width={}",
+                    bounds.width as f32
+                );
+            }
+            let mut node = SceneNode::new(ids.next(), region_rect(bounds));
+            let mut lbl = SceneLabel::new(text, style)
+                .color(color.as_rgba())
+                .single_line();
+            if center {
+                lbl = lbl.align(TextAlign::Center).vertical_center();
+            }
+            node.label = Some(lbl);
+            parent.children.push(node);
+        };
+        let push_mask_icon = |parent: &mut SceneNode,
+                              ids: &mut IdGen,
+                              image: Option<IconImage>,
+                              cell: Region,
+                              tint: TextColor,
+                              size: f32| {
+            let Some(image) = image else { return };
+            let x = (cell.x as f32 + (cell.width as f32 - size) * 0.5).round() as i32;
+            let y = (cell.y as f32 + (cell.height as f32 - size) * 0.5).round() as i32;
+            let sz = size.round().max(1.0) as i32;
+            let mut node = SceneNode::new(ids.next(), SceneRect::xywh(x, y, sz, sz));
+            node.image = Some(alpha_mask_icon(&image, tint.as_rgba()));
+            parent.children.push(node);
+        };
+
         // The design's gradient runs from rgba(8,13,16,.88) at the top to .42
         // at the bottom, over a 22 px blur. The blur is the compositor's
-        // acrylic; the gradient is ours. Omit the opaque backing whenever
-        // compositor acrylic is active and transparency is allowed so wallpaper
-        // light bleeds through the topbar glass cleanly.
+        // acrylic; the gradient is ours.
         let translucent = self.ribbons[index].acrylic.is_some() && !self.settings.opaque_panels();
         if !translucent {
             let base = if theme.dark {
-                [0x04u8, 0x07, 0x0A]
+                [0x04u8, 0x07, 0x0A, 255]
             } else {
-                [0xF2u8, 0xF6, 0xF4]
+                [0xF2u8, 0xF6, 0xF4, 255]
             };
-            canvas.fill(
-                Region::new(0, 0, width, height),
-                0.,
-                TextColor::rgba(base[0], base[1], base[2], 255),
-            );
+            let mut bg = SceneNode::new(ids.next(), SceneRect::xywh(0, 0, width, height));
+            bg.fill = Some(Fill::Solid(base));
+            root.children.push(bg);
         }
         let (top, bottom) = chrome::ribbon_gradient(&theme);
-        canvas.gradient(Region::new(0, 0, width, height), 0., 180., [top, bottom]);
+        let mut grad = SceneNode::new(ids.next(), SceneRect::xywh(0, 0, width, height));
+        grad.fill = Some(Fill::LinearGradient {
+            angle_deg: 180.0,
+            stops: vec![GradientStop::new(0.0, top), GradientStop::new(1.0, bottom)],
+        });
+        root.children.push(grad);
         if aurora_text::LayoutDump::from_env().enabled() {
             println!(
                 "ribbon surface backend={}",
                 self.ribbon_text.backend_label()
             );
         }
-        // The hairline along the bottom edge is what makes the ribbon read as
-        // a separate band from the wallpaper.
-        canvas.fill(Region::new(0, height - 1, width, 1), 0., palette.hairline);
-        self.ribbon_text.draw(
-            &mut canvas,
+        // Bottom 1 px hairline.
+        let mut hairline = SceneNode::new(ids.next(), SceneRect::xywh(0, height - 1, width, 1));
+        hairline.fill = Some(Fill::Solid(palette.hairline.as_rgba()));
+        root.children.push(hairline);
+
+        // Clock button (interactive hand cursor).
+        let mut clock_hit = SceneNode::new(ids.next(), region_rect(layout.clock))
+            .with_name("ribbon.clock")
+            .with_interactive(true)
+            .with_cursor(CursorHint::Pointer)
+            .with_semantics(Semantics::new("button", clock.clone()));
+        clock_hit.radius = 6.0;
+        root.children.push(clock_hit);
+        push_label(
+            &mut root,
+            &mut ids,
             "clock",
             &clock,
             clock_style,
@@ -293,32 +351,30 @@ impl Shell {
             false,
         );
 
-        // Workspace chips: the number in mono 9.5, the active one carrying a
-        // 4 px accent dot before it. The design's active chip is a 6 px-radius
-        // card with a hairline inset. Only the active chip carries a dot.
-        for (index, region) in layout.chips.iter().enumerate() {
-            let number = index + 1;
-            // The compositor sends a 0-based index; the chip
-            // shows the 1-based label. Comparing the label instead would
-            // highlight the wrong chip for every workspace.
-            let active = index as u32 == workspace;
+        // Workspace chips.
+        for (ws_index, region) in layout.chips.iter().enumerate() {
+            let number = ws_index + 1;
+            let active = ws_index as u32 == workspace;
+            let mut chip = SceneNode::new(ids.next(), region_rect(*region))
+                .with_name(format!("ribbon.ws.{number}"))
+                .with_interactive(true)
+                .with_cursor(CursorHint::Pointer)
+                .with_semantics(Semantics::new("tab", number.to_string()));
+            chip.radius = 6.0;
             if active {
-                canvas.fill(*region, 6., palette.card);
-                // .ws-chip.on inset hairline and ::before accent dot.
-                canvas.outline(*region, 6., palette.hairline.as_rgba());
-                canvas.fill(
-                    Region::new(region.x as i32 + 6, region.y as i32 + 8, 4, 4),
-                    2.,
-                    palette.accent,
-                );
+                chip.fill = Some(Fill::Solid(palette.card.as_rgba()));
+                chip.stroke = Some(Stroke::new(palette.hairline.as_rgba(), 1.0));
+                let mut dot = SceneNode::new(ids.next(), SceneRect::xywh(6, 8, 4, 4));
+                dot.fill = Some(Fill::Solid(palette.accent.as_rgba()));
+                dot.radius = 2.0;
+                chip.children.push(dot);
             }
+            root.children.push(chip);
             let color = if active {
                 palette.text
             } else {
                 palette.tertiary
             };
-            // With the dot present the number starts after it (6 + 4 + 4 px
-            // gap); without one it is centred in the chip.
             let number_text = number.to_string();
             let number_width = self.ribbon_text.width(&number_text, number_style, color);
             let number_x = if active {
@@ -326,8 +382,9 @@ impl Shell {
             } else {
                 region.x as i32 + (region.width as i32 - number_width) / 2
             };
-            self.ribbon_text.draw(
-                &mut canvas,
+            push_label(
+                &mut root,
+                &mut ids,
                 "workspace",
                 &number_text,
                 number_style,
@@ -340,15 +397,16 @@ impl Shell {
                 ),
                 false,
             );
-            workspace_regions.push((*region, index as u32));
-            ribbon_regions.push((*region, RibbonAction::Workspace(index as u32)));
+            workspace_regions.push((*region, ws_index as u32));
+            ribbon_regions.push((*region, RibbonAction::Workspace(ws_index as u32)));
         }
 
         if layout.app_name.width > 0.0 {
             let mut region = layout.app_name;
             region.y = line_y(app_style) as f64;
-            self.ribbon_text.draw(
-                &mut canvas,
+            push_label(
+                &mut root,
+                &mut ids,
                 "app",
                 &app_name,
                 app_style,
@@ -358,14 +416,36 @@ impl Shell {
             );
         }
 
-        // Search and overview, drawn as glyph buttons because the icon theme's
-        // 13 px SVGs have no raster at that size — the 16 px PNGs do.
-        for (region, action, glyph) in [
-            (layout.search, RibbonAction::Search, "search"),
-            (layout.overview, RibbonAction::Overview, "grid"),
+        // Search and overview buttons.
+        for (region, action, glyph, target_name) in [
+            (
+                layout.search,
+                RibbonAction::Search,
+                "search",
+                "ribbon.search",
+            ),
+            (
+                layout.overview,
+                RibbonAction::Overview,
+                "grid",
+                "ribbon.overview",
+            ),
         ] {
-            // .tb-tool is transparent until hovered.
-            canvas.icon(self.dock_icon(glyph, 16), region, palette.tertiary, 13.);
+            let mut btn = SceneNode::new(ids.next(), region_rect(region))
+                .with_name(target_name)
+                .with_interactive(true)
+                .with_cursor(CursorHint::Pointer)
+                .with_semantics(Semantics::new("button", glyph));
+            btn.radius = 6.0;
+            root.children.push(btn);
+            push_mask_icon(
+                &mut root,
+                &mut ids,
+                self.dock_icon(glyph, 16),
+                region,
+                palette.tertiary,
+                13.0,
+            );
             ribbon_regions.push((region, action));
         }
 
@@ -376,41 +456,58 @@ impl Shell {
         dump.rect("ribbon.app", layout.app_name.rect());
         dump.rect("ribbon.overview", layout.overview.rect());
 
-        // Third-party SNI tray (`.app-tray`, `.tray-app`, `.tray-overflow`, `.app-tray-sep`).
+        // Third-party SNI tray.
         for (slot, region) in tray_layout.items.iter().enumerate() {
             let expanded = active_tray_key.as_deref() == tray_keys.get(slot).map(String::as_str);
+            let mut item_node = SceneNode::new(ids.next(), region_rect(*region))
+                .with_name(format!("ribbon.tray.{slot}"))
+                .with_interactive(true)
+                .with_cursor(CursorHint::Pointer)
+                .with_semantics(Semantics::new(
+                    "button",
+                    tray_titles.get(slot).map_or("tray", String::as_str),
+                ));
+            item_node.radius = 5.0;
             if expanded {
                 let a = palette.accent;
-                canvas.fill(*region, 5., TextColor::rgba(a.r(), a.g(), a.b(), 36));
-                canvas.outline(*region, 5., [a.r(), a.g(), a.b(), 107]);
+                item_node.fill = Some(Fill::Solid([a.r(), a.g(), a.b(), 36]));
+                item_node.stroke = Some(Stroke::new([a.r(), a.g(), a.b(), 107], 1.0));
             }
+            let ix = ((region.width as i32) - 16) / 2;
+            let iy = ((region.height as i32) - 16) / 2;
+            let mut icon_node = SceneNode::new(ids.next(), SceneRect::xywh(ix, iy, 16, 16));
+            icon_node.radius = 4.0;
             if let Some(Some(image)) = tray_icons.get(slot) {
-                canvas.color_icon(image, *region, 16., 4.);
+                icon_node.image = Some(rgba_icon(image));
             } else {
                 let title = tray_titles.get(slot).map_or("?", String::as_str);
                 let tint = TILE_TINTS[icon_tint(title)];
-                let icon_box = Region::new(
-                    region.x as i32 + (region.width as i32 - 16) / 2,
-                    region.y as i32 + (region.height as i32 - 16) / 2,
-                    16,
-                    16,
-                );
-                canvas.fill(icon_box, 4., TextColor::rgba(tint.0, tint.1, tint.2, 255));
+                icon_node.fill = Some(Fill::Solid([tint.0, tint.1, tint.2, 255]));
             }
+            item_node.children.push(icon_node);
+            root.children.push(item_node);
             dump.rect(&format!("ribbon.tray.{slot}"), region.rect());
             ribbon_regions.push((*region, RibbonAction::TrayItem(slot)));
         }
         if let (Some(overflow), Some(label)) = (tray_layout.overflow, overflow_label.as_deref()) {
+            let mut ov = SceneNode::new(ids.next(), region_rect(overflow))
+                .with_name("ribbon.tray.overflow")
+                .with_interactive(true)
+                .with_cursor(CursorHint::Pointer)
+                .with_semantics(Semantics::new("button", label));
+            ov.radius = 5.0;
             let color = if overflow_open {
                 let a = palette.accent;
-                canvas.fill(overflow, 5., TextColor::rgba(a.r(), a.g(), a.b(), 36));
-                canvas.outline(overflow, 5., [a.r(), a.g(), a.b(), 107]);
+                ov.fill = Some(Fill::Solid([a.r(), a.g(), a.b(), 36]));
+                ov.stroke = Some(Stroke::new([a.r(), a.g(), a.b(), 107], 1.0));
                 palette.accent
             } else {
                 palette.secondary
             };
-            self.ribbon_text.draw(
-                &mut canvas,
+            root.children.push(ov);
+            push_label(
+                &mut root,
+                &mut ids,
                 "tray-overflow",
                 label,
                 overflow_style,
@@ -422,25 +519,42 @@ impl Shell {
             ribbon_regions.push((overflow, RibbonAction::TrayOverflow));
         }
         if let Some(sep) = tray_layout.separator {
-            canvas.fill(sep, 0., palette.hairline);
+            let mut sep_node = SceneNode::new(ids.next(), region_rect(sep));
+            sep_node.fill = Some(Fill::Solid(palette.hairline.as_rgba()));
+            root.children.push(sep_node);
         }
 
         ribbon_regions.push((layout.clock, RibbonAction::Clock));
 
+        // AI chip.
         let ai = layout.ai;
-        // prototype.html .ai-chip uses its own two stops across accents.
-        canvas.gradient(ai, 6., 120., [[64, 110, 255, 41], [139, 92, 246, 51]]);
-        canvas.outline(ai, 6., [139, 92, 246, 71]);
-        // .ai-chip: 7 px inset, 11 px sparkle and a 5 px gap before AI.
+        let mut ai_node = SceneNode::new(ids.next(), region_rect(ai))
+            .with_name("ribbon.ai")
+            .with_interactive(true)
+            .with_cursor(CursorHint::Pointer)
+            .with_semantics(Semantics::new("button", "AI"));
+        ai_node.radius = 6.0;
+        ai_node.fill = Some(Fill::LinearGradient {
+            angle_deg: 120.0,
+            stops: vec![
+                GradientStop::new(0.0, [64, 110, 255, 41]),
+                GradientStop::new(1.0, [139, 92, 246, 51]),
+            ],
+        });
+        ai_node.stroke = Some(Stroke::new([139, 92, 246, 71], 1.0));
+        root.children.push(ai_node);
         let sparkle = Region::new(ai.x as i32 + 7, ai.y as i32, 11, ai.height as i32);
-        canvas.icon(
+        push_mask_icon(
+            &mut root,
+            &mut ids,
             self.status_icon("sparkle", 11),
             sparkle,
             TextColor::rgba(155, 123, 255, 255),
-            11.,
+            11.0,
         );
-        self.ribbon_text.draw(
-            &mut canvas,
+        push_label(
+            &mut root,
+            &mut ids,
             "ai",
             "AI",
             ai_style,
@@ -481,14 +595,25 @@ impl Shell {
                 RibbonAction::Notifications,
             ),
         ] {
-            canvas.icon(self.dock_icon(name, 16), region, tint, 13.5);
+            let mut btn = SceneNode::new(ids.next(), region_rect(region))
+                .with_name(format!("ribbon.{name}"))
+                .with_interactive(true)
+                .with_cursor(CursorHint::Pointer)
+                .with_semantics(Semantics::new("button", name));
+            btn.radius = 6.0;
+            root.children.push(btn);
+            push_mask_icon(
+                &mut root,
+                &mut ids,
+                self.dock_icon(name, 16),
+                region,
+                tint,
+                13.5,
+            );
             ribbon_regions.push((region, action));
         }
 
-        // The unread badge counts the same history the drawer's notification
-        // tab does, so marking everything read clears both. `min(9)` keeps a
-        // two-digit count from overflowing the 11 px badge; the exact number
-        // is in the drawer.
+        // Unread notification badge.
         let unread = self.history.unread().min(9);
         if unread > 0 {
             let diameter = (11.0 * scale).round();
@@ -498,23 +623,29 @@ impl Shell {
                 diameter.into(),
                 diameter.into(),
             );
-            canvas.fill(
-                Region::from_floats(
+            let mut halo = SceneNode::new(
+                ids.next(),
+                region_rect(Region::from_floats(
                     badge.x - 1.5,
                     badge.y - 1.5,
                     badge.width + 3.,
                     badge.height + 3.,
-                ),
-                diameter * 0.5 + 1.5,
-                if theme.dark {
-                    TextColor::rgba(8, 13, 16, 230)
-                } else {
-                    TextColor::rgba(255, 255, 255, 255)
-                },
+                )),
             );
-            canvas.fill(badge, diameter * 0.5, palette.accent);
-            self.ribbon_text.draw(
-                &mut canvas,
+            halo.radius = diameter * 0.5 + 1.5;
+            halo.fill = Some(Fill::Solid(if theme.dark {
+                [8, 13, 16, 230]
+            } else {
+                [255, 255, 255, 255]
+            }));
+            root.children.push(halo);
+            let mut pill = SceneNode::new(ids.next(), region_rect(badge));
+            pill.radius = diameter * 0.5;
+            pill.fill = Some(Fill::Solid(palette.accent.as_rgba()));
+            root.children.push(pill);
+            push_label(
+                &mut root,
+                &mut ids,
                 "badge",
                 &unread.to_string(),
                 TextStyle::new(7.0 * scale, 9.0 * scale, "Inter").weight(WEIGHT_STRONG),
@@ -524,22 +655,36 @@ impl Shell {
             );
         }
 
-        // The avatar is the design's gradient disc with the user's initial.
+        // Avatar button + chevron.
+        let avatar_hit_region = Region::new(layout.avatar.x as i32 - 1, 3, 44, 26);
+        let mut avatar_btn = SceneNode::new(ids.next(), region_rect(avatar_hit_region))
+            .with_name("ribbon.avatar")
+            .with_interactive(true)
+            .with_cursor(CursorHint::Pointer)
+            .with_semantics(Semantics::new("button", "account"));
+        avatar_btn.radius = 6.0;
+        root.children.push(avatar_btn);
+
         let avatar = layout.avatar;
-        canvas.gradient(
-            avatar,
-            12.,
-            135.,
-            [[74, 123, 255, 255], [34, 197, 138, 255]],
-        );
+        let mut av_disc = SceneNode::new(ids.next(), region_rect(avatar));
+        av_disc.radius = 12.0;
+        av_disc.fill = Some(Fill::LinearGradient {
+            angle_deg: 135.0,
+            stops: vec![
+                GradientStop::new(0.0, [74, 123, 255, 255]),
+                GradientStop::new(1.0, [34, 197, 138, 255]),
+            ],
+        });
+        root.children.push(av_disc);
         let initial = self
             .user_name()
             .chars()
             .next()
             .map(|c| c.to_uppercase().to_string())
             .unwrap_or_else(|| "A".to_string());
-        self.ribbon_text.draw(
-            &mut canvas,
+        push_label(
+            &mut root,
+            &mut ids,
             "avatar",
             &initial,
             TextStyle::new(9.5 * scale, 12.0 * scale, "Inter").weight(WEIGHT_STRONG),
@@ -547,21 +692,19 @@ impl Shell {
             avatar,
             true,
         );
-        // .user-btn includes the chevron and padding in its hit target.
-        canvas.icon(
+        push_mask_icon(
+            &mut root,
+            &mut ids,
             self.status_icon("chevron", 10),
             Region::new(avatar.x as i32 + 29, 11, 10, 10),
             palette.tertiary,
-            10.,
+            10.0,
         );
-        ribbon_regions.push((
-            Region::new(avatar.x as i32 - 1, 3, 44, 26),
-            RibbonAction::Avatar,
-        ));
+        ribbon_regions.push((avatar_hit_region, RibbonAction::Avatar));
 
-        // The fade applies to the fullscreen output only: the design keeps the
-        // other screens' ribbons up while one app is fullscreen.
+        // Fullscreen fade + feedback tint/press effects.
         let fade = self.chrome_opacity(&self.ribbons[index].output);
+        let fonts = self.ribbon_text.engine();
         let Some(ribbon) = self.ribbons.get_mut(index) else {
             return Ok(());
         };
@@ -575,43 +718,25 @@ impl Shell {
         let mut presses = Vec::new();
         for effect in ribbon.feedback.effects(&theme, controls) {
             if let Some((radius, tint)) = effect.tint {
-                canvas.fill(effect.bounds, radius, tint);
+                let mut tint_node = SceneNode::new(ids.next(), region_rect(effect.bounds));
+                tint_node.radius = radius;
+                tint_node.fill = Some(Fill::Solid(tint.as_rgba()));
+                root.children.push(tint_node);
             }
             if effect.scale < 1.0 {
                 presses.push(effect);
             }
         }
-        drop(surface);
-        for effect in presses {
-            aurora_text::shrink_region(
-                &mut pixels,
-                width,
-                height,
-                effect.bounds.rect(),
-                effect.scale,
-            );
-        }
-        let (buffer, dst) = ribbon
-            .pool
-            .create_buffer(width, height, width * 4, wl_shm::Format::Argb8888)
-            .context("creating ribbon buffer")?;
-        // Skia and wl_shm both use premultiplied BGRA. Fade all four channels together.
-        if fade >= 1.0 {
-            dst.copy_from_slice(&pixels);
-        } else {
-            for (to, from) in dst.iter_mut().zip(pixels) {
-                *to = (from as f32 * fade).round() as u8;
-            }
-        }
-        ribbon
-            .surface
-            .wl_surface()
-            .damage_buffer(0, 0, width, height);
-        buffer
-            .attach_to(ribbon.surface.wl_surface())
-            .context("attaching ribbon buffer")?;
-        ribbon.surface.commit();
-        Ok(())
+        dock::submit_with_effects(
+            &ribbon.surface,
+            &mut ribbon.pool,
+            fonts,
+            &theme,
+            &root,
+            (width, height),
+            fade,
+            presses.into_iter(),
+        )
     }
 
     pub(super) fn activate_ribbon(

@@ -8,7 +8,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
-cargo build --quiet -p aurora-comp -p aurora-term -p aurora-portal
+cargo build --quiet -p aurora-comp --features aurora-comp/test-hooks -p aurora-term -p aurora-portal
 
 if [[ -n "${XDG_RUNTIME_DIR:-}" && -d "${XDG_RUNTIME_DIR}" ]]; then
     RUNTIME_DIR="$XDG_RUNTIME_DIR"
@@ -168,6 +168,8 @@ import sys
 with socket.socket(socket.AF_UNIX) as connection:
     connection.settimeout(8)
     connection.connect(sys.argv[1])
+    connection.sendall(b'{"kind":"hello","min_version":2,"max_version":2}\n')
+    assert json.loads(connection.makefile().readline())["ok"]
     connection.sendall(json.dumps({"kind": "screenshot", "path": sys.argv[2]}).encode() + b"\n")
     assert json.loads(connection.makefile().readline())["ok"]
 PY

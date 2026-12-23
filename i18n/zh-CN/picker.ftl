@@ -28,3 +28,7 @@ picker-perm-camera-heading = 允许应用使用摄像头？
 picker-perm-camera-request = 正在请求使用摄像头。
 picker-perm-camera-note = 系统会记住你对该应用的决定。
 picker-perm-allow = 允许
+picker-all-files = 所有文件
+picker-filter-label = 类型
+picker-folders = 文件夹
+picker-path-placeholder = 输入路径并回车

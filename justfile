@@ -25,11 +25,17 @@ i18n-check:
     ./scripts/test-i18n-catalogue.sh
     ./scripts/test-i18n-hardcoding.sh
 
-# Format, lint and test the whole workspace.
-check: line-endings i18n-check skia-shared-lib
+# Enforce non-increasing line-count budgets for refactored large files (A2).
+line-budget:
+    ./scripts/test-line-budget.sh
+
+# Format, lint and test the whole workspace (production + test-hooks feature).
+check: line-endings line-budget i18n-check skia-shared-lib
     cargo fmt --all -- --check
     cargo clippy --workspace --all-targets -- -D warnings
+    cargo clippy -p aurora-comp --features test-hooks --all-targets -- -D warnings
     cargo test --workspace
+    cargo test -p aurora-comp --features test-hooks -- test_hooks
 
 fmt:
     cargo fmt --all
@@ -545,6 +551,14 @@ ui-feedback:
 # Layer-shell panel test.
 shell:
     ./scripts/test-shell.sh
+
+# Typed control socket protocol: handshake, errors, authorization and recovery.
+control-protocol:
+    ./scripts/test-control-protocol.sh
+
+# Test-hooks isolation: production aurora-comp has zero test hooks.
+test-hooks:
+    ./scripts/test-test-hooks.sh
 
 shell-restart:
     bash scripts/test-shell-restart.sh

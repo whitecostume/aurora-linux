@@ -94,7 +94,7 @@ mod tr {
     }
 }
 use aurora_common::ipc::{
-    CONTROL_SOCKET_NAME, ControlRequest, ControlResponse, DisplayMode, OutputInfo,
+    CONTROL_SOCKET_NAME, ControlRequest, ControlResponse, DisplayMode, OutputInfo, control_call,
 };
 use aurora_common::pages;
 use aurora_common::settings::{Settings, TextSize};
@@ -114,7 +114,7 @@ use smithay_client_toolkit::{
         client::{
             Connection, QueueHandle,
             globals::registry_queue_init,
-            protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface},
+            protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_surface},
         },
     },
     registry::{ProvidesRegistryState, RegistryState},
@@ -131,7 +131,7 @@ use smithay_client_toolkit::{
             window::{Window, WindowConfigure, WindowDecorations, WindowHandler},
         },
     },
-    shm::{Shm, ShmHandler, slot::SlotPool},
+    shm::{Shm, ShmHandler},
 };
 use widgets::Tone;
 
@@ -667,10 +667,7 @@ fn list_displays() -> anyhow::Result<String> {
 }
 
 fn display_layout() -> anyhow::Result<Vec<OutputInfo>> {
-    let reply = control_request(ControlRequest {
-        kind: "display.list".to_string(),
-        ..ControlRequest::default()
-    })?;
+    let reply = control_request(ControlRequest::DisplayList)?;
     if !reply.ok {
         anyhow::bail!("{}", reply.error);
     }
@@ -683,38 +680,16 @@ fn control_request(request: ControlRequest) -> anyhow::Result<ControlResponse> {
         .map(std::path::PathBuf::from)
         .context("XDG_RUNTIME_DIR is not set")?;
     let path = runtime.join(CONTROL_SOCKET_NAME);
-    let mut stream = std::os::unix::net::UnixStream::connect(&path)
-        .with_context(|| format!("connecting to {}", path.display()))?;
-    stream
-        .set_read_timeout(Some(std::time::Duration::from_secs(3)))
-        .context("setting control timeout")?;
-    serde_json::to_writer(&mut stream, &request).context("encoding control request")?;
-    std::io::Write::write_all(&mut stream, b"\n").context("sending control request")?;
-    let mut response = Vec::new();
-    let mut buffer = [0u8; 4096];
-    loop {
-        match std::io::Read::read(&mut stream, &mut buffer) {
-            Ok(0) => break,
-            Ok(read) => {
-                response.extend_from_slice(&buffer[..read]);
-                if response.contains(&b'\n') {
-                    break;
-                }
-            }
-            Err(err) => return Err(err).context("reading control response"),
-        }
-    }
-    serde_json::from_slice(&response).context("parsing control response")
+    control_call(&path, &request, std::time::Duration::from_secs(3))
+        .with_context(|| format!("calling control socket {}", path.display()))
 }
 
 /// Ask the compositor to change one output's scale, then read back the
 /// layout so the panel reflects what the session actually runs.
 fn apply_scale(output: &str, scale: f64) -> anyhow::Result<()> {
-    let reply = control_request(ControlRequest {
-        kind: "display.scale".to_string(),
+    let reply = control_request(ControlRequest::DisplayScale {
         output: output.to_string(),
-        scale: Some(scale),
-        ..ControlRequest::default()
+        scale,
     })?;
     if !reply.ok {
         anyhow::bail!("{}", reply.error);
@@ -725,11 +700,9 @@ fn apply_scale(output: &str, scale: f64) -> anyhow::Result<()> {
 /// Push the pointer settings to the compositor, which applies them to the
 /// live libinput devices. Returns the device count it applied them to.
 fn apply_pointer(pointer: &aurora_common::settings::PointerSettings) -> anyhow::Result<usize> {
-    let reply = control_request(ControlRequest {
-        kind: "pointer.apply".to_string(),
+    let reply = control_request(ControlRequest::PointerApply {
         speed: Some(pointer.clamped_speed()),
         acceleration: Some(pointer.acceleration),
-        ..ControlRequest::default()
     })?;
     if !reply.ok {
         anyhow::bail!("{}", reply.error);
@@ -2091,7 +2064,15 @@ fn main() -> Result<()> {
     window.set_min_size(Some((640, 360)));
     window.commit();
 
-    let pool = SlotPool::new(1600 * 1000 * 4, &shm).context("creating shm pool")?;
+    let scene = aurora_ui::scene::SceneSurface::new(
+        &globals,
+        &qh,
+        &shm,
+        window.wl_surface(),
+        1600 * 1000 * 4,
+    )
+    .context("creating settings scene surface")?;
+    let cursor_shape = aurora_ui::cursor::CursorShapeClient::bind(&globals, &qh);
     let seat_state = SeatState::new(&globals, &qh);
 
     // `?hover=` and `?focus=1` in settings.html exist because a static page
@@ -2118,7 +2099,8 @@ fn main() -> Result<()> {
         seat_state,
         shm,
         window,
-        pool,
+        scene,
+        cursor_shape,
         width: 900,
         height: 600,
         configured: false,
@@ -2372,7 +2354,8 @@ struct App {
     seat_state: SeatState,
     shm: Shm,
     window: Window,
-    pool: SlotPool,
+    scene: aurora_ui::scene::SceneSurface,
+    cursor_shape: aurora_ui::cursor::CursorShapeClient,
     width: u32,
     height: u32,
     configured: bool,
@@ -6262,8 +6245,8 @@ impl App {
         mut canvas: RasterSurface,
         zoom: f32,
         background: TextColor,
-        page_w: i32,
-        page_h: i32,
+        _page_w: i32,
+        _page_h: i32,
     ) -> Result<()> {
         self.sync_account_ime();
         let width = self.width.max(1) as i32;
@@ -6287,30 +6270,24 @@ impl App {
                 _ => Some(r.rounded(6.)),
             }
         });
-        self.feedback.paint(
-            &mut canvas,
-            &aurora_common::theme::Theme::from(&self.settings),
-            controls,
-        );
+        let theme = aurora_common::theme::Theme::from(&self.settings);
+        self.feedback.paint(&mut canvas, &theme, controls);
         if self.switches.animating() {
             self.feedback.request_frame();
         }
-        let stride = width * 4;
-        let (buffer, shm_canvas) = self
-            .pool
-            .create_buffer(width, height, stride, wl_shm::Format::Argb8888)
-            .context("creating settings buffer")?;
-        if (page_w, page_h) == (width, height) && zoom == 1. {
-            canvas.write_argb8888(shm_canvas)?;
-        } else {
-            let origin = layout::page_origin(width, height, zoom);
-            canvas.composite_argb8888(shm_canvas, (width, height), origin, zoom, 1., background)?;
-        }
-        self.window.wl_surface().damage_buffer(0, 0, width, height);
-        buffer
-            .attach_to(self.window.wl_surface())
-            .context("attaching settings buffer")?;
-        self.window.commit();
+        let origin = layout::page_origin(width, height, zoom);
+        self.scene.present_canvas_fitted(
+            self.window.wl_surface(),
+            &canvas,
+            &theme,
+            Some(&self.text),
+            width,
+            height,
+            origin,
+            zoom,
+            background,
+            Vec::new(),
+        )?;
         Ok(())
     }
 }
@@ -6409,10 +6386,13 @@ impl CompositorHandler for App {
     fn scale_factor_changed(
         &mut self,
         _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_surface::WlSurface,
-        _: i32,
+        qh: &QueueHandle<Self>,
+        surface: &wl_surface::WlSurface,
+        new_factor: i32,
     ) {
+        if surface == self.window.wl_surface() && self.scene.set_integer_scale(new_factor) {
+            let _ = self.draw(qh);
+        }
     }
 
     fn transform_changed(
@@ -6480,6 +6460,9 @@ impl SeatHandler for App {
     ) {
         if capability == Capability::Pointer && self.pointer.is_none() {
             self.pointer = self.seat_state.get_pointer(qh, &seat).ok();
+            if let Some(pointer) = &self.pointer {
+                self.cursor_shape.attach_pointer(pointer, qh);
+            }
         }
         if capability == Capability::Keyboard && self.keyboard.is_none() {
             self.keyboard = self.seat_state.get_keyboard(qh, &seat, None).ok();
@@ -6497,6 +6480,7 @@ impl SeatHandler for App {
         if capability == Capability::Pointer
             && let Some(pointer) = self.pointer.take()
         {
+            self.cursor_shape.detach_pointer();
             pointer.release();
         }
         if capability == Capability::Keyboard
@@ -6528,6 +6512,8 @@ impl PointerHandler for App {
             // AURORA_SETTINGS_HOVER.
             let (x, y) = self.page_pointer(event.position);
             self.feedback.pointer(&event.kind, (x, y));
+            let hint = self.feedback.cursor_hint();
+            self.cursor_shape.sync_pointer(&event.kind, hint);
             match &event.kind {
                 PointerEventKind::Motion { .. } => {
                     if self.tab == Tab::Accounts {
@@ -7023,12 +7009,10 @@ impl App {
             Action::SetResolution(mode) => {
                 self.resolution.close();
                 if let Some(output) = self.outputs.first() {
-                    let reply = control_request(ControlRequest {
-                        kind: "display.mode".to_string(),
+                    let reply = control_request(ControlRequest::DisplayMode {
                         output: output.name.clone(),
-                        width: Some(mode.width),
-                        height: Some(mode.height),
-                        ..ControlRequest::default()
+                        width: mode.width,
+                        height: mode.height,
                     })
                     .and_then(|response| {
                         if !response.ok {
@@ -7598,6 +7582,42 @@ delegate_output!(App);
 delegate_seat!(App);
 delegate_keyboard!(App);
 delegate_pointer!(App);
+wayland_client::delegate_noop!(
+    App: ignore wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1
+);
+wayland_client::delegate_noop!(
+    App: ignore wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter
+);
+wayland_client::delegate_noop!(
+    App: ignore wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport
+);
+wayland_client::delegate_noop!(
+    App: ignore wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_manager_v1::WpCursorShapeManagerV1
+);
+wayland_client::delegate_noop!(
+    App: ignore wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::WpCursorShapeDeviceV1
+);
+
+impl wayland_client::Dispatch<
+    wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::WpFractionalScaleV1,
+    (),
+> for App
+{
+    fn event(
+        state: &mut Self,
+        _: &wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::WpFractionalScaleV1,
+        event: wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::Event,
+        _: &(),
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        if let wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::Event::PreferredScale { scale } = event
+            && state.scene.set_preferred_scale(scale)
+        {
+            let _ = state.draw(qh);
+        }
+    }
+}
 delegate_shm!(App);
 delegate_xdg_shell!(App);
 delegate_xdg_window!(App);

@@ -14,7 +14,7 @@ cd "$ROOT"
 source scripts/lib-wait.sh
 
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
-cargo build --quiet -p aurora-comp -p aurora-shell -p aurora-lock -p aurora-test-client
+cargo build --quiet -p aurora-comp --features aurora-comp/test-hooks -p aurora-shell -p aurora-lock -p aurora-test-client
 
 LOCKED="${1:-out/frame-lock.png}"
 UNLOCKED="${2:-out/frame-unlock.png}"

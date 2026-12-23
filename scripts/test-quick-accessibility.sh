@@ -118,6 +118,8 @@ import sys
 with socket.socket(socket.AF_UNIX) as sock:
     sock.settimeout(8)
     sock.connect(sys.argv[1])
+    sock.sendall(b'{"kind":"hello","min_version":2,"max_version":2}\n')
+    assert json.loads(sock.makefile().readline())["ok"]
     sock.sendall(json.dumps({"kind":"screenshot","path":sys.argv[2]}).encode() + b"\n")
     assert json.loads(sock.makefile().readline())["ok"]
 PY

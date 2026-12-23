@@ -13,7 +13,7 @@ if ! command -v pipewire >/dev/null 2>&1 || ! command -v pw-cli >/dev/null 2>&1;
 fi
 
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
-cargo build --quiet -p aurora-comp -p aurora-portal -p aurora-picker \
+cargo build --quiet -p aurora-comp --features aurora-comp/test-hooks -p aurora-portal -p aurora-picker \
     -p aurora-test-client -p aurora-screencast
 
 # A private runtime dir keeps the test PipeWire away from a real session.

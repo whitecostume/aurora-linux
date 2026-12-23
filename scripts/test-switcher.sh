@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
-cargo build --quiet -p aurora-comp -p aurora-shell -p aurora-test-client
+cargo build --quiet -p aurora-comp --features aurora-comp/test-hooks -p aurora-shell -p aurora-test-client
 
 TMP="$(mktemp -d /tmp/aurora-switcher.XXXXXX)"
 export XDG_RUNTIME_DIR="$TMP/runtime"

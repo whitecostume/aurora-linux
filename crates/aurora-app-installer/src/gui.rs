@@ -12,6 +12,10 @@ use aurora_common::{i18n, settings::Settings, theme::Theme};
 use aurora_text::{
     RasterSurface, TextColor, TextRenderer, TextStyle, WEIGHT_BODY, WEIGHT_LABEL, WEIGHT_TITLE,
 };
+use aurora_ui::{
+    cursor::CursorShapeClient,
+    scene::{CursorHint, SceneSurface},
+};
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState},
     delegate_compositor, delegate_keyboard, delegate_output, delegate_pointer, delegate_registry,
@@ -21,9 +25,9 @@ use smithay_client_toolkit::{
         calloop::EventLoop,
         calloop_wayland_source::WaylandSource,
         client::{
-            Connection, QueueHandle,
+            Connection, Dispatch, QueueHandle, delegate_noop,
             globals::registry_queue_init,
-            protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface},
+            protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_surface},
         },
     },
     registry::{ProvidesRegistryState, RegistryState},
@@ -40,7 +44,7 @@ use smithay_client_toolkit::{
             window::{Window, WindowConfigure, WindowDecorations, WindowHandler},
         },
     },
-    shm::{Shm, ShmHandler, slot::SlotPool},
+    shm::{Shm, ShmHandler},
 };
 use std::{
     path::PathBuf,
@@ -49,6 +53,17 @@ use std::{
         mpsc::{self, Receiver, Sender},
     },
     time::Duration,
+};
+use wayland_protocols::wp::{
+    cursor_shape::v1::client::{
+        wp_cursor_shape_device_v1::WpCursorShapeDeviceV1,
+        wp_cursor_shape_manager_v1::WpCursorShapeManagerV1,
+    },
+    fractional_scale::v1::client::{
+        wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
+        wp_fractional_scale_v1::{self, WpFractionalScaleV1},
+    },
+    viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
 };
 
 // appimage-installer.html .appimage-content: 560x406; the 34 px titlebar
@@ -125,7 +140,8 @@ struct App {
     seat_state: SeatState,
     shm: Shm,
     window: Window,
-    pool: SlotPool,
+    scene: SceneSurface,
+    cursor_shape: CursorShapeClient,
     text: TextRenderer,
     theme: Theme,
     path: PathBuf,
@@ -175,7 +191,14 @@ pub fn run(path: PathBuf, format: PackageInstaller) -> Result<()> {
     window.set_min_size(Some((WIDTH as u32, HEIGHT as u32)));
     window.set_max_size(Some((WIDTH as u32, HEIGHT as u32)));
     window.commit();
-    let pool = SlotPool::new((WIDTH * HEIGHT * 4) as usize, &shm)?;
+    let scene = SceneSurface::new(
+        &globals,
+        &qh,
+        &shm,
+        window.wl_surface(),
+        (WIDTH * HEIGHT * 4) as usize,
+    )?;
+    let cursor_shape = CursorShapeClient::bind(&globals, &qh);
     let (tx, rx) = mpsc::channel();
     let mut app = App {
         feedback: aurora_ui::Feedback::default(),
@@ -185,7 +208,8 @@ pub fn run(path: PathBuf, format: PackageInstaller) -> Result<()> {
         seat_state: SeatState::new(&globals, &qh),
         shm,
         window,
-        pool,
+        scene,
+        cursor_shape,
         text: TextRenderer::new(),
         theme: Theme::from(&settings),
         path,
@@ -787,13 +811,15 @@ impl App {
             );
         }
         self.feedback.paint(&mut canvas, &self.theme, controls);
-        let (buffer, bytes) =
-            self.pool
-                .create_buffer(WIDTH, HEIGHT, WIDTH * 4, wl_shm::Format::Argb8888)?;
-        canvas.write_argb8888(bytes)?;
-        buffer.attach_to(self.window.wl_surface())?;
-        self.window.wl_surface().damage_buffer(0, 0, WIDTH, HEIGHT);
-        self.window.commit();
+        self.scene.present_canvas_with_overlay(
+            self.window.wl_surface(),
+            &canvas,
+            &self.theme,
+            Some(&self.text),
+            WIDTH,
+            HEIGHT,
+            Vec::new(),
+        )?;
         self.dirty = false;
         Ok(())
     }
@@ -945,6 +971,14 @@ impl PointerHandler for App {
                 self.hover = hovered;
                 self.dirty = true;
             }
+            self.cursor_shape.sync_pointer(
+                &event.kind,
+                if hovered.is_some() {
+                    CursorHint::Pointer
+                } else {
+                    CursorHint::Default
+                },
+            );
             match event.kind {
                 PointerEventKind::Press { button: 0x110, .. } => {
                     if let Some(index) = hovered {
@@ -976,8 +1010,11 @@ impl CompositorHandler for App {
         _: &Connection,
         _: &QueueHandle<Self>,
         _: &wl_surface::WlSurface,
-        _: i32,
+        new_factor: i32,
     ) {
+        if self.scene.set_integer_scale(new_factor) {
+            self.dirty = true;
+        }
     }
     fn transform_changed(
         &mut self,
@@ -1030,6 +1067,9 @@ impl SeatHandler for App {
         }
         if cap == Capability::Pointer && self.pointer.is_none() {
             self.pointer = self.seat_state.get_pointer(qh, &seat).ok();
+            if let Some(pointer) = self.pointer.as_ref() {
+                self.cursor_shape.attach_pointer(pointer, qh);
+            }
         }
     }
     fn remove_capability(
@@ -1047,6 +1087,7 @@ impl SeatHandler for App {
         if cap == Capability::Pointer
             && let Some(pointer) = self.pointer.take()
         {
+            self.cursor_shape.detach_pointer();
             pointer.release();
         }
     }
@@ -1063,6 +1104,29 @@ impl ProvidesRegistryState for App {
     }
     registry_handlers![OutputState, SeatState];
 }
+impl Dispatch<WpFractionalScaleV1, ()> for App {
+    fn event(
+        state: &mut Self,
+        _: &WpFractionalScaleV1,
+        event: wp_fractional_scale_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wp_fractional_scale_v1::Event::PreferredScale { scale } = event
+            && state.scene.set_preferred_scale(scale)
+        {
+            state.dirty = true;
+        }
+    }
+}
+
+delegate_noop!(App: ignore WpFractionalScaleManagerV1);
+delegate_noop!(App: ignore WpViewporter);
+delegate_noop!(App: ignore WpViewport);
+delegate_noop!(App: ignore WpCursorShapeManagerV1);
+delegate_noop!(App: ignore WpCursorShapeDeviceV1);
+
 delegate_compositor!(App);
 delegate_output!(App);
 delegate_registry!(App);

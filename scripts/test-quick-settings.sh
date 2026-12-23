@@ -23,7 +23,7 @@ cd "$ROOT"
 source "$ROOT/scripts/lib-wait.sh"
 
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
-cargo build --quiet -p aurora-comp -p aurora-shell -p aurora-audio
+cargo build --quiet -p aurora-comp --features aurora-comp/test-hooks -p aurora-shell -p aurora-audio
 
 LEVELS="${1:-out/frame-quick-levels.png}"
 DRAG="${2:-out/frame-quick-drag.png}"
@@ -100,7 +100,7 @@ run_scene() {
     COMP_PID=$!
     wait_for_socket "$socket" || { echo "no compositor socket" >&2; return 1; }
 
-    WAYLAND_DISPLAY="$socket" \
+    AURORA_LAYOUT_DUMP=1 WAYLAND_DISPLAY="$socket" \
         "$CARGO_TARGET_DIR/debug/aurora-shell" >"$TMP/shell-$(basename "$log")" 2>&1 &
     SHELL_PID=$!
     wait_for_log "$log" "new layer surface" || true
@@ -117,7 +117,7 @@ DRAG_LOG="$TMP/drag.log"
 MEDIA_LOG="$TMP/media.log"
 
 run_scene "$LEVELS" "--test-smart-centre quick" 120 160 "$LEVELS_LOG"
-run_scene "$DRAG" "--test-smart-centre quick --test-slider-drag volume" 140 180 "$DRAG_LOG"
+run_scene "$DRAG" "--test-smart-centre quick --test-layout-log $TMP/shell-drag.log --test-layout-action 70:drag:quick.slider.volume:0.52->0.93" 140 180 "$DRAG_LOG"
 # The drag scene's result is read *now*: the media scene below raises the same
 # fake sink again, so reading the state file at the end would report the media
 # key's level as the drag's.

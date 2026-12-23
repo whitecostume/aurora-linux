@@ -35,7 +35,11 @@ use aurora_text::{
     InputRect, InputStyle, RasterSurface, TextColor, TextInput, TextRenderer, TextStyle,
     WEIGHT_LABEL, WEIGHT_TITLE, draw_text_input,
 };
-use aurora_ui::Region;
+use aurora_ui::{
+    Region,
+    cursor::CursorShapeClient,
+    scene::{CursorHint, SceneSurface},
+};
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState},
     delegate_compositor, delegate_keyboard, delegate_output, delegate_pointer, delegate_registry,
@@ -45,9 +49,9 @@ use smithay_client_toolkit::{
         calloop::EventLoop,
         calloop_wayland_source::WaylandSource,
         client::{
-            Connection, QueueHandle,
+            Connection, Dispatch, QueueHandle, delegate_noop,
             globals::registry_queue_init,
-            protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface},
+            protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_surface},
         },
     },
     registry::{ProvidesRegistryState, RegistryState},
@@ -64,7 +68,18 @@ use smithay_client_toolkit::{
             window::{Window, WindowConfigure, WindowDecorations, WindowHandler},
         },
     },
-    shm::{Shm, ShmHandler, slot::SlotPool},
+    shm::{Shm, ShmHandler},
+};
+use wayland_protocols::wp::{
+    cursor_shape::v1::client::{
+        wp_cursor_shape_device_v1::WpCursorShapeDeviceV1,
+        wp_cursor_shape_manager_v1::WpCursorShapeManagerV1,
+    },
+    fractional_scale::v1::client::{
+        wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
+        wp_fractional_scale_v1::{self, WpFractionalScaleV1},
+    },
+    viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
 };
 use zbus::zvariant::{OwnedValue, Str};
 
@@ -324,8 +339,15 @@ fn show_dialog(prompt: Prompt, preview: bool) -> Result<Outcome> {
     window.set_max_size(Some((width, height)));
     window.commit();
 
-    let pool =
-        SlotPool::new((width * height * 4) as usize, &shm).context("creating the shm pool")?;
+    let scene = SceneSurface::new(
+        &globals,
+        &qh,
+        &shm,
+        window.wl_surface(),
+        (width * height * 4) as usize,
+    )
+    .context("creating the dialog scene surface")?;
+    let cursor_shape = CursorShapeClient::bind(&globals, &qh);
     let output_state = OutputState::new(&globals, &qh);
     let seat_state = SeatState::new(&globals, &qh);
 
@@ -349,7 +371,8 @@ fn show_dialog(prompt: Prompt, preview: bool) -> Result<Outcome> {
         seat_state,
         shm,
         window,
-        pool,
+        scene,
+        cursor_shape,
         width,
         height,
         scale,
@@ -544,7 +567,8 @@ struct Dialog {
     seat_state: SeatState,
     shm: Shm,
     window: Window,
-    pool: SlotPool,
+    scene: SceneSurface,
+    cursor_shape: CursorShapeClient,
     width: u32,
     height: u32,
     scale: f32,
@@ -839,7 +863,6 @@ impl Dialog {
             );
         }
 
-        let stride = width * 4;
         self.feedback.paint(
             &mut canvas,
             &self.theme,
@@ -848,16 +871,17 @@ impl Dialog {
                 .filter(|(_, action)| *action != Action::Password)
                 .map(|(r, _)| r.rounded(BUTTON_RADIUS)),
         );
-        let (buffer, shm_canvas) = self
-            .pool
-            .create_buffer(width, height, stride, wl_shm::Format::Argb8888)
-            .context("creating the dialog buffer")?;
-        canvas.write_argb8888(shm_canvas)?;
-        self.window.wl_surface().damage_buffer(0, 0, width, height);
-        buffer
-            .attach_to(self.window.wl_surface())
-            .context("attaching the dialog buffer")?;
-        self.window.commit();
+        self.scene
+            .present_canvas_with_overlay(
+                self.window.wl_surface(),
+                &canvas,
+                &self.theme,
+                Some(&self.text),
+                width,
+                height,
+                Vec::new(),
+            )
+            .context("presenting the dialog frame")?;
         Ok(())
     }
 }
@@ -901,8 +925,11 @@ impl CompositorHandler for Dialog {
         _: &Connection,
         _: &QueueHandle<Self>,
         _: &wl_surface::WlSurface,
-        _: i32,
+        new_factor: i32,
     ) {
+        if self.scene.set_integer_scale(new_factor) {
+            self.dirty = true;
+        }
     }
     fn transform_changed(
         &mut self,
@@ -954,6 +981,9 @@ impl SeatHandler for Dialog {
     ) {
         if capability == Capability::Pointer && self.pointer.is_none() {
             self.pointer = self.seat_state.get_pointer(qh, &seat).ok();
+            if let Some(pointer) = self.pointer.as_ref() {
+                self.cursor_shape.attach_pointer(pointer, qh);
+            }
         }
         if capability == Capability::Keyboard && self.keyboard.is_none() {
             self.keyboard = self.seat_state.get_keyboard(qh, &seat, None).ok();
@@ -969,6 +999,7 @@ impl SeatHandler for Dialog {
         if capability == Capability::Pointer
             && let Some(pointer) = self.pointer.take()
         {
+            self.cursor_shape.detach_pointer();
             pointer.release();
         }
         if capability == Capability::Keyboard
@@ -993,16 +1024,22 @@ impl PointerHandler for Dialog {
                 continue;
             }
             self.feedback.pointer(&event.kind, event.position);
-            let PointerEventKind::Press { button: 0x110, .. } = event.kind else {
-                continue;
-            };
             let (x, y) = event.position;
-            let action = self
+            let hovered = self
                 .regions
                 .iter()
                 .find(|(region, _)| region.contains(x, y))
                 .map(|(_, action)| *action);
-            if let Some(action) = action {
+            let hint = match hovered {
+                Some(Action::Password) => CursorHint::Text,
+                Some(_) => CursorHint::Pointer,
+                None => CursorHint::Default,
+            };
+            self.cursor_shape.sync_pointer(&event.kind, hint);
+            let PointerEventKind::Press { button: 0x110, .. } = event.kind else {
+                continue;
+            };
+            if let Some(action) = hovered {
                 self.focus = action;
                 if action != Action::Password {
                     self.activate();
@@ -1113,6 +1150,29 @@ impl ProvidesRegistryState for Dialog {
     }
     registry_handlers![OutputState, SeatState];
 }
+
+impl Dispatch<WpFractionalScaleV1, ()> for Dialog {
+    fn event(
+        state: &mut Self,
+        _: &WpFractionalScaleV1,
+        event: wp_fractional_scale_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wp_fractional_scale_v1::Event::PreferredScale { scale } = event
+            && state.scene.set_preferred_scale(scale)
+        {
+            state.dirty = true;
+        }
+    }
+}
+
+delegate_noop!(Dialog: ignore WpFractionalScaleManagerV1);
+delegate_noop!(Dialog: ignore WpViewporter);
+delegate_noop!(Dialog: ignore WpViewport);
+delegate_noop!(Dialog: ignore WpCursorShapeManagerV1);
+delegate_noop!(Dialog: ignore WpCursorShapeDeviceV1);
 
 delegate_compositor!(Dialog);
 delegate_registry!(Dialog);

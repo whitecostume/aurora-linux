@@ -234,6 +234,8 @@ while True:
     with socket.socket(socket.AF_UNIX) as control:
         control.settimeout(4)
         control.connect(sys.argv[5])
+        control.sendall(b'{"kind":"hello","min_version":2,"max_version":2}\n')
+        assert json.loads(control.makefile().readline())["ok"]
         control.sendall(b'{"kind":"snapshot"}\n')
         reply = json.loads(control.makefile().readline())
     assert reply["ok"], reply

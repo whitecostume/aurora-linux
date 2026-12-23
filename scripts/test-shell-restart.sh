@@ -5,7 +5,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/lib-wait.sh
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
-cargo build --quiet -p aurora-comp -p aurora-shell -p aurora-files -p aurora-appd -p aurora-test-client
+cargo build --quiet -p aurora-comp --features aurora-comp/test-hooks -p aurora-shell -p aurora-files -p aurora-appd -p aurora-test-client
 bin="$CARGO_TARGET_DIR/debug"
 tmp=$(mktemp -d)
 unit="aurora-restart-test-$$"
@@ -63,6 +63,8 @@ import json, socket, sys
 with socket.socket(socket.AF_UNIX) as s:
     s.settimeout(3)
     s.connect(sys.argv[1])
+    s.sendall(b'{"kind":"hello","min_version":2,"max_version":2}\n')
+    assert json.loads(s.makefile().readline())["ok"]
     s.sendall(b'{"kind":"snapshot"}\n')
     rows = json.loads(json.loads(s.makefile().readline())["data"])["windows"]
     assert sorted(w["app_id"] for w in rows) == ["org.aurora.Files","org.example.Zeta"], rows

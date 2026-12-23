@@ -1,0 +1,17 @@
+# Exact non-increasing line-count ceilings enforced by scripts/test-line-budget.sh (A2).
+# Large files under modularisation may shrink freely, and any reduction should
+# ratchet the ceiling down; growing past a recorded ceiling fails `just check`
+# and CI.
+crates/aurora-comp/src/main.rs	2015
+crates/aurora-comp/src/render.rs	3687
+crates/aurora-comp/src/window_mgmt.rs	2893
+crates/aurora-comp/src/input.rs	2459
+crates/aurora-comp/src/drm.rs	2451
+crates/aurora-comp/src/live_perf.rs	1183
+crates/aurora-comp/src/xwayland.rs	1153
+crates/aurora-comp/src/window.rs	1084
+crates/aurora-comp/src/output_mgmt.rs	936
+crates/aurora-comp/src/render_assets.rs	747
+crates/aurora-comp/src/shell_ipc.rs	541
+crates/aurora-comp/src/control.rs	525
+crates/aurora-comp/src/trust.rs	510

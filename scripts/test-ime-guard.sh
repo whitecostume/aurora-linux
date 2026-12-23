@@ -3,7 +3,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/lib-wait.sh
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
-cargo build --quiet -p aurora-comp -p aurora-ime -p aurora-shell -p aurora-lock
+cargo build --quiet -p aurora-comp --features aurora-comp/test-hooks -p aurora-ime -p aurora-shell -p aurora-lock
 bin="$CARGO_TARGET_DIR/debug"
 tmp=$(mktemp -d)
 export XDG_RUNTIME_DIR="$tmp" XDG_CONFIG_HOME="$tmp/config" AURORA_SESSION_FILE="$tmp/session"

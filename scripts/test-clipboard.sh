@@ -26,7 +26,7 @@ cd "$ROOT"
 source scripts/lib-wait.sh
 
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
-cargo build --quiet -p aurora-comp -p aurora-shell -p aurora-portal
+cargo build --quiet -p aurora-comp --features aurora-comp/test-hooks -p aurora-shell -p aurora-portal
 
 FILLED="${1:-out/frame-clipboard.png}"
 EMPTY="${2:-out/frame-clipboard-empty.png}"
@@ -405,6 +405,8 @@ assert y < fy < fy + fh < y + h
 with socket.socket(socket.AF_UNIX) as connection:
     connection.settimeout(8)
     connection.connect(sys.argv[2])
+    connection.sendall(b'{"kind":"hello","min_version":2,"max_version":2}\n')
+    assert json.loads(connection.makefile().readline())["ok"]
     request = {"kind":"screenshot", "path":sys.argv[3]}
     connection.sendall(json.dumps(request).encode() + b"\n")
     response = json.loads(connection.makefile().readline())

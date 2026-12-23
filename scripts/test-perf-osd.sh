@@ -18,9 +18,9 @@ cleanup() {
     rm -rf -- "$tmp"
 }
 trap cleanup EXIT
-cargo build --quiet -p aurora-comp
+cargo build --quiet -p aurora-comp --features aurora-comp/test-hooks
 stage_scene_binaries "$tmp/stable" aurora-comp
-cargo build --quiet -p aurora-comp -p aurora-lock -p aurora-shell -p aurora-test-client \
+cargo build --quiet -p aurora-comp --features aurora-comp/test-hooks -p aurora-lock -p aurora-shell -p aurora-test-client \
     --features aurora-common/development-image
 stage_scene_binaries "$tmp/beta" aurora-comp aurora-lock aurora-shell aurora-test-client
 export XDG_CONFIG_HOME="$tmp/config" XDG_DATA_HOME="$tmp/data" XDG_STATE_HOME="$tmp/state"

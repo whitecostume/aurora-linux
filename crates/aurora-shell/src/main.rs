@@ -34,7 +34,6 @@ mod pacing;
 mod probe;
 mod quick_settings;
 mod ribbon;
-mod ribbon_canvas;
 mod ribbon_text;
 mod search_ime;
 mod session_menu;
@@ -291,6 +290,7 @@ fn main() -> Result<()> {
     // The shell renders every string from this process-wide language; the
     // settings file poll below switches it live.
     i18n::set_language(settings.language);
+    let cursor_shape = aurora_ui::cursor::CursorShapeClient::bind(&globals, &qh);
     let mut shell = Shell {
         pacing: pacing::Pacing::new(&event_loop)?,
         registry_state: RegistryState::new(&globals),
@@ -353,6 +353,7 @@ fn main() -> Result<()> {
         dirty: false,
         dock_icons: DockIconCache::default(),
         status_icons: DockIconCache::default(),
+        cursor_shape,
         pointer: None,
         keyboard: None,
         modifiers: Modifiers::default(),
@@ -923,6 +924,7 @@ struct Shell {
     /// card must resolve `music`, `prev`, `play` … in the theme's `status`
     /// directory, never in `apps` (`music` is also the pink Music app icon).
     status_icons: DockIconCache,
+    cursor_shape: aurora_ui::cursor::CursorShapeClient,
     pointer: Option<wl_pointer::WlPointer>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
     modifiers: Modifiers,
@@ -1739,6 +1741,7 @@ impl LayerShellHandler for Shell {
         configure: LayerSurfaceConfigure,
         _serial: u32,
     ) {
+        dock::mark_needs_commit(layer.wl_surface());
         let configured_ribbon = self
             .ribbons
             .iter()
@@ -2184,6 +2187,9 @@ impl SeatHandler for Shell {
     ) {
         if capability == Capability::Pointer && self.pointer.is_none() {
             self.pointer = self.seat_state.get_pointer(qh, &seat).ok();
+            if let Some(pointer) = &self.pointer {
+                self.cursor_shape.attach_pointer(pointer, qh);
+            }
         }
         if capability == Capability::Keyboard && self.keyboard.is_none() {
             self.keyboard = self.seat_state.get_keyboard(qh, &seat, None).ok();
@@ -2203,6 +2209,7 @@ impl SeatHandler for Shell {
         if capability == Capability::Pointer
             && let Some(pointer) = self.pointer.take()
         {
+            self.cursor_shape.detach_pointer();
             pointer.release();
         }
         if capability == Capability::Keyboard
@@ -2339,6 +2346,12 @@ delegate_output!(Shell);
 delegate_seat!(Shell);
 delegate_keyboard!(Shell);
 delegate_pointer!(Shell);
+wayland_client::delegate_noop!(
+    Shell: ignore wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_manager_v1::WpCursorShapeManagerV1
+);
+wayland_client::delegate_noop!(
+    Shell: ignore wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::WpCursorShapeDeviceV1
+);
 delegate_shm!(Shell);
 delegate_layer!(Shell);
 delegate_registry!(Shell);

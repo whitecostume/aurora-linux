@@ -162,17 +162,60 @@ impl TextRenderer {
     }
 
     pub fn measure_styled(&self, text: &str, style: TextStyle) -> f32 {
+        self.measure_styled_at_scale(text, style, 1.0)
+    }
+
+    /// Measure a single line in logical pixels using the exact SkParagraph
+    /// shaping run used to paint at `scale`.
+    pub fn measure_styled_at_scale(&self, text: &str, style: TextStyle, scale: f32) -> f32 {
         if text.is_empty() {
             return 0.;
         }
-        self.layout(text, style, [0; 4], f32::INFINITY, false)
+        let scale = scale.max(0.1);
+        self.layout_at_scale(text, style, [0; 4], f32::INFINITY, None, scale)
             .longest_line()
+            / scale
     }
 
     pub fn measure_wrapped_styled(&self, text: &str, style: TextStyle, width: f32) -> i32 {
-        self.layout(text, style, [0; 4], width, false)
+        self.measure_wrapped_styled_at_scale(text, style, width, 1.0)
+    }
+
+    /// Measure a wrapped paragraph height in logical pixels at `scale`.
+    pub fn measure_wrapped_styled_at_scale(
+        &self,
+        text: &str,
+        style: TextStyle,
+        width: f32,
+        scale: f32,
+    ) -> i32 {
+        let scale = scale.max(0.1);
+        (self
+            .layout_at_scale(text, style, [0; 4], width, None, scale)
             .height()
+            / scale)
             .ceil() as i32
+    }
+
+    /// Logical alphabetic baseline offset from the top of the line box at `scale`.
+    pub fn line_baseline_at_scale(&self, text: &str, style: TextStyle, scale: f32) -> f32 {
+        let scale = scale.max(0.1);
+        self.layout_at_scale(text, style, [0; 4], f32::INFINITY, Some(1), scale)
+            .alphabetic_baseline()
+            / scale
+    }
+
+    /// Measure per-character caret positions in logical pixels at `scale`
+    /// using the unified SkParagraph layout path.
+    pub fn measure_input_at_scale(&self, text: &str, style: TextStyle, scale: f32) -> InputMetrics {
+        let scale = scale.max(0.1);
+        let p = self.layout_at_scale(text, style, [0; 4], f32::INFINITY, None, scale);
+        let mut metrics = Self::caret_positions(text, &p);
+        metrics.width /= scale;
+        for x in &mut metrics.caret_x {
+            *x /= scale;
+        }
+        metrics
     }
 
     pub fn rasterize_wrapped_styled(
@@ -553,5 +596,74 @@ impl TextRenderer {
             1.,
         );
         Self::caret_positions(text, &p)
+    }
+}
+
+#[cfg(test)]
+mod multi_scale_tests {
+    use super::*;
+    use crate::{WEIGHT_BODY, WEIGHT_LABEL, WEIGHT_TITLE};
+
+    #[test]
+    fn skparagraph_layout_metrics_stay_consistent_across_fractional_and_hidpi_scales() {
+        let fonts = TextRenderer::new();
+        let styles = [
+            TextStyle::new(13.0, 19.0, "Inter").weight(WEIGHT_BODY),
+            TextStyle::new(15.0, 21.0, "Inter").weight(WEIGHT_LABEL),
+            TextStyle::new(22.0, 30.0, "Inter").weight(WEIGHT_TITLE),
+            TextStyle::new(12.0, 22.0, "JetBrains Mono").weight(WEIGHT_BODY),
+        ];
+        let sample = "Aurora 极光 0123 · Hello";
+        for style in styles {
+            let base_w = fonts.measure_styled_at_scale(sample, style, 1.0);
+            let base_bl = fonts.line_baseline_at_scale(sample, style, 1.0);
+            let base_in = fonts.measure_input_at_scale(sample, style, 1.0);
+            assert!(base_w > 0.0);
+            assert_eq!(base_in.caret_x.len(), sample.chars().count() + 1);
+            assert_eq!(base_in.caret_x[0], 0.0);
+
+            for scale in [1.25_f32, 1.5, 2.0] {
+                let w = fonts.measure_styled_at_scale(sample, style, scale);
+                let bl = fonts.line_baseline_at_scale(sample, style, scale);
+                let metrics = fonts.measure_input_at_scale(sample, style, scale);
+                assert!(
+                    (w - base_w).abs() <= base_w * 0.06 + 2.0,
+                    "logical width drifted at scale {scale}: base={base_w}, scaled={w}"
+                );
+                assert!(
+                    (metrics.width - w).abs() <= 1.0,
+                    "input width and styled width diverged at scale {scale}: input={}, styled={w}",
+                    metrics.width
+                );
+                assert!(
+                    (bl - base_bl).abs() <= 1.0,
+                    "logical baseline drifted at scale {scale}: base={base_bl}, scaled={bl}"
+                );
+                assert_eq!(metrics.caret_x.len(), base_in.caret_x.len());
+                for pair in metrics.caret_x.windows(2) {
+                    assert!(pair[1] >= pair[0], "non-monotonic caret at scale {scale}");
+                }
+                assert!(
+                    (*metrics.caret_x.last().unwrap() - w).abs() <= 1.5,
+                    "final caret drifted from line width at scale {scale}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn wrapped_height_stays_consistent_across_scales() {
+        let fonts = TextRenderer::new();
+        let style = TextStyle::new(13.0, 20.0, "Inter").weight(WEIGHT_BODY);
+        let prose = "Aurora desktop renders retained scene trees cleanly at every scale factor.";
+        let base_h = fonts.measure_wrapped_styled_at_scale(prose, style, 180.0, 1.0);
+        assert!(base_h >= 40, "expected multi-line wrap, got {base_h}");
+        for scale in [1.25_f32, 1.5, 2.0] {
+            let h = fonts.measure_wrapped_styled_at_scale(prose, style, 180.0, scale);
+            assert!(
+                (h - base_h).abs() <= 20,
+                "wrapped height diverged at scale {scale}: base={base_h} scaled={h}"
+            );
+        }
     }
 }

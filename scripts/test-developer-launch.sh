@@ -53,6 +53,8 @@ import json, socket, sys
 with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
     client.settimeout(6)
     client.connect(sys.argv[1])
+    client.sendall(b'{"kind":"hello","min_version":2,"max_version":2}\n')
+    assert json.loads(client.makefile().readline())["ok"]
     request = {"kind": sys.argv[2]}
     if sys.argv[3]:
         request["path"] = sys.argv[3]
@@ -133,7 +135,7 @@ PY
     stop_scene
 }
 
-cargo build --quiet -p aurora-comp -p aurora-portal -p aurora-appd -p aurora-shell -p aurora-term
+cargo build --quiet -p aurora-comp --features aurora-comp/test-hooks -p aurora-portal -p aurora-appd -p aurora-shell -p aurora-term
 scene release '{"reduce_motion":true,"reduce_transparency":true}'
 cargo build --quiet -p aurora-shell -p aurora-term --features aurora-common/development-image
 scene dark '{"reduce_motion":true,"reduce_transparency":true}'

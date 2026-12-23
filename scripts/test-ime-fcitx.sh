@@ -30,7 +30,7 @@ if [[ -n "$BIN_DIR" ]]; then
     BIN_DIR="$(realpath -e "$BIN_DIR")"
 else
     export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
-    cargo build --quiet -p aurora-comp -p aurora-ime -p aurora-appd -p aurora-editor -p aurora-term -p aurora-store
+    cargo build --quiet -p aurora-comp --features aurora-comp/test-hooks -p aurora-ime -p aurora-appd -p aurora-editor -p aurora-term -p aurora-store
     BIN_DIR="$CARGO_TARGET_DIR/debug"
 fi
 

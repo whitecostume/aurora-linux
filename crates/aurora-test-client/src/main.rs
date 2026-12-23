@@ -4,17 +4,10 @@
 //! server-side decorations, and prints the negotiated decoration mode. Run it
 //! under `aurora-comp --backend headless` and compare the resulting PNG.
 
-use std::{
-    env,
-    fs::OpenOptions,
-    io::{Read, Write},
-    os::unix::net::UnixStream,
-    path::PathBuf,
-    time::Duration,
-};
+use std::{env, fs::OpenOptions, io::Write, path::PathBuf, time::Duration};
 
 use anyhow::{Context, Result};
-use aurora_common::ipc::{CONTROL_SOCKET_NAME, ControlRequest, ControlResponse};
+use aurora_common::ipc::{CONTROL_SOCKET_NAME, ControlRequest, control_call};
 use clap::Parser;
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState},
@@ -1294,36 +1287,12 @@ where
 fn probe_control_injection() -> Result<()> {
     let runtime = std::env::var_os("XDG_RUNTIME_DIR").context("XDG_RUNTIME_DIR is not set")?;
     let path = PathBuf::from(runtime).join(CONTROL_SOCKET_NAME);
-    let mut stream =
-        UnixStream::connect(&path).with_context(|| format!("connecting to {}", path.display()))?;
-    stream
-        .set_read_timeout(Some(Duration::from_secs(3)))
-        .context("setting control timeout")?;
-    let request = ControlRequest {
-        kind: "input.key".to_string(),
-        keycode: Some(28),
+    let request = ControlRequest::InputKey {
+        keycode: 28,
         pressed: true,
-        ..ControlRequest::default()
     };
-    serde_json::to_writer(&mut stream, &request).context("encoding control request")?;
-    stream.write_all(b"\n").context("sending control request")?;
-    stream.flush().context("flushing control request")?;
-    let mut response = Vec::new();
-    let mut buffer = [0u8; 1024];
-    loop {
-        match stream.read(&mut buffer) {
-            Ok(0) => break,
-            Ok(read) => {
-                response.extend_from_slice(&buffer[..read]);
-                if response.contains(&b'\n') {
-                    break;
-                }
-            }
-            Err(err) => return Err(err).context("reading control response"),
-        }
-    }
-    let reply: ControlResponse =
-        serde_json::from_slice(&response).context("parsing control response")?;
+    let reply = control_call(&path, &request, Duration::from_secs(3))
+        .with_context(|| format!("calling {}", path.display()))?;
     if reply.ok {
         println!("input=allowed");
     } else {

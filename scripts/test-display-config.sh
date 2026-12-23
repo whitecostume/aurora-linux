@@ -152,6 +152,8 @@ request.update(json.loads(payload))
 with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
     sock.settimeout(3)
     sock.connect(path)
+    sock.sendall(b'{"kind":"hello","min_version":2,"max_version":2}\n')
+    assert json.loads(sock.makefile().readline())["ok"]
     sock.sendall((json.dumps(request) + "\n").encode())
     data = b""
     while b"\n" not in data:

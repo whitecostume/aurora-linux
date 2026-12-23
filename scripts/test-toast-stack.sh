@@ -24,7 +24,7 @@ cd "$ROOT"
 source "$ROOT/scripts/lib-wait.sh"
 
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
-cargo build --quiet -p aurora-comp -p aurora-shell -p aurora-test-client
+cargo build --quiet -p aurora-comp --features aurora-comp/test-hooks -p aurora-shell -p aurora-test-client
 
 ONE="${1:-out/frame-toast-one.png}"
 STACK="${2:-out/frame-toast-stack.png}"
@@ -84,7 +84,7 @@ run_scene() {
     COMP_PID=$!
     wait_for_socket "$socket" || { echo "no compositor socket" >&2; return 1; }
 
-    WAYLAND_DISPLAY="$socket" \
+    AURORA_LAYOUT_DUMP=1 WAYLAND_DISPLAY="$socket" \
         "$CARGO_TARGET_DIR/debug/aurora-shell" >"$TMP/shell-$(basename "$log")" 2>&1 &
     SHELL_PID=$!
     wait_for_log "$log" "new layer surface" || true
@@ -122,12 +122,13 @@ run_scene "$ONE" "--test-toasts 1" "" 60 90 "$ONE_LOG"
 run_scene "$STACK" "--test-toasts 4" "" 80 120 "$STACK_LOG"
 run_scene "$WIDE" "--size 1440x900 --test-toasts 4" "" 80 120 "$TMP/wide.log"
 # The deadline is 4.2 s; frame 400 at 60 Hz is 6.6 s. The pointer parks on
-# the card at frame 60, which is inside the first card's life.
-run_scene "$HOVER" "--test-toasts 1 --test-toast-hover" "" 400 430 "$HOVER_LOG"
+# the card at frame 60, resolved from the shell's exported layout.
+run_scene "$HOVER" "--test-toasts 1 --test-layout-log $TMP/shell-hover.log --test-layout-action 60:hover:toast.card" "" 400 430 "$HOVER_LOG"
 # Fullscreen first, then a notification: it must land in the history only.
 run_scene "$FULL" "--test-toasts 1" "--fullscreen" 90 130 "$FULL_LOG"
-# The × at frame 60: the card must be gone from the screenshot at frame 90.
-run_scene "$DISMISS" "--test-toasts 1 --test-toast-dismiss" "" 90 130 "$DISMISS_LOG"
+# The × at frame 60, resolved from the shell's exported layout: the card must
+# be gone from the screenshot at frame 90.
+run_scene "$DISMISS" "--test-toasts 1 --test-layout-log $TMP/shell-dismiss.log --test-layout-action 60:click:toast.close" "" 90 130 "$DISMISS_LOG"
 
 fail() {
     echo "Toast stack test failed: $1" >&2

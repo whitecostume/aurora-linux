@@ -191,6 +191,8 @@ import json, socket, sys
 client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
 client.settimeout(20)
 client.connect(sys.argv[1])
+client.sendall(b'{"kind":"hello","min_version":2,"max_version":2}\n')
+assert json.loads(client.makefile().readline())["ok"]
 client.sendall((json.dumps({"kind": "screenshot", "path": sys.argv[2]}) + "\n").encode())
 data = b""
 while b"\n" not in data:

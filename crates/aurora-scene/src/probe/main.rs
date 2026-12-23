@@ -1,8 +1,12 @@
-//! Diagnostic xdg-toplevel for comparing both backends at a fixed scale.
-mod egl;
+//! Diagnostic xdg-toplevel for comparing SHM and EGL presenters at any scale.
 use anyhow::{Context, Result, ensure};
 use aurora_common::{settings::Settings, theme::Theme};
-use aurora_scene::{Fill, Label, Node, Rect, Scene, Snapshot, raster::RasterTarget};
+use aurora_scene::{
+    Fill, Label, Node, Rect, Scene, Snapshot,
+    egl::EglTarget,
+    scale::{ScaleGlobals, SurfaceScale},
+    shm::ShmPresenter,
+};
 use aurora_text::{TextStyle, WEIGHT_TITLE};
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState},
@@ -18,15 +22,12 @@ use smithay_client_toolkit::{
             window::{Window, WindowConfigure, WindowDecorations, WindowHandler},
         },
     },
-    shm::{
-        Shm, ShmHandler,
-        slot::{Buffer, SlotPool},
-    },
+    shm::{Shm, ShmHandler},
 };
 use wayland_client::{
     Connection, Dispatch, QueueHandle, delegate_noop,
     globals::registry_queue_init,
-    protocol::{wl_output::WlOutput, wl_shm::Format, wl_surface::WlSurface},
+    protocol::{wl_output::WlOutput, wl_surface::WlSurface},
 };
 use wayland_protocols::wp::{
     fractional_scale::v1::client::{
@@ -47,11 +48,6 @@ struct State {
     ready: bool,
     exit: bool,
     scale: u32,
-}
-
-struct Slot {
-    buffer: Buffer,
-    content: Option<Snapshot>,
 }
 
 fn main() -> Result<()> {
@@ -88,6 +84,7 @@ fn main() -> Result<()> {
     let qh = queue.handle();
     let compositor = CompositorState::bind(&globals, &qh)?;
     let shell = XdgShell::bind(&globals, &qh)?;
+    let scale_globals = ScaleGlobals::bind(&globals, &qh);
     let mut state = State {
         registry: RegistryState::new(&globals),
         outputs: OutputState::new(&globals, &qh),
@@ -98,11 +95,7 @@ fn main() -> Result<()> {
         scale: 0,
     };
     let surface = compositor.create_surface(&qh);
-    let scaler = globals.bind::<WpFractionalScaleManagerV1, _, _>(&qh, 1..=1, ())?;
-    let _fractional = scaler.get_fractional_scale(&surface, &qh, ());
-    let viewporter = globals.bind::<WpViewporter, _, _>(&qh, 1..=1, ())?;
-    let viewport = viewporter.get_viewport(&surface, &qh, ());
-    viewport.set_destination(W, H);
+    let mut surface_scale: SurfaceScale = scale_globals.attach(&surface, &qh);
     let window = shell.create_window(surface, WindowDecorations::RequestClient, &qh);
     window.set_title("Aurora Skia probe");
     window.set_app_id("org.aurora.SkiaProbe");
@@ -117,30 +110,18 @@ fn main() -> Result<()> {
         "invalid initial configure"
     );
     let surface = window.wl_surface();
-    let scale = state.scale;
-    let (w, h) = (W * scale as i32 / 120, H * scale as i32 / 120);
+    surface_scale.set_preferred_scale(state.scale);
+    let (w, h, scale) = surface_scale.configure_surface(surface, W, H);
     let mut gpu = if backend == "egl" {
-        Some(egl::Target::new(&connection, surface, w, h)?)
+        Some(EglTarget::new(&connection, surface, w, h)?)
     } else {
         None
     };
-    let mut pool = SlotPool::new(
-        if gpu.is_none() {
-            (w * h * 4 * 3) as usize
-        } else {
-            4
-        },
-        &state.shm,
-    )?;
-    let mut slots = Vec::new();
-    if gpu.is_none() {
-        for _ in 0..3 {
-            slots.push(Slot {
-                buffer: pool.create_buffer(w, h, w * 4, Format::Argb8888)?.0,
-                content: None,
-            });
-        }
-    }
+    let mut shm = if gpu.is_none() {
+        Some(ShmPresenter::new((w * h * 4 * 3) as usize, &state.shm)?)
+    } else {
+        None
+    };
     let mut front: Option<Snapshot> = None;
     for frame in 0..9 {
         while !state.exit && !state.ready {
@@ -155,52 +136,35 @@ fn main() -> Result<()> {
         state.ready = false;
         surface.frame(&qh, surface.clone());
         if let Some(gpu) = &mut gpu {
-            gpu.submit(&snapshot, &fonts, w, h, scale as f32 / 120.)?;
-        } else {
-            let slot = &mut slots[frame as usize % 3];
-            let pixels = pool
-                .canvas(&slot.buffer)
-                .context("buffer still in use after three frames")?;
-            let mut target = RasterTarget {
-                pixels,
-                width: w,
-                height: h,
-                stride: w as usize * 4,
-                scale_120: scale,
-            };
-            let repaired = target
-                .paint_with_text(&snapshot, slot.content.as_ref(), Some(&fonts))
-                .map_err(anyhow::Error::msg)?;
-            let mut full = vec![0; (w * h * 4) as usize];
-            RasterTarget {
-                pixels: &mut full,
-                ..target
-            }
-            .paint_with_text(&snapshot, None, Some(&fonts))
-            .map_err(anyhow::Error::msg)?;
-            ensure!(target.pixels == full, "stale pixels in frame {frame}");
-            // A reused slot can be several commits old. The server sees the
-            // difference from the last submission, not the slot repair.
-            let damage = target.damage(&snapshot, front.as_ref());
-            for rect in &damage {
-                surface.damage_buffer(
-                    rect.left,
-                    rect.top,
-                    rect.right - rect.left,
-                    rect.bottom - rect.top,
-                );
-            }
-            slot.buffer.attach_to(surface)?;
-            window.commit();
-            println!("frame={frame} repair={repaired:?} submit={damage:?}");
-            slot.content = Some(snapshot.clone());
+            let report = gpu.submit(&snapshot, Some(&fonts), w, h, scale)?;
+            ensure!(report.presented, "expected frame {frame} to present");
+            println!(
+                "frame={frame} age={} full={} repair={:?} submit={:?}",
+                report.buffer_age, report.full_repaint, report.repair_rects, report.damage_rects
+            );
+        } else if let Some(shm) = &mut shm {
+            let report = shm.present(surface, &snapshot, Some(&fonts), W, H, scale)?;
+            ensure!(report.presented, "expected frame {frame} to present");
+            println!(
+                "frame={frame} full={} repair={:?} submit={:?}",
+                report.full_repaint, report.repair_rects, report.damage_rects
+            );
         }
         front = Some(snapshot);
     }
     while !state.exit && !state.ready {
         queue.blocking_dispatch(&mut state)?;
     }
-    println!("layout={}", front.unwrap().layout_json()?);
+    // Verify stationary resubmission skips duplicate commits on both paths.
+    let final_snap = front.as_ref().unwrap();
+    if let Some(gpu) = &mut gpu {
+        let idle = gpu.submit(final_snap, Some(&fonts), w, h, scale)?;
+        ensure!(!idle.presented, "stationary EGL snapshot re-presented");
+    } else if let Some(shm) = &mut shm {
+        let idle = shm.present(surface, final_snap, Some(&fonts), W, H, scale)?;
+        ensure!(!idle.presented, "stationary SHM snapshot re-presented");
+    }
+    println!("layout={}", final_snap.layout_json()?);
     println!("presented {backend} scale={scale} size={w}x{h} frames=9");
     while !state.exit {
         queue.blocking_dispatch(&mut state)?;

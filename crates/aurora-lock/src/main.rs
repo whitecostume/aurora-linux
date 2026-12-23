@@ -44,6 +44,10 @@ use aurora_text::{
     Palette, RasterSurface, TextColor, TextRenderer, TextStyle, WEIGHT_BODY, WEIGHT_LABEL,
     WEIGHT_STRONG, WEIGHT_THIN,
 };
+use aurora_ui::{
+    cursor::CursorShapeClient,
+    scene::{CursorHint, ScaleGlobals, SceneSurface},
+};
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState},
     delegate_compositor, delegate_keyboard, delegate_output, delegate_pointer, delegate_registry,
@@ -53,9 +57,9 @@ use smithay_client_toolkit::{
         calloop::EventLoop,
         calloop_wayland_source::WaylandSource,
         client::{
-            Connection, QueueHandle,
+            Connection, Dispatch, QueueHandle, delegate_noop,
             globals::registry_queue_init,
-            protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface},
+            protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_surface},
         },
     },
     registry::{ProvidesRegistryState, RegistryState},
@@ -69,10 +73,18 @@ use smithay_client_toolkit::{
         SessionLock, SessionLockHandler, SessionLockState, SessionLockSurface,
         SessionLockSurfaceConfigure,
     },
-    shm::{
-        Shm, ShmHandler,
-        slot::{Buffer, SlotPool},
+    shm::{Shm, ShmHandler},
+};
+use wayland_protocols::wp::{
+    cursor_shape::v1::client::{
+        wp_cursor_shape_device_v1::WpCursorShapeDeviceV1,
+        wp_cursor_shape_manager_v1::WpCursorShapeManagerV1,
     },
+    fractional_scale::v1::client::{
+        wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
+        wp_fractional_scale_v1::{self, WpFractionalScaleV1},
+    },
+    viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
 };
 
 fn main() -> Result<ExitCode> {
@@ -87,6 +99,8 @@ fn main() -> Result<ExitCode> {
 
     let compositor = CompositorState::bind(&globals, &qh).context("wl_compositor")?;
     let shm = Shm::bind(&globals, &qh).context("wl_shm")?;
+    let scale_globals = ScaleGlobals::bind(&globals, &qh);
+    let cursor_shape = CursorShapeClient::bind(&globals, &qh);
     let output_state = OutputState::new(&globals, &qh);
     let seat_state = SeatState::new(&globals, &qh);
     let session_lock_state = SessionLockState::new(&globals, &qh);
@@ -113,6 +127,8 @@ fn main() -> Result<ExitCode> {
         output_state,
         seat_state,
         shm,
+        scale_globals,
+        cursor_shape,
         session_lock_state,
         session_lock: Some(session_lock),
         surfaces: Vec::new(),
@@ -335,8 +351,7 @@ struct LockSurfaceState {
     output: wl_output::WlOutput,
     feedback: aurora_ui::Feedback,
     surface: SessionLockSurface,
-    pool: SlotPool,
-    buffer: Option<Buffer>,
+    scene: SceneSurface,
     frame: Option<RasterSurface>,
     size: (u32, u32),
     background: Option<RasterSurface>,
@@ -472,6 +487,8 @@ struct Lock {
     output_state: OutputState,
     seat_state: SeatState,
     shm: Shm,
+    scale_globals: ScaleGlobals,
+    cursor_shape: CursorShapeClient,
     #[allow(dead_code)]
     session_lock_state: SessionLockState,
     session_lock: Option<SessionLock>,
@@ -522,22 +539,27 @@ impl Lock {
         if self.surfaces.iter().any(|state| state.output == output) {
             return;
         }
-        let pool = match SlotPool::new(1920 * 1080 * 4, &self.shm) {
-            Ok(pool) => pool,
+        let surface = self.compositor_state.create_surface(qh);
+        let scene = match SceneSurface::from_scale_globals(
+            &self.scale_globals,
+            qh,
+            &self.shm,
+            &surface,
+            1920 * 1080 * 4,
+        ) {
+            Ok(scene) => scene,
             Err(err) => {
-                eprintln!("lock pool failed: {err:?}");
+                eprintln!("lock scene surface failed: {err:?}");
                 self.exit = true;
                 return;
             }
         };
-        let surface = self.compositor_state.create_surface(qh);
         let surface = session_lock.create_lock_surface(surface, &output, qh);
         self.surfaces.push(LockSurfaceState {
             output,
             feedback: aurora_ui::Feedback::default(),
             surface,
-            pool,
-            buffer: None,
+            scene,
             frame: None,
             size: (0, 0),
             background: None,
@@ -1588,40 +1610,20 @@ fn draw_surface(
         }
     }
     surface.feedback.paint(&mut canvas, &theme, feedback);
-    // Never overwrite a slot still held by the compositor. SlotPool
-    // recycles the old allocation after wl_buffer.release.
-    let (buffer, shm_canvas) = match surface.buffer.as_ref().and_then(|b| surface.pool.canvas(b)) {
-        Some(bytes) => (surface.buffer.as_ref().expect("released buffer"), bytes),
-        None => {
-            let (next, bytes) = surface
-                .pool
-                .create_buffer(width, height, width * 4, wl_shm::Format::Argb8888)
-                .context("creating lock buffer")?;
-            (&*surface.buffer.insert(next), bytes)
-        }
-    };
-    if unlock_alpha == 1. {
-        canvas.write_argb8888(shm_canvas)?;
-    } else {
-        // Fade the wallpaper and controls together during unlock.
-        canvas.composite_argb8888(
-            shm_canvas,
-            (width, height),
-            (0, 0),
-            1.,
-            unlock_alpha,
-            TextColor::rgba(0, 0, 0, 0),
-        )?;
-    }
-    surface.frame = Some(canvas);
     surface
-        .surface
-        .wl_surface()
-        .damage_buffer(0, 0, width, height);
-    buffer
-        .attach_to(surface.surface.wl_surface())
-        .context("attaching lock buffer")?;
-    surface.surface.wl_surface().commit();
+        .scene
+        .present_canvas_with_opacity(
+            surface.surface.wl_surface(),
+            &canvas,
+            &theme,
+            Some(text),
+            width,
+            height,
+            unlock_alpha,
+            Vec::new(),
+        )
+        .context("presenting lock frame")?;
+    surface.frame = Some(canvas);
     Ok(())
 }
 
@@ -1660,7 +1662,7 @@ impl SessionLockHandler for Lock {
         if state.size != (width, height) {
             println!("lock output configured {width}x{height}");
             state.size = (width, height);
-            state.buffer = None;
+            state.scene.invalidate();
             state.frame = None;
             state.background = (width > 0 && height > 0)
                 .then(|| lock_background(&self.settings, width as i32, height as i32, None));
@@ -1862,9 +1864,17 @@ impl CompositorHandler for Lock {
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: &wl_surface::WlSurface,
-        _: i32,
+        surface: &wl_surface::WlSurface,
+        new_factor: i32,
     ) {
+        if let Some(state) = self
+            .surfaces
+            .iter_mut()
+            .find(|s| s.surface.wl_surface() == surface)
+            && state.scene.set_integer_scale(new_factor)
+        {
+            let _ = self.redraw_all();
+        }
     }
 
     fn transform_changed(
@@ -1939,6 +1949,9 @@ impl SeatHandler for Lock {
         }
         if capability == Capability::Pointer && self.pointer.is_none() {
             self.pointer = self.seat_state.get_pointer(qh, &seat).ok();
+            if let Some(pointer) = self.pointer.as_ref() {
+                self.cursor_shape.attach_pointer(pointer, qh);
+            }
         }
     }
 
@@ -1957,6 +1970,7 @@ impl SeatHandler for Lock {
         if capability == Capability::Pointer
             && let Some(pointer) = self.pointer.take()
         {
+            self.cursor_shape.detach_pointer();
             pointer.release();
         }
     }
@@ -1986,6 +2000,78 @@ impl PointerHandler for Lock {
             {
                 output.feedback.pointer(&event.kind, event.position);
             }
+            let hint = if let Some((width, height)) = self
+                .surfaces
+                .iter()
+                .find(|surface| {
+                    surface.background.is_some() && surface.surface.wl_surface() == &event.surface
+                })
+                .map(|surface| surface.size)
+            {
+                let scale = self.settings.text_size.factor();
+                let (x, y) = event.position;
+                if self.power.confirming() {
+                    if power::confirmation(width as i32, scale)
+                        .1
+                        .iter()
+                        .any(|r| r.contains(x, y))
+                    {
+                        CursorHint::Pointer
+                    } else {
+                        CursorHint::Default
+                    }
+                } else if self
+                    .chooser
+                    .controls(width as i32, height as i32, scale, &mut self.text)
+                    .iter()
+                    .any(|(_, r)| r.contains(x, y))
+                {
+                    CursorHint::Pointer
+                } else if self.chooser.empty() {
+                    CursorHint::Default
+                } else if !self.chooser.greeter
+                    && !self.chooser.switch
+                    && power::buttons(width as i32, scale)
+                        .iter()
+                        .any(|r| r.contains(x, y))
+                {
+                    CursorHint::Pointer
+                } else {
+                    let layout = layout::layout(
+                        width as i32,
+                        height as i32,
+                        0,
+                        self.settings.lock.media,
+                        false,
+                        scale,
+                        self.chooser.greeter || self.chooser.switch,
+                    );
+                    let mut field = layout.field;
+                    if let Some(start) = self.shake_at {
+                        field.x += layout::shake_offset(start.elapsed().as_millis() as u32);
+                    }
+                    if layout::submit_button(field, scale).contains(x, y) {
+                        CursorHint::Pointer
+                    } else if field.contains(x, y) {
+                        CursorHint::Text
+                    } else if let Some(media) = layout.media {
+                        let controls = layout::media_controls(media, scale);
+                        if controls.previous.contains(x, y)
+                            || controls.play.contains(x, y)
+                            || controls.next.contains(x, y)
+                        {
+                            CursorHint::Pointer
+                        } else {
+                            CursorHint::Default
+                        }
+                    } else {
+                        CursorHint::Default
+                    }
+                }
+            } else {
+                CursorHint::Default
+            };
+            self.cursor_shape.sync_pointer(&event.kind, hint);
             if let PointerEventKind::Press { button: 0x110, .. } = event.kind {
                 // Layout uses the size of the output receiving the press.
                 let size = self
@@ -2094,6 +2180,33 @@ impl ProvidesRegistryState for Lock {
 
     registry_handlers![OutputState, SeatState];
 }
+
+impl Dispatch<WpFractionalScaleV1, ()> for Lock {
+    fn event(
+        state: &mut Self,
+        _: &WpFractionalScaleV1,
+        event: wp_fractional_scale_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wp_fractional_scale_v1::Event::PreferredScale { scale } = event {
+            let mut changed = false;
+            for output in &mut state.surfaces {
+                changed |= output.scene.set_preferred_scale(scale);
+            }
+            if changed {
+                let _ = state.redraw_all();
+            }
+        }
+    }
+}
+
+delegate_noop!(Lock: ignore WpFractionalScaleManagerV1);
+delegate_noop!(Lock: ignore WpViewporter);
+delegate_noop!(Lock: ignore WpViewport);
+delegate_noop!(Lock: ignore WpCursorShapeManagerV1);
+delegate_noop!(Lock: ignore WpCursorShapeDeviceV1);
 
 delegate_compositor!(Lock);
 delegate_output!(Lock);

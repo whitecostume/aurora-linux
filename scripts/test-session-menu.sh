@@ -6,7 +6,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 source scripts/lib-wait.sh
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
-cargo build --quiet -p aurora-comp -p aurora-shell
+cargo build --quiet -p aurora-comp --features aurora-comp/test-hooks -p aurora-shell
 
 TMP="$(mktemp -d /tmp/aurora-session-menu.XXXXXX)"
 OUT="${1:-out/session-menu}"

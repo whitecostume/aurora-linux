@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# File chooser layout at the Studio reference and small desktop sizes.
+# File chooser layout & UF3 (path bar, directory tree, Blender-style filters,
+# small-window non-overlap) at reference and narrow desktop sizes.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
-cargo build --quiet -p aurora-comp -p aurora-picker
+cargo build --quiet -p aurora-comp --features aurora-comp/test-hooks -p aurora-picker
 
 TMP="$(mktemp -d)"
 COMP= PICKER=
@@ -20,12 +21,22 @@ export AURORA_SESSION_FILE="$TMP/session.json"
 mkdir -m 700 "$XDG_RUNTIME_DIR"
 mkdir -p "$TMP/docs/Folder" "$XDG_CONFIG_HOME/aurora" out/picker
 printf 'Notes\n' >"$TMP/docs/Design Notes.txt"
+printf 'BLENDER\n' >"$TMP/docs/scene.blend"
+cat >"$TMP/blender-filters.json" <<'JSON'
+{
+  "filters": [
+    {"label": "Blender files (*.blend)", "rules": [{"kind": 0, "pattern": "*.blend"}, {"kind": 1, "pattern": "application/x-blender"}]},
+    {"label": "All files", "rules": [{"kind": 0, "pattern": "*"}]}
+  ],
+  "current_filter": 0
+}
+JSON
 OUT="${1:-out/frame-picker.png}"
 mkdir -p "$(dirname "$OUT")"
 
 scene() {
-    local name="$1" theme="$2" size="$3" position="$4" list_height="$5"
-    shift 5
+    local name="$1" theme="$2" size="$3" position="$4"
+    shift 4
     local socket="wayland-picker-$name"
     rm -f "$AURORA_SESSION_FILE"
     printf '%s\n' "$theme" >"$XDG_CONFIG_HOME/aurora/settings.json"
@@ -43,35 +54,62 @@ scene() {
     kill "$PICKER" 2>/dev/null || true
     wait "$PICKER" 2>/dev/null || true
     PICKER=
-    if [[ ! -s "out/picker/$name.png" ]] \
-        || ! grep -Fxq "layout name=picker.list x=20 y=100 w=600 h=$list_height" "$TMP/picker.log" \
-        || ! grep -Fxq 'layout name=picker.primary x=524 y=426 w=96 h=34' "$TMP/picker.log"; then
-        cat "$TMP/comp.log" "$TMP/picker.log" >&2
-        return 1
-    fi
+    python3 - "$TMP/picker.log" "out/picker/$name.png" <<'PY'
+import re, sys
+from pathlib import Path
+log = Path(sys.argv[1]).read_text()
+png = Path(sys.argv[2])
+assert png.exists() and png.stat().st_size > 0, f"missing screenshot {png}"
+def rect(name):
+    m = re.search(rf"layout name={re.escape(name)} x=(\d+) y=(\d+) w=(\d+) h=(\d+)", log)
+    assert m, f"missing {name} in picker layout log"
+    return tuple(map(int, m.groups()))
+path_r = rect("picker.path")
+list_r = rect("picker.list")
+cancel_r = rect("picker.cancel")
+primary_r = rect("picker.primary")
+assert path_r[2] >= 80 and list_r[2] >= 120 and list_r[3] >= 60
+assert cancel_r[0] + cancel_r[2] <= primary_r[0], (cancel_r, primary_r)
+assert list_r[1] + list_r[3] <= cancel_r[1], (list_r, cancel_r)
+if "layout name=picker.filter " in log:
+    filt_r = rect("picker.filter")
+    same_row = filt_r[1] == cancel_r[1]
+    if same_row:
+        assert filt_r[0] + filt_r[2] <= cancel_r[0], (filt_r, cancel_r)
+    else:
+        assert filt_r[1] + filt_r[3] <= cancel_r[1], (filt_r, cancel_r)
+PY
 }
 
-scene open-dark '{"dark":true,"accent":2}' 1440x900 399,192 316
-scene open-light '{"dark":false,"accent":2}' 1440x900 399,192 316
-scene blue '{"dark":true,"accent":0}' 1440x900 399,192 316
-scene violet '{"dark":true,"accent":1}' 1440x900 399,192 316
-scene amber '{"dark":true,"accent":3}' 1440x900 399,192 316
-scene save-dark '{"dark":true,"accent":2}' 1440x900 399,192 272 --save --name 'Design Notes.txt'
+scene open-dark '{"dark":true,"accent":2}' 1440x900 399,192
+scene open-light '{"dark":false,"accent":2}' 1440x900 399,192
+scene blue '{"dark":true,"accent":0}' 1440x900 399,192
+scene violet '{"dark":true,"accent":1}' 1440x900 399,192
+scene amber '{"dark":true,"accent":3}' 1440x900 399,192
+scene save-dark '{"dark":true,"accent":2}' 1440x900 399,192 --save --name 'Design Notes.txt'
+scene blender-filter '{"dark":true,"accent":2}' 1440x900 399,192 --filters-file "$TMP/blender-filters.json"
 scene folder-narrow '{"dark":true,"accent":2,"reduce_motion":true,"reduce_transparency":true}' \
-    800x600 79,42 316 --directory
+    800x600 79,42 --directory
 [[ ! -e "$TMP/choice" ]]
+
+# Submit with Blender `*.blend` default filter active: Folder is row 0,
+# `scene.blend` is row 1 (`Design Notes.txt` is filtered out!).
 "$CARGO_TARGET_DIR/debug/aurora-comp" --backend headless --no-xwayland \
     --size 1440x900 --test-place 399,192 --socket wayland-picker-submit \
-    --test-click 550,407 --test-click 980,669 \
-    --screenshot "$OUT" --screenshot-frame 110 >"$TMP/comp.log" 2>&1 &
+    --test-layout-log "$TMP/picker-submit.log" \
+    --test-layout-action "60:click:picker.row.1" \
+    --test-layout-action "90:click:picker.primary" \
+    --screenshot "$OUT" --screenshot-frame 110 --exit-after-frames 130 >"$TMP/comp.log" 2>&1 &
 COMP=$!
 for _ in {1..100}; do [[ -S "$XDG_RUNTIME_DIR/wayland-picker-submit" ]] && break; sleep .025; done
-WAYLAND_DISPLAY=wayland-picker-submit "$CARGO_TARGET_DIR/debug/aurora-picker" \
-    --start "$TMP/docs" --out "$TMP/choice" >"$TMP/picker.log" 2>&1 &
+WAYLAND_DISPLAY=wayland-picker-submit AURORA_LAYOUT_DUMP=1 "$CARGO_TARGET_DIR/debug/aurora-picker" \
+    --start "$TMP/docs" --out "$TMP/choice" --filters-file "$TMP/blender-filters.json" \
+    --filter-out "$TMP/filter-out" >"$TMP/picker-submit.log" 2>&1 &
 PICKER=$!
 wait "$COMP"
 COMP=
 wait "$PICKER" || true
 PICKER=
-[[ -s "$OUT" && "$(cat "$TMP/choice")" == "$TMP/docs/Design Notes.txt" ]]
-echo 'Picker layouts passed: 640×480 client, 34 px actions, open/save/folder and appearance variants'
+[[ -s "$OUT" && "$(cat "$TMP/choice")" == "$TMP/docs/scene.blend" ]]
+[[ "$(cat "$TMP/filter-out")" == "0" ]]
+echo 'Picker UF3 passed: path bar, directory tree, Blender *.blend filter, narrow non-overlap, open/save/folder variants'

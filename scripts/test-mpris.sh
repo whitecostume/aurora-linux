@@ -29,7 +29,7 @@ cd "$ROOT"
 source "$ROOT/scripts/lib-wait.sh"
 
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
-cargo build --quiet -p aurora-comp -p aurora-shell -p aurora-lock -p aurora-mpris
+cargo build --quiet -p aurora-comp --features aurora-comp/test-hooks -p aurora-shell -p aurora-lock -p aurora-mpris
 
 if ! command -v dbus-daemon >/dev/null 2>&1; then
     echo "MPRIS test needs dbus-daemon" >&2

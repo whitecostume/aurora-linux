@@ -143,6 +143,13 @@ impl Shell {
                 .vertical_center(),
         );
         root.children.push(close_n);
+        if std::env::var_os("AURORA_LAYOUT_DUMP").is_some() {
+            dump_region(
+                "toast.card",
+                Region::new(TOAST_SHADOW, card_y, chrome::TOAST_W, card_height),
+            );
+            dump_region("toast.close", close);
+        }
 
         // Countdown bar pinned to bottom of card.
         let track_w = chrome::TOAST_W - 2 * chrome::TOAST_PAD;

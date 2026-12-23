@@ -7,7 +7,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
-cargo build --quiet -p aurora-comp -p aurora-shell -p aurora-test-client
+cargo build --quiet -p aurora-comp --features aurora-comp/test-hooks -p aurora-shell -p aurora-test-client
 
 if [[ -n "${XDG_RUNTIME_DIR:-}" && -d "${XDG_RUNTIME_DIR}" ]]; then
     RUNTIME_DIR="$XDG_RUNTIME_DIR"
@@ -56,7 +56,7 @@ AURORA_LAYOUT_DUMP=1 NO_COLOR=1 RUST_LOG="${RUST_LOG:-aurora_comp=info,smithay=e
     --exit-after-frames 240 \
     --test-maximize --test-click-frame 72 --test-click 1346,48 --test-click 300,720 \
     --test-click 1380,48 \
-    --test-restore \
+    --test-layout-action 100:click:dock.target.org.aurora.Files \
     >"$COMP_LOG" 2>&1 &
 COMP_PID=$!
 

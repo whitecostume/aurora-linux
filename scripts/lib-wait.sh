@@ -73,6 +73,8 @@ import sys
 with socket.socket(socket.AF_UNIX) as connection:
     connection.settimeout(20)
     connection.connect(sys.argv[1])
+    connection.sendall(b'{"kind":"hello","min_version":2,"max_version":2}\n')
+    assert json.loads(connection.makefile().readline())["ok"]
     request = {"kind": "screenshot", "path": sys.argv[2]}
     connection.sendall(json.dumps(request).encode() + b"\n")
     reply = json.loads(connection.makefile().readline())

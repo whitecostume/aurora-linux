@@ -5,19 +5,19 @@ use std::{
     collections::{HashMap, HashSet},
     ffi::CStr,
     fs,
-    io::{BufRead, BufReader, Write},
     os::unix::net::UnixStream,
     path::Path,
     time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, ensure};
-use aurora_common::ipc::{CONTROL_SOCKET_NAME, ControlRequest, ControlResponse};
+use aurora_common::ipc::{CONTROL_SOCKET_NAME, ControlErrorCode, ControlRequest, control_call};
 use smithay::backend::renderer::gles::{GlesRenderer, ffi};
 
 use crate::{
-    Backend, OutputLayout, PerfRecorder, process_cpu_ticks, respond_control, respond_control_data,
-    runtime_dir,
+    Backend, OutputLayout, PerfRecorder,
+    control::{respond_control_data, respond_control_err},
+    process_cpu_ticks, runtime_dir,
 };
 
 const SAMPLE_MS: std::ops::RangeInclusive<u64> = 100..=60_000;
@@ -25,25 +25,15 @@ const BAD_DURATION: &str = "sample duration must be between 100 and 60000 ms";
 
 pub(super) fn sample_session(ms: u64) -> Result<()> {
     ensure!(SAMPLE_MS.contains(&ms), BAD_DURATION);
-    let mut stream = UnixStream::connect(runtime_dir()?.join(CONTROL_SOCKET_NAME))
-        .context("connecting to the running Aurora session")?;
-    stream.set_read_timeout(Some(Duration::from_millis(ms + 3000)))?;
-    let request = ControlRequest {
-        kind: "perf.sample".into(),
+    let request = ControlRequest::PerfSample {
         duration_ms: Some(ms),
-        ..Default::default()
     };
-    serde_json::to_writer(&mut stream, &request)?;
-    stream.write_all(b"\n")?;
-    let mut line = String::new();
-    BufReader::new(stream)
-        .read_line(&mut line)
-        .context("reading the live performance sample from the Aurora control socket")?;
-    ensure!(
-        !line.is_empty(),
-        "Aurora closed the control socket before returning the performance sample"
-    );
-    let reply: ControlResponse = serde_json::from_str(&line)?;
+    let reply = control_call(
+        &runtime_dir()?.join(CONTROL_SOCKET_NAME),
+        &request,
+        Duration::from_millis(ms + 3000),
+    )
+    .context("reading the live performance sample from the Aurora control socket")?;
     ensure!(reply.ok, "{}", reply.error);
     println!("{}", reply.data);
     Ok(())
@@ -660,13 +650,25 @@ impl LivePerf {
         cache_start: [CacheStats; 2],
     ) {
         let Some(ms) = ms.filter(|ms| SAMPLE_MS.contains(ms)) else {
-            return respond_control(&mut stream, false, BAD_DURATION);
+            return respond_control_err(
+                &mut stream,
+                ControlErrorCode::InvalidArgument,
+                BAD_DURATION,
+            );
         };
         if locked {
-            return respond_control(&mut stream, false, "session locked");
+            return respond_control_err(
+                &mut stream,
+                ControlErrorCode::SessionLocked,
+                "session locked",
+            );
         }
         if self.pending.is_some() {
-            return respond_control(&mut stream, false, "sample already running");
+            return respond_control_err(
+                &mut stream,
+                ControlErrorCode::Busy,
+                "sample already running",
+            );
         }
         let now = Instant::now();
         let mut recorder = PerfRecorder::new(true, 0);
@@ -758,7 +760,11 @@ impl LivePerf {
             return;
         };
         if locked {
-            return respond_control(&mut sample.stream, false, "session locked");
+            return respond_control_err(
+                &mut sample.stream,
+                ControlErrorCode::SessionLocked,
+                "session locked",
+            );
         }
         let output = &layout.outputs[layout.primary];
         let virtual_mhz = layout.max_refresh_mhz();
@@ -850,7 +856,7 @@ impl LivePerf {
                 })
             })
             .collect();
-        respond_control_data(&mut sample.stream, true, "", &report.to_string());
+        respond_control_data(&mut sample.stream, &report.to_string());
     }
 }
 

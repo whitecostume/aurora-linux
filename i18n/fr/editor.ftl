@@ -25,3 +25,5 @@ match-count = Correspondances : { $arg0 }
 no-matches-short = Aucune correspondance
 status-line = Ligne { $arg0 }, col. { $arg1 }   lignes : { $arg2 }
 unsaved-changes = Modifications non enregistrées — Ctrl+S enregistrer, Ctrl+Q abandonner
+menu-open = Ouvrir
+menu-new = Nouveau

@@ -6,7 +6,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
-cargo build --quiet -p aurora-comp -p aurora-files -p aurora-open -p aurora-app-installer -p aurora-appd
+cargo build --quiet -p aurora-comp --features aurora-comp/test-hooks -p aurora-files -p aurora-open -p aurora-app-installer -p aurora-appd
 
 TMP="$(mktemp -d /tmp/aurora-flatpak-install-test.XXXXXX)"
 export XDG_RUNTIME_DIR="$TMP/runtime" XDG_CONFIG_HOME="$TMP/config" XDG_DATA_HOME="$TMP/data"

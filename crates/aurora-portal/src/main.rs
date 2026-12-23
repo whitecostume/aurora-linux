@@ -20,7 +20,7 @@ use std::{
     env,
     ffi::OsStr,
     fs::{self, OpenOptions},
-    io::{BufRead, BufReader, Read, Write, copy},
+    io::{BufRead, BufReader, Write, copy},
     os::unix::ffi::OsStrExt,
     os::unix::fs::{OpenOptionsExt, PermissionsExt},
     os::unix::net::UnixStream,
@@ -38,6 +38,7 @@ use anyhow::{Context, Result, bail};
 use aurora_appd::{AppId, AppSpace};
 use aurora_common::ipc::{
     CONTROL_SOCKET_NAME, ControlRequest, ControlResponse, NOTIFY_SOCKET_NAME, NotifyMessage,
+    control_call,
 };
 use zbus::zvariant::{OwnedObjectPath, OwnedValue, Value};
 use zbus::{fdo, message::Header, names::BusName};
@@ -126,32 +127,10 @@ struct RemoteSession {
 impl PortalRuntime {
     /// One request/response round trip on the compositor's control socket.
     fn control(&self, request: ControlRequest) -> Result<ControlResponse> {
-        let mut stream = UnixStream::connect(&self.control)
-            .with_context(|| format!("connecting to {}", self.control.display()))?;
-        stream
-            .set_read_timeout(Some(Duration::from_secs(2)))
-            .context("setting control timeout")?;
-        serde_json::to_writer(&mut stream, &request).context("encoding control request")?;
-        stream.write_all(b"\n").context("sending control request")?;
-        stream.flush().context("flushing control request")?;
-        let mut response = Vec::new();
-        let mut buffer = [0u8; 1024];
-        loop {
-            match stream.read(&mut buffer) {
-                Ok(0) => break,
-                Ok(read) => {
-                    response.extend_from_slice(&buffer[..read]);
-                    if response.contains(&b'\n') {
-                        break;
-                    }
-                }
-                Err(err) => return Err(err).context("reading control response"),
-            }
-        }
-        let reply: ControlResponse =
-            serde_json::from_slice(&response).context("parsing control response")?;
+        let reply = control_call(&self.control, &request, Duration::from_secs(2))
+            .with_context(|| format!("calling control socket {}", self.control.display()))?;
         if !reply.ok {
-            bail!("compositor rejected {}: {}", request.kind, reply.error);
+            bail!("compositor rejected {}: {}", request.kind(), reply.error);
         }
         Ok(reply)
     }
@@ -340,11 +319,9 @@ impl RemoteDesktopBackend {
         if keycode < 0 || !self.runtime.active(&session_handle) {
             return;
         }
-        let request = ControlRequest {
-            kind: "input.key".to_string(),
-            keycode: Some(keycode as u32),
+        let request = ControlRequest::InputKey {
+            keycode: keycode as u32,
             pressed: state != 0,
-            ..ControlRequest::default()
         };
         if let Err(err) = self.runtime.control(request) {
             eprintln!("aurora-portal: remote key failed: {err:#}");
@@ -372,11 +349,9 @@ impl RemoteDesktopBackend {
         if !self.runtime.active(&session_handle) {
             return;
         }
-        let request = ControlRequest {
-            kind: "input.pointer.motion".to_string(),
-            delta_x: Some(dx),
-            delta_y: Some(dy),
-            ..ControlRequest::default()
+        let request = ControlRequest::InputPointerMotion {
+            delta_x: dx,
+            delta_y: dy,
         };
         if let Err(err) = self.runtime.control(request) {
             eprintln!("aurora-portal: remote motion failed: {err:#}");
@@ -406,11 +381,9 @@ impl RemoteDesktopBackend {
         if button < 0 || !self.runtime.active(&session_handle) {
             return;
         }
-        let request = ControlRequest {
-            kind: "input.pointer.button".to_string(),
-            button: Some(button as u32),
+        let request = ControlRequest::InputPointerButton {
+            button: button as u32,
             pressed: state != 0,
-            ..ControlRequest::default()
         };
         if let Err(err) = self.runtime.control(request) {
             eprintln!("aurora-portal: remote button failed: {err:#}");
@@ -428,11 +401,9 @@ impl RemoteDesktopBackend {
         if !self.runtime.active(&session_handle) {
             return;
         }
-        let request = ControlRequest {
-            kind: "input.pointer.axis".to_string(),
-            delta_x: Some(dx),
-            delta_y: Some(dy),
-            ..ControlRequest::default()
+        let request = ControlRequest::InputPointerAxis {
+            delta_x: dx,
+            delta_y: dy,
         };
         if let Err(err) = self.runtime.control(request) {
             eprintln!("aurora-portal: remote axis failed: {err:#}");
@@ -456,11 +427,9 @@ impl RemoteDesktopBackend {
         } else {
             (delta, 0.0)
         };
-        let request = ControlRequest {
-            kind: "input.pointer.axis".to_string(),
-            delta_x: Some(dx),
-            delta_y: Some(dy),
-            ..ControlRequest::default()
+        let request = ControlRequest::InputPointerAxis {
+            delta_x: dx,
+            delta_y: dy,
         };
         if let Err(err) = self.runtime.control(request) {
             eprintln!("aurora-portal: remote discrete axis failed: {err:#}");
@@ -958,38 +927,11 @@ impl ScreenshotBackend {
             std::process::id(),
             SHOT_COUNTER.fetch_add(1, Ordering::Relaxed)
         ));
-        let mut stream = UnixStream::connect(&self.control)
-            .with_context(|| format!("connecting to {}", self.control.display()))?;
-        stream
-            .set_read_timeout(Some(Duration::from_secs(3)))
-            .context("setting screenshot timeout")?;
-        let request = ControlRequest {
-            kind: "screenshot".to_string(),
+        let request = ControlRequest::Screenshot {
             path: path.to_string_lossy().into_owned(),
-            ..ControlRequest::default()
         };
-        serde_json::to_writer(&mut stream, &request).context("encoding screenshot request")?;
-        stream
-            .write_all(b"\n")
-            .context("sending screenshot request")?;
-        stream.flush().context("flushing screenshot request")?;
-
-        let mut response = Vec::new();
-        let mut buffer = [0u8; 1024];
-        loop {
-            match stream.read(&mut buffer) {
-                Ok(0) => break,
-                Ok(read) => {
-                    response.extend_from_slice(&buffer[..read]);
-                    if response.contains(&b'\n') {
-                        break;
-                    }
-                }
-                Err(err) => return Err(err).context("reading screenshot response"),
-            }
-        }
-        let reply: ControlResponse =
-            serde_json::from_slice(&response).context("parsing screenshot response")?;
+        let reply = control_call(&self.control, &request, Duration::from_secs(3))
+            .with_context(|| format!("requesting screenshot via {}", self.control.display()))?;
         if !reply.ok {
             bail!("compositor rejected screenshot: {}", reply.error);
         }
@@ -1052,6 +994,63 @@ impl DocumentsBackend {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct PortalFilter {
+    label: String,
+    rules: Vec<(u32, String)>,
+}
+
+/// Parse XDG Desktop Portal `FileChooser` `filters` (`a(sa(us))`),
+/// `current_filter` (`(sa(us))`), and `current_folder` (`ay`) options.
+fn parse_file_chooser_filters(
+    options: &HashMap<String, OwnedValue>,
+) -> (Vec<PortalFilter>, Option<usize>, Option<PathBuf>) {
+    let filters = options
+        .get("filters")
+        .and_then(|v| <Vec<(String, Vec<(u32, String)>)>>::try_from(v.clone()).ok())
+        .map(|list| {
+            list.into_iter()
+                .map(|(label, rules)| PortalFilter { label, rules })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+
+    let current = options
+        .get("current_filter")
+        .and_then(|v| <(String, Vec<(u32, String)>)>::try_from(v.clone()).ok())
+        .map(|(label, rules)| PortalFilter { label, rules });
+
+    let mut all_filters = filters;
+    let current_index = if let Some(cur) = current {
+        if let Some(pos) = all_filters.iter().position(|f| *f == cur) {
+            Some(pos)
+        } else {
+            all_filters.insert(0, cur);
+            Some(0)
+        }
+    } else if !all_filters.is_empty() {
+        Some(0)
+    } else {
+        None
+    };
+
+    let current_folder = options
+        .get("current_folder")
+        .and_then(|v| Vec::<u8>::try_from(v.clone()).ok())
+        .and_then(|bytes| {
+            let trimmed = bytes.strip_suffix(&[0]).unwrap_or(&bytes);
+            std::str::from_utf8(trimmed).ok().map(PathBuf::from)
+        })
+        .filter(|p| p.is_dir());
+
+    (all_filters, current_index, current_folder)
+}
+
+fn encode_portal_filter(filter: &PortalFilter) -> Option<OwnedValue> {
+    let val = Value::from((filter.label.clone(), filter.rules.clone()));
+    OwnedValue::try_from(val).ok()
+}
+
 #[zbus::interface(name = "org.freedesktop.impl.portal.FileChooser")]
 impl FileChooserBackend {
     #[allow(clippy::too_many_arguments)]
@@ -1070,9 +1069,20 @@ impl FileChooserBackend {
             .get("directory")
             .and_then(|value| bool::try_from(value).ok())
             .unwrap_or(false);
+        let (filters, current_filter, current_folder) = parse_file_chooser_filters(&options);
         let host_path = self.frontend_delivers(connection, &header, &app_id).await;
-        match self.pick(&app_id, directory, host_path).await {
-            Ok(uri) => response(0, Some(uri)),
+        match self
+            .pick(
+                &app_id,
+                directory,
+                host_path,
+                &filters,
+                current_filter,
+                current_folder.as_deref(),
+            )
+            .await
+        {
+            Ok((uri, chosen_filter)) => response(0, Some(uri), chosen_filter.as_ref()),
             Err(err) => {
                 eprintln!("aurora-portal: file chooser cancelled: {err:?}");
                 (1, HashMap::new())
@@ -1093,9 +1103,20 @@ impl FileChooserBackend {
     ) -> (u32, HashMap<String, OwnedValue>) {
         let _ = (handle, parent_window, title);
         let name = option_string(&options, "current_name").unwrap_or_else(|| "untitled".into());
+        let (filters, current_filter, current_folder) = parse_file_chooser_filters(&options);
         let host_path = self.frontend_delivers(connection, &header, &app_id).await;
-        match self.pick_save(&app_id, &name, host_path).await {
-            Ok(uri) => response(0, Some(uri)),
+        match self
+            .pick_save(
+                &app_id,
+                &name,
+                host_path,
+                &filters,
+                current_filter,
+                current_folder.as_deref(),
+            )
+            .await
+        {
+            Ok((uri, chosen_filter)) => response(0, Some(uri), chosen_filter.as_ref()),
             Err(err) => {
                 eprintln!("aurora-portal: save chooser cancelled: {err:?}");
                 (1, HashMap::new())
@@ -1104,12 +1125,21 @@ impl FileChooserBackend {
     }
 }
 
-fn response(code: u32, uri: Option<String>) -> (u32, HashMap<String, OwnedValue>) {
+fn response(
+    code: u32,
+    uri: Option<String>,
+    chosen_filter: Option<&PortalFilter>,
+) -> (u32, HashMap<String, OwnedValue>) {
     let mut results = HashMap::new();
     if let Some(uri) = uri
         && let Ok(value) = OwnedValue::try_from(Value::from(vec![uri]))
     {
         results.insert("uris".to_string(), value);
+    }
+    if let Some(filter) = chosen_filter
+        && let Some(val) = encode_portal_filter(filter)
+    {
+        results.insert("current_filter".to_string(), val);
     }
     (code, results)
 }
@@ -1148,22 +1178,49 @@ impl FileChooserBackend {
                         }))
     }
 
-    async fn pick(&self, app_id: &str, directory: bool, host_path: bool) -> Result<String> {
+    async fn pick(
+        &self,
+        app_id: &str,
+        directory: bool,
+        host_path: bool,
+        filters: &[PortalFilter],
+        current_filter: Option<usize>,
+        current_folder: Option<&Path>,
+    ) -> Result<(String, Option<PortalFilter>)> {
         if directory && !host_path {
             bail!("directory selection requires the desktop portal frontend");
         }
-        let choice = self.run_picker(None, directory).await?;
+        let (choice, chosen_filter) = self
+            .run_picker(None, directory, filters, current_filter, current_folder)
+            .await?;
         let path = choice
             .canonicalize()
             .with_context(|| format!("resolving {}", choice.display()))?;
         if (directory && !path.is_dir()) || (!directory && !path.is_file()) {
             bail!("selected path does not match the requested type");
         }
-        self.deliver(app_id, &path, false, host_path)
+        let uri = self.deliver(app_id, &path, false, host_path)?;
+        Ok((uri, chosen_filter))
     }
 
-    async fn pick_save(&self, app_id: &str, current_name: &str, host_path: bool) -> Result<String> {
-        let choice = self.run_picker(Some(current_name), false).await?;
+    async fn pick_save(
+        &self,
+        app_id: &str,
+        current_name: &str,
+        host_path: bool,
+        filters: &[PortalFilter],
+        current_filter: Option<usize>,
+        current_folder: Option<&Path>,
+    ) -> Result<(String, Option<PortalFilter>)> {
+        let (choice, chosen_filter) = self
+            .run_picker(
+                Some(current_name),
+                false,
+                filters,
+                current_filter,
+                current_folder,
+            )
+            .await?;
         let parent = choice
             .parent()
             .context("save target has no parent directory")?
@@ -1185,19 +1242,31 @@ impl FileChooserBackend {
                 bail!("save target is not a regular file");
             }
         }
-        self.deliver(app_id, &path, true, host_path)
+        let uri = self.deliver(app_id, &path, true, host_path)?;
+        Ok((uri, chosen_filter))
     }
 
-    async fn run_picker(&self, save_name: Option<&str>, directory: bool) -> Result<PathBuf> {
+    async fn run_picker(
+        &self,
+        save_name: Option<&str>,
+        directory: bool,
+        filters: &[PortalFilter],
+        current_filter: Option<usize>,
+        current_folder: Option<&Path>,
+    ) -> Result<(PathBuf, Option<PortalFilter>)> {
         fs::create_dir_all(&self.directory)
             .with_context(|| format!("creating {}", self.directory.display()))?;
-        let out = self.directory.join(format!(
-            "choice-{}.txt",
-            CHOICE_COUNTER.fetch_add(1, Ordering::Relaxed)
-        ));
+        let seq = CHOICE_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let out = self.directory.join(format!("choice-{seq}.txt"));
+        let filters_file = self.directory.join(format!("filters-{seq}.json"));
+        let filter_out = self.directory.join(format!("filter-out-{seq}.txt"));
         let _ = fs::remove_file(&out);
-        let start = env::var_os("HOME")
-            .map(PathBuf::from)
+        let _ = fs::remove_file(&filters_file);
+        let _ = fs::remove_file(&filter_out);
+        let start = current_folder
+            .filter(|p| p.is_dir())
+            .map(Path::to_path_buf)
+            .or_else(|| env::var_os("HOME").map(PathBuf::from))
             .unwrap_or_else(|| PathBuf::from("/"));
         let mut command = Command::new(&self.picker);
         command.arg("--start").arg(&start).arg("--out").arg(&out);
@@ -1206,6 +1275,24 @@ impl FileChooserBackend {
         }
         if directory {
             command.arg("--directory");
+        } else if !filters.is_empty() {
+            let payload = serde_json::json!({
+                "filters": filters.iter().map(|f| serde_json::json!({
+                    "label": f.label,
+                    "rules": f.rules.iter().map(|(kind, pattern)| serde_json::json!({
+                        "kind": kind,
+                        "pattern": pattern,
+                    })).collect::<Vec<_>>(),
+                })).collect::<Vec<_>>(),
+                "current_filter": current_filter,
+            });
+            if fs::write(&filters_file, payload.to_string()).is_ok() {
+                command
+                    .arg("--filters-file")
+                    .arg(&filters_file)
+                    .arg("--filter-out")
+                    .arg(&filter_out);
+            }
         }
         let mut picker = command.spawn().context("starting aurora-picker")?;
         let status = loop {
@@ -1214,7 +1301,14 @@ impl FileChooserBackend {
             }
             async_io::Timer::after(std::time::Duration::from_millis(50)).await;
         };
+        let chosen_filter = fs::read_to_string(&filter_out)
+            .ok()
+            .and_then(|s| s.trim().parse::<usize>().ok())
+            .and_then(|idx| filters.get(idx).cloned());
+        let _ = fs::remove_file(&filters_file);
+        let _ = fs::remove_file(&filter_out);
         if !status.success() {
+            let _ = fs::remove_file(&out);
             bail!("picker exited with {status}");
         }
         let choice = fs::read_to_string(&out).unwrap_or_default();
@@ -1223,7 +1317,7 @@ impl FileChooserBackend {
         if choice.is_empty() {
             bail!("no file selected");
         }
-        Ok(PathBuf::from(choice))
+        Ok((PathBuf::from(choice), chosen_filter))
     }
 
     fn deliver(&self, app_id: &str, path: &Path, save: bool, host_path: bool) -> Result<String> {
@@ -1758,5 +1852,42 @@ mod tests {
         assert_eq!(delivery_name(Path::new("/tmp/a b.txt")), "a_b.txt");
         assert_eq!(delivery_name(Path::new("/tmp/..")), "file");
         assert_eq!(delivery_name(Path::new("/")), "file");
+    }
+
+    #[test]
+    fn file_chooser_parses_blender_filters_and_encodes_current_filter_response() {
+        let mut options = HashMap::new();
+        let filters: Vec<(String, Vec<(u32, String)>)> = vec![
+            (
+                "Blender files".to_string(),
+                vec![
+                    (0, "*.blend".to_string()),
+                    (1, "application/x-blender".to_string()),
+                ],
+            ),
+            ("All files".to_string(), vec![(0, "*".to_string())]),
+        ];
+        options.insert(
+            "filters".to_string(),
+            OwnedValue::try_from(Value::from(filters.clone())).unwrap(),
+        );
+        options.insert(
+            "current_filter".to_string(),
+            OwnedValue::try_from(Value::from(filters[0].clone())).unwrap(),
+        );
+        let (parsed, current_idx, _) = parse_file_chooser_filters(&options);
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(current_idx, Some(0));
+        assert_eq!(parsed[0].label, "Blender files");
+        assert_eq!(parsed[0].rules[0], (0, "*.blend".to_string()));
+
+        let (code, resp) = response(0, Some("file:///tmp/scene.blend".into()), Some(&parsed[0]));
+        assert_eq!(code, 0);
+        assert!(resp.contains_key("uris"));
+        let ret_filter =
+            <(String, Vec<(u32, String)>)>::try_from(resp.get("current_filter").unwrap().clone())
+                .unwrap();
+        assert_eq!(ret_filter.0, "Blender files");
+        assert_eq!(ret_filter.1[0], (0, "*.blend".to_string()));
     }
 }

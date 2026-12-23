@@ -28,3 +28,7 @@ picker-perm-camera-heading = カメラへのアクセスを許可しますか？
 picker-perm-camera-request = がカメラの使用を要求しています。
 picker-perm-camera-note = このアプリに対する選択は記憶されます。
 picker-perm-allow = 許可
+picker-all-files = すべてのファイル
+picker-filter-label = 種類
+picker-folders = フォルダー
+picker-path-placeholder = パスを入力して Enter

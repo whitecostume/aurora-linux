@@ -5,7 +5,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 source scripts/lib-wait.sh
 
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
-cargo build --quiet -p aurora-comp -p aurora-lock
+cargo build --quiet -p aurora-comp --features aurora-comp/test-hooks -p aurora-lock
 tmp="$(mktemp -d /tmp/aurora-lock-outputs.XXXXXX)"
 out="$PWD/out/lock-outputs"
 export XDG_RUNTIME_DIR="$tmp/run" XDG_CONFIG_HOME="$tmp/config" XDG_DATA_HOME="$tmp/data"
@@ -54,6 +54,8 @@ path, kind, params, *expected_error = sys.argv[1:]
 with socket.socket(socket.AF_UNIX) as connection:
     connection.settimeout(8)
     connection.connect(path)
+    connection.sendall(b'{"kind":"hello","min_version":2,"max_version":2}\n')
+    assert json.loads(connection.makefile().readline())["ok"]
     connection.sendall(json.dumps(dict(json.loads(params), kind=kind)).encode() + b"\n")
     reply = json.loads(connection.makefile().readline())
     if expected_error:

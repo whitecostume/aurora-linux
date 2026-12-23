@@ -63,6 +63,8 @@ impl Timing {
     pub(super) fn cursor_shape(&self) -> CursorShape {
         use CursorIcon::*;
         match self.cursor {
+            Some(Pointer) => CursorShape::Pointer,
+            Some(Text | VerticalText) => CursorShape::Text,
             Some(EwResize | EResize | WResize | ColResize) => CursorShape::Horizontal,
             Some(NsResize | NResize | SResize | RowResize) => CursorShape::Vertical,
             Some(NwseResize | NwResize | SeResize) => CursorShape::NorthWestSouthEast,

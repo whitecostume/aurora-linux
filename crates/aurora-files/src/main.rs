@@ -251,7 +251,15 @@ fn main() -> Result<()> {
     window.set_min_size(Some(if chooser_only { (500, 340) } else { (720, 460) }));
     window.commit();
 
-    let pool = SlotPool::new(1600 * 1000 * 4, &shm).context("creating shm pool")?;
+    let scene = aurora_ui::scene::SceneSurface::new(
+        &globals,
+        &qh,
+        &shm,
+        window.wl_surface(),
+        1600 * 1000 * 4,
+    )
+    .context("creating files scene surface")?;
+    let cursor_shape = aurora_ui::cursor::CursorShapeClient::bind(&globals, &qh);
     // A separate small pool for the drag icon: it is attached to the icon
     // surface and stays busy for the whole drag, which should not take a slot
     // out of the window's pool.
@@ -268,7 +276,8 @@ fn main() -> Result<()> {
         seat_state,
         shm,
         window,
-        pool,
+        scene,
+        cursor_shape,
         data_device_manager,
         data_device: None,
         icon_pool,
@@ -613,7 +622,8 @@ struct App {
     seat_state: SeatState,
     shm: Shm,
     window: Window,
-    pool: SlotPool,
+    scene: aurora_ui::scene::SceneSurface,
+    cursor_shape: aurora_ui::cursor::CursorShapeClient,
     /// `wl_data_device_manager` and this window's data device. The device is
     /// created once the seat advertises a pointer.
     data_device_manager: DataDeviceManagerState,
@@ -2926,6 +2936,12 @@ impl App {
                 },
                 self.browser.selection().primary()
             );
+            let content_x = sidebar_layout.sidebar.width as i32 + sidebar_layout.rule.width as i32;
+            let content_w = (width - content_x).max(1);
+            dump.rect(
+                "files.row.0",
+                Region::new(content_x, toolbar + column_header, content_w, row_height).rect(),
+            );
         }
         if dump.enabled() && self.sidebar_dump_height != Some(height) {
             sidebar_layout.dump(&dump);
@@ -4170,18 +4186,16 @@ impl App {
             })
         });
         self.feedback.paint(&mut canvas, &self.theme, controls);
-        let stride = width * 4;
-        let (buffer, shm_canvas) = self
-            .pool
-            .create_buffer(width, height, stride, wl_shm::Format::Argb8888)
-            .context("creating files buffer")?;
-        canvas.write_argb8888(shm_canvas)?;
-        self.window.wl_surface().damage_buffer(0, 0, width, height);
-        buffer
-            .attach_to(self.window.wl_surface())
-            .context("attaching files buffer")?;
+        self.scene.present_canvas_with_overlay(
+            self.window.wl_surface(),
+            &canvas,
+            &self.theme,
+            Some(&self.text),
+            width,
+            height,
+            Vec::new(),
+        )?;
         self.sync_ime();
-        self.window.commit();
         Ok(())
     }
 
@@ -5169,10 +5183,13 @@ impl CompositorHandler for App {
     fn scale_factor_changed(
         &mut self,
         _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_surface::WlSurface,
-        _: i32,
+        qh: &QueueHandle<Self>,
+        surface: &wl_surface::WlSurface,
+        new_factor: i32,
     ) {
+        if surface == self.window.wl_surface() && self.scene.set_integer_scale(new_factor) {
+            self.redraw(qh);
+        }
     }
 
     fn transform_changed(
@@ -5237,6 +5254,9 @@ impl SeatHandler for App {
         }
         if capability == Capability::Pointer && self.pointer.is_none() {
             self.pointer = self.seat_state.get_pointer(qh, &seat).ok();
+            if let Some(pointer) = &self.pointer {
+                self.cursor_shape.attach_pointer(pointer, qh);
+            }
         }
         if capability == Capability::Keyboard && self.keyboard.is_none() {
             self.keyboard = self.seat_state.get_keyboard(qh, &seat, None).ok();
@@ -5256,6 +5276,7 @@ impl SeatHandler for App {
         if capability == Capability::Pointer
             && let Some(pointer) = self.pointer.take()
         {
+            self.cursor_shape.detach_pointer();
             pointer.release();
         }
         if capability == Capability::Keyboard
@@ -5282,6 +5303,12 @@ impl PointerHandler for App {
                 continue;
             }
             self.feedback.pointer(&event.kind, event.position);
+            let hint = if self.prompt.is_some() {
+                aurora_ui::CursorHint::Text
+            } else {
+                self.feedback.cursor_hint()
+            };
+            self.cursor_shape.sync_pointer(&event.kind, hint);
             let (x, y) = event.position;
             let (button, press_serial) = match event.kind {
                 PointerEventKind::Axis { vertical, .. }
@@ -6760,6 +6787,42 @@ delegate_output!(App);
 delegate_seat!(App);
 delegate_keyboard!(App);
 delegate_pointer!(App);
+wayland_client::delegate_noop!(
+    App: ignore wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1
+);
+wayland_client::delegate_noop!(
+    App: ignore wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter
+);
+wayland_client::delegate_noop!(
+    App: ignore wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport
+);
+wayland_client::delegate_noop!(
+    App: ignore wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_manager_v1::WpCursorShapeManagerV1
+);
+wayland_client::delegate_noop!(
+    App: ignore wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::WpCursorShapeDeviceV1
+);
+
+impl wayland_client::Dispatch<
+    wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::WpFractionalScaleV1,
+    (),
+> for App
+{
+    fn event(
+        state: &mut Self,
+        _: &wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::WpFractionalScaleV1,
+        event: wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::Event,
+        _: &(),
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        if let wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::Event::PreferredScale { scale } = event
+            && state.scene.set_preferred_scale(scale)
+        {
+            state.redraw(qh);
+        }
+    }
+}
 delegate_data_device!(App);
 delegate_shm!(App);
 delegate_xdg_shell!(App);

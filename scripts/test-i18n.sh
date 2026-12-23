@@ -15,7 +15,7 @@ cd "$ROOT"
 source "$ROOT/scripts/lib-wait.sh"
 
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
-cargo build --quiet -p aurora-comp -p aurora-settings -p aurora-shell
+cargo build --quiet -p aurora-comp --features aurora-comp/test-hooks -p aurora-settings -p aurora-shell
 
 if [[ -n "${XDG_RUNTIME_DIR:-}" && -d "${XDG_RUNTIME_DIR}" ]]; then
     RUNTIME_DIR="$XDG_RUNTIME_DIR"

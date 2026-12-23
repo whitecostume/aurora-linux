@@ -19,5 +19,6 @@ serde_json.workspace = true
 smithay-client-toolkit.workspace = true
 wayland-backend.workspace = true
 wayland-client.workspace = true
+wayland-protocols = { workspace = true, features = ["client"] }
 tempfile.workspace = true
 zeroize = { version = "1", features = ["alloc"] }

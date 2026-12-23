@@ -25,3 +25,5 @@ match-count = 一致：{ $arg0 } 件
 no-matches-short = 一致なし
 status-line = { $arg0 } 行、{ $arg1 } 列   { $arg2 } 行
 unsaved-changes = 未保存の変更があります — Ctrl+S で保存、Ctrl+Q で破棄
+menu-open = 開く
+menu-new = 新規

@@ -29,7 +29,7 @@ use smithay_client_toolkit::{
         client::{
             Connection, QueueHandle,
             globals::registry_queue_init,
-            protocol::{wl_keyboard::WlKeyboard, wl_pointer::WlPointer, wl_shm},
+            protocol::{wl_keyboard::WlKeyboard, wl_pointer::WlPointer},
         },
     },
     registry::RegistryState,
@@ -44,7 +44,7 @@ use smithay_client_toolkit::{
             window::{Window, WindowDecorations},
         },
     },
-    shm::{Shm, slot::SlotPool},
+    shm::Shm,
 };
 use wayland_protocols::wp::text_input::zv3::client::{
     zwp_text_input_manager_v3::ZwpTextInputManagerV3, zwp_text_input_v3::ZwpTextInputV3,
@@ -86,7 +86,14 @@ fn main() -> Result<()> {
     window.set_app_id(APP_ID);
     window.set_min_size(Some((360, 300)));
     window.commit();
-    let pool = SlotPool::new((CLIENT_WIDTH * CLIENT_HEIGHT * 4) as usize, &shm)?;
+    let scene = aurora_ui::scene::SceneSurface::new(
+        &globals,
+        &qh,
+        &shm,
+        window.wl_surface(),
+        (CLIENT_WIDTH * CLIENT_HEIGHT * 4 * 2) as usize,
+    )?;
+    let cursor_shape = aurora_ui::cursor::CursorShapeClient::bind(&globals, &qh);
     let mut app = App {
         feedback: aurora_ui::Feedback::default(),
         registry: RegistryState::new(&globals),
@@ -94,7 +101,8 @@ fn main() -> Result<()> {
         seats: SeatState::new(&globals, &qh),
         shm,
         window,
-        pool,
+        scene,
+        cursor_shape,
         keyboard: None,
         pointer: None,
         modifiers: Modifiers::default(),
@@ -168,7 +176,8 @@ struct App {
     seats: SeatState,
     shm: Shm,
     window: Window,
-    pool: SlotPool,
+    scene: aurora_ui::scene::SceneSurface,
+    cursor_shape: aurora_ui::cursor::CursorShapeClient,
     keyboard: Option<WlKeyboard>,
     pointer: Option<WlPointer>,
     modifiers: Modifiers,
@@ -247,12 +256,6 @@ impl App {
         }
         self.hits = frame.hits;
         self.sync_ime();
-        let (buffer, output) = self.pool.create_buffer(
-            self.width,
-            self.height,
-            self.width * 4,
-            wl_shm::Format::Xrgb8888,
-        )?;
         let controls = self.hits.iter().rev().filter_map(|hit| {
             if matches!(hit.control, Control::Field(_)) {
                 return None;
@@ -264,16 +267,17 @@ impl App {
                     .custom(),
             )
         });
-        self.feedback.paint(
-            &mut frame.canvas,
-            &aurora_common::theme::Theme::from(&self.settings),
-            controls,
-        );
-        frame.canvas.write_argb8888(output)?;
-        let surface = self.window.wl_surface();
-        buffer.attach_to(surface)?;
-        surface.damage_buffer(0, 0, self.width, self.height);
-        self.window.commit();
+        let theme = aurora_common::theme::Theme::from(&self.settings);
+        self.feedback.paint(&mut frame.canvas, &theme, controls);
+        self.scene.present_canvas_with_overlay(
+            self.window.wl_surface(),
+            &frame.canvas,
+            &theme,
+            Some(&self.text),
+            self.width,
+            self.height,
+            Vec::new(),
+        )?;
         self.dirty = false;
         Ok(())
     }

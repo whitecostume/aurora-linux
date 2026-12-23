@@ -236,24 +236,15 @@ pub(super) fn ai_modal_scope_key(plan: &AiPlan) -> l10n::Key {
 /// count rather than the previous frame. Production never calls this.
 #[cfg(debug_assertions)]
 pub(super) fn debug_sync_drawer() {
-    use std::io::{BufRead, BufReader};
-
     let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR") else {
         return;
     };
     let path = PathBuf::from(runtime).join(aurora_common::ipc::CONTROL_SOCKET_NAME);
-    let Ok(mut stream) = UnixStream::connect(path) else {
-        return;
-    };
-    if stream
-        .write_all(b"{\"kind\":\"snapshot\"}\n")
-        .and_then(|()| stream.flush())
-        .is_err()
-    {
-        return;
-    }
-    let mut response = String::new();
-    let _ = BufReader::new(stream).read_line(&mut response);
+    let _ = aurora_common::ipc::control_call(
+        &path,
+        &aurora_common::ipc::ControlRequest::Snapshot,
+        Duration::from_secs(2),
+    );
 }
 
 /// One slider's identity in the quick-settings pane.

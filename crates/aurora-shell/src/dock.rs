@@ -164,6 +164,45 @@ pub(super) fn submit_scene(
     )
 }
 
+struct RetainedLayer {
+    shadow: Vec<u8>,
+    width: i32,
+    height: i32,
+    opacity: f32,
+    needs_commit: bool,
+    snapshot: Option<aurora_scene::Snapshot>,
+}
+
+thread_local! {
+    static RETAINED_LAYERS: std::cell::RefCell<
+        std::collections::HashMap<wayland_client::backend::ObjectId, RetainedLayer>
+    > = std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+/// Mark a layer surface as needing a buffer commit on its next draw (e.g.
+/// after a Wayland `layer_surface.configure` ack).
+pub(super) fn mark_needs_commit(surface: &wl_surface::WlSurface) {
+    use wayland_client::Proxy;
+    let id = surface.id();
+    RETAINED_LAYERS.with(|map| {
+        if let Some(entry) = map.borrow_mut().get_mut(&id) {
+            entry.needs_commit = true;
+        }
+    });
+}
+
+/// Query the latest retained scene snapshot for `surface`, used by UF4 pointer
+/// cursor resolution and hit-testing.
+pub(super) fn snapshot_for(surface: &wl_surface::WlSurface) -> Option<aurora_scene::Snapshot> {
+    use wayland_client::Proxy;
+    let id = surface.id();
+    RETAINED_LAYERS.with(|map| {
+        map.borrow()
+            .get(&id)
+            .and_then(|layer| layer.snapshot.clone())
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn submit_with_effects(
     surface: &LayerSurface,
@@ -175,44 +214,134 @@ pub(super) fn submit_with_effects(
     opacity: f32,
     effects: impl Iterator<Item = aurora_ui::ControlEffect>,
 ) -> Result<()> {
+    use wayland_client::Proxy;
     let width = size.0.max(1);
     let height = size.1.max(1);
-    let stride = width * 4;
-    let (buffer, shm_canvas) = pool
-        .create_buffer(width, height, stride, wl_shm::Format::Argb8888)
-        .context("creating Skia scene buffer")?;
+    let stride = (width * 4) as usize;
     let opacity = opacity.clamp(0.0, 1.0);
-    if opacity <= 0.001 {
-        shm_canvas.fill(0);
+    let effects: Vec<aurora_ui::ControlEffect> = effects.collect();
+    let has_shrink = effects.iter().any(|e| e.scale < 0.999);
+    let snapshot = root.snapshot(theme);
+    let surf_id = surface.wl_surface().id();
+
+    let mut damage_rects: Option<Vec<SceneRect>> = None;
+    let skip_commit = RETAINED_LAYERS.with(|map| {
+        let mut map = map.borrow_mut();
+        if map.len() > 64 {
+            map.retain(|k, _| *k == surf_id);
+        }
+        let entry = map.entry(surf_id.clone()).or_insert_with(|| RetainedLayer {
+            shadow: Vec::new(),
+            width: 0,
+            height: 0,
+            opacity: -1.0,
+            needs_commit: true,
+            snapshot: None,
+        });
+        if !entry.needs_commit
+            && !has_shrink
+            && entry.width == width
+            && entry.height == height
+            && (entry.opacity - opacity).abs() < 1e-4
+            && entry
+                .snapshot
+                .as_ref()
+                .is_some_and(|prev| snapshot.is_same(prev))
+        {
+            return true;
+        }
+        let was_needs_commit = entry.needs_commit;
+        entry.needs_commit = false;
+        if opacity >= 0.999 && !has_shrink {
+            let needed = stride * height as usize;
+            if entry.width != width || entry.height != height || entry.shadow.len() != needed {
+                entry.shadow.resize(needed, 0);
+                entry.shadow.fill(0);
+                entry.width = width;
+                entry.height = height;
+                entry.snapshot = None;
+            }
+            let mut target = aurora_scene::raster::RasterTarget {
+                pixels: &mut entry.shadow,
+                width,
+                height,
+                stride,
+                scale_120: 120,
+            };
+            if let Ok(mut dmg) =
+                target.paint_with_text(&snapshot, entry.snapshot.as_ref(), Some(fonts))
+            {
+                if dmg.is_empty() && was_needs_commit {
+                    dmg.push(SceneRect::xywh(0, 0, width, height));
+                }
+                entry.opacity = 1.0;
+                entry.snapshot = Some(snapshot.clone());
+                damage_rects = Some(dmg);
+                return false;
+            }
+        }
+        // Fading or press-shrunk frame: record snapshot for cursor hit-testing
+        // on the next frame, but mark shadow invalid so post-animation repairs cleanly.
+        entry.width = 0;
+        entry.height = 0;
+        entry.opacity = opacity;
+        entry.snapshot = Some(snapshot.clone());
+        false
+    });
+
+    if skip_commit {
+        return Ok(());
+    }
+
+    let (buffer, shm_canvas) = pool
+        .create_buffer(width, height, stride as i32, wl_shm::Format::Argb8888)
+        .context("creating Skia scene buffer")?;
+
+    if let Some(damage) = damage_rects {
+        RETAINED_LAYERS.with(|map| {
+            if let Some(entry) = map.borrow().get(&surf_id)
+                && shm_canvas.len() >= entry.shadow.len()
+            {
+                shm_canvas[..entry.shadow.len()].copy_from_slice(&entry.shadow);
+            }
+        });
+        for rect in &damage {
+            surface
+                .wl_surface()
+                .damage_buffer(rect.left, rect.top, rect.width(), rect.height());
+        }
     } else {
-        let snapshot = root.snapshot(theme);
-        let image =
-            aurora_scene::raster::snapshot_image(&snapshot, Some(fonts), width, height, 1.0)
-                .map_err(|err| anyhow::anyhow!("Skia scene raster failed: {err}"))?;
-        aurora_scene::raster::composite_transformed_argb8888(
-            shm_canvas,
-            width,
-            height,
-            stride as usize,
-            [0, 0, 0, 0],
-            &image,
-            1.0,
-            0.0,
-            0.0,
-            opacity,
-        )
-        .map_err(|err| anyhow::anyhow!("Skia scene composite failed: {err}"))?;
+        if opacity <= 0.001 {
+            shm_canvas.fill(0);
+        } else {
+            let image =
+                aurora_scene::raster::snapshot_image(&snapshot, Some(fonts), width, height, 1.0)
+                    .map_err(|err| anyhow::anyhow!("Skia scene raster failed: {err}"))?;
+            aurora_scene::raster::composite_transformed_argb8888(
+                shm_canvas,
+                width,
+                height,
+                stride,
+                [0, 0, 0, 0],
+                &image,
+                1.0,
+                0.0,
+                0.0,
+                opacity,
+            )
+            .map_err(|err| anyhow::anyhow!("Skia scene composite failed: {err}"))?;
+        }
+        for effect in effects {
+            aurora_text::shrink_region(
+                shm_canvas,
+                width,
+                height,
+                effect.bounds.rect(),
+                effect.scale,
+            );
+        }
+        surface.wl_surface().damage_buffer(0, 0, width, height);
     }
-    for effect in effects {
-        aurora_text::shrink_region(
-            shm_canvas,
-            width,
-            height,
-            effect.bounds.rect(),
-            effect.scale,
-        );
-    }
-    surface.wl_surface().damage_buffer(0, 0, width, height);
     buffer
         .attach_to(surface.wl_surface())
         .context("attaching Skia scene buffer")?;

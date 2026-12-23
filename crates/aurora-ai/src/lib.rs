@@ -42,11 +42,8 @@
 use std::{
     collections::{HashMap, VecDeque},
     env, fs,
-    io::{BufRead, BufReader, Write},
-    os::unix::{
-        fs::{OpenOptionsExt, PermissionsExt},
-        net::UnixStream,
-    },
+    io::Write,
+    os::unix::fs::{OpenOptionsExt, PermissionsExt},
     path::{Component, Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -59,7 +56,9 @@ use aurora_common::i18n::Language;
 pub mod l10n {
     include!(concat!(env!("OUT_DIR"), "/i18n_ai.rs"));
 }
-use aurora_common::ipc::{CONTROL_SOCKET_NAME, ControlRequest, OutputInfo};
+use aurora_common::ipc::{
+    CONTROL_SOCKET_NAME, ControlClientError, ControlRequest, OutputInfo, control_call,
+};
 use aurora_common::settings::Settings;
 use serde::{Deserialize, Serialize};
 
@@ -1709,41 +1708,21 @@ pub fn control_request(
     socket: &Path,
     request: &ControlRequest,
 ) -> Result<aurora_common::ipc::ControlResponse, String> {
-    let mut stream = UnixStream::connect(socket)
-        .map_err(|_| l10n::t(l10n::Key::AiControlUnavailable).to_string())?;
     // A screen capture is answered on the compositor's next frame; a display
     // query is immediate. Ten seconds is long enough for a 4K readback and
     // short enough that the AI tab cannot hang forever.
-    let timeout = Duration::from_secs(10);
-    let _ = stream.set_read_timeout(Some(timeout));
-    let _ = stream.set_write_timeout(Some(timeout));
-    let mut body = serde_json::to_vec(request)
-        .map_err(|error| l10n::one(l10n::Key::AiControlRejected, error))?;
-    body.push(b'\n');
-    stream
-        .write_all(&body)
-        .map_err(|error| l10n::one(l10n::Key::AiControlRejected, error))?;
-    stream
-        .flush()
-        .map_err(|error| l10n::one(l10n::Key::AiControlRejected, error))?;
-    let mut reader = BufReader::new(stream);
-    let mut line = String::new();
-    reader
-        .read_line(&mut line)
-        .map_err(|error| l10n::one(l10n::Key::AiControlRejected, error))?;
-    if line.trim().is_empty() {
-        return Err(l10n::t(l10n::Key::AiControlUnavailable).to_string());
-    }
-    serde_json::from_str(line.trim())
-        .map_err(|error| l10n::one(l10n::Key::AiControlRejected, error))
+    control_call(socket, request, Duration::from_secs(10)).map_err(|error| match error {
+        ControlClientError::Connect(_) | ControlClientError::EmptyReply => {
+            l10n::t(l10n::Key::AiControlUnavailable).to_string()
+        }
+        other => l10n::one(l10n::Key::AiControlRejected, other),
+    })
 }
 
 /// Ask the compositor for a screen capture and verify it wrote the file.
 pub fn request_screenshot(socket: &Path, path: &Path) -> Result<(), String> {
-    let request = ControlRequest {
-        kind: "screenshot".to_string(),
+    let request = ControlRequest::Screenshot {
         path: path.display().to_string(),
-        ..ControlRequest::default()
     };
     let response = control_request(socket, &request)?;
     if !response.ok {
@@ -1761,11 +1740,7 @@ pub fn request_screenshot(socket: &Path, path: &Path) -> Result<(), String> {
 
 /// The compositor's current outputs.
 pub fn list_outputs(socket: &Path) -> Result<Vec<OutputInfo>, String> {
-    let request = ControlRequest {
-        kind: "display.list".to_string(),
-        ..ControlRequest::default()
-    };
-    let response = control_request(socket, &request)?;
+    let response = control_request(socket, &ControlRequest::DisplayList)?;
     if !response.ok {
         return Err(l10n::one(l10n::Key::AiDisplayFailed, response.error));
     }
@@ -1783,11 +1758,9 @@ pub fn enable_second_display(socket: &Path) -> Result<OutputInfo, String> {
     let Some(second) = outputs.get(1).cloned() else {
         return Err(l10n::t(l10n::Key::AiDisplayOne).to_string());
     };
-    let request = ControlRequest {
-        kind: "display.scale".to_string(),
+    let request = ControlRequest::DisplayScale {
         output: second.name.clone(),
-        scale: Some(second.scale),
-        ..ControlRequest::default()
+        scale: second.scale,
     };
     let response = control_request(socket, &request)?;
     if !response.ok {
@@ -1855,8 +1828,9 @@ fn new_nonce() -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::io::{BufRead, BufReader};
     use std::os::unix::fs::PermissionsExt;
-    use std::os::unix::net::UnixListener;
+    use std::os::unix::net::{UnixListener, UnixStream};
 
     use super::*;
 
@@ -2708,6 +2682,32 @@ mod tests {
         let _ = fs::remove_dir_all(root);
     }
 
+    fn accept_fake_control(
+        listener: &UnixListener,
+    ) -> (UnixStream, BufReader<UnixStream>, ControlRequest) {
+        use aurora_common::ipc::{CONTROL_PROTOCOL_VERSION, ControlResponse};
+
+        let (stream, _) = listener.accept().expect("accept");
+        let mut reader = BufReader::new(stream.try_clone().expect("clone"));
+        let mut hello_line = String::new();
+        reader.read_line(&mut hello_line).expect("hello read");
+        let hello: ControlRequest = serde_json::from_str(hello_line.trim()).expect("hello");
+        assert!(matches!(hello, ControlRequest::Hello { .. }));
+        let mut writer = &stream;
+        serde_json::to_writer(
+            &mut writer,
+            &ControlResponse::ok_hello(CONTROL_PROTOCOL_VERSION),
+        )
+        .expect("hello response");
+        writer.write_all(b"\n").expect("hello newline");
+        writer.flush().expect("hello flush");
+
+        let mut line = String::new();
+        reader.read_line(&mut line).expect("read");
+        let request: ControlRequest = serde_json::from_str(line.trim()).expect("request");
+        (stream, reader, request)
+    }
+
     #[test]
     fn a_screenshot_is_written_by_the_fake_control_service_and_verified() {
         use aurora_common::ipc::ControlResponse;
@@ -2718,18 +2718,12 @@ mod tests {
         let target = root.join("shot.png");
         let server_target = target.clone();
         let server = std::thread::spawn(move || {
-            let (stream, _) = listener.accept().expect("accept");
-            let mut reader = BufReader::new(stream.try_clone().expect("clone"));
-            let mut line = String::new();
-            reader.read_line(&mut line).expect("read");
-            let request: ControlRequest = serde_json::from_str(line.trim()).expect("request");
-            assert_eq!(request.kind, "screenshot");
-            fs::write(&request.path, b"\x89PNG\r\n\x1a\nfake").expect("write capture");
-            let response = ControlResponse {
-                ok: true,
-                error: String::new(),
-                data: String::new(),
+            let (stream, _reader, request) = accept_fake_control(&listener);
+            let ControlRequest::Screenshot { path } = request else {
+                panic!("expected screenshot request, got {request:?}");
             };
+            fs::write(&path, b"\x89PNG\r\n\x1a\nfake").expect("write capture");
+            let response = ControlResponse::ok();
             serde_json::to_writer(&stream, &response).expect("response");
             let mut writer = &stream;
             writer.write_all(b"\n").expect("newline");
@@ -2742,15 +2736,8 @@ mod tests {
         let socket = root.join("control-missing.sock");
         let listener = UnixListener::bind(&socket).expect("bind");
         let server = std::thread::spawn(move || {
-            let (stream, _) = listener.accept().expect("accept");
-            let mut reader = BufReader::new(stream.try_clone().expect("clone"));
-            let mut line = String::new();
-            reader.read_line(&mut line).expect("read");
-            let response = aurora_common::ipc::ControlResponse {
-                ok: true,
-                error: String::new(),
-                data: String::new(),
-            };
+            let (stream, _reader, _request) = accept_fake_control(&listener);
+            let response = ControlResponse::ok();
             serde_json::to_writer(&stream, &response).expect("response");
             let mut writer = &stream;
             writer.write_all(b"\n").expect("newline");
@@ -2797,30 +2784,22 @@ mod tests {
         let data = serde_json::to_string(&outputs).expect("outputs");
         let server = std::thread::spawn(move || {
             for exchange in 0..2 {
-                let (stream, _) = listener.accept().expect("accept");
-                let mut reader = BufReader::new(stream.try_clone().expect("clone"));
-                let mut line = String::new();
-                reader.read_line(&mut line).expect("read");
-                let request: ControlRequest = serde_json::from_str(line.trim()).expect("request");
+                let (stream, _reader, request) = accept_fake_control(&listener);
                 if exchange == 0 {
-                    assert_eq!(request.kind, "display.list");
-                    let response = ControlResponse {
-                        ok: true,
-                        error: String::new(),
-                        data: data.clone(),
-                    };
+                    assert_eq!(request, ControlRequest::DisplayList);
+                    let response = ControlResponse::ok_data(data.clone());
                     serde_json::to_writer(&stream, &response).expect("response");
                     let mut writer = &stream;
                     writer.write_all(b"\n").expect("newline");
                 } else {
-                    assert_eq!(request.kind, "display.scale");
-                    assert_eq!(request.output, "DP-2");
-                    assert_eq!(request.scale, Some(2.0));
-                    let response = ControlResponse {
-                        ok: true,
-                        error: String::new(),
-                        data: String::new(),
-                    };
+                    assert_eq!(
+                        request,
+                        ControlRequest::DisplayScale {
+                            output: "DP-2".to_string(),
+                            scale: 2.0,
+                        }
+                    );
+                    let response = ControlResponse::ok();
                     serde_json::to_writer(&stream, &response).expect("response");
                     let mut writer = &stream;
                     writer.write_all(b"\n").expect("newline");
@@ -2855,15 +2834,8 @@ mod tests {
         }];
         let data = serde_json::to_string(&outputs).expect("outputs");
         let server = std::thread::spawn(move || {
-            let (stream, _) = listener.accept().expect("accept");
-            let mut reader = BufReader::new(stream.try_clone().expect("clone"));
-            let mut line = String::new();
-            reader.read_line(&mut line).expect("read");
-            let response = ControlResponse {
-                ok: true,
-                error: String::new(),
-                data,
-            };
+            let (stream, _reader, _request) = accept_fake_control(&listener);
+            let response = ControlResponse::ok_data(data);
             serde_json::to_writer(&stream, &response).expect("response");
             let mut writer = &stream;
             writer.write_all(b"\n").expect("newline");

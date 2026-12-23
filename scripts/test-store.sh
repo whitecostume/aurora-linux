@@ -10,7 +10,7 @@ fi
 source scripts/lib-wait.sh
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
 export LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe
-cargo build --quiet -p aurora-comp -p aurora-store -p aurora-updated -p aurora-app-installer
+cargo build --quiet -p aurora-comp --features aurora-comp/test-hooks -p aurora-store -p aurora-updated -p aurora-app-installer
 
 OUT="$(realpath -m "${1:-out/store-v2}")"
 mkdir -p "$OUT"

@@ -25,3 +25,5 @@ match-count = Treffer: { $arg0 }
 no-matches-short = Keine Treffer
 status-line = Zeile { $arg0 }, Spalte { $arg1 }   Zeilen: { $arg2 }
 unsaved-changes = Nicht gespeicherte Änderungen — Ctrl+S speichern, Ctrl+Q verwerfen
+menu-open = Öffnen
+menu-new = Neu

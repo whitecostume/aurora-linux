@@ -6,7 +6,7 @@ cd "$ROOT"
 source scripts/lib-wait.sh
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
 export LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe
-cargo build --quiet -p aurora-comp -p aurora-files -p aurora-open
+cargo build --quiet -p aurora-comp --features aurora-comp/test-hooks -p aurora-files -p aurora-open
 
 TMP="$(mktemp -d /tmp/aurora-files-collections.XXXXXX)"
 COMP_PID=""

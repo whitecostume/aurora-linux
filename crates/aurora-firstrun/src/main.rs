@@ -29,6 +29,11 @@ use std::{
 use anyhow::{Context, Result, bail};
 use aurora_common::settings::Settings;
 use aurora_text::{RasterSurface, TextColor, TextRenderer, TextWeight};
+use aurora_ui::{
+    Region,
+    cursor::CursorShapeClient,
+    scene::{CursorHint, SceneSurface},
+};
 use serde::{Deserialize, Serialize};
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState},
@@ -39,9 +44,9 @@ use smithay_client_toolkit::{
         calloop::EventLoop,
         calloop_wayland_source::WaylandSource,
         client::{
-            Connection, QueueHandle,
+            Connection, Dispatch, QueueHandle, delegate_noop,
             globals::registry_queue_init,
-            protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface},
+            protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_surface},
         },
     },
     registry::{ProvidesRegistryState, RegistryState},
@@ -58,7 +63,18 @@ use smithay_client_toolkit::{
             window::{Window, WindowConfigure, WindowDecorations, WindowHandler},
         },
     },
-    shm::{Shm, ShmHandler, slot::SlotPool},
+    shm::{Shm, ShmHandler},
+};
+use wayland_protocols::wp::{
+    cursor_shape::v1::client::{
+        wp_cursor_shape_device_v1::WpCursorShapeDeviceV1,
+        wp_cursor_shape_manager_v1::WpCursorShapeManagerV1,
+    },
+    fractional_scale::v1::client::{
+        wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
+        wp_fractional_scale_v1::{self, WpFractionalScaleV1},
+    },
+    viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
 };
 
 /// Locales the wizard offers. A real image ships every locale in glibc; the
@@ -343,7 +359,9 @@ fn run_wizard() -> Result<()> {
     window.set_min_size(Some((720, 440)));
     window.commit();
 
-    let pool = SlotPool::new(1000 * 700 * 4, &shm).context("creating shm pool")?;
+    let scene = SceneSurface::new(&globals, &qh, &shm, window.wl_surface(), 1000 * 700 * 4)
+        .context("creating wizard scene surface")?;
+    let cursor_shape = CursorShapeClient::bind(&globals, &qh);
     let output_state = OutputState::new(&globals, &qh);
     let seat_state = SeatState::new(&globals, &qh);
 
@@ -355,7 +373,8 @@ fn run_wizard() -> Result<()> {
         seat_state,
         shm,
         window,
-        pool,
+        scene,
+        cursor_shape,
         width: 900,
         height: 620,
         configured: false,
@@ -405,8 +424,6 @@ fn return_action(step: Step) -> Action {
     }
 }
 
-use aurora_ui::Region;
-
 struct App {
     feedback: aurora_ui::Feedback,
     registry_state: RegistryState,
@@ -417,7 +434,8 @@ struct App {
     seat_state: SeatState,
     shm: Shm,
     window: Window,
-    pool: SlotPool,
+    scene: SceneSurface,
+    cursor_shape: CursorShapeClient,
     width: u32,
     height: u32,
     configured: bool,
@@ -1041,17 +1059,17 @@ fn draw(app: &mut App) -> Result<()> {
         &theme,
         app.regions.iter().rev().map(|(r, _)| r.rounded(8.)),
     );
-    let stride = width * 4;
-    let (buffer, shm_canvas) = app
-        .pool
-        .create_buffer(width, height, stride, wl_shm::Format::Argb8888)
-        .context("creating wizard buffer")?;
-    canvas.write_argb8888(shm_canvas)?;
-    app.window.wl_surface().damage_buffer(0, 0, width, height);
-    buffer
-        .attach_to(app.window.wl_surface())
-        .context("attaching wizard buffer")?;
-    app.window.commit();
+    app.scene
+        .present_canvas_with_overlay(
+            app.window.wl_surface(),
+            &canvas,
+            &theme,
+            Some(&app.text),
+            width,
+            height,
+            Vec::new(),
+        )
+        .context("presenting wizard frame")?;
     Ok(())
 }
 
@@ -1086,6 +1104,21 @@ impl PointerHandler for App {
                 continue;
             }
             self.feedback.pointer(&event.kind, event.position);
+            let (x, y) = event.position;
+            let hovered = self
+                .regions
+                .iter()
+                .rev()
+                .find(|(region, _)| region.contains(x, y))
+                .map(|(_, action)| *action);
+            self.cursor_shape.sync_pointer(
+                &event.kind,
+                if hovered.is_some() {
+                    CursorHint::Pointer
+                } else {
+                    CursorHint::Default
+                },
+            );
             if let PointerEventKind::Axis { vertical, .. } = &event.kind
                 && self.step == Step::Language
                 && event.position.1 >= 124.0
@@ -1109,14 +1142,7 @@ impl PointerHandler for App {
             if button != 0x110 {
                 continue;
             }
-            let (x, y) = event.position;
-            let action = self
-                .regions
-                .iter()
-                .rev()
-                .find(|(region, _)| region.contains(x, y))
-                .map(|(_, action)| *action);
-            if let Some(action) = action {
+            if let Some(action) = hovered {
                 self.activate(action);
                 if let Err(err) = draw(self) {
                     eprintln!("firstrun redraw failed: {err:?}");
@@ -1202,8 +1228,11 @@ impl CompositorHandler for App {
         _: &Connection,
         _: &QueueHandle<Self>,
         _: &wl_surface::WlSurface,
-        _: i32,
+        new_factor: i32,
     ) {
+        if self.scene.set_integer_scale(new_factor) && self.configured {
+            let _ = draw(self);
+        }
     }
 
     fn transform_changed(
@@ -1303,6 +1332,9 @@ impl SeatHandler for App {
         }
         if capability == Capability::Pointer && self.pointer.is_none() {
             self.pointer = self.seat_state.get_pointer(qh, &seat).ok();
+            if let Some(pointer) = self.pointer.as_ref() {
+                self.cursor_shape.attach_pointer(pointer, qh);
+            }
         }
     }
 
@@ -1321,6 +1353,7 @@ impl SeatHandler for App {
         if capability == Capability::Pointer
             && let Some(pointer) = self.pointer.take()
         {
+            self.cursor_shape.detach_pointer();
             pointer.release();
         }
     }
@@ -1341,6 +1374,30 @@ impl ProvidesRegistryState for App {
 
     registry_handlers![OutputState, SeatState];
 }
+
+impl Dispatch<WpFractionalScaleV1, ()> for App {
+    fn event(
+        state: &mut Self,
+        _: &WpFractionalScaleV1,
+        event: wp_fractional_scale_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wp_fractional_scale_v1::Event::PreferredScale { scale } = event
+            && state.scene.set_preferred_scale(scale)
+            && state.configured
+        {
+            let _ = draw(state);
+        }
+    }
+}
+
+delegate_noop!(App: ignore WpFractionalScaleManagerV1);
+delegate_noop!(App: ignore WpViewporter);
+delegate_noop!(App: ignore WpViewport);
+delegate_noop!(App: ignore WpCursorShapeManagerV1);
+delegate_noop!(App: ignore WpCursorShapeDeviceV1);
 
 delegate_compositor!(App);
 delegate_output!(App);

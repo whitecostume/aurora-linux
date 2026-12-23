@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
 bin="$CARGO_TARGET_DIR/debug"
-cargo build --quiet -p aurora-comp -p aurora-shell -p aurora-settings -p aurora-portal
+cargo build --quiet -p aurora-comp --features aurora-comp/test-hooks -p aurora-shell -p aurora-settings -p aurora-portal
 tmp=$(mktemp -d /tmp/aurora-ui-feedback.XXXXXX)
 out="$PWD/out/ui-feedback"
 export XDG_RUNTIME_DIR="$tmp/run" XDG_DATA_HOME="$tmp/data" XDG_DATA_DIRS="$tmp/share"

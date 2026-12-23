@@ -20,7 +20,7 @@ export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
 export LIBGL_ALWAYS_SOFTWARE=1
 export GALLIUM_DRIVER=llvmpipe
 export MESA_LOADER_DRIVER_OVERRIDE=llvmpipe
-cargo build --quiet -p aurora-comp -p aurora-test-client
+cargo build --quiet -p aurora-comp --features aurora-comp/test-hooks -p aurora-test-client
 
 COMP="$CARGO_TARGET_DIR/debug/aurora-comp"
 CLIENT="$CARGO_TARGET_DIR/debug/aurora-test-client"

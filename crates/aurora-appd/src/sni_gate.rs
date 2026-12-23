@@ -915,20 +915,32 @@ mod tests {
 
         let server = thread::spawn(move || {
             let (mut conn, _) = upstream_listener.accept().unwrap();
-            let mut preamble = [0u8; 64];
-            let mut got = Vec::new();
-            while !got.ends_with(b"BEGIN\r\n") {
-                let n = conn.read(&mut preamble).unwrap();
-                assert!(n > 0);
-                got.extend_from_slice(&preamble[..n]);
-                if got.ends_with(b"NEGOTIATE_UNIX_FD\r\n") {
-                    conn.write_all(b"AGREE_UNIX_FD\r\n").unwrap();
-                }
-            }
-            // Receive client D-Bus frame with 1 attached Unix FD.
             let mut buf = [0u8; 4096];
-            let (n, fds) = recv_with_fds(&conn, &mut buf).unwrap();
-            assert!(n > 0);
+            let mut got = Vec::new();
+            let mut fds = Vec::new();
+            let mut agreed = false;
+            let begin_end = loop {
+                if !agreed && got.windows(19).any(|w| w == b"NEGOTIATE_UNIX_FD\r\n") {
+                    conn.write_all(b"AGREE_UNIX_FD\r\n").unwrap();
+                    agreed = true;
+                }
+                if let Some(pos) = got.windows(7).position(|w| w == b"BEGIN\r\n") {
+                    break pos + 7;
+                }
+                let (n, chunk_fds) = recv_with_fds(&conn, &mut buf).unwrap();
+                assert!(n > 0);
+                got.extend_from_slice(&buf[..n]);
+                fds.extend(chunk_fds);
+            };
+            // Receive client D-Bus frame with 1 attached Unix FD.
+            let mut frame = got.split_off(begin_end);
+            while fds.is_empty() || frame.is_empty() {
+                let (n, chunk_fds) = recv_with_fds(&conn, &mut buf).unwrap();
+                assert!(n > 0);
+                frame.extend_from_slice(&buf[..n]);
+                fds.extend(chunk_fds);
+            }
+            assert!(!frame.is_empty());
             assert_eq!(fds.len(), 1);
             let mut file = fs::File::from(fds.into_iter().next().unwrap());
             let mut text = String::new();

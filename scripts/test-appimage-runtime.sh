@@ -75,6 +75,8 @@ for _ in range(30):
     with socket.socket(socket.AF_UNIX) as control:
         control.settimeout(2)
         control.connect(sys.argv[1])
+        control.sendall(b'{"kind":"hello","min_version":2,"max_version":2}\n')
+        assert json.loads(control.makefile().readline())["ok"]
         control.sendall(b'{"kind":"snapshot"}\n')
         reply = json.loads(control.makefile().readline())
     if not reply["ok"]:

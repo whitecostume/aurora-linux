@@ -28,3 +28,7 @@ picker-perm-camera-heading = Consentire l’accesso alla fotocamera?
 picker-perm-camera-request = richiede l’accesso alla fotocamera.
 picker-perm-camera-note = Il sistema ricorderà la scelta per questa app.
 picker-perm-allow = Consenti
+picker-all-files = Tutti i file
+picker-filter-label = Tipo
+picker-folders = Cartelle
+picker-path-placeholder = Inserisci percorso e premi Invio

@@ -25,7 +25,7 @@ cd "$ROOT"
 # the script directly does not build into /mnt/c.
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HOME/aurora-target}"
 export PATH="$HOME/.cargo/bin:$PATH"
-cargo build --quiet -p aurora-comp
+cargo build --quiet -p aurora-comp --features aurora-comp/test-hooks
 
 for tool in Xwayland cc convert; do
     if ! command -v "$tool" >/dev/null; then
@@ -348,6 +348,8 @@ import json, socket, sys
 with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
     client.settimeout(5)
     client.connect(sys.argv[1])
+    client.sendall(b'{"kind":"hello","min_version":2,"max_version":2}\n')
+    assert json.loads(client.makefile().readline())["ok"]
     client.sendall((json.dumps(dict(kind="screenshot", path=sys.argv[2])) + "\n").encode())
     reply = json.loads(client.makefile().readline())
     assert reply["ok"], reply
@@ -361,6 +363,8 @@ runtime = Path(sys.argv[1])
 with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
     client.settimeout(5)
     client.connect(str(runtime / "aurora-control.sock"))
+    client.sendall(b'{"kind":"hello","min_version":2,"max_version":2}\n')
+    assert json.loads(client.makefile().readline())["ok"]
     client.sendall(b'{"kind":"snapshot"}\n')
     snapshot = json.loads(json.loads(client.makefile().readline())["data"])
 main = next(window for window in snapshot["windows"] if window["title"] == "first-run-main")
@@ -417,6 +421,8 @@ import json, socket, sys
 with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
     sock.settimeout(5)
     sock.connect(sys.argv[1])
+    sock.sendall(b'{"kind":"hello","min_version":2,"max_version":2}\n')
+    assert json.loads(sock.makefile().readline())["ok"]
     sock.sendall(b'{"kind":"snapshot"}\n')
     data = b""
     while not data.endswith(b"\n"):

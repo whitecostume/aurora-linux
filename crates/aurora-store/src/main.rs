@@ -77,7 +77,7 @@ use smithay_client_toolkit::{
         client::{
             Connection, Dispatch, QueueHandle,
             globals::registry_queue_init,
-            protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface},
+            protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_surface},
         },
     },
     registry::{ProvidesRegistryState, RegistryState},
@@ -94,7 +94,7 @@ use smithay_client_toolkit::{
             window::{Window, WindowConfigure, WindowDecorations, WindowHandler},
         },
     },
-    shm::{Shm, ShmHandler, slot::SlotPool},
+    shm::{Shm, ShmHandler},
 };
 use wayland_client::delegate_noop;
 use wayland_protocols::wp::text_input::zv3::client::{
@@ -148,7 +148,15 @@ fn main() -> Result<()> {
     window.set_min_size(Some((798, 564)));
     window.commit();
 
-    let pool = SlotPool::new(1400 * 900 * 4, &shm).context("creating shm pool")?;
+    let scene = aurora_ui::scene::SceneSurface::new(
+        &globals,
+        &qh,
+        &shm,
+        window.wl_surface(),
+        1400 * 900 * 4 * 2,
+    )
+    .context("creating store scene surface")?;
+    let cursor_shape = aurora_ui::cursor::CursorShapeClient::bind(&globals, &qh);
     let output_state = OutputState::new(&globals, &qh);
     let seat_state = SeatState::new(&globals, &qh);
 
@@ -164,7 +172,8 @@ fn main() -> Result<()> {
         seat_state,
         shm,
         window,
-        pool,
+        scene,
+        cursor_shape,
         width: 1118,
         height: 684,
         icons: HashMap::new(),
@@ -606,7 +615,8 @@ struct App {
     seat_state: SeatState,
     shm: Shm,
     window: Window,
-    pool: SlotPool,
+    scene: aurora_ui::scene::SceneSurface,
+    cursor_shape: aurora_ui::cursor::CursorShapeClient,
     width: u32,
     height: u32,
     configured: bool,
@@ -1267,17 +1277,15 @@ impl App {
     fn present(&mut self, canvas: RasterSurface) -> Result<()> {
         let width = self.width as i32;
         let height = self.height as i32;
-        let stride = width * 4;
-        let (buffer, shm_canvas) = self
-            .pool
-            .create_buffer(width, height, stride, wl_shm::Format::Argb8888)
-            .context("creating store buffer")?;
-        canvas.write_argb8888(shm_canvas)?;
-        self.window.wl_surface().damage_buffer(0, 0, width, height);
-        buffer
-            .attach_to(self.window.wl_surface())
-            .context("attaching store buffer")?;
-        self.window.commit();
+        self.scene.present_canvas_with_overlay(
+            self.window.wl_surface(),
+            &canvas,
+            &self.theme,
+            Some(&self.text),
+            width,
+            height,
+            Vec::new(),
+        )?;
         Ok(())
     }
 }
@@ -1746,10 +1754,13 @@ impl CompositorHandler for App {
     fn scale_factor_changed(
         &mut self,
         _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_surface::WlSurface,
-        _: i32,
+        qh: &QueueHandle<Self>,
+        surface: &wl_surface::WlSurface,
+        new_factor: i32,
     ) {
+        if surface == self.window.wl_surface() && self.scene.set_integer_scale(new_factor) {
+            let _ = self.draw(qh);
+        }
     }
     fn transform_changed(
         &mut self,
@@ -1801,6 +1812,9 @@ impl SeatHandler for App {
     ) {
         if capability == Capability::Pointer && self.pointer.is_none() {
             self.pointer = self.seat_state.get_pointer(qh, &seat).ok();
+            if let Some(pointer) = &self.pointer {
+                self.cursor_shape.attach_pointer(pointer, qh);
+            }
         }
         if capability == Capability::Keyboard && self.keyboard.is_none() {
             self.keyboard = self.seat_state.get_keyboard(qh, &seat, None).ok();
@@ -1819,6 +1833,7 @@ impl SeatHandler for App {
         if capability == Capability::Pointer
             && let Some(pointer) = self.pointer.take()
         {
+            self.cursor_shape.detach_pointer();
             pointer.release();
         }
         if capability == Capability::Keyboard
@@ -1848,6 +1863,8 @@ impl PointerHandler for App {
         for event in events {
             if event.surface == *self.window.wl_surface() {
                 self.feedback.pointer(&event.kind, event.position);
+                let hint = self.feedback.cursor_hint();
+                self.cursor_shape.sync_pointer(&event.kind, hint);
                 redraw |= self.redraw_store_pointer(event);
             }
         }
@@ -1984,6 +2001,42 @@ delegate_output!(App);
 delegate_seat!(App);
 delegate_keyboard!(App);
 delegate_pointer!(App);
+wayland_client::delegate_noop!(
+    App: ignore wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1
+);
+wayland_client::delegate_noop!(
+    App: ignore wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter
+);
+wayland_client::delegate_noop!(
+    App: ignore wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport
+);
+wayland_client::delegate_noop!(
+    App: ignore wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_manager_v1::WpCursorShapeManagerV1
+);
+wayland_client::delegate_noop!(
+    App: ignore wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::WpCursorShapeDeviceV1
+);
+
+impl wayland_client::Dispatch<
+    wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::WpFractionalScaleV1,
+    (),
+> for App
+{
+    fn event(
+        state: &mut Self,
+        _: &wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::WpFractionalScaleV1,
+        event: wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::Event,
+        _: &(),
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        if let wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::Event::PreferredScale { scale } = event
+            && state.scene.set_preferred_scale(scale)
+        {
+            let _ = state.draw(qh);
+        }
+    }
+}
 delegate_shm!(App);
 delegate_xdg_shell!(App);
 delegate_xdg_window!(App);

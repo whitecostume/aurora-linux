@@ -10,7 +10,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
-cargo build --quiet -p aurora-comp
+cargo build --quiet -p aurora-comp --features aurora-comp/test-hooks
 
 if ! command -v Xwayland >/dev/null; then
     echo "XWayland test skipped: no Xwayland binary" >&2
@@ -102,10 +102,12 @@ done
 sleep 0.2
 if command -v jq >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
     SNAP_RESPONSE="$(python3 - "$RUNTIME_DIR/aurora-control.sock" <<'PY'
-import socket, sys
+import json, socket, sys
 with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
     sock.settimeout(5)
     sock.connect(sys.argv[1])
+    sock.sendall(b'{"kind":"hello","min_version":2,"max_version":2}\n')
+    assert json.loads(sock.makefile().readline())["ok"]
     sock.sendall(b'{"kind":"snapshot"}\n')
     data = b""
     while not data.endswith(b"\n"):

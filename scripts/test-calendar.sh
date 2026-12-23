@@ -28,7 +28,7 @@ cd "$ROOT"
 source scripts/lib-wait.sh
 
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
-cargo build --quiet -p aurora-comp -p aurora-shell -p aurora-calendar -p aurora-portal
+cargo build --quiet -p aurora-comp --features aurora-comp/test-hooks -p aurora-shell -p aurora-calendar -p aurora-portal
 bin="$CARGO_TARGET_DIR/debug"
 
 OPEN="${1:-out/frame-calendar.png}"
@@ -236,6 +236,8 @@ import json, socket, sys
 with socket.socket(socket.AF_UNIX) as connection:
     connection.settimeout(8)
     connection.connect(sys.argv[1])
+    connection.sendall(b'{"kind":"hello","min_version":2,"max_version":2}\n')
+    assert json.loads(connection.makefile().readline())["ok"]
     connection.sendall(json.dumps({"kind":"screenshot", "path":sys.argv[2]}).encode() + b"\n")
     assert json.loads(connection.makefile().readline())["ok"]
 PY

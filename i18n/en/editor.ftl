@@ -25,3 +25,5 @@ match-count = Matches: { $arg0 }
 no-matches-short = No matches
 status-line = Ln { $arg0 }, Col { $arg1 }   lines: { $arg2 }
 unsaved-changes = Unsaved changes — Ctrl+S saves, Ctrl+Q discards
+menu-open = Open
+menu-new = New

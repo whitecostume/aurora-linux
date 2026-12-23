@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/lib-wait.sh
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
-cargo build --quiet -p aurora-comp -p aurora-shell -p aurora-test-client
+cargo build --quiet -p aurora-comp --features aurora-comp/test-hooks -p aurora-shell -p aurora-test-client
 bin="$CARGO_TARGET_DIR/debug"
 tmp=$(mktemp -d /tmp/aurora-dock-motion.XXXXXX)
 out="$PWD/out/dock-motion"

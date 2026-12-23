@@ -6,7 +6,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
-cargo build --quiet -p aurora-comp -p aurora-picker -p aurora-files -p aurora-open
+cargo build --quiet -p aurora-comp --features aurora-comp/test-hooks -p aurora-picker -p aurora-files -p aurora-open
 
 TMP="$(mktemp -d)"
 COMP= APP=

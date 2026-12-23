@@ -7,7 +7,7 @@ if [[ ${1:-} != --inside ]]; then
 fi
 source scripts/lib-wait.sh
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
-cargo build --quiet -p aurora-comp -p aurora-portal -p aurora-settings
+cargo build --quiet -p aurora-comp --features aurora-comp/test-hooks -p aurora-portal -p aurora-settings
 tmp=$(mktemp -d /tmp/aurora-account-ui.XXXXXX)
 bin="$tmp/bin"
 stage_scene_binaries "$bin" aurora-comp aurora-portal aurora-settings
@@ -233,6 +233,8 @@ import json, socket, sys
 with socket.socket(socket.AF_UNIX) as conn:
     conn.settimeout(20)
     conn.connect(sys.argv[1])
+    conn.sendall(b'{"kind":"hello","min_version":2,"max_version":2}\n')
+    assert json.loads(conn.makefile().readline())["ok"]
     conn.sendall(json.dumps(dict(kind="screenshot", path=sys.argv[2])).encode() + b"\n")
     reply = json.loads(conn.makefile().readline())
     assert reply["ok"], reply

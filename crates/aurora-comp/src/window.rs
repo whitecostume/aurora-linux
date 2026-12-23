@@ -629,6 +629,7 @@ impl XdgWindow {
         }
     }
 
+    #[cfg(feature = "test-hooks")]
     pub fn content_origin(&self) -> Point<i32, Logical> {
         if self.decorated() {
             Point::from((self.position.x + BORDER, self.position.y + FRAME_TOP))
@@ -637,6 +638,7 @@ impl XdgWindow {
         }
     }
 
+    #[cfg(feature = "test-hooks")]
     pub fn frame_rect(&self) -> Rectangle<i32, Logical> {
         Rectangle::new(self.position, self.frame_size())
     }

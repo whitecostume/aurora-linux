@@ -9,6 +9,7 @@ name = "aurora-term"
 path = "src/main.rs"
 
 [dependencies]
+aurora-scene = { workspace = true, features = ["wayland"] }
 aurora-ui.workspace = true
 alacritty_terminal.workspace = true
 anyhow.workspace = true

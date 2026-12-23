@@ -10,10 +10,13 @@ use aurora_motion::{HoverFade, Spring, SpringConfig};
 use aurora_text::{InputRect, RasterSurface, TextColor};
 use smithay_client_toolkit::seat::pointer::PointerEventKind;
 
+pub use aurora_scene::CursorHint;
 pub use aurora_text::InputRect as PixelRect;
 pub use aurora_text::layout::{self, Rect};
 
+pub mod cursor;
 pub mod ime;
+pub mod scene;
 
 /// Preserve the source alpha of glass and accent tokens during a fade.
 pub fn fade_color(color: TextColor, opacity: f32) -> TextColor {
@@ -227,6 +230,15 @@ impl Feedback {
                 .active
                 .iter()
                 .any(|t| !t.fade.is_settled() || !t.down.is_settled() || !t.lift.is_settled())
+    }
+
+    /// Pointer shape for the currently hovered control (UF4).
+    pub fn cursor_hint(&self) -> CursorHint {
+        if self.hit().is_some() {
+            CursorHint::Pointer
+        } else {
+            CursorHint::Default
+        }
     }
 
     fn hit(&self) -> Option<Control> {

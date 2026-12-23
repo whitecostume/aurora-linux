@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
 source scripts/lib-wait.sh
-cargo build --quiet -p aurora-comp -p aurora-shell -p aurora-files -p aurora-portal -p aurora-open -p aurora-app-installer
+cargo build --quiet -p aurora-comp --features aurora-comp/test-hooks -p aurora-shell -p aurora-files -p aurora-portal -p aurora-open -p aurora-app-installer
 tmp=$(mktemp -d /tmp/aurora-desktop-interaction.XXXXXX)
 size="${AURORA_TEST_SIZE:-1440x900}"
 out="$PWD/out/desktop-interaction"
@@ -76,6 +76,8 @@ import sys
 with socket.socket(socket.AF_UNIX) as control:
     control.settimeout(5)
     control.connect(sys.argv[1])
+    control.sendall(b'{"kind":"hello","min_version":2,"max_version":2}\n')
+    assert json.loads(control.makefile().readline())["ok"]
     control.sendall(json.dumps(dict(kind='screenshot', path=sys.argv[2])).encode() + b'\n')
     reply = json.loads(control.makefile().readline())
     assert reply['ok'], reply
@@ -261,6 +263,8 @@ import sys
 with socket.socket(socket.AF_UNIX) as control:
     control.settimeout(5)
     control.connect(sys.argv[1])
+    control.sendall(b'{"kind":"hello","min_version":2,"max_version":2}\n')
+    assert json.loads(control.makefile().readline())["ok"]
     control.sendall(b'{"kind":"snapshot"}\n')
     reply = json.loads(control.makefile().readline())
     assert reply['ok'], reply

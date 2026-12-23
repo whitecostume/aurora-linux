@@ -5,9 +5,11 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+anyhow.workspace = true
 aurora-text.workspace = true
 aurora-motion.workspace = true
 aurora-common.workspace = true
+aurora-scene = { workspace = true, features = ["wayland"] }
 smithay-client-toolkit.workspace = true
 wayland-client.workspace = true
 wayland-protocols = { workspace = true, features = ["client"] }

@@ -25,3 +25,5 @@ match-count = Совпадений: { $arg0 }
 no-matches-short = Нет совпадений
 status-line = Строка { $arg0 }, столбец { $arg1 }   строк: { $arg2 }
 unsaved-changes = Есть несохранённые изменения — Ctrl+S сохранить, Ctrl+Q отменить
+menu-open = Открыть
+menu-new = Новый

@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 source scripts/lib-wait.sh
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
 bin="$CARGO_TARGET_DIR/debug"
-cargo build --quiet -p aurora-comp -p aurora-shell -p aurora-calendar -p aurora-portal
+cargo build --quiet -p aurora-comp --features aurora-comp/test-hooks -p aurora-shell -p aurora-calendar -p aurora-portal
 
 tmp=$(mktemp -d /tmp/aurora-calendar-app.XXXXXX)
 out="$PWD/out/calendar-app"
@@ -74,6 +74,8 @@ import json, socket, sys
 with socket.socket(socket.AF_UNIX) as connection:
     connection.settimeout(8)
     connection.connect(sys.argv[1])
+    connection.sendall(b'{"kind":"hello","min_version":2,"max_version":2}\n')
+    assert json.loads(connection.makefile().readline())["ok"]
     request = {"kind":"screenshot", "path":sys.argv[2]}
     connection.sendall(json.dumps(request).encode() + b"\n")
     reply = json.loads(connection.makefile().readline())

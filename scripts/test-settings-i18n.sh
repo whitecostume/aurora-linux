@@ -26,7 +26,7 @@ cd "$ROOT"
 source "$ROOT/scripts/lib-wait.sh"
 
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
-cargo build --quiet -p aurora-comp -p aurora-settings
+cargo build --quiet -p aurora-comp --features aurora-comp/test-hooks -p aurora-settings
 
 HOME_DIR="$(mktemp -d /tmp/aurora-settings-i18n-home.XXXXXX)"
 export XDG_RUNTIME_DIR="$HOME_DIR/run"

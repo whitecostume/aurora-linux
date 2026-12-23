@@ -4,7 +4,7 @@ set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 source scripts/lib-wait.sh
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
-cargo build --quiet -p aurora-comp -p aurora-files
+cargo build --quiet -p aurora-comp --features aurora-comp/test-hooks -p aurora-files
 
 fixture="$(mktemp -d /tmp/aurora-files-storage.XXXXXX)"
 out="$PWD/out/files-storage"

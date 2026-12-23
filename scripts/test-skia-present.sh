@@ -6,7 +6,7 @@ source scripts/lib-wait.sh
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
 export LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe
 export AURORA_PERF_OSD=0 RUST_LOG=aurora_comp=info
-cargo build --locked --quiet -p aurora-comp
+cargo build --locked --quiet -p aurora-comp --features aurora-comp/test-hooks
 probe="$CARGO_TARGET_DIR/x86_64-unknown-linux-gnu/release/aurora-skia-probe"
 tmp=$(mktemp -d /tmp/aurora-skia.XXXXXX)
 out="$PWD/out/skia-present"

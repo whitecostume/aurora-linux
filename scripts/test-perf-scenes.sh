@@ -10,7 +10,7 @@ export LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe
 export AURORA_ASSET_DIR="$PWD/resources/assets" RUST_LOG=aurora_comp=info
 unset DISPLAY WAYLAND_DISPLAY AURORA_XWAYLAND_DISPLAY_FILE
 profile="${AURORA_PERF_PROFILE:-debug}"
-build_flags=(--quiet --locked -p aurora-comp -p aurora-portal -p aurora-test-client -p aurora-shell)
+build_flags=(--quiet --locked -p aurora-comp --features aurora-comp/test-hooks -p aurora-portal -p aurora-test-client -p aurora-shell)
 case "$profile" in
     debug) profile_dir="$CARGO_TARGET_DIR/debug" ;;
     perf)

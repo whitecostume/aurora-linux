@@ -65,7 +65,7 @@ use smithay_client_toolkit::{
             globals::registry_queue_init,
             protocol::{
                 wl_data_device, wl_data_device_manager::DndAction, wl_data_source::WlDataSource,
-                wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface,
+                wl_keyboard, wl_output, wl_pointer, wl_seat, wl_surface,
             },
         },
     },
@@ -83,12 +83,23 @@ use smithay_client_toolkit::{
             window::{Window, WindowConfigure, WindowDecorations, WindowHandler},
         },
     },
-    shm::{Shm, ShmHandler, slot::SlotPool},
+    shm::{Shm, ShmHandler},
 };
 use wayland_client::{Dispatch, delegate_noop};
-use wayland_protocols::wp::text_input::zv3::client::{
-    zwp_text_input_manager_v3::ZwpTextInputManagerV3,
-    zwp_text_input_v3::{ContentHint, ContentPurpose, Event as TextInputEvent, ZwpTextInputV3},
+use wayland_protocols::wp::{
+    cursor_shape::v1::client::{
+        wp_cursor_shape_device_v1::WpCursorShapeDeviceV1,
+        wp_cursor_shape_manager_v1::WpCursorShapeManagerV1,
+    },
+    fractional_scale::v1::client::{
+        wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
+        wp_fractional_scale_v1::{Event as FractionalScaleEvent, WpFractionalScaleV1},
+    },
+    text_input::zv3::client::{
+        zwp_text_input_manager_v3::ZwpTextInputManagerV3,
+        zwp_text_input_v3::{ContentHint, ContentPurpose, Event as TextInputEvent, ZwpTextInputV3},
+    },
+    viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
 };
 
 const FONT_FAMILY: &str = "JetBrains Mono";
@@ -175,7 +186,15 @@ fn main() -> Result<()> {
     window.set_min_size(Some((560, 360)));
     window.commit();
 
-    let pool = SlotPool::new(900 * 620 * 4, &shm).context("creating shm pool")?;
+    let scene = aurora_ui::scene::SceneSurface::new(
+        &globals,
+        &qh,
+        &shm,
+        window.wl_surface(),
+        900 * 620 * 4 * 2,
+    )
+    .context("creating editor scene surface")?;
+    let cursor_shape = aurora_ui::cursor::CursorShapeClient::bind(&globals, &qh);
     let output_state = OutputState::new(&globals, &qh);
     let seat_state = SeatState::new(&globals, &qh);
 
@@ -225,15 +244,19 @@ fn main() -> Result<()> {
         seat_state,
         shm,
         window,
-        pool,
+        scene,
+        cursor_shape,
         drop_active: false,
         drop_rx: None,
+        picker_rx: None,
         width: 900,
         height: 620,
         configured: false,
         exit: false,
         text: TextRenderer::new(),
         document,
+        tabs: vec![EditorTab::placeholder()],
+        active_tab: 0,
         clipboard,
         prompt: None,
         status: None,
@@ -260,6 +283,10 @@ fn main() -> Result<()> {
         rail_hits: Vec::new(),
         hovered_rail: None,
         tab_close: None,
+        tab_hits: Vec::new(),
+        menu_open_btn: None,
+        menu_new_btn: None,
+        add_tab_btn: None,
     };
     app.update_text_metrics();
 
@@ -293,6 +320,7 @@ fn main() -> Result<()> {
         app.needs_redraw |= app.feedback.animating();
         // A drop is read on a thread; apply it here, on the UI thread.
         app.poll_drop();
+        app.poll_picker();
         if let Some(text) = app.clipboard.take_paste()
             && app.document.insert_text(&text)
         {
@@ -426,6 +454,144 @@ impl Status {
     }
 }
 
+struct EditorTab {
+    document: Document,
+    scroll_line: usize,
+    scroll_column: usize,
+}
+
+impl EditorTab {
+    fn placeholder() -> Self {
+        Self {
+            document: Document::empty(),
+            scroll_line: 0,
+            scroll_column: 0,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct TabHit {
+    index: usize,
+    bounds: Rect,
+    close: Rect,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ToolbarLayout {
+    open_btn: Rect,
+    new_btn: Rect,
+    add_btn: Rect,
+    state_x: i32,
+    tabs_left: i32,
+    tabs_right: i32,
+    visible_tabs: Vec<(usize, Rect)>,
+}
+
+/// Compute `.ed-tabs` toolbar geometry so the visible menu "Open"/"New" buttons
+/// and the pinned right-end `+` button stay visible and clickable even when tabs
+/// overflow (UF2).
+#[allow(clippy::too_many_arguments)]
+fn compute_toolbar_layout(
+    width: i32,
+    toolbar_h: i32,
+    tab_h: i32,
+    open_w: i32,
+    new_w: i32,
+    state_w: i32,
+    tab_widths: &[i32],
+    active_tab: usize,
+) -> ToolbarLayout {
+    let tab_y = (toolbar_h - tab_h) / 2;
+    let open_btn = Rect {
+        x: TABS_PADDING,
+        y: tab_y,
+        width: open_w.max(36),
+        height: tab_h,
+    };
+    let new_btn = Rect {
+        x: open_btn.x + open_btn.width + 6,
+        y: tab_y,
+        width: new_w.max(36),
+        height: tab_h,
+    };
+    let state_x = (width - TABS_PADDING - state_w).max(new_btn.x + new_btn.width + 40);
+    let add_w = tab_h.clamp(24, 34);
+    let add_btn = Rect {
+        x: (state_x - 8 - add_w).max(new_btn.x + new_btn.width + 8),
+        y: tab_y,
+        width: add_w,
+        height: tab_h,
+    };
+    let tabs_left = new_btn.x + new_btn.width + 12;
+    let tabs_right = (add_btn.x - 6).max(tabs_left);
+    let avail = (tabs_right - tabs_left).max(0);
+
+    let mut visible_tabs = Vec::new();
+    if avail > 0 && !tab_widths.is_empty() {
+        let count = tab_widths.len();
+        let active = active_tab.min(count - 1);
+        let gap = 4;
+        let total: i32 = tab_widths.iter().sum::<i32>() + gap * (count.saturating_sub(1) as i32);
+        if total <= avail {
+            let mut x = tabs_left;
+            for (i, &w) in tab_widths.iter().enumerate() {
+                visible_tabs.push((
+                    i,
+                    Rect {
+                        x,
+                        y: tab_y,
+                        width: w,
+                        height: tab_h,
+                    },
+                ));
+                x += w + gap;
+            }
+        } else {
+            // Overflow: fit as many tabs as possible anchored around active_tab
+            // without ever colliding with the pinned `+` button.
+            let min_w = 72;
+            let per_tab =
+                ((avail - gap * (count.saturating_sub(1) as i32)) / count as i32).clamp(min_w, 180);
+            let max_visible = ((avail + gap) / (per_tab + gap)).max(1) as usize;
+            let visible_count = max_visible.min(count);
+            let start = active
+                .saturating_sub(visible_count / 2)
+                .min(count.saturating_sub(visible_count));
+            let end = (start + visible_count).min(count);
+            let slot_w = ((avail - gap * (visible_count.saturating_sub(1) as i32))
+                / visible_count as i32)
+                .max(32);
+            let mut x = tabs_left;
+            for i in start..end {
+                let w = slot_w.min(tabs_right - x).max(0);
+                if w <= 0 {
+                    break;
+                }
+                visible_tabs.push((
+                    i,
+                    Rect {
+                        x,
+                        y: tab_y,
+                        width: w,
+                        height: tab_h,
+                    },
+                ));
+                x += w + gap;
+            }
+        }
+    }
+    ToolbarLayout {
+        open_btn,
+        new_btn,
+        add_btn,
+        state_x,
+        tabs_left,
+        tabs_right,
+        visible_tabs,
+    }
+}
+
 struct App {
     feedback: aurora_ui::Feedback,
     registry_state: RegistryState,
@@ -435,7 +601,8 @@ struct App {
     seat_state: SeatState,
     shm: Shm,
     window: Window,
-    pool: SlotPool,
+    scene: aurora_ui::scene::SceneSurface,
+    cursor_shape: aurora_ui::cursor::CursorShapeClient,
     /// `wl_data_device_manager` and this window's data device, created when
     /// the seat appears.
     /// A drag is hovering the window; the pane is outlined in the accent.
@@ -444,12 +611,16 @@ struct App {
     /// source's pipe must not stall the UI thread, so the payload arrives
     /// here and the event loop applies it.
     drop_rx: Option<mpsc::Receiver<DropPayload>>,
+    /// Asynchronous file picker result for the visible menu "Open" button (UF2).
+    picker_rx: Option<mpsc::Receiver<Option<PathBuf>>>,
     width: u32,
     height: u32,
     configured: bool,
     exit: bool,
     text: TextRenderer,
     document: Document,
+    tabs: Vec<EditorTab>,
+    active_tab: usize,
     clipboard: WaylandClipboard,
     prompt: Option<Prompt>,
     /// The last status message, rendered in the language current at paint time.
@@ -487,6 +658,11 @@ struct App {
     hovered_rail: Option<PathBuf>,
     /// The active tab's close × hit region, built by `draw`.
     tab_close: Option<Rect>,
+    /// All visible tabs and their close × regions (UF2).
+    tab_hits: Vec<TabHit>,
+    menu_open_btn: Option<Rect>,
+    menu_new_btn: Option<Rect>,
+    add_tab_btn: Option<Rect>,
 }
 
 /// One completed drop read off the wayland pipe.
@@ -691,6 +867,213 @@ impl App {
         input.set_text(initial);
         self.prompt = Some(Prompt { kind, input });
         self.needs_redraw = true;
+    }
+
+    fn tab_label(&self, idx: usize) -> String {
+        let doc = if idx == self.active_tab {
+            &self.document
+        } else {
+            &self.tabs[idx].document
+        };
+        let base = doc
+            .path()
+            .and_then(|path| path.file_name())
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| editor::t(editor::Key::Untitled).to_string());
+        if doc.modified() {
+            format!("• {base}")
+        } else {
+            base
+        }
+    }
+
+    fn switch_to_tab(&mut self, index: usize) {
+        if index == self.active_tab || index >= self.tabs.len() {
+            return;
+        }
+        std::mem::swap(&mut self.document, &mut self.tabs[self.active_tab].document);
+        std::mem::swap(
+            &mut self.scroll_line,
+            &mut self.tabs[self.active_tab].scroll_line,
+        );
+        std::mem::swap(
+            &mut self.scroll_column,
+            &mut self.tabs[self.active_tab].scroll_column,
+        );
+        self.active_tab = index;
+        std::mem::swap(&mut self.document, &mut self.tabs[index].document);
+        std::mem::swap(&mut self.scroll_line, &mut self.tabs[index].scroll_line);
+        std::mem::swap(&mut self.scroll_column, &mut self.tabs[index].scroll_column);
+        if let Some(parent) = self.document.path().and_then(Path::parent) {
+            self.rail_root = parent.to_path_buf();
+        }
+        self.refresh_title();
+        self.ensure_caret_visible();
+        self.needs_redraw = true;
+    }
+
+    /// Create and focus a new blank tab while keeping every existing tab's
+    /// document, caret and unsaved edits untouched (UF2).
+    fn new_tab(&mut self) {
+        std::mem::swap(&mut self.document, &mut self.tabs[self.active_tab].document);
+        std::mem::swap(
+            &mut self.scroll_line,
+            &mut self.tabs[self.active_tab].scroll_line,
+        );
+        std::mem::swap(
+            &mut self.scroll_column,
+            &mut self.tabs[self.active_tab].scroll_column,
+        );
+        self.tabs.push(EditorTab::placeholder());
+        self.active_tab = self.tabs.len() - 1;
+        self.document = Document::empty();
+        self.scroll_line = 0;
+        self.scroll_column = 0;
+        self.prompt = None;
+        self.refresh_title();
+        self.needs_redraw = true;
+    }
+
+    fn close_tab(&mut self, index: usize) {
+        if index >= self.tabs.len() {
+            return;
+        }
+        if self.tabs.len() == 1 {
+            self.try_close();
+            return;
+        }
+        if index != self.active_tab {
+            self.switch_to_tab(index);
+        }
+        if self.document.modified() {
+            self.status = Some(Status::UnsavedChanges);
+            self.needs_redraw = true;
+            return;
+        }
+        self.tabs.remove(index);
+        let next = index.min(self.tabs.len() - 1);
+        self.active_tab = next;
+        let tab = std::mem::replace(&mut self.tabs[next], EditorTab::placeholder());
+        self.document = tab.document;
+        self.scroll_line = tab.scroll_line;
+        self.scroll_column = tab.scroll_column;
+        self.refresh_title();
+        self.ensure_caret_visible();
+        self.needs_redraw = true;
+    }
+
+    /// Spawn `aurora-picker` asynchronously for the visible menu "Open" button.
+    /// Cancelling the picker leaves the active tab, cursor and unsaved edits
+    /// completely untouched (UF2).
+    fn launch_file_picker(&mut self) {
+        if self.picker_rx.is_some() {
+            return;
+        }
+        let start = self.default_directory();
+        let picker_bin = env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.join("aurora-picker")))
+            .filter(|p| p.is_file())
+            .unwrap_or_else(|| PathBuf::from("aurora-picker"));
+        let (tx, rx) = mpsc::channel();
+        self.picker_rx = Some(rx);
+        thread::spawn(move || {
+            let stamp = SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos());
+            let out_path = env::temp_dir().join(format!(
+                "aurora-editor-open-{}-{stamp}.txt",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_file(&out_path);
+            let status = std::process::Command::new(&picker_bin)
+                .arg("--start")
+                .arg(&start)
+                .arg("--out")
+                .arg(&out_path)
+                .status();
+            let chosen = match status {
+                Ok(s) if s.success() => std::fs::read_to_string(&out_path)
+                    .ok()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .map(PathBuf::from),
+                _ => None,
+            };
+            let _ = std::fs::remove_file(&out_path);
+            let _ = tx.send(chosen);
+        });
+    }
+
+    fn poll_picker(&mut self) {
+        let Some(rx) = self.picker_rx.take() else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(Some(path)) => {
+                // If already open in another tab, focus it; if the current tab is
+                // non-empty or modified, open in a fresh tab to preserve unsaved work.
+                if let Some(existing) = self.find_open_tab(&path) {
+                    self.switch_to_tab(existing);
+                } else {
+                    let untouched_empty = self.document.path().is_none()
+                        && !self.document.modified()
+                        && self.document.text().is_empty();
+                    if !untouched_empty {
+                        self.new_tab();
+                    }
+                    if let Err(err) = self.open_file(&path) {
+                        eprintln!("picker open failed: {err}");
+                    } else if let Some(parent) = path.parent() {
+                        self.rail_root = parent.to_path_buf();
+                    }
+                }
+                self.needs_redraw = true;
+            }
+            Ok(None) | Err(mpsc::TryRecvError::Disconnected) => {
+                // Picker cancelled: preserve active tab, cursor, and unsaved edits.
+            }
+            Err(mpsc::TryRecvError::Empty) => {
+                self.picker_rx = Some(rx);
+            }
+        }
+    }
+
+    fn find_open_tab(&self, path: &Path) -> Option<usize> {
+        for i in 0..self.tabs.len() {
+            let doc = if i == self.active_tab {
+                &self.document
+            } else {
+                &self.tabs[i].document
+            };
+            if doc.path().is_some_and(|p| p == path) {
+                return Some(i);
+            }
+        }
+        None
+    }
+
+    fn cursor_hint_at(&self, x: f64, y: f64) -> aurora_ui::CursorHint {
+        if self.prompt.is_some() {
+            return aurora_ui::CursorHint::Text;
+        }
+        if self.menu_open_btn.is_some_and(|r| r.contains(x, y))
+            || self.menu_new_btn.is_some_and(|r| r.contains(x, y))
+            || self.add_tab_btn.is_some_and(|r| r.contains(x, y))
+            || self
+                .tab_hits
+                .iter()
+                .any(|t| t.bounds.contains(x, y) || t.close.contains(x, y))
+            || self.rail_hits.iter().any(|(r, _)| r.contains(x, y))
+        {
+            return aurora_ui::CursorHint::Pointer;
+        }
+        let toolbar = f64::from(self.chrome_px(TOOLBAR));
+        let status_top = f64::from(self.height as i32 - self.chrome_px(STATUS));
+        if x >= f64::from(RAIL + self.chrome_px(GUTTER)) && y >= toolbar && y < status_top {
+            return aurora_ui::CursorHint::Text;
+        }
+        aurora_ui::CursorHint::Default
     }
 
     fn open_file(&mut self, path: &Path) -> Result<()> {
@@ -1115,6 +1498,12 @@ impl App {
                     .as_ref()
                     .is_some_and(|prompt| prompt.kind == PromptKind::Find)
             );
+            let canvas_x = RAIL + gutter;
+            let canvas_w = (width - canvas_x).max(1);
+            let canvas_h = (height - toolbar - status_height).max(1);
+            eprintln!(
+                "layout name=editor.canvas x={canvas_x} y={toolbar} w={canvas_w} h={canvas_h}"
+            );
         }
 
         let palette = self.palette;
@@ -1122,101 +1511,21 @@ impl App {
         canvas.fill_rect(0, 0, width, height, palette.background);
         self.ensure_caret_visible();
 
-        // The tab strip is the design's `.ed-tabs`: it spans the whole client
-        // above `.ed-main`, so the rail starts below it instead of leaving a
-        // 178 x 36 surface-coloured hole at the top-left of the window.
+        // The tab strip is the design's `.ed-tabs`: visible menu Open/New buttons,
+        // active & inactive tabs, and a pinned `+` button on the far right that stays
+        // clickable even when tabs overflow (UF2).
         canvas.fill_rect(0, 0, width, toolbar, palette.toolbar);
         canvas.fill_rect(0, toolbar - 1, width, 1, palette.card);
-        let name = self
-            .document
-            .path()
-            .and_then(|path| path.file_name())
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| editor::t(editor::Key::Untitled).to_string());
-        // The active tab is the design's `.ed-tab.on`: a 27 px panel with a
-        // 6 px top radius in `--win`, a 14 px app icon, the name, a close ×
-        // and a 2 px accent border along its bottom. The panel is inset from
-        // the 36 px strip's top by (36 - 27) / 2.
         let tab_style = self.chrome_style(10.0, 15.0, "Inter").weight(WEIGHT_BODY);
+        let btn_style = self.chrome_style(10.0, 14.0, "Inter").weight(WEIGHT_BODY);
         let close_style = self.chrome_style(10.0, 13.0, "Inter").weight(WEIGHT_BODY);
         let close_width = self.text.measure_styled("×", close_style).ceil() as i32;
-        let tab_x = TABS_PADDING;
-        let tab_y = (toolbar - tab_height) / 2;
-        let icon_x = tab_x + TAB_PADDING;
-        let text_x = icon_x + TAB_ICON + TAB_GAP;
-        // A tab label is single-line user data: ellipsize before drawing so a
-        // long name does not wrap into the code pane's first row. The right
-        // side keeps 120 px clear for the saved-state label.
-        let tab_room =
-            (width - text_x - TAB_GAP - 2 - close_width - TAB_PADDING - TABS_PADDING - 120).max(40)
-                as f32;
-        let name = self.fit_line(&name, tab_style, tab_room);
-        let text_width = self.text.measure_styled(&name, tab_style).ceil() as i32;
-        let close_x = text_x + text_width + TAB_GAP + 2;
-        let tab_width = close_x + close_width + TAB_PADDING - tab_x;
-        canvas.fill_rounded_rect(
-            tab_x as f32,
-            tab_y as f32,
-            tab_width as f32,
-            12.0,
-            6.0,
-            palette.background,
-        );
-        canvas.fill_rect(
-            tab_x,
-            tab_y + 6,
-            tab_width,
-            tab_height - 6,
-            palette.background,
-        );
-        let icon_y = tab_y + (tab_height - TAB_ICON) / 2;
-        canvas.fill_rounded_rect(
-            icon_x as f32,
-            icon_y as f32,
-            TAB_ICON as f32,
-            TAB_ICON as f32,
-            4.0,
-            EDITOR_ICON_BG,
-        );
-        // The icon's pale document mark: a 6 x 8 page with three lines.
-        canvas.fill_rounded_rect(
-            (icon_x + 4) as f32,
-            (icon_y + 3) as f32,
-            6.0,
-            8.0,
-            1.5,
-            EDITOR_ICON_GLYPH,
-        );
-        for line in 0..3 {
-            canvas.fill_rect(icon_x + 5, icon_y + 5 + line * 2, 4, 1, EDITOR_ICON_BG);
-        }
-        self.text.draw_styled(
-            &mut canvas,
-            &name,
-            text_x,
-            tab_y + (tab_height - self.chrome_px(15)) / 2,
-            tab_room,
-            tab_style,
-            palette.text,
-        );
-        self.text.draw_styled(
-            &mut canvas,
-            "×",
-            close_x,
-            tab_y + (tab_height - self.chrome_px(13)) / 2,
-            (close_width + 4) as f32,
-            close_style,
-            palette.muted,
-        );
-        // `.ed-tab.on { border-bottom-color: var(--accent) }` runs along the
-        // tab's own bottom, not the 36 px strip's.
-        canvas.fill_rect(tab_x, tab_y + tab_height - 2, tab_width, 2, palette.accent);
-        self.tab_close = Some(Rect {
-            x: close_x - 2,
-            y: tab_y,
-            width: close_width + 4,
-            height: tab_height,
-        });
+
+        let open_label = editor::t(editor::Key::MenuOpen);
+        let new_label = editor::t(editor::Key::MenuNew);
+        let open_w = self.text.measure_styled(&open_label, btn_style).ceil() as i32 + 16;
+        let new_w = self.text.measure_styled(&new_label, btn_style).ceil() as i32 + 16;
+
         let state = if self.document.modified() {
             editor::t(editor::Key::Unsaved)
         } else {
@@ -1225,16 +1534,209 @@ impl App {
         let state_colour = if self.document.modified() {
             palette.find_current
         } else {
-            // `.ed-tabs-right { color: var(--text-3) }`, the same tertiary
-            // token as the status band.
             palette.gutter_text
         };
         let state_style = self.chrome_style(8.5, 13.0, "Inter").weight(WEIGHT_BODY);
         let state_width = self.text.measure_styled(&state, state_style).ceil() as i32;
+
+        let tab_labels: Vec<String> = (0..self.tabs.len()).map(|i| self.tab_label(i)).collect();
+        let tab_widths: Vec<i32> = tab_labels
+            .iter()
+            .map(|lbl| {
+                let tw = self.text.measure_styled(lbl, tab_style).ceil().min(180.0) as i32;
+                (TAB_PADDING + TAB_ICON + TAB_GAP + tw + TAB_GAP + 2 + close_width + TAB_PADDING)
+                    .clamp(84, 240)
+            })
+            .collect();
+        let bar = compute_toolbar_layout(
+            width,
+            toolbar,
+            tab_height,
+            open_w,
+            new_w,
+            state_width,
+            &tab_widths,
+            self.active_tab,
+        );
+
+        // Visible menu buttons: "Open" and "New".
+        for (rect, label, dump_name) in [
+            (bar.open_btn, open_label.as_str(), "editor.menu.open"),
+            (bar.new_btn, new_label.as_str(), "editor.menu.new"),
+        ] {
+            canvas.fill_rounded_rect(
+                rect.x as f32,
+                rect.y as f32,
+                rect.width as f32,
+                rect.height as f32,
+                6.0,
+                palette.card,
+            );
+            let tw = self.text.measure_styled(label, btn_style).ceil() as i32;
+            self.text.draw_styled(
+                &mut canvas,
+                label,
+                rect.x + ((rect.width - tw) / 2).max(4),
+                rect.y + (rect.height - self.chrome_px(14)) / 2,
+                (rect.width - 6).max(16) as f32,
+                btn_style,
+                palette.text,
+            );
+            if std::env::var_os("AURORA_LAYOUT_DUMP").is_some() {
+                eprintln!(
+                    "layout name={dump_name} x={} y={} w={} h={}",
+                    rect.x, rect.y, rect.width, rect.height
+                );
+            }
+        }
+        // Subtle separator between menu actions and tab strip.
+        canvas.fill_rect(
+            bar.new_btn.x + bar.new_btn.width + 6,
+            bar.new_btn.y + 5,
+            1,
+            (bar.new_btn.height - 10).max(8),
+            palette.card,
+        );
+
+        // Tabs.
+        self.tab_hits.clear();
+        self.tab_close = None;
+        for (idx, tab_rect) in &bar.visible_tabs {
+            let active = *idx == self.active_tab;
+            let bg = if active {
+                palette.background
+            } else {
+                palette.card
+            };
+            canvas.fill_rounded_rect(
+                tab_rect.x as f32,
+                tab_rect.y as f32,
+                tab_rect.width as f32,
+                12.0,
+                6.0,
+                bg,
+            );
+            canvas.fill_rect(
+                tab_rect.x,
+                tab_rect.y + 6,
+                tab_rect.width,
+                (tab_rect.height - 6).max(0),
+                bg,
+            );
+            let icon_x = tab_rect.x + TAB_PADDING;
+            let icon_y = tab_rect.y + (tab_rect.height - TAB_ICON) / 2;
+            canvas.fill_rounded_rect(
+                icon_x as f32,
+                icon_y as f32,
+                TAB_ICON as f32,
+                TAB_ICON as f32,
+                4.0,
+                EDITOR_ICON_BG,
+            );
+            canvas.fill_rounded_rect(
+                (icon_x + 4) as f32,
+                (icon_y + 3) as f32,
+                6.0,
+                8.0,
+                1.5,
+                EDITOR_ICON_GLYPH,
+            );
+            for line in 0..3 {
+                canvas.fill_rect(icon_x + 5, icon_y + 5 + line * 2, 4, 1, EDITOR_ICON_BG);
+            }
+            let close_x = (tab_rect.x + tab_rect.width - TAB_PADDING - close_width)
+                .max(icon_x + TAB_ICON + 6);
+            let text_x = icon_x + TAB_ICON + TAB_GAP;
+            let text_room = (close_x - text_x - TAB_GAP).max(16) as f32;
+            let fitted = self.fit_line(&tab_labels[*idx], tab_style, text_room);
+            self.text.draw_styled(
+                &mut canvas,
+                &fitted,
+                text_x,
+                tab_rect.y + (tab_rect.height - self.chrome_px(15)) / 2,
+                text_room,
+                tab_style,
+                if active {
+                    palette.text
+                } else {
+                    palette.secondary
+                },
+            );
+            self.text.draw_styled(
+                &mut canvas,
+                "×",
+                close_x,
+                tab_rect.y + (tab_rect.height - self.chrome_px(13)) / 2,
+                (close_width + 4) as f32,
+                close_style,
+                palette.muted,
+            );
+            if active {
+                canvas.fill_rect(
+                    tab_rect.x,
+                    tab_rect.y + tab_rect.height - 2,
+                    tab_rect.width,
+                    2,
+                    palette.accent,
+                );
+            }
+            let close_rect = Rect {
+                x: close_x - 2,
+                y: tab_rect.y,
+                width: close_width + 4,
+                height: tab_rect.height,
+            };
+            if active {
+                self.tab_close = Some(close_rect);
+            }
+            self.tab_hits.push(TabHit {
+                index: *idx,
+                bounds: *tab_rect,
+                close: close_rect,
+            });
+            if std::env::var_os("AURORA_LAYOUT_DUMP").is_some() {
+                eprintln!(
+                    "layout name=editor.tab.{idx} x={} y={} w={} h={}",
+                    tab_rect.x, tab_rect.y, tab_rect.width, tab_rect.height
+                );
+            }
+        }
+
+        // Pinned `+` button on the far right of the tab bar (always clickable even
+        // when tabs overflow).
+        canvas.fill_rounded_rect(
+            bar.add_btn.x as f32,
+            bar.add_btn.y as f32,
+            bar.add_btn.width as f32,
+            bar.add_btn.height as f32,
+            6.0,
+            palette.card,
+        );
+        let plus_style = self.chrome_style(13.0, 15.0, "Inter").weight(WEIGHT_BODY);
+        let plus_w = self.text.measure_styled("+", plus_style).ceil() as i32;
+        self.text.draw_styled(
+            &mut canvas,
+            "+",
+            bar.add_btn.x + ((bar.add_btn.width - plus_w) / 2).max(2),
+            bar.add_btn.y + (bar.add_btn.height - self.chrome_px(15)) / 2,
+            (bar.add_btn.width - 2).max(10) as f32,
+            plus_style,
+            palette.text,
+        );
+        if std::env::var_os("AURORA_LAYOUT_DUMP").is_some() {
+            eprintln!(
+                "layout name=editor.tab.add x={} y={} w={} h={}",
+                bar.add_btn.x, bar.add_btn.y, bar.add_btn.width, bar.add_btn.height
+            );
+        }
+        self.menu_open_btn = Some(bar.open_btn);
+        self.menu_new_btn = Some(bar.new_btn);
+        self.add_tab_btn = Some(bar.add_btn);
+
         self.text.draw_styled(
             &mut canvas,
             &state,
-            width - TABS_PADDING - state_width,
+            bar.state_x,
             10,
             (state_width + 4) as f32,
             state_style,
@@ -1771,12 +2273,18 @@ impl App {
     }
 
     fn commit(&mut self, mut canvas: RasterSurface, width: i32, height: i32) -> Result<()> {
-        let stride = width * 4;
         let interactive = self.prompt.is_none();
         let controls = self
-            .tab_close
-            .iter()
-            .map(|r| aurora_ui::Region::from(*r).rounded(4.))
+            .menu_open_btn
+            .into_iter()
+            .chain(self.menu_new_btn)
+            .chain(self.add_tab_btn)
+            .map(|r| aurora_ui::Region::from(r).rounded(6.))
+            .chain(
+                self.tab_hits
+                    .iter()
+                    .map(|t| aurora_ui::Region::from(t.close).rounded(4.)),
+            )
             .chain(
                 self.rail_hits
                     .iter()
@@ -1785,16 +2293,88 @@ impl App {
             .filter(|_| interactive);
         self.feedback
             .paint(&mut canvas, &self.palette.tokens, controls);
-        let (buffer, shm_canvas) = self
-            .pool
-            .create_buffer(width, height, stride, wl_shm::Format::Argb8888)
-            .context("creating editor buffer")?;
-        canvas.write_argb8888(shm_canvas)?;
-        self.window.wl_surface().damage_buffer(0, 0, width, height);
-        buffer
-            .attach_to(self.window.wl_surface())
-            .context("attaching editor buffer")?;
-        self.window.commit();
+
+        let mut ids = aurora_ui::scene::IdGen::new(2);
+        let mut overlays = Vec::new();
+        let toolbar = self.chrome_px(TOOLBAR);
+        let status_h = self.chrome_px(STATUS);
+        let gutter = self.chrome_px(GUTTER);
+        overlays.push(
+            aurora_scene::Node::new(
+                ids.next_id(),
+                aurora_scene::Rect::xywh(
+                    RAIL + gutter,
+                    toolbar,
+                    (width - RAIL - gutter).max(1),
+                    (height - toolbar - status_h).max(1),
+                ),
+            )
+            .with_name("editor.canvas")
+            .with_interactive(true)
+            .with_cursor(aurora_scene::CursorHint::Text),
+        );
+        for (rect, name, role, label) in [
+            (
+                self.menu_open_btn,
+                "editor.menu.open",
+                "button",
+                editor::t(editor::Key::MenuOpen),
+            ),
+            (
+                self.menu_new_btn,
+                "editor.menu.new",
+                "button",
+                editor::t(editor::Key::MenuNew),
+            ),
+            (
+                self.add_tab_btn,
+                "editor.tab.add",
+                "button",
+                "+".to_string(),
+            ),
+        ] {
+            if let Some(r) = rect {
+                overlays.push(
+                    aurora_scene::Node::new(
+                        ids.next_id(),
+                        aurora_scene::Rect::xywh(r.x, r.y, r.width, r.height),
+                    )
+                    .with_name(name)
+                    .with_interactive(interactive)
+                    .with_cursor(aurora_scene::CursorHint::Pointer)
+                    .with_semantics(aurora_scene::Semantics::new(role, label)),
+                );
+            }
+        }
+        for hit in &self.tab_hits {
+            overlays.push(
+                aurora_scene::Node::new(
+                    ids.next_id(),
+                    aurora_scene::Rect::xywh(
+                        hit.bounds.x,
+                        hit.bounds.y,
+                        hit.bounds.width,
+                        hit.bounds.height,
+                    ),
+                )
+                .with_name(format!("editor.tab.{}", hit.index))
+                .with_interactive(interactive)
+                .with_cursor(aurora_scene::CursorHint::Pointer)
+                .with_semantics(aurora_scene::Semantics::new(
+                    "tab",
+                    self.tab_label(hit.index),
+                )),
+            );
+        }
+        self.scene.present_canvas_with_overlay(
+            self.window.wl_surface(),
+            &canvas,
+            &self.palette.tokens,
+            Some(&self.text),
+            width,
+            height,
+            overlays,
+        )?;
         Ok(())
     }
 }
@@ -2040,6 +2620,28 @@ impl WindowHandler for App {
 }
 
 delegate_noop!(App: ignore ZwpTextInputManagerV3);
+delegate_noop!(App: ignore WpFractionalScaleManagerV1);
+delegate_noop!(App: ignore WpViewporter);
+delegate_noop!(App: ignore WpViewport);
+delegate_noop!(App: ignore WpCursorShapeManagerV1);
+delegate_noop!(App: ignore WpCursorShapeDeviceV1);
+
+impl Dispatch<WpFractionalScaleV1, ()> for App {
+    fn event(
+        state: &mut Self,
+        _: &WpFractionalScaleV1,
+        event: FractionalScaleEvent,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let FractionalScaleEvent::PreferredScale { scale } = event
+            && state.scene.set_preferred_scale(scale)
+        {
+            state.needs_redraw = true;
+        }
+    }
+}
 
 impl Dispatch<ZwpTextInputV3, ()> for App {
     fn event(
@@ -2212,6 +2814,12 @@ impl KeyboardHandler for App {
                 let directory = self.default_directory();
                 self.open_prompt(PromptKind::Open, &format!("{}/", directory.display()));
             }
+            Keysym::n | Keysym::t if ctrl => {
+                self.new_tab();
+            }
+            Keysym::w if ctrl => {
+                self.close_tab(self.active_tab);
+            }
             Keysym::f if ctrl => {
                 let existing = self.document.find_query().to_string();
                 self.open_prompt(PromptKind::Find, &existing);
@@ -2285,8 +2893,15 @@ impl PointerHandler for App {
             // Motion without a button is what drives `.ed-item:hover`; the
             // press filter below must not swallow it.
             match &event.kind {
-                PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
+                PointerEventKind::Enter { serial } => {
                     self.hover_rail(x, y);
+                    self.cursor_shape
+                        .on_enter(*serial, self.cursor_hint_at(x, y));
+                    continue;
+                }
+                PointerEventKind::Motion { .. } => {
+                    self.hover_rail(x, y);
+                    self.cursor_shape.set(self.cursor_hint_at(x, y));
                     continue;
                 }
                 PointerEventKind::Axis { vertical, .. }
@@ -2303,6 +2918,7 @@ impl PointerHandler for App {
                 }
                 PointerEventKind::Leave { .. } => {
                     self.hover_rail(f64::from(RAIL), 0.0);
+                    self.cursor_shape.on_leave();
                     continue;
                 }
                 PointerEventKind::Press { button, .. }
@@ -2312,10 +2928,31 @@ impl PointerHandler for App {
             if self.cell_width <= 0.0 {
                 continue;
             }
-            // The tab's × closes the window through the same unsaved-buffer
-            // guard as the compositor's close button.
-            if self.tab_close.is_some_and(|rect| rect.contains(x, y)) {
-                self.try_close();
+            // Visible menu "Open" / "New" and pinned `+` button (UF2).
+            if self.menu_open_btn.is_some_and(|rect| rect.contains(x, y)) {
+                self.launch_file_picker();
+                continue;
+            }
+            if self.menu_new_btn.is_some_and(|rect| rect.contains(x, y))
+                || self.add_tab_btn.is_some_and(|rect| rect.contains(x, y))
+            {
+                self.new_tab();
+                if let Err(err) = self.draw(qh) {
+                    eprintln!("editor draw failed: {err:?}");
+                }
+                continue;
+            }
+            if let Some(hit) = self
+                .tab_hits
+                .iter()
+                .find(|t| t.bounds.contains(x, y) || t.close.contains(x, y))
+                .copied()
+            {
+                if hit.close.contains(x, y) {
+                    self.close_tab(hit.index);
+                } else {
+                    self.switch_to_tab(hit.index);
+                }
                 self.needs_redraw = true;
                 if let Err(err) = self.draw(qh) {
                     eprintln!("editor draw failed: {err:?}");
@@ -2391,9 +3028,12 @@ impl CompositorHandler for App {
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: &wl_surface::WlSurface,
-        _: i32,
+        surface: &wl_surface::WlSurface,
+        new_factor: i32,
     ) {
+        if surface == self.window.wl_surface() && self.scene.set_integer_scale(new_factor) {
+            self.needs_redraw = true;
+        }
     }
 
     fn transform_changed(
@@ -2461,6 +3101,9 @@ impl SeatHandler for App {
         }
         if capability == Capability::Pointer && self.pointer.is_none() {
             self.pointer = self.seat_state.get_pointer(qh, &seat).ok();
+            if let Some(pointer) = &self.pointer {
+                self.cursor_shape.attach_pointer(pointer, qh);
+            }
         }
     }
 
@@ -2487,6 +3130,7 @@ impl SeatHandler for App {
         if capability == Capability::Pointer
             && let Some(pointer) = self.pointer.take()
         {
+            self.cursor_shape.detach_pointer();
             pointer.release();
         }
     }
@@ -3126,5 +3770,31 @@ mod tests {
             parse_uri_list("file:///home/u/%E6%96%87.txt"),
             [PathBuf::from("/home/u/文.txt")]
         );
+    }
+
+    #[test]
+    fn uf2_toolbar_keeps_open_new_and_pinned_plus_clickable_on_tab_overflow() {
+        // 25 wide tabs inside a 680 px window must never clip or collide with
+        // the visible menu Open/New buttons or the pinned right-end `+` button.
+        let tabs = vec![140; 25];
+        let bar = compute_toolbar_layout(680, 36, 27, 48, 48, 44, &tabs, 18);
+        assert!(bar.open_btn.x >= 0 && bar.open_btn.width >= 36);
+        assert!(bar.new_btn.x > bar.open_btn.x + bar.open_btn.width);
+        assert!(bar.add_btn.x > bar.new_btn.x + bar.new_btn.width);
+        assert!(bar.add_btn.x + bar.add_btn.width <= bar.state_x);
+        assert!(bar.state_x + 44 <= 680);
+        assert!(!bar.visible_tabs.is_empty());
+        assert!(
+            bar.visible_tabs.iter().any(|(idx, _)| *idx == 18),
+            "active tab must remain visible during overflow"
+        );
+        for (_, rect) in &bar.visible_tabs {
+            assert!(rect.x >= bar.tabs_left);
+            assert!(
+                rect.x + rect.width <= bar.add_btn.x,
+                "tab overlapped pinned + button: {rect:?} vs {:?}",
+                bar.add_btn
+            );
+        }
     }
 }

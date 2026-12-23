@@ -9,7 +9,7 @@ fi
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
 export DBUS_SYSTEM_BUS_ADDRESS="$DBUS_SESSION_BUS_ADDRESS"
 export LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe
-cargo build --quiet -p aurora-comp -p aurora-shell -p aurora-net -p aurora-bt
+cargo build --quiet -p aurora-comp --features aurora-comp/test-hooks -p aurora-shell -p aurora-net -p aurora-bt
 source scripts/lib-wait.sh
 
 TMP="$(mktemp -d /tmp/aurora-quick-switches.XXXXXX)"

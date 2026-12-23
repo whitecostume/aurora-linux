@@ -11,7 +11,7 @@ if [[ ${1:-} != --fixture ]]; then
         echo "User session test requires root and permission to create private mount and PID namespaces." >&2
         exit 1
     fi
-    cargo build --quiet -p aurora-comp -p aurora-shell -p aurora-lock -p aurora-editor -p aurora-portal
+    cargo build --quiet -p aurora-comp --features aurora-comp/test-hooks -p aurora-shell -p aurora-lock -p aurora-editor -p aurora-portal
     tmp=$(mktemp -d /tmp/aurora-user-sessions.XXXXXX)
     trap 'rm -rf -- "$tmp"' EXIT
     # NSS resolves these fixture accounts only within the private namespace.
@@ -91,6 +91,8 @@ import sys
 with socket.socket(socket.AF_UNIX) as conn:
     conn.settimeout(5)
     conn.connect(sys.argv[1])
+    conn.sendall(b'{"kind":"hello","min_version":2,"max_version":2}\n')
+    assert json.loads(conn.makefile().readline())["ok"]
     conn.sendall(json.dumps({"kind": sys.argv[2]}).encode() + b"\n")
     reply = json.loads(conn.makefile().readline())
     assert reply["ok"], reply

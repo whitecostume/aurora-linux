@@ -6,7 +6,8 @@ license.workspace = true
 
 [features]
 skia = ["dep:skia-safe", "dep:aurora-text", "dep:anyhow"]
-present = ["skia", "dep:smithay-client-toolkit", "dep:wayland-client", "dep:wayland-egl", "dep:khronos-egl", "dep:wayland-protocols"]
+wayland = ["skia", "dep:smithay-client-toolkit", "dep:wayland-client", "dep:wayland-protocols"]
+present = ["wayland", "dep:wayland-egl", "dep:khronos-egl"]
 
 [dependencies]
 anyhow = { workspace = true, optional = true }

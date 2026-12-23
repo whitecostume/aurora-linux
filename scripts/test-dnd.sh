@@ -30,7 +30,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
-cargo build --quiet -p aurora-comp -p aurora-files -p aurora-editor -p aurora-term
+cargo build --quiet -p aurora-comp --features aurora-comp/test-hooks -p aurora-files -p aurora-editor -p aurora-term
 
 BIN="$CARGO_TARGET_DIR/debug"
 
@@ -119,11 +119,17 @@ start_compositor() {
     shift
     local socket="aurora-dnd-$$-$name"
     : >"$TMP/$name-comp.log"
+    : >"$TMP/files-app.log"
+    : >"$TMP/editor-app.log"
+    : >"$TMP/term-app.log"
     RUST_LOG="${RUST_LOG:-aurora_comp=info,smithay=error}" \
         "$BIN/aurora-comp" \
         --backend headless \
         --no-xwayland \
         --socket "$socket" \
+        --test-layout-log "$TMP/files-app.log" \
+        --test-layout-log "$TMP/editor-app.log" \
+        --test-layout-log "$TMP/term-app.log" \
         "$@" \
         >"$TMP/$name-comp.log" 2>&1 &
     COMP_PID=$!
@@ -141,21 +147,21 @@ finish_scene() {
 
 start_editor() {
     local log="$1"
-    AURORA_EDITOR_DROP_LOG="$log" WAYLAND_DISPLAY="$SOCKET" \
+    AURORA_LAYOUT_DUMP=1 AURORA_EDITOR_DROP_LOG="$log" WAYLAND_DISPLAY="$SOCKET" \
         "$BIN/aurora-editor" >"$TMP/editor-app.log" 2>&1 &
     TARGET_PID=$!
 }
 
 start_terminal() {
     local log="$1"
-    AURORA_TERM_DROP_LOG="$log" WAYLAND_DISPLAY="$SOCKET" \
+    AURORA_LAYOUT_DUMP=1 AURORA_TERM_DROP_LOG="$log" WAYLAND_DISPLAY="$SOCKET" \
         "$BIN/aurora-term" >"$TMP/term-app.log" 2>&1 &
     TARGET_PID=$!
 }
 
 start_files() {
     local log="$1"
-    AURORA_FILES_START="$LISTING" AURORA_FILES_DND_LOG="$log" \
+    AURORA_LAYOUT_DUMP=1 AURORA_FILES_START="$LISTING" AURORA_FILES_DND_LOG="$log" \
         WAYLAND_DISPLAY="$SOCKET" "$BIN/aurora-files" >"$TMP/files-app.log" 2>&1 &
     APP_PID=$!
 }

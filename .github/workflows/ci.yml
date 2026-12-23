@@ -106,6 +106,9 @@ jobs:
       - name: Line endings
         run: bash scripts/test-line-endings.sh
 
+      - name: File line-count ratchet
+        run: bash scripts/test-line-budget.sh
+
       - name: Localization catalogues and hardcoding guard
         run: |
           bash scripts/test-i18n-catalogue.sh
@@ -115,10 +118,14 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: Clippy
-        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+        run: |
+          cargo clippy --locked --workspace --all-targets -- -D warnings
+          cargo clippy --locked -p aurora-comp --features test-hooks --all-targets -- -D warnings
 
       - name: Unit tests
-        run: cargo test --locked --workspace
+        run: |
+          cargo test --locked --workspace
+          cargo test --locked -p aurora-comp --features test-hooks -- test_hooks
 
       - name: Verify Skia and test the release raster backend offline
         run: just skia
@@ -217,6 +224,14 @@ jobs:
       # headless session but no bwrap, so it runs on the runner as-is.
       - name: Trusted-binary signatures
         run: bash scripts/test-trust-signature.sh
+
+      # Typed control socket protocol: handshake, unified errors, authorization and recovery.
+      - name: Control protocol
+        run: bash scripts/test-control-protocol.sh
+
+      # Production aurora-comp must expose zero test hooks.
+      - name: Test hooks isolation
+        run: bash scripts/test-test-hooks.sh
 
       # The AI service has no Wayland dependency: this drives its Unix socket,
       # approval nonce and audit chain directly.

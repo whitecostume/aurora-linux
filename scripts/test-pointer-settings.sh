@@ -76,6 +76,8 @@ import json, socket, sys
 path, payload = sys.argv[1], sys.argv[2]
 s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
 s.connect(path)
+s.sendall(b'{"kind":"hello","min_version":2,"max_version":2}\n')
+assert json.loads(s.makefile().readline())["ok"]
 s.sendall(payload.encode() + b"\n")
 data = b""
 while not data.endswith(b"\n"):

@@ -25,3 +25,5 @@ match-count = Coincidencias: { $arg0 }
 no-matches-short = Sin coincidencias
 status-line = Línea { $arg0 }, col. { $arg1 }   líneas: { $arg2 }
 unsaved-changes = Cambios sin guardar — Ctrl+S guarda, Ctrl+Q descarta
+menu-open = Abrir
+menu-new = Nuevo

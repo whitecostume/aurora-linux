@@ -9,7 +9,7 @@ use std::{
     io::{Read, Write},
     sync::{Arc, Mutex, mpsc},
     thread,
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
 use alacritty_terminal::{
@@ -52,7 +52,7 @@ use smithay_client_toolkit::{
             globals::registry_queue_init,
             protocol::{
                 wl_data_device, wl_data_device_manager::DndAction, wl_data_source::WlDataSource,
-                wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface,
+                wl_keyboard, wl_output, wl_pointer, wl_seat, wl_surface,
             },
         },
     },
@@ -70,12 +70,23 @@ use smithay_client_toolkit::{
             window::{Window, WindowConfigure, WindowDecorations, WindowHandler},
         },
     },
-    shm::{Shm, ShmHandler, slot::SlotPool},
+    shm::{Shm, ShmHandler},
 };
 use wayland_client::delegate_noop;
-use wayland_protocols::wp::text_input::zv3::client::{
-    zwp_text_input_manager_v3::ZwpTextInputManagerV3,
-    zwp_text_input_v3::{ContentHint, ContentPurpose, Event as TextInputEvent, ZwpTextInputV3},
+use wayland_protocols::wp::{
+    cursor_shape::v1::client::{
+        wp_cursor_shape_device_v1::WpCursorShapeDeviceV1,
+        wp_cursor_shape_manager_v1::WpCursorShapeManagerV1,
+    },
+    fractional_scale::v1::client::{
+        wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
+        wp_fractional_scale_v1::{Event as FractionalScaleEvent, WpFractionalScaleV1},
+    },
+    text_input::zv3::client::{
+        zwp_text_input_manager_v3::ZwpTextInputManagerV3,
+        zwp_text_input_v3::{ContentHint, ContentPurpose, Event as TextInputEvent, ZwpTextInputV3},
+    },
+    viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
 };
 
 const FONT_FAMILY: &str = "JetBrains Mono";
@@ -84,10 +95,108 @@ const FONT_SIZE: f32 = 11.5;
 const LINE_HEIGHT: f32 = 18.86;
 const PADDING_X: f32 = 16.0;
 const PADDING_Y: f32 = 13.0;
+// UF1: right-edge scrollbar and top/bottom continuous auto-scroll edge band.
+const SCROLLBAR_WIDTH: i32 = 8;
+const SCROLLBAR_MARGIN: i32 = 4;
+const SCROLLBAR_MIN_THUMB: i32 = 24;
+const EDGE_SCROLL_ZONE: f64 = 12.0;
+const EDGE_SCROLL_INTERVAL: Duration = Duration::from_millis(40);
 // states.html .terminal-menu: 172 px, two 28 px rows inside the border and inset.
 const MENU_WIDTH: i32 = 172;
 const MENU_ROW: i32 = 28;
 const MENU_INSET: i32 = 5;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ScrollbarGeometry {
+    track_x: i32,
+    track_y: i32,
+    track_w: i32,
+    track_h: i32,
+    thumb_y: i32,
+    thumb_h: i32,
+}
+
+impl ScrollbarGeometry {
+    fn compute(
+        width: i32,
+        height: i32,
+        rows: usize,
+        history_size: usize,
+        display_offset: usize,
+    ) -> Option<Self> {
+        if history_size == 0 || height < 48 || width < 80 {
+            return None;
+        }
+        let pad_y = PADDING_Y as i32;
+        let track_x = width - SCROLLBAR_MARGIN - SCROLLBAR_WIDTH;
+        let track_y = pad_y;
+        let track_h = (height - 2 * pad_y).max(SCROLLBAR_MIN_THUMB);
+        let total = rows.saturating_add(history_size).max(1);
+        let thumb_h = ((track_h as f64 * rows as f64 / total as f64).round() as i32)
+            .clamp(SCROLLBAR_MIN_THUMB, track_h);
+        let travel = (track_h - thumb_h).max(0);
+        let clamped_offset = display_offset.min(history_size);
+        let ratio = clamped_offset as f64 / history_size as f64;
+        let thumb_y = track_y + ((1.0 - ratio) * travel as f64).round() as i32;
+        Some(Self {
+            track_x,
+            track_y,
+            track_w: SCROLLBAR_WIDTH,
+            track_h,
+            thumb_y,
+            thumb_h,
+        })
+    }
+
+    fn contains_track(self, x: f64, y: f64) -> bool {
+        let hit_left = f64::from(self.track_x - 4);
+        let hit_right = f64::from(self.track_x + self.track_w + SCROLLBAR_MARGIN);
+        x >= hit_left
+            && x <= hit_right
+            && y >= f64::from(self.track_y)
+            && y <= f64::from(self.track_y + self.track_h)
+    }
+
+    fn contains_thumb(self, x: f64, y: f64) -> bool {
+        self.contains_track(x, y)
+            && y >= f64::from(self.thumb_y)
+            && y <= f64::from(self.thumb_y + self.thumb_h)
+    }
+
+    fn offset_for_thumb_top(self, desired_thumb_y: f64, history_size: usize) -> usize {
+        if history_size == 0 {
+            return 0;
+        }
+        let travel = (self.track_h - self.thumb_h).max(1) as f64;
+        let rel = ((desired_thumb_y - f64::from(self.track_y)) / travel).clamp(0.0, 1.0);
+        ((1.0 - rel) * history_size as f64).round() as usize
+    }
+}
+
+fn edge_scroll_direction_for(
+    pointer: Option<(f64, f64)>,
+    width: i32,
+    height: i32,
+    history_size: usize,
+    display_offset: usize,
+) -> i32 {
+    if history_size == 0 {
+        return 0;
+    }
+    let Some((x, y)) = pointer else {
+        return 0;
+    };
+    if x >= f64::from(width - SCROLLBAR_WIDTH - SCROLLBAR_MARGIN - 4) {
+        return 0;
+    }
+    if y <= EDGE_SCROLL_ZONE && display_offset < history_size {
+        1
+    } else if y >= f64::from(height) - EDGE_SCROLL_ZONE && display_offset > 0 {
+        -1
+    } else {
+        0
+    }
+}
 
 /// Resolved RGB used while painting the grid.
 type Rgba = Rgb;
@@ -423,7 +532,15 @@ fn main() -> Result<()> {
     window.set_min_size(Some((400, 240)));
     window.commit();
 
-    let pool = SlotPool::new(900 * 600 * 4, &shm).context("creating shm pool")?;
+    let scene = aurora_ui::scene::SceneSurface::new(
+        &globals,
+        &qh,
+        &shm,
+        window.wl_surface(),
+        900 * 600 * 4 * 2,
+    )
+    .context("creating terminal scene surface")?;
+    let cursor_shape = aurora_ui::cursor::CursorShapeClient::bind(&globals, &qh);
     let output_state = OutputState::new(&globals, &qh);
     let seat_state = SeatState::new(&globals, &qh);
 
@@ -435,9 +552,14 @@ fn main() -> Result<()> {
         seat_state,
         shm,
         window,
-        pool,
+        scene,
+        cursor_shape,
         clipboard,
         selecting: false,
+        pointer_pos: None,
+        scrollbar_drag: None,
+        scrollbar_hover: false,
+        last_edge_scroll: Instant::now() - EDGE_SCROLL_INTERVAL,
         menu: None,
         drop_active: false,
         drop_rx: None,
@@ -477,9 +599,17 @@ fn main() -> Result<()> {
         if Settings::mtime() != app.settings_mtime {
             app.reload_settings();
         }
-        event_loop.dispatch(app.feedback.timeout(Duration::from_millis(16)), &mut app)?;
+        let timeout = if app.edge_scroll_direction() != 0 {
+            app.feedback
+                .timeout(Duration::from_millis(16))
+                .min(EDGE_SCROLL_INTERVAL)
+        } else {
+            app.feedback.timeout(Duration::from_millis(16))
+        };
+        event_loop.dispatch(timeout, &mut app)?;
         app.dirty |= app.feedback.animating();
         app.pump_pty();
+        app.step_edge_scroll();
         app.poll_drop();
         if let Some(text) = app.clipboard.take_paste() {
             let bracketed = app.term.mode().contains(TermMode::BRACKETED_PASTE);
@@ -510,7 +640,8 @@ struct App {
     seat_state: SeatState,
     shm: Shm,
     window: Window,
-    pool: SlotPool,
+    scene: aurora_ui::scene::SceneSurface,
+    cursor_shape: aurora_ui::cursor::CursorShapeClient,
     width: u32,
     height: u32,
     configured: bool,
@@ -528,6 +659,10 @@ struct App {
     /// the seat appears.
     clipboard: WaylandClipboard,
     selecting: bool,
+    pointer_pos: Option<(f64, f64)>,
+    scrollbar_drag: Option<f64>,
+    scrollbar_hover: bool,
+    last_edge_scroll: Instant,
     menu: Option<(i32, i32, Option<usize>)>,
     /// A drag is hovering the terminal; the body is outlined in the accent.
     drop_active: bool,
@@ -647,6 +782,81 @@ impl App {
             let _ = writer.write_all(bytes);
             let _ = writer.flush();
         }
+    }
+
+    fn scrollbar_geometry(&self) -> Option<ScrollbarGeometry> {
+        ScrollbarGeometry::compute(
+            self.width.max(1) as i32,
+            self.height.max(1) as i32,
+            self.dims.rows.max(1),
+            self.term.grid().history_size(),
+            self.term.grid().display_offset(),
+        )
+    }
+
+    fn scroll_to_offset(&mut self, target: usize) {
+        let history = self.term.grid().history_size();
+        let clamped = target.min(history);
+        let current = self.term.grid().display_offset();
+        let delta = clamped as i32 - current as i32;
+        if delta != 0 {
+            self.term.scroll_display(Scroll::Delta(delta));
+            self.dirty = true;
+        }
+    }
+
+    fn edge_scroll_direction(&self) -> i32 {
+        if self.menu.is_some() || self.scrollbar_drag.is_some() {
+            return 0;
+        }
+        edge_scroll_direction_for(
+            self.pointer_pos,
+            self.width.max(1) as i32,
+            self.height.max(1) as i32,
+            self.term.grid().history_size(),
+            self.term.grid().display_offset(),
+        )
+    }
+
+    fn step_edge_scroll(&mut self) {
+        let dir = self.edge_scroll_direction();
+        if dir == 0 || self.last_edge_scroll.elapsed() < EDGE_SCROLL_INTERVAL {
+            return;
+        }
+        self.last_edge_scroll = Instant::now();
+        self.term.scroll_display(Scroll::Delta(dir));
+        if self.selecting
+            && let Some((px, py)) = self.pointer_pos
+        {
+            let (point, side) = self.selection_point(px, py);
+            if let Some(selection) = &mut self.term.selection {
+                selection.update(point, side);
+            }
+        }
+        self.dirty = true;
+    }
+
+    fn cursor_hint_at(&self, x: f64, y: f64) -> aurora_ui::CursorHint {
+        if let Some((menu_x, menu_y, _)) = self.menu {
+            let (menu_width, menu_row, menu_inset) = self.menu_metrics();
+            let row = (y as i32 - menu_y - menu_inset).div_euclid(menu_row);
+            let inside = (menu_x + menu_inset..menu_x + menu_width - menu_inset)
+                .contains(&(x as i32))
+                && (0..2).contains(&row);
+            let copy_enabled = self.term.selection_to_string().is_some();
+            if inside && (row == 1 || copy_enabled) {
+                return aurora_ui::CursorHint::Pointer;
+            }
+            return aurora_ui::CursorHint::Default;
+        }
+        if self.scrollbar_drag.is_some()
+            || self
+                .scrollbar_geometry()
+                .is_some_and(|sb| sb.contains_track(x, y))
+        {
+            return aurora_ui::CursorHint::Pointer;
+        }
+        aurora_ui::CursorHint::Text
     }
 
     fn selection_point(&self, x: f64, y: f64) -> (Point, Side) {
@@ -893,6 +1103,13 @@ impl App {
                 u16::from(self.text_size),
                 self.cell_height
             );
+            let pad_x = PADDING_X as i32;
+            let pad_y = PADDING_Y as i32;
+            eprintln!(
+                "layout name=term.canvas x={pad_x} y={pad_y} w={} h={}",
+                (width - 2 * pad_x).max(1),
+                (height - 2 * pad_y).max(1)
+            );
         }
 
         let blank = CellView {
@@ -1133,18 +1350,92 @@ impl App {
         });
         self.feedback
             .paint(&mut canvas, &self.theme.tokens, controls);
-        let stride = width * 4;
-        let (buffer, shm_canvas) = self
-            .pool
-            .create_buffer(width, height, stride, wl_shm::Format::Argb8888)
-            .context("creating terminal buffer")?;
-        canvas.write_argb8888(shm_canvas)?;
 
-        self.window.wl_surface().damage_buffer(0, 0, width, height);
-        buffer
-            .attach_to(self.window.wl_surface())
-            .context("attaching terminal buffer")?;
-        self.window.commit();
+        // Build retained scene-tree overlays for UF1 scrollbar, UF4 cursor hints,
+        // and A3 layout export, then present via SceneSurface (fractional scale +
+        // damage-clipped Skia replay + exact damage_buffer + idle commit skip).
+        let mut ids = aurora_ui::scene::IdGen::new(2);
+        let mut overlays = Vec::new();
+        let canvas_hit =
+            aurora_scene::Node::new(ids.next_id(), aurora_scene::Rect::xywh(0, 0, width, height))
+                .with_name("term.canvas")
+                .with_interactive(true)
+                .with_cursor(aurora_scene::CursorHint::Text);
+        overlays.push(canvas_hit);
+
+        if let Some(sb) = self.scrollbar_geometry() {
+            if std::env::var_os("AURORA_LAYOUT_DUMP").is_some() {
+                eprintln!(
+                    "layout name=term.scrollbar.track x={} y={} w={} h={}",
+                    sb.track_x, sb.track_y, sb.track_w, sb.track_h
+                );
+                eprintln!(
+                    "layout name=term.scrollbar.thumb x={} y={} w={} h={}",
+                    sb.track_x, sb.thumb_y, sb.track_w, sb.thumb_h
+                );
+            }
+            let track_color = if self.theme.tokens.dark {
+                [255, 255, 255, 18]
+            } else {
+                [0, 0, 0, 18]
+            };
+            let thumb_color = if self.scrollbar_drag.is_some() {
+                self.theme.tokens.accent
+            } else if self.scrollbar_hover {
+                let [r, g, b, _] = self.theme.tokens.text;
+                [r, g, b, 150]
+            } else {
+                let [r, g, b, _] = self.theme.tokens.text;
+                [r, g, b, 88]
+            };
+            overlays.push(aurora_ui::scene::scrollbar_nodes(
+                &mut ids,
+                aurora_scene::Rect::xywh(sb.track_x, sb.track_y, sb.track_w, sb.track_h),
+                aurora_scene::Rect::xywh(sb.track_x, sb.thumb_y, sb.track_w, sb.thumb_h),
+                track_color,
+                thumb_color,
+                Some("term.scrollbar"),
+            ));
+        }
+
+        if let Some((mx, my, _)) = self.menu {
+            for row in 0..2 {
+                let enabled = row != 0 || copy_enabled;
+                let mut item = aurora_scene::Node::new(
+                    ids.next_id(),
+                    aurora_scene::Rect::xywh(
+                        mx + inset,
+                        my + inset + row * row_height,
+                        menu_width - 2 * inset,
+                        row_height,
+                    ),
+                )
+                .with_interactive(enabled)
+                .with_cursor(if enabled {
+                    aurora_scene::CursorHint::Pointer
+                } else {
+                    aurora_scene::CursorHint::Default
+                });
+                item.semantics = Some(
+                    aurora_scene::Semantics::new(
+                        "menuitem",
+                        if row == 0 { "copy" } else { "paste" },
+                    )
+                    .disabled(!enabled),
+                );
+                overlays.push(item);
+            }
+        }
+
+        self.scene.present_canvas_with_overlay(
+            self.window.wl_surface(),
+            &canvas,
+            &self.theme.tokens,
+            Some(&self.text),
+            width,
+            height,
+            overlays,
+        )?;
         self.dirty = false;
         Ok(())
     }
@@ -1416,9 +1707,12 @@ impl CompositorHandler for App {
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: &wl_surface::WlSurface,
-        _: i32,
+        surface: &wl_surface::WlSurface,
+        new_factor: i32,
     ) {
+        if surface == self.window.wl_surface() && self.scene.set_integer_scale(new_factor) {
+            self.dirty = true;
+        }
     }
 
     fn transform_changed(
@@ -1478,6 +1772,9 @@ impl SeatHandler for App {
         self.clipboard.attach(qh, &seat);
         if capability == Capability::Pointer && self.pointer.is_none() {
             self.pointer = self.seat_state.get_pointer(qh, &seat).ok();
+            if let Some(pointer) = &self.pointer {
+                self.cursor_shape.attach_pointer(pointer, qh);
+            }
         }
         if capability == Capability::Keyboard && self.keyboard.is_none() {
             self.keyboard = self.seat_state.get_keyboard(qh, &seat, None).ok();
@@ -1497,6 +1794,7 @@ impl SeatHandler for App {
         if capability == Capability::Pointer
             && let Some(pointer) = self.pointer.take()
         {
+            self.cursor_shape.detach_pointer();
             pointer.release();
         }
         if capability == Capability::Keyboard
@@ -1516,6 +1814,28 @@ impl SeatHandler for App {
 }
 
 delegate_noop!(App: ignore ZwpTextInputManagerV3);
+delegate_noop!(App: ignore WpFractionalScaleManagerV1);
+delegate_noop!(App: ignore WpViewporter);
+delegate_noop!(App: ignore WpViewport);
+delegate_noop!(App: ignore WpCursorShapeManagerV1);
+delegate_noop!(App: ignore WpCursorShapeDeviceV1);
+
+impl Dispatch<WpFractionalScaleV1, ()> for App {
+    fn event(
+        state: &mut Self,
+        _: &WpFractionalScaleV1,
+        event: FractionalScaleEvent,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let FractionalScaleEvent::PreferredScale { scale } = event
+            && state.scene.set_preferred_scale(scale)
+        {
+            state.dirty = true;
+        }
+    }
+}
 
 impl Dispatch<ZwpTextInputV3, ()> for App {
     fn event(
@@ -1564,6 +1884,33 @@ impl PointerHandler for App {
             }
             self.feedback.pointer(&event.kind, event.position);
             let (x, y) = event.position;
+            match &event.kind {
+                PointerEventKind::Enter { serial } => {
+                    self.pointer_pos = Some((x, y));
+                    self.cursor_shape
+                        .on_enter(*serial, self.cursor_hint_at(x, y));
+                }
+                PointerEventKind::Motion { .. } => {
+                    self.pointer_pos = Some((x, y));
+                    let sb_hover = self
+                        .scrollbar_geometry()
+                        .is_some_and(|sb| sb.contains_track(x, y));
+                    if sb_hover != self.scrollbar_hover {
+                        self.scrollbar_hover = sb_hover;
+                        self.dirty = true;
+                    }
+                    self.cursor_shape.set(self.cursor_hint_at(x, y));
+                }
+                PointerEventKind::Leave { .. } => {
+                    self.pointer_pos = None;
+                    if self.scrollbar_hover {
+                        self.scrollbar_hover = false;
+                        self.dirty = true;
+                    }
+                    self.cursor_shape.on_leave();
+                }
+                _ => {}
+            }
             let (menu_width, menu_row, menu_inset) = self.menu_metrics();
             if let Some((menu_x, menu_y, _)) = self.menu {
                 let row = (y as i32 - menu_y - menu_inset).div_euclid(menu_row);
@@ -1589,6 +1936,7 @@ impl PointerHandler for App {
                                 _ => {}
                             }
                         }
+                        self.cursor_shape.set(self.cursor_hint_at(x, y));
                         self.dirty = true;
                     }
                     _ => {}
@@ -1597,6 +1945,22 @@ impl PointerHandler for App {
             }
             match event.kind {
                 PointerEventKind::Press { button: 0x110, .. } => {
+                    if let Some(sb) = self.scrollbar_geometry()
+                        && sb.contains_track(x, y)
+                    {
+                        self.selecting = false;
+                        if sb.contains_thumb(x, y) {
+                            self.scrollbar_drag = Some(y - f64::from(sb.thumb_y));
+                        } else {
+                            let desired_top = y - f64::from(sb.thumb_h) * 0.5;
+                            let target = sb
+                                .offset_for_thumb_top(desired_top, self.term.grid().history_size());
+                            self.scroll_to_offset(target);
+                            self.scrollbar_drag = Some(f64::from(sb.thumb_h) * 0.5);
+                        }
+                        self.dirty = true;
+                        continue;
+                    }
                     let (point, side) = self.selection_point(x, y);
                     self.term.selection = Some(Selection::new(SelectionType::Simple, point, side));
                     self.selecting = true;
@@ -1607,12 +1971,21 @@ impl PointerHandler for App {
                     let y = (y as i32)
                         .clamp(0, (self.height as i32 - 2 * (menu_inset + menu_row)).max(0));
                     self.selecting = false;
+                    self.scrollbar_drag = None;
                     self.menu = Some((x, y, None));
                     self.dirty = true;
                 }
-                PointerEventKind::Release { button: 0x110, .. }
-                | PointerEventKind::Leave { .. } => {
+                PointerEventKind::Release { button: 0x110, .. } => {
                     self.selecting = false;
+                    if self.scrollbar_drag.take().is_some() {
+                        self.dirty = true;
+                    }
+                }
+                PointerEventKind::Leave { .. } => {
+                    self.selecting = false;
+                    if self.scrollbar_drag.take().is_some() {
+                        self.dirty = true;
+                    }
                 }
                 PointerEventKind::Axis { vertical, .. } => {
                     let direction = if vertical.discrete != 0 {
@@ -1627,6 +2000,14 @@ impl PointerHandler for App {
                     }
                 }
                 _ => {}
+            }
+            if let Some(grab_offset) = self.scrollbar_drag {
+                if let Some(sb) = self.scrollbar_geometry() {
+                    let target =
+                        sb.offset_for_thumb_top(y - grab_offset, self.term.grid().history_size());
+                    self.scroll_to_offset(target);
+                }
+                continue;
             }
             if self.selecting {
                 let (point, side) = self.selection_point(x, y);
@@ -1903,3 +2284,100 @@ delegate_shm!(App);
 delegate_xdg_shell!(App);
 delegate_xdg_window!(App);
 delegate_registry!(App);
+
+#[cfg(test)]
+mod uf1_tests {
+    use super::*;
+
+    #[test]
+    fn scrollbar_geometry_tracks_viewport_and_inverts_drag_offset() {
+        assert!(ScrollbarGeometry::compute(900, 600, 24, 0, 0).is_none());
+        let bottom = ScrollbarGeometry::compute(900, 600, 24, 100, 0).unwrap();
+        assert_eq!(
+            bottom.thumb_y + bottom.thumb_h,
+            bottom.track_y + bottom.track_h
+        );
+        let top = ScrollbarGeometry::compute(900, 600, 24, 100, 100).unwrap();
+        assert_eq!(top.thumb_y, top.track_y);
+        let mid = ScrollbarGeometry::compute(900, 600, 24, 100, 50).unwrap();
+        assert!(mid.thumb_y > top.thumb_y && mid.thumb_y < bottom.thumb_y);
+        assert_eq!(
+            bottom.offset_for_thumb_top(f64::from(top.thumb_y), 100),
+            100
+        );
+        assert_eq!(
+            bottom.offset_for_thumb_top(f64::from(bottom.thumb_y), 100),
+            0
+        );
+        assert!((bottom.offset_for_thumb_top(f64::from(mid.thumb_y), 100) as i32 - 50).abs() <= 1);
+    }
+
+    #[test]
+    fn edge_auto_scroll_triggers_at_top_and_bottom_and_stops_at_extents() {
+        assert_eq!(
+            edge_scroll_direction_for(Some((200.0, 2.0)), 900, 600, 50, 0),
+            1
+        );
+        assert_eq!(
+            edge_scroll_direction_for(Some((200.0, 2.0)), 900, 600, 50, 50),
+            0
+        );
+        assert_eq!(
+            edge_scroll_direction_for(Some((200.0, 596.0)), 900, 600, 50, 20),
+            -1
+        );
+        assert_eq!(
+            edge_scroll_direction_for(Some((200.0, 596.0)), 900, 600, 50, 0),
+            0
+        );
+        assert_eq!(
+            edge_scroll_direction_for(Some((200.0, 300.0)), 900, 600, 50, 20),
+            0
+        );
+        assert_eq!(edge_scroll_direction_for(None, 900, 600, 50, 20), 0);
+    }
+
+    #[test]
+    fn cross_screen_drag_selection_extends_with_scroll_and_copies_complete_text() {
+        let dims = TermDims { cols: 40, rows: 10 };
+        let events = TermEvents {
+            title: Arc::new(Mutex::new(None)),
+            writer: Arc::new(Mutex::new(Box::new(std::io::sink()))),
+        };
+        let mut term = Term::new(Default::default(), &dims, events);
+        let mut proc: Processor = Processor::new();
+        for i in 1..=35 {
+            let line = format!("LINE-{i:02}\r\n");
+            proc.advance(&mut term, line.as_bytes());
+        }
+        assert!(term.grid().history_size() >= 20);
+        // Start selection on bottom screen row 8 (LINE-34), then auto-scroll up 15 lines
+        // and extend selection to top row 0 so the selection spans multiple screens.
+        let start_offset = term.grid().display_offset() as i32;
+        let start = Point::new(Line(8 - start_offset), Column(0));
+        term.selection = Some(Selection::new(SelectionType::Simple, start, Side::Left));
+        for _ in 0..15 {
+            term.scroll_display(Scroll::Delta(1));
+            let off = term.grid().display_offset() as i32;
+            let end = Point::new(Line(-off), Column(0));
+            term.selection.as_mut().unwrap().update(end, Side::Left);
+        }
+        let copied = term
+            .selection_to_string()
+            .expect("selection must produce text");
+        let lines: Vec<&str> = copied.lines().collect();
+        assert!(
+            lines.len() >= 18,
+            "expected cross-screen selection >= 18 lines, got {}",
+            lines.len()
+        );
+        assert!(
+            copied.contains("LINE-15"),
+            "missing earlier scrolled line in: {copied}"
+        );
+        assert!(
+            copied.contains("LINE-32"),
+            "missing bottom line in: {copied}"
+        );
+    }
+}

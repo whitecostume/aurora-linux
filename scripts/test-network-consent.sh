@@ -6,7 +6,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
-cargo build --quiet -p aurora-comp -p aurora-appd -p aurora-picker
+cargo build --quiet -p aurora-comp --features aurora-comp/test-hooks -p aurora-appd -p aurora-picker
 BIN="$CARGO_TARGET_DIR/debug"
 TMP="$(mktemp -d /tmp/aurora-network-consent.XXXXXX)"
 OUT="${AURORA_NETWORK_TEST_OUTPUT:-$ROOT/out/network-consent}"

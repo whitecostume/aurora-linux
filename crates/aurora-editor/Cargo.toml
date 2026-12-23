@@ -9,6 +9,7 @@ name = "aurora-editor"
 path = "src/main.rs"
 
 [dependencies]
+aurora-scene = { workspace = true, features = ["wayland"] }
 aurora-ui.workspace = true
 anyhow.workspace = true
 aurora-common = { path = "../aurora-common" }

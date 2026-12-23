@@ -25,3 +25,5 @@ match-count = 匹配：{ $arg0 } 处
 no-matches-short = 没有匹配
 status-line = 第 { $arg0 } 行，第 { $arg1 } 列   { $arg2 } 行
 unsaved-changes = 有未保存的更改 — Ctrl+S 保存，Ctrl+Q 放弃
+menu-open = 打开
+menu-new = 新建
