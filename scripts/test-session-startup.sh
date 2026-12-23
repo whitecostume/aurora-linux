@@ -55,9 +55,12 @@ case "${0##*/}" in
             "--user start xdg-desktop-portal.service"*) sleep 4 ;;
             "--user --no-block start aurora-autostart.service") touch "$TRACE.shell" ;;
         esac ;;
+    aurora-lock)
+        echo "lock $*" >>"$TRACE"
+        [[ $SCENE != lock-failed ]] ;;
 esac
 MOCK
-for cmd in id loginctl systemd-detect-virt xdg-user-dirs-update logger dbus-update-activation-environment systemctl; do
+for cmd in id loginctl systemd-detect-virt xdg-user-dirs-update logger dbus-update-activation-environment systemctl aurora-lock; do
     ln -s mock "$tmp/bin/$cmd"
 done
 cat >"$tmp/bin/aurora-comp" <<'PY'
@@ -79,9 +82,16 @@ signal.signal(signal.SIGTERM, stop)
 signal.signal(signal.SIGUSR1, crash)
 with open(os.environ["TRACE"] + ".compositor-pid", "w") as out:
     print(os.getpid(), file=out)
+if os.environ.get("SCENE") == "early-crash":
+    sys.exit(9)
 with socket.socket(socket.AF_UNIX) as listener:
     listener.bind(os.path.join(os.environ["XDG_RUNTIME_DIR"], os.environ["WAYLAND_DISPLAY"]))
     listener.listen()
+    ready_fd = os.environ.get("AURORA_READY_FD")
+    if ready_fd:
+        fd = int(ready_fd)
+        os.write(fd, b"READY=1\n")
+        os.close(fd)
     signal.pause()
 PY
 chmod +x "$tmp/bin/mock" "$tmp/bin/aurora-comp"
@@ -121,12 +131,63 @@ diff -u - "$TRACE" <<'EXPECTED'
 import
 --user start aurora-session.target
 --user --no-block start xdg-desktop-portal.service xdg-document-portal.service
---user start aurora-shell.service
 --user --no-block start aurora-autostart.service
 --user --no-block stop aurora-session.target
 compositor stopped
 --user stop aurora-session.target
 EXPECTED
+
+# A7: legacy per-user template path (without --authenticated) must unlock
+# through aurora-lock --boot first, then invoke the exact same unified user
+# unit graph without any sleep polling.
+rm -f "$TRACE" "$TRACE.shell" "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY"
+export AURORA_RUNTIME_DIR="$tmp/aurora-runtime"
+sh "$tmp/session" &
+pid=$!
+for _ in {1..100}; do
+    [[ ! -e "$TRACE.shell" ]] || break
+    sleep .02
+done
+[[ -f "$TRACE.shell" ]]
+kill -TERM "$pid"
+wait "$pid" || [[ $? == 143 ]]
+pid=
+diff -u - "$TRACE" <<'EXPECTED'
+--user stop aurora-shell.service
+lock --boot
+import
+--user start aurora-session.target
+--user --no-block start xdg-desktop-portal.service xdg-document-portal.service
+--user --no-block start aurora-autostart.service
+--user --no-block stop aurora-session.target
+compositor stopped
+--user stop aurora-session.target
+EXPECTED
+
+# A7: an early compositor crash closes AURORA_READY_FD and must fail fast
+# without starting any user session units or sleeping for a timeout.
+rm -f "$TRACE" "$TRACE.shell" "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY"
+SCENE=early-crash timeout 3 sh "$tmp/session" --authenticated 2>"$tmp/early-crash" && exit 1 || [[ $? == 1 ]]
+[[ ! -e "$TRACE.shell" ]]
+if grep -q 'start aurora-session.target' "$TRACE" 2>/dev/null; then exit 1; fi
+
+# A7: failed boot lock on the legacy path keeps the desktop locked and never
+# starts aurora-session.target.
+rm -f "$TRACE" "$TRACE.shell" "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY"
+SCENE=lock-failed timeout 3 sh "$tmp/session" 2>"$tmp/lock-failed" && exit 1 || [[ $? == 1 ]]
+[[ ! -e "$TRACE.shell" ]]
+if grep -q 'start aurora-session.target' "$TRACE" 2>/dev/null; then exit 1; fi
+unset AURORA_RUNTIME_DIR
+
+# A7: session startup scripts and units must not contain sleep polling loops.
+for f in resources/aurora-session.sh resources/aurora-greeter.sh \
+    resources/systemd/aurora-session@.service resources/systemd/user/aurora-*.service \
+    resources/systemd/user/aurora-session.target; do
+    if grep -Eq '(^|[[:space:];])sleep[[:space:]]' "$f"; then
+        echo "Unexpected sleep polling in $f" >&2
+        exit 1
+    fi
+done
 
 for SCENE in interrupted import-failure; do
     rm -f "$TRACE" "$TRACE.shell" "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY"
@@ -204,7 +265,7 @@ for reason in crashes console; do
     rm -f "$TRACE" "$TRACE.shell" "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY"
     sh "$tmp/session" --authenticated 2>"$tmp/$reason" &
     pid=$!
-    wait_for_log "$TRACE" 'start aurora-shell.service'
+    wait_for_log "$TRACE" 'start aurora-session.target'
     grep -q 'Aurora safe mode' "$tmp/$reason"
     kill -TERM "$pid"
     wait "$pid" || [[ $? == 143 ]]

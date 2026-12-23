@@ -2,7 +2,7 @@ use super::*;
 
 /// A compact relative timestamp for an AI history row.
 pub(super) fn ai_age_label(time: u64) -> String {
-    aurora_i18n::relative_time(aurora_ai::now().saturating_sub(time))
+    aurora_i18n::relative_time(aurora_ai_proto::now().saturating_sub(time))
 }
 
 /// The app tile a notification row shows. The protocol carries an app name,

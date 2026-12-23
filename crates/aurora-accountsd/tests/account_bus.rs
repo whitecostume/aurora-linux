@@ -1,7 +1,7 @@
 //! Private D-Bus with deterministic policy and session fixtures, real Fedora
 //! account databases and tools. Only run via scripts/test-account-service.sh.
+use aurora_accountsd::start;
 use aurora_common::account_management::{Change, apply, fetch};
-use aurora_updated::{BusKind, start};
 use std::{
     collections::HashMap,
     path::Path,
@@ -200,7 +200,7 @@ fn fedora_account_service() {
         .unwrap()
         .build()
         .unwrap();
-    let _service = async_io::block_on(start(BusKind::System)).unwrap();
+    let _service = async_io::block_on(start()).unwrap();
     let name = String::from("qaexample");
     let create = Change::Create {
         name: name.clone(),

@@ -1,6 +1,11 @@
-//! Settings and the privileged system service share a closed set of changes.
-//! Passwords are carried separately on a sealed anonymous file descriptor.
+//! Settings and the privileged `org.aurora.Accounts1` service share a closed
+//! set of changes. Passwords are carried separately on a sealed anonymous file
+//! descriptor.
 use serde::{Deserialize, Serialize};
+
+pub const SERVICE_NAME: &str = "org.aurora.Accounts1";
+pub const OBJECT_PATH: &str = "/org/aurora/Accounts1";
+pub const INTERFACE: &str = "org.aurora.Accounts1";
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Snapshot {
@@ -106,9 +111,9 @@ mod client {
             .map_err(|_| "unavailable")?;
         let reply = connection
             .call_method(
-                Some("org.aurora.Update1"),
-                "/org/aurora/Update1",
-                Some("org.aurora.Update1"),
+                Some(SERVICE_NAME),
+                OBJECT_PATH,
+                Some(INTERFACE),
                 method,
                 body,
             )

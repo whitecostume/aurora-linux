@@ -21,7 +21,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use aurora_ai::{AiRequest, AiResponse, SOCKET_NAME};
+use aurora_ai_proto::{AiRequest, AiResponse, SOCKET_NAME};
 use smithay_client_toolkit::reexports::calloop::channel::Sender;
 
 /// What the reader thread reports to the shell.

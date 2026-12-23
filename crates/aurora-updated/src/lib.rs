@@ -2,7 +2,8 @@
 //!
 //! `org.aurora.Update1` is the only path that may change the operating system
 //! or stage application updates. Updates use `org.aurora.update.apply`.
-//! Local accounts have separate non-cached polkit actions.
+//! Local account administration lives in the separate `aurora-accountsd`
+//! service (`org.aurora.Accounts1`).
 //!
 //! The OS backend is `bootc` (overridable with `AURORA_BOOTC` for the test
 //! harness). Progress is kept in a small JSON state file so a service restart
@@ -31,10 +32,7 @@ use zbus::{
     zvariant::{Structure, Value},
 };
 
-mod account_service;
-mod accounts;
 mod download_rate;
-mod migration;
 use download_rate::DownloadRate;
 
 pub const SERVICE_NAME: &str = "org.aurora.Update1";
@@ -1773,26 +1771,6 @@ pub async fn wait_for_completion(
 
 #[zbus::interface(name = "org.aurora.Update1")]
 impl UpdateService {
-    async fn list_accounts(
-        &self,
-        #[zbus(header)] header: Header<'_>,
-        #[zbus(connection)] connection: &Connection,
-    ) -> fdo::Result<String> {
-        self.inner.list_accounts(connection, &header).await
-    }
-
-    async fn change_account(
-        &self,
-        request: &str,
-        password: zbus::zvariant::OwnedFd,
-        #[zbus(header)] header: Header<'_>,
-        #[zbus(connection)] connection: &Connection,
-    ) -> fdo::Result<String> {
-        self.inner
-            .change_account(connection, &header, request, password)
-            .await
-    }
-
     /// Read-only snapshot as JSON.
     async fn get_status(
         &self,

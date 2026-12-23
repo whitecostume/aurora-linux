@@ -177,9 +177,9 @@ PY
 
 # 3) systemd, D-Bus and polkit pick up their files from the standard paths.
 for path in \
+    "$DEST/usr/lib/systemd/system/aurora-accountsd.service" \
     "$DEST/usr/lib/systemd/system/aurora-updated.service" \
     "$DEST/usr/lib/systemd/system/aurora-session@.service" \
-    "$DEST/usr/lib/systemd/system/aurora-shell@.service" \
     "$DEST/usr/lib/systemd/system/aurora-login@.service" \
     "$DEST/usr/lib/systemd/user/aurora-session.target" \
     "$DEST/usr/lib/systemd/user/aurora-shell.service" \
@@ -188,10 +188,12 @@ for path in \
     "$DEST/usr/lib/systemd/user/aurora-ime.service" \
     "$DEST/usr/lib/systemd/user/aurora-polkit-agent.service" \
     "$DEST/usr/lib/systemd/user/aurora-store-transactions.service" \
+    "$DEST/usr/lib/systemd/user/aurora-ai.service" \
     "$DEST/usr/lib/systemd/user/aurora-vboxclient.service" \
     "$DEST/etc/pam.d/aurora" \
     "$DEST/etc/xdg/aurora-mimeapps.list" \
     "$DEST/usr/share/dbus-1/services/org.freedesktop.FileManager1.service" \
+    "$DEST/usr/share/dbus-1/system.d/org.aurora.Accounts1.conf" \
     "$DEST/usr/share/dbus-1/system.d/org.aurora.Update1.conf" \
     "$DEST/usr/share/polkit-1/actions/org.aurora.update.policy" \
     "$DEST/usr/share/polkit-1/actions/org.aurora.accounts.policy" \
@@ -302,29 +304,49 @@ grep -q '51-aurora-virtualbox-hda.conf' "$ROOT/image/install-virtualbox.sh" &&
     echo "Image test failed: install-virtualbox.sh lacks the VB6 WirePlumber disable-tsched rule" >&2
     exit 1
 }
-# The shell must not appear before the boot lock. It is still pulled in by the
-# session unit, but its ExecStartPre waits for the unlock marker that
-# `aurora-session` writes only after PAM accepted the password.
-grep -q '^Wants=aurora-shell@%i.service' \
-    "$DEST/usr/lib/systemd/system/aurora-session@.service" || {
-    echo "Image test failed: the session unit does not start the shell" >&2
+# A7: Both session startup paths share the same systemd user unit graph
+# (`aurora-session.target` -> `aurora-shell.service`, etc.) with no legacy
+# system-side `aurora-shell@.service` and no `sleep` polling loops.
+[[ ! -e "$DEST/usr/lib/systemd/system/aurora-shell@.service" ]] || {
+    echo "Image test failed: legacy aurora-shell@.service must be removed" >&2
     exit 1
 }
-grep -q 'aurora-unlocked' \
-    "$DEST/usr/lib/systemd/system/aurora-shell@.service" || {
-    echo "Image test failed: the shell does not wait for the boot unlock" >&2
+grep -q '^Requires=aurora-shell.service' \
+    "$DEST/usr/lib/systemd/user/aurora-session.target" || {
+    echo "Image test failed: aurora-session.target does not require aurora-shell.service" >&2
+    exit 1
+}
+grep -q '^Wants=aurora-ai.service' \
+    "$DEST/usr/lib/systemd/user/aurora-session.target" || {
+    echo "Image test failed: aurora-session.target does not want aurora-ai.service" >&2
+    exit 1
+}
+grep -q '^Before=aurora-session.target' \
+    "$DEST/usr/lib/systemd/user/aurora-shell.service" || {
+    echo "Image test failed: aurora-shell.service is not ordered before aurora-session.target" >&2
+    exit 1
+}
+grep -q '^ConditionEnvironment=!AURORA_SAFE_MODE=1' \
+    "$DEST/usr/lib/systemd/user/aurora-autostart.service" || {
+    echo "Image test failed: aurora-autostart.service lacks safe-mode condition" >&2
     exit 1
 }
 grep -q 'aurora-lock --boot' "$DEST/usr/bin/aurora-session" || {
     echo "Image test failed: the session launcher never shows the boot lock" >&2
     exit 1
 }
-grep -q 'AURORA_RUNTIME_DIR:-/run/aurora' "$DEST/usr/bin/aurora-session" || {
-    echo "Image test failed: the unlock marker is not in the system runtime dir" >&2
+grep -q 'AURORA_READY_FD=3' "$DEST/usr/bin/aurora-session" || {
+    echo "Image test failed: aurora-session does not use deterministic ready fd" >&2
     exit 1
 }
-# The marker cannot live in XDG_RUNTIME_DIR: the session is a system service
-# (`init_t`) and SELinux denies creating a regular file in `user_tmp_t`.
+grep -q 'AURORA_READY_FD=3' "$DEST/usr/bin/aurora-greeter" || {
+    echo "Image test failed: aurora-greeter does not use deterministic ready fd" >&2
+    exit 1
+}
+if grep -Eq '(^|[[:space:];])sleep[[:space:]]' "$DEST/usr/bin/aurora-session" "$DEST/usr/bin/aurora-greeter"; then
+    echo "Image test failed: session launchers must not poll with sleep" >&2
+    exit 1
+fi
 grep -q '^RuntimeDirectory=aurora' \
     "$DEST/usr/lib/systemd/system/aurora-session@.service" || {
     echo "Image test failed: the session does not create /run/aurora" >&2
@@ -340,28 +362,8 @@ if grep -q '^Environment=XDG_RUNTIME_DIR=/run/user/%U' \
     echo "Image test failed: %U in a template unit resolves to /run/user/0" >&2
     exit 1
 fi
-grep -q 'marker=/run/aurora/aurora-unlocked-$(id -u)' \
-    "$DEST/usr/lib/systemd/system/aurora-shell@.service" || {
-    echo "Image test failed: the shell waits for the wrong unlock marker" >&2
-    exit 1
-}
-# `TimeoutStartSec` under [Unit] is silently ignored, which made the shell's
-# ExecStartPre fail every 45 s while the lock screen was up.
-awk '
-    /^\[/ { section = $0 }
-    /^TimeoutStartSec=infinity$/ && section == "[Service]" { found = 1 }
-    END { exit(found ? 0 : 1) }
-' "$DEST/usr/lib/systemd/system/aurora-shell@.service" || {
-    echo "Image test failed: the shell's TimeoutStartSec is not in [Service]" >&2
-    exit 1
-}
 grep -q 'aurora-firstrun 9>&- &' "$DEST/usr/bin/aurora-session" || {
     echo "Image test failed: the session launcher never starts the first-run wizard" >&2
-    exit 1
-}
-# The shell must not run as root: layer-shell is granted by executable identity.
-grep -q '^User=%i' "$DEST/usr/lib/systemd/system/aurora-shell@.service" || {
-    echo "Image test failed: aurora-shell@.service does not run as the session user" >&2
     exit 1
 }
 grep -q 'pam_systemd.so' "$DEST/etc/pam.d/aurora" || {
@@ -411,7 +413,8 @@ if "$DEST/usr/bin/aurora-session" --authenticated >"$ROOT_DIR/unprivileged-sessi
 fi
 grep -q 'requires an authenticated local greetd session' "$ROOT_DIR/unprivileged-session.log"
 
-# 5) The update service is the only root-owned writer of system state.
+# 5) Privileged system state is split between two hardened root services:
+#    aurora-updated (org.aurora.Update1) and aurora-accountsd (org.aurora.Accounts1).
 python3 - "$DEST/usr/share/polkit-1/actions/org.aurora.accounts.policy" <<'PY'
 import sys
 import xml.etree.ElementTree as ET
@@ -427,8 +430,33 @@ for action in actions:
     assert defaults.findtext("allow_active") == auth
 PY
 
-grep -q '^User=root' "$DEST/usr/lib/systemd/system/aurora-updated.service" || {
-    echo "Image test failed: aurora-updated.service does not run as root" >&2
+for setting in 'User=root' 'Type=dbus' 'BusName=org.aurora.Update1' 'NoNewPrivileges=yes' \
+    'ProtectKernelModules=yes' 'ProtectKernelLogs=yes' 'ProtectClock=yes' 'ProtectHostname=yes' \
+    'LockPersonality=yes' 'SystemCallArchitectures=native'; do
+    grep -Fxq "$setting" "$DEST/usr/lib/systemd/system/aurora-updated.service" || {
+        echo "Image test failed: aurora-updated.service lacks $setting" >&2
+        exit 1
+    }
+done
+grep -q '^ReadOnlyPaths=.*/etc/shadow' "$DEST/usr/lib/systemd/system/aurora-updated.service" || {
+    echo "Image test failed: aurora-updated.service must keep /etc/shadow read-only" >&2
+    exit 1
+}
+for setting in 'User=root' 'Type=dbus' 'BusName=org.aurora.Accounts1' 'NoNewPrivileges=yes' \
+    'PrivateNetwork=yes' 'PrivateDevices=yes' 'ProtectSystem=strict' 'ProtectKernelTunables=yes' \
+    'ProtectKernelModules=yes' 'ProtectControlGroups=yes' 'RestrictNamespaces=yes' \
+    'MemoryDenyWriteExecute=yes' 'LockPersonality=yes' 'SystemCallArchitectures=native'; do
+    grep -Fxq "$setting" "$DEST/usr/lib/systemd/system/aurora-accountsd.service" || {
+        echo "Image test failed: aurora-accountsd.service lacks $setting" >&2
+        exit 1
+    }
+done
+grep -q '^CapabilityBoundingSet=' "$DEST/usr/lib/systemd/system/aurora-accountsd.service" || {
+    echo "Image test failed: aurora-accountsd.service lacks CapabilityBoundingSet" >&2
+    exit 1
+}
+grep -qF 'aurora-accountsd.service' image/Containerfile || {
+    echo "Image test failed: Containerfile does not enable aurora-accountsd.service" >&2
     exit 1
 }
 if grep -q '^User=root' "$DEST/usr/lib/systemd/system/aurora-session@.service"; then
@@ -473,7 +501,7 @@ for reference in \
     }
 done
 # The image must enable exactly the units the install script provides.
-for unit in aurora-updated.service aurora-session@.service aurora-shell@.service aurora-installer.service aurora-flatpak-fonts.service; do
+for unit in aurora-accountsd.service aurora-updated.service aurora-session@.service aurora-installer.service aurora-flatpak-fonts.service; do
     [[ -f "resources/systemd/$unit" ]] || {
         echo "Image test failed: resources/systemd/$unit does not exist" >&2
         exit 1

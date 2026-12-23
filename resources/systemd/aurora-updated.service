@@ -6,7 +6,8 @@ Documentation=file:///usr/share/doc/aurora/README.md
 After=dbus.service network.target
 
 [Service]
-Type=simple
+Type=dbus
+BusName=org.aurora.Update1
 ExecStart=/usr/bin/aurora-updated
 Restart=on-failure
 RestartSec=2
@@ -20,8 +21,18 @@ IPAccounting=yes
 # Flatpak runs as the session user in this mount namespace and writes to
 # their home. On bootc /home resolves to /var/home. ProtectHome would
 # make that mount read-only even with a same-path ReadWritePaths entry.
-ReadOnlyPaths=/root -/run/user
+# Account databases stay strictly read-only here: local account management lives
+# in the separate aurora-accountsd.service unit.
+ReadOnlyPaths=/root -/run/user /etc/passwd /etc/shadow /etc/group /etc/gshadow
 PrivateTmp=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictRealtime=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+StateDirectory=aurora
 # cosign creates its TUF/trusted-root cache under $HOME/.sigstore even for a
 # key-based verify. Point HOME at a
 # service-owned cache directory instead of allowing writes to the real home.

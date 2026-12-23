@@ -13,6 +13,20 @@ cd "$ROOT"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
 cargo build --quiet -p aurora-ai
 
+# A9: aurora-shell must depend only on the protocol crate, never on the AI
+# runtime or appd.
+python3 - <<'PY'
+import json, subprocess
+meta = json.loads(subprocess.check_output(["cargo", "metadata", "--format-version=1", "--no-deps"], text=True))
+pkgs = {p["name"]: p for p in meta["packages"]}
+shell_deps = {d["name"] for d in pkgs["aurora-shell"]["dependencies"]}
+assert "aurora-ai-proto" in shell_deps, f"aurora-shell missing aurora-ai-proto: {sorted(shell_deps)}"
+assert "aurora-ai" not in shell_deps, f"aurora-shell must not depend on aurora-ai: {sorted(shell_deps)}"
+assert "aurora-appd" not in shell_deps, f"aurora-shell must not depend on aurora-appd: {sorted(shell_deps)}"
+proto_deps = {d["name"] for d in pkgs["aurora-ai-proto"]["dependencies"] if d.get("kind") is None}
+assert proto_deps == {"serde"}, f"aurora-ai-proto runtime deps must be minimal: {sorted(proto_deps)}"
+PY
+
 command -v python3 >/dev/null || {
     echo "AI protocol test needs python3" >&2
     exit 1

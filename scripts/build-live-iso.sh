@@ -118,6 +118,7 @@ ExecStart=
 ExecStart=:/usr/bin/sh -c 'mode=1280x800; if [ "\$(systemd-detect-virt --vm)" = oracle ]; then mode=1920x1080; fi; exec /usr/bin/aurora-comp --backend drm --drm-mode "\$mode" --spawn-installer'
 EOF
 rm -f "$BUILD/rootfs/etc/systemd/system/multi-user.target.wants/aurora-updated.service"
+rm -f "$BUILD/rootfs/etc/systemd/system/multi-user.target.wants/aurora-accountsd.service"
 # The installer uses its embedded OCI payload. Defer the offline Flatpaks to
 # the installed system and avoid shipping a second copy in the live root.
 rm -f "$BUILD/rootfs/etc/systemd/system/multi-user.target.wants/aurora-flatpak-preinstall.service"

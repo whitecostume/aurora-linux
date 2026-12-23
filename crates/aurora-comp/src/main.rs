@@ -1394,6 +1394,7 @@ fn setup_session_with_outputs(
     );
     println!("WAYLAND_DISPLAY={}", args.socket);
     println!("XDG_RUNTIME_DIR={}", runtime_dir.display());
+    crate::compat::signal_ready_fd();
 
     // Start XWayland unless disabled. It needs the compositor's socket name
     // so the server can connect back as a Wayland client.

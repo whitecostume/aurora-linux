@@ -1,8 +1,9 @@
 [Unit]
 Description=Aurora login applications
 PartOf=aurora-session.target
-After=aurora-shell.service
+After=aurora-session.target aurora-shell.service
 Requisite=aurora-shell.service
+ConditionEnvironment=!AURORA_SAFE_MODE=1
 
 [Service]
 Type=exec

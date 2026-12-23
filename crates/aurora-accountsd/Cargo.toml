@@ -1,0 +1,27 @@
+[package]
+name = "aurora-accountsd"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "aurora_accountsd"
+path = "src/lib.rs"
+
+[[bin]]
+name = "aurora-accountsd"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+async-channel.workspace = true
+async-io.workspace = true
+aurora-common.workspace = true
+libc.workspace = true
+serde_json.workspace = true
+zbus.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+aurora-common = { workspace = true, features = ["account-client"] }
+tempfile.workspace = true

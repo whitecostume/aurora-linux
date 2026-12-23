@@ -273,12 +273,14 @@ RUN install -m 0644 /usr/lib/aurora/trust/trust.pub /etc/aurora/trust.pub \
     && chmod 0755 /usr/lib/aurora/trust \
     && chmod 0644 /usr/lib/aurora/trust/*.trust
 
-# System wiring: the update service owns every write to the OS, so it is the
-# only Aurora *component* enabled at boot. The settings windows and panel use
-# NetworkManager, BlueZ and TuneD's Power Profiles D-Bus interface.
+# System wiring: aurora-updated owns OS/Flatpak updates and aurora-accountsd
+# owns local account administration, in separate hardened systemd units.
+# The settings windows and panel use NetworkManager, BlueZ and TuneD's Power
+# Profiles D-Bus interface.
 RUN systemctl enable aurora-updated.service \
         aurora-flatpak-fonts.service \
         aurora-flatpak-preinstall.service \
+        aurora-accountsd.service \
         NetworkManager.service \
         bluetooth.service \
         cups.socket \

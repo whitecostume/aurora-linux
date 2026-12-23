@@ -37,14 +37,14 @@ if vm=$(systemd-detect-virt --vm 2>/dev/null) && [[ "$vm" != oracle ]]; then
     drm_args=(--drm-mode 1280x800)
 fi
 
-/usr/bin/aurora-comp --backend drm --no-xwayland "${drm_args[@]}" &
+ready_fifo="$greeter_runtime/compositor-ready"
+mkfifo -m 600 "$ready_fifo"
+(AURORA_READY_FD=3 exec /usr/bin/aurora-comp --backend drm --no-xwayland "${drm_args[@]}" 3>"$ready_fifo") &
 children+=("$!")
-for ((attempt=0; attempt<300; attempt++)); do
-    [[ ! -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]] || break
-    kill -0 "${children[0]}" 2>/dev/null || exit 1
-    sleep 0.1
-done
-[[ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]] || exit 1
+ready_line=""
+read -r ready_line <"$ready_fifo" || true
+rm -f "$ready_fifo"
+[[ "$ready_line" == "READY=1" && -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]] || exit 1
 /usr/bin/aurora-lock --greeter &
 children+=("$!")
 wait -n "${children[@]}"

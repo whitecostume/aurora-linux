@@ -1,0 +1,38 @@
+[Unit]
+Description=Aurora local account service (org.aurora.Accounts1)
+Documentation=file:///usr/share/doc/aurora/README.md
+After=dbus.service systemd-logind.service
+
+[Service]
+Type=dbus
+BusName=org.aurora.Accounts1
+ExecStart=/usr/bin/aurora-accountsd
+Restart=on-failure
+RestartSec=2
+# Local account administration invokes shadow-utils and writes /etc/passwd,
+# /etc/shadow, /etc/group, /etc/gshadow and /var/lib/aurora/account-uids.
+User=root
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+PrivateDevices=yes
+ProtectSystem=strict
+StateDirectory=aurora
+ReadWritePaths=/etc /var/lib/aurora /run -/home -/var/home -/var/spool/mail
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+MemoryDenyWriteExecute=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_FOWNER CAP_FSETID CAP_SETUID CAP_SETGID CAP_AUDIT_WRITE CAP_SYS_RESOURCE
+
+[Install]
+WantedBy=multi-user.target

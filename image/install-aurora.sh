@@ -83,6 +83,7 @@ BINARIES=(
     aurora-portal
     aurora-screencast
     aurora-appd
+    aurora-accountsd
     aurora-updated
     aurora-update
     aurora-firstrun
@@ -111,15 +112,16 @@ LIBRARIES=(
 # Resources, as (source relative to the repository, destination under the root).
 # Most live under resources/; the installer scripts live under image/.
 RESOURCES=(
+    "resources/systemd/aurora-accountsd.service:/usr/lib/systemd/system/aurora-accountsd.service"
     "resources/systemd/aurora-updated.service:/usr/lib/systemd/system/aurora-updated.service"
     "resources/systemd/aurora-session@.service:/usr/lib/systemd/system/aurora-session@.service"
-    "resources/systemd/aurora-shell@.service:/usr/lib/systemd/system/aurora-shell@.service"
     "resources/systemd/aurora-login@.service:/usr/lib/systemd/system/aurora-login@.service"
     "resources/systemd/aurora-installer.service:/usr/lib/systemd/system/aurora-installer.service"
     "resources/systemd/aurora-flatpak-fonts.service:/usr/lib/systemd/system/aurora-flatpak-fonts.service"
     "resources/systemd/aurora-flatpak-preinstall.service:/usr/lib/systemd/system/aurora-flatpak-preinstall.service"
     "resources/systemd/bootloader-update.service.d/efi-only.conf:/usr/lib/systemd/system/bootloader-update.service.d/efi-only.conf"
     "resources/pam/aurora:/etc/pam.d/aurora"
+    "resources/dbus/org.aurora.Accounts1.conf:/usr/share/dbus-1/system.d/org.aurora.Accounts1.conf"
     "resources/dbus/org.aurora.Update1.conf:/usr/share/dbus-1/system.d/org.aurora.Update1.conf"
     "resources/polkit/org.aurora.update.policy:/usr/share/polkit-1/actions/org.aurora.update.policy"
     "resources/polkit/org.aurora.accounts.policy:/usr/share/polkit-1/actions/org.aurora.accounts.policy"

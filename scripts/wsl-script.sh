@@ -25,6 +25,7 @@ shift
 pkill --ns "$BASHPID" --nslist pid -f '^([^ ]*/)?aurora-comp --backend headless( |$)' 2>/dev/null || true
 pkill --ns "$BASHPID" --nslist pid -x aurora-shell 2>/dev/null || true
 pkill --ns "$BASHPID" --nslist pid -x aurora-updated 2>/dev/null || true
+pkill --ns "$BASHPID" --nslist pid -x aurora-accountsd 2>/dev/null || true
 sleep 1
 eval "$(dbus-launch --sh-syntax)"
 echo "=== $script ==="

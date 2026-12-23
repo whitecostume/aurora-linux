@@ -1,20 +1,26 @@
 [Unit]
-Description=Aurora portal session
+Description=Aurora desktop session
 Documentation=file:///usr/share/doc/aurora/README.md
 # xdg-desktop-portal has Requisite=graphical-session.target, and that target
-# refuses manual start/stop. Starting this unit (a dependency start) is the
-# supported way to bring the target up; the session launcher then starts the
-# portal units in a second transaction, after the target is active.
+# refuses manual start/stop. Starting this unit brings up
+# graphical-session.target and the desktop's core user services; the session
+# launcher then queues the portal units in a second transaction once the target
+# is active.
 Wants=graphical-session.target
+After=graphical-session.target
+# Both session startup paths (greetd and the legacy per-user template) start
+# the exact same systemd user unit graph through aurora-session.target.
+Requires=aurora-shell.service
 # The sandboxed input method follows the session target. It is not an app
 # scope, so the compositor trusts it for input-method and virtual-keyboard.
 Wants=aurora-ime.service
 # The PolicyKit agent answers password prompts for privileged actions
 # (system updates, system-wide Flatpak installs) with a Wayland dialog.
 Wants=aurora-polkit-agent.service
-After=graphical-session.target
 # Store transactions belong to the user session, independently of its window.
 Wants=aurora-store-transactions.service
+# AI planning and approval service (socket 0600, session-user only).
+Wants=aurora-ai.service
 # The VirtualBox clipboard bridge. Its conditions skip it outside a VirtualBox
 # guest with the Guest Additions installed.
 Wants=aurora-vboxclient.service

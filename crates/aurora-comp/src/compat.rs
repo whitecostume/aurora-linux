@@ -509,3 +509,50 @@ pub(super) fn notify_message_to_shell_event(
         }
     }
 }
+
+/// Signal deterministic startup readiness over `AURORA_READY_FD` (if set by
+/// `aurora-session` or `aurora-greeter`) once the Wayland and control sockets
+/// are bound. Writing `READY=1\n` and closing the descriptor eliminates shell
+/// `sleep` polling loops without leaking the fd to child processes.
+pub(super) fn signal_ready_fd() {
+    let Ok(raw) = std::env::var("AURORA_READY_FD") else {
+        return;
+    };
+    let Ok(fd) = raw.trim().parse::<std::os::fd::RawFd>() else {
+        return;
+    };
+    if fd <= 2 {
+        return;
+    }
+    signal_ready_fd_to(fd);
+}
+
+fn signal_ready_fd_to(fd: std::os::fd::RawFd) {
+    use std::{io::Write, os::fd::FromRawFd};
+    // SAFETY: `AURORA_READY_FD` is a dedicated write-end descriptor (> 2)
+    // opened for us by the session launcher; taking ownership closes it on drop
+    // so neither XWayland nor spawned clients can inherit it.
+    unsafe {
+        let _ = libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+        let mut file = std::fs::File::from_raw_fd(fd);
+        let _ = file.write_all(b"READY=1\n");
+        let _ = file.flush();
+    }
+}
+
+#[cfg(test)]
+mod ready_fd_tests {
+    use super::signal_ready_fd_to;
+    use std::{io::Read, os::fd::FromRawFd};
+
+    #[test]
+    fn ready_fd_writes_ready_line_and_closes() {
+        let mut fds = [0 as libc::c_int; 2];
+        assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+        signal_ready_fd_to(fds[1]);
+        let mut reader = unsafe { std::fs::File::from_raw_fd(fds[0]) };
+        let mut out = String::new();
+        reader.read_to_string(&mut out).unwrap();
+        assert_eq!(out, "READY=1\n");
+    }
+}

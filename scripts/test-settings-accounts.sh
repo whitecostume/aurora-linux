@@ -65,8 +65,8 @@ import dbus.service
 from dbus.mainloop.glib import DBusGMainLoop
 from gi.repository import GLib
 
-IFACE = "org.aurora.Update1"
-PATH = "/org/aurora/Update1"
+IFACE = "org.aurora.Accounts1"
+PATH = "/org/aurora/Accounts1"
 state = dict(caller=1000, legacy=True, pending=False, session_labels={"12": "seat0 · tty2"}, users=[
     dict(uid=1000, name="lin", display="林岚", avatar=3, admin=True, disabled=False, sessions=["11"]),
     dict(uid=1001, name="chen", display="陈澄", avatar=1, admin=False, disabled=False, sessions=["12"]),

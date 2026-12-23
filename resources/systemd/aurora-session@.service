@@ -4,18 +4,16 @@ Documentation=file:///usr/share/doc/aurora/README.md
 # The compositor owns the DRM seat, so it needs the seat manager and udev.
 Requires=systemd-udevd.service
 After=systemd-udevd.service systemd-logind.service seatd.service plymouth-quit.service
-# The shell unit is wanted, but its ExecStartPre waits for the unlock marker
-# `aurora-session` writes after the boot lock authenticates. That keeps the
-# panel's sandboxing and restart policy while guaranteeing no panel or window
-# exists before the lock screen.
-Wants=aurora-shell@%i.service
 # A compositor restart must not tear down the user session bus or the apps.
+# After the boot lock authenticates, aurora-session starts the unified systemd
+# user session graph (aurora-session.target -> aurora-shell.service, etc.).
 Conflicts=display-manager.service aurora-installer.service getty@tty1.service
 
 [Service]
 Type=simple
 ExecStart=/usr/bin/aurora-session
-# The launcher runs the compositor, the boot lock client and then the shell.
+# The launcher runs the compositor, the boot lock client and then starts
+# aurora-session.target in the user's systemd manager.
 # The compositor needs the seat, the DRM nodes and /dev/input; the PAM
 # session registers it with logind, which applies the device ACLs.
 User=%i
@@ -35,10 +33,8 @@ StandardError=journal
 # resolve it before `User=%i`, leaving XDG_RUNTIME_DIR=/run/user/0 and making
 # the session fail when it runs as the real user. The launcher computes the
 # directory from `id -u` instead.
-# The unlock marker is not written under XDG_RUNTIME_DIR: that directory is
-# `user_tmp_t`, and SELinux denies a system service (`init_t`) creating a
-# regular file there. `/run/aurora` is created by systemd as `var_run_t`,
-# which both the session and the shell service may use.
+# `/run/aurora` holds the legacy template's XWayland display marker under
+# `var_run_t` so SELinux does not deny a system service writing to `user_tmp_t`.
 RuntimeDirectory=aurora
 RuntimeDirectoryMode=0755
 Environment=AURORA_RUNTIME_DIR=/run/aurora

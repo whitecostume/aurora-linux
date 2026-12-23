@@ -649,9 +649,15 @@ fn execute_action(action: &AiAction, undo: &mut UndoRecord) -> Result<String> {
                 value: old,
             });
             let detail = if *value {
-                l10n::one(l10n::Key::AiToggleOnDetail, key.label())
+                l10n::one(
+                    l10n::Key::AiToggleOnDetail,
+                    aurora_ai::setting_key_label(*key),
+                )
             } else {
-                l10n::one(l10n::Key::AiToggleOffDetail, key.label())
+                l10n::one(
+                    l10n::Key::AiToggleOffDetail,
+                    aurora_ai::setting_key_label(*key),
+                )
             };
             Ok(detail)
         }

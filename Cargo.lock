@@ -348,10 +348,26 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "628d228f918ac3b82fe590352cc719d30664a0c13ca3a60266fe02c7132d480a"
 
 [[package]]
+name = "aurora-accountsd"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-channel",
+ "async-io",
+ "aurora-common",
+ "libc",
+ "serde_json",
+ "tempfile",
+ "zbus",
+ "zeroize",
+]
+
+[[package]]
 name = "aurora-ai"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "aurora-ai-proto",
  "aurora-appd",
  "aurora-apps",
  "aurora-common",
@@ -359,6 +375,14 @@ dependencies = [
  "aurora-i18n-build",
  "aurora-search",
  "libc",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "aurora-ai-proto"
+version = "0.1.0"
+dependencies = [
  "serde",
  "serde_json",
 ]
@@ -856,7 +880,7 @@ name = "aurora-shell"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "aurora-ai",
+ "aurora-ai-proto",
  "aurora-apps",
  "aurora-audio",
  "aurora-bt",
@@ -995,7 +1019,6 @@ dependencies = [
  "serde_json",
  "tempfile",
  "zbus",
- "zeroize",
 ]
 
 [[package]]

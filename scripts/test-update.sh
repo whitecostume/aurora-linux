@@ -148,6 +148,12 @@ if busctl --address="$DBUS_SESSION_BUS_ADDRESS" call org.aurora.Update1 /org/aur
     exit 1
 fi
 grep -qi "access denied\|not authorized\|system bus" "$DENIED_STATE/app.out" || { cat "$DENIED_STATE/app.out" >&2; exit 1; }
+# A8: account administration moved to org.aurora.Accounts1 (aurora-accountsd).
+if busctl --address="$DBUS_SESSION_BUS_ADDRESS" call org.aurora.Update1 /org/aurora/Update1 org.aurora.Update1 ListAccounts >"$DENIED_STATE/accounts.out" 2>&1; then
+    echo "org.aurora.Update1 must not expose ListAccounts" >&2
+    exit 1
+fi
+grep -qi "UnknownMethod\|Unknown method\|does not exist" "$DENIED_STATE/accounts.out" || { cat "$DENIED_STATE/accounts.out" >&2; exit 1; }
 SCRIPT
 DENIED_STATE="$TMP/denied-state" UPDATED="$UPDATED" UPDATE="$UPDATE" \
     dbus-run-session -- bash "$TMP/denied.sh"

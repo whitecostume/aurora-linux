@@ -50,7 +50,7 @@ use launcher_state::*;
 use notifications::*;
 use ribbon::*;
 
-use aurora_ai::{AiAction, AiHistoryEntry, AiPlan, AiRequest, AiResponse};
+use aurora_ai_proto::{AiAction, AiHistoryEntry, AiPlan, AiRequest, AiResponse};
 use aurora_mpris::Control as MediaControl;
 use chrome::{Region, TOOLTIP_SPACE, ribbon_layout};
 use chrono::Datelike;
@@ -2512,7 +2512,7 @@ mod week_order_tests {
 #[cfg(test)]
 mod ai_scope_tests {
     use super::*;
-    use aurora_ai::{DisplayAction, SettingKey};
+    use aurora_ai_proto::{DisplayAction, SettingKey};
 
     fn one_action(action: AiAction) -> AiPlan {
         AiPlan {
