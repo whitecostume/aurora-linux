@@ -1551,6 +1551,19 @@ impl DrmRuntime {
         self.reset_surfaces();
     }
 
+    pub(crate) fn is_greeter(&self) -> bool {
+        self.greeter
+    }
+
+    pub(crate) fn resume_from_sleep(&mut self) -> bool {
+        if self.paused {
+            return false;
+        }
+        self.reset_surfaces();
+        self.hotplug.schedule(Instant::now());
+        true
+    }
+
     fn reset_surfaces(&mut self) {
         for surface in self.devices.values_mut().flat_map(|d| &mut d.surfaces) {
             surface.presenter.reset_buffers();
@@ -1730,27 +1743,7 @@ impl App {
         }
     }
 
-    pub(super) fn drm_is_greeter(&self) -> bool {
-        self.drm
-            .try_borrow()
-            .is_ok_and(|d| d.as_ref().is_some_and(|r| r.greeter))
-    }
-
-    pub(super) fn drm_resume_from_sleep(&mut self) {
-        let active = self.drm.borrow_mut().as_mut().is_some_and(|r| {
-            if r.paused {
-                return false;
-            }
-            r.reset_surfaces();
-            r.hotplug.schedule(Instant::now());
-            true
-        });
-        if active {
-            self.drm_try_render("after sleep resume");
-        }
-    }
-
-    fn drm_try_render(&mut self, context: &str) {
+    pub(super) fn drm_try_render(&mut self, context: &str) {
         if let Err(err) = self.drm_render_if_idle() {
             warn!(%err, context, "DRM render failed");
         }

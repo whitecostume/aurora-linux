@@ -328,7 +328,11 @@ impl App {
         match event {
             SleepEvent::BeforeSleep => {
                 info!("logind PrepareForSleep(true): preparing session for sleep");
-                if !self.locked && !self.installer_kiosk && !self.drm_is_greeter() {
+                let greeter = self
+                    .drm
+                    .try_borrow()
+                    .is_ok_and(|drm| drm.as_ref().is_some_and(|r| r.is_greeter()));
+                if !self.locked && !self.installer_kiosk && !greeter {
                     self.request_session_lock();
                     if self.locked || self.lock_client.is_some() {
                         self.power.sleep_lock_deadline = Some(Instant::now() + SLEEP_LOCK_TIMEOUT);
@@ -345,7 +349,14 @@ impl App {
                 self.power.last_suspend_at = Some(Instant::now());
                 self.unblank_display();
                 self.note_scene_change();
-                self.drm_resume_from_sleep();
+                let active = self
+                    .drm
+                    .borrow_mut()
+                    .as_mut()
+                    .is_some_and(|r| r.resume_from_sleep());
+                if active {
+                    self.drm_try_render("after sleep resume");
+                }
             }
         }
     }
