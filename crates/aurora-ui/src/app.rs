@@ -121,7 +121,12 @@ pub struct AppConfig {
 }
 
 impl AppConfig {
-    pub fn new(app_id: impl Into<String>, title: impl Into<String>, width: i32, height: i32) -> Self {
+    pub fn new(
+        app_id: impl Into<String>,
+        title: impl Into<String>,
+        width: i32,
+        height: i32,
+    ) -> Self {
         Self {
             app_id: app_id.into(),
             title: title.into(),
@@ -340,7 +345,7 @@ pub fn run_app<A: AuroraApp>(config: AppConfig, app: A) -> Result<A> {
 
     let (init_w, init_h) = config.initial_size;
     let scene = SceneSurface::new_with_backend(
-        connection,
+        connection.clone(),
         &globals,
         &qh,
         &shm,
@@ -368,6 +373,7 @@ pub fn run_app<A: AuroraApp>(config: AppConfig, app: A) -> Result<A> {
     let mut runner = Runner {
         app,
         config,
+        connection: connection.clone(),
         qh: qh.clone(),
         registry: RegistryState::new(&globals),
         outputs,
@@ -445,6 +451,7 @@ pub fn run_app<A: AuroraApp>(config: AppConfig, app: A) -> Result<A> {
 struct Runner<A: AuroraApp> {
     app: A,
     config: AppConfig,
+    connection: Connection,
     qh: QueueHandle<Self>,
     registry: RegistryState,
     outputs: OutputState,
@@ -521,6 +528,7 @@ impl<A: AuroraApp> Runner<A> {
             self.width,
             self.height,
         )?;
+        let _ = self.connection.flush();
         self.dirty = false;
         self.with_ctx(|app, ctx| app.after_present(ctx));
         Ok(())

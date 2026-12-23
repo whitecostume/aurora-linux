@@ -125,10 +125,7 @@ impl Element {
     }
 
     /// CSS Grid container with explicit column and row track definitions.
-    pub fn grid(
-        columns: Vec<TrackSizingFunction>,
-        rows: Vec<TrackSizingFunction>,
-    ) -> Self {
+    pub fn grid(columns: Vec<TrackSizingFunction>, rows: Vec<TrackSizingFunction>) -> Self {
         Self {
             style: Style {
                 display: Display::Grid,
@@ -556,9 +553,7 @@ fn measure_label(
             1.0
         } else {
             let raw = (approx_w / width).ceil().max(1.0);
-            label
-                .max_lines
-                .map_or(raw, |limit| raw.min(limit as f32))
+            label.max_lines.map_or(raw, |limit| raw.min(limit as f32))
         };
         (width, (lines * label.style.line_height).ceil())
     };
@@ -585,9 +580,12 @@ pub fn layout_to_scene(
     };
     let _ = tree.compute_layout_with_measure(root_id, available, |inputs, _id, ctx, _style| {
         let size = match ctx.and_then(|c| c.label.as_ref()) {
-            Some(label) => {
-                measure_label(label, inputs.known_dimensions, inputs.available_space, fonts)
-            }
+            Some(label) => measure_label(
+                label,
+                inputs.known_dimensions,
+                inputs.available_space,
+                fonts,
+            ),
             None => Size {
                 width: inputs.known_dimensions.width.unwrap_or(0.0),
                 height: inputs.known_dimensions.height.unwrap_or(0.0),
@@ -706,7 +704,16 @@ fn emit_scene_node(
             .into_iter()
             .zip(el.children)
             .map(|(cid, child)| {
-                emit_scene_node(tree, cid, child, next_origin, next_scroll, fonts, ids, rects)
+                emit_scene_node(
+                    tree,
+                    cid,
+                    child,
+                    next_origin,
+                    next_scroll,
+                    fonts,
+                    ids,
+                    rects,
+                )
             })
             .collect();
     }
@@ -741,7 +748,10 @@ mod tests {
         // Remaining height = 200 - 32 (padding) - 32 (header) - 8 (gap) = 128
         assert_eq!(out.rect("sidebar"), Some(SceneRect::xywh(16, 56, 100, 128)));
         // Remaining width = 368 - 100 - 12 = 256
-        assert_eq!(out.rect("content"), Some(SceneRect::xywh(128, 56, 256, 128)));
+        assert_eq!(
+            out.rect("content"),
+            Some(SceneRect::xywh(128, 56, 256, 128))
+        );
 
         let snap = out.root.snapshot(&Theme::from(&Settings::default()));
         assert!(snap.layout_json().is_ok());
@@ -749,16 +759,17 @@ mod tests {
 
     #[test]
     fn css_grid_distributes_fractional_columns_and_rows() {
-        let mut grid = Element::grid_fr(7, 2)
-            .size(700.0, 200.0)
-            .gap(0.0);
+        let mut grid = Element::grid_fr(7, 2).size(700.0, 200.0).gap(0.0);
         for i in 0..14 {
             grid = grid.child(Element::box_().name(format!("cell.{i}")));
         }
         let out = layout_to_scene(grid, 700, 200, None);
         assert_eq!(out.rect("cell.0"), Some(SceneRect::xywh(0, 0, 100, 100)));
         assert_eq!(out.rect("cell.6"), Some(SceneRect::xywh(600, 0, 100, 100)));
-        assert_eq!(out.rect("cell.13"), Some(SceneRect::xywh(600, 100, 100, 100)));
+        assert_eq!(
+            out.rect("cell.13"),
+            Some(SceneRect::xywh(600, 100, 100, 100))
+        );
     }
 
     #[test]
@@ -769,8 +780,16 @@ mod tests {
             .h(120.0)
             .p(12.0)
             .gap(6.0)
-            .child(Element::text("Hello Aurora", style).single_line().name("title"))
-            .child(Element::text("Second line", style).single_line().name("sub"));
+            .child(
+                Element::text("Hello Aurora", style)
+                    .single_line()
+                    .name("title"),
+            )
+            .child(
+                Element::text("Second line", style)
+                    .single_line()
+                    .name("sub"),
+            );
         let out = layout_to_scene(root, 240, 120, None);
         let title = out.rect("title").expect("title rect");
         let sub = out.rect("sub").expect("sub rect");

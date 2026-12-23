@@ -267,7 +267,8 @@ impl SceneSurface {
         logical_w: i32,
         logical_h: i32,
     ) -> anyhow::Result<PresentReport> {
-        let (phys_w, phys_h, scale_120) = self.scale.configure_surface(surface, logical_w, logical_h);
+        let (phys_w, phys_h, scale_120) =
+            self.scale.configure_surface(surface, logical_w, logical_h);
 
         let want_egl = match self.backend_pref {
             PresentBackend::ForceShm => false,

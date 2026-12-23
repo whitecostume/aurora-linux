@@ -161,6 +161,21 @@ pub struct Frame {
     pub hits: Vec<Hit>,
     pub scroll: i32,
     pub scroll_max: i32,
+    pub dumps: Vec<(String, InputRect, i32)>,
+}
+
+pub fn flush_dumps(dumps: &[(String, InputRect, i32)]) {
+    for (name, rect, top) in dumps {
+        aurora_text::layout::dump_rect(
+            name,
+            aurora_text::layout::Rect::new(
+                rect.x as f32,
+                (rect.y + top) as f32,
+                rect.width as f32,
+                rect.height as f32,
+            ),
+        );
+    }
 }
 
 pub struct Scene<'a> {
@@ -185,7 +200,10 @@ pub fn build(text: &TextRenderer, scene: Scene<'_>) -> Frame {
     let palette = Palette::new(scene.settings);
     let mut ids = IdGen::new(1);
 
-    let mut root = Node::new(ids.next_id(), SceneRect::xywh(0, 0, scene.width, scene.height));
+    let mut root = Node::new(
+        ids.next_id(),
+        SceneRect::xywh(0, 0, scene.width, scene.height),
+    );
     root.fill = Some(Fill::Solid(palette.theme.surface));
 
     let mut painter = SceneBuilder {
@@ -196,13 +214,14 @@ pub fn build(text: &TextRenderer, scene: Scene<'_>) -> Frame {
         focus: scene.focus,
         hover: scene.hover,
         hits: Vec::new(),
+        dumps: Vec::new(),
     };
 
     let (body_top, toolbar_nodes) = painter.toolbar(scene.width, scene.selected);
     root.children.extend(toolbar_nodes);
 
     let viewport = InputRect::new(0, body_top, scene.width, (scene.height - body_top).max(1));
-    dump("calendar.body", viewport, 0);
+    painter.dump("calendar.body", viewport, 0);
 
     let stack = scene.width <= STACK_AT;
     let month_width = if stack {
@@ -282,13 +301,13 @@ pub fn build(text: &TextRenderer, scene: Scene<'_>) -> Frame {
     } else {
         InputRect::new(month_width, -scroll, AGENDA, body_height)
     };
-    dump("calendar.agenda", agenda_rect, body_top);
-    dump(
+    painter.dump("calendar.agenda", agenda_rect, body_top);
+    painter.dump(
         "calendar.first_day",
         month_cell(metrics, month_width, month_height, 0),
         body_top,
     );
-    dump(
+    painter.dump(
         "calendar.last_day",
         month_cell(metrics, month_width, month_height, 41),
         body_top,
@@ -307,7 +326,7 @@ pub fn build(text: &TextRenderer, scene: Scene<'_>) -> Frame {
             .push(painter.scroll_bar(viewport, scroll, body_height, palette.muted));
     }
 
-    let (hits, final_scroll, final_max) = if let Some(form) = scene.form {
+    let (final_scroll, final_max) = if let Some(form) = scene.form {
         painter.hits.clear();
         let (modal_nodes, form_scroll, form_max) = painter.form(
             scene.width,
@@ -319,26 +338,31 @@ pub fn build(text: &TextRenderer, scene: Scene<'_>) -> Frame {
             scene.title_preedit,
         );
         root.children.extend(modal_nodes);
-        (painter.hits, form_scroll, form_max)
+        (form_scroll, form_max)
     } else {
-        (painter.hits, scroll, max_scroll)
+        (scroll, max_scroll)
     };
 
     if let Some(focus) = scene.focus
         && std::env::var_os("AURORA_LAYOUT_DUMP").is_some()
-        && let Some(hit) = hits.iter().find(|hit| hit.control == focus)
+        && let Some(hit) = painter
+            .hits
+            .iter()
+            .copied()
+            .find(|hit| hit.control == focus)
     {
-        dump(&format!("calendar.focus.{focus:?}"), hit.rect, 0);
+        painter.dump(&format!("calendar.focus.{focus:?}"), hit.rect, 0);
         if let Some(clip) = hit.clip {
-            dump("calendar.focus_clip", clip, 0);
+            painter.dump("calendar.focus_clip", clip, 0);
         }
     }
 
     Frame {
         root,
-        hits,
+        hits: painter.hits,
         scroll: final_scroll,
         scroll_max: final_max,
+        dumps: painter.dumps,
     }
 }
 
@@ -350,6 +374,7 @@ struct SceneBuilder<'a> {
     focus: Option<Control>,
     hover: Option<Control>,
     hits: Vec<Hit>,
+    dumps: Vec<(String, InputRect, i32)>,
 }
 
 struct AgendaLayout {
@@ -376,6 +401,12 @@ impl SceneBuilder<'_> {
             rect,
             clip: None,
         });
+    }
+
+    fn dump(&mut self, name: &str, rect: InputRect, top: i32) {
+        if std::env::var_os("AURORA_LAYOUT_DUMP").is_some() {
+            self.dumps.push((name.to_string(), rect, top));
+        }
     }
 
     fn rect_node(&mut self, rect: InputRect, radius: f32, fill: [u8; 4], line: [u8; 4]) -> Node {
@@ -567,7 +598,7 @@ impl SceneBuilder<'_> {
         nodes.extend(self.button_nodes(&new, right, Control::New, true, BODY));
 
         let height = right_y + button + pad + 1;
-        dump("calendar.tools.new", right, 0);
+        self.dump("calendar.tools.new", right, 0);
         nodes.push(self.rect_node(
             InputRect::new(0, height - 1, width, 1),
             0.0,
@@ -660,10 +691,8 @@ impl SceneBuilder<'_> {
                 true,
             ));
             if is_today {
-                let underline_w = self
-                    .text
-                    .measure_styled(&day, metrics.style(style))
-                    .round() as i32;
+                let underline_w =
+                    self.text.measure_styled(&day, metrics.style(style)).round() as i32;
                 card.children.push(self.rect_node(
                     InputRect::new(pad_in, pad_in + metrics.px(17), underline_w, 1),
                     0.0,
@@ -1045,7 +1074,7 @@ impl SceneBuilder<'_> {
             form_width,
             box_height,
         );
-        dump("calendar.form", rect, 0);
+        self.dump("calendar.form", rect, 0);
         let viewport = inset(rect, 1);
 
         let max_scroll = content_height - box_height;
@@ -1092,10 +1121,10 @@ impl SceneBuilder<'_> {
         for (field, label_y, mut field_rect) in positions {
             field_rect.y -= scroll;
             if field == Field::Date {
-                dump("calendar.form.date", field_rect, 0);
+                self.dump("calendar.form.date", field_rect, 0);
             }
             if field == Field::Mode {
-                dump("calendar.form.mode", field_rect, 0);
+                self.dump("calendar.form.mode", field_rect, 0);
             }
             panel.children.push(self.label_node(
                 &t(field.label()),
@@ -1177,9 +1206,12 @@ impl SceneBuilder<'_> {
                 } else {
                     form.end.text().to_string()
                 };
-                panel
-                    .children
-                    .extend(self.select_field_nodes(field_rect, &text_value, control, true));
+                panel.children.extend(self.select_field_nodes(
+                    field_rect,
+                    &text_value,
+                    control,
+                    true,
+                ));
             }
             if let Some(ring) = self.focus_ring_node(control, field_rect) {
                 panel.children.push(ring);
@@ -1344,7 +1376,12 @@ impl SceneBuilder<'_> {
             content_height,
             viewport_height: viewport.height,
         };
-        let track = SceneRect::xywh(viewport.x + viewport.width - 8, viewport.y, 5, viewport.height);
+        let track = SceneRect::xywh(
+            viewport.x + viewport.width - 8,
+            viewport.y,
+            5,
+            viewport.height,
+        );
         let thumb = state.thumb_rect(track).unwrap_or(track);
         ink[3] = 128;
         scrollbar_nodes(self.ids, track, thumb, [0; 4], ink, None)
@@ -1372,18 +1409,6 @@ fn month_cell(metrics: Metrics, width: i32, height: i32, index: usize) -> InputR
 
 fn color([r, g, b, a]: [u8; 4]) -> TextColor {
     TextColor::rgba(r, g, b, a)
-}
-
-fn dump(name: &str, rect: InputRect, top: i32) {
-    aurora_text::layout::dump_rect(
-        name,
-        aurora_text::layout::Rect::new(
-            rect.x as f32,
-            (rect.y + top) as f32,
-            rect.width as f32,
-            rect.height as f32,
-        ),
-    );
 }
 
 fn inset(rect: InputRect, amount: i32) -> InputRect {

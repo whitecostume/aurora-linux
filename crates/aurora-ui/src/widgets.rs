@@ -12,9 +12,7 @@ use aurora_common::theme::Theme;
 use aurora_scene::{
     CursorHint, Label as SceneLabel, NodeState, Rect as SceneRect, Semantics, TextAlign,
 };
-use aurora_text::{
-    InputStyle, TextInput, TextStyle, WEIGHT_BODY, WEIGHT_LABEL, WEIGHT_TITLE,
-};
+use aurora_text::{InputStyle, TextInput, TextStyle, WEIGHT_BODY, WEIGHT_LABEL, WEIGHT_TITLE};
 
 use crate::{
     flex::{Element, LayoutAlignItems, LayoutJustify},
@@ -373,7 +371,11 @@ pub fn card(
     if title.is_some() || subtitle.is_some() {
         let mut header = Element::column().w_full().gap((2.0 * scale).round());
         if let Some(t) = title {
-            header = header.child(Element::text(t, title_style).text_color(p.text).single_line());
+            header = header.child(
+                Element::text(t, title_style)
+                    .text_color(p.text)
+                    .single_line(),
+            );
         }
         if let Some(s) = subtitle {
             header = header.child(
@@ -404,14 +406,11 @@ pub fn setting_row(
         TextStyle::new(12.5 * scale, (17.0 * scale).round(), "Inter").weight(WEIGHT_LABEL);
     let desc_style = TextStyle::new(11.0 * scale, (15.0 * scale).round(), "Inter");
 
-    let mut text_col = Element::column()
-        .flex_1()
-        .gap((2.0 * scale).round())
-        .child(
-            Element::text(label_str.clone(), label_style)
-                .text_color(if opts.disabled { p.text_3 } else { p.text })
-                .single_line(),
-        );
+    let mut text_col = Element::column().flex_1().gap((2.0 * scale).round()).child(
+        Element::text(label_str.clone(), label_style)
+            .text_color(if opts.disabled { p.text_3 } else { p.text })
+            .single_line(),
+    );
     if let Some(desc) = description {
         text_col = text_col.child(
             Element::text(desc, desc_style)
@@ -473,8 +472,12 @@ pub fn list_row(
 ) -> Element {
     let p = StudioPalette::from_theme(theme);
     let title_str = title.into();
-    let title_style = TextStyle::new(12.5 * scale, (17.0 * scale).round(), "Inter")
-        .weight(if opts.selected { WEIGHT_LABEL } else { WEIGHT_BODY });
+    let title_style =
+        TextStyle::new(12.5 * scale, (17.0 * scale).round(), "Inter").weight(if opts.selected {
+            WEIGHT_LABEL
+        } else {
+            WEIGHT_BODY
+        });
     let sub_style = TextStyle::new(11.0 * scale, (15.0 * scale).round(), "Inter");
 
     let mut col = Element::column().flex_1().gap((1.0 * scale).round()).child(
@@ -658,7 +661,10 @@ impl ScrollState {
 
     /// Apply a vertical scroll delta in logical pixels; returns `true` if offset changed.
     pub fn scroll_by(&mut self, delta: i32) -> bool {
-        let next = self.offset.saturating_add(delta).clamp(0, self.max_offset());
+        let next = self
+            .offset
+            .saturating_add(delta)
+            .clamp(0, self.max_offset());
         let changed = next != self.offset;
         self.offset = next;
         changed
@@ -720,11 +726,7 @@ pub fn scroll_area(
         .scroll_offset(0, state.offset)
         .child(content);
 
-    let mut outer = Element::box_()
-        .flex_1()
-        .w_full()
-        .clip()
-        .child(viewport);
+    let mut outer = Element::box_().flex_1().w_full().clip().child(viewport);
 
     if state.scrollable() {
         let track_color = if theme.dark {

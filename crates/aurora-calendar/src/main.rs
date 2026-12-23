@@ -68,6 +68,7 @@ fn main() -> Result<()> {
         scroll_max: 0,
         reveal_focus: false,
         last_text_size: settings.text_size,
+        pending_dumps: Vec::new(),
     };
 
     run_app(config, app)?;
@@ -90,6 +91,7 @@ struct CalendarApp {
     scroll_max: i32,
     reveal_focus: bool,
     last_text_size: aurora_common::settings::TextSize,
+    pending_dumps: Vec<(String, aurora_text::InputRect, i32)>,
 }
 
 impl CalendarApp {
@@ -321,10 +323,15 @@ impl AuroraApp for CalendarApp {
             self.body_scroll = frame.scroll;
         }
         self.hits = frame.hits;
+        self.pending_dumps = frame.dumps;
         frame.root
     }
 
     fn after_present(&mut self, ctx: &mut AppContext<'_>) {
+        if !self.pending_dumps.is_empty() {
+            view::flush_dumps(&self.pending_dumps);
+            self.pending_dumps.clear();
+        }
         if self.focus == Some(Control::Field(Field::Title))
             && let Some(form) = self.form.as_ref()
             && let Some(hit) = self
@@ -492,8 +499,10 @@ impl AuroraApp for CalendarApp {
                 return;
             }
         }
-        if matches!(key, AppKeysym::Return | AppKeysym::KP_Enter | AppKeysym::space)
-            && let Some(control) = self.focus
+        if matches!(
+            key,
+            AppKeysym::Return | AppKeysym::KP_Enter | AppKeysym::space
+        ) && let Some(control) = self.focus
         {
             self.activate(control, true, ctx);
         } else if key == AppKeysym::Page_Down || key == AppKeysym::Page_Up {

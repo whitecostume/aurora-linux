@@ -315,9 +315,15 @@ fn show_dialog(prompt: Prompt, preview: bool) -> Result<Outcome> {
         hovered: None,
         preview,
         outcome: Outcome::Cancelled,
+        pending_dump: None,
     };
 
-    let mut config = AppConfig::new("org.aurora.PolkitAgent", tr::t(tr::Key::Title), width, height);
+    let mut config = AppConfig::new(
+        "org.aurora.PolkitAgent",
+        tr::t(tr::Key::Title),
+        width,
+        height,
+    );
     config.min_size = Some((width, height));
     config.max_size = Some((width, height));
     config.fixed_floating_size = true;
@@ -389,6 +395,7 @@ struct Dialog {
     hovered: Option<Action>,
     preview: bool,
     outcome: Outcome,
+    pending_dump: Option<String>,
 }
 
 impl Dialog {
@@ -623,19 +630,27 @@ impl AuroraApp for Dialog {
             );
 
         let out = layout_to_scene(root_el, width, height, Some(ctx.fonts()));
-        if env::var_os("AURORA_LAYOUT_DUMP").is_some()
+        self.pending_dump = if env::var_os("AURORA_LAYOUT_DUMP").is_some()
             && let (Some(field), Some(actions)) = (out.rect(NAME_PASSWORD), out.rect(NAME_ACTIONS))
         {
-            eprintln!(
+            Some(format!(
                 "polkit-dialog size={width}x{height} inset={INSET} field={}+{} actions={}+{} focus={:?} enabled={can_submit}",
                 field.top,
                 field.height(),
                 actions.top,
                 actions.height(),
                 self.focus,
-            );
-        }
+            ))
+        } else {
+            None
+        };
         out.root
+    }
+
+    fn after_present(&mut self, _ctx: &mut AppContext<'_>) {
+        if let Some(line) = self.pending_dump.take() {
+            eprintln!("{line}");
+        }
     }
 
     fn on_tick(&mut self, ctx: &mut AppContext<'_>) {
