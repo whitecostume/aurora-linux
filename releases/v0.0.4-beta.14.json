@@ -1,0 +1,9 @@
+{
+  "notes": "## What's New\n\n- Fixed DNS resolution and access to system certificate authorities for sandboxed apps with network access.\n- Preserved Flatpak app identity when accessing desktop portals.\n- Fixed input methods that could stall after switching focus and improved recovery from stale input-method sockets.\n- Fixed pointer handling when moving or resizing windows.\n- Restored the graphical boot splash on systems configured with a serial console.\n\n## Known Limitations\n\n- Physical-hardware validation is still pending for variable refresh rate, mixed-refresh displays, and installation, updates, and rollback on NVIDIA images.\n- VirtualBox automatic resizing and clipboard sharing can vary by host. Clipboard sharing requires bidirectional shared clipboard in the VM settings.",
+  "variants": [
+    "generic",
+    "nvidia-580",
+    "nvidia-open",
+    "virtualbox"
+  ]
+}
