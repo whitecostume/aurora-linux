@@ -134,15 +134,16 @@ rm -f "$TMP/page.png" "$TMP/open.png"
 (( different > 5000 )) || fail "expanding the first row changed only $different pixels"
 
 # ---- 3. picking a default writes mimeapps.list -------------------------
-# Row 1 is "Plain text" (text/plain); both apps claim it, so candidate 1 is
-# the viewer while candidate 0 is the editor. (Row 0, "Web pages", is claimed
-# by the editor only, so it has no second candidate to pick.)
+# Row 0 is "Markdown" (text/markdown + text/plain); both apps claim text/plain,
+# so candidate 1 is the viewer while candidate 0 is the editor.
 PICKED="$OUT_DIR/frame-settings-defaults-picked.png"
 rm -f "$PICKED"
-render "$PICKED" "AURORA_DEFAULTS_PICK=1:1" picked
+render "$PICKED" "AURORA_DEFAULTS_PICK=0:1" picked
 [[ -f "$AURORA_MIMEAPPS" ]] || fail "mimeapps.list was not written"
 grep -q '^\[Default Applications\]' "$AURORA_MIMEAPPS" \
     || fail "mimeapps.list has no [Default Applications] section"
+grep -q '^text/markdown=org.example.Viewer.desktop;$' "$AURORA_MIMEAPPS" \
+    || fail "text/markdown default was not written: $(cat "$AURORA_MIMEAPPS")"
 grep -q '^text/plain=org.example.Viewer.desktop;$' "$AURORA_MIMEAPPS" \
     || fail "the chosen app was not written: $(cat "$AURORA_MIMEAPPS")"
 
@@ -158,4 +159,16 @@ confirmed_ink="$(ink "$CONFIRM" 620x40+300+222 260)"
 grep -q '^text/plain=org.example.Viewer.desktop;$' "$AURORA_MIMEAPPS" \
     || fail "the choice did not survive the second render"
 
-echo "Defaults test passed: $PAGE (list), $OPEN (candidates), $PICKED + mimeapps.list (choice)"
+# ---- 4. restore defaults clears managed overrides while keeping others ---
+printf 'application/pdf=org.example.Pdf.desktop;\n' >>"$AURORA_MIMEAPPS"
+RESTORED="$OUT_DIR/frame-settings-defaults-restored.png"
+rm -f "$RESTORED"
+render "$RESTORED" "AURORA_DEFAULTS_RESTORE=1" restored
+! grep -q '^text/markdown=' "$AURORA_MIMEAPPS" \
+    || fail "restore did not clear text/markdown: $(cat "$AURORA_MIMEAPPS")"
+! grep -q '^text/plain=' "$AURORA_MIMEAPPS" \
+    || fail "restore did not clear text/plain: $(cat "$AURORA_MIMEAPPS")"
+grep -q '^application/pdf=org.example.Pdf.desktop;$' "$AURORA_MIMEAPPS" \
+    || fail "restore dropped unrelated default: $(cat "$AURORA_MIMEAPPS")"
+
+echo "Defaults test passed: $PAGE (4-row list), $OPEN (candidates), $PICKED + mimeapps.list (choice), $RESTORED (restore)"

@@ -186,6 +186,13 @@ impl App {
             ShellCommand::FocusWindow { id } => {
                 self.apply_shell_command(ShellCommand::Activate { id });
             }
+            ShellCommand::InvokeNotificationAction {
+                app_id,
+                notification_id,
+                action_id,
+            } => {
+                self.invoke_notification_action(&app_id, &notification_id, &action_id);
+            }
         }
     }
 
@@ -436,32 +443,9 @@ impl App {
             while let Some(position) = buffer.iter().position(|byte| *byte == b'\n') {
                 let line: Vec<u8> = buffer.drain(..=position).collect();
                 match serde_json::from_slice::<NotifyMessage>(&line) {
-                    Ok(mut message) => {
+                    Ok(message) => {
                         info!(title = %message.title, "notification received");
-                        if message.kind == aurora_common::ipc::APP_CRASH_KIND {
-                            message.body.truncate(
-                                message
-                                    .body
-                                    .floor_char_boundary(aurora_common::ipc::MAX_CRASH_TRACE_BYTES),
-                            );
-                            events.push(ShellEvent::AppCrashed {
-                                report: aurora_common::ipc::AppCrash {
-                                    app_id: message.title,
-                                    signal: message.value,
-                                    trace: message.body,
-                                },
-                            });
-                        } else if message.kind.is_empty() {
-                            events.push(ShellEvent::Notification {
-                                title: message.title,
-                                body: message.body,
-                            });
-                        } else {
-                            events.push(ShellEvent::Osd {
-                                kind: message.kind,
-                                value: message.value,
-                            });
-                        }
+                        events.push(crate::compat::notify_message_to_shell_event(message));
                     }
                     Err(err) => warn!(%err, "invalid notification message"),
                 }
@@ -479,13 +463,6 @@ impl App {
             bytes.push(b'\n');
             self.shell_tx.extend_from_slice(&bytes);
         }
-    }
-
-    pub(super) fn report_power_failure(&mut self) {
-        let lang = self.settings.language;
-        let title = aurora_i18n::common::text(lang, aurora_i18n::common::Key::PowerActionFailed);
-        let body = l10n::text(lang, l10n::Key::CompPowerFailedBody);
-        self.send_shell_event(ShellEvent::Notification { title, body });
     }
 
     pub(super) fn fullscreen_target(&self, output: usize) -> Option<FullscreenPublished> {

@@ -69,11 +69,33 @@ impl Planes {
         renderer: &mut GlesRenderer,
         index: usize,
     ) -> Option<OutputElement> {
-        if !app.pointer_visible || app.display_blanked {
+        if !app.pointer_visible || app.display_blanked || app.client_cursor_hidden() {
+            self.cursor_on_output = false;
             return None;
+        }
+        if let Some((surface, hotspot)) = app.client_cursor_surface() {
+            let output = &app.layout.outputs[index];
+            let point = app.pointer_location.to_i32_round() - hotspot - output.position;
+            let pos = point.to_f64().to_physical_precise_round(output.scale);
+            let mut elems = render_elements_from_surface_tree::<_, OutputElement>(
+                renderer,
+                &surface,
+                pos,
+                output.scale,
+                1.0,
+                Kind::Cursor,
+            );
+            if let Some(elem) = elems.pop() {
+                let overlaps = elem
+                    .geometry(output.scale.into())
+                    .overlaps(Rectangle::from_size(output.mode_size));
+                self.cursor_on_output = overlaps;
+                return overlaps.then_some(elem);
+            }
         }
         let shape = app.current_cursor_shape();
         if !app.locked && app.timing.cursor.is_none() && shape == CursorShape::Arrow {
+            self.cursor_on_output = false;
             return None;
         }
         if self

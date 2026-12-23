@@ -30,6 +30,10 @@ pub enum Change {
     Punctuation,
     Conversion,
     Dictionary(bool, String),
+    EngineToggle(String, bool),
+    EngineNetwork(String, bool),
+    EngineRollback(String),
+    SafeMode,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -42,6 +46,8 @@ pub struct Snapshot {
     pub count: u8,
     pub punctuation: Option<bool>,
     pub conversion: Option<bool>,
+    pub third_party: Vec<aurora_appd::ime_engine::EngineSummary>,
+    pub safe_mode: bool,
 }
 
 fn string(value: &str) -> OwnedValue {
@@ -141,6 +147,10 @@ fn snapshot(proxy: &Proxy<'_>) -> Result<Snapshot> {
                 ids.iter()
                     .any(|id| matches!(id.as_str(), "pinyin" | "shuangpin"))
             }),
+        third_party: aurora_appd::ime_engine::EngineRegistry::load()
+            .map(|reg| reg.summaries())
+            .unwrap_or_default(),
+        safe_mode: aurora_appd::ime_engine::is_safe_mode(),
     })
 }
 
@@ -278,6 +288,29 @@ pub fn apply(change: Change) -> Result<Snapshot> {
                 )?;
                 Ok(())
             })?;
+            return snapshot(&proxy);
+        }
+        EngineToggle(id, on) => {
+            let mut reg = aurora_appd::ime_engine::EngineRegistry::load()?;
+            reg.set_enabled(&id, on)?;
+            reg.save()?;
+            return snapshot(&proxy);
+        }
+        EngineNetwork(id, on) => {
+            let mut reg = aurora_appd::ime_engine::EngineRegistry::load()?;
+            reg.set_network_allowed(&id, on)?;
+            reg.save()?;
+            return snapshot(&proxy);
+        }
+        EngineRollback(id) => {
+            let mut reg = aurora_appd::ime_engine::EngineRegistry::load()?;
+            reg.rollback(&id)?;
+            reg.save()?;
+            return snapshot(&proxy);
+        }
+        SafeMode => {
+            let next = !aurora_appd::ime_engine::is_safe_mode();
+            aurora_appd::ime_engine::set_safe_mode(next)?;
             return snapshot(&proxy);
         }
     };

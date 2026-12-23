@@ -12,12 +12,23 @@ path = "src/bin/ime.rs"
 name = "aurora-text-input"
 path = "src/bin/text_input.rs"
 
+[[bin]]
+name = "aurora-ime-panel"
+path = "src/bin/panel.rs"
+
 [dependencies]
 anyhow.workspace = true
+aurora-appd = { path = "../aurora-appd" }
+aurora-common = { path = "../aurora-common" }
+aurora-scene = { path = "../aurora-scene", features = ["skia"] }
 aurora-text = { path = "../aurora-text" }
 clap.workspace = true
+image.workspace = true
 libc.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 smithay-client-toolkit.workspace = true
 wayland-client.workspace = true
 wayland-protocols = { workspace = true, features = ["client"] }
 wayland-protocols-misc = { workspace = true, features = ["client"] }
+zbus.workspace = true

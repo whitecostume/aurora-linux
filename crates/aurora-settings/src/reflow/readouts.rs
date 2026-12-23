@@ -214,7 +214,119 @@ impl Paint<'_> {
         machine: &Machine,
         spaces: usize,
         compact: bool,
+        subpage: crate::AboutSubpage,
     ) {
+        if subpage != crate::AboutSubpage::Overview {
+            let style = self.style(9.0, 13.0);
+            let back_label = tr::t(tr::Key::AccountBack);
+            let back_w =
+                self.text.measure_styled(&back_label, style).ceil() as i32 + 2 * (self.px(10) + 1);
+            let back_h = self.toggle_size().1;
+            let back_btn = rect(bounds.x, bounds.y, back_w, back_h);
+            fill(&mut col.canvas, back_btn, 6.0, color(self.theme.card()));
+            stroke(&mut col.canvas, back_btn, 6.0, color(self.theme.hairline));
+            self.center(col, &back_label, back_btn, style, self.theme.text);
+            col.control(
+                back_btn,
+                crate::Action::AboutSubpage(crate::AboutSubpage::Overview),
+            );
+
+            let card_bounds = rect(bounds.x, bounds.y + back_h + self.px(12), bounds.width, 0);
+            let mut card = Card::new(self, card_bounds);
+            match subpage {
+                crate::AboutSubpage::Licenses => {
+                    let rows: Vec<_> = crate::power_profile::OPEN_SOURCE_LICENSES
+                        .iter()
+                        .map(|(name, spdx, summary)| {
+                            Row::with_text(
+                                self,
+                                card.inner.width,
+                                format!("{name} ({spdx})").into(),
+                                (*summary).into(),
+                            )
+                        })
+                        .collect();
+                    card.finish(rows.iter().map(|row| row.height).sum());
+                    self.readout_card(col, &card, &tr::t(tr::Key::AboutLicensesTitle), "", &rows);
+                    let note_at = card.next(self.px(10));
+                    let note_h = self.text(
+                        col,
+                        &tr::t(tr::Key::AboutLicensesNote),
+                        note_at,
+                        self.style(8.5, 13.0),
+                        self.theme.text_2,
+                    );
+                    col.extent = note_at.y + note_h + self.px(layout::CONTENT_PAD_Y);
+                }
+                crate::AboutSubpage::Privacy => {
+                    let perm_label = tr::t(tr::Key::AboutOpenPermissions);
+                    let btn_w = self.text.measure_styled(&perm_label, style).ceil() as i32
+                        + 2 * (self.px(10) + 1);
+                    let items = [
+                        (
+                            tr::Key::AboutPrivacyTelemetry,
+                            tr::Key::AboutPrivacyTelemetryDetail,
+                            false,
+                        ),
+                        (
+                            tr::Key::AboutPrivacySandbox,
+                            tr::Key::AboutPrivacySandboxDetail,
+                            true,
+                        ),
+                        (
+                            tr::Key::AboutPrivacyAudit,
+                            tr::Key::AboutPrivacyAuditDetail,
+                            false,
+                        ),
+                        (
+                            tr::Key::AboutPrivacyAi,
+                            tr::Key::AboutPrivacyAiDetail,
+                            false,
+                        ),
+                    ];
+                    let rows: Vec<_> = items
+                        .into_iter()
+                        .map(|(label, detail, has_btn)| {
+                            let w = if has_btn {
+                                (card.inner.width - btn_w - self.px(12)).max(1)
+                            } else {
+                                card.inner.width
+                            };
+                            (Row::new(self, w, label, detail), has_btn)
+                        })
+                        .collect();
+                    card.finish(rows.iter().map(|(row, _)| row.height).sum());
+                    self.card(col, card.outer, layout::CARD_RADIUS);
+                    self.card_header(col, card.header(), &tr::t(tr::Key::AboutPrivacyTitle), "");
+                    let mut y = card.inner.y;
+                    for (index, (row, has_btn)) in rows.into_iter().enumerate() {
+                        row.draw(
+                            self,
+                            col,
+                            rect(card.inner.x, y, card.inner.width, row.height),
+                            index > 0,
+                        );
+                        if has_btn {
+                            let btn_h = self.toggle_size().1;
+                            let btn = rect(
+                                card.inner.x + card.inner.width - btn_w,
+                                y + (row.height - btn_h) / 2,
+                                btn_w,
+                                btn_h,
+                            );
+                            fill(&mut col.canvas, btn, 6.0, color(self.theme.card()));
+                            stroke(&mut col.canvas, btn, 6.0, color(self.theme.hairline));
+                            self.center(col, &perm_label, btn, style, self.theme.text);
+                            col.control(btn, crate::Action::Tab(crate::Tab::Permissions));
+                        }
+                        y += row.height;
+                    }
+                    col.extent = card.outer.y + card.outer.height + self.px(layout::CONTENT_PAD_Y);
+                }
+                crate::AboutSubpage::Overview => unreachable!(),
+            }
+            return;
+        }
         let version = concat!("Aurora ", env!("CARGO_PKG_VERSION"));
         let [(_, kernel), (_, cpu), (_, memory), (_, graphics)] = machine.rows();
         let facts = [
@@ -298,14 +410,16 @@ impl Paint<'_> {
                 tr::Key::OpenSource,
                 tr::Key::OpenSourceDetail,
                 tr::Key::ViewLicenses,
+                crate::AboutSubpage::Licenses,
             ),
             (
                 tr::Key::Privacy,
                 tr::Key::PrivacyDetail,
                 tr::Key::PrivacySettings,
+                crate::AboutSubpage::Privacy,
             ),
         ];
-        let rows = controls.map(|(label, detail, button)| {
+        let rows = controls.map(|(label, detail, button, target)| {
             let right = self.text.measure_styled(&tr::t(button), style).ceil() as i32
                 + 2 * (self.px(10) + 1);
             let row = Row::new(
@@ -314,13 +428,13 @@ impl Paint<'_> {
                 label,
                 detail,
             );
-            (row, button, right)
+            (row, button, right, target)
         });
-        notes.finish(rows.iter().map(|(row, _, _)| row.height).sum());
+        notes.finish(rows.iter().map(|(row, _, _, _)| row.height).sum());
         self.card(col, notes.outer, layout::CARD_RADIUS);
         self.card_header(col, notes.header(), &tr::t(tr::Key::LicensesAndCredits), "");
         let mut y = notes.inner.y;
-        for (index, (row, button, width)) in rows.into_iter().enumerate() {
+        for (index, (row, button, width, target)) in rows.into_iter().enumerate() {
             row.draw(
                 self,
                 col,
@@ -334,11 +448,10 @@ impl Paint<'_> {
                 width,
                 height,
             );
-            let mut border = self.theme.hairline;
-            border[3] /= 2;
             fill(&mut col.canvas, at, 6.0, color(self.theme.card()));
-            stroke(&mut col.canvas, at, 6.0, color(border));
-            self.center(col, &tr::t(button), at, style, self.theme.text_2);
+            stroke(&mut col.canvas, at, 6.0, color(self.theme.hairline));
+            self.center(col, &tr::t(button), at, style, self.theme.text);
+            col.control(at, crate::Action::AboutSubpage(target));
             y += row.height;
         }
         col.extent = notes.outer.y + notes.outer.height + self.px(layout::CONTENT_PAD_Y);

@@ -29,8 +29,11 @@ impl Bus {
             <allow user="*"/>
             <allow own="org.fcitx.Fcitx5"/>
             <allow own_prefix="org.fcitx.Fcitx5"/>
+            <allow own="org.kde.impanel"/>
             <allow send_destination="org.freedesktop.DBus"/>
             <allow send_interface="org.fcitx.Fcitx.Controller1"/>
+            <allow send_interface="org.kde.impanel"/>
+            <allow send_interface="org.kde.impanel2"/>
             <allow send_requested_reply="true"/>
             <allow receive_sender="*"/>
           </policy>

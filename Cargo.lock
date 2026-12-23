@@ -617,13 +617,20 @@ name = "aurora-ime"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "aurora-appd",
+ "aurora-common",
+ "aurora-scene",
  "aurora-text",
  "clap",
+ "image",
  "libc",
+ "serde",
+ "serde_json",
  "smithay-client-toolkit",
  "wayland-client",
  "wayland-protocols",
  "wayland-protocols-misc",
+ "zbus",
 ]
 
 [[package]]
@@ -832,6 +839,7 @@ dependencies = [
  "aurora-net",
  "aurora-text",
  "aurora-ui",
+ "image",
  "libc",
  "serde",
  "serde_json",
@@ -920,6 +928,7 @@ dependencies = [
  "aurora-scene",
  "aurora-text",
  "aurora-ui",
+ "libc",
  "portable-pty",
  "smithay-client-toolkit",
  "wayland-client",

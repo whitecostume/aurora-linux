@@ -963,6 +963,8 @@ impl App {
         // Backends deliver pointer events outside the display dispatch; a
         // source that died there must not reach the grab's metadata lookup.
         self.poll_dnd_source();
+        let prev = self.pointer_location;
+        let location = self.apply_pointer_compat(prev, location, time);
         self.pointer_location = location;
         self.pointer_visible = true;
         self.unblank_display();
@@ -2272,6 +2274,9 @@ impl App {
             if key_state == KeyState::Pressed && code == 9 && state.dnd_active {
                 state.cancel_dnd();
                 return FilterResult::Intercept(());
+            }
+            if state.shortcuts_inhibited() {
+                return FilterResult::Forward;
             }
             // B28 (`developer-guide.md` §5.5): F11 (xkb 95) and Super+F (xkb 41)
             // always leave fullscreen (except the live-ISO installer kiosk).

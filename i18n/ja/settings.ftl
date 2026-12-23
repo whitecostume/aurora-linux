@@ -504,3 +504,34 @@ ime-privacy = 外部エンジンは入力内容やネットワークにアクセ
 ime-failed = 入力設定を読み込めません
 ime-retry = Fcitx 5 サービスを確認して再試行してください。
 ime-error = 入力サービス、ファイルパス、語句の形式を確認して再試行してください。
+
+# B17 / B18: Power profiles, Default Apps 4-row + restore, About subpages
+power-mode-applied = 電源モードを「{ $arg0 }」に切り替えました。
+power-mode-saved-offline = 「{ $arg0 }」を保存しましたが、電源プロファイルサービスに接続できませんでした：{ $arg1 }
+power-mode-active = { $arg0 } · power-profiles-daemon 接続済み
+power-mode-offline = { $arg0 } · power-profiles-daemon 未接続
+type-markdown = Markdown
+type-mail = メール
+restore-defaults = 既定に戻す
+restore-defaults-detail = 上記のカテゴリをシステムイメージの既定アプリに戻します。
+defaults-restored = 既定のアプリをイメージの初期設定に戻しました。
+defaults-restore-failed = 既定に戻せませんでした：{ $arg0 }
+about-licenses-title = オープンソースライセンス
+about-licenses-note = Aurora は検証済みのオープンソースコンポーネントを含みます。全文は /usr/share/licenses にあります。
+about-privacy-title = プライバシー設定
+about-privacy-telemetry = システムテレメトリ
+about-privacy-telemetry-detail = 既定でオフです。操作なしに利用統計やクラッシュ報告を送信しません。
+about-privacy-sandbox = アプリ分離とネットワーク
+about-privacy-sandbox-detail = アプリは自身の App Space と選択したファイルのみに書き込みでき、ネットワークは既定で拒否されます。
+about-privacy-audit = ハッシュ連鎖監査ログ
+about-privacy-audit-detail = 特権操作と AI アクションはローカルの改ざん検知ログに記録されます。
+about-privacy-ai = クラウド AI の同意
+about-privacy-ai-detail = ローカル優先。クリップボードの読み取りやクラウド呼び出しには個別の同意が必要です。
+about-open-permissions = 権限ページ →
+
+# IM2 / IM3: Third-party IME engine controls and login safe mode
+ime-network-on = ネットワーク：オン
+ime-network-off = ネットワーク：オフ
+ime-rollback = バージョンを戻す
+ime-safe-mode = セーフモード
+ime-safe-mode-detail = 次回ログイン時は内蔵ピンインのみを使用し、サードパーティ製エンジンを無効にします。

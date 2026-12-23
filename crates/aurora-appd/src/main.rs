@@ -194,6 +194,52 @@ enum Command {
         #[arg(last = true)]
         arguments: Vec<OsString>,
     },
+    /// Manage and launch sandboxed third-party IME engines (IM2).
+    ImeEngine {
+        #[command(subcommand)]
+        action: ImeEngineAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum ImeEngineAction {
+    /// Print JSON status of all registered third-party IME engines.
+    Status,
+    /// Register or upgrade a third-party IME engine.
+    Register {
+        id: String,
+        #[arg(long)]
+        name: String,
+        #[arg(long)]
+        version: String,
+        #[arg(long)]
+        binary: PathBuf,
+    },
+    /// Re-enable an engine (clearing crash counter).
+    Enable { id: String },
+    /// Disable an engine.
+    Disable { id: String },
+    /// Grant or revoke explicit network permission for an engine (audited).
+    Network {
+        id: String,
+        #[arg(value_parser = ["on", "off"])]
+        state: String,
+    },
+    /// Roll back an engine to its previous version.
+    Rollback { id: String },
+    /// Validate offline dictionaries and Rime schemas in a directory.
+    ValidateData { dir: PathBuf },
+    /// Enable or disable IME login safe mode (built-in Pinyin only).
+    SafeMode {
+        #[arg(value_parser = ["on", "off"])]
+        state: String,
+    },
+    /// Launch a registered third-party IME engine inside its isolated sandbox.
+    Run {
+        id: String,
+        #[arg(last = true)]
+        arguments: Vec<OsString>,
+    },
 }
 
 fn main() -> Result<()> {
@@ -301,6 +347,93 @@ fn main() -> Result<()> {
             command,
         } => exec_with_oom_priority(bus_address, command),
         Command::Ime { arguments } => run_ime(arguments),
+        Command::ImeEngine { action } => run_ime_engine_action(action),
+    }
+}
+
+fn run_ime_engine_action(action: ImeEngineAction) -> Result<()> {
+    use aurora_appd::ime_engine::{
+        EngineRegistry, engine_command, is_safe_mode, set_safe_mode, validate_engine_data,
+    };
+    match action {
+        ImeEngineAction::Status => {
+            let reg = EngineRegistry::load()?;
+            let out = serde_json::json!({
+                "safe_mode": is_safe_mode(),
+                "engines": reg.summaries(),
+            });
+            println!("{}", serde_json::to_string_pretty(&out)?);
+            Ok(())
+        }
+        ImeEngineAction::Register {
+            id,
+            name,
+            version,
+            binary,
+        } => {
+            let mut reg = EngineRegistry::load()?;
+            reg.register(&id, &name, &version, binary)?;
+            reg.save()?;
+            Ok(())
+        }
+        ImeEngineAction::Enable { id } => {
+            let mut reg = EngineRegistry::load()?;
+            reg.set_enabled(&id, true)?;
+            reg.save()?;
+            Ok(())
+        }
+        ImeEngineAction::Disable { id } => {
+            let mut reg = EngineRegistry::load()?;
+            reg.set_enabled(&id, false)?;
+            reg.save()?;
+            Ok(())
+        }
+        ImeEngineAction::Network { id, state } => {
+            let mut reg = EngineRegistry::load()?;
+            reg.set_network_allowed(&id, state == "on")?;
+            reg.save()?;
+            Ok(())
+        }
+        ImeEngineAction::Rollback { id } => {
+            let mut reg = EngineRegistry::load()?;
+            let (old, new) = reg.rollback(&id)?;
+            reg.save()?;
+            println!("rolled back {id}: {old} -> {new}");
+            Ok(())
+        }
+        ImeEngineAction::ValidateData { dir } => {
+            let report = validate_engine_data(&dir)?;
+            println!("{}", serde_json::to_string_pretty(&report)?);
+            Ok(())
+        }
+        ImeEngineAction::SafeMode { state } => set_safe_mode(state == "on"),
+        ImeEngineAction::Run { id, arguments } => {
+            if is_safe_mode() {
+                bail!("IME safe mode active; refusing to launch third-party engine {id}");
+            }
+            let reg = EngineRegistry::load()?;
+            let record = reg
+                .engines
+                .get(&id)
+                .with_context(|| format!("unknown IME engine {id}"))?;
+            let data_dir = EngineRegistry::root_dir()?.join(&id).join("data");
+            let runtime = std::env::var_os("XDG_RUNTIME_DIR")
+                .map(PathBuf::from)
+                .context("XDG_RUNTIME_DIR is not set")?;
+            let bridge_dir = runtime.join("aurora-ime-bridge");
+            std::fs::create_dir_all(&bridge_dir)?;
+            let bridge_sock = bridge_dir.join(format!("{id}.sock"));
+            if !bridge_sock.exists() {
+                std::fs::write(&bridge_sock, [])?;
+            }
+            let status = engine_command(record, &data_dir, &bridge_sock, &arguments)?
+                .status()
+                .with_context(|| format!("starting sandboxed IME engine {id}"))?;
+            match status.code() {
+                Some(code) => exit(code),
+                None => bail!("IME engine {id} terminated by a signal"),
+            }
+        }
     }
 }
 

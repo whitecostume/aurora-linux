@@ -283,6 +283,11 @@ pub struct PointerSettings {
     /// Adaptive (true) is what most people expect from a mouse; flat (false)
     /// is a raw linear response, which some games and drawing tools want.
     pub acceleration: bool,
+    /// Natural scrolling ("fingers up, content up"), mapped onto libinput's
+    /// `config_scroll_set_natural_scroll_enabled`.
+    pub natural_scroll: bool,
+    /// Touchpad tap-to-click, mapped onto libinput's `config_tap_set_enabled`.
+    pub tap_to_click: bool,
 }
 
 pub const POINTER_SPEED_MIN: f64 = -1.0;
@@ -297,6 +302,8 @@ impl Default for PointerSettings {
         Self {
             speed: 0.0,
             acceleration: true,
+            natural_scroll: true,
+            tap_to_click: true,
         }
     }
 }
@@ -712,6 +719,23 @@ mod tests {
         let json = r#"{"dark":false,"accent":1,"reduce_motion":true,"reduce_transparency":true,"displays":[]}"#;
         let settings: Settings = serde_json::from_str(json).expect("pre-P0 file loads");
         assert!(!settings.dark);
+        assert!(settings.pointer.natural_scroll);
+        assert!(settings.pointer.tap_to_click);
+
+        let legacy_pointer: PointerSettings =
+            serde_json::from_str(r#"{"speed":0.25,"acceleration":false}"#).unwrap();
+        assert!(legacy_pointer.natural_scroll);
+        assert!(legacy_pointer.tap_to_click);
+
+        let custom = PointerSettings {
+            speed: -0.25,
+            acceleration: false,
+            natural_scroll: false,
+            tap_to_click: false,
+        };
+        let encoded = serde_json::to_string(&custom).unwrap();
+        let decoded: PointerSettings = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded, custom);
         assert_eq!(settings.accent, 1);
         assert!(settings.reduce_motion);
         assert!(settings.reduce_transparency);

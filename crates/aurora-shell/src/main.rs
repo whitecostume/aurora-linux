@@ -1364,15 +1364,22 @@ impl Shell {
                     self.summon_chip(&output_name);
                 }
                 Ok(ShellEvent::AppCrashed { report }) => self.queue_app_crash(report),
-                Ok(ShellEvent::Notification { title, body }) => {
-                    // Every notification goes into the history first, so a
-                    // missed toast is never lost. Do-not-disturb suppresses
-                    // only the toast, which is what the switch promises — and
-                    // so does fullscreen, where a card over the app is the one
-                    // thing the mode is for.
+                Ok(ShellEvent::Notification {
+                    title,
+                    body,
+                    app_id,
+                    icon,
+                    notification_id,
+                    actions,
+                }) => {
+                    let source = if app_id.is_empty() {
+                        "Aurora".to_string()
+                    } else {
+                        chrome::app_display_name(&app_id)
+                    };
                     let previous_count = self.history.notices.len();
                     self.history.push(aurora_common::notifications::Notice::now(
-                        "Aurora",
+                        &source,
                         title.clone(),
                         body.clone(),
                     ));
@@ -1409,7 +1416,15 @@ impl Shell {
                     {
                         eprintln!("fullscreen: toast suppressed");
                     } else {
-                        self.show_notification(title, body, qh);
+                        self.show_rich_notification(
+                            title,
+                            body,
+                            app_id,
+                            icon,
+                            notification_id,
+                            actions,
+                            qh,
+                        );
                     }
                     if self.drawer.is_some()
                         && let Err(err) = self.draw_drawer()

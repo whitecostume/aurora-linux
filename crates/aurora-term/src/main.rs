@@ -587,6 +587,7 @@ fn main() -> Result<()> {
         text_input_manager: globals.bind(&qh, 1..=1, ()).ok(),
         text_input: None,
         ime_entered: false,
+        ime_echo_disabled: false,
         ime_commit: None,
         ime_cursor: None,
         modifiers: Modifiers::default(),
@@ -680,6 +681,10 @@ struct App {
     text_input_manager: Option<ZwpTextInputManagerV3>,
     text_input: Option<ZwpTextInputV3>,
     ime_entered: bool,
+    /// True while the foreground PTY has `ECHO` disabled (e.g. `sudo`/`ssh`
+    /// password prompts), during which text-input-v3 is disabled so keystrokes
+    /// never reach any input-method engine (IM2 / ADR-0004).
+    ime_echo_disabled: bool,
     ime_commit: Option<String>,
     ime_cursor: Option<(i32, i32, i32)>,
     modifiers: Modifiers,
@@ -771,6 +776,39 @@ impl App {
             trace_title(&title);
             self.last_title = title;
             self.dirty = true;
+        }
+        self.sync_ime_echo();
+    }
+
+    /// Return whether the PTY foreground line discipline currently has `ECHO`
+    /// enabled. When a program disables `ECHO` (password prompts), the terminal
+    /// must disable `zwp_text_input_v3` so keystrokes bypass any IME engine.
+    fn pty_allows_ime(&self) -> bool {
+        self.master
+            .as_ref()
+            .and_then(|master| master.as_raw_fd())
+            .is_none_or(pty_echo_enabled)
+    }
+
+    fn sync_ime_echo(&mut self) {
+        if !self.ime_entered {
+            return;
+        }
+        let Some(input) = &self.text_input else {
+            return;
+        };
+        let allow = self.pty_allows_ime();
+        if !allow && !self.ime_echo_disabled {
+            self.ime_echo_disabled = true;
+            self.ime_commit = None;
+            self.ime_cursor = None;
+            input.disable();
+            input.commit();
+        } else if allow && self.ime_echo_disabled {
+            self.ime_echo_disabled = false;
+            input.enable();
+            input.set_content_type(ContentHint::empty(), ContentPurpose::Terminal);
+            input.commit();
         }
     }
 
@@ -1203,6 +1241,7 @@ impl App {
         let cursor_row = cursor.line.0 + self.term.grid().display_offset() as i32;
         let cursor_column = cursor.column.0;
         if self.ime_entered
+            && !self.ime_echo_disabled
             && let Some(input) = &self.text_input
         {
             let x = (pad_x + cursor_column.min(cols - 1) as f32 * cell_w).round() as i32;
@@ -1805,6 +1844,7 @@ impl SeatHandler for App {
                 input.destroy();
             }
             self.ime_entered = false;
+            self.ime_echo_disabled = false;
             self.ime_commit = None;
             self.ime_cursor = None;
         }
@@ -1849,19 +1889,33 @@ impl Dispatch<ZwpTextInputV3, ()> for App {
         match event {
             TextInputEvent::Enter { surface } if surface == *state.window.wl_surface() => {
                 state.ime_entered = true;
-                input.enable();
-                input.set_content_type(ContentHint::empty(), ContentPurpose::Terminal);
-                input.commit();
+                if state.pty_allows_ime() {
+                    state.ime_echo_disabled = false;
+                    input.enable();
+                    input.set_content_type(ContentHint::empty(), ContentPurpose::Terminal);
+                    input.commit();
+                } else {
+                    state.ime_echo_disabled = true;
+                    input.disable();
+                    input.commit();
+                }
                 state.dirty = true;
             }
             TextInputEvent::Leave { .. } => {
                 state.ime_entered = false;
+                state.ime_echo_disabled = false;
                 state.ime_commit = None;
                 state.ime_cursor = None;
             }
-            TextInputEvent::CommitString { text } if state.ime_entered => state.ime_commit = text,
+            TextInputEvent::CommitString { text }
+                if state.ime_entered && !state.ime_echo_disabled =>
+            {
+                state.ime_commit = text;
+            }
             TextInputEvent::Done { .. } if state.ime_entered => {
-                if let Some(text) = state.ime_commit.take() {
+                if let Some(text) = state.ime_commit.take()
+                    && state.pty_allows_ime()
+                {
                     state.write_input(text.as_bytes());
                 }
             }
@@ -2380,4 +2434,44 @@ mod uf1_tests {
             "missing bottom line in: {copied}"
         );
     }
+
+    #[test]
+    fn pty_echo_guard_detects_password_prompt_echo_off() {
+        let pair = native_pty_system()
+            .openpty(PtySize {
+                rows: 24,
+                cols: 80,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .expect("openpty");
+        let fd = pair.master.as_raw_fd().expect("master raw fd");
+        assert!(pty_echo_enabled(fd), "fresh PTY has ECHO enabled");
+
+        let mut termios: libc::termios = unsafe { std::mem::zeroed() };
+        assert_eq!(unsafe { libc::tcgetattr(fd, &mut termios) }, 0);
+        termios.c_lflag &= !libc::ECHO;
+        assert_eq!(unsafe { libc::tcsetattr(fd, libc::TCSANOW, &termios) }, 0);
+        assert!(
+            !pty_echo_enabled(fd),
+            "PTY with ECHO cleared must disable IME text-input"
+        );
+
+        termios.c_lflag |= libc::ECHO;
+        assert_eq!(unsafe { libc::tcsetattr(fd, libc::TCSANOW, &termios) }, 0);
+        assert!(
+            pty_echo_enabled(fd),
+            "PTY with ECHO restored must re-enable IME text-input"
+        );
+    }
+}
+
+/// Query POSIX termios on the PTY master fd to check whether `ECHO` is active.
+/// Returns `true` if `tcgetattr` fails so normal interactive shells keep IME.
+fn pty_echo_enabled(fd: std::os::fd::RawFd) -> bool {
+    let mut termios: libc::termios = unsafe { std::mem::zeroed() };
+    if unsafe { libc::tcgetattr(fd, &mut termios) } != 0 {
+        return true;
+    }
+    (termios.c_lflag & libc::ECHO) != 0
 }

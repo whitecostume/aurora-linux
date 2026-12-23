@@ -134,7 +134,65 @@ fn input_cards(s: &Snapshot) -> [(String, Vec<Entry>); 3] {
         ),
         (
             t(Key::ImeThird),
-            vec![entry(t(Key::ImeClosed), t(Key::ImePrivacy))],
+            if s.third_party.is_empty() {
+                vec![entry(t(Key::ImeClosed), t(Key::ImePrivacy))]
+            } else {
+                let mut rows: Vec<Entry> = s
+                    .third_party
+                    .iter()
+                    .map(|eng| {
+                        let status = if eng.enabled {
+                            t(Key::HwEnabled)
+                        } else {
+                            t(Key::HwDisabled)
+                        };
+                        let net = t(if eng.network_allowed {
+                            Key::ImeNetworkOn
+                        } else {
+                            Key::ImeNetworkOff
+                        });
+                        let detail = match &eng.disabled_reason {
+                            Some(reason) => format!("v{} · {status} · {reason}", eng.version),
+                            None => format!("v{} · {status} · {net}", eng.version),
+                        };
+                        let mut tools = vec![
+                            tool(
+                                t(if eng.enabled {
+                                    Key::HwDisable
+                                } else {
+                                    Key::HwEnable
+                                }),
+                                Control::Ime(Change::EngineToggle(eng.id.clone(), !eng.enabled)),
+                            ),
+                            tool(
+                                t(if eng.network_allowed {
+                                    Key::ImeNetworkOff
+                                } else {
+                                    Key::ImeNetworkOn
+                                }),
+                                Control::Ime(Change::EngineNetwork(
+                                    eng.id.clone(),
+                                    !eng.network_allowed,
+                                )),
+                            ),
+                        ];
+                        if eng.previous_version.is_some() {
+                            tools.push(tool(
+                                t(Key::ImeRollback),
+                                Control::Ime(Change::EngineRollback(eng.id.clone())),
+                            ));
+                        }
+                        entry(&eng.name, detail).tools(tools)
+                    })
+                    .collect();
+                rows.push(
+                    entry(t(Key::ImeSafeMode), t(Key::ImeSafeModeDetail)).tools(vec![tool(
+                        switch(s.safe_mode),
+                        Control::Ime(Change::SafeMode),
+                    )]),
+                );
+                rows
+            },
         ),
     ]
 }

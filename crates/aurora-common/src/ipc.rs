@@ -116,13 +116,17 @@ pub enum ControlRequest {
         #[serde(default)]
         delta_y: f64,
     },
-    /// Live pointer speed (-1..=1) and adaptive acceleration profile.
+    /// Live pointer speed (-1..=1), acceleration profile, and touchpad toggles.
     #[serde(rename = "pointer.apply")]
     PointerApply {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         speed: Option<f64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         acceleration: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        natural_scroll: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tap_to_click: Option<bool>,
     },
 }
 
@@ -420,6 +424,12 @@ pub struct DisplayMode {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotificationAction {
+    pub id: String,
+    pub label: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NotifyMessage {
     pub title: String,
     #[serde(default)]
@@ -431,6 +441,14 @@ pub struct NotifyMessage {
     /// OSD level, 0..=100.
     #[serde(default)]
     pub value: u8,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub app_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub icon: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub notification_id: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<NotificationAction>,
 }
 
 /// Report a fatal application signal through the session's existing notify
@@ -479,6 +497,10 @@ pub fn report_app_crash(
             body: journal_match.map_or_else(String::new, |field| crash_trace(field, signal)),
             kind: APP_CRASH_KIND.to_owned(),
             value: signal as u8,
+            app_id: app_id.to_owned(),
+            icon: String::new(),
+            notification_id: String::new(),
+            actions: Vec::new(),
         };
         if serde_json::to_writer(&mut socket, &message).is_ok() {
             let _ = socket.write_all(b"\n");
@@ -668,6 +690,14 @@ pub enum ShellEvent {
     Notification {
         title: String,
         body: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        app_id: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        icon: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        notification_id: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        actions: Vec<NotificationAction>,
     },
     /// A window entered or left fullscreen. The shell hides that output's
     /// ribbon and Dock and shows the fullscreen control chip, or restores them.
@@ -780,6 +810,13 @@ pub enum ShellCommand {
     },
     FocusWindow {
         id: u64,
+    },
+    InvokeNotificationAction {
+        #[serde(default)]
+        app_id: String,
+        #[serde(default)]
+        notification_id: String,
+        action_id: String,
     },
 }
 

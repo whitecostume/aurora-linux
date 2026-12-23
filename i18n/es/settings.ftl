@@ -504,3 +504,34 @@ ime-privacy = Los motores externos no pueden leer la entrada ni acceder a la red
 ime-failed = No se puede leer la configuración
 ime-retry = Comprueba el servicio Fcitx 5 e inténtalo de nuevo.
 ime-error = Comprueba el servicio, la ruta y el formato de las entradas e inténtalo de nuevo.
+
+# B17 / B18: Power profiles, Default Apps 4-row + restore, About subpages
+power-mode-applied = Modo de energía cambiado a { $arg0 }.
+power-mode-saved-offline = Se guardó { $arg0 }, pero el servicio de perfiles de energía no está disponible: { $arg1 }
+power-mode-active = { $arg0 } · power-profiles-daemon conectado
+power-mode-offline = { $arg0 } · power-profiles-daemon no disponible
+type-markdown = Markdown
+type-mail = Correo
+restore-defaults = Restaurar predeterminados
+restore-defaults-detail = Restablece estas categorías a las aplicaciones predeterminadas de la imagen.
+defaults-restored = Aplicaciones predeterminadas restauradas a los valores de la imagen.
+defaults-restore-failed = No se pudieron restaurar los valores predeterminados: { $arg0 }
+about-licenses-title = Licencias de código abierto
+about-licenses-note = Aurora incluye componentes de código abierto verificados; los textos completos están en /usr/share/licenses.
+about-privacy-title = Ajustes de privacidad
+about-privacy-telemetry = Telemetría del sistema
+about-privacy-telemetry-detail = Desactivada por defecto. Aurora no envía estadísticas ni informes sin tu acción.
+about-privacy-sandbox = Aislamiento y red de aplicaciones
+about-privacy-sandbox-detail = Las aplicaciones solo escriben en su App Space y los archivos elegidos; la red se deniega por defecto.
+about-privacy-audit = Registro de auditoría encadenado
+about-privacy-audit-detail = Las operaciones con privilegios y acciones de IA se registran localmente con integridad verificable.
+about-privacy-ai = Consentimiento de IA en la nube
+about-privacy-ai-detail = Local primero; leer el portapapeles o llamar a la nube requiere consentimiento aparte.
+about-open-permissions = Permisos →
+
+# IM2 / IM3: Third-party IME engine controls and login safe mode
+ime-network-on = Red: Activada
+ime-network-off = Red: Desactivada
+ime-rollback = Revertir versión
+ime-safe-mode = Modo seguro
+ime-safe-mode-detail = Usar solo Pinyin integrado en el próximo inicio de sesión y desactivar motores de terceros.

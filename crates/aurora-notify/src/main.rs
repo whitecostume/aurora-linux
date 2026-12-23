@@ -3,7 +3,7 @@
 use std::{env, io::Write, os::unix::net::UnixStream, path::PathBuf};
 
 use anyhow::{Context, Result};
-use aurora_common::ipc::{NOTIFY_SOCKET_NAME, NotifyMessage};
+use aurora_common::ipc::{NOTIFY_SOCKET_NAME, NotificationAction, NotifyMessage};
 use clap::Parser;
 
 #[derive(Parser)]
@@ -27,6 +27,18 @@ struct Args {
     /// Level for `--kind`, 0..=100.
     #[arg(long, default_value_t = 0)]
     value: u8,
+    /// Originating application ID (e.g. `org.aurora.Files`).
+    #[arg(long, default_value = "")]
+    app_id: String,
+    /// Icon name or theme key.
+    #[arg(long, default_value = "")]
+    icon: String,
+    /// Notification identifier for action callbacks.
+    #[arg(long, default_value = "")]
+    id: String,
+    /// Action button as `id:label` (repeatable).
+    #[arg(long = "action")]
+    actions: Vec<String>,
 }
 
 fn main() -> Result<()> {
@@ -41,11 +53,26 @@ fn main() -> Result<()> {
     let path = runtime.join(NOTIFY_SOCKET_NAME);
     let mut stream =
         UnixStream::connect(&path).with_context(|| format!("connecting to {}", path.display()))?;
+    let actions = args
+        .actions
+        .into_iter()
+        .filter_map(|raw| {
+            let (id, label) = raw.split_once(':')?;
+            (!id.is_empty() && !label.is_empty()).then(|| NotificationAction {
+                id: id.to_string(),
+                label: label.to_string(),
+            })
+        })
+        .collect();
     let message = NotifyMessage {
         title: args.title,
         body: args.body,
         kind: args.kind,
         value: args.value.min(100),
+        app_id: args.app_id,
+        icon: args.icon,
+        notification_id: args.id,
+        actions,
     };
     serde_json::to_writer(&mut stream, &message).context("encoding notification")?;
     stream.write_all(b"\n").context("sending notification")?;

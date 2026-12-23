@@ -1351,6 +1351,197 @@ impl DefaultRow {
     }
 }
 
+/// One of the four default-application categories delivered in
+/// `aurora-studio/settings.html:356-365`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DefaultCategory {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub primary_mime: &'static str,
+    pub mimes: &'static [&'static str],
+    pub hint: &'static str,
+    pub fallback_icon: &'static str,
+}
+
+/// The four user-facing default-application categories from `settings.html`.
+pub const DEFAULT_CATEGORIES: [DefaultCategory; 4] = [
+    DefaultCategory {
+        id: "markdown",
+        label: "Markdown",
+        primary_mime: "text/plain",
+        mimes: &["text/markdown", "text/plain"],
+        hint: ".md · text/markdown",
+        fallback_icon: "editor",
+    },
+    DefaultCategory {
+        id: "images",
+        label: "Images",
+        primary_mime: "image/png",
+        mimes: &["image/png", "image/jpeg", "image/webp"],
+        hint: ".png .jpg · image/*",
+        fallback_icon: "photos",
+    },
+    DefaultCategory {
+        id: "web",
+        label: "Web pages",
+        primary_mime: "text/html",
+        mimes: &[
+            "text/html",
+            "x-scheme-handler/http",
+            "x-scheme-handler/https",
+        ],
+        hint: "http/https",
+        fallback_icon: "browser",
+    },
+    DefaultCategory {
+        id: "mail",
+        label: "Mail",
+        primary_mime: "x-scheme-handler/mailto",
+        mimes: &["x-scheme-handler/mailto"],
+        hint: "mailto",
+        fallback_icon: "mail",
+    },
+];
+
+/// One candidate handler for a [`DefaultCategoryRow`], carrying its resolved
+/// icon path (third-party brand icon first, falling back to Aurora's theme).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DefaultCandidate {
+    pub id: String,
+    pub name: String,
+    pub icon_path: Option<PathBuf>,
+}
+
+/// A rendered row for the 4-row Default Apps table (`settings.html:356-365`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DefaultCategoryRow {
+    pub category: &'static DefaultCategory,
+    pub current_id: Option<String>,
+    pub current_name: Option<String>,
+    pub current_icon: Option<PathBuf>,
+    pub fallback_icon_path: Option<PathBuf>,
+    pub candidates: Vec<DefaultCandidate>,
+}
+
+impl DefaultCategoryRow {
+    pub fn is_configured(&self) -> bool {
+        self.current_name.is_some()
+    }
+
+    pub fn display_name(&self) -> String {
+        use aurora_i18n::common::{self, Key};
+        match &self.current_name {
+            Some(name) => name.clone(),
+            None if self.candidates.is_empty() => common::t(Key::DefaultAppNone),
+            None => common::default_app_first_match(&self.candidates[0].name),
+        }
+    }
+
+    pub fn display_icon(&self) -> Option<&Path> {
+        self.current_icon
+            .as_deref()
+            .or_else(|| self.candidates.first().and_then(|c| c.icon_path.as_deref()))
+            .or(self.fallback_icon_path.as_deref())
+    }
+}
+
+/// Build the four design-aligned category rows from a registry.
+pub fn default_category_rows(registry: &Registry) -> Vec<DefaultCategoryRow> {
+    DEFAULT_CATEGORIES
+        .iter()
+        .map(|category| {
+            let mut seen = Vec::<String>::new();
+            let mut candidates = Vec::new();
+            for &mime in category.mimes {
+                for entry in registry.for_mime(mime) {
+                    if !seen.iter().any(|id| id == &entry.id) {
+                        seen.push(entry.id.clone());
+                        candidates.push(DefaultCandidate {
+                            id: entry.id.clone(),
+                            name: entry.name.clone(),
+                            icon_path: registry.app_icon_path(entry, 24),
+                        });
+                    }
+                }
+            }
+            let current_entry = category
+                .mimes
+                .iter()
+                .find_map(|mime| registry.configured_default_app(mime));
+            let fallback_icon_path = icon_for_size(category.fallback_icon, &registry.data_dirs, 24);
+            DefaultCategoryRow {
+                category,
+                current_id: current_entry.map(|entry| entry.id.clone()),
+                current_name: current_entry.map(|entry| entry.name.clone()),
+                current_icon: current_entry.and_then(|entry| registry.app_icon_path(entry, 24)),
+                fallback_icon_path,
+                candidates,
+            }
+        })
+        .collect()
+}
+
+/// Set `app_id` as the default handler for every MIME type belonging to
+/// `category` in `$XDG_CONFIG_HOME/mimeapps.list`.
+pub fn set_default_category(category: &DefaultCategory, app_id: &str) -> std::io::Result<PathBuf> {
+    let mut path = None;
+    for &mime in category.mimes {
+        path = Some(Registry::set_default(mime, app_id)?);
+    }
+    path.ok_or_else(|| std::io::Error::other("category has no MIME types"))
+}
+
+/// Remove user overrides for all [`DEFAULT_CATEGORIES`] MIME types from
+/// `$XDG_CONFIG_HOME/mimeapps.list` so the image's system defaults apply again.
+/// Preserves every other section and unrelated association byte-for-byte.
+pub fn restore_default_categories() -> std::io::Result<PathBuf> {
+    let path = user_mimeapps_path().ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "no XDG_CONFIG_HOME or HOME to write mimeapps.list",
+        )
+    })?;
+    let existing = fs::read_to_string(&path).unwrap_or_default();
+    let mimes: Vec<&str> = DEFAULT_CATEGORIES
+        .iter()
+        .flat_map(|category| category.mimes.iter().copied())
+        .collect();
+    let updated = removed_from_mimeapps(&existing, &mimes);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let temporary = path.with_extension("list.tmp");
+    fs::write(&temporary, updated)?;
+    fs::rename(&temporary, &path)?;
+    Ok(path)
+}
+
+fn removed_from_mimeapps(text: &str, mimes: &[&str]) -> String {
+    let mut in_defaults = false;
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with('[') {
+            in_defaults = trimmed == "[Default Applications]";
+            out.push(line.to_string());
+            continue;
+        }
+        if in_defaults
+            && let Some((key, _)) = line.split_once('=')
+            && mimes.iter().any(|mime| *mime == key.trim())
+        {
+            continue;
+        }
+        out.push(line.to_string());
+    }
+    if out.is_empty() {
+        return String::new();
+    }
+    let mut joined = out.join("\n");
+    joined.push('\n');
+    joined
+}
+
 /// Build the page's rows from a registry.
 pub fn default_rows(registry: &Registry) -> Vec<DefaultRow> {
     DEFAULT_TYPES
@@ -2145,6 +2336,71 @@ mod tests {
             .expect("the font row exists");
         assert!(fonts.candidates.is_empty());
         assert_eq!(fonts.description(), "没有应用");
+    }
+
+    #[test]
+    fn default_categories_set_and_restore_preserve_unrelated_entries() {
+        let Some(dir) = isolated_mimeapps(
+            "tests::default_categories_set_and_restore_preserve_unrelated_entries",
+        ) else {
+            return;
+        };
+        let apps = dir.join("apps");
+        std::fs::create_dir_all(&apps).unwrap();
+        write_entry(
+            &apps,
+            "org.example.Editor",
+            "Type=Application\nName=Editor\nExec=editor %f\nMimeType=text/plain;text/markdown;\n",
+        );
+        write_entry(
+            &apps,
+            "org.example.Viewer",
+            "Type=Application\nName=Viewer\nExec=viewer %f\nMimeType=text/plain;text/markdown;\n",
+        );
+        let mimeapps = dir.join("mimeapps.list");
+        std::fs::write(
+            &mimeapps,
+            "[Default Applications]\napplication/pdf=org.example.Pdf.desktop;\n\n[Added Associations]\ntext/plain=org.example.Editor.desktop;\n",
+        )
+        .unwrap();
+
+        let registry = Registry::load_from(std::slice::from_ref(&apps), None);
+        let rows = default_category_rows(&registry);
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[0].category.id, "markdown");
+        assert_eq!(rows[0].candidates.len(), 2);
+
+        set_default_category(&DEFAULT_CATEGORIES[0], "org.example.Viewer").unwrap();
+        let after_set = Registry::load_from(std::slice::from_ref(&apps), None);
+        let rows_set = default_category_rows(&after_set);
+        assert_eq!(rows_set[0].current_name.as_deref(), Some("Viewer"));
+        assert_eq!(
+            after_set
+                .configured_default_app("text/markdown")
+                .map(|e| e.id.as_str()),
+            Some("org.example.Viewer")
+        );
+        assert_eq!(
+            after_set
+                .configured_default_app("text/plain")
+                .map(|e| e.id.as_str()),
+            Some("org.example.Viewer")
+        );
+
+        restore_default_categories().unwrap();
+        let content = std::fs::read_to_string(&mimeapps).unwrap();
+        assert!(
+            !content.contains("text/markdown="),
+            "markdown override should be removed: {content}"
+        );
+        assert!(
+            content.contains("application/pdf=org.example.Pdf.desktop;"),
+            "unrelated defaults must be preserved: {content}"
+        );
+        assert!(
+            content.contains("[Added Associations]\ntext/plain=org.example.Editor.desktop;"),
+            "other sections must be preserved: {content}"
+        );
     }
 
     /// Write one desktop entry, creating the directory.

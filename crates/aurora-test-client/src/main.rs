@@ -175,6 +175,11 @@ struct Args {
     #[arg(long)]
     probe_timing: bool,
 
+    /// Probe Round 5 (A6) third-party Wayland protocols and verify that
+    /// trusted-only clipboard/layer globals remain hidden.
+    #[arg(long)]
+    probe_compat: bool,
+
     /// Bind pointer-gestures-v1 and log the gesture events the compositor
     /// forwards (pinch and hold; multi-finger swipes belong to the desktop).
     #[arg(long)]
@@ -206,6 +211,9 @@ fn main() -> Result<()> {
     }
     if args.probe_protocols {
         return probe_scaling_protocols();
+    }
+    if args.probe_compat {
+        return probe_compat_protocols();
     }
     if args.inject_key {
         return probe_control_injection();
@@ -1205,6 +1213,45 @@ impl Dispatch<WpFractionalScaleV1, ()> for ScalingProbe {
 /// Report the scaling-related globals and the exact scale the compositor
 /// assigns to a new surface. `--output-scale 1.5` on the compositor must make
 /// this print `fractional-scale=1.5`; without the protocol it prints `none`.
+fn probe_compat_protocols() -> Result<()> {
+    let connection = Connection::connect_to_env().context("connecting to Wayland")?;
+    let (globals, _queue) = registry_queue_init::<ScalingProbe>(&connection)?;
+    let list: std::collections::BTreeSet<String> = globals
+        .contents()
+        .clone_list()
+        .into_iter()
+        .map(|g| g.interface)
+        .collect();
+    let required = [
+        "wp_security_context_manager_v1",
+        "zwp_idle_inhibit_manager_v1",
+        "xdg_activation_v1",
+        "zwp_pointer_constraints_v1",
+        "zwp_relative_pointer_manager_v1",
+        "zwp_primary_selection_device_manager_v1",
+        "zxdg_exporter_v2",
+        "zxdg_importer_v2",
+        "zwp_keyboard_shortcuts_inhibit_manager_v1",
+        "zwp_tablet_manager_v2",
+        "wp_cursor_shape_manager_v1",
+    ];
+    for iface in required {
+        if !list.contains(iface) {
+            anyhow::bail!("missing required Round 5 Wayland global: {iface}");
+        }
+    }
+    for forbidden in [
+        "zwlr_data_control_manager_v1",
+        "ext_data_control_manager_v1",
+    ] {
+        if list.contains(forbidden) {
+            anyhow::bail!("trusted-only global leaked to ordinary client: {forbidden}");
+        }
+    }
+    println!("compat-globals-ok count={}", required.len());
+    Ok(())
+}
+
 fn probe_scaling_protocols() -> Result<()> {
     let connection = Connection::connect_to_env().context("connecting to Wayland")?;
     let (globals, mut queue) = registry_queue_init::<ScalingProbe>(&connection)?;

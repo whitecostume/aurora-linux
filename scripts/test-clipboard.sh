@@ -238,9 +238,13 @@ printf 'Wayland · 剪贴板 · %024576d\nsecond line' 42 >"$expected"
 history="$state/aurora/clipboard.json"
 mkdir -p "$(dirname "$history")"
 printf '{"entries":[{"text":"older clipboard entry","at":%s}]}' "$((NOW - 60))" >"$history"
+# Keep rendering through the scheduled clicks even when the scene is idle.
+# Leave enough frames for the selection transfer and readback to finish.
+CLICK_SCENE_FRAMES=1200
 RUST_LOG="${RUST_LOG:-aurora_comp=info,smithay=error}" \
     "$CARGO_TARGET_DIR/debug/aurora-comp" --backend headless --socket "$socket" \
     --no-xwayland --size 1440x900 --test-click 700,460 --test-click-frame 120 \
+    --exit-after-frames "$CLICK_SCENE_FRAMES" \
     >"$TMP/comp.log" 2>&1 &
 COMP_PID=$!
 for _ in {1..100}; do
@@ -303,6 +307,7 @@ printf '{"reduce_motion":true,"text_size":100}' >"$config/aurora/settings.json"
 XDG_CONFIG_HOME="$config" "$CARGO_TARGET_DIR/debug/aurora-comp" \
     --backend headless --socket "$socket" --no-xwayland --size 1440x900 \
     --test-click 720,456 --test-click 700,460 --test-click-frame 70 \
+    --exit-after-frames "$CLICK_SCENE_FRAMES" \
     >"$TMP/comp.log" 2>&1 &
 COMP_PID=$!
 for _ in {1..80}; do

@@ -61,8 +61,8 @@ use smithay_client_toolkit::{
         data_source::{DataSourceHandler, DragSource},
     },
     delegate_compositor, delegate_data_device, delegate_keyboard, delegate_output,
-    delegate_pointer, delegate_registry, delegate_seat, delegate_shm, delegate_xdg_shell,
-    delegate_xdg_window,
+    delegate_pointer, delegate_registry, delegate_seat, delegate_shm, delegate_touch,
+    delegate_xdg_shell, delegate_xdg_window,
     output::{OutputHandler, OutputState},
     reexports::{
         calloop::EventLoop,
@@ -72,7 +72,7 @@ use smithay_client_toolkit::{
             globals::registry_queue_init,
             protocol::{
                 wl_data_device, wl_data_device_manager::DndAction, wl_data_source::WlDataSource,
-                wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface,
+                wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface, wl_touch,
             },
         },
     },
@@ -82,6 +82,7 @@ use smithay_client_toolkit::{
         Capability, SeatHandler, SeatState,
         keyboard::{KeyEvent, KeyboardHandler, Keysym, Modifiers},
         pointer::{PointerEvent, PointerEventKind, PointerHandler},
+        touch::TouchHandler,
     },
     shell::{
         WaylandSurface,
@@ -303,6 +304,8 @@ fn main() -> Result<()> {
         regions: Vec::new(),
         pointer: None,
         keyboard: None,
+        touch: None,
+        active_touch: None,
         ime: TextInputSession::new(&globals, &qh),
         ime_cursor: None,
         modifiers: Modifiers::default(),
@@ -547,7 +550,7 @@ enum Action {
     Storage(storage_ui::Action),
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Place {
     Home,
     /// Parent and history are keyboard/context-menu actions; the sidebar only
@@ -674,6 +677,9 @@ struct App {
     regions: Vec<(Region, Action)>,
     pointer: Option<wl_pointer::WlPointer>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
+    touch: Option<wl_touch::WlTouch>,
+    /// Active touch contact `(id, position)` for touch tap/drag and cancel.
+    active_touch: Option<(i32, (f64, f64))>,
     ime: TextInputSession,
     ime_cursor: Option<[i32; 4]>,
     modifiers: Modifiers,
@@ -832,7 +838,7 @@ enum DropTarget {
 enum ExternalTarget {
     Current,
     Folder(usize),
-    Home,
+    Place(Place),
 }
 
 /// An external drag currently over the window.
@@ -2237,7 +2243,9 @@ impl App {
                         Some(ExternalTarget::Current)
                     };
                 }
-                Action::Place(Place::Home) => return Some(ExternalTarget::Home),
+                Action::Place(
+                    place @ (Place::Home | Place::Downloads | Place::Pictures | Place::Documents),
+                ) => return Some(ExternalTarget::Place(*place)),
                 _ => return None,
             }
         }
@@ -2265,7 +2273,8 @@ impl App {
                 .item(index)
                 .filter(|item| item.is_dir)
                 .map(|item| item.path.clone()),
-            ExternalTarget::Home => self.home.clone(),
+            ExternalTarget::Place(Place::Home) => self.home.clone(),
+            ExternalTarget::Place(place) => Some(self.directory_of(place)),
         }
     }
 
@@ -2274,7 +2283,11 @@ impl App {
         match target {
             None => "none".to_string(),
             Some(ExternalTarget::Current) => "current".to_string(),
-            Some(ExternalTarget::Home) => "home".to_string(),
+            Some(ExternalTarget::Place(Place::Home)) => "home".to_string(),
+            Some(ExternalTarget::Place(Place::Downloads)) => "downloads".to_string(),
+            Some(ExternalTarget::Place(Place::Pictures)) => "pictures".to_string(),
+            Some(ExternalTarget::Place(Place::Documents)) => "documents".to_string(),
+            Some(ExternalTarget::Place(_)) => "place".to_string(),
             Some(ExternalTarget::Folder(index)) => self
                 .browser
                 .item(index)
@@ -3978,8 +3991,9 @@ impl App {
                         matches!(action, Action::Row(row) if *row == index).then_some(*region)
                     })
                 }
-                ExternalTarget::Home => self.regions.iter().find_map(|(region, action)| {
-                    matches!(action, Action::Place(Place::Home)).then_some(*region)
+                ExternalTarget::Place(place) => self.regions.iter().find_map(|(region, action)| {
+                    matches!(action, Action::Place(candidate) if *candidate == place)
+                        .then_some(*region)
                 }),
                 // Empty list space drops into the directory on screen, so the
                 // whole body is the target.
@@ -5264,6 +5278,9 @@ impl SeatHandler for App {
                 self.ime.bind(&seat, qh);
             }
         }
+        if capability == Capability::Touch && self.touch.is_none() {
+            self.touch = self.seat_state.get_touch(qh, &seat).ok();
+        }
     }
 
     fn remove_capability(
@@ -5284,6 +5301,12 @@ impl SeatHandler for App {
         {
             self.ime.unbind();
             keyboard.release();
+        }
+        if capability == Capability::Touch
+            && let Some(touch) = self.touch.take()
+        {
+            self.cancel_touch_interaction();
+            touch.release();
         }
     }
 
@@ -6782,11 +6805,211 @@ impl Dispatch<ZwpTextInputV3, ()> for App {
     }
 }
 
+impl App {
+    /// Abort any in-flight touch, drag, marquee or external drop gesture without
+    /// modifying any file on disk. Called on `wl_touch.cancel` and touch
+    /// capability removal (B21).
+    fn cancel_touch_interaction(&mut self) -> bool {
+        let had_state = self.active_touch.take().is_some()
+            || self.drag.take().is_some()
+            || self.external_drop.take().is_some()
+            || self.marquee.take().is_some()
+            || self.pending_click.take().is_some();
+        if self.drag_source.is_some() {
+            self.clear_drag_source();
+        }
+        if had_state {
+            self.dnd_log("touch-cancel");
+        }
+        had_state
+    }
+}
+
+impl TouchHandler for App {
+    fn down(
+        &mut self,
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+        _: &wl_touch::WlTouch,
+        _serial: u32,
+        _time: u32,
+        surface: wl_surface::WlSurface,
+        id: i32,
+        position: (f64, f64),
+    ) {
+        if surface != *self.window.wl_surface() {
+            return;
+        }
+        self.active_touch = Some((id, position));
+        if let Some((_, Action::Row(index))) = self
+            .regions
+            .iter()
+            .find(|(region, _)| region.contains(position.0, position.1))
+            .cloned()
+        {
+            self.pending_click = Some((index, position));
+            self.redraw(qh);
+        }
+    }
+
+    fn up(
+        &mut self,
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+        _: &wl_touch::WlTouch,
+        _serial: u32,
+        _time: u32,
+        id: i32,
+    ) {
+        let Some((active_id, position)) = self.active_touch.take() else {
+            return;
+        };
+        if active_id != id {
+            return;
+        }
+        self.pending_click = None;
+        if let Some(drag) = self.drag.take() {
+            if drag.active {
+                self.drop_drag(drag);
+            }
+            self.clear_drag_source();
+        } else if let Some((_, action)) = self
+            .regions
+            .iter()
+            .find(|(region, _)| region.contains(position.0, position.1))
+            .cloned()
+        {
+            match action {
+                Action::Row(index) => self.browser.selection_mut().click(index),
+                Action::Place(Place::Home) => {
+                    self.leave_trash();
+                    self.go_home();
+                }
+                Action::Place(Place::Trash) => self.open_trash(),
+                Action::Place(Place::Back) => self.go_back(),
+                Action::Place(Place::Forward) => self.go_forward(),
+                Action::Place(Place::Parent) => self.go_parent(),
+                Action::Place(place @ (Place::Downloads | Place::Pictures | Place::Documents)) => {
+                    self.leave_trash();
+                    self.navigate(self.directory_of(place));
+                }
+                Action::Place(Place::Recent) => self.open_collection(Location::Recent),
+                Action::Place(Place::Starred) => self.open_collection(Location::Starred),
+                Action::Navigate(path) => {
+                    self.leave_trash();
+                    self.navigate(path);
+                }
+                Action::Sort(key) => self.browser.sort_by(key),
+                Action::Mode(mode) => self.browser.set_mode(mode),
+                Action::State(action) => self.run_state_action(action),
+                Action::Menu(action) => self.run_menu(action),
+                Action::Picker(action) => self.handle_picker(action),
+                Action::Storage(action) => self.storage_action(action),
+            }
+        }
+        if self.needs_reload {
+            self.needs_reload = false;
+            self.reload();
+        }
+        self.redraw(qh);
+    }
+
+    fn motion(
+        &mut self,
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+        _: &wl_touch::WlTouch,
+        _time: u32,
+        id: i32,
+        position: (f64, f64),
+    ) {
+        let Some((active_id, origin)) = self.active_touch else {
+            return;
+        };
+        if active_id != id {
+            return;
+        }
+        if self.drag.is_some() {
+            let target = self.drop_target_at(position.0, position.1);
+            let mut needs_redraw = false;
+            if let Some(drag) = self.drag.as_mut() {
+                drag.current = position;
+                let dx = position.0 - drag.origin.0;
+                let dy = position.1 - drag.origin.1;
+                if !drag.active && (dx * dx + dy * dy).sqrt() >= DRAG_THRESHOLD {
+                    drag.active = true;
+                }
+                if drag.active {
+                    drag.target = target;
+                    needs_redraw = true;
+                }
+            }
+            if needs_redraw {
+                self.redraw(qh);
+            }
+        } else if let Some((index, press_pos)) = self.pending_click {
+            let dx = position.0 - origin.0;
+            let dy = position.1 - origin.1;
+            if (dx * dx + dy * dy).sqrt() >= DRAG_THRESHOLD {
+                self.pending_click = None;
+                let paths = if self.browser.selection().contains(index) {
+                    self.selected_paths()
+                } else {
+                    self.browser
+                        .item(index)
+                        .map(|item| vec![item.path.clone()])
+                        .unwrap_or_default()
+                };
+                if !paths.is_empty() {
+                    let target = self.drop_target_at(position.0, position.1);
+                    self.drag = Some(Drag {
+                        paths,
+                        origin: press_pos,
+                        current: position,
+                        active: true,
+                        target,
+                        press_serial: None,
+                    });
+                    self.redraw(qh);
+                }
+            }
+        }
+    }
+
+    fn shape(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_touch::WlTouch,
+        _: i32,
+        _: f64,
+        _: f64,
+    ) {
+    }
+
+    fn orientation(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_touch::WlTouch,
+        _: i32,
+        _: f64,
+    ) {
+    }
+
+    fn cancel(&mut self, _: &Connection, qh: &QueueHandle<Self>, _: &wl_touch::WlTouch) {
+        if self.cancel_touch_interaction() {
+            self.redraw(qh);
+        }
+    }
+}
+
 delegate_compositor!(App);
 delegate_output!(App);
 delegate_seat!(App);
 delegate_keyboard!(App);
 delegate_pointer!(App);
+delegate_touch!(App);
 wayland_client::delegate_noop!(
     App: ignore wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1
 );

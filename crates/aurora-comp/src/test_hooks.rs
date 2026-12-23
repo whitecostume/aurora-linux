@@ -907,27 +907,44 @@ mod enabled {
                 f64::from((files_left / 2).max(1)),
                 f64::from((target_top / 2).max(1)),
             ));
-            // Resolve press and drop points from the client-exported layouts
-            // (`files.row.0`, `editor.canvas`, `term.canvas`).
-            let Some(press_rect) = self.resolve_layout_target("files.row.0") else {
-                return;
-            };
-            let press = Point::from((
-                press_rect.x as f64 + 24.0_f64.min(press_rect.width as f64 / 2.0),
-                press_rect.center().y,
-            ));
+            // Resolve press and drop points from client-exported layouts when
+            // available (`files.row.0`, `editor.canvas`, `term.canvas`), falling
+            // back to window content origins for synthetic `aurora-test-client`
+            // / `AURORA_FILES_APP_ID` fixtures in `test-files-drop.sh`.
+            let files_origin = self.windows[files].xdg().content_origin();
+            let press = self.resolve_layout_target("files.row.0").map_or_else(
+                || {
+                    Point::from((
+                        f64::from(files_origin.x + 220),
+                        f64::from(files_origin.y + 88),
+                    ))
+                },
+                |rect| {
+                    Point::from((
+                        rect.x as f64 + 24.0_f64.min(rect.width as f64 / 2.0),
+                        rect.center().y,
+                    ))
+                },
+            );
             let drop_target_name = if target_app == "org.aurora.Editor" {
                 "editor.canvas"
             } else {
                 "term.canvas"
             };
-            let Some(drop_rect) = self.resolve_layout_target(drop_target_name) else {
-                return;
-            };
-            let drop = Point::from((
-                drop_rect.x as f64 + 60.0_f64.min(drop_rect.width as f64 / 2.0),
-                drop_rect.y as f64 + 70.0_f64.min(drop_rect.height as f64 / 2.0),
-            ));
+            let drop = self.resolve_layout_target(drop_target_name).map_or_else(
+                || {
+                    Point::from((
+                        f64::from(target_origin.x + 238),
+                        f64::from(target_origin.y + 106),
+                    ))
+                },
+                |rect| {
+                    Point::from((
+                        rect.x as f64 + 60.0_f64.min(rect.width as f64 / 2.0),
+                        rect.y as f64 + 70.0_f64.min(rect.height as f64 / 2.0),
+                    ))
+                },
+            );
             let elapsed = started.elapsed();
             let reached = |millis: u64| elapsed >= Duration::from_millis(millis);
             match self.test.dnd_stage {
@@ -1013,6 +1030,10 @@ mod enabled {
                         body: format!(
                             "aurora-image: component {ordinal} staged and signed for the test image"
                         ),
+                        app_id: String::new(),
+                        icon: String::new(),
+                        notification_id: String::new(),
+                        actions: Vec::new(),
                     });
                 }
             }
@@ -1063,6 +1084,10 @@ mod enabled {
                     self.send_shell_event(ShellEvent::Notification {
                         title: "Build finished".to_string(),
                         body: "aurora-image: 29 components staged".to_string(),
+                        app_id: String::new(),
+                        icon: String::new(),
+                        notification_id: String::new(),
+                        actions: Vec::new(),
                     });
                 }
                 if self.frames == 40 {

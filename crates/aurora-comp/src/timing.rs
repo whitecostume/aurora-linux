@@ -3,7 +3,7 @@
 use super::*;
 use smithay::{
     backend::drm::{DrmDeviceFd, DrmEventMetadata, DrmEventTime},
-    input::pointer::{CursorIcon, CursorImageStatus},
+    input::pointer::{CursorIcon, CursorImageStatus, CursorImageSurfaceData},
     utils::{Clock, Monotonic},
     wayland::{
         commit_timing::{CommitTimerBarrierStateUserData, CommitTimingManagerState},
@@ -32,6 +32,7 @@ pub(super) struct Timing {
     handle: Option<calloop::LoopHandle<'static, App>>,
     pending: HashMap<ObjectId, WlSurface>,
     pub(super) cursor: Option<CursorIcon>,
+    pub(super) cursor_status: CursorImageStatus,
 }
 
 impl Timing {
@@ -45,6 +46,7 @@ impl Timing {
             handle: None,
             pending: HashMap::new(),
             cursor: Some(CursorIcon::Default),
+            cursor_status: CursorImageStatus::Named(CursorIcon::Default),
         }
     }
 
@@ -73,12 +75,37 @@ impl Timing {
         }
     }
 
+    pub(super) fn cursor_hidden(&self) -> bool {
+        matches!(self.cursor_status, CursorImageStatus::Hidden)
+    }
+
+    /// Return the client's custom `wl_surface` cursor image and its hotspot
+    /// when `wl_pointer.set_cursor` supplied a live surface (UF4: Chrome /
+    /// XWayland / Wayland custom cursors).
+    pub(super) fn cursor_surface(&self) -> Option<(WlSurface, Point<i32, Logical>)> {
+        let CursorImageStatus::Surface(surface) = &self.cursor_status else {
+            return None;
+        };
+        if !surface.is_alive() {
+            return None;
+        }
+        let hotspot = with_states(surface, |states| {
+            states
+                .data_map
+                .get::<CursorImageSurfaceData>()
+                .and_then(|data| data.lock().ok().map(|attrs| attrs.hotspot))
+                .unwrap_or_default()
+        });
+        Some((surface.clone(), hotspot))
+    }
+
     pub(super) fn set_cursor(&mut self, image: CursorImageStatus) {
-        self.cursor = match image {
-            CursorImageStatus::Named(shape) => Some(shape),
+        self.cursor = match &image {
+            CursorImageStatus::Named(shape) => Some(*shape),
             CursorImageStatus::Hidden => None,
             CursorImageStatus::Surface(_) => Some(CursorIcon::Default),
         };
+        self.cursor_status = image;
     }
 }
 

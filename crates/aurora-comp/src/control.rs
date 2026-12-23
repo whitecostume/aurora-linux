@@ -98,6 +98,7 @@ pub(super) fn respond_control_err(stream: &mut UnixStream, code: ControlErrorCod
 
 impl App {
     pub(super) fn poll_control(&mut self) {
+        self.compat.accept_security_clients(&self.display_handle);
         self.advance_barriers(false);
         self.poll_ime();
         self.live_perf
@@ -446,32 +447,12 @@ impl App {
             ControlRequest::PointerApply {
                 speed,
                 acceleration,
+                natural_scroll,
+                tap_to_click,
             } => {
-                // The settings window applies the slider through this instead
-                // of waiting for its file to be read, so a drag is felt on the
-                // next motion. Only the fields present are changed, which
-                // lets "speed only" keep the current profile.
-                if let Some(speed) = speed {
-                    self.settings.pointer.speed = speed;
-                }
-                if let Some(acceleration) = acceleration {
-                    self.settings.pointer.acceleration = acceleration;
-                }
-                self.apply_pointer_settings();
-                let devices = self
-                    .drm
-                    .borrow()
-                    .as_ref()
-                    .map(|runtime| runtime.pointer_device_names().len())
-                    .unwrap_or(0);
-                respond_control_data(
-                    &mut stream,
-                    &format!(
-                        "{{\"speed\":{},\"acceleration\":{},\"devices\":{devices}}}",
-                        self.settings.pointer.clamped_speed(),
-                        self.settings.pointer.acceleration
-                    ),
-                );
+                let data =
+                    self.apply_pointer_request(speed, acceleration, natural_scroll, tap_to_click);
+                respond_control_data(&mut stream, &data);
             }
         }
     }

@@ -96,16 +96,22 @@ PY
 }
 
 # A speed of 5 must come back clamped to 1.0, not passed through.
-REPLY="$(request '{"kind":"pointer.apply","speed":5.0,"acceleration":false}')"
+REPLY="$(request '{"kind":"pointer.apply","speed":5.0,"acceleration":false,"natural_scroll":false,"tap_to_click":false}')"
 echo "$REPLY" | grep -q '"speed":1' || fail "the speed was not clamped: $REPLY"
 echo "$REPLY" | grep -q '"acceleration":false' || fail "the profile was not stored: $REPLY"
+echo "$REPLY" | grep -q '"natural_scroll":false' || fail "natural_scroll was not stored: $REPLY"
+echo "$REPLY" | grep -q '"tap_to_click":false' || fail "tap_to_click was not stored: $REPLY"
 echo "$REPLY" | grep -q '"devices":0' || fail "the headless device count is wrong: $REPLY"
 
-# A speed-only request keeps the profile the previous call set.
+# A speed-only request keeps the profile and touchpad toggles the previous call set.
 REPLY="$(request '{"kind":"pointer.apply","speed":-9.0}')"
 echo "$REPLY" | grep -q '"speed":-1' || fail "the low clamp is wrong: $REPLY"
 echo "$REPLY" | grep -q '"acceleration":false' \
     || fail "a speed-only request changed the profile: $REPLY"
+echo "$REPLY" | grep -q '"natural_scroll":false' \
+    || fail "a speed-only request changed natural_scroll: $REPLY"
+echo "$REPLY" | grep -q '"tap_to_click":false' \
+    || fail "a speed-only request changed tap_to_click: $REPLY"
 
 grep -q "pointer settings applied" "$TMP/comp.log" \
     || fail "the compositor never logged applying the pointer settings"

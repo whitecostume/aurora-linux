@@ -499,11 +499,18 @@ pub(super) fn render_scene(
     if let Some(stacks) = stacks {
         let shape = state.current_cursor_shape();
         state.ensure_cursor(renderer, shape);
+        let client_cursor_elems = collect_client_cursor_elements(renderer, state, scale);
         let damage = Rectangle::from_size(output_size);
-        let cursor = software_cursor(state, shape, scale).map(|(loc, texture)| {
-            let size = texture.size();
-            Rectangle::new(loc, Size::from((size.w, size.h)))
-        });
+        let cursor = software_cursor(state, shape, scale)
+            .map(|(loc, texture)| {
+                let size = texture.size();
+                Rectangle::new(loc, Size::from((size.w, size.h)))
+            })
+            .or_else(|| {
+                client_cursor_elems
+                    .first()
+                    .map(|e| e.geometry(Scale::from(scale)))
+            });
         let dirty = virtual_damage(state, target, &stacks, scale, damage, cursor)?;
         state
             .live_perf
@@ -551,6 +558,10 @@ pub(super) fn render_scene(
                 }
             }
             draw_osd_and_cursor(&mut frame, state, shape, scale, &[damage])?;
+            if !client_cursor_elems.is_empty() {
+                draw_render_elements(&mut frame, scale, &client_cursor_elems, &[damage])
+                    .map_err(|err| anyhow::anyhow!("drawing client cursor surface: {err}"))?;
+            }
             let _ = frame.finish()?;
             Ok(())
         })();
@@ -2689,6 +2700,32 @@ fn backdrop_key(
     })
 }
 
+fn collect_client_cursor_elements(
+    renderer: &mut GlesRenderer,
+    state: &App,
+    scale: f64,
+) -> Vec<WaylandSurfaceRenderElement<GlesRenderer>> {
+    if state.separate_cursor
+        || !state.pointer_visible
+        || state.client_cursor_hidden()
+        || state
+            .pending_screencopies
+            .iter()
+            .any(|pending| !pending.overlay_cursor)
+    {
+        return Vec::new();
+    }
+    let Some((surface, hotspot)) = state.client_cursor_surface() else {
+        return Vec::new();
+    };
+    let pos = Point::<i32, Logical>::from((
+        state.pointer_location.x.round() as i32 - hotspot.x,
+        state.pointer_location.y.round() as i32 - hotspot.y,
+    ))
+    .to_physical_precise_round(scale);
+    render_elements_from_surface_tree(renderer, &surface, pos, scale, 1.0, Kind::Cursor)
+}
+
 fn software_cursor(
     state: &App,
     shape: CursorShape,
@@ -2696,6 +2733,8 @@ fn software_cursor(
 ) -> Option<(Point<i32, Physical>, &GlesTexture)> {
     if state.separate_cursor
         || !state.pointer_visible
+        || state.client_cursor_hidden()
+        || state.client_cursor_surface().is_some()
         || (!state.locked && state.timing.cursor.is_none() && shape == CursorShape::Arrow)
         || state
             .pending_screencopies

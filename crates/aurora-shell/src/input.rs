@@ -237,13 +237,32 @@ impl PointerHandler for Shell {
                     PointerEventKind::Leave { .. } => {
                         self.set_toast_hover(index, false);
                     }
-                    PointerEventKind::Press { button, .. } => {
-                        let dismiss = button == 0x110
-                            && self
-                                .toasts
-                                .get(index)
-                                .is_some_and(|toast| toast.close.contains(x, y));
-                        if dismiss {
+                    PointerEventKind::Press { button: 0x110, .. } => {
+                        let invoked = self.toasts.get(index).and_then(|toast| {
+                            toast
+                                .action_regions
+                                .iter()
+                                .find(|(region, _)| region.contains(x, y))
+                                .map(|(_, action_id)| {
+                                    (
+                                        toast.app_id.clone(),
+                                        toast.notification_id.clone(),
+                                        action_id.clone(),
+                                    )
+                                })
+                        });
+                        if let Some((app_id, notification_id, action_id)) = invoked {
+                            self.queue_command(ShellCommand::InvokeNotificationAction {
+                                app_id,
+                                notification_id,
+                                action_id,
+                            });
+                            self.start_toast_close(index);
+                        } else if self
+                            .toasts
+                            .get(index)
+                            .is_some_and(|toast| toast.close.contains(x, y))
+                        {
                             self.start_toast_close(index);
                         }
                     }

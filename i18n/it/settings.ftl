@@ -504,3 +504,34 @@ ime-privacy = I motori esterni non possono leggere l’input o accedere alla ret
 ime-failed = Impossibile leggere le impostazioni
 ime-retry = Verifica il servizio Fcitx 5 e riprova.
 ime-error = Verifica servizio, percorso e formato delle voci e riprova.
+
+# B17 / B18: Power profiles, Default Apps 4-row + restore, About subpages
+power-mode-applied = Modalità energetica impostata su { $arg0 }.
+power-mode-saved-offline = Salvato { $arg0 }, ma il servizio profili energetici non è raggiungibile: { $arg1 }
+power-mode-active = { $arg0 } · power-profiles-daemon connesso
+power-mode-offline = { $arg0 } · power-profiles-daemon non disponibile
+type-markdown = Markdown
+type-mail = Posta
+restore-defaults = Ripristina predefiniti
+restore-defaults-detail = Ripristina queste categorie alle app predefinite dell’immagine.
+defaults-restored = App predefinite ripristinate ai valori dell’immagine.
+defaults-restore-failed = Impossibile ripristinare i predefiniti: { $arg0 }
+about-licenses-title = Licenze open source
+about-licenses-note = Aurora include componenti open source verificati; i testi completi si trovano in /usr/share/licenses.
+about-privacy-title = Impostazioni sulla privacy
+about-privacy-telemetry = Telemetria di sistema
+about-privacy-telemetry-detail = Disattivata per impostazione predefinita. Aurora non invia statistiche o report senza tua azione.
+about-privacy-sandbox = Isolamento app e rete
+about-privacy-sandbox-detail = Le app scrivono solo nel proprio App Space e nei file scelti; la rete è negata per default.
+about-privacy-audit = Registro di audit a catena di hash
+about-privacy-audit-detail = Le operazioni privilegiate e le azioni AI vengono registrate localmente in un registro verificabile.
+about-privacy-ai = Consenso AI cloud
+about-privacy-ai-detail = Locale per impostazione predefinita; appunti e chiamate cloud richiedono consenso separato.
+about-open-permissions = Permessi →
+
+# IM2 / IM3: Third-party IME engine controls and login safe mode
+ime-network-on = Rete: Attiva
+ime-network-off = Rete: Disattiva
+ime-rollback = Versione precedente
+ime-safe-mode = Modalità sicura
+ime-safe-mode-detail = Usa solo Pinyin integrato al prossimo accesso e disattiva i motori di terze parti.

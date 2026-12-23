@@ -504,3 +504,34 @@ ime-privacy = Third-party engines cannot read input or access the network.
 ime-failed = Cannot read input settings
 ime-retry = Check the Fcitx 5 service and try again.
 ime-error = Check the input service, file path and phrase format, then try again.
+
+# B17 / B18: Power profiles, Default Apps 4-row + restore, About subpages
+power-mode-applied = Switched power mode to { $arg0 }.
+power-mode-saved-offline = Saved { $arg0 }, but could not reach the power profile service: { $arg1 }
+power-mode-active = { $arg0 } · power-profiles-daemon connected
+power-mode-offline = { $arg0 } · power-profiles-daemon unavailable
+type-markdown = Markdown
+type-mail = Mail
+restore-defaults = Restore defaults
+restore-defaults-detail = Reset these categories to the system image defaults.
+defaults-restored = Restored default applications to the image defaults.
+defaults-restore-failed = Could not restore defaults: { $arg0 }
+about-licenses-title = Open-source licences
+about-licenses-note = Aurora ships verified open-source components; full licence texts live under /usr/share/licenses.
+about-privacy-title = Privacy settings
+about-privacy-telemetry = System telemetry
+about-privacy-telemetry-detail = Off by default. Aurora sends no usage analytics or crash reports without your action.
+about-privacy-sandbox = App isolation and network
+about-privacy-sandbox-detail = Apps write only to their App Space and files you pick; network access is denied by default.
+about-privacy-audit = Hash-chained audit log
+about-privacy-audit-detail = Privileged operations and AI actions are recorded locally in a tamper-evident log.
+about-privacy-ai = Cloud AI consent
+about-privacy-ai-detail = Local first; reading the clipboard or calling a cloud model requires separate approval.
+about-open-permissions = Permissions →
+
+# IM2 / IM3: Third-party IME engine controls and login safe mode
+ime-network-on = Network: On
+ime-network-off = Network: Off
+ime-rollback = Roll back
+ime-safe-mode = Safe mode
+ime-safe-mode-detail = Use only built-in Pinyin on next login and disable third-party engines.

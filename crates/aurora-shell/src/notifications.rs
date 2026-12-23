@@ -17,6 +17,11 @@ pub(super) struct Toast {
     pub(super) card_height: i32,
     pub(super) title: String,
     pub(super) body: String,
+    pub(super) app_id: String,
+    pub(super) icon: String,
+    pub(super) notification_id: String,
+    pub(super) actions: Vec<aurora_common::ipc::NotificationAction>,
+    pub(super) action_regions: Vec<(Region, String)>,
     pub(super) acrylic: Option<OrgAuroraAcrylicV1>,
     pub(super) appear: Spring,
     pub(super) closing: bool,
@@ -82,6 +87,28 @@ impl Shell {
         body: String,
         qh: &QueueHandle<Self>,
     ) {
+        self.show_rich_notification(
+            title,
+            body,
+            String::new(),
+            String::new(),
+            String::new(),
+            Vec::new(),
+            qh,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn show_rich_notification(
+        &mut self,
+        title: String,
+        body: String,
+        app_id: String,
+        icon: String,
+        notification_id: String,
+        actions: Vec<aurora_common::ipc::NotificationAction>,
+        qh: &QueueHandle<Self>,
+    ) {
         // One line per toast so a scene test can prove the completion and undo
         // notifications fired without reading the private body from a log.
         eprintln!("toast: {title}");
@@ -104,7 +131,8 @@ impl Shell {
         } else {
             self.toast_body_lines(&body)
         };
-        let card_height = chrome::toast_height(lines);
+        let has_actions = !actions.is_empty();
+        let card_height = chrome::toast_height(lines) + if has_actions { 26 } else { 0 };
         let surface_height = card_height + TOAST_SHADOW * 2;
 
         let surface = self.compositor_state.create_surface(qh);
@@ -175,6 +203,17 @@ impl Shell {
             chrome::TOAST_CLOSE as f64,
         );
 
+        let mut action_regions = Vec::new();
+        if has_actions {
+            let btn_y = (TOAST_SHADOW + card_height - chrome::TOAST_LIFE_H - 24) as f64;
+            let mut bx = (TOAST_SHADOW + chrome::TOAST_PAD + chrome::TOAST_ICON + 9) as f64;
+            for act in actions.iter().take(2) {
+                let bw = (act.label.chars().count().clamp(4, 14) as f64 * 8.0 + 18.0).min(110.0);
+                action_regions.push((Region::from_floats(bx, btn_y, bw, 20.0), act.id.clone()));
+                bx += bw + 6.0;
+            }
+        }
+
         self.toasts.push(Toast {
             feedback: aurora_ui::Feedback::default(),
             surface: layer,
@@ -184,6 +223,11 @@ impl Shell {
             card_height,
             title,
             body,
+            app_id,
+            icon,
+            notification_id,
+            actions,
+            action_regions,
             acrylic: None,
             appear,
             closing: false,

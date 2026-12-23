@@ -504,3 +504,34 @@ ime-privacy = Mecanismos externos não podem ler a entrada nem acessar a rede.
 ime-failed = Não foi possível ler as configurações
 ime-retry = Verifique o serviço Fcitx 5 e tente novamente.
 ime-error = Verifique o serviço, o caminho e o formato das entradas e tente novamente.
+
+# B17 / B18: Power profiles, Default Apps 4-row + restore, About subpages
+power-mode-applied = Modo de energia alterado para { $arg0 }.
+power-mode-saved-offline = { $arg0 } salvo, mas o serviço de perfis de energia não está disponível: { $arg1 }
+power-mode-active = { $arg0 } · power-profiles-daemon conectado
+power-mode-offline = { $arg0 } · power-profiles-daemon indisponível
+type-markdown = Markdown
+type-mail = E-mail
+restore-defaults = Restaurar padrões
+restore-defaults-detail = Restaura estas categorias para os aplicativos padrão da imagem.
+defaults-restored = Aplicativos padrão restaurados para os padrões da imagem.
+defaults-restore-failed = Não foi possível restaurar os padrões: { $arg0 }
+about-licenses-title = Licenças de código aberto
+about-licenses-note = O Aurora inclui componentes de código aberto verificados; os textos completos ficam em /usr/share/licenses.
+about-privacy-title = Configurações de privacidade
+about-privacy-telemetry = Telemetria do sistema
+about-privacy-telemetry-detail = Desativada por padrão. O Aurora não envia estatísticas nem relatórios sem sua ação.
+about-privacy-sandbox = Isolamento e rede de aplicativos
+about-privacy-sandbox-detail = Aplicativos gravam apenas em seu App Space e nos arquivos escolhidos; a rede é negada por padrão.
+about-privacy-audit = Registro de auditoria com hash encadeado
+about-privacy-audit-detail = Operações privilegiadas e ações de IA são gravadas localmente com integridade verificável.
+about-privacy-ai = Consentimento de IA na nuvem
+about-privacy-ai-detail = Local em primeiro lugar; ler a área de transferência ou usar nuvem exige aprovação separada.
+about-open-permissions = Permissões →
+
+# IM2 / IM3: Third-party IME engine controls and login safe mode
+ime-network-on = Rede: Ativada
+ime-network-off = Rede: Desativada
+ime-rollback = Reverter versão
+ime-safe-mode = Modo seguro
+ime-safe-mode-detail = Usar apenas Pinyin integrado no próximo login e desativar mecanismos de terceiros.

@@ -15,6 +15,7 @@ mod hardware;
 mod input_method;
 mod layout;
 mod machine;
+mod power_profile;
 mod printers;
 mod reflow;
 mod sound;
@@ -174,11 +175,6 @@ const WALL_PREVIEW_H: i32 = 110;
 /// that sits under the table.
 const DEFAULTS_CANDIDATE_H: i32 = 26;
 const DEFAULTS_NOTE_H: i32 = 22;
-/// The defaults table's own row. The design's four-row table leaves the row
-/// height open; fourteen curated MIME types only fit the 720 px page at 36 px,
-/// so the label/description pair keeps its 10.5/8.5 type and loses the 8 px of
-/// row padding rather than dropping two types off the page.
-const DEFAULTS_ROW_H: i32 = 36;
 
 struct SandboxApp {
     id: AppId,
@@ -703,6 +699,8 @@ fn apply_pointer(pointer: &aurora_common::settings::PointerSettings) -> anyhow::
     let reply = control_request(ControlRequest::PointerApply {
         speed: Some(pointer.clamped_speed()),
         acceleration: Some(pointer.acceleration),
+        natural_scroll: Some(pointer.natural_scroll),
+        tap_to_click: Some(pointer.tap_to_click),
     })?;
     if !reply.ok {
         anyhow::bail!("{}", reply.error);
@@ -1123,6 +1121,14 @@ pub(crate) fn tab_for(id: pages::PageId) -> Tab {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum AboutSubpage {
+    #[default]
+    Overview,
+    Licenses,
+    Privacy,
+}
+
 #[derive(Clone, PartialEq)]
 enum Action {
     Tab(Tab),
@@ -1178,6 +1184,12 @@ enum Action {
     LockAuto,
     /// Flip adaptive vs flat acceleration.
     PointerAcceleration(bool),
+    /// Flip touchpad natural scrolling.
+    PointerNaturalScroll,
+    /// Flip touchpad tap-to-click.
+    PointerTapToClick,
+    /// Pick a system power profile (Balanced / Performance / Power Saver).
+    PowerMode(aurora_common::power::PowerProfile),
     /// Step the blank timer ( = longer).
     PowerBlank(bool),
     /// Step the suspend timer ( = longer).
@@ -1188,6 +1200,10 @@ enum Action {
     DefaultOpen(usize),
     /// Pick candidate `app` for page row `row`.
     DefaultPick(usize, usize),
+    /// Reset the four managed default-app categories back to image defaults.
+    DefaultsRestore,
+    /// Navigate between About overview, Licences viewer and Privacy summary.
+    AboutSubpage(AboutSubpage),
     /// Switch the Wi-Fi radio.
     NetworkToggleRadio,
     /// Refresh the Wi-Fi scan.
@@ -1842,6 +1858,7 @@ fn accent_soft_alpha(dark: bool) -> u8 {
 /// MIME types.
 fn default_type_key(mime: &str) -> Option<tr::Key> {
     Some(match mime {
+        "text/markdown" => tr::Key::TypeMarkdown,
         "text/html" => tr::Key::TypeWeb,
         "text/plain" => tr::Key::TypePlainText,
         "application/pdf" => tr::Key::TypePdf,
@@ -1855,9 +1872,87 @@ fn default_type_key(mime: &str) -> Option<tr::Key> {
         "inode/directory" => tr::Key::TypeFolder,
         "application/x-shellscript" => tr::Key::TypeScript,
         "application/x-bittorrent" => tr::Key::TypeTorrent,
+        "x-scheme-handler/mailto" => tr::Key::TypeMail,
         "application/octet-stream" => tr::Key::TypeUnknownFile,
         _ => return None,
     })
+}
+
+fn default_category_label(category: &aurora_apps::DefaultCategory) -> String {
+    match category.id {
+        "markdown" => tr::t(tr::Key::TypeMarkdown),
+        "images" => tr::t(tr::Key::TypeImage),
+        "web" => tr::t(tr::Key::TypeWeb),
+        "mail" => tr::t(tr::Key::TypeMail),
+        _ => default_type_label(category.primary_mime),
+    }
+}
+
+fn default_category_description(row: &aurora_apps::DefaultCategoryRow) -> String {
+    if let Some(name) = &row.current_name {
+        name.clone()
+    } else if row.candidates.is_empty() {
+        tr::t(tr::Key::NoAppDefault)
+    } else {
+        tr::one(tr::Key::FirstMatch, &row.candidates[0].name)
+    }
+}
+
+fn power_profile_label(profile: aurora_common::power::PowerProfile) -> String {
+    use aurora_common::power::PowerProfile;
+    tr::t(match profile {
+        PowerProfile::Balanced => tr::Key::Balanced,
+        PowerProfile::Performance => tr::Key::Performance,
+        PowerProfile::PowerSaver => tr::Key::Saver,
+    })
+}
+
+/// Draw a small app icon (PNG when available, else a tinted initial badge) at `(x, y)`.
+#[allow(clippy::too_many_arguments)]
+fn draw_app_icon(
+    canvas: &mut RasterSurface,
+    text: &mut TextRenderer,
+    icons: &mut power_profile::IconCache,
+    path: Option<&std::path::Path>,
+    fallback_label: &str,
+    x: i32,
+    y: i32,
+    size: i32,
+    theme: &aurora_common::theme::Theme,
+) {
+    if let Some(path) = path
+        && let Some(bitmap) = icons.get(path, size.max(1) as u32)
+    {
+        canvas.blend_bitmap(bitmap, x, y);
+        return;
+    }
+    let [r, g, b, a] = theme.accent_soft;
+    canvas.fill_rounded_rect(
+        x as f32,
+        y as f32,
+        size as f32,
+        size as f32,
+        5.0,
+        TextColor::rgba(r, g, b, a.max(36)),
+    );
+    let [ar, ag, ab, aa] = theme.accent;
+    let initial = fallback_label
+        .chars()
+        .next()
+        .map(|c| c.to_uppercase().to_string())
+        .unwrap_or_else(|| "?".to_string());
+    let style =
+        TextStyle::new((size as f32 * 0.55).max(8.0), size as f32, "Inter").weight(WEIGHT_TITLE);
+    let w = text.measure_styled(&initial, style).ceil() as i32;
+    text.draw_styled(
+        canvas,
+        &initial,
+        x + (size - w) / 2,
+        y,
+        (w + 2) as f32,
+        style,
+        TextColor::rgba(ar, ag, ab, aa),
+    );
 }
 
 /// A default-application row's label. The row's `label` field is the
@@ -1869,6 +1964,7 @@ fn default_type_label(mime: &str) -> String {
 
 /// A default-application row's description: the configured app, "no app", or
 /// the first candidate, in the interface language.
+#[cfg(test)]
 fn default_description(row: &aurora_apps::DefaultRow) -> String {
     if let Some(name) = &row.current {
         name.clone()
@@ -2120,6 +2216,10 @@ fn main() -> Result<()> {
         display_status: String::new(),
         display_failed: false,
         pointer_status: String::new(),
+        power_daemon_connected: false,
+        power_status: String::new(),
+        about_subpage: AboutSubpage::Overview,
+        icon_cache: power_profile::IconCache::default(),
         update: UpdateInfo::load(),
         update_request: None,
         last_update_poll: Instant::now(),
@@ -2157,6 +2257,9 @@ fn main() -> Result<()> {
     app.outputs_changed = false;
     if tab == Tab::Sound {
         app.sound.refresh();
+    }
+    if tab == Tab::Power {
+        app.refresh_power_profile();
     }
     if hardware::is_tab(tab) {
         app.hardware.enter(tab);
@@ -2254,6 +2357,28 @@ fn main() -> Result<()> {
                 app.defaults_status = format!("Pick spec needs row:candidate, got {spec:?}");
             }
         }
+    }
+    if env::var_os("AURORA_DEFAULTS_RESTORE").is_some() {
+        app.draw(&qh)?;
+        app.restore_defaults();
+    }
+    if let Ok(mode) = env::var("AURORA_POWER_MODE")
+        && let Some(profile) = aurora_common::power::PowerProfile::from_dbus_name(&mode)
+    {
+        app.apply_power_mode(profile);
+        let _ = Settings::edit(|s| {
+            s.power.profile = profile;
+            Ok(())
+        });
+        app.draw(&qh)?;
+    }
+    if let Ok(subpage) = env::var("AURORA_ABOUT_SUBPAGE") {
+        app.about_subpage = match subpage.as_str() {
+            "licenses" => AboutSubpage::Licenses,
+            "privacy" => AboutSubpage::Privacy,
+            _ => AboutSubpage::Overview,
+        };
+        app.draw(&qh)?;
     }
 
     while !app.exit {
@@ -2378,6 +2503,14 @@ struct App {
     /// Result of the last pointer apply. Kept separate from `display_status`
     /// so a failure on one tab does not show up on the other.
     pointer_status: String,
+    /// Whether `power-profiles-daemon` / `tuned-ppd` answered the last probe.
+    power_daemon_connected: bool,
+    /// Feedback from the last power-mode change.
+    power_status: String,
+    /// Active subview inside Settings -> About.
+    about_subpage: AboutSubpage,
+    /// Cached decoded PNG app icons for the Defaults table.
+    icon_cache: power_profile::IconCache,
     /// Snapshot of `org.aurora.Update1`, refreshed after every action.
     update: UpdateInfo,
     /// PolicyKit can wait for a password. Keep dispatching Wayland events.
@@ -2392,7 +2525,7 @@ struct App {
     /// The registry and the default-application rows, loaded when the tab is
     /// first shown (scanning every data directory on startup would slow the
     /// window's first frame for a page most sessions never open).
-    defaults: Option<(aurora_apps::Registry, Vec<aurora_apps::DefaultRow>)>,
+    defaults: Option<(aurora_apps::Registry, Vec<aurora_apps::DefaultCategoryRow>)>,
     /// Page row whose candidate list is open, and the outcome of the last pick.
     defaults_open: Option<usize>,
     defaults_status: String,
@@ -2448,6 +2581,10 @@ impl App {
         }
         if tab == Tab::About {
             self.machine.graphics = machine::Machine::read_graphics();
+            self.about_subpage = AboutSubpage::Overview;
+        }
+        if tab == Tab::Power && self.tab != tab {
+            self.refresh_power_profile();
         }
         if tab == Tab::Permissions {
             self.sandbox = load_sandbox_summary();
@@ -2605,19 +2742,18 @@ impl App {
         // Scanning the application directories is only needed on this page.
         if self.defaults.is_none() {
             let registry = aurora_apps::Registry::load();
-            let rows = aurora_apps::default_rows(&registry);
+            let rows = aurora_apps::default_category_rows(&registry);
             self.defaults = Some((registry, rows));
         }
     }
 
-    /// Write the chosen application as the default for a page row.
+    /// Write the chosen application as the default for a category row.
     ///
     /// Re-scans the registry afterwards rather than patching the rows in
-    /// memory: `set_default` may normalise the id (a desktop file's real stem,
-    /// not the display name), and reading it back is how the "current" marker
-    /// stays truthful.
+    /// memory: `set_default_category` normalises desktop ids across every MIME
+    /// in the category, and reading back keeps the "current" marker truthful.
     fn pick_default(&mut self, row: usize, candidate: usize) {
-        let Some((registry, rows)) = self.defaults.as_ref() else {
+        let Some((_, rows)) = self.defaults.as_ref() else {
             self.defaults_status = tr::t(tr::Key::DefaultsNotLoaded).to_string();
             return;
         };
@@ -2625,32 +2761,78 @@ impl App {
             self.defaults_status = tr::one(tr::Key::NoPageRow, row);
             return;
         };
-        let mime = page_row.mime;
-        let candidates = registry.for_mime(mime);
-        let Some(app) = candidates.get(candidate) else {
-            self.defaults_status =
-                tr::three(tr::Key::NoCandidate, candidate, mime, candidates.len());
+        let category = page_row.category;
+        let Some(app) = page_row.candidates.get(candidate) else {
+            self.defaults_status = tr::three(
+                tr::Key::NoCandidate,
+                candidate,
+                category.primary_mime,
+                page_row.candidates.len(),
+            );
             return;
         };
         let id = app.id.clone();
         let name = app.name.clone();
-        match aurora_apps::Registry::set_default(mime, &id) {
+        match aurora_apps::set_default_category(category, &id) {
             Ok(path) => {
                 self.defaults_status = tr::three(
                     tr::Key::DefaultSaved,
                     name,
-                    mime,
+                    default_category_label(category),
                     path.file_name()
                         .map(|file| file.to_string_lossy().into_owned())
                         .unwrap_or_default(),
                 );
                 let registry = aurora_apps::Registry::load();
-                let rows = aurora_apps::default_rows(&registry);
+                let rows = aurora_apps::default_category_rows(&registry);
                 self.defaults = Some((registry, rows));
                 self.defaults_open = None;
             }
             Err(err) => {
                 self.defaults_status = tr::one(tr::Key::DefaultSaveFailed, err);
+            }
+        }
+    }
+
+    fn restore_defaults(&mut self) {
+        match aurora_apps::restore_default_categories() {
+            Ok(_) => {
+                self.defaults_status = tr::t(tr::Key::DefaultsRestored);
+                let registry = aurora_apps::Registry::load();
+                let rows = aurora_apps::default_category_rows(&registry);
+                self.defaults = Some((registry, rows));
+                self.defaults_open = None;
+            }
+            Err(err) => {
+                self.defaults_status = tr::one(tr::Key::DefaultsRestoreFailed, err);
+            }
+        }
+    }
+
+    fn refresh_power_profile(&mut self) {
+        match power_profile::read_active() {
+            Ok(profile) => {
+                self.power_daemon_connected = true;
+                self.settings.power.profile = profile;
+            }
+            Err(_) => {
+                self.power_daemon_connected = false;
+            }
+        }
+    }
+
+    fn apply_power_mode(&mut self, profile: aurora_common::power::PowerProfile) {
+        self.settings.power.profile = profile;
+        let label = power_profile_label(profile);
+        match power_profile::set_active(profile) {
+            Ok(()) => {
+                self.power_daemon_connected = true;
+                self.power_status = tr::one(tr::Key::PowerModeApplied, label);
+            }
+            Err(err) => {
+                self.power_daemon_connected = false;
+                self.power_status =
+                    tr::two(tr::Key::PowerModeSavedOffline, label, format!("{err:#}"));
             }
         }
     }
@@ -4740,11 +4922,9 @@ impl App {
                         .push((Region::from(rect), Action::PointerAcceleration(index == 0)));
                 }
 
-                // Touchpad behaviours. The design lists three; two of them
-                // (natural scrolling, tap-to-click) have no libinput wiring in
-                // this build, so they render as facts with a 已启用 badge
-                // instead of switches that would not write anywhere. The third
-                // is the compositor's real three-finger gesture, which works.
+                // Touchpad behaviours: natural scrolling and tap-to-click are
+                // wired to libinput via `pointer.apply` and `settings.json`.
+                // Three-finger swipe is the compositor's built-in gesture.
                 let touchpad = layout::card(
                     0,
                     speed_card.rect.height + layout::CARD_GAP,
@@ -4757,38 +4937,53 @@ impl App {
                     touchpad,
                     &tr::t(tr::Key::Touchpad),
                 );
-                let rows: [(&str, &str, &str); 3] = [
+                let touchpad_switches = [
                     (
-                        &tr::t(tr::Key::NaturalScroll),
-                        &tr::t(tr::Key::NaturalScrollDetail),
-                        &tr::t(tr::Key::Enabled),
+                        tr::t(tr::Key::NaturalScroll),
+                        tr::t(tr::Key::NaturalScrollDetail),
+                        pointer.natural_scroll,
+                        Action::PointerNaturalScroll,
                     ),
                     (
-                        &tr::t(tr::Key::TapToClick),
-                        &tr::t(tr::Key::TapToClickDetail),
-                        &tr::t(tr::Key::Enabled),
-                    ),
-                    (
-                        &tr::t(tr::Key::ThreeFingerSwipe),
-                        &tr::t(tr::Key::ThreeFingerSwipeDetail),
-                        &tr::t(tr::Key::Enabled),
+                        tr::t(tr::Key::TapToClick),
+                        tr::t(tr::Key::TapToClickDetail),
+                        pointer.tap_to_click,
+                        Action::PointerTapToClick,
                     ),
                 ];
-                for (index, (label, detail, badge)) in rows.iter().enumerate() {
+                for (index, (label, detail, on, action)) in
+                    touchpad_switches.into_iter().enumerate()
+                {
                     let row = layout::row(touchpad, index as i32);
                     if index > 0 {
                         page.row_rule(&mut canvas, row);
                     }
-                    page.row(&mut canvas, &mut self.text, row, label, detail);
-                    page.badge(
-                        &mut canvas,
-                        &mut self.text,
-                        row.control.x + row.control.width,
-                        row.rect.y + ROW_MID,
-                        badge,
-                        Tone::Ok,
-                    );
+                    page.row(&mut canvas, &mut self.text, row, &label, &detail);
+                    let right = row.control.x + row.control.width;
+                    let position = self.switches.position(action.clone(), on);
+                    page.switch(&mut canvas, right, row.rect.y + ROW_MID, on, position);
+                    self.regions.push((
+                        Region::from(widgets::Painter::switch_region(right, row.rect.y + ROW_MID)),
+                        action,
+                    ));
                 }
+                let swipe_row = layout::row(touchpad, 2);
+                page.row_rule(&mut canvas, swipe_row);
+                page.row(
+                    &mut canvas,
+                    &mut self.text,
+                    swipe_row,
+                    &tr::t(tr::Key::ThreeFingerSwipe),
+                    &tr::t(tr::Key::ThreeFingerSwipeDetail),
+                );
+                page.badge(
+                    &mut canvas,
+                    &mut self.text,
+                    swipe_row.control.x + swipe_row.control.width,
+                    swipe_row.rect.y + ROW_MID,
+                    &tr::t(tr::Key::Enabled),
+                    Tone::Ok,
+                );
 
                 // The design's test pad: a dashed box that asks the pointer to
                 // be moved there. It needs no action, but it is where the
@@ -4848,40 +5043,53 @@ impl App {
                     modes,
                     &tr::t(tr::Key::PowerModes),
                 );
-                page.title_note(
-                    &mut canvas,
-                    &mut self.text,
-                    modes,
-                    &tr::t(tr::Key::PowerModeNote),
+                let mode_note = tr::one(
+                    if self.power_daemon_connected {
+                        tr::Key::PowerModeActive
+                    } else {
+                        tr::Key::PowerModeOffline
+                    },
+                    power_profile_label(power.profile),
                 );
+                page.title_note(&mut canvas, &mut self.text, modes, &mode_note);
                 let mode_gap = 8;
                 let mode_w = (modes.rect.width - 2 * layout::CARD_PAD - 2 * mode_gap) / 3;
-                // Each mode card's two gradient endpoints.
                 struct Mode {
+                    profile: aurora_common::power::PowerProfile,
                     label: String,
                     from: (u8, u8, u8),
                     to: (u8, u8, u8),
                 }
                 let modes_rows = [
                     Mode {
+                        profile: aurora_common::power::PowerProfile::Balanced,
                         label: tr::t(tr::Key::Balanced),
                         from: (0x3D, 0xDB, 0xA0),
                         to: (0x40, 0x6E, 0xFF),
                     },
                     Mode {
+                        profile: aurora_common::power::PowerProfile::Performance,
                         label: tr::t(tr::Key::Performance),
                         from: (0xF5, 0xB9, 0x4C),
                         to: (0xF9, 0x73, 0x16),
                     },
                     Mode {
+                        profile: aurora_common::power::PowerProfile::PowerSaver,
                         label: tr::t(tr::Key::Saver),
                         from: (0x3E, 0xE0, 0xA8),
                         to: (0x0E, 0x9B, 0x6C),
                     },
                 ];
                 for (index, mode) in modes_rows.iter().enumerate() {
+                    let selected = power.profile == mode.profile;
                     let (label, from, to) = (mode.label.as_str(), mode.from, mode.to);
                     let x = modes.rect.x + layout::CARD_PAD + index as i32 * (mode_w + mode_gap);
+                    let card_rect = layout::Rect {
+                        x,
+                        y: modes.rows_top,
+                        width: mode_w,
+                        height: POWER_MODE_H,
+                    };
                     let preview = layout::Rect {
                         x: x + 7,
                         y: modes.rows_top + 7,
@@ -4897,8 +5105,7 @@ impl App {
                             (1., TextColor::rgb(to.0, to.1, to.2)),
                         ],
                     );
-                    // The selected mode gets the design's accent ring.
-                    if index == 0 {
+                    if selected {
                         canvas.stroke_rounded_rect(
                             (preview.x - 3) as f32,
                             (preview.y - 3) as f32,
@@ -4918,8 +5125,10 @@ impl App {
                         13.0,
                         "Inter",
                         TextWeight::MEDIUM,
-                        if index == 0 { text } else { secondary },
+                        if selected { text } else { secondary },
                     );
+                    self.regions
+                        .push((Region::from(card_rect), Action::PowerMode(mode.profile)));
                 }
 
                 // The timers. Each is a row whose control is a stepper: the
@@ -5038,7 +5247,16 @@ impl App {
                 // A suspend earlier than the blank is legal but leaves no time
                 // with a dark screen; say so instead of silently reordering.
                 let note_y = timers.rect.y + timers.rect.height + 10;
-                if power.suspend_before_blank() {
+                if !self.power_status.is_empty() {
+                    page.note(
+                        &mut canvas,
+                        &mut self.text,
+                        content_x,
+                        note_y,
+                        content_width,
+                        &self.power_status,
+                    );
+                } else if power.suspend_before_blank() {
                     page.note(
                         &mut canvas,
                         &mut self.text,
@@ -5059,40 +5277,25 @@ impl App {
                 }
             }
             Tab::Defaults => {
-                // Known IA deviation (owner decision, to be recorded in
-                // linux_ai/docs/ui-redesign-plan.md by the docs integration):
-                // settings.html:356-365 specifies a four-row example table
-                // with app icons, a "default app" column and a restore-default
-                // action. This build keeps the fourteen curated MIME types so
-                // every default can actually be changed; app icons need an
-                // image decoder and restore-default needs an aurora-apps reset
-                // API, neither of which this window has.
+                // settings.html:356-365: four-row category table with app
+                // icons, expandable handler picker, and a restore-default row.
                 self.load_defaults();
-                let rows: Vec<aurora_apps::DefaultRow> = self
+                let rows: Vec<aurora_apps::DefaultCategoryRow> = self
                     .defaults
                     .as_ref()
                     .map(|(_, rows)| rows.clone())
                     .unwrap_or_default();
                 let open = self.defaults_open;
-
-                // The design's 默认应用 page is a table: type, current
-                // application, action. It is one card whose rows are mime
-                // types, and an expanded row's candidate list sits inside the
-                // same card so the table does not draw over itself.
-                //
-                // The card's height depends on which row is open, which is the
-                // one place a page here cannot use `card_height`: the candidate
-                // list is content, not a fixed row. It is clamped to the page
-                // so an expanded row near the bottom is still reachable.
+                let row_h = 44;
+                let restore_h = layout::ROW_H + 6;
                 let open_extra = open.and_then(|index| rows.get(index)).map_or(0, |row| {
                     ((row.candidates.len().max(1) as i32) * DEFAULTS_CANDIDATE_H).max(0)
                 });
-                let card_rows = (rows.len() as i32).max(1);
                 let available = layout::content_rect().height
                     - layout::PAGE_HEADING_H
                     - layout::card_height(0)
                     - DEFAULTS_NOTE_H;
-                let body = (card_rows * DEFAULTS_ROW_H + open_extra).min(available);
+                let body = (rows.len() as i32 * row_h + open_extra + restore_h).min(available);
                 let table = layout::Card {
                     rect: layout::Rect {
                         x: content_x,
@@ -5120,18 +5323,11 @@ impl App {
                     &tr::t(tr::Key::FilesAndLinks),
                 );
                 let configured = rows.iter().filter(|row| row.is_configured()).count();
-
-                // Rows by hand, because an expanded row pushes the rest down
-                // by its candidate count. `layout::row` still supplies the
-                // columns; only the top edge and the 36 px height are
-                // computed here. Every curated type fits; if an expanded
-                // candidate list pushes some off the card, the header says how
-                // many rather than dropping them silently.
                 let mut top = table.rows_top;
-                let limit = table.rect.y + table.rect.height;
+                let limit = table.rect.y + table.rect.height - restore_h;
                 let mut skipped = 0;
                 for (index, row) in rows.iter().enumerate() {
-                    if top + DEFAULTS_ROW_H > limit {
+                    if top + row_h > limit {
                         skipped = rows.len() - index;
                         break;
                     }
@@ -5140,16 +5336,16 @@ impl App {
                     let geo = layout::Row {
                         rect: layout::Rect {
                             y: top,
-                            height: DEFAULTS_ROW_H,
+                            height: row_h,
                             ..base.rect
                         },
                         text: layout::Rect {
                             y: top,
-                            height: DEFAULTS_ROW_H,
+                            height: row_h,
                             ..base.text
                         },
                         control: layout::Rect {
-                            y: top + (DEFAULTS_ROW_H - 22) / 2,
+                            y: top + (row_h - widgets::BUTTON_H) / 2,
                             ..base.control
                         },
                     };
@@ -5157,9 +5353,7 @@ impl App {
                         page.row_rule(&mut canvas, geo);
                     }
                     if expanded {
-                        // The design's expanded row is a tinted block; the
-                        // candidate list sits inside it.
-                        let height = DEFAULTS_ROW_H + open_extra;
+                        let height = (row_h + open_extra).min(limit - top);
                         canvas.fill_rounded_rect(
                             (geo.rect.x - 6) as f32,
                             (top - 2) as f32,
@@ -5169,29 +5363,40 @@ impl App {
                             TextColor::rgba(accent.r(), accent.g(), accent.b(), 26),
                         );
                     }
-                    page.label(
+                    let category_label = default_category_label(row.category);
+                    let type_w = 220;
+                    self.text.draw_styled(
+                        &mut canvas,
+                        &category_label,
+                        geo.text.x,
+                        top + 6,
+                        type_w as f32,
+                        TextStyle::new(10.5, 14.0, "Inter").weight(WEIGHT_LABEL),
+                        text,
+                    );
+                    self.text.draw_styled(
+                        &mut canvas,
+                        row.category.hint,
+                        geo.text.x,
+                        top + 22,
+                        type_w as f32,
+                        TextStyle::new(8.5, 12.0, "Inter"),
+                        tertiary,
+                    );
+                    // Column 2: app icon (20x20) + active handler name.
+                    let app_x = geo.text.x + type_w + 16;
+                    let description = default_category_description(row);
+                    draw_app_icon(
                         &mut canvas,
                         &mut self.text,
-                        geo,
-                        &default_type_label(row.mime),
-                    );
-                    // The description is the current default application,
-                    // which can be long; `rasterize` ellipsizes instead of
-                    // wrapping into the next row.
-                    let description = default_description(row);
-                    let bitmap = self.text.rasterize(
+                        &mut self.icon_cache,
+                        row.display_icon(),
                         &description,
-                        8.5,
-                        12.0,
-                        "Inter",
-                        if row.is_configured() {
-                            accent.as_rgba()
-                        } else {
-                            tertiary.as_rgba()
-                        },
-                        geo.text.width as f32,
+                        app_x,
+                        top + (row_h - 20) / 2,
+                        20,
+                        &theme,
                     );
-                    canvas.blend_bitmap(&bitmap, geo.text.x, geo.text.y + 22);
                     let change_label = if expanded {
                         tr::t(tr::Key::Collapse)
                     } else {
@@ -5204,23 +5409,35 @@ impl App {
                         width: change_width,
                         height: widgets::BUTTON_H,
                     };
+                    let app_text_w = (change.x - (app_x + 28) - 12).max(40);
+                    let bitmap = self.text.rasterize(
+                        &description,
+                        10.0,
+                        14.0,
+                        "Inter",
+                        if row.is_configured() {
+                            text.as_rgba()
+                        } else {
+                            secondary.as_rgba()
+                        },
+                        app_text_w as f32,
+                    );
+                    canvas.blend_bitmap(&bitmap, app_x + 28, top + (row_h - 14) / 2);
+
                     let enabled = !row.candidates.is_empty();
                     page.button(&mut canvas, &mut self.text, change, &change_label, enabled);
                     if enabled {
                         self.regions
                             .push((Region::from(change), Action::DefaultOpen(index)));
                     }
-                    top += DEFAULTS_ROW_H;
+                    top += row_h;
 
                     if expanded {
-                        for (candidate, name) in row.candidates.iter().enumerate() {
-                            // The candidate list is content inside the card;
-                            // stop at its bottom instead of drawing over the
-                            // page's note.
+                        for (candidate, entry) in row.candidates.iter().enumerate() {
                             if top + DEFAULTS_CANDIDATE_H > limit {
                                 break;
                             }
-                            let selected = row.current.as_deref() == Some(name.as_str());
+                            let selected = row.current_id.as_deref() == Some(entry.id.as_str());
                             let candidate_rect = layout::Rect {
                                 x: geo.text.x + 8,
                                 y: top,
@@ -5237,12 +5454,26 @@ impl App {
                                     TextColor::rgba(accent.r(), accent.g(), accent.b(), 40),
                                 );
                             }
+                            draw_app_icon(
+                                &mut canvas,
+                                &mut self.text,
+                                &mut self.icon_cache,
+                                entry
+                                    .icon_path
+                                    .as_deref()
+                                    .or(row.fallback_icon_path.as_deref()),
+                                &entry.name,
+                                candidate_rect.x + 8,
+                                candidate_rect.y + (DEFAULTS_CANDIDATE_H - 18) / 2,
+                                18,
+                                &theme,
+                            );
                             self.text.draw(
                                 &mut canvas,
-                                name,
-                                candidate_rect.x + 8,
+                                &entry.name,
+                                candidate_rect.x + 34,
                                 candidate_rect.y + 5,
-                                (candidate_rect.width - 80) as f32,
+                                (candidate_rect.width - 106) as f32,
                                 10.5,
                                 14.0,
                                 "Inter",
@@ -5287,9 +5518,49 @@ impl App {
                     }
                 }
 
-                // The header's count, extended when an expanded candidate list
-                // pushed rows off the card. It is drawn after the rows so the
-                // number is the one the loop actually painted.
+                // Restore defaults row at the bottom of the card (settings.html:363).
+                let base = layout::row(table, 0);
+                let restore_y = (top + 6).min(table.rect.y + table.rect.height - layout::ROW_H);
+                let restore_row = layout::Row {
+                    rect: layout::Rect {
+                        y: restore_y,
+                        ..base.rect
+                    },
+                    text: layout::Rect {
+                        y: restore_y,
+                        ..base.text
+                    },
+                    control: layout::Rect {
+                        y: restore_y + ROW_MID - widgets::BUTTON_H / 2,
+                        ..base.control
+                    },
+                };
+                page.row_rule(&mut canvas, restore_row);
+                page.row(
+                    &mut canvas,
+                    &mut self.text,
+                    restore_row,
+                    &tr::t(tr::Key::RestoreDefaults),
+                    &tr::t(tr::Key::RestoreDefaultsDetail),
+                );
+                let restore_label = tr::t(tr::Key::RestoreDefaults);
+                let restore_w = widgets::button_width(&mut self.text, &restore_label);
+                let restore_rect = layout::Rect {
+                    x: restore_row.control.x + restore_row.control.width - restore_w,
+                    y: restore_row.control.y,
+                    width: restore_w,
+                    height: widgets::BUTTON_H,
+                };
+                page.button(
+                    &mut canvas,
+                    &mut self.text,
+                    restore_rect,
+                    &restore_label,
+                    true,
+                );
+                self.regions
+                    .push((Region::from(restore_rect), Action::DefaultsRestore));
+
                 let summary = if skipped > 0 {
                     tr::three(
                         tr::Key::DefaultsConfiguredMore,
@@ -5302,7 +5573,6 @@ impl App {
                 };
                 page.title_note(&mut canvas, &mut self.text, table, &summary);
 
-                // The pick's outcome, or where the file is written.
                 let status = if self.defaults_status.is_empty() {
                     tr::t(tr::Key::DefaultsNote)
                 } else {
@@ -6096,130 +6366,277 @@ impl App {
                     &tr::t(tr::Key::UpdatePolicyNote),
                 );
             }
-            Tab::About => {
-                // The design's 关于 page: version and trust badge, the
-                // machine's own facts in a two-column grid, then licences.
-                // The grid is real — `machine::Machine` reads /proc — because a
-                // settings window that names someone else's CPU is worse than
-                // one that says 不可用.
-                let version = env!("CARGO_PKG_VERSION");
-                // Seven facts (six fixed, then kernel/CPU/memory/graphics) is
-                // five grid lines; two columns each. The first row is the card
-                // title, so the grid's own height is added to `card_height(0)`.
-                let facts_rows = 5;
-                let card_box =
-                    layout::card(0, 0, layout::card_height(0) + facts_rows * INFO_ROW_H + 6);
-                page.card(&mut canvas, card_box);
-                page.title(
-                    &mut canvas,
-                    &mut self.text,
-                    card_box,
-                    &format!("Aurora {version}"),
-                );
-                page.title_note(&mut canvas, &mut self.text, card_box, "immutable · signed");
-
-                // A two-column grid at the design's `.info-grid` sizes: a 90 px
-                // label, then the value, eight rows of 20 px.
-                let grid_top = card_box.rows_top;
-                let column_w = (card_box.rect.width - 2 * layout::CARD_PAD - 18) / 2;
-                let machine = &self.machine;
-                let mut all: Vec<(String, String)> = vec![
-                    (tr::t(tr::Key::System), format!("Aurora {version}")),
-                    (tr::t(tr::Key::Session), "Wayland · aurora-comp".to_string()),
-                    ("Shell".to_string(), "Aurora Shell · wl_shm".to_string()),
-                    (
-                        tr::t(tr::Key::Sandbox),
-                        tr::one(tr::Key::AppSpacesCount, self.sandbox.total),
-                    ),
-                    (tr::t(tr::Key::Fonts), "Inter / Noto Sans CJK".to_string()),
-                    (tr::t(tr::Key::Updates), "bootc + cosign".to_string()),
-                ];
-                // `machine.rs` owns the labels and the translator handles the
-                // "unavailable" and thread suffixes; the page only applies the
-                // locale's decimal separator to the memory value.
-                let machine_rows = machine.rows();
-                all.push((tr::t(tr::Key::Kernel), machine_rows[0].1.clone()));
-                all.push((tr::t(tr::Key::Processor), machine_rows[1].1.clone()));
-                all.push((tr::t(tr::Key::Memory), machine_rows[2].1.clone()));
-                all.push((tr::t(tr::Key::Graphics), machine_rows[3].1.clone()));
-                for (index, (label, value)) in all.iter().enumerate() {
-                    let column = index as i32 % 2;
-                    let line = index as i32 / 2;
-                    let x = card_box.rect.x + layout::CARD_PAD + column * (column_w + 18);
-                    let y = grid_top + line * INFO_ROW_H;
-                    self.text.draw(
-                        &mut canvas,
-                        label,
-                        x,
-                        y + 5,
-                        90.0,
-                        8.5,
-                        12.0,
-                        "Inter",
-                        TextWeight::NORMAL,
-                        tertiary,
-                    );
-                    self.text.draw(
-                        &mut canvas,
-                        value,
-                        x + 94,
-                        y + 5,
-                        (column_w - 94) as f32,
-                        8.5,
-                        12.0,
-                        "Inter",
-                        TextWeight::MEDIUM,
-                        text,
-                    );
-                    // The grid's row rule, as in the design's `.info-grid div`.
-                    canvas.fill_rect(x, y + INFO_ROW_H - 1, column_w, 1, divider);
-                }
-
-                // The second card: licences and privacy, as rows.
-                let second = layout::card(
-                    0,
-                    card_box.rect.height + layout::CARD_GAP,
-                    layout::card_height(2),
-                );
-                page.card(&mut canvas, second);
-                page.title(
-                    &mut canvas,
-                    &mut self.text,
-                    second,
-                    &tr::t(tr::Key::LicensesAndCredits),
-                );
-                let rows: [(&str, &str, &str); 2] = [
-                    (
-                        &tr::t(tr::Key::OpenSource),
-                        &tr::t(tr::Key::OpenSourceDetail),
-                        &tr::t(tr::Key::ViewLicenses),
-                    ),
-                    (
-                        &tr::t(tr::Key::Privacy),
-                        &tr::t(tr::Key::PrivacyDetail),
-                        &tr::t(tr::Key::PrivacySettings),
-                    ),
-                ];
-                for (index, (label, detail, button)) in rows.iter().enumerate() {
-                    let row = layout::row(second, index as i32);
-                    if index > 0 {
-                        page.row_rule(&mut canvas, row);
-                    }
-                    page.row(&mut canvas, &mut self.text, row, label, detail);
-                    let button_w = widgets::button_width(&mut self.text, button);
-                    let rect = layout::Rect {
-                        x: row.control.x + row.control.width - button_w,
-                        y: row.control.y,
-                        width: button_w,
+            Tab::About => match self.about_subpage {
+                AboutSubpage::Licenses => {
+                    let back_label = tr::t(tr::Key::AccountBack);
+                    let back_w = widgets::button_width(&mut self.text, &back_label);
+                    let back_rect = layout::Rect {
+                        x: content_x,
+                        y: layout::content_rect().y + layout::PAGE_HEADING_H,
+                        width: back_w,
                         height: widgets::BUTTON_H,
                     };
-                    // These two buttons have no destination yet: a licence
-                    // viewer and the privacy sub-page are not built. Drawing
-                    // them enabled would promise a click that does nothing, so
-                    // they render disabled until those pages exist.
-                    page.button(&mut canvas, &mut self.text, rect, button, false);
+                    page.button(&mut canvas, &mut self.text, back_rect, &back_label, true);
+                    self.regions.push((
+                        Region::from(back_rect),
+                        Action::AboutSubpage(AboutSubpage::Overview),
+                    ));
+
+                    let row_h = 34;
+                    let list_card = layout::card(
+                        0,
+                        widgets::BUTTON_H + 12,
+                        layout::card_height(0)
+                            + power_profile::OPEN_SOURCE_LICENSES.len() as i32 * row_h
+                            + 6,
+                    );
+                    page.card(&mut canvas, list_card);
+                    page.title(
+                        &mut canvas,
+                        &mut self.text,
+                        list_card,
+                        &tr::t(tr::Key::AboutLicensesTitle),
+                    );
+                    for (index, (name, spdx, summary)) in
+                        power_profile::OPEN_SOURCE_LICENSES.iter().enumerate()
+                    {
+                        let y = list_card.rows_top + index as i32 * row_h;
+                        if index > 0 {
+                            canvas.fill_rect(
+                                list_card.rect.x + layout::CARD_PAD,
+                                y,
+                                list_card.rect.width - 2 * layout::CARD_PAD,
+                                1,
+                                divider,
+                            );
+                        }
+                        self.text.draw_styled(
+                            &mut canvas,
+                            name,
+                            list_card.rect.x + layout::CARD_PAD,
+                            y + 4,
+                            220.0,
+                            TextStyle::new(10.0, 14.0, "Inter").weight(WEIGHT_LABEL),
+                            text,
+                        );
+                        self.text.draw_styled(
+                            &mut canvas,
+                            summary,
+                            list_card.rect.x + layout::CARD_PAD,
+                            y + 18,
+                            (list_card.rect.width - 2 * layout::CARD_PAD - 150) as f32,
+                            TextStyle::new(8.5, 12.0, "Inter"),
+                            tertiary,
+                        );
+                        page.badge(
+                            &mut canvas,
+                            &mut self.text,
+                            list_card.rect.x + list_card.rect.width - layout::CARD_PAD,
+                            y + row_h / 2,
+                            spdx,
+                            Tone::Neutral,
+                        );
+                    }
+                    page.note(
+                        &mut canvas,
+                        &mut self.text,
+                        content_x,
+                        list_card.rect.y + list_card.rect.height + 10,
+                        content_width,
+                        &tr::t(tr::Key::AboutLicensesNote),
+                    );
                 }
-            }
+                AboutSubpage::Privacy => {
+                    let back_label = tr::t(tr::Key::AccountBack);
+                    let back_w = widgets::button_width(&mut self.text, &back_label);
+                    let back_rect = layout::Rect {
+                        x: content_x,
+                        y: layout::content_rect().y + layout::PAGE_HEADING_H,
+                        width: back_w,
+                        height: widgets::BUTTON_H,
+                    };
+                    page.button(&mut canvas, &mut self.text, back_rect, &back_label, true);
+                    self.regions.push((
+                        Region::from(back_rect),
+                        Action::AboutSubpage(AboutSubpage::Overview),
+                    ));
+
+                    let priv_card = layout::card(0, widgets::BUTTON_H + 12, layout::card_height(4));
+                    page.card(&mut canvas, priv_card);
+                    page.title(
+                        &mut canvas,
+                        &mut self.text,
+                        priv_card,
+                        &tr::t(tr::Key::AboutPrivacyTitle),
+                    );
+                    let rows = [
+                        (
+                            tr::t(tr::Key::AboutPrivacyTelemetry),
+                            tr::t(tr::Key::AboutPrivacyTelemetryDetail),
+                            Some((tr::t(tr::Key::Off), Tone::Ok)),
+                            None,
+                        ),
+                        (
+                            tr::t(tr::Key::AboutPrivacySandbox),
+                            tr::t(tr::Key::AboutPrivacySandboxDetail),
+                            None,
+                            Some((
+                                tr::t(tr::Key::AboutOpenPermissions),
+                                Action::Tab(Tab::Permissions),
+                            )),
+                        ),
+                        (
+                            tr::t(tr::Key::AboutPrivacyAudit),
+                            tr::t(tr::Key::AboutPrivacyAuditDetail),
+                            Some((tr::t(tr::Key::Enabled), Tone::Ok)),
+                            None,
+                        ),
+                        (
+                            tr::t(tr::Key::AboutPrivacyAi),
+                            tr::t(tr::Key::AboutPrivacyAiDetail),
+                            Some((tr::t(tr::Key::Restricted), Tone::Neutral)),
+                            None,
+                        ),
+                    ];
+                    for (index, (label, detail, badge, button)) in rows.into_iter().enumerate() {
+                        let row = layout::row(priv_card, index as i32);
+                        if index > 0 {
+                            page.row_rule(&mut canvas, row);
+                        }
+                        page.row(&mut canvas, &mut self.text, row, &label, &detail);
+                        if let Some((text_badge, tone)) = badge {
+                            page.badge(
+                                &mut canvas,
+                                &mut self.text,
+                                row.control.x + row.control.width,
+                                row.rect.y + ROW_MID,
+                                &text_badge,
+                                tone,
+                            );
+                        }
+                        if let Some((btn_label, action)) = button {
+                            let btn_w = widgets::button_width(&mut self.text, &btn_label);
+                            let btn_rect = layout::Rect {
+                                x: row.control.x + row.control.width - btn_w,
+                                y: row.control.y,
+                                width: btn_w,
+                                height: widgets::BUTTON_H,
+                            };
+                            page.button(&mut canvas, &mut self.text, btn_rect, &btn_label, true);
+                            self.regions.push((Region::from(btn_rect), action));
+                        }
+                    }
+                }
+                AboutSubpage::Overview => {
+                    let version = env!("CARGO_PKG_VERSION");
+                    let facts_rows = 5;
+                    let card_box =
+                        layout::card(0, 0, layout::card_height(0) + facts_rows * INFO_ROW_H + 6);
+                    page.card(&mut canvas, card_box);
+                    page.title(
+                        &mut canvas,
+                        &mut self.text,
+                        card_box,
+                        &format!("Aurora {version}"),
+                    );
+                    page.title_note(&mut canvas, &mut self.text, card_box, "immutable · signed");
+
+                    let grid_top = card_box.rows_top;
+                    let column_w = (card_box.rect.width - 2 * layout::CARD_PAD - 18) / 2;
+                    let machine = &self.machine;
+                    let mut all: Vec<(String, String)> = vec![
+                        (tr::t(tr::Key::System), format!("Aurora {version}")),
+                        (tr::t(tr::Key::Session), "Wayland · aurora-comp".to_string()),
+                        ("Shell".to_string(), "Aurora Shell · wl_shm".to_string()),
+                        (
+                            tr::t(tr::Key::Sandbox),
+                            tr::one(tr::Key::AppSpacesCount, self.sandbox.total),
+                        ),
+                        (tr::t(tr::Key::Fonts), "Inter / Noto Sans CJK".to_string()),
+                        (tr::t(tr::Key::Updates), "bootc + cosign".to_string()),
+                    ];
+                    let machine_rows = machine.rows();
+                    all.push((tr::t(tr::Key::Kernel), machine_rows[0].1.clone()));
+                    all.push((tr::t(tr::Key::Processor), machine_rows[1].1.clone()));
+                    all.push((tr::t(tr::Key::Memory), machine_rows[2].1.clone()));
+                    all.push((tr::t(tr::Key::Graphics), machine_rows[3].1.clone()));
+                    for (index, (label, value)) in all.iter().enumerate() {
+                        let column = index as i32 % 2;
+                        let line = index as i32 / 2;
+                        let x = card_box.rect.x + layout::CARD_PAD + column * (column_w + 18);
+                        let y = grid_top + line * INFO_ROW_H;
+                        self.text.draw(
+                            &mut canvas,
+                            label,
+                            x,
+                            y + 5,
+                            90.0,
+                            8.5,
+                            12.0,
+                            "Inter",
+                            TextWeight::NORMAL,
+                            tertiary,
+                        );
+                        self.text.draw(
+                            &mut canvas,
+                            value,
+                            x + 94,
+                            y + 5,
+                            (column_w - 94) as f32,
+                            8.5,
+                            12.0,
+                            "Inter",
+                            TextWeight::MEDIUM,
+                            text,
+                        );
+                        canvas.fill_rect(x, y + INFO_ROW_H - 1, column_w, 1, divider);
+                    }
+
+                    let second = layout::card(
+                        0,
+                        card_box.rect.height + layout::CARD_GAP,
+                        layout::card_height(2),
+                    );
+                    page.card(&mut canvas, second);
+                    page.title(
+                        &mut canvas,
+                        &mut self.text,
+                        second,
+                        &tr::t(tr::Key::LicensesAndCredits),
+                    );
+                    let rows: [(&str, &str, &str, AboutSubpage); 2] = [
+                        (
+                            &tr::t(tr::Key::OpenSource),
+                            &tr::t(tr::Key::OpenSourceDetail),
+                            &tr::t(tr::Key::ViewLicenses),
+                            AboutSubpage::Licenses,
+                        ),
+                        (
+                            &tr::t(tr::Key::Privacy),
+                            &tr::t(tr::Key::PrivacyDetail),
+                            &tr::t(tr::Key::PrivacySettings),
+                            AboutSubpage::Privacy,
+                        ),
+                    ];
+                    for (index, (label, detail, button, target)) in rows.iter().enumerate() {
+                        let row = layout::row(second, index as i32);
+                        if index > 0 {
+                            page.row_rule(&mut canvas, row);
+                        }
+                        page.row(&mut canvas, &mut self.text, row, label, detail);
+                        let button_w = widgets::button_width(&mut self.text, button);
+                        let rect = layout::Rect {
+                            x: row.control.x + row.control.width - button_w,
+                            y: row.control.y,
+                            width: button_w,
+                            height: widgets::BUTTON_H,
+                        };
+                        page.button(&mut canvas, &mut self.text, rect, button, true);
+                        self.regions
+                            .push((Region::from(rect), Action::AboutSubpage(*target)));
+                    }
+                }
+            },
         }
 
         if let Some(action) = &self.keyboard_focus
@@ -7078,6 +7495,9 @@ impl App {
             // The power policy has minute granularity, so the compositor's
             // mtime poll is fast enough;  at the end of
             // this dispatch is all that is needed.
+            Action::PowerMode(profile) => {
+                self.apply_power_mode(profile);
+            }
             Action::PowerBlank(forward) => self.settings.power.cycle_blank(forward),
             Action::PowerSuspend(forward) => self.settings.power.cycle_suspend(forward),
             Action::PowerInhibit => {
@@ -7100,6 +7520,13 @@ impl App {
                     self.reflow.reveal = true;
                 }
             }
+            Action::DefaultsRestore => {
+                self.restore_defaults();
+            }
+            Action::AboutSubpage(subpage) => {
+                self.about_subpage = subpage;
+                self.reflow.reset_body();
+            }
             Action::PointerStep(step) => {
                 self.settings.pointer.set_speed_step(step);
                 self.apply_pointer();
@@ -7110,6 +7537,14 @@ impl App {
                     return;
                 }
                 self.settings.pointer.acceleration = adaptive;
+                self.apply_pointer();
+            }
+            Action::PointerNaturalScroll => {
+                self.settings.pointer.natural_scroll = !self.settings.pointer.natural_scroll;
+                self.apply_pointer();
+            }
+            Action::PointerTapToClick => {
+                self.settings.pointer.tap_to_click = !self.settings.pointer.tap_to_click;
                 self.apply_pointer();
             }
             Action::NetworkToggleRadio => self.network.toggle_radio(),
@@ -7859,36 +8294,55 @@ mod tests {
     }
 
     #[test]
-    fn the_defaults_table_shows_all_fourteen_types() {
-        // Fourteen 36 px rows plus the card, heading and note fit the 720 px
-        // reference page; the old 44 px rows dropped the last two types.
+    fn the_defaults_table_shows_the_four_design_categories() {
+        // settings.html:356-365 defines 4 default-application categories plus
+        // the Restore Defaults row inside one card on the 720 px reference page.
+        assert_eq!(aurora_apps::DEFAULT_CATEGORIES.len(), 4);
         let available = layout::content_rect().height
             - layout::PAGE_HEADING_H
             - layout::card_height(0)
             - DEFAULTS_NOTE_H;
-        assert_eq!(14 * DEFAULTS_ROW_H, 504);
+        let needed = 4 * 44 + layout::ROW_H + 6;
         assert!(
-            (14 * DEFAULTS_ROW_H) <= available,
-            "the defaults table needs {} px but has {available}",
-            14 * DEFAULTS_ROW_H
+            needed <= available,
+            "the 4-row defaults table needs {needed} px but has {available}"
         );
-        let bottom = layout::content_rect().y
-            + layout::PAGE_HEADING_H
-            + layout::card_height(0)
-            + 14 * DEFAULTS_ROW_H
-            + DEFAULTS_NOTE_H;
-        assert!(
-            bottom < layout::REFERENCE.1,
-            "defaults page ends at {bottom}"
-        );
-        // Every curated type has a catalogue key; a new type must be added
-        // here rather than falling back to aurora-apps' Chinese label.
+        for category in aurora_apps::DEFAULT_CATEGORIES {
+            assert!(
+                !default_category_label(&category).is_empty(),
+                "no Settings label for {}",
+                category.id
+            );
+            for &mime in category.mimes {
+                if matches!(
+                    mime,
+                    "text/markdown"
+                        | "text/plain"
+                        | "image/png"
+                        | "text/html"
+                        | "x-scheme-handler/mailto"
+                ) {
+                    assert!(
+                        default_type_key(mime).is_some(),
+                        "no Settings key for {mime}"
+                    );
+                }
+            }
+        }
+        // Keep verifying every legacy curated type still has a key.
         for (_, mime) in aurora_apps::DEFAULT_TYPES {
             assert!(
                 default_type_key(mime).is_some(),
                 "no Settings key for {mime}"
             );
         }
+        let dummy = aurora_apps::DefaultRow {
+            label: "Plain text",
+            mime: "text/plain",
+            current: None,
+            candidates: Vec::new(),
+        };
+        assert!(!default_description(&dummy).is_empty());
     }
 
     #[test]

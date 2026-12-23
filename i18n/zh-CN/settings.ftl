@@ -504,3 +504,34 @@ ime-privacy = 第三方引擎不能读取输入内容或访问网络。
 ime-failed = 无法读取输入法配置
 ime-retry = 请检查 Fcitx 5 服务后重试。
 ime-error = 操作失败，请检查输入法服务、文件路径和词组格式后重试。
+
+# B17 / B18: Power profiles, Default Apps 4-row + restore, About subpages
+power-mode-applied = 已切换电源模式为「{ $arg0 }」。
+power-mode-saved-offline = 已保存「{ $arg0 }」，但未能连接电源配置服务：{ $arg1 }
+power-mode-active = { $arg0 } · 已接入 power-profiles-daemon
+power-mode-offline = { $arg0 } · 未接入 power-profiles-daemon
+type-markdown = Markdown
+type-mail = 邮件
+restore-defaults = 恢复默认
+restore-defaults-detail = 将上述类型恢复为镜像默认应用。
+defaults-restored = 已将上述默认应用恢复为镜像默认设置。
+defaults-restore-failed = 无法恢复默认应用：{ $arg0 }
+about-licenses-title = 开源组件许可
+about-licenses-note = Aurora 包含经过验证的开源组件；完整许可文本位于 /usr/share/licenses。
+about-privacy-title = 隐私设置
+about-privacy-telemetry = 系统遥测
+about-privacy-telemetry-detail = 默认关闭。未经你主动操作，Aurora 不会上传使用统计或崩溃报告。
+about-privacy-sandbox = 应用隔离与网络
+about-privacy-sandbox-detail = 应用仅可写入自己的 App Space 与你选择的文件，默认拒绝联网。
+about-privacy-audit = 哈希链审计日志
+about-privacy-audit-detail = 所有特权操作与 AI 动作均保存在本地防篡改审计日志中。
+about-privacy-ai = 云端 AI 同意
+about-privacy-ai-detail = 本地优先；读取剪贴板或调用云端模型需要单独授权。
+about-open-permissions = 权限页 →
+
+# IM2 / IM3: Third-party IME engine controls and login safe mode
+ime-network-on = 联网：已开启
+ime-network-off = 联网：已关闭
+ime-rollback = 回退版本
+ime-safe-mode = 安全模式
+ime-safe-mode-detail = 下次登录仅启用内置拼音，停用第三方引擎。

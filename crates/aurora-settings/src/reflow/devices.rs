@@ -127,7 +127,7 @@ impl Paint<'_> {
             col.control(at, Action::PointerAcceleration(adaptive));
         }
 
-        let test_bounds = self.touchpad(col, speed.next(self.px(16)));
+        let test_bounds = self.touchpad(col, speed.next(self.px(16)), pointer);
         let mut test = Card::new(self, test_bounds);
         let pad_height = self.px(60);
         test.finish(pad_height);
@@ -235,14 +235,16 @@ impl Paint<'_> {
         col.control(control, Action::PointerSpeed);
     }
 
-    fn touchpad(&mut self, col: &mut Column, bounds: Rect) -> Rect {
+    fn touchpad(&mut self, col: &mut Column, bounds: Rect, pointer: &PointerSettings) -> Rect {
         let mut card = Card::new(self, bounds);
         let enabled = tr::t(tr::Key::Enabled);
         let badge_style = self.style(8.0, 11.0).weight(WEIGHT_TITLE);
         let badge_w =
             self.text.measure_styled(&enabled, badge_style).ceil() as i32 + 2 * self.px(6);
         let badge_h = self.px(11) + 2 * self.px(3);
-        let width = card.inner.width - badge_w - self.px(12);
+        let (sw_w, sw_h) = self.toggle_size();
+        let control_w = badge_w.max(sw_w);
+        let width = (card.inner.width - control_w - self.px(12)).max(1);
         let rows = [
             Row::new(
                 self,
@@ -262,23 +264,46 @@ impl Paint<'_> {
         self.card(col, card.outer, layout::CARD_RADIUS);
         self.card_header(col, card.header(), &tr::t(tr::Key::Touchpad), "");
         let mut at = card.inner;
-        for row in rows {
+        let toggles = [
+            Some((pointer.natural_scroll, Action::PointerNaturalScroll)),
+            Some((pointer.tap_to_click, Action::PointerTapToClick)),
+            None,
+        ];
+        for (row, toggle) in rows.into_iter().zip(toggles) {
             row.draw(self, col, at, true);
-            let badge = rect(
-                at.x + at.width - badge_w,
-                at.y + (row.height - badge_h) / 2,
-                badge_w,
-                badge_h,
-            );
-            fill(&mut col.canvas, badge, 5.0, color(self.theme.accent_soft));
-            self.center(col, &enabled, badge, badge_style, self.theme.focus);
+            if let Some((on, action)) = toggle {
+                let sw = rect(
+                    at.x + at.width - sw_w,
+                    at.y + (row.height - sw_h) / 2,
+                    sw_w,
+                    sw_h,
+                );
+                self.appearance_toggle(&mut col.canvas, sw, on, Some(&action));
+                col.control(sw, action);
+            } else {
+                let badge = rect(
+                    at.x + at.width - badge_w,
+                    at.y + (row.height - badge_h) / 2,
+                    badge_w,
+                    badge_h,
+                );
+                fill(&mut col.canvas, badge, 5.0, color(self.theme.accent_soft));
+                self.center(col, &enabled, badge, badge_style, self.theme.focus);
+            }
             at.y += row.height;
         }
         card.next(self.px(16))
     }
 
-    pub(super) fn power_page(&mut self, col: &mut Column, bounds: Rect, power: &PowerSettings) {
-        let timer_bounds = self.power_modes(col, bounds);
+    pub(super) fn power_page(
+        &mut self,
+        col: &mut Column,
+        bounds: Rect,
+        power: &PowerSettings,
+        daemon_connected: bool,
+        power_status: &str,
+    ) {
+        let timer_bounds = self.power_modes(col, bounds, power.profile, daemon_connected);
         let mut card = Card::new(self, timer_bounds);
         let button_h = self.px(CONTROL_H).max(TARGET_MIN);
         let arrow_w = self.px(STEPPER_W).max(TARGET_MIN);
@@ -393,15 +418,26 @@ impl Paint<'_> {
             power.inhibit,
         );
         col.control(toggle, Action::PowerInhibit);
-        let note = tr::t(if power.suspend_before_blank() {
-            tr::Key::SuspendBeforeBlankNote
+        let note = if !power_status.is_empty() {
+            power_status.to_string()
         } else {
-            tr::Key::PowerPolicyNote
-        });
+            tr::t(if power.suspend_before_blank() {
+                tr::Key::SuspendBeforeBlankNote
+            } else {
+                tr::Key::PowerPolicyNote
+            })
+        };
         self.device_note(col, card.next(0), &note, true);
     }
 
-    fn power_modes(&mut self, col: &mut Column, bounds: Rect) -> Rect {
+    fn power_modes(
+        &mut self,
+        col: &mut Column,
+        bounds: Rect,
+        active: aurora_common::power::PowerProfile,
+        daemon_connected: bool,
+    ) -> Rect {
+        use aurora_common::power::PowerProfile;
         // settings.html .themes, .theme-card, .theme-prev and the three fills.
         let mut card = Card::new(self, bounds);
         let gap = self.px(8);
@@ -411,7 +447,14 @@ impl Paint<'_> {
         let label_h = self.px(13);
         let height = 2 * padding + preview_h + label_gap + label_h;
         let title = tr::t(tr::Key::PowerModes);
-        let note = tr::t(tr::Key::PowerModeNote);
+        let note = tr::one(
+            if daemon_connected {
+                tr::Key::PowerModeActive
+            } else {
+                tr::Key::PowerModeOffline
+            },
+            crate::power_profile_label(active),
+        );
         let note_style = self.style(8.5, 12.0);
         let note_w = self.text.measure_styled(&note, note_style).ceil() as i32 + 1;
         let title_w = self
@@ -443,18 +486,34 @@ impl Paint<'_> {
                 self.theme.text_2,
             );
         }
-        let previews: [(tr::Key, [u8; 3], [u8; 3]); 3] = [
-            (tr::Key::Balanced, [0x3D, 0xDB, 0xA0], [0x40, 0x6E, 0xFF]),
-            (tr::Key::Performance, [0xF5, 0xB9, 0x4C], [0xF9, 0x73, 0x16]),
-            (tr::Key::Saver, [0x3E, 0xE0, 0xA8], [0x0E, 0x9B, 0x6C]),
+        let previews: [(PowerProfile, tr::Key, [u8; 3], [u8; 3]); 3] = [
+            (
+                PowerProfile::Balanced,
+                tr::Key::Balanced,
+                [0x3D, 0xDB, 0xA0],
+                [0x40, 0x6E, 0xFF],
+            ),
+            (
+                PowerProfile::Performance,
+                tr::Key::Performance,
+                [0xF5, 0xB9, 0x4C],
+                [0xF9, 0x73, 0x16],
+            ),
+            (
+                PowerProfile::PowerSaver,
+                tr::Key::Saver,
+                [0x3E, 0xE0, 0xA8],
+                [0x0E, 0x9B, 0x6C],
+            ),
         ];
         let available = card.inner.width - 2 * gap;
-        for (index, (label, from, to)) in previews.into_iter().enumerate() {
+        for (index, (profile, label, from, to)) in previews.into_iter().enumerate() {
             let part = index as i32;
             let width = available * (part + 1) / 3 - available * part / 3;
             let x = card.inner.x + available * part / 3 + gap * part;
             let preview = rect(x, card.inner.y, width, height);
-            let edge = if index == 0 {
+            let selected = active == profile;
+            let edge = if selected {
                 self.theme.focus
             } else {
                 self.theme.hairline
@@ -482,8 +541,13 @@ impl Paint<'_> {
                 &tr::t(label),
                 rect(x, swatch.y + swatch.height + label_gap, width, label_h),
                 self.style(9.0, 13.0),
-                self.theme.text_2,
+                if selected {
+                    self.theme.text
+                } else {
+                    self.theme.text_2
+                },
             );
+            col.control(preview, Action::PowerMode(profile));
         }
         card.next(self.px(16))
     }

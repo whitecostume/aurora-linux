@@ -1221,6 +1221,7 @@ impl App {
                 &self.machine,
                 self.sandbox.total,
                 width + 2 <= COMPACT_WIDTH,
+                self.about_subpage,
             ),
             Tab::Appearance => paint.appearance(&mut body, bounds, &self.settings),
             Tab::InputMethod | Tab::Drivers | Tab::Printers | Tab::Startup | Tab::Storage => paint
@@ -1252,7 +1253,13 @@ impl App {
                 &self.settings.pointer,
                 &self.pointer_status,
             ),
-            Tab::Power => paint.power_page(&mut body, bounds, &self.settings.power),
+            Tab::Power => paint.power_page(
+                &mut body,
+                bounds,
+                &self.settings.power,
+                self.power_daemon_connected,
+                &self.power_status,
+            ),
             Tab::Sound => {
                 paint.sound_page(&mut body, bounds, self.sound.sink(), self.sound.cards())
             }
@@ -1320,7 +1327,13 @@ impl App {
             );
         }
         if let Some(defaults) = &defaults {
-            defaults.draw(&mut paint, &mut body, self.reflow.body.offset, height);
+            defaults.draw(
+                &mut paint,
+                &mut body,
+                &mut self.icon_cache,
+                self.reflow.body.offset,
+                height,
+            );
         }
         if let Some(connections) = &connections {
             connections.draw(&mut paint, &mut body, self.reflow.body.offset, height);
@@ -1447,6 +1460,10 @@ impl App {
                     Action::DefaultOpen(index) => format!("default-{index}"),
                     Action::DefaultPick(index, choice) =>
                         format!("default-{index}-candidate-{choice}"),
+                    Action::DefaultsRestore => "defaults-restore".into(),
+                    Action::AboutSubpage(crate::AboutSubpage::Overview) => "about-overview".into(),
+                    Action::AboutSubpage(crate::AboutSubpage::Licenses) => "about-licenses".into(),
+                    Action::AboutSubpage(crate::AboutSubpage::Privacy) => "about-privacy".into(),
                     Action::NetworkToggleRadio => "wifi".into(),
                     Action::NetworkScan => "scan".into(),
                     Action::NetworkConnect(ssid) => format!("connect-{ssid}"),
@@ -1479,6 +1496,9 @@ impl App {
                     Action::PointerSpeed => "speed".into(),
                     Action::PointerAcceleration(true) => "adaptive".into(),
                     Action::PointerAcceleration(false) => "flat".into(),
+                    Action::PointerNaturalScroll => "natural-scroll".into(),
+                    Action::PointerTapToClick => "tap-to-click".into(),
+                    Action::PowerMode(profile) => format!("power-mode-{}", profile.dbus_name()),
                     Action::PowerBlank(false) => "blank-down".into(),
                     Action::PowerBlank(true) => "blank-up".into(),
                     Action::PowerSuspend(false) => "suspend-down".into(),

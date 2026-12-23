@@ -58,7 +58,7 @@ pub(super) fn app_scope_for_pid(pid: i32) -> Option<String> {
 pub(super) fn sandboxed_client(client: &Client) -> bool {
     client
         .get_data::<ClientState>()
-        .is_some_and(|state| state.app_scope.is_some())
+        .is_some_and(|state| state.app_scope.is_some() || state.security_context.is_some())
 }
 
 pub(super) fn control_executable(stream: &UnixStream) -> Option<PathBuf> {
@@ -104,13 +104,7 @@ pub(super) const TRUSTED_CAPTURE_BINARIES: &[&str] =
 /// deliberately absent: it needs pixels, not the clipboard.
 pub(super) const TRUSTED_CLIPBOARD_BINARIES: &[&str] = &["aurora-shell", "aurora-portal"];
 
-/// Distribution binaries that may hold clipboard-control. They come from the
-/// signed system image rather than from Aurora's build, so the release cannot
-/// sign a trust manifest for them; like fcitx5, the gate is the canonical
-/// path plus "not in an app scope". VBoxClient is the VirtualBox Guest
-/// Additions clipboard bridge: copying between guest and host is its whole
-/// purpose, and it only exists in the `virtualbox` image variant. The host
-/// side of the bridge is governed by the VM's shared-clipboard setting.
+/// Distribution clipboard bridge (VirtualBox Guest Additions `/usr/bin/VBoxClient`).
 pub(super) const TRUSTED_DISTRO_CLIPBOARD_BINARIES: &[&str] = &["/usr/bin/VBoxClient"];
 
 /// The input-method frameworks shipped by the distribution (see
@@ -270,9 +264,7 @@ pub(super) fn trusted_clipboard_client(client: &Client) -> bool {
             })
 }
 
-/// Only the lock client may own `ext-session-lock-v1`. It is deliberately a
-/// narrower list than the screencopy/clipboard capability: the lock UI is the
-/// one component that must be able to cover and swallow the whole session.
+/// Only the lock client may own `ext-session-lock-v1`.
 pub(super) const TRUSTED_LOCK_BINARIES: &[&str] = &["aurora-lock"];
 
 pub(super) fn trusted_lock_client(client: &Client) -> bool {
@@ -291,12 +283,7 @@ pub(super) fn trusted_lock_client(client: &Client) -> bool {
         .any(|name| executable_matches(actual, name))
 }
 
-/// Input methods can observe every keystroke, so the capability is limited to
-/// trusted executables: Aurora's own `aurora-ime` and the signed fcitx5 from
-/// the system image. This is an executable-identity gate; the system image is
-/// read-only and signed, so replacing either binary requires a system
-/// compromise. The appd/Flatpak scope is additionally checked: an app must
-/// not obtain the IME capability by executing the signed IME binary itself.
+/// Input methods can observe every keystroke; limit to `aurora-ime` or signed `/usr/bin/fcitx5` outside app scopes.
 pub(super) fn trusted_ime_client(client: &Client, display_handle: &DisplayHandle) -> bool {
     if sandboxed_client(client) {
         warn!("refusing input-method capability to a sandboxed client");
@@ -316,14 +303,12 @@ pub(super) fn trusted_ime_client(client: &Client, display_handle: &DisplayHandle
 #[derive(Default)]
 pub(super) struct ClientState {
     pub(super) compositor_state: CompositorClientState,
-    /// Canonical executable resolved from `SO_PEERCRED` when the client
-    /// connected. Registry enumeration is not a safe place to query peer
-    /// credentials, so capabilities are keyed on this cached identity.
+    /// Cached canonical executable resolved from `SO_PEERCRED` on connect.
     pub(super) executable: Option<PathBuf>,
-    /// systemd scope when the peer is a sandboxed app (`aurora-app-*` or a
-    /// Flatpak `app-flatpak-*` scope). Trusted capabilities are refused for
-    /// these clients even when their executable is a signed Aurora binary.
+    /// systemd scope when running inside an appd or Flatpak sandbox.
     pub(super) app_scope: Option<String>,
+    /// Unforgeable `wp_security_context_v1` sandbox tag when attached.
+    pub(super) security_context: Option<smithay::wayland::security_context::SecurityContext>,
     pub(super) pid: Option<i32>,
     pub(super) pidfd: Option<OwnedFd>,
 }
@@ -339,9 +324,19 @@ impl ClientState {
             compositor_state: CompositorClientState::default(),
             executable,
             app_scope,
+            security_context: None,
             pid,
             pidfd: pid.and_then(open_pidfd),
         }
+    }
+
+    pub(super) fn for_security_context(
+        stream: &UnixStream,
+        ctx: smithay::wayland::security_context::SecurityContext,
+    ) -> Self {
+        let mut s = Self::for_stream(stream);
+        s.security_context = Some(ctx);
+        s
     }
 }
 

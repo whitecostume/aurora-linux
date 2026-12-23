@@ -388,6 +388,9 @@ skia-launcher-reference: skia-launcher
 fidelity-gallery: skia-shared-lib
     bash scripts/test-fidelity-gallery.sh
 
+third-party-compat:
+    ./scripts/test-third-party-compat.sh
+
 perf-startup: skia-shared-lib
     cargo build -p aurora-comp
     cargo build --release -p aurora-settings -p aurora-files -p aurora-store -p aurora-term -p aurora-editor -p aurora-calendar -p aurora-lock -p aurora-polkit-agent -p aurora-installer -p aurora-firstrun -p aurora-picker -p aurora-app-installer
@@ -770,6 +773,10 @@ ime-guard:
 
 ime:
     ./scripts/test-ime.sh
+
+# IM2 third-party engine sandbox/fault-tolerance + IM3 scene-tree candidate panel.
+ime-im2-im3:
+    ./scripts/test-ime-im2-im3.sh
 
 # Trusted-only screencopy/data-control: real capture/clipboard probes plus an
 # untrusted client that must be denied.

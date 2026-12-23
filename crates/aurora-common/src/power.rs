@@ -48,6 +48,37 @@ pub const SUSPEND_CHOICES: [u32; 6] = [0, 5, 10, 20, 30, 60];
 /// A hand-edited file must not ask for a week.
 pub const MAX_MINUTES: u32 = 24 * 60;
 
+/// System performance profile shared with `power-profiles-daemon` / `tuned-ppd`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PowerProfile {
+    #[default]
+    Balanced,
+    Performance,
+    PowerSaver,
+}
+
+impl PowerProfile {
+    pub const ALL: [Self; 3] = [Self::Balanced, Self::Performance, Self::PowerSaver];
+
+    pub const fn dbus_name(self) -> &'static str {
+        match self {
+            Self::Balanced => "balanced",
+            Self::Performance => "performance",
+            Self::PowerSaver => "power-saver",
+        }
+    }
+
+    pub fn from_dbus_name(name: &str) -> Option<Self> {
+        match name.trim() {
+            "balanced" => Some(Self::Balanced),
+            "performance" => Some(Self::Performance),
+            "power-saver" => Some(Self::PowerSaver),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PowerSettings {
@@ -59,6 +90,9 @@ pub struct PowerSettings {
     /// the user-facing form of a logind idle inhibitor, which is what a video
     /// player would hold through the portal.
     pub inhibit: bool,
+    /// Preferred power profile persisted across sessions and synced to
+    /// `power-profiles-daemon` / `tuned-ppd` when available.
+    pub profile: PowerProfile,
 }
 
 impl Default for PowerSettings {
@@ -69,6 +103,7 @@ impl Default for PowerSettings {
             blank_minutes: 10,
             suspend_minutes: 30,
             inhibit: false,
+            profile: PowerProfile::Balanced,
         }
     }
 }
@@ -175,7 +210,25 @@ mod tests {
             blank_minutes: blank,
             suspend_minutes: suspend,
             inhibit,
+            profile: PowerProfile::Balanced,
         }
+    }
+
+    #[test]
+    fn power_profile_round_trips_dbus_and_json() {
+        for profile in PowerProfile::ALL {
+            assert_eq!(
+                PowerProfile::from_dbus_name(profile.dbus_name()),
+                Some(profile)
+            );
+            let json = serde_json::to_string(&profile).unwrap();
+            let parsed: PowerProfile = serde_json::from_str(&json).unwrap();
+            assert_eq!(parsed, profile);
+        }
+        let legacy: PowerSettings =
+            serde_json::from_str(r#"{"blank_minutes":5,"suspend_minutes":15,"inhibit":true}"#)
+                .unwrap();
+        assert_eq!(legacy.profile, PowerProfile::Balanced);
     }
 
     #[test]

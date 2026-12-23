@@ -143,6 +143,10 @@ impl App {
         self.send_shell_event(ShellEvent::Notification {
             title: "Aurora".into(),
             body: aurora_i18n::common::ime_unavailable_for(self.settings.language),
+            app_id: String::new(),
+            icon: String::new(),
+            notification_id: String::new(),
+            actions: Vec::new(),
         });
     }
 }

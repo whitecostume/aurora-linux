@@ -1,8 +1,13 @@
-use aurora_apps::DefaultRow;
+use std::path::Path;
+
+use aurora_apps::DefaultCategoryRow;
 use aurora_text::{WEIGHT_LABEL, WEIGHT_TITLE};
 
 use super::{Card, Column, Paint, Rect, Row, color, fill, rect, stroke};
-use crate::{Action, default_description, default_type_label, layout, tr};
+use crate::{
+    Action, default_category_description, default_category_label, draw_app_icon, layout,
+    power_profile::IconCache, tr,
+};
 
 // settings-accessibility.css .defaults-change, .default-candidate and .note.
 const MIN_TARGET: i32 = 34;
@@ -11,10 +16,14 @@ const BUTTON_PAD: i32 = 10;
 const CANDIDATE_MARGIN: i32 = 6;
 const CANDIDATE_PAD: i32 = 8;
 const ROW_GAP: i32 = 12;
+const ICON_SIZE: i32 = 20;
 
 pub(super) struct DefaultsPage<'a> {
     card: Card,
     rows: Vec<Entry<'a>>,
+    restore_row: Row,
+    restore_bounds: Rect,
+    restore_button: Rect,
     summary: String,
     status: String,
     footer: Rect,
@@ -22,6 +31,8 @@ pub(super) struct DefaultsPage<'a> {
 
 struct Entry<'a> {
     row: Row,
+    icon_path: Option<&'a Path>,
+    icon_fallback: String,
     bounds: Rect,
     button: Rect,
     enabled: bool,
@@ -31,6 +42,7 @@ struct Entry<'a> {
 
 struct Choice<'a> {
     name: &'a str,
+    icon_path: Option<&'a Path>,
     bounds: Rect,
     current: bool,
     label_height: i32,
@@ -41,7 +53,7 @@ impl<'a> DefaultsPage<'a> {
         paint: &mut Paint<'_>,
         column: &mut Column,
         bounds: Rect,
-        app_rows: &'a [DefaultRow],
+        app_rows: &'a [DefaultCategoryRow],
         open: Option<usize>,
         status: &'a str,
     ) -> Self {
@@ -65,6 +77,31 @@ impl<'a> DefaultsPage<'a> {
                 entry
             })
             .collect();
+
+        // Restore defaults row (settings.html:363).
+        y += 1;
+        let restore_label = tr::t(tr::Key::RestoreDefaults);
+        let style = paint.style(9.0, 13.0);
+        let restore_btn_w = (paint.text.measure_styled(&restore_label, style).ceil() as i32
+            + 2 * (paint.px(BUTTON_PAD) + 1))
+            .min((card.inner.width / 2).max(1));
+        let restore_btn_h = paint.px(BUTTON_H).max(MIN_TARGET);
+        let restore_row = Row::new(
+            paint,
+            (card.inner.width - restore_btn_w - paint.px(ROW_GAP)).max(1),
+            tr::Key::RestoreDefaults,
+            tr::Key::RestoreDefaultsDetail,
+        );
+        let restore_bounds = rect(card.inner.x, y, card.inner.width, restore_row.height);
+        let restore_button = rect(
+            restore_bounds.x + restore_bounds.width - restore_btn_w,
+            restore_bounds.y + (restore_row.height - restore_btn_h) / 2,
+            restore_btn_w,
+            restore_btn_h,
+        );
+        column.control(restore_button, Action::DefaultsRestore);
+        y += restore_row.height;
+
         card.finish(y - card.inner.y);
         let configured = app_rows.iter().filter(|row| row.is_configured()).count();
         let summary = tr::two(tr::Key::DefaultsConfigured, configured, app_rows.len());
@@ -83,6 +120,9 @@ impl<'a> DefaultsPage<'a> {
         Self {
             card,
             rows,
+            restore_row,
+            restore_bounds,
+            restore_button,
             summary,
             status,
             footer,
@@ -97,6 +137,7 @@ impl<'a> DefaultsPage<'a> {
         &self,
         paint: &mut Paint<'_>,
         column: &mut Column,
+        icons: &mut IconCache,
         offset: i32,
         height: i32,
     ) {
@@ -117,8 +158,22 @@ impl<'a> DefaultsPage<'a> {
         }
         for (index, entry) in self.rows.iter().enumerate() {
             if visible(entry.bounds, offset, height) {
-                entry.draw(paint, column, offset, height, index > 0);
+                entry.draw(paint, column, icons, offset, height, index > 0);
             }
+        }
+        if visible(self.restore_bounds, offset, height) {
+            let at = translate(self.restore_bounds, offset);
+            self.restore_row.draw(paint, column, at, true);
+            let btn = translate(self.restore_button, offset);
+            fill(&mut column.canvas, btn, 6.0, color(paint.theme.card()));
+            stroke(&mut column.canvas, btn, 6.0, color(paint.theme.hairline));
+            paint.center(
+                column,
+                &tr::t(tr::Key::RestoreDefaults),
+                btn,
+                paint.style(9.0, 13.0),
+                paint.theme.text,
+            );
         }
         if visible(self.footer, offset, height) {
             paint.text(
@@ -138,7 +193,7 @@ impl<'a> Entry<'a> {
         column: &mut Column,
         at: Rect,
         index: usize,
-        item: &'a DefaultRow,
+        item: &'a DefaultCategoryRow,
         expanded: bool,
     ) -> Self {
         let label = tr::t(if expanded {
@@ -151,12 +206,15 @@ impl<'a> Entry<'a> {
             + 2 * (paint.px(BUTTON_PAD) + 1))
             .min((at.width / 2).max(1));
         let button_height = paint.px(BUTTON_H).max(MIN_TARGET);
-        let text_width = (at.width - button_width - paint.px(ROW_GAP)).max(1);
+        let icon_inset = paint.px(ICON_SIZE) + paint.px(10);
+        let text_width = (at.width - button_width - paint.px(ROW_GAP) - icon_inset).max(1);
+        let description = default_category_description(item);
+        let detail = format!("{} · {}", item.category.hint, description);
         let row = Row::with_text(
             paint,
             text_width,
-            default_type_label(item.mime).into(),
-            default_description(item).into(),
+            default_category_label(item.category).into(),
+            detail.into(),
         );
         let button = rect(
             at.x + at.width - button_width,
@@ -173,18 +231,22 @@ impl<'a> Entry<'a> {
         let mut choices = Vec::new();
         if expanded {
             let margin = paint.px(CANDIDATE_MARGIN);
-            for (choice, name) in item.candidates.iter().enumerate() {
-                let current = item.current.as_deref() == Some(name);
+            for (choice, candidate) in item.candidates.iter().enumerate() {
+                let current = item.current_id.as_deref() == Some(candidate.id.as_str());
                 let mut bounds = rect(at.x + margin, y, (at.width - 2 * margin).max(1), 0);
                 let text = choice_label(paint, bounds, current);
                 let label_height = paint.text.measure_wrapped_styled(
-                    name,
+                    &candidate.name,
                     paint.style(10.5, 14.0),
                     text.width as f32,
                 );
                 bounds.height = button_height.max(label_height + 2 * paint.px(6));
                 choices.push(Choice {
-                    name,
+                    name: &candidate.name,
+                    icon_path: candidate
+                        .icon_path
+                        .as_deref()
+                        .or(item.fallback_icon_path.as_deref()),
                     bounds,
                     current,
                     label_height,
@@ -196,6 +258,8 @@ impl<'a> Entry<'a> {
         let bounds = rect(at.x, at.y, at.width, y - at.y);
         Self {
             row,
+            icon_path: item.display_icon(),
+            icon_fallback: description,
             bounds,
             button,
             enabled,
@@ -208,6 +272,7 @@ impl<'a> Entry<'a> {
         &self,
         paint: &mut Paint<'_>,
         column: &mut Column,
+        icons: &mut IconCache,
         offset: i32,
         height: i32,
         rule: bool,
@@ -222,7 +287,25 @@ impl<'a> Entry<'a> {
                 .fill_rect(at.x, at.y - 1, at.width, 1, color(paint.theme.hairline));
         }
         if at.y < height && at.y + self.row.height > 0 {
-            self.row.draw(paint, column, at, false);
+            let icon_px = paint.px(ICON_SIZE);
+            draw_app_icon(
+                &mut column.canvas,
+                paint.text,
+                icons,
+                self.icon_path,
+                &self.icon_fallback,
+                at.x,
+                at.y + (self.row.height - icon_px) / 2,
+                icon_px,
+                paint.theme,
+            );
+            let shifted = rect(
+                at.x + icon_px + paint.px(10),
+                at.y,
+                at.width - icon_px - paint.px(10),
+                at.height,
+            );
+            self.row.draw(paint, column, shifted, false);
             let button = translate(self.button, offset);
             let mut edge = paint.theme.hairline;
             if !self.enabled {
@@ -248,14 +331,15 @@ impl<'a> Entry<'a> {
         }
         for choice in &self.choices {
             if visible(choice.bounds, offset, height) {
-                choice.draw(paint, column, translate(choice.bounds, offset));
+                choice.draw(paint, column, icons, translate(choice.bounds, offset));
             }
         }
     }
 }
 
 impl Choice<'_> {
-    fn draw(&self, paint: &mut Paint<'_>, column: &mut Column, at: Rect) {
+    fn draw(&self, paint: &mut Paint<'_>, column: &mut Column, icons: &mut IconCache, at: Rect) {
+        let icon_px = paint.px(18);
         let mut label = choice_label(paint, at, self.current);
         label.y += (at.height - self.label_height) / 2;
         if self.current {
@@ -270,6 +354,17 @@ impl Choice<'_> {
                 paint.theme.focus,
             );
         }
+        draw_app_icon(
+            &mut column.canvas,
+            paint.text,
+            icons,
+            self.icon_path,
+            self.name,
+            at.x + paint.px(CANDIDATE_PAD),
+            at.y + (at.height - icon_px) / 2,
+            icon_px,
+            paint.theme,
+        );
         paint.text(
             column,
             self.name,
@@ -293,7 +388,13 @@ fn choice_label(paint: &mut Paint<'_>, at: Rect, current: bool) -> Rect {
         0
     };
     let pad = paint.px(CANDIDATE_PAD);
-    rect(at.x + pad, at.y, (at.width - 2 * pad - marker).max(1), 0)
+    let icon_space = paint.px(18) + paint.px(8);
+    rect(
+        at.x + pad + icon_space,
+        at.y,
+        (at.width - 2 * pad - icon_space - marker).max(1),
+        0,
+    )
 }
 
 fn translate(mut at: Rect, offset: i32) -> Rect {

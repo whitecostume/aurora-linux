@@ -1038,25 +1038,9 @@ impl DrmRuntime {
         &mut self,
         pointer: &aurora_common::settings::PointerSettings,
     ) -> usize {
-        use smithay::reexports::input::AccelProfile;
-
-        let profile = if pointer.acceleration {
-            AccelProfile::Adaptive
-        } else {
-            AccelProfile::Flat
-        };
-        let speed = pointer.clamped_speed();
-        let mut applied = 0;
-        for device in &mut self.pointer_devices {
-            if !device.config_accel_is_available() {
-                continue;
-            }
-            let _ = device.config_accel_set_profile(profile);
-            if device.config_accel_set_speed(speed).is_ok() {
-                applied += 1;
-            }
-        }
-        applied
+        self.pointer_devices.iter_mut().fold(0, |count, device| {
+            count + usize::from(crate::compat::apply_libinput_pointer(device, pointer))
+        })
     }
 
     /// Names of the configurable pointer devices, for the log line and for a

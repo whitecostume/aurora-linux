@@ -504,3 +504,34 @@ ime-privacy = Сторонние движки не имеют доступа к 
 ime-failed = Не удалось прочитать настройки
 ime-retry = Проверьте службу Fcitx 5 и повторите попытку.
 ime-error = Проверьте службу, путь и формат записей и повторите попытку.
+
+# B17 / B18: Power profiles, Default Apps 4-row + restore, About subpages
+power-mode-applied = Режим питания переключён на «{ $arg0 }».
+power-mode-saved-offline = Сохранено «{ $arg0 }», но служба профилей питания недоступна: { $arg1 }
+power-mode-active = { $arg0 } · power-profiles-daemon подключён
+power-mode-offline = { $arg0 } · power-profiles-daemon недоступен
+type-markdown = Markdown
+type-mail = Почта
+restore-defaults = Сбросить по умолчанию
+restore-defaults-detail = Вернуть эти категории к приложениям образа по умолчанию.
+defaults-restored = Приложения по умолчанию возвращены к настройкам образа.
+defaults-restore-failed = Не удалось сбросить настройки: { $arg0 }
+about-licenses-title = Лицензии с открытым исходным кодом
+about-licenses-note = Aurora включает проверенные открытые компоненты; полные тексты находятся в /usr/share/licenses.
+about-privacy-title = Настройки конфиденциальности
+about-privacy-telemetry = Системная телеметрия
+about-privacy-telemetry-detail = Отключена по умолчанию. Aurora не отправляет статистику или отчёты без вашего действия.
+about-privacy-sandbox = Изоляция приложений и сеть
+about-privacy-sandbox-detail = Приложения пишут только в свой App Space и выбранные файлы; сеть по умолчанию запрещена.
+about-privacy-audit = Журнал аудита с хеш-цепочкой
+about-privacy-audit-detail = Привилегированные операции и действия ИИ локально записываются в защищённый журнал.
+about-privacy-ai = Согласие на облачный ИИ
+about-privacy-ai-detail = Приоритет локальной работы; чтение буфера обмена и облачные вызовы требуют отдельного согласия.
+about-open-permissions = Разрешения →
+
+# IM2 / IM3: Third-party IME engine controls and login safe mode
+ime-network-on = Сеть: Вкл.
+ime-network-off = Сеть: Выкл.
+ime-rollback = Откатить версию
+ime-safe-mode = Безопасный режим
+ime-safe-mode-detail = При следующем входе использовать только встроенный Pinyin и отключить сторонние движки.

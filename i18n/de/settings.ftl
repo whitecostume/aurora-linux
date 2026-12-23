@@ -504,3 +504,34 @@ ime-privacy = Externe Engines haben keinen Zugriff auf Eingaben oder das Netzwer
 ime-failed = Einstellungen nicht lesbar
 ime-retry = Fcitx 5 überprüfen und erneut versuchen.
 ime-error = Eingabedienst, Dateipfad und Eintragsformat überprüfen und erneut versuchen.
+
+# B17 / B18: Power profiles, Default Apps 4-row + restore, About subpages
+power-mode-applied = Energiemodus auf { $arg0 } umgestellt.
+power-mode-saved-offline = { $arg0 } gespeichert, aber der Energieprofil-Dienst ist nicht erreichbar: { $arg1 }
+power-mode-active = { $arg0 } · power-profiles-daemon verbunden
+power-mode-offline = { $arg0 } · power-profiles-daemon nicht verfügbar
+type-markdown = Markdown
+type-mail = E-Mail
+restore-defaults = Standard wiederherstellen
+restore-defaults-detail = Setzt diese Kategorien auf die Standard-Apps des Systemabbilds zurück.
+defaults-restored = Standardanwendungen auf die Abbild-Standards zurückgesetzt.
+defaults-restore-failed = Standards konnten nicht wiederhergestellt werden: { $arg0 }
+about-licenses-title = Open-Source-Lizenzen
+about-licenses-note = Aurora enthält geprüfte Open-Source-Komponenten; vollständige Lizenztexte liegen unter /usr/share/licenses.
+about-privacy-title = Datenschutzeinstellungen
+about-privacy-telemetry = Systemtelemetrie
+about-privacy-telemetry-detail = Standardmäßig aus. Aurora sendet ohne dein Zutun keine Nutzungsdaten oder Absturzberichte.
+about-privacy-sandbox = App-Isolation und Netzwerk
+about-privacy-sandbox-detail = Apps schreiben nur in ihren App Space und gewählte Dateien; Netzwerkzugriff ist standardmäßig gesperrt.
+about-privacy-audit = Hash-verkettetes Prüfprotokoll
+about-privacy-audit-detail = Privilegierte Vorgänge und KI-Aktionen werden lokal manipulationssicher protokolliert.
+about-privacy-ai = Zustimmung für Cloud-KI
+about-privacy-ai-detail = Lokal zuerst; Zwischenablage und Cloud-Aufrufe erfordern separate Zustimmung.
+about-open-permissions = Berechtigungen →
+
+# IM2 / IM3: Third-party IME engine controls and login safe mode
+ime-network-on = Netzwerk: Ein
+ime-network-off = Netzwerk: Aus
+ime-rollback = Zurücksetzen
+ime-safe-mode = Abgesicherter Modus
+ime-safe-mode-detail = Beim nächsten Anmelden nur integriertes Pinyin nutzen und Drittanbieter-Engines deaktivieren.

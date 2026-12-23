@@ -1,3 +1,4 @@
+mod compat;
 mod control;
 mod cursor;
 mod input;
@@ -729,7 +730,7 @@ struct App {
     #[allow(dead_code)]
     pointer_gestures_state: PointerGesturesState,
     timing: timing::Timing,
-    /// `xwayland-shell`, needed to pair X11 windows with their wl_surfaces.
+    compat: compat::Compat,
     xwayland_shell_state: XWaylandShellState,
     /// The running X11 window manager, set once XWayland is ready.
     x11_wm: Option<X11Wm>,
@@ -1231,7 +1232,6 @@ fn setup_session_with_outputs(
         display: None,
         display_handle: dh.clone(),
         active: None,
-
         layer_keyboard_focus: None,
         workspace_count: 4,
         disconnected_workspaces: HashMap::new(),
@@ -1253,13 +1253,13 @@ fn setup_session_with_outputs(
         virtual_keyboard_manager_state,
         session_lock_state,
         timing: timing::Timing::new(&dh),
+        compat: compat::Compat::new(&dh),
         pointer_gestures_state,
         xwayland_shell_state,
         x11_wm: None,
         x11_clipboard_formats: Vec::new(),
         x11_loop_handle: None,
         x11_client: None,
-
         x11_popups: Vec::new(),
         locked: false,
         lock_client: None,

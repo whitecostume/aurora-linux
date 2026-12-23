@@ -504,3 +504,34 @@ ime-privacy = Les moteurs tiers ne peuvent accéder ni à la saisie ni au résea
 ime-failed = Lecture des paramètres impossible
 ime-retry = Vérifiez le service Fcitx 5 et réessayez.
 ime-error = Vérifiez le service, le chemin et le format des entrées, puis réessayez.
+
+# B17 / B18: Power profiles, Default Apps 4-row + restore, About subpages
+power-mode-applied = Mode d’alimentation réglé sur { $arg0 }.
+power-mode-saved-offline = { $arg0 } enregistré, mais le service de profils d’alimentation est inaccessible : { $arg1 }
+power-mode-active = { $arg0 } · power-profiles-daemon connecté
+power-mode-offline = { $arg0 } · power-profiles-daemon indisponible
+type-markdown = Markdown
+type-mail = Messagerie
+restore-defaults = Rétablir par défaut
+restore-defaults-detail = Réinitialise ces catégories aux applications par défaut de l’image.
+defaults-restored = Applications par défaut rétablies selon l’image système.
+defaults-restore-failed = Impossible de rétablir les valeurs par défaut : { $arg0 }
+about-licenses-title = Licences open source
+about-licenses-note = Aurora embarque des composants open source vérifiés ; les textes complets sont dans /usr/share/licenses.
+about-privacy-title = Paramètres de confidentialité
+about-privacy-telemetry = Télémétrie système
+about-privacy-telemetry-detail = Désactivée par défaut. Aurora n’envoie aucune donnée d’usage ni rapport sans votre action.
+about-privacy-sandbox = Isolation et réseau des applications
+about-privacy-sandbox-detail = Les applications n’écrivent que dans leur App Space et les fichiers choisis ; le réseau est refusé par défaut.
+about-privacy-audit = Journal d’audit en chaîne de hachage
+about-privacy-audit-detail = Les opérations privilégiées et actions IA sont consignées localement de manière vérifiable.
+about-privacy-ai = Consentement IA cloud
+about-privacy-ai-detail = Local d’abord ; le presse-papiers et les appels cloud exigent un consentement distinct.
+about-open-permissions = Permissions →
+
+# IM2 / IM3: Third-party IME engine controls and login safe mode
+ime-network-on = Réseau : Activé
+ime-network-off = Réseau : Désactivé
+ime-rollback = Version précédente
+ime-safe-mode = Mode sans échec
+ime-safe-mode-detail = N’utiliser que le Pinyin intégré à la prochaine connexion et désactiver les moteurs tiers.

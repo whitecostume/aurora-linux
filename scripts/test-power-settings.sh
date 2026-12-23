@@ -137,6 +137,7 @@ NO_COLOR=1 RUST_LOG="${RUST_LOG:-aurora_comp=info,smithay=error}" \
 COMP_PID=$!
 sleep 0.5
 WAYLAND_DISPLAY="$SOCKET" \
+    AURORA_POWER_MODE=performance \
     "$CARGO_TARGET_DIR/debug/aurora-settings" --power \
     >"$TMP/app.log" 2>&1 &
 APP_PID=$!
@@ -147,6 +148,8 @@ wait "$APP_PID" 2>/dev/null || true
 APP_PID=""
 [[ -s "$PAGE" ]] || fail "no screenshot of the power page"
 grep -q "mapped window" "$TMP/page.log" || fail "the settings window never mapped"
+grep -q '"profile"[[:space:]]*:[[:space:]]*"performance"' "$XDG_CONFIG_HOME/aurora/settings.json" \
+    || fail "power mode choice did not persist to settings.json: $(cat "$XDG_CONFIG_HOME/aurora/settings.json")"
 
 # The card holds two timer rows and the inhibit switch; check ink in both.
 rows="$(convert "$PAGE" -crop 700x120+400+280 +repage -format %c histogram:info:- |

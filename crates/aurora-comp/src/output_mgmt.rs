@@ -439,12 +439,14 @@ impl App {
     /// black through the renderer's clear); the wake path is an input event,
     /// which sets `last_input_at` and clears the flag.
     pub(super) fn tick_power(&mut self, now: Instant) {
+        if self.compat.has_active_idle_inhibitor() {
+            self.last_input_at = now;
+            return;
+        }
         let idle = now
             .saturating_duration_since(self.last_input_at)
             .as_secs_f64();
         let settings = self.settings.power.clone();
-        // Keep the logind inhibitor in step with the setting, including when
-        // the file was edited while it was already in the wanted state.
         self.sync_sleep_inhibitor(settings.inhibit);
         match aurora_common::power::idle_action(idle, &settings) {
             aurora_common::power::IdleAction::Nothing => {}
@@ -539,30 +541,6 @@ impl App {
             }
         } else if !wanted && self.sleep_inhibitor.take().is_some() {
             info!("released the sleep inhibitor");
-        }
-    }
-
-    /// Push the pointer speed and acceleration onto the live libinput devices.
-    /// Only the DRM backend owns libinput devices; the headless and winit
-    /// backends have no pointer to configure, so this is a no-op there. The
-    /// count is logged because a settings change that reached no device is
-    /// worth noticing (a touchscreen-only machine, or a session whose seat
-    /// could not be opened).
-    pub(super) fn apply_pointer_settings(&mut self) {
-        let pointer = self.settings.pointer.clone();
-        let applied = self
-            .drm
-            .borrow_mut()
-            .as_mut()
-            .map(|runtime| runtime.apply_pointer_settings(&pointer))
-            .unwrap_or(0);
-        if !pointer.is_default() || applied > 0 {
-            info!(
-                speed = pointer.clamped_speed(),
-                adaptive = pointer.acceleration,
-                devices = applied,
-                "pointer settings applied"
-            );
         }
     }
 

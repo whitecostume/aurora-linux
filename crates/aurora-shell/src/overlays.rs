@@ -29,6 +29,35 @@ impl Shell {
         let card_height = toast.card_height;
         let title = toast.title.clone();
         let body = toast.body.clone();
+        let icon_key: &'static str = {
+            let raw = if !toast.icon.is_empty() {
+                toast.icon.as_str()
+            } else if !toast.app_id.is_empty() {
+                chrome::canonical_app_id(&toast.app_id)
+                    .rsplit('.')
+                    .next()
+                    .unwrap_or("aurora")
+            } else {
+                "aurora"
+            };
+            match raw.to_ascii_lowercase().as_str() {
+                "files" => "files",
+                "terminal" | "term" => "terminal",
+                "editor" => "editor",
+                "store" => "store",
+                "settings" => "settings",
+                "calendar" => "calendar",
+                "browser" | "chromium" => "browser",
+                "photos" | "loupe" => "photos",
+                _ => "aurora",
+            }
+        };
+        let action_buttons: Vec<(Region, String)> = toast
+            .action_regions
+            .iter()
+            .zip(toast.actions.iter())
+            .map(|((r, _), act)| (*r, act.label.clone()))
+            .collect();
         let close = toast.close;
         let life = toast.life_step.clamp(0, TOAST_LIFE_STEPS);
         let opacity = toast.appear.position().clamp(0.0, 1.0);
@@ -76,7 +105,10 @@ impl Shell {
         );
         badge.radius = chrome::TOAST_ICON_RADIUS;
         badge.fill = Some(orb_gradient());
-        if let Some(icon) = self.dock_icon("aurora", 16) {
+        let icon_bitmap = self
+            .dock_icon(icon_key, 16)
+            .or_else(|| self.dock_icon("aurora", 16));
+        if let Some(icon) = icon_bitmap {
             let gx = (chrome::TOAST_ICON - 16) / 2;
             let gy = (chrome::TOAST_ICON - 16) / 2;
             let mut glyph = SceneNode::new(ids.next(), SceneRect::xywh(gx, gy, 16, 16));
@@ -149,6 +181,27 @@ impl Shell {
                 Region::new(TOAST_SHADOW, card_y, chrome::TOAST_W, card_height),
             );
             dump_region("toast.close", close);
+        }
+
+        // Action buttons (B16) when supplied by the sender.
+        for (btn_region, btn_label) in &action_buttons {
+            let mut btn = SceneNode::new(ids.next(), region_rect(*btn_region));
+            btn.radius = 5.0;
+            btn.fill = Some(Fill::Solid(theme.accent_soft));
+            btn.stroke = Some(Stroke::new(theme.accent, 1.0));
+            btn.interactive = true;
+            btn.cursor = aurora_scene::CursorHint::Pointer;
+            btn.label = Some(
+                SceneLabel::new(
+                    btn_label,
+                    TextStyle::new(9.5, 13.0, "Inter").weight(WEIGHT_LABEL),
+                )
+                .color(palette.text.as_rgba())
+                .align(TextAlign::Center)
+                .single_line()
+                .vertical_center(),
+            );
+            root.children.push(btn);
         }
 
         // Countdown bar pinned to bottom of card.

@@ -67,13 +67,27 @@ impl NotificationBackend {
         actions: Vec<String>,
         hints: HashMap<String, OwnedValue>,
     ) {
-        let _ = (id, icon, actions, hints);
+        let _ = hints;
         let title = if summary.is_empty() {
             app_id.clone()
         } else {
             summary
         };
-        let body = if body.is_empty() { app_id } else { body };
+        let body = if body.is_empty() {
+            app_id.clone()
+        } else {
+            body
+        };
+        let parsed_actions = actions
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .filter(|pair| !pair[0].is_empty() && !pair[1].is_empty())
+            .map(|pair| aurora_common::ipc::NotificationAction {
+                id: pair[0].clone(),
+                label: pair[1].clone(),
+            })
+            .collect();
         // Portal notifications are always toasts; OSDs are a session-level
         // signal from aurora-notify, never from an application.
         let message = NotifyMessage {
@@ -81,6 +95,10 @@ impl NotificationBackend {
             body,
             kind: String::new(),
             value: 0,
+            app_id,
+            icon,
+            notification_id: id,
+            actions: parsed_actions,
         };
         if let Err(err) = send(&self.socket, &message) {
             eprintln!("aurora-portal: could not forward notification: {err:?}");
