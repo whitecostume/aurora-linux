@@ -225,6 +225,7 @@ struct Args {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FocusZone {
     PathBar,
+    CopyPath,
     Tree,
     List,
     Filter,
@@ -640,8 +641,18 @@ impl App {
         self.last_click = None;
     }
 
+    fn copy_current_path(&mut self, qh: &QueueHandle<Self>) {
+        let full = self.current_dir.to_string_lossy().into_owned();
+        if let Some(clip) = self.clipboard.as_mut() {
+            clip.copy(qh, &full);
+        }
+        if std::env::var_os("AURORA_LAYOUT_DUMP").is_some() {
+            eprintln!("picker-path-copied path={full}");
+        }
+    }
+
     fn focus_order(&self) -> Vec<FocusZone> {
-        let mut order = vec![FocusZone::PathBar];
+        let mut order = vec![FocusZone::PathBar, FocusZone::CopyPath];
         if self.show_tree {
             order.push(FocusZone::Tree);
         }
@@ -693,6 +704,26 @@ impl App {
                 lay.path_bar.h as f32,
             ),
         );
+        dump.rect(
+            "picker.copy_path",
+            aurora_text::layout::Rect::new(
+                lay.copy_path_btn.x as f32,
+                lay.copy_path_btn.y as f32,
+                lay.copy_path_btn.w as f32,
+                lay.copy_path_btn.h as f32,
+            ),
+        );
+        if std::env::var_os("AURORA_LAYOUT_DUMP").is_some() {
+            let tree_synced = self.tree_rows.iter().any(|r| r.path == self.current_dir);
+            eprintln!(
+                "picker-state dir={} filter={} entries={} tree_synced={} focus={:?}",
+                self.current_dir.display(),
+                self.active_filter,
+                self.entries.len(),
+                tree_synced,
+                self.focus_zone
+            );
+        }
         if let Some(tp) = lay.tree_pane {
             dump.rect(
                 "picker.tree",
@@ -881,7 +912,69 @@ impl App {
             }
         }
 
+        // Dedicated Copy Path button beside the path bar (UF3).
+        let cp = lay.copy_path_btn;
+        controls.push(aurora_ui::Region::new(cp.x, cp.y, cp.w, cp.h).rounded(6.));
+        self.panel(&mut canvas, cp.x, cp.y, cp.w, cp.h);
+        if self.keyboard_focus_visible && self.focus_zone == FocusZone::CopyPath {
+            canvas.stroke_rounded_rect(
+                cp.x as f32,
+                cp.y as f32,
+                cp.w as f32,
+                cp.h as f32,
+                8.0,
+                colour(theme.accent),
+            );
+        }
+        // Two overlapping document rectangles representing copy-to-clipboard.
+        let ic_x = cp.x + (cp.w - 13) / 2;
+        let ic_y = cp.y + (cp.h - 14) / 2;
+        canvas.stroke_rounded_rect(
+            (ic_x + 4) as f32,
+            ic_y as f32,
+            9.0,
+            10.0,
+            2.0,
+            colour(theme.text_2),
+        );
+        canvas.fill_rounded_rect(
+            ic_x as f32,
+            (ic_y + 4) as f32,
+            9.0,
+            10.0,
+            2.0,
+            colour(theme.card()),
+        );
+        canvas.stroke_rounded_rect(
+            ic_x as f32,
+            (ic_y + 4) as f32,
+            9.0,
+            10.0,
+            2.0,
+            colour(theme.text),
+        );
+
         // Expandable directory tree sidebar (UF3).
+        dump.rect(
+            "picker.copy_path",
+            aurora_text::layout::Rect::new(
+                lay.copy_path_btn.x as f32,
+                lay.copy_path_btn.y as f32,
+                lay.copy_path_btn.w as f32,
+                lay.copy_path_btn.h as f32,
+            ),
+        );
+        if std::env::var_os("AURORA_LAYOUT_DUMP").is_some() {
+            let tree_synced = self.tree_rows.iter().any(|r| r.path == self.current_dir);
+            eprintln!(
+                "picker-state dir={} filter={} entries={} tree_synced={} focus={:?}",
+                self.current_dir.display(),
+                self.active_filter,
+                self.entries.len(),
+                tree_synced,
+                self.focus_zone
+            );
+        }
         if let Some(tp) = lay.tree_pane {
             self.panel(&mut canvas, tp.x, tp.y, tp.w, tp.h);
             if self.keyboard_focus_visible && self.focus_zone == FocusZone::Tree {
@@ -1923,6 +2016,8 @@ impl PointerHandler for App {
                     self.up();
                 } else if lay.tree_toggle_btn.is_some_and(|tb| tb.contains(x, y)) {
                     self.show_tree = !self.show_tree;
+                } else if lay.copy_path_btn.contains(x, y) {
+                    self.copy_current_path(qh);
                 } else if lay.path_bar.contains(x, y) {
                     if !self.editing_path {
                         if let Some((_, target)) = self
@@ -2183,6 +2278,16 @@ impl KeyboardHandler for App {
         }
         if self.keyboard_focus_visible {
             match (self.focus_zone, event.keysym) {
+                (FocusZone::PathBar, Keysym::c | Keysym::C) if ctrl => {
+                    self.copy_current_path(qh);
+                    let _ = self.draw(qh);
+                    return;
+                }
+                (FocusZone::CopyPath, Keysym::Return | Keysym::KP_Enter | Keysym::space) => {
+                    self.copy_current_path(qh);
+                    let _ = self.draw(qh);
+                    return;
+                }
                 (FocusZone::PathBar, Keysym::Return | Keysym::KP_Enter | Keysym::space) => {
                     self.editing_path = true;
                     self.path_input

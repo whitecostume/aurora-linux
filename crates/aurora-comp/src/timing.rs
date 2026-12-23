@@ -67,6 +67,7 @@ impl Timing {
         match self.cursor {
             Some(Pointer) => CursorShape::Pointer,
             Some(Text | VerticalText) => CursorShape::Text,
+            Some(Grab | Grabbing | Move | AllScroll) => CursorShape::Grabbing,
             Some(EwResize | EResize | WResize | ColResize) => CursorShape::Horizontal,
             Some(NsResize | NResize | SResize | RowResize) => CursorShape::Vertical,
             Some(NwseResize | NwResize | SeResize) => CursorShape::NorthWestSouthEast,
@@ -105,6 +106,14 @@ impl Timing {
             CursorImageStatus::Hidden => None,
             CursorImageStatus::Surface(_) => Some(CursorIcon::Default),
         };
+        if std::env::var_os("AURORA_CURSOR_LOG").is_some() {
+            let desc = match &image {
+                CursorImageStatus::Named(shape) => format!("named:{shape:?}"),
+                CursorImageStatus::Hidden => "hidden".to_string(),
+                CursorImageStatus::Surface(_) => "surface".to_string(),
+            };
+            info!(cursor = %desc, "cursor status changed");
+        }
         self.cursor_status = image;
     }
 }

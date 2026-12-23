@@ -120,6 +120,11 @@ cursor:
 cursor-resize:
     ./scripts/test-cursor-resize.sh
 
+# UF4 cursor transitions: arrow, hand pointer, I-beam, leave-reset, custom
+# wl_surface with hotspot, hidden cursor, resize edge, and window drag.
+uf4-cursor:
+    ./scripts/test-uf4-cursor.sh
+
 # Notification toast end-to-end test.
 notify:
     ./scripts/test-notify.sh
@@ -605,9 +610,17 @@ desktop-interaction:
 dock-unsaved:
     dbus-run-session -- bash ./scripts/test-dock-unsaved.sh
 
+# UF1 terminal scrollbar, top/bottom edge auto-scroll, and cross-screen drag select.
+term-scroll:
+    ./scripts/test-term-scroll.sh
+
 # Native text editor (N8): window, gutter, save round trip, text/plain default.
 editor:
     ./scripts/test-editor.sh
+
+# UF2 editor visible Open/New menu, cancel preservation, and pinned `+` overflow.
+editor-uf2:
+    ./scripts/test-editor-uf2.sh
 
 editor-accessibility:
     dbus-run-session -- bash scripts/test-editor-accessibility.sh

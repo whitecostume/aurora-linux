@@ -161,4 +161,61 @@ kill "$PORTAL_PID" 2>/dev/null || true
 wait "$PORTAL_PID" 2>/dev/null || true
 PORTAL_PID=""
 
-echo "File chooser test passed: $OUT (uri=$URI)"
+# UF3 third-party portal filter check (Blender `*.blend` default filter):
+# passing `filters` + `current_filter` via D-Bus OpenFile must open aurora-picker
+# with `*.blend` active by default (hiding `.txt`), allow picking `scene.blend`,
+# and return the active `current_filter` in the D-Bus result dictionary.
+BLEND_DIR="$(mktemp -d /tmp/aurora-portal-blend.XXXXXX)"
+trap 'rm -rf "$BLEND_DIR"; cleanup' EXIT
+mkdir -p "$BLEND_DIR/SubDir"
+printf 'notes\n' >"$BLEND_DIR/notes.txt"
+printf 'BLENDER\n' >"$BLEND_DIR/scene.blend"
+SOCKET2="wayland-portal-blend-$$"
+PICKER_LOG="$BLEND_DIR/picker.log"
+PORTAL_LOG2="$BLEND_DIR/portal.log"
+CALL_LOG2="$BLEND_DIR/call.log"
+RUST_LOG="${RUST_LOG:-aurora_comp=info,smithay=error}" \
+    "$CARGO_TARGET_DIR/debug/aurora-comp" \
+    --backend headless --no-xwayland \
+    --size 1440x900 --test-place 96,96 \
+    --socket "$SOCKET2" \
+    --test-layout-log "$PICKER_LOG" \
+    --test-layout-action "70:click:picker.row.1" \
+    --test-layout-action "100:click:picker.primary" \
+    --exit-after-frames 220 \
+    >"$BLEND_DIR/comp.log" 2>&1 &
+COMP_PID=$!
+sleep 0.3
+HOME="$BLEND_DIR" WAYLAND_DISPLAY="$SOCKET2" AURORA_LAYOUT_DUMP=1 \
+    "$CARGO_TARGET_DIR/debug/aurora-portal" >"$PORTAL_LOG2" 2>"$PICKER_LOG" &
+PORTAL_PID=$!
+for _ in $(seq 1 40); do
+    if busctl --user status "$SERVICE" >/dev/null 2>&1; then break; fi
+    sleep 0.05
+done
+gdbus call --session --dest "$SERVICE" --object-path /org/freedesktop/portal/desktop \
+    --method org.freedesktop.impl.portal.FileChooser.OpenFile \
+    /org/freedesktop/portal/desktop/request/1/3 org.blender.Blender "" "Open Project" \
+    "{'filters': <[('Blender files (*.blend)', [(uint32 0, '*.blend'), (uint32 1, 'application/x-blender')]), ('All files', [(uint32 0, '*')])]>, 'current_filter': <('Blender files (*.blend)', [(uint32 0, '*.blend'), (uint32 1, 'application/x-blender')])>}" \
+    >"$CALL_LOG2" 2>&1 &
+CALL_PID=$!
+wait "$CALL_PID" || true
+CALL_PID=""
+wait "$COMP_PID" || true
+COMP_PID=""
+kill "$PORTAL_PID" 2>/dev/null || true
+wait "$PORTAL_PID" 2>/dev/null || true
+PORTAL_PID=""
+
+grep -q 'scene\.blend' "$CALL_LOG2" || {
+    echo "File chooser portal UF3 filter test failed: scene.blend not returned" >&2
+    cat "$CALL_LOG2" "$PICKER_LOG" >&2
+    exit 1
+}
+grep -q 'Blender files' "$CALL_LOG2" || {
+    echo "File chooser portal UF3 filter test failed: current_filter not returned" >&2
+    cat "$CALL_LOG2" >&2
+    exit 1
+}
+
+echo "File chooser test passed: $OUT (uri=$URI) + Blender *.blend portal filter round-trip"

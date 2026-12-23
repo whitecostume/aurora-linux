@@ -56,6 +56,10 @@ use smithay_client_toolkit::{
 use wayland_protocols::ext::session_lock::v1::client::ext_session_lock_manager_v1::{
     Event as SessionLockManagerEvent, ExtSessionLockManagerV1 as SessionLockManagerV1,
 };
+use wayland_protocols::wp::cursor_shape::v1::client::{
+    wp_cursor_shape_device_v1::{Shape as CursorShapeV1, WpCursorShapeDeviceV1},
+    wp_cursor_shape_manager_v1::WpCursorShapeManagerV1,
+};
 use wayland_protocols::wp::fractional_scale::v1::client::{
     wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
     wp_fractional_scale_v1::{Event as FractionalScaleEvent, WpFractionalScaleV1},
@@ -179,6 +183,12 @@ struct Args {
     /// trusted-only clipboard/layer globals remain hidden.
     #[arg(long)]
     probe_compat: bool,
+
+    /// UF4 third-party cursor regression client: maps x zones to arrow,
+    /// pointing hand, text I-beam, custom magenta wl_surface (hotspot 6,6),
+    /// and hidden cursor.
+    #[arg(long)]
+    uf4_cursor_zones: bool,
 
     /// Bind pointer-gestures-v1 and log the gesture events the compositor
     /// forwards (pinch and hold; multi-finger swipes belong to the desktop).
@@ -309,6 +319,27 @@ fn main() -> Result<()> {
     } else {
         None
     };
+    let cursor_shape_manager = if args.uf4_cursor_zones {
+        globals
+            .bind::<WpCursorShapeManagerV1, _, _>(&qh, 1..=1, ())
+            .ok()
+    } else {
+        None
+    };
+    let custom_cursor = if args.uf4_cursor_zones {
+        let cur_surface = compositor.create_surface(&qh);
+        let (buf, pixels) = pool.create_buffer(16, 16, 64, wl_shm::Format::Argb8888)?;
+        for pixel in pixels.as_chunks_mut::<4>().0 {
+            // Solid bright magenta (BGRA = 255, 0, 255, 255) for unambiguous pixel verification.
+            pixel.copy_from_slice(&[255, 0, 255, 255]);
+        }
+        buf.attach_to(&cur_surface)?;
+        cur_surface.damage_buffer(0, 0, 16, 16);
+        cur_surface.commit();
+        Some((cur_surface, buf))
+    } else {
+        None
+    };
     let mut client = Client {
         timing,
         registry_state: RegistryState::new(&globals),
@@ -336,6 +367,12 @@ fn main() -> Result<()> {
         base,
         pressed: false,
         pointer: None,
+        uf4_cursor_zones: args.uf4_cursor_zones,
+        cursor_shape_manager,
+        cursor_shape_device: None,
+        custom_cursor,
+        enter_serial: 0,
+        last_cursor_zone: None,
         gestures,
         swipe: None,
         pinch: None,
@@ -384,6 +421,12 @@ struct Client {
     base: [u8; 3],
     pressed: bool,
     pointer: Option<wl_pointer::WlPointer>,
+    uf4_cursor_zones: bool,
+    cursor_shape_manager: Option<WpCursorShapeManagerV1>,
+    cursor_shape_device: Option<WpCursorShapeDeviceV1>,
+    custom_cursor: Option<(wl_surface::WlSurface, Buffer)>,
+    enter_serial: u32,
+    last_cursor_zone: Option<u8>,
     gestures: Option<ZwpPointerGesturesV1>,
     swipe: Option<ZwpPointerGestureSwipeV1>,
     pinch: Option<ZwpPointerGesturePinchV1>,
@@ -392,6 +435,52 @@ struct Client {
 }
 
 impl Client {
+    fn apply_uf4_cursor_zone(&mut self, x: f64) {
+        let zone: u8 = if x < 80.0 {
+            0 // blank -> arrow
+        } else if x < 160.0 {
+            1 // link -> hand pointer
+        } else if x < 240.0 {
+            2 // text input -> I-beam
+        } else if x < 320.0 {
+            3 // custom magenta wl_surface with hotspot (6, 6)
+        } else {
+            4 // hidden cursor
+        };
+        if self.last_cursor_zone == Some(zone) {
+            return;
+        }
+        self.last_cursor_zone = Some(zone);
+        let serial = self.enter_serial;
+        match zone {
+            0 => {
+                if let Some(dev) = &self.cursor_shape_device {
+                    dev.set_shape(serial, CursorShapeV1::Default);
+                }
+            }
+            1 => {
+                if let Some(dev) = &self.cursor_shape_device {
+                    dev.set_shape(serial, CursorShapeV1::Pointer);
+                }
+            }
+            2 => {
+                if let Some(dev) = &self.cursor_shape_device {
+                    dev.set_shape(serial, CursorShapeV1::Text);
+                }
+            }
+            3 => {
+                if let (Some(pointer), Some((surface, _))) = (&self.pointer, &self.custom_cursor) {
+                    pointer.set_cursor(serial, Some(surface), 6, 6);
+                }
+            }
+            _ => {
+                if let Some(pointer) = &self.pointer {
+                    pointer.set_cursor(serial, None, 0, 0);
+                }
+            }
+        }
+    }
+
     fn open_popup(&mut self, qh: &QueueHandle<Self>, serial: u32) -> Result<()> {
         if self.popup.is_some() {
             return Ok(());
@@ -787,6 +876,9 @@ impl SeatHandler for Client {
         }
         if capability == Capability::Pointer && self.pointer.is_none() {
             self.pointer = self.seat_state.get_pointer(qh, &seat).ok();
+            if let (Some(pointer), Some(mgr)) = (&self.pointer, &self.cursor_shape_manager) {
+                self.cursor_shape_device = Some(mgr.get_pointer(pointer, qh, ()));
+            }
             let pointer = self.pointer.clone();
             let gestures = self.gestures.clone();
             if let (Some(pointer), Some(gestures)) = (pointer, gestures) {
@@ -808,6 +900,9 @@ impl SeatHandler for Client {
         if capability == Capability::Pointer
             && let Some(pointer) = self.pointer.take()
         {
+            if let Some(dev) = self.cursor_shape_device.take() {
+                dev.destroy();
+            }
             pointer.release();
         }
     }
@@ -841,9 +936,22 @@ impl PointerHandler for Client {
             }
             let (x, y) = event.position;
             match event.kind {
-                PointerEventKind::Enter { .. } => println!("pointer enter"),
-                PointerEventKind::Leave { .. } => println!("pointer leave"),
+                PointerEventKind::Enter { serial } => {
+                    println!("pointer enter");
+                    self.enter_serial = serial;
+                    self.last_cursor_zone = None;
+                    if self.uf4_cursor_zones {
+                        self.apply_uf4_cursor_zone(x);
+                    }
+                }
+                PointerEventKind::Leave { .. } => {
+                    println!("pointer leave");
+                    self.last_cursor_zone = None;
+                }
                 PointerEventKind::Motion { .. } => {
+                    if self.uf4_cursor_zones {
+                        self.apply_uf4_cursor_zone(x);
+                    }
                     // The file manager arms on press and starts its source
                     // once the pointer genuinely moved; the same 8 px
                     // threshold keeps a wobbling hand from starting a drag.
@@ -1131,6 +1239,8 @@ impl DataSourceHandler for Client {
 }
 
 delegate_compositor!(Client);
+delegate_noop!(Client: ignore WpCursorShapeManagerV1);
+delegate_noop!(Client: ignore WpCursorShapeDeviceV1);
 delegate_output!(Client);
 delegate_seat!(Client);
 delegate_pointer!(Client);

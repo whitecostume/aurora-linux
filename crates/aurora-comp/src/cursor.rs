@@ -47,6 +47,9 @@ impl App {
         if let Some(Grab::Resize { edges, .. }) = &self.grab {
             return resize_cursor(*edges);
         }
+        if matches!(&self.grab, Some(Grab::Move { .. })) {
+            return CursorShape::Grabbing;
+        }
         if self.layer_hit(self.pointer_location).is_some()
             || self.x11_popup_hit_test(self.pointer_location).is_some()
             || self.xdg_popup_hit(self.pointer_location).is_some()
@@ -71,6 +74,7 @@ pub(super) enum CursorShape {
     Arrow,
     Pointer,
     Text,
+    Grabbing,
     Horizontal,
     Vertical,
     NorthWestSouthEast,
@@ -78,17 +82,18 @@ pub(super) enum CursorShape {
 }
 
 impl CursorShape {
-    pub(super) const COUNT: usize = 7;
+    pub(super) const COUNT: usize = 8;
 
     pub(super) fn index(self) -> usize {
         match self {
             Self::Arrow => 0,
             Self::Pointer => 1,
             Self::Text => 2,
-            Self::Horizontal => 3,
-            Self::Vertical => 4,
-            Self::NorthWestSouthEast => 5,
-            Self::NorthEastSouthWest => 6,
+            Self::Grabbing => 3,
+            Self::Horizontal => 4,
+            Self::Vertical => 5,
+            Self::NorthWestSouthEast => 6,
+            Self::NorthEastSouthWest => 7,
         }
     }
 }
@@ -96,7 +101,7 @@ impl CursorShape {
 pub(super) fn cursor_dimensions(shape: CursorShape) -> (i32, i32) {
     match shape {
         CursorShape::Arrow => (CURSOR_WIDTH, CURSOR_HEIGHT),
-        CursorShape::Pointer => (24, 24),
+        CursorShape::Pointer | CursorShape::Grabbing => (24, 24),
         CursorShape::Text => (16, 24),
         CursorShape::Horizontal => (24, 20),
         CursorShape::Vertical => (20, 24),
@@ -109,6 +114,7 @@ pub(super) fn cursor_hotspot(shape: CursorShape) -> Point<i32, Logical> {
         CursorShape::Arrow => Point::from((0, 0)),
         CursorShape::Pointer => Point::from((7, 1)),
         CursorShape::Text => Point::from((8, 12)),
+        CursorShape::Grabbing => Point::from((11, 11)),
         CursorShape::Horizontal => Point::from((12, 10)),
         CursorShape::Vertical => Point::from((10, 12)),
         CursorShape::NorthWestSouthEast | CursorShape::NorthEastSouthWest => Point::from((12, 12)),
@@ -207,10 +213,33 @@ pub(super) fn cursor_pixels(shape: CursorShape) -> Vec<u8> {
     const V_TOP_IN: &[(f32, f32)] = &[(10.0, 4.0), (6.5, 8.5), (13.5, 8.5)];
     const V_BOTTOM_IN: &[(f32, f32)] = &[(10.0, 20.0), (6.5, 15.5), (13.5, 15.5)];
 
+    // Closed grabbing hand for window move / drag gestures (UF4).
+    const GRAB_OUTER: &[(f32, f32)] = &[
+        (6.0, 7.0),
+        (17.5, 7.0),
+        (19.5, 9.5),
+        (19.5, 16.5),
+        (16.5, 20.5),
+        (8.5, 20.5),
+        (4.5, 15.5),
+        (4.5, 10.5),
+    ];
+    const GRAB_INNER: &[(f32, f32)] = &[
+        (7.5, 8.8),
+        (16.2, 8.8),
+        (17.7, 10.5),
+        (17.7, 15.8),
+        (15.5, 18.7),
+        (9.3, 18.7),
+        (6.3, 14.8),
+        (6.3, 11.2),
+    ];
+
     let (width, height, black, white): (i32, i32, &[&[(f32, f32)]], &[&[(f32, f32)]]) = match shape
     {
         CursorShape::Arrow => (CURSOR_WIDTH, CURSOR_HEIGHT, &[ARROW_OUTER], &[ARROW_INNER]),
         CursorShape::Pointer => (24, 24, &[HAND_OUTER], &[HAND_INNER]),
+        CursorShape::Grabbing => (24, 24, &[GRAB_OUTER], &[GRAB_INNER]),
         CursorShape::Text => (
             16,
             24,
@@ -340,6 +369,7 @@ mod tests {
             CursorShape::Arrow,
             CursorShape::Pointer,
             CursorShape::Text,
+            CursorShape::Grabbing,
             CursorShape::Horizontal,
             CursorShape::Vertical,
             CursorShape::NorthWestSouthEast,

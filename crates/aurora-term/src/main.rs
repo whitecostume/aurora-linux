@@ -179,6 +179,7 @@ fn edge_scroll_direction_for(
     height: i32,
     history_size: usize,
     display_offset: usize,
+    selecting: bool,
 ) -> i32 {
     if history_size == 0 {
         return 0;
@@ -186,7 +187,7 @@ fn edge_scroll_direction_for(
     let Some((x, y)) = pointer else {
         return 0;
     };
-    if x >= f64::from(width - SCROLLBAR_WIDTH - SCROLLBAR_MARGIN - 4) {
+    if !selecting && x >= f64::from(width - SCROLLBAR_WIDTH - SCROLLBAR_MARGIN - 4) {
         return 0;
     }
     if y <= EDGE_SCROLL_ZONE && display_offset < history_size {
@@ -853,6 +854,7 @@ impl App {
             self.height.max(1) as i32,
             self.term.grid().history_size(),
             self.term.grid().display_offset(),
+            self.selecting,
         )
     }
 
@@ -866,7 +868,21 @@ impl App {
         if self.selecting
             && let Some((px, py)) = self.pointer_pos
         {
-            let (point, side) = self.selection_point(px, py);
+            let (point, side) = if dir > 0 {
+                let line = Line(-(self.term.grid().display_offset() as i32));
+                (Point::new(line, Column(0)), Side::Left)
+            } else if dir < 0 {
+                let line = Line(
+                    (self.dims.rows.saturating_sub(1)) as i32
+                        - self.term.grid().display_offset() as i32,
+                );
+                (
+                    Point::new(line, Column(self.dims.cols.saturating_sub(1))),
+                    Side::Right,
+                )
+            } else {
+                self.selection_point(px, py)
+            };
             if let Some(selection) = &mut self.term.selection {
                 selection.update(point, side);
             }
@@ -1404,6 +1420,10 @@ impl App {
 
         if let Some(sb) = self.scrollbar_geometry() {
             if std::env::var_os("AURORA_LAYOUT_DUMP").is_some() {
+                let sel_lines = self
+                    .term
+                    .selection_to_string()
+                    .map_or(0, |s| s.lines().count());
                 eprintln!(
                     "layout name=term.scrollbar.track x={} y={} w={} h={}",
                     sb.track_x, sb.track_y, sb.track_w, sb.track_h
@@ -1411,6 +1431,14 @@ impl App {
                 eprintln!(
                     "layout name=term.scrollbar.thumb x={} y={} w={} h={}",
                     sb.track_x, sb.thumb_y, sb.track_w, sb.thumb_h
+                );
+                eprintln!(
+                    "term-scroll offset={} history={} thumb_y={} thumb_h={} selection_lines={}",
+                    self.term.grid().display_offset(),
+                    self.term.grid().history_size(),
+                    sb.thumb_y,
+                    sb.thumb_h,
+                    sel_lines
                 );
             }
             let track_color = if self.theme.tokens.dark {
@@ -2369,26 +2397,35 @@ mod uf1_tests {
     #[test]
     fn edge_auto_scroll_triggers_at_top_and_bottom_and_stops_at_extents() {
         assert_eq!(
-            edge_scroll_direction_for(Some((200.0, 2.0)), 900, 600, 50, 0),
+            edge_scroll_direction_for(Some((200.0, 2.0)), 900, 600, 50, 0, false),
             1
         );
         assert_eq!(
-            edge_scroll_direction_for(Some((200.0, 2.0)), 900, 600, 50, 50),
+            edge_scroll_direction_for(Some((200.0, 2.0)), 900, 600, 50, 50, false),
             0
         );
         assert_eq!(
-            edge_scroll_direction_for(Some((200.0, 596.0)), 900, 600, 50, 20),
+            edge_scroll_direction_for(Some((200.0, 596.0)), 900, 600, 50, 20, false),
             -1
         );
         assert_eq!(
-            edge_scroll_direction_for(Some((200.0, 596.0)), 900, 600, 50, 0),
+            edge_scroll_direction_for(Some((200.0, 596.0)), 900, 600, 50, 0, false),
             0
         );
         assert_eq!(
-            edge_scroll_direction_for(Some((200.0, 300.0)), 900, 600, 50, 20),
+            edge_scroll_direction_for(Some((200.0, 300.0)), 900, 600, 50, 20, false),
             0
         );
-        assert_eq!(edge_scroll_direction_for(None, 900, 600, 50, 20), 0);
+        // Dragging a selection into the top-right / bottom-right corner still auto-scrolls.
+        assert_eq!(
+            edge_scroll_direction_for(Some((895.0, 2.0)), 900, 600, 50, 0, false),
+            0
+        );
+        assert_eq!(
+            edge_scroll_direction_for(Some((895.0, 2.0)), 900, 600, 50, 0, true),
+            1
+        );
+        assert_eq!(edge_scroll_direction_for(None, 900, 600, 50, 20, false), 0);
     }
 
     #[test]

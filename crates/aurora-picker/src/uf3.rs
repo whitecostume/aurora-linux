@@ -406,6 +406,7 @@ pub struct PickerLayout {
     pub up_btn: BoxRect,
     pub tree_toggle_btn: Option<BoxRect>,
     pub path_bar: BoxRect,
+    pub copy_path_btn: BoxRect,
     pub tree_pane: Option<BoxRect>,
     pub list_pane: BoxRect,
     pub save_name_bar: Option<BoxRect>,
@@ -449,10 +450,16 @@ pub fn compute_picker_layout(
     } else {
         (None, up_btn.x + up_btn.w + 8)
     };
+    let copy_path_btn = BoxRect {
+        x: width - inset - control_h,
+        y: control_y,
+        w: control_h,
+        h: control_h,
+    };
     let path_bar = BoxRect {
         x: path_x,
         y: control_y,
-        w: (width - inset - path_x).max(80),
+        w: (copy_path_btn.x - 6 - path_x).max(80),
         h: control_h,
     };
 
@@ -564,6 +571,7 @@ pub fn compute_picker_layout(
         up_btn,
         tree_toggle_btn,
         path_bar,
+        copy_path_btn,
         tree_pane,
         list_pane,
         save_name_bar,

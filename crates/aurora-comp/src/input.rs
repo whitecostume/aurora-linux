@@ -795,7 +795,10 @@ impl App {
         let pointer = self.pointer.clone();
         let prev_surface = pointer.current_focus();
         if prev_surface.as_ref() != focus.as_ref().map(|(s, _)| s) {
-            self.timing.cursor = Some(smithay::input::pointer::CursorIcon::Default);
+            self.timing
+                .set_cursor(smithay::input::pointer::CursorImageStatus::Named(
+                    smithay::input::pointer::CursorIcon::Default,
+                ));
         }
         pointer.motion(
             self,

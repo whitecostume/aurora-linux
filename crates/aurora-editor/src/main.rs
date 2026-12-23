@@ -1032,6 +1032,7 @@ impl App {
             }
             Ok(None) | Err(mpsc::TryRecvError::Disconnected) => {
                 // Picker cancelled: preserve active tab, cursor, and unsaved edits.
+                self.needs_redraw = true;
             }
             Err(mpsc::TryRecvError::Empty) => {
                 self.picker_rx = Some(rx);
@@ -2334,6 +2335,12 @@ impl App {
             ),
         ] {
             if let Some(r) = rect {
+                if std::env::var_os("AURORA_LAYOUT_DUMP").is_some() {
+                    eprintln!(
+                        "layout name={name} x={} y={} w={} h={}",
+                        r.x, r.y, r.width, r.height
+                    );
+                }
                 overlays.push(
                     aurora_scene::Node::new(
                         ids.next_id(),
@@ -2364,6 +2371,20 @@ impl App {
                     "tab",
                     self.tab_label(hit.index),
                 )),
+            );
+        }
+        if std::env::var_os("AURORA_LAYOUT_DUMP").is_some() {
+            let caret = self.document.cursor();
+            eprintln!(
+                "editor-state tabs={} active={} caret={}:{} modified={} lines={} chars={} picker_open={}",
+                self.tabs.len(),
+                self.active_tab,
+                caret.line,
+                caret.column,
+                self.document.modified(),
+                self.document.line_count(),
+                self.document.text().chars().count(),
+                self.picker_rx.is_some()
             );
         }
         self.scene.present_canvas_with_overlay(

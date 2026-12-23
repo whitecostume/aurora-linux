@@ -65,10 +65,12 @@ def rect(name):
     assert m, f"missing {name} in picker layout log"
     return tuple(map(int, m.groups()))
 path_r = rect("picker.path")
+copy_r = rect("picker.copy_path")
 list_r = rect("picker.list")
 cancel_r = rect("picker.cancel")
 primary_r = rect("picker.primary")
 assert path_r[2] >= 80 and list_r[2] >= 120 and list_r[3] >= 60
+assert path_r[0] + path_r[2] <= copy_r[0], (path_r, copy_r)
 assert cancel_r[0] + cancel_r[2] <= primary_r[0], (cancel_r, primary_r)
 assert list_r[1] + list_r[3] <= cancel_r[1], (list_r, cancel_r)
 if "layout name=picker.filter " in log:
@@ -90,6 +92,30 @@ scene save-dark '{"dark":true,"accent":2}' 1440x900 399,192 --save --name 'Desig
 scene blender-filter '{"dark":true,"accent":2}' 1440x900 399,192 --filters-file "$TMP/blender-filters.json"
 scene folder-narrow '{"dark":true,"accent":2,"reduce_motion":true,"reduce_transparency":true}' \
     800x600 79,42 --directory
+# Narrow + high text scale + long directory path & long filename must keep
+# Open, Cancel, Filter, Path, and Copy Path visible and non-overlapping.
+LONG_DIR="$TMP/docs/very-long-project-folder-name-for-narrow-window-uf3-check/nested-assets"
+mkdir -p "$LONG_DIR"
+printf 'BLENDER\n' >"$LONG_DIR/extremely_long_blender_scene_filename_for_narrow_picker_check_2026.blend"
+WAYLAND_DISPLAY=wayland-picker-long AURORA_LAYOUT_DUMP=1 \
+    "$CARGO_TARGET_DIR/debug/aurora-comp" --backend headless --no-xwayland \
+    --size 800x600 --test-place 40,20 --socket wayland-picker-long \
+    --test-layout-log "$TMP/picker-long.log" \
+    --test-layout-action "55:click:picker.copy_path" \
+    --screenshot "out/picker/narrow-long-150.png" --screenshot-frame 70 --exit-after-frames 90 >"$TMP/comp.log" 2>&1 &
+COMP=$!
+for _ in {1..100}; do [[ -S "$XDG_RUNTIME_DIR/wayland-picker-long" ]] && break; sleep .025; done
+printf '{"dark":true,"accent":2,"text_size":150}\n' >"$XDG_CONFIG_HOME/aurora/settings.json"
+WAYLAND_DISPLAY=wayland-picker-long AURORA_LAYOUT_DUMP=1 "$CARGO_TARGET_DIR/debug/aurora-picker" \
+    --start "$LONG_DIR" --out "$TMP/choice-long" --filters-file "$TMP/blender-filters.json" >"$TMP/picker-long.log" 2>&1 &
+PICKER=$!
+wait "$COMP"
+COMP=
+kill "$PICKER" 2>/dev/null || true
+wait "$PICKER" 2>/dev/null || true
+PICKER=
+grep -q "picker-path-copied path=$LONG_DIR" "$TMP/picker-long.log"
+grep -q "picker-state dir=$LONG_DIR filter=0 entries=1 tree_synced=true" "$TMP/picker-long.log"
 [[ ! -e "$TMP/choice" ]]
 
 # Submit with Blender `*.blend` default filter active: Folder is row 0,
