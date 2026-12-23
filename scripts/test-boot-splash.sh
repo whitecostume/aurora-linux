@@ -13,12 +13,17 @@ STAGING="$TMP/staging"
 DEST="$TMP/root"
 mkdir -p "$STAGING"
 
-# Use the production installer with placeholders for the unchanged binaries.
+# Use the production installer with placeholders for the unchanged binaries and
+# shared libraries.
 while read -r path; do
     name="${path##*/}"
     printf '#!/bin/sh\nexit 0\n' >"$STAGING/$name"
     chmod 0755 "$STAGING/$name"
 done < <(./image/install-aurora.sh --list | awk '/^  \/usr\/bin\// { print $1 }')
+while read -r lib; do
+    printf 'placeholder\n' >"$STAGING/$lib"
+    chmod 0755 "$STAGING/$lib"
+done < <(./image/install-aurora.sh --list-libraries)
 ./image/install-aurora.sh --from "$STAGING" --destdir "$DEST" >/dev/null
 
 THEME="$DEST/usr/share/plymouth/themes/aurora"

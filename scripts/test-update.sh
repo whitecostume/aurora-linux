@@ -511,14 +511,20 @@ grep -q '"flatpak_message":"user: error: user remote unavailable"' <<<"$checked"
 
 apps=$("$UPDATE" apps --timeout 20 --json)
 grep -q '"phase":"idle"' <<<"$apps"
-grep -q '"flatpak_updates":0' <<<"$apps"
+grep -q '"flatpak_check_failed":false' <<<"$apps"
 grep -q '"message":"Applications updated"' <<<"$apps"
 grep -q -- "--user update -y --noninteractive" "$FAKE_FLATPAK_LOG"
 if [[ "$(id -u)" == 0 ]]; then
+    grep -q '"flatpak_updates":0' <<<"$apps"
     grep -q -- "--system update -y --noninteractive" "$FAKE_FLATPAK_LOG"
-elif grep -q -- "--system update" "$FAKE_FLATPAK_LOG"; then
-    echo "a non-root service updated the system installation" >&2
-    exit 1
+else
+    # A non-root development instance updates only the user installation, so
+    # the 1 pending system ref remains counted until root applies it.
+    grep -q '"flatpak_updates":1' <<<"$apps"
+    if grep -q -- "--system update" "$FAKE_FLATPAK_LOG"; then
+        echo "a non-root service updated the system installation" >&2
+        exit 1
+    fi
 fi
 SCRIPT
 APPS_DIR="$TMP/flatpak" APPS_STATE="$TMP/apps-state" \
