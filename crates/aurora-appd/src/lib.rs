@@ -1235,10 +1235,45 @@ impl Sandbox {
                 command.arg("--ro-bind").arg(path).arg(path);
             }
         }
+        if self.policy.network || self.managed_network {
+            // Networked apps (including Electron/Chromium AppImages using NSS
+            // and OpenSSL) need loopback resolution and the system's public CA
+            // trust store. On Fedora, `/usr/lib64/libnssckbi.so` resolves via
+            // `/etc/alternatives/libnssckbi.so.<arch>` to `p11-kit-trust.so`
+            // and `/etc/ssl/cert.pem` symlinks into `/etc/pki/ca-trust`.
+            // Deliberately skip `/etc/pki/tls/private` and machine secrets.
+            for path in [
+                "/etc/hosts",
+                "/etc/ssl",
+                "/etc/ca-certificates",
+                "/etc/ca-certificates.conf",
+                "/etc/pki/ca-trust",
+                "/etc/pki/nssdb",
+                "/etc/pki/tls/certs",
+                "/etc/pki/tls/cert.pem",
+                "/etc/pki/tls/openssl.cnf",
+                "/etc/pki/tls/openssl.d",
+                "/etc/pki/tls/ct_log_list.cnf",
+                "/etc/pki/tls/fips_local.cnf",
+                "/etc/crypto-policies",
+                "/etc/pkcs11",
+                "/etc/alternatives/libnssckbi.so.x86_64",
+                "/etc/alternatives/libnssckbi.so.aarch64",
+            ] {
+                if Path::new(path).exists() {
+                    command.arg("--ro-bind").arg(path).arg(path);
+                }
+            }
+        }
         if self.managed_network {
             command
                 .arg("--ro-bind")
                 .arg(managed_network_resolver()?)
+                .arg("/etc/resolv.conf");
+        } else if self.policy.network && Path::new("/etc/resolv.conf").exists() {
+            command
+                .arg("--ro-bind")
+                .arg("/etc/resolv.conf")
                 .arg("/etc/resolv.conf");
         }
 
@@ -1915,6 +1950,40 @@ mod tests {
             .map(|argument| argument.to_string_lossy().into_owned())
             .collect::<Vec<_>>();
         assert!(!arguments.contains(&"--unshare-net".to_string()));
+        if Path::new("/etc/hosts").exists() {
+            assert!(
+                arguments.windows(3).any(|w| {
+                    w[0] == "--ro-bind" && w[1] == "/etc/hosts" && w[2] == "/etc/hosts"
+                })
+            );
+        }
+        if Path::new("/etc/ssl").exists() {
+            assert!(
+                arguments
+                    .windows(3)
+                    .any(|w| { w[0] == "--ro-bind" && w[1] == "/etc/ssl" && w[2] == "/etc/ssl" })
+            );
+        }
+        if Path::new("/etc/resolv.conf").exists() {
+            assert!(arguments.windows(3).any(|w| {
+                w[0] == "--ro-bind" && w[1] == "/etc/resolv.conf" && w[2] == "/etc/resolv.conf"
+            }));
+        }
+    }
+
+    #[test]
+    fn offline_policy_omits_network_etc_files() {
+        let space = AppSpace::at("/tmp/aurora-appd-test/org.example.Offline");
+        let sandbox = Sandbox::new(space, AppPolicy::default());
+        let command = sandbox.command(OsStr::new("/bin/sh"), &[]).unwrap();
+        let arguments = command
+            .get_args()
+            .map(|argument| argument.to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        assert!(arguments.contains(&"--unshare-net".to_string()));
+        assert!(!arguments.iter().any(|arg| arg == "/etc/resolv.conf"));
+        assert!(!arguments.iter().any(|arg| arg == "/etc/ssl"));
+        assert!(!arguments.iter().any(|arg| arg == "/etc/pki/ca-trust"));
     }
 
     #[test]

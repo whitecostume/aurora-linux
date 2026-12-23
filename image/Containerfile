@@ -316,9 +316,11 @@ RUN if [ -n "$AURORA_RELEASE_UPDATE_REF" ]; then \
 
 # N4: every kernel the image and its deployments boot gets the graphical
 # splash instead of a scrolling console. bootc applies `kargs.d` entries to the
-# installed system, so an update keeps them.
+# installed system, so an update keeps them. `plymouth.ignore-serial-consoles`
+# keeps bootc-image-builder's default `console=ttyS0` (and firmware SPCR serial
+# consoles) from forcing Plymouth into text-only details mode.
 RUN install -d /usr/lib/bootc/kargs.d \
-    && printf 'kargs = ["rhgb", "quiet", "splash", "loglevel=3", "rd.systemd.show_status=false", "systemd.show_status=false", "vt.global_cursor_default=0"]\n' \
+    && printf 'kargs = ["rhgb", "quiet", "splash", "plymouth.ignore-serial-consoles", "loglevel=3", "rd.systemd.show_status=false", "systemd.show_status=false", "vt.global_cursor_default=0"]\n' \
         >/usr/lib/bootc/kargs.d/10-aurora-splash.toml
 
 # bootc deploys the initramfs baked into the image. Regenerate it after

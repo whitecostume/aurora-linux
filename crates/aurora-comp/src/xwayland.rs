@@ -465,16 +465,77 @@ impl XwmHandler for App {
         }
     }
 
-    fn resize_request(
-        &mut self,
-        _xwm: XwmId,
-        _window: X11Surface,
-        _button: u32,
-        _edges: ResizeEdge,
-    ) {
+    fn resize_request(&mut self, _xwm: XwmId, window: X11Surface, _button: u32, edges: ResizeEdge) {
+        let Some(surface) = window.wl_surface() else {
+            return;
+        };
+        let Some(index) = self.x11_index_of(&surface) else {
+            return;
+        };
+        if window.is_fullscreen() || !self.window_on_active_workspace(self.windows[index].x11()) {
+            return;
+        }
+        let edges = match edges {
+            ResizeEdge::Top => ResizeEdges {
+                top: true,
+                ..ResizeEdges::default()
+            },
+            ResizeEdge::Bottom => ResizeEdges {
+                bottom: true,
+                ..ResizeEdges::default()
+            },
+            ResizeEdge::Left => ResizeEdges {
+                left: true,
+                ..ResizeEdges::default()
+            },
+            ResizeEdge::Right => ResizeEdges {
+                right: true,
+                ..ResizeEdges::default()
+            },
+            ResizeEdge::TopLeft => ResizeEdges {
+                top: true,
+                left: true,
+                ..ResizeEdges::default()
+            },
+            ResizeEdge::TopRight => ResizeEdges {
+                top: true,
+                right: true,
+                ..ResizeEdges::default()
+            },
+            ResizeEdge::BottomLeft => ResizeEdges {
+                bottom: true,
+                left: true,
+                ..ResizeEdges::default()
+            },
+            ResizeEdge::BottomRight => ResizeEdges {
+                bottom: true,
+                right: true,
+                ..ResizeEdges::default()
+            },
+        };
+        let index = self.raise_x11_window(index, false);
+        let entry = self.windows[index].x11();
+        self.grab = Some(Grab::Resize {
+            surface: entry.surface.clone(),
+            edges,
+            start_pointer: self.pointer_location,
+            start_position: entry.position,
+            start_content: entry.geometry.size,
+        });
+        self.snap_preview = None;
+        let time = self.now_ms();
+        self.release_pointer_for_compositor_grab(time);
     }
 
-    fn move_request(&mut self, _xwm: XwmId, _window: X11Surface, _button: u32) {}
+    fn move_request(&mut self, _xwm: XwmId, window: X11Surface, _button: u32) {
+        if let Some(surface) = window.wl_surface()
+            && let Some(index) = self.x11_index_of(&surface)
+        {
+            let location = self.pointer_location;
+            let time = self.now_ms();
+            self.start_x11_move(index, location, time);
+        }
+    }
 
     fn maximize_request(&mut self, _xwm: XwmId, window: X11Surface) {
         if let Some(surface) = window.wl_surface()

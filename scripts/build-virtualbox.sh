@@ -88,8 +88,11 @@ groups = ["wheel"]
 mountpoint = "/"
 minsize = "$DISK_SIZE"
 
+# bootc-image-builder prepends `console=tty0 console=ttyS0` to vmdk kernel-args;
+# without `plymouth.ignore-serial-consoles`, Plymouth detects ttyS0 and forces
+# text-only `details` mode instead of rendering the graphical boot splash.
 [customizations.kernel]
-append = "rhgb quiet splash loglevel=3 rd.systemd.show_status=false systemd.show_status=false vt.global_cursor_default=0"
+append = "rhgb quiet splash plymouth.ignore-serial-consoles loglevel=3 rd.systemd.show_status=false systemd.show_status=false vt.global_cursor_default=0"
 CONFIG
 )
 trap 'rm -f -- "$config"' EXIT

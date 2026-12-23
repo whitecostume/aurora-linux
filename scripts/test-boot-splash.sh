@@ -45,10 +45,12 @@ if grep -qE '^ *linux .*console=ttyS0' scripts/build-live-iso.sh; then
     exit 1
 fi
 
-for arg in rhgb quiet splash loglevel=3 rd.systemd.show_status=false \
-    systemd.show_status=false vt.global_cursor_default=0; do
+for arg in rhgb quiet splash plymouth.ignore-serial-consoles loglevel=3 \
+    rd.systemd.show_status=false systemd.show_status=false \
+    vt.global_cursor_default=0; do
     grep -Fq "\"$arg\"" image/Containerfile
-    for script in scripts/build-iso.sh scripts/build-live-iso.sh; do
+    for script in scripts/build-iso.sh scripts/build-live-iso.sh \
+        scripts/build-virtualbox.sh; do
         grep -Fq " $arg\"" "$script" || grep -Fq " $arg " "$script" \
             || grep -Fq "\"$arg " "$script"
     done

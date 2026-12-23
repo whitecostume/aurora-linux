@@ -375,23 +375,9 @@ impl XdgShellHandler for App {
     fn move_request(&mut self, surface: ToplevelSurface, _seat: wl_seat::WlSeat, _serial: Serial) {
         let wl_surface = surface.wl_surface().clone();
         if let Some(index) = self.index_of(&wl_surface) {
-            // A fullscreen toplevel is pinned to its output; moving it would
-            // only leave a hole in the fullscreen presentation.
-            if self.windows[index].xdg().fullscreen
-                || !self.window_on_active_workspace(self.windows[index].xdg())
-            {
-                return;
-            }
-            let index = self.focus_window_at(index);
-            let window = self.windows[index].xdg();
-            let offset = Point::from((
-                self.pointer_location.x as i32 - window.position.x,
-                self.pointer_location.y as i32 - window.position.y,
-            ));
-            self.grab = Some(Grab::Move {
-                surface: wl_surface,
-                offset,
-            });
+            let location = self.pointer_location;
+            let time = self.now_ms();
+            self.start_xdg_move(index, location, time);
         }
     }
 
@@ -459,6 +445,8 @@ impl XdgShellHandler for App {
             start_content: window.content_size,
         });
         self.snap_preview = None;
+        let time = self.now_ms();
+        self.release_pointer_for_compositor_grab(time);
     }
 
     fn maximize_request(&mut self, surface: ToplevelSurface) {

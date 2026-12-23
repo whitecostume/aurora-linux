@@ -69,8 +69,9 @@ minsize = "20 GiB"
 
 [customizations.kernel]
 # N4: graphical boot. `rhgb` asks systemd to hand the console to Plymouth,
-# `splash` selects it and `quiet` suppresses the kernel log on the VT.
-append = "rhgb quiet splash loglevel=3 rd.systemd.show_status=false systemd.show_status=false vt.global_cursor_default=0"
+# `splash` selects it, `plymouth.ignore-serial-consoles` prevents builder-added
+# serial consoles from forcing text mode, and `quiet` suppresses kernel logs.
+append = "rhgb quiet splash plymouth.ignore-serial-consoles loglevel=3 rd.systemd.show_status=false systemd.show_status=false vt.global_cursor_default=0"
 CONFIG
 
 echo "building a live ISO from $IMAGE"

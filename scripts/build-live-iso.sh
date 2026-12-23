@@ -27,7 +27,7 @@ LABEL="${AURORA_LIVE_LABEL:-AURORA}"
 if [[ "${AURORA_LIVE_SERIAL_CONSOLE:-0}" == "1" ]]; then
     BOOT_ARGS="console=tty0 console=ttyS0,115200 plymouth.enable=0"
 else
-    BOOT_ARGS="console=tty0 rhgb quiet splash loglevel=3 rd.systemd.show_status=false systemd.show_status=false vt.global_cursor_default=0"
+    BOOT_ARGS="console=tty0 rhgb quiet splash plymouth.ignore-serial-consoles loglevel=3 rd.systemd.show_status=false systemd.show_status=false vt.global_cursor_default=0"
 fi
 
 if [[ "$(id -u)" != 0 ]]; then
