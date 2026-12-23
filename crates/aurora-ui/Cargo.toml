@@ -6,10 +6,12 @@ license.workspace = true
 
 [dependencies]
 anyhow.workspace = true
-aurora-text.workspace = true
+aurora-text = { workspace = true, features = ["wayland-clipboard"] }
 aurora-motion.workspace = true
 aurora-common.workspace = true
-aurora-scene = { workspace = true, features = ["wayland"] }
+aurora-scene = { workspace = true, features = ["present"] }
 smithay-client-toolkit.workspace = true
+taffy.workspace = true
+tracing.workspace = true
 wayland-client.workspace = true
 wayland-protocols = { workspace = true, features = ["client"] }

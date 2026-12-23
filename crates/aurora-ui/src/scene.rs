@@ -3,17 +3,22 @@
 //! scale, and pointer-shape pipeline.
 
 use aurora_common::theme::Theme;
-pub use aurora_scene::{CursorHint, scale::ScaleGlobals};
+pub use aurora_scene::{
+    CursorHint, HitInfo, Node as SceneNode, Rect as SceneRect, scale::ScaleGlobals,
+};
 use aurora_scene::{
-    Fill, GradientStop, Image as SceneImage, Label as SceneLabel, Node as SceneNode, NodeState,
-    Rect as SceneRect, Semantics, Snapshot, Stroke, TextAlign,
+    Fill, GradientStop, Image as SceneImage, Label as SceneLabel, NodeState, Semantics, Snapshot,
+    Stroke, TextAlign,
+    egl::EglTarget,
     scale::SurfaceScale,
     shm::{PresentReport, ShmPresenter},
 };
 use aurora_text::{InputStyle, RasterSurface, TextColor, TextInput, TextRenderer, TextStyle};
 use smithay_client_toolkit::shm::Shm;
 use std::{ops::Range, sync::Arc};
-use wayland_client::{Dispatch, QueueHandle, globals::GlobalList, protocol::wl_surface::WlSurface};
+use wayland_client::{
+    Connection, Dispatch, QueueHandle, globals::GlobalList, protocol::wl_surface::WlSurface,
+};
 use wayland_protocols::wp::{
     fractional_scale::v1::client::{
         wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
@@ -37,11 +42,67 @@ impl IdGen {
     }
 }
 
+/// Requested presentation backend for [`SceneSurface`].
+///
+/// Overridable via the `AURORA_UI_BACKEND` environment variable (`egl`, `shm`,
+/// or `auto`). Per ADR-0003, security-critical surfaces such as the lock screen
+/// and polkit agent may default to [`Self::ForceShm`] so they stay functional
+/// without a GPU driver, while ordinary desktop apps use [`Self::Auto`]
+/// (EGL GPU first with automatic SHM fallback).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PresentBackend {
+    /// Prefer Skia Ganesh EGL on `wl_egl_window`, falling back to `wl_shm` CPU
+    /// rasterization automatically if EGL initialization or submission fails.
+    #[default]
+    Auto,
+    /// Require Skia Ganesh EGL; fail instead of falling back to CPU `wl_shm`.
+    ForceEgl,
+    /// Always use triple-buffered CPU `wl_shm` Skia rasterization.
+    ForceShm,
+}
+
+impl PresentBackend {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "auto" | "" => Some(Self::Auto),
+            "egl" | "gpu" | "gl" => Some(Self::ForceEgl),
+            "shm" | "cpu" | "raster" => Some(Self::ForceShm),
+            _ => None,
+        }
+    }
+
+    /// Resolve effective preference by applying `AURORA_UI_BACKEND` if set.
+    pub fn resolve(app_default: Self) -> Self {
+        match std::env::var("AURORA_UI_BACKEND")
+            .ok()
+            .as_deref()
+            .and_then(Self::parse)
+        {
+            Some(Self::ForceEgl) => Self::ForceEgl,
+            Some(Self::ForceShm) => Self::ForceShm,
+            Some(Self::Auto) | None => app_default,
+        }
+    }
+}
+
+/// The presentation backend currently active on a [`SceneSurface`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActiveBackend {
+    GpuEgl,
+    CpuShm,
+}
+
 /// Retained scene-tree surface presenter combining `SurfaceScale`
-/// (`wp_fractional_scale_v1` + `wp_viewporter`), `ShmPresenter` (triple-buffered
-/// damage-clipped Skia raster + exact `damage_buffer` + idle skip), and the
-/// latest `Snapshot` for hit-testing, layout JSON export, and cursor shapes.
+/// (`wp_fractional_scale_v1` + `wp_viewporter`), Skia Ganesh `EglTarget` (GPU
+/// first when a Wayland `Connection` is supplied) with `ShmPresenter` CPU
+/// fallback (triple-buffered damage-clipped Skia raster + exact
+/// `damage_buffer` + idle skip), and the latest `Snapshot` for hit-testing,
+/// layout JSON export, and cursor shapes.
 pub struct SceneSurface {
+    connection: Option<Connection>,
+    backend_pref: PresentBackend,
+    egl: Option<EglTarget>,
+    egl_failed: bool,
     presenter: ShmPresenter,
     scale: SurfaceScale,
     last_snapshot: Option<Snapshot>,
@@ -66,6 +127,32 @@ impl SceneSurface {
         Self::from_scale_globals(&scale_globals, qh, shm, surface, initial_bytes)
     }
 
+    /// Construct a GPU-capable `SceneSurface` that tries Skia Ganesh EGL first
+    /// (subject to `backend_pref` and `AURORA_UI_BACKEND`) and transparently
+    /// falls back to triple-buffered CPU `wl_shm` when EGL is unavailable.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_with_backend<D>(
+        connection: Connection,
+        globals: &GlobalList,
+        qh: &QueueHandle<D>,
+        shm: &Shm,
+        surface: &WlSurface,
+        initial_bytes: usize,
+        backend_pref: PresentBackend,
+    ) -> anyhow::Result<Self>
+    where
+        D: Dispatch<WpFractionalScaleManagerV1, ()>
+            + Dispatch<WpFractionalScaleV1, ()>
+            + Dispatch<WpViewporter, ()>
+            + Dispatch<WpViewport, ()>
+            + 'static,
+    {
+        let mut s = Self::new(globals, qh, shm, surface, initial_bytes)?;
+        s.connection = Some(connection);
+        s.backend_pref = PresentBackend::resolve(backend_pref);
+        Ok(s)
+    }
+
     /// Construct a `SceneSurface` from pre-bound `ScaleGlobals` (for multi-surface
     /// clients such as `aurora-lock` that create surfaces dynamically per output).
     pub fn from_scale_globals<D>(
@@ -85,6 +172,10 @@ impl SceneSurface {
         let scale = scale_globals.attach(surface, qh);
         let presenter = ShmPresenter::new(initial_bytes, shm)?;
         Ok(Self {
+            connection: None,
+            backend_pref: PresentBackend::ForceShm,
+            egl: None,
+            egl_failed: false,
             presenter,
             scale,
             last_snapshot: None,
@@ -95,7 +186,7 @@ impl SceneSurface {
     pub fn set_preferred_scale(&mut self, scale_120: u32) -> bool {
         let changed = self.scale.set_preferred_scale(scale_120);
         if changed {
-            self.presenter.invalidate();
+            self.invalidate();
         }
         changed
     }
@@ -104,7 +195,7 @@ impl SceneSurface {
     pub fn set_integer_scale(&mut self, factor: i32) -> bool {
         let changed = self.scale.set_integer_scale(factor);
         if changed {
-            self.presenter.invalidate();
+            self.invalidate();
         }
         changed
     }
@@ -118,11 +209,29 @@ impl SceneSurface {
     }
 
     pub fn invalidate(&mut self) {
+        if let Some(egl) = &mut self.egl {
+            egl.invalidate();
+        }
         self.presenter.invalidate();
+    }
+
+    pub fn active_backend(&self) -> ActiveBackend {
+        if self.egl.is_some() {
+            ActiveBackend::GpuEgl
+        } else {
+            ActiveBackend::CpuShm
+        }
     }
 
     pub fn snapshot(&self) -> Option<&Snapshot> {
         self.last_snapshot.as_ref()
+    }
+
+    /// Hit-test the latest presented scene tree at logical surface coordinates.
+    pub fn hit_test(&self, x: f64, y: f64) -> Option<HitInfo> {
+        self.last_snapshot
+            .as_ref()
+            .and_then(|s| s.hit_info(x.round() as i32, y.round() as i32))
     }
 
     /// Query cursor shape at logical pointer coordinates from the active scene tree.
@@ -158,7 +267,58 @@ impl SceneSurface {
         logical_w: i32,
         logical_h: i32,
     ) -> anyhow::Result<PresentReport> {
-        let (_, _, scale_120) = self.scale.configure_surface(surface, logical_w, logical_h);
+        let (phys_w, phys_h, scale_120) = self.scale.configure_surface(surface, logical_w, logical_h);
+
+        let want_egl = match self.backend_pref {
+            PresentBackend::ForceShm => false,
+            PresentBackend::Auto => !self.egl_failed && self.connection.is_some(),
+            PresentBackend::ForceEgl => self.connection.is_some(),
+        };
+
+        if want_egl {
+            if self.egl.is_none()
+                && let Some(conn) = &self.connection
+            {
+                match EglTarget::new(conn, surface, phys_w, phys_h) {
+                    Ok(target) => self.egl = Some(target),
+                    Err(err) => {
+                        if self.backend_pref == PresentBackend::ForceEgl {
+                            return Err(err);
+                        }
+                        tracing::warn!("Skia EGL init failed, falling back to CPU wl_shm: {err:#}");
+                        self.egl_failed = true;
+                    }
+                }
+            }
+            if let Some(egl) = &mut self.egl {
+                match egl.submit(&snapshot, fonts, phys_w, phys_h, scale_120) {
+                    Ok(rep) => {
+                        self.last_snapshot = Some(snapshot);
+                        return Ok(PresentReport {
+                            presented: rep.presented,
+                            repair_rects: rep.repair_rects,
+                            damage_rects: rep.damage_rects,
+                            full_repaint: rep.full_repaint,
+                            width: phys_w,
+                            height: phys_h,
+                            scale_120,
+                        });
+                    }
+                    Err(err) => {
+                        if self.backend_pref == PresentBackend::ForceEgl {
+                            return Err(err);
+                        }
+                        tracing::warn!(
+                            "Skia EGL submit failed, falling back to CPU wl_shm: {err:#}"
+                        );
+                        self.egl = None;
+                        self.egl_failed = true;
+                        self.presenter.invalidate();
+                    }
+                }
+            }
+        }
+
         let report = self
             .presenter
             .present(surface, &snapshot, fonts, logical_w, logical_h, scale_120)?;
@@ -516,4 +676,23 @@ pub fn scrollbar_nodes(
 /// Helper to wrap a `TextColor` into straight RGBA bytes.
 pub fn rgba(c: TextColor) -> [u8; 4] {
     c.as_rgba()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn present_backend_parses_known_values() {
+        assert_eq!(PresentBackend::parse("auto"), Some(PresentBackend::Auto));
+        assert_eq!(PresentBackend::parse(""), Some(PresentBackend::Auto));
+        assert_eq!(PresentBackend::parse("egl"), Some(PresentBackend::ForceEgl));
+        assert_eq!(PresentBackend::parse("GPU"), Some(PresentBackend::ForceEgl));
+        assert_eq!(PresentBackend::parse("shm"), Some(PresentBackend::ForceShm));
+        assert_eq!(
+            PresentBackend::parse("raster"),
+            Some(PresentBackend::ForceShm)
+        );
+        assert_eq!(PresentBackend::parse("unknown"), None);
+    }
 }

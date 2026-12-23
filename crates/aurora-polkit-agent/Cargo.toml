@@ -20,9 +20,6 @@ anyhow.workspace = true
 async-channel.workspace = true
 aurora-text = { path = "../aurora-text" }
 libc.workspace = true
-smithay-client-toolkit.workspace = true
-wayland-client.workspace = true
-wayland-protocols = { workspace = true, features = ["client"] }
 zbus.workspace = true
 
 [build-dependencies]

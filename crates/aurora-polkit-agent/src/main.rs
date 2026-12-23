@@ -31,55 +31,15 @@ use aurora_polkit_agent::{
     AGENT_PATH, AUTHORITY_INTERFACE, AUTHORITY_PATH, Helper, HelperEvent, Identity, SERVICE,
     identity_from_request, process_start_time, username_for_uid,
 };
-use aurora_text::{
-    InputRect, InputStyle, RasterSurface, TextColor, TextInput, TextRenderer, TextStyle,
-    WEIGHT_LABEL, WEIGHT_TITLE, draw_text_input,
-};
+use aurora_text::{InputStyle, TextColor, TextInput, TextStyle, WEIGHT_LABEL, WEIGHT_TITLE};
 use aurora_ui::{
-    Region,
-    cursor::CursorShapeClient,
-    scene::{CursorHint, SceneSurface},
-};
-use smithay_client_toolkit::{
-    compositor::{CompositorHandler, CompositorState},
-    delegate_compositor, delegate_keyboard, delegate_output, delegate_pointer, delegate_registry,
-    delegate_seat, delegate_shm, delegate_xdg_shell, delegate_xdg_window,
-    output::{OutputHandler, OutputState},
-    reexports::{
-        calloop::EventLoop,
-        calloop_wayland_source::WaylandSource,
-        client::{
-            Connection, Dispatch, QueueHandle, delegate_noop,
-            globals::registry_queue_init,
-            protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_surface},
-        },
+    app::{
+        AppConfig, AppContext, AppKeysym, AppPointerKind, AuroraApp, KeyInput, PointerInput,
+        run_app,
     },
-    registry::{ProvidesRegistryState, RegistryState},
-    registry_handlers,
-    seat::{
-        Capability, SeatHandler, SeatState,
-        keyboard::{KeyEvent, KeyboardHandler, Keysym, Modifiers},
-        pointer::{PointerEvent, PointerEventKind, PointerHandler},
-    },
-    shell::{
-        WaylandSurface,
-        xdg::{
-            XdgShell,
-            window::{Window, WindowConfigure, WindowDecorations, WindowHandler},
-        },
-    },
-    shm::{Shm, ShmHandler},
-};
-use wayland_protocols::wp::{
-    cursor_shape::v1::client::{
-        wp_cursor_shape_device_v1::WpCursorShapeDeviceV1,
-        wp_cursor_shape_manager_v1::WpCursorShapeManagerV1,
-    },
-    fractional_scale::v1::client::{
-        wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
-        wp_fractional_scale_v1::{self, WpFractionalScaleV1},
-    },
-    viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
+    flex::{Element, LayoutJustify, layout_to_scene},
+    scene::{PresentBackend, SceneNode},
+    widgets::{ButtonVariant, ControlOpts, button, text_input},
 };
 use zbus::zvariant::{OwnedValue, Str};
 
@@ -89,12 +49,17 @@ const UPDATE_ACTION: &str = "org.aurora.update.apply";
 
 // The standalone authentication dialog follows the hierarchy and trailing
 // actions in states.html (.dialog / .dialog .actions), at desktop size.
-const WIDTH: u32 = 460;
-const HEIGHT: u32 = 286;
+const WIDTH: i32 = 460;
+const HEIGHT: i32 = 286;
 const INSET: i32 = 24;
-const BUTTON_GAP: i32 = 8;
+const BUTTON_GAP: f32 = 8.0;
 const BUTTON_RADIUS: f32 = 8.0;
 const FAMILY: &str = "Inter";
+
+const NAME_PASSWORD: &str = "polkit.password";
+const NAME_CANCEL: &str = "polkit.cancel";
+const NAME_AUTHENTICATE: &str = "polkit.authenticate";
+const NAME_ACTIONS: &str = "polkit.actions";
 
 /// One authentication request, handed from the D-Bus object to the UI thread.
 struct Prompt {
@@ -323,33 +288,6 @@ fn show_dialog(prompt: Prompt, preview: bool) -> Result<Outcome> {
     i18n::set_language(settings.language);
     let scale = settings.text_size.factor();
     let (width, height) = dialog_size(scale);
-    let connection = Connection::connect_to_env().context("connecting to Wayland")?;
-    let (globals, event_queue) = registry_queue_init(&connection)?;
-    let qh = event_queue.handle();
-    let mut event_loop: EventLoop<Dialog> = EventLoop::try_new()?;
-
-    let compositor = CompositorState::bind(&globals, &qh).context("wl_compositor")?;
-    let xdg_shell = XdgShell::bind(&globals, &qh).context("xdg-shell")?;
-    let shm = Shm::bind(&globals, &qh).context("wl_shm")?;
-    let surface = compositor.create_surface(&qh);
-    let window = xdg_shell.create_window(surface, WindowDecorations::RequestServer, &qh);
-    window.set_title(tr::t(tr::Key::Title));
-    window.set_app_id("org.aurora.PolkitAgent");
-    window.set_min_size(Some((width, height)));
-    window.set_max_size(Some((width, height)));
-    window.commit();
-
-    let scene = SceneSurface::new(
-        &globals,
-        &qh,
-        &shm,
-        window.wl_surface(),
-        (width * height * 4) as usize,
-    )
-    .context("creating the dialog scene surface")?;
-    let cursor_shape = CursorShapeClient::bind(&globals, &qh);
-    let output_state = OutputState::new(&globals, &qh);
-    let seat_state = SeatState::new(&globals, &qh);
 
     let (helper, helper_error) = if preview {
         (None, None)
@@ -362,23 +300,9 @@ fn show_dialog(prompt: Prompt, preview: bool) -> Result<Outcome> {
             }
         }
     };
-    let mut dialog = Dialog {
-        theme: aurora_common::theme::Theme::from(&settings),
-        feedback: aurora_ui::Feedback::default(),
-        registry_state: RegistryState::new(&globals),
-        compositor_state: compositor,
-        output_state,
-        seat_state,
-        shm,
-        window,
-        scene,
-        cursor_shape,
-        width,
-        height,
+
+    let dialog = Dialog {
         scale,
-        configured: false,
-        exit: false,
-        dirty: true,
         prompt,
         helper,
         error: helper_error,
@@ -387,37 +311,416 @@ fn show_dialog(prompt: Prompt, preview: bool) -> Result<Outcome> {
         checking: false,
         attempts: 0,
         password: TextInput::new().with_masked(true).with_max_chars(256),
-        text: TextRenderer::new(),
-        regions: Vec::new(),
         focus: Action::Cancel,
-        pointer: None,
-        keyboard: None,
-        modifiers: Modifiers::default(),
+        hovered: None,
         preview,
         outcome: Outcome::Cancelled,
     };
 
-    WaylandSource::new(connection.clone(), event_queue).insert(event_loop.handle())?;
-    while !dialog.exit {
-        event_loop.dispatch(
-            dialog.feedback.timeout(Duration::from_millis(100)),
-            &mut dialog,
-        )?;
-        dialog.dirty |= dialog.feedback.animating();
-        dialog.poll();
-        if dialog.dirty && dialog.configured {
-            dialog.draw(&qh)?;
-            dialog.dirty = false;
-        }
-    }
-    Ok(dialog.outcome)
+    let mut config = AppConfig::new("org.aurora.PolkitAgent", tr::t(tr::Key::Title), width, height);
+    config.min_size = Some((width, height));
+    config.max_size = Some((width, height));
+    config.fixed_floating_size = true;
+    // Per ADR-0003, security prompts default to deterministic CPU rasterization
+    // (still overridable with AURORA_UI_BACKEND=egl).
+    config.backend = PresentBackend::ForceShm;
+    config.tick_interval = Duration::from_millis(80);
+    config.watch_settings = false;
+    config.settings = Some(settings);
+
+    let finished = run_app(config, dialog)?;
+    Ok(finished.outcome)
 }
 
-fn dialog_size(scale: f32) -> (u32, u32) {
+fn dialog_size(scale: f32) -> (i32, i32) {
     (
-        WIDTH + ((scale - 1.0) * 200.0).round() as u32,
-        HEIGHT + ((scale - 1.0) * 228.0).round() as u32,
+        WIDTH + ((scale - 1.0) * 200.0).round() as i32,
+        HEIGHT + ((scale - 1.0) * 228.0).round() as i32,
     )
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Outcome {
+    Success,
+    Cancelled,
+    Failed,
+}
+
+impl std::fmt::Display for Outcome {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Outcome::Success => "authenticated",
+            Outcome::Cancelled => "cancelled",
+            Outcome::Failed => "failed",
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Action {
+    Password,
+    Cancel,
+    Authenticate,
+}
+
+impl Action {
+    fn from_name(name: &str) -> Option<Self> {
+        match name {
+            NAME_PASSWORD => Some(Self::Password),
+            NAME_CANCEL => Some(Self::Cancel),
+            NAME_AUTHENTICATE => Some(Self::Authenticate),
+            _ => None,
+        }
+    }
+}
+
+struct Dialog {
+    scale: f32,
+    prompt: Prompt,
+    helper: Option<Helper>,
+    /// An empty prompt string denotes the standard password prompt.
+    prompt_text: Option<String>,
+    checking: bool,
+    attempts: u32,
+    error: Option<tr::Key>,
+    info: String,
+    password: TextInput,
+    focus: Action,
+    hovered: Option<Action>,
+    preview: bool,
+    outcome: Outcome,
+}
+
+impl Dialog {
+    fn handle_helper(&mut self, event: HelperEvent, ctx: &mut AppContext<'_>) {
+        match event {
+            HelperEvent::Prompt { echo, text } => {
+                self.prompt_text =
+                    Some(if !echo && text.trim().eq_ignore_ascii_case("password:") {
+                        String::new()
+                    } else {
+                        text
+                    });
+                self.checking = false;
+                self.info.clear();
+                ctx.request_redraw();
+            }
+            HelperEvent::Error(text) => {
+                eprintln!("aurora-polkit-agent: PAM: {text}");
+                self.error = Some(tr::Key::Retry);
+                ctx.request_redraw();
+            }
+            HelperEvent::Info(text) => {
+                self.info = text;
+                ctx.request_redraw();
+            }
+            HelperEvent::Success => {
+                self.outcome = Outcome::Success;
+                ctx.request_exit();
+            }
+            HelperEvent::Failure => self.failure(ctx),
+        }
+    }
+
+    fn failure(&mut self, ctx: &mut AppContext<'_>) {
+        self.attempts += 1;
+        self.password.clear();
+        self.prompt_text = None;
+        self.checking = false;
+        self.error = Some(tr::Key::Retry);
+        self.info.clear();
+        self.focus = Action::Password;
+        if self.attempts >= MAX_ATTEMPTS {
+            // Keep the final failure visible while the user dismisses it.
+            self.helper = None;
+            self.outcome = Outcome::Failed;
+            self.error = Some(tr::Key::Failed);
+            self.focus = Action::Cancel;
+        } else {
+            self.helper = Helper::start(&self.prompt.identity.username, &self.prompt.cookie)
+                .inspect_err(|err| {
+                    eprintln!("aurora-polkit-agent: {err}");
+                    self.error = Some(tr::Key::Unavailable);
+                })
+                .ok();
+        }
+        ctx.request_redraw();
+    }
+
+    fn can_submit(&self) -> bool {
+        self.prompt_text.is_some() && !self.password.text().is_empty()
+    }
+
+    fn submit(&mut self, ctx: &mut AppContext<'_>) {
+        if self.preview || !self.can_submit() {
+            return;
+        }
+        let result = self
+            .helper
+            .as_mut()
+            .map(|helper| helper.send_password(self.password.text()));
+        self.password.clear();
+        self.error = None;
+        self.prompt_text = None;
+        self.focus = Action::Password;
+        match result {
+            Some(Ok(())) => self.checking = true,
+            Some(Err(err)) => {
+                eprintln!("aurora-polkit-agent: {err}");
+                self.failure(ctx);
+                return;
+            }
+            None => self.error = Some(tr::Key::Unavailable),
+        }
+        ctx.request_redraw();
+    }
+
+    fn cancel(&mut self, ctx: &mut AppContext<'_>) {
+        self.helper = None;
+        ctx.request_exit();
+    }
+
+    fn move_focus(&mut self, backwards: bool, ctx: &mut AppContext<'_>) {
+        let next = |focus| match (focus, backwards) {
+            (Action::Password, false) | (Action::Authenticate, true) => Action::Cancel,
+            (Action::Cancel, false) | (Action::Password, true) => Action::Authenticate,
+            _ => Action::Password,
+        };
+        self.focus = next(self.focus);
+        if self.focus == Action::Authenticate && !self.can_submit() {
+            self.focus = next(self.focus);
+        }
+        ctx.request_redraw();
+    }
+
+    fn activate(&mut self, ctx: &mut AppContext<'_>) {
+        match self.focus {
+            Action::Cancel => self.cancel(ctx),
+            Action::Password | Action::Authenticate => self.submit(ctx),
+        }
+    }
+}
+
+impl AuroraApp for Dialog {
+    fn build(&mut self, ctx: &mut AppContext<'_>) -> SceneNode {
+        let width = ctx.width().max(1);
+        let height = ctx.height().max(1);
+        let theme = *ctx.theme();
+        let scale = self.scale;
+        let px = |value: f32| (value * scale).round();
+        let rgba = |[r, g, b, a]: [u8; 4]| TextColor::rgba(r, g, b, a);
+
+        let body = TextStyle::new(13.0 * scale, px(19.0), FAMILY);
+        let label = TextStyle::new(12.0 * scale, px(18.0), FAMILY).weight(WEIGHT_LABEL);
+        let heading = TextStyle::new(20.0 * scale, px(26.0), FAMILY).weight(WEIGHT_TITLE);
+
+        let (title, message) = if self.prompt.action_id == UPDATE_ACTION {
+            (tr::t(tr::Key::UpdateTitle), tr::t(tr::Key::UpdateMessage))
+        } else {
+            (tr::t(tr::Key::Title), self.prompt.message.clone())
+        };
+        let account = tr::one(tr::Key::Account, &self.prompt.identity.username);
+        let placeholder = self
+            .prompt_text
+            .clone()
+            .filter(|text| !text.is_empty())
+            .unwrap_or_else(|| tr::t(tr::Key::Password));
+
+        let (status, status_color) = if let Some(error) = self.error {
+            (tr::t(error), theme.danger)
+        } else if self.checking {
+            (tr::t(tr::Key::Checking), theme.text_2)
+        } else {
+            (self.info.clone(), theme.text_2)
+        };
+
+        let can_submit = self.can_submit();
+        let field_style = InputStyle {
+            font_size: body.font_size,
+            line_height: body.line_height,
+            family: FAMILY,
+            text: rgba(theme.text),
+            placeholder: rgba(theme.text_3),
+            background: rgba(theme.surface_2),
+            border: rgba(theme.hairline),
+            accent: rgba(theme.focus),
+            radius: BUTTON_RADIUS,
+            padding: 12.0,
+        };
+
+        let status_el = (!status.is_empty()).then(|| {
+            Element::text(status, body)
+                .text_color(status_color)
+                .single_line()
+        });
+
+        let root_el = Element::column()
+            .size(width as f32, height as f32)
+            .p(INSET as f32)
+            .bg(theme.surface)
+            .child(
+                Element::column()
+                    .w_full()
+                    .gap(8.0)
+                    .child(
+                        Element::text(title, heading)
+                            .text_color(theme.text)
+                            .max_lines(2),
+                    )
+                    .child(
+                        Element::text(message, body)
+                            .text_color(theme.text_2)
+                            .max_lines(2),
+                    ),
+            )
+            .child(
+                Element::column()
+                    .w_full()
+                    .margin(16.0, 0.0, 0.0, 0.0)
+                    .gap(6.0)
+                    .child(
+                        Element::text(account, label)
+                            .text_color(theme.text)
+                            .single_line(),
+                    )
+                    .child(text_input(
+                        &self.password,
+                        field_style,
+                        self.focus == Action::Password,
+                        placeholder,
+                        None,
+                        px(38.0),
+                        Some(NAME_PASSWORD.to_string()),
+                    ))
+                    .maybe_child(status_el),
+            )
+            .child(Element::spacer())
+            .child(
+                Element::row()
+                    .w_full()
+                    .justify_content(LayoutJustify::END)
+                    .gap(BUTTON_GAP)
+                    .name(NAME_ACTIONS)
+                    .child(button(
+                        &theme,
+                        tr::t(tr::Key::Cancel),
+                        ButtonVariant::Secondary,
+                        scale,
+                        ControlOpts::named(NAME_CANCEL)
+                            .focused(self.focus == Action::Cancel)
+                            .hovered(self.hovered == Some(Action::Cancel)),
+                    ))
+                    .child(button(
+                        &theme,
+                        tr::t(tr::Key::Authenticate),
+                        ButtonVariant::Primary,
+                        scale,
+                        ControlOpts::named(NAME_AUTHENTICATE)
+                            .disabled(!can_submit)
+                            .focused(self.focus == Action::Authenticate)
+                            .hovered(self.hovered == Some(Action::Authenticate)),
+                    )),
+            );
+
+        let out = layout_to_scene(root_el, width, height, Some(ctx.fonts()));
+        if env::var_os("AURORA_LAYOUT_DUMP").is_some()
+            && let (Some(field), Some(actions)) = (out.rect(NAME_PASSWORD), out.rect(NAME_ACTIONS))
+        {
+            eprintln!(
+                "polkit-dialog size={width}x{height} inset={INSET} field={}+{} actions={}+{} focus={:?} enabled={can_submit}",
+                field.top,
+                field.height(),
+                actions.top,
+                actions.height(),
+                self.focus,
+            );
+        }
+        out.root
+    }
+
+    fn on_tick(&mut self, ctx: &mut AppContext<'_>) {
+        if self.prompt.cancelled.load(Ordering::Relaxed) {
+            self.cancel(ctx);
+            return;
+        }
+        let mut events = Vec::new();
+        if let Some(helper) = self.helper.as_ref() {
+            while let Some(event) = helper.try_next() {
+                events.push(event);
+            }
+        }
+        for event in events {
+            self.handle_helper(event, ctx);
+        }
+    }
+
+    fn on_pointer(&mut self, ctx: &mut AppContext<'_>, event: PointerInput) {
+        let hovered = event
+            .hit
+            .as_ref()
+            .and_then(|hit| hit.name.as_deref())
+            .and_then(Action::from_name);
+        match event.kind {
+            AppPointerKind::Enter { .. } | AppPointerKind::Motion { .. } => {
+                if self.hovered != hovered {
+                    self.hovered = hovered;
+                    ctx.request_redraw();
+                }
+            }
+            AppPointerKind::Leave { .. } => {
+                if self.hovered.take().is_some() {
+                    ctx.request_redraw();
+                }
+            }
+            AppPointerKind::Press { button: 0x110, .. } => {
+                if let Some(action) = hovered {
+                    self.focus = action;
+                    if action != Action::Password {
+                        self.activate(ctx);
+                    } else {
+                        ctx.request_redraw();
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn on_key(&mut self, ctx: &mut AppContext<'_>, event: KeyInput) {
+        if !event.pressed {
+            return;
+        }
+        match event.keysym {
+            AppKeysym::Escape => self.cancel(ctx),
+            AppKeysym::Tab | AppKeysym::ISO_Left_Tab => {
+                self.move_focus(
+                    event.modifiers.shift || event.keysym == AppKeysym::ISO_Left_Tab,
+                    ctx,
+                );
+            }
+            AppKeysym::Return | AppKeysym::KP_Enter => self.activate(ctx),
+            AppKeysym::space if self.focus != Action::Password => self.activate(ctx),
+            AppKeysym::BackSpace if self.focus == Action::Password => {
+                if self.password.backspace() {
+                    ctx.request_redraw();
+                }
+            }
+            _ if self.focus == Action::Password => {
+                if let Some(character) = event.utf8.as_deref().and_then(|text| text.chars().next())
+                    && !character.is_control()
+                    && self.password.insert(character)
+                {
+                    ctx.request_redraw();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn on_close_requested(&mut self, ctx: &mut AppContext<'_>) -> bool {
+        self.cancel(ctx);
+        true
+    }
 }
 
 #[cfg(test)]
@@ -532,654 +835,3 @@ mod tests {
         }
     }
 }
-
-#[derive(Clone, Copy, Debug)]
-enum Outcome {
-    Success,
-    Cancelled,
-    Failed,
-}
-
-impl std::fmt::Display for Outcome {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(match self {
-            Outcome::Success => "authenticated",
-            Outcome::Cancelled => "cancelled",
-            Outcome::Failed => "failed",
-        })
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Action {
-    Password,
-    Cancel,
-    Authenticate,
-}
-
-struct Dialog {
-    theme: aurora_common::theme::Theme,
-    feedback: aurora_ui::Feedback,
-    registry_state: RegistryState,
-    #[allow(dead_code)]
-    compositor_state: CompositorState,
-    output_state: OutputState,
-    seat_state: SeatState,
-    shm: Shm,
-    window: Window,
-    scene: SceneSurface,
-    cursor_shape: CursorShapeClient,
-    width: u32,
-    height: u32,
-    scale: f32,
-    configured: bool,
-    exit: bool,
-    dirty: bool,
-    prompt: Prompt,
-    helper: Option<Helper>,
-    /// An empty prompt string denotes the standard password prompt.
-    prompt_text: Option<String>,
-    checking: bool,
-    attempts: u32,
-    error: Option<tr::Key>,
-    info: String,
-    password: TextInput,
-    text: TextRenderer,
-    regions: Vec<(Region, Action)>,
-    focus: Action,
-    pointer: Option<wl_pointer::WlPointer>,
-    keyboard: Option<wl_keyboard::WlKeyboard>,
-    modifiers: Modifiers,
-    preview: bool,
-    outcome: Outcome,
-}
-
-impl Dialog {
-    fn poll(&mut self) {
-        if self.prompt.cancelled.load(Ordering::Relaxed) {
-            self.cancel();
-            return;
-        }
-        let mut events = Vec::new();
-        if let Some(helper) = self.helper.as_ref() {
-            while let Some(event) = helper.try_next() {
-                events.push(event);
-            }
-        }
-        for event in events {
-            self.handle(event);
-        }
-    }
-
-    fn handle(&mut self, event: HelperEvent) {
-        match event {
-            HelperEvent::Prompt { echo, text } => {
-                self.prompt_text =
-                    Some(if !echo && text.trim().eq_ignore_ascii_case("password:") {
-                        String::new()
-                    } else {
-                        text
-                    });
-                self.checking = false;
-                self.info.clear();
-                self.dirty = true;
-            }
-            HelperEvent::Error(text) => {
-                eprintln!("aurora-polkit-agent: PAM: {text}");
-                self.error = Some(tr::Key::Retry);
-                self.dirty = true;
-            }
-            HelperEvent::Info(text) => {
-                self.info = text;
-                self.dirty = true;
-            }
-            HelperEvent::Success => {
-                self.outcome = Outcome::Success;
-                self.exit = true;
-            }
-            HelperEvent::Failure => self.failure(),
-        }
-    }
-
-    fn failure(&mut self) {
-        self.attempts += 1;
-        self.password.clear();
-        self.prompt_text = None;
-        self.checking = false;
-        self.error = Some(tr::Key::Retry);
-        self.info.clear();
-        self.focus = Action::Password;
-        if self.attempts >= MAX_ATTEMPTS {
-            // Keep the final failure visible while the user dismisses it.
-            self.helper = None;
-            self.outcome = Outcome::Failed;
-            self.error = Some(tr::Key::Failed);
-            self.focus = Action::Cancel;
-        } else {
-            self.helper = Helper::start(&self.prompt.identity.username, &self.prompt.cookie)
-                .inspect_err(|err| {
-                    eprintln!("aurora-polkit-agent: {err}");
-                    self.error = Some(tr::Key::Unavailable);
-                })
-                .ok();
-        }
-        self.dirty = true;
-    }
-
-    fn can_submit(&self) -> bool {
-        self.prompt_text.is_some() && !self.password.text().is_empty()
-    }
-
-    fn submit(&mut self) {
-        if self.preview || self.exit || !self.can_submit() {
-            return;
-        }
-        let result = self
-            .helper
-            .as_mut()
-            .map(|helper| helper.send_password(self.password.text()));
-        self.password.clear();
-        self.error = None;
-        self.prompt_text = None;
-        self.focus = Action::Password;
-        match result {
-            Some(Ok(())) => self.checking = true,
-            Some(Err(err)) => {
-                eprintln!("aurora-polkit-agent: {err}");
-                self.failure();
-            }
-            None => self.error = Some(tr::Key::Unavailable),
-        }
-        self.dirty = true;
-    }
-
-    fn cancel(&mut self) {
-        self.helper = None;
-        self.exit = true;
-    }
-
-    fn move_focus(&mut self, backwards: bool) {
-        let next = |focus| match (focus, backwards) {
-            (Action::Password, false) | (Action::Authenticate, true) => Action::Cancel,
-            (Action::Cancel, false) | (Action::Password, true) => Action::Authenticate,
-            _ => Action::Password,
-        };
-        self.focus = next(self.focus);
-        if self.focus == Action::Authenticate && !self.can_submit() {
-            self.focus = next(self.focus);
-        }
-        self.dirty = true;
-    }
-
-    fn activate(&mut self) {
-        match self.focus {
-            Action::Cancel => self.cancel(),
-            Action::Password | Action::Authenticate => self.submit(),
-        }
-    }
-
-    fn draw(&mut self, _qh: &QueueHandle<Self>) -> Result<()> {
-        let width = self.width.max(1) as i32;
-        let height = self.height.max(1) as i32;
-        self.regions.clear();
-
-        let rgba = |[r, g, b, a]: [u8; 4]| TextColor::rgba(r, g, b, a);
-        let theme = &self.theme;
-        let scale = self.scale;
-        let px = |value: f32| (value * scale).round() as i32;
-        let body = TextStyle::new(13.0 * scale, px(19.0) as f32, FAMILY);
-        let label = TextStyle::new(12.0 * scale, px(18.0) as f32, FAMILY).weight(WEIGHT_LABEL);
-        let heading = TextStyle::new(20.0 * scale, px(26.0) as f32, FAMILY).weight(WEIGHT_TITLE);
-        let left = INSET;
-        let content_width = width - 2 * INSET;
-        let content = content_width as f32;
-
-        let mut canvas = RasterSurface::new_transparent(width, height);
-        canvas.fill_rect(0, 0, width, height, rgba(theme.surface));
-
-        let (title, message) = if self.prompt.action_id == UPDATE_ACTION {
-            (tr::t(tr::Key::UpdateTitle), tr::t(tr::Key::UpdateMessage))
-        } else {
-            (tr::t(tr::Key::Title), self.prompt.message.clone())
-        };
-        let (title, title_lines) = self
-            .text
-            .rasterize_wrapped_styled(&title, heading, theme.text, content, 2);
-        canvas.blend_bitmap(&title, left, INSET);
-        let message_top = INSET + title_lines as i32 * px(26.0) + 8;
-        let (message, message_lines) =
-            self.text
-                .rasterize_wrapped_styled(&message, body, theme.text_2, content, 2);
-        canvas.blend_bitmap(&message, left, message_top);
-
-        let account_top = message_top + message_lines as i32 * px(19.0) + 16;
-        let account = tr::one(tr::Key::Account, &self.prompt.identity.username);
-        let label_bitmap = self
-            .text
-            .rasterize_styled(&account, label, theme.text, content);
-        canvas.blend_bitmap(&label_bitmap, left, account_top);
-        let field = InputRect::new(left, account_top + px(18.0) + 6, content_width, px(38.0));
-        let placeholder = self
-            .prompt_text
-            .clone()
-            .filter(|text| !text.is_empty())
-            .unwrap_or_else(|| tr::t(tr::Key::Password));
-        draw_text_input(
-            &mut canvas,
-            &mut self.text,
-            &mut self.password,
-            field,
-            &InputStyle {
-                font_size: body.font_size,
-                line_height: body.line_height,
-                family: FAMILY,
-                text: rgba(theme.text),
-                placeholder: rgba(theme.text_3),
-                background: rgba(theme.surface_2),
-                border: rgba(theme.hairline),
-                accent: rgba(theme.focus),
-                radius: BUTTON_RADIUS,
-                padding: 12.0,
-            },
-            self.focus == Action::Password,
-            &placeholder,
-        );
-        self.regions.push((Region::from(field), Action::Password));
-
-        let (status, status_color) = if let Some(error) = self.error {
-            (tr::t(error), theme.danger)
-        } else if self.checking {
-            (tr::t(tr::Key::Checking), theme.text_2)
-        } else {
-            (self.info.clone(), theme.text_2)
-        };
-        if !status.is_empty() {
-            let bitmap = self
-                .text
-                .rasterize_styled(&status, body, status_color, content);
-            canvas.blend_bitmap(&bitmap, left, field.y + field.height + 8);
-        }
-
-        let button_height = px(34.0);
-        let button_y = height - INSET - button_height;
-        let buttons = [
-            (Action::Cancel, tr::t(tr::Key::Cancel)),
-            (Action::Authenticate, tr::t(tr::Key::Authenticate)),
-        ];
-        let widths = [
-            (self.text.measure_styled(&buttons[0].1, label).ceil() as i32 + 32).max(84),
-            (self.text.measure_styled(&buttons[1].1, label).ceil() as i32 + 32).max(84),
-        ];
-        let cells = aurora_ui::action_row(
-            InputRect::new(left, button_y, content_width, button_height),
-            widths,
-            BUTTON_GAP,
-        );
-        let can_submit = self.can_submit();
-        for ((action, title), cell) in buttons.into_iter().zip(cells) {
-            let (fill, ink) = match action {
-                Action::Authenticate if can_submit => (theme.accent, theme.on_accent),
-                Action::Authenticate => (theme.surface_2, theme.text_3),
-                _ => (theme.surface_2, theme.text),
-            };
-            canvas.fill_rounded_rect(
-                cell.x as f32,
-                cell.y as f32,
-                cell.width as f32,
-                cell.height as f32,
-                BUTTON_RADIUS,
-                rgba(fill),
-            );
-            canvas.stroke_rounded_rect(
-                cell.x as f32,
-                cell.y as f32,
-                cell.width as f32,
-                cell.height as f32,
-                BUTTON_RADIUS,
-                rgba(if self.focus == action {
-                    theme.focus
-                } else {
-                    theme.hairline
-                }),
-            );
-            let text_width = self.text.measure_styled(&title, label).ceil() as i32;
-            self.text.draw_styled(
-                &mut canvas,
-                &title,
-                cell.x + (cell.width - text_width) / 2,
-                cell.y + (cell.height - px(18.0)) / 2,
-                cell.width as f32,
-                label,
-                rgba(ink),
-            );
-            if action != Action::Authenticate || can_submit {
-                self.regions.push((Region::from(cell), action));
-            }
-        }
-        if env::var_os("AURORA_LAYOUT_DUMP").is_some() {
-            eprintln!(
-                "polkit-dialog size={width}x{height} inset={left} field={}+{} actions={button_y}+{button_height} focus={:?} enabled={can_submit}",
-                field.y, field.height, self.focus,
-            );
-        }
-
-        self.feedback.paint(
-            &mut canvas,
-            &self.theme,
-            self.regions
-                .iter()
-                .filter(|(_, action)| *action != Action::Password)
-                .map(|(r, _)| r.rounded(BUTTON_RADIUS)),
-        );
-        self.scene
-            .present_canvas_with_overlay(
-                self.window.wl_surface(),
-                &canvas,
-                &self.theme,
-                Some(&self.text),
-                width,
-                height,
-                Vec::new(),
-            )
-            .context("presenting the dialog frame")?;
-        Ok(())
-    }
-}
-
-impl WindowHandler for Dialog {
-    fn request_close(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &Window) {
-        self.cancel();
-    }
-
-    fn configure(
-        &mut self,
-        _: &Connection,
-        qh: &QueueHandle<Self>,
-        _: &Window,
-        configure: WindowConfigure,
-        _: u32,
-    ) {
-        // Aurora's first floating configure suggests the normal application
-        // size. The dialog keeps its own size until tiled or maximized.
-        (self.width, self.height) =
-            if configure.is_tiled() || configure.is_maximized() || configure.is_fullscreen() {
-                configure.new_size.0.zip(configure.new_size.1).map_or_else(
-                    || dialog_size(self.scale),
-                    |(width, height)| (width.get(), height.get()),
-                )
-            } else {
-                dialog_size(self.scale)
-            };
-        self.configured = true;
-        self.dirty = true;
-        if let Err(err) = self.draw(qh) {
-            eprintln!("aurora-polkit-agent: draw failed: {err:?}");
-            self.exit = true;
-        }
-    }
-}
-
-impl CompositorHandler for Dialog {
-    fn scale_factor_changed(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_surface::WlSurface,
-        new_factor: i32,
-    ) {
-        if self.scene.set_integer_scale(new_factor) {
-            self.dirty = true;
-        }
-    }
-    fn transform_changed(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_surface::WlSurface,
-        _: wl_output::Transform,
-    ) {
-    }
-    fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: u32) {}
-    fn surface_enter(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_surface::WlSurface,
-        _: &wl_output::WlOutput,
-    ) {
-    }
-    fn surface_leave(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_surface::WlSurface,
-        _: &wl_output::WlOutput,
-    ) {
-    }
-}
-
-impl OutputHandler for Dialog {
-    fn output_state(&mut self) -> &mut OutputState {
-        &mut self.output_state
-    }
-    fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
-    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
-    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
-}
-
-impl SeatHandler for Dialog {
-    fn seat_state(&mut self) -> &mut SeatState {
-        &mut self.seat_state
-    }
-    fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
-    fn new_capability(
-        &mut self,
-        _: &Connection,
-        qh: &QueueHandle<Self>,
-        seat: wl_seat::WlSeat,
-        capability: Capability,
-    ) {
-        if capability == Capability::Pointer && self.pointer.is_none() {
-            self.pointer = self.seat_state.get_pointer(qh, &seat).ok();
-            if let Some(pointer) = self.pointer.as_ref() {
-                self.cursor_shape.attach_pointer(pointer, qh);
-            }
-        }
-        if capability == Capability::Keyboard && self.keyboard.is_none() {
-            self.keyboard = self.seat_state.get_keyboard(qh, &seat, None).ok();
-        }
-    }
-    fn remove_capability(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: wl_seat::WlSeat,
-        capability: Capability,
-    ) {
-        if capability == Capability::Pointer
-            && let Some(pointer) = self.pointer.take()
-        {
-            self.cursor_shape.detach_pointer();
-            pointer.release();
-        }
-        if capability == Capability::Keyboard
-            && let Some(keyboard) = self.keyboard.take()
-        {
-            keyboard.release();
-        }
-    }
-    fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
-}
-
-impl PointerHandler for Dialog {
-    fn pointer_frame(
-        &mut self,
-        _: &Connection,
-        qh: &QueueHandle<Self>,
-        _: &wl_pointer::WlPointer,
-        events: &[PointerEvent],
-    ) {
-        for event in events {
-            if &event.surface != self.window.wl_surface() {
-                continue;
-            }
-            self.feedback.pointer(&event.kind, event.position);
-            let (x, y) = event.position;
-            let hovered = self
-                .regions
-                .iter()
-                .find(|(region, _)| region.contains(x, y))
-                .map(|(_, action)| *action);
-            let hint = match hovered {
-                Some(Action::Password) => CursorHint::Text,
-                Some(_) => CursorHint::Pointer,
-                None => CursorHint::Default,
-            };
-            self.cursor_shape.sync_pointer(&event.kind, hint);
-            let PointerEventKind::Press { button: 0x110, .. } = event.kind else {
-                continue;
-            };
-            if let Some(action) = hovered {
-                self.focus = action;
-                if action != Action::Password {
-                    self.activate();
-                }
-            }
-            if !self.exit
-                && let Err(err) = self.draw(qh)
-            {
-                eprintln!("aurora-polkit-agent: draw failed: {err:?}");
-                self.exit = true;
-            }
-        }
-    }
-}
-
-impl KeyboardHandler for Dialog {
-    fn enter(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_keyboard::WlKeyboard,
-        _: &wl_surface::WlSurface,
-        _: u32,
-        _: &[u32],
-        _: &[Keysym],
-    ) {
-    }
-    fn leave(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_keyboard::WlKeyboard,
-        _: &wl_surface::WlSurface,
-        _: u32,
-    ) {
-    }
-
-    fn press_key(
-        &mut self,
-        _: &Connection,
-        qh: &QueueHandle<Self>,
-        _: &wl_keyboard::WlKeyboard,
-        _: u32,
-        event: KeyEvent,
-    ) {
-        match event.keysym {
-            Keysym::Escape => self.cancel(),
-            Keysym::Tab | Keysym::ISO_Left_Tab => {
-                self.move_focus(self.modifiers.shift || event.keysym == Keysym::ISO_Left_Tab);
-            }
-            Keysym::Return | Keysym::KP_Enter => self.activate(),
-            Keysym::space if self.focus != Action::Password => self.activate(),
-            Keysym::BackSpace if self.focus == Action::Password => {
-                if self.password.backspace() {
-                    self.dirty = true;
-                }
-            }
-            _ if self.focus == Action::Password => {
-                if let Some(character) = event.utf8.as_deref().and_then(|text| text.chars().next())
-                    && !character.is_control()
-                    && self.password.insert(character)
-                {
-                    self.dirty = true;
-                }
-            }
-            _ => {}
-        }
-        if !self.exit
-            && let Err(err) = self.draw(qh)
-        {
-            eprintln!("aurora-polkit-agent: draw failed: {err:?}");
-            self.exit = true;
-        }
-    }
-
-    fn release_key(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_keyboard::WlKeyboard,
-        _: u32,
-        _: KeyEvent,
-    ) {
-    }
-
-    fn update_modifiers(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_keyboard::WlKeyboard,
-        _: u32,
-        modifiers: Modifiers,
-        _: u32,
-    ) {
-        self.modifiers = modifiers;
-    }
-}
-
-impl ShmHandler for Dialog {
-    fn shm_state(&mut self) -> &mut Shm {
-        &mut self.shm
-    }
-}
-
-impl ProvidesRegistryState for Dialog {
-    fn registry(&mut self) -> &mut RegistryState {
-        &mut self.registry_state
-    }
-    registry_handlers![OutputState, SeatState];
-}
-
-impl Dispatch<WpFractionalScaleV1, ()> for Dialog {
-    fn event(
-        state: &mut Self,
-        _: &WpFractionalScaleV1,
-        event: wp_fractional_scale_v1::Event,
-        _: &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        if let wp_fractional_scale_v1::Event::PreferredScale { scale } = event
-            && state.scene.set_preferred_scale(scale)
-        {
-            state.dirty = true;
-        }
-    }
-}
-
-delegate_noop!(Dialog: ignore WpFractionalScaleManagerV1);
-delegate_noop!(Dialog: ignore WpViewporter);
-delegate_noop!(Dialog: ignore WpViewport);
-delegate_noop!(Dialog: ignore WpCursorShapeManagerV1);
-delegate_noop!(Dialog: ignore WpCursorShapeDeviceV1);
-
-delegate_compositor!(Dialog);
-delegate_registry!(Dialog);
-delegate_output!(Dialog);
-delegate_seat!(Dialog);
-delegate_keyboard!(Dialog);
-delegate_pointer!(Dialog);
-delegate_shm!(Dialog);
-delegate_xdg_shell!(Dialog);
-delegate_xdg_window!(Dialog);

@@ -33,7 +33,7 @@ pub struct EglSubmitReport {
 
 /// Wayland EGL + Skia Ganesh render target. Drops Ganesh before EGL and
 /// `WlEglSurface` so drivers never observe a dangling context or surface.
-pub struct EglTarget<'a> {
+pub struct EglTarget {
     display: egl::Display,
     surface: Option<egl::Surface>,
     context: Option<egl::Context>,
@@ -43,12 +43,13 @@ pub struct EglTarget<'a> {
     swap_with_damage: Option<SwapBuffersWithDamageFn>,
     history: VecDeque<Snapshot>,
     last_geom: Option<(i32, i32, u32)>,
-    _surface: &'a WlSurface,
-    _connection: &'a Connection,
+    // Kept alive until after `native` (`WlEglSurface`) drops.
+    _surface: WlSurface,
+    _connection: Connection,
 }
 
-impl<'a> EglTarget<'a> {
-    pub fn new(conn: &'a Connection, surface: &'a WlSurface, w: i32, h: i32) -> Result<Self> {
+impl EglTarget {
+    pub fn new(conn: &Connection, surface: &WlSurface, w: i32, h: i32) -> Result<Self> {
         let native = WlEglSurface::new(surface.id(), w.max(1), h.max(1))?;
         // SAFETY: the platform is explicitly Wayland. Both native handles come
         // from this connection and outlive the EGL display and surface.
@@ -78,8 +79,8 @@ impl<'a> EglTarget<'a> {
             swap_with_damage,
             history: VecDeque::with_capacity(MAX_HISTORY),
             last_geom: None,
-            _connection: conn,
-            _surface: surface,
+            _connection: conn.clone(),
+            _surface: surface.clone(),
             surface: None,
             context: None,
             gpu: None,
@@ -309,7 +310,7 @@ fn resolve_swap_with_damage(extensions: &str) -> Option<SwapBuffersWithDamageFn>
     })
 }
 
-impl Drop for EglTarget<'_> {
+impl Drop for EglTarget {
     fn drop(&mut self) {
         drop(self.gpu.take());
         let _ = API.make_current(self.display, None, None, None);

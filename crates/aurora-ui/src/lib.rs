@@ -14,9 +14,12 @@ pub use aurora_scene::CursorHint;
 pub use aurora_text::InputRect as PixelRect;
 pub use aurora_text::layout::{self, Rect};
 
+pub mod app;
 pub mod cursor;
+pub mod flex;
 pub mod ime;
 pub mod scene;
+pub mod widgets;
 
 /// Preserve the source alpha of glass and accent tokens during a fade.
 pub fn fade_color(color: TextColor, opacity: f32) -> TextColor {
