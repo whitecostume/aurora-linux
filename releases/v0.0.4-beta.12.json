@@ -1,0 +1,9 @@
+{
+  "variants": [
+    "generic",
+    "nvidia-580",
+    "nvidia-open",
+    "virtualbox"
+  ],
+  "notes": "## What's New\n\n- Improved compatibility with third-party Wayland apps, including support for pointer constraints, idle inhibition, and keyboard shortcut inhibition.\n- Desktop notification toasts now display app-provided actions when available.\n- Fixed subsurface stacking in window previews and refined the lock screen, fullscreen shortcuts, snapped windows, and overview cards.\n- Reduced background polling for media controls and tray icons while the desktop is idle.\n\n## Known Limitations\n\n- Physical-hardware validation is still pending for variable refresh rate, mixed-refresh displays, and installation, updates, and rollback on NVIDIA images.\n- VirtualBox automatic resizing and clipboard sharing can vary by host. Clipboard sharing requires bidirectional shared clipboard in the VM settings."
+}
