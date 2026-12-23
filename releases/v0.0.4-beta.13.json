@@ -1,0 +1,9 @@
+{
+  "notes": "## What's New\n\n- The file picker expands the active folder's branch in the directory tree, making the current location easier to find.\n- Refined cursor handling and scrolling in the terminal and editor.\n\n## Known Limitations\n\n- Physical-hardware validation is still pending for variable refresh rate, mixed-refresh displays, and installation, updates, and rollback on NVIDIA images.\n- VirtualBox automatic resizing and clipboard sharing can vary by host. Clipboard sharing requires bidirectional shared clipboard in the VM settings.",
+  "variants": [
+    "generic",
+    "nvidia-580",
+    "nvidia-open",
+    "virtualbox"
+  ]
+}
