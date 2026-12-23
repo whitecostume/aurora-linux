@@ -15,7 +15,7 @@ test-hooks = []
 [dependencies]
 anyhow.workspace = true
 aurora-apps = { path = "../aurora-apps" }
-aurora-common = { path = "../aurora-common", features = ["studio-wallpaper"] }
+aurora-common = { path = "../aurora-common", features = ["studio-wallpaper", "logind"] }
 aurora-i18n.workspace = true
 aurora-motion = { path = "../aurora-motion" }
 aurora-text = { path = "../aurora-text" }

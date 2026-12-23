@@ -15,12 +15,18 @@ pub const ACTIONS: [(SessionPowerAction, &str); 3] = [
     (SessionPowerAction::PowerOff, "power"),
 ];
 
-#[derive(Default)]
 pub struct Power {
+    can_suspend: bool,
     confirmation: Option<SessionPowerAction>,
     confirm_focused: bool,
     child: Option<Child>,
     failed: bool,
+}
+
+impl Default for Power {
+    fn default() -> Self {
+        Self::new(true)
+    }
 }
 
 pub fn buttons(width: i32, scale: f32) -> [Rect; 3] {
@@ -33,6 +39,21 @@ pub fn buttons(width: i32, scale: f32) -> [Rect; 3] {
             size,
         )
     })
+}
+
+fn buttons_for(width: i32, scale: f32, count: usize) -> Vec<Rect> {
+    let size = scaled(34, scale);
+    let total = count as i32 * size + (count.saturating_sub(1) as i32) * 4;
+    (0..count)
+        .map(|index| {
+            Rect::new(
+                width - 24 - total + index as i32 * (size + 4),
+                22,
+                size,
+                size,
+            )
+        })
+        .collect()
 }
 
 pub(super) fn confirmation(width: i32, scale: f32) -> (Rect, [Rect; 2]) {
@@ -66,6 +87,28 @@ fn label(action: SessionPowerAction) -> String {
 }
 
 impl Power {
+    pub fn new(can_suspend: bool) -> Self {
+        Self {
+            can_suspend,
+            confirmation: None,
+            confirm_focused: false,
+            child: None,
+            failed: false,
+        }
+    }
+
+    pub fn actions(&self) -> &'static [(SessionPowerAction, &'static str)] {
+        if self.can_suspend {
+            &ACTIONS
+        } else {
+            &ACTIONS[1..]
+        }
+    }
+
+    pub fn button_rects(&self, width: i32, scale: f32) -> Vec<Rect> {
+        buttons_for(width, scale, self.actions().len())
+    }
+
     pub fn confirming(&self) -> bool {
         self.confirmation.is_some()
     }
@@ -105,18 +148,19 @@ impl Power {
         changed
     }
 
-    pub fn activate(&mut self, index: usize) {
+    pub fn activate(&mut self, index: usize) -> Option<SessionPowerAction> {
         if self.child.is_some() {
-            return;
+            return None;
         }
+        let &(action, _) = self.actions().get(index)?;
         self.failed = false;
-        let action = ACTIONS[index].0;
         if action == SessionPowerAction::Sleep {
             self.run(action);
         } else {
             self.confirmation = Some(action);
             self.confirm_focused = false;
         }
+        Some(action)
     }
 
     fn run(&mut self, action: SessionPowerAction) {
@@ -161,8 +205,11 @@ impl Power {
         } else {
             theme.focus
         });
-        for (index, (rect, (_, glyph))) in
-            buttons(width, scale).into_iter().zip(ACTIONS).enumerate()
+        for (index, (rect, &(_, glyph))) in self
+            .button_rects(width, scale)
+            .into_iter()
+            .zip(self.actions())
+            .enumerate()
         {
             paint_box(canvas, rect, 9.0, glass);
             outline(canvas, rect, 9.0, color(theme.glass_border));
@@ -301,5 +348,18 @@ mod tests {
         assert_eq!(power.confirmation, Some(SessionPowerAction::Restart));
         power.confirm(); // Cancel has initial focus.
         assert!(power.confirmation.is_none() && power.child.is_none());
+    }
+
+    #[test]
+    fn lock_power_hides_sleep_when_suspend_is_unavailable() {
+        let mut power = Power::new(false);
+        assert_eq!(power.actions().len(), 2);
+        assert_eq!(
+            power.button_rects(1440, 1.0),
+            vec![Rect::new(1344, 22, 34, 34), Rect::new(1382, 22, 34, 34)]
+        );
+        assert_eq!(power.activate(0), Some(SessionPowerAction::Restart));
+        assert_eq!(power.confirmation, Some(SessionPowerAction::Restart));
+        assert!(power.child.is_none());
     }
 }

@@ -304,6 +304,16 @@ grep -q '51-aurora-virtualbox-hda.conf' "$ROOT/image/install-virtualbox.sh" &&
     echo "Image test failed: install-virtualbox.sh lacks the VB6 WirePlumber disable-tsched rule" >&2
     exit 1
 }
+vbox_sleep_conf="$DEST/usr/lib/systemd/sleep.conf.d/51-aurora-virtualbox-no-suspend.conf"
+if [[ -e "$vbox_sleep_conf" ]]; then
+    echo "Image test failed: generic image must not ship VirtualBox sleep.conf override" >&2
+    exit 1
+fi
+grep -q '51-aurora-virtualbox-no-suspend.conf' "$ROOT/image/install-virtualbox.sh" &&
+    grep -q 'AllowSuspend=no' "$ROOT/image/install-virtualbox.sh" || {
+    echo "Image test failed: install-virtualbox.sh lacks the VirtualBox AllowSuspend=no rule" >&2
+    exit 1
+}
 # A7: Both session startup paths share the same systemd user unit graph
 # (`aurora-session.target` -> `aurora-shell.service`, etc.) with no legacy
 # system-side `aurora-shell@.service` and no `sleep` polling loops.

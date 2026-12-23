@@ -118,5 +118,17 @@ monitor.alsa.rules = [
 EOF
 chmod 0644 /usr/share/wireplumber/wireplumber.conf.d/51-aurora-virtualbox-hda.conf
 
+# VirtualBox EFI/VMSVGA guests cannot reliably wake from Linux s2idle or ACPI
+# suspend through virtual PS/2 input or the ACPI power button; logind reads
+# sleep.conf.d before reporting CanSuspend and executing Suspend(), so disabling
+# suspend here prevents both manual Sleep and idle auto-suspend from deadlocking
+# the VM without affecting bare-metal or generic images.
+install -d /usr/lib/systemd/sleep.conf.d
+cat > /usr/lib/systemd/sleep.conf.d/51-aurora-virtualbox-no-suspend.conf <<'EOF'
+[Sleep]
+AllowSuspend=no
+EOF
+chmod 0644 /usr/lib/systemd/sleep.conf.d/51-aurora-virtualbox-no-suspend.conf
+
 dnf clean all
 echo "Installed VirtualBox Guest Additions for $kver"

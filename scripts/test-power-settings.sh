@@ -87,6 +87,65 @@ mean="$(convert "$BLANK_FRAME" -format '%[fx:mean]' info:)"
 awk -v mean="$mean" 'BEGIN { exit !(mean < 0.01) }' \
     || fail "the blanked frame is not black (mean $mean)"
 
+# ---- 1b. input wakes a blanked display back to the desktop --------------
+WAKE_FRAME="$OUT_DIR/frame-power-woke.png"
+rm -f "$WAKE_FRAME"
+SOCKET="wayland-power-wake-$$"
+: >"$TMP/wake.log"
+NO_COLOR=1 RUST_LOG="${RUST_LOG:-aurora_comp=info,smithay=error}" \
+    "$CARGO_TARGET_DIR/debug/aurora-comp" \
+    --backend headless \
+    --socket "$SOCKET" \
+    --screenshot "$WAKE_FRAME" \
+    --screenshot-frame 80 \
+    --exit-after-frames 120 \
+    --test-idle 660 \
+    --test-click-frame 30 \
+    --test-click 200,200 \
+    --no-xwayland \
+    >"$TMP/wake.log" 2>&1 &
+COMP_PID=$!
+wait "$COMP_PID" || true
+COMP_PID=""
+
+grep -q "blanking the display after idling" "$TMP/wake.log" \
+    || fail "the compositor did not blank before wake test"
+grep -q "waking the display" "$TMP/wake.log" \
+    || fail "input did not wake the blanked display"
+[[ -s "$WAKE_FRAME" ]] || fail "no woken screenshot"
+woke_mean="$(convert "$WAKE_FRAME" -format '%[fx:mean]' info:)"
+awk -v mean="$woke_mean" 'BEGIN { exit !(mean > 0.05) }' \
+    || fail "the woken frame stayed dark (mean $woke_mean)"
+
+# ---- 1c. CanSuspend=no suppresses auto-suspend while keeping blanking ---
+cat >"$XDG_CONFIG_HOME/aurora/settings.json" <<'EOF'
+{
+  "dark": true, "accent": 0, "reduce_motion": false, "reduce_transparency": false,
+  "displays": [],
+  "pointer": { "speed": 0.0, "acceleration": true },
+  "power": { "blank_minutes": 1, "suspend_minutes": 5, "inhibit": false }
+}
+EOF
+SOCKET="wayland-power-nosuspend-$$"
+: >"$TMP/nosuspend.log"
+AURORA_CAN_SUSPEND=0 \
+NO_COLOR=1 RUST_LOG="${RUST_LOG:-aurora_comp=info,smithay=error}" \
+    "$CARGO_TARGET_DIR/debug/aurora-comp" \
+    --backend headless \
+    --socket "$SOCKET" \
+    --exit-after-frames 100 \
+    --test-idle 2400 \
+    --no-xwayland \
+    >"$TMP/nosuspend.log" 2>&1 &
+COMP_PID=$!
+wait "$COMP_PID" || true
+COMP_PID=""
+
+grep -q "blanking the display after idling" "$TMP/nosuspend.log" \
+    || fail "the display did not blank when suspend is unavailable"
+grep -q "requesting suspend" "$TMP/nosuspend.log" \
+    && fail "the compositor tried to suspend when AURORA_CAN_SUSPEND=0"
+
 # ---- 2. an inhibitor blocks the suspend ---------------------------------
 # 40 minutes of idle with "prevent sleep": the screen blanks, nothing sleeps.
 cat >"$XDG_CONFIG_HOME/aurora/settings.json" <<'EOF'

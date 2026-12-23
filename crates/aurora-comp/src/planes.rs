@@ -151,6 +151,9 @@ impl Planes {
         output: usize,
         scene_size: Size<i32, Physical>,
     ) -> Option<Vec<OutputElement>> {
+        if app.display_blanked {
+            return Some(Vec::new());
+        }
         if let Some(lock) = app.lock_elements(renderer, output) {
             return Some(lock);
         }

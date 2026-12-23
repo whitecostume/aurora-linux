@@ -146,11 +146,18 @@ impl App {
                     .and_then(|pid| std::fs::read_link(format!("/proc/{pid}/exe")).ok())
                     .is_some_and(|exe| sibling_binary("aurora-shell").as_ref() == Some(&exe));
                 if trusted && !self.locked && self.power_client.is_none() {
-                    match action.command() {
-                        Ok(child) => self.power_client = Some(child),
-                        Err(err) => {
-                            warn!(?action, %err, "could not run the power helper");
-                            self.report_power_failure();
+                    if action == aurora_common::power::SessionPowerAction::Sleep
+                        && !self.can_suspend()
+                    {
+                        warn!("ignoring sleep request because suspend is unavailable");
+                        self.report_power_failure();
+                    } else {
+                        match action.command() {
+                            Ok(child) => self.power_client = Some(child),
+                            Err(err) => {
+                                warn!(?action, %err, "could not run the power helper");
+                                self.report_power_failure();
+                            }
                         }
                     }
                 } else if !trusted {

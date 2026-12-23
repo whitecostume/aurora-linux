@@ -143,7 +143,7 @@ fn main() -> Result<ExitCode> {
         pointer: None,
         media: media::MediaState::default(),
         media_icons: media::MediaIcons::default(),
-        power: power::Power::default(),
+        power: power::Power::new(aurora_common::power::can_suspend()),
         focus: Focus::Password,
         shift: false,
         connection,
@@ -459,14 +459,9 @@ const MEDIA_BUTTONS: [MediaControl; 3] = [
     MediaControl::Next,
 ];
 
-fn focusable(media: Option<&MediaSnapshot>) -> Vec<Focus> {
-    let mut order = vec![
-        Focus::Password,
-        Focus::Submit,
-        Focus::Power(0),
-        Focus::Power(1),
-        Focus::Power(2),
-    ];
+fn focusable(media: Option<&MediaSnapshot>, power_count: usize) -> Vec<Focus> {
+    let mut order = vec![Focus::Password, Focus::Submit];
+    order.extend((0..power_count).map(Focus::Power));
     if let Some(snapshot) = media {
         order.extend(
             MEDIA_BUTTONS
@@ -593,6 +588,7 @@ impl Lock {
                 .snapshot
                 .as_ref()
                 .filter(|_| self.settings.lock.media),
+            self.power.actions().len(),
         )
     }
 
@@ -621,8 +617,9 @@ impl Lock {
                 self.submit_password();
             }
             Focus::Power(index) => {
-                self.power.activate(index);
-                if index == 0 {
+                if self.power.activate(index)
+                    == Some(aurora_common::power::SessionPowerAction::Sleep)
+                {
                     self.focus(Focus::Password);
                 }
             }
@@ -1571,8 +1568,9 @@ fn draw_surface(
     if scale > 1.0
         && let Focus::Power(index) = focus
         && !power.confirming()
+        && let Some(&rect) = power.button_rects(width, scale).get(index)
     {
-        dump_rect("lock.focus.power", power::buttons(width, scale)[index]);
+        dump_rect("lock.focus.power", rect);
     }
     let power_focus = if let Focus::Power(index) = focus {
         Some(index)
@@ -1606,7 +1604,12 @@ fn draw_surface(
             feedback.clear();
             feedback.extend(power::confirmation(width, scale).1.map(|r| r.rounded(8.)));
         } else {
-            feedback.extend(power::buttons(width, scale).map(|r| r.rounded(r.height as f32 / 2.)));
+            feedback.extend(
+                power
+                    .button_rects(width, scale)
+                    .into_iter()
+                    .map(|r| r.rounded(r.height as f32 / 2.)),
+            );
         }
     }
     surface.feedback.paint(&mut canvas, &theme, feedback);
@@ -2031,7 +2034,9 @@ impl PointerHandler for Lock {
                     CursorHint::Default
                 } else if !self.chooser.greeter
                     && !self.chooser.switch
-                    && power::buttons(width as i32, scale)
+                    && self
+                        .power
+                        .button_rects(width as i32, scale)
                         .iter()
                         .any(|r| r.contains(x, y))
                 {
@@ -2118,7 +2123,9 @@ impl PointerHandler for Lock {
                 }
                 if !self.chooser.greeter
                     && !self.chooser.switch
-                    && let Some(index) = power::buttons(width as i32, scale)
+                    && let Some(index) = self
+                        .power
+                        .button_rects(width as i32, scale)
                         .iter()
                         .position(|rect| rect.contains(x, y))
                 {

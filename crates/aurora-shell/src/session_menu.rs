@@ -64,6 +64,14 @@ const MENU: [(Action, &str, &str); 6] = [
     (Action::PowerOff, "power", ""),
 ];
 
+fn visible_menu_entries(can_suspend: bool) -> Vec<(usize, Action, &'static str, &'static str)> {
+    MENU.into_iter()
+        .enumerate()
+        .filter(|(_, (action, _, _))| can_suspend || *action != Action::Sleep)
+        .map(|(label_index, (action, glyph, shortcut))| (label_index, action, glyph, shortcut))
+        .collect()
+}
+
 struct MenuLabels {
     rows: [String; 6],
     account: String,
@@ -115,13 +123,18 @@ impl SessionScale {
         TextStyle::new(size * self.0, line * self.0, "Inter")
     }
 
-    fn menu(self, width: i32, offset_y: i32) -> Region {
+    fn menu(self, width: i32, offset_y: i32, can_suspend: bool) -> Region {
         let w = self.px(MENU_WIDTH);
+        let base_height = if can_suspend {
+            MENU_HEIGHT
+        } else {
+            MENU_HEIGHT - ROW_HEIGHT
+        };
         Region::new(
             (width - MENU_RIGHT - w).max(0),
             MENU_TOP + offset_y,
             w,
-            self.px(MENU_HEIGHT),
+            self.px(base_height),
         )
     }
 
@@ -149,6 +162,7 @@ pub(super) struct SessionMenu {
     crashed_app: Option<crash_stack::Stack>,
     deadline: Option<Instant>,
     seconds: u64,
+    can_suspend: bool,
     acrylic: Option<OrgAuroraAcrylicV1>,
 }
 
@@ -248,6 +262,7 @@ impl Shell {
                 .map(|report| crash_stack::Stack::new(report, self.settings.language)),
             deadline: None,
             seconds: CONFIRM_SECONDS,
+            can_suspend: aurora_common::power::can_suspend(),
             acrylic: None,
         });
         Ok(())
@@ -308,7 +323,7 @@ impl Shell {
         let rect = if menu.confirm.is_some() {
             Region::new(0, 0, width, height)
         } else {
-            SessionScale(self.settings.text_size.factor()).menu(width, offset_y)
+            SessionScale(self.settings.text_size.factor()).menu(width, offset_y, menu.can_suspend)
         };
         if menu.acrylic.is_none() {
             menu.acrylic = self.create_acrylic(
@@ -429,7 +444,11 @@ impl Shell {
             );
         }
         menu.regions.clear();
-        for (index, (action, glyph, shortcut)) in MENU.into_iter().enumerate() {
+        for (index, (label_index, action, glyph, shortcut)) in
+            visible_menu_entries(menu.can_suspend)
+                .into_iter()
+                .enumerate()
+        {
             let row = scale.row(rect, index);
             let top = row.y as i32;
             dump.rect("session.menu.row", row.rect());
@@ -463,7 +482,7 @@ impl Shell {
             let label_width = (right - shortcut_width - px(35) - x - px(6)).max(1);
             scene.label(
                 Region::new(x + px(35), top, label_width, row.height as i32),
-                &copy.rows[index],
+                &copy.rows[label_index],
                 scale.style(9.5, 14.),
                 ink,
                 TextAlign::Left,
@@ -794,7 +813,7 @@ impl Shell {
                 } else if menu.confirm.is_none()
                     && menu.crashed_app.is_none()
                     && !SessionScale(self.settings.text_size.factor())
-                        .menu(menu.size.0 as i32, 0)
+                        .menu(menu.size.0 as i32, 0, menu.can_suspend)
                         .contains(x, y)
                 {
                     self.close_session_menu();
@@ -945,5 +964,29 @@ impl Shell {
             }
             Action::Cancel | Action::ToggleStack | Action::SelectStack | Action::CopyStack => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_menu_hides_sleep_and_shrinks_when_suspend_is_unavailable() {
+        let full = visible_menu_entries(true);
+        assert_eq!(full.len(), 6);
+        assert_eq!(full[3].1, Action::Sleep);
+        assert_eq!(SessionScale(1.0).menu(1440, 0, true).height, 253);
+
+        let no_sleep = visible_menu_entries(false);
+        assert_eq!(no_sleep.len(), 5);
+        assert!(
+            !no_sleep
+                .iter()
+                .any(|(_, action, _, _)| *action == Action::Sleep)
+        );
+        assert_eq!(no_sleep[3].1, Action::Restart);
+        assert_eq!(no_sleep[4].1, Action::PowerOff);
+        assert_eq!(SessionScale(1.0).menu(1440, 0, false).height, 223);
     }
 }

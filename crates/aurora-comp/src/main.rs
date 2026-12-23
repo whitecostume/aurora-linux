@@ -23,6 +23,7 @@ mod output;
 mod overview;
 mod perf_osd;
 mod planes;
+mod power;
 mod render;
 use render::*;
 mod schedule;
@@ -802,16 +803,7 @@ struct App {
     client_requests_since_frame: usize,
     /// True while the screen is off for idleness. Input turns it back on.
     display_blanked: bool,
-    /// Time of the last suspend request, so a logind failure or a slow wake
-    /// cannot turn into a suspend loop.
-    last_suspend_at: Option<Instant>,
-    /// The logind "do not sleep" inhibitor held while `power.inhibit` is set.
-    /// logind holds the inhibit for as long as this fd is open.
-    sleep_inhibitor: Option<std::os::unix::io::OwnedFd>,
-    inhibitor_retry_at: Option<Instant>,
-    /// Set once per idle period so the suspend request is not repeated while
-    /// the session is going down.
-    suspend_requested: bool,
+    power: power::PowerRuntime,
     shell_listener: UnixListener,
     shell_stream: Option<UnixStream>,
     shell_rx: Vec<u8>,
@@ -1309,10 +1301,7 @@ fn setup_session_with_outputs(
         session_changed_since_frame: false,
         client_requests_since_frame: 0,
         display_blanked: false,
-        last_suspend_at: None,
-        sleep_inhibitor: None,
-        inhibitor_retry_at: None,
-        suspend_requested: false,
+        power: power::PowerRuntime::new(args.backend),
         next_window_id: 1,
         shell_listener,
         shell_stream: None,
@@ -1922,37 +1911,6 @@ fn send_frames_surface_tree(surface: &wl_surface::WlSurface, time: u32) {
         },
         |_, _, &()| true,
     );
-}
-
-/// Take a logind "idle" inhibitor.
-///
-/// `org.freedesktop.login1.Manager.Inhibit` returns a pipe fd; the inhibit is
-/// held for as long as the fd is open, so the compositor keeps the returned
-/// stream and dropping it releases the inhibit. logind's polkit policy allows
-/// a session to inhibit its own sleep without a prompt, which is what the
-/// "Prevent sleep" switch relies on.
-fn take_sleep_inhibitor() -> Result<std::os::unix::io::OwnedFd> {
-    let connection = zbus::blocking::Connection::system()
-        .context("connecting to the system bus for the sleep inhibitor")?;
-    let reply = connection
-        .call_method(
-            Some("org.freedesktop.login1"),
-            "/org/freedesktop/login1",
-            Some("org.freedesktop.login1.Manager"),
-            "Inhibit",
-            &(
-                "idle",
-                "Aurora",
-                "Prevent sleep was turned on in Settings",
-                "block",
-            ),
-        )
-        .context("calling logind Inhibit")?;
-    // zbus hands back its own fd wrapper; convert it to the std type so the
-    // App can simply hold and drop it. Closing the fd releases the inhibit.
-    let body = reply.body();
-    let fd: zbus::zvariant::Fd<'_> = body.deserialize().context("decoding the inhibitor fd")?;
-    std::os::fd::OwnedFd::try_from(fd).context("taking ownership of the inhibitor fd")
 }
 
 delegate_xdg_shell!(App);

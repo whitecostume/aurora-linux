@@ -2318,10 +2318,10 @@ impl App {
         let now = Instant::now();
         let dt = (now - self.last_tick).as_secs_f32();
         self.last_tick = now;
+        self.tick_power(now);
         if dt <= 0.0 || !dt.is_finite() {
             return;
         }
-        self.tick_power(now);
         self.overview_progress.step(dt);
         if let Some(switcher) = self.switcher.as_mut() {
             switcher.step(dt, self.settings.reduce_motion);

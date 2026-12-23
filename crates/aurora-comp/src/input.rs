@@ -1232,7 +1232,7 @@ impl App {
     }
 
     pub(super) fn on_touch_down(&mut self, slot: i32, location: Point<f64, Logical>, time: u32) {
-        self.note_input();
+        self.note_waking_input();
         self.touch_points.insert(slot, location);
         if self.locked {
             // Touch belongs to the lock surface only; no workspace swipe.
@@ -1423,7 +1423,7 @@ impl App {
     /// `pointer-gestures-v1`. The compositor has no zoom of its own, so apps
     /// (image viewers, browsers, maps) decide what the gesture means.
     pub(super) fn on_touchpad_pinch_begin(&mut self, fingers: u32, time: u32) {
-        self.note_input();
+        self.note_waking_input();
         if self.locked {
             return;
         }
@@ -1481,7 +1481,7 @@ impl App {
     /// Touchpad hold: forward like pinch. A client uses it for a press-and-
     /// hold (context menu, drag lock) without the compositor guessing.
     pub(super) fn on_touchpad_hold_begin(&mut self, fingers: u32, time: u32) {
-        self.note_input();
+        self.note_waking_input();
         if self.locked {
             return;
         }
@@ -1518,7 +1518,7 @@ impl App {
     /// travel switches workspaces and vertical travel opens or closes the
     /// overview. Fewer fingers are forwarded so apps can interpret them.
     pub(super) fn on_touchpad_swipe_begin(&mut self, fingers: u32, time: u32) {
-        self.note_input();
+        self.note_waking_input();
         if self.locked {
             return;
         }

@@ -536,6 +536,9 @@ pub(crate) fn run(args: Args) -> Result<()> {
     if let Some(x11) = &session_x11 {
         sockets.push(x11.wake_fd()?);
     }
+    if let Some(fd) = state.sleep_wake_fd() {
+        sockets.push(fd);
+    }
     for socket in sockets {
         loop_handle
             .insert_source(
@@ -1277,7 +1280,7 @@ impl DrmRuntime {
                 surface.clock.start(now);
                 app.live_perf
                     .begin_stage(&mut self.renderer, crate::live_perf::GpuStage::Composite);
-                let clear = if app.locked {
+                let clear = if app.locked || app.display_blanked {
                     Color32F::new(0.0, 0.0, 0.0, 1.0)
                 } else {
                     Color32F::TRANSPARENT
@@ -1544,16 +1547,21 @@ impl DrmRuntime {
             if let Err(err) = device.manager.activate(false) {
                 warn!(?err, "reactivating the DRM device failed");
             }
-            for surface in &mut device.surfaces {
-                surface.presenter.reset_buffers();
-                surface.vrr_request = None;
-                surface.feedback = None;
-                surface.clock = Default::default();
-                surface.dirty = true;
-                surface.frame_pending = false;
-                surface.pending_since = None;
-                surface.lock_frame_presented = false;
-            }
+        }
+        self.reset_surfaces();
+    }
+
+    fn reset_surfaces(&mut self) {
+        for surface in self.devices.values_mut().flat_map(|d| &mut d.surfaces) {
+            surface.presenter.reset_buffers();
+            surface.planes.backdrop = None;
+            surface.vrr_request = None;
+            surface.feedback = None;
+            surface.clock = Default::default();
+            surface.dirty = true;
+            surface.frame_pending = false;
+            surface.pending_since = None;
+            surface.lock_frame_presented = false;
         }
     }
 
@@ -1722,13 +1730,36 @@ impl App {
         }
     }
 
+    pub(super) fn drm_is_greeter(&self) -> bool {
+        self.drm
+            .try_borrow()
+            .is_ok_and(|d| d.as_ref().is_some_and(|r| r.greeter))
+    }
+
+    pub(super) fn drm_resume_from_sleep(&mut self) {
+        let active = self.drm.borrow_mut().as_mut().is_some_and(|r| {
+            if r.paused {
+                return false;
+            }
+            r.reset_surfaces();
+            r.hotplug.schedule(Instant::now());
+            true
+        });
+        if active {
+            self.drm_try_render("after sleep resume");
+        }
+    }
+
+    fn drm_try_render(&mut self, context: &str) {
+        if let Err(err) = self.drm_render_if_idle() {
+            warn!(%err, context, "DRM render failed");
+        }
+    }
+
     fn drm_session_activate(&mut self) {
         let handle = self.drm.clone();
-        {
-            let mut guard = handle.borrow_mut();
-            if let Some(runtime) = guard.as_mut() {
-                runtime.activate();
-            }
+        if let Some(runtime) = handle.borrow_mut().as_mut() {
+            runtime.activate();
         }
         // Time on a different VT counts neither as inactivity nor as one
         // giant animation frame. Waking the display keeps the lock intact.
@@ -1736,7 +1767,7 @@ impl App {
         self.unblank_display();
         self.poll_settings();
         self.note_scene_change();
-        let _ = self.drm_render_if_idle();
+        self.drm_try_render("after session activation");
     }
 
     /// Re-probe connectors after a udev change and publish the difference.
@@ -1833,7 +1864,7 @@ impl App {
             }
         }
         self.note_scene_change();
-        let _ = self.drm_render_if_idle();
+        self.drm_try_render("after hotplug");
     }
 
     /// The scale a newly attached connector should use: whatever the session
@@ -2031,28 +2062,17 @@ impl App {
             }
             for at in [
                 runtime.hotplug.0,
-                self.inhibitor_retry_at,
+                self.power.next_deadline(
+                    self.last_input_at,
+                    self.display_blanked,
+                    &self.settings.power,
+                ),
                 runtime.rescue_requested_at.map(|t| t + RESCUE_LOCK_TIMEOUT),
             ]
             .into_iter()
             .flatten()
             {
                 wake(at);
-            }
-            let power = &self.settings.power;
-            if !self.suspend_requested {
-                if !self.display_blanked && power.blank_minutes() != 0 {
-                    wake(
-                        self.last_input_at
-                            + Duration::from_secs(u64::from(power.blank_minutes()) * 60),
-                    );
-                }
-                if !power.inhibit && power.suspend_minutes() != 0 {
-                    wake(
-                        self.last_input_at
-                            + Duration::from_secs(u64::from(power.suspend_minutes()) * 60),
-                    );
-                }
             }
             let osd = self
                 .perf_osd
@@ -2090,11 +2110,12 @@ impl App {
         self.poll_notifications();
         self.poll_control();
         self.inject_test_input();
+        self.poll_sleep_events();
         // Keep a wall-clock paced render loop alive. Some virtual GPUs
         // complete page flips without a real 60 Hz vblank clock, so relying on
         // vblank alone would spin at render speed; render_if_idle applies the
         // mode's frame interval.
-        let _ = self.drm_render_if_idle();
+        self.drm_try_render("poll");
         let should_stop = {
             let handle = self.drm.clone();
             let guard = handle.borrow();

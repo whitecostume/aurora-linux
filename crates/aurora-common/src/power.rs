@@ -39,6 +39,51 @@ impl SessionPowerAction {
     }
 }
 
+/// Interpret a `systemd-logind` `CanSuspend` reply (`"yes"`, `"challenge"`,
+/// `"no"`, `"na"`). Only `"yes"` and `"challenge"` permit suspend.
+pub fn parse_can_suspend(answer: &str) -> bool {
+    matches!(answer.trim(), "yes" | "challenge")
+}
+
+/// Optional test override (`AURORA_CAN_SUSPEND=0|1`) so headless scenes can
+/// exercise both suspend-capable and suspend-disabled UI without a live logind.
+pub fn can_suspend_override() -> Option<bool> {
+    match std::env::var("AURORA_CAN_SUSPEND").ok()?.trim() {
+        "0" | "false" | "no" => Some(false),
+        "1" | "true" | "yes" => Some(true),
+        _ => None,
+    }
+}
+
+/// Ask `systemd-logind` whether this machine supports suspend.
+///
+/// Falls back to `true` when the system bus or `org.freedesktop.login1` is
+/// unavailable (for example in headless tests without systemd), so reference
+/// layouts keep all power controls unless logind explicitly refuses suspend.
+#[cfg(feature = "logind")]
+pub fn can_suspend() -> bool {
+    if let Some(value) = can_suspend_override() {
+        return value;
+    }
+    query_logind_can_suspend().unwrap_or(true)
+}
+
+#[cfg(feature = "logind")]
+fn query_logind_can_suspend() -> Option<bool> {
+    let connection = zbus::blocking::Connection::system().ok()?;
+    let reply = connection
+        .call_method(
+            Some("org.freedesktop.login1"),
+            "/org/freedesktop/login1",
+            Some("org.freedesktop.login1.Manager"),
+            "CanSuspend",
+            &(),
+        )
+        .ok()?;
+    let answer: String = reply.body().deserialize().ok()?;
+    Some(parse_can_suspend(&answer))
+}
+
 /// Minutes of idle time the settings window offers for blanking. `0` is
 /// "Never", which is also the first entry, so the choice index maps directly
 /// onto the list.
@@ -331,5 +376,14 @@ mod tests {
         // And an older settings file without a `power` key gets the defaults.
         let old: PowerSettings = serde_json::from_str("{}").unwrap();
         assert_eq!(old, PowerSettings::default());
+    }
+
+    #[test]
+    fn can_suspend_accepts_only_yes_and_challenge() {
+        assert!(parse_can_suspend("yes"));
+        assert!(parse_can_suspend("challenge"));
+        assert!(!parse_can_suspend("no"));
+        assert!(!parse_can_suspend("na"));
+        assert!(!parse_can_suspend(""));
     }
 }
