@@ -799,16 +799,8 @@ impl App {
             self.search_focused,
             &text::t(placeholder),
         );
-        if self.search_focused
-            && self.ime_entered
-            && let Some(ime) = &self.text_input
-        {
-            let cursor = (caret, input.y, input.height);
-            if self.ime_cursor != Some(cursor) {
-                self.ime_cursor = Some(cursor);
-                ime.set_cursor_rectangle(caret, input.y, 2, input.height);
-                ime.commit();
-            }
+        if self.search_focused {
+            self.ime_cursor = Some((caret, input.y, input.height));
         }
         self.add_control(search, Control::Search);
     }
@@ -2287,7 +2279,7 @@ impl App {
         );
     }
 
-    pub(super) fn draw_store(&mut self) -> RasterSurface {
+    pub(super) fn draw_store(&mut self, feedback: &mut aurora_ui::Feedback) -> RasterSurface {
         if self.library.loaded
             && let Some(reference) = self.ui.requested_remove.take()
             && let Some(app) = self
@@ -2468,8 +2460,8 @@ impl App {
         {
             let signature = dump.join(" ");
             if signature != self.last_state_dump {
-                eprintln!("store-v2 {signature}");
-                self.last_state_dump = signature;
+                self.last_state_dump = signature.clone();
+                self.pending_state_dump = Some(signature);
             }
         }
         let controls = self
@@ -2485,7 +2477,7 @@ impl App {
                     _ => r.rounded(6.),
                 }
             });
-        self.feedback.paint(&mut canvas, &self.theme, controls);
+        feedback.paint(&mut canvas, &self.theme, controls);
         canvas
     }
 
@@ -2599,8 +2591,8 @@ impl App {
         }
     }
 
-    pub(super) fn redraw_store_pointer(&mut self, event: &PointerEvent) -> bool {
-        let point = event.position;
+    pub(super) fn redraw_store_pointer(&mut self, event: &PointerInput) -> bool {
+        let point = (event.x, event.y);
         match &event.kind {
             PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
                 let old = self.ui.pointer.and_then(|point| {
@@ -2678,7 +2670,7 @@ impl App {
         self.ui.scroll != old
     }
 
-    pub(super) fn store_key(&mut self, event: KeyEvent) {
+    pub(super) fn store_key(&mut self, event: KeyInput) {
         if self.ui.removal.is_some() {
             match event.keysym {
                 Keysym::Escape => self.fire_store(Control::CancelRemove),

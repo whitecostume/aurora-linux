@@ -401,10 +401,7 @@ dependencies = [
  "image",
  "libc",
  "libflatpak",
- "smithay-client-toolkit",
  "tempfile",
- "wayland-client",
- "wayland-protocols",
 ]
 
 [[package]]
@@ -546,10 +543,6 @@ dependencies = [
  "aurora-scene",
  "aurora-text",
  "aurora-ui",
- "smithay-client-toolkit",
- "wayland-backend",
- "wayland-client",
- "wayland-protocols",
 ]
 
 [[package]]
@@ -567,10 +560,6 @@ dependencies = [
  "gio",
  "image",
  "libc",
- "smithay-client-toolkit",
- "wayland-backend",
- "wayland-client",
- "wayland-protocols",
 ]
 
 [[package]]
@@ -594,10 +583,6 @@ dependencies = [
  "aurora-ui",
  "serde",
  "serde_json",
- "smithay-client-toolkit",
- "wayland-backend",
- "wayland-client",
- "wayland-protocols",
 ]
 
 [[package]]
@@ -666,11 +651,7 @@ dependencies = [
  "libc",
  "serde",
  "serde_json",
- "smithay-client-toolkit",
  "tempfile",
- "wayland-backend",
- "wayland-client",
- "wayland-protocols",
  "zeroize",
 ]
 
@@ -749,7 +730,6 @@ dependencies = [
  "aurora-common",
  "aurora-i18n",
  "aurora-i18n-build",
- "aurora-scene",
  "aurora-text",
  "aurora-ui",
  "clap",
@@ -757,10 +737,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
- "smithay-client-toolkit",
  "tempfile",
- "wayland-client",
- "wayland-protocols",
 ]
 
 [[package]]
@@ -862,10 +839,7 @@ dependencies = [
  "libc",
  "serde",
  "serde_json",
- "smithay-client-toolkit",
  "tempfile",
- "wayland-client",
- "wayland-protocols",
  "zbus",
  "zeroize",
 ]
@@ -929,9 +903,6 @@ dependencies = [
  "image",
  "serde",
  "serde_json",
- "smithay-client-toolkit",
- "wayland-client",
- "wayland-protocols",
  "zbus",
 ]
 
@@ -949,9 +920,6 @@ dependencies = [
  "aurora-ui",
  "libc",
  "portable-pty",
- "smithay-client-toolkit",
- "wayland-client",
- "wayland-protocols",
 ]
 
 [[package]]

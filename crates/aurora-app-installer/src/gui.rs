@@ -6,45 +6,18 @@ use super::{
     backend::{Control, ICON_SIZE, Launch, Package, Progress, Stage},
     strings,
 };
-use anyhow::{Context, Result};
+use anyhow::Result;
 use aurora_apps::{PackageInstaller, Risk};
 use aurora_common::{i18n, settings::Settings, theme::Theme};
 use aurora_text::{
     RasterSurface, TextColor, TextRenderer, TextStyle, WEIGHT_BODY, WEIGHT_LABEL, WEIGHT_TITLE,
 };
 use aurora_ui::{
-    cursor::CursorShapeClient,
-    scene::{CursorHint, SceneSurface},
-};
-use smithay_client_toolkit::{
-    compositor::{CompositorHandler, CompositorState},
-    delegate_compositor, delegate_keyboard, delegate_output, delegate_pointer, delegate_registry,
-    delegate_seat, delegate_shm, delegate_xdg_shell, delegate_xdg_window,
-    output::{OutputHandler, OutputState},
-    reexports::{
-        calloop::EventLoop,
-        calloop_wayland_source::WaylandSource,
-        client::{
-            Connection, Dispatch, QueueHandle, delegate_noop,
-            globals::registry_queue_init,
-            protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_surface},
-        },
+    app::{
+        AppConfig, AppContext, AppKeysym, AppPointerKind, AuroraApp, KeyInput, PointerInput,
+        run_app,
     },
-    registry::{ProvidesRegistryState, RegistryState},
-    registry_handlers,
-    seat::{
-        Capability, SeatHandler, SeatState,
-        keyboard::{KeyEvent, KeyboardHandler, Keysym, Modifiers},
-        pointer::{PointerEvent, PointerEventKind, PointerHandler},
-    },
-    shell::{
-        WaylandSurface,
-        xdg::{
-            XdgShell,
-            window::{Window, WindowConfigure, WindowDecorations, WindowHandler},
-        },
-    },
-    shm::{Shm, ShmHandler},
+    scene::{CursorHint, HitInfo, PresentBackend, SceneNode, canvas_node},
 };
 use std::{
     path::PathBuf,
@@ -53,17 +26,6 @@ use std::{
         mpsc::{self, Receiver, Sender},
     },
     time::Duration,
-};
-use wayland_protocols::wp::{
-    cursor_shape::v1::client::{
-        wp_cursor_shape_device_v1::WpCursorShapeDeviceV1,
-        wp_cursor_shape_manager_v1::WpCursorShapeManagerV1,
-    },
-    fractional_scale::v1::client::{
-        wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
-        wp_fractional_scale_v1::{self, WpFractionalScaleV1},
-    },
-    viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
 };
 
 // appimage-installer.html .appimage-content: 560x406; the 34 px titlebar
@@ -133,15 +95,6 @@ enum Event {
     Finished(Result<(Option<Launch>, Option<image::RgbaImage>)>),
 }
 struct App {
-    feedback: aurora_ui::Feedback,
-    registry_state: RegistryState,
-    _compositor_state: CompositorState,
-    output_state: OutputState,
-    seat_state: SeatState,
-    shm: Shm,
-    window: Window,
-    scene: SceneSurface,
-    cursor_shape: CursorShapeClient,
     text: TextRenderer,
     theme: Theme,
     path: PathBuf,
@@ -164,52 +117,16 @@ struct App {
     preview_reference: Option<aurora_apps::FlatpakRef>,
     hover: Option<usize>,
     focus: Option<usize>,
-    configured: bool,
     dirty: bool,
     exit: bool,
-    keyboard: Option<wl_keyboard::WlKeyboard>,
-    pointer: Option<wl_pointer::WlPointer>,
+    layout_dumped: bool,
 }
 
 pub fn run(path: PathBuf, format: PackageInstaller) -> Result<()> {
-    let conn = Connection::connect_to_env().context("connecting installer to Wayland")?;
-    let (globals, queue) = registry_queue_init(&conn)?;
-    let qh = queue.handle();
-    let mut event_loop: EventLoop<App> = EventLoop::try_new()?;
-    let compositor_state = CompositorState::bind(&globals, &qh)?;
-    let shell = XdgShell::bind(&globals, &qh)?;
-    let shm = Shm::bind(&globals, &qh)?;
     let settings = Settings::load();
     i18n::set_language(settings.language);
-    let window = shell.create_window(
-        compositor_state.create_surface(&qh),
-        WindowDecorations::RequestServer,
-        &qh,
-    );
-    window.set_title(strings::t(strings::Key::InstallerFlatpakTitle));
-    window.set_app_id("org.aurora.AppInstaller");
-    window.set_min_size(Some((WIDTH as u32, HEIGHT as u32)));
-    window.set_max_size(Some((WIDTH as u32, HEIGHT as u32)));
-    window.commit();
-    let scene = SceneSurface::new(
-        &globals,
-        &qh,
-        &shm,
-        window.wl_surface(),
-        (WIDTH * HEIGHT * 4) as usize,
-    )?;
-    let cursor_shape = CursorShapeClient::bind(&globals, &qh);
     let (tx, rx) = mpsc::channel();
     let mut app = App {
-        feedback: aurora_ui::Feedback::default(),
-        registry_state: RegistryState::new(&globals),
-        _compositor_state: compositor_state,
-        output_state: OutputState::new(&globals, &qh),
-        seat_state: SeatState::new(&globals, &qh),
-        shm,
-        window,
-        scene,
-        cursor_shape,
         text: TextRenderer::new(),
         theme: Theme::from(&settings),
         path,
@@ -232,11 +149,9 @@ pub fn run(path: PathBuf, format: PackageInstaller) -> Result<()> {
         preview_reference: None,
         hover: None,
         focus: None,
-        configured: false,
         dirty: true,
         exit: false,
-        keyboard: None,
-        pointer: None,
+        layout_dumped: false,
     };
     // Screenshot previews are compiled out of release builds and never write
     // files. Interactive tests use actual clicks and the real worker instead.
@@ -268,25 +183,22 @@ pub fn run(path: PathBuf, format: PackageInstaller) -> Result<()> {
     if !app.preview {
         app.check();
     }
-    WaylandSource::new(conn, queue).insert(event_loop.handle())?;
-    let mut mtime = Settings::mtime();
-    while !app.exit {
-        event_loop.dispatch(app.feedback.timeout(Duration::from_millis(30)), &mut app)?;
-        app.dirty |= app.feedback.animating();
-        app.poll();
-        if Settings::mtime() != mtime {
-            mtime = Settings::mtime();
-            let settings = Settings::load();
-            app.theme = Theme::from(&settings);
-            i18n::set_language(settings.language);
-            app.window
-                .set_title(strings::t(strings::Key::InstallerFlatpakTitle));
-            app.dirty = true;
-        }
-        if app.configured && app.dirty {
-            app.draw()?;
-        }
-    }
+
+    let mut config = AppConfig::new(
+        "org.aurora.AppInstaller",
+        strings::t(strings::Key::InstallerFlatpakTitle),
+        WIDTH,
+        HEIGHT,
+    );
+    config.min_size = Some((WIDTH, HEIGHT));
+    config.max_size = Some((WIDTH, HEIGHT));
+    config.fixed_floating_size = true;
+    config.backend = PresentBackend::Auto;
+    config.tick_interval = Duration::from_millis(30);
+    config.watch_settings = true;
+    config.settings = Some(settings);
+
+    run_app(config, app)?;
     Ok(())
 }
 
@@ -531,7 +443,7 @@ impl App {
             _ => self.exit = true,
         }
     }
-    fn draw(&mut self) -> Result<()> {
+    fn draw(&mut self, feedback: &mut aurora_ui::Feedback) -> SceneNode {
         let mut canvas = RasterSurface::new_transparent(WIDTH, HEIGHT);
         canvas.fill_rect(0, 0, WIDTH, HEIGHT, color(self.theme.surface));
         let view = view::Presentation::for_app(self);
@@ -741,7 +653,7 @@ impl App {
                 color(self.theme.accent),
             );
         }
-        self.feedback.sample(self.theme.reduce_motion);
+        feedback.sample(self.theme.reduce_motion);
         let mut controls = Vec::with_capacity(2);
         for (index, button) in buttons().into_iter().enumerate() {
             if index < self.first_action() {
@@ -770,9 +682,7 @@ impl App {
                 fill = blend(fill, self.theme.surface, 0.5);
                 ink = blend(ink, self.theme.surface, 0.5);
             } else {
-                let amount = self
-                    .feedback
-                    .hover_amount(button.into(), self.hover == Some(index));
+                let amount = feedback.hover_amount(button.into(), self.hover == Some(index));
                 for channel in &mut fill[..3] {
                     *channel = (*channel as f32 * (1.0 + 0.12 * amount)).min(255.0) as u8;
                 }
@@ -810,18 +720,9 @@ impl App {
                 color(ink),
             );
         }
-        self.feedback.paint(&mut canvas, &self.theme, controls);
-        self.scene.present_canvas_with_overlay(
-            self.window.wl_surface(),
-            &canvas,
-            &self.theme,
-            Some(&self.text),
-            WIDTH,
-            HEIGHT,
-            Vec::new(),
-        )?;
+        feedback.paint(&mut canvas, &self.theme, controls);
         self.dirty = false;
-        Ok(())
+        canvas_node(1, WIDTH, HEIGHT, &canvas, Vec::new())
     }
 }
 
@@ -860,61 +761,57 @@ fn ellipsize(text: &mut TextRenderer, value: &str, style: TextStyle, width: f32)
     format!("{result}…")
 }
 
-impl WindowHandler for App {
-    fn request_close(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &Window) {
+impl AuroraApp for App {
+    fn build(&mut self, ctx: &mut AppContext<'_>) -> SceneNode {
+        self.draw(ctx.feedback_mut())
+    }
+
+    fn after_present(&mut self, _ctx: &mut AppContext<'_>) {
+        if !self.layout_dumped {
+            self.layout_dumped = true;
+            println!(
+                "app-installer layout content=560x406 inset=24 file=24,130,512,84 actions=272,350,264,32"
+            );
+        }
+    }
+
+    fn on_tick(&mut self, ctx: &mut AppContext<'_>) {
+        self.poll();
+        if self.dirty {
+            self.dirty = false;
+            ctx.request_redraw();
+        }
+        if self.exit {
+            ctx.request_exit();
+        }
+    }
+
+    fn on_settings_changed(&mut self, ctx: &mut AppContext<'_>, settings: &Settings) {
+        self.theme = Theme::from(settings);
+        ctx.set_title(strings::t(strings::Key::InstallerFlatpakTitle));
+        ctx.request_redraw();
+    }
+
+    fn on_close_requested(&mut self, ctx: &mut AppContext<'_>) -> bool {
         self.close();
+        if self.dirty {
+            self.dirty = false;
+            ctx.request_redraw();
+        }
+        self.exit
     }
-    fn configure(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &Window,
-        _: WindowConfigure,
-        _: u32,
-    ) {
-        self.configured = true;
-        self.dirty = true;
-        println!(
-            "app-installer layout content=560x406 inset=24 file=24,130,512,84 actions=272,350,264,32"
-        );
-    }
-}
-impl KeyboardHandler for App {
-    fn enter(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_keyboard::WlKeyboard,
-        _: &wl_surface::WlSurface,
-        _: u32,
-        _: &[u32],
-        _: &[Keysym],
-    ) {
-    }
-    fn leave(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_keyboard::WlKeyboard,
-        _: &wl_surface::WlSurface,
-        _: u32,
-    ) {
-    }
-    fn press_key(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_keyboard::WlKeyboard,
-        _: u32,
-        event: KeyEvent,
-    ) {
+
+    fn on_key(&mut self, ctx: &mut AppContext<'_>, event: KeyInput) {
+        if !event.pressed {
+            return;
+        }
         match event.keysym {
-            Keysym::Escape => self.close(),
-            Keysym::Up => self.scroll_permissions(-1),
-            Keysym::Down => self.scroll_permissions(1),
-            Keysym::Page_Up => self.scroll_permissions(-(PERMISSION_ROWS as isize)),
-            Keysym::Page_Down => self.scroll_permissions(PERMISSION_ROWS as isize),
-            Keysym::Tab | Keysym::ISO_Left_Tab => {
+            AppKeysym::Escape => self.close(),
+            AppKeysym::Up => self.scroll_permissions(-1),
+            AppKeysym::Down => self.scroll_permissions(1),
+            AppKeysym::Page_Up => self.scroll_permissions(-(PERMISSION_ROWS as isize)),
+            AppKeysym::Page_Down => self.scroll_permissions(PERMISSION_ROWS as isize),
+            AppKeysym::Tab | AppKeysym::ISO_Left_Tab => {
                 let next = match self.focus {
                     None => self.first_action(),
                     Some(index) => 1 - index,
@@ -926,213 +823,62 @@ impl KeyboardHandler for App {
                 });
                 self.dirty = true;
             }
-            Keysym::Return | Keysym::KP_Enter | Keysym::space => {
+            AppKeysym::Return | AppKeysym::KP_Enter | AppKeysym::space => {
                 self.act(self.focus.unwrap_or_else(|| self.first_action()));
             }
             _ => {}
         }
-    }
-    fn release_key(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_keyboard::WlKeyboard,
-        _: u32,
-        _: KeyEvent,
-    ) {
-    }
-    fn update_modifiers(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_keyboard::WlKeyboard,
-        _: u32,
-        _: Modifiers,
-        _: u32,
-    ) {
-    }
-}
-impl PointerHandler for App {
-    fn pointer_frame(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_pointer::WlPointer,
-        events: &[PointerEvent],
-    ) {
-        for event in events {
-            if &event.surface != self.window.wl_surface() {
-                continue;
-            }
-            self.feedback.pointer(&event.kind, event.position);
-            let hovered = button_at(event.position.0, event.position.1)
-                .filter(|&i| i >= self.first_action() && self.enabled(i));
-            if hovered != self.hover {
-                self.hover = hovered;
-                self.dirty = true;
-            }
-            self.cursor_shape.sync_pointer(
-                &event.kind,
-                if hovered.is_some() {
-                    CursorHint::Pointer
-                } else {
-                    CursorHint::Default
-                },
-            );
-            match event.kind {
-                PointerEventKind::Press { button: 0x110, .. } => {
-                    if let Some(index) = hovered {
-                        self.act(index);
-                    }
-                }
-                PointerEventKind::Axis { vertical, .. }
-                    if (f64::from(INSET)..f64::from(INSET + BODY_W))
-                        .contains(&event.position.0)
-                        && (f64::from(PERMISSION_Y)
-                            ..f64::from(PERMISSION_Y + PERMISSION_HEIGHT))
-                            .contains(&event.position.1)
-                        && vertical.absolute != 0.0 =>
-                {
-                    self.scroll_permissions(if vertical.absolute < 0.0 { -1 } else { 1 });
-                }
-                PointerEventKind::Leave { .. } => {
-                    self.hover = None;
-                    self.dirty = true;
-                }
-                _ => {}
-            }
+        if self.exit {
+            ctx.request_exit();
+        } else if self.dirty {
+            self.dirty = false;
+            ctx.request_redraw();
         }
     }
-}
-impl CompositorHandler for App {
-    fn scale_factor_changed(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_surface::WlSurface,
-        new_factor: i32,
-    ) {
-        if self.scene.set_integer_scale(new_factor) {
+
+    fn on_pointer(&mut self, ctx: &mut AppContext<'_>, event: PointerInput) {
+        let hovered =
+            button_at(event.x, event.y).filter(|&i| i >= self.first_action() && self.enabled(i));
+        if hovered != self.hover {
+            self.hover = hovered;
             self.dirty = true;
         }
-    }
-    fn transform_changed(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_surface::WlSurface,
-        _: wl_output::Transform,
-    ) {
-    }
-    fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: u32) {}
-    fn surface_enter(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_surface::WlSurface,
-        _: &wl_output::WlOutput,
-    ) {
-    }
-    fn surface_leave(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_surface::WlSurface,
-        _: &wl_output::WlOutput,
-    ) {
-    }
-}
-impl OutputHandler for App {
-    fn output_state(&mut self) -> &mut OutputState {
-        &mut self.output_state
-    }
-    fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
-    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
-    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
-}
-impl SeatHandler for App {
-    fn seat_state(&mut self) -> &mut SeatState {
-        &mut self.seat_state
-    }
-    fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
-    fn new_capability(
-        &mut self,
-        _: &Connection,
-        qh: &QueueHandle<Self>,
-        seat: wl_seat::WlSeat,
-        cap: Capability,
-    ) {
-        if cap == Capability::Keyboard && self.keyboard.is_none() {
-            self.keyboard = self.seat_state.get_keyboard(qh, &seat, None).ok();
-        }
-        if cap == Capability::Pointer && self.pointer.is_none() {
-            self.pointer = self.seat_state.get_pointer(qh, &seat).ok();
-            if let Some(pointer) = self.pointer.as_ref() {
-                self.cursor_shape.attach_pointer(pointer, qh);
+        match event.kind {
+            AppPointerKind::Press { button: 0x110, .. } => {
+                if let Some(index) = hovered {
+                    self.act(index);
+                }
             }
+            AppPointerKind::Axis { vertical, .. }
+                if (f64::from(INSET)..f64::from(INSET + BODY_W)).contains(&event.x)
+                    && (f64::from(PERMISSION_Y)..f64::from(PERMISSION_Y + PERMISSION_HEIGHT))
+                        .contains(&event.y)
+                    && vertical.absolute != 0.0 =>
+            {
+                self.scroll_permissions(if vertical.absolute < 0.0 { -1 } else { 1 });
+            }
+            AppPointerKind::Leave { .. } => {
+                self.hover = None;
+                self.dirty = true;
+            }
+            _ => {}
+        }
+        if self.exit {
+            ctx.request_exit();
+        } else if self.dirty {
+            self.dirty = false;
+            ctx.request_redraw();
         }
     }
-    fn remove_capability(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: wl_seat::WlSeat,
-        cap: Capability,
-    ) {
-        if cap == Capability::Keyboard
-            && let Some(keyboard) = self.keyboard.take()
-        {
-            keyboard.release();
-        }
-        if cap == Capability::Pointer
-            && let Some(pointer) = self.pointer.take()
-        {
-            self.cursor_shape.detach_pointer();
-            pointer.release();
-        }
-    }
-    fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
-}
-impl ShmHandler for App {
-    fn shm_state(&mut self) -> &mut Shm {
-        &mut self.shm
-    }
-}
-impl ProvidesRegistryState for App {
-    fn registry(&mut self) -> &mut RegistryState {
-        &mut self.registry_state
-    }
-    registry_handlers![OutputState, SeatState];
-}
-impl Dispatch<WpFractionalScaleV1, ()> for App {
-    fn event(
-        state: &mut Self,
-        _: &WpFractionalScaleV1,
-        event: wp_fractional_scale_v1::Event,
-        _: &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        if let wp_fractional_scale_v1::Event::PreferredScale { scale } = event
-            && state.scene.set_preferred_scale(scale)
-        {
-            state.dirty = true;
-        }
-    }
-}
 
-delegate_noop!(App: ignore WpFractionalScaleManagerV1);
-delegate_noop!(App: ignore WpViewporter);
-delegate_noop!(App: ignore WpViewport);
-delegate_noop!(App: ignore WpCursorShapeManagerV1);
-delegate_noop!(App: ignore WpCursorShapeDeviceV1);
-
-delegate_compositor!(App);
-delegate_output!(App);
-delegate_registry!(App);
-delegate_seat!(App);
-delegate_shm!(App);
-delegate_keyboard!(App);
-delegate_pointer!(App);
-delegate_xdg_shell!(App);
-delegate_xdg_window!(App);
+    fn cursor_hint_at(&self, _hit: Option<&HitInfo>, x: f64, y: f64) -> CursorHint {
+        if button_at(x, y)
+            .filter(|&i| i >= self.first_action() && self.enabled(i))
+            .is_some()
+        {
+            CursorHint::Pointer
+        } else {
+            CursorHint::Default
+        }
+    }
+}

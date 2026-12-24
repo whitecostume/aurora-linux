@@ -15,7 +15,3 @@ aurora-common = { path = "../aurora-common" }
 aurora-text = { path = "../aurora-text" }
 serde.workspace = true
 serde_json.workspace = true
-smithay-client-toolkit.workspace = true
-wayland-backend.workspace = true
-wayland-client.workspace = true
-wayland-protocols = { workspace = true, features = ["client"] }

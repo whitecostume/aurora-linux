@@ -34,7 +34,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use aurora_apps::store::{self, Catalog, Loaded, Scope, Source, StoreApp};
 use aurora_common::{
     i18n,
@@ -66,40 +66,13 @@ mod media;
 mod transactions;
 mod ui;
 
-use smithay_client_toolkit::{
-    compositor::{CompositorHandler, CompositorState},
-    delegate_compositor, delegate_keyboard, delegate_output, delegate_pointer, delegate_registry,
-    delegate_seat, delegate_shm, delegate_xdg_shell, delegate_xdg_window,
-    output::{OutputHandler, OutputState},
-    reexports::{
-        calloop::EventLoop,
-        calloop_wayland_source::WaylandSource,
-        client::{
-            Connection, Dispatch, QueueHandle,
-            globals::registry_queue_init,
-            protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_surface},
-        },
+use aurora_ui::{
+    app::{
+        AppConfig, AppContext, AppImeField, AppKeysym as Keysym, AppModifiers as Modifiers,
+        AppPointerKind as PointerEventKind, AuroraApp, KeyInput, PointerInput, SceneNode, run_app,
     },
-    registry::{ProvidesRegistryState, RegistryState},
-    registry_handlers,
-    seat::{
-        Capability, SeatHandler, SeatState,
-        keyboard::{KeyEvent, KeyboardHandler, Keysym, Modifiers},
-        pointer::{PointerEvent, PointerEventKind, PointerHandler},
-    },
-    shell::{
-        WaylandSurface,
-        xdg::{
-            XdgShell,
-            window::{Window, WindowConfigure, WindowDecorations, WindowHandler},
-        },
-    },
-    shm::{Shm, ShmHandler},
-};
-use wayland_client::delegate_noop;
-use wayland_protocols::wp::text_input::zv3::client::{
-    zwp_text_input_manager_v3::ZwpTextInputManagerV3,
-    zwp_text_input_v3::{ContentHint, ContentPurpose, Event as TextInputEvent, ZwpTextInputV3},
+    ime::{ImePurpose, TextInputSession},
+    scene::canvas_node,
 };
 
 // The window is laid out from `layout.rs`; these are the state measurements
@@ -127,59 +100,18 @@ fn main() -> Result<()> {
         return transactions::serve();
     }
 
-    let conn = Connection::connect_to_env().context("connecting to Wayland")?;
-    let (globals, event_queue) = registry_queue_init(&conn)?;
-    let qh = event_queue.handle();
-
-    let mut event_loop: EventLoop<App> = EventLoop::try_new()?;
-    let loop_handle = event_loop.handle();
-
-    let compositor = CompositorState::bind(&globals, &qh).context("wl_compositor")?;
-    let xdg_shell = XdgShell::bind(&globals, &qh).context("xdg-shell")?;
-    let shm = Shm::bind(&globals, &qh).context("wl_shm")?;
-
     let settings = Settings::load();
     apply_settings(&settings);
-
-    let surface = compositor.create_surface(&qh);
-    let window = xdg_shell.create_window(surface, WindowDecorations::RequestServer, &qh);
-    window.set_title(text::t(text::Key::WindowTitle));
-    window.set_app_id("org.aurora.Store");
-    window.set_min_size(Some((798, 564)));
-    window.commit();
-
-    let scene = aurora_ui::scene::SceneSurface::new(
-        &globals,
-        &qh,
-        &shm,
-        window.wl_surface(),
-        1400 * 900 * 4 * 2,
-    )
-    .context("creating store scene surface")?;
-    let cursor_shape = aurora_ui::cursor::CursorShapeClient::bind(&globals, &qh);
-    let output_state = OutputState::new(&globals, &qh);
-    let seat_state = SeatState::new(&globals, &qh);
 
     let mut search = TextInput::new().with_max_chars(64);
     if let Ok(query) = env::var("AURORA_STORE_SEARCH") {
         search.set_text(query);
     }
     let mut app = App {
-        feedback: aurora_ui::Feedback::default(),
-        registry_state: RegistryState::new(&globals),
-        compositor_state: compositor,
-        output_state,
-        seat_state,
-        shm,
-        window,
-        scene,
-        cursor_shape,
         width: 1118,
         height: 684,
         icons: HashMap::new(),
         icon_registry: None,
-        configured: false,
-        configure_pending: false,
         exit: false,
         text: TextRenderer::new(),
         loaded: None,
@@ -189,10 +121,6 @@ fn main() -> Result<()> {
         flathub_search: FlathubSearch::default(),
         search_focused: false,
         keyboard_focused: false,
-        text_input_manager: globals.bind(&qh, 1..=1, ()).ok(),
-        text_input: None,
-        ime_entered: false,
-        ime_commit: None,
         ime_cursor: None,
         installed: Vec::new(),
         library: library::Library::default(),
@@ -205,12 +133,9 @@ fn main() -> Result<()> {
         status: None,
         hover: None,
         focus: None,
-        pointer: None,
-        keyboard: None,
         modifiers: Modifiers::default(),
         theme: Theme::from(&settings),
         reduce_motion: settings.reduce_motion,
-        settings_mtime: Settings::mtime(),
         cancel_deadline: None,
         transactions: transactions::Client::default(),
         hooks_applied: false,
@@ -218,6 +143,7 @@ fn main() -> Result<()> {
         opened_log: false,
         browsed: false,
         last_state_dump: String::new(),
+        pending_state_dump: None,
     };
 
     // Installation prepares Flathub itself. A startup AppStream refresh would
@@ -240,91 +166,17 @@ fn main() -> Result<()> {
     app.show_running_queue();
     app.apply_startup_hooks();
 
-    WaylandSource::new(conn.clone(), event_queue).insert(loop_handle)?;
-
-    while !app.exit {
-        // Poll the shared settings file, so a theme or language switch repaints
-        // an open store window rather than leaving it on the previous palette
-        // or language.
-        if Settings::mtime() != app.settings_mtime {
-            app.settings_mtime = Settings::mtime();
-            let settings = Settings::load();
-            apply_settings(&settings);
-            app.theme = Theme::from(&settings);
-            if app.text_size != settings.text_size {
-                app.text_size = settings.text_size;
-                app.ime_cursor = None;
-                app.reset_text_scroll();
-            }
-            app.reduce_motion = settings.reduce_motion;
-            app.window.set_title(text::t(text::Key::WindowTitle));
-            app.draw(&qh)?;
-        }
-        // A running install animates a progress bar; the skeleton is static.
-        let timeout = if !app.jobs.is_empty() {
-            Duration::from_millis(33)
-        } else {
-            Duration::from_millis(100)
-        };
-        event_loop.dispatch(app.feedback.timeout(timeout), &mut app)?;
-
-        // The catalogue worker reports once. Apply the headless hooks on the
-        // first frame that has a catalogue, exactly as the old synchronous
-        // load did.
-        if app.poll_catalogue() {
-            app.apply_startup_hooks();
-            if !app.exit {
-                app.draw(&qh)?;
-            }
-        }
-        // A test can ask the search-empty state to take its own
-        // "browse categories" action, which a static screenshot cannot click.
-        if app.apply_deferred_hooks() && !app.exit {
-            app.draw(&qh)?;
-        }
-        // Cancel is a request; the worker kills and reaps the child, then
-        // reports back, so the UI returns to idle only once there is no
-        // process left behind.
-        if app
-            .cancel_deadline
-            .is_some_and(|deadline| Instant::now() >= deadline)
-        {
-            app.cancel_deadline = None;
-            if let Some(id) = env::var("AURORA_STORE_CANCEL_ID")
-                .ok()
-                .or_else(|| app.jobs.first().map(|job| job.id.clone()))
-            {
-                app.cancel_job(&id);
-            }
-        }
-        let job_changed = app.poll_job();
-        let library_changed = app.library.poll();
-        if library_changed {
-            if app.installed != app.library.installed {
-                app.installed.clone_from(&app.library.installed);
-                app.icon_registry = None;
-                app.icons.clear();
-            }
-            app.run_update_hook();
-        }
-        let media_changed = app.media.poll();
-        let search_changed = app.poll_flathub_search();
-        if app.exit {
-            break;
-        }
-        // A running job redraws on the tick so the indeterminate bar moves
-        // and elapsed time counts.
-        if app.configure_pending
-            || app.feedback.animating()
-            || job_changed
-            || library_changed
-            || media_changed
-            || search_changed
-            || !app.jobs.is_empty()
-        {
-            app.draw(&qh)?;
-        }
-    }
+    let mut config = AppConfig::new(
+        "org.aurora.Store",
+        text::t(text::Key::WindowTitle),
+        1118,
+        684,
+    );
+    config.min_size = Some((798, 564));
+    config.enable_ime = true;
+    config.tick_interval = Duration::from_millis(100);
+    config.settings = Some(settings);
+    run_app(config, app)?;
     Ok(())
 }
 
@@ -607,20 +459,8 @@ struct FlathubSearch {
 }
 
 struct App {
-    feedback: aurora_ui::Feedback,
-    registry_state: RegistryState,
-    #[allow(dead_code)]
-    compositor_state: CompositorState,
-    output_state: OutputState,
-    seat_state: SeatState,
-    shm: Shm,
-    window: Window,
-    scene: aurora_ui::scene::SceneSurface,
-    cursor_shape: aurora_ui::cursor::CursorShapeClient,
     width: u32,
     height: u32,
-    configured: bool,
-    configure_pending: bool,
     exit: bool,
     text: TextRenderer,
     icons: HashMap<(String, u32), Option<image::RgbaImage>>,
@@ -633,10 +473,6 @@ struct App {
     flathub_search: FlathubSearch,
     search_focused: bool,
     keyboard_focused: bool,
-    text_input_manager: Option<ZwpTextInputManagerV3>,
-    text_input: Option<ZwpTextInputV3>,
-    ime_entered: bool,
-    ime_commit: Option<String>,
     ime_cursor: Option<(i32, i32, i32)>,
     installed: Vec<store::InstalledApp>,
     library: library::Library,
@@ -650,13 +486,10 @@ struct App {
     /// The chip or row under the pointer, and the one holding keyboard focus.
     hover: Option<Focus>,
     focus: Option<Focus>,
-    pointer: Option<wl_pointer::WlPointer>,
-    keyboard: Option<wl_keyboard::WlKeyboard>,
     modifiers: Modifiers,
     /// The appearance snapshot, re-read when the shared settings file changes.
     theme: Theme,
     reduce_motion: bool,
-    settings_mtime: Option<SystemTime>,
     /// A test hook asks for the cancel action after this instant; the pointer
     /// path sets no deadline and clicks the cancel button instead.
     cancel_deadline: Option<Instant>,
@@ -667,6 +500,7 @@ struct App {
     browsed: bool,
     /// Print structural scene data only when it changes.
     last_state_dump: String,
+    pending_state_dump: Option<String>,
 }
 
 impl App {
@@ -675,23 +509,7 @@ impl App {
             return;
         }
         self.search_focused = focused;
-        self.sync_text_input();
-    }
-
-    fn sync_text_input(&mut self) {
-        self.ime_commit = None;
         self.ime_cursor = None;
-        if self.ime_entered
-            && let Some(input) = &self.text_input
-        {
-            if self.search_focused {
-                input.enable();
-                input.set_content_type(ContentHint::empty(), ContentPurpose::Normal);
-            } else {
-                input.disable();
-            }
-            input.commit();
-        }
     }
 
     fn search_changed(&mut self) {
@@ -1265,28 +1083,18 @@ impl App {
         );
     }
 
-    fn draw(&mut self, _qh: &QueueHandle<Self>) -> Result<()> {
-        if !self.configured {
-            return Ok(());
+    fn sync_ime(&self, ctx: &mut AppContext<'_>) {
+        if self.search_focused
+            && let Some((x, y, h)) = self.ime_cursor
+        {
+            ctx.sync_ime(Some(AppImeField {
+                field: &self.search,
+                cursor_rect: [x, y, 2, h.max(1)],
+                purpose: ImePurpose::Normal,
+            }));
+        } else {
+            ctx.sync_ime(None);
         }
-        self.configure_pending = false;
-        let canvas = self.draw_store();
-        self.present(canvas)
-    }
-
-    fn present(&mut self, canvas: RasterSurface) -> Result<()> {
-        let width = self.width as i32;
-        let height = self.height as i32;
-        self.scene.present_canvas_with_overlay(
-            self.window.wl_surface(),
-            &canvas,
-            &self.theme,
-            Some(&self.text),
-            width,
-            height,
-            Vec::new(),
-        )?;
-        Ok(())
     }
 }
 
@@ -1726,320 +1534,152 @@ fn truncate_chars(text: &str, limit: usize) -> String {
     shortened
 }
 
-impl WindowHandler for App {
-    fn request_close(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &Window) {
-        // The user service owns the queue. Closing this window leaves it running.
-        self.request_exit();
+impl AuroraApp for App {
+    fn build(&mut self, ctx: &mut AppContext<'_>) -> SceneNode {
+        self.width = ctx.width().max(1) as u32;
+        self.height = ctx.height().max(1) as u32;
+        let canvas = self.draw_store(ctx.feedback_mut());
+        canvas_node(1, ctx.width(), ctx.height(), &canvas, Vec::new())
     }
 
-    fn configure(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _window: &Window,
-        configure: WindowConfigure,
-        _serial: u32,
-    ) {
-        let (width, height) = configure.new_size;
-        self.width = width.map_or(self.width, |width| width.get());
-        self.height = height.map_or(self.height, |height| height.get());
-        // Several configure events can arrive in one dispatch while the user
-        // drags. Acknowledge them through SCTK and paint only the latest size.
-        self.configured = true;
-        self.configure_pending = true;
-    }
-}
-
-impl CompositorHandler for App {
-    fn scale_factor_changed(
-        &mut self,
-        _: &Connection,
-        qh: &QueueHandle<Self>,
-        surface: &wl_surface::WlSurface,
-        new_factor: i32,
-    ) {
-        if surface == self.window.wl_surface() && self.scene.set_integer_scale(new_factor) {
-            let _ = self.draw(qh);
-        }
-    }
-    fn transform_changed(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_surface::WlSurface,
-        _: wl_output::Transform,
-    ) {
-    }
-    fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: u32) {}
-    fn surface_enter(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_surface::WlSurface,
-        _: &wl_output::WlOutput,
-    ) {
-    }
-    fn surface_leave(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_surface::WlSurface,
-        _: &wl_output::WlOutput,
-    ) {
-    }
-}
-
-impl OutputHandler for App {
-    fn output_state(&mut self) -> &mut OutputState {
-        &mut self.output_state
-    }
-    fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
-    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
-    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
-}
-
-impl SeatHandler for App {
-    fn seat_state(&mut self) -> &mut SeatState {
-        &mut self.seat_state
-    }
-    fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
-    fn new_capability(
-        &mut self,
-        _: &Connection,
-        qh: &QueueHandle<Self>,
-        seat: wl_seat::WlSeat,
-        capability: Capability,
-    ) {
-        if capability == Capability::Pointer && self.pointer.is_none() {
-            self.pointer = self.seat_state.get_pointer(qh, &seat).ok();
-            if let Some(pointer) = &self.pointer {
-                self.cursor_shape.attach_pointer(pointer, qh);
-            }
-        }
-        if capability == Capability::Keyboard && self.keyboard.is_none() {
-            self.keyboard = self.seat_state.get_keyboard(qh, &seat, None).ok();
-            if let Some(manager) = &self.text_input_manager {
-                self.text_input = Some(manager.get_text_input(&seat, qh, ()));
-            }
-        }
-    }
-    fn remove_capability(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: wl_seat::WlSeat,
-        capability: Capability,
-    ) {
-        if capability == Capability::Pointer
-            && let Some(pointer) = self.pointer.take()
-        {
-            self.cursor_shape.detach_pointer();
-            pointer.release();
-        }
-        if capability == Capability::Keyboard
-            && let Some(keyboard) = self.keyboard.take()
-        {
-            keyboard.release();
-            if let Some(input) = self.text_input.take() {
-                input.destroy();
-            }
-            self.ime_entered = false;
-            self.keyboard_focused = false;
-            self.sync_text_input();
-        }
-    }
-    fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
-}
-
-impl PointerHandler for App {
-    fn pointer_frame(
-        &mut self,
-        _: &Connection,
-        qh: &QueueHandle<Self>,
-        _: &wl_pointer::WlPointer,
-        events: &[PointerEvent],
-    ) {
-        let mut redraw = false;
-        for event in events {
-            if event.surface == *self.window.wl_surface() {
-                self.feedback.pointer(&event.kind, event.position);
-                let hint = self.feedback.cursor_hint();
-                self.cursor_shape.sync_pointer(&event.kind, hint);
-                redraw |= self.redraw_store_pointer(event);
-            }
-        }
-        if redraw && let Err(err) = self.draw(qh) {
-            eprintln!("store redraw failed: {err:?}");
-        }
-    }
-}
-
-impl KeyboardHandler for App {
-    fn enter(
-        &mut self,
-        _: &Connection,
-        qh: &QueueHandle<Self>,
-        _: &wl_keyboard::WlKeyboard,
-        surface: &wl_surface::WlSurface,
-        _: u32,
-        _: &[u32],
-        _: &[Keysym],
-    ) {
-        self.keyboard_focused = surface == self.window.wl_surface();
-        if let Err(error) = self.draw(qh) {
-            eprintln!("store redraw failed: {error:?}");
-        }
-    }
-    fn leave(
-        &mut self,
-        _: &Connection,
-        qh: &QueueHandle<Self>,
-        _: &wl_keyboard::WlKeyboard,
-        _: &wl_surface::WlSurface,
-        _: u32,
-    ) {
-        self.keyboard_focused = false;
-        if let Err(error) = self.draw(qh) {
-            eprintln!("store redraw failed: {error:?}");
+    fn after_present(&mut self, ctx: &mut AppContext<'_>) {
+        self.sync_ime(ctx);
+        if let Some(signature) = self.pending_state_dump.take() {
+            eprintln!("store-v2 {signature}");
         }
     }
 
-    fn press_key(
-        &mut self,
-        _: &Connection,
-        qh: &QueueHandle<Self>,
-        _: &wl_keyboard::WlKeyboard,
-        _: u32,
-        event: KeyEvent,
-    ) {
+    fn on_resize(&mut self, _ctx: &mut AppContext<'_>, width: i32, height: i32) {
+        self.width = width.max(1) as u32;
+        self.height = height.max(1) as u32;
+    }
+
+    fn on_pointer(&mut self, ctx: &mut AppContext<'_>, event: PointerInput) {
+        if self.redraw_store_pointer(&event) {
+            ctx.request_redraw();
+        }
+        self.sync_ime(ctx);
+        if self.exit {
+            ctx.request_exit();
+        }
+    }
+
+    fn on_key(&mut self, ctx: &mut AppContext<'_>, event: KeyInput) {
+        if !event.pressed {
+            return;
+        }
+        self.modifiers = event.modifiers;
         self.store_key(event);
-        if let Err(err) = self.draw(qh) {
-            eprintln!("store redraw failed: {err:?}");
+        ctx.request_redraw();
+        self.sync_ime(ctx);
+        if self.exit {
+            ctx.request_exit();
         }
     }
 
-    fn release_key(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_keyboard::WlKeyboard,
-        _: u32,
-        _: KeyEvent,
-    ) {
+    fn on_focus_gained(&mut self, ctx: &mut AppContext<'_>) {
+        self.keyboard_focused = true;
+        ctx.request_redraw();
+        self.sync_ime(ctx);
     }
 
-    fn update_modifiers(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_keyboard::WlKeyboard,
-        _: u32,
-        modifiers: Modifiers,
-        _: u32,
-    ) {
-        self.modifiers = modifiers;
+    fn on_focus_lost(&mut self, ctx: &mut AppContext<'_>) {
+        self.keyboard_focused = false;
+        ctx.request_redraw();
+        self.sync_ime(ctx);
     }
-}
 
-delegate_noop!(App: ignore ZwpTextInputManagerV3);
-
-impl Dispatch<ZwpTextInputV3, ()> for App {
-    fn event(
-        state: &mut Self,
-        _: &ZwpTextInputV3,
-        event: TextInputEvent,
-        _: &(),
-        _: &Connection,
-        qh: &QueueHandle<Self>,
-    ) {
-        match event {
-            TextInputEvent::Enter { surface } if surface == *state.window.wl_surface() => {
-                state.ime_entered = true;
-                state.sync_text_input();
-                if let Err(error) = state.draw(qh) {
-                    eprintln!("store redraw failed: {error:?}");
-                }
-            }
-            TextInputEvent::Leave { .. } => {
-                state.ime_entered = false;
-                state.sync_text_input();
-            }
-            TextInputEvent::CommitString { text } if state.ime_entered && state.search_focused => {
-                state.ime_commit = text;
-            }
-            TextInputEvent::Done { .. } if state.ime_entered && state.search_focused => {
-                if let Some(text) = state.ime_commit.take()
-                    && state.search.insert_str(&text)
-                {
-                    state.search_changed();
-                    if let Err(error) = state.draw(qh) {
-                        eprintln!("store redraw failed: {error:?}");
-                    }
-                }
-            }
-            _ => {}
+    fn on_ime_ready(&mut self, ctx: &mut AppContext<'_>, ime: &mut TextInputSession) {
+        if !self.search_focused {
+            ime.discard_pending();
+            return;
+        }
+        let update = ime.apply_pending(&mut self.search);
+        if update.committed {
+            self.search_changed();
+        }
+        if update.any() {
+            ctx.request_redraw();
         }
     }
-}
 
-impl ShmHandler for App {
-    fn shm_state(&mut self) -> &mut Shm {
-        &mut self.shm
+    fn on_settings_changed(&mut self, ctx: &mut AppContext<'_>, settings: &Settings) {
+        apply_settings(settings);
+        self.theme = Theme::from(settings);
+        if self.text_size != settings.text_size {
+            self.text_size = settings.text_size;
+            self.ime_cursor = None;
+            self.reset_text_scroll();
+        }
+        self.reduce_motion = settings.reduce_motion;
+        ctx.set_title(text::t(text::Key::WindowTitle));
+        ctx.request_redraw();
     }
-}
 
-impl ProvidesRegistryState for App {
-    fn registry(&mut self) -> &mut RegistryState {
-        &mut self.registry_state
+    fn tick_timeout(&self, default: Duration) -> Duration {
+        if !self.jobs.is_empty() {
+            Duration::from_millis(33)
+        } else {
+            default
+        }
     }
-    registry_handlers![OutputState, SeatState];
-}
 
-delegate_compositor!(App);
-delegate_registry!(App);
-delegate_output!(App);
-delegate_seat!(App);
-delegate_keyboard!(App);
-delegate_pointer!(App);
-wayland_client::delegate_noop!(
-    App: ignore wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1
-);
-wayland_client::delegate_noop!(
-    App: ignore wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter
-);
-wayland_client::delegate_noop!(
-    App: ignore wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport
-);
-wayland_client::delegate_noop!(
-    App: ignore wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_manager_v1::WpCursorShapeManagerV1
-);
-wayland_client::delegate_noop!(
-    App: ignore wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::WpCursorShapeDeviceV1
-);
-
-impl wayland_client::Dispatch<
-    wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::WpFractionalScaleV1,
-    (),
-> for App
-{
-    fn event(
-        state: &mut Self,
-        _: &wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::WpFractionalScaleV1,
-        event: wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::Event,
-        _: &(),
-        _: &Connection,
-        qh: &QueueHandle<Self>,
-    ) {
-        if let wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::Event::PreferredScale { scale } = event
-            && state.scene.set_preferred_scale(scale)
+    fn on_tick(&mut self, ctx: &mut AppContext<'_>) {
+        // The catalogue worker reports once. Apply the headless hooks on the
+        // first frame that has a catalogue, exactly as the old synchronous
+        // load did.
+        if self.poll_catalogue() {
+            self.apply_startup_hooks();
+            ctx.request_redraw();
+        }
+        // A test can ask the search-empty state to take its own
+        // "browse categories" action, which a static screenshot cannot click.
+        if self.apply_deferred_hooks() {
+            ctx.request_redraw();
+        }
+        // Cancel is a request; the worker kills and reaps the child, then
+        // reports back, so the UI returns to idle only once there is no
+        // process left behind.
+        if self
+            .cancel_deadline
+            .is_some_and(|deadline| Instant::now() >= deadline)
         {
-            let _ = state.draw(qh);
+            self.cancel_deadline = None;
+            if let Some(id) = env::var("AURORA_STORE_CANCEL_ID")
+                .ok()
+                .or_else(|| self.jobs.first().map(|job| job.id.clone()))
+            {
+                self.cancel_job(&id);
+            }
+        }
+        let job_changed = self.poll_job();
+        let library_changed = self.library.poll();
+        if library_changed {
+            if self.installed != self.library.installed {
+                self.installed.clone_from(&self.library.installed);
+                self.icon_registry = None;
+                self.icons.clear();
+            }
+            self.run_update_hook();
+        }
+        let media_changed = self.media.poll();
+        let search_changed = self.poll_flathub_search();
+        if self.exit {
+            ctx.request_exit();
+            return;
+        }
+        // A running job redraws on the tick so the indeterminate bar moves
+        // and elapsed time counts.
+        if job_changed
+            || library_changed
+            || media_changed
+            || search_changed
+            || !self.jobs.is_empty()
+        {
+            ctx.request_redraw();
         }
     }
 }
-delegate_shm!(App);
-delegate_xdg_shell!(App);
-delegate_xdg_window!(App);
 
 #[cfg(test)]
 mod tests {

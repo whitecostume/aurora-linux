@@ -146,11 +146,11 @@ impl Page {
     pub fn edit(
         &mut self,
         field: Field,
-        key: &smithay_client_toolkit::seat::keyboard::KeyEvent,
+        key: &aurora_ui::app::KeyInput,
         shift: bool,
         ctrl: bool,
     ) -> bool {
-        use smithay_client_toolkit::seat::keyboard::Keysym;
+        use aurora_ui::app::AppKeysym as Keysym;
         let path = self.dictionary.is_some();
         let input = self.field(field);
         match key.keysym {

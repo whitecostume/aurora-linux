@@ -9,21 +9,17 @@ name = "aurora-picker"
 path = "src/main.rs"
 
 [dependencies]
-aurora-scene = { workspace = true, features = ["wayland"] }
 aurora-ui.workspace = true
 anyhow.workspace = true
 aurora-common = { path = "../aurora-common" }
 aurora-i18n.workspace = true
-aurora-text = { path = "../aurora-text", features = ["wayland-clipboard"] }
+aurora-text = { path = "../aurora-text" }
 clap.workspace = true
 libc.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 sha2.workspace = true
-smithay-client-toolkit.workspace = true
 tempfile.workspace = true
-wayland-client.workspace = true
-wayland-protocols = { workspace = true, features = ["client"] }
 
 [build-dependencies]
 aurora-i18n-build.workspace = true

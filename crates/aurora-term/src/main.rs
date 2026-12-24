@@ -9,7 +9,7 @@ use std::{
     io::{Read, Write},
     sync::{Arc, Mutex, mpsc},
     thread,
-    time::{Duration, Instant, SystemTime},
+    time::{Duration, Instant},
 };
 
 use alacritty_terminal::{
@@ -29,65 +29,16 @@ use aurora_common::{
 mod term {
     include!(concat!(env!("OUT_DIR"), "/i18n_term.rs"));
 }
-use aurora_text::{
-    RasterSurface, RowSpan, TextColor, TextRenderer, TextStyle, TextWeight, WaylandClipboard,
+use aurora_text::{RasterSurface, RowSpan, TextColor, TextRenderer, TextStyle, TextWeight};
+use aurora_ui::{
+    app::{
+        AppConfig, AppContext, AppKeysym as Keysym, AppPointerKind, AuroraApp, DropPayload,
+        KeyInput, PointerInput, run_app,
+    },
+    ime::{ImePurpose, TextInputSession},
+    scene::{CursorHint, HitInfo, PresentBackend, SceneNode, canvas_node},
 };
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
-use smithay_client_toolkit::{
-    compositor::{CompositorHandler, CompositorState},
-    data_device_manager::{
-        data_device::DataDeviceHandler,
-        data_offer::{DataOfferHandler, DragOffer},
-        data_source::DataSourceHandler,
-    },
-    delegate_compositor, delegate_data_device, delegate_keyboard, delegate_output,
-    delegate_pointer, delegate_registry, delegate_seat, delegate_shm, delegate_xdg_shell,
-    delegate_xdg_window,
-    output::{OutputHandler, OutputState},
-    reexports::{
-        calloop::EventLoop,
-        calloop_wayland_source::WaylandSource,
-        client::{
-            Connection, Dispatch, QueueHandle,
-            globals::registry_queue_init,
-            protocol::{
-                wl_data_device, wl_data_device_manager::DndAction, wl_data_source::WlDataSource,
-                wl_keyboard, wl_output, wl_pointer, wl_seat, wl_surface,
-            },
-        },
-    },
-    registry::{ProvidesRegistryState, RegistryState},
-    registry_handlers,
-    seat::{
-        Capability, SeatHandler, SeatState,
-        keyboard::{KeyEvent, KeyboardHandler, Keysym, Modifiers},
-        pointer::{PointerEvent, PointerEventKind, PointerHandler},
-    },
-    shell::{
-        WaylandSurface,
-        xdg::{
-            XdgShell,
-            window::{Window, WindowConfigure, WindowDecorations, WindowHandler},
-        },
-    },
-    shm::{Shm, ShmHandler},
-};
-use wayland_client::delegate_noop;
-use wayland_protocols::wp::{
-    cursor_shape::v1::client::{
-        wp_cursor_shape_device_v1::WpCursorShapeDeviceV1,
-        wp_cursor_shape_manager_v1::WpCursorShapeManagerV1,
-    },
-    fractional_scale::v1::client::{
-        wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
-        wp_fractional_scale_v1::{Event as FractionalScaleEvent, WpFractionalScaleV1},
-    },
-    text_input::zv3::client::{
-        zwp_text_input_manager_v3::ZwpTextInputManagerV3,
-        zwp_text_input_v3::{ContentHint, ContentPurpose, Event as TextInputEvent, ZwpTextInputV3},
-    },
-    viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
-};
 
 const FONT_FAMILY: &str = "JetBrains Mono";
 /// The design's `.term-body` is 11.5 px at 1.64 line-height.
@@ -441,7 +392,6 @@ fn main() -> Result<()> {
     // The shell's own output (including an OSC title) is user data.
     i18n::set_language(settings.language);
     let theme = Theme::from_settings(&settings);
-    let settings_mtime = Settings::mtime();
 
     let (pty_size, dims) = (
         PtySize {
@@ -510,52 +460,20 @@ fn main() -> Result<()> {
     );
     let processor = Processor::new();
 
-    let conn = Connection::connect_to_env().context("connecting to Wayland")?;
-    let (globals, event_queue) = registry_queue_init(&conn)?;
-    let qh = event_queue.handle();
+    let default_title = term::t(term::Key::WindowTitle);
+    trace_title(&default_title);
 
-    let mut event_loop: EventLoop<App> = EventLoop::try_new()?;
-    let loop_handle = event_loop.handle();
-    WaylandSource::new(conn.clone(), event_queue).insert(loop_handle)?;
-
-    let compositor = CompositorState::bind(&globals, &qh).context("wl_compositor")?;
-    let xdg_shell = XdgShell::bind(&globals, &qh).context("xdg-shell")?;
-    let shm = Shm::bind(&globals, &qh).context("wl_shm")?;
-    // The terminal is a drop target: a dropped file's path is inserted at the
-    // prompt, quoted for the shell but never executed.
-    let clipboard = WaylandClipboard::bind(&globals, &qh).context("wl_data_device_manager")?;
-
-    let surface = compositor.create_surface(&qh);
-    let window = xdg_shell.create_window(surface, WindowDecorations::RequestServer, &qh);
-    window.set_title(term::t(term::Key::WindowTitle));
-    trace_title(&term::t(term::Key::WindowTitle));
-    window.set_app_id("org.aurora.Terminal");
-    window.set_min_size(Some((400, 240)));
-    window.commit();
-
-    let scene = aurora_ui::scene::SceneSurface::new(
-        &globals,
-        &qh,
-        &shm,
-        window.wl_surface(),
-        900 * 600 * 4 * 2,
-    )
-    .context("creating terminal scene surface")?;
-    let cursor_shape = aurora_ui::cursor::CursorShapeClient::bind(&globals, &qh);
-    let output_state = OutputState::new(&globals, &qh);
-    let seat_state = SeatState::new(&globals, &qh);
+    let mut config = AppConfig::new("org.aurora.Terminal", &default_title, 900, 600);
+    config.min_size = Some((400, 240));
+    config.backend = PresentBackend::Auto;
+    config.tick_interval = Duration::from_millis(16);
+    config.watch_settings = true;
+    config.enable_clipboard = true;
+    config.enable_drop = true;
+    config.enable_ime = true;
+    config.settings = Some(settings.clone());
 
     let mut app = App {
-        feedback: aurora_ui::Feedback::default(),
-        registry_state: RegistryState::new(&globals),
-        compositor_state: compositor,
-        output_state,
-        seat_state,
-        shm,
-        window,
-        scene,
-        cursor_shape,
-        clipboard,
         selecting: false,
         pointer_pos: None,
         scrollbar_drag: None,
@@ -563,10 +481,8 @@ fn main() -> Result<()> {
         last_edge_scroll: Instant::now() - EDGE_SCROLL_INTERVAL,
         menu: None,
         drop_active: false,
-        drop_rx: None,
         width: 900,
         height: 600,
-        configured: false,
         exit: false,
         text: TextRenderer::new(),
         theme,
@@ -579,74 +495,27 @@ fn main() -> Result<()> {
         rx,
         dirty: true,
         title,
-        last_title: term::t(term::Key::WindowTitle),
+        last_title: default_title,
         text_size: settings.text_size,
         cell_width: FONT_SIZE * 0.6,
         cell_height: LINE_HEIGHT,
-        pointer: None,
-        keyboard: None,
-        text_input_manager: globals.bind(&qh, 1..=1, ()).ok(),
-        text_input: None,
-        ime_entered: false,
-        ime_echo_disabled: false,
-        ime_commit: None,
         ime_cursor: None,
-        modifiers: Modifiers::default(),
-        settings_mtime,
+        pending_layout_dump: None,
     };
     app.recompute_cell_metrics();
     app.resize_terminal();
 
-    while !app.exit {
-        if Settings::mtime() != app.settings_mtime {
-            app.reload_settings();
-        }
-        let timeout = if app.edge_scroll_direction() != 0 {
-            app.feedback
-                .timeout(Duration::from_millis(16))
-                .min(EDGE_SCROLL_INTERVAL)
-        } else {
-            app.feedback.timeout(Duration::from_millis(16))
-        };
-        event_loop.dispatch(timeout, &mut app)?;
-        app.dirty |= app.feedback.animating();
-        app.pump_pty();
-        app.step_edge_scroll();
-        app.poll_drop();
-        if let Some(text) = app.clipboard.take_paste() {
-            let bracketed = app.term.mode().contains(TermMode::BRACKETED_PASTE);
-            app.write_input(paste_bytes(&text, bracketed).as_bytes());
-        }
-        if app.dirty
-            && let Err(err) = app.draw(&qh)
-        {
-            eprintln!("terminal draw failed: {err:?}");
-            app.exit = true;
-        }
-        if app.exit {
-            if let Some(child) = child.as_mut() {
-                let _ = child.kill();
-            }
-            break;
-        }
+    let res = run_app(config, app);
+    if let Some(child) = child.as_mut() {
+        let _ = child.kill();
     }
+    res?;
     Ok(())
 }
 
 struct App {
-    feedback: aurora_ui::Feedback,
-    registry_state: RegistryState,
-    #[allow(dead_code)]
-    compositor_state: CompositorState,
-    output_state: OutputState,
-    seat_state: SeatState,
-    shm: Shm,
-    window: Window,
-    scene: aurora_ui::scene::SceneSurface,
-    cursor_shape: aurora_ui::cursor::CursorShapeClient,
     width: u32,
     height: u32,
-    configured: bool,
     exit: bool,
     text: TextRenderer,
     theme: Theme,
@@ -657,9 +526,6 @@ struct App {
     watching_log: bool,
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
     rx: mpsc::Receiver<Vec<u8>>,
-    /// `wl_data_device_manager` and this window's data device, created when
-    /// the seat appears.
-    clipboard: WaylandClipboard,
     selecting: bool,
     pointer_pos: Option<(f64, f64)>,
     scrollbar_drag: Option<f64>,
@@ -668,47 +534,20 @@ struct App {
     menu: Option<(i32, i32, Option<usize>)>,
     /// A drag is hovering the terminal; the body is outlined in the accent.
     drop_active: bool,
-    /// The background reader for a dropped payload; the event loop applies it
-    /// so a slow source cannot stall the terminal.
-    drop_rx: Option<mpsc::Receiver<DropPayload>>,
     dirty: bool,
     title: Arc<Mutex<Option<String>>>,
     last_title: String,
     text_size: TextSize,
     cell_width: f32,
     cell_height: f32,
-    pointer: Option<wl_pointer::WlPointer>,
-    keyboard: Option<wl_keyboard::WlKeyboard>,
-    text_input_manager: Option<ZwpTextInputManagerV3>,
-    text_input: Option<ZwpTextInputV3>,
-    ime_entered: bool,
-    /// True while the foreground PTY has `ECHO` disabled (e.g. `sudo`/`ssh`
-    /// password prompts), during which text-input-v3 is disabled so keystrokes
-    /// never reach any input-method engine (IM2 / ADR-0004).
-    ime_echo_disabled: bool,
-    ime_commit: Option<String>,
-    ime_cursor: Option<(i32, i32, i32)>,
-    modifiers: Modifiers,
-    /// The shared settings file's mtime, polled so a language or theme switch
-    /// applies to an open terminal instead of waiting for a restart.
-    settings_mtime: Option<SystemTime>,
-}
-
-/// One completed drop read off the wayland pipe.
-struct DropPayload {
-    /// True for `text/uri-list`, false for `text/plain`.
-    uri_list: bool,
-    text: String,
+    ime_cursor: Option<[i32; 4]>,
+    pending_layout_dump: Option<(i32, i32, usize, usize)>,
 }
 
 impl App {
-    /// Re-read the shared settings after the file changed. The compositor and
-    /// shell poll the same mtime; this is the Terminal's copy of that path.
-    fn reload_settings(&mut self) {
-        let settings = Settings::load();
-        self.settings_mtime = Settings::mtime();
-        i18n::set_language(settings.language);
-        self.theme = Theme::from_settings(&settings);
+    /// Apply updated settings after `settings.json` changes on disk.
+    fn apply_settings(&mut self, settings: &Settings) {
+        self.theme = Theme::from_settings(settings);
         if self.text_size != settings.text_size {
             self.text_size = settings.text_size;
             self.ime_cursor = None;
@@ -716,8 +555,6 @@ impl App {
             self.recompute_cell_metrics();
             self.resize_terminal();
         }
-        // The next `pump_pty` notices the localized default title differs
-        // from `last_title` and updates the window.
         self.dirty = true;
     }
 
@@ -756,7 +593,7 @@ impl App {
         self.dirty = true;
     }
 
-    fn pump_pty(&mut self) {
+    fn pump_pty(&mut self, ctx: &mut AppContext<'_>) {
         loop {
             match self.rx.try_recv() {
                 Ok(bytes) => {
@@ -773,12 +610,12 @@ impl App {
 
         let title = display_title(self.title.lock().ok().and_then(|title| title.clone()));
         if title != self.last_title {
-            self.window.set_title(&title);
+            ctx.set_title(&title);
             trace_title(&title);
             self.last_title = title;
             self.dirty = true;
         }
-        self.sync_ime_echo();
+        self.sync_ime(ctx);
     }
 
     /// Return whether the PTY foreground line discipline currently has `ECHO`
@@ -791,25 +628,14 @@ impl App {
             .is_none_or(pty_echo_enabled)
     }
 
-    fn sync_ime_echo(&mut self) {
-        if !self.ime_entered {
-            return;
-        }
-        let Some(input) = &self.text_input else {
-            return;
-        };
-        let allow = self.pty_allows_ime();
-        if !allow && !self.ime_echo_disabled {
-            self.ime_echo_disabled = true;
-            self.ime_commit = None;
-            self.ime_cursor = None;
-            input.disable();
-            input.commit();
-        } else if allow && self.ime_echo_disabled {
-            self.ime_echo_disabled = false;
-            input.enable();
-            input.set_content_type(ContentHint::empty(), ContentPurpose::Terminal);
-            input.commit();
+    fn sync_ime(&mut self, ctx: &mut AppContext<'_>) {
+        if self.pty_allows_ime() {
+            let rect = self
+                .ime_cursor
+                .unwrap_or([PADDING_X as i32, PADDING_Y as i32, 2, 16]);
+            ctx.sync_ime_raw(Some((rect, ImePurpose::Terminal)));
+        } else {
+            ctx.sync_ime_raw(None);
         }
     }
 
@@ -927,10 +753,9 @@ impl App {
         (Point::new(line, Column(column as usize)), side)
     }
 
-    fn copy_selection(&mut self, qh: &QueueHandle<Self>, serial: u32) {
+    fn copy_selection(&mut self, ctx: &mut AppContext<'_>, serial: u32) {
         if let Some(text) = self.term.selection_to_string() {
-            self.clipboard.set_serial(serial);
-            self.clipboard.copy(qh, &text);
+            ctx.copy_text(text, Some(serial));
         }
     }
 
@@ -1014,18 +839,6 @@ impl App {
         (scale(MENU_WIDTH), scale(MENU_ROW), scale(MENU_INSET))
     }
 
-    /// Apply one finished drop, if the background reader produced it.
-    fn poll_drop(&mut self) {
-        let Some(rx) = self.drop_rx.take() else {
-            return;
-        };
-        match rx.try_recv() {
-            Ok(payload) => self.apply_drop(payload),
-            Err(mpsc::TryRecvError::Empty) => self.drop_rx = Some(rx),
-            Err(mpsc::TryRecvError::Disconnected) => {}
-        }
-    }
-
     /// Insert a dropped payload at the prompt, without executing it.
     ///
     /// `text/uri-list` is the standard form and wins over `text/plain`; each
@@ -1077,8 +890,8 @@ impl App {
         }
     }
 
-    fn key_bytes(&self, event: &KeyEvent) -> Vec<u8> {
-        let modifiers = self.modifiers;
+    fn key_bytes(&self, event: &KeyInput) -> Vec<u8> {
+        let modifiers = event.modifiers;
         let keysym = event.keysym;
 
         // Ctrl+letter and the Ctrl+punctuation range map to C0 controls.
@@ -1145,25 +958,14 @@ impl App {
         }
     }
 
-    fn draw(&mut self, _qh: &QueueHandle<Self>) -> Result<()> {
+    fn draw(&mut self, feedback: &mut aurora_ui::Feedback) -> SceneNode {
         aurora_common::profile_scope!("term.draw");
         let width = self.width.max(1) as i32;
         let height = self.height.max(1) as i32;
         let cols = self.dims.cols.max(1);
         let rows = self.dims.rows.max(1);
         if std::env::var_os("AURORA_LAYOUT_DUMP").is_some() {
-            eprintln!(
-                "terminal-layout width={width} height={height} text_size={} rows={rows} cols={cols} cell_height={:.3}",
-                u16::from(self.text_size),
-                self.cell_height
-            );
-            let pad_x = PADDING_X as i32;
-            let pad_y = PADDING_Y as i32;
-            eprintln!(
-                "layout name=term.canvas x={pad_x} y={pad_y} w={} h={}",
-                (width - 2 * pad_x).max(1),
-                (height - 2 * pad_y).max(1)
-            );
+            self.pending_layout_dump = Some((width, height, rows, cols));
         }
 
         let blank = CellView {
@@ -1256,19 +1058,9 @@ impl App {
 
         let cursor_row = cursor.line.0 + self.term.grid().display_offset() as i32;
         let cursor_column = cursor.column.0;
-        if self.ime_entered
-            && !self.ime_echo_disabled
-            && let Some(input) = &self.text_input
-        {
-            let x = (pad_x + cursor_column.min(cols - 1) as f32 * cell_w).round() as i32;
-            let y = (pad_y + cursor_row.clamp(0, rows as i32 - 1) as f32 * cell_h).round() as i32;
-            let rect = (x, y, cell_h_px);
-            if self.ime_cursor != Some(rect) {
-                self.ime_cursor = Some(rect);
-                input.set_cursor_rectangle(x, y, 2, cell_h_px);
-                input.commit();
-            }
-        }
+        let ime_x = (pad_x + cursor_column.min(cols - 1) as f32 * cell_w).round() as i32;
+        let ime_y = (pad_y + cursor_row.clamp(0, rows as i32 - 1) as f32 * cell_h).round() as i32;
+        self.ime_cursor = Some([ime_x, ime_y, 2, cell_h_px]);
         let cursor_visible = cursor_shape != CursorShape::Hidden
             && (0..rows as i32).contains(&cursor_row)
             && cursor_column < cols;
@@ -1403,8 +1195,7 @@ impl App {
                 .custom()
             })
         });
-        self.feedback
-            .paint(&mut canvas, &self.theme.tokens, controls);
+        feedback.paint(&mut canvas, &self.theme.tokens, controls);
 
         // Build retained scene-tree overlays for UF1 scrollbar, UF4 cursor hints,
         // and A3 layout export, then present via SceneSurface (fractional scale +
@@ -1494,17 +1285,8 @@ impl App {
             }
         }
 
-        self.scene.present_canvas_with_overlay(
-            self.window.wl_surface(),
-            &canvas,
-            &self.theme.tokens,
-            Some(&self.text),
-            width,
-            height,
-            overlays,
-        )?;
         self.dirty = false;
-        Ok(())
+        canvas_node(1, width, height, &canvas, overlays)
     }
 
     fn draw_run(
@@ -1742,630 +1524,273 @@ mod tests {
     }
 }
 
-impl WindowHandler for App {
-    fn request_close(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &Window) {
-        self.exit = true;
+impl AuroraApp for App {
+    fn build(&mut self, ctx: &mut AppContext<'_>) -> SceneNode {
+        let w = ctx.width().max(1) as u32;
+        let h = ctx.height().max(1) as u32;
+        if self.width != w || self.height != h {
+            self.width = w;
+            self.height = h;
+            self.recompute_cell_metrics();
+            self.resize_terminal();
+        }
+        self.draw(ctx.feedback_mut())
     }
 
-    fn configure(
-        &mut self,
-        _: &Connection,
-        qh: &QueueHandle<Self>,
-        _window: &Window,
-        configure: WindowConfigure,
-        _serial: u32,
-    ) {
-        if let (Some(width), Some(height)) = (configure.new_size.0, configure.new_size.1) {
-            self.width = width.get();
-            self.height = height.get();
+    fn after_present(&mut self, ctx: &mut AppContext<'_>) {
+        if let Some((width, height, rows, cols)) = self.pending_layout_dump.take() {
+            eprintln!(
+                "terminal-layout width={width} height={height} text_size={} rows={rows} cols={cols} cell_height={:.3}",
+                u16::from(self.text_size),
+                self.cell_height
+            );
+            let pad_x = PADDING_X as i32;
+            let pad_y = PADDING_Y as i32;
+            eprintln!(
+                "layout name=term.canvas x={pad_x} y={pad_y} w={} h={}",
+                (width - 2 * pad_x).max(1),
+                (height - 2 * pad_y).max(1)
+            );
         }
-        self.configured = true;
-        self.recompute_cell_metrics();
-        self.resize_terminal();
-        if let Err(err) = self.draw(qh) {
-            eprintln!("terminal configure draw failed: {err:?}");
-            self.exit = true;
+        self.sync_ime(ctx);
+    }
+
+    fn tick_timeout(&self, default: Duration) -> Duration {
+        if self.edge_scroll_direction() != 0 {
+            default.min(EDGE_SCROLL_INTERVAL)
+        } else {
+            default
         }
     }
-}
 
-impl CompositorHandler for App {
-    fn scale_factor_changed(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        surface: &wl_surface::WlSurface,
-        new_factor: i32,
-    ) {
-        if surface == self.window.wl_surface() && self.scene.set_integer_scale(new_factor) {
+    fn on_tick(&mut self, ctx: &mut AppContext<'_>) {
+        self.pump_pty(ctx);
+        self.step_edge_scroll();
+        if self.exit {
+            ctx.request_exit();
+        } else if self.dirty {
+            ctx.request_redraw();
+        }
+    }
+
+    fn on_settings_changed(&mut self, ctx: &mut AppContext<'_>, settings: &Settings) {
+        self.apply_settings(settings);
+        ctx.request_redraw();
+    }
+
+    fn on_paste(&mut self, ctx: &mut AppContext<'_>, text: String) {
+        let bracketed = self.term.mode().contains(TermMode::BRACKETED_PASTE);
+        self.write_input(paste_bytes(&text, bracketed).as_bytes());
+        ctx.request_redraw();
+    }
+
+    fn on_drop_hover(&mut self, ctx: &mut AppContext<'_>, _x: f64, _y: f64, active: bool) {
+        if self.drop_active != active {
+            self.drop_active = active;
             self.dirty = true;
+            ctx.request_redraw();
         }
     }
 
-    fn transform_changed(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_surface::WlSurface,
-        _: wl_output::Transform,
-    ) {
+    fn on_drop(&mut self, ctx: &mut AppContext<'_>, payload: DropPayload) {
+        self.drop_active = false;
+        self.apply_drop(payload);
+        ctx.request_redraw();
     }
 
-    fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: u32) {}
-
-    fn surface_enter(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_surface::WlSurface,
-        _: &wl_output::WlOutput,
-    ) {
-    }
-
-    fn surface_leave(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_surface::WlSurface,
-        _: &wl_output::WlOutput,
-    ) {
-    }
-}
-
-impl OutputHandler for App {
-    fn output_state(&mut self) -> &mut OutputState {
-        &mut self.output_state
-    }
-
-    fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
-    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
-    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
-}
-
-impl SeatHandler for App {
-    fn seat_state(&mut self) -> &mut SeatState {
-        &mut self.seat_state
-    }
-
-    fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
-
-    fn new_capability(
-        &mut self,
-        _: &Connection,
-        qh: &QueueHandle<Self>,
-        seat: wl_seat::WlSeat,
-        capability: Capability,
-    ) {
-        self.clipboard.attach(qh, &seat);
-        if capability == Capability::Pointer && self.pointer.is_none() {
-            self.pointer = self.seat_state.get_pointer(qh, &seat).ok();
-            if let Some(pointer) = &self.pointer {
-                self.cursor_shape.attach_pointer(pointer, qh);
-            }
-        }
-        if capability == Capability::Keyboard && self.keyboard.is_none() {
-            self.keyboard = self.seat_state.get_keyboard(qh, &seat, None).ok();
-            if let Some(manager) = &self.text_input_manager {
-                self.text_input = Some(manager.get_text_input(&seat, qh, ()));
-            }
-        }
-    }
-
-    fn remove_capability(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: wl_seat::WlSeat,
-        capability: Capability,
-    ) {
-        if capability == Capability::Pointer
-            && let Some(pointer) = self.pointer.take()
+    fn on_ime_ready(&mut self, ctx: &mut AppContext<'_>, ime: &mut TextInputSession) {
+        if let Some(text) = ime.take_commit()
+            && self.pty_allows_ime()
         {
-            self.cursor_shape.detach_pointer();
-            pointer.release();
-        }
-        if capability == Capability::Keyboard
-            && let Some(keyboard) = self.keyboard.take()
-        {
-            keyboard.release();
-            if let Some(input) = self.text_input.take() {
-                input.destroy();
-            }
-            self.ime_entered = false;
-            self.ime_echo_disabled = false;
-            self.ime_commit = None;
-            self.ime_cursor = None;
+            self.write_input(text.as_bytes());
+            ctx.request_redraw();
         }
     }
 
-    fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
-}
-
-delegate_noop!(App: ignore ZwpTextInputManagerV3);
-delegate_noop!(App: ignore WpFractionalScaleManagerV1);
-delegate_noop!(App: ignore WpViewporter);
-delegate_noop!(App: ignore WpViewport);
-delegate_noop!(App: ignore WpCursorShapeManagerV1);
-delegate_noop!(App: ignore WpCursorShapeDeviceV1);
-
-impl Dispatch<WpFractionalScaleV1, ()> for App {
-    fn event(
-        state: &mut Self,
-        _: &WpFractionalScaleV1,
-        event: FractionalScaleEvent,
-        _: &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        if let FractionalScaleEvent::PreferredScale { scale } = event
-            && state.scene.set_preferred_scale(scale)
-        {
-            state.dirty = true;
-        }
-    }
-}
-
-impl Dispatch<ZwpTextInputV3, ()> for App {
-    fn event(
-        state: &mut Self,
-        input: &ZwpTextInputV3,
-        event: TextInputEvent,
-        _: &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        match event {
-            TextInputEvent::Enter { surface } if surface == *state.window.wl_surface() => {
-                state.ime_entered = true;
-                if state.pty_allows_ime() {
-                    state.ime_echo_disabled = false;
-                    input.enable();
-                    input.set_content_type(ContentHint::empty(), ContentPurpose::Terminal);
-                    input.commit();
-                } else {
-                    state.ime_echo_disabled = true;
-                    input.disable();
-                    input.commit();
-                }
-                state.dirty = true;
-            }
-            TextInputEvent::Leave { .. } => {
-                state.ime_entered = false;
-                state.ime_echo_disabled = false;
-                state.ime_commit = None;
-                state.ime_cursor = None;
-            }
-            TextInputEvent::CommitString { text }
-                if state.ime_entered && !state.ime_echo_disabled =>
-            {
-                state.ime_commit = text;
-            }
-            TextInputEvent::Done { .. } if state.ime_entered => {
-                if let Some(text) = state.ime_commit.take()
-                    && state.pty_allows_ime()
-                {
-                    state.write_input(text.as_bytes());
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
-impl PointerHandler for App {
-    fn pointer_frame(
-        &mut self,
-        _: &Connection,
-        qh: &QueueHandle<Self>,
-        _: &wl_pointer::WlPointer,
-        events: &[PointerEvent],
-    ) {
-        for event in events {
-            if &event.surface != self.window.wl_surface() {
-                continue;
-            }
-            self.feedback.pointer(&event.kind, event.position);
-            let (x, y) = event.position;
-            match &event.kind {
-                PointerEventKind::Enter { serial } => {
-                    self.pointer_pos = Some((x, y));
-                    self.cursor_shape
-                        .on_enter(*serial, self.cursor_hint_at(x, y));
-                }
-                PointerEventKind::Motion { .. } => {
-                    self.pointer_pos = Some((x, y));
-                    let sb_hover = self
-                        .scrollbar_geometry()
-                        .is_some_and(|sb| sb.contains_track(x, y));
-                    if sb_hover != self.scrollbar_hover {
-                        self.scrollbar_hover = sb_hover;
-                        self.dirty = true;
-                    }
-                    self.cursor_shape.set(self.cursor_hint_at(x, y));
-                }
-                PointerEventKind::Leave { .. } => {
-                    self.pointer_pos = None;
-                    if self.scrollbar_hover {
-                        self.scrollbar_hover = false;
-                        self.dirty = true;
-                    }
-                    self.cursor_shape.on_leave();
-                }
-                _ => {}
-            }
-            let (menu_width, menu_row, menu_inset) = self.menu_metrics();
-            if let Some((menu_x, menu_y, _)) = self.menu {
-                let row = (y as i32 - menu_y - menu_inset).div_euclid(menu_row);
-                let hit = ((menu_x + menu_inset..menu_x + menu_width - menu_inset)
-                    .contains(&(x as i32))
-                    && (0..2).contains(&row))
-                .then_some(row as usize);
-                match event.kind {
-                    PointerEventKind::Motion { .. } => {
-                        self.menu = Some((menu_x, menu_y, hit));
-                        self.dirty = true;
-                    }
-                    PointerEventKind::Leave { .. } => {
-                        self.menu = Some((menu_x, menu_y, None));
-                        self.dirty = true;
-                    }
-                    PointerEventKind::Press { button, serial, .. } => {
-                        self.menu = None;
-                        if button == 0x110 {
-                            match hit {
-                                Some(0) => self.copy_selection(qh, serial),
-                                Some(1) => self.clipboard.request_paste(),
-                                _ => {}
-                            }
-                        }
-                        self.cursor_shape.set(self.cursor_hint_at(x, y));
-                        self.dirty = true;
-                    }
-                    _ => {}
-                }
-                continue;
-            }
-            match event.kind {
-                PointerEventKind::Press { button: 0x110, .. } => {
-                    if let Some(sb) = self.scrollbar_geometry()
-                        && sb.contains_track(x, y)
-                    {
-                        self.selecting = false;
-                        if sb.contains_thumb(x, y) {
-                            self.scrollbar_drag = Some(y - f64::from(sb.thumb_y));
-                        } else {
-                            let desired_top = y - f64::from(sb.thumb_h) * 0.5;
-                            let target = sb
-                                .offset_for_thumb_top(desired_top, self.term.grid().history_size());
-                            self.scroll_to_offset(target);
-                            self.scrollbar_drag = Some(f64::from(sb.thumb_h) * 0.5);
-                        }
-                        self.dirty = true;
-                        continue;
-                    }
-                    let (point, side) = self.selection_point(x, y);
-                    self.term.selection = Some(Selection::new(SelectionType::Simple, point, side));
-                    self.selecting = true;
-                    self.dirty = true;
-                }
-                PointerEventKind::Press { button: 0x111, .. } => {
-                    let x = (x as i32).clamp(0, (self.width as i32 - menu_width).max(0));
-                    let y = (y as i32)
-                        .clamp(0, (self.height as i32 - 2 * (menu_inset + menu_row)).max(0));
-                    self.selecting = false;
-                    self.scrollbar_drag = None;
-                    self.menu = Some((x, y, None));
-                    self.dirty = true;
-                }
-                PointerEventKind::Release { button: 0x110, .. } => {
-                    self.selecting = false;
-                    if self.scrollbar_drag.take().is_some() {
-                        self.dirty = true;
-                    }
-                }
-                PointerEventKind::Leave { .. } => {
-                    self.selecting = false;
-                    if self.scrollbar_drag.take().is_some() {
-                        self.dirty = true;
-                    }
-                }
-                PointerEventKind::Axis { vertical, .. } => {
-                    let direction = if vertical.discrete != 0 {
-                        vertical.discrete
-                    } else {
-                        vertical.absolute.signum() as i32
-                    };
-                    if direction != 0 {
-                        self.term
-                            .scroll_display(Scroll::Delta(if direction > 0 { -3 } else { 3 }));
-                        self.dirty = true;
-                    }
-                }
-                _ => {}
-            }
-            if let Some(grab_offset) = self.scrollbar_drag {
-                if let Some(sb) = self.scrollbar_geometry() {
-                    let target =
-                        sb.offset_for_thumb_top(y - grab_offset, self.term.grid().history_size());
-                    self.scroll_to_offset(target);
-                }
-                continue;
-            }
-            if self.selecting {
-                let (point, side) = self.selection_point(x, y);
-                if let Some(selection) = &mut self.term.selection {
-                    selection.update(point, side);
-                    self.dirty = true;
-                }
-            }
-        }
-    }
-}
-
-impl KeyboardHandler for App {
-    fn enter(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_keyboard::WlKeyboard,
-        _: &wl_surface::WlSurface,
-        _: u32,
-        _: &[u32],
-        _: &[Keysym],
-    ) {
-    }
-
-    fn leave(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_keyboard::WlKeyboard,
-        _: &wl_surface::WlSurface,
-        _: u32,
-    ) {
+    fn on_focus_lost(&mut self, ctx: &mut AppContext<'_>) {
         if self.menu.take().is_some() {
             self.dirty = true;
+            ctx.request_redraw();
         }
         self.selecting = false;
     }
 
-    fn press_key(
-        &mut self,
-        _: &Connection,
-        qh: &QueueHandle<Self>,
-        _: &wl_keyboard::WlKeyboard,
-        serial: u32,
-        event: KeyEvent,
-    ) {
+    fn cursor_hint_at(&self, _hit: Option<&HitInfo>, x: f64, y: f64) -> CursorHint {
+        self.cursor_hint_at(x, y)
+    }
+
+    fn on_pointer(&mut self, ctx: &mut AppContext<'_>, event: PointerInput) {
+        let (x, y) = (event.x, event.y);
+        match &event.kind {
+            AppPointerKind::Enter { .. } => {
+                self.pointer_pos = Some((x, y));
+            }
+            AppPointerKind::Motion { .. } => {
+                self.pointer_pos = Some((x, y));
+                let sb_hover = self
+                    .scrollbar_geometry()
+                    .is_some_and(|sb| sb.contains_track(x, y));
+                if sb_hover != self.scrollbar_hover {
+                    self.scrollbar_hover = sb_hover;
+                    self.dirty = true;
+                }
+            }
+            AppPointerKind::Leave { .. } => {
+                self.pointer_pos = None;
+                if self.scrollbar_hover {
+                    self.scrollbar_hover = false;
+                    self.dirty = true;
+                }
+            }
+            _ => {}
+        }
+        let (menu_width, menu_row, menu_inset) = self.menu_metrics();
+        if let Some((menu_x, menu_y, _)) = self.menu {
+            let row = (y as i32 - menu_y - menu_inset).div_euclid(menu_row);
+            let hit = ((menu_x + menu_inset..menu_x + menu_width - menu_inset)
+                .contains(&(x as i32))
+                && (0..2).contains(&row))
+            .then_some(row as usize);
+            match event.kind {
+                AppPointerKind::Motion { .. } => {
+                    self.menu = Some((menu_x, menu_y, hit));
+                    self.dirty = true;
+                }
+                AppPointerKind::Leave { .. } => {
+                    self.menu = Some((menu_x, menu_y, None));
+                    self.dirty = true;
+                }
+                AppPointerKind::Press { button, serial, .. } => {
+                    self.menu = None;
+                    if button == 0x110 {
+                        match hit {
+                            Some(0) => self.copy_selection(ctx, serial),
+                            Some(1) => ctx.request_paste(),
+                            _ => {}
+                        }
+                    }
+                    self.dirty = true;
+                }
+                _ => {}
+            }
+            if self.dirty {
+                ctx.request_redraw();
+            }
+            return;
+        }
+        match event.kind {
+            AppPointerKind::Press { button: 0x110, .. } => {
+                if let Some(sb) = self.scrollbar_geometry()
+                    && sb.contains_track(x, y)
+                {
+                    self.selecting = false;
+                    if sb.contains_thumb(x, y) {
+                        self.scrollbar_drag = Some(y - f64::from(sb.thumb_y));
+                    } else {
+                        let desired_top = y - f64::from(sb.thumb_h) * 0.5;
+                        let target =
+                            sb.offset_for_thumb_top(desired_top, self.term.grid().history_size());
+                        self.scroll_to_offset(target);
+                        self.scrollbar_drag = Some(f64::from(sb.thumb_h) * 0.5);
+                    }
+                    self.dirty = true;
+                    ctx.request_redraw();
+                    return;
+                }
+                let (point, side) = self.selection_point(x, y);
+                self.term.selection = Some(Selection::new(SelectionType::Simple, point, side));
+                self.selecting = true;
+                self.dirty = true;
+            }
+            AppPointerKind::Press { button: 0x111, .. } => {
+                let x = (x as i32).clamp(0, (self.width as i32 - menu_width).max(0));
+                let y =
+                    (y as i32).clamp(0, (self.height as i32 - 2 * (menu_inset + menu_row)).max(0));
+                self.selecting = false;
+                self.scrollbar_drag = None;
+                self.menu = Some((x, y, None));
+                self.dirty = true;
+            }
+            AppPointerKind::Release { button: 0x110, .. } => {
+                self.selecting = false;
+                if self.scrollbar_drag.take().is_some() {
+                    self.dirty = true;
+                }
+            }
+            AppPointerKind::Leave { .. } => {
+                self.selecting = false;
+                if self.scrollbar_drag.take().is_some() {
+                    self.dirty = true;
+                }
+            }
+            AppPointerKind::Axis { vertical, .. } => {
+                let direction = if vertical.discrete != 0 {
+                    vertical.discrete
+                } else {
+                    vertical.absolute.signum() as i32
+                };
+                if direction != 0 {
+                    self.term
+                        .scroll_display(Scroll::Delta(if direction > 0 { -3 } else { 3 }));
+                    self.dirty = true;
+                }
+            }
+            _ => {}
+        }
+        if let Some(grab_offset) = self.scrollbar_drag {
+            if let Some(sb) = self.scrollbar_geometry() {
+                let target =
+                    sb.offset_for_thumb_top(y - grab_offset, self.term.grid().history_size());
+                self.scroll_to_offset(target);
+            }
+            if self.dirty {
+                ctx.request_redraw();
+            }
+            return;
+        }
+        if self.selecting {
+            let (point, side) = self.selection_point(x, y);
+            if let Some(selection) = &mut self.term.selection {
+                selection.update(point, side);
+                self.dirty = true;
+            }
+        }
+        if self.dirty {
+            ctx.request_redraw();
+        }
+    }
+
+    fn on_key(&mut self, ctx: &mut AppContext<'_>, event: KeyInput) {
+        if !event.pressed {
+            return;
+        }
         if self.menu.take().is_some() {
             self.dirty = true;
+            ctx.request_redraw();
             if event.keysym == Keysym::Escape {
                 return;
             }
         }
-        if self.modifiers.ctrl && self.modifiers.shift {
+        if event.modifiers.ctrl && event.modifiers.shift {
             match event.keysym {
-                Keysym::c | Keysym::C => return self.copy_selection(qh, serial),
-                Keysym::v | Keysym::V => return self.clipboard.request_paste(),
+                Keysym::c | Keysym::C => {
+                    self.copy_selection(ctx, event.serial);
+                    return;
+                }
+                Keysym::v | Keysym::V => {
+                    ctx.request_paste();
+                    return;
+                }
                 _ => {}
             }
         }
         let bytes = self.key_bytes(&event);
         self.write_input(&bytes);
-    }
-
-    fn release_key(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_keyboard::WlKeyboard,
-        _: u32,
-        _: KeyEvent,
-    ) {
-    }
-
-    fn update_modifiers(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_keyboard::WlKeyboard,
-        _: u32,
-        modifiers: Modifiers,
-        _: u32,
-    ) {
-        self.modifiers = modifiers;
-    }
-}
-
-impl ShmHandler for App {
-    fn shm_state(&mut self) -> &mut Shm {
-        &mut self.shm
-    }
-}
-
-impl ProvidesRegistryState for App {
-    fn registry(&mut self) -> &mut RegistryState {
-        &mut self.registry_state
-    }
-
-    registry_handlers![OutputState, SeatState];
-}
-
-impl DataDeviceHandler for App {
-    fn enter(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_data_device::WlDataDevice,
-        _x: f64,
-        _y: f64,
-        surface: &wl_surface::WlSurface,
-    ) {
-        if surface != self.window.wl_surface() {
-            return;
-        }
-        let Some(offer) = self
-            .clipboard
-            .data_device()
-            .and_then(|device| device.data().drag_offer())
-        else {
-            return;
-        };
-        let mime = offer.with_mime_types(offered_mime);
-        if let Some(mime) = mime {
-            offer.accept_mime_type(offer.serial, Some(mime.to_string()));
-            // Copy, because the terminal inserts the path and does not take
-            // ownership of the file.
-            offer.set_actions(DndAction::Copy, DndAction::Copy);
-        } else {
-            offer.accept_mime_type(offer.serial, None);
-        }
-        self.drop_active = mime.is_some();
-        self.dirty = true;
-    }
-
-    fn motion(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_data_device::WlDataDevice,
-        _x: f64,
-        _y: f64,
-    ) {
-        // The whole window is the drop area.
-    }
-
-    fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_data_device::WlDataDevice) {
-        if self.drop_active {
-            self.drop_active = false;
-            self.dirty = true;
+        if self.dirty {
+            ctx.request_redraw();
         }
     }
-
-    fn selection(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        device: &wl_data_device::WlDataDevice,
-    ) {
-        self.clipboard.on_selection(device);
-    }
-
-    fn drop_performed(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_data_device::WlDataDevice,
-    ) {
-        self.drop_active = false;
-        self.dirty = true;
-        let Some(offer) = self
-            .clipboard
-            .data_device()
-            .and_then(|device| device.data().drag_offer())
-        else {
-            return;
-        };
-        let Some(mime) = offer.with_mime_types(offered_mime) else {
-            return;
-        };
-        let Ok(mut pipe) = offer.receive(mime.to_string()) else {
-            return;
-        };
-        let (tx, rx) = mpsc::channel();
-        self.drop_rx = Some(rx);
-        // The source's pipe may block; read it off the UI thread and finish
-        // the offer once the payload is in hand.
-        thread::spawn(move || {
-            let mut text = String::new();
-            let _ = pipe.read_to_string(&mut text);
-            offer.finish();
-            let _ = tx.send(DropPayload {
-                uri_list: mime == "text/uri-list",
-                text,
-            });
-        });
-    }
 }
-
-/// The mime type this terminal prefers from an offer: the standard URI list
-/// first, then the plain-text path fallback.
-fn offered_mime(types: &[String]) -> Option<&'static str> {
-    if types.iter().any(|mime| mime == "text/uri-list") {
-        Some("text/uri-list")
-    } else if types.iter().any(|mime| mime == "text/plain") {
-        Some("text/plain")
-    } else {
-        None
-    }
-}
-
-impl DataOfferHandler for App {
-    fn source_actions(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        offer: &mut DragOffer,
-        _: DndAction,
-    ) {
-        if let Some(mime) = offer.with_mime_types(offered_mime) {
-            offer.accept_mime_type(offer.serial, Some(mime.to_string()));
-            offer.set_actions(DndAction::Copy, DndAction::Copy);
-        }
-    }
-
-    fn selected_action(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &mut DragOffer,
-        _: DndAction,
-    ) {
-    }
-}
-
-impl DataSourceHandler for App {
-    fn accept_mime(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &WlDataSource,
-        _: Option<String>,
-    ) {
-    }
-
-    fn send_request(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        source: &WlDataSource,
-        mime: String,
-        mut pipe: smithay_client_toolkit::data_device_manager::WritePipe,
-    ) {
-        self.clipboard.on_send(source, &mime, &mut pipe);
-    }
-
-    fn cancelled(&mut self, _: &Connection, _: &QueueHandle<Self>, source: &WlDataSource) {
-        self.clipboard.on_cancelled(source);
-    }
-
-    fn dnd_dropped(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataSource) {}
-
-    fn dnd_finished(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataSource) {}
-
-    fn action(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataSource, _: DndAction) {}
-}
-
-delegate_compositor!(App);
-delegate_output!(App);
-delegate_seat!(App);
-delegate_keyboard!(App);
-delegate_pointer!(App);
-delegate_data_device!(App);
-delegate_shm!(App);
-delegate_xdg_shell!(App);
-delegate_xdg_window!(App);
-delegate_registry!(App);
 
 #[cfg(test)]
 mod uf1_tests {

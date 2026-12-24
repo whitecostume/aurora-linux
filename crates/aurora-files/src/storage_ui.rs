@@ -411,7 +411,7 @@ impl App {
         }
     }
 
-    pub fn storage_key(&mut self, event: &KeyEvent) {
+    pub fn storage_key(&mut self, event: &KeyInput) {
         match event.keysym {
             Keysym::Escape => self.storage_action(Action::Close),
             Keysym::Return | Keysym::KP_Enter => self.submit_storage(),
@@ -477,7 +477,13 @@ impl App {
         }
     }
 
-    pub fn draw_storage(&mut self, canvas: &mut RasterSurface, width: i32, height: i32) {
+    pub fn draw_storage(
+        &mut self,
+        canvas: &mut RasterSurface,
+        width: i32,
+        height: i32,
+        ime: &TextInputSession,
+    ) {
         let Some(view) = &self.storage.view else {
             return;
         };
@@ -673,7 +679,7 @@ impl App {
             };
             let focused = self.storage.focus == index;
             let field_rect = InputRect::new(left, cursor, inner, input_height);
-            let (caret, _) = self.ime.draw_field(
+            let (caret, _) = ime.draw_field(
                 canvas,
                 &mut self.text,
                 &mut self.storage.fields[index].1,

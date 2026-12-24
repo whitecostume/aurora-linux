@@ -3,7 +3,7 @@ use aurora_common::{
     settings::{POINTER_SPEED_STEPS, PointerSettings},
 };
 use aurora_text::WEIGHT_MEDIUM;
-use smithay_client_toolkit::seat::keyboard::Keysym;
+use aurora_ui::app::AppKeysym as Keysym;
 
 use super::{Card, Column, Paint, Rect, Row, color, fill, rect, stroke};
 use crate::{

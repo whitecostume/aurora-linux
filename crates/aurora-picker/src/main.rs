@@ -17,65 +17,21 @@ use std::{
     time::{Duration, Instant},
 };
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use aurora_common::{i18n, settings::Settings, theme::Theme};
 use aurora_text::{
     InputRect, InputStyle, Movement, RasterSurface, TextColor, TextInput, TextRenderer, TextStyle,
-    TextWeight, WEIGHT_BODY, WEIGHT_LABEL, WEIGHT_TITLE, WaylandClipboard, draw_text_input,
+    TextWeight, WEIGHT_BODY, WEIGHT_LABEL, WEIGHT_TITLE, draw_text_input,
+};
+use aurora_ui::{
+    app::{
+        AppConfig, AppContext, AppKeysym as Keysym, AppPointerKind, AuroraApp, KeyInput,
+        PointerInput, run_app,
+    },
+    scene::{CursorHint, HitInfo, PresentBackend, SceneNode, canvas_node},
 };
 use clap::Parser;
 use picker_l10n::Key as PickerKey;
-use smithay_client_toolkit::{
-    compositor::{CompositorHandler, CompositorState},
-    data_device_manager::{
-        data_device::DataDeviceHandler,
-        data_offer::{DataOfferHandler, DragOffer},
-        data_source::DataSourceHandler,
-    },
-    delegate_compositor, delegate_data_device, delegate_keyboard, delegate_output,
-    delegate_pointer, delegate_registry, delegate_seat, delegate_shm, delegate_xdg_shell,
-    delegate_xdg_window,
-    output::{OutputHandler, OutputState},
-    reexports::{
-        calloop::EventLoop,
-        calloop_wayland_source::WaylandSource,
-        client::{
-            Connection, Dispatch, QueueHandle,
-            globals::registry_queue_init,
-            protocol::{
-                wl_data_device, wl_data_device_manager::DndAction, wl_data_source::WlDataSource,
-                wl_keyboard, wl_output, wl_pointer, wl_seat, wl_surface,
-            },
-        },
-    },
-    registry::{ProvidesRegistryState, RegistryState},
-    registry_handlers,
-    seat::{
-        Capability, SeatHandler, SeatState,
-        keyboard::{KeyEvent, KeyboardHandler, Keysym, Modifiers},
-        pointer::{PointerEvent, PointerEventKind, PointerHandler},
-    },
-    shell::{
-        WaylandSurface,
-        xdg::{
-            XdgShell,
-            window::{Window, WindowConfigure, WindowDecorations, WindowHandler},
-        },
-    },
-    shm::{Shm, ShmHandler},
-};
-use wayland_client::delegate_noop;
-use wayland_protocols::wp::{
-    cursor_shape::v1::client::{
-        wp_cursor_shape_device_v1::WpCursorShapeDeviceV1,
-        wp_cursor_shape_manager_v1::WpCursorShapeManagerV1,
-    },
-    fractional_scale::v1::client::{
-        wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
-        wp_fractional_scale_v1::{Event as FractionalScaleEvent, WpFractionalScaleV1},
-    },
-    viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
-};
 
 const WIDTH: u32 = 640;
 const HEIGHT: u32 = 480;
@@ -308,76 +264,53 @@ fn main() -> Result<()> {
         picker_entries(&current_dir, args.directory, filters.get(active_filter))
     };
 
-    let conn = Connection::connect_to_env().context("connecting to Wayland")?;
-    let (globals, event_queue) = registry_queue_init(&conn)?;
-    let qh = event_queue.handle();
-
-    let mut event_loop: EventLoop<App> = EventLoop::try_new()?;
-    let loop_handle = event_loop.handle();
-    WaylandSource::new(conn.clone(), event_queue).insert(loop_handle)?;
-
-    let compositor = CompositorState::bind(&globals, &qh).context("wl_compositor")?;
-    let xdg_shell = XdgShell::bind(&globals, &qh).context("xdg-shell")?;
-    let shm = Shm::bind(&globals, &qh).context("wl_shm")?;
-
-    let surface = compositor.create_surface(&qh);
-    let window = xdg_shell.create_window(surface, WindowDecorations::RequestServer, &qh);
-    window.set_title(if installing_font {
+    let title = if installing_font {
         font::Installer::title()
     } else if let Some(mode) = confirm_mode {
         mode.title()
     } else {
         chooser_title(args.save, args.directory)
-    });
-    window.set_app_id(if installing_font {
+    };
+    let app_id = if installing_font {
         "org.aurora.FontInstaller"
     } else {
         "org.aurora.Picker"
-    });
-    if installing_font {
-        window.set_min_size(Some((font::WIDTH, font::HEIGHT)));
-        window.set_max_size(Some((font::WIDTH, font::HEIGHT)));
+    };
+    let (init_w, init_h) = if installing_font {
+        (font::WIDTH as i32, font::HEIGHT as i32)
     } else if permission_card {
-        window.set_min_size(Some((NETWORK_WIDTH, NETWORK_HEIGHT)));
-        window.set_max_size(Some((NETWORK_WIDTH, NETWORK_HEIGHT)));
-    } else if confirming {
-        window.set_min_size(Some((420, 240)));
+        (NETWORK_WIDTH as i32, NETWORK_HEIGHT as i32)
     } else {
-        window.set_min_size(Some((420, 320)));
-        window.set_max_size(Some((WIDTH, HEIGHT)));
+        (WIDTH as i32, HEIGHT as i32)
+    };
+    let mut config = AppConfig::new(app_id, title, init_w, init_h);
+    if installing_font {
+        config.min_size = Some((font::WIDTH as i32, font::HEIGHT as i32));
+        config.max_size = Some((font::WIDTH as i32, font::HEIGHT as i32));
+        config.fixed_floating_size = true;
+    } else if permission_card {
+        config.min_size = Some((NETWORK_WIDTH as i32, NETWORK_HEIGHT as i32));
+        config.max_size = Some((NETWORK_WIDTH as i32, NETWORK_HEIGHT as i32));
+        config.fixed_floating_size = true;
+    } else if confirming {
+        config.min_size = Some((420, 240));
+    } else {
+        config.min_size = Some((420, 320));
+        config.max_size = Some((WIDTH as i32, HEIGHT as i32));
+        config.max_floating_size = Some((WIDTH as i32, HEIGHT as i32));
     }
-    window.commit();
-
-    let clipboard = WaylandClipboard::bind(&globals, &qh).ok();
-    let scene = aurora_ui::scene::SceneSurface::new(
-        &globals,
-        &qh,
-        &shm,
-        window.wl_surface(),
-        (WIDTH * HEIGHT * 4 * 2) as usize,
-    )
-    .context("creating picker scene surface")?;
-    let cursor_shape = aurora_ui::cursor::CursorShapeClient::bind(&globals, &qh);
-    let output_state = OutputState::new(&globals, &qh);
-    let seat_state = SeatState::new(&globals, &qh);
+    config.backend = PresentBackend::Auto;
+    config.tick_interval = Duration::from_millis(100);
+    config.watch_settings = false;
+    config.enable_clipboard = true;
+    config.settings = Some(settings.clone());
 
     let mut path_input = TextInput::new().with_max_chars(4096);
     path_input.set_text(current_dir.to_string_lossy().into_owned());
 
-    let mut app = App {
-        feedback: aurora_ui::Feedback::default(),
-        registry_state: RegistryState::new(&globals),
-        compositor_state: compositor,
-        output_state,
-        seat_state,
-        shm,
-        window,
-        scene,
-        cursor_shape,
-        clipboard,
-        width: WIDTH,
-        height: HEIGHT,
-        configured: false,
+    let app = App {
+        width: init_w as u32,
+        height: init_h as u32,
         exit: false,
         font_installer,
         text: TextRenderer::new(),
@@ -388,6 +321,12 @@ fn main() -> Result<()> {
         tree_offset: 0,
         show_tree: true,
         editing_path: false,
+        last_path_bar: uf3::BoxRect {
+            x: 0,
+            y: 0,
+            w: 0,
+            h: 0,
+        },
         path_input,
         breadcrumb_hits: Vec::new(),
         filters,
@@ -396,7 +335,6 @@ fn main() -> Result<()> {
         filter_out: args.filter_out,
         focus_zone: FocusZone::List,
         keyboard_focus_visible: false,
-        modifiers: Modifiers::default(),
         entries,
         selected: 0,
         offset: 0,
@@ -411,23 +349,9 @@ fn main() -> Result<()> {
         network_focus: 0,
         network_keyboard_focus: false,
         network_theme: Theme::from(&settings),
-        pointer: None,
-        keyboard: None,
     };
 
-    while !app.exit {
-        event_loop.dispatch(app.feedback.timeout(Duration::from_millis(100)), &mut app)?;
-        if let Some(clip) = app.clipboard.as_mut()
-            && let Some(pasted) = clip.take_paste()
-            && app.editing_path
-            && app.path_input.insert_str(&pasted)
-        {
-            app.draw(&qh)?;
-        }
-        if !app.exit && app.feedback.animating() {
-            app.draw(&qh)?;
-        }
-    }
+    let app = run_app(config, app)?;
     if permission_card {
         std::process::exit(app.network_result);
     }
@@ -439,20 +363,8 @@ fn main() -> Result<()> {
 }
 
 struct App {
-    feedback: aurora_ui::Feedback,
-    registry_state: RegistryState,
-    #[allow(dead_code)]
-    compositor_state: CompositorState,
-    output_state: OutputState,
-    seat_state: SeatState,
-    shm: Shm,
-    window: Window,
-    scene: aurora_ui::scene::SceneSurface,
-    cursor_shape: aurora_ui::cursor::CursorShapeClient,
-    clipboard: Option<WaylandClipboard>,
     width: u32,
     height: u32,
-    configured: bool,
     exit: bool,
     font_installer: Option<font::Installer>,
     text: TextRenderer,
@@ -463,6 +375,7 @@ struct App {
     tree_offset: usize,
     show_tree: bool,
     editing_path: bool,
+    last_path_bar: uf3::BoxRect,
     path_input: TextInput,
     breadcrumb_hits: Vec<(uf3::BoxRect, PathBuf)>,
     filters: Vec<uf3::FilterSpec>,
@@ -471,7 +384,6 @@ struct App {
     filter_out: Option<PathBuf>,
     focus_zone: FocusZone,
     keyboard_focus_visible: bool,
-    modifiers: Modifiers,
     entries: Vec<Entry>,
     selected: usize,
     offset: usize,
@@ -487,8 +399,6 @@ struct App {
     network_focus: usize,
     network_keyboard_focus: bool,
     network_theme: Theme,
-    pointer: Option<wl_pointer::WlPointer>,
-    keyboard: Option<wl_keyboard::WlKeyboard>,
 }
 
 impl App {
@@ -641,11 +551,9 @@ impl App {
         self.last_click = None;
     }
 
-    fn copy_current_path(&mut self, qh: &QueueHandle<Self>) {
+    fn copy_current_path(&mut self, ctx: &mut AppContext<'_>, serial: Option<u32>) {
         let full = self.current_dir.to_string_lossy().into_owned();
-        if let Some(clip) = self.clipboard.as_mut() {
-            clip.copy(qh, &full);
-        }
+        ctx.copy_text(&full, serial);
         if std::env::var_os("AURORA_LAYOUT_DUMP").is_some() {
             eprintln!("picker-path-copied path={full}");
         }
@@ -679,21 +587,22 @@ impl App {
         }
     }
 
-    fn draw(&mut self, _qh: &QueueHandle<Self>) -> Result<()> {
+    fn draw(&mut self, feedback: &mut aurora_ui::Feedback) -> SceneNode {
         if let Some((mode, app)) = self.confirm.clone() {
-            return self.draw_confirm(mode, &app);
+            return self.draw_confirm(mode, &app, feedback);
         }
         let width = self.width.max(1) as i32;
         let height = self.height.max(1) as i32;
         if let Some(mut installer) = self.font_installer.take() {
             let mut canvas = RasterSurface::new_transparent(width, height);
             canvas.fill_rect(0, 0, width, height, colour(self.network_theme.surface));
-            installer.draw(self, &mut canvas);
+            installer.draw(self, feedback, &mut canvas);
             self.font_installer = Some(installer);
-            return self.commit_canvas(canvas, width, height);
+            return canvas_node(1, width, height, &canvas, Vec::new());
         }
         let theme = self.network_theme;
         let lay = self.layout();
+        self.last_path_bar = lay.path_bar;
         let dump = aurora_text::layout::LayoutDump::from_env();
         dump.rect(
             "picker.path",
@@ -1346,21 +1255,8 @@ impl App {
             }
         }
 
-        self.feedback.paint(&mut canvas, &theme, controls);
-        self.commit_canvas(canvas, width, height)
-    }
-
-    fn commit_canvas(&mut self, canvas: RasterSurface, width: i32, height: i32) -> Result<()> {
-        self.scene.present_canvas_with_overlay(
-            self.window.wl_surface(),
-            &canvas,
-            &self.network_theme,
-            Some(&self.text),
-            width,
-            height,
-            Vec::new(),
-        )?;
-        Ok(())
+        feedback.paint(&mut canvas, &theme, controls);
+        canvas_node(1, width, height, &canvas, Vec::new())
     }
 
     fn primary_label(&self) -> String {
@@ -1455,9 +1351,14 @@ impl App {
         );
     }
 
-    fn draw_confirm(&mut self, mode: ConfirmMode, app: &str) -> Result<()> {
+    fn draw_confirm(
+        &mut self,
+        mode: ConfirmMode,
+        app: &str,
+        feedback: &mut aurora_ui::Feedback,
+    ) -> SceneNode {
         if let Some(actions) = mode.permission_actions() {
-            return self.draw_permission(app, mode, actions.len());
+            return self.draw_permission(app, mode, actions.len(), feedback);
         }
         let width = self.width.max(1) as i32;
         let height = self.height.max(1) as i32;
@@ -1531,10 +1432,16 @@ impl App {
             );
         }
 
-        self.present_consent(canvas, width, height)
+        self.present_consent(canvas, width, height, feedback)
     }
 
-    fn draw_permission(&mut self, app: &str, mode: ConfirmMode, count: usize) -> Result<()> {
+    fn draw_permission(
+        &mut self,
+        app: &str,
+        mode: ConfirmMode,
+        count: usize,
+        feedback: &mut aurora_ui::Feedback,
+    ) -> SceneNode {
         let width = NETWORK_WIDTH as i32;
         let height = NETWORK_HEIGHT as i32;
         let mut canvas = RasterSurface::new_transparent(width, height);
@@ -1631,7 +1538,7 @@ impl App {
                 color(foreground),
             );
         }
-        self.present_consent(canvas, width, height)
+        self.present_consent(canvas, width, height, feedback)
     }
 
     fn present_consent(
@@ -1639,13 +1546,14 @@ impl App {
         mut canvas: RasterSurface,
         width: i32,
         height: i32,
-    ) -> Result<()> {
+        feedback: &mut aurora_ui::Feedback,
+    ) -> SceneNode {
         let options = self
             .confirm
             .as_ref()
             .and_then(|(mode, _)| mode.permission_actions());
         let count = options.map_or(2, |actions| actions.len());
-        self.feedback.paint(
+        feedback.paint(
             &mut canvas,
             &self.network_theme,
             (0..count).map(|i| {
@@ -1668,7 +1576,7 @@ impl App {
                 }
             }),
         );
-        self.commit_canvas(canvas, width, height)
+        canvas_node(1, width, height, &canvas, Vec::new())
     }
 
     fn move_selection(&mut self, delta: i32) {
@@ -1742,19 +1650,8 @@ fn read_entries(directory: &Path) -> Vec<Entry> {
     entries
 }
 
-impl WindowHandler for App {
-    fn request_close(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &Window) {
-        self.exit = true;
-    }
-
-    fn configure(
-        &mut self,
-        _: &Connection,
-        qh: &QueueHandle<Self>,
-        _window: &Window,
-        configure: WindowConfigure,
-        _serial: u32,
-    ) {
+impl AuroraApp for App {
+    fn build(&mut self, ctx: &mut AppContext<'_>) -> SceneNode {
         if self.font_installer.is_some() {
             (self.width, self.height) = (font::WIDTH, font::HEIGHT);
         } else if self
@@ -1764,392 +1661,233 @@ impl WindowHandler for App {
             .is_some()
         {
             (self.width, self.height) = (NETWORK_WIDTH, NETWORK_HEIGHT);
-        } else if let (Some(width), Some(height)) = (configure.new_size.0, configure.new_size.1) {
-            (self.width, self.height) = if self.confirm.is_some() {
-                (width.get(), height.get())
-            } else {
-                // The generic map suggestion can exceed the chooser's cap.
-                (width.get().min(WIDTH), height.get().min(HEIGHT))
-            };
+        } else {
+            self.width = ctx.width().max(1) as u32;
+            self.height = ctx.height().max(1) as u32;
         }
-        self.configured = true;
-        if let Err(err) = self.draw(qh) {
-            eprintln!("picker draw failed: {err:?}");
-            self.exit = true;
-        }
+        self.draw(ctx.feedback_mut())
     }
-}
 
-impl CompositorHandler for App {
-    fn scale_factor_changed(
-        &mut self,
-        _: &Connection,
-        qh: &QueueHandle<Self>,
-        surface: &wl_surface::WlSurface,
-        new_factor: i32,
-    ) {
-        if surface == self.window.wl_surface() && self.scene.set_integer_scale(new_factor) {
-            let _ = self.draw(qh);
+    fn on_paste(&mut self, ctx: &mut AppContext<'_>, text: String) {
+        if self.editing_path && self.path_input.insert_str(&text) {
+            ctx.request_redraw();
         }
     }
 
-    fn transform_changed(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_surface::WlSurface,
-        _: wl_output::Transform,
-    ) {
-    }
-
-    fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: u32) {}
-
-    fn surface_enter(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_surface::WlSurface,
-        _: &wl_output::WlOutput,
-    ) {
-    }
-
-    fn surface_leave(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_surface::WlSurface,
-        _: &wl_output::WlOutput,
-    ) {
-    }
-}
-
-impl OutputHandler for App {
-    fn output_state(&mut self) -> &mut OutputState {
-        &mut self.output_state
-    }
-
-    fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
-    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
-    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
-}
-
-impl SeatHandler for App {
-    fn seat_state(&mut self) -> &mut SeatState {
-        &mut self.seat_state
-    }
-
-    fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
-
-    fn new_capability(
-        &mut self,
-        _: &Connection,
-        qh: &QueueHandle<Self>,
-        seat: wl_seat::WlSeat,
-        capability: Capability,
-    ) {
-        if let Some(clip) = self.clipboard.as_mut() {
-            clip.attach(qh, &seat);
+    fn cursor_hint_at(&self, _hit: Option<&HitInfo>, x: f64, y: f64) -> CursorHint {
+        if self.editing_path && self.last_path_bar.contains(x as i32, y as i32) {
+            return CursorHint::Text;
         }
-        if capability == Capability::Pointer && self.pointer.is_none() {
-            self.pointer = self.seat_state.get_pointer(qh, &seat).ok();
-            if let Some(pointer) = &self.pointer {
-                self.cursor_shape.attach_pointer(pointer, qh);
-            }
-        }
-        if capability == Capability::Keyboard && self.keyboard.is_none() {
-            self.keyboard = self.seat_state.get_keyboard(qh, &seat, None).ok();
-        }
+        CursorHint::Default
     }
 
-    fn remove_capability(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: wl_seat::WlSeat,
-        capability: Capability,
-    ) {
-        if capability == Capability::Pointer
-            && let Some(pointer) = self.pointer.take()
-        {
-            self.cursor_shape.detach_pointer();
-            pointer.release();
-        }
-        if capability == Capability::Keyboard
-            && let Some(keyboard) = self.keyboard.take()
-        {
-            keyboard.release();
-        }
-    }
-
-    fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
-}
-
-impl PointerHandler for App {
-    fn pointer_frame(
-        &mut self,
-        _: &Connection,
-        qh: &QueueHandle<Self>,
-        _: &wl_pointer::WlPointer,
-        events: &[PointerEvent],
-    ) {
-        for event in events {
-            if &event.surface != self.window.wl_surface() {
-                continue;
-            }
-            self.feedback.pointer(&event.kind, event.position);
-            let hint = if self.editing_path {
-                let lay = self.layout();
-                if lay
-                    .path_bar
-                    .contains(event.position.0 as i32, event.position.1 as i32)
-                {
-                    aurora_ui::CursorHint::Text
+    fn on_pointer(&mut self, ctx: &mut AppContext<'_>, event: PointerInput) {
+        if let Some(installer) = self.font_installer.as_mut() {
+            if let AppPointerKind::Press { button: 0x110, .. } = event.kind {
+                self.exit = installer.click(event.x as i32, event.y as i32);
+                if self.exit {
+                    ctx.request_exit();
                 } else {
-                    self.feedback.cursor_hint()
+                    ctx.request_redraw();
                 }
-            } else {
-                self.feedback.cursor_hint()
-            };
-            self.cursor_shape.sync_pointer(&event.kind, hint);
-            if let Some(installer) = self.font_installer.as_mut() {
-                if let PointerEventKind::Press { button: 0x110, .. } = event.kind {
-                    self.exit = installer.click(event.position.0 as i32, event.position.1 as i32);
-                    if !self.exit
-                        && let Err(error) = self.draw(qh)
-                    {
-                        eprintln!("font installer redraw failed: {error:#}");
-                        self.exit = true;
-                    }
-                }
-                continue;
             }
-            if self.confirm.is_some() {
-                let PointerEventKind::Press { button, .. } = event.kind else {
-                    continue;
-                };
-                if button != 0x110 {
-                    continue;
-                }
-                let (x, y) = event.position;
-                if let Some(actions) = self
-                    .confirm
-                    .as_ref()
-                    .and_then(|(mode, _)| mode.permission_actions())
+            return;
+        }
+        if self.confirm.is_some() {
+            let AppPointerKind::Press { button: 0x110, .. } = event.kind else {
+                return;
+            };
+            let (x, y) = (event.x, event.y);
+            if let Some(actions) = self
+                .confirm
+                .as_ref()
+                .and_then(|(mode, _)| mode.permission_actions())
+            {
+                if (f64::from(NETWORK_BUTTON_Y)..f64::from(NETWORK_BUTTON_Y + NETWORK_BUTTON_H))
+                    .contains(&y)
                 {
-                    if (f64::from(NETWORK_BUTTON_Y)..f64::from(NETWORK_BUTTON_Y + NETWORK_BUTTON_H))
-                        .contains(&y)
-                    {
-                        for (index, result) in actions.iter().enumerate() {
-                            let left = permission_button_x(index, actions.len());
-                            if (f64::from(left)..f64::from(left + NETWORK_BUTTON_W)).contains(&x) {
-                                self.network_result = *result;
-                                self.exit = true;
-                                break;
-                            }
+                    for (index, result) in actions.iter().enumerate() {
+                        let left = permission_button_x(index, actions.len());
+                        if (f64::from(left)..f64::from(left + NETWORK_BUTTON_W)).contains(&x) {
+                            self.network_result = *result;
+                            self.exit = true;
+                            ctx.request_exit();
+                            break;
                         }
                     }
-                    continue;
                 }
-                let top = confirm_button_y(self.height as i32) as f64;
-                let bottom = top + CONFIRM_BUTTON_H as f64;
-                if y >= top && y < bottom {
-                    let allow_x = confirm_button_x(0) as f64;
-                    if x >= allow_x && x < allow_x + CONFIRM_BUTTON_W as f64 {
-                        self.confirm_allowed = true;
-                    }
-                    self.exit = true;
-                    if let Err(err) = self.draw(qh) {
-                        eprintln!("picker redraw failed: {err:?}");
-                    }
-                }
-                continue;
+                return;
             }
-            let (x, y) = (event.position.0 as i32, event.position.1 as i32);
-            let lay = self.layout();
-            if let PointerEventKind::Axis { vertical, .. } = &event.kind {
-                let delta = if vertical.discrete != 0 {
-                    vertical.discrete
-                } else {
-                    vertical.absolute.signum() as i32
-                };
-                if lay.tree_pane.is_some_and(|tp| tp.contains(x, y)) {
-                    let tp = lay.tree_pane.unwrap();
-                    let vis = ((tp.h - HEADER_H) / 26).max(1) as usize;
-                    let max = self.tree_rows.len().saturating_sub(vis);
-                    self.tree_offset = self
-                        .tree_offset
-                        .saturating_add_signed(delta as isize)
-                        .min(max);
-                } else if lay.list_pane.contains(x, y) {
-                    let vis = ((lay.list_pane.h - HEADER_H) / ROW_HEIGHT).max(1) as usize;
-                    let max = self.entries.len().saturating_sub(vis);
-                    self.offset = self.offset.saturating_add_signed(delta as isize).min(max);
-                } else {
-                    continue;
+            let top = confirm_button_y(self.height as i32) as f64;
+            let bottom = top + CONFIRM_BUTTON_H as f64;
+            if y >= top && y < bottom {
+                let allow_x = confirm_button_x(0) as f64;
+                if x >= allow_x && x < allow_x + CONFIRM_BUTTON_W as f64 {
+                    self.confirm_allowed = true;
                 }
-            } else if let PointerEventKind::Press { button: 0x110, .. } = event.kind {
-                self.keyboard_focus_visible = false;
-                if self.filter_menu_open
-                    && let Some(fb) = lay.filter_btn
-                {
-                    let row_h = 28;
-                    let menu_h =
-                        (self.filters.len() as i32 * row_h + 8).min(self.height as i32 - 32);
-                    let menu_w = fb.w.max(200).min(self.width as i32 - 2 * INSET);
-                    let menu_x = fb.x.min(self.width as i32 - INSET - menu_w).max(INSET);
-                    let menu_y = (fb.y - menu_h - 4).max(INSET);
-                    if x >= menu_x && x < menu_x + menu_w && y >= menu_y && y < menu_y + menu_h {
-                        let idx = ((y - menu_y - 4) / row_h).max(0) as usize;
-                        if idx < self.filters.len() {
-                            self.active_filter = idx;
-                            self.entries = picker_entries(
-                                &self.current_dir,
-                                self.directory,
-                                self.current_filter(),
-                            );
-                            self.selected = 0;
-                            self.offset = 0;
-                        }
+                self.exit = true;
+                ctx.request_exit();
+            }
+            return;
+        }
+        let (x, y) = (event.x as i32, event.y as i32);
+        let lay = self.layout();
+        if let AppPointerKind::Axis { vertical, .. } = &event.kind {
+            let delta = if vertical.discrete != 0 {
+                vertical.discrete
+            } else {
+                vertical.absolute.signum() as i32
+            };
+            if lay.tree_pane.is_some_and(|tp| tp.contains(x, y)) {
+                let tp = lay.tree_pane.unwrap();
+                let vis = ((tp.h - HEADER_H) / 26).max(1) as usize;
+                let max = self.tree_rows.len().saturating_sub(vis);
+                self.tree_offset = self
+                    .tree_offset
+                    .saturating_add_signed(delta as isize)
+                    .min(max);
+            } else if lay.list_pane.contains(x, y) {
+                let vis = ((lay.list_pane.h - HEADER_H) / ROW_HEIGHT).max(1) as usize;
+                let max = self.entries.len().saturating_sub(vis);
+                self.offset = self.offset.saturating_add_signed(delta as isize).min(max);
+            } else {
+                return;
+            }
+        } else if let AppPointerKind::Press {
+            button: 0x110,
+            serial,
+            ..
+        } = event.kind
+        {
+            self.keyboard_focus_visible = false;
+            if self.filter_menu_open
+                && let Some(fb) = lay.filter_btn
+            {
+                let row_h = 28;
+                let menu_h = (self.filters.len() as i32 * row_h + 8).min(self.height as i32 - 32);
+                let menu_w = fb.w.max(200).min(self.width as i32 - 2 * INSET);
+                let menu_x = fb.x.min(self.width as i32 - INSET - menu_w).max(INSET);
+                let menu_y = (fb.y - menu_h - 4).max(INSET);
+                if x >= menu_x && x < menu_x + menu_w && y >= menu_y && y < menu_y + menu_h {
+                    let idx = ((y - menu_y - 4) / row_h).max(0) as usize;
+                    if idx < self.filters.len() {
+                        self.active_filter = idx;
+                        self.entries = picker_entries(
+                            &self.current_dir,
+                            self.directory,
+                            self.current_filter(),
+                        );
+                        self.selected = 0;
+                        self.offset = 0;
                     }
-                    self.filter_menu_open = false;
-                } else if lay.up_btn.contains(x, y) {
-                    self.up();
-                } else if lay.tree_toggle_btn.is_some_and(|tb| tb.contains(x, y)) {
-                    self.show_tree = !self.show_tree;
-                } else if lay.copy_path_btn.contains(x, y) {
-                    self.copy_current_path(qh);
-                } else if lay.path_bar.contains(x, y) {
-                    if !self.editing_path {
-                        if let Some((_, target)) = self
-                            .breadcrumb_hits
-                            .iter()
-                            .find(|(rect, _)| rect.contains(x, y))
-                            .cloned()
-                        {
-                            if target == self.current_dir {
-                                self.editing_path = true;
-                                self.focus_zone = FocusZone::PathBar;
-                                self.path_input
-                                    .set_text(self.current_dir.to_string_lossy().into_owned());
-                                self.path_input.select_all();
-                            } else {
-                                self.navigate_to(target);
-                            }
-                        } else {
+                }
+                self.filter_menu_open = false;
+            } else if lay.up_btn.contains(x, y) {
+                self.up();
+            } else if lay.tree_toggle_btn.is_some_and(|tb| tb.contains(x, y)) {
+                self.show_tree = !self.show_tree;
+            } else if lay.copy_path_btn.contains(x, y) {
+                self.copy_current_path(ctx, Some(serial));
+            } else if lay.path_bar.contains(x, y) {
+                if !self.editing_path {
+                    if let Some((_, target)) = self
+                        .breadcrumb_hits
+                        .iter()
+                        .find(|(rect, _)| rect.contains(x, y))
+                        .cloned()
+                    {
+                        if target == self.current_dir {
                             self.editing_path = true;
                             self.focus_zone = FocusZone::PathBar;
                             self.path_input
                                 .set_text(self.current_dir.to_string_lossy().into_owned());
                             self.path_input.select_all();
-                        }
-                    }
-                } else if let Some(tp) = lay.tree_pane
-                    && tp.contains(x, y)
-                    && y >= tp.y + HEADER_H
-                {
-                    self.editing_path = false;
-                    let idx = self.tree_offset + ((y - tp.y - HEADER_H) / 26) as usize;
-                    if let Some(row) = self.tree_rows.get(idx).cloned() {
-                        let chevron_right = tp.x + 22 + (row.depth.min(4) as i32) * 10;
-                        if row.has_children && x <= chevron_right {
-                            if self.tree_expanded.contains(&row.path) {
-                                self.tree_expanded.remove(&row.path);
-                            } else {
-                                self.tree_expanded.insert(row.path.clone());
-                            }
-                            self.tree_rows =
-                                uf3::build_tree_rows(&self.tree_root, &self.tree_expanded);
                         } else {
-                            self.navigate_to(row.path);
+                            self.navigate_to(target);
                         }
+                    } else {
+                        self.editing_path = true;
+                        self.focus_zone = FocusZone::PathBar;
+                        self.path_input
+                            .set_text(self.current_dir.to_string_lossy().into_owned());
+                        self.path_input.select_all();
                     }
-                } else if lay.filter_btn.is_some_and(|fb| fb.contains(x, y)) {
-                    self.editing_path = false;
-                    self.filter_menu_open = !self.filter_menu_open;
-                } else if lay.cancel_btn.contains(x, y) {
-                    self.exit = true;
-                } else if lay.primary_btn.contains(x, y) && self.can_submit() {
-                    self.submit();
-                } else if lay.list_pane.contains(x, y) && y >= lay.list_pane.y + HEADER_H {
-                    self.editing_path = false;
-                    let vis = ((lay.list_pane.h - HEADER_H) / ROW_HEIGHT).max(1) as usize;
-                    let row = ((y - lay.list_pane.y - HEADER_H) / ROW_HEIGHT) as usize;
-                    let index = self.offset + row;
-                    if row < vis && index < self.entries.len() {
-                        self.selected = index;
-                        if self.last_click.is_some_and(|(last, at)| {
-                            last == index && at.elapsed() < Duration::from_millis(450)
-                        }) {
-                            self.last_click = None;
-                            self.choose(index);
+                }
+            } else if let Some(tp) = lay.tree_pane
+                && tp.contains(x, y)
+                && y >= tp.y + HEADER_H
+            {
+                self.editing_path = false;
+                let idx = self.tree_offset + ((y - tp.y - HEADER_H) / 26) as usize;
+                if let Some(row) = self.tree_rows.get(idx).cloned() {
+                    let chevron_right = tp.x + 22 + (row.depth.min(4) as i32) * 10;
+                    if row.has_children && x <= chevron_right {
+                        if self.tree_expanded.contains(&row.path) {
+                            self.tree_expanded.remove(&row.path);
                         } else {
-                            self.last_click = Some((index, Instant::now()));
-                            if self.save && !self.entries[index].is_dir {
-                                self.name.clone_from(&self.entries[index].name);
-                            }
+                            self.tree_expanded.insert(row.path.clone());
+                        }
+                        self.tree_rows = uf3::build_tree_rows(&self.tree_root, &self.tree_expanded);
+                    } else {
+                        self.navigate_to(row.path);
+                    }
+                }
+            } else if lay.filter_btn.is_some_and(|fb| fb.contains(x, y)) {
+                self.editing_path = false;
+                self.filter_menu_open = !self.filter_menu_open;
+            } else if lay.cancel_btn.contains(x, y) {
+                self.exit = true;
+            } else if lay.primary_btn.contains(x, y) && self.can_submit() {
+                self.submit();
+            } else if lay.list_pane.contains(x, y) && y >= lay.list_pane.y + HEADER_H {
+                self.editing_path = false;
+                let vis = ((lay.list_pane.h - HEADER_H) / ROW_HEIGHT).max(1) as usize;
+                let row = ((y - lay.list_pane.y - HEADER_H) / ROW_HEIGHT) as usize;
+                let index = self.offset + row;
+                if row < vis && index < self.entries.len() {
+                    self.selected = index;
+                    if self.last_click.is_some_and(|(last, at)| {
+                        last == index && at.elapsed() < Duration::from_millis(450)
+                    }) {
+                        self.last_click = None;
+                        self.choose(index);
+                    } else {
+                        self.last_click = Some((index, Instant::now()));
+                        if self.save && !self.entries[index].is_dir {
+                            self.name.clone_from(&self.entries[index].name);
                         }
                     }
-                } else {
-                    self.editing_path = false;
                 }
             } else {
-                continue;
+                self.editing_path = false;
             }
-            if !self.exit
-                && let Err(err) = self.draw(qh)
-            {
-                eprintln!("picker redraw failed: {err:?}");
-                self.exit = true;
-            }
+        } else {
+            return;
+        }
+        if self.exit {
+            ctx.request_exit();
+        } else {
+            ctx.request_redraw();
         }
     }
-}
 
-impl KeyboardHandler for App {
-    fn enter(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_keyboard::WlKeyboard,
-        _: &wl_surface::WlSurface,
-        _: u32,
-        _: &[u32],
-        _: &[Keysym],
-    ) {
-    }
-
-    fn leave(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_keyboard::WlKeyboard,
-        _: &wl_surface::WlSurface,
-        _: u32,
-    ) {
-    }
-
-    fn press_key(
-        &mut self,
-        _: &Connection,
-        qh: &QueueHandle<Self>,
-        _: &wl_keyboard::WlKeyboard,
-        _: u32,
-        event: KeyEvent,
-    ) {
+    fn on_key(&mut self, ctx: &mut AppContext<'_>, event: KeyInput) {
+        if !event.pressed {
+            return;
+        }
         if let Some(installer) = self.font_installer.as_mut() {
             match event.keysym {
                 Keysym::Escape => self.exit = true,
                 Keysym::Tab | Keysym::ISO_Left_Tab => installer.toggle_focus(),
                 Keysym::Return | Keysym::KP_Enter | Keysym::space => {
-                    self.exit = installer.activate(true)
+                    self.exit = installer.activate(true);
                 }
                 _ => return,
             }
-            if !self.exit
-                && let Err(error) = self.draw(qh)
-            {
-                eprintln!("font installer redraw failed: {error:#}");
-                self.exit = true;
+            if self.exit {
+                ctx.request_exit();
+            } else {
+                ctx.request_redraw();
             }
             return;
         }
@@ -2180,7 +1918,11 @@ impl KeyboardHandler for App {
                     Keysym::Escape => self.exit = true,
                     _ => return,
                 }
-                let _ = self.draw(qh);
+                if self.exit {
+                    ctx.request_exit();
+                } else {
+                    ctx.request_redraw();
+                }
                 return;
             }
             match event.keysym {
@@ -2191,13 +1933,15 @@ impl KeyboardHandler for App {
                 Keysym::Escape => self.exit = true,
                 _ => return,
             }
-            if let Err(err) = self.draw(qh) {
-                eprintln!("picker redraw failed: {err:?}");
+            if self.exit {
+                ctx.request_exit();
+            } else {
+                ctx.request_redraw();
             }
             return;
         }
-        let ctrl = self.modifiers.ctrl;
-        let shift = self.modifiers.shift;
+        let ctrl = event.modifiers.ctrl;
+        let shift = event.modifiers.shift;
         if (event.keysym == Keysym::l && ctrl) || event.keysym == Keysym::F4 {
             self.editing_path = true;
             self.focus_zone = FocusZone::PathBar;
@@ -2205,7 +1949,7 @@ impl KeyboardHandler for App {
             self.path_input
                 .set_text(self.current_dir.to_string_lossy().into_owned());
             self.path_input.select_all();
-            let _ = self.draw(qh);
+            ctx.request_redraw();
             return;
         }
         if self.editing_path {
@@ -2231,18 +1975,14 @@ impl KeyboardHandler for App {
                     }
                 }
                 Keysym::c | Keysym::C if ctrl => {
-                    if let Some(clip) = self.clipboard.as_mut() {
-                        let text = self
-                            .path_input
-                            .selected_text()
-                            .unwrap_or_else(|| self.path_input.text().to_string());
-                        clip.copy(qh, &text);
-                    }
+                    let text = self
+                        .path_input
+                        .selected_text()
+                        .unwrap_or_else(|| self.path_input.text().to_string());
+                    ctx.copy_text(text, Some(event.serial));
                 }
                 Keysym::v | Keysym::V if ctrl => {
-                    if let Some(clip) = self.clipboard.as_mut() {
-                        clip.request_paste();
-                    }
+                    ctx.request_paste();
                 }
                 Keysym::a | Keysym::A if ctrl => self.path_input.select_all(),
                 Keysym::Left => self.path_input.move_caret(Movement::Left, shift),
@@ -2263,29 +2003,29 @@ impl KeyboardHandler for App {
                     }
                 }
             }
-            let _ = self.draw(qh);
+            ctx.request_redraw();
             return;
         }
         if event.keysym == Keysym::Tab {
             self.step_focus(1);
-            let _ = self.draw(qh);
+            ctx.request_redraw();
             return;
         }
         if event.keysym == Keysym::ISO_Left_Tab {
             self.step_focus(-1);
-            let _ = self.draw(qh);
+            ctx.request_redraw();
             return;
         }
         if self.keyboard_focus_visible {
             match (self.focus_zone, event.keysym) {
                 (FocusZone::PathBar, Keysym::c | Keysym::C) if ctrl => {
-                    self.copy_current_path(qh);
-                    let _ = self.draw(qh);
+                    self.copy_current_path(ctx, Some(event.serial));
+                    ctx.request_redraw();
                     return;
                 }
                 (FocusZone::CopyPath, Keysym::Return | Keysym::KP_Enter | Keysym::space) => {
-                    self.copy_current_path(qh);
-                    let _ = self.draw(qh);
+                    self.copy_current_path(ctx, Some(event.serial));
+                    ctx.request_redraw();
                     return;
                 }
                 (FocusZone::PathBar, Keysym::Return | Keysym::KP_Enter | Keysym::space) => {
@@ -2293,7 +2033,7 @@ impl KeyboardHandler for App {
                     self.path_input
                         .set_text(self.current_dir.to_string_lossy().into_owned());
                     self.path_input.select_all();
-                    let _ = self.draw(qh);
+                    ctx.request_redraw();
                     return;
                 }
                 (
@@ -2305,23 +2045,28 @@ impl KeyboardHandler for App {
                     | Keysym::Right,
                 ) => {
                     self.cycle_filter(1);
-                    let _ = self.draw(qh);
+                    ctx.request_redraw();
                     return;
                 }
                 (FocusZone::Filter, Keysym::Up | Keysym::Left) => {
                     self.cycle_filter(-1);
-                    let _ = self.draw(qh);
+                    ctx.request_redraw();
                     return;
                 }
                 (FocusZone::Cancel, Keysym::Return | Keysym::KP_Enter | Keysym::space) => {
                     self.exit = true;
+                    ctx.request_exit();
                     return;
                 }
                 (FocusZone::Primary, Keysym::Return | Keysym::KP_Enter | Keysym::space) => {
                     if self.can_submit() {
                         self.submit();
                     }
-                    let _ = self.draw(qh);
+                    if self.exit {
+                        ctx.request_exit();
+                    } else {
+                        ctx.request_redraw();
+                    }
                     return;
                 }
                 (FocusZone::Tree, Keysym::Down) => {
@@ -2333,7 +2078,7 @@ impl KeyboardHandler for App {
                     {
                         self.navigate_to(next.path);
                     }
-                    let _ = self.draw(qh);
+                    ctx.request_redraw();
                     return;
                 }
                 (FocusZone::Tree, Keysym::Up) => {
@@ -2346,13 +2091,13 @@ impl KeyboardHandler for App {
                     {
                         self.navigate_to(prev.path);
                     }
-                    let _ = self.draw(qh);
+                    ctx.request_redraw();
                     return;
                 }
                 (FocusZone::Tree, Keysym::Right | Keysym::Return | Keysym::KP_Enter) => {
                     self.tree_expanded.insert(self.current_dir.clone());
                     self.tree_rows = uf3::build_tree_rows(&self.tree_root, &self.tree_expanded);
-                    let _ = self.draw(qh);
+                    ctx.request_redraw();
                     return;
                 }
                 (FocusZone::Tree, Keysym::Left) => {
@@ -2361,7 +2106,7 @@ impl KeyboardHandler for App {
                     } else {
                         self.up();
                     }
-                    let _ = self.draw(qh);
+                    ctx.request_redraw();
                     return;
                 }
                 _ => {}
@@ -2415,170 +2160,10 @@ impl KeyboardHandler for App {
                 _ => return,
             }
         }
-        if !self.exit
-            && let Err(err) = self.draw(qh)
-        {
-            eprintln!("picker redraw failed: {err:?}");
-            self.exit = true;
-        }
-    }
-
-    fn release_key(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_keyboard::WlKeyboard,
-        _: u32,
-        _: KeyEvent,
-    ) {
-    }
-
-    fn update_modifiers(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_keyboard::WlKeyboard,
-        _: u32,
-        modifiers: Modifiers,
-        _: u32,
-    ) {
-        self.modifiers = modifiers;
-    }
-}
-
-impl DataDeviceHandler for App {
-    fn enter(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_data_device::WlDataDevice,
-        _: f64,
-        _: f64,
-        _: &wl_surface::WlSurface,
-    ) {
-    }
-    fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_data_device::WlDataDevice) {}
-    fn motion(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_data_device::WlDataDevice,
-        _: f64,
-        _: f64,
-    ) {
-    }
-    fn selection(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        device: &wl_data_device::WlDataDevice,
-    ) {
-        if let Some(clip) = self.clipboard.as_mut() {
-            clip.on_selection(device);
-        }
-    }
-    fn drop_performed(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_data_device::WlDataDevice,
-    ) {
-    }
-}
-
-impl DataOfferHandler for App {
-    fn source_actions(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &mut DragOffer,
-        _: DndAction,
-    ) {
-    }
-    fn selected_action(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &mut DragOffer,
-        _: DndAction,
-    ) {
-    }
-}
-
-impl DataSourceHandler for App {
-    fn accept_mime(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &WlDataSource,
-        _: Option<String>,
-    ) {
-    }
-    fn send_request(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        source: &WlDataSource,
-        mime: String,
-        mut pipe: smithay_client_toolkit::data_device_manager::WritePipe,
-    ) {
-        if let Some(clip) = self.clipboard.as_mut() {
-            clip.on_send(source, &mime, &mut pipe);
-        }
-    }
-    fn cancelled(&mut self, _: &Connection, _: &QueueHandle<Self>, source: &WlDataSource) {
-        if let Some(clip) = self.clipboard.as_mut() {
-            clip.on_cancelled(source);
-        }
-    }
-    fn dnd_dropped(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataSource) {}
-    fn dnd_finished(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataSource) {}
-    fn action(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataSource, _: DndAction) {}
-}
-
-impl ShmHandler for App {
-    fn shm_state(&mut self) -> &mut Shm {
-        &mut self.shm
-    }
-}
-
-impl ProvidesRegistryState for App {
-    fn registry(&mut self) -> &mut RegistryState {
-        &mut self.registry_state
-    }
-
-    registry_handlers![OutputState, SeatState];
-}
-
-delegate_compositor!(App);
-delegate_output!(App);
-delegate_seat!(App);
-delegate_keyboard!(App);
-delegate_pointer!(App);
-delegate_data_device!(App);
-delegate_shm!(App);
-delegate_xdg_shell!(App);
-delegate_xdg_window!(App);
-delegate_registry!(App);
-delegate_noop!(App: ignore WpFractionalScaleManagerV1);
-delegate_noop!(App: ignore WpViewporter);
-delegate_noop!(App: ignore WpViewport);
-delegate_noop!(App: ignore WpCursorShapeManagerV1);
-delegate_noop!(App: ignore WpCursorShapeDeviceV1);
-
-impl Dispatch<WpFractionalScaleV1, ()> for App {
-    fn event(
-        state: &mut Self,
-        _: &WpFractionalScaleV1,
-        event: FractionalScaleEvent,
-        _: &(),
-        _: &Connection,
-        qh: &QueueHandle<Self>,
-    ) {
-        if let FractionalScaleEvent::PreferredScale { scale } = event
-            && state.scene.set_preferred_scale(scale)
-        {
-            let _ = state.draw(qh);
+        if self.exit {
+            ctx.request_exit();
+        } else {
+            ctx.request_redraw();
         }
     }
 }

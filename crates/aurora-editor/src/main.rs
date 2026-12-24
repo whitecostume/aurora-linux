@@ -24,14 +24,13 @@
 
 use std::{
     env,
-    io::Read,
     path::{Path, PathBuf},
     sync::mpsc,
     thread,
     time::{Duration, Instant, SystemTime},
 };
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use aurora_common::{
     i18n,
     settings::{Settings, TextSize},
@@ -43,63 +42,15 @@ mod editor {
 }
 use aurora_text::{
     Document, Move as CaretMove, Position, RasterSurface, RowSpan, TextColor, TextInput,
-    TextRenderer, TextStyle, TextWeight, WEIGHT_BODY, WEIGHT_TITLE, WaylandClipboard,
-    draw_text_input,
+    TextRenderer, TextStyle, TextWeight, WEIGHT_BODY, WEIGHT_TITLE, draw_text_input,
 };
-use smithay_client_toolkit::{
-    compositor::{CompositorHandler, CompositorState},
-    data_device_manager::{
-        data_device::DataDeviceHandler,
-        data_offer::{DataOfferHandler, DragOffer},
-        data_source::DataSourceHandler,
+use aurora_ui::{
+    app::{
+        AppConfig, AppContext, AppKeysym as Keysym, AppPointerKind, AuroraApp, DropPayload,
+        KeyInput, PointerInput, run_app,
     },
-    delegate_compositor, delegate_data_device, delegate_keyboard, delegate_output,
-    delegate_pointer, delegate_registry, delegate_seat, delegate_shm, delegate_xdg_shell,
-    delegate_xdg_window,
-    output::{OutputHandler, OutputState},
-    reexports::{
-        calloop::EventLoop,
-        calloop_wayland_source::WaylandSource,
-        client::{
-            Connection, QueueHandle,
-            globals::registry_queue_init,
-            protocol::{
-                wl_data_device, wl_data_device_manager::DndAction, wl_data_source::WlDataSource,
-                wl_keyboard, wl_output, wl_pointer, wl_seat, wl_surface,
-            },
-        },
-    },
-    registry::{ProvidesRegistryState, RegistryState},
-    registry_handlers,
-    seat::{
-        Capability, SeatHandler, SeatState,
-        keyboard::{KeyEvent, KeyboardHandler, Modifiers},
-        pointer::{PointerEvent, PointerEventKind, PointerHandler},
-    },
-    shell::{
-        WaylandSurface,
-        xdg::{
-            XdgShell,
-            window::{Window, WindowConfigure, WindowDecorations, WindowHandler},
-        },
-    },
-    shm::{Shm, ShmHandler},
-};
-use wayland_client::{Dispatch, delegate_noop};
-use wayland_protocols::wp::{
-    cursor_shape::v1::client::{
-        wp_cursor_shape_device_v1::WpCursorShapeDeviceV1,
-        wp_cursor_shape_manager_v1::WpCursorShapeManagerV1,
-    },
-    fractional_scale::v1::client::{
-        wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
-        wp_fractional_scale_v1::{Event as FractionalScaleEvent, WpFractionalScaleV1},
-    },
-    text_input::zv3::client::{
-        zwp_text_input_manager_v3::ZwpTextInputManagerV3,
-        zwp_text_input_v3::{ContentHint, ContentPurpose, Event as TextInputEvent, ZwpTextInputV3},
-    },
-    viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
+    ime::{ImePurpose, TextInputSession},
+    scene::{CursorHint, HitInfo, PresentBackend, SceneNode, canvas_node},
 };
 
 const FONT_FAMILY: &str = "JetBrains Mono";
@@ -142,61 +93,13 @@ const RAIL_HEAD: i32 = 30;
 const EDITOR_ICON_BG: TextColor = TextColor::rgb(0x8A, 0x64, 0xF9);
 const EDITOR_ICON_GLYPH: TextColor = TextColor::rgb(0xE1, 0xD7, 0xFD);
 
-/// Load the shared settings file and publish its language to the catalogue.
-///
-/// Startup and the mtime poll both call this, so the title, the status bar and
-/// the palette always agree on the language in force. The mtime is read
-/// *before* the file so a write that lands during the read causes one extra
-/// reload rather than being missed (the opposite order would record the new
-/// mtime while holding the old language).
-fn load_settings() -> (Settings, Option<SystemTime>) {
-    let mtime = Settings::mtime();
-    let settings = Settings::load();
-    i18n::set_language(settings.language);
-    (settings, mtime)
-}
-
 fn main() -> Result<()> {
     let initial: Option<PathBuf> = env::args()
         .skip(1)
         .find(|argument| !argument.starts_with('-'))
         .map(PathBuf::from);
-    // Read the language before the first window title is set: a German user
-    // must not see an English frame between map and the first settings poll.
-    let (settings, settings_mtime) = load_settings();
-    let conn = Connection::connect_to_env().context("connecting to Wayland")?;
-    let (globals, event_queue) = registry_queue_init(&conn)?;
-    let qh = event_queue.handle();
-
-    let mut event_loop: EventLoop<App> = EventLoop::try_new()?;
-    let loop_handle = event_loop.handle();
-    WaylandSource::new(conn.clone(), event_queue).insert(loop_handle)?;
-
-    let compositor = CompositorState::bind(&globals, &qh).context("wl_compositor")?;
-    let xdg_shell = XdgShell::bind(&globals, &qh).context("xdg-shell")?;
-    let shm = Shm::bind(&globals, &qh).context("wl_shm")?;
-    // The editor is a drop target: a file manager (or any client) can hand it
-    // a `text/uri-list` when the pointer is released over the window.
-    let clipboard = WaylandClipboard::bind(&globals, &qh).context("wl_data_device_manager")?;
-
-    let surface = compositor.create_surface(&qh);
-    let window = xdg_shell.create_window(surface, WindowDecorations::RequestServer, &qh);
-    window.set_title(editor::t(editor::Key::AppTitle));
-    window.set_app_id("org.aurora.Editor");
-    window.set_min_size(Some((560, 360)));
-    window.commit();
-
-    let scene = aurora_ui::scene::SceneSurface::new(
-        &globals,
-        &qh,
-        &shm,
-        window.wl_surface(),
-        900 * 620 * 4 * 2,
-    )
-    .context("creating editor scene surface")?;
-    let cursor_shape = aurora_ui::cursor::CursorShapeClient::bind(&globals, &qh);
-    let output_state = OutputState::new(&globals, &qh);
-    let seat_state = SeatState::new(&globals, &qh);
+    let settings = Settings::load();
+    i18n::set_language(settings.language);
 
     let mut document = match &initial {
         Some(path) => match Document::open(path) {
@@ -220,7 +123,7 @@ fn main() -> Result<()> {
         .and_then(|path| path.file_name())
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| editor::t(editor::Key::Untitled).to_string());
-    window.set_title(editor::one(editor::Key::WindowTitle, &title));
+    let initial_window_title = editor::one(editor::Key::WindowTitle, &title);
 
     // The rail's root: the open document's directory, else the working
     // directory. A file given on the command line that does not exist yet has
@@ -234,30 +137,27 @@ fn main() -> Result<()> {
         .or_else(|| env::current_dir().ok())
         .filter(|dir| dir.is_dir())
         .unwrap_or_else(|| PathBuf::from("/"));
-    window.commit();
+
+    let mut config = AppConfig::new("org.aurora.Editor", &initial_window_title, 900, 620);
+    config.min_size = Some((560, 360));
+    config.backend = PresentBackend::Auto;
+    config.tick_interval = Duration::from_millis(120);
+    config.watch_settings = true;
+    config.enable_clipboard = true;
+    config.enable_drop = true;
+    config.enable_ime = true;
+    config.settings = Some(settings.clone());
 
     let mut app = App {
-        feedback: aurora_ui::Feedback::default(),
-        registry_state: RegistryState::new(&globals),
-        compositor_state: compositor,
-        output_state,
-        seat_state,
-        shm,
-        window,
-        scene,
-        cursor_shape,
         drop_active: false,
-        drop_rx: None,
         picker_rx: None,
         width: 900,
         height: 620,
-        configured: false,
         exit: false,
         text: TextRenderer::new(),
         document,
         tabs: vec![EditorTab::placeholder()],
         active_tab: 0,
-        clipboard,
         prompt: None,
         status: None,
         scroll_line: 0,
@@ -265,19 +165,11 @@ fn main() -> Result<()> {
         cell_width: 0.0,
         caret_visible: true,
         last_blink: Instant::now(),
-        pointer: None,
-        keyboard: None,
-        modifiers: Modifiers::default(),
-        text_input_manager: globals.bind(&qh, 1..=1, ()).ok(),
-        text_input: None,
-        ime_entered: false,
         ime_cursor: None,
-        ime_commit: String::new(),
         needs_redraw: true,
         palette: Palette::from_settings(&settings),
         text_size: settings.text_size,
         rail_scroll: 0,
-        settings_mtime,
         rail_root,
         rail_expanded: Vec::new(),
         rail_hits: Vec::new(),
@@ -287,60 +179,11 @@ fn main() -> Result<()> {
         menu_open_btn: None,
         menu_new_btn: None,
         add_tab_btn: None,
+        last_title: initial_window_title,
     };
     app.update_text_metrics();
 
-    while !app.exit {
-        // Poll the shared settings file, so a theme or language switch repaints
-        // an open editor rather than leaving it on the previous palette or
-        // chrome language. The title is refreshed because the compositor draws
-        // it outside this surface.
-        if Settings::mtime() != app.settings_mtime {
-            let (settings, mtime) = load_settings();
-            app.settings_mtime = mtime;
-            app.palette = Palette::from_settings(&settings);
-            if app.text_size != settings.text_size {
-                app.text_size = settings.text_size;
-                app.update_text_metrics();
-                app.ime_cursor = None;
-                app.ensure_caret_visible();
-            }
-            app.refresh_title();
-            app.needs_redraw = true;
-        }
-        let timeout = if app.caret_visible || app.document.has_selection() {
-            16
-        } else {
-            120
-        };
-        event_loop.dispatch(
-            app.feedback.timeout(Duration::from_millis(timeout)),
-            &mut app,
-        )?;
-        app.needs_redraw |= app.feedback.animating();
-        // A drop is read on a thread; apply it here, on the UI thread.
-        app.poll_drop();
-        app.poll_picker();
-        if let Some(text) = app.clipboard.take_paste()
-            && app.document.insert_text(&text)
-        {
-            app.document.refresh_find();
-            app.ensure_caret_visible();
-            app.needs_redraw = true;
-        }
-        // Blink the caret on a half-second clock, like the shared widget.
-        if app.last_blink.elapsed() >= Duration::from_millis(530) {
-            app.last_blink = Instant::now();
-            app.caret_visible = !app.caret_visible;
-            app.needs_redraw = true;
-        }
-        if app.needs_redraw && app.configured {
-            app.needs_redraw = false;
-            if let Err(err) = app.draw(&qh) {
-                eprintln!("editor redraw failed: {err:?}");
-            }
-        }
-    }
+    run_app(config, app)?;
     Ok(())
 }
 
@@ -593,35 +436,17 @@ fn compute_toolbar_layout(
 }
 
 struct App {
-    feedback: aurora_ui::Feedback,
-    registry_state: RegistryState,
-    #[allow(dead_code)]
-    compositor_state: CompositorState,
-    output_state: OutputState,
-    seat_state: SeatState,
-    shm: Shm,
-    window: Window,
-    scene: aurora_ui::scene::SceneSurface,
-    cursor_shape: aurora_ui::cursor::CursorShapeClient,
-    /// `wl_data_device_manager` and this window's data device, created when
-    /// the seat appears.
     /// A drag is hovering the window; the pane is outlined in the accent.
     drop_active: bool,
-    /// A background reader for the dropped `text/uri-list`. Reading the
-    /// source's pipe must not stall the UI thread, so the payload arrives
-    /// here and the event loop applies it.
-    drop_rx: Option<mpsc::Receiver<DropPayload>>,
     /// Asynchronous file picker result for the visible menu "Open" button (UF2).
     picker_rx: Option<mpsc::Receiver<Option<PathBuf>>>,
     width: u32,
     height: u32,
-    configured: bool,
     exit: bool,
     text: TextRenderer,
     document: Document,
     tabs: Vec<EditorTab>,
     active_tab: usize,
-    clipboard: WaylandClipboard,
     prompt: Option<Prompt>,
     /// The last status message, rendered in the language current at paint time.
     status: Option<Status>,
@@ -631,20 +456,12 @@ struct App {
     cell_width: f32,
     caret_visible: bool,
     last_blink: Instant,
-    pointer: Option<wl_pointer::WlPointer>,
-    keyboard: Option<wl_keyboard::WlKeyboard>,
-    modifiers: Modifiers,
-    text_input_manager: Option<ZwpTextInputManagerV3>,
-    text_input: Option<ZwpTextInputV3>,
-    ime_entered: bool,
-    ime_cursor: Option<(i32, i32, i32)>,
-    ime_commit: String,
+    ime_cursor: Option<[i32; 4]>,
     needs_redraw: bool,
     /// The appearance snapshot, re-read when the shared settings file changes.
     palette: Palette,
     text_size: TextSize,
     rail_scroll: usize,
-    settings_mtime: Option<SystemTime>,
     /// The rail's root: the open document's directory, or the working
     /// directory when the buffer has never been saved.
     rail_root: PathBuf,
@@ -663,26 +480,12 @@ struct App {
     menu_open_btn: Option<Rect>,
     menu_new_btn: Option<Rect>,
     add_tab_btn: Option<Rect>,
-}
-
-/// One completed drop read off the wayland pipe.
-struct DropPayload {
-    /// True for `text/uri-list`, false for `text/plain`.
-    uri_list: bool,
-    text: String,
+    last_title: String,
 }
 
 impl App {
     fn ime_cursor(&mut self, x: i32, y: i32, height: i32) {
-        let rect = (x, y, height);
-        if self.ime_entered
-            && self.ime_cursor != Some(rect)
-            && let Some(input) = &self.text_input
-        {
-            self.ime_cursor = Some(rect);
-            input.set_cursor_rectangle(x, y, 2, height);
-            input.commit();
-        }
+        self.ime_cursor = Some([x, y, 2, height]);
     }
 
     // prototype.html .ed-code, .ed-gutter, .ed-tabs, .ed-status and .ed-size-find.
@@ -845,9 +648,7 @@ impl App {
     }
 
     fn refresh_title(&mut self) {
-        let title = self.title();
-        self.window.set_title(title);
-        self.window.commit();
+        self.needs_redraw = true;
     }
 
     /// The default directory for the open/save prompt.
@@ -1097,27 +898,6 @@ impl App {
         }
     }
 
-    /// Read one finished drop, if the background reader has produced one.
-    ///
-    /// Returns whether a payload was applied, so the caller redraws.
-    fn poll_drop(&mut self) -> bool {
-        let Some(rx) = self.drop_rx.take() else {
-            return false;
-        };
-        match rx.try_recv() {
-            Ok(payload) => {
-                self.apply_drop(payload);
-                true
-            }
-            Err(mpsc::TryRecvError::Empty) => {
-                self.drop_rx = Some(rx);
-                false
-            }
-            // The reader thread vanished without a payload; nothing to open.
-            Err(mpsc::TryRecvError::Disconnected) => false,
-        }
-    }
-
     /// Open the first local file from a drop.
     ///
     /// A dropped file that is already open only updates the status: the
@@ -1248,20 +1028,15 @@ impl App {
         self.needs_redraw = true;
     }
 
-    fn edit_key(
-        &mut self,
-        keysym: smithay_client_toolkit::seat::keyboard::Keysym,
-        shift: bool,
-    ) -> bool {
-        let ctrl = self.modifiers.ctrl;
+    fn edit_key(&mut self, keysym: Keysym, ctrl: bool, shift: bool) -> bool {
         let page = self.visible_rows().saturating_sub(1).max(1);
         if ctrl {
             match keysym {
-                smithay_client_toolkit::seat::keyboard::Keysym::a => {
+                Keysym::a => {
                     self.document.select_all();
                     return true;
                 }
-                smithay_client_toolkit::seat::keyboard::Keysym::z => {
+                Keysym::z => {
                     if shift {
                         self.document.redo();
                     } else {
@@ -1270,7 +1045,7 @@ impl App {
                     self.document.refresh_find();
                     return true;
                 }
-                smithay_client_toolkit::seat::keyboard::Keysym::y => {
+                Keysym::y => {
                     self.document.redo();
                     self.document.refresh_find();
                     return true;
@@ -1279,22 +1054,22 @@ impl App {
             }
         }
         let movement = match keysym {
-            smithay_client_toolkit::seat::keyboard::Keysym::Left => CaretMove::Left,
-            smithay_client_toolkit::seat::keyboard::Keysym::Right => CaretMove::Right,
-            smithay_client_toolkit::seat::keyboard::Keysym::Up => CaretMove::Up,
-            smithay_client_toolkit::seat::keyboard::Keysym::Down => CaretMove::Down,
-            smithay_client_toolkit::seat::keyboard::Keysym::Home => CaretMove::LineStart,
-            smithay_client_toolkit::seat::keyboard::Keysym::End => CaretMove::LineEnd,
-            smithay_client_toolkit::seat::keyboard::Keysym::Page_Up => CaretMove::PageUp(page),
-            smithay_client_toolkit::seat::keyboard::Keysym::Page_Down => CaretMove::PageDown(page),
+            Keysym::Left => CaretMove::Left,
+            Keysym::Right => CaretMove::Right,
+            Keysym::Up => CaretMove::Up,
+            Keysym::Down => CaretMove::Down,
+            Keysym::Home => CaretMove::LineStart,
+            Keysym::End => CaretMove::LineEnd,
+            Keysym::Page_Up => CaretMove::PageUp(page),
+            Keysym::Page_Down => CaretMove::PageDown(page),
             _ => {
                 return match keysym {
-                    smithay_client_toolkit::seat::keyboard::Keysym::BackSpace => {
+                    Keysym::BackSpace => {
                         self.document.backspace();
                         self.document.refresh_find();
                         true
                     }
-                    smithay_client_toolkit::seat::keyboard::Keysym::Delete => {
+                    Keysym::Delete => {
                         self.document.delete_forward();
                         self.document.refresh_find();
                         true
@@ -1309,8 +1084,13 @@ impl App {
 
     /// Draw the design's `.ed-rail`: a headed tree of the current
     /// directory, with the open document highlighted.
-    fn draw_rail(&mut self, canvas: &mut RasterSurface, height: i32) {
-        self.feedback.sample(self.palette.tokens.reduce_motion);
+    fn draw_rail(
+        &mut self,
+        canvas: &mut RasterSurface,
+        height: i32,
+        feedback: &mut aurora_ui::Feedback,
+    ) {
+        feedback.sample(self.palette.tokens.reduce_motion);
         let palette = self.palette;
         let toolbar = self.chrome_px(TOOLBAR);
         let head = self.chrome_px(RAIL_HEAD);
@@ -1385,7 +1165,7 @@ impl App {
             // `.ed-item:hover` paints `--card`; `.ed-item.on` paints the 14 %
             // `--accent-soft`. Hover follows the delivery's later rule, so it
             // wins when the pointer is over the current row.
-            let amount = self.feedback.hover_amount(rect.into(), is_hovered);
+            let amount = feedback.hover_amount(rect.into(), is_hovered);
             if is_current {
                 canvas.fill_rounded_rect(
                     rect.x as f32,
@@ -1475,7 +1255,7 @@ impl App {
         }
     }
 
-    fn draw(&mut self, _qh: &QueueHandle<Self>) -> Result<()> {
+    fn draw(&mut self, feedback: &mut aurora_ui::Feedback) -> SceneNode {
         aurora_common::profile_scope!("editor.draw");
         let width = self.width.max(1) as i32;
         let height = self.height.max(1) as i32;
@@ -1747,7 +1527,7 @@ impl App {
         // The rail takes the design's 178 px from the toolbar down to the
         // status bar; the editor pane starts to its right.
         let pane_x = RAIL;
-        self.draw_rail(&mut canvas, height);
+        self.draw_rail(&mut canvas, height, feedback);
 
         // Text area.
         let text_top = toolbar + PADDING;
@@ -2059,7 +1839,7 @@ impl App {
                     .unwrap_or(0);
                 format!("{current}/{count}")
             };
-            return self.draw_prompt(canvas, width, y, &label);
+            return self.draw_prompt(canvas, width, y, &label, feedback);
         }
 
         // Path prompt (open / save as) is a centred card over everything.
@@ -2071,7 +1851,7 @@ impl App {
             self.draw_path_prompt(&mut canvas, width, height);
         }
 
-        self.commit(canvas, width, height)
+        self.commit(canvas, width, height, feedback)
     }
 
     /// The find bar's input field plus its label.
@@ -2081,7 +1861,8 @@ impl App {
         width: i32,
         y: i32,
         label: &str,
-    ) -> Result<()> {
+        feedback: &mut aurora_ui::Feedback,
+    ) -> SceneNode {
         let height = self.height.max(1) as i32;
         let palette = self.palette;
         if self.text_size != TextSize::Normal {
@@ -2105,7 +1886,7 @@ impl App {
             style.radius = 7.0;
             style.padding = 8.0;
             let Some(prompt) = &mut self.prompt else {
-                return Ok(());
+                return self.commit(canvas, width, height, feedback);
             };
             let caret = draw_text_input(
                 &mut canvas,
@@ -2136,7 +1917,7 @@ impl App {
                 palette.secondary,
             );
             self.ime_cursor(caret, field_y, field_height);
-            return self.commit(canvas, width, height);
+            return self.commit(canvas, width, height, feedback);
         }
         let label_x = PADDING;
         // The label's container follows the translation ("Aucune
@@ -2157,7 +1938,7 @@ impl App {
         let field_x = (label_x + label_width + 12).max(96);
         let field_width = (width - field_x - PADDING).max(40);
         let Some(prompt) = self.prompt.as_mut() else {
-            return Ok(());
+            return self.commit(canvas, width, height, feedback);
         };
         let caret = draw_text_input(
             &mut canvas,
@@ -2169,7 +1950,7 @@ impl App {
             &editor::t(editor::Key::SearchPlaceholder),
         );
         self.ime_cursor(caret, y + 6, 28);
-        self.commit(canvas, width, height)
+        self.commit(canvas, width, height, feedback)
     }
 
     fn draw_path_prompt(&mut self, canvas: &mut RasterSurface, width: i32, height: i32) {
@@ -2273,7 +2054,13 @@ impl App {
         );
     }
 
-    fn commit(&mut self, mut canvas: RasterSurface, width: i32, height: i32) -> Result<()> {
+    fn commit(
+        &mut self,
+        mut canvas: RasterSurface,
+        width: i32,
+        height: i32,
+        feedback: &mut aurora_ui::Feedback,
+    ) -> SceneNode {
         let interactive = self.prompt.is_none();
         let controls = self
             .menu_open_btn
@@ -2292,8 +2079,7 @@ impl App {
                     .map(|(r, _)| aurora_ui::Region::from(*r).background()),
             )
             .filter(|_| interactive);
-        self.feedback
-            .paint(&mut canvas, &self.palette.tokens, controls);
+        feedback.paint(&mut canvas, &self.palette.tokens, controls);
 
         let mut ids = aurora_ui::scene::IdGen::new(2);
         let mut overlays = Vec::new();
@@ -2387,16 +2173,7 @@ impl App {
                 self.picker_rx.is_some()
             );
         }
-        self.scene.present_canvas_with_overlay(
-            self.window.wl_surface(),
-            &canvas,
-            &self.palette.tokens,
-            Some(&self.text),
-            width,
-            height,
-            overlays,
-        )?;
-        Ok(())
+        canvas_node(1, width, height, &canvas, overlays)
     }
 }
 
@@ -2611,144 +2388,130 @@ fn expand_path(value: &str, base: &Path) -> PathBuf {
     }
 }
 
-impl WindowHandler for App {
-    fn request_close(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &Window) {
-        // Closing with unsaved changes keeps the window open: there is no
-        // modal dialog yet, and silently dropping the buffer would lose work.
-        self.try_close();
+impl AuroraApp for App {
+    fn build(&mut self, ctx: &mut AppContext<'_>) -> SceneNode {
+        let w = ctx.width().max(1) as u32;
+        let h = ctx.height().max(1) as u32;
+        if self.width != w || self.height != h {
+            self.width = w;
+            self.height = h;
+            if self.text_size != TextSize::Normal {
+                self.ensure_caret_visible();
+            }
+        }
+        self.needs_redraw = false;
+        self.draw(ctx.feedback_mut())
     }
 
-    fn configure(
-        &mut self,
-        _: &Connection,
-        qh: &QueueHandle<Self>,
-        _: &Window,
-        configure: WindowConfigure,
-        _: u32,
-    ) {
-        if let (Some(width), Some(height)) = (configure.new_size.0, configure.new_size.1) {
-            self.width = u32::from(width).max(1);
-            self.height = u32::from(height).max(1);
+    fn after_present(&mut self, ctx: &mut AppContext<'_>) {
+        let title = self.title();
+        if title != self.last_title {
+            ctx.set_title(&title);
+            self.last_title = title;
         }
-        self.configured = true;
-        if self.text_size != TextSize::Normal {
+        if let Some(rect) = self.ime_cursor {
+            ctx.sync_ime_raw(Some((rect, ImePurpose::Normal)));
+        }
+    }
+
+    fn tick_timeout(&self, default: Duration) -> Duration {
+        if self.caret_visible || self.document.has_selection() {
+            Duration::from_millis(16)
+        } else {
+            default
+        }
+    }
+
+    fn on_tick(&mut self, ctx: &mut AppContext<'_>) {
+        self.poll_picker();
+        if self.last_blink.elapsed() >= Duration::from_millis(530) {
+            self.last_blink = Instant::now();
+            self.caret_visible = !self.caret_visible;
+            self.needs_redraw = true;
+        }
+        if self.exit {
+            ctx.request_exit();
+        } else if self.needs_redraw {
+            ctx.request_redraw();
+        }
+    }
+
+    fn on_settings_changed(&mut self, ctx: &mut AppContext<'_>, settings: &Settings) {
+        self.palette = Palette::from_settings(settings);
+        if self.text_size != settings.text_size {
+            self.text_size = settings.text_size;
+            self.update_text_metrics();
+            self.ime_cursor = None;
             self.ensure_caret_visible();
         }
-        if let Err(err) = self.draw(qh) {
-            eprintln!("editor draw failed: {err:?}");
+        self.refresh_title();
+        ctx.request_redraw();
+    }
+
+    fn on_paste(&mut self, ctx: &mut AppContext<'_>, text: String) {
+        if self.document.insert_text(&text) {
+            self.document.refresh_find();
+            self.ensure_caret_visible();
+            self.needs_redraw = true;
+            ctx.request_redraw();
         }
     }
-}
 
-delegate_noop!(App: ignore ZwpTextInputManagerV3);
-delegate_noop!(App: ignore WpFractionalScaleManagerV1);
-delegate_noop!(App: ignore WpViewporter);
-delegate_noop!(App: ignore WpViewport);
-delegate_noop!(App: ignore WpCursorShapeManagerV1);
-delegate_noop!(App: ignore WpCursorShapeDeviceV1);
+    fn on_drop_hover(&mut self, ctx: &mut AppContext<'_>, _x: f64, _y: f64, active: bool) {
+        if self.drop_active != active {
+            self.drop_active = active;
+            self.needs_redraw = true;
+            ctx.request_redraw();
+        }
+    }
 
-impl Dispatch<WpFractionalScaleV1, ()> for App {
-    fn event(
-        state: &mut Self,
-        _: &WpFractionalScaleV1,
-        event: FractionalScaleEvent,
-        _: &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        if let FractionalScaleEvent::PreferredScale { scale } = event
-            && state.scene.set_preferred_scale(scale)
+    fn on_drop(&mut self, ctx: &mut AppContext<'_>, payload: DropPayload) {
+        self.drop_active = false;
+        self.apply_drop(payload);
+        self.needs_redraw = true;
+        ctx.request_redraw();
+    }
+
+    fn on_ime_ready(&mut self, ctx: &mut AppContext<'_>, ime: &mut TextInputSession) {
+        if let Some(text) = ime.take_commit()
+            && !text.is_empty()
         {
-            state.needs_redraw = true;
+            if let Some(prompt) = self.prompt.as_mut() {
+                prompt.input.insert_str(&text);
+            } else {
+                self.document.insert_text(&text);
+                self.document.refresh_find();
+                self.ensure_caret_visible();
+                self.refresh_title();
+            }
+            self.caret_visible = true;
+            self.last_blink = Instant::now();
+            self.needs_redraw = true;
+            ctx.request_redraw();
         }
     }
-}
 
-impl Dispatch<ZwpTextInputV3, ()> for App {
-    fn event(
-        state: &mut Self,
-        input: &ZwpTextInputV3,
-        event: TextInputEvent,
-        _: &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        match event {
-            TextInputEvent::Enter { surface } if surface == *state.window.wl_surface() => {
-                state.ime_entered = true;
-                input.enable();
-                input.set_content_type(ContentHint::empty(), ContentPurpose::Normal);
-                input.commit();
-                state.needs_redraw = true;
-            }
-            TextInputEvent::Leave { .. } => {
-                input.disable();
-                input.commit();
-                state.ime_entered = false;
-                state.ime_cursor = None;
-                state.ime_commit.clear();
-            }
-            TextInputEvent::CommitString { text } if state.ime_entered => {
-                state.ime_commit = text.unwrap_or_default();
-            }
-            TextInputEvent::Done { .. } if state.ime_entered => {
-                let text = std::mem::take(&mut state.ime_commit);
-                if text.is_empty() {
-                    return;
-                }
-                if let Some(prompt) = state.prompt.as_mut() {
-                    prompt.input.insert_str(&text);
-                } else {
-                    state.document.insert_text(&text);
-                    state.document.refresh_find();
-                    state.ensure_caret_visible();
-                    state.refresh_title();
-                }
-                state.caret_visible = true;
-                state.last_blink = Instant::now();
-                state.needs_redraw = true;
-            }
-            _ => {}
+    fn on_close_requested(&mut self, ctx: &mut AppContext<'_>) -> bool {
+        self.try_close();
+        if self.needs_redraw {
+            ctx.request_redraw();
         }
-    }
-}
-
-impl KeyboardHandler for App {
-    fn enter(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_keyboard::WlKeyboard,
-        _: &wl_surface::WlSurface,
-        _: u32,
-        _: &[u32],
-        _: &[smithay_client_toolkit::seat::keyboard::Keysym],
-    ) {
+        self.exit
     }
 
-    fn leave(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_keyboard::WlKeyboard,
-        _: &wl_surface::WlSurface,
-        _: u32,
-    ) {
+    fn cursor_hint_at(&self, _hit: Option<&HitInfo>, x: f64, y: f64) -> CursorHint {
+        self.cursor_hint_at(x, y)
     }
 
-    fn press_key(
-        &mut self,
-        _: &Connection,
-        qh: &QueueHandle<Self>,
-        _: &wl_keyboard::WlKeyboard,
-        serial: u32,
-        event: KeyEvent,
-    ) {
-        use smithay_client_toolkit::seat::keyboard::Keysym;
+    fn on_key(&mut self, ctx: &mut AppContext<'_>, event: KeyInput) {
+        if !event.pressed {
+            return;
+        }
         self.caret_visible = true;
         self.last_blink = Instant::now();
 
-        // A prompt owns the keyboard while it is up.
+        let ctrl = event.modifiers.ctrl;
+        let shift = event.modifiers.shift;
         if self.prompt.is_some() {
             match event.keysym {
                 Keysym::Escape => {
@@ -2762,19 +2525,15 @@ impl KeyboardHandler for App {
                 }
                 Keysym::Left => {
                     if let Some(prompt) = self.prompt.as_mut() {
-                        prompt
-                            .input
-                            .move_caret(aurora_text::Movement::Left, self.modifiers.shift);
+                        prompt.input.move_caret(aurora_text::Movement::Left, shift);
                     }
                 }
                 Keysym::Right => {
                     if let Some(prompt) = self.prompt.as_mut() {
-                        prompt
-                            .input
-                            .move_caret(aurora_text::Movement::Right, self.modifiers.shift);
+                        prompt.input.move_caret(aurora_text::Movement::Right, shift);
                     }
                 }
-                Keysym::a if self.modifiers.ctrl => {
+                Keysym::a if ctrl => {
                     if let Some(prompt) = self.prompt.as_mut() {
                         prompt.input.select_all();
                     }
@@ -2790,32 +2549,24 @@ impl KeyboardHandler for App {
                 }
             }
             self.needs_redraw = true;
-            if let Err(err) = self.draw(qh) {
-                eprintln!("editor draw failed: {err:?}");
-            }
+            ctx.request_redraw();
             return;
         }
 
-        let ctrl = self.modifiers.ctrl;
-        let shift = self.modifiers.shift;
         let mut handled = true;
         match event.keysym {
             Keysym::Escape => self.exit = true,
             Keysym::c | Keysym::x if ctrl => {
-                self.clipboard.set_serial(serial);
-                let changed = if event.keysym == Keysym::x {
-                    let changed = self.document.cut(&mut self.clipboard);
-                    self.document.refresh_find();
-                    self.ensure_caret_visible();
-                    changed
-                } else {
-                    self.document.copy(&mut self.clipboard)
-                };
-                if changed.is_some() {
-                    self.clipboard.publish(qh);
+                if let Some(text) = self.document.selected_text() {
+                    ctx.copy_text(text, Some(event.serial));
+                    if event.keysym == Keysym::x {
+                        self.document.delete_forward();
+                        self.document.refresh_find();
+                        self.ensure_caret_visible();
+                    }
                 }
             }
-            Keysym::v if ctrl => self.clipboard.request_paste(),
+            Keysym::v if ctrl => ctx.request_paste(),
             Keysym::F3 => {
                 self.document.find_next(!shift);
                 self.ensure_caret_visible();
@@ -2846,11 +2597,10 @@ impl KeyboardHandler for App {
                 self.open_prompt(PromptKind::Find, &existing);
             }
             Keysym::q if ctrl => {
-                // Force close, discarding unsaved changes.
                 self.exit = true;
             }
             _ => {
-                if self.edit_key(event.keysym, shift) {
+                if self.edit_key(event.keysym, ctrl, shift) {
                     self.ensure_caret_visible();
                 } else if let Some(text) = event.utf8.as_deref()
                     && !text.is_empty()
@@ -2865,497 +2615,129 @@ impl KeyboardHandler for App {
                 }
             }
         }
-        if handled {
+        if self.exit {
+            ctx.request_exit();
+        } else if handled {
             self.needs_redraw = true;
             self.refresh_title();
-        }
-        if let Err(err) = self.draw(qh) {
-            eprintln!("editor draw failed: {err:?}");
+            ctx.request_redraw();
         }
     }
 
-    fn release_key(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_keyboard::WlKeyboard,
-        _: u32,
-        _: KeyEvent,
-    ) {
-    }
-
-    fn update_modifiers(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_keyboard::WlKeyboard,
-        _: u32,
-        modifiers: Modifiers,
-        _: u32,
-    ) {
-        self.modifiers = modifiers;
-    }
-}
-
-impl PointerHandler for App {
-    fn pointer_frame(
-        &mut self,
-        _: &Connection,
-        qh: &QueueHandle<Self>,
-        _: &wl_pointer::WlPointer,
-        events: &[PointerEvent],
-    ) {
-        for event in events {
-            if &event.surface != self.window.wl_surface() {
-                continue;
-            }
-            self.feedback.pointer(&event.kind, event.position);
-            let (x, y) = event.position;
-            // Motion without a button is what drives `.ed-item:hover`; the
-            // press filter below must not swallow it.
-            match &event.kind {
-                PointerEventKind::Enter { serial } => {
-                    self.hover_rail(x, y);
-                    self.cursor_shape
-                        .on_enter(*serial, self.cursor_hint_at(x, y));
-                    continue;
+    fn on_pointer(&mut self, ctx: &mut AppContext<'_>, event: PointerInput) {
+        let (x, y) = (event.x, event.y);
+        match &event.kind {
+            AppPointerKind::Enter { .. } | AppPointerKind::Motion { .. } => {
+                self.hover_rail(x, y);
+                if self.needs_redraw {
+                    ctx.request_redraw();
                 }
-                PointerEventKind::Motion { .. } => {
-                    self.hover_rail(x, y);
-                    self.cursor_shape.set(self.cursor_hint_at(x, y));
-                    continue;
-                }
-                PointerEventKind::Axis { vertical, .. }
-                    if x < f64::from(RAIL) && self.text_size != TextSize::Normal =>
-                {
-                    let delta = if vertical.discrete != 0 {
-                        vertical.discrete
-                    } else {
-                        vertical.absolute.signum() as i32
-                    };
-                    self.rail_scroll = self.rail_scroll.saturating_add_signed(delta as isize);
-                    self.needs_redraw = true;
-                    continue;
-                }
-                PointerEventKind::Leave { .. } => {
-                    self.hover_rail(f64::from(RAIL), 0.0);
-                    self.cursor_shape.on_leave();
-                    continue;
-                }
-                PointerEventKind::Press { button, .. }
-                    if *button == 0x110 && self.prompt.is_none() => {}
-                _ => continue,
+                return;
             }
-            if self.cell_width <= 0.0 {
-                continue;
-            }
-            // Visible menu "Open" / "New" and pinned `+` button (UF2).
-            if self.menu_open_btn.is_some_and(|rect| rect.contains(x, y)) {
-                self.launch_file_picker();
-                continue;
-            }
-            if self.menu_new_btn.is_some_and(|rect| rect.contains(x, y))
-                || self.add_tab_btn.is_some_and(|rect| rect.contains(x, y))
+            AppPointerKind::Axis { vertical, .. }
+                if x < f64::from(RAIL) && self.text_size != TextSize::Normal =>
             {
-                self.new_tab();
-                if let Err(err) = self.draw(qh) {
-                    eprintln!("editor draw failed: {err:?}");
-                }
-                continue;
-            }
-            if let Some(hit) = self
-                .tab_hits
-                .iter()
-                .find(|t| t.bounds.contains(x, y) || t.close.contains(x, y))
-                .copied()
-            {
-                if hit.close.contains(x, y) {
-                    self.close_tab(hit.index);
+                let delta = if vertical.discrete != 0 {
+                    vertical.discrete
                 } else {
-                    self.switch_to_tab(hit.index);
-                }
+                    vertical.absolute.signum() as i32
+                };
+                self.rail_scroll = self.rail_scroll.saturating_add_signed(delta as isize);
                 self.needs_redraw = true;
-                if let Err(err) = self.draw(qh) {
-                    eprintln!("editor draw failed: {err:?}");
-                }
-                continue;
+                ctx.request_redraw();
+                return;
             }
-            // A click in the rail belongs to the rail: opening a file or
-            // toggling a folder, never moving the caret to a column the pane
-            // would have computed for the same x.
-            if x < f64::from(RAIL)
-                && let Some((_, row)) = self
-                    .rail_hits
-                    .iter()
-                    .find(|(rect, _)| rect.contains(x, y))
-                    .cloned()
-            {
-                if row.is_dir {
-                    if let Some(index) =
-                        self.rail_expanded.iter().position(|path| *path == row.path)
-                    {
-                        self.rail_expanded.remove(index);
-                    } else {
-                        self.rail_expanded.push(row.path.clone());
-                    }
-                } else if let Some(directory) = row.path.parent() {
-                    // Opening from the rail re-roots the rail there, so the
-                    // tree follows the document the user is editing.
-                    self.rail_root = directory.to_path_buf();
+            AppPointerKind::Leave { .. } => {
+                self.hover_rail(f64::from(RAIL), 0.0);
+                if self.needs_redraw {
+                    ctx.request_redraw();
                 }
-                if !row.is_dir
-                    && let Err(err) = self.open_file(&row.path)
-                {
-                    // `open_file` already published the catalogue message;
-                    // name the rail's row here because the full path does not
-                    // fit beside the rail's own tree.
-                    self.status = Some(Status::OpenFailed {
-                        path: row.name.clone(),
-                        error: err.to_string(),
-                    });
-                }
-                self.needs_redraw = true;
-                if let Err(err) = self.draw(qh) {
-                    eprintln!("editor draw failed: {err:?}");
-                }
-                continue;
+                return;
             }
-            let text_top = f64::from(self.chrome_px(TOOLBAR) + PADDING);
-            let text_left = f64::from(RAIL + self.chrome_px(GUTTER) + PADDING);
-            if y < text_top {
-                continue;
-            }
-            let row = ((y - text_top) / f64::from(self.line_height())).floor() as usize;
-            let column = if x < text_left {
-                0
+            AppPointerKind::Press { button, .. } if *button == 0x110 && self.prompt.is_none() => {}
+            _ => return,
+        }
+        if self.cell_width <= 0.0 {
+            return;
+        }
+        if self.menu_open_btn.is_some_and(|rect| rect.contains(x, y)) {
+            self.launch_file_picker();
+            return;
+        }
+        if self.menu_new_btn.is_some_and(|rect| rect.contains(x, y))
+            || self.add_tab_btn.is_some_and(|rect| rect.contains(x, y))
+        {
+            self.new_tab();
+            ctx.request_redraw();
+            return;
+        }
+        if let Some(hit) = self
+            .tab_hits
+            .iter()
+            .find(|t| t.bounds.contains(x, y) || t.close.contains(x, y))
+            .copied()
+        {
+            if hit.close.contains(x, y) {
+                self.close_tab(hit.index);
             } else {
-                ((x - text_left) / self.cell_width as f64).floor() as usize
-            };
-            let line = self.scroll_line + row;
-            let column = self.scroll_column + column;
-            let line = line.min(self.document.line_count().saturating_sub(1));
-            self.document
-                .set_caret(Position::new(line, column), self.modifiers.shift);
-            self.needs_redraw = true;
-            if let Err(err) = self.draw(qh) {
-                eprintln!("editor draw failed: {err:?}");
+                self.switch_to_tab(hit.index);
             }
-        }
-    }
-}
-
-impl CompositorHandler for App {
-    fn scale_factor_changed(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        surface: &wl_surface::WlSurface,
-        new_factor: i32,
-    ) {
-        if surface == self.window.wl_surface() && self.scene.set_integer_scale(new_factor) {
             self.needs_redraw = true;
+            if self.exit {
+                ctx.request_exit();
+            } else {
+                ctx.request_redraw();
+            }
+            return;
         }
-    }
-
-    fn transform_changed(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_surface::WlSurface,
-        _: wl_output::Transform,
-    ) {
-    }
-
-    fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: u32) {}
-
-    fn surface_enter(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_surface::WlSurface,
-        _: &wl_output::WlOutput,
-    ) {
-    }
-
-    fn surface_leave(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_surface::WlSurface,
-        _: &wl_output::WlOutput,
-    ) {
-    }
-}
-
-impl OutputHandler for App {
-    fn output_state(&mut self) -> &mut OutputState {
-        &mut self.output_state
-    }
-
-    fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
-    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
-    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
-}
-
-impl SeatHandler for App {
-    fn seat_state(&mut self) -> &mut SeatState {
-        &mut self.seat_state
-    }
-
-    fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
-
-    fn new_capability(
-        &mut self,
-        _: &Connection,
-        qh: &QueueHandle<Self>,
-        seat: wl_seat::WlSeat,
-        capability: Capability,
-    ) {
-        self.clipboard.attach(qh, &seat);
-        if capability == Capability::Keyboard && self.keyboard.is_none() {
-            self.keyboard = self.seat_state.get_keyboard(qh, &seat, None).ok();
-            if self.text_input.is_none()
-                && let Some(manager) = &self.text_input_manager
+        if x < f64::from(RAIL)
+            && let Some((_, row)) = self
+                .rail_hits
+                .iter()
+                .find(|(rect, _)| rect.contains(x, y))
+                .cloned()
+        {
+            if row.is_dir {
+                if let Some(index) = self.rail_expanded.iter().position(|path| *path == row.path) {
+                    self.rail_expanded.remove(index);
+                } else {
+                    self.rail_expanded.push(row.path.clone());
+                }
+            } else if let Some(directory) = row.path.parent() {
+                self.rail_root = directory.to_path_buf();
+            }
+            if !row.is_dir
+                && let Err(err) = self.open_file(&row.path)
             {
-                self.text_input = Some(manager.get_text_input(&seat, qh, ()));
+                self.status = Some(Status::OpenFailed {
+                    path: row.name.clone(),
+                    error: err.to_string(),
+                });
             }
-        }
-        if capability == Capability::Pointer && self.pointer.is_none() {
-            self.pointer = self.seat_state.get_pointer(qh, &seat).ok();
-            if let Some(pointer) = &self.pointer {
-                self.cursor_shape.attach_pointer(pointer, qh);
-            }
-        }
-    }
-
-    fn remove_capability(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: wl_seat::WlSeat,
-        capability: Capability,
-    ) {
-        if capability == Capability::Keyboard
-            && let Some(keyboard) = self.keyboard.take()
-        {
-            keyboard.release();
-        }
-        if capability == Capability::Keyboard
-            && let Some(input) = self.text_input.take()
-        {
-            input.destroy();
-            self.ime_entered = false;
-            self.ime_cursor = None;
-            self.ime_commit.clear();
-        }
-        if capability == Capability::Pointer
-            && let Some(pointer) = self.pointer.take()
-        {
-            self.cursor_shape.detach_pointer();
-            pointer.release();
-        }
-    }
-
-    fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
-}
-
-impl ShmHandler for App {
-    fn shm_state(&mut self) -> &mut Shm {
-        &mut self.shm
-    }
-}
-
-impl ProvidesRegistryState for App {
-    fn registry(&mut self) -> &mut RegistryState {
-        &mut self.registry_state
-    }
-
-    registry_handlers![OutputState, SeatState];
-}
-
-impl DataDeviceHandler for App {
-    fn enter(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_data_device::WlDataDevice,
-        _x: f64,
-        _y: f64,
-        surface: &wl_surface::WlSurface,
-    ) {
-        if surface != self.window.wl_surface() {
+            self.needs_redraw = true;
+            ctx.request_redraw();
             return;
         }
-        let Some(offer) = self
-            .clipboard
-            .data_device()
-            .and_then(|device| device.data().drag_offer())
-        else {
+        let text_top = f64::from(self.chrome_px(TOOLBAR) + PADDING);
+        let text_left = f64::from(RAIL + self.chrome_px(GUTTER) + PADDING);
+        if y < text_top {
             return;
-        };
-        let accepts = offer
-            .with_mime_types(|types| types.iter().any(|mime| mime.as_str() == "text/uri-list"));
-        if accepts {
-            offer.accept_mime_type(offer.serial, Some("text/uri-list".to_string()));
-            // Copy is the non-destructive action and the only one the editor
-            // can honour; the compositor resolves the source's set against
-            // it.
-            offer.set_actions(DndAction::Copy, DndAction::Copy);
+        }
+        let row = ((y - text_top) / f64::from(self.line_height())).floor() as usize;
+        let column = if x < text_left {
+            0
         } else {
-            offer.accept_mime_type(offer.serial, None);
-        }
-        self.drop_active = accepts;
+            ((x - text_left) / self.cell_width as f64).floor() as usize
+        };
+        let line = self.scroll_line + row;
+        let column = self.scroll_column + column;
+        let line = line.min(self.document.line_count().saturating_sub(1));
+        self.document
+            .set_caret(Position::new(line, column), event.modifiers.shift);
         self.needs_redraw = true;
-    }
-
-    fn motion(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_data_device::WlDataDevice,
-        _x: f64,
-        _y: f64,
-    ) {
-        // The whole window is the drop area, so motion changes nothing.
-    }
-
-    fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_data_device::WlDataDevice) {
-        if self.drop_active {
-            self.drop_active = false;
-            self.needs_redraw = true;
-        }
-    }
-
-    fn selection(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        device: &wl_data_device::WlDataDevice,
-    ) {
-        self.clipboard.on_selection(device);
-    }
-
-    fn drop_performed(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_data_device::WlDataDevice,
-    ) {
-        self.drop_active = false;
-        self.needs_redraw = true;
-        let Some(offer) = self
-            .clipboard
-            .data_device()
-            .and_then(|device| device.data().drag_offer())
-        else {
-            return;
-        };
-        let mime = offer.with_mime_types(|types| {
-            if types.iter().any(|mime| mime.as_str() == "text/uri-list") {
-                Some("text/uri-list")
-            } else if types.iter().any(|mime| mime.as_str() == "text/plain") {
-                Some("text/plain")
-            } else {
-                None
-            }
-        });
-        let Some(mime) = mime else {
-            return;
-        };
-        let Ok(mut pipe) = offer.receive(mime.to_string()) else {
-            return;
-        };
-        let (tx, rx) = mpsc::channel();
-        self.drop_rx = Some(rx);
-        // Reading the source's pipe can block until it has written; a thread
-        // keeps the window responsive, and the event loop applies the
-        // payload when it arrives. `finish` tells the source it may destroy
-        // the resource.
-        thread::spawn(move || {
-            let mut text = String::new();
-            let _ = pipe.read_to_string(&mut text);
-            offer.finish();
-            let _ = tx.send(DropPayload {
-                uri_list: mime == "text/uri-list",
-                text,
-            });
-        });
+        ctx.request_redraw();
     }
 }
-
-impl DataOfferHandler for App {
-    fn source_actions(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        offer: &mut DragOffer,
-        _: DndAction,
-    ) {
-        let accepts = offer
-            .with_mime_types(|types| types.iter().any(|mime| mime.as_str() == "text/uri-list"));
-        if accepts {
-            // The offer can arrive with the mime list already complete;
-            // accepting here covers a compositor that sends source_actions
-            // after the enter.
-            offer.accept_mime_type(offer.serial, Some("text/uri-list".to_string()));
-            offer.set_actions(DndAction::Copy, DndAction::Copy);
-        }
-    }
-
-    fn selected_action(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &mut DragOffer,
-        _: DndAction,
-    ) {
-    }
-}
-
-/// Empty source side: the editor is a drop target, but `delegate_data_device!`
-/// wires the data source object as well.
-impl DataSourceHandler for App {
-    fn accept_mime(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &WlDataSource,
-        _: Option<String>,
-    ) {
-    }
-
-    fn send_request(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        source: &WlDataSource,
-        mime: String,
-        mut pipe: smithay_client_toolkit::data_device_manager::WritePipe,
-    ) {
-        self.clipboard.on_send(source, &mime, &mut pipe);
-    }
-
-    fn cancelled(&mut self, _: &Connection, _: &QueueHandle<Self>, source: &WlDataSource) {
-        self.clipboard.on_cancelled(source);
-    }
-
-    fn dnd_dropped(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataSource) {}
-
-    fn dnd_finished(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataSource) {}
-
-    fn action(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataSource, _: DndAction) {}
-}
-
-delegate_compositor!(App);
-delegate_output!(App);
-delegate_seat!(App);
-delegate_keyboard!(App);
-delegate_pointer!(App);
-delegate_data_device!(App);
-delegate_shm!(App);
-delegate_xdg_shell!(App);
-delegate_xdg_window!(App);
-delegate_registry!(App);
 
 /// Parse a `text/uri-list` payload into local paths.
 ///
@@ -3757,7 +3139,8 @@ mod tests {
         // Settings::path resolves the env var lazily; the lock keeps this test
         // from racing the other tests that render chrome.
         unsafe { env::set_var("XDG_CONFIG_HOME", &root) };
-        let (settings, _) = load_settings();
+        let settings = Settings::load();
+        i18n::set_language(settings.language);
         let active = i18n::language();
         match previous {
             Some(value) => unsafe { env::set_var("XDG_CONFIG_HOME", value) },

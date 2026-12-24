@@ -15,15 +15,14 @@
 use std::{
     collections::HashMap,
     env, fs,
-    io::{ErrorKind, Read, Write},
-    os::fd::AsRawFd,
+    io::{ErrorKind, Write},
     path::{Path, PathBuf},
     process::Command,
     sync::mpsc::{self, Receiver, Sender},
     time::{Duration, SystemTime},
 };
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 mod files {
     include!(concat!(env!("OUT_DIR"), "/i18n_files.rs"));
 }
@@ -44,58 +43,18 @@ use aurora_text::{
     InputRect, InputStyle, LayoutDump, RasterSurface, TextColor, TextInput, TextRenderer,
     TextStyle, TextWeight, WEIGHT_BODY, WEIGHT_LABEL, WEIGHT_TITLE,
 };
-use aurora_ui::ime::{ImeOutcome, ImePurpose, ImeTarget, TextInputSession};
-use wayland_client::{Dispatch, delegate_noop};
-use wayland_protocols::wp::text_input::zv3::client::{
-    zwp_text_input_manager_v3::ZwpTextInputManagerV3,
-    zwp_text_input_v3::{Event as TextInputEvent, ZwpTextInputV3},
+use aurora_ui::{
+    CursorHint,
+    app::{
+        AppConfig, AppContext, AppImeField, AppKeysym as Keysym, AppModifiers as Modifiers,
+        AppPointerKind as PointerEventKind, AuroraApp, DragIcon, DragSourceEvent, DropPayload,
+        HitInfo, KeyInput, OutgoingDrag, PointerInput, SceneNode, TouchInput, run_app,
+    },
+    ime::{ImePurpose, TextInputSession},
+    scene::canvas_node,
 };
 
 mod sidebar;
-use smithay_client_toolkit::{
-    compositor::{CompositorHandler, CompositorState},
-    data_device_manager::{
-        DataDeviceManagerState, ReadPipe,
-        data_device::{DataDevice, DataDeviceHandler},
-        data_offer::{DataOfferHandler, DragOffer},
-        data_source::{DataSourceHandler, DragSource},
-    },
-    delegate_compositor, delegate_data_device, delegate_keyboard, delegate_output,
-    delegate_pointer, delegate_registry, delegate_seat, delegate_shm, delegate_touch,
-    delegate_xdg_shell, delegate_xdg_window,
-    output::{OutputHandler, OutputState},
-    reexports::{
-        calloop::EventLoop,
-        calloop_wayland_source::WaylandSource,
-        client::{
-            Connection, QueueHandle,
-            globals::registry_queue_init,
-            protocol::{
-                wl_data_device, wl_data_device_manager::DndAction, wl_data_source::WlDataSource,
-                wl_keyboard, wl_output, wl_pointer, wl_seat, wl_shm, wl_surface, wl_touch,
-            },
-        },
-    },
-    registry::{ProvidesRegistryState, RegistryState},
-    registry_handlers,
-    seat::{
-        Capability, SeatHandler, SeatState,
-        keyboard::{KeyEvent, KeyboardHandler, Keysym, Modifiers},
-        pointer::{PointerEvent, PointerEventKind, PointerHandler},
-        touch::TouchHandler,
-    },
-    shell::{
-        WaylandSurface,
-        xdg::{
-            XdgShell,
-            window::{Window, WindowConfigure, WindowDecorations, WindowHandler},
-        },
-    },
-    shm::{
-        Shm, ShmHandler,
-        slot::{Buffer as ShmBuffer, SlotPool},
-    },
-};
 
 // The design's file manager, at its own sizes: `.files-side` is 178 px,
 // `.files-toolbar` 40, `.files-head` 29, `.frow` 37, `.files-status` 24. The
@@ -153,14 +112,6 @@ const DRAG_CARD_PADDING: i32 = 12;
 /// The icon's hotspot offset: it hangs below-right of the pointer, the same
 /// 14 px the in-window label uses.
 const DRAG_ICON_OFFSET: (i32, i32) = (14, 14);
-/// Upper bound on a drop payload read from an external source. `text/uri-list`
-/// is a few paths; a larger stream is either a misbehaving client or an attempt
-/// to make the file manager allocate without bound.
-const DROP_PAYLOAD_LIMIT: usize = 16 * 1024 * 1024;
-/// How long the background reader waits for the source to write. The source
-/// owns the write end of the pipe; a client that never writes must not pin a
-/// worker thread (or the offer's fd) forever.
-const DROP_READ_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Point the process catalogue at the language saved in `settings.json`.
 ///
@@ -217,83 +168,30 @@ fn main() -> Result<()> {
     let settings = Settings::load();
     apply_settings_language(&settings);
 
-    let conn = Connection::connect_to_env().context("connecting to Wayland")?;
-    let (globals, event_queue) = registry_queue_init(&conn)?;
-    let qh = event_queue.handle();
-
-    let mut event_loop: EventLoop<App> = EventLoop::try_new()?;
-    let loop_handle = event_loop.handle();
-    WaylandSource::new(conn.clone(), event_queue).insert(loop_handle)?;
-
-    let compositor = CompositorState::bind(&globals, &qh).context("wl_compositor")?;
-    let xdg_shell = XdgShell::bind(&globals, &qh).context("xdg-shell")?;
-    let shm = Shm::bind(&globals, &qh).context("wl_shm")?;
-    // Cross-window drag and drop: the file manager is the source, so its
-    // window needs a data device for `start_drag`. The manager is always
-    // advertised; a compositor that does not implement it is not an Aurora
-    // session.
-    let data_device_manager =
-        DataDeviceManagerState::bind(&globals, &qh).context("wl_data_device_manager")?;
-
-    let surface = compositor.create_surface(&qh);
-    let window = xdg_shell.create_window(surface, WindowDecorations::RequestServer, &qh);
-    window.set_title(files::t(if chooser_only {
-        files::Key::OpenWithTitle
-    } else {
-        files::Key::AppName
-    }));
     // Test-only override. `scripts/test-files-drop.sh` needs the real window
     // to be the drop target while `aurora-comp --test-dnd` identifies windows
     // by app id, and that harness only knows the Files/Editor/Terminal ids.
     // The app id is a label for the shell, not a trust boundary (trust checks
     // the executable), so the override cannot widen any capability.
     let app_id = env::var("AURORA_FILES_APP_ID").unwrap_or_else(|_| "org.aurora.Files".to_string());
-    window.set_app_id(&app_id);
-    window.set_min_size(Some(if chooser_only { (500, 340) } else { (720, 460) }));
-    window.commit();
-
-    let scene = aurora_ui::scene::SceneSurface::new(
-        &globals,
-        &qh,
-        &shm,
-        window.wl_surface(),
-        1600 * 1000 * 4,
-    )
-    .context("creating files scene surface")?;
-    let cursor_shape = aurora_ui::cursor::CursorShapeClient::bind(&globals, &qh);
-    // A separate small pool for the drag icon: it is attached to the icon
-    // surface and stays busy for the whole drag, which should not take a slot
-    // out of the window's pool.
-    let icon_pool = SlotPool::new(360 * 48 * 4, &shm).context("creating drag-icon pool")?;
-    let output_state = OutputState::new(&globals, &qh);
-    let seat_state = SeatState::new(&globals, &qh);
     let (drop_sender, drop_events) = mpsc::channel();
+    let initial_width = if chooser_only { 500 } else { 980 };
+    let initial_height = if chooser_only { 340 } else { 620 };
+    let initial_title = files::t(if chooser_only {
+        files::Key::OpenWithTitle
+    } else {
+        files::Key::AppName
+    });
 
     let mut app = App {
-        feedback: aurora_ui::Feedback::default(),
-        registry_state: RegistryState::new(&globals),
-        compositor_state: compositor,
-        output_state,
-        seat_state,
-        shm,
-        window,
-        scene,
-        cursor_shape,
-        data_device_manager,
-        data_device: None,
-        icon_pool,
-        drag_source: None,
         external_drop: None,
         drop_events,
         drop_sender,
         next_drop_id: 0,
-        pending_drops: Vec::new(),
-        drag_icon: None,
-        drag_icon_buffer: None,
-        width: if chooser_only { 500 } else { 980 },
-        height: if chooser_only { 340 } else { 620 },
-        configured: false,
+        width: initial_width as u32,
+        height: initial_height as u32,
         exit: false,
+        pending_title: None,
         text: TextRenderer::new(),
         browser: Browser::new(start.clone()),
         directory: start.clone(),
@@ -302,11 +200,7 @@ fn main() -> Result<()> {
         error: String::new(),
         status: String::new(),
         regions: Vec::new(),
-        pointer: None,
-        keyboard: None,
-        touch: None,
         active_touch: None,
-        ime: TextInputSession::new(&globals, &qh),
         ime_cursor: None,
         modifiers: Modifiers::default(),
         needs_reload: true,
@@ -338,7 +232,6 @@ fn main() -> Result<()> {
         drawn_once: false,
         theme: Theme::from(&settings),
         language: settings.language,
-        settings_mtime: Settings::mtime(),
         sidebar_icons: HashMap::new(),
         sidebar_dump_height: None,
         text_size: settings.text_size,
@@ -367,17 +260,10 @@ fn main() -> Result<()> {
         app.ensure_visible(app.visible_rows());
     }
 
-    // Test hook: navigate away from the starting directory after it loaded.
-    // The state captures need the transition (a listing, then an unreadable
-    // path) to prove the old rows are dropped under the error card; starting
-    // directly at the bad path cannot show that.
     if let Some(target) = env::var_os("AURORA_FILES_NAVIGATE").map(PathBuf::from) {
         app.navigate(target);
     }
 
-    // Test hook: open one path as if the user had double-clicked it. The
-    // open/Open With path is otherwise only reachable through pointer events,
-    // which a headless screenshot test cannot aim at a specific row.
     if let Some(target) = env::var_os("AURORA_FILES_OPEN").map(PathBuf::from)
         && let Some(index) = app
             .browser
@@ -389,9 +275,6 @@ fn main() -> Result<()> {
         app.activate(index);
     }
 
-    // Test hooks for the states that are otherwise only reachable by aiming a
-    // pointer at a specific column or button. They call the same code the
-    // pointer handler calls, so the rendered result is what a click produces.
     if let Ok(sort) = env::var("AURORA_FILES_SORT") {
         let key = match sort.as_str() {
             "size" => Some(SortKey::Size),
@@ -413,7 +296,6 @@ fn main() -> Result<()> {
         app.reload_trash();
     }
     if let Ok(query) = env::var("AURORA_FILES_SELECT") {
-        // Comma-separated names; exercises multi-selection without a pointer.
         let names: Vec<&str> = query.split(',').map(str::trim).collect();
         let mut first = true;
         for name in names {
@@ -432,100 +314,19 @@ fn main() -> Result<()> {
             }
         }
     }
-
-    let mut collections =
-        aurora_common::settings::data::Watch::new(&["starred.json", "recent.json"]);
-    while !app.exit {
-        if collections.changed()
-            && matches!(
-                app.browser.history().current(),
-                Location::Recent | Location::Starred
-            )
-        {
-            app.reload_collection();
-            app.redraw(&qh);
-        }
-        if app.poll_storage() {
-            app.redraw(&qh);
-        }
-        // Poll the shared settings file: the compositor and shell both do, and
-        // a window still painted in the previous theme after someone switched
-        // to light is the one thing the theme tokens exist to prevent.
-        if Settings::mtime() != app.settings_mtime {
-            app.settings_mtime = Settings::mtime();
-            let settings = Settings::load();
-            app.theme = Theme::from(&settings);
-            if app.text_size != settings.text_size {
-                app.text_size = settings.text_size;
-                app.sidebar_dump_height = None;
-                app.sidebar_scroll = 0;
-                app.ensure_visible(app.visible_rows());
-            }
-            if settings.language != app.language {
-                // Same live path as the shell: a language picked in Settings
-                // repaints an open window instead of waiting for a restart.
-                app.apply_language(settings.language);
-            }
-            if app.collection_label().is_some() {
-                app.context = None;
-                app.needs_reload = true;
-            } else {
-                app.redraw(&qh);
-            }
-        }
-        // External drops are copied on a worker thread; apply each finished
-        // one here, where the Wayland queue and the window state are ours.
-        while let Ok(outcome) = app.drop_events.try_recv() {
-            app.apply_drop_outcome(&qh, outcome);
-        }
-        if app.needs_reload {
-            app.needs_reload = false;
-            app.reload();
-            // Handlers usually reload and redraw themselves; this path exists
-            // for changes made outside a handler (the drag hook, and the first
-            // listing before the window is configured).
-            app.redraw(&qh);
-        }
-        // The drag hook needs the regions from the first frame, so it runs
-        // after the first dispatch rather than before the loop.
-        if !app.hook_applied && app.drawn_once && app.test_drop.is_some() && app.apply_drag_hook() {
-            app.redraw(&qh);
-        }
-        // The context-menu hook needs the listing (or trash) to be loaded.
-        if !app.menu_applied && app.drawn_once && app.test_menu.is_some() && app.apply_menu_hook() {
-            app.redraw(&qh);
-        }
-        // The dialog hook only needs the first frame.
-        if !app.dialog_applied
-            && app.drawn_once
-            && app.test_dialog.is_some()
-            && app.apply_dialog_hook()
-        {
-            app.redraw(&qh);
-        }
-        // The hover hook runs after the menu because `menu:<index>` targets an
-        // item that only exists once the menu is open.
-        if !app.hover_applied
-            && app.drawn_once
-            && app.test_hover.is_some()
-            && app.apply_hover_hook()
-        {
-            app.redraw(&qh);
-        }
-        // The click hook needs the state card's buttons, which exist only
-        // after the first frame has laid out the list area.
-        if !app.click_applied
-            && app.drawn_once
-            && app.test_click.is_some()
-            && app.apply_click_hook()
-        {
-            app.redraw(&qh);
-        }
-        event_loop.dispatch(app.feedback.timeout(Duration::from_millis(100)), &mut app)?;
-        if !app.exit && app.feedback.animating() {
-            app.draw(&qh)?;
-        }
+    if app.needs_reload {
+        app.needs_reload = false;
+        app.reload();
     }
+
+    let mut config = AppConfig::new(app_id, initial_title, initial_width, initial_height);
+    config.min_size = Some(if chooser_only { (500, 340) } else { (720, 460) });
+    config.watch_data_files = vec!["starred.json", "recent.json"];
+    config.enable_drop = true;
+    config.enable_ime = true;
+    config.tick_interval = Duration::from_millis(100);
+    config.settings = Some(settings);
+    run_app(config, app)?;
     Ok(())
 }
 
@@ -616,28 +417,6 @@ struct Marquee {
 }
 
 struct App {
-    feedback: aurora_ui::Feedback,
-    registry_state: RegistryState,
-    /// Kept alive for the surface.
-    #[allow(dead_code)]
-    compositor_state: CompositorState,
-    output_state: OutputState,
-    seat_state: SeatState,
-    shm: Shm,
-    window: Window,
-    scene: aurora_ui::scene::SceneSurface,
-    cursor_shape: aurora_ui::cursor::CursorShapeClient,
-    /// `wl_data_device_manager` and this window's data device. The device is
-    /// created once the seat advertises a pointer.
-    data_device_manager: DataDeviceManagerState,
-    data_device: Option<DataDevice>,
-    /// The drag icon's own pool and buffer; the buffer must stay alive until
-    /// the compositor has the icon, and the slot is busy for the whole drag.
-    icon_pool: SlotPool,
-    /// The source of an external drag. Dropping it destroys the
-    /// `wl_data_source`; `dnd_finished`/`cancelled` do that once the
-    /// compositor says the drag is over.
-    drag_source: Option<DragSource>,
     /// A drag *into* this window from another application. `enter`/`motion`
     /// keep it up to date; `drop_performed` turns it into a copy and `leave`
     /// clears it. It is separate from [`Self::drag`], which is the in-window
@@ -647,19 +426,12 @@ struct App {
     /// this so a slow source pipe or a large file never blocks a frame.
     drop_events: Receiver<DropOutcome>,
     drop_sender: Sender<DropOutcome>,
-    /// Id of the next external drop; it ties a worker result back to the offer
-    /// that must be finished.
+    /// Id of the next external drop.
     next_drop_id: u64,
-    /// Dropped offers whose data is still being copied. The offer is finished
-    /// and destroyed once its worker reports back, which is what makes the
-    /// source see `dnd_finished` after the files are on disk.
-    pending_drops: Vec<(u64, DragOffer)>,
-    drag_icon: Option<wl_surface::WlSurface>,
-    drag_icon_buffer: Option<ShmBuffer>,
     width: u32,
     height: u32,
-    configured: bool,
     exit: bool,
+    pending_title: Option<String>,
     text: TextRenderer,
     /// Sorting, selection, navigation history and the clipboard live in the
     /// core crate; this struct is the window around them.
@@ -675,12 +447,8 @@ struct App {
     error: String,
     status: String,
     regions: Vec<(Region, Action)>,
-    pointer: Option<wl_pointer::WlPointer>,
-    keyboard: Option<wl_keyboard::WlKeyboard>,
-    touch: Option<wl_touch::WlTouch>,
     /// Active touch contact `(id, position)` for touch tap/drag and cancel.
     active_touch: Option<(i32, (f64, f64))>,
-    ime: TextInputSession,
     ime_cursor: Option<[i32; 4]>,
     modifiers: Modifiers,
     needs_reload: bool,
@@ -755,7 +523,6 @@ struct App {
     /// The language the window is currently painted in, so a settings change
     /// can repaint the title without reloading the directory.
     language: Language,
-    settings_mtime: Option<SystemTime>,
     /// 13 px alpha masks for the sidebar icons, keyed by `(name, dark, size)`.
     /// Only the alpha channel is cached; the row colour is applied at paint
     /// time so active/hover/disabled share one mask.
@@ -843,9 +610,6 @@ enum ExternalTarget {
 
 /// An external drag currently over the window.
 struct ExternalDrop {
-    /// The mime type accepted for this offer: `text/uri-list` when the source
-    /// offers it, `text/plain` otherwise.
-    mime: String,
     /// Resolved from the pointer position; `None` means the window refuses the
     /// drop at that point (sidebar, toolbar, trash view).
     target: Option<ExternalTarget>,
@@ -1232,7 +996,6 @@ impl App {
                 self.status.clear();
                 self.update_title();
                 self.dump_state("reload");
-                self.window.commit();
                 return;
             }
         };
@@ -1280,7 +1043,6 @@ impl App {
         self.status.clear();
         self.update_title();
         self.dump_state("reload");
-        self.window.commit();
     }
 
     /// Show the trash: the parked items with the path each came from.
@@ -1365,7 +1127,6 @@ impl App {
                 .collect(),
         );
         self.update_title();
-        self.window.commit();
     }
 
     fn operate_on_trash_selection(
@@ -1438,12 +1199,11 @@ impl App {
                 |name| name.to_string_lossy().to_string(),
             )
         };
-        self.window.set_title(files::two(
+        self.pending_title = Some(files::two(
             files::Key::WindowTitle,
             files::t(files::Key::AppName),
             name,
         ));
-        self.window.commit();
     }
 
     /// Navigate to `path`, recording it in the history.
@@ -1532,7 +1292,6 @@ impl App {
         self.status.clear();
         self.update_title();
         self.dump_state("collection");
-        self.window.commit();
     }
 
     fn activate(&mut self, index: usize) {
@@ -2296,104 +2055,36 @@ impl App {
         }
     }
 
-    /// Pick the mime type an offer should be accepted with.
-    ///
-    /// `text/uri-list` is the standard form and wins; `text/plain` is the
-    /// fallback terminals and simple viewers offer. Anything else is refused,
-    /// which is what lets the compositor cancel the drop instead of sending a
-    /// payload the file manager cannot interpret.
-    fn offer_mime(offer: &DragOffer) -> Option<String> {
-        offer.with_mime_types(preferred_drop_mime)
-    }
-
-    /// Accept or refuse the active external offer for a pointer position.
-    fn refresh_external_offer(&mut self, x: f64, y: f64) -> bool {
-        let target = self.external_target_at(x, y);
-        let Some(external) = self.external_drop.as_mut() else {
-            return false;
-        };
-        let changed = external.target != target;
-        external.target = target;
-        if let Some(offer) = self
-            .data_device
-            .as_ref()
-            .and_then(|device| device.data().drag_offer())
-        {
-            match target {
-                Some(_) => offer.accept_mime_type(offer.serial, Some(external.mime.clone())),
-                None => offer.accept_mime_type(offer.serial, None),
-            }
-            // Copy, never move: the file belongs to another application and a
-            // drop must not delete it. The same-file-system shortcut the
-            // in-window move uses would require knowing the source is local
-            // and safe to remove, which an external offer cannot promise.
-            offer.set_actions(DndAction::Copy, DndAction::Copy);
-        }
-        changed
-    }
-
-    /// Turn a received drop into a background copy.
-    fn begin_external_copy(&mut self, external: ExternalDrop) -> bool {
-        let Some(offer) = self
-            .data_device
-            .as_ref()
-            .and_then(|device| device.data().drag_offer())
-        else {
-            self.external_drop = None;
-            return false;
-        };
-        let Some(target) = external.target else {
-            offer.accept_mime_type(offer.serial, None);
-            offer.finish();
-            offer.destroy();
+    /// Turn a received drop payload into a background copy.
+    fn begin_external_copy(&mut self, payload: DropPayload) -> bool {
+        let target = self.external_target_at(payload.x, payload.y);
+        let Some(target) = target else {
             self.dnd_log("external-drop-no-target");
-            self.external_drop = None;
             return false;
         };
         let Some(destination) = self.external_destination(target) else {
-            offer.accept_mime_type(offer.serial, None);
-            offer.finish();
-            offer.destroy();
             self.dnd_log("external-drop-stale-target");
-            self.external_drop = None;
             return false;
-        };
-        let pipe = match offer.receive(external.mime.clone()) {
-            Ok(pipe) => pipe,
-            Err(err) => {
-                self.dnd_log(&format!("external-drop-receive-failed {err}"));
-                self.error = files::two(files::Key::ErrorPath, destination.display(), err);
-                offer.finish();
-                offer.destroy();
-                self.external_drop = None;
-                return false;
-            }
         };
         let id = self.next_drop_id;
         self.next_drop_id += 1;
         self.dnd_log(&format!(
             "external-drop {} {}",
-            external.mime,
+            payload.mime,
             self.external_target_name(Some(target))
         ));
-        // The offer must outlive the worker: `finish` tells the source the
-        // drop completed, and the protocol requires that call for a dropped
-        // offer. It is sent from the UI thread when the result arrives.
-        self.pending_drops.push((id, offer));
-        self.external_drop = None;
         let sender = self.drop_sender.clone();
         std::thread::spawn(move || {
-            let result = read_drop_pipe(pipe).and_then(|payload| {
-                if !destination.is_dir() {
-                    return Err(format!("{} is not a folder", destination.display()));
-                }
-                let text = String::from_utf8_lossy(&payload);
-                let paths = parse_drop_payload(&external.mime, &text);
+            let result = if !destination.is_dir() {
+                Err(format!("{} is not a folder", destination.display()))
+            } else {
+                let paths = parse_drop_payload(&payload.mime, &payload.text);
                 if paths.is_empty() {
-                    return Err("the drop contained no local files".to_string());
+                    Err("the drop contained no local files".to_string())
+                } else {
+                    Ok(copy_drop_sources(paths, &destination))
                 }
-                Ok(copy_drop_sources(paths, &destination))
-            });
+            };
             let _ = sender.send(DropOutcome {
                 id,
                 destination,
@@ -2404,20 +2095,8 @@ impl App {
     }
 
     /// Apply a finished background copy on the UI thread.
-    fn apply_drop_outcome(&mut self, qh: &QueueHandle<Self>, outcome: DropOutcome) {
-        if let Some(index) = self
-            .pending_drops
-            .iter()
-            .position(|(id, _)| *id == outcome.id)
-        {
-            let (_, offer) = self.pending_drops.remove(index);
-            // The data has been read; finish the offer and let the source
-            // receive `dnd_finished`, then destroy the dropped offer (SCTK
-            // leaves ownership to the client after a drop).
-            offer.finish();
-            offer.destroy();
-            self.dnd_log(&format!("external-finish {}", outcome.id));
-        }
+    fn apply_drop_outcome(&mut self, outcome: DropOutcome) {
+        self.dnd_log(&format!("external-finish {}", outcome.id));
         // `reload` clears the transient status/error lines, so the listing is
         // refreshed first and the outcome written afterwards.
         let copied = matches!(&outcome.result, Ok(report) if !report.done.is_empty());
@@ -2450,7 +2129,6 @@ impl App {
                     files::two(files::Key::ErrorPath, outcome.destination.display(), reason);
             }
         }
-        self.redraw(qh);
     }
 
     /// Finish a drag: move the paths onto the target under the pointer.
@@ -2528,8 +2206,8 @@ impl App {
     /// [`Self::drop_performed`] finishes the offer, runs the same `drop_drag`
     /// code and destroys the source. A drag that never leaves the window
     /// creates no source at all, so the pure in-window path is untouched.
-    fn begin_external_drag(&mut self, qh: &QueueHandle<Self>) {
-        if self.drag_source.is_some() {
+    fn begin_external_drag(&mut self, ctx: &mut AppContext<'_>) {
+        if ctx.has_drag_source() {
             return;
         }
         let Some(drag) = self.drag.as_ref() else {
@@ -2548,30 +2226,15 @@ impl App {
         let Some(label) = self.drag_label() else {
             return;
         };
-        if self.data_device.is_none() {
-            return;
-        }
-        let icon = self.build_drag_icon(qh, &label);
-        let Some(device) = self.data_device.as_ref() else {
-            return;
-        };
-        // Copy, not move: the source cannot know whether the destination is
-        // another Aurora app or a foreign client, and a drop must never
-        // delete the original. The in-window folder/Home/Trash paths still
-        // move, because they never create a source.
-        let source = self.data_device_manager.create_drag_and_drop_source(
-            qh,
-            ["text/uri-list", "text/plain"],
-            DndAction::Copy,
-        );
-        source.start_drag(device, self.window.wl_surface(), icon.as_ref(), serial);
-        if let Some(icon) = icon.as_ref() {
-            // The compositor assigns the `dnd_icon` role in `start_drag`; the
-            // commit is what makes the buffer available to it.
-            icon.commit();
-        }
-        self.drag_source = Some(source);
-        self.drag_icon = icon;
+        let icon = Some(DragIcon {
+            surface: self.build_drag_icon(&label),
+            offset: DRAG_ICON_OFFSET,
+        });
+        ctx.start_drag(OutgoingDrag {
+            mimes: vec!["text/uri-list", "text/plain"],
+            serial,
+            icon,
+        });
         self.dnd_log("source-start");
     }
 
@@ -2589,16 +2252,7 @@ impl App {
     }
 
     /// Rasterize the small card the compositor draws under the pointer.
-    ///
-    /// It uses the same 26 px / 8 px-radius / 12 px-padding card and theme
-    /// tokens as the in-window label, so a drag looks identical before and
-    /// after it crosses the window edge. The surface offset places it
-    /// below-right of the pointer, where the label sits inside the window.
-    fn build_drag_icon(
-        &mut self,
-        qh: &QueueHandle<Self>,
-        label: &str,
-    ) -> Option<wl_surface::WlSurface> {
+    fn build_drag_icon(&mut self, label: &str) -> RasterSurface {
         let theme = self.theme;
         let colour = |rgba: [u8; 4]| TextColor::rgba(rgba[0], rgba[1], rgba[2], rgba[3]);
         let style = TextStyle::new(11.0, 16.0, "Inter").weight(TextWeight::MEDIUM);
@@ -2631,37 +2285,11 @@ impl App {
             style,
             colour(theme.text),
         );
-
-        let stride = width * 4;
-        let (buffer, shm_canvas) = self
-            .icon_pool
-            .create_buffer(width, height, stride, wl_shm::Format::Argb8888)
-            .ok()?;
-        canvas.write_argb8888(shm_canvas).ok()?;
-
-        let surface = self.compositor_state.create_surface(qh);
-        if buffer.attach_to(&surface).is_err() {
-            surface.destroy();
-            return None;
-        }
-        surface.offset(DRAG_ICON_OFFSET.0, DRAG_ICON_OFFSET.1);
-        self.drag_icon_buffer = Some(buffer);
-        Some(surface)
-    }
-
-    /// Destroy the source and icon of an external drag, keeping the in-window
-    /// gesture state (used when a compositor refuses the drag).
-    fn clear_drag_source(&mut self) {
-        self.drag_source = None;
-        self.drag_icon_buffer = None;
-        if let Some(icon) = self.drag_icon.take() {
-            icon.destroy();
-        }
+        canvas
     }
 
     /// End the external drag and the in-window gesture it grew out of.
     fn finish_external_drag(&mut self) {
-        self.clear_drag_source();
         self.drag = None;
         self.pending_click = None;
         self.last_click = None;
@@ -2878,12 +2506,17 @@ impl App {
         canvas.blend_bitmap(&bitmap, right_x - width as i32, y);
     }
 
-    fn draw(&mut self, _qh: &QueueHandle<Self>) -> Result<()> {
+    fn draw(
+        &mut self,
+        feedback: &mut aurora_ui::Feedback,
+        ime: &TextInputSession,
+        has_drag_source: bool,
+    ) -> SceneNode {
         aurora_common::profile_scope!("files.draw");
         self.drawn_once = true;
         let width = self.width.max(1) as i32;
         let height = self.height.max(1) as i32;
-        self.feedback.sample(self.theme.reduce_motion);
+        feedback.sample(self.theme.reduce_motion);
         self.regions.clear();
         self.ime_cursor = None;
         let toolbar = self.px(TOOLBAR);
@@ -2918,7 +2551,7 @@ impl App {
         canvas.fill_rect(0, 0, width, height, background);
         if self.chooser_only {
             self.draw_picker(&mut canvas, width, height);
-            return self.present(canvas, width, height);
+            return self.present(canvas, width, height, feedback);
         }
 
         // ---- sidebar ------------------------------------------------------
@@ -3045,7 +2678,7 @@ impl App {
                 }
             };
             let hovered = self.hover == Some(Hover::Place(place));
-            let amount = self.feedback.hover_amount(Region::from(row.rect), hovered);
+            let amount = feedback.hover_amount(Region::from(row.rect), hovered);
             if active {
                 canvas.fill_rounded_rect(
                     row.rect.x,
@@ -3556,9 +3189,8 @@ impl App {
                 }
                 let selected = self.browser.selection().contains(index);
                 let hovered = self.hover == Some(Hover::Row(index));
-                let amount = self
-                    .feedback
-                    .hover_amount(Region::new(x, y, grid_item, grid_item), hovered);
+                let amount =
+                    feedback.hover_amount(Region::new(x, y, grid_item, grid_item), hovered);
                 if selected {
                     canvas.fill_rounded_rect(
                         x as f32,
@@ -3715,7 +3347,7 @@ impl App {
                 let selected = self.browser.selection().contains(index);
                 let primary = self.browser.selection().primary() == Some(index);
                 let hovered = self.hover == Some(Hover::Row(index));
-                let amount = self.feedback.hover_amount(
+                let amount = feedback.hover_amount(
                     Region::new(
                         content_x + ROWS_INSET,
                         y,
@@ -3950,9 +3582,7 @@ impl App {
             // Once the pointer leaves the window the compositor draws the
             // real drag icon at the cursor; keeping the in-window label would
             // paint a second, frozen copy at the last surface-local point.
-            if self.drag_source.is_none()
-                && let Some(label) = self.drag_label()
-            {
+            if !has_drag_source && let Some(label) = self.drag_label() {
                 let (pointer_x, pointer_y) = drag.current;
                 let label_width = (label.chars().count() as f32 * 7.0 + 24.0).min(260.0);
                 let label_x = (pointer_x as i32 + 14).min(width - label_width as i32 - 8);
@@ -4167,24 +3797,30 @@ impl App {
 
         // ---- context menu -------------------------------------------------
         if self.context.is_some() {
-            self.draw_context_menu(&mut canvas, width, height);
+            self.draw_context_menu(&mut canvas, width, height, feedback);
         }
 
         // ---- prompt -------------------------------------------------------
         if self.prompt.is_some() {
-            self.draw_prompt(&mut canvas, width, height);
+            self.draw_prompt(&mut canvas, width, height, ime);
         }
 
         // ---- Open With dialog (drawn last, it owns the window) -----------
         if self.picker.is_some() {
             self.draw_picker(&mut canvas, width, height);
         }
-        self.draw_storage(&mut canvas, width, height);
+        self.draw_storage(&mut canvas, width, height, ime);
 
-        self.present(canvas, width, height)
+        self.present(canvas, width, height, feedback)
     }
 
-    fn present(&mut self, mut canvas: RasterSurface, width: i32, height: i32) -> Result<()> {
+    fn present(
+        &mut self,
+        mut canvas: RasterSurface,
+        width: i32,
+        height: i32,
+        feedback: &mut aurora_ui::Feedback,
+    ) -> SceneNode {
         let controls = self.regions.iter().filter_map(|(r, action)| {
             if self.prompt.is_some()
                 || (self.storage.visible() && !matches!(action, Action::Storage(_)))
@@ -4199,28 +3835,17 @@ impl App {
                 _ => r.rounded(6.),
             })
         });
-        self.feedback.paint(&mut canvas, &self.theme, controls);
-        self.scene.present_canvas_with_overlay(
-            self.window.wl_surface(),
-            &canvas,
-            &self.theme,
-            Some(&self.text),
-            width,
-            height,
-            Vec::new(),
-        )?;
-        self.sync_ime();
-        Ok(())
+        feedback.paint(&mut canvas, &self.theme, controls);
+        canvas_node(1, width, height, &canvas, Vec::new())
     }
 
-    fn sync_ime(&mut self) {
+    fn sync_ime(&self, ctx: &mut AppContext<'_>) {
         let Some(cursor_rect) = self.ime_cursor else {
-            self.ime.disable();
+            ctx.sync_ime(None);
             return;
         };
         if let Some(prompt) = self.prompt.as_ref() {
-            self.ime.sync(Some(ImeTarget {
-                surface: self.window.wl_surface(),
+            ctx.sync_ime(Some(AppImeField {
                 field: &prompt.input,
                 cursor_rect,
                 purpose: ImePurpose::Normal,
@@ -4231,14 +3856,13 @@ impl App {
             } else {
                 ImePurpose::Normal
             };
-            self.ime.sync(Some(ImeTarget {
-                surface: self.window.wl_surface(),
+            ctx.sync_ime(Some(AppImeField {
                 field,
                 cursor_rect,
                 purpose,
             }));
         } else {
-            self.ime.disable();
+            ctx.sync_ime(None);
         }
     }
 
@@ -4247,7 +3871,13 @@ impl App {
     /// Follows the delivery's `.menu`: 210 px wide, 12 px radius, 5 px inner
     /// padding, 30 px rows at 9.5 px `text-2`, a hairline border and the
     /// `card` hover; destructive verbs are `danger` on a 10 % danger tint.
-    fn draw_context_menu(&mut self, canvas: &mut RasterSurface, width: i32, height: i32) {
+    fn draw_context_menu(
+        &mut self,
+        canvas: &mut RasterSurface,
+        width: i32,
+        height: i32,
+        feedback: &aurora_ui::Feedback,
+    ) {
         let Some(menu) = self.context.as_ref() else {
             return;
         };
@@ -4299,7 +3929,7 @@ impl App {
             let row_y = y + pad + index as i32 * row;
             let destructive = menu_destructive(action);
             let hovered = self.hover == Some(Hover::Menu(action));
-            let amount = self.feedback.hover_amount(
+            let amount = feedback.hover_amount(
                 Region::new(x + pad, row_y, width_menu - pad * 2, row),
                 hovered,
             );
@@ -4342,7 +3972,13 @@ impl App {
     }
 
     /// The rename / new-folder prompt.
-    fn draw_prompt(&mut self, canvas: &mut RasterSurface, width: i32, height: i32) {
+    fn draw_prompt(
+        &mut self,
+        canvas: &mut RasterSurface,
+        width: i32,
+        height: i32,
+        ime: &TextInputSession,
+    ) {
         // prototype.html .app-size-card keeps the margins and grows the field.
         let scale = self.text_size.factor();
         let field_height = self.px(34);
@@ -4426,7 +4062,7 @@ impl App {
             return;
         };
         let field = InputRect::new(x + 20, y + field_offset, card_width - 40, field_height);
-        let (caret, _) = self.ime.draw_field(
+        let (caret, _) = ime.draw_field(
             canvas,
             &mut self.text,
             &mut prompt.input,
@@ -4911,6 +4547,7 @@ fn free_folder_name(directory: &Path, base: &str) -> String {
 /// a terminal or a simple viewer offers. Anything else is refused, which lets
 /// the compositor cancel the drop instead of sending a payload the file
 /// manager cannot interpret.
+#[cfg(test)]
 fn preferred_drop_mime(types: &[String]) -> Option<String> {
     let has = |mime: &str| types.iter().any(|candidate| candidate == mime);
     if has("text/uri-list") {
@@ -4940,49 +4577,6 @@ fn copy_drop_sources(sources: Vec<PathBuf>, destination: &Path) -> ops::Report {
     let mut report = ops::copy_into(&safe, destination);
     report.failed.extend(refused);
     report
-}
-
-/// Read a drop's payload with a timeout and a size cap.
-///
-/// The pipe is not the window's: another client owns the write end, so a
-/// client that starts a drop and then stalls must not block the UI thread (it
-/// runs on a worker) or allocate without bound. `poll` gives the file
-/// descriptor a deadline; the cap turns a runaway stream into an error.
-fn read_drop_pipe(mut pipe: ReadPipe) -> std::result::Result<Vec<u8>, String> {
-    let fd = pipe.as_raw_fd();
-    let mut payload = Vec::new();
-    let mut buffer = [0u8; 8192];
-    loop {
-        let mut poll_fd = libc::pollfd {
-            fd,
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        // SAFETY: `poll_fd` is a valid, live `pollfd` for the duration of the
-        // call; the descriptor belongs to `pipe`.
-        let ready = unsafe { libc::poll(&mut poll_fd, 1, DROP_READ_TIMEOUT.as_millis() as i32) };
-        if ready < 0 {
-            let err = std::io::Error::last_os_error();
-            // A signal delivered to the worker is not the source's fault;
-            // wait out the rest of the deadline.
-            if err.kind() == std::io::ErrorKind::Interrupted {
-                continue;
-            }
-            return Err(err.to_string());
-        }
-        if ready == 0 {
-            return Err("the drag source did not send its data".to_string());
-        }
-        let read = pipe.read(&mut buffer).map_err(|err| err.to_string())?;
-        if read == 0 {
-            break;
-        }
-        if payload.len() + read > DROP_PAYLOAD_LIMIT {
-            return Err("the drop payload is too large".to_string());
-        }
-        payload.extend_from_slice(&buffer[..read]);
-    }
-    Ok(payload)
 }
 
 /// The paths a drop payload names.
@@ -5168,500 +4762,301 @@ fn format_time(time: SystemTime, now: SystemTime) -> String {
     )
 }
 
-impl WindowHandler for App {
-    fn request_close(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &Window) {
-        self.exit = true;
-    }
-
-    fn configure(
-        &mut self,
-        _conn: &Connection,
-        qh: &QueueHandle<Self>,
-        _window: &Window,
-        configure: WindowConfigure,
-        _serial: u32,
-    ) {
-        if let (Some(w), Some(h)) = (configure.new_size.0, configure.new_size.1) {
-            self.width = w.get();
-            self.height = h.get();
-        }
-        self.configured = true;
-        if let Err(err) = self.draw(qh) {
-            eprintln!("files draw failed: {err:?}");
-            self.exit = true;
-        }
-    }
-}
-
-impl CompositorHandler for App {
-    fn scale_factor_changed(
-        &mut self,
-        _: &Connection,
-        qh: &QueueHandle<Self>,
-        surface: &wl_surface::WlSurface,
-        new_factor: i32,
-    ) {
-        if surface == self.window.wl_surface() && self.scene.set_integer_scale(new_factor) {
-            self.redraw(qh);
-        }
-    }
-
-    fn transform_changed(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_surface::WlSurface,
-        _: wl_output::Transform,
-    ) {
-    }
-
-    fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: u32) {}
-
-    fn surface_enter(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_surface::WlSurface,
-        _: &wl_output::WlOutput,
-    ) {
-    }
-
-    fn surface_leave(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_surface::WlSurface,
-        _: &wl_output::WlOutput,
-    ) {
-    }
-}
-
-impl OutputHandler for App {
-    fn output_state(&mut self) -> &mut OutputState {
-        &mut self.output_state
-    }
-
-    fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
-    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
-    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
-}
-
-impl SeatHandler for App {
-    fn seat_state(&mut self) -> &mut SeatState {
-        &mut self.seat_state
-    }
-
-    fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
-
-    fn new_capability(
-        &mut self,
-        _: &Connection,
-        qh: &QueueHandle<Self>,
-        seat: wl_seat::WlSeat,
-        capability: Capability,
-    ) {
-        if self.data_device.is_none() {
-            // Dragging is a pointer gesture, but the device also delivers the
-            // `leave` when a drag comes back over the window, so it is created
-            // for any seat capability.
-            self.data_device = Some(self.data_device_manager.get_data_device(qh, &seat));
-        }
-        if capability == Capability::Pointer && self.pointer.is_none() {
-            self.pointer = self.seat_state.get_pointer(qh, &seat).ok();
-            if let Some(pointer) = &self.pointer {
-                self.cursor_shape.attach_pointer(pointer, qh);
+impl App {
+    fn handle_pointer(&mut self, ctx: &mut AppContext<'_>, event: &PointerInput) -> bool {
+        let (x, y) = (event.x, event.y);
+        let (button, press_serial) = match event.kind {
+            PointerEventKind::Axis { vertical, .. }
+                if self.text_size != TextSize::Normal
+                    && x < f64::from(SIDEBAR)
+                    && self.prompt.is_none()
+                    && self.picker.is_none() =>
+            {
+                let delta = if vertical.discrete != 0 {
+                    vertical.discrete * 28
+                } else {
+                    vertical.absolute.round() as i32
+                };
+                self.sidebar_scroll = self.sidebar_scroll.saturating_add(delta);
+                return true;
             }
-        }
-        if capability == Capability::Keyboard && self.keyboard.is_none() {
-            self.keyboard = self.seat_state.get_keyboard(qh, &seat, None).ok();
-            if self.keyboard.is_some() {
-                self.ime.bind(&seat, qh);
-            }
-        }
-        if capability == Capability::Touch && self.touch.is_none() {
-            self.touch = self.seat_state.get_touch(qh, &seat).ok();
-        }
-    }
-
-    fn remove_capability(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: wl_seat::WlSeat,
-        capability: Capability,
-    ) {
-        if capability == Capability::Pointer
-            && let Some(pointer) = self.pointer.take()
-        {
-            self.cursor_shape.detach_pointer();
-            pointer.release();
-        }
-        if capability == Capability::Keyboard
-            && let Some(keyboard) = self.keyboard.take()
-        {
-            self.ime.unbind();
-            keyboard.release();
-        }
-        if capability == Capability::Touch
-            && let Some(touch) = self.touch.take()
-        {
-            self.cancel_touch_interaction();
-            touch.release();
-        }
-    }
-
-    fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
-}
-
-impl PointerHandler for App {
-    fn pointer_frame(
-        &mut self,
-        _: &Connection,
-        qh: &QueueHandle<Self>,
-        _: &wl_pointer::WlPointer,
-        events: &[PointerEvent],
-    ) {
-        for event in events {
-            if &event.surface != self.window.wl_surface() {
-                continue;
-            }
-            self.feedback.pointer(&event.kind, event.position);
-            let hint = if self.prompt.is_some() {
-                aurora_ui::CursorHint::Text
-            } else {
-                self.feedback.cursor_hint()
-            };
-            self.cursor_shape.sync_pointer(&event.kind, hint);
-            let (x, y) = event.position;
-            let (button, press_serial) = match event.kind {
-                PointerEventKind::Axis { vertical, .. }
-                    if self.text_size != TextSize::Normal
-                        && x < f64::from(SIDEBAR)
-                        && self.prompt.is_none()
-                        && self.picker.is_none() =>
-                {
-                    let delta = if vertical.discrete != 0 {
-                        vertical.discrete * 28
-                    } else {
-                        vertical.absolute.round() as i32
-                    };
-                    self.sidebar_scroll = self.sidebar_scroll.saturating_add(delta);
-                    self.redraw(qh);
-                    continue;
-                }
-                PointerEventKind::Leave { .. } => {
-                    self.last_click = None;
-                    if self.marquee.take().is_some() {
-                        self.redraw(qh);
-                    }
-                    if self.hover.take().is_some() {
-                        self.redraw(qh);
-                    }
-                    // A compositor that does not keep the implicit grab sends
-                    // a leave instead of surface-local motion outside the
-                    // window; either signal turns the armed drag into a real
-                    // data-device drag.
-                    self.begin_external_drag(qh);
-                    continue;
-                }
-                PointerEventKind::Motion { .. } if self.marquee.is_some() => {
-                    self.update_marquee(x, y);
-                    self.redraw(qh);
-                    continue;
-                }
-                PointerEventKind::Motion { .. } if self.drag.is_none() => {
-                    // No gesture in flight: this is the design's hover state
-                    // for rows and sidebar places.
-                    let hover = self
-                        .regions
-                        .iter()
-                        .find(|(region, _)| region.contains(x, y))
-                        .and_then(|(_, action)| match action {
-                            Action::Row(index) => Some(Hover::Row(*index)),
-                            Action::Place(place) => Some(Hover::Place(*place)),
-                            Action::Menu(action) => Some(Hover::Menu(*action)),
-                            Action::State(action) => Some(Hover::State(*action)),
-                            _ => None,
-                        });
-                    if hover != self.hover {
-                        self.hover = hover;
-                        self.redraw(qh);
-                    }
-                    continue;
-                }
-                PointerEventKind::Motion { .. } => {
-                    let Some(dragging) = self.drag.as_ref() else {
-                        continue;
-                    };
-                    let (origin_x, origin_y) = dragging.origin;
-                    let distance = (x - origin_x).powi(2) + (y - origin_y).powi(2);
-                    if !dragging.active && distance < DRAG_THRESHOLD * DRAG_THRESHOLD {
-                        continue;
-                    }
-                    let target = self.drop_target_at(x, y);
-                    if let Some(drag) = self.drag.as_mut() {
-                        drag.current = (x, y);
-                        drag.active = true;
-                        drag.target = target;
-                    }
-                    // A drag claims the press: releasing must not open or
-                    // collapse the selection.
-                    self.pending_click = None;
-                    self.last_click = None;
-                    // The wl_data_source is created when the drag leaves the
-                    // window, not when it crosses the threshold: inside the
-                    // window the legacy gesture must stay in charge, so a
-                    // quick drag-and-release over a folder cannot lose the
-                    // move to a drop negotiation that has not round-tripped
-                    // yet. With the compositor's implicit grab the pointer
-                    // focus stays here, which is why "outside" arrives as
-                    // surface-local motion outside 0..size (a compositor
-                    // without the grab sends a leave, handled below).
-                    // Only a real pointer press has a serial the compositor
-                    // accepts; the headless hook (`press_serial: None`) stays
-                    // an in-window drag.
-                    let outside = x < 0.0
-                        || y < 0.0
-                        || x >= f64::from(self.width)
-                        || y >= f64::from(self.height);
-                    if outside {
-                        self.begin_external_drag(qh);
-                    }
-                    self.redraw(qh);
-                    continue;
-                }
-                PointerEventKind::Release {
-                    button: 0x110,
-                    time,
-                    ..
-                } => {
-                    if self.marquee.take().is_some() {
-                        self.redraw(qh);
-                        continue;
-                    }
-                    // While the compositor's DnD grab is active this window
-                    // receives no pointer release; a release here means a
-                    // compositor denied `start_drag`, so drop the unused
-                    // source and let the in-window path finish the gesture.
-                    if self.drag_source.is_some() {
-                        self.clear_drag_source();
-                    }
-                    let drag = self.drag.take();
-                    if drag.is_none() && self.pending_click.is_none() {
-                        continue;
-                    }
-                    if let Some(drag) = drag.filter(|drag| drag.active) {
-                        self.drop_drag(drag);
-                    } else if let Some((index, origin)) = self.pending_click.take() {
-                        self.release_row(
-                            index,
-                            origin,
-                            RowClick {
-                                index,
-                                position: (x, y),
-                                time,
-                            },
-                        );
-                    }
-                    if self.needs_reload {
-                        self.needs_reload = false;
-                        self.reload();
-                    }
-                    self.redraw(qh);
-                    continue;
-                }
-                PointerEventKind::Press { button, serial, .. } => (button, serial),
-                _ => continue,
-            };
-
-            // A modal (prompt or Open With) owns every click.
-            if self.storage.visible() {
-                if button == 0x110
-                    && let Some(action) =
-                        self.regions
-                            .iter()
-                            .find_map(|(region, action)| match action {
-                                Action::Storage(action) if region.contains(x, y) => Some(*action),
-                                _ => None,
-                            })
-                {
-                    self.storage_action(action);
-                    self.redraw(qh);
-                }
-                continue;
-            }
-            if self.prompt.is_some() {
-                continue;
-            }
-            if self.picker.is_some() {
-                if button == 0x110
-                    && let Some(picker_action) =
-                        self.regions
-                            .iter()
-                            .find_map(|(region, action)| match action {
-                                Action::Picker(action) if region.contains(x, y) => Some(*action),
-                                _ => None,
-                            })
-                {
-                    self.handle_picker(picker_action);
-                    self.redraw(qh);
-                }
-                continue;
-            }
-
-            // Right click: open the context menu, selecting the row under the
-            // pointer first so the verbs act on what was clicked.
-            if button == 0x111 {
-                // A right click ends any armed left-button gesture, so the
-                // eventual left release does not open the row underneath.
-                self.drag = None;
-                self.pending_click = None;
+            PointerEventKind::Leave { .. } => {
                 self.last_click = None;
-                self.marquee = None;
-                let target = self
+                let mut redraw = false;
+                if self.marquee.take().is_some() {
+                    redraw = true;
+                }
+                if self.hover.take().is_some() {
+                    redraw = true;
+                }
+                self.begin_external_drag(ctx);
+                return redraw;
+            }
+            PointerEventKind::Motion { .. } if self.marquee.is_some() => {
+                self.update_marquee(x, y);
+                return true;
+            }
+            PointerEventKind::Motion { .. } if self.drag.is_none() => {
+                let hover = self
                     .regions
                     .iter()
                     .find(|(region, _)| region.contains(x, y))
                     .and_then(|(_, action)| match action {
-                        Action::Row(index) => Some(*index),
+                        Action::Row(index) => Some(Hover::Row(*index)),
+                        Action::Place(place) => Some(Hover::Place(*place)),
+                        Action::Menu(action) => Some(Hover::Menu(*action)),
+                        Action::State(action) => Some(Hover::State(*action)),
                         _ => None,
                     });
-                if let Some(index) = target {
-                    let already = self.browser.selection().contains(index);
-                    if !already {
-                        self.browser.selection_mut().click(index);
-                    }
+                if hover != self.hover {
+                    self.hover = hover;
+                    return true;
                 }
-                self.open_context(x, y, target);
-                self.hover = None;
-                self.redraw(qh);
-                continue;
+                return false;
             }
-            if button != 0x110 {
-                continue;
-            }
-
-            // The menu is painted above the listing. Dispatch its clicks
-            // before clearing the row target or hit-testing the row below.
-            if let Some(menu) = self.context.as_ref() {
-                let clicked = self.regions.iter().rev().take(menu.items.len()).find_map(
-                    |(region, action)| match action {
-                        Action::Menu(action) if region.contains(x, y) => Some(*action),
-                        _ => None,
-                    },
-                );
-                if let Some(action) = clicked {
-                    self.run_menu(action);
-                    if self.needs_reload {
-                        self.needs_reload = false;
-                        self.reload();
-                    }
-                    self.redraw(qh);
-                    continue;
+            PointerEventKind::Motion { .. } => {
+                let Some(dragging) = self.drag.as_ref() else {
+                    return false;
+                };
+                let (origin_x, origin_y) = dragging.origin;
+                let distance = (x - origin_x).powi(2) + (y - origin_y).powi(2);
+                if !dragging.active && distance < DRAG_THRESHOLD * DRAG_THRESHOLD {
+                    return false;
                 }
-                self.context = None;
-                self.hover = None;
+                let target = self.drop_target_at(x, y);
+                if let Some(drag) = self.drag.as_mut() {
+                    drag.current = (x, y);
+                    drag.active = true;
+                    drag.target = target;
+                }
+                self.pending_click = None;
+                self.last_click = None;
+                let outside =
+                    x < 0.0 || y < 0.0 || x >= f64::from(self.width) || y >= f64::from(self.height);
+                if outside {
+                    self.begin_external_drag(ctx);
+                }
+                return true;
             }
+            PointerEventKind::Release {
+                button: 0x110,
+                time,
+                ..
+            } => {
+                if self.marquee.take().is_some() {
+                    return true;
+                }
+                if ctx.has_drag_source() {
+                    ctx.clear_drag_source();
+                }
+                let drag = self.drag.take();
+                if drag.is_none() && self.pending_click.is_none() {
+                    return false;
+                }
+                if let Some(drag) = drag.filter(|drag| drag.active) {
+                    self.drop_drag(drag);
+                } else if let Some((index, origin)) = self.pending_click.take() {
+                    self.release_row(
+                        index,
+                        origin,
+                        RowClick {
+                            index,
+                            position: (x, y),
+                            time,
+                        },
+                    );
+                }
+                if self.needs_reload {
+                    self.needs_reload = false;
+                    self.reload();
+                }
+                return true;
+            }
+            PointerEventKind::Press { button, serial, .. } => (button, serial),
+            _ => return false,
+        };
 
-            // The region lookup gives a row's index; the modifier state comes
-            // from the seat, which is what makes Ctrl/Shift clicking work.
-            let toggle = self.modifiers.ctrl;
-            let extend = self.modifiers.shift;
-            let action = self
+        // A modal (prompt or Open With) owns every click.
+        if self.storage.visible() {
+            if button == 0x110
+                && let Some(action) =
+                    self.regions
+                        .iter()
+                        .find_map(|(region, action)| match action {
+                            Action::Storage(action) if region.contains(x, y) => Some(*action),
+                            _ => None,
+                        })
+            {
+                self.storage_action(action);
+                return true;
+            }
+            return false;
+        }
+        if self.prompt.is_some() {
+            return false;
+        }
+        if self.picker.is_some() {
+            if button == 0x110
+                && let Some(picker_action) =
+                    self.regions
+                        .iter()
+                        .find_map(|(region, action)| match action {
+                            Action::Picker(action) if region.contains(x, y) => Some(*action),
+                            _ => None,
+                        })
+            {
+                self.handle_picker(picker_action);
+                return true;
+            }
+            return false;
+        }
+
+        // Right click: open the context menu, selecting the row under the
+        // pointer first so the verbs act on what was clicked.
+        if button == 0x111 {
+            self.drag = None;
+            self.pending_click = None;
+            self.last_click = None;
+            self.marquee = None;
+            let target = self
                 .regions
                 .iter()
                 .find(|(region, _)| region.contains(x, y))
-                .map(|(_, action)| action.clone());
-            let Some(action) = action else {
-                self.last_click = None;
-                if self
-                    .list_region()
-                    .is_some_and(|region| region.contains(x, y))
-                {
-                    let previous = self.browser.selection().clone();
-                    let base = if toggle || extend {
-                        previous.clone()
-                    } else {
-                        Selection::default()
-                    };
-                    *self.browser.selection_mut() = base.clone();
-                    self.marquee = Some(Marquee {
-                        origin: (x, y),
-                        previous,
-                        base,
-                        rect: None,
-                    });
-                    self.hover = None;
-                    self.redraw(qh);
+                .and_then(|(_, action)| match action {
+                    Action::Row(index) => Some(*index),
+                    _ => None,
+                });
+            if let Some(index) = target {
+                let already = self.browser.selection().contains(index);
+                if !already {
+                    self.browser.selection_mut().click(index);
                 }
-                continue;
-            };
-            if toggle || extend || !matches!(action, Action::Row(_)) {
-                self.last_click = None;
             }
-            match action {
-                Action::Place(Place::Home) => {
-                    self.leave_trash();
-                    self.go_home();
+            self.open_context(x, y, target);
+            self.hover = None;
+            return true;
+        }
+        if button != 0x110 {
+            return false;
+        }
+
+        // The menu is painted above the listing.
+        if let Some(menu) = self.context.as_ref() {
+            let clicked =
+                self.regions
+                    .iter()
+                    .rev()
+                    .take(menu.items.len())
+                    .find_map(|(region, action)| match action {
+                        Action::Menu(action) if region.contains(x, y) => Some(*action),
+                        _ => None,
+                    });
+            if let Some(action) = clicked {
+                self.run_menu(action);
+                if self.needs_reload {
+                    self.needs_reload = false;
+                    self.reload();
                 }
-                Action::Place(Place::Trash) => self.open_trash(),
-                Action::Place(Place::Back) => self.go_back(),
-                Action::Place(Place::Forward) => self.go_forward(),
-                Action::Place(Place::Parent) => self.go_parent(),
-                Action::Place(Place::Downloads) => {
-                    self.leave_trash();
-                    self.navigate(self.directory_of(Place::Downloads));
-                }
-                Action::Place(Place::Pictures) => {
-                    self.leave_trash();
-                    self.navigate(self.directory_of(Place::Pictures));
-                }
-                Action::Place(Place::Documents) => {
-                    self.leave_trash();
-                    self.navigate(self.directory_of(Place::Documents));
-                }
-                Action::Place(Place::Recent) => self.open_collection(Location::Recent),
-                Action::Place(Place::Starred) => self.open_collection(Location::Starred),
-                Action::Storage(action) => self.storage_action(action),
-                Action::Navigate(path) => self.navigate(path),
-                Action::Sort(key) => {
-                    self.browser.sort_by(key);
-                    self.offset = 0;
-                }
-                Action::Mode(mode) => {
-                    self.browser.set_mode(mode);
-                    self.offset = 0;
-                }
-                Action::Row(index) => {
-                    if toggle && extend {
-                        self.browser.selection_mut().extend_adding(index);
-                    } else if toggle {
-                        self.browser.selection_mut().toggle(index);
-                    } else if extend {
-                        self.browser.selection_mut().extend(index);
-                    } else {
-                        self.pending_click = Some((index, (x, y)));
-                        if !self.browser.selection().contains(index) {
-                            self.browser.selection_mut().click(index);
-                        }
-                        // The trash holds the parked copies; moving them out
-                        // directly would leave their `.trashinfo` behind.
-                        if self.trash_view.is_none() && self.collection_label().is_none() {
-                            self.drag =
-                                Some(Drag::new(self.selected_paths(), (x, y), Some(press_serial)));
-                        }
+                return true;
+            }
+            self.context = None;
+            self.hover = None;
+        }
+
+        let toggle = self.modifiers.ctrl;
+        let extend = self.modifiers.shift;
+        let action = self
+            .regions
+            .iter()
+            .find(|(region, _)| region.contains(x, y))
+            .map(|(_, action)| action.clone());
+        let Some(action) = action else {
+            self.last_click = None;
+            if self
+                .list_region()
+                .is_some_and(|region| region.contains(x, y))
+            {
+                let previous = self.browser.selection().clone();
+                let base = if toggle || extend {
+                    previous.clone()
+                } else {
+                    Selection::default()
+                };
+                *self.browser.selection_mut() = base.clone();
+                self.marquee = Some(Marquee {
+                    origin: (x, y),
+                    previous,
+                    base,
+                    rect: None,
+                });
+                self.hover = None;
+                return true;
+            }
+            return false;
+        };
+        if toggle || extend || !matches!(action, Action::Row(_)) {
+            self.last_click = None;
+        }
+        match action {
+            Action::Place(Place::Home) => {
+                self.leave_trash();
+                self.go_home();
+            }
+            Action::Place(Place::Trash) => self.open_trash(),
+            Action::Place(Place::Back) => self.go_back(),
+            Action::Place(Place::Forward) => self.go_forward(),
+            Action::Place(Place::Parent) => self.go_parent(),
+            Action::Place(Place::Downloads) => {
+                self.leave_trash();
+                self.navigate(self.directory_of(Place::Downloads));
+            }
+            Action::Place(Place::Pictures) => {
+                self.leave_trash();
+                self.navigate(self.directory_of(Place::Pictures));
+            }
+            Action::Place(Place::Documents) => {
+                self.leave_trash();
+                self.navigate(self.directory_of(Place::Documents));
+            }
+            Action::Place(Place::Recent) => self.open_collection(Location::Recent),
+            Action::Place(Place::Starred) => self.open_collection(Location::Starred),
+            Action::Storage(action) => self.storage_action(action),
+            Action::Navigate(path) => self.navigate(path),
+            Action::Sort(key) => {
+                self.browser.sort_by(key);
+                self.offset = 0;
+            }
+            Action::Mode(mode) => {
+                self.browser.set_mode(mode);
+                self.offset = 0;
+            }
+            Action::Row(index) => {
+                if toggle && extend {
+                    self.browser.selection_mut().extend_adding(index);
+                } else if toggle {
+                    self.browser.selection_mut().toggle(index);
+                } else if extend {
+                    self.browser.selection_mut().extend(index);
+                } else {
+                    self.pending_click = Some((index, (x, y)));
+                    if !self.browser.selection().contains(index) {
+                        self.browser.selection_mut().click(index);
+                    }
+                    if self.trash_view.is_none() && self.collection_label().is_none() {
+                        self.drag =
+                            Some(Drag::new(self.selected_paths(), (x, y), Some(press_serial)));
                     }
                 }
-                Action::Menu(action) => self.run_menu(action),
-                Action::State(action) => self.run_state_action(action),
-                Action::Picker(picker_action) => self.handle_picker(picker_action),
             }
-            if self.needs_reload {
-                self.needs_reload = false;
-                self.reload();
-            }
-            self.redraw(qh);
+            Action::Menu(action) => self.run_menu(action),
+            Action::State(action) => self.run_state_action(action),
+            Action::Picker(picker_action) => self.handle_picker(picker_action),
         }
+        if self.needs_reload {
+            self.needs_reload = false;
+            self.reload();
+        }
+        true
     }
 }
 
@@ -6127,14 +5522,6 @@ impl App {
         lines
     }
 
-    fn redraw(&mut self, qh: &QueueHandle<Self>) {
-        if self.configured
-            && let Err(err) = self.draw(qh)
-        {
-            eprintln!("files redraw failed: {err:?}");
-        }
-    }
-
     /// Run a context-menu entry. The menu closes either way.
     fn run_menu(&mut self, action: MenuAction) {
         let target = self.context.as_ref().and_then(|menu| menu.target);
@@ -6212,49 +5599,9 @@ impl App {
     }
 }
 
-impl KeyboardHandler for App {
-    fn enter(
-        &mut self,
-        _: &Connection,
-        qh: &QueueHandle<Self>,
-        _: &wl_keyboard::WlKeyboard,
-        _: &wl_surface::WlSurface,
-        _: u32,
-        _: &[u32],
-        _: &[Keysym],
-    ) {
-        if !self.keyboard_focus {
-            self.keyboard_focus = true;
-            self.redraw(qh);
-        }
-    }
-
-    fn leave(
-        &mut self,
-        _: &Connection,
-        qh: &QueueHandle<Self>,
-        _: &wl_keyboard::WlKeyboard,
-        _: &wl_surface::WlSurface,
-        _: u32,
-    ) {
-        if self.keyboard_focus {
-            self.keyboard_focus = false;
-            self.redraw(qh);
-        }
-    }
-
-    fn press_key(
-        &mut self,
-        _: &Connection,
-        qh: &QueueHandle<Self>,
-        _: &wl_keyboard::WlKeyboard,
-        _: u32,
-        event: KeyEvent,
-    ) {
+impl App {
+    fn handle_key(&mut self, event: KeyInput) -> bool {
         self.last_click = None;
-        // While the Open With dialog is up it owns the keyboard: Escape
-        // cancels, Up/Down move the highlight and Return opens the highlighted
-        // application (Shift+Return also remembers it).
         if self.picker.is_some() {
             match event.keysym {
                 Keysym::Escape => self.handle_picker(PickerAction::Cancel),
@@ -6289,18 +5636,11 @@ impl KeyboardHandler for App {
                 }
                 _ => {}
             }
-            if self.configured
-                && let Err(err) = self.draw(qh)
-            {
-                eprintln!("files redraw failed: {err:?}");
-            }
-            return;
+            return true;
         }
-        // A prompt owns the keyboard: Enter applies, Escape cancels.
         if self.storage.visible() {
             self.storage_key(&event);
-            self.redraw(qh);
-            return;
+            return true;
         }
         if self.prompt.is_some() {
             match event.keysym {
@@ -6344,29 +5684,23 @@ impl KeyboardHandler for App {
                 self.needs_reload = false;
                 self.reload();
             }
-            self.redraw(qh);
-            return;
+            return true;
         }
 
-        // An open context menu takes the navigation keys and Escape.
         if self.context.is_some() {
             self.context = None;
             self.hover = None;
-            self.redraw(qh);
-            return;
+            return true;
         }
 
-        // Escape cancels an in-flight drag instead of closing the window.
         if event.keysym == Keysym::Escape {
             if let Some(marquee) = self.marquee.take() {
                 *self.browser.selection_mut() = marquee.previous;
-                self.redraw(qh);
-                return;
+                return true;
             }
             if self.drag.take().is_some() {
                 self.pending_click = None;
-                self.redraw(qh);
-                return;
+                return true;
             }
         }
 
@@ -6376,7 +5710,7 @@ impl KeyboardHandler for App {
         match event.keysym {
             Keysym::Escape => {
                 self.exit = true;
-                return;
+                return false;
             }
             Keysym::BackSpace => self.go_parent(),
             Keysym::Return | Keysym::KP_Enter => {
@@ -6450,13 +5784,8 @@ impl KeyboardHandler for App {
             Keysym::x if ctrl && self.collection_label().is_none() => self.set_clipboard(true),
             Keysym::v if ctrl && self.collection_label().is_none() => self.paste(),
             Keysym::f if ctrl && self.collection_label().is_none() => self.begin_new_folder(),
-            Keysym::l if ctrl => {
-                // Ctrl+L focuses the location bar; there is none yet, so Home
-                // is the closest documented behaviour.
-                self.go_home();
-            }
+            Keysym::l if ctrl => self.go_home(),
             _ => {
-                // Ctrl+Shift+N is the conventional "new folder" on Linux.
                 if ctrl && shift && event.keysym == Keysym::n && self.collection_label().is_none() {
                     self.begin_new_folder();
                 }
@@ -6466,357 +5795,20 @@ impl KeyboardHandler for App {
             self.needs_reload = false;
             self.reload();
         }
-        self.redraw(qh);
+        true
     }
 
-    fn release_key(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_keyboard::WlKeyboard,
-        _: u32,
-        _: KeyEvent,
-    ) {
-    }
-
-    fn update_modifiers(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_keyboard::WlKeyboard,
-        _: u32,
-        modifiers: Modifiers,
-        _: u32,
-    ) {
-        self.modifiers = modifiers;
-    }
-}
-
-impl ShmHandler for App {
-    fn shm_state(&mut self) -> &mut Shm {
-        &mut self.shm
-    }
-}
-
-impl ProvidesRegistryState for App {
-    fn registry(&mut self) -> &mut RegistryState {
-        &mut self.registry_state
-    }
-
-    registry_handlers![OutputState, SeatState];
-}
-
-impl DataDeviceHandler for App {
-    fn enter(
-        &mut self,
-        _: &Connection,
-        qh: &QueueHandle<Self>,
-        _: &wl_data_device::WlDataDevice,
-        x: f64,
-        y: f64,
-        surface: &wl_surface::WlSurface,
-    ) {
-        if surface != self.window.wl_surface() {
-            return;
-        }
-        let Some(offer) = self
-            .data_device
-            .as_ref()
-            .and_then(|device| device.data().drag_offer())
-        else {
-            return;
-        };
-        // Our own drag, coming back over the window after the compositor took
-        // ownership. Paths are already in memory, so this offer is used for
-        // the coordinates only; the legacy folder/Home/Trash move finishes
-        // the gesture.
-        if self.drag_source.is_some() {
-            let has_uri = offer
-                .with_mime_types(|types| types.iter().any(|mime| mime.as_str() == "text/uri-list"));
-            offer.accept_mime_type(offer.serial, has_uri.then(|| "text/uri-list".to_string()));
-            if has_uri {
-                offer.set_actions(DndAction::Copy, DndAction::Copy);
-            }
-            let target = self.drop_target_at(x, y);
-            if let Some(drag) = self.drag.as_mut() {
-                drag.current = (x, y);
-                drag.target = target;
-            }
-            self.redraw(qh);
-            return;
-        }
-        // A drag from another application. Accept it only where a directory
-        // can be resolved; over the toolbar or the sidebar's non-place rows
-        // the offer is refused so the source shows "no drop" rather than a
-        // highlight that could not be honoured.
-        let Some(mime) = Self::offer_mime(&offer) else {
-            offer.accept_mime_type(offer.serial, None);
-            self.external_drop = None;
-            self.dnd_log("external-enter unsupported");
-            // An earlier offer's highlight must not survive this refusal.
-            self.redraw(qh);
-            return;
-        };
-        let target = self.external_target_at(x, y);
-        match target {
-            Some(_) => offer.accept_mime_type(offer.serial, Some(mime.clone())),
-            None => offer.accept_mime_type(offer.serial, None),
-        }
-        offer.set_actions(DndAction::Copy, DndAction::Copy);
-        self.dnd_log(&format!(
-            "external-enter {mime} {}",
-            self.external_target_name(target)
-        ));
-        self.external_drop = Some(ExternalDrop { mime, target });
-        self.redraw(qh);
-    }
-
-    fn motion(
-        &mut self,
-        _: &Connection,
-        qh: &QueueHandle<Self>,
-        _: &wl_data_device::WlDataDevice,
-        x: f64,
-        y: f64,
-    ) {
-        if self.drag_source.is_some() {
-            let target = self.drop_target_at(x, y);
-            if let Some(drag) = self.drag.as_mut() {
-                drag.current = (x, y);
-                drag.target = target;
-            }
-            self.redraw(qh);
-            return;
-        }
-        if self.external_drop.is_none() {
-            return;
-        }
-        if self.refresh_external_offer(x, y) {
-            let target = self.external_drop.as_ref().and_then(|drop| drop.target);
-            self.dnd_log(&format!(
-                "external-target {}",
-                self.external_target_name(target)
-            ));
-            self.redraw(qh);
-        }
-    }
-
-    fn leave(&mut self, _: &Connection, qh: &QueueHandle<Self>, _: &wl_data_device::WlDataDevice) {
-        if self.drag_source.is_some() {
-            if let Some(drag) = self.drag.as_mut() {
-                drag.target = None;
-            }
-            self.redraw(qh);
-            return;
-        }
-        if self.external_drop.take().is_some() {
-            self.dnd_log("external-leave");
-            self.redraw(qh);
-        }
-    }
-
-    fn selection(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_data_device::WlDataDevice,
-    ) {
-        // Clipboard selection is managed by the compositor and the shell;
-        // the file manager only uses its in-memory clipboard.
-    }
-
-    fn drop_performed(
-        &mut self,
-        _: &Connection,
-        qh: &QueueHandle<Self>,
-        _: &wl_data_device::WlDataDevice,
-    ) {
-        if self.drag_source.is_some() {
-            if let Some(offer) = self
-                .data_device
-                .as_ref()
-                .and_then(|device| device.data().drag_offer())
-            {
-                // Finish before destroying the source: the offer's `finish`
-                // request is what produces `wl_data_source.dnd_finished` on
-                // the source side, and reading the payload back through a
-                // pipe would duplicate the in-memory paths.
-                offer.finish();
-            }
-            if let Some(drag) = self.drag.take()
-                && drag.active
-            {
-                self.drop_drag(drag);
-            }
-            self.clear_drag_source();
-            self.dnd_log("own-drop");
-            if self.needs_reload {
-                self.needs_reload = false;
-                self.reload();
-            }
-            self.redraw(qh);
-            return;
-        }
-        // An external drop is always a copy; the worker reads the source pipe
-        // and writes the files without blocking a frame.
-        if let Some(external) = self.external_drop.take() {
-            self.begin_external_copy(external);
-            self.redraw(qh);
-        }
-    }
-}
-
-impl DataOfferHandler for App {
-    fn source_actions(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        offer: &mut DragOffer,
-        _: DndAction,
-    ) {
-        // Accept the offer's actions for our own returning drag and for an
-        // external drag already admitted by `enter`. The event can arrive
-        // before or after `enter`; when it is early the enter handler's
-        // accept is the one that counts, and repeating it here is harmless.
-        // The external mime type comes from the offer itself: accepting
-        // `text/uri-list` on an offer that only advertises `text/plain` would
-        // be a protocol error.
-        let mime = if self.drag_source.is_some() {
-            Some("text/uri-list".to_string())
-        } else {
-            self.external_drop.as_ref().map(|drop| drop.mime.clone())
-        };
-        if let Some(mime) = mime {
-            offer.accept_mime_type(offer.serial, Some(mime));
-            offer.set_actions(DndAction::Copy, DndAction::Copy);
-        }
-    }
-
-    fn selected_action(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &mut DragOffer,
-        actions: DndAction,
-    ) {
-        self.dnd_log(&format!("action {actions:?}"));
-    }
-}
-
-impl DataSourceHandler for App {
-    fn accept_mime(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &WlDataSource,
-        mime: Option<String>,
-    ) {
-        if let Some(mime) = mime {
-            self.dnd_log(&format!("accept {mime}"));
-        }
-    }
-
-    fn send_request(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &WlDataSource,
-        mime: String,
-        mut fd: smithay_client_toolkit::data_device_manager::WritePipe,
-    ) {
-        if let Some(payload) = self.drag_payload(&mime) {
-            // Dropping `fd` closes the write end, which is the destination's
-            // EOF.
-            let _ = fd.write_all(payload.as_bytes());
-            self.dnd_log(&format!("send {mime} {}", payload.len()));
-        }
-    }
-
-    fn cancelled(&mut self, _: &Connection, qh: &QueueHandle<Self>, _: &WlDataSource) {
-        self.dnd_log("cancelled");
-        self.finish_external_drag();
-        self.redraw(qh);
-    }
-
-    fn dnd_dropped(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataSource) {
-        // The destination has the data; the source stays alive until
-        // `dnd_finished` in case it asks for another mime type.
-        self.dnd_log("drop-performed");
-    }
-
-    fn dnd_finished(&mut self, _: &Connection, qh: &QueueHandle<Self>, _: &WlDataSource) {
-        self.dnd_log("finished");
-        self.finish_external_drag();
-        self.redraw(qh);
-    }
-
-    fn action(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &WlDataSource,
-        action: DndAction,
-    ) {
-        self.dnd_log(&format!("source-action {action:?}"));
-    }
-}
-
-delegate_noop!(App: ignore ZwpTextInputManagerV3);
-impl Dispatch<ZwpTextInputV3, ()> for App {
-    fn event(
-        state: &mut Self,
-        input: &ZwpTextInputV3,
-        event: TextInputEvent,
-        _: &(),
-        _: &Connection,
-        qh: &QueueHandle<Self>,
-    ) {
-        match state.ime.handle_event(input, event) {
-            ImeOutcome::None => {}
-            ImeOutcome::Entered(surface) if surface == *state.window.wl_surface() => {
-                state.sync_ime();
-                if state.prompt.is_some() || state.storage.active_field().is_some() {
-                    state.redraw(qh);
-                }
-            }
-            ImeOutcome::Entered(_) => {}
-            ImeOutcome::Left { changed } => {
-                if changed {
-                    state.redraw(qh);
-                }
-            }
-            ImeOutcome::Ready { surface } if surface == *state.window.wl_surface() => {
-                let update = if let Some(prompt) = state.prompt.as_mut() {
-                    state.ime.apply_pending(&mut prompt.input)
-                } else if let Some(field) = state.storage.active_field_mut() {
-                    state.ime.apply_pending(field)
-                } else {
-                    state.ime.discard_pending();
-                    return;
-                };
-                if update.any() {
-                    state.redraw(qh);
-                }
-            }
-            ImeOutcome::Ready { .. } => {
-                state.ime.discard_pending();
-            }
-        }
-    }
-}
-
-impl App {
     /// Abort any in-flight touch, drag, marquee or external drop gesture without
     /// modifying any file on disk. Called on `wl_touch.cancel` and touch
     /// capability removal (B21).
-    fn cancel_touch_interaction(&mut self) -> bool {
+    fn cancel_touch_interaction(&mut self, ctx: &mut AppContext<'_>) -> bool {
         let had_state = self.active_touch.take().is_some()
             || self.drag.take().is_some()
             || self.external_drop.take().is_some()
             || self.marquee.take().is_some()
             || self.pending_click.take().is_some();
-        if self.drag_source.is_some() {
-            self.clear_drag_source();
+        if ctx.has_drag_source() {
+            ctx.clear_drag_source();
         }
         if had_state {
             self.dnd_log("touch-cancel");
@@ -6825,232 +5817,406 @@ impl App {
     }
 }
 
-impl TouchHandler for App {
-    fn down(
-        &mut self,
-        _: &Connection,
-        qh: &QueueHandle<Self>,
-        _: &wl_touch::WlTouch,
-        _serial: u32,
-        _time: u32,
-        surface: wl_surface::WlSurface,
-        id: i32,
-        position: (f64, f64),
-    ) {
-        if surface != *self.window.wl_surface() {
-            return;
+impl AuroraApp for App {
+    fn build(&mut self, ctx: &mut AppContext<'_>) -> SceneNode {
+        self.width = ctx.width().max(1) as u32;
+        self.height = ctx.height().max(1) as u32;
+        let has_drag_source = ctx.has_drag_source();
+        let (feedback, ime) = ctx.feedback_and_ime();
+        self.draw(feedback, ime, has_drag_source)
+    }
+
+    fn after_present(&mut self, ctx: &mut AppContext<'_>) {
+        if let Some(title) = self.pending_title.take() {
+            ctx.set_title(title);
         }
-        self.active_touch = Some((id, position));
-        if let Some((_, Action::Row(index))) = self
-            .regions
-            .iter()
-            .find(|(region, _)| region.contains(position.0, position.1))
-            .cloned()
-        {
-            self.pending_click = Some((index, position));
-            self.redraw(qh);
+        self.sync_ime(ctx);
+    }
+
+    fn on_resize(&mut self, _ctx: &mut AppContext<'_>, width: i32, height: i32) {
+        self.width = width.max(1) as u32;
+        self.height = height.max(1) as u32;
+    }
+
+    fn cursor_hint_at(&self, _hit: Option<&HitInfo>, _x: f64, _y: f64) -> CursorHint {
+        if self.prompt.is_some() {
+            CursorHint::Text
+        } else {
+            CursorHint::Default
         }
     }
 
-    fn up(
-        &mut self,
-        _: &Connection,
-        qh: &QueueHandle<Self>,
-        _: &wl_touch::WlTouch,
-        _serial: u32,
-        _time: u32,
-        id: i32,
-    ) {
-        let Some((active_id, position)) = self.active_touch.take() else {
+    fn on_pointer(&mut self, ctx: &mut AppContext<'_>, event: PointerInput) {
+        if self.handle_pointer(ctx, &event) {
+            ctx.request_redraw();
+        }
+        if self.exit {
+            ctx.request_exit();
+        }
+    }
+
+    fn on_touch(&mut self, ctx: &mut AppContext<'_>, event: TouchInput) {
+        match event {
+            TouchInput::Down { id, x, y } => {
+                let position = (x, y);
+                self.active_touch = Some((id, position));
+                if let Some((_, Action::Row(index))) = self
+                    .regions
+                    .iter()
+                    .find(|(region, _)| region.contains(x, y))
+                    .cloned()
+                {
+                    self.pending_click = Some((index, position));
+                    ctx.request_redraw();
+                }
+            }
+            TouchInput::Up { id } => {
+                let Some((active_id, position)) = self.active_touch.take() else {
+                    return;
+                };
+                if active_id != id {
+                    return;
+                }
+                self.pending_click = None;
+                if let Some(drag) = self.drag.take() {
+                    if drag.active {
+                        self.drop_drag(drag);
+                    }
+                    ctx.clear_drag_source();
+                } else if let Some((_, action)) = self
+                    .regions
+                    .iter()
+                    .find(|(region, _)| region.contains(position.0, position.1))
+                    .cloned()
+                {
+                    match action {
+                        Action::Row(index) => self.browser.selection_mut().click(index),
+                        Action::Place(Place::Home) => {
+                            self.leave_trash();
+                            self.go_home();
+                        }
+                        Action::Place(Place::Trash) => self.open_trash(),
+                        Action::Place(Place::Back) => self.go_back(),
+                        Action::Place(Place::Forward) => self.go_forward(),
+                        Action::Place(Place::Parent) => self.go_parent(),
+                        Action::Place(
+                            place @ (Place::Downloads | Place::Pictures | Place::Documents),
+                        ) => {
+                            self.leave_trash();
+                            self.navigate(self.directory_of(place));
+                        }
+                        Action::Place(Place::Recent) => self.open_collection(Location::Recent),
+                        Action::Place(Place::Starred) => self.open_collection(Location::Starred),
+                        Action::Navigate(path) => {
+                            self.leave_trash();
+                            self.navigate(path);
+                        }
+                        Action::Sort(key) => self.browser.sort_by(key),
+                        Action::Mode(mode) => self.browser.set_mode(mode),
+                        Action::State(action) => self.run_state_action(action),
+                        Action::Menu(action) => self.run_menu(action),
+                        Action::Picker(action) => self.handle_picker(action),
+                        Action::Storage(action) => self.storage_action(action),
+                    }
+                }
+                if self.needs_reload {
+                    self.needs_reload = false;
+                    self.reload();
+                }
+                ctx.request_redraw();
+            }
+            TouchInput::Motion { id, x, y } => {
+                let position = (x, y);
+                let Some((active_id, origin)) = self.active_touch else {
+                    return;
+                };
+                if active_id != id {
+                    return;
+                }
+                if self.drag.is_some() {
+                    let target = self.drop_target_at(x, y);
+                    let mut needs_redraw = false;
+                    if let Some(drag) = self.drag.as_mut() {
+                        drag.current = position;
+                        let dx = x - drag.origin.0;
+                        let dy = y - drag.origin.1;
+                        if !drag.active && (dx * dx + dy * dy).sqrt() >= DRAG_THRESHOLD {
+                            drag.active = true;
+                        }
+                        if drag.active {
+                            drag.target = target;
+                            needs_redraw = true;
+                        }
+                    }
+                    if needs_redraw {
+                        ctx.request_redraw();
+                    }
+                } else if let Some((index, press_pos)) = self.pending_click {
+                    let dx = x - origin.0;
+                    let dy = y - origin.1;
+                    if (dx * dx + dy * dy).sqrt() >= DRAG_THRESHOLD {
+                        self.pending_click = None;
+                        let paths = if self.browser.selection().contains(index) {
+                            self.selected_paths()
+                        } else {
+                            self.browser
+                                .item(index)
+                                .map(|item| vec![item.path.clone()])
+                                .unwrap_or_default()
+                        };
+                        if !paths.is_empty() {
+                            let target = self.drop_target_at(x, y);
+                            self.drag = Some(Drag {
+                                paths,
+                                origin: press_pos,
+                                current: position,
+                                active: true,
+                                target,
+                                press_serial: None,
+                            });
+                            ctx.request_redraw();
+                        }
+                    }
+                }
+            }
+            TouchInput::Cancel => {
+                if self.cancel_touch_interaction(ctx) {
+                    ctx.request_redraw();
+                }
+            }
+        }
+    }
+
+    fn on_key(&mut self, ctx: &mut AppContext<'_>, event: KeyInput) {
+        if !event.pressed {
+            return;
+        }
+        self.modifiers = event.modifiers;
+        if self.handle_key(event) {
+            ctx.request_redraw();
+        }
+        if self.exit {
+            ctx.request_exit();
+        }
+    }
+
+    fn on_focus_gained(&mut self, ctx: &mut AppContext<'_>) {
+        if !self.keyboard_focus {
+            self.keyboard_focus = true;
+            ctx.request_redraw();
+        }
+    }
+
+    fn on_focus_lost(&mut self, ctx: &mut AppContext<'_>) {
+        if self.keyboard_focus {
+            self.keyboard_focus = false;
+            ctx.request_redraw();
+        }
+    }
+
+    fn on_ime_ready(&mut self, ctx: &mut AppContext<'_>, ime: &mut TextInputSession) {
+        let update = if let Some(prompt) = self.prompt.as_mut() {
+            ime.apply_pending(&mut prompt.input)
+        } else if let Some(field) = self.storage.active_field_mut() {
+            ime.apply_pending(field)
+        } else {
+            ime.discard_pending();
             return;
         };
-        if active_id != id {
-            return;
+        if update.any() {
+            ctx.request_redraw();
         }
-        self.pending_click = None;
-        if let Some(drag) = self.drag.take() {
-            if drag.active {
-                self.drop_drag(drag);
+    }
+
+    fn on_drag_accept(
+        &mut self,
+        ctx: &mut AppContext<'_>,
+        mime: Option<&str>,
+        x: f64,
+        y: f64,
+    ) -> bool {
+        let Some(mime) = mime else {
+            self.external_drop = None;
+            self.dnd_log("external-enter unsupported");
+            ctx.request_redraw();
+            return false;
+        };
+        let target = self.external_target_at(x, y);
+        if let Some(existing) = self.external_drop.as_mut() {
+            if existing.target != target {
+                existing.target = target;
+                self.dnd_log(&format!(
+                    "external-target {}",
+                    self.external_target_name(target)
+                ));
+                ctx.request_redraw();
             }
-            self.clear_drag_source();
-        } else if let Some((_, action)) = self
-            .regions
-            .iter()
-            .find(|(region, _)| region.contains(position.0, position.1))
-            .cloned()
+        } else {
+            self.dnd_log(&format!(
+                "external-enter {mime} {}",
+                self.external_target_name(target)
+            ));
+            self.external_drop = Some(ExternalDrop { target });
+            ctx.request_redraw();
+        }
+        target.is_some()
+    }
+
+    fn on_drop_leave(&mut self, ctx: &mut AppContext<'_>) {
+        if self.external_drop.take().is_some() {
+            self.dnd_log("external-leave");
+            ctx.request_redraw();
+        }
+    }
+
+    fn on_drop(&mut self, ctx: &mut AppContext<'_>, payload: DropPayload) {
+        self.external_drop = None;
+        self.begin_external_copy(payload);
+        ctx.request_redraw();
+    }
+
+    fn on_own_drag_motion(&mut self, ctx: &mut AppContext<'_>, x: f64, y: f64, inside: bool) {
+        if inside {
+            let target = self.drop_target_at(x, y);
+            if let Some(drag) = self.drag.as_mut() {
+                drag.current = (x, y);
+                drag.target = target;
+            }
+        } else if let Some(drag) = self.drag.as_mut() {
+            drag.target = None;
+        }
+        ctx.request_redraw();
+    }
+
+    fn on_own_drag_drop(&mut self, ctx: &mut AppContext<'_>) {
+        if let Some(drag) = self.drag.take()
+            && drag.active
         {
-            match action {
-                Action::Row(index) => self.browser.selection_mut().click(index),
-                Action::Place(Place::Home) => {
-                    self.leave_trash();
-                    self.go_home();
-                }
-                Action::Place(Place::Trash) => self.open_trash(),
-                Action::Place(Place::Back) => self.go_back(),
-                Action::Place(Place::Forward) => self.go_forward(),
-                Action::Place(Place::Parent) => self.go_parent(),
-                Action::Place(place @ (Place::Downloads | Place::Pictures | Place::Documents)) => {
-                    self.leave_trash();
-                    self.navigate(self.directory_of(place));
-                }
-                Action::Place(Place::Recent) => self.open_collection(Location::Recent),
-                Action::Place(Place::Starred) => self.open_collection(Location::Starred),
-                Action::Navigate(path) => {
-                    self.leave_trash();
-                    self.navigate(path);
-                }
-                Action::Sort(key) => self.browser.sort_by(key),
-                Action::Mode(mode) => self.browser.set_mode(mode),
-                Action::State(action) => self.run_state_action(action),
-                Action::Menu(action) => self.run_menu(action),
-                Action::Picker(action) => self.handle_picker(action),
-                Action::Storage(action) => self.storage_action(action),
-            }
+            self.drop_drag(drag);
         }
+        self.dnd_log("own-drop");
         if self.needs_reload {
             self.needs_reload = false;
             self.reload();
         }
-        self.redraw(qh);
+        ctx.request_redraw();
     }
 
-    fn motion(
-        &mut self,
-        _: &Connection,
-        qh: &QueueHandle<Self>,
-        _: &wl_touch::WlTouch,
-        _time: u32,
-        id: i32,
-        position: (f64, f64),
-    ) {
-        let Some((active_id, origin)) = self.active_touch else {
-            return;
-        };
-        if active_id != id {
-            return;
-        }
-        if self.drag.is_some() {
-            let target = self.drop_target_at(position.0, position.1);
-            let mut needs_redraw = false;
-            if let Some(drag) = self.drag.as_mut() {
-                drag.current = position;
-                let dx = position.0 - drag.origin.0;
-                let dy = position.1 - drag.origin.1;
-                if !drag.active && (dx * dx + dy * dy).sqrt() >= DRAG_THRESHOLD {
-                    drag.active = true;
-                }
-                if drag.active {
-                    drag.target = target;
-                    needs_redraw = true;
-                }
+    fn on_drag_send(&mut self, mime: &str) -> Option<Vec<u8>> {
+        let payload = self.drag_payload(mime)?;
+        self.dnd_log(&format!("send {mime} {}", payload.len()));
+        Some(payload.into_bytes())
+    }
+
+    fn on_drag_source_event(&mut self, ctx: &mut AppContext<'_>, event: DragSourceEvent) {
+        match event {
+            DragSourceEvent::AcceptMime(mime) => {
+                self.dnd_log(&format!("accept {mime}"));
             }
-            if needs_redraw {
-                self.redraw(qh);
+            DragSourceEvent::DropPerformed => {
+                self.dnd_log("drop-performed");
             }
-        } else if let Some((index, press_pos)) = self.pending_click {
-            let dx = position.0 - origin.0;
-            let dy = position.1 - origin.1;
-            if (dx * dx + dy * dy).sqrt() >= DRAG_THRESHOLD {
-                self.pending_click = None;
-                let paths = if self.browser.selection().contains(index) {
-                    self.selected_paths()
-                } else {
-                    self.browser
-                        .item(index)
-                        .map(|item| vec![item.path.clone()])
-                        .unwrap_or_default()
-                };
-                if !paths.is_empty() {
-                    let target = self.drop_target_at(position.0, position.1);
-                    self.drag = Some(Drag {
-                        paths,
-                        origin: press_pos,
-                        current: position,
-                        active: true,
-                        target,
-                        press_serial: None,
-                    });
-                    self.redraw(qh);
-                }
+            DragSourceEvent::Finished => {
+                self.dnd_log("finished");
+                self.finish_external_drag();
+                ctx.request_redraw();
+            }
+            DragSourceEvent::Cancelled => {
+                self.dnd_log("cancelled");
+                self.finish_external_drag();
+                ctx.request_redraw();
+            }
+            DragSourceEvent::Action(action) => {
+                self.dnd_log(&format!("source-action {action:?}"));
             }
         }
     }
 
-    fn shape(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_touch::WlTouch,
-        _: i32,
-        _: f64,
-        _: f64,
-    ) {
-    }
-
-    fn orientation(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_touch::WlTouch,
-        _: i32,
-        _: f64,
-    ) {
-    }
-
-    fn cancel(&mut self, _: &Connection, qh: &QueueHandle<Self>, _: &wl_touch::WlTouch) {
-        if self.cancel_touch_interaction() {
-            self.redraw(qh);
+    fn on_data_changed(&mut self, ctx: &mut AppContext<'_>) {
+        if matches!(
+            self.browser.history().current(),
+            Location::Recent | Location::Starred
+        ) {
+            self.reload_collection();
+            ctx.request_redraw();
         }
     }
-}
 
-delegate_compositor!(App);
-delegate_output!(App);
-delegate_seat!(App);
-delegate_keyboard!(App);
-delegate_pointer!(App);
-delegate_touch!(App);
-wayland_client::delegate_noop!(
-    App: ignore wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1
-);
-wayland_client::delegate_noop!(
-    App: ignore wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter
-);
-wayland_client::delegate_noop!(
-    App: ignore wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport
-);
-wayland_client::delegate_noop!(
-    App: ignore wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_manager_v1::WpCursorShapeManagerV1
-);
-wayland_client::delegate_noop!(
-    App: ignore wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::WpCursorShapeDeviceV1
-);
+    fn on_settings_changed(&mut self, ctx: &mut AppContext<'_>, settings: &Settings) {
+        self.theme = Theme::from(settings);
+        if self.text_size != settings.text_size {
+            self.text_size = settings.text_size;
+            self.sidebar_dump_height = None;
+            self.sidebar_scroll = 0;
+            self.ensure_visible(self.visible_rows());
+        }
+        if settings.language != self.language {
+            self.apply_language(settings.language);
+        }
+        if self.collection_label().is_some() {
+            self.context = None;
+            self.needs_reload = true;
+        }
+        ctx.request_redraw();
+    }
 
-impl wayland_client::Dispatch<
-    wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::WpFractionalScaleV1,
-    (),
-> for App
-{
-    fn event(
-        state: &mut Self,
-        _: &wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::WpFractionalScaleV1,
-        event: wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::Event,
-        _: &(),
-        _: &Connection,
-        qh: &QueueHandle<Self>,
-    ) {
-        if let wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::Event::PreferredScale { scale } = event
-            && state.scene.set_preferred_scale(scale)
+    fn on_tick(&mut self, ctx: &mut AppContext<'_>) {
+        let mut redraw = false;
+        if self.poll_storage() {
+            redraw = true;
+        }
+        while let Ok(outcome) = self.drop_events.try_recv() {
+            self.apply_drop_outcome(outcome);
+            redraw = true;
+        }
+        if self.needs_reload {
+            self.needs_reload = false;
+            self.reload();
+            redraw = true;
+        }
+        if !self.hook_applied
+            && self.drawn_once
+            && self.test_drop.is_some()
+            && self.apply_drag_hook()
         {
-            state.redraw(qh);
+            redraw = true;
+        }
+        if !self.menu_applied
+            && self.drawn_once
+            && self.test_menu.is_some()
+            && self.apply_menu_hook()
+        {
+            redraw = true;
+        }
+        if !self.dialog_applied
+            && self.drawn_once
+            && self.test_dialog.is_some()
+            && self.apply_dialog_hook()
+        {
+            redraw = true;
+        }
+        if !self.hover_applied
+            && self.drawn_once
+            && self.test_hover.is_some()
+            && self.apply_hover_hook()
+        {
+            redraw = true;
+        }
+        if !self.click_applied
+            && self.drawn_once
+            && self.test_click.is_some()
+            && self.apply_click_hook()
+        {
+            redraw = true;
+        }
+        if redraw {
+            ctx.request_redraw();
+        }
+        if self.exit {
+            ctx.request_exit();
         }
     }
 }
-delegate_data_device!(App);
-delegate_shm!(App);
-delegate_xdg_shell!(App);
-delegate_xdg_window!(App);
-delegate_registry!(App);
 
 #[cfg(test)]
 mod tests {

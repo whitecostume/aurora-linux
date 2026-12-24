@@ -31,6 +31,7 @@ pub enum ImePurpose {
     Normal,
     Name,
     Url,
+    Terminal,
 }
 
 impl ImePurpose {
@@ -39,6 +40,7 @@ impl ImePurpose {
             Self::Normal => ContentPurpose::Normal,
             Self::Name => ContentPurpose::Name,
             Self::Url => ContentPurpose::Url,
+            Self::Terminal => ContentPurpose::Terminal,
         }
     }
 }
@@ -313,6 +315,60 @@ impl TextInputSession {
         );
         input.commit();
         self.sent = Some(current);
+    }
+
+    /// Synchronize protocol focus and cursor rectangle for a non-`TextInput`
+    /// surface such as a terminal PTY (without surrounding text). Pass `None`
+    /// to disable the IME (e.g. when PTY `ECHO` is off).
+    pub fn sync_raw(
+        &mut self,
+        surface: &wl_surface::WlSurface,
+        target: Option<([i32; 4], ImePurpose)>,
+    ) {
+        let Some((rect, purpose)) = target else {
+            self.disable();
+            return;
+        };
+        if self.entered.as_ref() != Some(surface) {
+            self.disable();
+            return;
+        }
+        let Some(input) = &self.input else {
+            return;
+        };
+        let current = SyncedState {
+            surface: surface.clone(),
+            text: String::new(),
+            cursor: 0,
+            anchor: 0,
+            rect,
+            purpose,
+        };
+        if self.sent.as_ref() == Some(&current) {
+            return;
+        }
+        let purpose_changed = self
+            .sent
+            .as_ref()
+            .is_none_or(|prev| prev.purpose != current.purpose);
+        if !self.enabled {
+            input.enable();
+            self.enabled = true;
+        }
+        if purpose_changed {
+            input.set_content_type(ContentHint::empty(), purpose.into_protocol());
+        }
+        input.set_cursor_rectangle(rect[0], rect[1], rect[2].max(1), rect[3].max(1));
+        input.commit();
+        self.sent = Some(current);
+    }
+
+    /// Take the committed text from the pending `Done` batch without applying
+    /// it to a `TextInput` (used by terminal PTYs).
+    pub fn take_commit(&mut self) -> Option<String> {
+        let mut batch = std::mem::take(&mut self.pending);
+        self.preedit = batch.preedit.take().filter(|p| !p.0.is_empty());
+        batch.commit.take()
     }
 
     /// Handle one `ZwpTextInputV3` event from the Wayland dispatcher.

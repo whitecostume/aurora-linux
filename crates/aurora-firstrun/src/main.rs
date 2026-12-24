@@ -31,51 +31,13 @@ use aurora_common::settings::Settings;
 use aurora_text::{RasterSurface, TextColor, TextRenderer, TextWeight};
 use aurora_ui::{
     Region,
-    cursor::CursorShapeClient,
-    scene::{CursorHint, SceneSurface},
+    app::{
+        AppConfig, AppContext, AppKeysym, AppPointerKind, AuroraApp, KeyInput, PointerInput,
+        run_app,
+    },
+    scene::{CursorHint, HitInfo, PresentBackend, SceneNode, canvas_node},
 };
 use serde::{Deserialize, Serialize};
-use smithay_client_toolkit::{
-    compositor::{CompositorHandler, CompositorState},
-    delegate_compositor, delegate_keyboard, delegate_output, delegate_pointer, delegate_registry,
-    delegate_seat, delegate_shm, delegate_xdg_shell, delegate_xdg_window,
-    output::{OutputHandler, OutputState},
-    reexports::{
-        calloop::EventLoop,
-        calloop_wayland_source::WaylandSource,
-        client::{
-            Connection, Dispatch, QueueHandle, delegate_noop,
-            globals::registry_queue_init,
-            protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_surface},
-        },
-    },
-    registry::{ProvidesRegistryState, RegistryState},
-    registry_handlers,
-    seat::{
-        Capability, SeatHandler, SeatState,
-        keyboard::{KeyEvent, KeyboardHandler, Keysym, Modifiers},
-        pointer::{PointerEvent, PointerEventKind, PointerHandler},
-    },
-    shell::{
-        WaylandSurface,
-        xdg::{
-            XdgShell,
-            window::{Window, WindowConfigure, WindowDecorations, WindowHandler},
-        },
-    },
-    shm::{Shm, ShmHandler},
-};
-use wayland_protocols::wp::{
-    cursor_shape::v1::client::{
-        wp_cursor_shape_device_v1::WpCursorShapeDeviceV1,
-        wp_cursor_shape_manager_v1::WpCursorShapeManagerV1,
-    },
-    fractional_scale::v1::client::{
-        wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
-        wp_fractional_scale_v1::{self, WpFractionalScaleV1},
-    },
-    viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
-};
 
 /// Locales the wizard offers. A real image ships every locale in glibc; the
 /// wizard only lists the ones we can actually configure end to end.
@@ -340,63 +302,26 @@ fn run_wizard() -> Result<()> {
             Step::Language
         });
 
-    let conn = Connection::connect_to_env().context("connecting to Wayland")?;
-    let (globals, event_queue) = registry_queue_init(&conn)?;
-    let qh = event_queue.handle();
-
-    let mut event_loop: EventLoop<App> = EventLoop::try_new()?;
-    let loop_handle = event_loop.handle();
-    WaylandSource::new(conn.clone(), event_queue).insert(loop_handle)?;
-
-    let compositor = CompositorState::bind(&globals, &qh).context("wl_compositor")?;
-    let xdg_shell = XdgShell::bind(&globals, &qh).context("xdg-shell")?;
-    let shm = Shm::bind(&globals, &qh).context("wl_shm")?;
-
-    let surface = compositor.create_surface(&qh);
-    let window = xdg_shell.create_window(surface, WindowDecorations::RequestServer, &qh);
-    window.set_title("Aurora Setup");
-    window.set_app_id("org.aurora.FirstRun");
-    window.set_min_size(Some((720, 440)));
-    window.commit();
-
-    let scene = SceneSurface::new(&globals, &qh, &shm, window.wl_surface(), 1000 * 700 * 4)
-        .context("creating wizard scene surface")?;
-    let cursor_shape = CursorShapeClient::bind(&globals, &qh);
-    let output_state = OutputState::new(&globals, &qh);
-    let seat_state = SeatState::new(&globals, &qh);
-
-    let mut app = App {
-        feedback: aurora_ui::Feedback::default(),
-        registry_state: RegistryState::new(&globals),
-        compositor_state: compositor,
-        output_state,
-        seat_state,
-        shm,
-        window,
-        scene,
-        cursor_shape,
+    let app = App {
         width: 900,
         height: 620,
-        configured: false,
         exit: false,
         text: TextRenderer::new(),
         plan: installed_plan.unwrap_or_default(),
         step: start_step,
         language_scroll: 0,
         regions: Vec::new(),
-        pointer: None,
-        keyboard: None,
-        modifiers: Modifiers::default(),
         finished: false,
         status: String::new(),
     };
 
-    while !app.exit {
-        event_loop.dispatch(app.feedback.timeout(Duration::from_millis(100)), &mut app)?;
-        if !app.exit && app.feedback.animating() {
-            draw(&mut app)?;
-        }
-    }
+    let mut config = AppConfig::new("org.aurora.FirstRun", "Aurora Setup", 900, 620);
+    config.min_size = Some((720, 440));
+    config.backend = PresentBackend::Auto;
+    config.tick_interval = Duration::from_millis(100);
+    config.watch_settings = false;
+
+    let app = run_app(config, app)?;
     if app.finished {
         println!("firstrun finished");
     }
@@ -425,29 +350,14 @@ fn return_action(step: Step) -> Action {
 }
 
 struct App {
-    feedback: aurora_ui::Feedback,
-    registry_state: RegistryState,
-    /// Kept alive for the surface.
-    #[allow(dead_code)]
-    compositor_state: CompositorState,
-    output_state: OutputState,
-    seat_state: SeatState,
-    shm: Shm,
-    window: Window,
-    scene: SceneSurface,
-    cursor_shape: CursorShapeClient,
     width: u32,
     height: u32,
-    configured: bool,
     exit: bool,
     text: TextRenderer,
     plan: Plan,
     step: Step,
     language_scroll: usize,
     regions: Vec<(Region, Action)>,
-    pointer: Option<wl_pointer::WlPointer>,
-    keyboard: Option<wl_keyboard::WlKeyboard>,
-    modifiers: Modifiers,
     /// Set once the plan has been written; the process then exits cleanly so
     /// the session can start the desktop.
     finished: bool,
@@ -575,7 +485,7 @@ impl App {
     }
 }
 
-fn draw(app: &mut App) -> Result<()> {
+fn draw(app: &mut App, feedback: &mut aurora_ui::Feedback) -> SceneNode {
     let width = app.width.max(1) as i32;
     let height = app.height.max(1) as i32;
     app.regions.clear();
@@ -1054,23 +964,12 @@ fn draw(app: &mut App) -> Result<()> {
         accent: app.plan.accent,
         ..Settings::default()
     });
-    app.feedback.paint(
+    feedback.paint(
         &mut canvas,
         &theme,
         app.regions.iter().rev().map(|(r, _)| r.rounded(8.)),
     );
-    app.scene
-        .present_canvas_with_overlay(
-            app.window.wl_surface(),
-            &canvas,
-            &theme,
-            Some(&app.text),
-            width,
-            height,
-            Vec::new(),
-        )
-        .context("presenting wizard frame")?;
-    Ok(())
+    canvas_node(1, width, height, &canvas, Vec::new())
 }
 
 fn draw_switch(canvas: &mut RasterSurface, x: i32, y: i32, on: bool, accent: TextColor) {
@@ -1091,323 +990,77 @@ fn draw_switch(canvas: &mut RasterSurface, x: i32, y: i32, on: bool, accent: Tex
     );
 }
 
-impl PointerHandler for App {
-    fn pointer_frame(
-        &mut self,
-        _: &Connection,
-        qh: &QueueHandle<Self>,
-        _: &wl_pointer::WlPointer,
-        events: &[PointerEvent],
-    ) {
-        for event in events {
-            if &event.surface != self.window.wl_surface() {
-                continue;
-            }
-            self.feedback.pointer(&event.kind, event.position);
-            let (x, y) = event.position;
-            let hovered = self
-                .regions
-                .iter()
-                .rev()
-                .find(|(region, _)| region.contains(x, y))
-                .map(|(_, action)| *action);
-            self.cursor_shape.sync_pointer(
-                &event.kind,
-                if hovered.is_some() {
-                    CursorHint::Pointer
-                } else {
-                    CursorHint::Default
-                },
-            );
-            if let PointerEventKind::Axis { vertical, .. } = &event.kind
-                && self.step == Step::Language
-                && event.position.1 >= 124.0
-                && event.position.1 < f64::from(self.height) - 68.0
-                && vertical.absolute != 0.0
-            {
-                let max_scroll = LANGUAGES.len().saturating_sub(self.language_visible_rows());
-                self.language_scroll = if vertical.absolute > 0.0 {
-                    (self.language_scroll + 1).min(max_scroll)
-                } else {
-                    self.language_scroll.saturating_sub(1)
-                };
-                if let Err(err) = draw(self) {
-                    eprintln!("firstrun redraw failed: {err:?}");
-                }
-                continue;
-            }
-            let PointerEventKind::Press { button, .. } = event.kind else {
-                continue;
+impl AuroraApp for App {
+    fn build(&mut self, ctx: &mut AppContext<'_>) -> SceneNode {
+        self.width = ctx.width().max(1) as u32;
+        self.height = ctx.height().max(1) as u32;
+        draw(self, ctx.feedback_mut())
+    }
+
+    fn on_pointer(&mut self, ctx: &mut AppContext<'_>, event: PointerInput) {
+        let hovered = self
+            .regions
+            .iter()
+            .rev()
+            .find(|(region, _)| region.contains(event.x, event.y))
+            .map(|(_, action)| *action);
+        if let AppPointerKind::Axis { vertical, .. } = &event.kind
+            && self.step == Step::Language
+            && event.y >= 124.0
+            && event.y < f64::from(self.height) - 68.0
+            && vertical.absolute != 0.0
+        {
+            let max_scroll = LANGUAGES.len().saturating_sub(self.language_visible_rows());
+            self.language_scroll = if vertical.absolute > 0.0 {
+                (self.language_scroll + 1).min(max_scroll)
+            } else {
+                self.language_scroll.saturating_sub(1)
             };
-            if button != 0x110 {
-                continue;
+            ctx.request_redraw();
+            return;
+        }
+        let AppPointerKind::Press { button: 0x110, .. } = event.kind else {
+            return;
+        };
+        if let Some(action) = hovered {
+            self.activate(action);
+            if self.exit {
+                ctx.request_exit();
+            } else {
+                ctx.request_redraw();
             }
-            if let Some(action) = hovered {
-                self.activate(action);
-                if let Err(err) = draw(self) {
-                    eprintln!("firstrun redraw failed: {err:?}");
-                }
-            }
-            let _ = qh;
         }
     }
-}
 
-impl KeyboardHandler for App {
-    fn enter(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_keyboard::WlKeyboard,
-        _: &wl_surface::WlSurface,
-        _: u32,
-        _: &[u32],
-        _: &[Keysym],
-    ) {
-    }
-
-    fn leave(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_keyboard::WlKeyboard,
-        _: &wl_surface::WlSurface,
-        _: u32,
-    ) {
-    }
-
-    fn press_key(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_keyboard::WlKeyboard,
-        _: u32,
-        event: KeyEvent,
-    ) {
+    fn on_key(&mut self, ctx: &mut AppContext<'_>, event: KeyInput) {
+        if !event.pressed {
+            return;
+        }
         // Enter advances, Escape goes back; a first-run wizard must be
         // keyboard-drivable because a pointer may not be configured yet. On
         // the last page Enter must actually finish, not request a no-op next.
         match event.keysym {
-            Keysym::Return | Keysym::KP_Enter => {
+            AppKeysym::Return | AppKeysym::KP_Enter => {
                 self.activate(return_action(self.step));
             }
-            Keysym::Escape => self.activate(Action::Back),
+            AppKeysym::Escape => self.activate(Action::Back),
             _ => {}
         }
-        if let Err(err) = draw(self) {
-            eprintln!("firstrun redraw failed: {err:?}");
+        if self.exit {
+            ctx.request_exit();
+        } else {
+            ctx.request_redraw();
         }
     }
 
-    fn release_key(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_keyboard::WlKeyboard,
-        _: u32,
-        _: KeyEvent,
-    ) {
-    }
-
-    fn update_modifiers(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_keyboard::WlKeyboard,
-        _: u32,
-        modifiers: Modifiers,
-        _: u32,
-    ) {
-        self.modifiers = modifiers;
-    }
-}
-
-impl CompositorHandler for App {
-    fn scale_factor_changed(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_surface::WlSurface,
-        new_factor: i32,
-    ) {
-        if self.scene.set_integer_scale(new_factor) && self.configured {
-            let _ = draw(self);
-        }
-    }
-
-    fn transform_changed(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_surface::WlSurface,
-        _: wl_output::Transform,
-    ) {
-    }
-
-    fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: u32) {}
-
-    fn surface_enter(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_surface::WlSurface,
-        _: &wl_output::WlOutput,
-    ) {
-    }
-
-    fn surface_leave(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_surface::WlSurface,
-        _: &wl_output::WlOutput,
-    ) {
-    }
-}
-
-impl OutputHandler for App {
-    fn output_state(&mut self) -> &mut OutputState {
-        &mut self.output_state
-    }
-
-    fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
-
-    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
-
-    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
-}
-
-impl WindowHandler for App {
-    fn request_close(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &Window) {
-        // Closing the wizard is the same as "not now": the session starts and
-        // the marker stays absent, so the next login offers it again.
-        self.exit = true;
-    }
-
-    fn configure(
-        &mut self,
-        _: &Connection,
-        qh: &QueueHandle<Self>,
-        _: &Window,
-        configure: WindowConfigure,
-        _: u32,
-    ) {
-        if let (Some(width), Some(height)) = (configure.new_size.0, configure.new_size.1) {
-            self.width = u32::from(width).max(1);
-            self.height = u32::from(height).max(1);
-        } else if !self.configured
-            && let Some((width, height)) = self
-                .output_state
-                .outputs()
-                .filter_map(|output| self.output_state.info(&output)?.logical_size)
-                .next()
-        {
-            self.width = self.width.min((width - 2).max(1) as u32);
-            self.height = self.height.min((height - 68).max(1) as u32);
-        }
-        self.configured = true;
-        if let Err(err) = draw(self) {
-            eprintln!("firstrun draw failed: {err:?}");
-        }
-        let _ = qh;
-    }
-}
-
-impl SeatHandler for App {
-    fn seat_state(&mut self) -> &mut SeatState {
-        &mut self.seat_state
-    }
-
-    fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
-
-    fn new_capability(
-        &mut self,
-        _: &Connection,
-        qh: &QueueHandle<Self>,
-        seat: wl_seat::WlSeat,
-        capability: Capability,
-    ) {
-        if capability == Capability::Keyboard && self.keyboard.is_none() {
-            self.keyboard = self.seat_state.get_keyboard(qh, &seat, None).ok();
-        }
-        if capability == Capability::Pointer && self.pointer.is_none() {
-            self.pointer = self.seat_state.get_pointer(qh, &seat).ok();
-            if let Some(pointer) = self.pointer.as_ref() {
-                self.cursor_shape.attach_pointer(pointer, qh);
-            }
-        }
-    }
-
-    fn remove_capability(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: wl_seat::WlSeat,
-        capability: Capability,
-    ) {
-        if capability == Capability::Keyboard
-            && let Some(keyboard) = self.keyboard.take()
-        {
-            keyboard.release();
-        }
-        if capability == Capability::Pointer
-            && let Some(pointer) = self.pointer.take()
-        {
-            self.cursor_shape.detach_pointer();
-            pointer.release();
-        }
-    }
-
-    fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
-}
-
-impl ShmHandler for App {
-    fn shm_state(&mut self) -> &mut Shm {
-        &mut self.shm
-    }
-}
-
-impl ProvidesRegistryState for App {
-    fn registry(&mut self) -> &mut RegistryState {
-        &mut self.registry_state
-    }
-
-    registry_handlers![OutputState, SeatState];
-}
-
-impl Dispatch<WpFractionalScaleV1, ()> for App {
-    fn event(
-        state: &mut Self,
-        _: &WpFractionalScaleV1,
-        event: wp_fractional_scale_v1::Event,
-        _: &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        if let wp_fractional_scale_v1::Event::PreferredScale { scale } = event
-            && state.scene.set_preferred_scale(scale)
-            && state.configured
-        {
-            let _ = draw(state);
+    fn cursor_hint_at(&self, _hit: Option<&HitInfo>, x: f64, y: f64) -> CursorHint {
+        if self.regions.iter().any(|(r, _)| r.contains(x, y)) {
+            CursorHint::Pointer
+        } else {
+            CursorHint::Default
         }
     }
 }
-
-delegate_noop!(App: ignore WpFractionalScaleManagerV1);
-delegate_noop!(App: ignore WpViewporter);
-delegate_noop!(App: ignore WpViewport);
-delegate_noop!(App: ignore WpCursorShapeManagerV1);
-delegate_noop!(App: ignore WpCursorShapeDeviceV1);
-
-delegate_compositor!(App);
-delegate_output!(App);
-delegate_seat!(App);
-delegate_keyboard!(App);
-delegate_pointer!(App);
-delegate_shm!(App);
-delegate_xdg_shell!(App);
-delegate_xdg_window!(App);
-delegate_registry!(App);
 
 #[cfg(test)]
 mod tests {

@@ -120,7 +120,12 @@ impl Installer {
         false
     }
 
-    pub(super) fn draw(&mut self, app: &mut App, canvas: &mut RasterSurface) {
+    pub(super) fn draw(
+        &mut self,
+        app: &mut App,
+        feedback: &mut aurora_ui::Feedback,
+        canvas: &mut RasterSurface,
+    ) {
         let theme = app.network_theme;
         let inner_w = WIDTH as i32 - 2 * INSET;
         aurora_text::layout::dump_rect(
@@ -272,7 +277,7 @@ impl Installer {
             );
         }
         let actions = [self.can_install().then_some(CANCEL_X), Some(INSTALL_X)];
-        app.feedback.paint(
+        feedback.paint(
             canvas,
             &app.network_theme,
             actions.into_iter().flatten().map(|x| {

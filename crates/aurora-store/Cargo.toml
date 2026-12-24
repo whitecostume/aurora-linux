@@ -18,9 +18,6 @@ aurora-text = { path = "../aurora-text" }
 image = { workspace = true, features = ["webp"] }
 serde.workspace = true
 serde_json.workspace = true
-smithay-client-toolkit.workspace = true
-wayland-client.workspace = true
-wayland-protocols = { workspace = true, features = ["client", "unstable"] }
 zbus.workspace = true
 
 [build-dependencies]

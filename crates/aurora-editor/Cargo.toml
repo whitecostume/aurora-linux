@@ -14,11 +14,7 @@ aurora-ui.workspace = true
 anyhow.workspace = true
 aurora-common = { path = "../aurora-common" }
 aurora-i18n.workspace = true
-aurora-text = { path = "../aurora-text", features = ["wayland-clipboard"] }
-smithay-client-toolkit.workspace = true
-wayland-backend.workspace = true
-wayland-client.workspace = true
-wayland-protocols = { workspace = true, features = ["client"] }
+aurora-text = { path = "../aurora-text" }
 
 [build-dependencies]
 aurora-i18n-build.workspace = true

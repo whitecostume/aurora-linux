@@ -104,35 +104,13 @@ use aurora_text::{
     InputRect, InputStyle, RasterSurface, TextColor, TextInput, TextRenderer, TextStyle,
     TextWeight, WEIGHT_BODY, WEIGHT_LABEL, WEIGHT_TITLE, draw_text_input,
 };
-use smithay_client_toolkit::{
-    compositor::{CompositorHandler, CompositorState},
-    delegate_compositor, delegate_keyboard, delegate_output, delegate_pointer, delegate_registry,
-    delegate_seat, delegate_shm, delegate_xdg_shell, delegate_xdg_window,
-    output::{OutputHandler, OutputState},
-    reexports::{
-        calloop::EventLoop,
-        calloop_wayland_source::WaylandSource,
-        client::{
-            Connection, QueueHandle,
-            globals::registry_queue_init,
-            protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_surface},
-        },
+use aurora_ui::{
+    app::{
+        AppConfig, AppContext, AppKeysym as Keysym, AppModifiers as Modifiers, AppOutputInfo,
+        AppPointerKind as PointerEventKind, AuroraApp, KeyInput, PointerInput, SceneNode, run_app,
     },
-    registry::{ProvidesRegistryState, RegistryState},
-    registry_handlers,
-    seat::{
-        Capability, SeatHandler, SeatState,
-        keyboard::{KeyEvent, KeyboardHandler, Keysym, Modifiers},
-        pointer::{PointerEvent, PointerEventKind, PointerHandler},
-    },
-    shell::{
-        WaylandSurface,
-        xdg::{
-            XdgShell,
-            window::{Window, WindowConfigure, WindowDecorations, WindowHandler},
-        },
-    },
-    shm::{Shm, ShmHandler},
+    ime::TextInputSession,
+    scene::fitted_canvas_node,
 };
 use widgets::Tone;
 
@@ -1037,29 +1015,20 @@ impl UpdateInfo {
 }
 
 /// Read every advertised output into a snapshot the Display tab can draw.
-fn collect_outputs(output_state: &OutputState) -> Vec<DisplayInfo> {
-    let mut outputs: Vec<DisplayInfo> = output_state
-        .outputs()
-        .filter_map(|output| {
-            let info = output_state.info(&output)?;
-            // Prefer the current mode: that is what the user sees right now.
-            // Fall back to the largest one when the compositor marks none.
-            let mode = info
-                .modes
-                .iter()
-                .max_by_key(|mode| (mode.current, mode.dimensions.0 * mode.dimensions.1));
-            Some(DisplayInfo {
-                name: info
-                    .name
-                    .clone()
-                    .or_else(|| info.description.clone())
-                    .unwrap_or_else(|| tr::one(tr::Key::OutputFallback, info.id)),
-                logical: info.logical_size,
-                position: info.logical_position.or(Some(info.location)),
-                mode: mode.map(|mode| (mode.dimensions.0, mode.dimensions.1, mode.refresh_rate)),
-                available_modes: Vec::new(),
-                scale: f64::from(info.scale_factor.max(1)),
-            })
+fn collect_outputs(advertised: &[AppOutputInfo]) -> Vec<DisplayInfo> {
+    let mut outputs: Vec<DisplayInfo> = advertised
+        .iter()
+        .map(|info| DisplayInfo {
+            name: info
+                .name
+                .clone()
+                .or_else(|| info.description.clone())
+                .unwrap_or_else(|| tr::one(tr::Key::OutputFallback, info.id)),
+            logical: info.logical_size,
+            position: info.logical_position.or(Some(info.location)),
+            mode: info.mode,
+            available_modes: Vec::new(),
+            scale: f64::from(info.scale_factor.max(1)),
         })
         .collect();
     outputs.sort_by_key(|output| output.position);
@@ -2125,17 +2094,6 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
-    let conn = Connection::connect_to_env().context("connecting to Wayland")?;
-    let (globals, mut event_queue) = registry_queue_init(&conn)?;
-    let qh = event_queue.handle();
-
-    let mut event_loop: EventLoop<App> = EventLoop::try_new()?;
-    let loop_handle = event_loop.handle();
-
-    let compositor = CompositorState::bind(&globals, &qh).context("wl_compositor")?;
-    let xdg_shell = XdgShell::bind(&globals, &qh).context("xdg-shell")?;
-    let shm = Shm::bind(&globals, &qh).context("wl_shm")?;
-
     let settings = Settings::load();
     let tab = arguments
         .iter()
@@ -2150,26 +2108,6 @@ fn main() -> Result<()> {
     // The interface language is process-wide state, so it has to be in place
     // before the first string is composed — including the xdg title below.
     i18n::set_language(settings.language);
-    let surface = compositor.create_surface(&qh);
-    let output_state = OutputState::new(&globals, &qh);
-    let window = xdg_shell.create_window(surface, WindowDecorations::RequestServer, &qh);
-    // The design's titlebar reads 设置; the compositor draws it as SSD, so the
-    // only way to show it there is the xdg title.
-    window.set_title(tr::t(tr::Key::SettingsTitle));
-    window.set_app_id("org.aurora.Settings");
-    window.set_min_size(Some((640, 360)));
-    window.commit();
-
-    let scene = aurora_ui::scene::SceneSurface::new(
-        &globals,
-        &qh,
-        &shm,
-        window.wl_surface(),
-        1600 * 1000 * 4,
-    )
-    .context("creating settings scene surface")?;
-    let cursor_shape = aurora_ui::cursor::CursorShapeClient::bind(&globals, &qh);
-    let seat_state = SeatState::new(&globals, &qh);
 
     // `?hover=` and `?focus=1` in settings.html exist because a static page
     // cannot hover or tab. The screenshot harness needs the same: these hooks
@@ -2187,30 +2125,21 @@ fn main() -> Result<()> {
     });
 
     let mut app = App {
-        feedback: aurora_ui::Feedback::default(),
         switches: aurora_ui::Switches::default(),
-        registry_state: RegistryState::new(&globals),
-        compositor_state: compositor,
-        output_state,
-        seat_state,
-        shm,
-        window,
-        scene,
-        cursor_shape,
         width: 900,
         height: 600,
-        configured: false,
         exit: false,
+        title_dirty: false,
         text: TextRenderer::new(),
-        settings,
+        settings: settings.clone(),
         tab,
         sandbox: load_sandbox_summary(),
         launches: load_recent_launches(),
         // Static facts need no disk reads during redraws.
         machine: machine::Machine::read(),
         // Filled in after the first roundtrip, once wl_output info arrives.
+        advertised_outputs: Vec::new(),
         outputs: Vec::new(),
-        outputs_changed: false,
         pending_scale: None,
         resolution: display::ResolutionMenu::default(),
         display_status: String::new(),
@@ -2225,7 +2154,6 @@ fn main() -> Result<()> {
         last_update_poll: Instant::now(),
         network: NetworkPage::load(),
         accounts: accounts::Accounts::default(),
-        account_ime: account_ime::InputMethod::new(&globals, &qh),
         bluetooth: BluetoothPage::load(),
         defaults: None,
         defaults_open: None,
@@ -2233,12 +2161,9 @@ fn main() -> Result<()> {
         sound: sound::Page::default(),
         hardware: hardware::Page::default(),
         regions: Vec::new(),
-        pointer: None,
-        keyboard: None,
         modifiers: Modifiers::default(),
         nav_query: TextInput::new().with_max_chars(64),
         nav_focused: false,
-        settings_mtime: Settings::mtime(),
         language_hover,
         language_focus,
         text_size_menu: None,
@@ -2249,12 +2174,6 @@ fn main() -> Result<()> {
     if tab == Tab::Accounts {
         app.accounts.enter();
     }
-
-    // wl_output geometry only arrives on the wire; one roundtrip fills in the
-    // OutputState before any frame is drawn.
-    event_queue.roundtrip(&mut app)?;
-    app.refresh_display_outputs();
-    app.outputs_changed = false;
     if tab == Tab::Sound {
         app.sound.refresh();
     }
@@ -2265,29 +2184,13 @@ fn main() -> Result<()> {
         app.hardware.enter(tab);
     }
 
-    WaylandSource::new(conn.clone(), event_queue).insert(loop_handle)?;
-
     // Headless hooks: the network page's controls are otherwise only reachable
     // through the pointer, which a screenshot test cannot aim. They call the
     // same methods the click handlers call.
-    let network_scan = env::var_os("AURORA_NETWORK_SCAN").is_some();
-    let network_join = env::var("AURORA_NETWORK_JOIN").ok();
-    let network_forget = env::var("AURORA_NETWORK_FORGET").ok();
-    let bluetooth_power = env::var("AURORA_BLUETOOTH_POWER").ok();
-    let bluetooth_scan = env::var_os("AURORA_BLUETOOTH_SCAN").is_some();
-    let bluetooth_pair = env::var("AURORA_BLUETOOTH_PAIR").ok();
-    let bluetooth_connect = env::var("AURORA_BLUETOOTH_CONNECT").ok();
-    let test_devices = network_scan
-        || network_join.is_some()
-        || network_forget.is_some()
-        || bluetooth_power.is_some()
-        || bluetooth_scan
-        || bluetooth_pair.is_some()
-        || bluetooth_connect.is_some();
-    if network_scan {
+    if env::var_os("AURORA_NETWORK_SCAN").is_some() {
         app.network.scan();
     }
-    if let Some(spec) = network_join {
+    if let Ok(spec) = env::var("AURORA_NETWORK_JOIN") {
         // `SSID` joins through the normal path; `SSID:psk` supplies the
         // passphrase the prompt would have collected.
         let (ssid, psk) = match spec.split_once(':') {
@@ -2296,24 +2199,20 @@ fn main() -> Result<()> {
         };
         app.network.join(&ssid, psk);
     }
-    if let Some(ssid) = network_forget {
+    if let Ok(ssid) = env::var("AURORA_NETWORK_FORGET") {
         app.network.forget(&ssid);
     }
-    if let Some(value) = bluetooth_power {
+    if let Ok(value) = env::var("AURORA_BLUETOOTH_POWER") {
         app.bluetooth.set_power(value != "0" && value != "off");
     }
-    if bluetooth_scan {
+    if env::var_os("AURORA_BLUETOOTH_SCAN").is_some() {
         app.bluetooth.scan();
     }
-    if let Some(name) = bluetooth_pair {
+    if let Ok(name) = env::var("AURORA_BLUETOOTH_PAIR") {
         app.bluetooth.pair(&name);
     }
-    if let Some(name) = bluetooth_connect {
+    if let Ok(name) = env::var("AURORA_BLUETOOTH_CONNECT") {
         app.bluetooth.connect(&name);
-    }
-    // The initialization roundtrip may already have painted the window.
-    if test_devices && app.configured {
-        app.draw(&qh)?;
     }
     // Headless hook: the language list is otherwise only reachable through
     // the pointer. It calls the same `set_language` the click path does, then
@@ -2329,16 +2228,13 @@ fn main() -> Result<()> {
                     s.language = language;
                     Ok(())
                 })?;
-                app.draw(&qh)?;
             }
             None => eprintln!("ignoring unknown AURORA_SETTINGS_LANGUAGE {value:?}"),
         }
     }
-    // The Defaults page is loaded on first draw; these hooks run after that
-    // load so a test can expand a row or pick a default without a pointer.
     if let Ok(spec) = env::var("AURORA_DEFAULTS_OPEN") {
         // `AURORA_DEFAULTS_OPEN=3` opens page row 3.
-        app.draw(&qh)?;
+        app.load_defaults();
         if let Ok(index) = spec.parse::<usize>() {
             app.defaults_open = Some(index);
         }
@@ -2347,7 +2243,7 @@ fn main() -> Result<()> {
         // `AURORA_DEFAULTS_PICK=<row>:<candidate>` is exactly what a click on
         // the candidate list calls. A bad spec or a failed pick leaves a line
         // in `defaults_status` that the page shows, so a test sees why.
-        app.draw(&qh)?;
+        app.load_defaults();
         match spec.split_once(':') {
             Some((row, candidate)) => match (row.parse::<usize>(), candidate.parse::<usize>()) {
                 (Ok(row), Ok(candidate)) => app.pick_default(row, candidate),
@@ -2359,7 +2255,7 @@ fn main() -> Result<()> {
         }
     }
     if env::var_os("AURORA_DEFAULTS_RESTORE").is_some() {
-        app.draw(&qh)?;
+        app.load_defaults();
         app.restore_defaults();
     }
     if let Ok(mode) = env::var("AURORA_POWER_MODE")
@@ -2370,7 +2266,6 @@ fn main() -> Result<()> {
             s.power.profile = profile;
             Ok(())
         });
-        app.draw(&qh)?;
     }
     if let Ok(subpage) = env::var("AURORA_ABOUT_SUBPAGE") {
         app.about_subpage = match subpage.as_str() {
@@ -2378,121 +2273,40 @@ fn main() -> Result<()> {
             "privacy" => AboutSubpage::Privacy,
             _ => AboutSubpage::Overview,
         };
-        app.draw(&qh)?;
     }
 
-    while !app.exit {
-        event_loop.dispatch(app.feedback.timeout(Duration::from_millis(100)), &mut app)?;
-        if !app.exit && app.feedback.animating() {
-            app.draw(&qh)?;
-        }
-        if std::mem::take(&mut app.outputs_changed)
-            && app.refresh_display_outputs()
-            && matches!(app.tab, Tab::Display | Tab::About)
-        {
-            app.draw(&qh)?;
-        }
-        if app.sound.poll(app.tab == Tab::Sound) && app.tab == Tab::Sound {
-            app.draw(&qh)?;
-        }
-        if app.hardware.poll(app.tab) {
-            app.draw(&qh)?;
-        }
-        // The shell and the first-run wizard can write the same settings file.
-        // Adopt edits from other clients so a later save does not restore
-        // stale values. Repaint only when a value shown here changes.
-        let settings_mtime = Settings::mtime();
-        if settings_mtime != app.settings_mtime {
-            app.settings_mtime = settings_mtime;
-            let disk = Settings::load();
-            let redraw = disk.language != app.settings.language
-                || disk.high_contrast != app.settings.high_contrast
-                || disk.text_size != app.settings.text_size
-                || disk.dark != app.settings.dark
-                || disk.accent != app.settings.accent
-                || disk.reduce_motion != app.settings.reduce_motion
-                || disk.reduce_transparency != app.settings.reduce_transparency
-                || disk.hide_dock_on_maximize != app.settings.hide_dock_on_maximize
-                || (app.tab == Tab::Display && disk.fullscreen_vrr != app.settings.fullscreen_vrr)
-                || (app.tab == Tab::Wallpaper && disk.wallpaper != app.settings.wallpaper)
-                || (app.tab == Tab::Pointer && disk.pointer != app.settings.pointer)
-                || (app.tab == Tab::Power && disk.power != app.settings.power)
-                || (app.tab == Tab::Lock && disk.lock != app.settings.lock);
-            if redraw {
-                if let Some(language) = language_from_disk(app.settings.language, &disk) {
-                    app.set_language(language);
-                }
-                if disk.text_size != app.settings.text_size {
-                    app.reflow.reveal = true;
-                    if app.tab == Tab::Language {
-                        if reflow::enabled(disk.text_size) {
-                            if let Some(index) = app.language_focus.take() {
-                                app.keyboard_focus = Some(Action::Language(Language::ALL[index]));
-                            }
-                        } else if let Some(Action::Language(language)) = app.keyboard_focus {
-                            app.language_focus = Some(language.index());
-                        }
-                    }
-                }
-            }
-            app.settings = disk;
-            if redraw {
-                app.draw(&qh)?;
-            }
-        }
-        // The update service runs downloads and Flatpak applies on a worker
-        // thread; refresh the tab while one is in flight so progress and the
-        // final state appear without another button press.
-        if app.accounts.poll() && app.tab == Tab::Accounts {
-            if !matches!(app.keyboard_focus, Some(Action::Tab(_))) {
-                app.keyboard_focus = app.accounts.focus_after_request().map(Action::Account);
-                app.reflow.reveal = true;
-            }
-            app.draw(&qh)?;
-        }
-        if app.finish_update_request() {
-            app.draw(&qh)?;
-        } else if app.tab == Tab::Updates
-            && app.update_request.is_none()
-            && matches!(
-                app.update.phase.as_str(),
-                "checking" | "downloading" | "applying"
-            )
-            && app.last_update_poll.elapsed() >= Duration::from_millis(500)
-        {
-            app.update = UpdateInfo::request_status();
-            app.last_update_poll = Instant::now();
-            app.draw(&qh)?;
-        }
-    }
+    let mut config = AppConfig::new(
+        "org.aurora.Settings",
+        tr::t(tr::Key::SettingsTitle),
+        900,
+        600,
+    );
+    config.min_size = Some((640, 360));
+    config.initial_size_from_output = Some(|w, h| {
+        let (iw, ih) = layout::initial_size((w.max(1) as u32, h.max(1) as u32));
+        (iw as i32, ih as i32)
+    });
+    config.enable_ime = true;
+    config.tick_interval = Duration::from_millis(100);
+    config.settings = Some(app.settings.clone());
+    run_app(config, app)?;
     Ok(())
 }
 
 struct App {
-    feedback: aurora_ui::Feedback,
     switches: aurora_ui::Switches<Action>,
-    registry_state: RegistryState,
-    /// Kept alive for the surface.
-    #[allow(dead_code)]
-    compositor_state: CompositorState,
-    output_state: OutputState,
-    seat_state: SeatState,
-    shm: Shm,
-    window: Window,
-    scene: aurora_ui::scene::SceneSurface,
-    cursor_shape: aurora_ui::cursor::CursorShapeClient,
     width: u32,
     height: u32,
-    configured: bool,
     exit: bool,
+    title_dirty: bool,
     text: TextRenderer,
     settings: Settings,
     tab: Tab,
     sandbox: SandboxSummary,
     launches: Vec<(String, String)>,
+    advertised_outputs: Vec<AppOutputInfo>,
     /// Current displays. Refreshed from the compositor after every apply.
     outputs: Vec<DisplayInfo>,
-    outputs_changed: bool,
     /// Scale the user selected but has not applied yet.
     pending_scale: Option<f64>,
     resolution: display::ResolutionMenu,
@@ -2520,7 +2334,6 @@ struct App {
     last_update_poll: Instant,
     network: NetworkPage,
     accounts: accounts::Accounts,
-    account_ime: account_ime::InputMethod,
     bluetooth: BluetoothPage,
     /// The registry and the default-application rows, loaded when the tab is
     /// first shown (scanning every data directory on startup would slow the
@@ -2533,18 +2346,12 @@ struct App {
     hardware: hardware::Page,
     machine: machine::Machine,
     regions: Vec<(Region, Action)>,
-    pointer: Option<wl_pointer::WlPointer>,
-    keyboard: Option<wl_keyboard::WlKeyboard>,
     modifiers: Modifiers,
     /// What the nav's search field contains. Filtering the page list is what
     /// makes the 12-page nav usable from the keyboard.
     nav_query: TextInput,
     /// True while the search field owns the keyboard.
     nav_focused: bool,
-    /// The settings file's mtime at the last language read. A change made by
-    /// another client (the shell, the first-run wizard) repaints this window in
-    /// the new language instead of waiting for a restart.
-    settings_mtime: Option<std::time::SystemTime>,
     /// The language row under the pointer, and the row that owns the keyboard
     /// focus ring. Both are indices into [`Language::ALL`].
     language_hover: Option<usize>,
@@ -2618,7 +2425,7 @@ impl App {
     }
 
     fn refresh_display_outputs(&mut self) -> bool {
-        let mut advertised = collect_outputs(&self.output_state);
+        let mut advertised = collect_outputs(&self.advertised_outputs);
         if self.tab == Tab::Display
             && let Ok(outputs) = display_layout()
         {
@@ -2844,7 +2651,7 @@ impl App {
     fn set_language(&mut self, language: Language) {
         self.settings.language = language;
         i18n::set_language(language);
-        self.window.set_title(tr::t(tr::Key::SettingsTitle));
+        self.title_dirty = true;
     }
 
     /// Send the current pointer settings to the compositor and report what
@@ -2862,7 +2669,7 @@ impl App {
         TextColor::rgb(r, g, b)
     }
 
-    fn draw(&mut self, _qh: &QueueHandle<Self>) -> Result<()> {
+    fn draw(&mut self, feedback: &mut aurora_ui::Feedback, ime: &TextInputSession) -> SceneNode {
         aurora_common::profile_scope!("settings.draw");
         let width = self.width.max(1) as i32;
         let height = self.height.max(1) as i32;
@@ -2881,9 +2688,9 @@ impl App {
             theme.surface[3],
         );
         if self.uses_reflow() {
-            let mut canvas = self.reflow_canvas(width, height, &theme);
+            let mut canvas = self.reflow_canvas(width, height, &theme, ime);
             self.draw_text_size_menu(&mut canvas, &theme);
-            return self.commit_page(canvas, 1.0, background, width, height);
+            return self.commit_page(canvas, 1.0, background, width, height, feedback);
         }
         let sidebar = TextColor::rgba(
             theme.sidebar[0],
@@ -3020,7 +2827,7 @@ impl App {
             (search.width - 28 - 9).max(1),
             14,
         );
-        if self.nav_focused || !self.nav_query.is_empty() || self.account_ime.has_preedit() {
+        if self.nav_focused || !self.nav_query.is_empty() || ime.has_preedit() {
             let style = InputStyle {
                 font_size: 10.0,
                 line_height: 14.0,
@@ -3033,7 +2840,7 @@ impl App {
                 radius: 0.0,
                 padding: 0.0,
             };
-            self.account_ime.draw_field(
+            ime.draw_field(
                 &mut nav,
                 &mut self.text,
                 &mut self.nav_query,
@@ -6654,7 +6461,7 @@ impl App {
             );
         }
         self.draw_text_size_menu(&mut canvas, &theme);
-        self.commit_page(canvas, zoom, background, page_w, page_h)
+        self.commit_page(canvas, zoom, background, page_w, page_h, feedback)
     }
 
     fn commit_page(
@@ -6664,8 +6471,8 @@ impl App {
         background: TextColor,
         _page_w: i32,
         _page_h: i32,
-    ) -> Result<()> {
-        self.sync_account_ime();
+        feedback: &mut aurora_ui::Feedback,
+    ) -> SceneNode {
         let width = self.width.max(1) as i32;
         let height = self.height.max(1) as i32;
         // The page and its hit regions are both pre-zoom, including reflow.
@@ -6688,24 +6495,21 @@ impl App {
             }
         });
         let theme = aurora_common::theme::Theme::from(&self.settings);
-        self.feedback.paint(&mut canvas, &theme, controls);
+        feedback.paint(&mut canvas, &theme, controls);
         if self.switches.animating() {
-            self.feedback.request_frame();
+            feedback.request_frame();
         }
         let origin = layout::page_origin(width, height, zoom);
-        self.scene.present_canvas_fitted(
-            self.window.wl_surface(),
-            &canvas,
-            &theme,
-            Some(&self.text),
+        fitted_canvas_node(
+            1,
             width,
             height,
+            &canvas,
             origin,
             zoom,
             background,
             Vec::new(),
-        )?;
-        Ok(())
+        )
     }
 }
 
@@ -6740,361 +6544,152 @@ fn draw_toggle(
     );
 }
 
-impl WindowHandler for App {
-    fn request_close(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &Window) {
-        self.exit = true;
-    }
-
-    fn configure(
-        &mut self,
-        _: &Connection,
-        qh: &QueueHandle<Self>,
-        _window: &Window,
-        configure: WindowConfigure,
-        _serial: u32,
-    ) {
-        // Floating activation can repeat the compositor's suggested size.
-        // Keep the client size unless the configure carries a real resize.
-        const COMPOSITOR_DEFAULT: (u32, u32) = (800, 520);
-        let requested = configure
-            .new_size
-            .0
-            .zip(configure.new_size.1)
-            .map(|(width, height)| (width.get(), height.get()));
-        let constrained = configure.is_resizing()
-            || configure.is_tiled()
-            || configure.is_maximized()
-            || configure.is_fullscreen();
-        if !self.configured
-            && !constrained
-            && requested.is_none_or(|size| size == COMPOSITOR_DEFAULT)
-            && let Some(size) = collect_outputs(&self.output_state)
-                .into_iter()
-                .next()
-                .and_then(|output| {
-                    output
-                        .logical
-                        .map(|(w, h)| (w as u32, h as u32))
-                        .or_else(|| {
-                            let (width, height, _) = output.mode?;
-                            Some((
-                                (f64::from(width) / output.scale) as u32,
-                                (f64::from(height) / output.scale) as u32,
-                            ))
+impl App {
+    fn handle_pointer(&mut self, event: &PointerInput) -> bool {
+        // `.lang-row:hover` is pointer state, not a static class: track the
+        // row under the cursor and repaint only when it changes. The
+        // screenshot harness sets the same field through
+        // AURORA_SETTINGS_HOVER.
+        let (x, y) = self.page_pointer((event.x, event.y));
+        match &event.kind {
+            PointerEventKind::Motion { .. } => {
+                let mut redraw = false;
+                if self.tab == Tab::Accounts {
+                    let hover = self.regions.iter().find_map(|(region, action)| {
+                        if let Action::Account(control) = action
+                            && region.contains(x, y)
+                        {
+                            Some(control.clone())
+                        } else {
+                            None
+                        }
+                    });
+                    if self.accounts.hover != hover {
+                        self.accounts.hover = hover;
+                        redraw = true;
+                    }
+                }
+                if self.resolution.focus.is_some() {
+                    let hovered = self
+                        .regions
+                        .iter()
+                        .find_map(|(region, action)| match action {
+                            Action::SetResolution(mode) if region.contains(x, y) => Some(*mode),
+                            _ => None,
+                        });
+                    if self.resolution.hovered != hovered {
+                        self.resolution.hovered = hovered;
+                        redraw = true;
+                    }
+                    return redraw;
+                }
+                let hovered = if self.tab == Tab::Language {
+                    self.regions
+                        .iter()
+                        .find_map(|(region, action)| match action {
+                            Action::Language(language) if region.contains(x, y) => {
+                                Some(language.index())
+                            }
+                            _ => None,
                         })
-                })
-        {
-            (self.width, self.height) = layout::initial_size(size);
-        } else if let Some(size) = requested
-            && (!self.configured || constrained || size != COMPOSITOR_DEFAULT)
-        {
-            (self.width, self.height) = size;
-            self.reflow.reveal = true;
-        }
-        self.configured = true;
-        if let Err(err) = self.draw(qh) {
-            eprintln!("settings draw failed: {err:?}");
-            self.exit = true;
-        }
-    }
-}
-
-impl CompositorHandler for App {
-    fn scale_factor_changed(
-        &mut self,
-        _: &Connection,
-        qh: &QueueHandle<Self>,
-        surface: &wl_surface::WlSurface,
-        new_factor: i32,
-    ) {
-        if surface == self.window.wl_surface() && self.scene.set_integer_scale(new_factor) {
-            let _ = self.draw(qh);
-        }
-    }
-
-    fn transform_changed(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_surface::WlSurface,
-        _: wl_output::Transform,
-    ) {
-    }
-
-    fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: u32) {}
-
-    fn surface_enter(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_surface::WlSurface,
-        _: &wl_output::WlOutput,
-    ) {
-    }
-
-    fn surface_leave(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_surface::WlSurface,
-        _: &wl_output::WlOutput,
-    ) {
-    }
-}
-
-impl OutputHandler for App {
-    fn output_state(&mut self) -> &mut OutputState {
-        &mut self.output_state
-    }
-
-    fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {
-        self.outputs_changed = true;
-    }
-
-    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {
-        self.outputs_changed = true;
-    }
-
-    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {
-        // OutputState removes the entry after invoking the callback.
-        self.outputs_changed = true;
-    }
-}
-
-impl SeatHandler for App {
-    fn seat_state(&mut self) -> &mut SeatState {
-        &mut self.seat_state
-    }
-
-    fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
-
-    fn new_capability(
-        &mut self,
-        _: &Connection,
-        qh: &QueueHandle<Self>,
-        seat: wl_seat::WlSeat,
-        capability: Capability,
-    ) {
-        if capability == Capability::Pointer && self.pointer.is_none() {
-            self.pointer = self.seat_state.get_pointer(qh, &seat).ok();
-            if let Some(pointer) = &self.pointer {
-                self.cursor_shape.attach_pointer(pointer, qh);
+                } else {
+                    None
+                };
+                if self.language_hover != hovered {
+                    self.language_hover = hovered;
+                    redraw = true;
+                }
+                return redraw;
             }
-        }
-        if capability == Capability::Keyboard && self.keyboard.is_none() {
-            self.keyboard = self.seat_state.get_keyboard(qh, &seat, None).ok();
-            self.account_ime.attach(&seat, qh);
-        }
-    }
-
-    fn remove_capability(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: wl_seat::WlSeat,
-        capability: Capability,
-    ) {
-        if capability == Capability::Pointer
-            && let Some(pointer) = self.pointer.take()
-        {
-            self.cursor_shape.detach_pointer();
-            pointer.release();
-        }
-        if capability == Capability::Keyboard
-            && let Some(keyboard) = self.keyboard.take()
-        {
-            keyboard.release();
-            self.account_ime.detach();
-        }
-    }
-
-    fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
-}
-
-impl PointerHandler for App {
-    fn pointer_frame(
-        &mut self,
-        _: &Connection,
-        qh: &QueueHandle<Self>,
-        _: &wl_pointer::WlPointer,
-        events: &[PointerEvent],
-    ) {
-        for event in events {
-            if &event.surface != self.window.wl_surface() {
-                continue;
+            PointerEventKind::Leave { .. } => {
+                return self.language_hover.take().is_some()
+                    || self.resolution.hovered.take().is_some();
             }
-            // `.lang-row:hover` is pointer state, not a static class: track the
-            // row under the cursor and repaint only when it changes. The
-            // screenshot harness sets the same field through
-            // AURORA_SETTINGS_HOVER.
-            let (x, y) = self.page_pointer(event.position);
-            self.feedback.pointer(&event.kind, (x, y));
-            let hint = self.feedback.cursor_hint();
-            self.cursor_shape.sync_pointer(&event.kind, hint);
-            match &event.kind {
-                PointerEventKind::Motion { .. } => {
-                    if self.tab == Tab::Accounts {
-                        let hover = self.regions.iter().find_map(|(region, action)| {
-                            if let Action::Account(control) = action
-                                && region.contains(x, y)
-                            {
-                                Some(control.clone())
-                            } else {
-                                None
-                            }
-                        });
-                        if self.accounts.hover != hover {
-                            self.accounts.hover = hover;
-                            if let Err(err) = self.draw(qh) {
-                                eprintln!("settings redraw failed: {err:?}");
-                            }
-                        }
-                    }
-                    if self.resolution.focus.is_some() {
-                        let hovered =
-                            self.regions
-                                .iter()
-                                .find_map(|(region, action)| match action {
-                                    Action::SetResolution(mode) if region.contains(x, y) => {
-                                        Some(*mode)
-                                    }
-                                    _ => None,
-                                });
-                        if self.resolution.hovered != hovered {
-                            self.resolution.hovered = hovered;
-                            if let Err(err) = self.draw(qh) {
-                                eprintln!("settings redraw failed: {err:?}");
-                            }
-                        }
-                        continue;
-                    }
-                    let hovered = if self.tab == Tab::Language {
-                        self.regions
-                            .iter()
-                            .find_map(|(region, action)| match action {
-                                Action::Language(language) if region.contains(x, y) => {
-                                    Some(language.index())
-                                }
-                                _ => None,
-                            })
+            PointerEventKind::Axis { vertical, .. } => {
+                let over_menu = self.resolution.focus.is_some()
+                    && self.regions.iter().any(|(region, action)| {
+                        *action == Action::CloseResolution && region.contains(x, y)
+                    });
+                return if self.text_size_menu.is_some() {
+                    false
+                } else if over_menu {
+                    let delta = if vertical.discrete != 0 {
+                        vertical.discrete as isize
                     } else {
-                        None
+                        vertical.absolute.signum() as isize
                     };
-                    if self.language_hover != hovered {
-                        self.language_hover = hovered;
-                        if let Err(err) = self.draw(qh) {
-                            eprintln!("settings redraw failed: {err:?}");
-                        }
-                    }
-                    continue;
-                }
-                PointerEventKind::Leave { .. } => {
-                    if (self.language_hover.take().is_some()
-                        || self.resolution.hovered.take().is_some())
-                        && let Err(err) = self.draw(qh)
-                    {
-                        eprintln!("settings redraw failed: {err:?}");
-                    }
-                    continue;
-                }
-                PointerEventKind::Axis { vertical, .. } => {
-                    let over_menu = self.resolution.focus.is_some()
-                        && self.regions.iter().any(|(region, action)| {
-                            *action == Action::CloseResolution && region.contains(x, y)
-                        });
-                    let changed = if self.text_size_menu.is_some() {
-                        false
-                    } else if over_menu {
-                        let delta = if vertical.discrete != 0 {
-                            vertical.discrete as isize
-                        } else {
-                            vertical.absolute.signum() as isize
-                        };
-                        let count = self
-                            .outputs
-                            .first()
-                            .map_or(0, |output| output.available_modes.len());
-                        self.resolution.scroll(delta, count)
-                    } else if self.uses_reflow() {
-                        let delta = if vertical.absolute == 0.0 {
-                            vertical.discrete * 36
-                        } else {
-                            vertical.absolute.round() as i32
-                        };
-                        self.reflow
-                            .scroll(x, self.width as i32, self.reference_accounts(), delta)
+                    let count = self
+                        .outputs
+                        .first()
+                        .map_or(0, |output| output.available_modes.len());
+                    self.resolution.scroll(delta, count)
+                } else if self.uses_reflow() {
+                    let delta = if vertical.absolute == 0.0 {
+                        vertical.discrete * 36
                     } else {
-                        let (x, _) = self.page_pointer((x, 0.0));
-                        let delta = if vertical.absolute == 0.0 {
-                            vertical.discrete * 36
-                        } else {
-                            vertical.absolute.round() as i32
-                        };
-                        if x < f64::from(SIDEBAR) {
-                            self.reflow.scroll_standard_nav(delta)
-                        } else {
-                            self.tab == Tab::Permissions && self.reflow.scroll_body(delta)
-                        }
+                        vertical.absolute.round() as i32
                     };
-                    if changed && let Err(err) = self.draw(qh) {
-                        eprintln!("settings redraw failed: {err:?}");
+                    self.reflow
+                        .scroll(x, self.width as i32, self.reference_accounts(), delta)
+                } else {
+                    let (x, _) = self.page_pointer((x, 0.0));
+                    let delta = if vertical.absolute == 0.0 {
+                        vertical.discrete * 36
+                    } else {
+                        vertical.absolute.round() as i32
+                    };
+                    if x < f64::from(SIDEBAR) {
+                        self.reflow.scroll_standard_nav(delta)
+                    } else {
+                        self.tab == Tab::Permissions && self.reflow.scroll_body(delta)
                     }
-                    continue;
-                }
-                _ => {}
+                };
             }
-            let PointerEventKind::Press { button, .. } = event.kind else {
-                continue;
-            };
-            if button != 0x110 {
-                continue;
-            }
-            let action = self
-                .regions
-                .iter()
-                .find(|(region, action)| {
-                    region.contains(x, y)
-                        && (!matches!(action, Action::AppNetwork(_))
-                            || self.uses_reflow()
-                            || (0.0..f64::from(layout::REFERENCE.1)).contains(&y))
-                })
-                .map(|(_, action)| action.clone());
-            if self.text_size_menu.is_some() && !matches!(action, Some(Action::SetTextSize(_))) {
-                self.text_size_menu = None;
-                if let Err(err) = self.draw(qh) {
-                    eprintln!("settings redraw failed: {err:?}");
-                }
-                continue;
-            }
-            if self.resolution.focus.is_some()
-                && !matches!(
-                    action,
-                    Some(Action::ToggleResolution | Action::SetResolution(_))
-                )
-            {
-                self.resolution.close();
-                self.keyboard_focus = None;
-                if let Err(err) = self.draw(qh) {
-                    eprintln!("settings redraw failed: {err:?}");
-                }
-                continue;
-            }
-            let Some(action) = action else {
-                continue;
-            };
-            self.nav_focused = false;
-            self.keyboard_focus = matches!(
+            _ => {}
+        }
+        let PointerEventKind::Press { button, .. } = event.kind else {
+            return false;
+        };
+        if button != 0x110 {
+            return false;
+        }
+        let action = self
+            .regions
+            .iter()
+            .find(|(region, action)| {
+                region.contains(x, y)
+                    && (!matches!(action, Action::AppNetwork(_))
+                        || self.uses_reflow()
+                        || (0.0..f64::from(layout::REFERENCE.1)).contains(&y))
+            })
+            .map(|(_, action)| action.clone());
+        if self.text_size_menu.is_some() && !matches!(action, Some(Action::SetTextSize(_))) {
+            self.text_size_menu = None;
+            return true;
+        }
+        if self.resolution.focus.is_some()
+            && !matches!(
                 action,
-                Action::NetworkPromptField
-                    | Action::NetworkPromptSubmit
-                    | Action::Account(accounts::Control::Field(_) | accounts::Control::ChooseRole)
+                Some(Action::ToggleResolution | Action::SetResolution(_))
             )
-            .then(|| action.clone());
-            self.activate_action(action, false);
-            if let Err(err) = self.draw(qh) {
-                eprintln!("settings redraw failed: {err:?}");
-            }
+        {
+            self.resolution.close();
+            self.keyboard_focus = None;
+            return true;
         }
+        let Some(action) = action else {
+            return false;
+        };
+        self.nav_focused = false;
+        self.keyboard_focus = matches!(
+            action,
+            Action::NetworkPromptField
+                | Action::NetworkPromptSubmit
+                | Action::Account(accounts::Control::Field(_) | accounts::Control::ChooseRole)
+        )
+        .then(|| action.clone());
+        self.activate_action(action, false);
+        true
     }
 }
 
@@ -7125,7 +6720,7 @@ impl App {
         self.reflow.reveal = true;
     }
 
-    fn account_key(&mut self, event: &KeyEvent) -> bool {
+    fn account_key(&mut self, event: &KeyInput) -> bool {
         use accounts::{Control, Screen};
         use aurora_text::Movement;
         if self.nav_focused {
@@ -7444,7 +7039,6 @@ impl App {
                         // The compositor owns display persistence. A later Settings
                         // write must use the new file, including this mode.
                         self.settings = Settings::load();
-                        self.settings_mtime = Settings::mtime();
                     }
                     self.refresh_display_outputs();
                 }
@@ -7468,7 +7062,6 @@ impl App {
                         self.display_failed = false;
                         self.refresh_display_outputs();
                         self.settings = Settings::load();
-                        self.settings_mtime = Settings::mtime();
                         self.pending_scale = None;
                     }
                     Err(err) => {
@@ -7585,61 +7178,10 @@ impl App {
     }
 }
 
-impl KeyboardHandler for App {
-    fn enter(
-        &mut self,
-        _: &Connection,
-        qh: &QueueHandle<Self>,
-        _: &wl_keyboard::WlKeyboard,
-        _: &wl_surface::WlSurface,
-        _: u32,
-        _: &[u32],
-        _: &[Keysym],
-    ) {
-        if env::var_os("AURORA_LAYOUT_DUMP").is_some() {
-            eprintln!("settings-keyboard entered");
-        }
-        if self.tab == Tab::Permissions {
-            self.sandbox = load_sandbox_summary();
-            self.launches = load_recent_launches();
-            if let Err(err) = self.draw(qh) {
-                eprintln!("settings redraw failed: {err:?}");
-            }
-        }
-    }
-
-    fn leave(
-        &mut self,
-        _: &Connection,
-        qh: &QueueHandle<Self>,
-        _: &wl_keyboard::WlKeyboard,
-        _: &wl_surface::WlSurface,
-        _: u32,
-    ) {
-        if self.tab == Tab::Accessibility {
-            let menu = self.text_size_menu.take().is_some();
-            let focus = self.keyboard_focus.take().is_some();
-            if (menu || focus)
-                && let Err(err) = self.draw(qh)
-            {
-                eprintln!("settings redraw failed: {err:?}");
-            }
-        }
-    }
-
-    fn press_key(
-        &mut self,
-        _: &Connection,
-        qh: &QueueHandle<Self>,
-        _: &wl_keyboard::WlKeyboard,
-        _: u32,
-        event: KeyEvent,
-    ) {
+impl App {
+    fn handle_key(&mut self, event: KeyInput) -> bool {
         if self.tab == Tab::Accounts && self.account_key(&event) {
-            if let Err(err) = self.draw(qh) {
-                eprintln!("settings redraw failed: {err:?}");
-            }
-            return;
+            return true;
         }
         if let Some(Action::Hardware(hardware::Control::Field(field))) = self.keyboard_focus
             && (self.hardware.add_printer || self.hardware.dictionary.is_some())
@@ -7651,10 +7193,7 @@ impl KeyboardHandler for App {
             if event.keysym == Keysym::Escape {
                 self.activate_action(Action::Hardware(hardware::Control::Back), true);
             }
-            if let Err(err) = self.draw(qh) {
-                eprintln!("settings redraw failed: {err:#}");
-            }
-            return;
+            return true;
         }
         if let Some(index) = self.resolution.focus {
             let modes = self
@@ -7680,21 +7219,15 @@ impl KeyboardHandler for App {
                         self.activate_action(Action::SetResolution(mode), true);
                     }
                 }
-                _ => return,
+                _ => return false,
             }
-            if let Err(err) = self.draw(qh) {
-                eprintln!("settings redraw failed: {err:?}");
-            }
-            return;
+            return true;
         }
         if self.keyboard_focus == Some(Action::ToggleResolution)
             && matches!(event.keysym, Keysym::Up | Keysym::Down)
         {
             self.activate_action(Action::ToggleResolution, true);
-            if let Err(err) = self.draw(qh) {
-                eprintln!("settings redraw failed: {err:?}");
-            }
-            return;
+            return true;
         }
         if let Some(index) = self.text_size_menu {
             let count = TextSize::ALL.len();
@@ -7712,12 +7245,9 @@ impl KeyboardHandler for App {
                     self.text_size_menu = None;
                     self.next_focus(self.modifiers.shift || event.keysym == Keysym::ISO_Left_Tab);
                 }
-                _ => return,
+                _ => return false,
             }
-            if let Err(err) = self.draw(qh) {
-                eprintln!("settings redraw failed: {err:?}");
-            }
-            return;
+            return true;
         }
         if self.keyboard_focus == Some(Action::Accessibility(accessibility::Control::TextSize))
             && matches!(event.keysym, Keysym::Up | Keysym::Down)
@@ -7726,17 +7256,11 @@ impl KeyboardHandler for App {
                 Action::Accessibility(accessibility::Control::TextSize),
                 true,
             );
-            if let Err(err) = self.draw(qh) {
-                eprintln!("settings redraw failed: {err:?}");
-            }
-            return;
+            return true;
         }
         if matches!(event.keysym, Keysym::Tab | Keysym::ISO_Left_Tab) {
             self.next_focus(self.modifiers.shift || event.keysym == Keysym::ISO_Left_Tab);
-            if let Err(err) = self.draw(qh) {
-                eprintln!("settings redraw failed: {err:?}");
-            }
-            return;
+            return true;
         }
         // The passphrase prompt owns the keyboard while it is open: Escape
         // closes the prompt (not the window), Enter submits, and everything
@@ -7757,7 +7281,7 @@ impl KeyboardHandler for App {
                 Keysym::space if self.keyboard_focus == Some(Action::NetworkPromptSubmit) => {
                     self.submit_network_prompt();
                 }
-                _ if self.keyboard_focus == Some(Action::NetworkPromptSubmit) => return,
+                _ if self.keyboard_focus == Some(Action::NetworkPromptSubmit) => return false,
                 Keysym::BackSpace => {
                     self.network.prompt.backspace();
                 }
@@ -7787,10 +7311,7 @@ impl KeyboardHandler for App {
                     }
                 }
             }
-            if let Err(err) = self.draw(qh) {
-                eprintln!("settings redraw failed: {err:?}");
-            }
-            return;
+            return true;
         }
         // The nav's search field, when focused. It owns the keyboard until
         // Escape or a click elsewhere, so typing "/" or a Chinese label filters
@@ -7835,16 +7356,10 @@ impl KeyboardHandler for App {
                     }
                 }
             }
-            if let Err(err) = self.draw(qh) {
-                eprintln!("settings redraw failed: {err:?}");
-            }
-            return;
+            return true;
         }
         // The language list is the page's keyboard surface: Up/Down move the
-        // focus ring, Enter/Space selects immediately, Home/End jump. The
-        // delivered static page only wires click and has no `:focus-visible`
-        // rule; design-spec §3.4 requires the 2 px ring and §9 forbids losing
-        // it, so the window supplies the arrows and the keyboard activation.
+        // focus ring, Enter/Space selects immediately, Home/End jump.
         if self.tab == Tab::Language {
             if reflow::enabled(self.settings.text_size) {
                 if let Some(Action::Language(language)) = self.keyboard_focus {
@@ -7860,10 +7375,7 @@ impl KeyboardHandler for App {
                     if let Some(target) = target {
                         self.keyboard_focus = Some(Action::Language(Language::ALL[target]));
                         self.reflow.reveal = true;
-                        if let Err(err) = self.draw(qh) {
-                            eprintln!("settings redraw failed: {err:?}");
-                        }
-                        return;
+                        return true;
                     }
                 }
             } else {
@@ -7896,10 +7408,7 @@ impl KeyboardHandler for App {
                     _ => handled = false,
                 }
                 if handled {
-                    if let Err(err) = self.draw(qh) {
-                        eprintln!("settings redraw failed: {err:?}");
-                    }
-                    return;
+                    return true;
                 }
             }
         }
@@ -7912,12 +7421,7 @@ impl KeyboardHandler for App {
             } else {
                 page
             };
-            if self.reflow.scroll_body(delta)
-                && let Err(err) = self.draw(qh)
-            {
-                eprintln!("settings redraw failed: {err:?}");
-            }
-            return;
+            return self.reflow.scroll_body(delta);
         }
         if reflow::enabled(self.settings.text_size)
             && let Some(action) = reflow::device_key(
@@ -7928,10 +7432,7 @@ impl KeyboardHandler for App {
         {
             self.reflow.reveal = true;
             self.activate_action(action, true);
-            if let Err(err) = self.draw(qh) {
-                eprintln!("settings redraw failed: {err:?}");
-            }
-            return;
+            return true;
         }
         if event.keysym == Keysym::Escape
             && self.tab == Tab::Defaults
@@ -7940,28 +7441,21 @@ impl KeyboardHandler for App {
         {
             self.keyboard_focus = Some(Action::DefaultOpen(index));
             self.reflow.reveal = true;
-            if let Err(err) = self.draw(qh) {
-                eprintln!("settings redraw failed: {err:?}");
-            }
-            return;
+            return true;
         }
         if event.keysym == Keysym::Escape {
             if self.tab == Tab::Accessibility {
                 self.open_tab(self.previous_tab, true);
-                if let Err(err) = self.draw(qh) {
-                    eprintln!("settings redraw failed: {err:?}");
-                }
-            } else {
-                self.exit = true;
+                return true;
             }
+            self.exit = true;
+            return false;
         }
         // "/" focuses the search, the shortcut every settings app has.
         if event.keysym == Keysym::slash {
             self.nav_focused = true;
             self.keyboard_focus = Some(Action::NavFocus);
-            if let Err(err) = self.draw(qh) {
-                eprintln!("settings redraw failed: {err:?}");
-            }
+            return true;
         } else if matches!(
             event.keysym,
             Keysym::Return | Keysym::KP_Enter | Keysym::space
@@ -7969,94 +7463,167 @@ impl KeyboardHandler for App {
             && self.regions.iter().any(|(_, visible)| *visible == action)
         {
             self.activate_action(action, true);
-            if let Err(err) = self.draw(qh) {
-                eprintln!("settings redraw failed: {err:?}");
+            return true;
+        }
+        false
+    }
+}
+
+impl AuroraApp for App {
+    fn on_startup(&mut self, ctx: &mut AppContext<'_>) {
+        self.advertised_outputs = ctx.outputs();
+        self.refresh_display_outputs();
+    }
+
+    fn on_outputs_changed(&mut self, ctx: &mut AppContext<'_>) {
+        self.advertised_outputs = ctx.outputs();
+        if self.refresh_display_outputs() && matches!(self.tab, Tab::Display | Tab::About) {
+            ctx.request_redraw();
+        }
+    }
+
+    fn build(&mut self, ctx: &mut AppContext<'_>) -> SceneNode {
+        self.width = ctx.width().max(1) as u32;
+        self.height = ctx.height().max(1) as u32;
+        let (feedback, ime) = ctx.feedback_and_ime();
+        self.draw(feedback, ime)
+    }
+
+    fn feedback_pointer_pos(&self, x: f64, y: f64) -> (f64, f64) {
+        self.page_pointer((x, y))
+    }
+
+    fn after_present(&mut self, ctx: &mut AppContext<'_>) {
+        if std::mem::take(&mut self.title_dirty) {
+            ctx.set_title(tr::t(tr::Key::SettingsTitle));
+        }
+        self.sync_account_ime(ctx);
+    }
+
+    fn on_resize(&mut self, _ctx: &mut AppContext<'_>, width: i32, height: i32) {
+        self.width = width.max(1) as u32;
+        self.height = height.max(1) as u32;
+        self.reflow.reveal = true;
+    }
+
+    fn on_pointer(&mut self, ctx: &mut AppContext<'_>, event: PointerInput) {
+        if self.handle_pointer(&event) {
+            ctx.request_redraw();
+        }
+        if self.exit {
+            ctx.request_exit();
+        }
+    }
+
+    fn on_key(&mut self, ctx: &mut AppContext<'_>, event: KeyInput) {
+        if !event.pressed {
+            return;
+        }
+        self.modifiers = event.modifiers;
+        if self.handle_key(event) {
+            ctx.request_redraw();
+        }
+        if self.exit {
+            ctx.request_exit();
+        }
+    }
+
+    fn on_focus_gained(&mut self, ctx: &mut AppContext<'_>) {
+        if env::var_os("AURORA_LAYOUT_DUMP").is_some() {
+            eprintln!("settings-keyboard entered");
+        }
+        if self.tab == Tab::Permissions {
+            self.sandbox = load_sandbox_summary();
+            self.launches = load_recent_launches();
+            ctx.request_redraw();
+        }
+    }
+
+    fn on_focus_lost(&mut self, ctx: &mut AppContext<'_>) {
+        if self.tab == Tab::Accessibility {
+            let menu = self.text_size_menu.take().is_some();
+            let focus = self.keyboard_focus.take().is_some();
+            if menu || focus {
+                ctx.request_redraw();
             }
         }
     }
 
-    fn release_key(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_keyboard::WlKeyboard,
-        _: u32,
-        _: KeyEvent,
-    ) {
+    fn on_ime_ready(&mut self, ctx: &mut AppContext<'_>, ime: &mut TextInputSession) {
+        self.handle_ime_ready(ctx, ime);
     }
 
-    fn update_modifiers(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_keyboard::WlKeyboard,
-        _: u32,
-        modifiers: Modifiers,
-        _: u32,
-    ) {
-        self.modifiers = modifiers;
+    fn on_settings_changed(&mut self, ctx: &mut AppContext<'_>, disk: &Settings) {
+        // The shell and the first-run wizard can write the same settings file.
+        // Adopt edits from other clients so a later save does not restore
+        // stale values. Repaint only when a value shown here changes.
+        let redraw = disk.language != self.settings.language
+            || disk.high_contrast != self.settings.high_contrast
+            || disk.text_size != self.settings.text_size
+            || disk.dark != self.settings.dark
+            || disk.accent != self.settings.accent
+            || disk.reduce_motion != self.settings.reduce_motion
+            || disk.reduce_transparency != self.settings.reduce_transparency
+            || disk.hide_dock_on_maximize != self.settings.hide_dock_on_maximize
+            || (self.tab == Tab::Display && disk.fullscreen_vrr != self.settings.fullscreen_vrr)
+            || (self.tab == Tab::Wallpaper && disk.wallpaper != self.settings.wallpaper)
+            || (self.tab == Tab::Pointer && disk.pointer != self.settings.pointer)
+            || (self.tab == Tab::Power && disk.power != self.settings.power)
+            || (self.tab == Tab::Lock && disk.lock != self.settings.lock);
+        if redraw {
+            if let Some(language) = language_from_disk(self.settings.language, disk) {
+                self.set_language(language);
+                ctx.set_title(tr::t(tr::Key::SettingsTitle));
+            }
+            if disk.text_size != self.settings.text_size {
+                self.reflow.reveal = true;
+                if self.tab == Tab::Language {
+                    if reflow::enabled(disk.text_size) {
+                        if let Some(index) = self.language_focus.take() {
+                            self.keyboard_focus = Some(Action::Language(Language::ALL[index]));
+                        }
+                    } else if let Some(Action::Language(language)) = self.keyboard_focus {
+                        self.language_focus = Some(language.index());
+                    }
+                }
+            }
+        }
+        self.settings = disk.clone();
+        if redraw {
+            ctx.request_redraw();
+        }
     }
-}
 
-impl ShmHandler for App {
-    fn shm_state(&mut self) -> &mut Shm {
-        &mut self.shm
-    }
-}
-
-impl ProvidesRegistryState for App {
-    fn registry(&mut self) -> &mut RegistryState {
-        &mut self.registry_state
-    }
-
-    registry_handlers![OutputState, SeatState];
-}
-
-delegate_compositor!(App);
-delegate_output!(App);
-delegate_seat!(App);
-delegate_keyboard!(App);
-delegate_pointer!(App);
-wayland_client::delegate_noop!(
-    App: ignore wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1
-);
-wayland_client::delegate_noop!(
-    App: ignore wayland_protocols::wp::viewporter::client::wp_viewporter::WpViewporter
-);
-wayland_client::delegate_noop!(
-    App: ignore wayland_protocols::wp::viewporter::client::wp_viewport::WpViewport
-);
-wayland_client::delegate_noop!(
-    App: ignore wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_manager_v1::WpCursorShapeManagerV1
-);
-wayland_client::delegate_noop!(
-    App: ignore wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::WpCursorShapeDeviceV1
-);
-
-impl wayland_client::Dispatch<
-    wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::WpFractionalScaleV1,
-    (),
-> for App
-{
-    fn event(
-        state: &mut Self,
-        _: &wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::WpFractionalScaleV1,
-        event: wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::Event,
-        _: &(),
-        _: &Connection,
-        qh: &QueueHandle<Self>,
-    ) {
-        if let wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_v1::Event::PreferredScale { scale } = event
-            && state.scene.set_preferred_scale(scale)
+    fn on_tick(&mut self, ctx: &mut AppContext<'_>) {
+        if self.sound.poll(self.tab == Tab::Sound) && self.tab == Tab::Sound {
+            ctx.request_redraw();
+        }
+        if self.hardware.poll(self.tab) {
+            ctx.request_redraw();
+        }
+        if self.accounts.poll() && self.tab == Tab::Accounts {
+            if !matches!(self.keyboard_focus, Some(Action::Tab(_))) {
+                self.keyboard_focus = self.accounts.focus_after_request().map(Action::Account);
+                self.reflow.reveal = true;
+            }
+            ctx.request_redraw();
+        }
+        if self.finish_update_request() {
+            ctx.request_redraw();
+        } else if self.tab == Tab::Updates
+            && self.update_request.is_none()
+            && matches!(
+                self.update.phase.as_str(),
+                "checking" | "downloading" | "applying"
+            )
+            && self.last_update_poll.elapsed() >= Duration::from_millis(500)
         {
-            let _ = state.draw(qh);
+            self.update = UpdateInfo::request_status();
+            self.last_update_poll = Instant::now();
+            ctx.request_redraw();
         }
     }
 }
-delegate_shm!(App);
-delegate_xdg_shell!(App);
-delegate_xdg_window!(App);
-delegate_registry!(App);
 
 #[cfg(test)]
 mod tests {

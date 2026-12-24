@@ -7,7 +7,9 @@
 //! previously duplicated across every first-party Aurora application.
 
 use std::{
+    io::{Read, Write},
     num::NonZeroU32,
+    sync::mpsc::{self, Receiver, Sender},
     time::{Duration, Instant, SystemTime},
 };
 
@@ -17,19 +19,19 @@ use aurora_common::{
     settings::{Settings, data::Watch},
     theme::Theme,
 };
-use aurora_scene::{CursorHint, HitInfo, Node as SceneNode, Snapshot};
-use aurora_text::{TextInput, TextRenderer, WaylandClipboard};
+use aurora_scene::{CursorHint, Snapshot};
+use aurora_text::{RasterSurface, TextInput, TextRenderer, WaylandClipboard};
 use smithay_client_toolkit::{
     compositor::{CompositorHandler, CompositorState},
     data_device_manager::{
         WritePipe,
         data_device::DataDeviceHandler,
         data_offer::{DataOfferHandler, DragOffer},
-        data_source::DataSourceHandler,
+        data_source::{DataSourceHandler, DragSource},
     },
     delegate_compositor, delegate_data_device, delegate_keyboard, delegate_output,
-    delegate_pointer, delegate_registry, delegate_seat, delegate_shm, delegate_xdg_shell,
-    delegate_xdg_window,
+    delegate_pointer, delegate_registry, delegate_seat, delegate_shm, delegate_touch,
+    delegate_xdg_shell, delegate_xdg_window,
     output::{OutputHandler, OutputState},
     reexports::{
         calloop::EventLoop,
@@ -45,7 +47,9 @@ use smithay_client_toolkit::{
                 wl_output::{Transform, WlOutput},
                 wl_pointer::WlPointer,
                 wl_seat::WlSeat,
+                wl_shm,
                 wl_surface::WlSurface,
+                wl_touch::WlTouch,
             },
         },
     },
@@ -55,6 +59,7 @@ use smithay_client_toolkit::{
         Capability, SeatHandler, SeatState,
         keyboard::{KeyEvent, KeyboardHandler, Keysym, Modifiers},
         pointer::{PointerEvent, PointerEventKind, PointerHandler},
+        touch::TouchHandler,
     },
     shell::{
         WaylandSurface,
@@ -63,7 +68,10 @@ use smithay_client_toolkit::{
             window::{Window, WindowConfigure, WindowDecorations, WindowHandler},
         },
     },
-    shm::{Shm, ShmHandler},
+    shm::{
+        Shm, ShmHandler,
+        slot::{Buffer as ShmBuffer, SlotPool},
+    },
 };
 use wayland_protocols::wp::{
     cursor_shape::v1::client::{
@@ -87,11 +95,50 @@ use crate::{
     scene::{ActiveBackend, PresentBackend, SceneSurface},
 };
 
+pub use aurora_scene::{HitInfo, Node as SceneNode};
+pub use smithay_client_toolkit::reexports::client::protocol::wl_data_device_manager::DndAction as AppDndAction;
 pub use smithay_client_toolkit::seat::{
     keyboard::{Keysym as AppKeysym, Modifiers as AppModifiers},
     pointer::PointerEventKind as AppPointerKind,
 };
 pub use smithay_client_toolkit::shell::xdg::window::WindowDecorations as AppDecorations;
+
+/// Snapshot of one advertised Wayland `wl_output`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AppOutputInfo {
+    pub id: u32,
+    pub name: Option<String>,
+    pub description: Option<String>,
+    pub logical_size: Option<(i32, i32)>,
+    pub logical_position: Option<(i32, i32)>,
+    pub location: (i32, i32),
+    pub scale_factor: i32,
+    /// Current (or largest advertised) mode `(width, height, refresh_mhz)`.
+    pub mode: Option<(i32, i32, i32)>,
+}
+
+/// Optional drag-and-drop icon attached to an [`OutgoingDrag`].
+pub struct DragIcon {
+    pub surface: RasterSurface,
+    pub offset: (i32, i32),
+}
+
+/// Request to start an outgoing Wayland `wl_data_device.start_drag` session.
+pub struct OutgoingDrag {
+    pub mimes: Vec<&'static str>,
+    pub serial: u32,
+    pub icon: Option<DragIcon>,
+}
+
+/// Lifecycle notification emitted by an active outgoing drag source.
+#[derive(Clone, Debug)]
+pub enum DragSourceEvent {
+    AcceptMime(String),
+    DropPerformed,
+    Finished,
+    Cancelled,
+    Action(DndAction),
+}
 
 /// Callback picking initial window logical dimensions from the primary output's
 /// logical `(width, height)`.
@@ -111,11 +158,13 @@ pub struct AppConfig {
     /// Optional callback to pick initial size from the primary output's logical size.
     pub initial_size_from_output: Option<OutputSizeFn>,
     pub decorations: WindowDecorations,
+    pub fullscreen: bool,
     pub backend: PresentBackend,
     pub tick_interval: Duration,
     pub watch_settings: bool,
     pub watch_data_files: Vec<&'static str>,
     pub enable_clipboard: bool,
+    pub enable_drop: bool,
     pub enable_ime: bool,
     pub settings: Option<Settings>,
 }
@@ -137,15 +186,28 @@ impl AppConfig {
             fixed_floating_size: false,
             initial_size_from_output: None,
             decorations: WindowDecorations::RequestServer,
+            fullscreen: false,
             backend: PresentBackend::Auto,
             tick_interval: Duration::from_millis(150),
             watch_settings: true,
             watch_data_files: Vec::new(),
             enable_clipboard: false,
+            enable_drop: false,
             enable_ime: false,
             settings: None,
         }
     }
+}
+
+/// Completed drag-and-drop payload received via `wl_data_device`.
+#[derive(Clone, Debug)]
+pub struct DropPayload {
+    /// True when the accepted MIME type was `text/uri-list`; false for `text/plain`.
+    pub uri_list: bool,
+    pub mime: String,
+    pub text: String,
+    pub x: f64,
+    pub y: f64,
 }
 
 /// High-level pointer event enriched with scene-tree hit-test info.
@@ -157,9 +219,19 @@ pub struct PointerInput {
     pub modifiers: Modifiers,
 }
 
+/// High-level touch event.
+#[derive(Clone, Copy, Debug)]
+pub enum TouchInput {
+    Down { id: i32, x: f64, y: f64 },
+    Motion { id: i32, x: f64, y: f64 },
+    Up { id: i32 },
+    Cancel,
+}
+
 /// High-level keyboard event.
 pub struct KeyInput {
     pub keysym: Keysym,
+    pub raw_code: u32,
     pub utf8: Option<String>,
     pub modifiers: Modifiers,
     pub pressed: bool,
@@ -178,16 +250,22 @@ pub struct AppImeField<'a> {
 pub struct AppContext<'a> {
     width: i32,
     height: i32,
-    settings: &'a Settings,
+    focused: bool,
+    settings: &'a mut Settings,
     theme: Theme,
     fonts: &'a mut TextRenderer,
     scene: &'a SceneSurface,
+    outputs: &'a OutputState,
     window: &'a Window,
+    feedback: &'a mut crate::Feedback,
     ime: &'a mut TextInputSession,
     dirty: &'a mut bool,
     exit: &'a mut bool,
     pending_copy: &'a mut Option<(String, Option<u32>)>,
     pending_paste: &'a mut bool,
+    has_drag_source: bool,
+    pending_start_drag: &'a mut Option<OutgoingDrag>,
+    pending_clear_drag: &'a mut bool,
 }
 
 impl<'a> AppContext<'a> {
@@ -199,12 +277,22 @@ impl<'a> AppContext<'a> {
         self.height
     }
 
+    pub fn is_focused(&self) -> bool {
+        self.focused
+    }
+
     pub fn scale_factor(&self) -> f32 {
         self.scene.scale_factor()
     }
 
     pub fn settings(&self) -> &Settings {
         self.settings
+    }
+
+    pub fn set_settings(&mut self, settings: Settings) {
+        self.theme = Theme::from(&settings);
+        *self.settings = settings;
+        *self.dirty = true;
     }
 
     pub fn theme(&self) -> &Theme {
@@ -217,6 +305,18 @@ impl<'a> AppContext<'a> {
 
     pub fn fonts_mut(&mut self) -> &mut TextRenderer {
         self.fonts
+    }
+
+    pub fn feedback(&self) -> &crate::Feedback {
+        self.feedback
+    }
+
+    pub fn feedback_mut(&mut self) -> &mut crate::Feedback {
+        self.feedback
+    }
+
+    pub fn window(&self) -> &Window {
+        self.window
     }
 
     pub fn active_backend(&self) -> ActiveBackend {
@@ -255,6 +355,10 @@ impl<'a> AppContext<'a> {
         self.ime
     }
 
+    pub fn feedback_and_ime(&mut self) -> (&mut crate::Feedback, &TextInputSession) {
+        (self.feedback, self.ime)
+    }
+
     pub fn sync_ime(&mut self, target: Option<AppImeField<'_>>) {
         let surface = self.window.wl_surface();
         self.ime.sync(target.map(|t| ImeTarget {
@@ -264,12 +368,67 @@ impl<'a> AppContext<'a> {
             purpose: t.purpose,
         }));
     }
+
+    pub fn sync_ime_raw(&mut self, target: Option<([i32; 4], ImePurpose)>) {
+        self.ime.sync_raw(self.window.wl_surface(), target);
+    }
+
+    pub fn outputs(&self) -> Vec<AppOutputInfo> {
+        self.outputs
+            .outputs()
+            .filter_map(|output| {
+                let info = self.outputs.info(&output)?;
+                let mode = info
+                    .modes
+                    .iter()
+                    .max_by_key(|m| (m.current, m.dimensions.0 * m.dimensions.1))
+                    .map(|m| (m.dimensions.0, m.dimensions.1, m.refresh_rate));
+                Some(AppOutputInfo {
+                    id: info.id,
+                    name: info.name.clone(),
+                    description: info.description.clone(),
+                    logical_size: info.logical_size,
+                    logical_position: info.logical_position,
+                    location: info.location,
+                    scale_factor: info.scale_factor.max(1),
+                    mode,
+                })
+            })
+            .collect()
+    }
+
+    pub fn has_drag_source(&self) -> bool {
+        self.has_drag_source || self.pending_start_drag.is_some()
+    }
+
+    pub fn start_drag(&mut self, drag: OutgoingDrag) {
+        *self.pending_clear_drag = false;
+        *self.pending_start_drag = Some(drag);
+    }
+
+    pub fn clear_drag_source(&mut self) {
+        *self.pending_start_drag = None;
+        *self.pending_clear_drag = true;
+    }
 }
 
 /// Application trait implemented by first-party Aurora Wayland clients.
 pub trait AuroraApp: Sized + 'static {
+    /// Called once after the initial Wayland roundtrip (outputs and seats bound)
+    /// and before the window's first commit/configure.
+    fn on_startup(&mut self, _ctx: &mut AppContext<'_>) {}
+
+    /// Called whenever Wayland outputs are added, updated, or removed.
+    fn on_outputs_changed(&mut self, _ctx: &mut AppContext<'_>) {}
+
     /// Build the current logical scene tree for `(ctx.width(), ctx.height())`.
     fn build(&mut self, ctx: &mut AppContext<'_>) -> SceneNode;
+
+    /// Optional coordinate transform applied before passing pointer positions
+    /// into [`crate::Feedback`] (e.g. zoom-fitted pages such as Settings).
+    fn feedback_pointer_pos(&self, x: f64, y: f64) -> (f64, f64) {
+        (x, y)
+    }
 
     /// Called right after `build` has been presented onto the surface (useful
     /// for syncing IME cursor rectangles or emitting `AURORA_LAYOUT_DUMP`).
@@ -281,14 +440,55 @@ pub trait AuroraApp: Sized + 'static {
     /// Called on pointer enter, motion, press, release, axis, or leave.
     fn on_pointer(&mut self, _ctx: &mut AppContext<'_>, _event: PointerInput) {}
 
+    /// Called on touch down, motion, up, or cancel.
+    fn on_touch(&mut self, _ctx: &mut AppContext<'_>, _event: TouchInput) {}
+
     /// Called on keyboard press, key repeat, or release.
     fn on_key(&mut self, _ctx: &mut AppContext<'_>, _event: KeyInput) {}
+
+    /// Called when keyboard focus enters the window.
+    fn on_focus_gained(&mut self, _ctx: &mut AppContext<'_>) {}
 
     /// Called when keyboard focus leaves the window.
     fn on_focus_lost(&mut self, _ctx: &mut AppContext<'_>) {}
 
     /// Called when a requested clipboard paste completes.
     fn on_paste(&mut self, _ctx: &mut AppContext<'_>, _text: String) {}
+
+    /// Called on external drag enter/motion to decide whether the offered MIME
+    /// is accepted at `(x, y)`. Default accepts any supported MIME anywhere.
+    fn on_drag_accept(
+        &mut self,
+        _ctx: &mut AppContext<'_>,
+        mime: Option<&str>,
+        _x: f64,
+        _y: f64,
+    ) -> bool {
+        mime.is_some()
+    }
+
+    /// Called while an external drag hovers or leaves the window.
+    fn on_drop_hover(&mut self, _ctx: &mut AppContext<'_>, _x: f64, _y: f64, _active: bool) {}
+
+    /// Called when an external drag leaves the window without dropping.
+    fn on_drop_leave(&mut self, _ctx: &mut AppContext<'_>) {}
+
+    /// Called when an external drag-and-drop payload finishes reading.
+    fn on_drop(&mut self, _ctx: &mut AppContext<'_>, _payload: DropPayload) {}
+
+    /// Called when the application's own outgoing drag moves over or leaves its window.
+    fn on_own_drag_motion(&mut self, _ctx: &mut AppContext<'_>, _x: f64, _y: f64, _inside: bool) {}
+
+    /// Called when the application's own outgoing drag drops back on its window.
+    fn on_own_drag_drop(&mut self, _ctx: &mut AppContext<'_>) {}
+
+    /// Called when a drop destination requests payload bytes for `mime`.
+    fn on_drag_send(&mut self, _mime: &str) -> Option<Vec<u8>> {
+        None
+    }
+
+    /// Called on outgoing drag source lifecycle events.
+    fn on_drag_source_event(&mut self, _ctx: &mut AppContext<'_>, _event: DragSourceEvent) {}
 
     /// Called when `zwp_text_input_v3` delivers a `Done` batch while enabled.
     fn on_ime_ready(&mut self, _ctx: &mut AppContext<'_>, ime: &mut TextInputSession) {
@@ -304,6 +504,11 @@ pub trait AuroraApp: Sized + 'static {
     /// Periodic tick driven by `AppConfig::tick_interval`.
     fn on_tick(&mut self, _ctx: &mut AppContext<'_>) {}
 
+    /// Optional dynamic dispatch timeout override (e.g. while animating).
+    fn tick_timeout(&self, default: Duration) -> Duration {
+        default
+    }
+
     /// Called when the compositor asks the window to close. Return `true` to exit.
     fn on_close_requested(&mut self, _ctx: &mut AppContext<'_>) -> bool {
         true
@@ -312,6 +517,11 @@ pub trait AuroraApp: Sized + 'static {
     /// Override cursor shape resolution; defaults to the hit node's `CursorHint`.
     fn cursor_hint(&self, hit: Option<&HitInfo>) -> CursorHint {
         hit.map_or(CursorHint::Default, |h| h.cursor)
+    }
+
+    /// Override cursor shape resolution with logical pointer coordinates.
+    fn cursor_hint_at(&self, hit: Option<&HitInfo>, _x: f64, _y: f64) -> CursorHint {
+        self.cursor_hint(hit)
     }
 }
 
@@ -322,10 +532,9 @@ pub fn run_app<A: AuroraApp>(config: AppConfig, app: A) -> Result<A> {
     i18n::set_language(settings.language);
 
     let connection = Connection::connect_to_env().context("connecting to Wayland")?;
-    let (globals, queue) = registry_queue_init::<Runner<A>>(&connection)?;
+    let (globals, mut queue) = registry_queue_init::<Runner<A>>(&connection)?;
     let qh = queue.handle();
     let mut events: EventLoop<Runner<A>> = EventLoop::try_new()?;
-    WaylandSource::new(connection.clone(), queue).insert(events.handle())?;
 
     let compositor = CompositorState::bind(&globals, &qh)?;
     let shell = XdgShell::bind(&globals, &qh)?;
@@ -341,7 +550,9 @@ pub fn run_app<A: AuroraApp>(config: AppConfig, app: A) -> Result<A> {
     if let Some((max_w, max_h)) = config.max_size {
         window.set_max_size(Some((max_w.max(1) as u32, max_h.max(1) as u32)));
     }
-    window.commit();
+    if config.fullscreen {
+        window.set_fullscreen(None);
+    }
 
     let (init_w, init_h) = config.initial_size;
     let scene = SceneSurface::new_with_backend(
@@ -354,11 +565,12 @@ pub fn run_app<A: AuroraApp>(config: AppConfig, app: A) -> Result<A> {
         config.backend,
     )?;
     let cursor_shape = CursorShapeClient::bind(&globals, &qh);
-    let clipboard = if config.enable_clipboard {
+    let clipboard = if config.enable_clipboard || config.enable_drop {
         WaylandClipboard::bind(&globals, &qh).ok()
     } else {
         None
     };
+    let (drop_tx, drop_rx) = mpsc::channel();
     let ime = if config.enable_ime {
         TextInputSession::new(&globals, &qh)
     } else {
@@ -375,17 +587,31 @@ pub fn run_app<A: AuroraApp>(config: AppConfig, app: A) -> Result<A> {
         config,
         connection: connection.clone(),
         qh: qh.clone(),
+        compositor,
         registry: RegistryState::new(&globals),
         outputs,
+        outputs_changed: false,
         seats: SeatState::new(&globals, &qh),
         shm,
         window,
         scene,
         cursor_shape,
+        feedback: crate::Feedback::default(),
         keyboard: None,
         pointer: None,
+        touch: None,
         modifiers: Modifiers::default(),
+        focused: false,
         clipboard,
+        drop_tx,
+        drop_rx,
+        drop_pos: (0.0, 0.0),
+        drop_active: false,
+        drop_mime: None,
+        drag_source: None,
+        drag_icon: None,
+        drag_icon_buffer: None,
+        drag_icon_pool: None,
         ime,
         fonts: TextRenderer::new(),
         settings,
@@ -400,15 +626,37 @@ pub fn run_app<A: AuroraApp>(config: AppConfig, app: A) -> Result<A> {
         exit: false,
         pending_copy: None,
         pending_paste: false,
+        pending_start_drag: None,
+        pending_clear_drag: false,
     };
+
+    // One roundtrip populates `wl_output` geometry and seat capabilities
+    // before the initial commit/configure.
+    queue.roundtrip(&mut runner)?;
+    runner.outputs_changed = false;
+    runner.with_ctx(|app, ctx| app.on_startup(ctx));
+    runner.flush_clipboard();
+    if runner.exit {
+        return Ok(runner.app);
+    }
+    runner.window.commit();
+    WaylandSource::new(connection.clone(), queue).insert(events.handle())?;
 
     let mut last_poll = Instant::now();
     while !runner.exit {
-        events.dispatch(runner.config.tick_interval, &mut runner)?;
+        let timeout = runner
+            .feedback
+            .timeout(runner.app.tick_timeout(runner.config.tick_interval));
+        events.dispatch(timeout, &mut runner)?;
+        runner.dirty |= runner.feedback.animating();
         if runner.exit {
             break;
         }
         runner.flush_clipboard();
+        if std::mem::take(&mut runner.outputs_changed) {
+            runner.with_ctx(|app, ctx| app.on_outputs_changed(ctx));
+            runner.flush_clipboard();
+        }
         if let Some(text) = runner
             .clipboard
             .as_mut()
@@ -417,7 +665,11 @@ pub fn run_app<A: AuroraApp>(config: AppConfig, app: A) -> Result<A> {
             runner.with_ctx(|app, ctx| app.on_paste(ctx, text));
             runner.flush_clipboard();
         }
-        if last_poll.elapsed() >= Duration::from_secs(1) {
+        while let Ok(payload) = runner.drop_rx.try_recv() {
+            runner.with_ctx(|app, ctx| app.on_drop(ctx, payload));
+            runner.flush_clipboard();
+        }
+        if last_poll.elapsed() >= Duration::from_millis(150) {
             last_poll = Instant::now();
             if runner.config.watch_settings {
                 let mtime = Settings::mtime();
@@ -453,17 +705,31 @@ struct Runner<A: AuroraApp> {
     config: AppConfig,
     connection: Connection,
     qh: QueueHandle<Self>,
+    compositor: CompositorState,
     registry: RegistryState,
     outputs: OutputState,
+    outputs_changed: bool,
     seats: SeatState,
     shm: Shm,
     window: Window,
     scene: SceneSurface,
     cursor_shape: CursorShapeClient,
+    feedback: crate::Feedback,
     keyboard: Option<WlKeyboard>,
     pointer: Option<WlPointer>,
+    touch: Option<WlTouch>,
     modifiers: Modifiers,
+    focused: bool,
     clipboard: Option<WaylandClipboard>,
+    drop_tx: Sender<DropPayload>,
+    drop_rx: Receiver<DropPayload>,
+    drop_pos: (f64, f64),
+    drop_active: bool,
+    drop_mime: Option<&'static str>,
+    drag_source: Option<DragSource>,
+    drag_icon: Option<WlSurface>,
+    drag_icon_buffer: Option<ShmBuffer>,
+    drag_icon_pool: Option<SlotPool>,
     ime: TextInputSession,
     fonts: TextRenderer,
     settings: Settings,
@@ -478,6 +744,8 @@ struct Runner<A: AuroraApp> {
     exit: bool,
     pending_copy: Option<(String, Option<u32>)>,
     pending_paste: bool,
+    pending_start_drag: Option<OutgoingDrag>,
+    pending_clear_drag: bool,
 }
 
 impl<A: AuroraApp> Runner<A> {
@@ -486,18 +754,32 @@ impl<A: AuroraApp> Runner<A> {
         let mut ctx = AppContext {
             width: self.width,
             height: self.height,
-            settings: &self.settings,
+            focused: self.focused,
+            settings: &mut self.settings,
             theme,
             fonts: &mut self.fonts,
             scene: &self.scene,
+            outputs: &self.outputs,
             window: &self.window,
+            feedback: &mut self.feedback,
             ime: &mut self.ime,
             dirty: &mut self.dirty,
             exit: &mut self.exit,
             pending_copy: &mut self.pending_copy,
             pending_paste: &mut self.pending_paste,
+            has_drag_source: self.drag_source.is_some(),
+            pending_start_drag: &mut self.pending_start_drag,
+            pending_clear_drag: &mut self.pending_clear_drag,
         };
         f(&mut self.app, &mut ctx)
+    }
+
+    fn clear_drag_source_now(&mut self) {
+        self.drag_source = None;
+        self.drag_icon_buffer = None;
+        if let Some(icon) = self.drag_icon.take() {
+            icon.destroy();
+        }
     }
 
     fn flush_clipboard(&mut self) {
@@ -514,6 +796,49 @@ impl<A: AuroraApp> Runner<A> {
             if let Some(cb) = &mut self.clipboard {
                 cb.request_paste();
             }
+        }
+        if self.pending_clear_drag {
+            self.pending_clear_drag = false;
+            self.clear_drag_source_now();
+        }
+        if let Some(drag) = self.pending_start_drag.take()
+            && self.drag_source.is_none()
+            && let Some(cb) = &self.clipboard
+            && let Some(device) = cb.data_device()
+        {
+            let icon = drag.icon.and_then(|icon| {
+                let width = icon.surface.width.max(1);
+                let height = icon.surface.height.max(1);
+                let stride = width * 4;
+                let pool = self.drag_icon_pool.get_or_insert_with(|| {
+                    SlotPool::new((stride * height).max(320 * 48 * 4) as usize, &self.shm)
+                        .expect("drag icon shm pool")
+                });
+                let (buffer, shm_canvas) = pool
+                    .create_buffer(width, height, stride, wl_shm::Format::Argb8888)
+                    .ok()?;
+                icon.surface.write_argb8888(shm_canvas).ok()?;
+                let surface = self.compositor.create_surface(&self.qh);
+                if buffer.attach_to(&surface).is_err() {
+                    surface.destroy();
+                    return None;
+                }
+                surface.offset(icon.offset.0, icon.offset.1);
+                self.drag_icon_buffer = Some(buffer);
+                Some(surface)
+            });
+            let source = cb.data_device_manager().create_drag_and_drop_source(
+                &self.qh,
+                drag.mimes,
+                DndAction::Copy,
+            );
+            source.start_drag(device, self.window.wl_surface(), icon.as_ref(), drag.serial);
+            if let Some(icon) = icon.as_ref() {
+                icon.commit();
+            }
+            let _ = self.connection.flush();
+            self.drag_source = Some(source);
+            self.drag_icon = icon;
         }
     }
 
@@ -562,15 +887,23 @@ impl<A: AuroraApp> WindowHandler for Runner<A> {
             } else {
                 (self.width, self.height) = self.config.initial_size;
             }
-        } else {
+        } else if self.config.initial_size_from_output.is_some() {
+            const COMPOSITOR_DEFAULT: (i32, i32) = (800, 520);
+            let requested = config
+                .new_size
+                .0
+                .zip(config.new_size.1)
+                .map(|(w, h)| (w.get() as i32, h.get() as i32));
+            let explicit_initial =
+                !self.configured && requested.is_some_and(|size| size != COMPOSITOR_DEFAULT);
             let sized = expanded
                 || config.is_resizing()
                 || self.resize_pending
+                || explicit_initial
                 || (self.configured && config.new_size != self.last_configure);
-            if let (Some(w), Some(h)) = config.new_size
+            if let Some(size) = requested
                 && sized
             {
-                let size = (w.get() as i32, h.get() as i32);
                 (self.width, self.height) = if expanded {
                     size
                 } else if let Some((max_w, max_h)) = self.config.max_floating_size {
@@ -578,23 +911,33 @@ impl<A: AuroraApp> WindowHandler for Runner<A> {
                 } else {
                     size
                 };
-            } else if !self.configured {
-                if let Some(chooser) = self.config.initial_size_from_output
-                    && let Some((ow, oh)) = self.outputs.outputs().find_map(|output| {
-                        let info = self.outputs.info(&output)?;
-                        info.logical_size.or_else(|| {
-                            let mode = info.modes.iter().find(|mode| mode.current)?;
-                            let scale = info.scale_factor.max(1);
-                            Some((mode.dimensions.0 / scale, mode.dimensions.1 / scale))
-                        })
+            } else if !self.configured
+                && let Some(chooser) = self.config.initial_size_from_output
+                && let Some((ow, oh)) = self.outputs.outputs().find_map(|output| {
+                    let info = self.outputs.info(&output)?;
+                    info.logical_size.or_else(|| {
+                        let mode = info.modes.iter().find(|mode| mode.current)?;
+                        let scale = info.scale_factor.max(1);
+                        Some((mode.dimensions.0 / scale, mode.dimensions.1 / scale))
                     })
-                {
-                    (self.width, self.height) = chooser(ow, oh);
-                } else if let Some((w, h)) = config.suggested_bounds {
-                    self.width = self.width.min(w as i32);
-                    self.height = self.height.min(h as i32);
-                }
+                })
+            {
+                (self.width, self.height) = chooser(ow, oh);
             }
+        } else if let (Some(w), Some(h)) = config.new_size {
+            let size = (w.get() as i32, h.get() as i32);
+            (self.width, self.height) = if expanded {
+                size
+            } else if let Some((max_w, max_h)) = self.config.max_floating_size {
+                (size.0.min(max_w), size.1.min(max_h))
+            } else {
+                size
+            };
+        } else if !self.configured
+            && let Some((w, h)) = config.suggested_bounds
+        {
+            self.width = self.width.min(w as i32);
+            self.height = self.height.min(h as i32);
         }
 
         self.last_configure = config.new_size;
@@ -659,9 +1002,15 @@ impl<A: AuroraApp> OutputHandler for Runner<A> {
     fn output_state(&mut self) -> &mut OutputState {
         &mut self.outputs
     }
-    fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: WlOutput) {}
-    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: WlOutput) {}
-    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: WlOutput) {}
+    fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: WlOutput) {
+        self.outputs_changed = true;
+    }
+    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: WlOutput) {
+        self.outputs_changed = true;
+    }
+    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: WlOutput) {
+        self.outputs_changed = true;
+    }
 }
 
 impl<A: AuroraApp> SeatHandler for Runner<A> {
@@ -693,6 +1042,9 @@ impl<A: AuroraApp> SeatHandler for Runner<A> {
                 self.ime.bind(&seat, qh);
             }
         }
+        if capability == Capability::Touch && self.touch.is_none() {
+            self.touch = self.seats.get_touch(qh, &seat).ok();
+        }
     }
 
     fn remove_capability(
@@ -716,6 +1068,81 @@ impl<A: AuroraApp> SeatHandler for Runner<A> {
                 self.ime.unbind();
             }
         }
+        if capability == Capability::Touch
+            && let Some(touch) = self.touch.take()
+        {
+            touch.release();
+            self.with_ctx(|app, ctx| app.on_touch(ctx, TouchInput::Cancel));
+            self.flush_clipboard();
+        }
+    }
+}
+
+impl<A: AuroraApp> TouchHandler for Runner<A> {
+    fn down(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlTouch,
+        _: u32,
+        _: u32,
+        surface: WlSurface,
+        id: i32,
+        (x, y): (f64, f64),
+    ) {
+        if surface != *self.window.wl_surface() {
+            return;
+        }
+        self.with_ctx(|app, ctx| app.on_touch(ctx, TouchInput::Down { id, x, y }));
+        self.flush_clipboard();
+        if !self.exit && self.configured && self.dirty {
+            let _ = self.present();
+        }
+    }
+
+    fn up(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlTouch, _: u32, _: u32, id: i32) {
+        self.with_ctx(|app, ctx| app.on_touch(ctx, TouchInput::Up { id }));
+        self.flush_clipboard();
+        if !self.exit && self.configured && self.dirty {
+            let _ = self.present();
+        }
+    }
+
+    fn motion(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlTouch,
+        _: u32,
+        id: i32,
+        (x, y): (f64, f64),
+    ) {
+        self.with_ctx(|app, ctx| app.on_touch(ctx, TouchInput::Motion { id, x, y }));
+        self.flush_clipboard();
+        if !self.exit && self.configured && self.dirty {
+            let _ = self.present();
+        }
+    }
+
+    fn shape(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlTouch,
+        _: i32,
+        _: f64,
+        _: f64,
+    ) {
+    }
+
+    fn orientation(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlTouch, _: i32, _: f64) {}
+
+    fn cancel(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlTouch) {
+        self.with_ctx(|app, ctx| app.on_touch(ctx, TouchInput::Cancel));
+        self.flush_clipboard();
+        if !self.exit && self.configured && self.dirty {
+            let _ = self.present();
+        }
     }
 }
 
@@ -732,8 +1159,15 @@ impl<A: AuroraApp> PointerHandler for Runner<A> {
                 continue;
             }
             let (x, y) = event.position;
+            let fb_pos = self.app.feedback_pointer_pos(x, y);
+            self.feedback.pointer(&event.kind, fb_pos);
             let hit = self.scene.hit_test(x, y);
-            let hint = self.app.cursor_hint(hit.as_ref());
+            let app_hint = self.app.cursor_hint_at(hit.as_ref(), x, y);
+            let hint = if app_hint == CursorHint::Default {
+                self.feedback.cursor_hint()
+            } else {
+                app_hint
+            };
             self.cursor_shape.sync_pointer(&event.kind, hint);
             let input = PointerInput {
                 kind: event.kind.clone(),
@@ -767,6 +1201,8 @@ impl<A: AuroraApp> KeyboardHandler for Runner<A> {
         _: &[u32],
         _: &[Keysym],
     ) {
+        self.focused = true;
+        self.with_ctx(|app, ctx| app.on_focus_gained(ctx));
     }
 
     fn leave(
@@ -777,6 +1213,7 @@ impl<A: AuroraApp> KeyboardHandler for Runner<A> {
         _: &WlSurface,
         _: u32,
     ) {
+        self.focused = false;
         self.with_ctx(|app, ctx| app.on_focus_lost(ctx));
     }
 
@@ -790,6 +1227,7 @@ impl<A: AuroraApp> KeyboardHandler for Runner<A> {
     ) {
         let input = KeyInput {
             keysym: event.keysym,
+            raw_code: event.raw_code,
             utf8: event.utf8,
             modifiers: self.modifiers,
             pressed: true,
@@ -818,6 +1256,7 @@ impl<A: AuroraApp> KeyboardHandler for Runner<A> {
     ) {
         let input = KeyInput {
             keysym: event.keysym,
+            raw_code: event.raw_code,
             utf8: event.utf8,
             modifiers: self.modifiers,
             pressed: false,
@@ -876,15 +1315,167 @@ impl<A: AuroraApp> DataDeviceHandler for Runner<A> {
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: &WlDataDevice,
-        _: f64,
-        _: f64,
-        _: &WlSurface,
+        device: &WlDataDevice,
+        x: f64,
+        y: f64,
+        surface: &WlSurface,
     ) {
+        if !self.config.enable_drop || surface != self.window.wl_surface() {
+            return;
+        }
+        self.drop_pos = (x, y);
+        let Some(offer) = self
+            .clipboard
+            .as_ref()
+            .and_then(|cb| cb.data_device())
+            .filter(|d| d.inner() == device)
+            .and_then(|d| d.data().drag_offer())
+        else {
+            return;
+        };
+        if self.drag_source.is_some() {
+            let has_uri = offer
+                .with_mime_types(|types| types.iter().any(|mime| mime.as_str() == "text/uri-list"));
+            offer.accept_mime_type(offer.serial, has_uri.then(|| "text/uri-list".to_string()));
+            if has_uri {
+                offer.set_actions(DndAction::Copy, DndAction::Copy);
+            }
+            self.with_ctx(|app, ctx| app.on_own_drag_motion(ctx, x, y, true));
+            self.flush_clipboard();
+            return;
+        }
+        let mime = pick_drop_mime(&offer);
+        let accepted = self.with_ctx(|app, ctx| app.on_drag_accept(ctx, mime, x, y));
+        let chosen = accepted.then_some(mime).flatten();
+        offer.accept_mime_type(offer.serial, chosen.map(str::to_string));
+        offer.set_actions(DndAction::Copy, DndAction::Copy);
+        self.drop_mime = mime;
+        self.drop_active = chosen.is_some();
+        let active = self.drop_active;
+        self.with_ctx(|app, ctx| app.on_drop_hover(ctx, x, y, active));
+        self.flush_clipboard();
     }
-    fn motion(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice, _: f64, _: f64) {}
-    fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice) {}
-    fn drop_performed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice) {}
+
+    fn motion(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        device: &WlDataDevice,
+        x: f64,
+        y: f64,
+    ) {
+        if !self.config.enable_drop {
+            return;
+        }
+        self.drop_pos = (x, y);
+        if self.drag_source.is_some() {
+            self.with_ctx(|app, ctx| app.on_own_drag_motion(ctx, x, y, true));
+            self.flush_clipboard();
+            return;
+        }
+        if let Some(mime) = self.drop_mime {
+            let accepted = self.with_ctx(|app, ctx| app.on_drag_accept(ctx, Some(mime), x, y));
+            if let Some(offer) = self
+                .clipboard
+                .as_ref()
+                .and_then(|cb| cb.data_device())
+                .filter(|d| d.inner() == device)
+                .and_then(|d| d.data().drag_offer())
+            {
+                offer.accept_mime_type(offer.serial, accepted.then(|| mime.to_string()));
+                offer.set_actions(DndAction::Copy, DndAction::Copy);
+            }
+            self.drop_active = accepted;
+        }
+        let active = self.drop_active;
+        self.with_ctx(|app, ctx| app.on_drop_hover(ctx, x, y, active));
+        self.flush_clipboard();
+    }
+
+    fn leave(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataDevice) {
+        if self.drag_source.is_some() {
+            let (x, y) = self.drop_pos;
+            self.with_ctx(|app, ctx| app.on_own_drag_motion(ctx, x, y, false));
+            self.flush_clipboard();
+            return;
+        }
+        let had_offer = self.drop_mime.take().is_some() || self.drop_active;
+        if self.drop_active {
+            self.drop_active = false;
+            let (x, y) = self.drop_pos;
+            self.with_ctx(|app, ctx| app.on_drop_hover(ctx, x, y, false));
+        }
+        if had_offer {
+            self.with_ctx(|app, ctx| app.on_drop_leave(ctx));
+            self.flush_clipboard();
+        }
+    }
+
+    fn drop_performed(&mut self, _: &Connection, _: &QueueHandle<Self>, device: &WlDataDevice) {
+        if !self.config.enable_drop {
+            return;
+        }
+        if self.drag_source.is_some() {
+            if let Some(offer) = self
+                .clipboard
+                .as_ref()
+                .and_then(|cb| cb.data_device())
+                .filter(|d| d.inner() == device)
+                .and_then(|d| d.data().drag_offer())
+            {
+                offer.finish();
+            }
+            self.with_ctx(|app, ctx| app.on_own_drag_drop(ctx));
+            self.clear_drag_source_now();
+            self.flush_clipboard();
+            return;
+        }
+        let accepted = self.drop_active;
+        let active_mime = self.drop_mime.take();
+        self.drop_active = false;
+        let (x, y) = self.drop_pos;
+        self.with_ctx(|app, ctx| app.on_drop_hover(ctx, x, y, false));
+        let Some(offer) = self
+            .clipboard
+            .as_ref()
+            .and_then(|cb| cb.data_device())
+            .filter(|d| d.inner() == device)
+            .and_then(|d| d.data().drag_offer())
+        else {
+            return;
+        };
+        if !accepted {
+            offer.accept_mime_type(offer.serial, None);
+            offer.finish();
+            offer.destroy();
+            return;
+        }
+        let Some(mime) = active_mime.or_else(|| pick_drop_mime(&offer)) else {
+            offer.finish();
+            return;
+        };
+        let uri_list = mime == "text/uri-list";
+        let mime_owned = mime.to_string();
+        if let Ok(mut pipe) = offer.receive(mime_owned.clone()) {
+            let tx = self.drop_tx.clone();
+            std::thread::spawn(move || {
+                let mut buf = Vec::new();
+                let _ = (&mut pipe).take(256 * 1024).read_to_end(&mut buf);
+                if let Ok(text) = String::from_utf8(buf) {
+                    let _ = tx.send(DropPayload {
+                        uri_list,
+                        mime: mime_owned,
+                        text,
+                        x,
+                        y,
+                    });
+                }
+                offer.finish();
+            });
+        } else {
+            offer.finish();
+        }
+    }
 
     fn selection(&mut self, _: &Connection, _: &QueueHandle<Self>, device: &WlDataDevice) {
         if let Some(cb) = &mut self.clipboard {
@@ -893,14 +1484,42 @@ impl<A: AuroraApp> DataDeviceHandler for Runner<A> {
     }
 }
 
+fn pick_drop_mime(offer: &DragOffer) -> Option<&'static str> {
+    offer.with_mime_types(|types| {
+        if types.iter().any(|m| m == "text/uri-list") {
+            Some("text/uri-list")
+        } else if types.iter().any(|m| m == "text/plain;charset=utf-8") {
+            Some("text/plain;charset=utf-8")
+        } else if types.iter().any(|m| m == "text/plain") {
+            Some("text/plain")
+        } else {
+            None
+        }
+    })
+}
+
 impl<A: AuroraApp> DataOfferHandler for Runner<A> {
     fn source_actions(
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: &mut DragOffer,
+        offer: &mut DragOffer,
         _: DndAction,
     ) {
+        if !self.config.enable_drop {
+            return;
+        }
+        let mime = if self.drag_source.is_some() {
+            Some("text/uri-list")
+        } else if self.drop_active {
+            self.drop_mime.or_else(|| pick_drop_mime(offer))
+        } else {
+            None
+        };
+        if let Some(mime) = mime {
+            offer.accept_mime_type(offer.serial, Some(mime.to_string()));
+            offer.set_actions(DndAction::Copy, DndAction::Copy);
+        }
     }
     fn selected_action(
         &mut self,
@@ -917,13 +1536,60 @@ impl<A: AuroraApp> DataSourceHandler for Runner<A> {
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: &WlDataSource,
-        _: Option<String>,
+        source: &WlDataSource,
+        mime: Option<String>,
     ) {
+        if self
+            .drag_source
+            .as_ref()
+            .is_some_and(|s| s.inner() == source)
+            && let Some(mime) = mime
+        {
+            self.with_ctx(|app, ctx| {
+                app.on_drag_source_event(ctx, DragSourceEvent::AcceptMime(mime))
+            });
+        }
     }
-    fn dnd_dropped(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataSource) {}
-    fn dnd_finished(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataSource) {}
-    fn action(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlDataSource, _: DndAction) {}
+
+    fn dnd_dropped(&mut self, _: &Connection, _: &QueueHandle<Self>, source: &WlDataSource) {
+        if self
+            .drag_source
+            .as_ref()
+            .is_some_and(|s| s.inner() == source)
+        {
+            self.with_ctx(|app, ctx| app.on_drag_source_event(ctx, DragSourceEvent::DropPerformed));
+        }
+    }
+
+    fn dnd_finished(&mut self, _: &Connection, _: &QueueHandle<Self>, source: &WlDataSource) {
+        if self
+            .drag_source
+            .as_ref()
+            .is_some_and(|s| s.inner() == source)
+        {
+            self.clear_drag_source_now();
+            self.with_ctx(|app, ctx| app.on_drag_source_event(ctx, DragSourceEvent::Finished));
+            self.flush_clipboard();
+        }
+    }
+
+    fn action(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        source: &WlDataSource,
+        action: DndAction,
+    ) {
+        if self
+            .drag_source
+            .as_ref()
+            .is_some_and(|s| s.inner() == source)
+        {
+            self.with_ctx(|app, ctx| {
+                app.on_drag_source_event(ctx, DragSourceEvent::Action(action))
+            });
+        }
+    }
 
     fn send_request(
         &mut self,
@@ -933,12 +1599,32 @@ impl<A: AuroraApp> DataSourceHandler for Runner<A> {
         mime: String,
         mut pipe: WritePipe,
     ) {
+        if self
+            .drag_source
+            .as_ref()
+            .is_some_and(|s| s.inner() == source)
+        {
+            if let Some(bytes) = self.app.on_drag_send(&mime) {
+                let _ = pipe.write_all(&bytes);
+            }
+            return;
+        }
         if let Some(cb) = &self.clipboard {
             cb.on_send(source, &mime, &mut pipe);
         }
     }
 
     fn cancelled(&mut self, _: &Connection, _: &QueueHandle<Self>, source: &WlDataSource) {
+        if self
+            .drag_source
+            .as_ref()
+            .is_some_and(|s| s.inner() == source)
+        {
+            self.clear_drag_source_now();
+            self.with_ctx(|app, ctx| app.on_drag_source_event(ctx, DragSourceEvent::Cancelled));
+            self.flush_clipboard();
+            return;
+        }
         if let Some(cb) = &mut self.clipboard {
             cb.on_cancelled(source);
         }
@@ -987,6 +1673,7 @@ delegate_output!(@<A: AuroraApp> Runner<A>);
 delegate_seat!(@<A: AuroraApp> Runner<A>);
 delegate_keyboard!(@<A: AuroraApp> Runner<A>);
 delegate_pointer!(@<A: AuroraApp> Runner<A>);
+delegate_touch!(@<A: AuroraApp> Runner<A>);
 delegate_data_device!(@<A: AuroraApp> Runner<A>);
 delegate_shm!(@<A: AuroraApp> Runner<A>);
 delegate_xdg_shell!(@<A: AuroraApp> Runner<A>);

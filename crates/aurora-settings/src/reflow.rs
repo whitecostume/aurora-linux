@@ -361,7 +361,7 @@ impl Paint<'_> {
         current: Tab,
         query: &mut aurora_text::TextInput,
         focused: bool,
-        ime: &crate::account_ime::InputMethod,
+        ime: &aurora_ui::ime::TextInputSession,
     ) {
         let mut y = layout::NAV_PAD_Y;
         let x = layout::NAV_PAD_X;
@@ -1065,6 +1065,7 @@ impl App {
         width: i32,
         height: i32,
         theme: &Theme,
+        ime: &aurora_ui::ime::TextInputSession,
     ) -> RasterSurface {
         if self.tab == Tab::Defaults {
             self.load_defaults();
@@ -1130,7 +1131,7 @@ impl App {
             self.tab,
             &mut self.nav_query,
             self.nav_focused,
-            &self.account_ime,
+            ime,
         );
         let gutter = if reference_accounts || self.tab == Tab::InputMethod {
             0

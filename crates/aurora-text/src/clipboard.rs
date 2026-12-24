@@ -143,6 +143,11 @@ impl WaylandClipboard {
         self.device.as_ref()
     }
 
+    /// Expose the bound `wl_data_device_manager` for outgoing drag sources.
+    pub fn data_device_manager(&self) -> &DataDeviceManagerState {
+        &self.manager
+    }
+
     /// Record the serial of the key press that triggered a copy. Wayland
     /// rejects `set_selection` when the serial is not from an input event.
     pub fn set_serial(&mut self, serial: u32) {

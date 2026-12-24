@@ -674,6 +674,66 @@ pub fn scrollbar_nodes(
     track
 }
 
+/// Wrap a `RasterSurface` as a root [`SceneNode`] image with optional retained
+/// semantic/interactive overlay children. Lets custom canvas surfaces (such as
+/// terminal grids or syntax editors) present directly through [`AuroraApp`]
+/// and GPU-first [`SceneSurface`] (`EglTarget` with `wl_shm` fallback).
+pub fn canvas_node(
+    id: u64,
+    logical_w: i32,
+    logical_h: i32,
+    canvas: &RasterSurface,
+    overlays: Vec<SceneNode>,
+) -> SceneNode {
+    let mut root = SceneNode::new(
+        id,
+        SceneRect::xywh(0, 0, logical_w.max(1), logical_h.max(1)),
+    );
+    let pixels = canvas.clone().into_pixels();
+    root.image = Some(SceneImage::Rgba {
+        width: canvas.width.max(1) as u32,
+        height: canvas.height.max(1) as u32,
+        pixels: Arc::from(pixels),
+    });
+    root.children = overlays;
+    root
+}
+
+/// Wrap a `RasterSurface` fitted/letterboxed inside `(logical_w, logical_h)`
+/// as a root [`SceneNode`] (used by zoomed reference-size surfaces such as
+/// Settings).
+#[allow(clippy::too_many_arguments)]
+pub fn fitted_canvas_node(
+    id: u64,
+    logical_w: i32,
+    logical_h: i32,
+    canvas: &RasterSurface,
+    origin: (i32, i32),
+    zoom: f32,
+    background: TextColor,
+    overlays: Vec<SceneNode>,
+) -> SceneNode {
+    if canvas.width == logical_w && canvas.height == logical_h && (zoom - 1.0).abs() < 1e-4 {
+        return canvas_node(id, logical_w, logical_h, canvas, overlays);
+    }
+    let mut root = SceneNode::new(
+        id,
+        SceneRect::xywh(0, 0, logical_w.max(1), logical_h.max(1)),
+    );
+    root.fill = Some(Fill::Solid(background.as_rgba()));
+    let dw = (canvas.width as f32 * zoom).round().max(1.0) as i32;
+    let dh = (canvas.height as f32 * zoom).round().max(1.0) as i32;
+    let mut page = SceneNode::new(id + 1, SceneRect::xywh(origin.0, origin.1, dw, dh));
+    page.image = Some(SceneImage::Rgba {
+        width: canvas.width.max(1) as u32,
+        height: canvas.height.max(1) as u32,
+        pixels: Arc::from(canvas.clone().into_pixels()),
+    });
+    root.children.push(page);
+    root.children.extend(overlays);
+    root
+}
+
 /// Helper to wrap a `TextColor` into straight RGBA bytes.
 pub fn rgba(c: TextColor) -> [u8; 4] {
     c.as_rgba()

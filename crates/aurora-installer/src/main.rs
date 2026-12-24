@@ -44,49 +44,11 @@ use aurora_text::{
 };
 use aurora_ui::{
     Region,
-    cursor::CursorShapeClient,
-    scene::{CursorHint, SceneSurface},
-};
-use smithay_client_toolkit::{
-    compositor::{CompositorHandler, CompositorState},
-    delegate_compositor, delegate_keyboard, delegate_output, delegate_pointer, delegate_registry,
-    delegate_seat, delegate_shm, delegate_xdg_shell, delegate_xdg_window,
-    output::{OutputHandler, OutputState},
-    reexports::{
-        calloop::EventLoop,
-        calloop_wayland_source::WaylandSource,
-        client::{
-            Connection, Dispatch, QueueHandle, delegate_noop,
-            globals::registry_queue_init,
-            protocol::{wl_keyboard, wl_output, wl_pointer, wl_seat, wl_surface},
-        },
+    app::{
+        AppConfig, AppContext, AppDecorations, AppKeysym as Keysym, AppPointerKind, AuroraApp,
+        KeyInput, PointerInput, run_app,
     },
-    registry::{ProvidesRegistryState, RegistryState},
-    registry_handlers,
-    seat::{
-        Capability, SeatHandler, SeatState,
-        keyboard::{KeyEvent, KeyboardHandler, Keysym, Modifiers},
-        pointer::{PointerEvent, PointerEventKind, PointerHandler},
-    },
-    shell::{
-        WaylandSurface,
-        xdg::{
-            XdgShell,
-            window::{Window, WindowConfigure, WindowDecorations, WindowHandler},
-        },
-    },
-    shm::{Shm, ShmHandler},
-};
-use wayland_protocols::wp::{
-    cursor_shape::v1::client::{
-        wp_cursor_shape_device_v1::WpCursorShapeDeviceV1,
-        wp_cursor_shape_manager_v1::WpCursorShapeManagerV1,
-    },
-    fractional_scale::v1::client::{
-        wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1,
-        wp_fractional_scale_v1::{self, WpFractionalScaleV1},
-    },
-    viewporter::client::{wp_viewport::WpViewport, wp_viewporter::WpViewporter},
+    scene::{CursorHint, HitInfo, PresentBackend, SceneNode, canvas_node},
 };
 
 mod disks;
@@ -617,48 +579,9 @@ fn run_installer(recovery_requested: bool) -> Result<()> {
         recovery.start();
     }
 
-    let conn = Connection::connect_to_env().context("connecting to Wayland")?;
-    let (globals, event_queue) = registry_queue_init(&conn)?;
-    let qh = event_queue.handle();
-
-    let mut event_loop: EventLoop<App> = EventLoop::try_new()?;
-    let loop_handle = event_loop.handle();
-    WaylandSource::new(conn.clone(), event_queue).insert(loop_handle)?;
-
-    let compositor = CompositorState::bind(&globals, &qh).context("wl_compositor")?;
-    let xdg_shell = XdgShell::bind(&globals, &qh).context("xdg-shell")?;
-    let shm = Shm::bind(&globals, &qh).context("wl_shm")?;
-
-    let surface = compositor.create_surface(&qh);
-    // The installer is the only window on the live medium: fullscreen kiosk
-    // with no decorations and no close affordance (N3).
-    let window = xdg_shell.create_window(surface, WindowDecorations::None, &qh);
-    window.set_title("Install Aurora");
-    window.set_app_id("org.aurora.Installer");
-    window.set_min_size(Some((880, 580)));
-    window.set_fullscreen(None);
-    window.commit();
-
-    let scene = SceneSurface::new(&globals, &qh, &shm, window.wl_surface(), 1000 * 720 * 4)
-        .context("creating installer scene surface")?;
-    let cursor_shape = CursorShapeClient::bind(&globals, &qh);
-    let output_state = OutputState::new(&globals, &qh);
-    let seat_state = SeatState::new(&globals, &qh);
-
-    let mut app = App {
-        feedback: aurora_ui::Feedback::default(),
-        registry_state: RegistryState::new(&globals),
-        compositor_state: compositor,
-        output_state,
-        seat_state,
-        shm,
-        window,
-        scene,
-        cursor_shape,
+    let app = App {
         width: 920,
         height: 640,
-        configured: false,
-        exit: false,
         text: TextRenderer::new(),
         disks,
         selected: 0,
@@ -697,45 +620,20 @@ fn run_installer(recovery_requested: bool) -> Result<()> {
         frame_clock: Instant::now(),
         appearance: Settings::mtime().map(|_| Settings::load()),
         clipboard: MemoryClipboard::new(),
-        pointer: None,
-        keyboard: None,
-        modifiers: Modifiers::default(),
         status: String::new(),
     };
 
-    while !app.exit {
-        event_loop.dispatch(app.feedback.timeout(Duration::from_millis(50)), &mut app)?;
+    // The installer is the only window on the live medium: fullscreen kiosk
+    // with no decorations and no close affordance (N3).
+    let mut config = AppConfig::new("org.aurora.Installer", "Install Aurora", 920, 640);
+    config.min_size = Some((880, 580));
+    config.decorations = AppDecorations::None;
+    config.fullscreen = true;
+    config.backend = PresentBackend::Auto;
+    config.tick_interval = Duration::from_millis(50);
+    config.watch_settings = false;
 
-        let installing = {
-            let state = app.state.lock().unwrap();
-            state.running || state.done
-        };
-        // Keep the caret blinking while an editable field is on screen. The
-        // redraw is cheap (the field and the labels only) but this also keeps
-        // a running install's progress bar moving.
-        let edits = app.active_input_ref().is_some();
-        let elapsed = app.frame_clock.elapsed().as_millis() as u64;
-        app.frame_clock = Instant::now();
-        if let Some(input) = app.active_input() {
-            input.tick(elapsed);
-        }
-        let blink_due = edits && elapsed >= 120;
-        let scan_finished = app.recovery.poll();
-        let recovery_finished =
-            (app.recovery_page.update() || scan_finished) && app.step == Step::Recovery;
-        if (installing && app.step == Step::Installing)
-            || blink_due
-            || app.feedback.animating()
-            || recovery_finished
-        {
-            if app.step == Step::Installing && app.state.lock().unwrap().done {
-                app.step = Step::Done;
-            }
-            if let Err(err) = draw(&mut app) {
-                eprintln!("installer redraw failed: {err:?}");
-            }
-        }
-    }
+    run_app(config, app)?;
     Ok(())
 }
 
@@ -771,21 +669,8 @@ enum Action {
 }
 
 struct App {
-    feedback: aurora_ui::Feedback,
-    registry_state: RegistryState,
-    /// Kept alive for the surface.
-    #[allow(dead_code)]
-    compositor_state: CompositorState,
-    output_state: OutputState,
-    seat_state: SeatState,
-    shm: Shm,
-    window: Window,
-    scene: SceneSurface,
-    cursor_shape: CursorShapeClient,
     width: u32,
     height: u32,
-    configured: bool,
-    exit: bool,
     text: TextRenderer,
     disks: Vec<Disk>,
     selected: usize,
@@ -816,9 +701,6 @@ struct App {
     frame_clock: Instant,
     appearance: Option<Settings>,
     clipboard: MemoryClipboard,
-    pointer: Option<wl_pointer::WlPointer>,
-    keyboard: Option<wl_keyboard::WlKeyboard>,
-    modifiers: Modifiers,
     status: String,
 }
 
@@ -1203,7 +1085,7 @@ fn char_index_at(
     index
 }
 
-fn draw(app: &mut App) -> Result<()> {
+fn draw(app: &mut App, feedback: &mut aurora_ui::Feedback) -> SceneNode {
     let width = app.width.max(1) as i32;
     let height = app.height.max(1) as i32;
     app.regions.clear();
@@ -1882,104 +1764,65 @@ fn draw(app: &mut App) -> Result<()> {
             .push((Region::new(x, footer_y, w, 40), Action::Reboot));
     }
 
-    app.feedback.paint(
+    feedback.paint(
         &mut canvas,
         &theme,
         app.regions.iter().map(|(r, _)| r.rounded(8.)),
     );
-    app.scene
-        .present_canvas_with_overlay(
-            app.window.wl_surface(),
-            &canvas,
-            &theme,
-            Some(&app.text),
-            width,
-            height,
-            Vec::new(),
-        )
-        .context("presenting installer frame")?;
-    Ok(())
+    canvas_node(1, width, height, &canvas, Vec::new())
 }
 
-impl PointerHandler for App {
-    fn pointer_frame(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_pointer::WlPointer,
-        events: &[PointerEvent],
-    ) {
-        const BTN_LEFT: u32 = 0x110;
-        for event in events {
-            if &event.surface != self.window.wl_surface() {
-                continue;
+impl AuroraApp for App {
+    fn build(&mut self, ctx: &mut AppContext<'_>) -> SceneNode {
+        self.width = ctx.width().max(1) as u32;
+        self.height = ctx.height().max(1) as u32;
+        draw(self, ctx.feedback_mut())
+    }
+
+    fn on_tick(&mut self, ctx: &mut AppContext<'_>) {
+        let installing = {
+            let state = self.state.lock().unwrap();
+            state.running || state.done
+        };
+        let edits = self.active_input_ref().is_some();
+        let elapsed = self.frame_clock.elapsed().as_millis() as u64;
+        self.frame_clock = Instant::now();
+        if let Some(input) = self.active_input() {
+            input.tick(elapsed);
+        }
+        let blink_due = edits && elapsed >= 120;
+        let scan_finished = self.recovery.poll();
+        let recovery_finished =
+            (self.recovery_page.update() || scan_finished) && self.step == Step::Recovery;
+        if (installing && self.step == Step::Installing) || blink_due || recovery_finished {
+            if self.step == Step::Installing && self.state.lock().unwrap().done {
+                self.step = Step::Done;
             }
-            self.feedback.pointer(&event.kind, event.position);
-            let (x, y) = event.position;
-            let hint = if self.fields.iter().any(|(region, _)| region.contains(x, y)) {
-                CursorHint::Text
-            } else if self.regions.iter().any(|(region, _)| region.contains(x, y)) {
-                CursorHint::Pointer
-            } else {
-                CursorHint::Default
-            };
-            self.cursor_shape.sync_pointer(&event.kind, hint);
-            match event.kind {
-                PointerEventKind::Press { button, .. } if button == BTN_LEFT => {
-                    // A click inside a text field places the caret and starts
-                    // a potential drag-selection; anything else uses the
-                    // region map.
-                    if let Some((region, field)) = self
-                        .fields
-                        .iter()
-                        .find(|(region, _)| region.contains(x, y))
-                        .copied()
-                    {
-                        self.focus = field;
-                        let shift = self.modifiers.shift;
-                        let style = input_style(
-                            TextColor::rgb(0x40, 0x6E, 0xFF),
-                            TextColor::rgb(0xF2, 0xF4, 0xFA),
-                            TextColor::rgb(0x9A, 0xA1, 0xB2),
-                        );
-                        let field_input = match field {
-                            Field::Account => &self.account,
-                            Field::Password => &self.password,
-                            Field::Confirm => &self.password_confirm,
-                            Field::Typed => &self.typed,
-                        };
-                        let index = char_index_at(&mut self.text, field_input, &style, region, x);
-                        if let Some(input) = self.active_input() {
-                            input.pointer_press(index, shift);
-                        }
-                        self.drag = Some(field);
-                        self.status.clear();
-                    } else {
-                        let action = self
-                            .regions
-                            .iter()
-                            .find(|(region, _)| region.contains(x, y))
-                            .map(|(_, action)| *action);
-                        if let Some(action) = action {
-                            self.activate(action);
-                        }
-                    }
-                    if let Err(err) = draw(self) {
-                        eprintln!("installer redraw failed: {err:?}");
-                    }
-                }
-                PointerEventKind::Motion { .. } => {
-                    let Some(field) = self.drag else {
-                        continue;
-                    };
-                    let Some((region, _)) = self
-                        .fields
-                        .iter()
-                        .find(|(_, candidate)| *candidate == field)
-                        .copied()
-                    else {
-                        continue;
-                    };
+            ctx.request_redraw();
+        }
+    }
+
+    fn on_close_requested(&mut self, _ctx: &mut AppContext<'_>) -> bool {
+        // Kiosk: there is no desktop behind the installer, so honouring a
+        // close request would leave the user on a black screen with no way
+        // back. The only exit is the Reboot button on the final page.
+        eprintln!("ignoring close request: the installer is a kiosk");
+        false
+    }
+
+    fn on_pointer(&mut self, ctx: &mut AppContext<'_>, event: PointerInput) {
+        const BTN_LEFT: u32 = 0x110;
+        let (x, y) = (event.x, event.y);
+        match event.kind {
+            AppPointerKind::Press { button, .. } if button == BTN_LEFT => {
+                if let Some((region, field)) = self
+                    .fields
+                    .iter()
+                    .find(|(region, _)| region.contains(x, y))
+                    .copied()
+                {
+                    self.focus = field;
+                    let shift = event.modifiers.shift;
                     let style = input_style(
                         TextColor::rgb(0x40, 0x6E, 0xFF),
                         TextColor::rgb(0xF2, 0xF4, 0xFA),
@@ -1993,64 +1836,68 @@ impl PointerHandler for App {
                     };
                     let index = char_index_at(&mut self.text, field_input, &style, region, x);
                     if let Some(input) = self.active_input() {
-                        input.pointer_drag(index);
+                        input.pointer_press(index, shift);
                     }
-                    if let Err(err) = draw(self) {
-                        eprintln!("installer redraw failed: {err:?}");
+                    self.drag = Some(field);
+                    self.status.clear();
+                } else {
+                    let action = self
+                        .regions
+                        .iter()
+                        .find(|(region, _)| region.contains(x, y))
+                        .map(|(_, action)| *action);
+                    if let Some(action) = action {
+                        self.activate(action);
                     }
                 }
-                PointerEventKind::Release { button, .. } if button == BTN_LEFT => {
-                    // A completed drag becomes a persistent selection; a click
-                    // without movement is just a caret placement.
-                    self.drag = None;
-                }
-                _ => {}
+                ctx.request_redraw();
             }
+            AppPointerKind::Motion { .. } => {
+                let Some(field) = self.drag else {
+                    return;
+                };
+                let Some((region, _)) = self
+                    .fields
+                    .iter()
+                    .find(|(_, candidate)| *candidate == field)
+                    .copied()
+                else {
+                    return;
+                };
+                let style = input_style(
+                    TextColor::rgb(0x40, 0x6E, 0xFF),
+                    TextColor::rgb(0xF2, 0xF4, 0xFA),
+                    TextColor::rgb(0x9A, 0xA1, 0xB2),
+                );
+                let field_input = match field {
+                    Field::Account => &self.account,
+                    Field::Password => &self.password,
+                    Field::Confirm => &self.password_confirm,
+                    Field::Typed => &self.typed,
+                };
+                let index = char_index_at(&mut self.text, field_input, &style, region, x);
+                if let Some(input) = self.active_input() {
+                    input.pointer_drag(index);
+                }
+                ctx.request_redraw();
+            }
+            AppPointerKind::Release { button, .. } if button == BTN_LEFT => {
+                self.drag = None;
+            }
+            _ => {}
         }
     }
-}
 
-impl KeyboardHandler for App {
-    fn enter(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_keyboard::WlKeyboard,
-        _: &wl_surface::WlSurface,
-        _: u32,
-        _: &[u32],
-        _: &[Keysym],
-    ) {
-    }
-
-    fn leave(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_keyboard::WlKeyboard,
-        _: &wl_surface::WlSurface,
-        _: u32,
-    ) {
-    }
-
-    fn press_key(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_keyboard::WlKeyboard,
-        _: u32,
-        event: KeyEvent,
-    ) {
-        // The account fields and the disk confirmation are typed by the
-        // shared `TextInput` widget: Backspace/Delete, arrows, Home/End,
-        // Shift-selection and Ctrl+A/C/X/V all go through `edit_input`. Tab
-        // cycles account fields; Enter advances and Escape goes back.
+    fn on_key(&mut self, ctx: &mut AppContext<'_>, event: KeyInput) {
+        if !event.pressed {
+            return;
+        }
         let raw = u32::from(event.keysym);
         let is_tab = raw == 0xff09 || raw == 0xfe20;
-        let backwards = self.modifiers.shift || raw == 0xfe20;
+        let backwards = event.modifiers.shift || raw == 0xfe20;
         if is_tab && self.step == Step::Account {
             self.activate(Action::Focus(self.focus.next(backwards)));
-        } else if !self.edit_input(event.keysym, self.modifiers.ctrl, self.modifiers.shift)
+        } else if !self.edit_input(event.keysym, event.modifiers.ctrl, event.modifiers.shift)
             && let Some(character) = event.utf8.as_deref().and_then(|text| text.chars().next())
             && !character.is_control()
         {
@@ -2080,211 +1927,19 @@ impl KeyboardHandler for App {
             Keysym::Escape => self.activate(Action::Back),
             _ => {}
         }
-        if let Err(err) = draw(self) {
-            eprintln!("installer redraw failed: {err:?}");
-        }
+        ctx.request_redraw();
     }
 
-    fn release_key(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_keyboard::WlKeyboard,
-        _: u32,
-        _: KeyEvent,
-    ) {
-    }
-
-    fn update_modifiers(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_keyboard::WlKeyboard,
-        _: u32,
-        modifiers: Modifiers,
-        _: u32,
-    ) {
-        self.modifiers = modifiers;
-    }
-}
-
-impl CompositorHandler for App {
-    fn scale_factor_changed(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_surface::WlSurface,
-        new_factor: i32,
-    ) {
-        if self.scene.set_integer_scale(new_factor) && self.configured {
-            let _ = draw(self);
-        }
-    }
-
-    fn transform_changed(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_surface::WlSurface,
-        _: wl_output::Transform,
-    ) {
-    }
-
-    fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &wl_surface::WlSurface, _: u32) {}
-
-    fn surface_enter(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_surface::WlSurface,
-        _: &wl_output::WlOutput,
-    ) {
-    }
-
-    fn surface_leave(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_surface::WlSurface,
-        _: &wl_output::WlOutput,
-    ) {
-    }
-}
-
-impl OutputHandler for App {
-    fn output_state(&mut self) -> &mut OutputState {
-        &mut self.output_state
-    }
-
-    fn new_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
-
-    fn update_output(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
-
-    fn output_destroyed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_output::WlOutput) {}
-}
-
-impl WindowHandler for App {
-    fn request_close(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &Window) {
-        // Kiosk: there is no desktop behind the installer, so honouring a
-        // close request would leave the user on a black screen with no way
-        // back. The only exit is the Reboot button on the final page.
-        eprintln!("ignoring close request: the installer is a kiosk");
-    }
-
-    fn configure(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &Window,
-        configure: WindowConfigure,
-        _: u32,
-    ) {
-        if let (Some(width), Some(height)) = (configure.new_size.0, configure.new_size.1) {
-            self.width = u32::from(width).max(1);
-            self.height = u32::from(height).max(1);
-        }
-        self.configured = true;
-        if let Err(err) = draw(self) {
-            eprintln!("installer draw failed: {err:?}");
+    fn cursor_hint_at(&self, _hit: Option<&HitInfo>, x: f64, y: f64) -> CursorHint {
+        if self.fields.iter().any(|(region, _)| region.contains(x, y)) {
+            CursorHint::Text
+        } else if self.regions.iter().any(|(region, _)| region.contains(x, y)) {
+            CursorHint::Pointer
+        } else {
+            CursorHint::Default
         }
     }
 }
-
-impl SeatHandler for App {
-    fn seat_state(&mut self) -> &mut SeatState {
-        &mut self.seat_state
-    }
-
-    fn new_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
-
-    fn new_capability(
-        &mut self,
-        _: &Connection,
-        qh: &QueueHandle<Self>,
-        seat: wl_seat::WlSeat,
-        capability: Capability,
-    ) {
-        if capability == Capability::Keyboard && self.keyboard.is_none() {
-            self.keyboard = self.seat_state.get_keyboard(qh, &seat, None).ok();
-        }
-        if capability == Capability::Pointer && self.pointer.is_none() {
-            self.pointer = self.seat_state.get_pointer(qh, &seat).ok();
-            if let Some(pointer) = self.pointer.as_ref() {
-                self.cursor_shape.attach_pointer(pointer, qh);
-            }
-        }
-    }
-
-    fn remove_capability(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: wl_seat::WlSeat,
-        capability: Capability,
-    ) {
-        if capability == Capability::Keyboard
-            && let Some(keyboard) = self.keyboard.take()
-        {
-            keyboard.release();
-        }
-        if capability == Capability::Pointer
-            && let Some(pointer) = self.pointer.take()
-        {
-            self.cursor_shape.detach_pointer();
-            pointer.release();
-        }
-    }
-
-    fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
-}
-
-impl ShmHandler for App {
-    fn shm_state(&mut self) -> &mut Shm {
-        &mut self.shm
-    }
-}
-
-impl ProvidesRegistryState for App {
-    fn registry(&mut self) -> &mut RegistryState {
-        &mut self.registry_state
-    }
-
-    registry_handlers![OutputState, SeatState];
-}
-
-impl Dispatch<WpFractionalScaleV1, ()> for App {
-    fn event(
-        state: &mut Self,
-        _: &WpFractionalScaleV1,
-        event: wp_fractional_scale_v1::Event,
-        _: &(),
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        if let wp_fractional_scale_v1::Event::PreferredScale { scale } = event
-            && state.scene.set_preferred_scale(scale)
-            && state.configured
-        {
-            let _ = draw(state);
-        }
-    }
-}
-
-delegate_noop!(App: ignore WpFractionalScaleManagerV1);
-delegate_noop!(App: ignore WpViewporter);
-delegate_noop!(App: ignore WpViewport);
-delegate_noop!(App: ignore WpCursorShapeManagerV1);
-delegate_noop!(App: ignore WpCursorShapeDeviceV1);
-
-delegate_compositor!(App);
-delegate_output!(App);
-delegate_seat!(App);
-delegate_keyboard!(App);
-delegate_pointer!(App);
-delegate_shm!(App);
-delegate_xdg_shell!(App);
-delegate_xdg_window!(App);
-delegate_registry!(App);
 
 #[cfg(test)]
 mod tests {
