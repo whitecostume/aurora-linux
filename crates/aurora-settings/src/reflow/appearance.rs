@@ -210,7 +210,7 @@ impl Paint<'_> {
             (
                 tr::Key::HideDockOnMaximize,
                 tr::Key::HideDockOnMaximizeDetail,
-                settings.hide_dock_on_maximize,
+                settings.dock.hide_on_maximize,
                 Action::ToggleDockAutoHide,
             ),
         ];

@@ -45,7 +45,7 @@ config="$(mktemp -d)"
 export XDG_CONFIG_HOME="$config"
 trap cleanup EXIT
 mkdir -p "$XDG_CONFIG_HOME/aurora"
-printf '{"hide_dock_on_maximize":false,"dock_pins":["org.aurora.Files"]}\n' >"$XDG_CONFIG_HOME/aurora/settings.json"
+printf '{"dock":{"hide_on_maximize":false},"dock_pins":["org.aurora.Files"]}\n' >"$XDG_CONFIG_HOME/aurora/settings.json"
 AURORA_LAYOUT_DUMP=1 NO_COLOR=1 RUST_LOG="${RUST_LOG:-aurora_comp=info,smithay=error}" \
     "$CARGO_TARGET_DIR/debug/aurora-comp" \
     --backend headless \

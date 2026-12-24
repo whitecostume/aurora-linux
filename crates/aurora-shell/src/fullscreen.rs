@@ -203,7 +203,7 @@ impl Shell {
                     .as_ref()
                     .and_then(|menu| menu.dock_source.as_ref())
                     .is_some_and(|(source, _, _)| *source == dock.output);
-            let hide = self.settings.hide_dock_on_maximize
+            let hide = self.settings.dock.hide_on_maximize
                 && self.maximized_outputs.contains(&output)
                 && !fullscreen
                 && !self.clip_locked;

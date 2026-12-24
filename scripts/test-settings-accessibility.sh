@@ -638,18 +638,18 @@ backtab 1
 expect_layout 0 'page=Appearance width=698 height=520 nav=176 scale=1.25 scroll=[1-9][0-9]* .*body_stops=9 stop_height=34 .*visible=true focus=dock$'
 capture appearance-compact-125
 before=$(wc -l <"$app_log")
-configure '{"text_size":150,"dark":false,"high_contrast":true}'
+configure '{"text_size":150,"dark":false,"high_contrast":true,"hide_dock_on_maximize":true,"dock":{"future":42}}'
 expect_layout "$before" 'scale=1.5 scroll=[1-9][0-9]* .*stop_height=39 .*visible=true focus=dock$'
 capture appearance-compact-150
 key 57
-expect_settings '.hide_dock_on_maximize == false'
+expect_settings '.dock.hide_on_maximize == false and .dock.future == 42 and (has("hide_dock_on_maximize") | not)'
 before=$(wc -l <"$app_log")
 key 104
 expect_layout "$before" 'scroll=0 .*visible=false focus=dock$'
 key 109
 expect_layout "$before" 'scroll=[1-9][0-9]* .*visible=true focus=dock$'
 key 28
-expect_settings '.hide_dock_on_maximize == true'
+expect_settings '.dock.hide_on_maximize == true and .dock.future == 42 and (has("hide_dock_on_maximize") | not)'
 stop_scene
 
 # Keep the registry and MIME defaults independent of the builder's desktop.

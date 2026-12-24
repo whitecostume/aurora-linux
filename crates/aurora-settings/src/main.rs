@@ -3336,7 +3336,7 @@ impl App {
                     (
                         tr::t(tr::Key::HideDockOnMaximize),
                         tr::t(tr::Key::HideDockOnMaximizeDetail),
-                        self.settings.hide_dock_on_maximize,
+                        self.settings.dock.hide_on_maximize,
                         Action::ToggleDockAutoHide,
                     ),
                 ];
@@ -6803,7 +6803,7 @@ impl App {
                 self.settings.reduce_transparency = !self.settings.reduce_transparency;
             }
             Action::ToggleDockAutoHide => {
-                self.settings.hide_dock_on_maximize = !self.settings.hide_dock_on_maximize;
+                self.settings.dock.hide_on_maximize = !self.settings.dock.hide_on_maximize;
             }
             Action::Accent(index) => self.settings.accent = index,
             // The language has to change before the redraw below, or the
@@ -7473,7 +7473,7 @@ impl AuroraApp for App {
             || disk.accent != self.settings.accent
             || disk.reduce_motion != self.settings.reduce_motion
             || disk.reduce_transparency != self.settings.reduce_transparency
-            || disk.hide_dock_on_maximize != self.settings.hide_dock_on_maximize
+            || disk.dock != self.settings.dock
             || (self.tab == Tab::Display && disk.fullscreen_vrr != self.settings.fullscreen_vrr)
             || (self.tab == Tab::Wallpaper && disk.wallpaper != self.settings.wallpaper)
             || (self.tab == Tab::Keyboard && disk.keyboard != self.settings.keyboard)

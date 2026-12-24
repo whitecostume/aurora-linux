@@ -10,6 +10,8 @@ use std::{
 };
 use tempfile::NamedTempFile;
 
+const LEGACY_DOCK_HIDE: &str = "hide_dock_on_maximize";
+
 impl Settings {
     pub fn load() -> Self {
         match Self::try_load() {
@@ -29,6 +31,20 @@ impl Settings {
         Self::path().ok_or_else(|| io::Error::other("settings path is unavailable"))
     }
 
+    fn decode_document(bytes: &[u8]) -> serde_json::Result<(Self, Value)> {
+        let mut settings = serde_json::from_slice::<Self>(bytes)?;
+        let raw: Value = serde_json::from_slice(bytes)?;
+        // A partial Dock object can coexist with the old switch. Only an
+        // explicit nested value overrides it, never a deserializer default.
+        if let Some(legacy) = settings.extra.remove(LEGACY_DOCK_HIDE) {
+            let hide = serde_json::from_value::<bool>(legacy)?;
+            if raw["dock"].get("hide_on_maximize").is_none() {
+                settings.dock.hide_on_maximize = hide;
+            }
+        }
+        Ok((settings, raw))
+    }
+
     pub(super) fn read_document(path: &Path) -> io::Result<(Self, Value)> {
         let mut file = match fs::File::open(path) {
             Ok(file) => file,
@@ -40,8 +56,8 @@ impl Settings {
         };
         let mut bytes = Vec::new();
         io::Read::read_to_end(&mut file, &mut bytes)?;
-        match serde_json::from_slice::<Self>(&bytes) {
-            Ok(settings) => Ok((settings, serde_json::from_slice(&bytes)?)),
+        match Self::decode_document(&bytes) {
+            Ok(pair) => Ok(pair),
             Err(err) => {
                 // All readers of the same broken revision share one private
                 // backup, even when the compositor and shell start together.
@@ -85,6 +101,16 @@ impl Settings {
         let result = change(&mut settings)?;
         let after = serde_json::to_value(settings)?;
         merge_changes(&mut document, &before, &after);
+        // The typed delta omits an unchanged switch. Move it in the same
+        // atomic replacement as the edit, including for unrelated changes.
+        if document
+            .as_object_mut()
+            .unwrap()
+            .remove(LEGACY_DOCK_HIDE)
+            .is_some()
+        {
+            document["dock"]["hide_on_maximize"] = after["dock"]["hide_on_maximize"].clone();
+        }
         replace_document(path, &document)?;
         Ok(result)
     }
@@ -193,7 +219,107 @@ pub(super) fn merge_changes(raw: &mut Value, before: &Value, after: &Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::{DockPosition, DockSettings};
     use serde_json::json;
+
+    #[test]
+    fn dock_preferences_default_and_round_trip_independently_of_pins() {
+        let (defaults, _) = Settings::decode_document(b"{}").unwrap();
+        assert_eq!(
+            serde_json::to_value(defaults).unwrap()["dock"],
+            json!({"position": "left", "size": 100, "hide_on_maximize": true})
+        );
+        for position in [
+            DockPosition::Left,
+            DockPosition::Bottom,
+            DockPosition::Right,
+        ] {
+            let dock = DockSettings {
+                position,
+                size: 120,
+                hide_on_maximize: false,
+                ..Default::default()
+            };
+            let bytes =
+                serde_json::to_vec(&json!({"dock": dock, "dock_pins": ["a", "b"]})).unwrap();
+            let (settings, _) = Settings::decode_document(&bytes).unwrap();
+            assert_eq!(settings.dock, dock);
+            assert_eq!(settings.dock_pins.unwrap(), ["a", "b"]);
+        }
+    }
+
+    #[test]
+    fn legacy_dock_switch_moves_only_on_a_successful_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let old = br#"{"hide_dock_on_maximize":false,"dock_pins":["a","b"]}"#;
+        fs::write(&path, old).unwrap();
+        let (settings, _) = Settings::read_document(&path).unwrap();
+        assert!(!settings.dock.hide_on_maximize);
+        assert!(!settings.extra.contains_key(LEGACY_DOCK_HIDE));
+        assert_eq!(fs::read(&path).unwrap(), old);
+        let failed = Settings::edit_at(&path, |settings| {
+            settings.dock.hide_on_maximize = true;
+            Err::<(), _>(io::Error::other("cancelled"))
+        });
+        assert!(failed.is_err());
+        assert_eq!(fs::read(&path).unwrap(), old);
+        Settings::edit_at(&path, |settings| {
+            settings.dark = false;
+            Ok(())
+        })
+        .unwrap();
+        let (reloaded, raw) = Settings::read_document(&path).unwrap();
+        assert!(!reloaded.dock.hide_on_maximize);
+        assert_eq!(
+            raw,
+            json!({"dock":{"hide_on_maximize":false},"dock_pins":["a","b"],"dark":false})
+        );
+    }
+
+    #[test]
+    fn dock_migration_respects_explicit_values_and_preserves_future_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        for explicit in [false, true] {
+            let mut dock = json!({"position":"floating","future":5});
+            if explicit {
+                dock["hide_on_maximize"] = json!(true);
+            }
+            let old = json!({"hide_dock_on_maximize":false, "dock":dock});
+            fs::write(&path, old.to_string()).unwrap();
+            Settings::edit_at(&path, |s| {
+                assert_eq!(s.dock.position, DockPosition::Left);
+                assert_eq!(s.dock.hide_on_maximize, explicit);
+                s.dock.size = 110;
+                Ok(())
+            })
+            .unwrap();
+            dock["hide_on_maximize"] = json!(explicit);
+            dock["size"] = json!(110);
+            assert_eq!(
+                Settings::read_document(&path).unwrap().1,
+                json!({"dock": dock})
+            );
+        }
+    }
+
+    #[test]
+    fn invalid_dock_types_block_edits() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        for bad in [
+            json!({"hide_dock_on_maximize":"false"}),
+            json!({"dock":[], "hide_dock_on_maximize":false}),
+            json!({"dock":{"position":1}}),
+            json!({"dock":{"size":-1}}),
+            json!({"dock":{"hide_on_maximize":null}}),
+        ] {
+            fs::write(&path, bad.to_string()).unwrap();
+            assert!(Settings::edit_at::<()>(&path, |_| panic!("must not run")).is_err());
+            assert_eq!(fs::read_to_string(&path).unwrap(), bad.to_string());
+        }
+    }
 
     #[test]
     fn rollback_preserves_future_fields_enums_and_calendar() {

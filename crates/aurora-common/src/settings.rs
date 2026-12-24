@@ -43,7 +43,7 @@ pub struct Settings {
     pub reduce_transparency: bool,
     pub high_contrast: bool,
     pub text_size: TextSize,
-    pub hide_dock_on_maximize: bool,
+    pub dock: DockSettings,
     pub clipboard_history: bool,
     /// Which wallpaper the desktop draws. `Auto` follows `dark`.
     #[serde(deserialize_with = "compatible_enum")]
@@ -83,6 +83,38 @@ pub struct Settings {
     /// XDG autostart overrides, keyed by the desktop filename stem.
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub disabled_autostart: BTreeSet<String>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DockPosition {
+    #[default]
+    Left,
+    Bottom,
+    Right,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DockSettings {
+    #[serde(deserialize_with = "compatible_enum")]
+    pub position: DockPosition,
+    /// Percentage of the Studio Dock's logical size, independent of output scale.
+    pub size: u16,
+    pub hide_on_maximize: bool,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_json::Value>,
+}
+
+impl Default for DockSettings {
+    fn default() -> Self {
+        Self {
+            position: DockPosition::Left,
+            size: 100,
+            hide_on_maximize: true,
+            extra: BTreeMap::new(),
+        }
+    }
 }
 
 /// UI text size as a percentage of the unscaled layout.
@@ -457,7 +489,7 @@ impl Default for Settings {
             accent: 2,
             fullscreen_vrr: false,
             reduce_motion: false,
-            hide_dock_on_maximize: true,
+            dock: DockSettings::default(),
             reduce_transparency: false,
             high_contrast: false,
             text_size: TextSize::default(),

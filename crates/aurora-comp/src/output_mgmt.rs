@@ -666,7 +666,7 @@ impl App {
 
     pub(super) fn maximized_area(&self, index: usize) -> Rectangle<i32, Logical> {
         let mut work = self.work_area_for_output(index);
-        if self.settings.hide_dock_on_maximize {
+        if self.settings.dock.hide_on_maximize {
             let output = self.layout.outputs[index.min(self.layout.outputs.len() - 1)].rect();
             work.size.w += work.loc.x - output.loc.x;
             work.loc.x = output.loc.x;
