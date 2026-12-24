@@ -15,6 +15,7 @@ use aurora_ui::{
 
 #[derive(Clone, Copy, PartialEq, Debug, Eq, Hash)]
 pub(crate) enum Slider {
+    Dock,
     Speed,
     Wheel,
     Delay,
@@ -23,6 +24,7 @@ pub(crate) enum Slider {
 impl Slider {
     pub fn name(self) -> &'static str {
         match self {
+            Self::Dock => "dock-size",
             Self::Speed => "speed",
             Self::Wheel => "wheel",
             Self::Delay => "delay",
@@ -34,6 +36,7 @@ impl Slider {
     }
     pub fn max(self) -> i32 {
         match self {
+            Self::Dock => 4,
             Self::Speed => 20,
             Self::Wheel => 25,
             Self::Delay => 16,
@@ -42,6 +45,7 @@ impl Slider {
     }
     pub fn step(self, s: &Settings) -> i32 {
         match self {
+            Self::Dock => (i32::from(s.dock.percent()) - 80) / 10,
             Self::Speed => s.pointer.speed_step(),
             Self::Wheel => (s.pointer.wheel_multiplier() * 10.).round() as i32 - 5,
             Self::Delay => (s.keyboard.normalized().repeat_delay - 200) / 50,
@@ -51,6 +55,7 @@ impl Slider {
     pub fn set(self, s: &mut Settings, step: i32) {
         let step = step.clamp(0, self.max());
         match self {
+            Self::Dock => s.dock.size = (80 + step * 10) as u16,
             Self::Speed => s.pointer.set_speed_step(step),
             Self::Wheel => s.pointer.scroll_speed = f64::from(step + 5) / 10.,
             Self::Delay => s.keyboard.repeat_delay = 200 + step * 50,
@@ -60,6 +65,10 @@ impl Slider {
     fn label(self, s: &Settings) -> (Key, String) {
         let number = |n: i32| format_int_current(i64::from(n));
         match self {
+            Self::Dock => (
+                Key::DockSize,
+                format!("{}%", number(s.dock.percent().into())),
+            ),
             Self::Speed => (Key::PointerSpeed, format!("{}%", number(self.step(s) * 5))),
             Self::Wheel => (
                 Key::WheelSpeed,
@@ -246,7 +255,21 @@ impl View<'_> {
                 thumb,
                 E::box_().flex_grow(1. - fraction),
             ]);
+        let track = if slider == Slider::Dock {
+            track.flex_grow(0.).min_w(156.)
+        } else {
+            track
+        };
         let track = self.control(slider.name(), Action::Range(slider), track);
+        if slider == Slider::Dock {
+            return row().gap(8. * z).children([
+                track.flex_shrink(0.).w(156.),
+                E::text(value, TextStyle::new(10. * z, 14. * z, "JetBrains Mono"))
+                    .text_color(self.t.text_2)
+                    .single_line()
+                    .w(38. * z),
+            ]);
+        }
         let value = row()
             .min_w(if slider.keyboard() {
                 64. * z
@@ -333,6 +356,111 @@ impl View<'_> {
         );
         let control = self.control(name, action, toggle);
         self.setting(title, detail, control)
+    }
+    // dock-v2.css #page .dock-preferences, .seg button, input and output.
+    fn dock(&mut self, s: &Settings, paint: &mut Paint<'_>) -> E {
+        use aurora_common::settings::DockPosition::*;
+        let z = self.scale;
+        let mut seg = row()
+            .wrap()
+            .radius(7.)
+            .bg(self.t.card_overlay())
+            .p(2.)
+            .gap(1.);
+        for (position, key, id) in [
+            (Left, Key::DockLeft, "dock-left"),
+            (Bottom, Key::DockBottom, "dock-bottom"),
+            (Right, Key::DockRight, "dock-right"),
+        ] {
+            let on = s.dock.position == position;
+            let label = self.label(
+                tr::t(key),
+                10.5,
+                14.,
+                if on {
+                    WEIGHT_LABEL
+                } else {
+                    aurora_text::WEIGHT_MEDIUM
+                },
+                if on { self.t.focus } else { self.t.text_2 },
+            );
+            let mut button = row()
+                .justify_content(LayoutJustify::CENTER)
+                .min_w(52. * z)
+                .px(8. * z)
+                .h(26. * z)
+                .radius(5.)
+                .child(label);
+            if on {
+                button = button.bg(self.t.card_hover());
+            }
+            seg = seg.child(self.control(id, Action::DockPosition(position), button));
+        }
+        let range = self.range(Slider::Dock, s);
+        let on = s.dock.hide_on_maximize;
+        let action = Action::ToggleDockAutoHide;
+        let progress = paint.switches.position(action.clone(), on);
+        let switch = row()
+            .size(36. * z, 34f32.max(26. * z))
+            .px(4. * z + 1.)
+            .radius(18.)
+            .border(if on { self.t.focus } else { self.t.hairline }, 1.)
+            .bg(if on {
+                self.t.accent
+            } else {
+                self.t.card_hover()
+            })
+            .child(
+                E::box_()
+                    .size(12. * z, 12. * z)
+                    .radius(6. * z)
+                    .bg(if on { self.t.on_accent } else { self.t.text_2 })
+                    .translate((16. * z - 2.) * progress, 0.),
+            );
+        let switch = self.control("dock", action, switch);
+        let detail = match s.dock.position {
+            Left => Key::HideDockOnMaximizeDetail,
+            Bottom => Key::DockBottomDetail,
+            Right => Key::DockRightDetail,
+        };
+        let line = |key, desc: Option<Key>, control: E| {
+            let mut label = E::column().flex_1().min_w(90. * z).gap(2. * z).child(
+                E::text(
+                    tr::t(key),
+                    TextStyle::new(10.5 * z, 14. * z, "Inter").weight(WEIGHT_LABEL),
+                )
+                .text_color(self.t.text),
+            );
+            if let Some(d) = desc {
+                label = label.child(
+                    E::text(tr::t(d), TextStyle::new(8.5 * z, 12. * z, "Inter"))
+                        .text_color(self.t.text_3),
+                );
+            }
+            row()
+                .wrap()
+                .gap_xy(12. * z, 6. * z)
+                .min_h(39. * z)
+                .py(4. * z)
+                .justify_content(LayoutJustify::SPACE_BETWEEN)
+                .children([label, control.flex_shrink(0.)])
+        };
+        let rule = || E::box_().h(1.).bg(self.t.hairline);
+        self.card(
+            "dock-card",
+            Key::DockTitle,
+            None,
+            E::column().children([
+                line(Key::DockPosition, None, seg),
+                rule(),
+                line(Key::DockSize, None, range),
+                rule(),
+                line(Key::HideDockOnMaximize, Some(detail), switch),
+            ]),
+            false,
+        )
+        .py(11. * z + 1.)
+        .px(16. * z + 1.)
     }
     fn pointer(&mut self, s: &Settings, paint: &mut Paint<'_>, status: &str) -> E {
         let z = self.scale;
@@ -587,7 +715,9 @@ pub(crate) fn page(
         focus,
         controls: vec![],
     };
-    let root = if tab == Tab::Keyboard {
+    let root = if tab == Tab::Appearance {
+        view.dock(s, paint)
+    } else if tab == Tab::Keyboard {
         view.keyboard(s, typing, paint, width)
     } else {
         view.pointer(s, paint, pointer_status)

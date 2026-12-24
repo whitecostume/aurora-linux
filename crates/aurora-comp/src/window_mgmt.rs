@@ -2647,7 +2647,7 @@ mod work_area_tests {
         // is the opposite of maximize, and the two must not be confused: the
         // design keeps the ribbon and Dock for maximize and hides them here.
         let output = output(0, 0, 1440, 900);
-        let work = resolve_work_area(0, output, None);
+        let work = resolve_work_area(0, output, None, &Default::default());
         assert_eq!(work.size, Size::from((1352, 868)));
         assert_eq!(frame_size_for(output.size, 0.0), output.size);
         assert!(
@@ -2732,7 +2732,7 @@ mod work_area_tests {
         // This is what a maximised window used to do: fill 1440x900 and hide
         // both the ribbon and the Dock. The fallback keeps the 32/88 insets so
         // even a compositor with no shell behaves like the design.
-        let area = resolve_work_area(0, output(0, 0, 1440, 900), None);
+        let area = resolve_work_area(0, output(0, 0, 1440, 900), None, &Default::default());
         assert_eq!(area.loc, Point::from((88, 32)));
         assert_eq!(area.size, Size::from((1352, 868)));
     }
@@ -2746,7 +2746,12 @@ mod work_area_tests {
             width: 1440,
             height: 868,
         };
-        let area = resolve_work_area(0, output(0, 0, 1440, 900), Some(published));
+        let area = resolve_work_area(
+            0,
+            output(0, 0, 1440, 900),
+            Some(published),
+            &Default::default(),
+        );
         assert_eq!(area.loc, Point::from((0, 32)), "the shell said no Dock");
         assert_eq!(area.size, Size::from((1440, 868)));
     }
@@ -2762,7 +2767,12 @@ mod work_area_tests {
             width: 0,
             height: 0,
         };
-        let area = resolve_work_area(0, output(0, 0, 1440, 900), Some(broken));
+        let area = resolve_work_area(
+            0,
+            output(0, 0, 1440, 900),
+            Some(broken),
+            &Default::default(),
+        );
         assert_eq!(
             area.size,
             Size::from((1352, 868)),
@@ -2801,7 +2811,7 @@ mod work_area_tests {
 
     #[test]
     fn a_second_output_starts_where_the_first_ends() {
-        let area = resolve_work_area(1, output(1440, 0, 1920, 1080), None);
+        let area = resolve_work_area(1, output(1440, 0, 1920, 1080), None, &Default::default());
         assert_eq!(area.loc, Point::from((1440 + 88, 32)));
         assert_eq!(area.size, Size::from((1920 - 88, 1080 - 32)));
     }
@@ -2810,7 +2820,7 @@ mod work_area_tests {
     fn snapping_uses_the_work_area_not_the_output() {
         // Left half of a 1440x900 output with the design insets: the window
         // must start at x=88 (right of the Dock) and be 676 wide.
-        let area = resolve_work_area(0, output(0, 0, 1440, 900), None);
+        let area = resolve_work_area(0, output(0, 0, 1440, 900), None, &Default::default());
         let left = SnapZone::Left.rect(area);
         assert_eq!(left.loc, Point::from((88, 32)));
         assert_eq!(left.size, Size::from((676, 868)));

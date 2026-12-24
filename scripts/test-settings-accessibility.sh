@@ -122,8 +122,8 @@ expect_layout() {
     return 1
 }
 
-# Click real sidebar rows in one window. At either text size, the renderer,
-# viewport and sidebar geometry must match before and after each selection.
+# Click real sidebar rows in one window. Appearance always reflows for the Dock controls.
+# Check the same geometry on return, even across a legacy 100% page.
 click_nav() {
     local y="$1"
     call NotifyPointerMotion "$session" '{}' -10000.0 -10000.0 >/dev/null
@@ -134,7 +134,7 @@ click_nav() {
 
 switch_pages() {
     local mode="$1" geometry="$2" label="$3" appearance_y="$4" sound_y="$5" accessibility_y="$6"
-    expect_layout 0 "settings-$mode page=Appearance $geometry"
+    expect_layout 0 "settings-${7:-$mode} page=Appearance ${8:-$geometry}"
     capture "$label-appearance"
     local before
     before=$(wc -l <"$app_log")
@@ -148,7 +148,7 @@ switch_pages() {
     capture "$label-sound"
     before=$(wc -l <"$app_log")
     click_nav "$appearance_y"
-    expect_layout "$before" "settings-$mode page=Appearance $geometry"
+    expect_layout "$before" "settings-${7:-$mode} page=Appearance ${8:-$geometry}"
 }
 
 configure '{"reduce_motion":true}'
@@ -170,7 +170,7 @@ stop_scene
 configure '{"text_size":100,"reduce_motion":true}'
 scene appearance 800x600 switching-compact --test-place 95,43
 wait_for_log "$comp_log" 'test hook: placed window'
-switch_pages standard 'width=698 height=520 nav=240 zoom=0.623' compact-100 94 251 351
+switch_pages standard 'width=698 height=520 nav=240 zoom=0.623' compact-100 94 251 478 reflow 'width=698 height=520 nav=176 scale=1'
 stop_scene
 
 configure '{"text_size":125}'
@@ -587,8 +587,8 @@ stop_scene
 
 configure '{"text_size":125}'
 scene appearance 1440x900 appearance-wide
-backtab 8
-expect_layout 0 'page=Appearance width=1118 height=684 nav=224 scale=1.25 .*body_stops=9 .*visible=true focus=theme-dark$'
+backtab 12
+expect_layout 0 'page=Appearance width=1118 height=684 nav=224 scale=1.25 .*body_stops=13 .*visible=true focus=theme-dark$'
 capture appearance-dark-125
 backtab 1
 key 28
@@ -596,7 +596,7 @@ expect_settings '.dark == false'
 capture appearance-light-125
 before=$(wc -l <"$app_log")
 configure '{"text_size":150,"dark":false}'
-expect_layout "$before" 'scale=1.5 .*body_stops=9 .*visible=true focus=theme-light$'
+expect_layout "$before" 'scale=1.5 .*body_stops=13 .*visible=true focus=theme-light$'
 capture appearance-light-150
 key 15
 key 57
@@ -620,6 +620,19 @@ before=$(wc -l <"$app_log")
 configure '{"text_size":150}'
 expect_layout "$before" 'visible=true focus=accent-3$'
 key 15
+key 15
+key 28
+expect_settings '.dock.position == "bottom"'
+key 15
+key 28
+expect_settings '.dock.position == "right"'
+key 15
+key 107
+expect_settings '.dock.size == 120'
+key 102
+expect_settings '.dock.size == 80'
+key 15
+key 15
 key 57
 expect_settings '.reduce_motion == true'
 expect_layout "$before" 'stop_height=39 .*visible=true focus=motion$'
@@ -634,8 +647,8 @@ stop_scene
 
 configure '{"text_size":125,"dark":false,"high_contrast":true}'
 scene appearance 800x600 appearance-compact
-backtab 1
-expect_layout 0 'page=Appearance width=698 height=520 nav=176 scale=1.25 scroll=[1-9][0-9]* .*body_stops=9 stop_height=34 .*visible=true focus=dock$'
+backtab 3
+expect_layout 0 'page=Appearance width=698 height=520 nav=176 scale=1.25 scroll=[1-9][0-9]* .*body_stops=13 stop_height=34 .*visible=true focus=dock$'
 capture appearance-compact-125
 before=$(wc -l <"$app_log")
 configure '{"text_size":150,"dark":false,"high_contrast":true,"hide_dock_on_maximize":true,"dock":{"future":42}}'

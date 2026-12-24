@@ -935,7 +935,7 @@ impl App {
         if mtime == self.settings_mtime {
             return;
         }
-        let old_dock = self.settings.dock.hide_on_maximize;
+        let old_dock = self.settings.dock.clone();
         let old_keyboard = self.settings.keyboard.normalized();
         self.settings = Settings::load();
         let keyboard = self.settings.keyboard.normalized();
@@ -943,7 +943,7 @@ impl App {
             self.keyboard
                 .change_repeat_info(keyboard.repeat_rate, keyboard.repeat_delay);
         }
-        if old_dock != self.settings.dock.hide_on_maximize {
+        if old_dock != self.settings.dock {
             for index in 0..self.windows.len() {
                 if self.windows[index].maximized {
                     let work = self.maximized_area(self.windows[index].output);

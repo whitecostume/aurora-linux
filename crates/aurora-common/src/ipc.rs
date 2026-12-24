@@ -658,21 +658,75 @@ pub struct WorkArea {
 }
 
 impl WorkArea {
-    /// The design's layout: a 32 px ribbon on top and an 88 px band on the
-    /// left for the Dock (62 wide, 14 from the edge, 12 gap).
-    ///
-    /// `dock` is false on an output that does not show the Dock — the
-    /// compositor must then start the workspace at x = 0 rather than leave a
-    /// strip of unused screen.
     pub fn for_output(output: u32, x: i32, y: i32, width: i32, height: i32, dock: bool) -> Self {
-        let m = crate::theme::METRICS;
-        let left = if dock { m.work_left } else { 0 };
+        Self::with_dock(
+            output,
+            x,
+            y,
+            width,
+            height,
+            dock.then(crate::settings::DockSettings::default).as_ref(),
+        )
+    }
+
+    /// dock-v2.js: the ribbon is independent of the Dock's edge and size.
+    pub fn with_dock(
+        output: u32,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        dock: Option<&crate::settings::DockSettings>,
+    ) -> Self {
+        use crate::settings::DockPosition::*;
+        let top = crate::theme::METRICS.work_top;
+        let (left, right, bottom) = match dock.map(|d| (d.position, d.reserve())) {
+            Some((Left, n)) => (n, 0, 0),
+            Some((Right, n)) => (0, n, 0),
+            Some((Bottom, n)) => (0, 0, n),
+            None => (0, 0, 0),
+        };
         Self {
             output,
             x: x + left,
-            y: y + m.work_top,
-            width: (width - left).max(1),
-            height: (height - m.work_top).max(1),
+            y: y + top,
+            width: (width - left - right).max(1),
+            height: (height - top - bottom).max(1),
+        }
+    }
+}
+
+#[test]
+fn dock_bands_follow_each_output_origin_and_scale() {
+    use crate::settings::{DockPosition::*, DockSettings};
+    for (size, n) in [
+        (0, 76),
+        (90, 82),
+        (100, 88),
+        (110, 94),
+        (120, 100),
+        (u16::MAX, 100),
+    ] {
+        for (position, x, w, h) in [
+            (Left, n, 800 - n, 568),
+            (Right, 0, 800 - n, 568),
+            (Bottom, 0, 800, 568 - n),
+        ] {
+            let d = DockSettings {
+                size,
+                position,
+                ..Default::default()
+            };
+            assert_eq!(
+                WorkArea::with_dock(1, -800, 50, 800, 600, Some(&d)),
+                WorkArea {
+                    output: 1,
+                    x: x - 800,
+                    y: 82,
+                    width: w,
+                    height: h
+                }
+            );
         }
     }
 }

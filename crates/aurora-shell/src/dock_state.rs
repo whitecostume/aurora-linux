@@ -79,7 +79,12 @@ pub(super) struct Dock {
     pub(super) surface: LayerSurface,
     pub(super) pool: SlotPool,
     pub(super) layout: chrome::DockLayout,
-    pub(super) height: i32,
+    pub(super) layout_key: (
+        (u32, u32),
+        usize,
+        bool,
+        aurora_common::settings::DockSettings,
+    ),
     pub(super) offset: usize,
     pub(super) acrylic: Option<OrgAuroraAcrylicV1>,
     pub(super) configured: bool,
@@ -87,19 +92,38 @@ pub(super) struct Dock {
     pub(super) reveal: Spring,
     pub(super) reveal_at: Option<Instant>,
     pub(super) auto_hidden: bool,
+    pub(super) motion: dock::Motion,
     pub(super) hover: Option<DockAction>,
     pub(super) regions: Vec<(Region, DockAction)>,
 }
 
 impl Dock {
     pub(super) fn at_reveal_edge(&self, edge: Option<(u32, i32)>) -> bool {
-        // prototype.html .dock: the pill starts at dock_top and its contents
-        // determine its height. Use the configured size after pins or scale change.
-        edge.is_some_and(|(output, y)| {
-            output == self.output_index
-                && (METRICS.dock_top..METRICS.dock_top + self.height).contains(&y)
+        let l = &self.layout;
+        let (start, len) = if l.edge == aurora_common::settings::DockPosition::Bottom {
+            (l.origin.0, l.width)
+        } else {
+            (l.origin.1, l.height)
+        };
+        edge.is_some_and(|(output, axis)| {
+            output == self.output_index && (start..start + len).contains(&axis)
         })
     }
+}
+
+fn anchor_dock(surface: &LayerSurface, layout: &chrome::DockLayout, zone: i32) {
+    use aurora_common::settings::DockPosition::*;
+    let margin = METRICS.dock_left;
+    let (anchor, top, right, bottom, left) = match layout.edge {
+        Left => (Anchor::TOP | Anchor::LEFT, METRICS.dock_top, 0, 0, margin),
+        Right => (Anchor::TOP | Anchor::RIGHT, METRICS.dock_top, margin, 0, 0),
+        Bottom => (Anchor::BOTTOM, 0, 0, margin, 0),
+    };
+    surface.set_anchor(anchor);
+    surface.set_margin(top, right, bottom, left);
+    surface.set_size(layout.width as u32, layout.height as u32);
+    // The compositor uses SetWorkArea for the actual reservation, once per output.
+    surface.set_exclusive_zone(zone - margin);
 }
 
 /// Decoded Dock icons by application name, at the two sizes the Dock draws.
@@ -129,12 +153,8 @@ impl Shell {
         size: (u32, u32),
         qh: &QueueHandle<Self>,
     ) -> Result<()> {
-        let layout = chrome::dock_layout(
-            chrome::dock_capacity(size.1 as i32, true).min(self.dock_apps.len()),
-            true,
-        );
-        let height = layout.height;
-        let width = METRICS.dock_w + TOOLTIP_SPACE;
+        let layout = chrome::dock_for_output(self.dock_apps.len(), true, size, &self.settings.dock);
+        let (width, height) = (layout.width, layout.height);
         let pool = SlotPool::new((width * height * 4) as usize, &self.shm)?;
         let surface = self.layer_shell.create_layer_surface(
             qh,
@@ -143,14 +163,10 @@ impl Shell {
             Some("aurora-dock"),
             Some(output),
         );
-        // prototype.html .dock; the tooltip strip stays outside the input region.
-        surface.set_anchor(Anchor::TOP | Anchor::LEFT);
-        surface.set_size(width as u32, height as u32);
-        surface.set_margin(METRICS.dock_top, 0, 0, METRICS.dock_left);
-        surface.set_exclusive_zone(0);
+        anchor_dock(&surface, &layout, self.settings.dock.reserve());
         surface.set_keyboard_interactivity(KeyboardInteractivity::None);
         let input_enabled = !self.output_is_fullscreen(output);
-        self.set_dock_input_region(&surface, height, input_enabled)?;
+        self.set_dock_input_region(&surface, layout.pill, input_enabled)?;
         surface.commit();
         self.docks.push(Dock {
             feedback: aurora_ui::Feedback::default(),
@@ -159,7 +175,7 @@ impl Shell {
             size,
             surface,
             pool,
-            height,
+            layout_key: (size, self.dock_apps.len(), true, self.settings.dock.clone()),
             layout,
             acrylic: None,
             configured: false,
@@ -168,6 +184,7 @@ impl Shell {
             reveal_at: None,
             auto_hidden: false,
             offset: 0,
+            motion: Default::default(),
             hover: None,
             regions: Vec::new(),
         });
@@ -178,12 +195,17 @@ impl Shell {
     pub(super) fn set_dock_input_region(
         &self,
         surface: &LayerSurface,
-        height: i32,
+        pill: Region,
         enabled: bool,
     ) -> Result<()> {
         let region = smithay_client_toolkit::compositor::Region::new(&self.compositor_state)?;
         if enabled {
-            region.add(0, 0, METRICS.dock_w, height);
+            region.add(
+                pill.x as i32,
+                pill.y as i32,
+                pill.width as i32,
+                pill.height as i32,
+            );
         }
         surface.set_input_region(Some(region.wl_region()));
         Ok(())
@@ -235,21 +257,31 @@ impl Shell {
         }
         for index in 0..self.docks.len() {
             let dock = &self.docks[index];
-            let capacity = chrome::dock_capacity(dock.size.1 as i32, settings);
-            let count = capacity.min(self.dock_apps.len());
-            let layout = chrome::dock_layout(count, settings);
-            if layout.height != dock.layout.height {
-                let height = layout.height;
-                dock.surface
-                    .set_size((METRICS.dock_w + TOOLTIP_SPACE) as u32, height as u32);
-                self.set_dock_input_region(&dock.surface, height, dock.input_enabled)?;
-                if let Some(acrylic) = &dock.acrylic {
-                    acrylic.set_region(0.0, 0.0, f64::from(METRICS.dock_w), f64::from(height));
-                }
-                dock.surface.commit();
+            let key = (
+                dock.size,
+                self.dock_apps.len(),
+                settings,
+                self.settings.dock.clone(),
+            );
+            if dock.layout_key == key {
+                continue;
             }
+            let layout = chrome::dock_for_output(key.1, settings, dock.size, &key.3);
+            let p = layout.pill;
+            anchor_dock(&dock.surface, &layout, key.3.reserve());
+            self.set_dock_input_region(&dock.surface, p, dock.input_enabled)?;
+            if let Some(acrylic) = &dock.acrylic {
+                acrylic.set_region(p.x, p.y, p.width, p.height);
+                acrylic.set_corner_radius(f64::from(20. * layout.ratio));
+            }
+            dock.surface.commit();
             let dock = &mut self.docks[index];
-            dock.offset = dock.offset.min(self.dock_apps.len() - count);
+            dock.layout_key = key;
+            dock.hover = None;
+            dock.feedback = Default::default();
+            dock.motion = Default::default();
+            dock.reveal_at = None;
+            dock.offset = dock.offset.min(self.dock_apps.len() - layout.apps.len());
             dock.layout = layout;
         }
         self.publish_dock_targets();
@@ -281,8 +313,8 @@ impl Shell {
                     targets.push(aurora_common::ipc::DockTarget {
                         id: window.id,
                         output: dock.output_index,
-                        x: METRICS.dock_left + icon.center_x().round() as i32,
-                        y: METRICS.dock_top + icon.center_y().round() as i32,
+                        x: dock.layout.origin.0 + icon.center_x().round() as i32,
+                        y: dock.layout.origin.1 + icon.center_y().round() as i32,
                     });
                 }
             }
@@ -330,6 +362,7 @@ impl Shell {
         });
         if hover != dock.hover {
             dock.hover = hover;
+            dock.motion.target(hover,false,self.settings.reduce_motion);
             if let Err(err) = self.draw_dock(index) {
                 eprintln!("dock redraw failed: {err:?}");
             }
@@ -506,17 +539,7 @@ impl Shell {
                 }
             }
             Some(1) => {
-                self.edit_settings(|settings| {
-                    let mut pins = Self::dock_pins(settings);
-                    if let Some(index) = pins.iter().position(|pin| pin.eq_ignore_ascii_case(&id)) {
-                        pins.remove(index);
-                        eprintln!("dock unpinned {id}");
-                    } else {
-                        eprintln!("dock pinned {id}");
-                        pins.push(id);
-                    }
-                    settings.dock_pins = Some(pins);
-                });
+                self.toggle_pin(id);
             }
             Some(2) if let Some(reference) = removal => {
                 self.close_launcher();
@@ -561,6 +584,20 @@ impl Shell {
         }
     }
 
+    pub(super) fn toggle_pin(&mut self, id:String) {
+                self.edit_settings(|settings| {
+                    let mut pins = Self::dock_pins(settings);
+                    if let Some(index) = pins.iter().position(|pin| pin.eq_ignore_ascii_case(&id)) {
+                        pins.remove(index);
+                        eprintln!("dock unpinned {id}");
+                    } else {
+                        eprintln!("dock pinned {id}");
+                        pins.push(id);
+                    }
+                    settings.dock_pins = Some(pins);
+                });
+            }
+
     /// Run a Dock click.
     pub(super) fn activate_dock(
         &mut self,
@@ -596,6 +633,7 @@ impl Shell {
                         }
                     } else {
                         self.spawn_app_id(&app_id);
+                        if !self.tracked_pids_for_app(&app_id).is_empty(){ self.docks[index].motion.launching=Some((app_id,Instant::now()));self.dirty=true; }
                     }
                 }
             }

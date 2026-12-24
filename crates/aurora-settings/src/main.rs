@@ -141,10 +141,6 @@ const POWER_MODE_H: i32 = 74;
 /// The sound page's slider band, from the design's `.row` plus a `.slider`.
 const SOUND_SLIDER_H: i32 = 44;
 
-/// The appearance page's theme previews: the design's `.theme-prev` is 46 px,
-/// drawn inside a 9 px padded card.
-const THEME_PREVIEW_H: i32 = 54;
-
 /// The wallpaper page's previews: the design's `.wall` is 110 px.
 const WALL_PREVIEW_H: i32 = 110;
 
@@ -1110,7 +1106,6 @@ enum Action {
     SetTextSize(TextSize),
     /// Focus the nav's search field.
     NavFocus,
-    ToggleDark,
     /// Set the theme explicitly rather than flipping it: the design's theme
     /// previews are choices, and clicking the light preview on a light desktop
     /// must not switch it to dark.
@@ -1118,6 +1113,7 @@ enum Action {
     ToggleFullscreenVrr,
     ToggleMotion,
     ToggleTransparency,
+    DockPosition(aurora_common::settings::DockPosition),
     ToggleDockAutoHide,
     Accent(usize),
     /// Switch the interface language and persist it to `settings.json`.
@@ -2400,6 +2396,7 @@ impl App {
         matches!(
             self.tab,
             Tab::Accounts
+                | Tab::Appearance
                 | Tab::Pointer
                 | Tab::Keyboard
                 | Tab::InputMethod
@@ -3116,250 +3113,7 @@ impl App {
                         )
                     }));
             }
-            Tab::Appearance => {
-                // The design's 外观 page: three theme previews, a row of accent
-                // swatches, then the motion/transparency switches. The previews
-                // are the choice, so each one is a hit region; the row under
-                // them is the switch the design puts first in 动效与透明度.
-                let theme_card = layout::card(0, 0, layout::card_height(0) + THEME_PREVIEW_H + 22);
-                page.card(&mut canvas, theme_card);
-                page.title(
-                    &mut canvas,
-                    &mut self.text,
-                    theme_card,
-                    &tr::t(tr::Key::Theme),
-                );
-                page.title_note(
-                    &mut canvas,
-                    &mut self.text,
-                    theme_card,
-                    &tr::t(tr::Key::ThemeFollowSunset),
-                );
-                // Three previews: light, dark, and the split "auto" card.
-                let gap = 8;
-                let preview_w = (theme_card.rect.width - 2 * layout::CARD_PAD - 2 * gap) / 3;
-                let preview_h = THEME_PREVIEW_H;
-                let previews: [(&str, bool, Option<bool>); 3] = [
-                    (&tr::t(tr::Key::ThemeLight), false, Some(false)),
-                    (&tr::t(tr::Key::ThemeDark), true, Some(true)),
-                    (&tr::t(tr::Key::ThemeAuto), false, None),
-                ];
-                for (index, (label, preview_dark, choice)) in previews.iter().enumerate() {
-                    let x = theme_card.rect.x + layout::CARD_PAD + index as i32 * (preview_w + gap);
-                    let outer = layout::Rect {
-                        x,
-                        y: theme_card.rows_top,
-                        width: preview_w,
-                        height: preview_h + 16,
-                    };
-                    let selected = match choice {
-                        Some(dark) => self.settings.dark == *dark,
-                        None => false,
-                    };
-                    // The card's own border, accent when chosen.
-                    canvas.fill_rounded_rect(
-                        outer.x as f32,
-                        outer.y as f32,
-                        outer.width as f32,
-                        outer.height as f32,
-                        9.0,
-                        background,
-                    );
-                    if selected {
-                        canvas.stroke_rounded_rect(
-                            outer.x as f32,
-                            outer.y as f32,
-                            outer.width as f32,
-                            outer.height as f32,
-                            9.0,
-                            accent,
-                        );
-                    }
-                    // The preview itself: a small window with a title bar and
-                    // a content block, in the theme that card selects.
-                    let inner = layout::Rect {
-                        x: outer.x + 7,
-                        y: outer.y + 7,
-                        width: outer.width - 14,
-                        height: preview_h - 14,
-                    };
-                    let (win, bar, block) = if *preview_dark {
-                        (
-                            TextColor::rgb(0x0B, 0x10, 0x14),
-                            TextColor::rgba(255, 255, 255, 40),
-                            TextColor::rgba(255, 255, 255, 26),
-                        )
-                    } else {
-                        (
-                            TextColor::rgb(0xF3, 0xF7, 0xF5),
-                            TextColor::rgba(11, 26, 22, 30),
-                            TextColor::rgba(11, 26, 22, 18),
-                        )
-                    };
-                    canvas.fill_rounded_rect(
-                        inner.x as f32,
-                        inner.y as f32,
-                        inner.width as f32,
-                        inner.height as f32,
-                        6.0,
-                        win,
-                    );
-                    if choice.is_none() {
-                        // The split card: the light window's right half is
-                        // painted over with the dark one, which is the design's
-                        // `linear-gradient(90deg,#0B1014 50%,#F3F7F5 50%)`.
-                        canvas.fill_rect(
-                            inner.x + inner.width / 2,
-                            inner.y,
-                            inner.width - inner.width / 2,
-                            inner.height,
-                            TextColor::rgb(0x0B, 0x10, 0x14),
-                        );
-                    }
-                    canvas.fill_rect(inner.x + 6, inner.y + 6, inner.width - 12, 5, bar);
-                    canvas.fill_rect(
-                        inner.x + 6,
-                        inner.y + 14,
-                        (inner.width - 12) * 54 / 100,
-                        inner.height - 20,
-                        block,
-                    );
-                    self.text.draw(
-                        &mut canvas,
-                        label,
-                        outer.x,
-                        outer.y + preview_h + 2,
-                        outer.width as f32,
-                        9.0,
-                        12.0,
-                        "Inter",
-                        TextWeight::MEDIUM,
-                        if selected { text } else { secondary },
-                    );
-                    // Only the two explicit themes are choices; "跟随系统"
-                    // would need a sunrise/sunset schedule the session does
-                    // not keep, and a card that looks selectable but does
-                    // nothing is the one thing worse than a missing option.
-                    if let Some(dark) = choice {
-                        self.regions.push((
-                            Region::from(outer),
-                            if *dark {
-                                Action::ToggleDarkIf(true)
-                            } else {
-                                Action::ToggleDarkIf(false)
-                            },
-                        ));
-                    }
-                }
-
-                // The accent swatches, in the design's 19 px circles with a
-                // ring on the selected one.
-                let accent_card = layout::card(
-                    0,
-                    theme_card.rect.height + layout::CARD_GAP,
-                    layout::card_height(0) + 30,
-                );
-                page.card(&mut canvas, accent_card);
-                page.title(
-                    &mut canvas,
-                    &mut self.text,
-                    accent_card,
-                    &tr::t(tr::Key::Accent),
-                );
-                let accents = if self.settings.dark {
-                    aurora_common::theme::ACCENTS
-                } else {
-                    aurora_common::theme::ACCENTS_LIGHT
-                };
-                for (index, [r, g, b]) in accents.iter().enumerate() {
-                    let center_x = accent_card.rect.x + layout::CARD_PAD + 12 + index as i32 * 32;
-                    let center_y = accent_card.rows_top + 13;
-                    if index == self.settings.accent {
-                        canvas.fill_rounded_rect(
-                            (center_x - 12) as f32,
-                            (center_y - 12) as f32,
-                            24.0,
-                            24.0,
-                            12.0,
-                            TextColor::rgba(*r, *g, *b, 60),
-                        );
-                    }
-                    canvas.fill_rounded_rect(
-                        (center_x - 9) as f32,
-                        (center_y - 9) as f32,
-                        18.0,
-                        18.0,
-                        9.0,
-                        TextColor::rgb(*r, *g, *b),
-                    );
-                    self.regions.push((
-                        Region::new(center_x - 12, center_y - 12, 24, 24),
-                        Action::Accent(index),
-                    ));
-                }
-
-                // 动效与透明度: the design's switches, which do write here.
-                let motion = layout::card(
-                    0,
-                    theme_card.rect.height
-                        + layout::CARD_GAP
-                        + accent_card.rect.height
-                        + layout::CARD_GAP,
-                    layout::card_height(4),
-                );
-                page.card(&mut canvas, motion);
-                page.title(
-                    &mut canvas,
-                    &mut self.text,
-                    motion,
-                    &tr::t(tr::Key::MotionTransparency),
-                );
-                let rows = [
-                    (
-                        tr::t(tr::Key::DarkMode),
-                        tr::t(tr::Key::DarkModeDetail),
-                        self.settings.dark,
-                        Action::ToggleDark,
-                    ),
-                    (
-                        tr::t(tr::Key::ReduceMotion),
-                        tr::t(tr::Key::ReduceMotionDetail),
-                        self.settings.reduce_motion,
-                        Action::ToggleMotion,
-                    ),
-                    (
-                        tr::t(tr::Key::ReduceTransparency),
-                        tr::t(tr::Key::ReduceTransparencyDetail),
-                        self.settings.reduce_transparency,
-                        Action::ToggleTransparency,
-                    ),
-                    (
-                        tr::t(tr::Key::HideDockOnMaximize),
-                        tr::t(tr::Key::HideDockOnMaximizeDetail),
-                        self.settings.dock.hide_on_maximize,
-                        Action::ToggleDockAutoHide,
-                    ),
-                ];
-                for (index, (label, detail, on, action)) in rows.iter().enumerate() {
-                    let row = layout::row(motion, index as i32);
-                    if index > 0 {
-                        page.row_rule(&mut canvas, row);
-                    }
-                    page.row(&mut canvas, &mut self.text, row, label, detail);
-                    let right = row.control.x + row.control.width;
-                    page.switch(
-                        &mut canvas,
-                        right,
-                        row.rect.y + ROW_MID,
-                        *on,
-                        self.switches.position(action.clone(), *on),
-                    );
-                    self.regions.push((
-                        Region::from(widgets::Painter::switch_region(right, row.rect.y + ROW_MID)),
-                        action.clone(),
-                    ));
-                }
-            }
+            Tab::Appearance => unreachable!("appearance always uses reflow"),
             Tab::Wallpaper => {
                 use aurora_common::settings::Wallpaper;
                 // The design's 壁纸 page: one card holding the two wallpaper
@@ -6791,7 +6545,6 @@ impl App {
             Action::Accessibility(accessibility::Control::Transparency) => {
                 self.settings.reduce_transparency = !self.settings.reduce_transparency;
             }
-            Action::ToggleDark => self.settings.dark = !self.settings.dark,
             Action::ToggleDarkIf(dark) => self.settings.dark = dark,
             Action::ToggleFullscreenVrr => {
                 self.settings.fullscreen_vrr = !self.settings.fullscreen_vrr
@@ -6802,6 +6555,7 @@ impl App {
             Action::ToggleTransparency => {
                 self.settings.reduce_transparency = !self.settings.reduce_transparency;
             }
+            Action::DockPosition(position) => self.settings.dock.position = position,
             Action::ToggleDockAutoHide => {
                 self.settings.dock.hide_on_maximize = !self.settings.dock.hide_on_maximize;
             }
@@ -6994,7 +6748,7 @@ impl App {
                         Err(err) => eprintln!("keyboard apply failed: {err}"),
                         _ => {}
                     }
-                } else {
+                } else if slider != input_devices::Slider::Dock {
                     self.apply_pointer();
                 }
             }

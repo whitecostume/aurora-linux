@@ -85,7 +85,7 @@ pub struct Settings {
     pub disabled_autostart: BTreeSet<String>,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Hash, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum DockPosition {
     #[default]
@@ -104,6 +104,25 @@ pub struct DockSettings {
     pub hide_on_maximize: bool,
     #[serde(flatten)]
     pub extra: BTreeMap<String, serde_json::Value>,
+}
+
+impl DockSettings {
+    // dock-v2.js: normalize only for display so unknown values round-trip.
+    pub fn percent(&self) -> u16 {
+        (self.size.clamp(80, 120) + 5) / 10 * 10
+    }
+
+    pub fn ratio(&self) -> f32 {
+        f32::from(self.percent()) / 100.0
+    }
+
+    pub fn thickness(&self) -> i32 {
+        (crate::theme::METRICS.dock_w as f32 * self.ratio()).round() as i32
+    }
+
+    pub fn reserve(&self) -> i32 {
+        self.thickness() + crate::theme::METRICS.dock_left + 12
+    }
 }
 
 impl Default for DockSettings {

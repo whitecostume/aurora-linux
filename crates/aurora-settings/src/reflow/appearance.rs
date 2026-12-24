@@ -15,14 +15,55 @@ const SWITCH_WIDTH: i32 = 36;
 const SWITCH_HEIGHT: i32 = 26;
 
 impl Paint<'_> {
-    pub(super) fn appearance(&mut self, col: &mut Column, bounds: Rect, settings: &Settings) {
+    pub(super) fn appearance(
+        &mut self,
+        col: &mut Column,
+        bounds: Rect,
+        settings: &Settings,
+        focus: Option<&Action>,
+    ) -> crate::SceneNode {
         let next = self.theme_previews(col, bounds, settings.dark);
         let next = self.accent_swatches(col, next, settings.accent);
-        self.appearance_switches(col, next, settings);
+        let (page, controls) = crate::input_devices::page(
+            crate::Tab::Appearance,
+            settings,
+            &Default::default(),
+            "",
+            focus,
+            self,
+            bounds.width,
+        );
+        for (name, action) in controls {
+            let r = page.rect(name).expect("named Dock control");
+            col.control(
+                rect(next.x + r.left, next.y + r.top, r.width(), r.height()),
+                action,
+            );
+        }
+        let mut node = page.root;
+        let offset = next.y - bounds.y;
+        node.bounds.top += offset;
+        node.bounds.bottom += offset;
+        self.appearance_switches(
+            col,
+            rect(
+                next.x,
+                bounds.y + node.bounds.bottom + self.px(12),
+                bounds.width,
+                0,
+            ),
+            settings,
+        );
+        node
     }
 
     fn theme_previews(&mut self, col: &mut Column, bounds: Rect, dark: bool) -> Rect {
         let mut card = Card::new(self, bounds);
+        if self.scale == 1.0 {
+            card.pad_y -= 3;
+            card.inner.y -= 3;
+            card.title_y -= 3;
+        }
         let gap = self.px(PREVIEW_GAP);
         let pad = self.px(PREVIEW_PAD) + 1;
         let preview_h = self.px(PREVIEW_H);
@@ -98,7 +139,7 @@ impl Paint<'_> {
                 col.control(at, Action::ToggleDarkIf(dark));
             }
         }
-        card.next(self.px(16))
+        card.next(self.px(12))
     }
 
     fn theme_preview(&self, col: &mut Column, at: Rect, dark: Option<bool>) {
@@ -146,6 +187,11 @@ impl Paint<'_> {
 
     fn accent_swatches(&mut self, col: &mut Column, bounds: Rect, selected: usize) -> Rect {
         let mut card = Card::new(self, bounds);
+        if self.scale == 1.0 {
+            card.pad_y -= 3;
+            card.inner.y -= 3;
+            card.title_y -= 3;
+        }
         let size = self.px(SWATCH_SIZE).max(MIN_TARGET);
         let gap = self.px(SWATCH_GAP);
         let order = [2, 0, 1, 3];
@@ -190,7 +236,7 @@ impl Paint<'_> {
             }
             col.control(at, Action::Accent(index));
         }
-        card.next(self.px(16))
+        card.next(self.px(12))
     }
 
     fn appearance_switches(&mut self, col: &mut Column, bounds: Rect, settings: &Settings) {
@@ -206,12 +252,6 @@ impl Paint<'_> {
                 tr::Key::ReduceTransparencyDetail,
                 settings.reduce_transparency,
                 Action::ToggleTransparency,
-            ),
-            (
-                tr::Key::HideDockOnMaximize,
-                tr::Key::HideDockOnMaximizeDetail,
-                settings.dock.hide_on_maximize,
-                Action::ToggleDockAutoHide,
             ),
         ];
         let card = self.toggle_card(col, bounds, tr::Key::MotionTransparency, controls);
@@ -233,6 +273,11 @@ impl Paint<'_> {
         controls: [(tr::Key, tr::Key, bool, Action); N],
     ) -> Card {
         let mut card = Card::new(self, bounds);
+        if heading == tr::Key::MotionTransparency && self.scale == 1.0 {
+            card.pad_y -= 3;
+            card.inner.y -= 3;
+            card.title_y -= 3;
+        }
         let (width, height) = self.toggle_size();
         let text_width = (card.inner.width - width - self.px(12)).max(1);
         let rows = controls.map(|(label, detail, on, action)| {

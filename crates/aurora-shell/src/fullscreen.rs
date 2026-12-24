@@ -170,7 +170,8 @@ impl Shell {
             if dock.input_enabled == wanted {
                 continue;
             }
-            if let Err(error) = self.set_dock_input_region(&dock.surface, dock.height, wanted) {
+            if let Err(error) = self.set_dock_input_region(&dock.surface, dock.layout.pill, wanted)
+            {
                 eprintln!("could not update Dock input: {error:?}");
                 continue;
             }

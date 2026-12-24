@@ -15,6 +15,7 @@ pub(super) fn resolve_work_area(
     index: usize,
     output: Rectangle<i32, Logical>,
     published: Option<WorkArea>,
+    dock: &aurora_common::settings::DockSettings,
 ) -> Rectangle<i32, Logical> {
     if let Some(area) = published.filter(|area| area.width > 0) {
         return Rectangle::new(
@@ -22,13 +23,13 @@ pub(super) fn resolve_work_area(
             Size::from((area.width, area.height)),
         );
     }
-    let area = WorkArea::for_output(
+    let area = WorkArea::with_dock(
         index as u32,
         output.loc.x,
         output.loc.y,
         output.size.w,
         output.size.h,
-        true,
+        Some(dock),
     );
     Rectangle::new(
         Point::from((area.x, area.y)),
@@ -661,6 +662,7 @@ impl App {
             index,
             self.layout.outputs[index.min(last)].rect(),
             self.work_areas.get(index).copied(),
+            &self.settings.dock,
         )
     }
 
@@ -668,7 +670,8 @@ impl App {
         let mut work = self.work_area_for_output(index);
         if self.settings.dock.hide_on_maximize {
             let output = self.layout.outputs[index.min(self.layout.outputs.len() - 1)].rect();
-            work.size.w += work.loc.x - output.loc.x;
+            work.size.w = output.size.w;
+            work.size.h = (output.loc.y + output.size.h - work.loc.y).max(1);
             work.loc.x = output.loc.x;
         }
         work

@@ -361,14 +361,21 @@ impl Shell {
             .sample(self.settings.reduce_motion);
         let palette = self.palette();
         let theme = aurora_common::theme::Theme::from(&self.settings);
-        let width = (METRICS.dock_w + TOOLTIP_SPACE).max(1);
+
         let dock = &self.docks[dock_index];
-        let height = dock.height.max(1);
+        let (width, height) = (dock.layout.width, dock.layout.height);
         let layout = dock.layout.clone();
         let offset = dock.offset;
         let hover = dock.hover;
         let window_list_open = self.dock_windows_on(&dock.output);
         let mut regions = Vec::new();
+        let now = Instant::now();
+        if let Some((id, start)) = &dock.motion.launching
+            && (now.duration_since(*start) > Duration::from_secs(15)
+                || self.running_app(id).is_some() || self.matching_sni_item_for_app(id).is_some()
+                || self.tracked_pids_for_app(id).is_empty()) {
+            self.docks[dock_index].motion.launching = None;
+        }
 
         let mut ids = IdGen(2);
         let mut root = SceneNode::new(1, SceneRect::xywh(0, 0, width, height));
@@ -380,14 +387,14 @@ impl Shell {
 
         // `.dock` pill: base dark backing + 72% glass tint + subtle inner top
         // highlight + hairline border.
-        let pill_rect = SceneRect::xywh(0, 0, METRICS.dock_w, layout.height);
+        let pill_rect = region_rect(layout.pill);
         let mut pill_base = SceneNode::new(ids.next(), pill_rect);
-        pill_base.radius = METRICS.panel_radius;
+        pill_base.radius = 20.0 * layout.ratio;
         pill_base.fill = Some(Fill::Solid(palette.pill_base.as_rgba()));
         root.children.push(pill_base);
 
         let mut pill_glass = SceneNode::new(ids.next(), pill_rect);
-        pill_glass.radius = METRICS.panel_radius;
+        pill_glass.radius = 20.0 * layout.ratio;
         pill_glass.fill = Some(Fill::Solid(palette.panel_bg.as_rgba()));
         pill_glass.stroke = Some(Stroke::new(palette.glass_border.as_rgba(), 1.0));
         root.children.push(pill_glass);
@@ -395,19 +402,24 @@ impl Shell {
         let mut pill_inner = SceneNode::new(
             ids.next(),
             SceneRect::xywh(
-                1,
-                1,
-                (METRICS.dock_w - 2).max(1),
-                (layout.height - 2).max(1),
+                pill_rect.left + 1,
+                pill_rect.top + 1,
+                layout.pill.width as i32 - 2,
+                layout.pill.height as i32 - 2,
             ),
         );
-        pill_inner.radius = (METRICS.panel_radius - 1.0).max(0.0);
+        pill_inner.radius = (20.0 * layout.ratio - 1.0).max(0.0);
         pill_inner.fill = Some(Fill::Solid([255, 255, 255, 6]));
         root.children.push(pill_inner);
 
         let mut top_line = SceneNode::new(
             ids.next(),
-            SceneRect::xywh(1, 0, (METRICS.dock_w - 2).max(1), 1),
+            SceneRect::xywh(
+                pill_rect.left + 1,
+                pill_rect.top,
+                layout.pill.width as i32 - 2,
+                1,
+            ),
         );
         top_line.fill = Some(Fill::Solid(palette.hairline.as_rgba()));
         root.children.push(top_line);
@@ -415,7 +427,7 @@ impl Shell {
         // `.dock-orb`: 44x44 radius 13 with Aurora 3-stop gradient + white star glyph.
         let orb_hover = self.docks[dock_index].feedback.opacity(layout.orb);
         let mut orb = SceneNode::new(ids.next(), region_rect(layout.orb));
-        orb.radius = 13.0;
+        orb.radius = 12.0 * layout.ratio;
         orb.fill = Some(orb_gradient());
         orb.interactive = true;
         orb.semantics = Some(Semantics {
@@ -433,7 +445,7 @@ impl Shell {
                     layout.orb.height.round() as i32,
                 ),
             );
-            tint.radius = 13.0;
+            tint.radius = orb.radius;
             tint.fill = Some(Fill::Solid([
                 255,
                 255,
@@ -457,16 +469,8 @@ impl Shell {
         regions.push((layout.orb, DockAction::Launcher));
 
         // `.side-sep`: 28x1 hairlines.
-        for separator in layout.separators {
-            let mut sep = SceneNode::new(
-                ids.next(),
-                SceneRect::xywh(
-                    separator.x.round() as i32,
-                    separator.y.round() as i32,
-                    separator.width.round().max(1.0) as i32,
-                    1,
-                ),
-            );
+        for &separator in &layout.separators {
+            let mut sep = SceneNode::new(ids.next(), region_rect(separator));
             sep.fill = Some(Fill::Solid(palette.hairline.as_rgba()));
             root.children.push(sep);
         }
@@ -490,8 +494,7 @@ impl Shell {
                         .find(|(id, _, _)| *id == app_id)
                         .and_then(|(_, _, icon)| self.dock_icon(icon, cell.icon.width as i32))
                 });
-            let lift = self.docks[dock_index].feedback.lift(cell.region);
-            let hover_alpha = self.docks[dock_index].feedback.opacity(cell.region);
+            let motion = self.docks[dock_index].motion.sample(DockAction::App(index),&app_id,now,theme.reduce_motion);
             push_dock_cell(
                 &mut root,
                 &mut ids,
@@ -501,9 +504,9 @@ impl Shell {
                 running,
                 background,
                 focused,
-                lift,
-                hover_alpha,
-                &palette,
+                motion,
+                &layout,
+                &theme,
                 format!("dock.app.{index}"),
             );
             regions.push((cell.region, DockAction::App(index)));
@@ -533,8 +536,7 @@ impl Shell {
                     .app_windows(chrome::DOCK_SETTINGS_ID)
                     .any(|window| window.active);
             let icon = self.dock_icon(icon_name, cell.icon.width as i32);
-            let lift = self.docks[dock_index].feedback.lift(cell.region);
-            let hover_alpha = self.docks[dock_index].feedback.opacity(cell.region);
+            let motion = self.docks[dock_index].motion.sample(action,chrome::DOCK_SETTINGS_ID,now,theme.reduce_motion);
             push_dock_cell(
                 &mut root,
                 &mut ids,
@@ -544,47 +546,69 @@ impl Shell {
                 running,
                 false,
                 focused,
-                lift,
-                hover_alpha,
-                &palette,
+                motion,
+                &layout,
+                &theme,
                 sem_label.to_string(),
             );
             regions.push((cell.region, action));
         }
 
+        let mut avatar = SceneNode::new(ids.next(), region_rect(layout.avatar));
+        avatar.radius = 13.;
+        avatar.fill = Some(Fill::LinearGradient {
+            angle_deg: 135.,
+            stops: vec![
+                GradientStop::new(0., [74, 123, 255, 255]),
+                GradientStop::new(1., [34, 197, 138, 255]),
+            ],
+        });
+        let initial = self
+            .user_name()
+            .chars()
+            .next()
+            .unwrap_or('A')
+            .to_uppercase()
+            .to_string();
+        avatar.label = Some(
+            SceneLabel::new(
+                initial,
+                TextStyle::new(10., 13., "Inter").weight(WEIGHT_STRONG),
+            )
+            .color([255; 4])
+            .align(TextAlign::Center)
+            .single_line()
+            .vertical_center(),
+        );
+        root.children.push(avatar);
         // Hover tooltip (`.dock-app::after`) in the transparent strip.
         if self.app_menu.is_none()
             && !window_list_open
             && let Some(action) = hover
+            && !self.dock_app_id(action).is_some_and(|id| self.app_windows(id).nth(1).is_some())
             && let Some(name) = self.dock_hover_label(action)
             && let Some((cell, _)) = regions.iter().find(|(_, target)| *target == action)
         {
-            let (tx, ty) = chrome::tooltip_origin(cell);
-            let tip_style = TextStyle::new(9.5, 12.0, "Inter");
+            let tip_style = TextStyle::new(11., 16., "Inter");
             let text_w = self
                 .ribbon_text
                 .engine()
                 .measure_styled(&name, tip_style)
                 .ceil();
-            let tooltip_w = (text_w as f64 + 16.0)
+            let tooltip_w = (text_w as f64 + 18.0)
                 .min(TOOLTIP_SPACE as f64 - 12.0)
                 .round() as i32;
-            let tooltip_h = 22;
+            let tooltip_h = 26;
             let mut tip = SceneNode::new(
                 ids.next(),
-                SceneRect::xywh(
-                    tx.round() as i32,
-                    (ty - 11.0).round() as i32,
-                    tooltip_w,
-                    tooltip_h,
-                ),
+                region_rect(layout.tooltip(*cell, tooltip_w, tooltip_h)),
             );
-            tip.radius = 6.0;
+            tip.radius = 7.;
             tip.fill = Some(Fill::Solid(palette.launcher_bg.as_rgba()));
             tip.stroke = Some(Stroke::new(palette.glass_border.as_rgba(), 1.0));
             let mut lbl = SceneNode::new(
                 ids.next(),
-                SceneRect::xywh(8, 0, (tooltip_w - 16).max(1), tooltip_h),
+                SceneRect::xywh(9, 0, (tooltip_w - 18).max(1), tooltip_h),
             );
             lbl.label = Some(
                 SceneLabel::new(name, tip_style)
@@ -601,17 +625,7 @@ impl Shell {
         self.docks[dock_index].regions = regions;
         let fonts = self.ribbon_text.engine();
         let dock = &mut self.docks[dock_index];
-        // Only .dock-app icons lift. The orb and all hit regions stay fixed.
-        let effects = dock.feedback.effects(
-            &theme,
-            dock.regions.iter().map(|(r, action)| {
-                if *action == DockAction::Launcher {
-                    r.background()
-                } else {
-                    r.dock_icon()
-                }
-            }),
-        );
+        let effects = dock.feedback.effects(&theme, [layout.orb.background()]);
         submit_with_effects(
             &dock.surface,
             &mut dock.pool,
@@ -1001,6 +1015,65 @@ impl Shell {
     }
 }
 
+#[derive(Default)]
+pub(super) struct Motion {
+    cells: Vec<(DockAction, Transition, Transition)>,
+    pub(super) launching: Option<(String,Instant)>,
+}
+
+#[derive(Default)]
+struct Transition {
+    start: Option<Instant>,
+    from: f32,
+    target: bool,
+}
+
+impl Transition {
+    fn value(&mut self, now: Instant, press: bool, reduce: bool) -> f32 {
+        let to = if self.target {1.} else {0.};
+        let Some(start)=self.start else{return to};
+        let ms=if reduce {70.} else if !press {140.} else if self.target {70.} else {340.};
+        let t=now.saturating_duration_since(start).as_secs_f32()*1000./ms;
+        if t>=1. {self.start=None;return to;}
+        // dock-v2.css --spring, sampled from the current value on reversal.
+        let progress=if press && !self.target && !reduce {
+            let keys=[(0.,0.),(0.12,0.218),(0.26,0.626),(0.40,0.903),(0.56,1.023),(0.66,1.034),(1.,1.)];
+            let p=keys.windows(2).find(|p|t<=p[1].0).unwrap();
+            p[0].1+(p[1].1-p[0].1)*(t-p[0].0)/(p[1].0-p[0].0)
+        }else{1.-(1.-t).powi(3)};
+        self.from+(to-self.from)*progress
+    }
+}
+struct CellMotion { hover:f32,press:f32,launch:Option<f32> }
+
+impl Motion {
+    pub(super) fn target(&mut self,action:Option<DockAction>,press:bool,reduce:bool){
+        let now=Instant::now();
+        if let Some(a)=action && a!=DockAction::Launcher && !self.cells.iter().any(|c|c.0==a){
+            self.cells.push((a,Transition::default(),Transition::default()));
+        }
+        for (a,h,p) in &mut self.cells {
+            let tr=if press {p}else{h};
+            let target=action==Some(*a);
+            if tr.target!=target {
+                tr.from=tr.value(now,press,reduce);
+                tr.target=target;
+                tr.start=Some(now);
+            }
+        }
+    }
+    pub(super) fn animating(&self)->bool{
+        self.launching.is_some() || self.cells.iter().any(|(_,h,p)|h.start.is_some()||p.start.is_some())
+    }
+    fn sample(&mut self,action:DockAction,id:&str,now:Instant,reduce:bool)->CellMotion {
+        let (hover,press)=self.cells.iter_mut().find(|c|c.0==action).map_or((0.,0.),|(_,h,p)|(h.value(now,false,reduce),p.value(now,true,reduce)));
+        let launch=self.launching.as_ref().filter(|(app,_)|app==id && action!=DockAction::Trash).map(|(_,start)|{
+            if reduce {1.} else {0.675+0.325*(now.duration_since(*start).as_secs_f32()*std::f32::consts::PI/0.9).cos()}
+        });
+        CellMotion{hover,press,launch}
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn push_dock_cell(
     root: &mut SceneNode,
@@ -1011,9 +1084,9 @@ fn push_dock_cell(
     running: bool,
     background: bool,
     focused: bool,
-    lift: f32,
-    hover_alpha: f32,
-    palette: &ShellPalette,
+    motion: CellMotion,
+    layout: &chrome::DockLayout,
+    theme: &aurora_common::theme::Theme,
     semantic_label: String,
 ) {
     let mut cell_node = SceneNode::new(ids.next(), region_rect(cell.region));
@@ -1024,23 +1097,29 @@ fn push_dock_cell(
         label: semantic_label,
         disabled: false,
     });
-    if hover_alpha > 0.01 {
-        cell_node.fill = Some(Fill::Solid(scale_alpha(
-            palette.card.as_rgba(),
-            hover_alpha,
-        )));
+    use aurora_common::settings::DockPosition::*;
+    let r = layout.ratio;
+    cell_node.radius = 12. * r;
+    cell_node.opacity = 1. - 0.16 * motion.press;
+    if focused {
+        cell_node.fill = Some(Fill::LinearGradient {angle_deg:145., stops:vec![
+            GradientStop::new(0.,theme.card_hover()), GradientStop::new(1.,theme.accent_soft)]});
+    } else if motion.hover > 0. {
+        cell_node.fill = Some(Fill::Solid(scale_alpha(theme.card_hover(),motion.hover)));
     }
-
-    // `.dock-app:hover .app-ic`: translateY(-2px) scale(1.05).
-    let lift_f = f64::from(lift);
-    let size = (cell.icon.width * (1.0 + 0.05 * lift_f)).round().max(1.0) as i32;
-    let inset = (cell.icon.width - f64::from(size)) / 2.0;
-    let ix = (cell.icon.x - cell.region.x + inset).round() as i32;
-    let iy = (cell.icon.y - cell.region.y + inset - 2.0 * lift_f).round() as i32;
-    let icon_radius = if cell.compact { 10.0 } else { 11.0 };
-
+    if let Some(alpha) = motion.launch {
+        cell_node.stroke = Some(Stroke::new(scale_alpha(theme.accent,alpha),2.));
+    }
+    let lift = if theme.reduce_motion {0.} else {motion.hover};
+    let zoom = if theme.reduce_motion {1.} else {1. + 0.05*lift*(1.-motion.press)-0.1*motion.press};
+    let size = (cell.icon.width * f64::from(zoom)).round().max(1.) as i32;
+    let inset = (cell.icon.width - f64::from(size)) / 2.;
+    let shift = f64::from(2.*lift);
+    let (dx,dy) = match layout.edge {Left=>(shift,0.),Right=>(-shift,0.),Bottom=>(0.,-shift)};
+    let ix = (cell.icon.x - cell.region.x + inset + dx).round() as i32;
+    let iy = (cell.icon.y - cell.region.y + inset + dy).round() as i32;
     let mut icon_node = SceneNode::new(ids.next(), SceneRect::xywh(ix, iy, size, size));
-    icon_node.radius = icon_radius;
+    icon_node.radius = 11.*r*zoom;
     match icon {
         Some(img) => {
             icon_node.image = Some(rgba_icon(&img));
@@ -1069,26 +1148,22 @@ fn push_dock_cell(
     }
     cell_node.children.push(icon_node);
 
-    // `.run-dot`: 3.5x3.5 circle on bottom edge of cell; `.dock-app.background .run-dot`:
-    // 5 px hollow accent ring for a background/SNI process with no window.
-    if running {
-        let dot_alpha = if focused { 255 } else { 150 };
-        let accent = palette.accent.as_rgba();
-        let dot_x = (cell.region.width * 0.5 - 2.0).round() as i32;
-        let dot_y = (cell.region.height - 5.0).round() as i32;
-        let mut dot = SceneNode::new(ids.next(), SceneRect::xywh(dot_x, dot_y, 4, 4));
-        dot.radius = 2.0;
-        dot.fill = Some(Fill::Solid([accent[0], accent[1], accent[2], dot_alpha]));
+    // dock-v2.css .run-dot faces the reserved edge on every output.
+    if running || background {
+        let (w,h) = if focused {(3,18)} else if background {(6,6)} else {(5,5)};
+        let d=cell.region.width as i32;
+        let mid=(d-h)/2;
+        let rect=match layout.edge {
+            Left=>SceneRect::xywh(-5,mid,w,h),
+            Right=>SceneRect::xywh(d+5-w,mid,w,h),
+            Bottom=>SceneRect::xywh(mid,d+5-w,h,w),
+        };
+        let mut dot=SceneNode::new(ids.next(),rect);
+        dot.radius=w as f32/2.;
+        if background {dot.stroke=Some(Stroke::new(theme.accent,1.5));}
+        else {dot.fill=Some(Fill::Solid(theme.accent));}
         cell_node.children.push(dot);
-    } else if background {
-        let dot_x = (cell.region.width * 0.5 - 2.5).round() as i32;
-        let dot_y = (cell.region.height - 5.5).round() as i32;
-        let mut ring = SceneNode::new(ids.next(), SceneRect::xywh(dot_x, dot_y, 5, 5));
-        ring.radius = 2.5;
-        ring.stroke = Some(Stroke::new(palette.accent.as_rgba(), 1.0));
-        cell_node.children.push(ring);
     }
-
     root.children.push(cell_node);
 }
 

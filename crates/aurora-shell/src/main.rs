@@ -540,7 +540,7 @@ fn main() -> Result<()> {
             || shell.clipboard_animating()
             || shell.session_menu_animating()
             || shell.calendar_animating()
-            || shell.docks.iter().any(|dock| !dock.reveal.is_settled());
+            || shell.docks.iter().any(|dock| !dock.reveal.is_settled() || dock.motion.animating());
         let timeout = shell.next_dispatch(animating, &qh);
         let timeout = shell
             .dock_windows
@@ -629,7 +629,15 @@ fn main() -> Result<()> {
         }
         if settings_mtime_changed {
             let was_enabled = shell.settings.clipboard_history;
+            let old_dock = shell.settings.dock.clone();
             shell.settings = Settings::load();
+            if old_dock != shell.settings.dock {
+                shell.close_dock_windows();
+                shell.close_app_menu();
+                for output in shell.output_state.outputs().collect::<Vec<_>>() {
+                    shell.remember_output(&output, &qh);
+                }
+            }
             shell.dnd = shell.settings.dnd;
             shell.settings_mtime = settings_mtime;
             i18n::set_language(shell.settings.language);
@@ -764,7 +772,7 @@ fn main() -> Result<()> {
         {
             shell.draw_ai_modal()?;
         }
-        shell.dirty |= shell.docks.iter().any(|p| p.feedback.animating())
+        shell.dirty |= shell.docks.iter().any(|p| p.feedback.animating() || p.motion.animating())
             || shell.ribbons.iter().any(|p| p.feedback.animating());
         if shell.configured && (shell.dirty || clock_changed || chrome_animating) {
             shell.dirty = false;
@@ -1528,13 +1536,13 @@ impl Shell {
         if index == 0 {
             self.screen_size = (width as u32, height as u32);
         }
-        let area = aurora_common::ipc::WorkArea::for_output(
+        let area = aurora_common::ipc::WorkArea::with_dock(
             index,
             info.location.0,
             info.location.1,
             width,
             height,
-            true,
+            Some(&self.settings.dock),
         );
         // Remembered per output, then re-sent for all of them whenever one
         // changes: a display mode change moves the right and bottom edges, and
@@ -1829,9 +1837,6 @@ impl LayerShellHandler for Shell {
             .iter()
             .position(|dock| dock.surface.wl_surface() == layer.wl_surface())
         {
-            if configure.new_size.1 > 0 {
-                self.docks[index].height = configure.new_size.1 as i32;
-            }
             self.docks[index].configured = true;
             self.configured = self
                 .ribbons
@@ -1846,11 +1851,11 @@ impl LayerShellHandler for Shell {
                 self.docks[index].acrylic = self.create_acrylic(
                     dock.surface.wl_surface(),
                     qh,
-                    0.0,
-                    0.0,
-                    METRICS.dock_w as f64,
-                    dock.height as f64,
-                    METRICS.panel_radius as f64,
+                    dock.layout.pill.x,
+                    dock.layout.pill.y,
+                    dock.layout.pill.width,
+                    dock.layout.pill.height,
+                    f64::from(20. * dock.layout.ratio),
                 );
                 self.set_chrome_acrylic_enabled();
             }

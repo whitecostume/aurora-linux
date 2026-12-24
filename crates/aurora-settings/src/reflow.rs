@@ -1226,7 +1226,14 @@ impl App {
                 width + 2 <= COMPACT_WIDTH,
                 self.about_subpage,
             ),
-            Tab::Appearance => paint.appearance(&mut body, bounds, &self.settings),
+            Tab::Appearance => {
+                self.device_overlay = Some(paint.appearance(
+                    &mut body,
+                    bounds,
+                    &self.settings,
+                    self.keyboard_focus.as_ref(),
+                ))
+            }
             Tab::InputMethod | Tab::Drivers | Tab::Printers | Tab::Startup | Tab::Storage => paint
                 .hardware_page(
                     &mut body,
@@ -1401,9 +1408,9 @@ impl App {
         if let Some(focus) = nav_focus {
             ring(&mut nav.canvas, focus, theme);
         }
-        if let Some(mut focus) =
-            body_focus.filter(|_| popup.is_none() && self.device_overlay.is_none())
-        {
+        if let Some(mut focus) = body_focus.filter(|_| {
+            popup.is_none() && (self.device_overlay.is_none() || self.tab == Tab::Appearance)
+        }) {
             focus.y -= body.canvas_y;
             ring(&mut body.canvas, focus, theme);
         }
@@ -1510,6 +1517,8 @@ impl App {
                     Action::ToggleFullscreenVrr => "fullscreen-vrr".into(),
                     Action::ToggleMotion => "motion".into(),
                     Action::ToggleTransparency => "transparency".into(),
+                    Action::DockPosition(position) =>
+                        format!("dock-{position:?}").to_ascii_lowercase(),
                     Action::ToggleDockAutoHide => "dock".into(),
                     Action::DefaultOpen(index) => format!("default-{index}"),
                     Action::DefaultPick(index, choice) =>

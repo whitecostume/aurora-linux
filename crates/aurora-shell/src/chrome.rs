@@ -238,20 +238,13 @@ pub fn ribbon_gradient(theme: &Theme) -> ([u8; 4], [u8; 4]) {
 
 // --- dock -----------------------------------------------------------------
 
-/// Extra surface width to the right of the pill, reserved for hover tooltips.
-/// The pill itself stays 62 px; the strip is transparent and input-transparent
-/// (the input region is set to the pill only).
-pub const TOOLTIP_SPACE: i32 = 160;
+use aurora_common::settings::{DockPosition, DockSettings};
+use aurora_ui::flex::{Element as E, LayoutAlignItems, LayoutJustify, layout_to_scene};
 
-const DOCK_PAD_Y: i32 = 9;
-const DOCK_GAP: i32 = 7;
-const DOCK_ORB: i32 = METRICS.dock_orb;
-/// A normal Dock cell is 44 px holding a 38 px icon; the bottom group is
-/// smaller (40 holding 34) as in the design.
+/// Input-transparent space on the inward side of the rail.
+pub const TOOLTIP_SPACE: i32 = 160;
 const CELL: i32 = 44;
-const BOTTOM_CELL: i32 = 40;
-const BOTTOM_GAP: i32 = 4;
-const SEPARATOR: i32 = 1;
+const DOCK_GAP: i32 = 7;
 
 /// One row of the Dock.
 #[derive(Clone, Debug, PartialEq)]
@@ -266,7 +259,11 @@ pub struct DockCell {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct DockLayout {
-    /// The pill, starting at the surface origin.
+    pub origin: (i32, i32),
+    pub edge: DockPosition,
+    pub ratio: f32,
+    pub width: i32,
+    pub avatar: Region,
     pub pill: Region,
     pub orb: Region,
     pub orb_icon: Region,
@@ -278,49 +275,144 @@ pub struct DockLayout {
     pub height: i32,
 }
 
-/// Lay the Dock out for `apps` application cells.
-///
-/// The height follows the visible cells. Keep prototype.html's
-/// .dock-bottom 40 px cells, 4 px gap and .dock 9 px vertical padding.
-pub fn dock_layout(apps: usize, settings: bool) -> DockLayout {
-    let mut y = DOCK_PAD_Y;
-    let orb = Region::new((METRICS.dock_w - DOCK_ORB) / 2, y, DOCK_ORB, DOCK_ORB);
-    let orb_icon = Region::new(orb.x as i32 + 9, y + 9, DOCK_ORB - 18, DOCK_ORB - 18);
-    y += DOCK_ORB + DOCK_GAP;
-
-    let separator_x = (METRICS.dock_w - 28) / 2;
-    let separators = [
-        Region::new(separator_x, y, 28, SEPARATOR),
-        Region::new(0, 0, 28, SEPARATOR),
-    ];
-    y += SEPARATOR + DOCK_GAP;
-
-    let mut cells = Vec::with_capacity(apps);
-    for _ in 0..apps {
-        cells.push(dock_cell(y, CELL, METRICS.dock_icon));
-        y += CELL + DOCK_GAP;
+impl DockLayout {
+    pub fn tooltip(&self, cell: Region, w: i32, h: i32) -> Region {
+        let p = self.pill;
+        let rect = cell.rect();
+        let (x, y) = match self.edge {
+            DockPosition::Left => ((p.x + p.width) as i32 + 10, rect.center_y() as i32 - h / 2),
+            DockPosition::Right => (p.x as i32 - w - 10, rect.center_y() as i32 - h / 2),
+            DockPosition::Bottom => (rect.center_x() as i32 - w / 2, p.y as i32 - h - 10),
+        };
+        Region::new(
+            x.clamp(0, (self.width - w).max(0)),
+            y.clamp(0, (self.height - h).max(0)),
+            w,
+            h,
+        )
     }
+}
 
-    // The second separator sits between the applications and the bottom group.
-    let second = Region::new(separator_x, y, 28, SEPARATOR);
-    y += SEPARATOR + DOCK_GAP;
-
-    let mut bottom = Vec::with_capacity(2);
-    for _ in 0..(1 + usize::from(settings)) {
-        bottom.push(dock_cell(y, BOTTOM_CELL, 34));
-        y += BOTTOM_CELL + BOTTOM_GAP;
-    }
-    y += DOCK_PAD_Y - BOTTOM_GAP;
-
+// dock-v2.css .dock, .dock-bottom, .side-sep and prototype.html .ava.
+// Reserve complete slots for the scrolling app group so keyboard and pointer
+// navigation never land on a partially visible app.
+pub fn dock_for_output(
+    apps: usize,
+    settings: bool,
+    size: (u32, u32),
+    prefs: &DockSettings,
+) -> DockLayout {
+    let edge = prefs.position;
+    let horizontal = edge == DockPosition::Bottom;
+    let r = prefs.ratio();
+    let rail = prefs.thickness();
+    let (sw, sh) = (size.0 as i32, size.1 as i32);
+    let limit = if horizontal { sw - 28 } else { sh - 90 };
+    let side = CELL as f32 * r;
+    let gap = DOCK_GAP as f32 * r;
+    let n = 1 + usize::from(settings);
+    let fixed = 2. + 18. * r + side + 6. + 3. * gap + 2. + n as f32 * (side - 4. + 4. * r) + 29.;
+    let count = apps.min(((limit as f32 - fixed) / (side + gap)).floor() as usize);
+    let length = (fixed + count as f32 * (side + gap)).round() as i32;
+    let (pw, ph) = if horizontal {
+        (length, rail)
+    } else {
+        (rail, length)
+    };
+    let (width, height) = if horizontal {
+        (pw, ph + TOOLTIP_SPACE)
+    } else {
+        (pw + TOOLTIP_SPACE, ph)
+    };
+    let origin = match edge {
+        DockPosition::Left => (METRICS.dock_left, METRICS.dock_top),
+        DockPosition::Right => (sw - width - METRICS.dock_left, METRICS.dock_top),
+        DockPosition::Bottom => ((sw - width) / 2, sh - height - METRICS.dock_left),
+    };
+    let axis =
+        || (if horizontal { E::row() } else { E::column() }).align_items(LayoutAlignItems::CENTER);
+    let before = |e: E, v| {
+        if horizontal {
+            e.margin(0., 0., 0., v)
+        } else {
+            e.margin(v, 0., 0., 0.)
+        }
+    };
+    let sep = |name| {
+        (if horizontal {
+            E::box_().size(1., 28.).margin(0., 1., 0., 1.)
+        } else {
+            E::box_().size(28., 1.).margin(1., 0., 1., 0.)
+        })
+        .name(name)
+    };
+    let square = |name: String, s: f32, ic: f32| {
+        axis()
+            .name(name.clone())
+            .size(s, s)
+            .flex_shrink(0.)
+            .justify_content(LayoutJustify::CENTER)
+            .child(E::box_().name(format!("{name}.icon")).size(ic, ic))
+    };
+    let app = |i: usize, small: bool| {
+        let d = if small { 4. } else { 0. };
+        square(format!("app{i}"), side - d, 38. * r - d)
+    };
+    let group = axis()
+        .gap(4. * r)
+        .flex_shrink(0.)
+        .children((0..n).map(|i| app(i + count, true)))
+        .child(before(E::box_().name("avatar").size(26., 26.), 3.));
+    let pad = 9. * r + 1.;
+    let pill = axis()
+        .size(pw as f32, ph as f32)
+        .name("pill")
+        .gap(gap)
+        .px(if horizontal { pad } else { 0. })
+        .py(if horizontal { 0. } else { pad })
+        .child(square("orb".into(), side, 26. * r))
+        .child(sep("first"))
+        .children((0..count).map(|i| app(i, false)))
+        .child(sep("last"))
+        .child(before(group, 2.));
+    let root = E::row()
+        .size(width as f32, height as f32)
+        .justify_content(if edge == DockPosition::Right {
+            LayoutJustify::END
+        } else {
+            LayoutJustify::START
+        })
+        .align_items(LayoutAlignItems::END)
+        .child(pill);
+    let tree = layout_to_scene(root, width, height, None);
+    let rect = |name: &str| {
+        let b = tree.rect(name).unwrap();
+        Region::new(b.left, b.top, b.right - b.left, b.bottom - b.top)
+    };
+    let cell = |i| DockCell {
+        region: rect(&format!("app{i}")),
+        icon: rect(&format!("app{i}.icon")),
+        compact: i >= count,
+    };
     DockLayout {
-        pill: Region::new(0, 0, METRICS.dock_w, y),
-        orb,
-        orb_icon,
-        separators: [separators[0], second],
-        apps: cells,
-        bottom,
-        height: y,
+        pill: rect("pill"),
+        orb: rect("orb"),
+        orb_icon: rect("orb.icon"),
+        avatar: rect("avatar"),
+        separators: [rect("first"), rect("last")],
+        apps: (0..count).map(cell).collect(),
+        bottom: (count..count + n).map(cell).collect(),
+        height,
+        width,
+        origin,
+        ratio: r,
+        edge,
     }
+}
+
+#[cfg(test)]
+pub fn dock_layout(apps: usize, settings: bool) -> DockLayout {
+    dock_for_output(apps, settings, (1440, 900), &DockSettings::default())
 }
 
 pub const DOCK_SETTINGS_ID: &str = "org.aurora.Settings";
@@ -332,11 +424,6 @@ pub fn default_dock_pins() -> Vec<String> {
         .chain([DOCK_SETTINGS_ID])
         .map(str::to_owned)
         .collect()
-}
-
-pub fn dock_capacity(height: i32, settings: bool) -> usize {
-    ((height - METRICS.dock_top - dock_layout(0, settings).height) / (CELL + DOCK_GAP)).max(0)
-        as usize
 }
 
 // prototype.html `.app-menu` and `.app-menu button`.
@@ -397,22 +484,6 @@ pub fn tray_menu_region(
 
 pub fn app_menu_row_height(scale: f32) -> i32 {
     (APP_MENU_ROW_HEIGHT as f32 * scale).round() as i32
-}
-
-fn dock_cell(y: i32, cell: i32, icon: i32) -> DockCell {
-    let inset = (cell - icon) / 2;
-    DockCell {
-        region: Region::new(0, y, METRICS.dock_w, cell),
-        icon: Region::new((METRICS.dock_w - icon) / 2, y + inset, icon, icon),
-        compact: cell == BOTTOM_CELL,
-    }
-}
-
-/// Where a hover tooltip is anchored: just right of the cell, vertically
-/// centred. The tooltip is painted into `TOOLTIP_SPACE` and never overlaps the
-/// pill, so hovering does not move the pointer target.
-pub fn tooltip_origin(cell: &Region) -> (f64, f64) {
-    (cell.x + cell.width + 12.0, cell.y + cell.height * 0.5)
 }
 
 /// The pinned Dock applications, in the design's order: `(app id, label,
@@ -641,16 +712,16 @@ mod tests {
     }
 
     #[test]
-    fn the_dock_ends_after_the_trash_with_all_six_apps() {
+    fn the_dock_ends_after_the_avatar_with_all_six_apps() {
         let layout = dock_layout(6, true);
-        assert_eq!(layout.height, 475);
-        assert_eq!(layout.pill.height, 475.0);
+        assert_eq!(layout.height, 516);
+        assert_eq!(layout.pill.height, 516.0);
     }
 
     #[test]
     fn the_dock_shrinks_when_an_app_is_not_installed() {
         let four = dock_layout(4, true);
-        assert_eq!(four.height, 475 - 2 * (CELL + DOCK_GAP));
+        assert_eq!(four.height, 516 - 2 * (CELL + DOCK_GAP));
         // Every cell still sits inside the pill.
         for cell in four.apps.iter().chain(four.bottom.iter()) {
             assert!(
@@ -660,11 +731,8 @@ mod tests {
             );
         }
         assert!(four.bottom.len() == 2);
-        let trash = four.bottom.last().unwrap();
-        assert_eq!(
-            four.height as f64 - trash.region.y - trash.region.height,
-            9.0
-        );
+        let avatar = four.avatar;
+        assert_eq!(four.height as f64 - avatar.y - avatar.height, 10.0);
     }
 
     #[test]
@@ -689,8 +757,9 @@ mod tests {
     #[test]
     fn the_dock_tooltip_starts_clear_of_the_pill() {
         let layout = dock_layout(6, true);
-        let (x, y) = tooltip_origin(&layout.apps[2].region);
-        assert_eq!(x, METRICS.dock_w as f64 + 12.0);
+        let tip = layout.tooltip(layout.apps[2].region, 70, 26);
+        let (x, y) = (tip.x, tip.y + 13.);
+        assert_eq!(x, METRICS.dock_w as f64 + 10.0);
         assert_eq!(y, layout.apps[2].region.y + 22.0);
         // The strip reserved for it is inside the surface.
         assert!(
