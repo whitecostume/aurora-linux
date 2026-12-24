@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 pub const SHELL_SOCKET_NAME: &str = "aurora-shell.sock";
 pub const NOTIFY_SOCKET_NAME: &str = "aurora-notify.sock";
+pub const LAUNCH_FAILURE_KIND: &str = "launch-failure";
 pub const APP_CRASH_KIND: &str = "app-crash";
 pub const MAX_CRASH_TRACE_BYTES: usize = 32 * 1024;
 pub const CONTROL_SOCKET_NAME: &str = "aurora-control.sock";
@@ -474,8 +475,7 @@ pub fn report_app_crash(
     wrapped: bool,
     journal_match: Option<&str>,
 ) {
-    use std::io::Write;
-    use std::os::unix::{net::UnixStream, process::ExitStatusExt};
+    use std::os::unix::process::ExitStatusExt;
     let signal = status.signal().or_else(|| {
         if wrapped {
             status.code().map(|code| code - 128)
@@ -498,18 +498,40 @@ pub fn report_app_crash(
     ) {
         return;
     }
+    let signal = signal.unwrap_or_default();
+    send_failure(app_id, APP_CRASH_KIND, signal as u8, || {
+        journal_match.map_or_else(String::new, |field| crash_trace(field, signal))
+    });
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LaunchFailure {
+    Architecture(String),
+    Damaged,
+    Execution,
+    Space,
+}
+
+pub fn report_launch_failure(app_id: &str, failure: LaunchFailure) {
+    send_failure(app_id, LAUNCH_FAILURE_KIND, 0, || {
+        serde_json::to_string(&failure).unwrap_or_default()
+    });
+}
+
+fn send_failure(app_id: &str, kind: &str, value: u8, body: impl FnOnce() -> String) {
+    use std::io::Write;
+    use std::os::unix::net::UnixStream;
     let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR") else {
         return;
     };
     let path = std::path::Path::new(&runtime).join(NOTIFY_SOCKET_NAME);
     if let Ok(mut socket) = UnixStream::connect(path) {
-        let signal = signal.unwrap_or_default();
         let _ = socket.set_write_timeout(Some(std::time::Duration::from_millis(100)));
         let message = NotifyMessage {
             title: app_id.to_owned(),
-            body: journal_match.map_or_else(String::new, |field| crash_trace(field, signal)),
-            kind: APP_CRASH_KIND.to_owned(),
-            value: signal as u8,
+            body: body(),
+            kind: kind.to_owned(),
+            value,
             app_id: app_id.to_owned(),
             icon: String::new(),
             notification_id: String::new(),
@@ -565,6 +587,8 @@ fn crash_trace(journal_match: &str, signal: i32) -> String {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppCrash {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<LaunchFailure>,
     pub app_id: String,
     #[serde(default)]
     pub signal: u8,

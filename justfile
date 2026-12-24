@@ -100,6 +100,10 @@ ssd:
 csd:
     ./scripts/test-csd.sh
 
+# Offset subsurfaces and unmapped windows.
+surface-tree:
+    bash scripts/test-surface-tree.sh
+
 # Interactive edge-resize test.
 resize:
     ./scripts/test-resize.sh
@@ -508,6 +512,10 @@ screencast:
 portal-file:
     ./scripts/test-portal-file.sh
 
+# Downloaded files through the real OpenURI frontend and Aurora AppChooser.
+portal-open-uri:
+    bash scripts/test-portal-open-uri.sh
+
 # FUSE document portal: original-fd reads, far offsets, write-through.
 portal-fuse:
     ./scripts/test-portal-fuse.sh
@@ -588,6 +596,9 @@ launcher:
 # Application grid (N6): fullscreen tiles, icons, AppImage entries and search.
 app-grid:
     ./scripts/test-app-grid.sh
+
+steam-shortcuts:
+    dbus-run-session -- bash scripts/test-steam-shortcuts.sh
 
 font-installer:
     bash scripts/test-font-installer.sh
@@ -867,7 +878,7 @@ smoke: golden mica acrylic drm term-input dnd mpris files-drop shell sandbox lay
 # Full regression before a release. `golden` already runs the SSD scene, and
 # the portal/picker/notify/terminal smoke scenes are covered by the focused
 # tests above, so those duplicates are intentionally not listed.
-verify-all: check ui-feedback golden mica drm csd resize double-click titlebar cursor cursor-resize portal portal-file portal-fuse remote-desktop clipboard-portal screencast save-file doc-lifecycle desktop-app pointer snap shell shell-restart launcher app-grid open-with appimage appimage-ui editor editor-accessibility flatpak-installer flatpak-fonts flatpak-local workspace launcher-keyboard launcher-search launcher-global launcher-accessibility ai-protocol ai-ui ai-accessibility minimize restore dock-motion desktop-interaction dock-unsaved switcher settings settings-accounts settings-input-method settings-live accessibility settings-accessibility settings-permissions settings-policy lock lock-outputs lock-accessibility greeter login-handoff osd files files-accessibility files-collections files-ops files-drop network settings-network session xwayland x11-workspaces x11-popups xdg-popups settings-system settings-display multi-output multi-output-interaction display-config hotplug settings-updates store-accessibility image-layout firstrun installer fullscreen text-input boot-splash ime ime-guard ime-fcitx capability-gate policy-signature flatpak update term-input term-accessibility dnd mpris quick-switches quick-accessibility notification-accessibility overview calendar calendar-app clipboard sandbox sandbox-gui layer-trust touch-swipe touchpad-gestures perf frame-skip trust-signature audit-chain ime-sandbox polkit-agent
+verify-all: check ui-feedback golden mica drm csd surface-tree resize double-click titlebar cursor cursor-resize portal portal-file portal-open-uri portal-fuse remote-desktop clipboard-portal screencast save-file doc-lifecycle desktop-app pointer snap shell shell-restart launcher app-grid steam-shortcuts open-with appimage appimage-ui editor editor-accessibility flatpak-installer flatpak-fonts flatpak-local workspace launcher-keyboard launcher-search launcher-global launcher-accessibility ai-protocol ai-ui ai-accessibility minimize restore dock-motion desktop-interaction dock-unsaved switcher settings settings-accounts settings-input-method settings-live accessibility settings-accessibility settings-permissions settings-policy lock lock-outputs lock-accessibility greeter login-handoff osd files files-accessibility files-collections files-ops files-drop network settings-network session xwayland x11-workspaces x11-popups xdg-popups settings-system settings-display multi-output multi-output-interaction display-config hotplug settings-updates store-accessibility image-layout firstrun installer fullscreen text-input boot-splash ime ime-guard ime-fcitx capability-gate policy-signature flatpak update term-input term-accessibility dnd mpris quick-switches quick-accessibility notification-accessibility overview calendar calendar-app clipboard sandbox sandbox-gui layer-trust touch-swipe touchpad-gestures perf frame-skip trust-signature audit-chain ime-sandbox polkit-agent
 
 # Render typography specimens at 1x/1.5x/2x.
 type:

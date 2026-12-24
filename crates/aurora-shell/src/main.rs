@@ -614,9 +614,7 @@ fn main() -> Result<()> {
             eprintln!("osd hidden");
         }
 
-        if shell.launcher.is_none() && shell.pacing.apps_dirty {
-            shell.reload_apps();
-        }
+        let apps_changed = shell.pacing.apps_dirty && shell.reload_apps();
         shell.tick_session_menu(&qh);
         shell.show_pending_app_crash(&qh);
         let data_changed = shell.pacing.data.changed();
@@ -819,7 +817,7 @@ fn main() -> Result<()> {
         {
             eprintln!("clipboard draw failed: {err:?}");
         }
-        if (launcher_animating || settings_mtime_changed || data_changed)
+        if (launcher_animating || settings_mtime_changed || data_changed || apps_changed)
             && shell.launcher.is_some()
             && let Err(err) = shell.draw_launcher()
         {

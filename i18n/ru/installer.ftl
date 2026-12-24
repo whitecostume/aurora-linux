@@ -84,3 +84,10 @@ installer-flatpak-runtime-success = Среда выполнения устано
 installer-perm-network = Доступ к сети
 installer-perm-home = Полный доступ к домашней папке
 installer-perm-wayland = Дисплей Wayland
+
+installer-blocked-title = Невозможно установить приложение
+installer-blocked-description = Проверьте совместимость пакета и место на диске.
+installer-blocked-status = Устраните проблемы перед установкой
+installer-blocked-architecture = Несовместимая архитектура. Пакет: { $pkg }. Система: { $host }.
+installer-blocked-damaged = Пакет неполный или повреждён. Скачайте его заново.
+installer-blocked-space = Не хватает места на диске. Освободите место и повторите попытку.

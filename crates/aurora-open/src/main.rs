@@ -169,6 +169,9 @@ fn main() -> Result<ExitCode> {
     };
 
     let command = launch_command(entry, &absolute_path(&path)?);
+    if command.is_empty() {
+        return Ok(ExitCode::from(EXIT_NO_HANDLER));
+    }
     if dry_run {
         println!("{}", shell_join(&command));
         return Ok(ExitCode::SUCCESS);
@@ -253,6 +256,7 @@ pub fn launch_command(entry: &AppEntry, path: &std::path::Path) -> Vec<PathBuf> 
     let appd = appd_path();
     let mut command = vec![appd];
     match &entry.source {
+        AppSource::SteamGame { .. } => return vec![],
         AppSource::Flatpak { app_id } => {
             command.push(PathBuf::from("flatpak"));
             command.push(PathBuf::from("--id"));

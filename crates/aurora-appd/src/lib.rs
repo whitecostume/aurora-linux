@@ -1174,7 +1174,7 @@ impl Sandbox {
 
     /// Build the `bwrap` command for `program args...`.
     pub fn command(&self, program: &OsStr, args: &[OsString]) -> Result<Command> {
-        self.command_with_appimage(program, args, None)
+        self.command_with_appimage(program, args, None, None)
     }
 
     pub fn command_with_appimage(
@@ -1182,6 +1182,7 @@ impl Sandbox {
         program: &OsStr,
         args: &[OsString],
         appimage: Option<&Path>,
+        exec_result: Option<&OsStr>,
     ) -> Result<Command> {
         let bwrap = env::var_os("AURORA_BWRAP").unwrap_or_else(|| OsString::from("bwrap"));
         let mut command = Command::new(&bwrap);
@@ -1412,13 +1413,31 @@ impl Sandbox {
                 OsStr::new("unix:path=/run/app/bus"),
             );
         }
-        if appimage.is_some() {
+        if let Some(image) = appimage {
             // Keep per-app temporary sockets (such as Chromium's SingletonSocket)
             // inside the app's own isolated runtime directory so a second launch
             // can hand off to the existing instance without sharing host `/tmp`.
             let app_tmp = self.space.runtime().join("tmp");
-            let _ = fs::create_dir_all(&app_tmp);
-            let _ = fs::set_permissions(&app_tmp, fs::Permissions::from_mode(0o700));
+            use std::os::unix::fs::OpenOptionsExt;
+            fs::create_dir_all(&app_tmp)?;
+            let tmp = fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
+                .open(&app_tmp)?;
+            tmp.set_permissions(fs::Permissions::from_mode(0o700))?;
+            let (available, executable) = aurora_apps::compatibility::filesystem(&app_tmp)?;
+            if !executable {
+                return Err(std::io::Error::from_raw_os_error(libc::EACCES))
+                    .context("AppImage TMPDIR is mounted noexec");
+            }
+            // Compressed size is a lower-bound estimate, not a reservation.
+            let needed = fs::metadata(image)?.len();
+            if available < needed {
+                return Err(std::io::Error::from_raw_os_error(libc::ENOSPC))
+                    .context("insufficient space in AppImage TMPDIR");
+            }
+            // Child Type 2 runtimes cannot rely on a host FUSE mount.
+            set("APPIMAGE_EXTRACT_AND_RUN", OsStr::new("1"));
             set("TMPDIR", OsStr::new("/run/app/tmp"));
         }
         if self.trusted_ime {
@@ -1438,15 +1457,14 @@ impl Sandbox {
             .arg("/app/home")
             .arg("--")
             .arg("/run/aurora-exec")
-            .arg("seccomp-exec")
-            .arg("--");
+            .arg("seccomp-exec");
         if private_x11 {
-            command
-                .arg("/run/aurora-exec")
-                .arg("app-image-exec")
-                .arg("--");
+            command.args(["--", "/run/aurora-exec", "app-image-exec"]);
         }
-        command.arg(program).args(args);
+        if let Some(name) = exec_result {
+            command.arg("--exec-result").arg(name);
+        }
+        command.arg("--").arg(program).args(args);
 
         let key = self
             .space

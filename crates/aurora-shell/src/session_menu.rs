@@ -6,6 +6,7 @@ use aurora_motion::CubicBezier;
 use aurora_scene::{Fill, GradientStop, Stroke, TextAlign};
 
 mod crash_stack;
+mod launch_failure;
 
 // prototype.html .menu, .menu-head, .menu-item and .menu-sep.
 const MENU_TOP: i32 = 36;
@@ -53,6 +54,7 @@ enum Action {
     ToggleStack,
     SelectStack,
     CopyStack,
+    RemoveApp,
 }
 
 const MENU: [(Action, &str, &str); 6] = [
@@ -159,6 +161,7 @@ pub(super) struct SessionMenu {
     selection: Option<usize>,
     opening: Option<Instant>,
     confirm: Option<Action>,
+    removal: Option<String>,
     crashed_app: Option<crash_stack::Stack>,
     deadline: Option<Instant>,
     seconds: u64,
@@ -255,9 +258,15 @@ impl Shell {
             pool,
             size: (0, 0),
             regions: Vec::new(),
-            selection: None,
+            selection: crashed_app
+                .as_ref()
+                .and_then(|report| report.failure.as_ref().map(|_| 0)),
             opening: None,
             confirm: None,
+            removal: crashed_app
+                .as_ref()
+                .filter(|r| r.failure.is_some())
+                .and_then(|r| self.launch_removal_ref(&r.app_id)),
             crashed_app: crashed_app
                 .map(|report| crash_stack::Stack::new(report, self.settings.language)),
             deadline: None,
@@ -513,6 +522,10 @@ impl Shell {
         stack: &mut crash_stack::Stack,
     ) {
         let (width, height) = (menu.size.0 as i32, menu.size.1 as i32);
+        if let Some(reason) = &stack.report.failure {
+            self.paint_launch_failure(scene, menu, theme, &stack.report.app_id, reason);
+            return;
+        }
         let mut shade = theme.ink;
         shade[3] = if theme.dark { 128 } else { 46 };
         scene.panel(Region::new(0, 0, width, height), 0., shade, None);
@@ -801,6 +814,15 @@ impl Shell {
                 } else {
                     index
                 };
+                // The safe action keeps keyboard focus outside the buttons.
+                let hover = hover.or_else(|| {
+                    menu.crashed_app
+                        .as_ref()?
+                        .report
+                        .failure
+                        .as_ref()
+                        .map(|_| 0)
+                });
                 if menu.selection != hover {
                     menu.selection = hover;
                     self.redraw_session_menu(qh);
@@ -918,6 +940,19 @@ impl Shell {
             && let Some(stack) = menu.crashed_app.as_mut()
         {
             match action {
+                Action::RemoveApp if menu.removal.is_some() => {
+                    if menu.confirm == Some(Action::RemoveApp) {
+                        let id = stack.report.app_id.clone();
+                        let reference = menu.removal.take().unwrap();
+                        self.close_session_menu();
+                        if self.launch_removal_ref(&id).as_ref() == Some(&reference) {
+                            launch_failure::remove(reference);
+                        }
+                        return;
+                    }
+                    menu.confirm = Some(Action::RemoveApp);
+                    menu.selection = Some(0);
+                }
                 Action::ToggleStack => {
                     stack.expanded = !stack.expanded;
                     menu.selection = None;
@@ -962,7 +997,11 @@ impl Shell {
             Action::PowerOff => {
                 self.request_power(aurora_common::power::SessionPowerAction::PowerOff)
             }
-            Action::Cancel | Action::ToggleStack | Action::SelectStack | Action::CopyStack => {}
+            Action::RemoveApp
+            | Action::Cancel
+            | Action::ToggleStack
+            | Action::SelectStack
+            | Action::CopyStack => {}
         }
     }
 }

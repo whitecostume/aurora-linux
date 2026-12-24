@@ -54,6 +54,7 @@ use aurora_ui::{
     scene::canvas_node,
 };
 
+mod chooser;
 mod sidebar;
 
 // The design's file manager, at its own sizes: `.files-side` is 178 px,
@@ -206,6 +207,7 @@ fn main() -> Result<()> {
         needs_reload: true,
         picker: chooser,
         chooser_only,
+        remember_choice: false,
         prompt: None,
         storage: storage_ui::Panel::default(),
         context: None,
@@ -457,6 +459,7 @@ struct App {
     /// choice.
     picker: Option<Picker>,
     chooser_only: bool,
+    remember_choice: bool,
     /// A one-field prompt for rename / new-folder, with what it will do.
     prompt: Option<Prompt>,
     storage: storage_ui::Panel,
@@ -807,6 +810,7 @@ struct Picker {
 #[derive(Clone, Copy)]
 enum PickerAction {
     Choose(usize),
+    ToggleRemember,
     Remember,
     Cancel,
 }
@@ -1353,12 +1357,17 @@ impl App {
     fn handle_picker(&mut self, action: PickerAction) {
         if self.chooser_only {
             match action {
+                PickerAction::ToggleRemember => self.remember_choice = !self.remember_choice,
                 PickerAction::Cancel => self.exit = true,
                 PickerAction::Choose(usize::MAX) | PickerAction::Remember => {
                     if let Some(picker) = &self.picker
                         && let Some((id, _)) = picker.candidates.get(picker.selected)
                     {
-                        println!("{id}");
+                        if self.remember_choice || matches!(action, PickerAction::Remember) {
+                            println!("remember\t{id}");
+                        } else {
+                            println!("{id}");
+                        }
                         self.exit = true;
                     }
                 }
@@ -1386,6 +1395,7 @@ impl App {
             None => return,
         };
         match action {
+            PickerAction::ToggleRemember => unreachable!("portal checkbox"),
             PickerAction::Choose(index) => {
                 let index = if index == usize::MAX {
                     selected
@@ -2519,6 +2529,9 @@ impl App {
         feedback.sample(self.theme.reduce_motion);
         self.regions.clear();
         self.ime_cursor = None;
+        if self.chooser_only {
+            return self.draw_chooser(width, height);
+        }
         let toolbar = self.px(TOOLBAR);
         let column_header = self.px(COLUMN_HEADER);
         let row_height = self.px(ROW_HEIGHT);
@@ -2549,10 +2562,6 @@ impl App {
 
         let mut canvas = RasterSurface::new_transparent(width, height);
         canvas.fill_rect(0, 0, width, height, background);
-        if self.chooser_only {
-            self.draw_picker(&mut canvas, width, height);
-            return self.present(canvas, width, height, feedback);
-        }
 
         // ---- sidebar ------------------------------------------------------
         // `.files-side`: 178 px, three headed groups (收藏 / 位置 / 其他),
@@ -4260,7 +4269,7 @@ impl App {
         let cancel_width = px(88);
         let open_x = x + card_width - 24 - open_width;
         let always_x = open_x - 8 - always_width;
-        let cancel_x = if self.chooser_only { open_x } else { always_x } - 8 - cancel_width;
+        let cancel_x = always_x - 8 - cancel_width;
         for (button_x, button_width, label, action, primary) in [
             (
                 open_x,
@@ -4288,9 +4297,7 @@ impl App {
                 false,
             ),
         ] {
-            if (self.chooser_only && matches!(action, PickerAction::Remember))
-                || (!enabled && !matches!(action, PickerAction::Cancel))
-            {
+            if !enabled && !matches!(action, PickerAction::Cancel) {
                 continue;
             }
             canvas.fill_rounded_rect(
@@ -4766,6 +4773,20 @@ impl App {
     fn handle_pointer(&mut self, ctx: &mut AppContext<'_>, event: &PointerInput) -> bool {
         let (x, y) = (event.x, event.y);
         let (button, press_serial) = match event.kind {
+            PointerEventKind::Axis { vertical, .. } if self.chooser_only => {
+                if let Some(picker) = &mut self.picker {
+                    let delta = if vertical.discrete != 0 {
+                        vertical.discrete
+                    } else {
+                        vertical.absolute.total_cmp(&0.0) as i32
+                    };
+                    picker.selected = picker
+                        .selected
+                        .saturating_add_signed(delta as isize)
+                        .min(picker.candidates.len().saturating_sub(1));
+                }
+                return true;
+            }
             PointerEventKind::Axis { vertical, .. }
                 if self.text_size != TextSize::Normal
                     && x < f64::from(SIDEBAR)
@@ -5605,6 +5626,11 @@ impl App {
         if self.picker.is_some() {
             match event.keysym {
                 Keysym::Escape => self.handle_picker(PickerAction::Cancel),
+                Keysym::space
+                    if self.chooser_only && !event.repeat && self.text_size == TextSize::Normal =>
+                {
+                    self.handle_picker(PickerAction::ToggleRemember);
+                }
                 Keysym::Return | Keysym::KP_Enter
                     if self
                         .picker
@@ -5984,6 +6010,9 @@ impl AuroraApp for App {
                     ctx.request_redraw();
                 }
             }
+        }
+        if self.exit {
+            ctx.request_exit();
         }
     }
 

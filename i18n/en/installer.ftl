@@ -84,3 +84,10 @@ installer-flatpak-runtime-success = The runtime is installed.
 installer-perm-network = Network access
 installer-perm-home = Full access to your home folder
 installer-perm-wayland = Wayland display
+
+installer-blocked-title = Cannot install this app
+installer-blocked-description = Use a complete package for this computer and check free disk space.
+installer-blocked-status = Resolve these issues before installing
+installer-blocked-architecture = Incompatible architecture. Package: { $pkg }. Computer: { $host }.
+installer-blocked-damaged = Incomplete or damaged package. Download it again.
+installer-blocked-space = Not enough disk space. Free up space and try again.

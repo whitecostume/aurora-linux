@@ -51,15 +51,30 @@ impl DmabufHandler for App {
         dmabuf: Dmabuf,
         notifier: ImportNotifier,
     ) {
-        // The compositor has no renderer of its own here: each backend owns
-        // one. Format support was captured at startup from that renderer, so
-        // the check here is the same one the renderer would make. The actual
-        // import happens lazily when the surface is drawn; a failure there
-        // leaves the window blank rather than killing the session.
-        if self.dmabuf_formats.contains(&dmabuf.format()) {
-            let _ = notifier.successful::<App>();
+        // The renderer belongs to the backend. Bound outstanding imports
+        // within one dispatch and answer even if no frame is scheduled.
+        if self.dmabuf_formats.contains(&dmabuf.format()) && self.pending_imports.len() < 256 {
+            self.pending_imports.push((dmabuf, notifier));
         } else {
             notifier.failed();
+        }
+    }
+}
+
+impl App {
+    pub(super) fn complete_imports(&mut self, renderer: &mut GlesRenderer) {
+        for (buffer, notifier) in self.pending_imports.drain(..) {
+            // Matching a format alone cannot establish that EGL can import
+            // this allocation, its strides and its plane layout.
+            match renderer.import_dmabuf(&buffer, None) {
+                Ok(_) => {
+                    let _ = notifier.successful::<App>();
+                }
+                Err(error) => {
+                    warn!(?error, format = ?buffer.format(), "rejecting dma-buf import");
+                    notifier.failed();
+                }
+            }
         }
     }
 }
@@ -679,7 +694,7 @@ impl App {
         window
             .toplevel
             .with_pending_state(|state| state.size = Some(size));
-        window.geometry_configure = Some(window.toplevel.send_configure());
+        window.configure_geometry();
     }
 
     /// The output a surface belongs to. Surfaces that carry no assignment

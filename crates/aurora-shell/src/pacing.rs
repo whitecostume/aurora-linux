@@ -92,6 +92,8 @@ fn watch_apps(peers: &wake::Peers) -> Option<OwnedFd> {
         index += 1;
     }
     paths.extend(aurora_apps::appimage_dir());
+    // Desktop shortcuts are only scanned one directory deep.
+    paths.extend(aurora_apps::steam::watch_paths());
     let fd = wake::directories(paths).ok()?;
     peers.register(&fd).ok()?;
     Some(fd)

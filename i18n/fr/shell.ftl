@@ -150,3 +150,14 @@ crash-stack-hide = Masquer la pile
 crash-stack-select-all = Tout sélectionner
 crash-stack-copy = Copier
 crash-stack-empty = Aucune trace de la pile disponible.
+
+launch-title = Démarrage impossible
+launch-close = Fermer
+launch-remove = Désinstaller
+launch-execution = Vérifiez les autorisations ou réinstallez l’application.
+launch-confirm = Désinstaller ?
+launch-description = Le fichier téléchargé sera conservé.
+launch-cancel = Annuler
+launch-architecture = Architecture incompatible. Paquet : { $pkg }. Système : { $host }.
+launch-damaged = Paquet incomplet ou endommagé. Téléchargez-le à nouveau.
+launch-space = Espace disque insuffisant. Libérez de l’espace et réessayez.

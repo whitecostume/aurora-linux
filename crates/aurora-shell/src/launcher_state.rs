@@ -155,15 +155,25 @@ impl Shell {
         }
     }
 
-    pub(super) fn reload_apps(&mut self) {
+    pub(super) fn reload_apps(&mut self) -> bool {
         self.pacing.apps_dirty = false;
         let apps = aurora_apps::Registry::load();
         if apps.entries() != self.apps.entries() {
             self.apps = apps;
+            // Hit targets and search results contain indices into the old registry.
+            if let Some(launcher) = &mut self.launcher {
+                launcher.selected = 0;
+                launcher.offset = 0;
+                launcher.buttons.clear();
+                launcher.hits_category = None;
+            }
+            self.refresh_search();
             self.invalidate_dock_window_rows();
             self.icon_cache.clear();
             self.dirty = true;
+            return true;
         }
+        false
     }
 
     pub(super) fn toggle_launcher(

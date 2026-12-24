@@ -48,7 +48,10 @@ key() {
     call NotifyKeyboardKeycode "$session" '{}' "$1" 0 >/dev/null
 }
 scene() {
-    export WAYLAND_DISPLAY="aurora-files-size-$1" AURORA_SESSION_FILE="$tmp/desktop-$1.json"
+    export WAYLAND_DISPLAY="aurora-files-size-$1" AURORA_SESSION_FILE="$tmp/desktop-$1-$2.json"
+    if [[ "$2" == 1440x900 && ( "$1" == chooser || "$1" == empty ) ]]; then
+        printf '%s\n' '{"windows":[{"app_id":"org.aurora.Files","workspace":0,"x":470,"y":280,"width":500,"height":340,"maximized":false}]}' >"$AURORA_SESSION_FILE"
+    fi
     if [[ "$2" == 800x600 ]]; then
         printf '%s\n' '{"windows":[{"app_id":"org.aurora.Files","workspace":0,"x":95,"y":43,"width":698,"height":520,"maximized":false}]}' >"$AURORA_SESSION_FILE"
     fi
@@ -59,6 +62,8 @@ scene() {
     local args=("${3:-$directory}")
     if [[ "$1" == chooser ]]; then
         args=(--choose-app 'Design notes.txt' text/plain org.aurora.Editor org.aurora.Editor org.aurora.Files)
+    elif [[ "$1" == empty ]]; then
+        args=(--choose-app 'Design notes.unknown' application/x-unknown '')
     fi
     "$bin/aurora-files" "${args[@]}" >"$tmp/files.log" 2>&1 & pids+=("$!")
     wait_for_log "$tmp/portal.log" 'aurora-portal ready'
@@ -208,10 +213,41 @@ expect_layout 'view=grid selected=Some(6)'
 stop_scene
 unset AURORA_FILES_GRID
 
+configure 150 true 2
 scene chooser 800x600
-expect_layout 'files-picker row_height=57 button_height=48 candidates=2'
+expect_layout 'name=files.chooser.row.1 .* h=57$'
+expect_layout 'name=files.chooser.open .* h=48$'
 key 108
 capture open-with-150
 key 28
 expect_layout '^org.aurora.Files$'
+stop_scene
+configure 100 true 0
+scene chooser 1440x900
+expect_layout 'name=files.chooser x=20 y=40 w=460 h=260$'
+expect_layout 'name=files.chooser.row.1 .* h=38$'
+expect_layout 'name=files.chooser.check .* h=14$'
+capture chooser-dark
+key 57
+for style in light violet green amber motion transparency; do
+    case "$style" in
+        light) configure 100 false 0 ;;
+        violet) configure 100 true 1 ;;
+        green) configure 100 true 2 ;;
+        amber) configure 100 true 3 ;;
+        motion) configure 100 true 0 false true ;;
+        transparency) configure 100 true 0 false false true ;;
+    esac
+    sleep .4
+    capture "chooser-$style"
+done
+key 28
+expect_layout $'^remember\torg.aurora.Editor$'
+stop_scene
+scene empty 1440x900
+expect_layout 'name=files.no-handler .* h=130$'
+expect_layout 'name=files.chooser.cancel .* h=32$'
+if grep -qE 'name=files.chooser.(open|check|row)' "$tmp/files.log"; then exit 1; fi
+capture chooser-empty
+key 28
 echo "Files accessibility scenes passed: $out"

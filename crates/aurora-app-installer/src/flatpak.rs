@@ -21,6 +21,7 @@ pub struct Source {
     input: Input,
     pub reference: FlatpakRef,
     arch: String,
+    installed_size: u64,
 }
 
 enum Input {
@@ -119,7 +120,10 @@ impl Source {
                 reference.url.as_deref().is_some_and(|url| !url.is_empty()),
                 "missing repository URL"
             );
-            let arch: String = libflatpak::default_arch()
+            let arch: String = keyfile
+                .string(section, "Arch")
+                .ok()
+                .or_else(libflatpak::default_arch)
                 .context("Flatpak has no default architecture")?
                 .into();
             let kind = if reference.is_runtime {
@@ -139,6 +143,7 @@ impl Source {
             );
             return Ok(Self {
                 input: Input::Reference(data),
+                installed_size: 0,
                 reference,
                 arch,
             });
@@ -160,9 +165,19 @@ impl Source {
         let commit = bundle.commit().context("bundle has no commit")?.into();
         Ok(Self {
             input: Input::Bundle { file, stat, commit },
+            installed_size: bundle.installed_size(),
             reference,
             arch,
         })
+    }
+
+    pub fn issues(&self) -> Result<Vec<aurora_apps::compatibility::Issue>> {
+        use aurora_apps::compatibility::{architecture_issue, check_space};
+        let mut issues: Vec<_> = architecture_issue(&self.arch).into_iter().collect();
+        // A remote reference has no local size estimate. Flatpak checks the
+        // resolved deployment and missing runtimes during its transaction.
+        check_space(&mut issues, &user_installation_dir(), self.installed_size)?;
+        Ok(issues)
     }
 
     fn kind(&self) -> RefKind {
@@ -216,6 +231,7 @@ impl Source {
         cancel: &gio::Cancellable,
         report: impl Fn(Progress) + 'static,
     ) -> Result<Option<Launch>> {
+        ensure!(self.issues()?.is_empty(), "incompatible Flatpak");
         // Flatpak and OSTree dispatch progress on the worker's thread-default
         // context. The GUI can cancel without killing a deployment process.
         glib::MainContext::new().with_thread_default(|| {

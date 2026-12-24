@@ -457,7 +457,8 @@ fn window_layers(app: &App, index: usize) -> impl Iterator<Item = WindowLayer<'_
                     rect: w.visual_frame(),
                     alpha,
                     radius: w.radius(),
-                    focused: !w.x11.is_fullscreen() && app.active.as_ref() == Some(&w.surface),
+                    focused: crate::xwayland::x11_ssd(&w.x11)
+                        && app.active.as_ref() == Some(&w.surface),
                     native: None,
                 })
             }

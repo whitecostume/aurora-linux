@@ -36,11 +36,27 @@ cat >"$tmp/ewmh.c" <<'EOF'
 #include <string.h>
 #include <X11/Xatom.h>
 #include <X11/Xlib.h>
+#include <X11/Xutil.h>
 
 int main(int argc, char **argv) {
-    if (argc != 4) return 1;
+    if (argc != 4 && !(argc == 2 && !strcmp(argv[1], "csd"))) return 1;
     Display *display = XOpenDisplay(NULL);
     if (!display) return 1;
+    if (argc == 2) {
+        Window client = XCreateSimpleWindow(display, DefaultRootWindow(display),
+                                             200, 150, 640, 420, 0, 0, 0x00aa88);
+        Atom motif = XInternAtom(display, "_MOTIF_WM_HINTS", False);
+        unsigned long hints[] = {2, 0, 0, 0, 0};
+        XChangeProperty(display, client, motif, motif, 32, PropModeReplace,
+                        (unsigned char *)hints, 5);
+        XSizeHints limits = {.flags = PMinSize | PMaxSize, .min_width = 410,
+                             .min_height = 280, .max_width = 920, .max_height = 600};
+        XSetWMNormalHints(display, client, &limits);
+        XStoreName(display, client, "CSD Limits");
+        XMapWindow(display, client);
+        XEvent next;
+        for (;;) XNextEvent(display, &next);
+    }
     Window window = strtoul(argv[1], NULL, 0);
     if (strcmp(argv[2], "resize") == 0) {
         XMoveResizeWindow(display, window, 300, 240, 200, 180);
@@ -88,29 +104,7 @@ for _ in {1..100}; do [[ ! -s "$tmp/display" ]] || break; sleep .05; done
 export DISPLAY
 DISPLAY=$(<"$tmp/display")
 
-service=org.freedesktop.impl.portal.desktop.aurora
-object=/org/freedesktop/portal/desktop
-session="$object/session/scene/x11_workspaces"
-app=org.aurora.TestClient
-call() {
-    gdbus call --session --dest "$service" --object-path "$object" \
-        --method "org.freedesktop.impl.portal.RemoteDesktop.$1" -- "${@:2}"
-}
-for _ in {1..100}; do
-    gdbus introspect --session --dest "$service" --object-path "$object" >/dev/null 2>&1 && break
-    sleep .03
-done
-[[ $(call CreateSession "$object/request/scene/one" "$session" "$app" '{}') == *'uint32 0'* ]]
-[[ $(call SelectDevices "$object/request/scene/two" "$session" "$app" "{'types': <uint32 3>}") == *'uint32 0'* ]]
-[[ $(call Start "$object/request/scene/three" "$session" "$app" '' '{}') == *'uint32 0'* ]]
-px=0 py=0
-move() {
-    call NotifyPointerMotion "$session" '{}' "$(($1-px)).0" "$(($2-py)).0" >/dev/null
-    px=$1 py=$2
-}
-button() { call NotifyPointerButton "$session" '{}' 272 "$1" >/dev/null; }
-click() { move "$1" "$2"; button 1; button 0; }
-key() { call NotifyKeyboardKeycode "$session" '{}' "$1" "$2" >/dev/null; }
+source scripts/lib-scene-input.sh
 control() {
     python3 - "$XDG_RUNTIME_DIR/aurora-control.sock" "$1" "$2" <<'PY'
 import json, socket, sys
@@ -132,11 +126,11 @@ capture() {
 }
 capture_secondary_fullscreen() {
     # The X11 configure and the shell's first chip buffer arrive separately.
-    # Wait for both, including on slow software renderers.
+    # Wait for both. The moving pupil can cover one sample but not both.
     local scene=$1
     for _ in {1..20}; do
         capture "$scene" 2880x1028
-        if [[ "$(convert "$out/$scene.png" -format '%[fx:p{1700,430}.r==1&&p{2866,153}.r>0]' info:)" == 1 ]]; then
+        if [[ "$(convert "$out/$scene.png" -format '%[fx:(p{1700,430}.r==1||p{1780,700}.r==1)&&p{2866,153}.r>0]' info:)" == 1 ]]; then
             return 0
         fi
         sleep .05
@@ -167,10 +161,40 @@ snapshot() {
     return 1
 }
 
+# A client that paints its own frame keeps the same content origin on
+# every configure. Exercise both limits within one uninterrupted grab.
+"$tmp/ewmh" csd >"$tmp/csd.log" 2>&1 &
+csd=$!
+pids+=("$csd")
+id=0
+snapshot 'any(.windows[]; .title == "CSD Limits")'
+expect_geometry() {
+    local info
+    for _ in {1..40}; do
+        info=$(LC_ALL=C xwininfo -name "CSD Limits")
+        if [[ $(awk '/Absolute upper-left X:|Absolute upper-left Y:|^  Width:|^  Height:/ {print $NF}' <<<"$info" | paste -sd, -) == "200,150,$1,$2" ]]; then return; fi
+        sleep .05
+    done
+    echo "$info" >&2
+    return 1
+}
+expect_geometry 640 420
+move 838 568
+button 1
+move 490 350
+expect_geometry 410 280
+move 1300 850
+expect_geometry 920 600
+button 0
+expect_geometry 920 600
+kill "$csd"
+wait "$csd" || true
+snapshot '(.windows | length) == 0'
+move 0 0
 xeyes +shape -geometry 300x220+200+150 -bg '#2a9a41' -title 'Workspace Eyes' >"$tmp/eyes.log" 2>&1 &
 eyes=$!
 pids+=("$eyes")
-wait_for_log "$tmp/comp.log" "X11 window mapped"
+snapshot 'any(.windows[]; .title == "Workspace Eyes")'
 id=$(control snapshot '{}' | jq -er '.windows[] | select(.title == "Workspace Eyes") | .id')
 snapshot '.active == $id and .windows[0].workspace == 0'
 capture visible
@@ -634,7 +658,7 @@ for variant in ("dark", "light", "blue", "violet", "amber", "motion", "transpare
     scene = f"x11-fullscreen-{variant}"
     for x, y in ((1458, 138), (1458, 245), (1458, 1015), (2869, 1015)):
         assert crop(scene, x, y) == background, (variant, x, y)
-    assert crop(scene, 1700, 430) == b"\xff" * 3, variant
+    assert b"\xff" * 3 in (crop(scene, 1700, 430), crop(scene, 1780, 700)), variant
     assert crop(scene, 2866, 153) != crop(scene, 2869, 153), variant
     assert crop(scene, 2869, 153) == background, variant
     assert crop(scene, 2750, 137) == crop(scene, 2750, 171) == background, variant

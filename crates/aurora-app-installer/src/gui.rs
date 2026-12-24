@@ -89,12 +89,15 @@ impl State {
     }
 }
 
+mod blocked;
 enum Event {
+    Blocked(Option<Package>, Vec<aurora_apps::compatibility::Issue>),
     Checked(std::result::Result<(Package, bool, Option<image::RgbaImage>), String>),
     Progress(Progress),
     Finished(Result<(Option<Launch>, Option<image::RgbaImage>)>),
 }
 struct App {
+    issues: Vec<aurora_apps::compatibility::Issue>,
     text: TextRenderer,
     theme: Theme,
     path: PathBuf,
@@ -128,6 +131,7 @@ pub fn run(path: PathBuf, format: PackageInstaller) -> Result<()> {
     i18n::set_language(settings.language);
     let (tx, rx) = mpsc::channel();
     let mut app = App {
+        issues: Vec::new(),
         text: TextRenderer::new(),
         theme: Theme::from(&settings),
         path,
@@ -261,6 +265,7 @@ impl App {
         println!("app-installer state={}", state.name());
     }
     fn check(&mut self) {
+        self.issues.clear();
         self.source = None;
         self.package_icon = None;
         self.error = None;
@@ -270,19 +275,30 @@ impl App {
         let path = self.path.clone();
         let format = self.format;
         std::thread::spawn(move || {
-            let _ = tx.send(Event::Checked(
-                Package::inspect(format, &path)
-                    .map(|(package, replace)| {
-                        let icon = package.preview_icon();
-                        (package, replace, icon)
-                    })
-                    .map_err(|e| format!("{e:#}")),
-            ));
+            use crate::backend::Inspection;
+            let _ = tx.send(match Package::inspect(format, &path) {
+                Ok(Inspection::Ready(package, replace)) => {
+                    let icon = package.preview_icon();
+                    Event::Checked(Ok((package, replace, icon)))
+                }
+                Ok(Inspection::Blocked(package, issues)) => Event::Blocked(package, issues),
+                Err(e) => Event::Checked(Err(format!("{e:#}"))),
+            });
         });
     }
     fn poll(&mut self) {
         while let Ok(event) = self.rx.try_recv() {
             match event {
+                Event::Blocked(source, issues) => {
+                    self.source = source;
+                    self.issues = issues;
+                    self.transition(State::Confirm);
+                    self.focus = Some(0);
+                    println!(
+                        "app-installer state=blocked reasons={} install=false",
+                        self.issues.len()
+                    );
+                }
                 Event::Checked(Ok((source, replace, icon))) => {
                     self.replace = replace;
                     self.source = Some(source);
@@ -397,7 +413,8 @@ impl App {
         if self.state == State::CancelConfirm && self.control.is_cancelled() {
             return false;
         }
-        index >= self.first_action()
+        (index == 0 || self.issues.is_empty())
+            && index >= self.first_action()
             && !(index == 1 && matches!(self.state, State::Checking | State::Installing))
     }
     fn close(&mut self) {
@@ -446,6 +463,9 @@ impl App {
         }
     }
     fn draw(&mut self, feedback: &mut aurora_ui::Feedback) -> SceneNode {
+        if !self.issues.is_empty() {
+            return self.draw_blocked();
+        }
         let mut canvas = RasterSurface::new_transparent(WIDTH, HEIGHT);
         canvas.fill_rect(0, 0, WIDTH, HEIGHT, color(self.theme.surface));
         let view = view::Presentation::for_app(self);

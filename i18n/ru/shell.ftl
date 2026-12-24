@@ -156,3 +156,14 @@ crash-stack-hide = Скрыть стек
 crash-stack-select-all = Выбрать всё
 crash-stack-copy = Копировать
 crash-stack-empty = Трассировка стека недоступна.
+
+launch-title = Ошибка запуска
+launch-close = Закрыть
+launch-remove = Удалить
+launch-execution = Проверьте права доступа или переустановите приложение.
+launch-confirm = Удалить приложение?
+launch-description = Исходный загруженный файл сохранится.
+launch-cancel = Отмена
+launch-architecture = Несовместимая архитектура. Пакет: { $pkg }. Система: { $host }.
+launch-damaged = Пакет неполный или повреждён. Скачайте его заново.
+launch-space = Не хватает места на диске. Освободите место и повторите попытку.

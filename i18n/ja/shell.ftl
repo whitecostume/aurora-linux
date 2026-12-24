@@ -138,3 +138,14 @@ crash-stack-hide = スタックを隠す
 crash-stack-select-all = すべて選択
 crash-stack-copy = コピー
 crash-stack-empty = スタックトレースはありません。
+
+launch-title = 起動できません
+launch-close = 閉じる
+launch-remove = アンインストール
+launch-execution = 実行できません。権限を確認するか再インストールしてください。
+launch-confirm = 削除しますか？
+launch-description = 元のダウンロードファイルは残ります。
+launch-cancel = キャンセル
+launch-architecture = 非対応の構成です。パッケージは { $pkg }、端末は { $host } です。
+launch-damaged = パッケージが破損しています。再ダウンロードしてください。
+launch-space = ディスク容量が不足しています。空きを確保してください。

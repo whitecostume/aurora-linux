@@ -27,60 +27,6 @@ pub(super) fn control_for_hit(hit: Hit) -> Option<titlebar::Control> {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct ResizeEdges {
-    pub(super) left: bool,
-    pub(super) right: bool,
-    pub(super) top: bool,
-    pub(super) bottom: bool,
-}
-
-impl ResizeEdges {
-    pub(super) fn any(self) -> bool {
-        self.left || self.right || self.top || self.bottom
-    }
-
-    pub(super) fn at(frame: Rectangle<i32, Logical>, point: Point<i32, Logical>) -> Self {
-        let left = point.x - frame.loc.x;
-        let right = frame.size.w - 1 - left;
-        let top = point.y - frame.loc.y;
-        let bottom = frame.size.h - 1 - top;
-        const EDGE: i32 = 6;
-        // Extend each corner along both edges so the rounded tip needn't be
-        // targeted precisely. The window's content still owns the interior.
-        const CORNER: i32 = 18;
-        let horizontal = left.min(right) < EDGE;
-        let vertical = top.min(bottom) < EDGE;
-        Self {
-            left: left < EDGE || vertical && left < CORNER,
-            right: right < EDGE || vertical && right < CORNER,
-            top: top < EDGE || horizontal && top < CORNER,
-            bottom: bottom < EDGE || horizontal && bottom < CORNER,
-        }
-    }
-
-    pub(super) fn drag(
-        self,
-        start: Rectangle<i32, Logical>,
-        dx: i32,
-        dy: i32,
-        min: Size<i32, Logical>,
-        max: Size<i32, Logical>,
-    ) -> Rectangle<i32, Logical> {
-        let width = start.size.w + (i32::from(self.right) - i32::from(self.left)) * dx;
-        let height = start.size.h + (i32::from(self.bottom) - i32::from(self.top)) * dy;
-        let width = width.clamp(min.w, max.w.max(min.w));
-        let height = height.clamp(min.h, max.h.max(min.h));
-        Rectangle::new(
-            Point::from((
-                start.loc.x + i32::from(self.left) * (start.size.w - width),
-                start.loc.y + i32::from(self.top) * (start.size.h - height),
-            )),
-            Size::from((width, height)),
-        )
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum SnapZone {
     Left,
@@ -436,15 +382,7 @@ impl XdgShellHandler for App {
             },
             _ => return,
         };
-        let window = self.windows[index].xdg();
-        self.grab = Some(Grab::Resize {
-            surface: window.surface().clone(),
-            edges,
-            start_pointer: self.pointer_location,
-            start_position: window.position,
-            start_content: window.content_size,
-        });
-        self.snap_preview = None;
+        self.begin_resize(index, edges, self.pointer_location);
         let time = self.now_ms();
         self.release_pointer_for_compositor_grab(time);
     }
@@ -652,8 +590,7 @@ impl SessionLockHandler for App {
         info!("session lock requested");
         self.overview = false;
         self.finish_switcher(false);
-        self.snap_preview = None;
-        self.grab = None;
+        self.interrupt_pointer_grab();
         // The lock screen swallows input, so a drag cannot be completed or
         // cancelled by the user; cancel it now rather than leaving the icon
         // frozen above the lock surface.
@@ -777,7 +714,14 @@ impl CompositorHandler for App {
         self.popup_manager.commit(surface);
         self.popup_manager.cleanup();
         self.popup_grabs.retain(|grab| !grab.has_ended());
-        self.update_window_metadata(surface);
+        use smithay::wayland::compositor::{get_parent, is_sync_subsurface};
+        if !is_sync_subsurface(surface) {
+            let mut root = surface.clone();
+            while let Some(parent) = get_parent(&root) {
+                root = parent;
+            }
+            self.update_window_metadata(&root);
+        }
         self.update_layer_metadata(surface);
         if self.timing.is_cursor_surface(surface) {
             self.note_scene_change();
@@ -999,7 +943,7 @@ impl App {
         let output = self.work_area_for_window(index);
         let frame = zone.rect(output);
         if let ManagedWindow::X11(w) = &mut self.windows[index] {
-            let geometry = x11_maximized_geometry(frame);
+            let geometry = x11_maximized_geometry(&w.x11, frame);
             if let Err(error) = w.x11.configure(geometry) {
                 warn!(%error,"snapping X11 window failed");
                 return;
@@ -1033,7 +977,7 @@ impl App {
             state.size = Some(size);
             state.states.unset(xdg_toplevel::State::Maximized);
         });
-        window.geometry_configure = Some(window.toplevel.send_configure());
+        window.configure_geometry();
         self.shell_dirty = true;
         self.persist_window(index);
     }
@@ -1069,15 +1013,18 @@ impl App {
             (size, geometry, metadata, configure)
         });
 
-        let Some(size) = size else {
+        if size.is_none() {
             return;
-        };
-        // Client-side shadow pixels sit outside window geometry. Compose the
-        // geometry into the window texture and draw Aurora's shadow once.
+        }
+        // XDG geometry is relative to the root but bounded by the whole
+        // committed tree. A tiny transparent root can host the entire UI.
+        let bounds = smithay::desktop::utils::bbox_from_surface_tree(surface, (0, 0));
         let geometry = geometry
-            .and_then(|rect| rect.intersection(Rectangle::from_size(size)))
-            .filter(|_| !self.windows[index].xdg().ssd)
-            .unwrap_or_else(|| Rectangle::from_size(size));
+            .and_then(|rect| rect.intersection(bounds))
+            .unwrap_or(bounds);
+        if geometry.size.w <= 0 || geometry.size.h <= 0 {
+            return;
+        }
         let size = geometry.size;
 
         let newly_mapped = !self.windows[index].xdg().mapped;
@@ -1171,6 +1118,7 @@ impl App {
         let reduce_motion = self.settings.reduce_motion;
 
         let mut mapped_now = false;
+        let mut resize_done = false;
         {
             let window = self.windows[index].xdg_mut();
             // The client has committed this size. While a configure we sent is
@@ -1190,11 +1138,12 @@ impl App {
             {
                 window.geometry_configure = None;
             }
-            let awaiting_geometry = window.geometry_configure.is_some();
+            let awaiting_geometry = window.awaiting_geometry(configure);
             if !awaiting_geometry {
                 window.content_size = size;
+                window.surface_offset = geometry.loc;
+                resize_done = window.commit_resize(size, configure);
             }
-            window.surface_offset = geometry.loc;
             window.work_top = area.loc.y;
             if window.frame_size().w != previous_frame_width {
                 title_width_changed = true;
@@ -1300,6 +1249,9 @@ impl App {
             }
         }
 
+        if resize_done {
+            self.persist_window(index);
+        }
         if title_changed || title_width_changed {
             self.rasterize_title(index);
             self.shell_dirty = true;
@@ -1508,7 +1460,7 @@ impl App {
                 state.size = Some(size);
                 state.states.unset(xdg_toplevel::State::Maximized);
             });
-            window.geometry_configure = Some(window.toplevel.send_configure());
+            window.configure_geometry();
         } else {
             window.restore = Some((window.position, window.content_size));
             let inset = frame_size_for(
@@ -1526,7 +1478,7 @@ impl App {
                 state.size = Some(size);
                 state.states.set(xdg_toplevel::State::Maximized);
             });
-            window.geometry_configure = Some(window.toplevel.send_configure());
+            window.configure_geometry();
         }
         self.shell_dirty = true;
         self.persist_window(index);
@@ -1612,7 +1564,7 @@ impl App {
                 state.states.unset(xdg_toplevel::State::Maximized);
             }
         });
-        window.geometry_configure = Some(window.toplevel.send_configure());
+        window.configure_geometry();
         if !fullscreen && window.decorated() {
             // Entering fullscreen discarded the title texture. The first
             // restored commit can already match the requested width.
@@ -1647,7 +1599,7 @@ impl App {
                         window.toplevel.with_pending_state(|state| {
                             state.size = Some(rect.size);
                         });
-                        window.geometry_configure = Some(window.toplevel.send_configure());
+                        window.configure_geometry();
                     }
                     changed = true;
                 }
@@ -1677,11 +1629,11 @@ impl App {
             let geometry = if window.x11.is_fullscreen() {
                 self.layout.outputs[window.output].rect()
             } else if window.maximized {
-                x11_maximized_geometry(self.maximized_area(window.output))
+                x11_maximized_geometry(&window.x11, self.maximized_area(window.output))
             } else {
                 let position = session::clamp_frame(frame.loc, frame.size, area);
                 Rectangle::new(
-                    position + Point::from((BORDER, FRAME_TOP)),
+                    position + crate::xwayland::x11_offset(&window.x11),
                     window.geometry.size,
                 )
             };
@@ -1964,8 +1916,7 @@ impl App {
         if self.settings.reduce_motion {
             self.overview_progress.snap_to(target);
         }
-        self.snap_preview = None;
-        self.grab = None;
+        self.interrupt_pointer_grab();
         if self.overview {
             let cards = self.overview_cards();
             let active_id = self.active_id();
@@ -2517,6 +2468,7 @@ impl App {
 #[cfg(test)]
 mod work_area_tests {
     use super::*;
+
     use smithay::wayland::compositor::RectangleKind;
 
     fn output(x: i32, y: i32, w: i32, h: i32) -> Rectangle<i32, Logical> {

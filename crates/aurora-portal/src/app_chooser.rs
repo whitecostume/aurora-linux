@@ -142,9 +142,8 @@ impl AppChooser {
         };
         while !closed.load(Ordering::Acquire) {
             let offered = choices.lock().unwrap().clone();
-            if offered.is_empty() {
-                return Ok(None);
-            }
+            // Files also owns the localized no-handler prompt. Keep listening
+            // for UpdateChoices while that prompt is visible.
             let mut prompt = Prompt(
                 Command::new(&self.files)
                     .args([
@@ -174,19 +173,44 @@ impl AppChooser {
                             .read_to_string(&mut output)
                             .map_err(|error| fdo::Error::Failed(error.to_string()))?;
                     }
-                    let output = output.trim();
-                    return Ok(choices
-                        .lock()
-                        .unwrap()
-                        .iter()
-                        .find(|id| id.as_str() == output)
-                        .cloned());
+                    let current = choices.lock().unwrap();
+                    if *current != offered {
+                        break;
+                    }
+                    if closed.load(Ordering::Acquire) {
+                        return Ok(None);
+                    }
+                    let Some((id, remember)) = selection(&output, &current) else {
+                        return Ok(None);
+                    };
+                    if remember
+                        && let Err(error) =
+                            aurora_apps::Registry::set_default(option("content_type"), id)
+                    {
+                        // Failure to persist a preference need not lose this open.
+                        eprintln!("Cannot save default application: {error}");
+                    }
+                    return Ok(Some(id.to_owned()));
                 }
                 async_io::Timer::after(Duration::from_millis(70)).await;
             }
         }
         Ok(None)
     }
+}
+
+// A tab is outside the allowlist for a desktop ID. Never accept a selection
+// that was removed while the prompt was exiting.
+fn selection<'a>(output: &str, offered: &'a [String]) -> Option<(&'a str, bool)> {
+    let line = output.strip_suffix('\n').unwrap_or(output);
+    let (id, remember) = match line.strip_prefix("remember\t") {
+        Some(id) => (id, true),
+        None => (line, false),
+    };
+    offered
+        .iter()
+        .find(|item| item.as_str() == id)
+        .map(|item| (item.as_str(), remember))
 }
 
 struct Prompt(Child);
@@ -197,5 +221,32 @@ impl Drop for Prompt {
             let _ = self.0.kill();
             let _ = self.0.wait();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn remember_requires_a_single_current_choice() {
+        let ids = valid_choices(vec!["org.example.View".into(), "remember\tforged".into()]);
+        assert_eq!(
+            selection("org.example.View\n", &ids),
+            Some(("org.example.View", false))
+        );
+        assert_eq!(
+            selection("remember\torg.example.View\n", &ids),
+            Some(("org.example.View", true))
+        );
+        for invalid in [
+            "",
+            "remember\tforged",
+            "org.example.View\nextra",
+            "remember\t",
+        ] {
+            assert_eq!(selection(invalid, &ids), None);
+        }
+        assert_eq!(selection("remember\torg.example.View", &[]), None);
     }
 }

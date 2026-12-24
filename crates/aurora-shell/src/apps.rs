@@ -247,6 +247,9 @@ impl Shell {
             .unwrap_or_else(|| PathBuf::from("aurora-appd"));
         let mut command = session_app_command(&appd);
         match &app.source {
+            aurora_apps::AppSource::SteamGame { game } => {
+                command.args(aurora_apps::steam::appd_args(*game));
+            }
             aurora_apps::AppSource::Flatpak { app_id } => {
                 command.arg("flatpak").arg("--id").arg(app_id);
             }

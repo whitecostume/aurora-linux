@@ -138,3 +138,14 @@ crash-stack-hide = 收起堆栈
 crash-stack-select-all = 全选
 crash-stack-copy = 复制
 crash-stack-empty = 此应用没有可用的堆栈。
+
+launch-title = 无法启动应用
+launch-close = 关闭
+launch-remove = 卸载
+launch-execution = 无法执行此文件，请检查权限或重新安装。
+launch-confirm = 确认卸载？
+launch-description = 卸载将移除此应用，保留下载的原文件。
+launch-cancel = 取消
+launch-architecture = 架构不兼容。安装包为 { $pkg }，本机为 { $host }。
+launch-damaged = 安装包不完整或已损坏，请重新下载。
+launch-space = 磁盘空间不足，请释放空间后重试。

@@ -1375,6 +1375,9 @@ fn draw_x11_window(
 ) -> Result<()> {
     let rounded_program = state.rounded_program.as_ref();
     let shadow_program = state.shadow_program.as_ref();
+    if state.window_texture_cache.get(&window.id).is_none() {
+        return Ok(());
+    }
     if state.overview && window.output == state.overview_output {
         return Ok(());
     }
@@ -1410,7 +1413,7 @@ fn draw_x11_window(
             &[damage],
         )
         .map_err(|err| anyhow::anyhow!("drawing an X11 shadow: {err}"))?;
-        if !window.x11.is_fullscreen() {
+        if crate::xwayland::x11_ssd(&window.x11) {
             draw_focus_ring(frame, frame_rect, focused, alpha, theme, scale, &[damage])
                 .map_err(|err| anyhow::anyhow!("drawing an X11 focus ring: {err}"))?;
         }
@@ -1463,7 +1466,10 @@ fn draw_workspace_window(
     scale: f64,
     damage: Rectangle<i32, Physical>,
 ) -> Result<()> {
-    if !window.render_visible || (state.overview && window.output == state.overview_output) {
+    if window_elements[index].is_empty()
+        || !window.render_visible
+        || (state.overview && window.output == state.overview_output)
+    {
         return Ok(());
     }
     let moving =
@@ -1893,7 +1899,7 @@ fn draw_overview(
                 if let Some(texture) = state.window_texture_cache.get(&card.id) {
                     // The cached X11 texture includes the Aurora chrome. Use
                     // its content rectangle to match native miniatures.
-                    let source = if window.x11.is_fullscreen() {
+                    let source = if !crate::xwayland::x11_ssd(&window.x11) {
                         Rectangle::from_size(texture.size()).to_f64()
                     } else {
                         let pixels = texture.size();

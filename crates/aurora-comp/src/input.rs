@@ -799,14 +799,9 @@ impl App {
             Some(focus)
         } else if let Some(index) = self.x11_hit_test(location) {
             let window = self.windows[index].x11();
-            let offset: Point<i32, Logical> = if window.x11.is_fullscreen() {
-                Point::from((0, 0))
-            } else {
-                Point::from((BORDER, FRAME_TOP))
-            };
             self.x11_resize_edges(index, location)
                 .is_none()
-                .then(|| (window.surface.clone(), (window.position + offset).to_f64()))
+                .then(|| (window.surface.clone(), window.geometry.loc.to_f64()))
         } else if let Some(focus) = self.xdg_popup_hit(location) {
             Some(focus)
         } else {
@@ -1090,16 +1085,25 @@ impl App {
             let start = Rectangle::new(start_position, start_content);
             if let Some(index) = self.index_of(&surface) {
                 let top = self.work_area_for_window(index).loc.y;
-                let geometry = edges.drag(
-                    start,
-                    dx,
-                    dy.max(top - start_position.y),
-                    (320, 200).into(),
-                    (i32::MAX, i32::MAX).into(),
-                );
+                let (min, max) = with_states(&surface, |states| {
+                    let mut cached = states.cached_state.get::<SurfaceCachedState>();
+                    let hints = cached.current();
+                    (hints.min_size, hints.max_size)
+                });
+                let dy = if edges.top {
+                    dy.max(top - start_position.y)
+                } else {
+                    dy
+                };
+                let geometry = edges.drag(start, dx, dy, min, max);
                 let window = self.windows[index].xdg_mut();
-                window.maximized = false;
-                window.set_geometry(geometry.loc, geometry.size, window.decorated(), true);
+                let Some(resize) = window.interactive_resize.as_mut() else {
+                    return;
+                };
+                if resize.last == geometry.size || resize.finish.is_some() {
+                    return;
+                }
+                resize.last = geometry.size;
                 window.toplevel.with_pending_state(|state| {
                     state.size = Some(geometry.size);
                 });
@@ -1116,13 +1120,22 @@ impl App {
                 let top = self.work_area_for_output(self.windows[index].output).loc.y;
                 let window = self.windows[index].x11_mut();
                 let min = window.x11.min_size().unwrap_or_else(|| (1, 1).into());
-                let max = window
-                    .x11
-                    .max_size()
-                    .unwrap_or_else(|| (i16::MAX as i32, i16::MAX as i32).into());
-                let geometry = edges.drag(start, dx, dy.max(top - start_position.y), min, max);
+                let max = window.x11.max_size().unwrap_or_default();
+                let limit = |n: i32| {
+                    if n > 0 {
+                        n.min(i16::MAX.into())
+                    } else {
+                        i16::MAX.into()
+                    }
+                };
+                let dy = if edges.top {
+                    dy.max(top - start_position.y)
+                } else {
+                    dy
+                };
+                let geometry = edges.drag(start, dx, dy, min, (limit(max.w), limit(max.h)).into());
                 let content = Rectangle::new(
-                    geometry.loc + Point::from((BORDER, FRAME_TOP)),
+                    geometry.loc + crate::xwayland::x11_offset(&window.x11),
                     geometry.size,
                 );
                 if content != window.geometry {
@@ -1908,13 +1921,13 @@ impl App {
                 });
                 return;
             }
-            let (position, fullscreen) = {
+            let (position, decorated) = {
                 let window = self.windows[index].x11();
-                (window.position, window.x11.is_fullscreen())
+                (window.position, crate::xwayland::x11_ssd(&window.x11))
             };
             let point: Point<i32, Logical> =
                 Point::from((location.x.floor() as i32, location.y.floor() as i32));
-            if !fullscreen && point.y < position.y + FRAME_TOP {
+            if decorated && point.y < position.y + FRAME_TOP {
                 let window = self.windows[index].x11();
                 let layout =
                     titlebar::layout(position.x, position.y, self.x11_frame_rect(window).size.w);
@@ -1994,15 +2007,7 @@ impl App {
                     return;
                 }
                 Hit::Resize(edges) => {
-                    let window = self.windows[index].xdg();
-                    self.grab = Some(Grab::Resize {
-                        surface: window.surface().clone(),
-                        edges,
-                        start_pointer: location,
-                        start_position: window.position,
-                        start_content: window.content_size,
-                    });
-                    self.snap_preview = None;
+                    self.begin_resize(index, edges, location);
                     return;
                 }
                 Hit::Titlebar => {
@@ -2097,20 +2102,7 @@ impl App {
                     }
                 }
             }
-            // A finished drag or resize is the moment worth persisting.
-            if let Some(surface) = self
-                .grab
-                .as_ref()
-                .map(|grab| match grab {
-                    Grab::Move { surface, .. } | Grab::Resize { surface, .. } => surface.clone(),
-                })
-                .or_else(|| self.active.clone())
-                && let Some(index) = self.index_of(&surface)
-            {
-                self.persist_window(index);
-            }
-            self.snap_preview = None;
-            self.grab = None;
+            self.interrupt_pointer_grab();
             self.drag_last = None;
         }
     }

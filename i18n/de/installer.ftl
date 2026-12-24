@@ -84,3 +84,10 @@ installer-flatpak-runtime-success = Die Laufzeitumgebung ist installiert.
 installer-perm-network = Netzwerkzugriff
 installer-perm-home = Vollzugriff auf den persönlichen Ordner
 installer-perm-wayland = Wayland-Anzeige
+
+installer-blocked-title = Installation nicht möglich
+installer-blocked-description = Prüfe das Paket und den freien Speicherplatz.
+installer-blocked-status = Vor der Installation beheben
+installer-blocked-architecture = Falsche Architektur. Paket: { $pkg }. System: { $host }.
+installer-blocked-damaged = Paket unvollständig oder beschädigt. Erneut herunterladen.
+installer-blocked-space = Zu wenig Speicherplatz. Bitte Speicher freigeben.

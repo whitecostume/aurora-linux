@@ -84,13 +84,16 @@ fn read_desktop(path: &Path) -> io::Result<String> {
 pub fn target(app: &AppEntry) -> &str {
     match &app.source {
         AppSource::Flatpak { app_id } => app_id,
-        AppSource::System { .. } | AppSource::AppImage { .. } => &app.id,
+        _ => &app.id,
     }
 }
 
 /// Login applications always use the normal third-party sandbox. Entries
 /// that require the shell's trusted direct launch are not candidates.
 pub fn supports_launch(app: &AppEntry) -> bool {
+    if matches!(app.source, AppSource::SteamGame { .. }) {
+        return false;
+    }
     let id = target(app);
     if app.terminal || !valid_id(id) || id.len() > 200 || id.contains("..") {
         return false;

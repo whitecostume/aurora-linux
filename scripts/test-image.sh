@@ -115,6 +115,7 @@ grep -q 'mesa-libGL' image/Containerfile
 grep -qF "AURORA_SKIA_RPATH='\$ORIGIN/../lib/aurora'" scripts/build-image.sh
 [[ "$(readlink "$DEST/usr/bin/aurora-flatpak-network-bwrap")" == aurora-appd ]]
 grep -qx 'nameserver 10.0.2.3' "$DEST/usr/share/aurora/network-resolv.conf"
+cmp resources/mime/aurora-appimage.xml "$DEST/usr/share/mime/packages/aurora-appimage.xml"
 grep -qx 'Exec=/usr/bin/aurora-app-installer %f' "$DEST/usr/share/applications/aurora-appimage-install.desktop"
 grep -qx 'Exec=/usr/bin/aurora-app-installer %f' "$DEST/usr/share/applications/aurora-flatpak-install.desktop"
 grep -qx 'Exec=/usr/bin/aurora-picker --install-font %f' "$DEST/usr/share/applications/aurora-font-install.desktop"

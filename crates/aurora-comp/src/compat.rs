@@ -528,7 +528,25 @@ pub(crate) fn apply_libinput_pointer(
 pub(super) fn notify_message_to_shell_event(
     mut message: aurora_common::ipc::NotifyMessage,
 ) -> ShellEvent {
-    if message.kind == aurora_common::ipc::APP_CRASH_KIND {
+    use aurora_common::ipc::{APP_CRASH_KIND, LAUNCH_FAILURE_KIND, LaunchFailure};
+    if message.kind == APP_CRASH_KIND || message.kind == LAUNCH_FAILURE_KIND {
+        let failure = (message.kind == LAUNCH_FAILURE_KIND).then(|| {
+            let parsed = serde_json::from_str::<LaunchFailure>(&message.body)
+                .unwrap_or(LaunchFailure::Execution);
+            message.body.clear();
+            match parsed {
+                LaunchFailure::Architecture(ref arch)
+                    if arch.is_empty()
+                        || arch.len() > 48
+                        || !arch
+                            .bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"_-/".contains(&b)) =>
+                {
+                    LaunchFailure::Execution
+                }
+                other => other,
+            }
+        });
         message.body.truncate(
             message
                 .body
@@ -536,6 +554,7 @@ pub(super) fn notify_message_to_shell_event(
         );
         ShellEvent::AppCrashed {
             report: aurora_common::ipc::AppCrash {
+                failure,
                 app_id: message.title,
                 signal: message.value,
                 trace: message.body,

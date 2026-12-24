@@ -150,3 +150,14 @@ crash-stack-hide = Hide stack
 crash-stack-select-all = Select all
 crash-stack-copy = Copy
 crash-stack-empty = No stack trace is available for this app.
+
+launch-title = Unable to start app
+launch-close = Close
+launch-remove = Uninstall
+launch-execution = Cannot run this file. Check permissions or reinstall.
+launch-confirm = Uninstall app?
+launch-description = The original download will be kept.
+launch-cancel = Cancel
+launch-architecture = Incompatible architecture. Package: { $pkg }. Computer: { $host }.
+launch-damaged = Incomplete or damaged package. Download it again.
+launch-space = Not enough disk space. Free up space and try again.

@@ -57,6 +57,8 @@ use smithay::{
 };
 use tracing::{info, warn};
 
+mod dispatch;
+
 use crate::{
     App, Args, OutputSpec, Session as AuroraSession, output::OutputState, prepare_output,
     render_scene, setup_session_with_outputs, spawn_demo_clients,
@@ -1620,34 +1622,6 @@ impl App {
         self.drm.try_borrow().map_or(true, |drm| {
             drm.as_ref().is_some_and(|runtime| runtime.paused)
         })
-    }
-
-    /// Dispatch every pending Wayland request and flush the replies.
-    ///
-    /// The display is held in `App` because the DRM loop owns the event loop;
-    /// it is taken out for the call so the request handlers can still borrow
-    /// `self`.
-    fn dispatch_wayland(&mut self) -> Result<()> {
-        let Some(mut display) = self.display.take() else {
-            return Ok(());
-        };
-        let dispatched = display.dispatch_clients(self);
-        let flushed = display.flush_clients();
-        self.display = Some(display);
-        let dispatched = dispatched?;
-        flushed?;
-        self.client_requests_since_frame =
-            self.client_requests_since_frame.saturating_add(dispatched);
-        Ok(())
-    }
-
-    /// Deliver queued events (input, frame callbacks) to their clients.
-    ///
-    /// Flush before sleeping, including when no client request arrived.
-    fn flush_wayland(&mut self) {
-        if let Some(display) = self.display.as_mut() {
-            let _ = display.flush_clients();
-        }
     }
 
     fn drm_render_if_idle(&mut self) -> Result<bool> {

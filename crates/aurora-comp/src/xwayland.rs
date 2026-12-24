@@ -572,24 +572,43 @@ impl XwmHandler for App {
     }
 }
 
+// Smithay reports client decoration when Motif hints opt out of WM chrome.
+pub(super) fn x11_ssd(surface: &X11Surface) -> bool {
+    !surface.is_fullscreen() && !surface.is_decorated()
+}
+
+pub(super) fn x11_offset(surface: &X11Surface) -> Point<i32, Logical> {
+    if x11_ssd(surface) {
+        (BORDER, FRAME_TOP).into()
+    } else {
+        (0, 0).into()
+    }
+}
+
+pub(super) fn x11_insets(surface: &X11Surface) -> Size<i32, Logical> {
+    let offset = x11_offset(surface);
+    (2 * offset.x, offset.y + offset.x).into()
+}
+
 pub(super) fn x11_frame_position(
     surface: &X11Surface,
     content: Point<i32, Logical>,
 ) -> Point<i32, Logical> {
-    if surface.is_fullscreen() {
-        content
-    } else {
-        content - Point::from((BORDER, FRAME_TOP))
-    }
+    content - x11_offset(surface)
 }
 
-pub(super) fn x11_maximized_geometry(area: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
+pub(super) fn x11_maximized_geometry(
+    surface: &X11Surface,
+    area: Rectangle<i32, Logical>,
+) -> Rectangle<i32, Logical> {
+    let insets = x11_insets(surface);
     Rectangle::new(
-        area.loc + Point::from((BORDER, FRAME_TOP)),
-        Size::from((
-            (area.size.w - 2 * BORDER).max(1),
-            (area.size.h - FRAME_TOP - BORDER).max(1),
-        )),
+        area.loc + x11_offset(surface),
+        (
+            (area.size.w - insets.w).max(1),
+            (area.size.h - insets.h).max(1),
+        )
+            .into(),
     )
 }
 
@@ -715,9 +734,8 @@ impl App {
             );
         if output != requested_output {
             let area = self.work_area_for_output(output);
-            let frame_size = geometry.size + Size::from((2 * BORDER, FRAME_TOP + BORDER));
-            geometry.loc =
-                session::clamp_frame(position, frame_size, area) + Point::from((BORDER, FRAME_TOP));
+            let frame_size = geometry.size + x11_insets(&surface);
+            geometry.loc = session::clamp_frame(position, frame_size, area) + x11_offset(&surface);
         }
         if geometry != surface.geometry()
             && let Err(error) = surface.configure(geometry)
@@ -745,7 +763,7 @@ impl App {
         let id = self.next_window_id;
         self.next_window_id = self.next_window_id.wrapping_add(1);
         info!(id, %title, %app_id, "X11 window mapped");
-        let decorated = !surface.is_fullscreen();
+        let decorated = x11_ssd(&surface);
         self.windows.push(ManagedWindow::X11(Box::new(X11Window {
             transition: None,
             lifecycle: WindowLifecycle::opening(decorated, self.settings.reduce_motion),
@@ -923,11 +941,11 @@ impl App {
         // Only animate geometry accepted by the X server. A rejected
         // restore must leave the old restore point available for retry.
         let (position, geometry) = if maximized {
-            (output.loc, x11_maximized_geometry(output))
+            (output.loc, x11_maximized_geometry(&window.x11, output))
         } else if let Some((position, size)) = window.restore {
             (
                 position,
-                Rectangle::new(position + Point::from((BORDER, FRAME_TOP)), size),
+                Rectangle::new(position + x11_offset(&window.x11), size),
             )
         } else {
             (window.position, window.geometry)
@@ -998,20 +1016,18 @@ impl App {
             window.maximized = restore.maximized;
             if window.maximized {
                 // The output may have changed size while the app was fullscreen.
-                window.geometry = x11_maximized_geometry(maximized_area);
+                window.geometry = x11_maximized_geometry(&window.x11, maximized_area);
                 window.position = maximized_area.loc;
             } else {
                 window.position = if output == old_output {
                     restore.position
                 } else {
-                    let insets = Size::from((2 * BORDER, FRAME_TOP + BORDER));
+                    let insets = x11_insets(&window.x11);
                     let position = restore.position - old_output.loc + output.loc;
                     session::clamp_frame(position, restore.size + insets, area)
                 };
-                window.geometry = Rectangle::new(
-                    window.position + Point::from((BORDER, FRAME_TOP)),
-                    restore.size,
-                );
+                window.geometry =
+                    Rectangle::new(window.position + x11_offset(&window.x11), restore.size);
             }
         }
         if let Err(error) = window.x11.configure(window.geometry) {
@@ -1025,7 +1041,7 @@ impl App {
         }
         window
             .lifecycle
-            .set_chrome(!fullscreen, self.settings.reduce_motion);
+            .set_chrome(x11_ssd(&window.x11), self.settings.reduce_motion);
         window.animate_from(from, SpringConfig::GENTLE, self.settings.reduce_motion);
         self.shell_dirty = true;
         self.note_scene_change();
@@ -1042,7 +1058,7 @@ impl App {
             geometry.loc.y = geometry
                 .loc
                 .y
-                .max(self.work_area_for_output(output).loc.y + FRAME_TOP);
+                .max(self.work_area_for_output(output).loc.y + x11_offset(surface).y);
         }
         geometry
     }

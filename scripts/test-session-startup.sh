@@ -21,6 +21,7 @@ trap cleanup EXIT
 export HOME="$tmp/home" XDG_CONFIG_HOME="$tmp/config" XDG_RUNTIME_DIR="$tmp/run/user/61234"
 export XDG_SEAT=seat0 WAYLAND_DISPLAY=wayland-test TRACE="$tmp/trace"
 export XDG_CONFIG_DIRS="$tmp/system-config" XDG_DATA_HOME="$tmp/data"
+export XDG_DATA_DIRS="$tmp/custom:/usr/local/share"
 mkdir -p "$HOME" "$XDG_CONFIG_HOME/aurora" "$XDG_RUNTIME_DIR" "$tmp/bin"
 ln -s "$CARGO_TARGET_DIR/debug/aurora-appd" "$tmp/bin/aurora-appd"
 touch "$XDG_CONFIG_HOME/aurora/firstrun.json"
@@ -42,9 +43,11 @@ case "${0##*/}" in
     xdg-user-dirs-update|logger) exit 0 ;;
     dbus-update-activation-environment)
         [[ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]] || exit 1
-        for key in XDG_CONFIG_HOME XDG_CONFIG_DIRS XDG_DATA_HOME XDG_DATA_DIRS; do
+        for key in XDG_CURRENT_DESKTOP XDG_CONFIG_HOME XDG_CONFIG_DIRS XDG_DATA_HOME XDG_DATA_DIRS; do
             [[ " $* " == *" $key "* && -n "${!key}" ]] || exit 1
         done
+        [[ $XDG_CURRENT_DESKTOP == Aurora ]] || exit 1
+        [[ $XDG_DATA_DIRS == "$XDG_DATA_HOME/flatpak/exports/share:/var/lib/flatpak/exports/share:${HOME%/*}/custom:/usr/local/share:/usr/share" ]] || exit 1
         echo import >>"$TRACE"
         [[ $SCENE != import-failure ]] ;;
     systemctl)

@@ -157,6 +157,7 @@ RESOURCES=(
     "resources/applications/aurora-store.desktop:/usr/share/applications/aurora-store.desktop"
     "resources/applications/aurora-term.desktop:/usr/share/applications/aurora-term.desktop"
     "resources/applications/aurora-mimeapps.list:/etc/xdg/aurora-mimeapps.list"
+    "resources/mime/aurora-appimage.xml:/usr/share/mime/packages/aurora-appimage.xml"
     # The catalogue the store falls back to when neither the network nor a
     # cache answers (a fresh install whose default URL is unreachable). The
     # same file is published at store/index.json in the repository.

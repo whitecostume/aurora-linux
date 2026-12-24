@@ -150,3 +150,14 @@ crash-stack-hide = Stapel ausblenden
 crash-stack-select-all = Alles auswählen
 crash-stack-copy = Kopieren
 crash-stack-empty = Keine Stapelspur verfügbar.
+
+launch-title = Start fehlgeschlagen
+launch-close = Schließen
+launch-remove = Deinstallieren
+launch-execution = Dateirechte prüfen oder App neu installieren.
+launch-confirm = App deinstallieren?
+launch-description = Der ursprüngliche Download bleibt erhalten.
+launch-cancel = Abbrechen
+launch-architecture = Falsche Architektur. Paket: { $pkg }. System: { $host }.
+launch-damaged = Paket unvollständig oder beschädigt. Erneut herunterladen.
+launch-space = Zu wenig Speicherplatz. Bitte Speicher freigeben.

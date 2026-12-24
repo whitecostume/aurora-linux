@@ -1394,8 +1394,13 @@ mod enabled {
                         }
                     }
                     61 => self.on_pointer_button(0x110, ButtonState::Pressed, 0),
+                    64 => self
+                        .on_pointer_motion(self.pointer_location - Point::from((500.0, 340.0)), 0),
                     70 => self
-                        .on_pointer_motion(self.pointer_location + Point::from((120.0, 90.0)), 0),
+                        .on_pointer_motion(self.pointer_location + Point::from((700.0, 430.0)), 0),
+                    71 => {
+                        self.on_pointer_motion(self.pointer_location + Point::from((1.0, 0.0)), 0)
+                    }
                     72 => self.on_pointer_button(0x110, ButtonState::Released, 0),
                     _ => {}
                 }

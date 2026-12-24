@@ -48,7 +48,7 @@ COMP_PID=$!
 sleep 0.4
 set +e
 WAYLAND_DISPLAY="$SOCKET" timeout 12s \
-    "$CARGO_TARGET_DIR/debug/aurora-test-client" --color 3B82F6 \
+    "$CARGO_TARGET_DIR/debug/aurora-test-client" --resize-limits --color 3B82F6 \
     >"$CLIENT_LOG" 2>&1
 set -e
 
@@ -64,6 +64,14 @@ fi
 if ! sed -E 's/\x1B\[[0-9;]*[mK]//g' "$COMP_LOG" | grep -Eq 'resizing window .*width=920 height=610'; then
     echo "Resize test failed: compositor did not resize the window" >&2
     cat "$COMP_LOG" >&2
+    cat "$CLIENT_LOG" >&2
+    exit 1
+fi
+
+# The extra horizontal motion at the width cap must not send a duplicate.
+if ! grep -qF 'resizing=true size=(Some(410), Some(280))' "$CLIENT_LOG" ||
+   [[ $(grep -cF 'resizing=true size=(Some(920), Some(610))' "$CLIENT_LOG") != 1 ]] ||
+   [[ $(grep '^resizing=' "$CLIENT_LOG" | tail -1) != 'resizing=false size=(Some(920), Some(610))' ]]; then
     cat "$CLIENT_LOG" >&2
     exit 1
 fi

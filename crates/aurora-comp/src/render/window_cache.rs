@@ -188,7 +188,7 @@ pub(crate) fn render_window_textures(
     for (entry, tree) in windows.iter_mut().zip(trees) {
         match entry {
             ManagedWindow::Xdg(window) => {
-                if !window.render_visible || window.content_size.w <= 0 {
+                if tree.is_empty() || !window.render_visible || window.content_size.w <= 0 {
                     continue;
                 }
                 live.insert(window.id);
@@ -228,21 +228,12 @@ pub(crate) fn render_window_textures(
                 if window.x11.is_minimized() && window.dock.progress.is_settled() {
                     continue;
                 }
-                let fullscreen = window.x11.is_fullscreen();
                 let chrome = window.chrome();
-                let decorated = !fullscreen || chrome > 0.001;
-                let frame_size = if fullscreen {
-                    window.geometry.size
-                } else {
-                    Size::from((
-                        window.geometry.size.w + 2 * BORDER,
-                        window.geometry.size.h + FRAME_TOP + BORDER,
-                    ))
-                };
+                let decorated = crate::xwayland::x11_ssd(&window.x11) || chrome > 0.001;
+                let frame_size = window.frame_rect().size;
                 if frame_size.w <= 0 || frame_size.h <= 0 {
                     continue;
                 }
-                live.insert(window.id);
                 let physical: Size<i32, Physical> = frame_size.to_physical_precise_round(scale);
                 let content_offset: Point<i32, Logical> = if decorated {
                     Point::from((
@@ -282,6 +273,10 @@ pub(crate) fn render_window_textures(
                         1.0,
                         Kind::Unspecified,
                     );
+                if elements.is_empty() {
+                    continue;
+                }
+                live.insert(window.id);
                 let focused = active == Some(&window.surface);
                 let key = WindowKey {
                     protocol: Protocol::X11,

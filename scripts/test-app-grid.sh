@@ -243,13 +243,18 @@ done
 convert -size 64x64 xc:'#FF00CC' "$XDG_DATA_DIRS/icons/hicolor/64x64/apps/page-two.png"
 write_entry "$XDG_DATA_DIRS/applications" org.example.Zzz21 'Zzz 21' fake page-two
 page_icon() {
-    convert "$1" -format '%[pixel:p{284,320}]' info:
+    # Sample inside the icon, clear of the hand cursor at the wheel event.
+    convert "$1" -format '%[pixel:p{268,310}]' info:
 }
+# .app-tile is 100 px tall with a 6 px row gap. The arrows are centred
+# 12 px below the last row, with four rows on page one and one on page two.
+next_y=$((283 + 4 * 106 - 6 + 12))
+prev_y=$((283 + 100 + 12))
 for method in next previous wheel-down wheel-up; do
     out="$OUT_DIR/frame-grid-page-$method.png"
     case "$method" in
-        next) clicks=(--test-click 760,777); expected='255,0,204' ;;
-        previous) clicks=(--test-click 760,777 --test-click 680,411); expected='46,160,110' ;;
+        next) clicks=(--test-click "760,$next_y"); expected='255,0,204' ;;
+        previous) clicks=(--test-click "760,$next_y" --test-click "680,$prev_y"); expected='46,160,110' ;;
         wheel-down) clicks=(--test-click 284,320,scroll); expected='255,0,204' ;;
         wheel-up) clicks=(--test-click 284,320,scroll --test-click 284,320,scroll-up); expected='46,160,110' ;;
     esac

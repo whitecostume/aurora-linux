@@ -27,8 +27,10 @@ use serde::{Deserialize, Serialize};
 
 pub mod appimage;
 pub mod autostart;
+pub mod compatibility;
 pub mod flatpak;
 pub mod launcher;
+pub mod steam;
 pub mod store;
 pub use flatpak::{FlatpakRef, Permission, Risk};
 
@@ -73,11 +75,20 @@ pub fn is_truetype_path(path: &Path) -> bool {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AppSource {
     /// A `.desktop` file installed by the distribution or the user.
-    System { desktop_file: PathBuf },
+    System {
+        desktop_file: PathBuf,
+    },
     /// A Flatpak export; the app id is what `flatpak run` takes.
-    Flatpak { app_id: String },
+    Flatpak {
+        app_id: String,
+    },
+    SteamGame {
+        game: u64,
+    },
     /// An AppImage in `~/.local/share/aurora/appimages`.
-    AppImage { path: PathBuf },
+    AppImage {
+        path: PathBuf,
+    },
 }
 
 impl AppSource {
@@ -85,6 +96,7 @@ impl AppSource {
         match self {
             Self::System { .. } => "System",
             Self::Flatpak { .. } => "Flatpak",
+            Self::SteamGame { .. } => "Steam",
             Self::AppImage { .. } => "AppImage",
         }
     }
@@ -156,6 +168,7 @@ impl AppEntry {
     pub fn program(&self) -> String {
         match &self.source {
             AppSource::Flatpak { app_id } => app_id.clone(),
+            AppSource::SteamGame { .. } => "Steam".into(),
             AppSource::AppImage { path } => path
                 .file_name()
                 .and_then(|name| name.to_str())
@@ -352,6 +365,8 @@ impl Registry {
             data_dirs,
         };
         registry.scan(application_dirs(), appimage_dir());
+        steam::scan(&mut registry.entries);
+        registry.finish_scan();
         registry
     }
 
@@ -363,6 +378,7 @@ impl Registry {
             data_dirs: data_dirs(),
         };
         registry.scan(application_dirs.to_vec(), appimages.map(Path::to_path_buf));
+        registry.finish_scan();
         registry
     }
 
@@ -411,6 +427,9 @@ impl Registry {
                 }
             }
         }
+    }
+
+    fn finish_scan(&mut self) {
         self.entries.sort_by_key(|entry| entry.name.to_lowercase());
         self.rebuild_mime_index();
     }
@@ -649,13 +668,37 @@ impl Registry {
     /// was written. The write goes to `$XDG_CONFIG_HOME/mimeapps.list`,
     /// preserving every other section and association.
     pub fn set_default(mime: &str, app_id: &str) -> std::io::Result<PathBuf> {
+        // MIME keys can originate in a portal request. Neither field may
+        // introduce a second association, section or desktop ID.
+        let valid_part = |part: &str| {
+            !part.is_empty()
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"!#$&^_.+-".contains(&b))
+        };
+        if !mime
+            .split_once('/')
+            .is_some_and(|(kind, sub)| valid_part(kind) && valid_part(sub))
+            || app_id.is_empty()
+            || app_id.contains([';', '/', '\\'])
+            || app_id.chars().any(char::is_control)
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "invalid MIME association",
+            ));
+        }
         let path = user_mimeapps_path().ok_or_else(|| {
             std::io::Error::new(
                 std::io::ErrorKind::NotFound,
                 "no XDG_CONFIG_HOME or HOME to write mimeapps.list",
             )
         })?;
-        let existing = fs::read_to_string(&path).unwrap_or_default();
+        let existing = match fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(error) => return Err(error),
+        };
         // The spec's value is the desktop file's name, including `.desktop`;
         // a bare stem would be invisible to every other desktop and to
         // `xdg-mime`.
@@ -800,7 +843,7 @@ pub fn mime_from_extension(path: &Path) -> String {
         "h" => "text/x-chdr",
         "sh" => "application/x-shellscript",
         "desktop" => "application/x-desktop",
-        "appimage" => "application/x-executable",
+        "appimage" => "application/vnd.appimage",
         "deb" => "application/vnd.debian.binary-package",
         "rpm" => "application/x-rpm",
         "flatpakref" => "application/vnd.flatpak.ref",
@@ -2085,7 +2128,7 @@ mod tests {
             ("archive.tar", "application/x-tar"),
             ("song.flac", "audio/flac"),
             ("clip.mp4", "video/mp4"),
-            ("tool.AppImage", "application/x-executable"),
+            ("tool.AppImage", "application/vnd.appimage"),
             ("tool.bin", "application/octet-stream"),
             ("app.desktop", "application/x-desktop"),
             ("no-extension", "application/octet-stream"),
@@ -2140,6 +2183,22 @@ mod tests {
         let registry = Registry::load_from(&[root.join("apps")], None);
         assert!(registry.default_app("text/plain").is_some());
         let path = Registry::set_default("text/plain", "org.example.Editor").unwrap();
+        let before = fs::read(&path).unwrap();
+        for (mime, id) in [
+            ("text/plain\nimage/png", "org.example.Other"),
+            ("text/plain", "other.desktop;forged"),
+            ("text/plain=other", "org.example.Other"),
+        ] {
+            assert_eq!(
+                Registry::set_default(mime, id).unwrap_err().kind(),
+                std::io::ErrorKind::InvalidInput
+            );
+        }
+        assert_eq!(fs::read(&path).unwrap(), before);
+        assert_eq!(
+            desktop_file_id("org.example.Editor.desktop"),
+            "org.example.Editor.desktop"
+        );
         assert_eq!(path, mimeapps);
         let text = fs::read_to_string(&mimeapps).unwrap();
         // The spec's form is the desktop file name, so other desktops and

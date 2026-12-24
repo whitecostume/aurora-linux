@@ -104,7 +104,7 @@ RUN reposdir=""; \
         flatpak-libs \
         xdg-desktop-portal-gtk \
         xdg-user-dirs \
-        xdg-utils \
+        xdg-utils shared-mime-info desktop-file-utils \
         bubblewrap \
         squashfs-tools \
         tar \
@@ -230,6 +230,8 @@ RUN if [ -s /usr/lib/aurora/cosign.pub ]; then \
         /usr/lib/aurora/install-aurora.sh --from /usr/lib/aurora/staging --destdir /; \
     fi \
     && /usr/lib/aurora/install-assets.sh --destdir / \
+    && update-mime-database /usr/share/mime \
+    && update-desktop-database /usr/share/applications \
     && install -m 0644 /usr/share/plymouth/themes/spinner/lock.png \
         /usr/share/plymouth/themes/spinner/entry.png \
         /usr/share/plymouth/themes/spinner/bullet.png /usr/share/plymouth/themes/aurora/ \

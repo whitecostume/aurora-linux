@@ -40,7 +40,7 @@ run_scene() {
     if [[ "$mode" == open-app ]]; then
         args+=(--test-click-frame 40 --test-click 905,629 --test-click 905,629)
         capture_frame=100
-    elif [[ "$mode" == install ]]; then
+    elif [[ "$mode" == install || "$mode" == invalid ]]; then
         args+=(--test-click-frame 40 --test-click 905,629)
     elif [[ "$mode" == cancel-running || "$mode" == cancel-dialog || "$mode" == continue-running ]]; then
         args+=(--test-click-frame 40 --test-click 905,629 --test-click 773,629)
@@ -108,7 +108,11 @@ run_scene() {
     elif [[ "$mode" == cancel-dialog ]]; then
         grep -q 'state=cancel-confirm' "$TMP/app.log" || fail "cancel confirmation missing"
     elif [[ "$mode" == invalid ]]; then
-        grep -q 'state=error' "$TMP/app.log" || fail "invalid file did not show failure"
+        grep -q 'blocked file=24,130,512,84' "$TMP/app.log" || fail "blocked card bounds"
+        grep -q 'blocked issues=24,258,512,72' "$TMP/app.log" || fail "issue list bounds"
+        grep -q 'blocked install=408,350,128,32' "$TMP/app.log" || fail "disabled action bounds"
+        if grep -q 'state=installing' "$TMP/app.log"; then fail "disabled install accepted click"; fi
+        grep -q "state=blocked reasons=${REASONS:-1} install=false" "$TMP/app.log" || fail "invalid file did not show failure"
     elif [[ "$mode" == open-app ]]; then
         grep -q 'state=success' "$TMP/app.log" || fail "no installed app to launch"
     fi
@@ -132,6 +136,24 @@ normal_source="$SRC"
 SRC="$TMP/Aurora-Notes-Professional-Edition-with-a-very-long-local-application-name-1.2-x86_64.AppImage"
 cp "$normal_source" "$SRC"
 run_scene long confirm '{}'
+SRC="$TMP/foreign.AppImage"
+cp "$normal_source" "$SRC"
+python3 - "$SRC" <<'PYARCH'
+import platform,sys
+with open(sys.argv[1],"r+b") as f:
+    f.seek(18)
+    f.write(b'\x3e\0' if platform.machine()=='aarch64' else b'\xb7\0')
+PYARCH
+for dark in true false; do
+    for accent in 0 1 2 3; do
+        run_scene "blocked-$dark-$accent" '' "{\"dark\":$dark,\"accent\":$accent}" invalid
+    done
+done
+truncate -s 64 "$SRC"
+REASONS=2 run_scene blocked-reduced '' '{"reduce_motion":true,"reduce_transparency":true}' invalid
+SRC="$TMP/foreign.flatpakref"
+printf '[Flatpak Ref]\nName=org.example.Test\nUrl=https://example.invalid\nArch=%s\n' "$(if [[ $(uname -m) == aarch64 ]]; then echo x86_64; else echo aarch64; fi)" >"$SRC"
+run_scene blocked-ref '' '{}' invalid
 SRC="$normal_source"
 for lang in en de pt-BR ja it fr es ru; do
     run_scene "lang-$lang" confirm "{\"language\":\"$lang\"}"

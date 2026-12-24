@@ -166,11 +166,15 @@ enum Command {
     /// Internal: install the syscall filter and exec the payload.
     #[command(hide = true)]
     SeccompExec {
+        #[arg(long)]
+        exec_result: Option<OsString>,
         #[arg(last = true, required = true)]
         command: Vec<OsString>,
     },
     #[command(hide = true)]
     AppImageExec {
+        #[arg(long)]
+        exec_result: Option<OsString>,
         #[arg(last = true, required = true)]
         command: Vec<OsString>,
     },
@@ -330,9 +334,20 @@ fn main() -> Result<()> {
             manifest,
         } => verify_trust(&public_key, &name, &binary, manifest.as_deref()),
         Command::Audit { path } => show_audit(path.as_deref()),
-        Command::SeccompExec { command } => exec_sandboxed(command),
-        Command::AppImageExec { command } => {
-            let status = appimage_x11::run(&command)?;
+        Command::SeccompExec {
+            command,
+            exec_result,
+        } => exec_sandboxed(command, exec_result),
+        Command::AppImageExec {
+            command,
+            exec_result,
+        } => {
+            let result = take_exec_result(exec_result.as_deref());
+            let status = appimage_x11::run(&command).inspect_err(|err| {
+                if let Some(error) = err.downcast_ref::<std::io::Error>() {
+                    report_exec_error(error, result.as_ref());
+                }
+            })?;
             match status.code() {
                 Some(code) => exit(code),
                 None => bail!("AppImage terminated by a signal"),
@@ -430,13 +445,49 @@ fn run_ime_engine_action(action: ImeEngineAction) -> Result<()> {
     }
 }
 
-fn exec_sandboxed(command: Vec<OsString>) -> Result<()> {
+// The shim cannot reach the host notification socket. Open and unlink the
+// per-launch marker before exec so the payload neither sees it nor inherits
+// a writable descriptor. The supervisor checks its original inode, never a
+// path a concurrent launch could replace.
+fn take_exec_result(name: Option<&OsStr>) -> Option<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let name = name?;
+    if Path::new(name).file_name() != Some(name) || !name.as_encoded_bytes().starts_with(b".exec-")
+    {
+        return None;
+    }
+    let path = Path::new("/run/app").join(name);
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(&path)
+        .ok()?;
+    std::fs::remove_file(path).ok()?;
+    Some(file)
+}
+
+fn report_exec_error(error: &std::io::Error, result: Option<&std::fs::File>) {
+    use std::os::unix::fs::FileExt;
+    if matches!(error.raw_os_error(), Some(libc::ENOEXEC | libc::EACCES)) {
+        if let Some(file) = result {
+            let _ = file.write_all_at(b"!", 0);
+        }
+        eprintln!("AppImage exec: {error}");
+        exit(126);
+    }
+}
+
+fn exec_sandboxed(command: Vec<OsString>, exec_result: Option<OsString>) -> Result<()> {
     apply_seccomp()?;
     raise_oom_score();
     let Some((program, args)) = command.split_first() else {
         bail!("no command supplied");
     };
-    let error = ProcessCommand::new(program).args(args).exec();
+    let result = take_exec_result(exec_result.as_deref());
+    let error = appimage_x11::payload_command(program, args)?.exec();
+    if program == APPIMAGE_PAYLOAD {
+        report_exec_error(&error, result.as_ref());
+    }
     Err(error).with_context(|| format!("executing {}", program.to_string_lossy()))
 }
 
@@ -462,6 +513,22 @@ fn exec_with_oom_priority(command: Vec<OsString>) -> Result<()> {
     Err(error).with_context(|| format!("executing {}", program.to_string_lossy()))
 }
 
+use aurora_apps::compatibility::{self, Issue};
+use aurora_common::ipc::{LaunchFailure, report_launch_failure};
+
+fn check_architecture(id: &str, issue: Option<Issue>) -> Result<()> {
+    if let Some(issue) = issue {
+        let failure = match issue {
+            Issue::Architecture(arch) => LaunchFailure::Architecture(arch),
+            Issue::Damaged => LaunchFailure::Damaged,
+            Issue::Space => LaunchFailure::Space,
+        };
+        report_launch_failure(id, failure.clone());
+        bail!("cannot launch {id}: {failure:?}");
+    }
+    Ok(())
+}
+
 fn run_appimage(id: &str, arguments: Vec<OsString>) -> Result<()> {
     let directory = appimage_dir().context("no AppImage installation directory")?;
     let registry = Registry::load_from(&[], Some(&directory));
@@ -471,12 +538,21 @@ fn run_appimage(id: &str, arguments: Vec<OsString>) -> Result<()> {
     let AppSource::AppImage { path } = &entry.source else {
         bail!("AppImage {id} is not installed");
     };
-    if !std::fs::symlink_metadata(path)?.is_file() {
-        bail!(
-            "installed AppImage {} is not a regular file",
-            path.display()
-        );
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let image = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .inspect_err(|_| report_launch_failure(id, LaunchFailure::Execution))?;
+    let metadata = image.metadata()?;
+    if !metadata.is_file()
+        || metadata.permissions().mode() & 0o111 == 0
+        || !compatibility::filesystem(path)?.1
+    {
+        report_launch_failure(id, LaunchFailure::Execution);
+        bail!("installed AppImage {} is not executable", path.display());
     }
+    check_architecture(id, compatibility::elf_issue(&image))?;
     if wechat_appimage::is_wechat(id, &entry.name) && wechat_appimage::has_system_wrapper(path)? {
         let mut command = vec![
             "/run/aurora-exec".into(),
@@ -565,10 +641,18 @@ fn run(
             .unwrap_or_else(|| "default policy".to_string()),
         resolved.signature.label()
     );
+    let marker = (program == APPIMAGE_PAYLOAD && appimage.is_some())
+        .then(|| {
+            tempfile::Builder::new()
+                .prefix(".exec-")
+                .tempfile_in(sandbox.space().runtime())
+        })
+        .transpose()?;
+    let result_name = marker.as_ref().and_then(|file| file.path().file_name());
     let status = match (|| {
         if ask_network || forward_network {
             sandbox.set_managed_network(true);
-            let process = sandbox.command_with_appimage(program, args, appimage)?;
+            let process = sandbox.command_with_appimage(program, args, appimage, result_name)?;
             let managed = network_consent::run(&id, &policy, &process, false)?;
             sandbox.set_managed_network(false);
             if let Some(status) = managed {
@@ -581,13 +665,26 @@ fn run(
             }
         }
         sandbox
-            .command_with_appimage(program, args, appimage)?
+            .command_with_appimage(program, args, appimage, result_name)?
             .status()
             .with_context(|| format!("starting {} in the sandbox", program.to_string_lossy()))
     })() {
         Ok(status) => status,
         Err(err) => {
             sandbox.cleanup_document_binding();
+            if appimage.is_some() {
+                let cause = err
+                    .downcast_ref::<std::io::Error>()
+                    .and_then(std::io::Error::raw_os_error);
+                report_launch_failure(
+                    id.as_str(),
+                    if cause == Some(libc::ENOSPC) {
+                        LaunchFailure::Space
+                    } else {
+                        LaunchFailure::Execution
+                    },
+                );
+            }
             return Err(err);
         }
     };
@@ -595,6 +692,16 @@ fn run(
     // consistent even if the app's process tree is already gone.
     sandbox.cleanup_document_binding();
     drop(dbus_proxy);
+    use std::os::unix::fs::FileExt;
+    if status.code() == Some(126)
+        && marker.as_ref().is_some_and(|file| {
+            let mut byte = [0];
+            file.as_file().read_exact_at(&mut byte, 0).is_ok() && byte == *b"!"
+        })
+    {
+        report_launch_failure(id.as_str(), LaunchFailure::Execution);
+    }
+    drop(marker);
     report_crash(&id, status);
     match status.code() {
         Some(code) => exit(code),
@@ -643,6 +750,15 @@ fn run_flatpak(
     }
     let file = file.map(std::path::absolute).transpose()?;
     let id = AppId::parse(id)?;
+    check_architecture(
+        id.as_str(),
+        match target.arch {
+            Some(arch) => compatibility::architecture_issue(arch),
+            None => {
+                compatibility::flatpak_issue(id.as_str(), target.user, target.system, target.branch)
+            }
+        },
+    )?;
     let resolved = AppPolicy::resolve(&id, policy)?;
     if resolved.tier_denied {
         eprintln!(

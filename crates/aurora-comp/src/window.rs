@@ -309,14 +309,7 @@ pub(super) struct X11Window {
 
 impl X11Window {
     pub fn frame_rect(&self) -> Rectangle<i32, Logical> {
-        let size = if self.x11.is_fullscreen() {
-            self.geometry.size
-        } else {
-            Size::from((
-                self.geometry.size.w + 2 * BORDER,
-                self.geometry.size.h + FRAME_TOP + BORDER,
-            ))
-        };
+        let size = self.geometry.size + crate::xwayland::x11_insets(&self.x11);
         Rectangle::new(self.position, size)
     }
 
@@ -386,7 +379,10 @@ impl X11Window {
 
     /// Square corners for maximised, snapped, or fullscreen windows (`prototype.html`).
     pub fn radius(&self) -> f32 {
-        frame_radius(self.maximized || self.snapped, !self.x11.is_fullscreen())
+        frame_radius(
+            self.maximized || self.snapped,
+            crate::xwayland::x11_ssd(&self.x11),
+        )
     }
 }
 
@@ -440,6 +436,7 @@ pub(super) struct XdgWindow {
     /// fullscreen, maximization, or snap. Keep the target geometry until an
     /// acknowledged configure is applied with a commit.
     pub geometry_configure: Option<Serial>,
+    pub(super) interactive_resize: Option<InteractiveResize>,
     pub work_top: i32,
 
     pub opacity: Spring,
@@ -477,6 +474,7 @@ impl XdgWindow {
             fullscreen: false,
             fullscreen_restore: None,
             geometry_configure: None,
+            interactive_resize: None,
             // `prototype.html` reserves the 32 px workspace ribbon.
             work_top: METRICS.work_top,
             opacity: Spring::new(SpringConfig::SNAPPY, 0.0),

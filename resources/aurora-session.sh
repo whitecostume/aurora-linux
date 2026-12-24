@@ -61,7 +61,21 @@ export AURORA_NETWORK_PROMPTS=1
 export XDG_CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
 export XDG_CONFIG_DIRS="${XDG_CONFIG_DIRS:-/etc/xdg}"
 export XDG_DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
-export XDG_DATA_DIRS="$XDG_DATA_HOME/flatpak/exports/share:/var/lib/flatpak/exports/share:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+# The portal needs both exported Flatpak handlers and the system MIME database,
+# even when a login profile supplies only a custom data directory.
+for dir in /var/lib/flatpak/exports/share "$XDG_DATA_HOME/flatpak/exports/share"; do
+    case ":${XDG_DATA_DIRS:-}:" in
+        *:"$dir":*) ;;
+        *) XDG_DATA_DIRS="$dir${XDG_DATA_DIRS:+:$XDG_DATA_DIRS}" ;;
+    esac
+done
+for dir in /usr/local/share /usr/share; do
+    case ":$XDG_DATA_DIRS:" in
+        *:"$dir":*) ;;
+        *) XDG_DATA_DIRS="$XDG_DATA_DIRS:$dir" ;;
+    esac
+done
+export XDG_DATA_DIRS
 # The compositor's default socket name; clients and the portal activation
 # environment use it.
 export WAYLAND_DISPLAY="${WAYLAND_DISPLAY:-wayland-aurora-0}"

@@ -198,6 +198,9 @@ impl Shell {
 
     pub(super) fn refresh_dock(&mut self) -> Result<()> {
         let mut apps = Self::dock_pins(&self.settings);
+        // A removed game must disappear immediately, but keep the preference
+        // so reinstalling it restores the pin at the same position.
+        apps.retain(|id| !aurora_apps::steam::is_game_id(id) || self.apps.get(id).is_some());
         for window in &self.windows {
             let id = chrome::canonical_app_id(&window.app_id);
             let id = self
@@ -536,7 +539,7 @@ impl Shell {
         }
     }
 
-    fn removable_launcher_ref(&self, id: &str) -> Option<String> {
+    pub(super) fn removable_launcher_ref(&self, id: &str) -> Option<String> {
         use aurora_apps::{AppSource, store};
         let index = self.app_index(id)?;
         let entry = self.apps.entries().get(index)?;

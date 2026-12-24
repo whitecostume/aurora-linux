@@ -59,6 +59,7 @@ fn launch_command(exe: &Path, app: &AppEntry) -> Option<Command> {
     }
     let mut command = Command::new(exe);
     match &app.source {
+        AppSource::SteamGame { .. } => return None,
         AppSource::Flatpak { app_id } => {
             command.args(["flatpak", "--id", app_id]);
         }

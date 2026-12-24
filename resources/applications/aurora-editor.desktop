@@ -4,6 +4,6 @@ Name=Text Editor
 Comment=Edit plain text files
 Exec=/usr/bin/aurora-editor %f
 Icon=accessories-text-editor
-MimeType=text/plain;text/markdown;
+MimeType=text/plain;text/markdown;text/csv;text/css;text/javascript;application/json;application/xml;application/yaml;application/toml;application/x-shellscript;text/x-python;text/x-python3;text/rust;text/x-csrc;text/x-chdr;text/x-c++src;text/x-c++hdr;text/x-java;text/x-makefile;
 Categories=Utility;TextEditor;
 Terminal=false

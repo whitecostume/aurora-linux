@@ -84,3 +84,10 @@ installer-flatpak-runtime-success = ランタイムをインストールしま�
 installer-perm-network = ネットワーク
 installer-perm-home = ホームフォルダーへのフルアクセス
 installer-perm-wayland = Wayland ディスプレイ
+
+installer-blocked-title = インストールできません
+installer-blocked-description = この端末用の完全なパッケージと空き容量を確認してください。
+installer-blocked-status = インストール前に解決が必要です
+installer-blocked-architecture = 非対応の構成です。パッケージは { $pkg }、端末は { $host } です。
+installer-blocked-damaged = パッケージが破損しています。再ダウンロードしてください。
+installer-blocked-space = ディスク容量が不足しています。空きを確保してください。

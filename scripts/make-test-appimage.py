@@ -6,6 +6,7 @@ therefore proves the installer never executes the downloaded payload.
 """
 import argparse
 import pathlib
+import platform
 import subprocess
 import tempfile
 
@@ -39,6 +40,7 @@ with tempfile.TemporaryDirectory(prefix='aurora-appimage-fixture-') as temp:
     header = bytearray(4096)
     header[:4] = b'\x7fELF'
     header[4:7] = bytes([2,1,1])
+    header[18:20] = {'x86_64': 62, 'aarch64': 183, 'riscv64': 243}[platform.machine()].to_bytes(2, 'little')
     header[8:11] = b'AI\x02'
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with args.output.open('wb') as out:

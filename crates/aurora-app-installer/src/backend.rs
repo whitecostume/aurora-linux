@@ -33,6 +33,11 @@ pub enum Package {
     Flatpak(Arc<flatpak::Source>),
 }
 
+pub enum Inspection {
+    Ready(Package, bool),
+    Blocked(Option<Package>, Vec<aurora_apps::compatibility::Issue>),
+}
+
 impl Package {
     pub fn preview_icon(&self) -> Option<RgbaImage> {
         let bytes = match self {
@@ -57,18 +62,52 @@ impl Package {
         )
     }
 
-    pub fn inspect(format: PackageInstaller, path: &Path) -> Result<(Self, bool)> {
+    pub fn inspect(format: PackageInstaller, path: &Path) -> Result<Inspection> {
         match format {
             PackageInstaller::AppImage => {
-                let source = appimage::Source::open(path)?;
+                let (source, mut issues) = appimage::Source::inspect(path)?;
+                aurora_apps::compatibility::check_space(
+                    &mut issues,
+                    &appimage_dir().context("no user install directory")?,
+                    source.size,
+                )?;
+                if !issues.is_empty() {
+                    return Ok(Inspection::Blocked(
+                        Some(Self::AppImage(Arc::new(source))),
+                        issues,
+                    ));
+                }
                 let installed =
                     appimage_dir().is_some_and(|directory| source.destination(&directory).exists());
-                Ok((Self::AppImage(Arc::new(source)), installed))
+                Ok(Inspection::Ready(
+                    Self::AppImage(Arc::new(source)),
+                    installed,
+                ))
             }
             PackageInstaller::Flatpak => {
-                let source = flatpak::Source::open(path)?;
+                let source = match flatpak::Source::open(path) {
+                    Ok(source) => source,
+                    Err(error) if error.is::<std::io::Error>() => return Err(error),
+                    Err(error) => {
+                        eprintln!("Flatpak inspection: {error:#}");
+                        return Ok(Inspection::Blocked(
+                            None,
+                            vec![aurora_apps::compatibility::Issue::Damaged],
+                        ));
+                    }
+                };
+                let issues = source.issues()?;
+                if !issues.is_empty() {
+                    return Ok(Inspection::Blocked(
+                        Some(Self::Flatpak(Arc::new(source))),
+                        issues,
+                    ));
+                }
                 let installed = source.is_installed()?;
-                Ok((Self::Flatpak(Arc::new(source)), installed))
+                Ok(Inspection::Ready(
+                    Self::Flatpak(Arc::new(source)),
+                    installed,
+                ))
             }
         }
     }

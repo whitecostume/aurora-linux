@@ -12,6 +12,8 @@ mod shell_ipc;
 use shell_ipc::*;
 mod trust;
 use trust::*;
+mod resize;
+use resize::*;
 mod window_mgmt;
 use window_mgmt::*;
 mod drm;
@@ -715,6 +717,7 @@ struct App {
     /// Formats the active renderer can import. Empty until a backend hands its
     /// renderer over through `enable_dmabuf`.
     dmabuf_formats: Vec<Format>,
+    pending_imports: Vec<(Dmabuf, ImportNotifier)>,
     layer_shell_state: WlrLayerShellState,
     #[allow(dead_code)]
     text_input_manager_state: TextInputManagerState,
@@ -1247,6 +1250,7 @@ fn setup_session_with_outputs(
         viewporter_state,
         dmabuf_state,
         dmabuf_formats: Vec::new(),
+        pending_imports: Vec::new(),
         layer_shell_state,
         text_input_manager_state,
         ime: Default::default(),
@@ -1497,6 +1501,7 @@ fn run_winit(args: Args) -> Result<()> {
         let dispatched = display
             .dispatch_clients(&mut state)
             .context("dispatching clients")?;
+        state.complete_imports(backend.renderer());
 
         state.poll_shell();
         state.poll_notifications();
@@ -1658,6 +1663,7 @@ fn run_headless(args: Args) -> Result<()> {
         let dispatched = display
             .dispatch_clients(&mut state)
             .context("dispatching clients")?;
+        state.complete_imports(&mut renderer);
         let trace_dispatch = trace_dispatch_start.elapsed();
 
         let trace_poll_start = Instant::now();

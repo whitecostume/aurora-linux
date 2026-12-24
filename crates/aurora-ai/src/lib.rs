@@ -1582,10 +1582,16 @@ pub fn launch_app(entry: &AppEntry) -> Result<u32> {
         .unwrap_or_else(|| PathBuf::from("aurora-appd"));
     let mut command = std::process::Command::new(&appd);
     match &entry.source {
+        AppSource::SteamGame { game } => {
+            command.args(aurora_apps::steam::appd_args(*game));
+        }
+        AppSource::AppImage { .. } => {
+            command.args(["app-image", "--id", &entry.id]);
+        }
         AppSource::Flatpak { app_id } => {
             command.arg("flatpak").arg("--id").arg(app_id);
         }
-        AppSource::AppImage { .. } | AppSource::System { .. } => {
+        AppSource::System { .. } => {
             command.arg("run").arg("--id").arg(&entry.id).arg("--");
             command.args(entry.launch_parts());
         }

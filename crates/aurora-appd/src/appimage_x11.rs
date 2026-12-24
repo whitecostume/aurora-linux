@@ -1,7 +1,7 @@
 //! Private X11 support for the AppImage mount and network namespaces.
 
 use std::{
-    ffi::OsString,
+    ffi::{CString, OsStr, OsString},
     fs, io,
     os::{
         fd::AsRawFd,
@@ -23,10 +23,35 @@ const SOCKET_DIR: &str = "/tmp/.X11-unix";
 const SOCKET_PATH: &str = "/tmp/.X11-unix/X0";
 const CHECK_INTERVAL: Duration = Duration::from_millis(50);
 
+pub fn payload_command(program: &OsStr, args: &[OsString]) -> Result<Command> {
+    let mut payload = Command::new(program);
+    payload.args(args);
+    if program == aurora_appd::APPIMAGE_PAYLOAD {
+        // execvp may interpret an invalid ELF as a shell script on ENOEXEC.
+        // Use the known absolute mount path directly and keep spawn's error pipe.
+        let words = std::iter::once(program)
+            .chain(args.iter().map(OsString::as_os_str))
+            .map(|arg| CString::new(arg.as_encoded_bytes()))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut argv = vec![0usize; words.len() + 1];
+        // SAFETY: no allocations or locks after fork. The captured C strings
+        // live through execv and the final pointer-sized slot stays null.
+        unsafe {
+            payload.pre_exec(move || {
+                for (slot, word) in argv.iter_mut().zip(&words) {
+                    *slot = word.as_ptr() as usize;
+                }
+                libc::execv(words[0].as_ptr(), argv.as_ptr().cast());
+                Err(io::Error::last_os_error())
+            });
+        }
+    }
+    Ok(payload)
+}
+
 pub fn run(command: &[OsString]) -> Result<ExitStatus> {
     let (program, arguments) = command.split_first().context("no AppImage command")?;
-    let mut payload = Command::new(program);
-    payload.args(arguments);
+    let mut payload = payload_command(program, arguments)?;
 
     if !Path::new(SATELLITE).is_file() || !Path::new(XWAYLAND).is_file() {
         return payload.status().context("starting the AppImage payload");

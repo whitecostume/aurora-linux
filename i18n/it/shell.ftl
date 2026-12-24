@@ -150,3 +150,14 @@ crash-stack-hide = Nascondi stack
 crash-stack-select-all = Seleziona tutto
 crash-stack-copy = Copia
 crash-stack-empty = Nessuna traccia dello stack disponibile.
+
+launch-title = Avvio non riuscito
+launch-close = Chiudi
+launch-remove = Disinstalla
+launch-execution = Verifica i permessi del file o reinstalla l’app.
+launch-confirm = Disinstallare l’app?
+launch-description = Il file scaricato verrà conservato.
+launch-cancel = Annulla
+launch-architecture = Architettura incompatibile. Pacchetto: { $pkg }. Sistema: { $host }.
+launch-damaged = Pacchetto incompleto o danneggiato. Scaricalo di nuovo.
+launch-space = Spazio insufficiente. Libera spazio e riprova.

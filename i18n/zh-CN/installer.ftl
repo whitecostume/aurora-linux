@@ -84,3 +84,10 @@ installer-flatpak-runtime-success = 运行时已经安装完成。
 installer-perm-network = 联网
 installer-perm-home = 完整访问主目录
 installer-perm-wayland = Wayland 显示
+
+installer-blocked-title = 无法安装此应用
+installer-blocked-description = 请选择与这台电脑兼容的完整安装包，并确保磁盘空间充足。
+installer-blocked-status = 安装前需要解决以下问题
+installer-blocked-architecture = 架构不兼容。安装包为 { $pkg }，本机为 { $host }。
+installer-blocked-damaged = 安装包不完整或已损坏，请重新下载。
+installer-blocked-space = 磁盘空间不足，请释放空间后重试。

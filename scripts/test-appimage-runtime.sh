@@ -47,13 +47,62 @@ export WAYLAND_DISPLAY=wayland-appimage
 unset AURORA_BWRAP AURORA_NETWORK_PROMPTS DISPLAY WAYLAND_SOCKET
 mkdir -m 0700 "$XDG_RUNTIME_DIR"
 
+# Both cases exit 126. Only an actual exec failure should offer removal.
+mkdir "$tmp/Exit"
+printf '#!/bin/sh\nexit 126\n' >"$tmp/Exit/AppRun"
+chmod 755 "$tmp/Exit/AppRun"
+mksquashfs "$tmp/Exit" "$tmp/exit.squashfs" -noappend -no-progress -processors 1 -all-root >/dev/null
+cat "$runtime" "$tmp/exit.squashfs" >"$tmp/Exit.AppImage"
+python3 scripts/make-test-appimage.py "$tmp/Broken.AppImage" --bare
+for name in Exit Broken; do
+    "$bin/aurora-appimage" install "$tmp/$name.AppImage" >"$tmp/$name.log" 2>&1
+done
+python3 - "$bin/aurora-appd" <<'PY'
+import json, os, socket, subprocess, sys
+path = os.path.join(os.environ["XDG_RUNTIME_DIR"], "aurora-notify.sock")
+with socket.socket(socket.AF_UNIX) as listener:
+    listener.bind(path)
+    listener.listen()
+    listener.settimeout(1)
+    for app in ("exit", "broken"):
+        proc = subprocess.run([sys.argv[1], "app-image", "--id", app],
+                              env={k:v for k,v in os.environ.items() if k != "WAYLAND_DISPLAY"},
+                              timeout=10)
+        assert proc.returncode == 126, (app, proc.returncode)
+    with listener.accept()[0] as client:
+        message = json.loads(client.makefile().readline())
+        assert (message["kind"], message["app_id"]) == ("launch-failure", "broken"), message
+    listener.setblocking(False)
+    try:
+        listener.accept()
+    except BlockingIOError:
+        pass
+    else:
+        raise AssertionError("unexpected additional launch failure")
+os.unlink(path)
+PY
+
 mkdir "$tmp/AppDir"
 # AppRun itself is an existing real GUI client. This ensures the upstream
 # runtime must extract and execute the image to make a Wayland connection.
 install -m 0755 "$client" "$tmp/AppDir/AppRun"
 mksquashfs "$tmp/AppDir" "$tmp/payload.squashfs" \
     -noappend -no-progress -processors 1 -all-root >/dev/null
-cat "$runtime" "$tmp/payload.squashfs" >"$tmp/WestonSmoke.AppImage"
+mkdir "$tmp/Launcher"
+cat "$runtime" "$tmp/payload.squashfs" >"$tmp/Launcher/Child.AppImage"
+cat >"$tmp/Launcher/AppRun" <<'SH'
+#!/bin/sh
+set -eu
+test "$APPIMAGE_EXTRACT_AND_RUN" = 1
+test "$TMPDIR" = /run/app/tmp
+test -w "$TMPDIR" && test -x "$TMPDIR"
+test "$APPDIR" != /host/poison
+test "${LD_LIBRARY_PATH:-}" != /host/poison
+exec "$APPDIR/Child.AppImage"
+SH
+chmod 755 "$tmp/Launcher/"*
+mksquashfs "$tmp/Launcher" "$tmp/outer.squashfs" -noappend -no-progress -processors 1 -all-root >/dev/null
+cat "$runtime" "$tmp/outer.squashfs" >"$tmp/WestonSmoke.AppImage"
 "$bin/aurora-appimage" install "$tmp/WestonSmoke.AppImage" >"$tmp/install.log" 2>&1
 
 RUST_LOG=aurora_comp=info "$bin/aurora-comp" --no-xwayland --backend headless \
@@ -61,7 +110,7 @@ RUST_LOG=aurora_comp=info "$bin/aurora-comp" --no-xwayland --backend headless \
 comp_pid=$!
 wait_for_socket "$WAYLAND_DISPLAY"
 wait_for_socket aurora-control.sock
-"$bin/aurora-appd" app-image --id westonsmoke >"$tmp/app.log" 2>&1 &
+APPDIR=/host/poison LD_LIBRARY_PATH=/host/poison "$bin/aurora-appd" app-image --id westonsmoke >"$tmp/app.log" 2>&1 &
 app_pid=$!
 wait_for_log "$tmp/comp.log" 'mapped window' 150
 

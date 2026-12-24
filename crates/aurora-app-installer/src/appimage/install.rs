@@ -1,5 +1,6 @@
 //! Data-only inspection and a cancellable, rollback-safe per-user install.
 use anyhow::{Context, Result, ensure};
+use aurora_apps::compatibility::{self, Issue};
 use aurora_apps::{appimage, appimage_manifest_path};
 use std::{
     fs::{self, File, OpenOptions},
@@ -20,6 +21,12 @@ pub struct Source {
 
 impl Source {
     pub fn open(path: &Path) -> Result<Self> {
+        let (source, issues) = Self::inspect(path)?;
+        ensure!(issues.is_empty(), "incompatible AppImage: {issues:?}");
+        Ok(source)
+    }
+
+    pub fn inspect(path: &Path) -> Result<(Self, Vec<Issue>)> {
         let mut file = OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -41,15 +48,28 @@ impl Source {
             !matches!(stem.as_str(), "" | "." | ".."),
             "invalid filename"
         );
-        let offset = appimage::squashfs_offset(&mut file)?;
+        let mut issues: Vec<_> = compatibility::elf_issue(&file).into_iter().collect();
+        let offset = match appimage::squashfs_offset(&mut file) {
+            Ok(at) => at,
+            Err(err) if err.is::<std::io::Error>() => return Err(err),
+            Err(_) => {
+                if !issues.contains(&Issue::Damaged) {
+                    issues.push(Issue::Damaged);
+                }
+                0
+            }
+        };
         file.seek(SeekFrom::Start(0))?;
-        Ok(Self {
-            file,
-            path: path.to_owned(),
-            stem,
-            size: stat.len(),
-            offset,
-        })
+        Ok((
+            Self {
+                file,
+                path: path.to_owned(),
+                stem,
+                size: stat.len(),
+                offset,
+            },
+            issues,
+        ))
     }
 
     pub fn destination(&self, directory: &Path) -> PathBuf {
@@ -131,6 +151,12 @@ pub fn install(
     mut report: impl FnMut(Progress),
 ) -> Result<Installed> {
     control.checkpoint()?;
+    let mut issues: Vec<_> = compatibility::elf_issue(&source.file).into_iter().collect();
+    compatibility::check_space(&mut issues, directory, source.size)?;
+    ensure!(
+        issues.is_empty() && source.offset != 0 && source.file.metadata()?.len() == source.size,
+        "package check failed: {issues:?}"
+    );
     fs::create_dir_all(directory)?;
     let stat = fs::symlink_metadata(directory)?;
     ensure!(

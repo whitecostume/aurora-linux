@@ -160,6 +160,18 @@ struct Args {
     #[arg(long)]
     subsurface: bool,
 
+    /// Put the entire CSD window in an offset child of a transparent 1px root.
+    #[arg(long, requires = "csd")]
+    child_window: bool,
+
+    /// Unmap the root once its first frame has been presented.
+    #[arg(long)]
+    detach: bool,
+
+    /// Advertise asymmetric resize limits, including an unlimited height.
+    #[arg(long)]
+    resize_limits: bool,
+
     /// Ask for fullscreen. The compositor must cover the whole output with no
     /// titlebar or border, and the client must receive `fullscreen` in its
     /// configure.
@@ -256,7 +268,12 @@ fn main() -> Result<()> {
     let window = xdg_shell.create_window(surface, decorations, &qh);
     window.set_title("Aurora Test Client");
     window.set_app_id(&args.app_id);
-    window.set_min_size(Some((320, 240)));
+    if args.resize_limits {
+        window.set_min_size(Some((410, 280)));
+        window.set_max_size(Some((920, 0)));
+    } else {
+        window.set_min_size(Some((320, 240)));
+    }
     if args.fullscreen {
         window.set_fullscreen(None);
     }
@@ -273,17 +290,22 @@ fn main() -> Result<()> {
     let drag_log = env::var_os("AURORA_TEST_DRAG_LOG").map(PathBuf::from);
 
     let mut pool = SlotPool::new(1920 * 1080 * 4, &shm).context("creating shm pool")?;
-    let subsurface = if args.subsurface {
+    let subsurface = if args.subsurface || args.child_window {
         let subcompositor: wl_subcompositor::WlSubcompositor = globals.bind(&qh, 1..=1, ())?;
         let child = compositor.create_surface(&qh);
         let subsurface = subcompositor.get_subsurface(&child, window.wl_surface(), &qh, ());
         subsurface.set_position(100, 80);
-        let (buffer, pixels) = pool.create_buffer(60, 60, 240, wl_shm::Format::Argb8888)?;
+        let (w, h) = if args.child_window {
+            (640, 420)
+        } else {
+            (60, 60)
+        };
+        let (buffer, pixels) = pool.create_buffer(w, h, w * 4, wl_shm::Format::Argb8888)?;
         for pixel in pixels.as_chunks_mut::<4>().0 {
             pixel.copy_from_slice(&[255, 255, 0, 255]);
         }
         buffer.attach_to(&child)?;
-        child.damage_buffer(0, 0, 60, 60);
+        child.damage_buffer(0, 0, w, h);
         child.commit();
         Some((child, subsurface, buffer))
     } else {
@@ -366,6 +388,9 @@ fn main() -> Result<()> {
         width: args.width,
         height: args.height,
         csd_shadow: args.csd_shadow,
+        child_window: args.child_window,
+        detach: args.detach,
+        detached: false,
         buffer: None,
         base,
         pressed: false,
@@ -421,6 +446,9 @@ struct Client {
     width: u32,
     height: u32,
     csd_shadow: bool,
+    child_window: bool,
+    detach: bool,
+    detached: bool,
     buffer: Option<Buffer>,
     base: [u8; 3],
     pressed: bool,
@@ -582,8 +610,16 @@ impl Client {
     fn draw(&mut self) -> Result<()> {
         aurora_common::profile_scope!("test-client.draw");
         let margin = if self.csd_shadow { 32 } else { 0 };
-        let width = self.width + 2 * margin;
-        let height = self.height + 2 * margin;
+        let width = if self.child_window {
+            1
+        } else {
+            self.width + 2 * margin
+        };
+        let height = if self.child_window {
+            1
+        } else {
+            self.height + 2 * margin
+        };
         let stride = width as i32 * 4;
 
         let buffer = self.buffer.get_or_insert_with(|| {
@@ -676,7 +712,10 @@ impl Client {
                 canvas[index + 3] = 0xFF;
             }
         }
-        if self.csd_shadow {
+        if self.child_window {
+            canvas.fill(0);
+            self.window.set_window_geometry(100, 80, 640, 420);
+        } else if self.csd_shadow {
             self.window
                 .set_window_geometry(margin, margin, self.width, self.height);
         }
@@ -730,6 +769,19 @@ impl WindowHandler for Client {
             configure.new_size, configure.decoration_mode
         );
         println!("wm capabilities={:?}", configure.capabilities);
+        println!(
+            "resizing={} size={:?}",
+            configure.is_resizing(),
+            configure.new_size
+        );
+        if self.detached {
+            return;
+        }
+        if self.detach {
+            self.window
+                .wl_surface()
+                .frame(_qh, self.window.wl_surface().clone());
+        }
         if let (Some(w), Some(h)) = (configure.new_size.0, configure.new_size.1) {
             self.width = w.get();
             self.height = h.get();
@@ -816,6 +868,13 @@ impl CompositorHandler for Client {
         surface: &wl_surface::WlSurface,
         _: u32,
     ) {
+        if self.detach && surface == self.window.wl_surface() {
+            self.detach = false;
+            self.detached = true;
+            surface.attach(None, 0, 0);
+            surface.commit();
+            println!("root detached");
+        }
         if self
             .popup
             .as_ref()

@@ -113,7 +113,11 @@ impl App {
         if let Some(surface) = dragged
             && let Some(index) = self.index_of(&surface)
         {
-            self.persist_window(index);
+            if matches!(self.grab, Some(Grab::Resize { .. })) {
+                self.finish_resize(index);
+            } else {
+                self.persist_window(index);
+            }
         }
         self.grab = None;
         self.snap_preview = None;

@@ -84,3 +84,10 @@ installer-flatpak-runtime-success = L’environnement est installé.
 installer-perm-network = Accès au réseau
 installer-perm-home = Accès complet au dossier personnel
 installer-perm-wayland = Affichage Wayland
+
+installer-blocked-title = Installation impossible
+installer-blocked-description = Vérifiez la compatibilité du paquet et l’espace libre.
+installer-blocked-status = Problèmes à résoudre avant l’installation
+installer-blocked-architecture = Architecture incompatible. Paquet : { $pkg }. Système : { $host }.
+installer-blocked-damaged = Paquet incomplet ou endommagé. Téléchargez-le à nouveau.
+installer-blocked-space = Espace disque insuffisant. Libérez de l’espace et réessayez.
