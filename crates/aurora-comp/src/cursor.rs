@@ -186,11 +186,17 @@ mod tests {
                 let data = cursor_pixels(shape, scale);
                 assert_eq!(data.len(), size * size * 4);
                 assert!(
-                    data.as_chunks::<4>().0.iter().any(|p| p[3] > 200 && p[0] > 180),
+                    data.as_chunks::<4>()
+                        .0
+                        .iter()
+                        .any(|p| p[3] > 200 && p[0] > 180),
                     "{shape:?}"
                 );
                 assert!(
-                    data.as_chunks::<4>().0.iter().any(|p| p[3] > 150 && p[0] < 90),
+                    data.as_chunks::<4>()
+                        .0
+                        .iter()
+                        .any(|p| p[3] > 150 && p[0] < 90),
                     "{shape:?}"
                 );
             }

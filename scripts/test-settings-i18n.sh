@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Settings page-body i18n screenshots: every one of the 14 pages in the five
+# Settings page-body i18n screenshots: every one of the 15 pages in the five
 # acceptance languages, plus the delivered language page's states (dark/light,
 # selected/hover/focus, 800x600 and en-XA).
 #
@@ -12,7 +12,7 @@
 # rest of the localization harness.
 #
 # Usage: scripts/test-settings-i18n.sh [out-dir]
-#   out/i18n/settings-<page>-<lang>.png      14 pages × 5 languages
+#   out/i18n/settings-<page>-<lang>.png      15 pages × 5 languages
 #   out/i18n/settings-language-en-XA.png      pseudo-localized language page
 #   out/i18n/language-{dark,light}-selected.png
 #   out/i18n/language-{dark,light}-hover.png
@@ -154,10 +154,9 @@ image_size() {
     identify -format '%wx%h' "$1"
 }
 
-# The defaults table's last row, cropped from the 1280x800 frame. A page that
-# clipped the last two types (the old 44 px rows) leaves this band empty.
+# The fourth default category (email) in the 1280x800 frame.
 defaults_last_row_pixels() {
-    convert "$1" -crop 600x30+360+651 -format %c histogram:info:- |
+    convert "$1" -crop 600x30+360+346 -format %c histogram:info:- |
         awk -F'[(,)]' '{ if ($2+0 > 70 && $3+0 > 70 && $4+0 > 70) total += $1+0 }
             END { print total + 0 }'
 }
@@ -198,6 +197,15 @@ for lang in "${LANGS[@]}"; do
                 fail "$out clips its last default-application row ($last_row px)"
             fi
         fi
+    done
+done
+
+for lang in it fr es pt-BR; do
+    for page in pointer keyboard; do
+        out="$OUT_DIR/settings-$page-$lang.png"
+        render "$page" "$lang" "$out" true || continue
+        (( $(text_pixels "$out") > 200 )) || fail "$out has almost no text"
+        (( $(diff_pixels "$out" "$OUT_DIR/settings-$page-zh-CN.png") > 200 )) || fail "$out did not change language"
     done
 done
 

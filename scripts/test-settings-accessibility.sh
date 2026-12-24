@@ -26,7 +26,7 @@ stop_scene() {
     pids=()
 }
 cleanup() {
-    if (($? != 0)); then tail -n 25 -- "$app_log" "$comp_log" "$portal_log" 2>/dev/null >&2 || true; fi
+    if (($? != 0)); then tail -n 25 -- "$app_log" "$comp_log" "$portal_log" >&2 || true; fi
     stop_scene
     for pid in "${daemon_pids[@]}"; do kill "$pid" 2>/dev/null || true; done
     for pid in "${daemon_pids[@]}"; do wait "$pid" 2>/dev/null || true; done
@@ -154,7 +154,7 @@ switch_pages() {
 configure '{"reduce_motion":true}'
 scene appearance 1440x900 switching-wide --test-place 95,43
 wait_for_log "$comp_log" 'test hook: placed window'
-switch_pages reflow 'width=1118 height=684 nav=224 scale=1.25' wide-125 108 364 556
+switch_pages reflow 'width=1118 height=684 nav=224 scale=1.25' wide-125 108 402 593
 jq -e 'has("text_size") | not' "$settings" >/dev/null
 stop_scene
 
@@ -164,13 +164,13 @@ wait_for_log "$comp_log" 'test hook: placed window'
 call NotifyPointerMotion "$session" '{}' -10000.0 -10000.0 >/dev/null
 call NotifyPointerMotion "$session" '{}' 125.0 180.0 >/dev/null
 call NotifyPointerAxis "$session" '{}' 0.0 80.0 >/dev/null
-switch_pages reflow 'width=698 height=520 nav=176 scale=1.25' compact-125 28 284 476
+switch_pages reflow 'width=698 height=520 nav=176 scale=1.25' compact-125 28 322 509
 stop_scene
 
 configure '{"text_size":100,"reduce_motion":true}'
 scene appearance 800x600 switching-compact --test-place 95,43
 wait_for_log "$comp_log" 'test hook: placed window'
-switch_pages standard 'width=698 height=520 nav=240 zoom=0.623' compact-100 94 231 331
+switch_pages standard 'width=698 height=520 nav=240 zoom=0.623' compact-100 94 251 351
 stop_scene
 
 configure '{"text_size":125}'
@@ -427,7 +427,26 @@ device_variants() {
     done
 }
 
-device_reference pointer 3 'body_stops=3 stop_height=35 .*visible=true focus=speed$'
+# settings.html, relative to the client area inside the 1px border and 34px SSD.
+configure '{"text_size":100}'
+scene pointer 1440x900 pointer-normal --test-place 160,90
+expect_layout 0 'settings-input name=mouse x=268 y=93 w=822 h=233$'
+expect_layout 0 'settings-input name=touchpad x=268 y=342 w=822 h=190$'
+expect_layout 0 'settings-input name=test x=268 y=548 w=822 h=108$'
+expect_layout 0 'settings-input name=wheel x=285 y=193 w=752 h=26$'
+capture pointer-normal
+stop_scene
+
+scene keyboard 1440x900 keyboard-normal --test-place 160,90
+expect_layout 0 'settings-input name=repeat x=268 y=93 w=822 h=144$'
+expect_layout 0 'settings-input name=typing x=268 y=253 w=822 h=206$'
+expect_layout 0 'settings-input name=delay x=285 y=146 w=716 h=26$'
+expect_layout 0 'settings-input name=rate x=285 y=196 w=716 h=26$'
+expect_layout 0 'settings-input name=key-test x=285 y=292 w=788 h=132$'
+capture keyboard-normal
+stop_scene
+
+device_reference pointer 7 'body_stops=7 stop_height=35 .*visible=true focus=speed$'
 key 102
 expect_settings '.pointer.speed == -1'
 key 107
@@ -436,17 +455,21 @@ stop_scene
 
 configure '{"text_size":125,"dark":false}'
 scene pointer 800x600 pointer-compact
-backtab 3
-expect_layout 0 'width=698 height=520 nav=176 scale=1.25 .*body_stops=3 stop_height=35 .*visible=true focus=speed$'
+backtab 7
+expect_layout 0 'width=698 height=520 nav=176 scale=1.25 .*body_stops=7 stop_height=35 .*visible=true focus=speed$'
 capture pointer-compact-125
 before=$(wc -l <"$app_log")
 configure '{"text_size":150,"dark":false,"high_contrast":true}'
-expect_layout "$before" 'scale=1.5 .*body_stops=3 stop_height=42 .*visible=true focus=speed$'
+expect_layout "$before" 'scale=1.5 .*body_stops=7 stop_height=42 .*visible=true focus=speed$'
 capture pointer-compact-150
 key 106
 expect_settings '((.pointer.speed // 0) - 0.1 | fabs) < 0.00001'
 key 15
-expect_layout "$before" 'body_stops=3 stop_height=39 .*visible=true focus=adaptive$'
+expect_layout "$before" 'body_stops=7 stop_height=42 .*visible=true focus=wheel$'
+key 106
+expect_settings '.pointer.scroll_speed == 1.1'
+key 15
+expect_layout "$before" 'body_stops=7 stop_height=39 .*visible=true focus=adaptive$'
 key 28
 key 15
 expect_layout "$before" 'visible=true focus=flat$'
@@ -457,29 +480,55 @@ backtab 1
 expect_layout "$before" 'visible=true focus=adaptive$'
 expect_settings '.pointer.acceleration == false and (((.pointer.speed // 0) - 0.1 | fabs) < 0.00001)'
 key 15
+key 15
+key 57
+expect_settings '.pointer.mouse_natural_scroll == true and .pointer.natural_scroll == true'
+key 15
+key 57
+expect_settings '.pointer.mouse_natural_scroll == true and .pointer.natural_scroll == false'
+backtab 2
 capture pointer-compact-changed-150
 before=$(wc -l <"$app_log")
 key 109
 expect_layout "$before" 'scroll=[1-9][0-9]* .*focus=flat$'
 capture pointer-compact-feedback-150
 before=$(wc -l <"$app_log")
+# The extra wheel and direction rows now span more than one viewport.
+key 104
 key 104
 expect_layout "$before" 'scroll=0 .*visible=true focus=flat$'
 stop_scene
 
-device_reference power 5 'body_stops=5 stop_height=34 .*visible=true focus=blank-down$'
+device_reference keyboard 3 'body_stops=3 stop_height=35 .*visible=true focus=delay$'
+key 106
+expect_settings '.keyboard.repeat_delay == 550'
+key 15
+key 106
+expect_settings '.keyboard.repeat_rate == 35 and .keyboard.repeat_delay == 550'
+key 15
+expect_layout 0 'visible=true focus=key-test$'
+snapshot=$(cat "$settings")
+key 30
+key 48
+key 105
+key 14
+capture keyboard-test-150
+[[ $(cat "$settings") == "$snapshot" ]]
+stop_scene
+
+device_reference power 5 'body_stops=8 stop_height=34 .*visible=true focus=blank-down$'
 stop_scene
 
 configure '{"text_size":125,"dark":false}'
 scene power 800x600 power-compact
 backtab 5
-expect_layout 0 'width=698 height=520 nav=176 scale=1.25 .*body_stops=5 stop_height=34 .*visible=true focus=blank-down$'
+expect_layout 0 'width=698 height=520 nav=176 scale=1.25 .*body_stops=8 stop_height=34 .*visible=true focus=blank-down$'
 capture power-compact-125
 before=$(wc -l <"$app_log")
 configure '{"text_size":150,"dark":false,"high_contrast":true}'
-expect_layout "$before" 'scale=1.5 .*body_stops=5 stop_height=39 .*visible=true focus=blank-down$'
+expect_layout "$before" 'scale=1.5 .*body_stops=8 stop_height=39 .*visible=true focus=blank-down$'
 for _ in {1..4}; do key 15; done
-expect_layout "$before" 'scroll=[1-9][0-9]* .*body_stops=5 stop_height=39 .*visible=true focus=inhibit$'
+expect_layout "$before" 'scroll=[1-9][0-9]* .*body_stops=8 stop_height=39 .*visible=true focus=inhibit$'
 capture power-compact-150
 backtab 4
 key 106
@@ -613,18 +662,17 @@ text/plain=org.aurora.TestEditor.desktop;
 inode/directory=org.aurora.TestFiles.desktop;
 EOF
 
-device_reference defaults 11 'body_stops=11 stop_height=34 .*defaults_rows=14 .*visible=true focus=default-0$'
+device_reference defaults 4 'body_stops=4 stop_height=34 .*defaults_rows=4 .*visible=true focus=default-0$'
 before=$(wc -l <"$app_log")
 configure '{"text_size":150}'
-expect_layout "$before" 'stop_height=39 .*defaults_rows=14 .*visible=true focus=default-0$'
-key 15
+expect_layout "$before" 'stop_height=39 .*defaults_rows=4 .*visible=true focus=default-0$'
 key 28
-expect_layout "$before" 'body_stops=14 .*focus=default-1$'
+expect_layout "$before" 'body_stops=7 .*focus=default-0$'
 for _ in {1..3}; do key 15; done
-expect_layout "$before" 'visible=true focus=default-1-candidate-2$'
+expect_layout "$before" 'visible=true focus=default-0-candidate-2$'
 capture defaults-expanded-150
 key 1
-expect_layout "$before" 'body_stops=11 .*focus=default-1$'
+expect_layout "$before" 'body_stops=4 .*focus=default-0$'
 key 28
 key 15
 key 15
@@ -640,21 +688,21 @@ for index in {01..36}; do desktop_fixture "Candidate$index" "ZZ Candidate $index
 configure '{"text_size":125,"dark":false,"high_contrast":true}'
 scene defaults 800x600 defaults-compact
 backtab 1
-expect_layout 0 'page=Defaults width=698 height=520 nav=176 scale=1.25 scroll=[1-9][0-9]* .*body_stops=11 stop_height=34 .*defaults_rows=14 .*visible=true focus=default-13$'
+expect_layout 0 'page=Defaults width=698 height=520 nav=176 scale=1.25 scroll=0 .*body_stops=4 stop_height=34 .*defaults_rows=4 .*visible=true focus=defaults-restore$'
 capture defaults-compact-125
 before=$(wc -l <"$app_log")
 configure '{"text_size":150,"dark":false,"high_contrast":true}'
-expect_layout "$before" 'scale=1.5 .*stop_height=39 .*visible=true focus=default-13$'
+expect_layout "$before" 'scale=1.5 .*stop_height=39 .*visible=true focus=defaults-restore$'
 capture defaults-compact-150
-backtab 9
+backtab 3
 key 28
-expect_layout "$before" 'body_stops=50 .*focus=default-1$'
+expect_layout "$before" 'body_stops=43 .*focus=default-0$'
 for _ in {1..39}; do key 15; done
-expect_layout "$before" 'scroll=[1-9][0-9]{3} .*visible=true focus=default-1-candidate-38$'
+expect_layout "$before" 'scroll=[1-9][0-9]{3} .*visible=true focus=default-0-candidate-38$'
 capture defaults-compact-long-150
 before=$(wc -l <"$app_log")
 key 28
-expect_layout "$before" 'body_stops=11 .*visible=true focus=default-1$'
+expect_layout "$before" 'body_stops=4 .*visible=true focus=default-0$'
 grep -Fxq 'text/plain=org.aurora.TestCandidate36.desktop;' "$AURORA_MIMEAPPS"
 stop_scene
 

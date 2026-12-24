@@ -823,9 +823,9 @@ mod tests {
                 "rows overlap"
             );
         }
-        // With 20 rows the nav uses its own scroll region.
+        // The nav uses its own scroll region.
         let bottom = rows.last().expect("rows").rect.y + rows.last().unwrap().rect.height;
-        assert_eq!(bottom, 858, "the nav's content height changed");
+        assert_eq!(bottom, 890, "the nav's content height changed");
         // And it fits the column's width.
         for row in &rows {
             assert!(row.rect.x + row.rect.width <= NAV_W);

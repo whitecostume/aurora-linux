@@ -365,7 +365,8 @@ impl Paint<'_> {
     ) {
         let mut y = layout::NAV_PAD_Y;
         let x = layout::NAV_PAD_X;
-        let reference_accounts = matches!(current,Tab::Accounts | Tab::Pointer | Tab::Keyboard) && self.scale == 1.0;
+        let reference_accounts =
+            matches!(current, Tab::Accounts | Tab::Pointer | Tab::Keyboard) && self.scale == 1.0;
         let width = col.width
             - 2 * x
             - if reference_accounts || current == Tab::InputMethod {
@@ -1083,7 +1084,8 @@ impl App {
             theme,
             scale,
         };
-        let reference_accounts = matches!(self.tab,Tab::Accounts | Tab::Pointer | Tab::Keyboard) && scale == 1.0;
+        let reference_accounts =
+            matches!(self.tab, Tab::Accounts | Tab::Pointer | Tab::Keyboard) && scale == 1.0;
         let nav_w = nav_width(width, reference_accounts);
         let body_w = (width - nav_w).max(1);
         let side_pad = paint.px(if width + 2 <= COMPACT_WIDTH {
@@ -1249,14 +1251,39 @@ impl App {
             ),
             Tab::Lock => paint.lock_settings(&mut body, bounds, &self.settings),
             Tab::Pointer | Tab::Keyboard => {
-                let (page,controls) = crate::input_devices::page(
-                    self.tab,&self.settings,&self.typing,self.keyboard_focus.as_ref(),
-                    &mut paint,bounds.width);
-                for (name,action) in controls {
-                    let r = page.rect(name).expect("named input control");
-                    body.control(rect(bounds.x+r.left,bounds.y+r.top,r.width(),r.height()),action);
+                let (page, controls) = crate::input_devices::page(
+                    self.tab,
+                    &self.settings,
+                    &self.typing,
+                    self.keyboard_focus.as_ref(),
+                    &mut paint,
+                    bounds.width,
+                );
+                if std::env::var_os("AURORA_LAYOUT_DUMP").is_some() {
+                    for name in ["mouse", "touchpad", "test", "repeat", "typing"]
+                        .into_iter()
+                        .chain(controls.iter().map(|(name, _)| *name))
+                    {
+                        if let Some(r) = page.rect(name) {
+                            eprintln!(
+                                "settings-input name={name} x={} y={} w={} h={}",
+                                nav_w + bounds.x + r.left,
+                                bounds.y + r.top,
+                                r.width(),
+                                r.height()
+                            );
+                        }
+                    }
                 }
-                body.extent = bounds.y + page.root.bounds.height() + paint.px(layout::CONTENT_PAD_Y);
+                for (name, action) in controls {
+                    let r = page.rect(name).expect("named input control");
+                    body.control(
+                        rect(bounds.x + r.left, bounds.y + r.top, r.width(), r.height()),
+                        action,
+                    );
+                }
+                body.extent =
+                    bounds.y + page.root.bounds.height() + paint.px(layout::CONTENT_PAD_Y);
                 self.device_overlay = Some(page.root);
             }
             Tab::Power => paint.power_page(
@@ -1359,7 +1386,9 @@ impl App {
         if let Some(focus) = nav_focus {
             ring(&mut nav.canvas, focus, theme);
         }
-        if let Some(mut focus) = body_focus.filter(|_| popup.is_none() && self.device_overlay.is_none()) {
+        if let Some(mut focus) =
+            body_focus.filter(|_| popup.is_none() && self.device_overlay.is_none())
+        {
             focus.y -= body.canvas_y;
             ring(&mut body.canvas, focus, theme);
         }

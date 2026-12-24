@@ -6,23 +6,25 @@ use aurora_text::WEIGHT_MEDIUM;
 use aurora_ui::app::AppKeysym as Keysym;
 
 use super::{Card, Column, Paint, Rect, Row, color, fill, rect, stroke};
-use crate::{
-    Action, TextColor, WEIGHT_TITLE, draw_polyline, layout, timer_label, tr,
-};
+use crate::{Action, TextColor, WEIGHT_TITLE, draw_polyline, layout, timer_label, tr};
 
 pub fn device_key(focus: Option<&Action>, key: Keysym, settings: &Settings) -> Option<Action> {
     let forward = match key {
         Keysym::Left | Keysym::Down => false,
         Keysym::Right | Keysym::Up => true,
-        _ => return match (focus,key) {
-            (Some(Action::Range(s)),Keysym::Home) => Some(Action::SetRange(*s,0)),
-            (Some(Action::Range(s)),Keysym::End) => Some(Action::SetRange(*s,s.max())),
-            _ => None,
+        _ => {
+            return match (focus, key) {
+                (Some(Action::Range(s)), Keysym::Home) => Some(Action::SetRange(*s, 0)),
+                (Some(Action::Range(s)), Keysym::End) => Some(Action::SetRange(*s, s.max())),
+                _ => None,
+            };
         }
     };
     match focus? {
-        Action::Range(s) => Some(Action::SetRange(*s,
-            (s.step(settings) + if forward { 1 } else { -1 }).clamp(0,s.max()))),
+        Action::Range(s) => Some(Action::SetRange(
+            *s,
+            (s.step(settings) + if forward { 1 } else { -1 }).clamp(0, s.max()),
+        )),
         Action::PowerBlank(_) => Some(Action::PowerBlank(forward)),
         Action::PowerSuspend(_) => Some(Action::PowerSuspend(forward)),
         _ => None,

@@ -12,12 +12,12 @@ mod account_view;
 mod accounts;
 mod display;
 mod hardware;
+mod input_devices;
 mod input_method;
 mod layout;
 mod machine;
 mod power_profile;
 mod printers;
-mod input_devices;
 mod reflow;
 mod sound;
 mod startup_apps;
@@ -134,10 +134,6 @@ const INFO_ROW_H: i32 = 20;
 /// The design's `.monitor`: a 150 px preview panel inside the display card,
 /// with a 230×112 screen box and a stand inside it.
 const MONITOR_H: i32 = 150;
-
-/// The pointer page's slider band: the design's `.slider` is a 4 px track with
-/// a 12 px thumb, and the card gives it a 26 px strip so the thumb has room.
-const POINTER_TRACK_H: i32 = 26;
 
 /// The power page's mode cards: `.theme-prev` is 46 px, plus the 9 px label.
 const POWER_MODE_H: i32 = 74;
@@ -1353,11 +1349,21 @@ fn draw_nav_icon(canvas: &mut RasterSurface, tab: Tab, x: i32, y: i32, color: Te
             draw_polyline(canvas, &[(x + 4, y + 13), (x + 10, y + 13)], color);
         }
         Tab::Keyboard => {
-            draw_polyline(canvas, &[(x+1,y+3),(x+15,y+3),(x+15,y+13),(x+1,y+13),(x+1,y+3)], color);
-            for dx in [4,7,10,13] {
-                draw_polyline(canvas,&[(x+dx,y+6),(x+dx,y+7)],color);
+            draw_polyline(
+                canvas,
+                &[
+                    (x + 1, y + 3),
+                    (x + 15, y + 3),
+                    (x + 15, y + 13),
+                    (x + 1, y + 13),
+                    (x + 1, y + 3),
+                ],
+                color,
+            );
+            for dx in [4, 7, 10, 13] {
+                draw_polyline(canvas, &[(x + dx, y + 6), (x + dx, y + 7)], color);
             }
-            draw_polyline(canvas,&[(x+5,y+10),(x+11,y+10)],color);
+            draw_polyline(canvas, &[(x + 5, y + 10), (x + 11, y + 10)], color);
         }
         Tab::Pointer => {
             // pointer arrow
@@ -2384,14 +2390,16 @@ struct App {
 
 impl App {
     fn reference_accounts(&self) -> bool {
-        matches!(self.tab,Tab::Accounts | Tab::Pointer | Tab::Keyboard) && !reflow::enabled(self.settings.text_size)
+        matches!(self.tab, Tab::Accounts | Tab::Pointer | Tab::Keyboard)
+            && !reflow::enabled(self.settings.text_size)
     }
 
     fn uses_reflow(&self) -> bool {
         matches!(
             self.tab,
             Tab::Accounts
-                | Tab::Pointer | Tab::Keyboard
+                | Tab::Pointer
+                | Tab::Keyboard
                 | Tab::InputMethod
                 | Tab::Drivers
                 | Tab::Printers
@@ -2402,7 +2410,9 @@ impl App {
 
     fn open_tab(&mut self, tab: Tab, from_keyboard: bool) {
         self.drag_range = None;
-        if tab != self.tab { self.typing = input_devices::Typing::default(); }
+        if tab != self.tab {
+            self.typing = input_devices::Typing::default();
+        }
         if hardware::is_tab(tab) && self.tab != tab {
             self.hardware.enter(tab);
         }
@@ -2522,12 +2532,11 @@ impl App {
                 !matches!(
                     action,
                     Action::SetResolution(_) | Action::CloseResolution | Action::SetTextSize(_)
-                )
-                    && (!modal
-                        || matches!(
-                            action,
-                            Action::NetworkPromptField | Action::NetworkPromptSubmit
-                        ))
+                ) && (!modal
+                    || matches!(
+                        action,
+                        Action::NetworkPromptField | Action::NetworkPromptSubmit
+                    ))
             })
             .collect();
         if actions.is_empty() {
@@ -6313,7 +6322,8 @@ impl App {
                 Action::NavFocus
                 | Action::NetworkPromptField
                 | Action::CloseResolution
-                | Action::Range(_) | Action::KeyTest => None,
+                | Action::Range(_)
+                | Action::KeyTest => None,
                 Action::Language(_) | Action::SetResolution(_) => Some(r.custom()),
                 Action::Tab(_) => Some(r.rounded(layout::ITEM_RADIUS)),
                 Action::Accent(_) => Some(r.rounded(r.height as f32 / 2.)),
@@ -6520,14 +6530,19 @@ impl App {
         };
         self.nav_focused = false;
         if let Action::Range(slider) = action {
-            self.drag_range = self.regions.iter().find(|(_,a)| *a == action).map(|(r,_)| (slider,*r));
+            self.drag_range = self
+                .regions
+                .iter()
+                .find(|(_, a)| *a == action)
+                .map(|(r, _)| (slider, *r));
             self.keyboard_focus = Some(action);
             self.adjust_range(x);
             return true;
         }
         self.keyboard_focus = matches!(
             action,
-            Action::KeyTest | Action::NetworkPromptField
+            Action::KeyTest
+                | Action::NetworkPromptField
                 | Action::NetworkPromptSubmit
                 | Action::Account(accounts::Control::Field(_) | accounts::Control::ChooseRole)
         )
@@ -6965,18 +6980,25 @@ impl App {
                 self.reflow.reset_body();
             }
             Action::SetRange(slider, step) => {
-                if slider.step(&self.settings) == step { return; }
-                slider.set(&mut self.settings,step);
+                if slider.step(&self.settings) == step {
+                    return;
+                }
+                slider.set(&mut self.settings, step);
                 if slider.keyboard() {
                     let k = self.settings.keyboard;
                     match control_request(ControlRequest::KeyboardApply {
-                        repeat_delay: Some(k.repeat_delay), repeat_rate: Some(k.repeat_rate),
+                        repeat_delay: Some(k.repeat_delay),
+                        repeat_rate: Some(k.repeat_rate),
                     }) {
-                        Ok(reply) if !reply.ok => eprintln!("keyboard apply failed: {}",reply.error),
+                        Ok(reply) if !reply.ok => {
+                            eprintln!("keyboard apply failed: {}", reply.error)
+                        }
                         Err(err) => eprintln!("keyboard apply failed: {err}"),
                         _ => {}
                     }
-                } else { self.apply_pointer(); }
+                } else {
+                    self.apply_pointer();
+                }
             }
             Action::MouseNaturalScroll => {
                 self.settings.pointer.mouse_natural_scroll ^= true;
@@ -7038,17 +7060,29 @@ impl App {
 
 impl App {
     fn adjust_range(&mut self, x: f64) {
-        if let Some((slider,r)) = self.drag_range {
-            let inset = if self.uses_reflow() && self.settings.text_size != TextSize::Normal {9.0} else {6.0};
-            let fraction = ((x-r.x-inset)/(r.width-2.0*inset).max(1.0)).clamp(0.,1.);
-            self.activate_action(Action::SetRange(slider,(fraction*f64::from(slider.max())).round() as i32), false);
+        if let Some((slider, r)) = self.drag_range {
+            let inset = if self.uses_reflow() && self.settings.text_size != TextSize::Normal {
+                9.0 * f64::from(self.settings.text_size.factor())
+            } else {
+                6.0
+            };
+            let fraction = ((x - r.x - inset) / (r.width - 2.0 * inset).max(1.0)).clamp(0., 1.);
+            self.activate_action(
+                Action::SetRange(slider, (fraction * f64::from(slider.max())).round() as i32),
+                false,
+            );
         }
     }
 
     fn handle_key(&mut self, event: KeyInput) -> bool {
-        if self.keyboard_focus == Some(Action::KeyTest) && !matches!(event.keysym,Keysym::Tab | Keysym::ISO_Left_Tab) {
-            if event.keysym == Keysym::Escape { self.keyboard_focus = None; }
-            else {self.typing.key(event);}
+        if self.keyboard_focus == Some(Action::KeyTest)
+            && !matches!(event.keysym, Keysym::Tab | Keysym::ISO_Left_Tab)
+        {
+            if event.keysym == Keysym::Escape {
+                self.keyboard_focus = None;
+            } else {
+                self.typing.key(event);
+            }
             return true;
         }
         if self.tab == Tab::Accounts && self.account_key(&event) {
@@ -7295,11 +7329,8 @@ impl App {
             return self.reflow.scroll_body(delta);
         }
         if self.uses_reflow()
-            && let Some(action) = reflow::device_key(
-                self.keyboard_focus.as_ref(),
-                event.keysym,
-                &self.settings,
-            )
+            && let Some(action) =
+                reflow::device_key(self.keyboard_focus.as_ref(), event.keysym, &self.settings)
         {
             self.reflow.reveal = true;
             self.activate_action(action, true);

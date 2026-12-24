@@ -178,7 +178,7 @@ APP_PID=""
 [[ -s "$PAGE" ]] || fail "no screenshot of the pointer page"
 grep -q "mapped window" "$TMP/page.log" || fail "the settings window never mapped"
 
-accent="$(convert "$PAGE" -crop 704x12+386+292 +repage -format %c histogram:info:- |
+accent="$(convert "$PAGE" -crop 722x12+377+310 +repage -format %c histogram:info:- |
     awk -F'[(,)]' '{ r=$2+0; g=$3+0; b=$4+0;
         if (b > 150 && b > r + 40 && b > g + 30) n += $1+0 } END { print n+0 }')"
 (( accent > 600 && accent < 1000 )) || fail "expected a quarter-filled speed slider ($accent px)"

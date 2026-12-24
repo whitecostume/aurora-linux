@@ -132,6 +132,20 @@ cat >"$tmp/fixture" <<'PTY'
 printf '你好 Aurora\n'
 IFS= read -r pasted
 printf '%s' "$pasted" >"$AURORA_TERM_COPY_RESULT"
+stty -echo
+IFS= read -r -n 1 control
+[[ $control == $'\001' ]] || exit 1
+for method in shortcut menu; do
+    # Each pass has a fresh tail so a stale clipboard cannot satisfy it.
+    printf '%s-start\n' "$method"
+    for i in {1..60}; do printf '%s-row-%03d\n' "$method" "$i"; done
+    printf '%s-end\n' "$method"
+    touch "$AURORA_TERM_COPY_RESULT.$method.ready"
+    while IFS= read -r line; do
+        printf '%s\n' "$line" >>"$AURORA_TERM_COPY_RESULT.$method"
+        [[ "$line" == "$method-end" ]] && break
+    done
+done
 sleep 5
 PTY
 chmod +x "$tmp/fixture"
@@ -178,10 +192,46 @@ key() { call NotifyKeyboardKeycode "$session" '{}' "$1" "$2" >/dev/null; }
 key 1 1; key 1 0
 key 29 1; key 42 1; key 46 1; key 46 0; key 42 0; key 29 0
 sleep .2
+# Only one physical press. Without repeat the first five characters survive.
+for _ in {1..6}; do key 30 1; key 30 0; done
+key 14 1
+sleep 1.1
+key 14 0
 key 29 1; key 42 1; key 47 1; key 47 0; key 42 0; key 29 0
 sleep .3
 key 28 1; key 28 0
 for _ in {1..30}; do [[ -s "$AURORA_TERM_COPY_RESULT" ]] && break; sleep .05; done
 [[ $(cat "$AURORA_TERM_COPY_RESULT") == '你好 Aurora' ]]
-echo "Terminal selection copied CJK and Latin text through the Wayland clipboard"
+echo "Terminal held BackSpace and selection copy passed"
+shortcut() { key 29 1; key 42 1; key "$1" 1; key "$1" 0; key 42 0; key 29 0; }
+key 29 1; key 30 1; key 30 0; key 29 0
+for method in shortcut menu; do
+    file="$AURORA_TERM_COPY_RESULT.$method"
+    for _ in {1..40}; do [[ -f "$file.ready" ]] && break; sleep .05; done
+    [[ -f "$file.ready" ]]
+    sleep .2
+    if [[ $method == shortcut ]]; then
+        shortcut 30
+    else
+        call NotifyPointerButton "$session" '{}' 273 1 >/dev/null
+        call NotifyPointerButton "$session" '{}' 273 0 >/dev/null
+        call NotifyPointerMotion "$session" '{}' 32.0 75.0 >/dev/null
+        call NotifyPointerButton "$session" '{}' 272 1 >/dev/null
+        call NotifyPointerButton "$session" '{}' 272 0 >/dev/null
+    fi
+    sleep .1
+    shortcut 46
+    sleep .2
+    shortcut 47
+    sleep .2
+    key 28 1; key 28 0
+    for _ in {1..40}; do grep -qx "$method-end" "$file" 2>/dev/null && break; sleep .05; done
+    grep -qx '你好 Aurora' "$file"
+    {
+        echo "$method-start"
+        for i in {1..60}; do printf '%s-row-%03d\n' "$method" "$i"; done
+        echo "$method-end"
+    } | diff -u - <(sed -n "/^$method-start$/,/^$method-end$/p" "$file")
+    echo "Select all via $method copied scrollback and viewport"
+done
 SCENE

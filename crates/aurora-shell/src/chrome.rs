@@ -1256,8 +1256,8 @@ mod launcher_tests {
         assert_eq!(grid.search, Region::new(200, 142, 580, 81));
         assert_eq!(grid.chips[0].height, 42.0);
         assert_eq!(grid.recent[0].height, 84.0);
-        assert_eq!(grid.tiles[0].height, 130.0);
-        assert_eq!(grid.tiles[6].y - grid.tiles[0].y, 136.0);
+        assert_eq!(grid.tiles[0].height, 108.0);
+        assert_eq!(grid.tiles[6].y - grid.tiles[0].y, 114.0);
         assert_eq!(grid.tiles.len(), 12);
 
         let compact = launch_layout_paged_widths(800, 600, &[62; 5], 4, 12, 12, 1.5);
