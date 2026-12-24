@@ -1,0 +1,4 @@
+{
+  "variants": ["generic", "nvidia-580", "nvidia-open", "virtualbox"],
+  "notes": "## What's New\n\n- Aurora locks the session before system suspend and restores display state on resume. Sleep controls are hidden or disabled on systems that cannot suspend. Suspend is disabled in VirtualBox guests to avoid unreliable resume.\n- Calendar and other first-party apps now share the same Wayland runtime for window handling, input methods, clipboard, drag and drop, and display changes.\n\n## Known Limitations\n\n- Physical-hardware validation is still pending for variable refresh rate, mixed-refresh displays, and installation, updates, and rollback on NVIDIA images.\n- VirtualBox automatic resizing and clipboard sharing can vary by host. Clipboard sharing requires bidirectional shared clipboard in the VM settings."
+}
