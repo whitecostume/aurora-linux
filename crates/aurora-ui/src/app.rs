@@ -90,12 +90,14 @@ use wayland_protocols::wp::{
 };
 
 use crate::{
+    anim::{Animator, CubicBezier, SpringConfig},
     cursor::CursorShapeClient,
     ime::{ImeOutcome, ImePurpose, ImeTarget, TextInputSession},
     scene::{ActiveBackend, PresentBackend, SceneSurface},
 };
 
-pub use aurora_scene::{HitInfo, Node as SceneNode};
+pub use aurora_motion::{CubicBezier as AppCurve, SpringConfig as AppSpring};
+pub use aurora_scene::{HitInfo, Node as SceneNode, NodeTransform};
 pub use smithay_client_toolkit::reexports::client::protocol::wl_data_device_manager::DndAction as AppDndAction;
 pub use smithay_client_toolkit::seat::{
     keyboard::{Keysym as AppKeysym, Modifiers as AppModifiers},
@@ -258,6 +260,7 @@ pub struct AppContext<'a> {
     outputs: &'a OutputState,
     window: &'a Window,
     feedback: &'a mut crate::Feedback,
+    animator: &'a mut Animator,
     ime: &'a mut TextInputSession,
     dirty: &'a mut bool,
     exit: &'a mut bool,
@@ -313,6 +316,60 @@ impl<'a> AppContext<'a> {
 
     pub fn feedback_mut(&mut self) -> &mut crate::Feedback {
         self.feedback
+    }
+
+    pub fn animator(&mut self) -> &mut Animator {
+        self.animator
+    }
+
+    pub fn animate_spring(
+        &mut self,
+        key: impl AsRef<str>,
+        target: f32,
+        config: SpringConfig,
+    ) -> f32 {
+        self.animator.spring(key, target, config)
+    }
+
+    pub fn animate_spring_from(
+        &mut self,
+        key: impl AsRef<str>,
+        initial: f32,
+        target: f32,
+        config: SpringConfig,
+    ) -> f32 {
+        self.animator.spring_from(key, initial, target, config)
+    }
+
+    pub fn animate_ease(
+        &mut self,
+        key: impl AsRef<str>,
+        target: f32,
+        duration_secs: f32,
+        curve: CubicBezier,
+    ) -> f32 {
+        self.animator.ease(key, target, duration_secs, curve)
+    }
+
+    pub fn animate_ease_from(
+        &mut self,
+        key: impl AsRef<str>,
+        initial: f32,
+        target: f32,
+        duration_secs: f32,
+        curve: CubicBezier,
+    ) -> f32 {
+        self.animator
+            .ease_from(key, initial, target, duration_secs, curve)
+    }
+
+    pub fn animate_presence(
+        &mut self,
+        key: impl AsRef<str>,
+        visible: bool,
+        config: SpringConfig,
+    ) -> Option<f32> {
+        self.animator.presence(key, visible, config)
     }
 
     pub fn window(&self) -> &Window {
@@ -597,6 +654,9 @@ pub fn run_app<A: AuroraApp>(config: AppConfig, app: A) -> Result<A> {
         scene,
         cursor_shape,
         feedback: crate::Feedback::default(),
+        animator: Animator::new(),
+        frame_pending: false,
+        frame_deadline: None,
         keyboard: None,
         pointer: None,
         touch: None,
@@ -644,11 +704,22 @@ pub fn run_app<A: AuroraApp>(config: AppConfig, app: A) -> Result<A> {
 
     let mut last_poll = Instant::now();
     while !runner.exit {
-        let timeout = runner
-            .feedback
-            .timeout(runner.app.tick_timeout(runner.config.tick_interval));
+        let timeout = runner.next_dispatch_timeout();
         events.dispatch(timeout, &mut runner)?;
-        runner.dirty |= runner.feedback.animating();
+        if runner.frame_pending
+            && runner
+                .frame_deadline
+                .is_some_and(|deadline| Instant::now() >= deadline)
+        {
+            runner.frame_pending = false;
+            runner.frame_deadline = None;
+            if runner.is_animating() {
+                runner.dirty = true;
+            }
+        }
+        if runner.is_animating() && !runner.frame_pending {
+            runner.dirty = true;
+        }
         if runner.exit {
             break;
         }
@@ -715,6 +786,9 @@ struct Runner<A: AuroraApp> {
     scene: SceneSurface,
     cursor_shape: CursorShapeClient,
     feedback: crate::Feedback,
+    animator: Animator,
+    frame_pending: bool,
+    frame_deadline: Option<Instant>,
     keyboard: Option<WlKeyboard>,
     pointer: Option<WlPointer>,
     touch: Option<WlTouch>,
@@ -762,6 +836,7 @@ impl<A: AuroraApp> Runner<A> {
             outputs: &self.outputs,
             window: &self.window,
             feedback: &mut self.feedback,
+            animator: &mut self.animator,
             ime: &mut self.ime,
             dirty: &mut self.dirty,
             exit: &mut self.exit,
@@ -842,10 +917,38 @@ impl<A: AuroraApp> Runner<A> {
         }
     }
 
+    fn is_animating(&self) -> bool {
+        self.feedback.animating() || self.animator.animating()
+    }
+
+    fn next_dispatch_timeout(&self) -> Duration {
+        let idle = self.app.tick_timeout(self.config.tick_interval);
+        if self.is_animating() {
+            if self.frame_pending {
+                let remaining = self
+                    .frame_deadline
+                    .map(|d| d.saturating_duration_since(Instant::now()))
+                    .unwrap_or(Duration::from_millis(50));
+                idle.min(remaining)
+            } else {
+                Duration::ZERO
+            }
+        } else {
+            idle
+        }
+    }
+
     fn present(&mut self) -> Result<()> {
+        self.animator.begin_frame(self.settings.reduce_motion);
         let root = self.with_ctx(|app, ctx| app.build(ctx));
+        self.animator.end_frame();
         let theme = Theme::from(&self.settings);
-        self.scene.present_node(
+        let requested_frame = self.is_animating() && !self.frame_pending;
+        if requested_frame {
+            let surface = self.window.wl_surface();
+            surface.frame(&self.qh, surface.clone());
+        }
+        let report = self.scene.present_node(
             self.window.wl_surface(),
             &root,
             &theme,
@@ -853,6 +956,15 @@ impl<A: AuroraApp> Runner<A> {
             self.width,
             self.height,
         )?;
+        if requested_frame {
+            if !report.presented {
+                // `present_node` skips commit when the snapshot is unchanged;
+                // commit the surface so the compositor still delivers VSync.
+                self.window.wl_surface().commit();
+            }
+            self.frame_pending = true;
+            self.frame_deadline = Some(Instant::now() + Duration::from_millis(50));
+        }
         let _ = self.connection.flush();
         self.dirty = false;
         self.with_ctx(|app, ctx| app.after_present(ctx));
@@ -977,7 +1089,15 @@ impl<A: AuroraApp> CompositorHandler for Runner<A> {
     ) {
     }
 
-    fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlSurface, _: u32) {}
+    fn frame(&mut self, _: &Connection, _: &QueueHandle<Self>, surface: &WlSurface, _: u32) {
+        if surface == self.window.wl_surface() {
+            self.frame_pending = false;
+            self.frame_deadline = None;
+            if self.is_animating() {
+                self.dirty = true;
+            }
+        }
+    }
 
     fn surface_enter(
         &mut self,

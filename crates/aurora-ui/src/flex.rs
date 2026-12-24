@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 use aurora_scene::{
     CursorHint, Fill, Image as SceneImage, Label as SceneLabel, Node as SceneNode, NodeState,
-    Rect as SceneRect, Semantics, Stroke,
+    NodeTransform, Rect as SceneRect, Semantics, Stroke,
 };
 use aurora_text::{TextRenderer, TextStyle};
 use taffy::prelude::{
@@ -38,6 +38,7 @@ pub struct Element {
     pub image: Option<SceneImage>,
     pub label: Option<SceneLabel>,
     pub opacity: f32,
+    pub transform: Option<NodeTransform>,
     pub clip_children: bool,
     pub interactive: bool,
     pub cursor: CursorHint,
@@ -61,6 +62,7 @@ impl Default for Element {
             image: None,
             label: None,
             opacity: 1.0,
+            transform: None,
             clip_children: false,
             interactive: false,
             cursor: CursorHint::Default,
@@ -392,6 +394,35 @@ impl Element {
         self
     }
 
+    pub fn transform(mut self, transform: NodeTransform) -> Self {
+        self.transform = (!transform.is_identity()).then_some(transform);
+        self
+    }
+
+    pub fn translate(self, dx: f32, dy: f32) -> Self {
+        let t = self
+            .transform
+            .unwrap_or(NodeTransform::IDENTITY)
+            .with_translate(dx, dy);
+        self.transform(t)
+    }
+
+    pub fn scale(self, s: f32) -> Self {
+        let t = self
+            .transform
+            .unwrap_or(NodeTransform::IDENTITY)
+            .with_scale(s);
+        self.transform(t)
+    }
+
+    pub fn rotate(self, deg: f32) -> Self {
+        let t = self
+            .transform
+            .unwrap_or(NodeTransform::IDENTITY)
+            .with_rotation(deg);
+        self.transform(t)
+    }
+
     pub fn clip(mut self) -> Self {
         self.clip_children = true;
         self
@@ -689,6 +720,7 @@ fn emit_scene_node(
     node.image = el.image;
     node.label = el.label;
     node.opacity = el.opacity;
+    node.transform = el.transform;
     node.clip_children = el.clip_children;
     node.interactive = el.interactive;
     node.cursor = el.cursor;

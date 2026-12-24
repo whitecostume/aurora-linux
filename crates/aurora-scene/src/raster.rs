@@ -257,11 +257,30 @@ fn draw(
     paint: &mut Paint,
     scale: f32,
 ) -> Result<(), &'static str> {
-    let visible = sk_rect(item.visible);
-    if canvas.quick_reject(&visible) || item.opacity <= 0.0 {
+    if item.opacity <= 0.0 {
         return Ok(());
     }
     let bounds = sk_rect(item.bounds);
+    let visible = sk_rect(item.visible);
+    let has_transform = item.transform.is_some();
+    if let Some(t) = item.transform {
+        let (px, py) = t.pivot_in(item.bounds);
+        canvas.save();
+        canvas.translate((px + t.translate_x, py + t.translate_y));
+        if t.rotation_deg != 0.0 {
+            canvas.rotate(t.rotation_deg, None);
+        }
+        if t.scale_x != 1.0 || t.scale_y != 1.0 {
+            canvas.scale((t.scale_x, t.scale_y));
+        }
+        canvas.translate((-px, -py));
+    }
+    if canvas.quick_reject(&visible) {
+        if has_transform {
+            canvas.restore();
+        }
+        return Ok(());
+    }
     let use_layer = item.opacity < 1.0;
     if use_layer {
         let mut layer_paint = Paint::default();
@@ -429,14 +448,17 @@ fn draw(
         canvas.restore();
     }
 
-    let clip_sub = item.clip_children && item.radius > 0.0;
-    if clip_sub {
+    if item.clip_children {
         canvas.save();
-        canvas.clip_rrect(
-            RRect::new_rect_xy(bounds, item.radius, item.radius),
-            None,
-            true,
-        );
+        if item.radius > 0.0 {
+            canvas.clip_rrect(
+                RRect::new_rect_xy(bounds, item.radius, item.radius),
+                None,
+                true,
+            );
+        } else {
+            canvas.clip_rect(bounds, None, false);
+        }
     }
     let mut child_err = None;
     for child in item.children.iter().flatten() {
@@ -445,10 +467,13 @@ fn draw(
             break;
         }
     }
-    if clip_sub {
+    if item.clip_children {
         canvas.restore();
     }
     if use_layer {
+        canvas.restore();
+    }
+    if has_transform {
         canvas.restore();
     }
     if let Some(err) = child_err {
@@ -574,5 +599,31 @@ mod tests {
         let center_r = dst[(36 * 64 + 32) * 4 + 2];
         assert!((90..=110).contains(&corner_a), "corner_a={corner_a}");
         assert!(center_r > 100, "center_r={center_r}");
+    }
+
+    #[test]
+    fn transformed_offscreen_node_slides_in_and_paints_pixels() {
+        let theme = Theme::from(&Settings::default());
+        let mut root = Node::new(0, Rect::xywh(0, 0, 64, 64));
+        let mut card = Node::new(1, Rect::xywh(-20, 10, 20, 20))
+            .with_transform(crate::NodeTransform::translate(35.0, 0.0));
+        card.fill = Some(Fill::Solid([0x40, 0x6E, 0xFF, 255]));
+        root.children.push(card);
+
+        let snap = root.snapshot(&theme);
+        let mut pixels = vec![0u8; 64 * 64 * 4];
+        let mut target = RasterTarget {
+            pixels: &mut pixels,
+            width: 64,
+            height: 64,
+            stride: 64 * 4,
+            scale_120: 120,
+        };
+        target.paint(&snap, None).unwrap();
+        // Translated from x=-20..0 by +35 -> visible at x=15..35, y=10..30.
+        let hit = &pixels[(20 * 64 + 25) * 4..][..4];
+        assert_eq!(hit, &[0xFF, 0x6E, 0x40, 0xFF]); // little-endian ARGB8888 (BGRA)
+        let miss = &pixels[(20 * 64 + 5) * 4..][..4];
+        assert_eq!(miss, &[0, 0, 0, 0]);
     }
 }

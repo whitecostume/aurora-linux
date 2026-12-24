@@ -333,6 +333,221 @@ impl Label {
     }
 }
 
+/// Subpixel 2D affine transform applied around a node's normalized pivot point.
+///
+/// Matches CSS `transform: translate(...) rotate(...) scale(...)` with
+/// `transform-origin: (origin_x, origin_y)`.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct NodeTransform {
+    /// Horizontal subpixel offset in logical pixels.
+    pub translate_x: f32,
+    /// Vertical subpixel offset in logical pixels.
+    pub translate_y: f32,
+    /// Horizontal scale factor (`1.0` = identity).
+    pub scale_x: f32,
+    /// Vertical scale factor (`1.0` = identity).
+    pub scale_y: f32,
+    /// Clockwise rotation in degrees around the pivot.
+    pub rotation_deg: f32,
+    /// Normalized pivot X inside the node's bounds (`0.5` = center).
+    pub origin_x: f32,
+    /// Normalized pivot Y inside the node's bounds (`0.5` = center).
+    pub origin_y: f32,
+}
+
+impl Default for NodeTransform {
+    fn default() -> Self {
+        Self::IDENTITY
+    }
+}
+
+impl NodeTransform {
+    pub const IDENTITY: Self = Self {
+        translate_x: 0.0,
+        translate_y: 0.0,
+        scale_x: 1.0,
+        scale_y: 1.0,
+        rotation_deg: 0.0,
+        origin_x: 0.5,
+        origin_y: 0.5,
+    };
+
+    pub const fn translate(dx: f32, dy: f32) -> Self {
+        Self {
+            translate_x: dx,
+            translate_y: dy,
+            ..Self::IDENTITY
+        }
+    }
+
+    pub const fn scale(s: f32) -> Self {
+        Self {
+            scale_x: s,
+            scale_y: s,
+            ..Self::IDENTITY
+        }
+    }
+
+    pub const fn scale_xy(sx: f32, sy: f32) -> Self {
+        Self {
+            scale_x: sx,
+            scale_y: sy,
+            ..Self::IDENTITY
+        }
+    }
+
+    pub const fn rotate(deg: f32) -> Self {
+        Self {
+            rotation_deg: deg,
+            ..Self::IDENTITY
+        }
+    }
+
+    pub const fn with_translate(mut self, dx: f32, dy: f32) -> Self {
+        self.translate_x = dx;
+        self.translate_y = dy;
+        self
+    }
+
+    pub const fn with_scale(mut self, s: f32) -> Self {
+        self.scale_x = s;
+        self.scale_y = s;
+        self
+    }
+
+    pub const fn with_scale_xy(mut self, sx: f32, sy: f32) -> Self {
+        self.scale_x = sx;
+        self.scale_y = sy;
+        self
+    }
+
+    pub const fn with_rotation(mut self, deg: f32) -> Self {
+        self.rotation_deg = deg;
+        self
+    }
+
+    pub const fn with_origin(mut self, ox: f32, oy: f32) -> Self {
+        self.origin_x = ox;
+        self.origin_y = oy;
+        self
+    }
+
+    pub fn is_identity(self) -> bool {
+        self.translate_x == 0.0
+            && self.translate_y == 0.0
+            && self.scale_x == 1.0
+            && self.scale_y == 1.0
+            && self.rotation_deg == 0.0
+    }
+
+    /// Pivot point in logical coordinates for `bounds`.
+    pub fn pivot_in(self, bounds: Rect) -> (f32, f32) {
+        (
+            bounds.left as f32 + bounds.width() as f32 * self.origin_x,
+            bounds.top as f32 + bounds.height() as f32 * self.origin_y,
+        )
+    }
+
+    fn to_affine(self, bounds: Rect) -> Affine2D {
+        let (px, py) = self.pivot_in(bounds);
+        let (sin, cos) = self.rotation_deg.to_radians().sin_cos();
+        let sx = self.scale_x;
+        let sy = self.scale_y;
+        // M = T(px + tx, py + ty) * R(deg) * S(sx, sy) * T(-px, -py)
+        let a = cos * sx;
+        let b = -sin * sy;
+        let c = sin * sx;
+        let d = cos * sy;
+        let tx = px + self.translate_x - (a * px + b * py);
+        let ty = py + self.translate_y - (c * px + d * py);
+        Affine2D { a, b, c, d, tx, ty }
+    }
+
+    /// Map a point in parent space back into this node's untransformed local
+    /// space for accurate hit testing during animations.
+    pub fn inverse_point(self, bounds: Rect, x: f32, y: f32) -> Option<(f32, f32)> {
+        self.to_affine(bounds).inverse_point(x, y)
+    }
+
+    /// Conservative integer bounding box of `bounds` after applying `self`
+    /// (outset by 1 px for anti-aliasing).
+    pub fn transformed_aabb(self, bounds: Rect) -> Rect {
+        self.to_affine(bounds).transform_rect_aabb(bounds)
+    }
+}
+
+/// 2×3 affine matrix `[a b tx; c d ty]` used internally for nested transform
+/// damage bounds and inverse hit testing.
+#[derive(Clone, Copy, Debug)]
+struct Affine2D {
+    a: f32,
+    b: f32,
+    c: f32,
+    d: f32,
+    tx: f32,
+    ty: f32,
+}
+
+impl Affine2D {
+    fn concat(self, rhs: Self) -> Self {
+        Self {
+            a: self.a * rhs.a + self.b * rhs.c,
+            b: self.a * rhs.b + self.b * rhs.d,
+            c: self.c * rhs.a + self.d * rhs.c,
+            d: self.c * rhs.b + self.d * rhs.d,
+            tx: self.a * rhs.tx + self.b * rhs.ty + self.tx,
+            ty: self.c * rhs.tx + self.d * rhs.ty + self.ty,
+        }
+    }
+
+    fn map_point(self, x: f32, y: f32) -> (f32, f32) {
+        (
+            self.a * x + self.b * y + self.tx,
+            self.c * x + self.d * y + self.ty,
+        )
+    }
+
+    fn inverse_point(self, x: f32, y: f32) -> Option<(f32, f32)> {
+        let det = self.a * self.d - self.b * self.c;
+        if det.abs() < 1e-6 {
+            return None;
+        }
+        let inv = 1.0 / det;
+        let dx = x - self.tx;
+        let dy = y - self.ty;
+        Some((
+            (self.d * dx - self.b * dy) * inv,
+            (-self.c * dx + self.a * dy) * inv,
+        ))
+    }
+
+    fn transform_rect_aabb(self, rect: Rect) -> Rect {
+        let corners = [
+            self.map_point(rect.left as f32, rect.top as f32),
+            self.map_point(rect.right as f32, rect.top as f32),
+            self.map_point(rect.left as f32, rect.bottom as f32),
+            self.map_point(rect.right as f32, rect.bottom as f32),
+        ];
+        let mut min_x = f32::INFINITY;
+        let mut min_y = f32::INFINITY;
+        let mut max_x = f32::NEG_INFINITY;
+        let mut max_y = f32::NEG_INFINITY;
+        for (x, y) in corners {
+            min_x = min_x.min(x);
+            min_y = min_y.min(y);
+            max_x = max_x.max(x);
+            max_y = max_y.max(y);
+        }
+        // Outset by 1 logical pixel to cover anti-aliased edges during subpixel motion.
+        Rect::new(
+            (min_x.floor() as i32).saturating_sub(1),
+            (min_y.floor() as i32).saturating_sub(1),
+            (max_x.ceil() as i32).saturating_add(1),
+            (max_y.ceil() as i32).saturating_add(1),
+        )
+    }
+}
+
 pub struct Node {
     #[cfg(feature = "skia")]
     pub label: Option<Label>,
@@ -346,6 +561,8 @@ pub struct Node {
     pub stroke: Option<Stroke>,
     pub image: Option<Image>,
     pub opacity: f32,
+    /// Optional subpixel 2D transform applied to this node and its subtree.
+    pub transform: Option<NodeTransform>,
     pub clip_children: bool,
     pub interactive: bool,
     pub cursor: CursorHint,
@@ -367,6 +584,7 @@ impl Node {
             stroke: None,
             image: None,
             opacity: 1.0,
+            transform: None,
             clip_children: false,
             interactive: false,
             cursor: CursorHint::Default,
@@ -378,6 +596,16 @@ impl Node {
 
     pub fn with_name(mut self, name: impl Into<String>) -> Self {
         self.name = Some(name.into());
+        self
+    }
+
+    pub fn with_opacity(mut self, opacity: f32) -> Self {
+        self.opacity = opacity;
+        self
+    }
+
+    pub fn with_transform(mut self, transform: NodeTransform) -> Self {
+        self.transform = (!transform.is_identity()).then_some(transform);
         self
     }
 
@@ -402,12 +630,38 @@ impl Node {
     }
 
     pub fn snapshot(&self, theme: &Theme) -> Snapshot {
-        Snapshot(self.record(theme, (0, 0), self.bounds))
+        Snapshot(self.record(theme, (0, 0), self.bounds, self.bounds, None))
     }
 
-    fn record(&self, theme: &Theme, origin: (i32, i32), clip: Rect) -> Branch {
+    fn record(
+        &self,
+        theme: &Theme,
+        origin: (i32, i32),
+        clip: Rect,
+        root_bounds: Rect,
+        parent_affine: Option<Affine2D>,
+    ) -> Branch {
         let bounds = self.bounds.translated(origin.0, origin.1);
-        let visible = bounds.intersect(clip)?;
+        let transform = self.transform.filter(|t| !t.is_identity());
+        let world_affine = match (parent_affine, transform) {
+            (Some(p), Some(t)) => Some(p.concat(t.to_affine(bounds))),
+            (Some(p), None) => Some(p),
+            (None, Some(t)) => Some(t.to_affine(bounds)),
+            (None, None) => None,
+        };
+        let (visible, damage_rect) = if let Some(affine) = world_affine {
+            let local_visible = if transform.is_some() || self.clip_children {
+                bounds
+            } else {
+                bounds.intersect(clip).unwrap_or(bounds)
+            };
+            let screen = affine.transform_rect_aabb(local_visible);
+            let damage = screen.intersect(root_bounds)?;
+            (local_visible, damage)
+        } else {
+            let visible = bounds.intersect(clip)?;
+            (visible, visible)
+        };
         let fill = self.fill.as_ref().map(|fill| fill.resolve(theme));
         let color = match &fill {
             Some(ResolvedFill::Solid(rgba)) => Some(*rgba),
@@ -429,12 +683,14 @@ impl Node {
             name: self.name.clone(),
             bounds,
             visible,
+            damage_rect,
             color,
             fill,
             radius: self.radius.max(0.0),
             stroke: self.stroke,
             image: self.image.clone(),
             opacity: self.opacity.clamp(0.0, 1.0),
+            transform,
             clip_children: self.clip_children,
             interactive,
             cursor,
@@ -448,7 +704,15 @@ impl Node {
             children: self
                 .children
                 .iter()
-                .map(|child| child.record(theme, (bounds.left, bounds.top), visible))
+                .map(|child| {
+                    child.record(
+                        theme,
+                        (bounds.left, bounds.top),
+                        visible,
+                        root_bounds,
+                        world_affine,
+                    )
+                })
                 .collect(),
         }))
     }
@@ -464,6 +728,8 @@ struct Item {
     name: Option<String>,
     bounds: Rect,
     visible: Rect,
+    #[serde(skip)]
+    damage_rect: Rect,
     color: Option<[u8; 4]>,
     #[serde(skip)]
     fill: Option<ResolvedFill>,
@@ -475,6 +741,8 @@ struct Item {
     image: Option<Image>,
     #[serde(skip)]
     opacity: f32,
+    #[serde(skip)]
+    transform: Option<NodeTransform>,
     #[serde(skip)]
     clip_children: bool,
     interactive: bool,
@@ -498,30 +766,40 @@ impl Item {
         }
     }
 
-    fn hit_info(&self, x: i32, y: i32) -> Option<HitInfo> {
-        if !self.visible.contains(x, y) {
+    fn hit_info_f(&self, x: f32, y: f32) -> Option<HitInfo> {
+        let (lx, ly) = if let Some(t) = self.transform {
+            t.inverse_point(self.bounds, x, y)?
+        } else {
+            (x, y)
+        };
+        if !self.visible.contains(lx.floor() as i32, ly.floor() as i32) {
             return None;
         }
         self.children
             .iter()
             .rev()
             .flatten()
-            .find_map(|i| i.hit_info(x, y))
+            .find_map(|i| i.hit_info_f(lx, ly))
             .or_else(|| {
                 self.interactive.then(|| HitInfo {
                     id: self.id,
                     name: self.name.clone(),
                     cursor: self.cursor,
                     bounds: self.bounds,
-                    visible: self.visible,
+                    visible: self.damage_rect,
                     semantics: self.semantics.clone(),
                     state: self.state.clone(),
                 })
             })
     }
 
-    fn cursor_at(&self, x: i32, y: i32) -> Option<CursorHint> {
-        if !self.visible.contains(x, y) {
+    fn cursor_at_f(&self, x: f32, y: f32) -> Option<CursorHint> {
+        let (lx, ly) = if let Some(t) = self.transform {
+            t.inverse_point(self.bounds, x, y)?
+        } else {
+            (x, y)
+        };
+        if !self.visible.contains(lx.floor() as i32, ly.floor() as i32) {
             return None;
         }
         if let Some(c) = self
@@ -529,7 +807,7 @@ impl Item {
             .iter()
             .rev()
             .flatten()
-            .find_map(|i| i.cursor_at(x, y))
+            .find_map(|i| i.cursor_at_f(lx, ly))
         {
             return Some(c);
         }
@@ -548,6 +826,7 @@ impl Item {
 
     fn is_opaque_rect(&self) -> bool {
         self.opacity >= 1.0
+            && self.transform.is_none()
             && self.radius <= 0.0
             && matches!(self.fill, Some(ResolvedFill::Solid([_, _, _, 255])))
     }
@@ -586,13 +865,13 @@ impl Snapshot {
     }
 
     pub fn hit_info(&self, x: i32, y: i32) -> Option<HitInfo> {
-        self.0.as_ref()?.hit_info(x, y)
+        self.0.as_ref()?.hit_info_f(x as f32, y as f32)
     }
 
     pub fn cursor_at(&self, x: i32, y: i32) -> CursorHint {
         self.0
             .as_ref()
-            .and_then(|root| root.cursor_at(x, y))
+            .and_then(|root| root.cursor_at_f(x as f32, y as f32))
             .unwrap_or(CursorHint::Default)
     }
 
@@ -648,7 +927,7 @@ fn compare(
     *order += 1;
     let (Some(a), Some(b)) = (a, b) else {
         if let Some(item) = a.as_ref().or(b.as_ref()) {
-            damage.push((idx, item.visible));
+            damage.push((idx, item.damage_rect));
         }
         return;
     };
@@ -657,14 +936,16 @@ fn compare(
         return;
     }
     let subtree_changed = a.opacity != b.opacity
+        || a.transform != b.transform
         || (a.clip_children != b.clip_children
             || (a.clip_children && (a.radius != b.radius || a.bounds != b.bounds)));
     if subtree_changed {
-        damage.push((idx, a.visible));
-        damage.push((idx, b.visible));
+        damage.push((idx, a.damage_rect));
+        damage.push((idx, b.damage_rect));
         return;
     }
-    let geometry_changed = a.bounds != b.bounds || a.visible != b.visible;
+    let geometry_changed =
+        a.bounds != b.bounds || a.visible != b.visible || a.damage_rect != b.damage_rect;
     let changed = a.fill != b.fill
         || a.radius != b.radius
         || a.stroke != b.stroke
@@ -675,11 +956,11 @@ fn compare(
     if changed {
         for item in [a, b] {
             if item.is_painted() {
-                damage.push((idx, item.visible));
+                damage.push((idx, item.damage_rect));
             }
         }
-    } else if a.is_opaque_rect() && b.is_opaque_rect() && a.visible == b.visible {
-        occluders.push((idx, a.visible));
+    } else if a.is_opaque_rect() && b.is_opaque_rect() && a.damage_rect == b.damage_rect {
+        occluders.push((idx, a.damage_rect));
     }
     for i in 0..a.children.len().max(b.children.len()) {
         compare(
@@ -760,21 +1041,35 @@ impl Scene {
 
     /// Child indices relative to the root. An empty path replaces the root.
     pub fn edit(&mut self, path: &[usize], f: impl FnOnce(&mut Node)) -> Result<(), &'static str> {
+        let root_bounds = self.root.bounds;
         let mut node = &mut self.root;
         let mut branch = Some(&mut self.snapshot.0);
         let mut parent = None;
+        let mut parent_affine: Option<Affine2D> = None;
         for &index in path {
             node = node.children.get_mut(index).ok_or("invalid scene path")?;
             branch = branch.and_then(|slot| {
                 let p = Arc::make_mut(slot.as_mut()?);
+                if let Some(t) = p.transform {
+                    let local = t.to_affine(p.bounds);
+                    parent_affine = Some(match parent_affine {
+                        Some(prev) => prev.concat(local),
+                        None => local,
+                    });
+                }
                 parent = Some(((p.bounds.left, p.bounds.top), p.visible));
                 p.children.get_mut(index)
             });
         }
         f(node);
+        let root_bounds = if path.is_empty() {
+            node.bounds
+        } else {
+            root_bounds
+        };
         if let Some(branch) = branch {
             let (origin, clip) = parent.unwrap_or(((0, 0), node.bounds));
-            *branch = node.record(&self.theme, origin, clip);
+            *branch = node.record(&self.theme, origin, clip, root_bounds, parent_affine);
         }
         Ok(())
     }
@@ -991,5 +1286,38 @@ mod tests {
         assert_eq!(json[1]["name"], "action.open");
         assert_eq!(json[1]["cursor"], "pointer");
         assert_eq!(json[1]["state"]["focused"], true);
+    }
+
+    #[test]
+    fn transformed_nodes_emit_screen_space_damage_and_inverse_hit_test() {
+        let theme = Theme::from(&Settings::default());
+        let mut root = Node::new(0, Rect::xywh(0, 0, 200, 100));
+        let mut btn = Node::new(1, Rect::xywh(10, 10, 40, 20))
+            .with_name("slide.btn")
+            .with_interactive(true)
+            .with_transform(NodeTransform::translate(50.0, 20.0));
+        btn.fill = Some(Fill::Solid([255, 0, 0, 255]));
+        root.children = vec![btn];
+        let snap1 = root.snapshot(&theme);
+
+        // Button visually sits at (60..100, 30..50); old position (15, 15) must miss.
+        assert_eq!(snap1.hit_test(15, 15), None);
+        assert_eq!(snap1.hit_test(75, 40), Some(1));
+
+        // Moving transform from +50 to +80 must damage both old and new screen AABBs.
+        root.children[0].transform = Some(NodeTransform::translate(80.0, 20.0));
+        let snap2 = root.snapshot(&theme);
+        let damage = snap2.damage_since(&snap1);
+        assert!(!damage.is_empty());
+        assert!(damage.iter().any(|r| r.contains(75, 40)));
+        assert!(damage.iter().any(|r| r.contains(105, 40)));
+        assert_eq!(snap2.hit_test(75, 40), None);
+        assert_eq!(snap2.hit_test(105, 40), Some(1));
+
+        // Scaled around center (30, 20): 2x scale covers (10-20..50+20) = (-10..70),
+        // so (55, 20) hits when scaled 2x but misses at 1x.
+        root.children[0].transform = Some(NodeTransform::scale(2.0));
+        let snap3 = root.snapshot(&theme);
+        assert_eq!(snap3.hit_test(55, 20), Some(1));
     }
 }

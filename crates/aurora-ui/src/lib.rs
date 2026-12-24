@@ -10,10 +10,11 @@ use aurora_motion::{HoverFade, Spring, SpringConfig};
 use aurora_text::{InputRect, RasterSurface, TextColor};
 use smithay_client_toolkit::seat::pointer::PointerEventKind;
 
-pub use aurora_scene::CursorHint;
+pub use aurora_scene::{CursorHint, NodeTransform};
 pub use aurora_text::InputRect as PixelRect;
 pub use aurora_text::layout::{self, Rect};
 
+pub mod anim;
 pub mod app;
 pub mod cursor;
 pub mod flex;
