@@ -1,0 +1,9 @@
+{
+  "variants": [
+    "generic",
+    "nvidia-580",
+    "nvidia-open",
+    "virtualbox"
+  ],
+  "notes": "## What's New\n\n- Choose the Dock's size and place it on the left, right, or bottom edge in Settings. The desktop adjusts the space reserved for the Dock to match its position.\n- Open an app's Dock window panel to preview its open windows, switch between them, or use window actions. The panel supports keyboard navigation.\n- App Exposé gives you an overview of an application's open windows so you can find the one you want.\n\n## Known Limitations\n\n- Physical-hardware validation is still pending for variable refresh rate, mixed-refresh displays, and installation, updates, and rollback on NVIDIA images.\n- VirtualBox automatic resizing and clipboard sharing can vary by host. Clipboard sharing requires bidirectional shared clipboard in the VM settings."
+}
