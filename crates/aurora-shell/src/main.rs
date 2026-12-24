@@ -356,7 +356,7 @@ fn main() -> Result<()> {
         cursor_shape,
         pointer: None,
         scroll_steps: Default::default(),
-    key_repeat: Default::default(),
+        key_repeat: Default::default(),
         keyboard: None,
         modifiers: Modifiers::default(),
         launcher: None,

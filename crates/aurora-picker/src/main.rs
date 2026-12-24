@@ -319,7 +319,7 @@ fn main() -> Result<()> {
         tree_expanded,
         tree_rows,
         scroll_steps: Default::default(),
-    tree_offset: 0,
+        tree_offset: 0,
         show_tree: true,
         editing_path: false,
         last_path_bar: uf3::BoxRect {
@@ -1740,10 +1740,7 @@ impl AuroraApp for App {
                 let tp = lay.tree_pane.unwrap();
                 let vis = ((tp.h - HEADER_H) / 26).max(1) as usize;
                 let max = self.tree_rows.len().saturating_sub(vis);
-                self.tree_offset = self
-                    .tree_offset
-                    .saturating_add_signed(delta)
-                    .min(max);
+                self.tree_offset = self.tree_offset.saturating_add_signed(delta).min(max);
             } else if lay.list_pane.contains(x, y) {
                 let vis = ((lay.list_pane.h - HEADER_H) / ROW_HEIGHT).max(1) as usize;
                 let max = self.entries.len().saturating_sub(vis);
@@ -1870,7 +1867,11 @@ impl AuroraApp for App {
     }
 
     fn repeat_space(&self) -> bool {
-        self.editing_path || (self.save && !self.keyboard_focus_visible && self.confirm.is_none() && self.font_installer.is_none())
+        self.editing_path
+            || (self.save
+                && !self.keyboard_focus_visible
+                && self.confirm.is_none()
+                && self.font_installer.is_none())
     }
 
     fn on_key(&mut self, ctx: &mut AppContext<'_>, event: KeyInput) {
@@ -2010,8 +2011,10 @@ impl AuroraApp for App {
         }
         // Arrow keys edit the path above, but outside that field they can
         // navigate through multiple directories on a single held press.
-        if event.repeat && (matches!(event.keysym, Keysym::Left | Keysym::Right)
-            || (!self.save && event.keysym == Keysym::BackSpace)) {
+        if event.repeat
+            && (matches!(event.keysym, Keysym::Left | Keysym::Right)
+                || (!self.save && event.keysym == Keysym::BackSpace))
+        {
             return;
         }
         if event.keysym == Keysym::Tab {

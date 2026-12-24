@@ -145,7 +145,7 @@ pub fn run(path: PathBuf, format: PackageInstaller) -> Result<()> {
         progress_target: None,
         error: None,
         scroll_steps: Default::default(),
-    permission_offset: 0,
+        permission_offset: 0,
         replace: false,
         preview: false,
         preview_reference: None,
@@ -854,8 +854,7 @@ impl AuroraApp for App {
             AppPointerKind::Axis { vertical, .. }
                 if (f64::from(INSET)..f64::from(INSET + BODY_W)).contains(&event.x)
                     && (f64::from(PERMISSION_Y)..f64::from(PERMISSION_Y + PERMISSION_HEIGHT))
-                        .contains(&event.y)
-                    =>
+                        .contains(&event.y) =>
             {
                 let rows = self.scroll_steps.rows(vertical, 1);
                 self.scroll_permissions(rows as isize);

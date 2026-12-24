@@ -434,6 +434,8 @@ expect_layout 0 'settings-input name=mouse x=268 y=93 w=822 h=233$'
 expect_layout 0 'settings-input name=touchpad x=268 y=342 w=822 h=190$'
 expect_layout 0 'settings-input name=test x=268 y=548 w=822 h=108$'
 expect_layout 0 'settings-input name=wheel x=285 y=193 w=752 h=26$'
+expect_layout 0 'settings-input name=wheel-fill x=285 y=204 w=150 h=4$'
+expect_layout 0 'settings-input name=wheel-rail x=435 y=204 w=602 h=4$'
 capture pointer-normal
 stop_scene
 
@@ -443,8 +445,24 @@ expect_layout 0 'settings-input name=typing x=268 y=253 w=822 h=206$'
 expect_layout 0 'settings-input name=delay x=285 y=146 w=716 h=26$'
 expect_layout 0 'settings-input name=rate x=285 y=196 w=716 h=26$'
 expect_layout 0 'settings-input name=key-test x=285 y=292 w=788 h=132$'
+expect_layout 0 'settings-input name=rate-fill x=285 y=207 w=286 h=4$'
+expect_layout 0 'settings-input name=rate-rail x=571 y=207 w=430 h=4$'
 capture keyboard-normal
 stop_scene
+
+# A correctly placed thumb alone does not prove the two track segments were painted.
+python3 - "$out" <<'PY'
+import sys
+from PIL import Image
+
+for page, y, thumb in [("pointer", 331, 596), ("keyboard", 334, 732)]:
+    with Image.open(f"{sys.argv[1]}/{page}-normal.png") as shot:
+        pixels = shot.convert("RGB")
+    for x, minimum in [(500, 60), (900, 12), (thumb, 140)]:
+        bar = pixels.getpixel((x, y))
+        card = pixels.getpixel((x, y + 9))
+        assert max(abs(a - b) for a, b in zip(bar, card)) >= minimum, (page, x, y, bar, card)
+PY
 
 device_reference pointer 7 'body_stops=7 stop_height=35 .*visible=true focus=speed$'
 key 102
@@ -491,6 +509,7 @@ capture pointer-compact-changed-150
 before=$(wc -l <"$app_log")
 key 109
 expect_layout "$before" 'scroll=[1-9][0-9]* .*focus=flat$'
+expect_layout 0 'settings-input name=pointer-status '
 capture pointer-compact-feedback-150
 before=$(wc -l <"$app_log")
 # The extra wheel and direction rows now span more than one viewport.
@@ -512,6 +531,7 @@ key 30
 key 48
 key 105
 key 14
+expect_layout 0 'settings-typing chars=1 presses=4$'
 capture keyboard-test-150
 [[ $(cat "$settings") == "$snapshot" ]]
 stop_scene
@@ -883,6 +903,9 @@ set_audio_state() {
 set_audio_state 'Studio Audio · Speakers and Headphones' '0.62'
 
 for page in sound about; do
+    stops=0
+    # About has actions for licenses and privacy.
+    if [[ "$page" == about ]]; then stops=2; fi
     configure '{"text_size":125}'
     scene "$page" 1440x900 "$page-wide"
     if [[ "$page" == sound ]]; then
@@ -890,7 +913,7 @@ for page in sound about; do
     else
         expect_layout 0 'settings-about facts=10 columns=2'
     fi
-    expect_layout 0 'width=1118 height=684 nav=224 scale=1.25 .*body_stops=0'
+    expect_layout 0 "width=1118 height=684 nav=224 scale=1.25 .*body_stops=$stops"
     capture "$page-dark-125"
     for variant in light-125 dark-150 light-150 blue-150 violet-150 amber-150 reduced-motion-150 reduced-transparency-150; do
         before=$(wc -l <"$app_log")
@@ -904,14 +927,14 @@ for page in sound about; do
             *) extra='' ;;
         esac
         configure "{\"text_size\":${variant##*-}$extra}"
-        expect_layout "$before" 'body_stops=0'
+        expect_layout "$before" "body_stops=$stops"
         capture "$page-$variant"
     done
     stop_scene
 
     configure '{"text_size":125,"dark":false,"high_contrast":true}'
     scene "$page" 800x600 "$page-compact"
-    expect_layout 0 'width=698 height=520 nav=176 scale=1.25 .*body_stops=0'
+    expect_layout 0 "width=698 height=520 nav=176 scale=1.25 .*body_stops=$stops"
     if [[ "$page" == about ]]; then
         expect_layout 0 'settings-about facts=10 columns=1'
     fi
@@ -919,13 +942,13 @@ for page in sound about; do
     capture "$page-compact-125"
     before=$(wc -l <"$app_log")
     configure '{"text_size":150,"dark":false,"high_contrast":true}'
-    expect_layout "$before" 'scale=1.5 .*body_stops=0'
+    expect_layout "$before" "scale=1.5 .*body_stops=$stops"
     key 109
-    expect_layout "$before" 'scroll=[1-9][0-9]* .*body_stops=0'
+    expect_layout "$before" "scroll=[1-9][0-9]* .*body_stops=$stops"
     capture "$page-compact-150"
     before=$(wc -l <"$app_log")
     key 104
-    expect_layout "$before" 'scroll=0 .*body_stops=0'
+    expect_layout "$before" "scroll=0 .*body_stops=$stops"
     stop_scene
 done
 

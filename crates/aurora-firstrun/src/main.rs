@@ -310,7 +310,7 @@ fn run_wizard() -> Result<()> {
         plan: installed_plan.unwrap_or_default(),
         step: start_step,
         scroll_steps: Default::default(),
-    language_scroll: 0,
+        language_scroll: 0,
         regions: Vec::new(),
         finished: false,
         status: String::new(),
@@ -1013,7 +1013,10 @@ impl AuroraApp for App {
         {
             let max_scroll = LANGUAGES.len().saturating_sub(self.language_visible_rows());
             let rows = self.scroll_steps.rows(*vertical, 1);
-            self.language_scroll = self.language_scroll.saturating_add_signed(rows as isize).min(max_scroll);
+            self.language_scroll = self
+                .language_scroll
+                .saturating_add_signed(rows as isize)
+                .min(max_scroll);
             ctx.request_redraw();
             return;
         }

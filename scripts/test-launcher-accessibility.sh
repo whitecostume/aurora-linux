@@ -189,9 +189,9 @@ assert rect('recent.0')[3] == rounded(56)
 columns = 4 if compact else 6
 for index in range(columns):
     assert rect(f'tile.{index}')[1] == rect('tile.0')[1]
-    assert rect(f'tile.{index}')[3] == 89 + rounded(27)
+    assert rect(f'tile.{index}')[3] == 85 + rounded(15)
 if not compact:
-    assert rect('tile.6')[1] - rect('tile.0')[1] == 95 + rounded(27)
+    assert rect('tile.6')[1] - rect('tile.0')[1] == 91 + rounded(15)
     assert rect('tile.11')[1] == rect('tile.6')[1]
 PY
 }

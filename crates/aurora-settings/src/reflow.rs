@@ -1255,14 +1255,29 @@ impl App {
                     self.tab,
                     &self.settings,
                     &self.typing,
+                    &self.pointer_status,
                     self.keyboard_focus.as_ref(),
                     &mut paint,
                     bounds.width,
                 );
                 if std::env::var_os("AURORA_LAYOUT_DUMP").is_some() {
-                    for name in ["mouse", "touchpad", "test", "repeat", "typing"]
-                        .into_iter()
-                        .chain(controls.iter().map(|(name, _)| *name))
+                    if self.tab == Tab::Keyboard {
+                        self.typing.dump_counts();
+                    }
+                    for name in [
+                        "mouse",
+                        "touchpad",
+                        "test",
+                        "repeat",
+                        "typing",
+                        "pointer-status",
+                        "wheel-fill",
+                        "wheel-rail",
+                        "rate-fill",
+                        "rate-rail",
+                    ]
+                    .into_iter()
+                    .chain(controls.iter().map(|(name, _)| *name))
                     {
                         if let Some(r) = page.rect(name) {
                             eprintln!(

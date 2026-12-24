@@ -65,7 +65,7 @@ impl Stack {
             visible: 0,
             scroll: 0,
             scroll_steps: Default::default(),
-    dragging: false,
+            dragging: false,
         }
     }
 

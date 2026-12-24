@@ -136,11 +136,11 @@ call NotifyPointerAxisDiscrete "$session" '{}' 0 -3 >/dev/null
 sleep .25
 s_wheel=$(last_scroll)
 off_wheel=$(field_of offset "$s_wheel")
-(( off_wheel > 0 )) || { echo "Wheel up did not scroll: $s_wheel" >&2; exit 1; }
+(( off_wheel == 9 )) || { echo "Wheel up did not scroll: $s_wheel" >&2; exit 1; }
 call NotifyPointerAxisDiscrete "$session" '{}' 0 3 >/dev/null
 sleep .25
 s_wheel2=$(last_scroll)
-(( $(field_of offset "$s_wheel2") < off_wheel )) || { echo "Wheel down did not scroll back: $s_wheel2" >&2; exit 1; }
+(( $(field_of offset "$s_wheel2") == 0 )) || { echo "Wheel down did not scroll back: $s_wheel2" >&2; exit 1; }
 
 # 4) Drag scrollbar thumb to top quarter -> viewport and thumb jump synchronously.
 thumb_x=$((OX + track_x + track_w / 2))

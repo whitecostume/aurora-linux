@@ -304,4 +304,4 @@ if (( FAILED != 0 )); then
 fi
 
 echo "Settings i18n test passed: ${#PAGES[@]} pages × ${#LANGS[@]} languages," \
-    "en-XA, and language dark/light selected/hover/focus + 800x600 in $OUT_DIR"
+    "all nine languages for pointer and keyboard, en-XA, and language dark/light selected/hover/focus + 800x600 in $OUT_DIR"

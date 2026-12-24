@@ -170,7 +170,7 @@ fn main() -> Result<()> {
         palette: Palette::from_settings(&settings),
         text_size: settings.text_size,
         scroll_steps: Default::default(),
-    rail_scroll: 0,
+        rail_scroll: 0,
         rail_root,
         rail_expanded: Vec::new(),
         rail_hits: Vec::new(),
@@ -2644,7 +2644,7 @@ impl AuroraApp for App {
                 if x < f64::from(RAIL) && self.text_size != TextSize::Normal =>
             {
                 let delta = self.scroll_steps.rows(*vertical, 1) as isize;
-            self.rail_scroll = self.rail_scroll.saturating_add_signed(delta);
+                self.rail_scroll = self.rail_scroll.saturating_add_signed(delta);
                 self.needs_redraw = true;
                 ctx.request_redraw();
                 return;

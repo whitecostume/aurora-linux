@@ -1,5 +1,6 @@
 //! Pointer, keyboard, touch, touchpad gestures, grabs, IME and clipboard/DnD.
 
+mod scroll;
 mod window_grabs;
 
 use super::*;
@@ -848,36 +849,24 @@ impl App {
     pub(super) fn handle_pointer_axis<B: InputBackend>(&mut self, event: impl PointerAxisEvent<B>) {
         let source = event.source();
         let mut frame = AxisFrame::new(event.time_msec()).source(source);
-        let wheel = matches!(source, AxisSource::Wheel | AxisSource::WheelTilt);
-        let multiplier = if wheel {
-            self.settings.pointer.wheel_multiplier()
-        } else {
-            1.0
-        };
         for (index, axis) in [Axis::Horizontal, Axis::Vertical].into_iter().enumerate() {
-            let steps = event.amount_v120(axis);
-            // Winit's wheel events only have line steps. Wayland clients
-            // using an older pointer version still need a logical delta.
-            let amount = event
-                .amount(axis)
-                .unwrap_or_else(|| steps.unwrap_or_default() / 120.0 * 15.0);
+            let raw = event.amount(axis);
+            let (amount, v120) = scroll::scale(
+                source,
+                raw,
+                event.amount_v120(axis),
+                self.settings.pointer.wheel_multiplier(),
+                &mut self.wheel_remainder[index],
+            );
             if amount != 0.0 {
                 frame = frame
-                    .value(axis, amount * multiplier)
+                    .value(axis, amount)
                     .relative_direction(axis, event.relative_direction(axis));
-            } else if source == AxisSource::Finger && event.amount(axis).is_some() {
+            } else if source == AxisSource::Finger && raw.is_some() {
                 frame = frame.stop(axis);
             }
-            if let Some(steps) = steps {
-                // Retain fractional v120 units from high resolution wheels per axis.
-                let mut scaled = steps * multiplier;
-                if wheel {
-                    scaled += self.wheel_remainder[index];
-                    self.wheel_remainder[index] = scaled - scaled.round();
-                }
-                if scaled.round() != 0.0 {
-                    frame = frame.v120(axis, scaled.round() as i32);
-                }
+            if v120 != 0 {
+                frame = frame.v120(axis, v120);
             }
         }
         self.on_pointer_axis(frame);

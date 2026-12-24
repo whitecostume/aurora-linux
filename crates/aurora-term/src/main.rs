@@ -477,7 +477,7 @@ fn main() -> Result<()> {
         selecting: false,
         pointer_pos: None,
         scroll_steps: Default::default(),
-    scrollbar_drag: None,
+        scrollbar_drag: None,
         scrollbar_hover: false,
         last_edge_scroll: Instant::now() - EDGE_SCROLL_INTERVAL,
         menu: None,
@@ -1701,7 +1701,8 @@ impl AuroraApp for App {
             AppPointerKind::Axis { vertical, .. } => {
                 let rows = self.scroll_steps.rows(vertical, 3);
                 if rows != 0 {
-                    self.term.scroll_display(Scroll::Delta(rows.saturating_neg()));
+                    self.term
+                        .scroll_display(Scroll::Delta(rows.saturating_neg()));
                     self.dirty = true;
                 }
             }

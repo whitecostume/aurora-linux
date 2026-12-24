@@ -88,6 +88,14 @@ pub(crate) struct Typing {
     presses: i64,
 }
 impl Typing {
+    pub fn dump_counts(&self) {
+        eprintln!(
+            "settings-typing chars={} presses={}",
+            self.input.len(),
+            self.presses
+        );
+    }
+
     pub fn key(&mut self, event: KeyInput) {
         use aurora_text::Movement;
         let m = event.modifiers;
@@ -185,26 +193,58 @@ impl View<'_> {
         let (key, value) = slider.label(s);
         let header = pair(self.title(key), self.hint(value.clone()));
         let fraction = slider.step(s) as f32 / slider.max() as f32;
-        let size = if z > 1. { 18. * z } else { 12. };
-        let segment = |ratio: f32, color| {
-            E::box_()
-                .h(4. * z)
-                .radius(2. * z)
-                .flex_grow(ratio)
-                .bg(color)
+        // .slider .track::after is centred on the percentage of the full
+        // track. The reflow input keeps the thumb inside its hit area and
+        // uses a separate background inset of 9 unscaled pixels per side.
+        let size = 12. * z;
+        let height = if z > 1. { 28. * z } else { 26. };
+        let rail = if z > 1. {
+            std::array::from_fn(|i| {
+                ((4 * u16::from(self.t.text_2[i]) + u16::from(self.t.surface[i]) + 2) / 5) as u8
+            })
+        } else {
+            Theme::RANGE_TRACK
+        };
+        let pad = if z > 1. { 9. } else { 0. };
+        let bar = row()
+            .absolute()
+            .inset_all(0.)
+            .w_full()
+            .h_full()
+            .px(pad)
+            .children(
+                [
+                    (fraction, self.t.accent, "fill"),
+                    (1. - fraction, rail, "rail"),
+                ]
+                .map(|(ratio, color, suffix)| {
+                    E::box_()
+                        .name(format!("{}-{suffix}", slider.name()))
+                        .h(4. * z)
+                        .radius(2. * z)
+                        .flex_grow(ratio)
+                        .bg(color)
+                }),
+            );
+        let thumb = E::box_()
+            .size(size, size)
+            .radius(size / 2.)
+            .bg(Theme::CONTROL_THUMB);
+        let thumb = if z > 1. {
+            thumb.border(self.t.text_2, 1.)
+        } else {
+            thumb.margin(0., -size / 2., 0., -size / 2.)
         };
         let track = row()
+            .relative()
             .flex_1()
-            .h(if z > 1. { 28. * z } else { 26. })
+            .h(height)
             .radius(6. * z)
             .children([
-                segment(fraction, self.t.accent),
-                E::box_()
-                    .size(size, size)
-                    .radius(size / 2.)
-                    .bg([255; 4])
-                    .border(self.t.hairline, 1.),
-                segment(1. - fraction, [140, 150, 165, 64]),
+                bar,
+                E::box_().flex_grow(fraction),
+                thumb,
+                E::box_().flex_grow(1. - fraction),
             ]);
         let track = self.control(slider.name(), Action::Range(slider), track);
         let value = row()
@@ -216,7 +256,13 @@ impl View<'_> {
                 28.
             })
             .justify_content(LayoutJustify::END)
-            .child(self.hint(value));
+            .child(self.label(
+                value,
+                8.5,
+                12.,
+                WEIGHT_BODY,
+                if z > 1. { self.t.text_2 } else { self.t.text_3 },
+            ));
         E::column().children([header, row().gap(8. * z).children([track, value])])
     }
     fn setting(&self, title: Key, detail: Key, control: E) -> E {
@@ -226,6 +272,7 @@ impl View<'_> {
             .gap(2. * z)
             .children([self.title(title), self.hint(tr::t(detail))]);
         row()
+            .relative()
             .min_h(if z > 1. { 44. * z } else { 47.5 })
             .py(if z > 1. { 6. * z } else { 9. })
             .gap(12. * z)
@@ -250,35 +297,62 @@ impl View<'_> {
     ) -> E {
         let z = self.scale;
         let progress = paint.switches.position(action.clone(), on);
-        let toggle = row()
-            .size(28. * z, 16. * z)
-            .px(2. * z)
-            .radius(8. * z)
-            .bg(if on { self.t.accent } else { self.t.text_3 })
-            .child(
-                E::box_()
-                    .size(12. * z, 12. * z)
-                    .radius(6. * z)
-                    .bg([255; 4])
-                    .translate(12. * progress * z, 0.),
-            );
+        // .sw is replaced with .appearance-toggle for larger text.
+        let (base, thumb, travel) = if z > 1. {
+            (
+                row()
+                    .size(36. * z, 34f32.max(26. * z))
+                    .px(4. * z + 1.)
+                    .radius(18.)
+                    .border(if on { self.t.focus } else { self.t.hairline }, 1.)
+                    .bg(if on {
+                        self.t.accent
+                    } else {
+                        self.t.card_hover()
+                    }),
+                if on { self.t.on_accent } else { self.t.text_2 },
+                16. * z - 2.,
+            )
+        } else {
+            (
+                row().size(28., 16.).px(2.).radius(9.).bg(if on {
+                    self.t.accent
+                } else {
+                    Theme::SWITCH_OFF
+                }),
+                Theme::CONTROL_THUMB,
+                12.,
+            )
+        };
+        let toggle = base.child(
+            E::box_()
+                .size(12. * z, 12. * z)
+                .radius(6. * z)
+                .bg(thumb)
+                .translate(travel * progress, 0.),
+        );
         let control = self.control(name, action, toggle);
         self.setting(title, detail, control)
     }
-    fn pointer(&mut self, s: &Settings, paint: &mut Paint<'_>) -> E {
+    fn pointer(&mut self, s: &Settings, paint: &mut Paint<'_>, status: &str) -> E {
         let z = self.scale;
         let p = &s.pointer;
         let ranges = E::column()
             .gap(10. * z)
             .children([self.range(Slider::Speed, s), self.range(Slider::Wheel, s)]);
-        let mut seg = row().p(2. * z).radius(7. * z).bg(self.t.surface_2);
+        let seg = row().radius(7.).bg(self.t.card_overlay());
+        let mut seg = if z > 1. {
+            seg.p(3.).gap(3.).border(self.t.hairline, 1.)
+        } else {
+            seg.p(2.).gap(1.)
+        };
         for (name, title, adaptive) in [
             ("adaptive", Key::AccelerationAdaptive, true),
             ("flat", Key::AccelerationFlat, false),
         ] {
             let on = p.acceleration == adaptive;
             let button = row()
-                .px(9. * z)
+                .px(if z > 1. { 8. * z } else { 9. })
                 .h(if z > 1. { 34f32.max(26. * z) } else { 23. })
                 .min_w(if z > 1. { 54. * z } else { 0. })
                 .justify_content(LayoutJustify::CENTER)
@@ -287,14 +361,29 @@ impl View<'_> {
                     tr::t(title),
                     9.,
                     13.,
-                    WEIGHT_BODY,
-                    if on { self.t.text } else { self.t.text_3 },
+                    if z > 1. {
+                        aurora_text::WEIGHT_MEDIUM
+                    } else {
+                        WEIGHT_BODY
+                    },
+                    if on {
+                        self.t.text
+                    } else if z > 1. {
+                        self.t.text_2
+                    } else {
+                        self.t.text_3
+                    },
                 ));
             seg = seg.child(self.control(
                 name,
                 Action::PointerAcceleration(adaptive),
                 if on {
-                    button.bg(self.t.surface)
+                    let selected = button.bg(self.t.surface);
+                    if z > 1. {
+                        selected.border(self.t.focus, 1.)
+                    } else {
+                        selected
+                    }
                 } else {
                     button
                 },
@@ -337,23 +426,46 @@ impl View<'_> {
             self.setting(
                 Key::ThreeFingerSwipe,
                 Key::ThreeFingerSwipeDetail,
-                self.hint(tr::t(Key::Enabled)),
+                row()
+                    .px(6. * z)
+                    .py(3. * z)
+                    .radius(5.)
+                    .bg(self.t.accent_soft)
+                    .child(self.label(
+                        tr::t(Key::Enabled),
+                        8.,
+                        11.,
+                        WEIGHT_TITLE,
+                        if z > 1. { self.t.focus } else { self.t.accent },
+                    )),
             ),
         ]);
-        // settings.html .row has a divider only between adjacent touchpad rows.
         let pad = if z == 1. { pad.h(142.) } else { pad };
         let test = E::column()
             .h(60. * z)
+            .bg(Theme::TEST_FIELD)
             .radius(9. * z)
             .border(self.t.hairline, 1.)
             .align_items(LayoutAlignItems::CENTER)
             .justify_content(LayoutJustify::CENTER)
             .gap(2. * z)
             .children([
-                self.title(Key::MovePointerHere),
-                self.hint(tr::t(Key::FeelPointerHere)),
+                self.label(
+                    tr::t(Key::MovePointerHere),
+                    10.,
+                    14.,
+                    aurora_text::WEIGHT_STRONG,
+                    self.t.text_2,
+                ),
+                self.label(
+                    tr::t(Key::FeelPointerHere),
+                    9.,
+                    13.,
+                    WEIGHT_BODY,
+                    if z > 1. { self.t.text_2 } else { self.t.text_3 },
+                ),
             ]);
-        E::column().gap(16. * z).children([
+        let cards = E::column().gap(16. * z).children([
             self.card(
                 "mouse",
                 Key::BtMouse,
@@ -363,7 +475,16 @@ impl View<'_> {
             ),
             self.card("touchpad", Key::Touchpad, None, pad, false),
             self.card("test", Key::Test, None, test, false),
-        ])
+        ]);
+        if z > 1. && !status.is_empty() {
+            E::column().gap(10. * z).children([
+                cards,
+                self.label(status.to_owned(), 8.5, 13., WEIGHT_BODY, self.t.text_2)
+                    .name("pointer-status"),
+            ])
+        } else {
+            cards
+        }
     }
     fn keyboard(&mut self, s: &Settings, typing: &Typing, paint: &Paint<'_>, width: i32) -> E {
         let z = self.scale;
@@ -380,7 +501,7 @@ impl View<'_> {
         } else {
             (input.text().to_owned(), self.t.text)
         };
-        let mut line = row().clip().h(18.15 * z);
+        let mut line = row().relative().clip().h(18.15 * z);
         if let Some((start, end)) = input.selection() {
             let position = |index| {
                 let prefix: String = input.text().chars().take(index).collect();
@@ -413,6 +534,7 @@ impl View<'_> {
         }
         let field = E::column()
             .h(132. * z)
+            .bg(Theme::TEST_FIELD)
             .px(14. * z)
             .py(12. * z)
             .radius(9. * z)
@@ -427,7 +549,10 @@ impl View<'_> {
             ),
             tr::one(Key::TypingKeys, format_int_current(typing.presses))
         );
-        let footer = pair(self.hint(tr::t(Key::TypingHint)), self.hint(counts));
+        let footer = pair(
+            self.hint(tr::t(Key::TypingHint)),
+            self.label(counts, 8.5, 12., WEIGHT_LABEL, self.t.text_2),
+        );
         let test = E::column().gap(8. * z).children([field, footer]);
         E::column().gap(16. * z).children([
             self.card(
@@ -451,6 +576,7 @@ pub(crate) fn page(
     tab: Tab,
     s: &Settings,
     typing: &Typing,
+    pointer_status: &str,
     focus: Option<&Action>,
     paint: &mut Paint<'_>,
     width: i32,
@@ -464,7 +590,7 @@ pub(crate) fn page(
     let root = if tab == Tab::Keyboard {
         view.keyboard(s, typing, paint, width)
     } else {
-        view.pointer(s, paint)
+        view.pointer(s, paint, pointer_status)
     };
     let output = layout_with_ids(
         root.w_full().h_auto(),

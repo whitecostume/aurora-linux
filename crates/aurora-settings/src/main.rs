@@ -2167,7 +2167,7 @@ fn main() -> Result<()> {
         pointer_status: String::new(),
         device_overlay: None,
         scroll_steps: Default::default(),
-    drag_range: None,
+        drag_range: None,
         typing: input_devices::Typing::default(),
         power_daemon_connected: false,
         power_status: String::new(),
@@ -6460,7 +6460,7 @@ impl App {
                     false
                 } else if over_menu {
                     let delta = self.scroll_steps.rows(*vertical, 1) as isize;
-            let count = self
+                    let count = self
                         .outputs
                         .first()
                         .map_or(0, |output| output.available_modes.len());
@@ -7060,9 +7060,9 @@ impl App {
     fn adjust_range(&mut self, x: f64) {
         if let Some((slider, r)) = self.drag_range {
             let inset = if self.uses_reflow() && self.settings.text_size != TextSize::Normal {
-                9.0 * f64::from(self.settings.text_size.factor())
+                6.0 * f64::from(self.settings.text_size.factor())
             } else {
-                6.0
+                0.0
             };
             let fraction = ((x - r.x - inset) / (r.width - 2.0 * inset).max(1.0)).clamp(0., 1.);
             self.activate_action(

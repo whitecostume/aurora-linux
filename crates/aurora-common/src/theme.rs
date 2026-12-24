@@ -251,6 +251,12 @@ impl Theme {
         self.accent_soft = selection;
     }
 
+    // settings.html .sw, .slider .track, .empty and .key-test.
+    pub const SWITCH_OFF: [u8; 4] = [140, 150, 165, 82];
+    pub const RANGE_TRACK: [u8; 4] = [140, 150, 165, 64];
+    pub const CONTROL_THUMB: [u8; 4] = [255; 4];
+    pub const TEST_FIELD: [u8; 4] = [255, 255, 255, 4];
+
     /// The design's `--card` over `--win`: 5 % of the text colour into the
     /// window surface, opaque.
     ///

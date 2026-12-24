@@ -342,6 +342,12 @@ impl Element {
         self
     }
 
+    /// Anchor absolutely positioned descendants to this box instead of the root.
+    pub fn relative(mut self) -> Self {
+        self.style.position = Position::Relative;
+        self
+    }
+
     pub fn absolute(mut self) -> Self {
         self.style.position = Position::Absolute;
         self

@@ -313,7 +313,7 @@ impl Shell {
             list,
             close: None,
             scroll_steps: Default::default(),
-    offset: 0,
+            offset: 0,
             selected: keyboard.then_some(0),
             keyboard,
             keyboard_selection: keyboard,

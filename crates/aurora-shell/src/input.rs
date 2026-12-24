@@ -43,6 +43,7 @@ impl PointerHandler for Shell {
                     self.cursor_shape.set(effective_hint);
                 }
                 PointerEventKind::Leave { .. } => {
+                    self.scroll_steps = Default::default();
                     self.cursor_shape.on_leave();
                 }
                 _ => {}
@@ -142,7 +143,7 @@ impl PointerHandler for Shell {
                         }
                     }
                     PointerEventKind::Axis { vertical, .. } if panel.card.contains(x, y) => {
-                        let delta = self.scroll_steps.rows(vertical, 1);
+                        let delta = self.scroll_steps.rows(*vertical, 1);
                         panel.first = panel
                             .first
                             .saturating_add_signed(delta as isize)
