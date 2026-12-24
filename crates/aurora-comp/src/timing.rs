@@ -67,7 +67,8 @@ impl Timing {
         match self.cursor {
             Some(Pointer) => CursorShape::Pointer,
             Some(Text | VerticalText) => CursorShape::Text,
-            Some(Grab | Grabbing | Move | AllScroll) => CursorShape::Grabbing,
+            Some(Grab) => CursorShape::Grab,
+            Some(Grabbing | Move | AllScroll) => CursorShape::Grabbing,
             Some(EwResize | EResize | WResize | ColResize) => CursorShape::Horizontal,
             Some(NsResize | NResize | SResize | RowResize) => CursorShape::Vertical,
             Some(NwseResize | NwResize | SeResize) => CursorShape::NorthWestSouthEast,

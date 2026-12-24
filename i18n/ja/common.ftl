@@ -28,7 +28,7 @@ page-lock-label = ロック画面
     .keywords = ロック解除 パスワード 画面
 page-display-label = ディスプレイ
     .keywords = 解像度 スケール モニター 画面
-page-pointer-label = ポインター
+page-pointer-label = マウスとタッチパッド
     .keywords = マウス タッチパッド 速度 カーソル
 page-sound-label = サウンド
     .keywords = オーディオ 音量 出力 スピーカー
@@ -221,3 +221,4 @@ search-recent-parent = 最近 · { $parent }
 
 page-input-method-label = 入力方式
     .keywords = 入力方式 ピンイン 双拼 辞書 fcitx5
+page-keyboard-label = キーボード

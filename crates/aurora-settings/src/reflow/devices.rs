@@ -1,49 +1,37 @@
 use aurora_common::{
     power::{BLANK_CHOICES, PowerSettings, SUSPEND_CHOICES},
-    settings::{POINTER_SPEED_STEPS, PointerSettings},
+    settings::Settings,
 };
 use aurora_text::WEIGHT_MEDIUM;
 use aurora_ui::app::AppKeysym as Keysym;
 
 use super::{Card, Column, Paint, Rect, Row, color, fill, rect, stroke};
 use crate::{
-    Action, TextColor, WEIGHT_LABEL, WEIGHT_TITLE, draw_polyline, layout, timer_label, tr,
+    Action, TextColor, WEIGHT_TITLE, draw_polyline, layout, timer_label, tr,
 };
 
-pub fn device_key(focus: Option<&Action>, key: Keysym, speed: i32) -> Option<Action> {
+pub fn device_key(focus: Option<&Action>, key: Keysym, settings: &Settings) -> Option<Action> {
     let forward = match key {
         Keysym::Left | Keysym::Down => false,
         Keysym::Right | Keysym::Up => true,
-        _ => {
-            return match (focus, key) {
-                (Some(Action::PointerSpeed), Keysym::Home) => Some(Action::PointerStep(0)),
-                (Some(Action::PointerSpeed), Keysym::End) => {
-                    Some(Action::PointerStep(POINTER_SPEED_STEPS))
-                }
-                _ => None,
-            };
+        _ => return match (focus,key) {
+            (Some(Action::Range(s)),Keysym::Home) => Some(Action::SetRange(*s,0)),
+            (Some(Action::Range(s)),Keysym::End) => Some(Action::SetRange(*s,s.max())),
+            _ => None,
         }
     };
     match focus? {
-        Action::PointerSpeed => Some(Action::PointerStep(
-            (speed + if forward { 1 } else { -1 }).clamp(0, POINTER_SPEED_STEPS),
-        )),
+        Action::Range(s) => Some(Action::SetRange(*s,
+            (s.step(settings) + if forward { 1 } else { -1 }).clamp(0,s.max()))),
         Action::PowerBlank(_) => Some(Action::PowerBlank(forward)),
         Action::PowerSuspend(_) => Some(Action::PowerSuspend(forward)),
         _ => None,
     }
 }
 
-// settings-accessibility.css .pointer-speed, .seg, .power-stepper, .power-inhibit.
-const SPEED_H: i32 = 28;
-const TRACK_H: i32 = 4;
-const THUMB: i32 = 12;
-const TRACK_INSET: i32 = 9;
+// settings-accessibility.css .power-stepper, .power-inhibit.
 const CONTROL_H: i32 = 26;
 const TARGET_MIN: i32 = 34;
-const SEGMENT_W: i32 = 54;
-const SEGMENT_GAP: i32 = 3;
-const SEGMENT_PAD: i32 = 3;
 const STEPPER_W: i32 = 24;
 const STEPPER_GAP: i32 = 5;
 const TIMER_W: i32 = 78;
@@ -65,234 +53,6 @@ impl Paint<'_> {
             self.style(9.0, 13.0).weight(WEIGHT_MEDIUM),
             self.theme.text,
         );
-    }
-
-    pub(super) fn pointer_page(
-        &mut self,
-        col: &mut Column,
-        bounds: Rect,
-        pointer: &PointerSettings,
-        status: &str,
-    ) {
-        let mut speed = Card::new(self, bounds);
-        let slider_h = self.px(SPEED_H);
-        let segment_w = self.px(SEGMENT_W);
-        let segment_width = 2 * (segment_w + SEGMENT_PAD) + SEGMENT_GAP;
-        let acceleration = Row::new(
-            self,
-            speed.inner.width - segment_width - self.px(12),
-            tr::Key::Acceleration,
-            if pointer.acceleration {
-                tr::Key::AccelerationAdaptiveDetail
-            } else {
-                tr::Key::AccelerationFlatDetail
-            },
-        );
-        speed.finish(slider_h + acceleration.height);
-        self.card(col, speed.outer, layout::CARD_RADIUS);
-        let step = pointer.speed_step();
-        let percent = format!("{}%", step * 100 / POINTER_SPEED_STEPS);
-        self.card_header(col, speed.header(), &tr::t(tr::Key::PointerSpeed), &percent);
-        self.speed_slider(
-            col,
-            rect(speed.inner.x, speed.inner.y, speed.inner.width, slider_h),
-            step,
-            &percent,
-        );
-
-        let row = rect(
-            speed.inner.x,
-            speed.inner.y + slider_h,
-            speed.inner.width,
-            acceleration.height,
-        );
-        acceleration.draw(self, col, row, false);
-        let button_h = self.px(CONTROL_H).max(TARGET_MIN);
-        let group = rect(
-            row.x + row.width - segment_width,
-            row.y + (row.height - button_h) / 2 - SEGMENT_PAD,
-            segment_width,
-            button_h + 2 * SEGMENT_PAD,
-        );
-        self.card(col, group, 7.0);
-        for (index, label) in ["Adaptive", "Flat"].into_iter().enumerate() {
-            let at = rect(
-                group.x + SEGMENT_PAD + index as i32 * (segment_w + SEGMENT_GAP),
-                group.y + SEGMENT_PAD,
-                segment_w,
-                button_h,
-            );
-            let adaptive = index == 0;
-            self.device_button(col, at, label, adaptive == pointer.acceleration);
-            col.control(at, Action::PointerAcceleration(adaptive));
-        }
-
-        let test_bounds = self.touchpad(col, speed.next(self.px(16)), pointer);
-        let mut test = Card::new(self, test_bounds);
-        let pad_height = self.px(60);
-        test.finish(pad_height);
-        self.card(col, test.outer, layout::CARD_RADIUS);
-        self.card_header(col, test.header(), &tr::t(tr::Key::Test), "");
-        let pad = rect(test.inner.x, test.inner.y, test.inner.width, pad_height);
-        // .empty remains a passive target where the changed pointer can be felt.
-        stroke(&mut col.canvas, pad, 9.0, color(self.theme.hairline));
-        let label_h = self.px(14);
-        let detail_h = self.px(13);
-        let label_y = pad.y + (pad.height - label_h - detail_h - 3) / 2;
-        self.center(
-            col,
-            &tr::t(tr::Key::MovePointerHere),
-            rect(pad.x, label_y, pad.width, label_h),
-            self.style(10.0, 14.0).weight(WEIGHT_LABEL),
-            self.theme.text_2,
-        );
-        self.center(
-            col,
-            &tr::t(tr::Key::FeelPointerHere),
-            rect(pad.x, label_y + label_h + 3, pad.width, detail_h),
-            self.style(9.0, 13.0),
-            self.theme.text_2,
-        );
-        self.device_note(col, test.next(0), status, false);
-    }
-
-    fn speed_slider(&mut self, col: &mut Column, row: Rect, step: i32, percent: &str) {
-        let value_w = self.px(32);
-        let control = rect(row.x, row.y, row.width - value_w - self.px(8), row.height);
-        let track_h = self.px(TRACK_H);
-        let center = row.y + row.height / 2;
-        let track = rect(
-            control.x + TRACK_INSET,
-            center - track_h / 2,
-            control.width - 2 * TRACK_INSET,
-            track_h,
-        );
-        let position = |step| (track.width * step + POINTER_SPEED_STEPS / 2) / POINTER_SPEED_STEPS;
-        let filled = position(step);
-        let channel = |index| {
-            ((4 * u16::from(self.theme.text_2[index]) + u16::from(self.theme.surface[index])) / 5)
-                as u8
-        };
-        let track_color = TextColor::rgb(channel(0), channel(1), channel(2));
-        fill(&mut col.canvas, track, 2.0, track_color);
-        if filled > 0 {
-            fill(
-                &mut col.canvas,
-                rect(track.x, track.y, filled, track.height),
-                2.0,
-                color(self.theme.accent),
-            );
-        }
-        let diameter = self.px(THUMB);
-        let thumb = rect(
-            track.x + filled - diameter / 2,
-            center - diameter / 2,
-            diameter,
-            diameter,
-        );
-        fill(
-            &mut col.canvas,
-            thumb,
-            diameter as f32 / 2.0,
-            TextColor::rgb(255, 255, 255),
-        );
-        stroke(
-            &mut col.canvas,
-            thumb,
-            diameter as f32 / 2.0,
-            color(self.theme.text_2),
-        );
-        let style = self.style(8.5, 12.0);
-        let width = self.text.measure_styled(percent, style).ceil() as i32 + 1;
-        self.text(
-            col,
-            percent,
-            rect(
-                row.x + row.width - width,
-                center - self.px(12) / 2,
-                width,
-                0,
-            ),
-            style,
-            self.theme.text_2,
-        );
-
-        // Halfway boundaries between adjacent steps leave no dead stripes at
-        // fractional layout widths. The slider itself is one keyboard stop.
-        let mut left = control.x;
-        for index in 0..=POINTER_SPEED_STEPS {
-            let right = if index == POINTER_SPEED_STEPS {
-                control.x + control.width
-            } else {
-                track.x + (position(index) + position(index + 1)) / 2
-            };
-            col.control(
-                rect(left, row.y, right - left, row.height),
-                Action::PointerStep(index),
-            );
-            left = right;
-        }
-        col.control(control, Action::PointerSpeed);
-    }
-
-    fn touchpad(&mut self, col: &mut Column, bounds: Rect, pointer: &PointerSettings) -> Rect {
-        let mut card = Card::new(self, bounds);
-        let enabled = tr::t(tr::Key::Enabled);
-        let badge_style = self.style(8.0, 11.0).weight(WEIGHT_TITLE);
-        let badge_w =
-            self.text.measure_styled(&enabled, badge_style).ceil() as i32 + 2 * self.px(6);
-        let badge_h = self.px(11) + 2 * self.px(3);
-        let (sw_w, sw_h) = self.toggle_size();
-        let control_w = badge_w.max(sw_w);
-        let width = (card.inner.width - control_w - self.px(12)).max(1);
-        let rows = [
-            Row::new(
-                self,
-                width,
-                tr::Key::NaturalScroll,
-                tr::Key::NaturalScrollDetail,
-            ),
-            Row::new(self, width, tr::Key::TapToClick, tr::Key::TapToClickDetail),
-            Row::new(
-                self,
-                width,
-                tr::Key::ThreeFingerSwipe,
-                tr::Key::ThreeFingerSwipeDetail,
-            ),
-        ];
-        card.finish(rows.iter().map(|row| row.height).sum());
-        self.card(col, card.outer, layout::CARD_RADIUS);
-        self.card_header(col, card.header(), &tr::t(tr::Key::Touchpad), "");
-        let mut at = card.inner;
-        let toggles = [
-            Some((pointer.natural_scroll, Action::PointerNaturalScroll)),
-            Some((pointer.tap_to_click, Action::PointerTapToClick)),
-            None,
-        ];
-        for (row, toggle) in rows.into_iter().zip(toggles) {
-            row.draw(self, col, at, true);
-            if let Some((on, action)) = toggle {
-                let sw = rect(
-                    at.x + at.width - sw_w,
-                    at.y + (row.height - sw_h) / 2,
-                    sw_w,
-                    sw_h,
-                );
-                self.appearance_toggle(&mut col.canvas, sw, on, Some(&action));
-                col.control(sw, action);
-            } else {
-                let badge = rect(
-                    at.x + at.width - badge_w,
-                    at.y + (row.height - badge_h) / 2,
-                    badge_w,
-                    badge_h,
-                );
-                fill(&mut col.canvas, badge, 5.0, color(self.theme.accent_soft));
-                self.center(col, &enabled, badge, badge_style, self.theme.focus);
-            }
-            at.y += row.height;
-        }
-        card.next(self.px(16))
     }
 
     pub(super) fn power_page(

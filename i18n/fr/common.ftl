@@ -31,7 +31,7 @@ page-lock-label = Écran de verrouillage
     .keywords = déverrouiller mot de passe écran
 page-display-label = Affichage
     .keywords = résolution échelle écran moniteur
-page-pointer-label = Pointeur
+page-pointer-label = Souris et pavé tactile
     .keywords = souris pavé tactile vitesse curseur
 page-sound-label = Son
     .keywords = audio volume sortie haut-parleur
@@ -233,3 +233,4 @@ search-recent-parent = Récents · { $parent }
 
 page-input-method-label = Méthode de saisie
     .keywords = saisie pinyin shuangpin dictionnaire fcitx5
+page-keyboard-label = Clavier

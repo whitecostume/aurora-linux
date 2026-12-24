@@ -708,6 +708,17 @@ impl KeyboardHandler for Shell {
         _: &wl_surface::WlSurface,
         _: u32,
     ) {
+        self.key_repeat.cancel();
+    }
+
+    fn update_repeat_info(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        info: smithay_client_toolkit::seat::keyboard::RepeatInfo,
+    ) {
+        self.key_repeat.update(info);
     }
 
     fn press_key(
@@ -718,6 +729,46 @@ impl KeyboardHandler for Shell {
         _: u32,
         event: KeyEvent,
     ) {
+        self.key_repeat.press(
+            0,
+            &event,
+            self.modifiers,
+            self.launcher.is_some()
+                || self
+                    .drawer
+                    .as_ref()
+                    .is_some_and(|d| d.focus == Some(DrawerAction::AiFocus)),
+        );
+        self.handle_key(qh, event);
+    }
+
+    fn release_key(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: u32,
+        event: KeyEvent,
+    ) {
+        self.key_repeat.release(event.raw_code);
+    }
+
+    fn update_modifiers(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        _: u32,
+        modifiers: Modifiers,
+        _: u32,
+    ) {
+        self.key_repeat.cancel();
+        self.modifiers = modifiers;
+    }
+}
+
+impl Shell {
+    pub(super) fn handle_key(&mut self, qh: &QueueHandle<Self>, event: KeyEvent) {
         if self.dock_windows_key(event.keysym, qh) {
             return;
         }
@@ -910,27 +961,5 @@ impl KeyboardHandler for Shell {
             _ if event.keysym == Keysym::Escape => self.close_launcher(),
             _ => {}
         }
-    }
-
-    fn release_key(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_keyboard::WlKeyboard,
-        _: u32,
-        _: KeyEvent,
-    ) {
-    }
-
-    fn update_modifiers(
-        &mut self,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-        _: &wl_keyboard::WlKeyboard,
-        _: u32,
-        modifiers: Modifiers,
-        _: u32,
-    ) {
-        self.modifiers = modifiers;
     }
 }

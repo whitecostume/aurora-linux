@@ -139,13 +139,14 @@ fn main() -> Result<ExitCode> {
         error: String::new(),
         clock: clock_string(),
         last_clock: Instant::now(),
+        key_repeat: Default::default(),
         keyboard: None,
         pointer: None,
         media: media::MediaState::default(),
         media_icons: media::MediaIcons::default(),
         power: power::Power::new(aurora_common::power::can_suspend()),
         focus: Focus::Password,
-        shift: false,
+        modifiers: Modifiers::default(),
         connection,
         unlocked: false,
         exit: false,
@@ -229,10 +230,20 @@ fn main() -> Result<ExitCode> {
         // failed lock, not a crash: fall through to the failure exit status so
         // the boot-time launcher refuses to start the desktop.
         let caret_before = lock.password_caret();
-        if let Err(err) = event_loop.dispatch(Duration::from_millis(timeout), &mut lock) {
+        if let Err(err) = event_loop.dispatch(
+            lock.key_repeat.timeout(Duration::from_millis(timeout)),
+            &mut lock,
+        ) {
             eprintln!("lock lost: {err}");
             lock.exit = true;
             break;
+        }
+        if let Some((_, event)) = lock.key_repeat.due() {
+            if lock.focus == Focus::Password && !lock.power.confirming() {
+                lock.handle_key(event);
+            } else {
+                lock.key_repeat.cancel();
+            }
         }
         let mut background_changed = false;
         for surface in &mut lock.surfaces {
@@ -495,6 +506,7 @@ struct Lock {
     error: String,
     clock: String,
     last_clock: Instant,
+    key_repeat: aurora_ui::app::KeyRepeat,
     keyboard: Option<wl_keyboard::WlKeyboard>,
     /// The seat's pointer. The lock surface takes all input while the session
     /// is locked, including the media card's three buttons.
@@ -505,7 +517,7 @@ struct Lock {
     media_icons: media::MediaIcons,
     power: power::Power,
     focus: Focus,
-    shift: bool,
+    modifiers: Modifiers,
     connection: Connection,
     /// Set after successful authentication; the main loop round-trips and
     /// exits.
@@ -1720,6 +1732,17 @@ impl KeyboardHandler for Lock {
         _: &wl_surface::WlSurface,
         _: u32,
     ) {
+        self.key_repeat.cancel();
+    }
+
+    fn update_repeat_info(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &wl_keyboard::WlKeyboard,
+        info: smithay_client_toolkit::seat::keyboard::RepeatInfo,
+    ) {
+        self.key_repeat.update(info);
     }
 
     fn press_key(
@@ -1730,106 +1753,10 @@ impl KeyboardHandler for Lock {
         _: u32,
         event: KeyEvent,
     ) {
-        if self.chooser.pending.is_some() || self.unlocking_at.is_some() || self.unlocked {
-            return;
+        if self.focus == Focus::Password && !self.power.confirming() {
+            self.key_repeat.press(0, &event, self.modifiers, true);
         }
-        self.caret_epoch = Instant::now();
-        self.chooser.interacted = true;
-        let key = event.keysym;
-        if self.chooser.empty() {
-            if self.chooser.back
-                && matches!(key, Keysym::Escape | Keysym::Return | Keysym::KP_Enter)
-            {
-                self.choose(Focus::Handoff);
-                let _ = self.redraw_all();
-            }
-            return;
-        }
-        if let Focus::Account(i) = self.focus
-            && matches!(
-                key,
-                Keysym::Home | Keysym::End | Keysym::Left | Keysym::Right
-            )
-        {
-            self.focus(Focus::Account(self.chooser.navigate(i, key)));
-            let _ = self.redraw_all();
-            return;
-        }
-        if key == Keysym::Escape && self.chooser.back {
-            self.focus(Focus::Handoff);
-            self.activate();
-            let _ = self.redraw_all();
-            return;
-        }
-        if self.power.confirming() {
-            match key {
-                Keysym::Tab
-                | Keysym::ISO_Left_Tab
-                | Keysym::Left
-                | Keysym::Right
-                | Keysym::Up
-                | Keysym::Down => self.power.toggle_focus(),
-                Keysym::Home => self.power.focus_target(false),
-                Keysym::End => self.power.focus_target(true),
-                Keysym::Escape => {
-                    self.power.cancel();
-                }
-                Keysym::Return | Keysym::KP_Enter | Keysym::space => self.power.confirm(),
-                _ => return,
-            }
-        } else {
-            match key {
-                Keysym::Return | Keysym::KP_Enter => self.activate(),
-                Keysym::space if self.focus != Focus::Password => self.activate(),
-                Keysym::Tab | Keysym::ISO_Left_Tab => {
-                    let backwards = self.shift || key == Keysym::ISO_Left_Tab;
-                    self.move_focus(if backwards { -1 } else { 1 });
-                }
-                Keysym::Left | Keysym::Up | Keysym::Right | Keysym::Down
-                    if self.focus != Focus::Password =>
-                {
-                    self.move_focus(if matches!(key, Keysym::Left | Keysym::Up) {
-                        -1
-                    } else {
-                        1
-                    });
-                }
-                Keysym::Home | Keysym::End if self.focus != Focus::Password => {
-                    let order = self.focus_order();
-                    self.focus(if key == Keysym::Home {
-                        order[0]
-                    } else {
-                        order[order.len() - 1]
-                    });
-                }
-                Keysym::BackSpace if self.focus == Focus::Password => {
-                    if self.password.pop().is_none() {
-                        return;
-                    }
-                    self.error.clear();
-                }
-                Keysym::Escape => {
-                    self.power.cancel();
-                    if self.focus == Focus::Password {
-                        self.password.zeroize();
-                        self.error.clear();
-                    }
-                    self.focus(Focus::Password);
-                }
-                _ if self.focus == Focus::Password => {
-                    let Some(text) = event
-                        .utf8
-                        .filter(|text| !text.is_empty() && text.chars().all(|c| !c.is_control()))
-                    else {
-                        return;
-                    };
-                    self.password.push_str(&text);
-                    self.error.clear();
-                }
-                _ => return,
-            }
-        }
-        let _ = self.redraw_all();
+        self.handle_key(event);
     }
 
     fn release_key(
@@ -1838,8 +1765,9 @@ impl KeyboardHandler for Lock {
         _: &QueueHandle<Self>,
         _: &wl_keyboard::WlKeyboard,
         _: u32,
-        _: KeyEvent,
+        event: KeyEvent,
     ) {
+        self.key_repeat.release(event.raw_code);
     }
 
     fn update_modifiers(
@@ -1851,7 +1779,8 @@ impl KeyboardHandler for Lock {
         modifiers: Modifiers,
         _: u32,
     ) {
-        self.shift = modifiers.shift;
+        self.key_repeat.cancel();
+        self.modifiers = modifiers;
         // The Caps Lock banner updates the moment the key changes, not on the
         // next keystroke: a user who presses Caps and then types sees the
         // banner before the password fails.
@@ -1968,6 +1897,7 @@ impl SeatHandler for Lock {
         if capability == Capability::Keyboard
             && let Some(keyboard) = self.keyboard.take()
         {
+            self.key_repeat = Default::default();
             keyboard.release();
         }
         if capability == Capability::Pointer
@@ -2223,3 +2153,108 @@ delegate_pointer!(Lock);
 delegate_shm!(Lock);
 delegate_session_lock!(Lock);
 delegate_registry!(Lock);
+
+impl Lock {
+    fn handle_key(&mut self, event: KeyEvent) {
+        if self.chooser.pending.is_some() || self.unlocking_at.is_some() || self.unlocked {
+            return;
+        }
+        self.caret_epoch = Instant::now();
+        self.chooser.interacted = true;
+        let key = event.keysym;
+        if self.chooser.empty() {
+            if self.chooser.back
+                && matches!(key, Keysym::Escape | Keysym::Return | Keysym::KP_Enter)
+            {
+                self.choose(Focus::Handoff);
+                let _ = self.redraw_all();
+            }
+            return;
+        }
+        if let Focus::Account(i) = self.focus
+            && matches!(
+                key,
+                Keysym::Home | Keysym::End | Keysym::Left | Keysym::Right
+            )
+        {
+            self.focus(Focus::Account(self.chooser.navigate(i, key)));
+            let _ = self.redraw_all();
+            return;
+        }
+        if key == Keysym::Escape && self.chooser.back {
+            self.focus(Focus::Handoff);
+            self.activate();
+            let _ = self.redraw_all();
+            return;
+        }
+        if self.power.confirming() {
+            match key {
+                Keysym::Tab
+                | Keysym::ISO_Left_Tab
+                | Keysym::Left
+                | Keysym::Right
+                | Keysym::Up
+                | Keysym::Down => self.power.toggle_focus(),
+                Keysym::Home => self.power.focus_target(false),
+                Keysym::End => self.power.focus_target(true),
+                Keysym::Escape => {
+                    self.power.cancel();
+                }
+                Keysym::Return | Keysym::KP_Enter | Keysym::space => self.power.confirm(),
+                _ => return,
+            }
+        } else {
+            match key {
+                Keysym::Return | Keysym::KP_Enter => self.activate(),
+                Keysym::space if self.focus != Focus::Password => self.activate(),
+                Keysym::Tab | Keysym::ISO_Left_Tab => {
+                    let backwards = self.modifiers.shift || key == Keysym::ISO_Left_Tab;
+                    self.move_focus(if backwards { -1 } else { 1 });
+                }
+                Keysym::Left | Keysym::Up | Keysym::Right | Keysym::Down
+                    if self.focus != Focus::Password =>
+                {
+                    self.move_focus(if matches!(key, Keysym::Left | Keysym::Up) {
+                        -1
+                    } else {
+                        1
+                    });
+                }
+                Keysym::Home | Keysym::End if self.focus != Focus::Password => {
+                    let order = self.focus_order();
+                    self.focus(if key == Keysym::Home {
+                        order[0]
+                    } else {
+                        order[order.len() - 1]
+                    });
+                }
+                Keysym::BackSpace if self.focus == Focus::Password => {
+                    if self.password.pop().is_none() {
+                        return;
+                    }
+                    self.error.clear();
+                }
+                Keysym::Escape => {
+                    self.power.cancel();
+                    if self.focus == Focus::Password {
+                        self.password.zeroize();
+                        self.error.clear();
+                    }
+                    self.focus(Focus::Password);
+                }
+                _ if self.focus == Focus::Password => {
+                    let Some(text) = event
+                        .utf8
+                        .filter(|text| !text.is_empty() && text.chars().all(|c| !c.is_control()))
+                    else {
+                        return;
+                    };
+                    self.password.push_str(&text);
+                    self.error.clear();
+                }
+                _ => return,
+            }
+        }
+        let _ = self.redraw_all();
+    }
+}

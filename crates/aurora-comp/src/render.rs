@@ -131,7 +131,7 @@ fn render_locked_offscreen(
     state.prepare_perf_osd(renderer, scale);
     let cursor_shape = state.current_cursor_shape();
     if state.pointer_visible && !state.display_blanked {
-        state.ensure_cursor(renderer, cursor_shape);
+        state.ensure_cursor(renderer, cursor_shape, scale);
     }
     let elements = if state.display_blanked {
         Vec::new()
@@ -498,14 +498,11 @@ pub(super) fn render_scene(
     };
     if let Some(stacks) = stacks {
         let shape = state.current_cursor_shape();
-        state.ensure_cursor(renderer, shape);
+        state.ensure_cursor(renderer, shape, scale);
         let client_cursor_elems = collect_client_cursor_elements(renderer, state, scale);
         let damage = Rectangle::from_size(output_size);
         let cursor = software_cursor(state, shape, scale)
-            .map(|(loc, texture)| {
-                let size = texture.size();
-                Rectangle::new(loc, Size::from((size.w, size.h)))
-            })
+            .map(|(loc, _)| Rectangle::new(loc, cursor_size(scale)))
             .or_else(|| {
                 client_cursor_elems
                     .first()
@@ -626,7 +623,7 @@ fn draw_sampled_scene(
     let damage = Rectangle::from_size(output_size);
     state.ensure_wallpaper(renderer, output_size, dark)?;
     let cursor_shape = state.current_cursor_shape();
-    state.ensure_cursor(renderer, cursor_shape);
+    state.ensure_cursor(renderer, cursor_shape, scale);
     state.ensure_shadow_texture(renderer);
     state.ensure_overview_textures(renderer);
     // Resolve acrylic layers before the scene pass: when every backdrop is
@@ -2726,6 +2723,11 @@ fn collect_client_cursor_elements(
     render_elements_from_surface_tree(renderer, &surface, pos, scale, 1.0, Kind::Cursor)
 }
 
+fn cursor_size(scale: f64) -> Size<i32, Physical> {
+    let side = (CURSOR_SIZE as f64 * scale).round() as i32;
+    (side, side).into()
+}
+
 fn software_cursor(
     state: &App,
     shape: CursorShape,
@@ -2743,7 +2745,7 @@ fn software_cursor(
     {
         return None;
     }
-    let texture = state.cursor_textures[shape.index()].as_ref()?;
+    let texture = state.cursor_textures[shape.slot(scale)].as_ref()?;
     let hotspot = cursor_hotspot(shape);
     let location = Point::<i32, Logical>::from((
         state.pointer_location.x.round() as i32 - hotspot.x,
@@ -2766,15 +2768,16 @@ fn draw_osd_and_cursor(
         return Ok(());
     };
     frame
-        .render_texture_at(
+        .render_texture_from_to(
             cursor,
-            location,
-            scale.ceil() as i32,
-            1.0,
-            Transform::Normal,
+            Rectangle::from_size(cursor.size()).to_f64(),
+            Rectangle::new(location, cursor_size(scale)),
             damage,
             &[],
-            1.0,
+            Transform::Normal,
+            1.,
+            None,
+            &[],
         )
         .map_err(|err| anyhow::anyhow!("drawing the cursor: {err:?}"))?;
     Ok(())

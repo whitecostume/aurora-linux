@@ -62,6 +62,7 @@ pub struct Settings {
     /// Pointer speed and acceleration. The compositor applies it through
     /// libinput when it starts and whenever this file changes.
     pub pointer: PointerSettings,
+    pub keyboard: KeyboardSettings,
     /// Display blanking and automatic suspend.
     pub power: crate::power::PowerSettings,
     /// What the lock screen shows besides the clock and the password field.
@@ -267,6 +268,32 @@ impl StoreSettings {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct KeyboardSettings {
+    /// Milliseconds before the first repeat, then characters per second.
+    pub repeat_delay: i32,
+    pub repeat_rate: i32,
+}
+
+impl Default for KeyboardSettings {
+    fn default() -> Self {
+        Self {
+            repeat_delay: 500,
+            repeat_rate: 30,
+        }
+    }
+}
+
+impl KeyboardSettings {
+    pub fn normalized(self) -> Self {
+        Self {
+            repeat_delay: (self.repeat_delay.clamp(200, 1000) + 25) / 50 * 50,
+            repeat_rate: (self.repeat_rate.clamp(10, 60) + 2) / 5 * 5,
+        }
+    }
+}
+
 /// Pointer configuration, mapped onto libinput's flat/adaptive profiles and
 /// its -1..=1 speed scale.
 ///
@@ -286,6 +313,9 @@ pub struct PointerSettings {
     /// Natural scrolling ("fingers up, content up"), mapped onto libinput's
     /// `config_scroll_set_natural_scroll_enabled`.
     pub natural_scroll: bool,
+    pub mouse_natural_scroll: bool,
+    /// Only wheel sources are multiplied. Finger gestures stay one-to-one.
+    pub scroll_speed: f64,
     /// Touchpad tap-to-click, mapped onto libinput's `config_tap_set_enabled`.
     pub tap_to_click: bool,
 }
@@ -303,12 +333,21 @@ impl Default for PointerSettings {
             speed: 0.0,
             acceleration: true,
             natural_scroll: true,
+            mouse_natural_scroll: false,
+            scroll_speed: 1.0,
             tap_to_click: true,
         }
     }
 }
 
 impl PointerSettings {
+    pub fn wheel_multiplier(&self) -> f64 {
+        if !self.scroll_speed.is_finite() {
+            return 1.0;
+        }
+        (self.scroll_speed.clamp(0.5, 3.0) * 10.0).round() / 10.0
+    }
+
     /// The speed libinput should be given: clamped, with `NaN` treated as
     /// neutral rather than passed through to C.
     pub fn clamped_speed(&self) -> f64 {
@@ -428,6 +467,7 @@ impl Default for Settings {
             language: crate::i18n::Language::ZhCn,
             displays: Vec::new(),
             pointer: PointerSettings::default(),
+            keyboard: KeyboardSettings::default(),
             power: crate::power::PowerSettings::default(),
             lock: LockSettings::default(),
             store: StoreSettings::default(),
@@ -726,11 +766,37 @@ mod tests {
             serde_json::from_str(r#"{"speed":0.25,"acceleration":false}"#).unwrap();
         assert!(legacy_pointer.natural_scroll);
         assert!(legacy_pointer.tap_to_click);
+        assert!(!legacy_pointer.mouse_natural_scroll);
+        assert_eq!(legacy_pointer.wheel_multiplier(), 1.0);
+        assert_eq!(settings.keyboard, KeyboardSettings::default());
+        assert_eq!(
+            KeyboardSettings {
+                repeat_rate: 99,
+                repeat_delay: -1
+            }
+            .normalized(),
+            KeyboardSettings {
+                repeat_rate: 60,
+                repeat_delay: 200
+            }
+        );
+        for (scroll_speed, expected) in [(0.0, 0.5), (2.28, 2.3), (8.0, 3.0), (f64::NAN, 1.0)] {
+            assert_eq!(
+                PointerSettings {
+                    scroll_speed,
+                    ..Default::default()
+                }
+                .wheel_multiplier(),
+                expected
+            );
+        }
 
         let custom = PointerSettings {
             speed: -0.25,
             acceleration: false,
             natural_scroll: false,
+            mouse_natural_scroll: true,
+            scroll_speed: 1.5,
             tap_to_click: false,
         };
         let encoded = serde_json::to_string(&custom).unwrap();

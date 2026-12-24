@@ -31,7 +31,7 @@ page-lock-label = Tela de bloqueio
     .keywords = desbloquear senha tela
 page-display-label = Tela
     .keywords = resolução escala tela monitor
-page-pointer-label = Ponteiro
+page-pointer-label = Mouse e touchpad
     .keywords = mouse touchpad velocidade cursor
 page-sound-label = Som
     .keywords = áudio volume saída alto-falante
@@ -233,3 +233,4 @@ search-recent-parent = Recentes · { $parent }
 
 page-input-method-label = Método de entrada
     .keywords = entrada pinyin shuangpin dicionário fcitx5
+page-keyboard-label = Teclado

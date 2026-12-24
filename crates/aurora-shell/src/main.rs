@@ -355,6 +355,7 @@ fn main() -> Result<()> {
         status_icons: DockIconCache::default(),
         cursor_shape,
         pointer: None,
+        key_repeat: Default::default(),
         keyboard: None,
         modifiers: Modifiers::default(),
         launcher: None,
@@ -545,7 +546,10 @@ fn main() -> Result<()> {
             .as_ref()
             .and_then(|menu| menu.leave_delay(Instant::now()))
             .map_or(timeout, |delay| timeout.min(delay));
-        event_loop.dispatch(timeout, &mut shell)?;
+        event_loop.dispatch(shell.key_repeat.timeout(timeout), &mut shell)?;
+        if let Some((_, event)) = shell.key_repeat.due() {
+            shell.handle_key(&qh, event);
+        }
         shell.pacing.drain()?;
         shell.poll_ipc(&qh);
         // Handle input and IPC immediately, but do not advance the springs
@@ -926,6 +930,7 @@ struct Shell {
     status_icons: DockIconCache,
     cursor_shape: aurora_ui::cursor::CursorShapeClient,
     pointer: Option<wl_pointer::WlPointer>,
+    key_repeat: aurora_ui::app::KeyRepeat,
     keyboard: Option<wl_keyboard::WlKeyboard>,
     modifiers: Modifiers,
     launcher: Option<Launcher>,
@@ -2231,6 +2236,7 @@ impl SeatHandler for Shell {
             && let Some(keyboard) = self.keyboard.take()
         {
             self.search_ime.unbind();
+            self.key_repeat = Default::default();
             keyboard.release();
         }
     }

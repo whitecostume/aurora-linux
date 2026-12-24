@@ -53,7 +53,7 @@ trap cleanup EXIT
 # The pages in nav order; `--<flag>` is the shared page flag from
 # aurora_common::pages, so this cannot drift from the launcher's table.
 PAGES=(
-    appearance wallpaper lock display pointer sound power updates language
+    appearance wallpaper lock display pointer keyboard sound power updates language
     network bluetooth permissions defaults about
 )
 LANGS=(zh-CN en de ru ja)

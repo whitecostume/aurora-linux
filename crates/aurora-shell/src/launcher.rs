@@ -2,7 +2,7 @@
 //!
 //! Every visible element (header orb, title, search field, category chips,
 //! recent cards, application grid, icons, search results, AI fallback card,
-//! pagination and footer) is recorded into an `aurora_scene::Node` tree and
+//! pagination) is recorded into an `aurora_scene::Node` tree and
 //! rasterized by Skia. Open/close transitions composite a cached Skia snapshot
 //! over a stationary scrim so animation frames avoid re-shaping text or CPU
 //! nearest-neighbour resampling.
@@ -179,7 +179,7 @@ impl Shell {
         let first = (page * per_page).min(results.len());
         let last = ((page + 1) * per_page).min(results.len());
         let page_results = first..last;
-        let mut layout = self.launcher_layout(recent_count, page_results.len(), results.len());
+        let layout = self.launcher_layout(recent_count, page_results.len(), results.len());
 
         let mut ids = IdGen(2);
         let mut root = SceneNode::new(1, SceneRect::xywh(0, 0, width, height));
@@ -586,7 +586,7 @@ impl Shell {
         }
 
         if search_mode && self.launcher_result_count() > 0 {
-            let bottom = self.build_search_results_scene(
+            self.build_search_results_scene(
                 &mut root,
                 &mut ids,
                 &layout,
@@ -594,12 +594,6 @@ impl Shell {
                 &theme,
                 &mut buttons,
             );
-            if scale > 1.0
-                && let Some(bottom) = bottom
-            {
-                layout.foot_left.y = bottom + 18.0;
-                layout.foot_right.y = layout.foot_left.y;
-            }
         } else if page_results.is_empty() {
             if focus == LauncherFocus::Result {
                 root.children
@@ -638,14 +632,8 @@ impl Shell {
                     disabled: false,
                 });
 
-                let icon_size = 56;
-                let icon_x = ((tile.width - icon_size as f64) * 0.5).round() as i32;
-                let content_h = 56 + 9 + scaled(15) + 3 + scaled(12);
-                let icon_y = (tile.height as i32 - content_h) / 2;
-                let mut icon_node = SceneNode::new(
-                    ids.next(),
-                    SceneRect::xywh(icon_x, icon_y, icon_size, icon_size),
-                );
+                use aurora_ui::flex::{Element, LayoutAlignItems, LayoutJustify, layout_with_ids};
+                let mut icon_node = Element::box_().size(56., 56.);
                 icon_node.radius = 16.0;
                 match self.app_icon(LauncherAction::Desktop(entry.index)) {
                     Some(icon) => icon_node.image = Some(rgba_icon(&icon)),
@@ -664,36 +652,33 @@ impl Shell {
                         );
                     }
                 }
-                tile_node.children.push(icon_node);
-
-                let text_w = (tile.width as i32 - 12).max(1);
-                let mut name_node = SceneNode::new(
-                    ids.next(),
-                    SceneRect::xywh(6, icon_y + 65, text_w, scaled(15)),
-                );
-                name_node.label = Some(
-                    SceneLabel::new(
-                        entry.name.clone(),
-                        text_style(11.5, 15.0).weight(WEIGHT_LABEL),
-                    )
-                    .color(palette.text.as_rgba())
-                    .align(TextAlign::Center)
-                    .single_line(),
-                );
-                tile_node.children.push(name_node);
-
-                let mut desc_node = SceneNode::new(
-                    ids.next(),
-                    SceneRect::xywh(6, icon_y + 68 + scaled(15), text_w, scaled(12)),
-                );
-                desc_node.label = Some(
-                    SceneLabel::new(entry.description.clone(), text_style(9.5, 12.0))
-                        .color(palette.tertiary.as_rgba())
-                        .align(TextAlign::Center)
-                        .single_line(),
-                );
-                tile_node.children.push(desc_node);
-
+                // prototype.html .app-tile: centre the icon and single name as a unit.
+                let name = SceneLabel::new(
+                    entry.name.clone(),
+                    text_style(11.5, 15.).weight(WEIGHT_LABEL),
+                )
+                .color(palette.text.as_rgba())
+                .align(TextAlign::Center)
+                .single_line();
+                let content = Element::column()
+                    .size(tile.width as f32, tile.height as f32)
+                    .px(6.)
+                    .gap(9.)
+                    .align_items(LayoutAlignItems::CENTER)
+                    .justify_content(LayoutJustify::CENTER)
+                    .child(icon_node)
+                    .child(Element::label(name).w_full().h(scaled(15) as f32));
+                let mut scene_ids = aurora_ui::scene::IdGen(ids.0);
+                tile_node.children = layout_with_ids(
+                    content,
+                    tile.width as i32,
+                    tile.height as i32,
+                    None,
+                    &mut scene_ids,
+                )
+                .root
+                .children;
+                ids.0 = scene_ids.0;
                 root.children.push(tile_node);
                 tile_buttons.push((tile, LauncherAction::Desktop(entry.index)));
             }
@@ -735,62 +720,6 @@ impl Shell {
             }
         }
 
-        // ---- Footer (.launch-foot) -----------------------------------------
-        let left_hint = if search_mode {
-            crate::l10n::t(crate::l10n::Key::LauncherHintSearch)
-        } else {
-            crate::l10n::t(crate::l10n::Key::LauncherHintGrid)
-        };
-        let right_hint = if search_mode {
-            crate::l10n::t(crate::l10n::Key::LauncherSources)
-        } else {
-            crate::l10n::t(crate::l10n::Key::LauncherNatural)
-        };
-        let foot_h = (13.775 * scale).round().max(1.0) as i32;
-        let foot_style = TextStyle::new(9.5 * scale, foot_h as f32, "Inter");
-        let foot_x = layout.foot_left.x as i32;
-        let foot_y = layout.foot_left.y as i32;
-        let foot_w = (layout.foot_right.x + layout.foot_right.width - layout.foot_left.x)
-            .round()
-            .max(1.0) as i32;
-        let mut foot_row =
-            SceneNode::new(ids.next(), SceneRect::xywh(foot_x, foot_y, foot_w, foot_h));
-        foot_row.semantics = Some(Semantics {
-            role: "note".into(),
-            label: "launcher.footer".into(),
-            disabled: false,
-        });
-        let mut foot_l = SceneNode::new(
-            ids.next(),
-            SceneRect::xywh(0, 0, layout.foot_left.width as i32, foot_h),
-        );
-        foot_l.label = Some(
-            SceneLabel::new(left_hint, foot_style)
-                .color(palette.tertiary.as_rgba())
-                .single_line()
-                .vertical_center(),
-        );
-        foot_row.children.push(foot_l);
-
-        let mut foot_r = SceneNode::new(
-            ids.next(),
-            SceneRect::xywh(
-                (layout.foot_right.x - layout.foot_left.x) as i32,
-                0,
-                layout.foot_right.width as i32,
-                foot_h,
-            ),
-        );
-        foot_r.label = Some(
-            SceneLabel::new(right_hint, foot_style)
-                .color(palette.tertiary.as_rgba())
-                .align(TextAlign::Right)
-                .single_line()
-                .vertical_center(),
-        );
-        foot_row.children.push(foot_r);
-        root.children.push(foot_row);
-
         // ---- Layout dump & optional scene JSON export ----------------------
         let snapshot = root.snapshot(&theme);
         if std::env::var_os("AURORA_LAYOUT_DUMP").is_some() {
@@ -800,10 +729,6 @@ impl Shell {
             );
             eprintln!("launcher layout focus={focus:?} selected={selected} page={page}");
             dump_region("launcher.search", layout.search);
-            dump_region(
-                "launcher.footer",
-                chrome::Region::new(foot_x, foot_y, foot_w, foot_h),
-            );
             for (index, region) in layout.chips.iter().enumerate() {
                 dump_region(&format!("launcher.chip.{index}"), *region);
             }
@@ -1281,7 +1206,7 @@ mod skia_tests {
             2,
             "expected damage only for old and new selected tiles: {dmg:?}"
         );
-        assert!(dmg.iter().all(|r| r.width() < 200 && r.height() == 116));
+        assert!(dmg.iter().all(|r| r.width() < 200 && r.height() == 100));
 
         let json: serde_json::Value = serde_json::from_str(&s0.layout_json().unwrap()).unwrap();
         let search = json

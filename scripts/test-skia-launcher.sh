@@ -137,7 +137,7 @@ for name in ("small", "dark", "light", "blue", "violet", "amber", "reduce-motion
     nodes = load_scene(name)
     search = nodes["launcher.search"]
     assert (search["left"], search["top"], search["right"] - search["left"], search["bottom"] - search["top"]) == (120 if name == "small" else 200, 140, 580, 54), (name, search)
-    assert "launcher.title" in nodes and "launcher.footer" in nodes, name
+    assert "launcher.title" in nodes and "launcher.footer" not in nodes, name
     for i in range(5):
         chip = nodes[f"launcher.chip.{i}"]
         assert chip["bottom"] - chip["top"] == 28, (name, i, chip)
@@ -148,7 +148,7 @@ for name in ("small", "dark", "light", "blue", "violet", "amber", "reduce-motion
     tiles = [v for k, v in nodes.items() if k.startswith("launcher.tile.")]
     assert len(tiles) == 12, (name, len(tiles))
     for tile in tiles:
-        assert tile["bottom"] - tile["top"] == 116, (name, tile)
+        assert tile["bottom"] - tile["top"] == 100, (name, tile)
 
 # Enlarged text sizes scale search height and keep scene JSON valid.
 for name, expected_h in (("large", 68), ("largest", 81)):
@@ -180,7 +180,7 @@ light_bg, _ = mean_luma("light", "100x100+10+10")
 assert light_bg > dark_bg + 80, (dark_bg, light_bg)
 _, title_contrast = mean_luma("dark", "180x36+245+86")
 assert title_contrast > 100, f"launcher title glyphs missing: contrast={title_contrast}"
-_, tile_contrast = mean_luma("dark", "200x116+200+280")
+_, tile_contrast = mean_luma("dark", "200x100+200+280")
 assert tile_contrast > 80, f"launcher tiles missing: contrast={tile_contrast}"
 
 print("PASS full Skia + aurora-scene launcher across themes, accents, text sizes, IME and fallback")

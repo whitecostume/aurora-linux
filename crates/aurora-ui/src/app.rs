@@ -230,6 +230,9 @@ pub enum TouchInput {
     Cancel,
 }
 
+mod repeat;
+pub use repeat::KeyRepeat;
+
 /// High-level keyboard event.
 pub struct KeyInput {
     pub keysym: Keysym,
@@ -500,6 +503,11 @@ pub trait AuroraApp: Sized + 'static {
     /// Called on touch down, motion, up, or cancel.
     fn on_touch(&mut self, _ctx: &mut AppContext<'_>, _event: TouchInput) {}
 
+    /// Space activates controls in most windows. Only opt in for text entry.
+    fn repeat_space(&self) -> bool {
+        false
+    }
+
     /// Called on keyboard press, key repeat, or release.
     fn on_key(&mut self, _ctx: &mut AppContext<'_>, _event: KeyInput) {}
 
@@ -657,6 +665,7 @@ pub fn run_app<A: AuroraApp>(config: AppConfig, app: A) -> Result<A> {
         animator: Animator::new(),
         frame_pending: false,
         frame_deadline: None,
+        key_repeat: KeyRepeat::default(),
         keyboard: None,
         pointer: None,
         touch: None,
@@ -704,8 +713,22 @@ pub fn run_app<A: AuroraApp>(config: AppConfig, app: A) -> Result<A> {
 
     let mut last_poll = Instant::now();
     while !runner.exit {
-        let timeout = runner.next_dispatch_timeout();
+        let timeout = runner.key_repeat.timeout(runner.next_dispatch_timeout());
         events.dispatch(timeout, &mut runner)?;
+        if runner.focused
+            && let Some((serial, event)) = runner.key_repeat.due()
+        {
+            let input = KeyInput {
+                keysym: event.keysym,
+                raw_code: event.raw_code,
+                utf8: event.utf8,
+                modifiers: runner.modifiers,
+                pressed: true,
+                repeat: true,
+                serial,
+            };
+            runner.with_ctx(|app, ctx| app.on_key(ctx, input));
+        }
         if runner.frame_pending
             && runner
                 .frame_deadline
@@ -789,6 +812,7 @@ struct Runner<A: AuroraApp> {
     animator: Animator,
     frame_pending: bool,
     frame_deadline: Option<Instant>,
+    key_repeat: KeyRepeat,
     keyboard: Option<WlKeyboard>,
     pointer: Option<WlPointer>,
     touch: Option<WlTouch>,
@@ -1182,6 +1206,7 @@ impl<A: AuroraApp> SeatHandler for Runner<A> {
         }
         if capability == Capability::Keyboard {
             if let Some(keyboard) = self.keyboard.take() {
+                self.key_repeat = KeyRepeat::default();
                 keyboard.release();
             }
             if self.config.enable_ime {
@@ -1333,6 +1358,7 @@ impl<A: AuroraApp> KeyboardHandler for Runner<A> {
         _: &WlSurface,
         _: u32,
     ) {
+        self.key_repeat.cancel();
         self.focused = false;
         self.with_ctx(|app, ctx| app.on_focus_lost(ctx));
     }
@@ -1345,6 +1371,8 @@ impl<A: AuroraApp> KeyboardHandler for Runner<A> {
         serial: u32,
         event: KeyEvent,
     ) {
+        self.key_repeat
+            .press(serial, &event, self.modifiers, self.app.repeat_space());
         let input = KeyInput {
             keysym: event.keysym,
             raw_code: event.raw_code,
@@ -1366,6 +1394,16 @@ impl<A: AuroraApp> KeyboardHandler for Runner<A> {
         }
     }
 
+    fn update_repeat_info(
+        &mut self,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+        _: &WlKeyboard,
+        info: smithay_client_toolkit::seat::keyboard::RepeatInfo,
+    ) {
+        self.key_repeat.update(info);
+    }
+
     fn release_key(
         &mut self,
         _: &Connection,
@@ -1374,6 +1412,7 @@ impl<A: AuroraApp> KeyboardHandler for Runner<A> {
         serial: u32,
         event: KeyEvent,
     ) {
+        self.key_repeat.release(event.raw_code);
         let input = KeyInput {
             keysym: event.keysym,
             raw_code: event.raw_code,
@@ -1395,6 +1434,7 @@ impl<A: AuroraApp> KeyboardHandler for Runner<A> {
         modifiers: Modifiers,
         _: u32,
     ) {
+        self.key_repeat.cancel();
         self.modifiers = modifiers;
     }
 }

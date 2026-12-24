@@ -186,8 +186,6 @@ void main() {
 "#;
 
 pub(super) const BUTTON_SIZE: i32 = titlebar::CONTROL;
-pub(super) const CURSOR_WIDTH: i32 = 20;
-pub(super) const CURSOR_HEIGHT: i32 = 24;
 
 #[derive(Clone, Debug)]
 pub(super) enum Grab {
@@ -850,7 +848,13 @@ impl App {
     pub(super) fn handle_pointer_axis<B: InputBackend>(&mut self, event: impl PointerAxisEvent<B>) {
         let source = event.source();
         let mut frame = AxisFrame::new(event.time_msec()).source(source);
-        for axis in [Axis::Horizontal, Axis::Vertical] {
+        let wheel = matches!(source, AxisSource::Wheel | AxisSource::WheelTilt);
+        let multiplier = if wheel {
+            self.settings.pointer.wheel_multiplier()
+        } else {
+            1.0
+        };
+        for (index, axis) in [Axis::Horizontal, Axis::Vertical].into_iter().enumerate() {
             let steps = event.amount_v120(axis);
             // Winit's wheel events only have line steps. Wayland clients
             // using an older pointer version still need a logical delta.
@@ -859,13 +863,21 @@ impl App {
                 .unwrap_or_else(|| steps.unwrap_or_default() / 120.0 * 15.0);
             if amount != 0.0 {
                 frame = frame
-                    .value(axis, amount)
+                    .value(axis, amount * multiplier)
                     .relative_direction(axis, event.relative_direction(axis));
             } else if source == AxisSource::Finger && event.amount(axis).is_some() {
                 frame = frame.stop(axis);
             }
-            if let Some(steps) = steps.filter(|steps| steps.round() != 0.0) {
-                frame = frame.v120(axis, steps.round() as i32);
+            if let Some(steps) = steps {
+                // Retain fractional v120 units from high resolution wheels per axis.
+                let mut scaled = steps * multiplier;
+                if wheel {
+                    scaled += self.wheel_remainder[index];
+                    self.wheel_remainder[index] = scaled - scaled.round();
+                }
+                if scaled.round() != 0.0 {
+                    frame = frame.v120(axis, scaled.round() as i32);
+                }
             }
         }
         self.on_pointer_axis(frame);

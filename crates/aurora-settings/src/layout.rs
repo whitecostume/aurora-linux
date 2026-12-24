@@ -96,7 +96,7 @@ pub struct Page {
 /// launcher also needs to turn a query into the flag that opens the page; a
 /// second copy of the strings here would let the search result and the page it
 /// opens drift apart.
-pub const PAGES: [Page; 21] = [
+pub const PAGES: [Page; 22] = [
     Page {
         tab: Tab::Appearance,
         info: &pages::PAGES[0],
@@ -122,67 +122,71 @@ pub const PAGES: [Page; 21] = [
         info: &pages::PAGES[5],
     },
     Page {
-        tab: Tab::Sound,
+        tab: Tab::Keyboard,
         info: &pages::PAGES[6],
     },
     Page {
-        tab: Tab::Power,
+        tab: Tab::Sound,
         info: &pages::PAGES[7],
     },
     Page {
-        tab: Tab::Updates,
+        tab: Tab::Power,
         info: &pages::PAGES[8],
+    },
+    Page {
+        tab: Tab::Updates,
+        info: &pages::PAGES[9],
     },
     Page {
         tab: Tab::Language,
         // The delivery draws a globe; this window's nav uses one glyph per
         // page, so use a Latin letter rather than a Chinese character that
         // would read as text in every language.
-        info: &pages::PAGES[9],
-    },
-    Page {
-        tab: Tab::InputMethod,
         info: &pages::PAGES[10],
     },
     Page {
-        tab: Tab::Accessibility,
+        tab: Tab::InputMethod,
         info: &pages::PAGES[11],
     },
     Page {
-        tab: Tab::Drivers,
+        tab: Tab::Accessibility,
         info: &pages::PAGES[12],
     },
     Page {
-        tab: Tab::Startup,
+        tab: Tab::Drivers,
         info: &pages::PAGES[13],
     },
     Page {
-        tab: Tab::Storage,
+        tab: Tab::Startup,
         info: &pages::PAGES[14],
     },
     Page {
-        tab: Tab::Network,
+        tab: Tab::Storage,
         info: &pages::PAGES[15],
     },
     Page {
-        tab: Tab::Bluetooth,
+        tab: Tab::Network,
         info: &pages::PAGES[16],
     },
     Page {
-        tab: Tab::Printers,
+        tab: Tab::Bluetooth,
         info: &pages::PAGES[17],
     },
     Page {
-        tab: Tab::Permissions,
+        tab: Tab::Printers,
         info: &pages::PAGES[18],
     },
     Page {
-        tab: Tab::Defaults,
+        tab: Tab::Permissions,
         info: &pages::PAGES[19],
     },
     Page {
-        tab: Tab::About,
+        tab: Tab::Defaults,
         info: &pages::PAGES[20],
+    },
+    Page {
+        tab: Tab::About,
+        info: &pages::PAGES[21],
     },
 ];
 
@@ -707,11 +711,11 @@ mod tests {
             .iter()
             .position(|tab| *tab == Tab::Language)
             .expect("language row");
-        assert_eq!(index, 9);
-        assert_eq!(ordered[8], Tab::Updates);
-        assert_eq!(ordered[11], Tab::Accessibility);
-        assert_eq!(ordered[12], Tab::Drivers);
-        assert_eq!(ordered[15], Tab::Network);
+        assert_eq!(index, 10);
+        assert_eq!(ordered[9], Tab::Updates);
+        assert_eq!(ordered[12], Tab::Accessibility);
+        assert_eq!(ordered[13], Tab::Drivers);
+        assert_eq!(ordered[16], Tab::Network);
         // The heading above it belongs to 系统; the language row does not open
         // one itself, so its rectangle starts 30 px (item) plus the design's
         // 2 px nav gap under the previous row.

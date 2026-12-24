@@ -39,7 +39,6 @@ pub(super) enum OverlayMode {
 pub(super) struct LauncherResult {
     pub(super) index: usize,
     pub(super) name: String,
-    pub(super) description: String,
     pub(super) tile_index: u8,
     pub(super) initial: String,
 }
@@ -471,11 +470,6 @@ impl Shell {
             .map(|(index, entry)| LauncherResult {
                 index,
                 name: entry.name.clone(),
-                description: if entry.comment.is_empty() {
-                    entry.program()
-                } else {
-                    entry.comment.clone()
-                },
                 tile_index: entry.tile_index(),
                 initial: entry.initial(),
             })

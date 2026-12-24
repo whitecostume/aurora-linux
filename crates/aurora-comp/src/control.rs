@@ -449,9 +449,24 @@ impl App {
                 acceleration,
                 natural_scroll,
                 tap_to_click,
+                mouse_natural_scroll,
+                scroll_speed,
             } => {
-                let data =
-                    self.apply_pointer_request(speed, acceleration, natural_scroll, tap_to_click);
+                let data = self.apply_pointer_request(
+                    speed,
+                    acceleration,
+                    natural_scroll,
+                    tap_to_click,
+                    mouse_natural_scroll,
+                    scroll_speed,
+                );
+                respond_control_data(&mut stream, &data);
+            }
+            ControlRequest::KeyboardApply {
+                repeat_rate,
+                repeat_delay,
+            } => {
+                let data = self.apply_keyboard_request(repeat_rate, repeat_delay);
                 respond_control_data(&mut stream, &data);
             }
         }

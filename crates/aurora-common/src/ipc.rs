@@ -127,6 +127,17 @@ pub enum ControlRequest {
         natural_scroll: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tap_to_click: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mouse_natural_scroll: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scroll_speed: Option<f64>,
+    },
+    #[serde(rename = "keyboard.apply")]
+    KeyboardApply {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        repeat_delay: Option<i32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        repeat_rate: Option<i32>,
     },
 }
 
@@ -148,6 +159,7 @@ impl ControlRequest {
             Self::InputPointerButton { .. } => "input.pointer.button",
             Self::InputPointerAxis { .. } => "input.pointer.axis",
             Self::PointerApply { .. } => "pointer.apply",
+            Self::KeyboardApply { .. } => "keyboard.apply",
         }
     }
 
@@ -179,6 +191,7 @@ const KNOWN_CONTROL_KINDS: &[&str] = &[
     "input.pointer.button",
     "input.pointer.axis",
     "pointer.apply",
+    "keyboard.apply",
 ];
 
 /// Decode a single JSON control line, distinguishing unknown requests from

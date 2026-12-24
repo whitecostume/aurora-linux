@@ -33,7 +33,7 @@ page-lock-label = Экран блокировки
     .keywords = разблокировка пароль экран
 page-display-label = Дисплей
     .keywords = разрешение масштаб экран монитор
-page-pointer-label = Указатель
+page-pointer-label = Мышь и тачпад
     .keywords = мышь тачпад скорость курсор
 page-sound-label = Звук
     .keywords = аудио громкость вывод динамик
@@ -241,3 +241,4 @@ search-recent-parent = Недавние · { $parent }
 
 page-input-method-label = Метод ввода
     .keywords = ввод пиньинь шуанпинь словарь fcitx5
+page-keyboard-label = Клавиатура

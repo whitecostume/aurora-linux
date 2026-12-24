@@ -31,7 +31,7 @@ page-lock-label = Pantalla de bloqueo
     .keywords = desbloquear contraseña pantalla
 page-display-label = Pantalla
     .keywords = resolución escala pantalla monitor
-page-pointer-label = Puntero
+page-pointer-label = Ratón y panel táctil
     .keywords = ratón panel táctil velocidad cursor
 page-sound-label = Sonido
     .keywords = audio volumen salida altavoz
@@ -233,3 +233,4 @@ search-recent-parent = Recientes · { $parent }
 
 page-input-method-label = Método de entrada
     .keywords = entrada pinyin shuangpin diccionario fcitx5
+page-keyboard-label = Teclado

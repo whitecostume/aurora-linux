@@ -17,6 +17,7 @@ mod layout;
 mod machine;
 mod power_profile;
 mod printers;
+mod input_devices;
 mod reflow;
 mod sound;
 mod startup_apps;
@@ -55,6 +56,7 @@ mod tr {
             PageId::Lock => t(Key::PageLockTitle),
             PageId::Display => t(Key::PageDisplayTitle),
             PageId::Pointer => t(Key::PagePointerTitle),
+            PageId::Keyboard => t(Key::PageKeyboardTitle),
             PageId::Sound => t(Key::PageSoundTitle),
             PageId::Power => t(Key::PagePowerTitle),
             PageId::Updates => t(Key::PageUpdatesTitle),
@@ -82,6 +84,7 @@ mod tr {
             PageId::Accounts => t(Key::AccountsSubtitle),
             PageId::Display => t(Key::PageDisplaySubtitle),
             PageId::Pointer => t(Key::PagePointerSubtitle),
+            PageId::Keyboard => t(Key::PageKeyboardSubtitle),
             PageId::Sound => t(Key::PageSoundSubtitle),
             PageId::Power => t(Key::PagePowerSubtitle),
             PageId::Updates => t(Key::PageUpdatesSubtitle),
@@ -679,6 +682,8 @@ fn apply_pointer(pointer: &aurora_common::settings::PointerSettings) -> anyhow::
         acceleration: Some(pointer.acceleration),
         natural_scroll: Some(pointer.natural_scroll),
         tap_to_click: Some(pointer.tap_to_click),
+        mouse_natural_scroll: Some(pointer.mouse_natural_scroll),
+        scroll_speed: Some(pointer.wheel_multiplier()),
     })?;
     if !reply.ok {
         anyhow::bail!("{}", reply.error);
@@ -1050,6 +1055,7 @@ enum Tab {
     Storage,
     Display,
     Pointer,
+    Keyboard,
     Power,
     Defaults,
     Network,
@@ -1074,6 +1080,7 @@ pub(crate) fn tab_for(id: pages::PageId) -> Tab {
         pages::PageId::Accessibility => Tab::Accessibility,
         pages::PageId::Display => Tab::Display,
         pages::PageId::Pointer => Tab::Pointer,
+        pages::PageId::Keyboard => Tab::Keyboard,
         pages::PageId::Sound => Tab::Sound,
         pages::PageId::Power => Tab::Power,
         pages::PageId::Updates => Tab::Updates,
@@ -1135,10 +1142,10 @@ enum Action {
     ToggleResolution,
     SetResolution(DisplayMode),
     CloseResolution,
-    /// Move the pointer speed slider to this step (0..=20).
-    PointerStep(i32),
-    /// Keyboard focus for the enlarged speed slider, independent of its value.
-    PointerSpeed,
+    Range(input_devices::Slider),
+    SetRange(input_devices::Slider, i32),
+    MouseNaturalScroll,
+    KeyTest,
     /// Pick a wallpaper (Auto / Studio Dark / Studio Light).
     Wallpaper(aurora_common::settings::Wallpaper),
     ToggleWallpaperAuto,
@@ -1344,6 +1351,13 @@ fn draw_nav_icon(canvas: &mut RasterSurface, tab: Tab, x: i32, y: i32, color: Te
             canvas.stroke_rect(x + 1, y + 2, 12, 9, color);
             draw_polyline(canvas, &[(x + 7, y + 11), (x + 7, y + 13)], color);
             draw_polyline(canvas, &[(x + 4, y + 13), (x + 10, y + 13)], color);
+        }
+        Tab::Keyboard => {
+            draw_polyline(canvas, &[(x+1,y+3),(x+15,y+3),(x+15,y+13),(x+1,y+13),(x+1,y+3)], color);
+            for dx in [4,7,10,13] {
+                draw_polyline(canvas,&[(x+dx,y+6),(x+dx,y+7)],color);
+            }
+            draw_polyline(canvas,&[(x+5,y+10),(x+11,y+10)],color);
         }
         Tab::Pointer => {
             // pointer arrow
@@ -2145,6 +2159,9 @@ fn main() -> Result<()> {
         display_status: String::new(),
         display_failed: false,
         pointer_status: String::new(),
+        device_overlay: None,
+        drag_range: None,
+        typing: input_devices::Typing::default(),
         power_daemon_connected: false,
         power_status: String::new(),
         about_subpage: AboutSubpage::Overview,
@@ -2317,6 +2334,9 @@ struct App {
     /// Result of the last pointer apply. Kept separate from `display_status`
     /// so a failure on one tab does not show up on the other.
     pointer_status: String,
+    device_overlay: Option<SceneNode>,
+    drag_range: Option<(input_devices::Slider, Region)>,
+    typing: input_devices::Typing,
     /// Whether `power-profiles-daemon` / `tuned-ppd` answered the last probe.
     power_daemon_connected: bool,
     /// Feedback from the last power-mode change.
@@ -2364,13 +2384,14 @@ struct App {
 
 impl App {
     fn reference_accounts(&self) -> bool {
-        self.tab == Tab::Accounts && !reflow::enabled(self.settings.text_size)
+        matches!(self.tab,Tab::Accounts | Tab::Pointer | Tab::Keyboard) && !reflow::enabled(self.settings.text_size)
     }
 
     fn uses_reflow(&self) -> bool {
         matches!(
             self.tab,
             Tab::Accounts
+                | Tab::Pointer | Tab::Keyboard
                 | Tab::InputMethod
                 | Tab::Drivers
                 | Tab::Printers
@@ -2380,6 +2401,8 @@ impl App {
     }
 
     fn open_tab(&mut self, tab: Tab, from_keyboard: bool) {
+        self.drag_range = None;
+        if tab != self.tab { self.typing = input_devices::Typing::default(); }
         if hardware::is_tab(tab) && self.tab != tab {
             self.hardware.enter(tab);
         }
@@ -2491,7 +2514,6 @@ impl App {
 
     fn next_focus(&mut self, reverse: bool) {
         let modal = self.tab == Tab::Network && self.network.prompt_ssid.is_some();
-        let pointer_slider = self.tab == Tab::Pointer && reflow::enabled(self.settings.text_size);
         let actions: Vec<_> = self
             .regions
             .iter()
@@ -2500,7 +2522,7 @@ impl App {
                 !matches!(
                     action,
                     Action::SetResolution(_) | Action::CloseResolution | Action::SetTextSize(_)
-                ) && !(pointer_slider && matches!(action, Action::PointerStep(_)))
+                )
                     && (!modal
                         || matches!(
                             action,
@@ -4635,203 +4657,7 @@ impl App {
                     &message,
                 );
             }
-            Tab::Pointer => {
-                let pointer = self.settings.pointer.clone();
-                // The design's 指针 page: speed with its slider, then the
-                // touchpad's behaviours, then a test pad. The slider's value is
-                // the stored libinput speed mapped onto the 0..=20 steps, so
-                // the number in the header is the one the compositor will apply.
-                let speed_card = layout::card(0, 0, layout::card_height(2) + POINTER_TRACK_H + 12);
-                page.card(&mut canvas, speed_card);
-                page.title(
-                    &mut canvas,
-                    &mut self.text,
-                    speed_card,
-                    &tr::t(tr::Key::PointerSpeed),
-                );
-                let step = pointer.speed_step();
-                let percent = f64::from(step)
-                    / f64::from(aurora_common::settings::POINTER_SPEED_STEPS)
-                    * 100.0;
-                page.title_note(
-                    &mut canvas,
-                    &mut self.text,
-                    speed_card,
-                    &format!("{percent:.0}%"),
-                );
-
-                // The track, drawn with the shared slider so it looks like the
-                // volume and brightness sliders in the shell.
-                let track = layout::Rect {
-                    x: speed_card.rect.x + layout::CARD_PAD,
-                    y: speed_card.rows_top + 8,
-                    width: speed_card.rect.width - 2 * layout::CARD_PAD,
-                    height: POINTER_TRACK_H,
-                };
-                page.slider(&mut canvas, &mut self.text, track, percent as f32);
-                // Every step is a click target: a 21-position slider has to be
-                // aimable, so each step owns an equal slice of the track. The
-                // slice ends where the value label begins.
-                let aim_w = track.width - 42;
-                for index in 0..=aurora_common::settings::POINTER_SPEED_STEPS {
-                    let slice_x = track.x
-                        + (f64::from(index)
-                            / f64::from(aurora_common::settings::POINTER_SPEED_STEPS)
-                            * f64::from(aim_w)) as i32;
-                    let slice_w = (aim_w / aurora_common::settings::POINTER_SPEED_STEPS).max(8);
-                    self.regions.push((
-                        Region::new(slice_x - slice_w / 2, track.y - 6, slice_w, 24),
-                        Action::PointerStep(index),
-                    ));
-                }
-
-                // Acceleration: the design's segmented Adaptive/Flat control,
-                // which is the one pointer setting with a discrete choice.
-                let rows_top = speed_card.rows_top + POINTER_TRACK_H + 12;
-                let acceleration = layout::row(speed_card, 0);
-                let acceleration = layout::Row {
-                    rect: layout::Rect {
-                        y: rows_top,
-                        ..acceleration.rect
-                    },
-                    text: layout::Rect {
-                        y: rows_top,
-                        ..acceleration.text
-                    },
-                    control: layout::Rect {
-                        y: rows_top + ROW_MID - 13,
-                        ..acceleration.control
-                    },
-                };
-                page.row(
-                    &mut canvas,
-                    &mut self.text,
-                    acceleration,
-                    &tr::t(tr::Key::Acceleration),
-                    &tr::t(if pointer.acceleration {
-                        tr::Key::AccelerationAdaptiveDetail
-                    } else {
-                        tr::Key::AccelerationFlatDetail
-                    }),
-                );
-                let segmented = layout::Rect {
-                    x: acceleration.control.x + acceleration.control.width - 140,
-                    y: acceleration.control.y + 1,
-                    width: 140,
-                    height: 24,
-                };
-                let options = ["Adaptive", "Flat"];
-                let selected = usize::from(!pointer.acceleration);
-                let rects =
-                    page.segmented(&mut canvas, &mut self.text, segmented, &options, selected);
-                for (index, rect) in rects.into_iter().enumerate() {
-                    self.regions
-                        .push((Region::from(rect), Action::PointerAcceleration(index == 0)));
-                }
-
-                // Touchpad behaviours: natural scrolling and tap-to-click are
-                // wired to libinput via `pointer.apply` and `settings.json`.
-                // Three-finger swipe is the compositor's built-in gesture.
-                let touchpad = layout::card(
-                    0,
-                    speed_card.rect.height + layout::CARD_GAP,
-                    layout::card_height(3),
-                );
-                page.card(&mut canvas, touchpad);
-                page.title(
-                    &mut canvas,
-                    &mut self.text,
-                    touchpad,
-                    &tr::t(tr::Key::Touchpad),
-                );
-                let touchpad_switches = [
-                    (
-                        tr::t(tr::Key::NaturalScroll),
-                        tr::t(tr::Key::NaturalScrollDetail),
-                        pointer.natural_scroll,
-                        Action::PointerNaturalScroll,
-                    ),
-                    (
-                        tr::t(tr::Key::TapToClick),
-                        tr::t(tr::Key::TapToClickDetail),
-                        pointer.tap_to_click,
-                        Action::PointerTapToClick,
-                    ),
-                ];
-                for (index, (label, detail, on, action)) in
-                    touchpad_switches.into_iter().enumerate()
-                {
-                    let row = layout::row(touchpad, index as i32);
-                    if index > 0 {
-                        page.row_rule(&mut canvas, row);
-                    }
-                    page.row(&mut canvas, &mut self.text, row, &label, &detail);
-                    let right = row.control.x + row.control.width;
-                    let position = self.switches.position(action.clone(), on);
-                    page.switch(&mut canvas, right, row.rect.y + ROW_MID, on, position);
-                    self.regions.push((
-                        Region::from(widgets::Painter::switch_region(right, row.rect.y + ROW_MID)),
-                        action,
-                    ));
-                }
-                let swipe_row = layout::row(touchpad, 2);
-                page.row_rule(&mut canvas, swipe_row);
-                page.row(
-                    &mut canvas,
-                    &mut self.text,
-                    swipe_row,
-                    &tr::t(tr::Key::ThreeFingerSwipe),
-                    &tr::t(tr::Key::ThreeFingerSwipeDetail),
-                );
-                page.badge(
-                    &mut canvas,
-                    &mut self.text,
-                    swipe_row.control.x + swipe_row.control.width,
-                    swipe_row.rect.y + ROW_MID,
-                    &tr::t(tr::Key::Enabled),
-                    Tone::Ok,
-                );
-
-                // The design's test pad: a dashed box that asks the pointer to
-                // be moved there. It needs no action, but it is where the
-                // applied settings can be felt without leaving the window.
-                let test = layout::card(
-                    0,
-                    speed_card.rect.height
-                        + layout::CARD_GAP
-                        + touchpad.rect.height
-                        + layout::CARD_GAP,
-                    layout::card_height(0) + 60,
-                );
-                page.card(&mut canvas, test);
-                page.title(&mut canvas, &mut self.text, test, &tr::t(tr::Key::Test));
-                page.empty(
-                    &mut canvas,
-                    &mut self.text,
-                    layout::Rect {
-                        x: test.rect.x + layout::CARD_PAD,
-                        y: test.rows_top,
-                        width: test.rect.width - 2 * layout::CARD_PAD,
-                        height: 50,
-                    },
-                    &tr::t(tr::Key::MovePointerHere),
-                    &tr::t(tr::Key::FeelPointerHere),
-                );
-
-                // The apply result, if the last change sent anything. It sits
-                // under the cards rather than inside one: it describes the
-                // whole page, which is what `apply_pointer_settings` applied.
-                if !self.pointer_status.is_empty() {
-                    page.note(
-                        &mut canvas,
-                        &mut self.text,
-                        content_x,
-                        test.rect.y + test.rect.height + 10,
-                        content_width,
-                        &self.pointer_status,
-                    );
-                }
-            }
+            Tab::Pointer | Tab::Keyboard => unreachable!(),
             Tab::Power => {
                 let power = self.settings.power.clone();
                 // The design's 电源 page: the three power modes as preview
@@ -6487,7 +6313,7 @@ impl App {
                 Action::NavFocus
                 | Action::NetworkPromptField
                 | Action::CloseResolution
-                | Action::PointerSpeed => None,
+                | Action::Range(_) | Action::KeyTest => None,
                 Action::Language(_) | Action::SetResolution(_) => Some(r.custom()),
                 Action::Tab(_) => Some(r.rounded(layout::ITEM_RADIUS)),
                 Action::Accent(_) => Some(r.rounded(r.height as f32 / 2.)),
@@ -6508,7 +6334,7 @@ impl App {
             origin,
             zoom,
             background,
-            Vec::new(),
+            self.device_overlay.take().into_iter().collect(),
         )
     }
 }
@@ -6551,6 +6377,14 @@ impl App {
         // screenshot harness sets the same field through
         // AURORA_SETTINGS_HOVER.
         let (x, y) = self.page_pointer((event.x, event.y));
+        match event.kind {
+            PointerEventKind::Release { button: 0x110, .. } => self.drag_range = None,
+            PointerEventKind::Motion { .. } if self.drag_range.is_some() => {
+                self.adjust_range(x);
+                return true;
+            }
+            _ => {}
+        }
         match &event.kind {
             PointerEventKind::Motion { .. } => {
                 let mut redraw = false;
@@ -6678,12 +6512,22 @@ impl App {
             return true;
         }
         let Some(action) = action else {
+            if self.keyboard_focus == Some(Action::KeyTest) {
+                self.keyboard_focus = None;
+                return true;
+            }
             return false;
         };
         self.nav_focused = false;
+        if let Action::Range(slider) = action {
+            self.drag_range = self.regions.iter().find(|(_,a)| *a == action).map(|(r,_)| (slider,*r));
+            self.keyboard_focus = Some(action);
+            self.adjust_range(x);
+            return true;
+        }
         self.keyboard_focus = matches!(
             action,
-            Action::NetworkPromptField
+            Action::KeyTest | Action::NetworkPromptField
                 | Action::NetworkPromptSubmit
                 | Action::Account(accounts::Control::Field(_) | accounts::Control::ChooseRole)
         )
@@ -7120,11 +6964,25 @@ impl App {
                 self.about_subpage = subpage;
                 self.reflow.reset_body();
             }
-            Action::PointerStep(step) => {
-                self.settings.pointer.set_speed_step(step);
+            Action::SetRange(slider, step) => {
+                if slider.step(&self.settings) == step { return; }
+                slider.set(&mut self.settings,step);
+                if slider.keyboard() {
+                    let k = self.settings.keyboard;
+                    match control_request(ControlRequest::KeyboardApply {
+                        repeat_delay: Some(k.repeat_delay), repeat_rate: Some(k.repeat_rate),
+                    }) {
+                        Ok(reply) if !reply.ok => eprintln!("keyboard apply failed: {}",reply.error),
+                        Err(err) => eprintln!("keyboard apply failed: {err}"),
+                        _ => {}
+                    }
+                } else { self.apply_pointer(); }
+            }
+            Action::MouseNaturalScroll => {
+                self.settings.pointer.mouse_natural_scroll ^= true;
                 self.apply_pointer();
             }
-            Action::PointerSpeed => return,
+            Action::Range(_) | Action::KeyTest => return,
             Action::PointerAcceleration(adaptive) => {
                 if self.settings.pointer.acceleration == adaptive {
                     return;
@@ -7179,7 +7037,20 @@ impl App {
 }
 
 impl App {
+    fn adjust_range(&mut self, x: f64) {
+        if let Some((slider,r)) = self.drag_range {
+            let inset = if self.uses_reflow() && self.settings.text_size != TextSize::Normal {9.0} else {6.0};
+            let fraction = ((x-r.x-inset)/(r.width-2.0*inset).max(1.0)).clamp(0.,1.);
+            self.activate_action(Action::SetRange(slider,(fraction*f64::from(slider.max())).round() as i32), false);
+        }
+    }
+
     fn handle_key(&mut self, event: KeyInput) -> bool {
+        if self.keyboard_focus == Some(Action::KeyTest) && !matches!(event.keysym,Keysym::Tab | Keysym::ISO_Left_Tab) {
+            if event.keysym == Keysym::Escape { self.keyboard_focus = None; }
+            else {self.typing.key(event);}
+            return true;
+        }
         if self.tab == Tab::Accounts && self.account_key(&event) {
             return true;
         }
@@ -7423,11 +7294,11 @@ impl App {
             };
             return self.reflow.scroll_body(delta);
         }
-        if reflow::enabled(self.settings.text_size)
+        if self.uses_reflow()
             && let Some(action) = reflow::device_key(
                 self.keyboard_focus.as_ref(),
                 event.keysym,
-                self.settings.pointer.speed_step(),
+                &self.settings,
             )
         {
             self.reflow.reveal = true;
@@ -7539,7 +7410,16 @@ impl AuroraApp for App {
         }
     }
 
+    fn repeat_space(&self) -> bool {
+        self.nav_focused || self.keyboard_focus == Some(Action::KeyTest)
+    }
+
     fn on_focus_lost(&mut self, ctx: &mut AppContext<'_>) {
+        self.drag_range = None;
+        if self.keyboard_focus == Some(Action::KeyTest) {
+            self.keyboard_focus = None;
+            ctx.request_redraw();
+        }
         if self.tab == Tab::Accessibility {
             let menu = self.text_size_menu.take().is_some();
             let focus = self.keyboard_focus.take().is_some();
@@ -7567,6 +7447,7 @@ impl AuroraApp for App {
             || disk.hide_dock_on_maximize != self.settings.hide_dock_on_maximize
             || (self.tab == Tab::Display && disk.fullscreen_vrr != self.settings.fullscreen_vrr)
             || (self.tab == Tab::Wallpaper && disk.wallpaper != self.settings.wallpaper)
+            || (self.tab == Tab::Keyboard && disk.keyboard != self.settings.keyboard)
             || (self.tab == Tab::Pointer && disk.pointer != self.settings.pointer)
             || (self.tab == Tab::Power && disk.power != self.settings.power)
             || (self.tab == Tab::Lock && disk.lock != self.settings.lock);
@@ -8047,6 +7928,7 @@ mod tests {
             Tab::Accounts,
             Tab::Display,
             Tab::Pointer,
+            Tab::Keyboard,
             Tab::Sound,
             Tab::Power,
             Tab::Updates,

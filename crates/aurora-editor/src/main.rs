@@ -2503,6 +2503,10 @@ impl AuroraApp for App {
         self.cursor_hint_at(x, y)
     }
 
+    fn repeat_space(&self) -> bool {
+        true
+    }
+
     fn on_key(&mut self, ctx: &mut AppContext<'_>, event: KeyInput) {
         if !event.pressed {
             return;

@@ -768,9 +768,10 @@ struct App {
     touch_points: HashMap<i32, Point<f64, Logical>>,
     touch_client_active: bool,
     pointer_location: Point<f64, Logical>,
+    wheel_remainder: [f64; 2],
     pointer_visible: bool,
     separate_cursor: bool,
-    cursor_textures: [Option<GlesTexture>; CursorShape::COUNT],
+    cursor_textures: [Option<GlesTexture>; CursorShape::SLOTS],
     shadow_texture: Option<GlesTexture>,
     grab: Option<Grab>,
     serial: u32,
@@ -932,7 +933,13 @@ impl App {
             return;
         }
         let old_dock = self.settings.hide_dock_on_maximize;
+        let old_keyboard = self.settings.keyboard.normalized();
         self.settings = Settings::load();
+        let keyboard = self.settings.keyboard.normalized();
+        if old_keyboard != keyboard {
+            self.keyboard
+                .change_repeat_info(keyboard.repeat_rate, keyboard.repeat_delay);
+        }
         if old_dock != self.settings.hide_dock_on_maximize {
             for index in 0..self.windows.len() {
                 if self.windows[index].maximized {
@@ -1095,8 +1102,10 @@ fn setup_session_with_outputs(
     let shm_state = ShmState::new::<App>(&dh, Vec::new());
     let mut seat_state = SeatState::new();
     let mut seat = seat_state.new_wl_seat(&dh, "aurora-seat");
+    let settings = Settings::load();
+    let repeat = settings.keyboard.normalized();
     let keyboard = seat
-        .add_keyboard(Default::default(), 200, 200)
+        .add_keyboard(Default::default(), repeat.repeat_delay, repeat.repeat_rate)
         .context("creating keyboard")?;
     let pointer = seat.add_pointer();
     let touch = seat.add_touch();
@@ -1268,17 +1277,17 @@ fn setup_session_with_outputs(
         touch,
         touch_points: HashMap::new(),
         touch_client_active: false,
+        wheel_remainder: [0.0; 2],
         pointer_location: Point::from((0.0, 0.0)),
         pointer_visible: false,
         separate_cursor: false,
-        cursor_textures: [const { None }; CursorShape::COUNT],
+        cursor_textures: [const { None }; CursorShape::SLOTS],
         shadow_texture: None,
         grab: None,
         serial: 0,
         last_title_click: None,
         scene_scale,
         settings: {
-            let settings = Settings::load();
             info!(
                 dark = settings.dark,
                 accent = settings.accent,

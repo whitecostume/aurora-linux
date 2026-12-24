@@ -263,11 +263,11 @@ fn ring(canvas: &mut RasterSurface, rect: Rect, theme: &Theme) {
     );
 }
 
-struct Paint<'a> {
-    switches: &'a mut aurora_ui::Switches<Action>,
-    text: &'a mut TextRenderer,
-    theme: &'a Theme,
-    scale: f32,
+pub(crate) struct Paint<'a> {
+    pub(crate) switches: &'a mut aurora_ui::Switches<Action>,
+    pub(crate) text: &'a mut TextRenderer,
+    pub(crate) theme: &'a Theme,
+    pub(crate) scale: f32,
 }
 
 impl Paint<'_> {
@@ -365,7 +365,7 @@ impl Paint<'_> {
     ) {
         let mut y = layout::NAV_PAD_Y;
         let x = layout::NAV_PAD_X;
-        let reference_accounts = current == Tab::Accounts && self.scale == 1.0;
+        let reference_accounts = matches!(current,Tab::Accounts | Tab::Pointer | Tab::Keyboard) && self.scale == 1.0;
         let width = col.width
             - 2 * x
             - if reference_accounts || current == Tab::InputMethod {
@@ -1083,7 +1083,7 @@ impl App {
             theme,
             scale,
         };
-        let reference_accounts = self.tab == Tab::Accounts && scale == 1.0;
+        let reference_accounts = matches!(self.tab,Tab::Accounts | Tab::Pointer | Tab::Keyboard) && scale == 1.0;
         let nav_w = nav_width(width, reference_accounts);
         let body_w = (width - nav_w).max(1);
         let side_pad = paint.px(if width + 2 <= COMPACT_WIDTH {
@@ -1248,12 +1248,17 @@ impl App {
                 self.language_hover,
             ),
             Tab::Lock => paint.lock_settings(&mut body, bounds, &self.settings),
-            Tab::Pointer => paint.pointer_page(
-                &mut body,
-                bounds,
-                &self.settings.pointer,
-                &self.pointer_status,
-            ),
+            Tab::Pointer | Tab::Keyboard => {
+                let (page,controls) = crate::input_devices::page(
+                    self.tab,&self.settings,&self.typing,self.keyboard_focus.as_ref(),
+                    &mut paint,bounds.width);
+                for (name,action) in controls {
+                    let r = page.rect(name).expect("named input control");
+                    body.control(rect(bounds.x+r.left,bounds.y+r.top,r.width(),r.height()),action);
+                }
+                body.extent = bounds.y + page.root.bounds.height() + paint.px(layout::CONTENT_PAD_Y);
+                self.device_overlay = Some(page.root);
+            }
             Tab::Power => paint.power_page(
                 &mut body,
                 bounds,
@@ -1310,6 +1315,14 @@ impl App {
             .body
             .fit(body.extent.max(popup_extent), height, scroll_target);
 
+        if let Some(node) = &mut self.device_overlay {
+            let x = nav_w + bounds.x;
+            let y = bounds.y - self.reflow.body.offset;
+            node.bounds.left += x;
+            node.bounds.right += x;
+            node.bounds.top += y;
+            node.bounds.bottom += y;
+        }
         if let Some(layout) = &accessibility_layout {
             layout.dump(nav_w, height, nav_w, self.reflow.body.offset);
         }
@@ -1346,7 +1359,7 @@ impl App {
         if let Some(focus) = nav_focus {
             ring(&mut nav.canvas, focus, theme);
         }
-        if let Some(mut focus) = body_focus.filter(|_| popup.is_none()) {
+        if let Some(mut focus) = body_focus.filter(|_| popup.is_none() && self.device_overlay.is_none()) {
             focus.y -= body.canvas_y;
             ring(&mut body.canvas, focus, theme);
         }
@@ -1363,11 +1376,7 @@ impl App {
             let trigger_height = trigger.map_or(0, |bounds| bounds.height);
             let popup_height = popup.map_or(0, |bounds| bounds.height);
             let stop_height = body_focus.map_or(0, |bounds| bounds.height);
-            let body_stops = body
-                .controls
-                .iter()
-                .filter(|(_, action)| !matches!(action, Action::PointerStep(_)))
-                .count();
+            let body_stops = body.controls.len();
             match self.tab {
                 Tab::InputMethod | Tab::Drivers | Tab::Printers | Tab::Startup | Tab::Storage => {
                     eprintln!(
@@ -1494,7 +1503,9 @@ impl App {
                     Action::UpdateDownload => "update-download".into(),
                     Action::UpdateApply => "update-install".into(),
                     Action::UpdateRollback => "update-rollback".into(),
-                    Action::PointerSpeed => "speed".into(),
+                    Action::Range(slider) => slider.name().into(),
+                    Action::MouseNaturalScroll => "mouse-natural-scroll".into(),
+                    Action::KeyTest => "key-test".into(),
                     Action::PointerAcceleration(true) => "adaptive".into(),
                     Action::PointerAcceleration(false) => "flat".into(),
                     Action::PointerNaturalScroll => "natural-scroll".into(),

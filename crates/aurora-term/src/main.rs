@@ -52,7 +52,7 @@ const SCROLLBAR_MARGIN: i32 = 4;
 const SCROLLBAR_MIN_THUMB: i32 = 24;
 const EDGE_SCROLL_ZONE: f64 = 12.0;
 const EDGE_SCROLL_INTERVAL: Duration = Duration::from_millis(40);
-// states.html .terminal-menu: 172 px, two 28 px rows inside the border and inset.
+// states.html .terminal-menu: 172 px, three 28 px rows inside the border and inset.
 const MENU_WIDTH: i32 = 172;
 const MENU_ROW: i32 = 28;
 const MENU_INSET: i32 = 5;
@@ -544,6 +544,20 @@ struct App {
     pending_layout_dump: Option<(i32, i32, usize, usize)>,
 }
 
+fn select_all(term: &mut Term<TermEvents>) {
+    let grid = term.grid();
+    let mut selection = Selection::new(
+        SelectionType::Simple,
+        Point::new(grid.topmost_line(), Column(0)),
+        Side::Left,
+    );
+    selection.update(
+        Point::new(grid.bottommost_line(), grid.last_column()),
+        Side::Right,
+    );
+    term.selection = Some(selection);
+}
+
 impl App {
     /// Apply updated settings after `settings.json` changes on disk.
     fn apply_settings(&mut self, settings: &Settings) {
@@ -722,9 +736,9 @@ impl App {
             let row = (y as i32 - menu_y - menu_inset).div_euclid(menu_row);
             let inside = (menu_x + menu_inset..menu_x + menu_width - menu_inset)
                 .contains(&(x as i32))
-                && (0..2).contains(&row);
+                && (0..3).contains(&row);
             let copy_enabled = self.term.selection_to_string().is_some();
-            if inside && (row == 1 || copy_enabled) {
+            if inside && (row != 0 || copy_enabled) {
                 return aurora_ui::CursorHint::Pointer;
             }
             return aurora_ui::CursorHint::Default;
@@ -759,79 +773,76 @@ impl App {
         }
     }
 
-    fn draw_menu(&mut self, canvas: &mut RasterSurface) {
-        let Some((x, y, hover)) = self.menu else {
-            return;
-        };
-        let tokens = self.theme.tokens;
+    fn menu_node(
+        &self,
+        ids: &mut aurora_ui::scene::IdGen,
+        x: i32,
+        y: i32,
+        hover: Option<usize>,
+    ) -> SceneNode {
+        use aurora_ui::flex::{Element, LayoutAlignItems, layout_with_ids};
+        let (w, h, inset) = self.menu_metrics();
         let factor = self.text_size.factor();
-        let (width, row_height, inset) = self.menu_metrics();
-        let height = 2 * (inset + row_height);
-        let padding = (8.0 * factor).round() as i32;
-        let baseline = (6.0 * factor).round() as i32;
-        let colour = |[r, g, b, a]: [u8; 4]| TextColor::rgba(r, g, b, a);
-        canvas.fill_rounded_rect(
-            x as f32,
-            y as f32,
-            width as f32,
-            height as f32,
-            10.0,
-            colour(tokens.surface),
-        );
-        canvas.stroke_rounded_rect(
-            x as f32,
-            y as f32,
-            width as f32,
-            height as f32,
-            10.0,
-            colour(tokens.glass_border),
-        );
-        let font = TextStyle::new(11.0 * factor, 16.0 * factor, "Inter");
-        let shortcut_style = TextStyle::new(9.0 * factor, 16.0 * factor, FONT_FAMILY);
-        for (row, (label, shortcut)) in [
-            (term::Key::Copy, "Ctrl+Shift+C"),
-            (term::Key::Paste, "Ctrl+Shift+V"),
+        let tokens = self.theme.tokens;
+        let mut menu = Element::column()
+            .w(w as f32)
+            .p(inset as f32)
+            .bg(tokens.surface)
+            .border(tokens.glass_border, 1.0)
+            .radius(10.0)
+            .name("term.menu");
+        for (i, (action, key, shortcut)) in [
+            ("copy", term::Key::Copy, "Ctrl+Shift+C"),
+            ("paste", term::Key::Paste, "Ctrl+Shift+V"),
+            ("select-all", term::Key::SelectAll, "Ctrl+Shift+A"),
         ]
         .into_iter()
         .enumerate()
         {
-            let row_y = y + inset + row as i32 * row_height;
-            let available = row != 0 || self.term.selection_to_string().is_some();
-            if available && hover == Some(row) {
-                canvas.fill_rounded_rect(
-                    (x + inset) as f32,
-                    row_y as f32,
-                    (width - 2 * inset) as f32,
-                    row_height as f32,
-                    6.0,
-                    colour(tokens.accent_soft),
+            let enabled = i != 0 || self.term.selection_to_string().is_some();
+            let mut row = Element::row()
+                .align_items(LayoutAlignItems::CENTER)
+                .h(h as f32)
+                .px(8.0 * factor)
+                .gap(5.0 * factor)
+                .radius(6.0)
+                .semantics(aurora_scene::Semantics::new("menuitem", action).disabled(!enabled))
+                .child(
+                    Element::text(
+                        term::t(key),
+                        TextStyle::new(11.0 * factor, 16.0 * factor, "Inter"),
+                    )
+                    .single_line()
+                    .flex_1()
+                    .min_w(0.)
+                    .text_color(if enabled {
+                        tokens.text
+                    } else {
+                        tokens.text_3
+                    }),
+                )
+                .child(
+                    Element::text(
+                        shortcut,
+                        TextStyle::new(9.0 * factor, 16.0 * factor, FONT_FAMILY),
+                    )
+                    .single_line()
+                    .flex_shrink(0.)
+                    .text_color(tokens.text_3),
                 );
+            if enabled {
+                row = row.interactive().cursor(CursorHint::Pointer);
+                if hover == Some(i) {
+                    row = row.bg(tokens.accent_soft);
+                }
             }
-            let label_colour = if available {
-                tokens.text
-            } else {
-                tokens.text_3
-            };
-            let shortcut_width = self.text.measure_styled(shortcut, shortcut_style).ceil() as i32;
-            self.text.draw_styled(
-                canvas,
-                &term::t(label),
-                x + inset + padding,
-                row_y + baseline,
-                (width - 2 * (inset + padding) - shortcut_width - 5).max(1) as f32,
-                font,
-                colour(label_colour),
-            );
-            self.text.draw_styled(
-                canvas,
-                shortcut,
-                x + width - inset - padding - shortcut_width,
-                row_y + baseline,
-                (shortcut_width + 2) as f32,
-                shortcut_style,
-                colour(tokens.text_3),
-            );
+            menu = menu.child(row);
         }
+        let height = 2 * inset + 3 * h;
+        let mut node =
+            layout_with_ids(menu.h(height as f32), w, height, Some(&self.text), ids).root;
+        node.bounds = aurora_scene::Rect::xywh(x, y, w, height);
+        node
     }
 
     fn menu_metrics(&self) -> (i32, i32, i32) {
@@ -958,7 +969,7 @@ impl App {
         }
     }
 
-    fn draw(&mut self, feedback: &mut aurora_ui::Feedback) -> SceneNode {
+    fn draw(&mut self) -> SceneNode {
         aurora_common::profile_scope!("term.draw");
         let width = self.width.max(1) as i32;
         let height = self.height.max(1) as i32;
@@ -1181,22 +1192,6 @@ impl App {
             canvas.stroke_rect(1, 1, width - 2, height - 2, colour);
         }
 
-        self.draw_menu(&mut canvas);
-        let (menu_width, row_height, inset) = self.menu_metrics();
-        let copy_enabled = self.menu.is_some() && self.term.selection_to_string().is_some();
-        let controls = self.menu.into_iter().flat_map(|(x, y, _)| {
-            (i32::from(!copy_enabled)..2).map(move |row| {
-                aurora_ui::Region::new(
-                    x + inset,
-                    y + inset + row * row_height,
-                    menu_width - 2 * inset,
-                    row_height,
-                )
-                .custom()
-            })
-        });
-        feedback.paint(&mut canvas, &self.theme.tokens, controls);
-
         // Build retained scene-tree overlays for UF1 scrollbar, UF4 cursor hints,
         // and A3 layout export, then present via SceneSurface (fractional scale +
         // damage-clipped Skia replay + exact damage_buffer + idle commit skip).
@@ -1256,33 +1251,8 @@ impl App {
             ));
         }
 
-        if let Some((mx, my, _)) = self.menu {
-            for row in 0..2 {
-                let enabled = row != 0 || copy_enabled;
-                let mut item = aurora_scene::Node::new(
-                    ids.next_id(),
-                    aurora_scene::Rect::xywh(
-                        mx + inset,
-                        my + inset + row * row_height,
-                        menu_width - 2 * inset,
-                        row_height,
-                    ),
-                )
-                .with_interactive(enabled)
-                .with_cursor(if enabled {
-                    aurora_scene::CursorHint::Pointer
-                } else {
-                    aurora_scene::CursorHint::Default
-                });
-                item.semantics = Some(
-                    aurora_scene::Semantics::new(
-                        "menuitem",
-                        if row == 0 { "copy" } else { "paste" },
-                    )
-                    .disabled(!enabled),
-                );
-                overlays.push(item);
-            }
+        if let Some((mx, my, hover)) = self.menu {
+            overlays.push(self.menu_node(&mut ids, mx, my, hover));
         }
 
         self.dirty = false;
@@ -1534,7 +1504,7 @@ impl AuroraApp for App {
             self.recompute_cell_metrics();
             self.resize_terminal();
         }
-        self.draw(ctx.feedback_mut())
+        self.draw()
     }
 
     fn after_present(&mut self, ctx: &mut AppContext<'_>) {
@@ -1649,7 +1619,7 @@ impl AuroraApp for App {
             let row = (y as i32 - menu_y - menu_inset).div_euclid(menu_row);
             let hit = ((menu_x + menu_inset..menu_x + menu_width - menu_inset)
                 .contains(&(x as i32))
-                && (0..2).contains(&row))
+                && (0..3).contains(&row))
             .then_some(row as usize);
             match event.kind {
                 AppPointerKind::Motion { .. } => {
@@ -1666,6 +1636,7 @@ impl AuroraApp for App {
                         match hit {
                             Some(0) => self.copy_selection(ctx, serial),
                             Some(1) => ctx.request_paste(),
+                            Some(2) => select_all(&mut self.term),
                             _ => {}
                         }
                     }
@@ -1704,8 +1675,10 @@ impl AuroraApp for App {
             }
             AppPointerKind::Press { button: 0x111, .. } => {
                 let x = (x as i32).clamp(0, (self.width as i32 - menu_width).max(0));
-                let y =
-                    (y as i32).clamp(0, (self.height as i32 - 2 * (menu_inset + menu_row)).max(0));
+                let y = (y as i32).clamp(
+                    0,
+                    (self.height as i32 - 2 * menu_inset - 3 * menu_row).max(0),
+                );
                 self.selecting = false;
                 self.scrollbar_drag = None;
                 self.menu = Some((x, y, None));
@@ -1760,6 +1733,10 @@ impl AuroraApp for App {
         }
     }
 
+    fn repeat_space(&self) -> bool {
+        true
+    }
+
     fn on_key(&mut self, ctx: &mut AppContext<'_>, event: KeyInput) {
         if !event.pressed {
             return;
@@ -1773,6 +1750,12 @@ impl AuroraApp for App {
         }
         if event.modifiers.ctrl && event.modifiers.shift {
             match event.keysym {
+                Keysym::a | Keysym::A => {
+                    select_all(&mut self.term);
+                    self.dirty = true;
+                    ctx.request_redraw();
+                    return;
+                }
                 Keysym::c | Keysym::C => {
                     self.copy_selection(ctx, event.serial);
                     return;
@@ -1867,6 +1850,11 @@ mod uf1_tests {
             proc.advance(&mut term, line.as_bytes());
         }
         assert!(term.grid().history_size() >= 20);
+        select_all(&mut term);
+        let all = term.selection_to_string().unwrap();
+        assert!(all.starts_with("LINE-01\n"));
+        assert_eq!(all.trim_end().lines().count(), 35);
+        assert!(all.trim_end().ends_with("LINE-35"));
         // Start selection on bottom screen row 8 (LINE-34), then auto-scroll up 15 lines
         // and extend selection to top row 0 so the selection spans multiple screens.
         let start_offset = term.grid().display_offset() as i32;

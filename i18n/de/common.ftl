@@ -31,7 +31,7 @@ page-lock-label = Sperrbildschirm
     .keywords = Entsperren Passwort Sperrbildschirm
 page-display-label = Anzeige
     .keywords = Auflösung Skalierung Bildschirm Monitor
-page-pointer-label = Zeiger
+page-pointer-label = Maus und Touchpad
     .keywords = Maus Touchpad Geschwindigkeit Zeiger
 page-sound-label = Ton
     .keywords = Audio Lautstärke Ausgabe Lautsprecher
@@ -233,3 +233,4 @@ search-recent-parent = Zuletzt · { $parent }
 
 page-input-method-label = Eingabemethode
     .keywords = Eingabe Pinyin Shuangpin Wörterbuch fcitx5
+page-keyboard-label = Tastatur

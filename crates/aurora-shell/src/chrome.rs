@@ -752,7 +752,7 @@ pub const LAUNCH_CHIP_H: i32 = 28;
 pub const LAUNCH_CHIP_W: i32 = 46;
 pub const LAUNCH_RECENT_H: i32 = 56;
 #[cfg(test)]
-pub const LAUNCH_TILE_H: i32 = 116;
+pub const LAUNCH_TILE_H: i32 = 100;
 pub const LAUNCH_COLUMNS: i32 = 6;
 /// The AI card only appears when a search matched nothing.
 pub const LAUNCH_AI_H: i32 = 72;
@@ -787,8 +787,6 @@ pub struct LaunchLayout {
     pub next: Region,
     /// The full-width "hand this to Aurora AI" card, shown only on no results.
     pub ai: Region,
-    pub foot_left: Region,
-    pub foot_right: Region,
     pub page_size: usize,
 }
 
@@ -863,9 +861,8 @@ pub fn launch_layout_paged_widths(
     let search_h = scaled(LAUNCH_SEARCH_H);
     let chip_h = scaled(LAUNCH_CHIP_H);
     let recent_h = scaled(LAUNCH_RECENT_H);
-    let tile_h = 89 + scaled(27); // .app-tile: fixed icon and padding + two line boxes
+    let tile_h = 85 + scaled(15); // .app-tile: 20 padding + 56 icon + 9 gap + name
     let columns = launcher_columns(width, scale) as i32;
-    let foot_h = scaled(18);
 
     let head_inset = 4;
     let orb = Region::new(left + head_inset, top + (head_h - 34) / 2, 34, 34);
@@ -927,7 +924,7 @@ pub fn launch_layout_paged_widths(
     let gap = 6;
     let row_step = tile_h + gap;
     let rows = if scale > 1.0 {
-        ((height - grid_top - 30 - foot_h + gap) / row_step).clamp(1, 4)
+        ((height - grid_top - 30 + gap) / row_step).clamp(1, 4)
     } else {
         // Preserve the default-size launcher pager and arrow positions.
         let used = 322 + if recent > 0 { LAUNCH_RECENT_H + 8 } else { 0 };
@@ -962,9 +959,6 @@ pub fn launch_layout_paged_widths(
         scaled(LAUNCH_AI_H),
     );
 
-    // Footer and dots follow the content. The design's `.launch-foot` is
-    // `margin: 18px` after the grid; pinning it to the bottom left a large
-    // empty band that is not in the mockup.
     let used_rows = if tile_regions.is_empty() {
         0
     } else {
@@ -987,14 +981,6 @@ pub fn launch_layout_paged_widths(
         next = Region::new(start + total_width + 14, dots_top - 4, 28, 20);
     }
 
-    let foot_top = if tile_regions.is_empty() {
-        ai.y as i32 + ai.height as i32 + 18
-    } else if pages > 1 {
-        dots_top + 20 + 10
-    } else {
-        grid_bottom + 18
-    };
-    let foot_top = foot_top.min((height - 34).max(0));
     LaunchLayout {
         orb,
         title,
@@ -1009,8 +995,6 @@ pub fn launch_layout_paged_widths(
         prev,
         next,
         ai,
-        foot_left: Region::new(left + 4, foot_top, column / 2 - 4, foot_h),
-        foot_right: Region::new(left + column / 2, foot_top, column / 2 - 4, foot_h),
         page_size: per_page,
     }
 }
@@ -1149,10 +1133,7 @@ mod launcher_tests {
         let layout = launch_layout(1024, 600, 5, 4, 12);
         assert!(layout.orb.x >= 0.0, "the column must not run off the left");
         assert!(layout.esc.x + layout.esc.width <= 1024.0);
-        assert!(
-            layout.foot_left.y + layout.foot_left.height <= 600.0,
-            "the footer must stay on screen"
-        );
+        assert!(layout.tiles.iter().all(|t| t.y + t.height <= 600.0));
         // The search shrinks to the column, never wider than it.
         assert!(layout.search.width <= 1024.0 - 80.0);
     }
@@ -1178,37 +1159,34 @@ mod launcher_tests {
     }
 
     #[test]
-    fn the_rows_leave_room_for_the_footer() {
-        // At every size the last tile plus the dots and footer must fit.
+    fn the_rows_leave_room_for_pagination() {
+        // At every size the last tile plus the dots must fit.
         for (w, h) in [(1280, 800), (1440, 900), (1920, 1080), (3840, 2160)] {
             let layout = launch_layout(w, h, 5, 4, 12);
             let last = layout.tiles.last().unwrap();
             assert!(
                 last.y + last.height + 40.0 <= h as f64,
-                "{w}x{h}: the grid overlaps the footer"
+                "{w}x{h}: the grid clips pagination"
             );
         }
     }
 
     #[test]
-    fn the_footer_follows_the_grid_instead_of_the_screen_bottom() {
-        // The design's `.launch-foot` is 18 px after the grid. Pinning it to
-        // `height - 34` left a large band the mockup does not have.
+    fn launcher_centres_two_rows_of_icon_and_name_tiles() {
         let layout = launch_layout(1440, 900, 5, 4, 12);
-        let grid_bottom = layout.tiles.last().unwrap().y + LAUNCH_TILE_H as f64;
-        assert_eq!(layout.foot_left.y, grid_bottom + 18.0);
-        assert!(layout.foot_left.y < 900.0 - 34.0);
+        assert_eq!(layout.tiles.len(), 12);
+        assert!(layout.tiles.iter().all(|tile| tile.height == 100.0));
         assert!(layout.dots.is_empty(), "one page needs no page dots");
     }
 
     #[test]
-    fn page_dots_sit_under_the_grid_and_the_footer_follows_them() {
+    fn page_dots_sit_under_the_grid() {
         // 4 rows x 6 columns = 24 tiles per page; 48 results need two pages.
         let layout = launch_layout_paged(1440, 900, 5, 0, 24, 48);
         assert_eq!(layout.dots.len(), 2, "two pages get two dots");
         let grid_bottom = layout.tiles.last().unwrap().y + LAUNCH_TILE_H as f64;
         assert!(layout.dots[0].y >= grid_bottom);
-        assert!(layout.foot_left.y > layout.dots[0].y);
+        assert!(layout.dots[0].y + 6.0 <= 900.0);
     }
 
     #[test]

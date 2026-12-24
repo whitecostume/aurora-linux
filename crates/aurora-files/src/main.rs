@@ -5991,6 +5991,12 @@ impl AuroraApp for App {
         if !event.pressed {
             return;
         }
+        if event.repeat
+            && self.prompt.is_none()
+            && matches!(event.keysym, Keysym::Delete | Keysym::BackSpace)
+        {
+            return;
+        }
         self.modifiers = event.modifiers;
         if self.handle_key(event) {
             ctx.request_redraw();

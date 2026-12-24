@@ -28,7 +28,7 @@ page-lock-label = 锁屏
     .keywords = 解锁 密码 锁屏
 page-display-label = 显示
     .keywords = 分辨率 缩放 显示
-page-pointer-label = 指针
+page-pointer-label = 鼠标与触控板
     .keywords = 鼠标 触控板 指针
 page-sound-label = 声音
     .keywords = 音量 输出 声音
@@ -221,3 +221,4 @@ search-recent-parent = 最近 · { $parent }
 
 page-input-method-label = 输入法
     .keywords = 输入法 拼音 双拼 词库 fcitx5
+page-keyboard-label = 键盘

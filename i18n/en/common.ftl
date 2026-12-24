@@ -31,7 +31,7 @@ page-lock-label = Lock Screen
     .keywords = unlock password screen
 page-display-label = Display
     .keywords = scale resolution monitor screen
-page-pointer-label = Pointer
+page-pointer-label = Mouse & touchpad
     .keywords = mouse touchpad speed cursor
 page-sound-label = Sound
     .keywords = audio volume output speaker
@@ -233,3 +233,4 @@ search-recent-parent = Recent · { $parent }
 
 page-input-method-label = Input Method
     .keywords = input method pinyin shuangpin dictionary fcitx5
+page-keyboard-label = Keyboard

@@ -55,6 +55,7 @@ fn page_key(id: aurora_common::pages::PageId) -> common::Key {
         PageId::Accounts => common::Key::PageAccountsLabel,
         PageId::Display => common::Key::PageDisplayLabel,
         PageId::Pointer => common::Key::PagePointerLabel,
+        PageId::Keyboard => common::Key::PageKeyboardLabel,
         PageId::Sound => common::Key::PageSoundLabel,
         PageId::Power => common::Key::PagePowerLabel,
         PageId::Updates => common::Key::PageUpdatesLabel,

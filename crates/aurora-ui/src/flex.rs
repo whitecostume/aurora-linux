@@ -602,6 +602,17 @@ pub fn layout_to_scene(
     height: i32,
     fonts: Option<&TextRenderer>,
 ) -> LayoutOutput {
+    layout_with_ids(root, width, height, fonts, &mut IdGen::new(1))
+}
+
+/// Append a flex subtree without colliding with the surrounding scene's IDs.
+pub fn layout_with_ids(
+    root: Element,
+    width: i32,
+    height: i32,
+    fonts: Option<&TextRenderer>,
+    ids: &mut IdGen,
+) -> LayoutOutput {
     let mut tree: TaffyTree<MeasureContext> = TaffyTree::new();
     let root_id = insert_element(&mut tree, &root);
 
@@ -639,18 +650,8 @@ pub fn layout_to_scene(
             .ceil() as i32,
     );
 
-    let mut ids = IdGen::new(1);
     let mut rects = HashMap::new();
-    let scene_root = emit_scene_node(
-        &tree,
-        root_id,
-        root,
-        (0, 0),
-        (0, 0),
-        fonts,
-        &mut ids,
-        &mut rects,
-    );
+    let scene_root = emit_scene_node(&tree, root_id, root, (0, 0), (0, 0), fonts, ids, &mut rects);
 
     LayoutOutput {
         root: scene_root,

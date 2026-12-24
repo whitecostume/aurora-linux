@@ -414,6 +414,24 @@ impl App {
         }
     }
 
+    pub(super) fn apply_keyboard_request(
+        &mut self,
+        repeat_rate: Option<i32>,
+        repeat_delay: Option<i32>,
+    ) -> String {
+        let keyboard = &mut self.settings.keyboard;
+        if let Some(rate) = repeat_rate {
+            keyboard.repeat_rate = rate;
+        }
+        if let Some(delay) = repeat_delay {
+            keyboard.repeat_delay = delay;
+        }
+        *keyboard = keyboard.normalized();
+        self.keyboard
+            .change_repeat_info(keyboard.repeat_rate, keyboard.repeat_delay);
+        serde_json::to_string(keyboard).expect("integer keyboard settings")
+    }
+
     /// Apply a live `pointer.apply` control request, updating only the fields
     /// present so partial requests retain prior settings.
     pub(super) fn apply_pointer_request(
@@ -422,6 +440,8 @@ impl App {
         acceleration: Option<bool>,
         natural_scroll: Option<bool>,
         tap_to_click: Option<bool>,
+        mouse_natural_scroll: Option<bool>,
+        scroll_speed: Option<f64>,
     ) -> String {
         if let Some(speed) = speed {
             self.settings.pointer.speed = speed;
@@ -435,6 +455,12 @@ impl App {
         if let Some(tap_to_click) = tap_to_click {
             self.settings.pointer.tap_to_click = tap_to_click;
         }
+        if let Some(natural) = mouse_natural_scroll {
+            self.settings.pointer.mouse_natural_scroll = natural;
+        }
+        if let Some(speed) = scroll_speed {
+            self.settings.pointer.scroll_speed = speed;
+        }
         self.apply_pointer_settings();
         let devices = self
             .drm
@@ -443,11 +469,13 @@ impl App {
             .map(|runtime| runtime.pointer_device_names().len())
             .unwrap_or(0);
         format!(
-            "{{\"speed\":{},\"acceleration\":{},\"natural_scroll\":{},\"tap_to_click\":{},\"devices\":{devices}}}",
+            "{{\"speed\":{},\"acceleration\":{},\"natural_scroll\":{},\"tap_to_click\":{},\"mouse_natural_scroll\":{},\"scroll_speed\":{},\"devices\":{devices}}}",
             self.settings.pointer.clamped_speed(),
             self.settings.pointer.acceleration,
             self.settings.pointer.natural_scroll,
-            self.settings.pointer.tap_to_click
+            self.settings.pointer.tap_to_click,
+            self.settings.pointer.mouse_natural_scroll,
+            self.settings.pointer.wheel_multiplier()
         )
     }
 }
@@ -475,16 +503,21 @@ pub(crate) fn apply_libinput_pointer(
             applied = true;
         }
     }
+    // Tap capability is reported even when tap-to-click is switched off.
+    let touchpad = device.config_tap_finger_count() > 0;
+    let natural = if touchpad {
+        pointer.natural_scroll
+    } else {
+        pointer.mouse_natural_scroll
+    };
     if device.config_scroll_has_natural_scroll()
         && device
-            .config_scroll_set_natural_scroll_enabled(pointer.natural_scroll)
+            .config_scroll_set_natural_scroll_enabled(natural)
             .is_ok()
     {
         applied = true;
     }
-    if device.config_tap_finger_count() > 0
-        && device.config_tap_set_enabled(pointer.tap_to_click).is_ok()
-    {
+    if touchpad && device.config_tap_set_enabled(pointer.tap_to_click).is_ok() {
         applied = true;
     }
     applied

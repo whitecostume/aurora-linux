@@ -625,14 +625,19 @@ impl App {
         Ok(())
     }
 
-    pub(super) fn ensure_cursor(&mut self, renderer: &mut GlesRenderer, shape: CursorShape) {
-        let slot = shape.index();
+    pub(super) fn ensure_cursor(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        shape: CursorShape,
+        scale: f64,
+    ) {
+        let slot = shape.slot(scale);
         if self.cursor_textures[slot].is_some() {
             return;
         }
-        let pixels = cursor_pixels(shape);
-        let (width, height) = cursor_dimensions(shape);
-        let size: Size<i32, BufferCoord> = Size::from((width, height));
+        let pixels = cursor_pixels(shape, scale);
+        let width = [24, 36, 48][slot % 3];
+        let size: Size<i32, BufferCoord> = Size::from((width, width));
         match renderer.import_memory(&pixels, DrmFourcc::Abgr8888, size, false) {
             Ok(texture) => self.cursor_textures[slot] = Some(texture),
             Err(err) => warn!(%err, "could not upload cursor texture"),

@@ -51,7 +51,6 @@ INJECT_BODY = """<script>
     one('launcher.title', '.launch-head h2');
     one('launcher.esc', '.launch-head .esc');
     one('launcher.search', '.launch-search');
-    one('launcher.footer', '.launch-foot');
     document.querySelectorAll('.launch-chips button').forEach((el, i) => {
       bounds['launcher.chip.' + i] = norm(el);
     });

@@ -20,7 +20,7 @@ render_elements! {
 pub(super) struct Planes {
     pub(super) scene: Desktop,
     osd: Option<(u32, TextureBuffer<GlesTexture>)>,
-    cursor: Option<(CursorShape, TextureBuffer<GlesTexture>)>,
+    cursor: Option<(usize, TextureBuffer<GlesTexture>)>,
     pub(super) backdrop: Option<TextureBuffer<GlesTexture>>,
     pub(super) cursor_on_output: bool,
 }
@@ -94,6 +94,8 @@ impl Planes {
             }
         }
         let shape = app.current_cursor_shape();
+        let scale = app.layout.outputs[index].scale;
+        let slot = shape.slot(scale);
         if !app.locked && app.timing.cursor.is_none() && shape == CursorShape::Arrow {
             self.cursor_on_output = false;
             return None;
@@ -101,12 +103,12 @@ impl Planes {
         if self
             .cursor
             .as_ref()
-            .is_none_or(|(cached, _)| *cached != shape)
+            .is_none_or(|(cached, _)| *cached != slot)
         {
-            app.ensure_cursor(renderer, shape);
-            let texture = app.cursor_textures[shape.index()].clone()?;
+            app.ensure_cursor(renderer, shape, scale);
+            let texture = app.cursor_textures[slot].clone()?;
             self.cursor = Some((
-                shape,
+                slot,
                 TextureBuffer::from_texture(renderer, texture, 1, Transform::Normal, None),
             ));
         }
@@ -118,7 +120,7 @@ impl Planes {
             &self.cursor.as_ref()?.1,
             None,
             None,
-            None,
+            Some((CURSOR_SIZE, CURSOR_SIZE).into()),
             Kind::Cursor,
         );
         let overlaps = cursor
