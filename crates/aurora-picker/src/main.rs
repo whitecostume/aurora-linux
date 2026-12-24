@@ -318,7 +318,8 @@ fn main() -> Result<()> {
         tree_root,
         tree_expanded,
         tree_rows,
-        tree_offset: 0,
+        scroll_steps: Default::default(),
+    tree_offset: 0,
         show_tree: true,
         editing_path: false,
         last_path_bar: uf3::BoxRect {
@@ -372,6 +373,7 @@ struct App {
     tree_root: PathBuf,
     tree_expanded: BTreeSet<PathBuf>,
     tree_rows: Vec<uf3::TreeRow>,
+    scroll_steps: aurora_ui::app::ScrollSteps,
     tree_offset: usize,
     show_tree: bool,
     editing_path: bool,
@@ -1733,23 +1735,19 @@ impl AuroraApp for App {
         let (x, y) = (event.x as i32, event.y as i32);
         let lay = self.layout();
         if let AppPointerKind::Axis { vertical, .. } = &event.kind {
-            let delta = if vertical.discrete != 0 {
-                vertical.discrete
-            } else {
-                vertical.absolute.signum() as i32
-            };
+            let delta = self.scroll_steps.rows(*vertical, 1) as isize;
             if lay.tree_pane.is_some_and(|tp| tp.contains(x, y)) {
                 let tp = lay.tree_pane.unwrap();
                 let vis = ((tp.h - HEADER_H) / 26).max(1) as usize;
                 let max = self.tree_rows.len().saturating_sub(vis);
                 self.tree_offset = self
                     .tree_offset
-                    .saturating_add_signed(delta as isize)
+                    .saturating_add_signed(delta)
                     .min(max);
             } else if lay.list_pane.contains(x, y) {
                 let vis = ((lay.list_pane.h - HEADER_H) / ROW_HEIGHT).max(1) as usize;
                 let max = self.entries.len().saturating_sub(vis);
-                self.offset = self.offset.saturating_add_signed(delta as isize).min(max);
+                self.offset = self.offset.saturating_add_signed(delta).min(max);
             } else {
                 return;
             }
@@ -1869,6 +1867,10 @@ impl AuroraApp for App {
         } else {
             ctx.request_redraw();
         }
+    }
+
+    fn repeat_space(&self) -> bool {
+        self.editing_path || (self.save && !self.keyboard_focus_visible && self.confirm.is_none() && self.font_installer.is_none())
     }
 
     fn on_key(&mut self, ctx: &mut AppContext<'_>, event: KeyInput) {
@@ -2004,6 +2006,12 @@ impl AuroraApp for App {
                 }
             }
             ctx.request_redraw();
+            return;
+        }
+        // Arrow keys edit the path above, but outside that field they can
+        // navigate through multiple directories on a single held press.
+        if event.repeat && (matches!(event.keysym, Keysym::Left | Keysym::Right)
+            || (!self.save && event.keysym == Keysym::BackSpace)) {
             return;
         }
         if event.keysym == Keysym::Tab {

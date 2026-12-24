@@ -230,6 +230,8 @@ pub enum TouchInput {
     Cancel,
 }
 
+mod scroll;
+pub use scroll::ScrollSteps;
 mod repeat;
 pub use repeat::KeyRepeat;
 

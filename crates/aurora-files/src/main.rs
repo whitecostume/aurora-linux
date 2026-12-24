@@ -4772,7 +4772,7 @@ impl App {
                     && self.prompt.is_none()
                     && self.picker.is_none() =>
             {
-                let delta = if vertical.discrete != 0 {
+                let delta = if vertical.absolute == 0.0 {
                     vertical.discrete * 28
                 } else {
                     vertical.absolute.round() as i32

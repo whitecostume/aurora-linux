@@ -169,7 +169,8 @@ fn main() -> Result<()> {
         needs_redraw: true,
         palette: Palette::from_settings(&settings),
         text_size: settings.text_size,
-        rail_scroll: 0,
+        scroll_steps: Default::default(),
+    rail_scroll: 0,
         rail_root,
         rail_expanded: Vec::new(),
         rail_hits: Vec::new(),
@@ -461,6 +462,7 @@ struct App {
     /// The appearance snapshot, re-read when the shared settings file changes.
     palette: Palette,
     text_size: TextSize,
+    scroll_steps: aurora_ui::app::ScrollSteps,
     rail_scroll: usize,
     /// The rail's root: the open document's directory, or the working
     /// directory when the buffer has never been saved.
@@ -2641,12 +2643,8 @@ impl AuroraApp for App {
             AppPointerKind::Axis { vertical, .. }
                 if x < f64::from(RAIL) && self.text_size != TextSize::Normal =>
             {
-                let delta = if vertical.discrete != 0 {
-                    vertical.discrete
-                } else {
-                    vertical.absolute.signum() as i32
-                };
-                self.rail_scroll = self.rail_scroll.saturating_add_signed(delta as isize);
+                let delta = self.scroll_steps.rows(*vertical, 1) as isize;
+            self.rail_scroll = self.rail_scroll.saturating_add_signed(delta);
                 self.needs_redraw = true;
                 ctx.request_redraw();
                 return;

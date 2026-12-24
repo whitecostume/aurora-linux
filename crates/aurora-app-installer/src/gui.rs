@@ -111,6 +111,7 @@ struct App {
     stage: Stage,
     progress_target: Option<String>,
     error: Option<String>,
+    scroll_steps: aurora_ui::app::ScrollSteps,
     permission_offset: usize,
     replace: bool,
     preview: bool,
@@ -143,7 +144,8 @@ pub fn run(path: PathBuf, format: PackageInstaller) -> Result<()> {
         stage: Stage::AppImage(install::Phase::Copy),
         progress_target: None,
         error: None,
-        permission_offset: 0,
+        scroll_steps: Default::default(),
+    permission_offset: 0,
         replace: false,
         preview: false,
         preview_reference: None,
@@ -853,9 +855,10 @@ impl AuroraApp for App {
                 if (f64::from(INSET)..f64::from(INSET + BODY_W)).contains(&event.x)
                     && (f64::from(PERMISSION_Y)..f64::from(PERMISSION_Y + PERMISSION_HEIGHT))
                         .contains(&event.y)
-                    && vertical.absolute != 0.0 =>
+                    =>
             {
-                self.scroll_permissions(if vertical.absolute < 0.0 { -1 } else { 1 });
+                let rows = self.scroll_steps.rows(vertical, 1);
+                self.scroll_permissions(rows as isize);
             }
             AppPointerKind::Leave { .. } => {
                 self.hover = None;

@@ -73,11 +73,7 @@ impl PointerHandler for Shell {
                         && launcher.surface.wl_surface() == &event.surface
                 })
             {
-                let direction = if vertical.discrete != 0 {
-                    vertical.discrete.signum()
-                } else {
-                    vertical.absolute.signum() as i32
-                };
+                let direction = self.scroll_steps.rows(*vertical, 1).signum();
                 if direction != 0 {
                     let search = self
                         .launcher
@@ -108,11 +104,7 @@ impl PointerHandler for Shell {
             if let Some(index) = dock_index
                 && let PointerEventKind::Axis { vertical, .. } = &event.kind
             {
-                let delta = if vertical.discrete != 0 {
-                    vertical.discrete
-                } else {
-                    vertical.absolute.signum() as i32
-                };
+                let delta = self.scroll_steps.rows(*vertical, 1);
                 self.close_dock_windows();
                 let dock = &mut self.docks[index];
                 let last = self.dock_apps.len().saturating_sub(dock.layout.apps.len());
@@ -150,11 +142,7 @@ impl PointerHandler for Shell {
                         }
                     }
                     PointerEventKind::Axis { vertical, .. } if panel.card.contains(x, y) => {
-                        let delta = if vertical.discrete == 0 {
-                            vertical.absolute.signum() as i32
-                        } else {
-                            vertical.discrete
-                        };
+                        let delta = self.scroll_steps.rows(vertical, 1);
                         panel.first = panel
                             .first
                             .saturating_add_signed(delta as isize)
@@ -192,7 +180,7 @@ impl PointerHandler for Shell {
                 if let PointerEventKind::Axis { vertical, .. } = event.kind
                     && calendar.events.contains(x, y)
                 {
-                    let delta = if vertical.discrete == 0 {
+                    let delta = if vertical.absolute != 0.0 {
                         vertical.absolute.round() as i32
                     } else {
                         vertical.discrete * 24
@@ -347,7 +335,7 @@ impl PointerHandler for Shell {
                 && let Some(content) = &drawer.scrollable.data
                 && content.viewport.contains(x, y)
             {
-                let delta = if vertical.discrete == 0 {
+                let delta = if vertical.absolute != 0.0 {
                     vertical.absolute.round() as i32
                 } else {
                     vertical.discrete * 36

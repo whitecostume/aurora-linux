@@ -2166,7 +2166,8 @@ fn main() -> Result<()> {
         display_failed: false,
         pointer_status: String::new(),
         device_overlay: None,
-        drag_range: None,
+        scroll_steps: Default::default(),
+    drag_range: None,
         typing: input_devices::Typing::default(),
         power_daemon_connected: false,
         power_status: String::new(),
@@ -2341,6 +2342,7 @@ struct App {
     /// so a failure on one tab does not show up on the other.
     pointer_status: String,
     device_overlay: Option<SceneNode>,
+    scroll_steps: aurora_ui::app::ScrollSteps,
     drag_range: Option<(input_devices::Slider, Region)>,
     typing: input_devices::Typing,
     /// Whether `power-profiles-daemon` / `tuned-ppd` answered the last probe.
@@ -6457,12 +6459,8 @@ impl App {
                 return if self.text_size_menu.is_some() {
                     false
                 } else if over_menu {
-                    let delta = if vertical.discrete != 0 {
-                        vertical.discrete as isize
-                    } else {
-                        vertical.absolute.signum() as isize
-                    };
-                    let count = self
+                    let delta = self.scroll_steps.rows(*vertical, 1) as isize;
+            let count = self
                         .outputs
                         .first()
                         .map_or(0, |output| output.available_modes.len());

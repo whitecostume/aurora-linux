@@ -77,6 +77,7 @@ pub(super) struct DockWindows {
     rows_dirty: bool,
     list: WindowPanel,
     close: Option<(u64, WindowPanel)>,
+    scroll_steps: aurora_ui::app::ScrollSteps,
     offset: usize,
     selected: Option<usize>,
     keyboard: bool,
@@ -311,7 +312,8 @@ impl Shell {
             rows_dirty: false,
             list,
             close: None,
-            offset: 0,
+            scroll_steps: Default::default(),
+    offset: 0,
             selected: keyboard.then_some(0),
             keyboard,
             keyboard_selection: keyboard,
@@ -638,11 +640,7 @@ impl Shell {
                 self.redraw_dock_windows();
             }
             PointerEventKind::Axis { vertical, .. } if in_list => {
-                let steps = if vertical.discrete == 0 {
-                    vertical.absolute.signum() as i32
-                } else {
-                    vertical.discrete
-                };
+                let steps = menu.scroll_steps.rows(vertical, 1);
                 if steps != 0 {
                     menu.close = None;
                     menu.offset = menu

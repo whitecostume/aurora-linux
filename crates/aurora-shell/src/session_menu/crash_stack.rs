@@ -31,6 +31,7 @@ pub(super) struct Stack {
     column_width: f32,
     visible: usize,
     scroll: usize,
+    scroll_steps: aurora_ui::app::ScrollSteps,
     dragging: bool,
 }
 
@@ -63,7 +64,8 @@ impl Stack {
             column_width: 1.0,
             visible: 0,
             scroll: 0,
-            dragging: false,
+            scroll_steps: Default::default(),
+    dragging: false,
         }
     }
 
@@ -188,12 +190,8 @@ impl Stack {
         let inside = self.view.contains(x, y);
         match event.kind {
             PointerEventKind::Axis { vertical, .. } if inside => {
-                let lines = if vertical.discrete != 0 {
-                    vertical.discrete
-                } else {
-                    vertical.absolute.signum() as i32
-                };
-                self.scroll(3 * lines as isize);
+                let lines = self.scroll_steps.rows(vertical, 3);
+                self.scroll(lines as isize);
             }
             PointerEventKind::Press { button: 0x110, .. } if inside => {
                 self.dragging = true;

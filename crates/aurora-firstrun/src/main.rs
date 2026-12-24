@@ -309,7 +309,8 @@ fn run_wizard() -> Result<()> {
         text: TextRenderer::new(),
         plan: installed_plan.unwrap_or_default(),
         step: start_step,
-        language_scroll: 0,
+        scroll_steps: Default::default(),
+    language_scroll: 0,
         regions: Vec::new(),
         finished: false,
         status: String::new(),
@@ -356,6 +357,7 @@ struct App {
     text: TextRenderer,
     plan: Plan,
     step: Step,
+    scroll_steps: aurora_ui::app::ScrollSteps,
     language_scroll: usize,
     regions: Vec<(Region, Action)>,
     /// Set once the plan has been written; the process then exits cleanly so
@@ -1008,14 +1010,10 @@ impl AuroraApp for App {
             && self.step == Step::Language
             && event.y >= 124.0
             && event.y < f64::from(self.height) - 68.0
-            && vertical.absolute != 0.0
         {
             let max_scroll = LANGUAGES.len().saturating_sub(self.language_visible_rows());
-            self.language_scroll = if vertical.absolute > 0.0 {
-                (self.language_scroll + 1).min(max_scroll)
-            } else {
-                self.language_scroll.saturating_sub(1)
-            };
+            let rows = self.scroll_steps.rows(*vertical, 1);
+            self.language_scroll = self.language_scroll.saturating_add_signed(rows as isize).min(max_scroll);
             ctx.request_redraw();
             return;
         }

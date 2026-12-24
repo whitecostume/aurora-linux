@@ -476,7 +476,8 @@ fn main() -> Result<()> {
     let mut app = App {
         selecting: false,
         pointer_pos: None,
-        scrollbar_drag: None,
+        scroll_steps: Default::default(),
+    scrollbar_drag: None,
         scrollbar_hover: false,
         last_edge_scroll: Instant::now() - EDGE_SCROLL_INTERVAL,
         menu: None,
@@ -528,6 +529,7 @@ struct App {
     rx: mpsc::Receiver<Vec<u8>>,
     selecting: bool,
     pointer_pos: Option<(f64, f64)>,
+    scroll_steps: aurora_ui::app::ScrollSteps,
     scrollbar_drag: Option<f64>,
     scrollbar_hover: bool,
     last_edge_scroll: Instant,
@@ -1697,14 +1699,9 @@ impl AuroraApp for App {
                 }
             }
             AppPointerKind::Axis { vertical, .. } => {
-                let direction = if vertical.discrete != 0 {
-                    vertical.discrete
-                } else {
-                    vertical.absolute.signum() as i32
-                };
-                if direction != 0 {
-                    self.term
-                        .scroll_display(Scroll::Delta(if direction > 0 { -3 } else { 3 }));
+                let rows = self.scroll_steps.rows(vertical, 3);
+                if rows != 0 {
+                    self.term.scroll_display(Scroll::Delta(rows.saturating_neg()));
                     self.dirty = true;
                 }
             }
