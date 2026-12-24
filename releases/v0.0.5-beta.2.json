@@ -1,0 +1,9 @@
+{
+  "variants": [
+    "generic",
+    "nvidia-580",
+    "nvidia-open",
+    "virtualbox"
+  ],
+  "notes": "## What's New\n\n- Keyboard and pointer settings now let you adjust key repeat and mouse wheel speed. A private typing field lets you try your keyboard settings, and high-DPI cursor assets improve cursor rendering on scaled displays.\n- High-resolution wheel input retains fractional movement across first-party apps, the launcher and the terminal for more consistent scrolling.\n- The terminal now supports Select All. Pointer and touch input also reach the correct Wayland subsurface in apps with nested surfaces.\n- The desktop UI gained frame-synchronized animations and support for transformed elements.\n\n## Known Limitations\n\n- Physical-hardware validation is still pending for variable refresh rate, mixed-refresh displays, and installation, updates, and rollback on NVIDIA images.\n- VirtualBox automatic resizing and clipboard sharing can vary by host. Clipboard sharing requires bidirectional shared clipboard in the VM settings."
+}
