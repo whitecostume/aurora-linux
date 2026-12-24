@@ -149,3 +149,11 @@ launch-cancel = 取消
 launch-architecture = 架构不兼容。安装包为 { $pkg }，本机为 { $host }。
 launch-damaged = 安装包不完整或已损坏，请重新下载。
 launch-space = 磁盘空间不足，请释放空间后重试。
+
+dock-show-all = 显示所有窗口
+dock-new-window = 新建窗口
+dock-quit-all = 退出全部
+dock-unavailable = 预览不可用
+dock-minimized = 已最小化
+dock-workspace = 工作区 { $arg0 }
+dock-empty = 没有打开的窗口

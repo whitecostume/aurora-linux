@@ -105,6 +105,7 @@ enum AnimTarget {
     Launcher,
     Drawer,
     Veil,
+    DockPanel,
     Calendar,
 }
 
@@ -309,6 +310,7 @@ fn main() -> Result<()> {
             .collect(),
         app_menu: None,
         dock_windows: None,
+        dock_hover_at: None,
         fullscreen_outputs: BTreeMap::new(),
         maximized_outputs: Vec::new(),
         dock_edge: None,
@@ -540,12 +542,22 @@ fn main() -> Result<()> {
             || shell.clipboard_animating()
             || shell.session_menu_animating()
             || shell.calendar_animating()
-            || shell.docks.iter().any(|dock| !dock.reveal.is_settled() || dock.motion.animating());
+            || shell.docks.iter().any(|dock| {
+                !dock.reveal.is_settled() || dock.motion.animating(shell.settings.reduce_motion)
+            });
         let timeout = shell.next_dispatch(animating, &qh);
         let timeout = shell
             .dock_windows
             .as_ref()
             .and_then(|menu| menu.leave_delay(Instant::now()))
+            .into_iter()
+            .chain(
+                shell
+                    .dock_hover_at
+                    .as_ref()
+                    .map(|(at, ..)| at.saturating_duration_since(Instant::now())),
+            )
+            .min()
             .map_or(timeout, |delay| timeout.min(delay));
         event_loop.dispatch(shell.key_repeat.timeout(timeout), &mut shell)?;
         if let Some((_, event)) = shell.key_repeat.due() {
@@ -772,8 +784,10 @@ fn main() -> Result<()> {
         {
             shell.draw_ai_modal()?;
         }
-        shell.dirty |= shell.docks.iter().any(|p| p.feedback.animating() || p.motion.animating())
-            || shell.ribbons.iter().any(|p| p.feedback.animating());
+        shell.dirty |=
+            shell.docks.iter().any(|p| {
+                p.feedback.animating() || p.motion.animating(shell.settings.reduce_motion)
+            }) || shell.ribbons.iter().any(|p| p.feedback.animating());
         if shell.configured && (shell.dirty || clock_changed || chrome_animating) {
             shell.dirty = false;
             if let Err(err) = shell.draw(&qh) {
@@ -865,6 +879,7 @@ struct Shell {
     dock_apps: Vec<String>,
     app_menu: Option<AppMenu>,
     dock_windows: Option<dock_windows::DockWindows>,
+    dock_hover_at: Option<(Instant, wl_output::WlOutput, DockAction, Region)>,
 
     /// Connector names also identify the Wayland layer surfaces. A detached
     /// output must not close the capsule on a surviving output that takes its index.
@@ -1151,6 +1166,10 @@ impl Shell {
                 acrylic.set_enabled(i32::from(
                     !self.settings.opaque_panels()
                         && !self.output_is_fullscreen(&dock.output)
+                        && !self
+                            .dock_windows
+                            .as_ref()
+                            .is_some_and(|m| m.exposing(&dock.output))
                         && (!dock.auto_hidden || dock.reveal.target() > 0.0),
                 ));
             }
@@ -1354,6 +1373,7 @@ impl Shell {
                         eprintln!("calendar open failed: {err:?}");
                     }
                 }
+                Ok(ShellEvent::DismissDockWindows) => self.close_dock_windows(),
                 Ok(ShellEvent::DismissOverlays) => {
                     self.overlay_request = None;
                     self.close_app_menu();
@@ -2454,6 +2474,7 @@ impl Dispatch<OrgAuroraSurfaceAnimV1, AnimTarget> for Shell {
                     Shell::destroy_surface_anim(veil.anim);
                 }
             }
+            AnimTarget::DockPanel => {}
             AnimTarget::Calendar => {
                 if state.calendar.as_ref().is_some_and(|c| c.closing) {
                     state.calendar = None;

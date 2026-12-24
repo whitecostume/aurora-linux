@@ -95,6 +95,26 @@ impl App {
                     index,
                 );
             }
+            ShellCommand::SetDockPreviews {
+                output,
+                app_id,
+                previews,
+            } => {
+                // The trusted shell resolves desktop aliases and owns MRU order.
+                self.dock_previews = (!previews.is_empty()).then_some(render::DockPreviews {
+                    output: output as usize,
+                    app_id,
+                    previews,
+                    expose: false,
+                });
+            }
+            ShellCommand::AppExpose { app_id } => {
+                if let Some(panel) = &mut self.dock_previews
+                    && panel.app_id == app_id
+                {
+                    panel.expose = true;
+                }
+            }
             ShellCommand::SetDockTargets { targets } => {
                 self.dock_targets = targets;
             }
@@ -307,6 +327,7 @@ impl App {
                 match stream.read(&mut buffer) {
                     Ok(0) => {
                         self.shell_stream = None;
+                        self.dock_previews = None;
                         break;
                     }
                     Ok(n) => self.shell_rx.extend_from_slice(&buffer[..n]),
@@ -314,6 +335,7 @@ impl App {
                     Err(err) => {
                         warn!(%err, "shell read failed");
                         self.shell_stream = None;
+                        self.dock_previews = None;
                         break;
                     }
                 }
@@ -385,6 +407,7 @@ impl App {
                     Err(err) => {
                         warn!(%err, "shell write failed");
                         self.shell_stream = None;
+                        self.dock_previews = None;
                         self.shell_tx.clear();
                         break;
                     }

@@ -161,3 +161,11 @@ launch-cancel = Cancel
 launch-architecture = Incompatible architecture. Package: { $pkg }. Computer: { $host }.
 launch-damaged = Incomplete or damaged package. Download it again.
 launch-space = Not enough disk space. Free up space and try again.
+
+dock-show-all = Show all windows
+dock-new-window = New window
+dock-quit-all = Quit all
+dock-unavailable = Preview unavailable
+dock-minimized = Minimized
+dock-workspace = Workspace { $arg0 }
+dock-empty = No open windows

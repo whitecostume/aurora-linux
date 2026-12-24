@@ -362,7 +362,8 @@ impl Shell {
         });
         if hover != dock.hover {
             dock.hover = hover;
-            dock.motion.target(hover,false,self.settings.reduce_motion);
+            dock.motion
+                .target(hover, false, self.settings.reduce_motion);
             if let Err(err) = self.draw_dock(index) {
                 eprintln!("dock redraw failed: {err:?}");
             }
@@ -584,19 +585,19 @@ impl Shell {
         }
     }
 
-    pub(super) fn toggle_pin(&mut self, id:String) {
-                self.edit_settings(|settings| {
-                    let mut pins = Self::dock_pins(settings);
-                    if let Some(index) = pins.iter().position(|pin| pin.eq_ignore_ascii_case(&id)) {
-                        pins.remove(index);
-                        eprintln!("dock unpinned {id}");
-                    } else {
-                        eprintln!("dock pinned {id}");
-                        pins.push(id);
-                    }
-                    settings.dock_pins = Some(pins);
-                });
+    pub(super) fn toggle_pin(&mut self, id: String) {
+        self.edit_settings(|settings| {
+            let mut pins = Self::dock_pins(settings);
+            if let Some(index) = pins.iter().position(|pin| pin.eq_ignore_ascii_case(&id)) {
+                pins.remove(index);
+                eprintln!("dock unpinned {id}");
+            } else {
+                eprintln!("dock pinned {id}");
+                pins.push(id);
             }
+            settings.dock_pins = Some(pins);
+        });
+    }
 
     /// Run a Dock click.
     pub(super) fn activate_dock(
@@ -633,7 +634,10 @@ impl Shell {
                         }
                     } else {
                         self.spawn_app_id(&app_id);
-                        if !self.tracked_pids_for_app(&app_id).is_empty(){ self.docks[index].motion.launching=Some((app_id,Instant::now()));self.dirty=true; }
+                        if !self.tracked_pids_for_app(&app_id).is_empty() {
+                            self.docks[index].motion.launching = Some((app_id, Instant::now()));
+                            self.dirty = true;
+                        }
                     }
                 }
             }

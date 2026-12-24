@@ -167,3 +167,11 @@ launch-cancel = Отмена
 launch-architecture = Несовместимая архитектура. Пакет: { $pkg }. Система: { $host }.
 launch-damaged = Пакет неполный или повреждён. Скачайте его заново.
 launch-space = Не хватает места на диске. Освободите место и повторите попытку.
+
+dock-show-all = Показать все окна
+dock-new-window = Новое окно
+dock-quit-all = Закрыть все
+dock-unavailable = Просмотр недоступен
+dock-minimized = Свёрнуто
+dock-workspace = Стол { $arg0 }
+dock-empty = Нет открытых окон

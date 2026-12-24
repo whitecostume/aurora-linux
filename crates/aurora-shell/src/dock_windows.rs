@@ -1,16 +1,11 @@
 use super::*;
-
-// prototype.html .dock-window-list and .dock-window-menu inherit .app-menu.
-const EDGE: i32 = 4;
-const MAX_ROWS: usize = 6;
 const LEAVE_DELAY: Duration = Duration::from_millis(180);
-const PANEL_RADIUS: f32 = 10.0;
-const LABEL_INSET: i32 = 8;
-const LABEL_GAP: f32 = 4.0;
-
 #[derive(PartialEq, Eq)]
 struct WindowRow {
     id: u64,
+    active: bool,
+    minimized: bool,
+    workspace: u32,
     title: String,
     ordinal: Option<usize>,
 }
@@ -44,6 +39,9 @@ impl WindowRow {
                 let ids = &ids_by_title[&title];
                 Self {
                     id: window.id,
+                    active: window.active,
+                    minimized: window.minimized,
+                    workspace: window.workspace,
                     ordinal: (ids.len() > 1)
                         .then(|| ids.binary_search(&window.id).expect("row ID is present") + 1),
                     title,
@@ -57,13 +55,283 @@ struct WindowPanel {
     surface: LayerSurface,
     acrylic: Option<OrgAuroraAcrylicV1>,
     pool: SlotPool,
+    anim: Option<OrgAuroraSurfaceAnimV1>,
     region: Region,
     configured: bool,
 }
 
 impl Drop for WindowPanel {
     fn drop(&mut self) {
+        Shell::destroy_surface_anim(self.anim.take());
         Shell::destroy_overlay_acrylic(self.acrylic.take());
+    }
+}
+
+use aurora_common::{ipc::DockPreview, settings::DockPosition};
+use aurora_ui::flex::{Element as E, LayoutAlignItems, LayoutJustify, layout_to_scene};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Preview,
+    Menu,
+    Expose,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Target {
+    Window(u64),
+    Close(u64),
+    Show,
+    New,
+    Pin,
+    Quit,
+}
+
+struct Tile {
+    card: Region,
+    shot: Option<Region>,
+    dismiss: Region,
+    title: Region,
+    check: Region,
+    meta: Region,
+}
+struct PanelLayout {
+    region: Region,
+    columns: usize,
+    capacity: usize,
+    tiles: Vec<Tile>,
+    actions: Vec<(Target, Region, Region)>,
+    heading: Option<(Region, Region, Region)>,
+    divider: Option<Region>,
+}
+impl Mode {
+    fn radius(self) -> f32 {
+        match self {
+            Self::Preview => 16.,
+            Self::Menu => 13.,
+            Self::Expose => 0.,
+        }
+    }
+}
+
+// dock-v2.css .dock-panel, .instances, .instance .activate and .dismiss.
+// Keep the header and action footer stationary while paging whole grid rows.
+fn panel_layout(
+    mode: Mode,
+    size: (u32, u32),
+    dock: &chrome::DockLayout,
+    cell: Region,
+    count: usize,
+    offset: usize,
+    header: [i32; 3],
+) -> PanelLayout {
+    let (sw, sh) = (size.0 as i32, size.1 as i32);
+    let bottom = dock.edge == DockPosition::Bottom;
+    let menu = mode == Mode::Menu;
+    let expose = mode == Mode::Expose;
+    let (columns, tile, shot, gap, pad, extra) = match mode {
+        Mode::Menu => (1, 262, 0, 2, 7, 139),
+        Mode::Preview => (
+            if bottom {
+                ((sw - 42) / 242).clamp(1, 4) as usize
+            } else {
+                1
+            },
+            234,
+            134,
+            8,
+            11,
+            34,
+        ),
+        Mode::Expose if sw < 940 || sh < 700 => (2, 290, 160, 22, 4, 58),
+        Mode::Expose if count > 4 && sw >= 1262 => (3, 382, 208, 22, 4, 58),
+        Mode::Expose => (2, 436, 265, 22, 4, 58),
+    };
+    let columns = columns.min(count.max(1));
+    let tile = if expose {
+        tile.min(((sw - 72 - gap * (columns as i32 - 1)) / columns as i32).max(1))
+    } else {
+        tile
+    };
+    let height = if menu {
+        34
+    } else {
+        shot + 5 + if expose { 36 } else { 30 }
+    };
+    let width = if expose {
+        sw
+    } else {
+        2 * pad + (tile + gap) * columns as i32 - gap
+    };
+    let max_h = if expose {
+        sh - 160
+    } else if bottom {
+        sh - dock.pill.height as i32 - 70
+    } else {
+        sh - 60
+    };
+    let lines =
+        ((max_h - 2 * pad - if expose { 0 } else { extra } + gap) / (height + gap)).max(1) as usize;
+    let shown = (lines * columns).min(count.saturating_sub(offset).max(1));
+    let h = if expose {
+        sh - 32
+    } else {
+        2 * pad + extra + shown.div_ceil(columns) as i32 * (height + gap) - gap
+    };
+    let (ox, oy) = dock.origin;
+    let center = |start: f64, len: f64| (start + len / 2.).round() as i32;
+    let (x, y) = if expose {
+        (0, 32)
+    } else {
+        let x = match dock.edge {
+            DockPosition::Left => ox + (dock.pill.x + dock.pill.width) as i32 + 10,
+            DockPosition::Right => ox + dock.pill.x as i32 - 10 - width,
+            DockPosition::Bottom => ox + center(cell.x, cell.width) - width / 2,
+        };
+        let y = if bottom {
+            oy + dock.pill.y as i32 - 10 - h
+        } else {
+            oy + center(cell.y, cell.height) - h / 2
+        };
+        (
+            x.clamp(14, (sw - width - 14).max(14)),
+            y.clamp(46, (sh - h - 14).max(46)),
+        )
+    };
+    let mut root = E::column()
+        .size(width as f32, h as f32)
+        .p(if expose { 32. } else { pad as f32 })
+        .gap(if expose {
+            24.
+        } else if menu {
+            5.
+        } else {
+            8.
+        })
+        .justify_content(LayoutJustify::CENTER);
+    if !menu {
+        let icon = if expose { 30. } else { 22. };
+        let mut top = E::row()
+            .h(icon + 4.)
+            .px(4.)
+            .align_items(LayoutAlignItems::CENTER)
+            .justify_content(LayoutJustify::CENTER)
+            .gap(if expose { 10. } else { 8. })
+            .child(E::box_().name("icon").size(icon, icon).flex_shrink(0.))
+            .child(E::box_().name("app").size(header[0] as f32, icon))
+            .child(
+                E::box_()
+                    .name("count")
+                    .size(header[1] as f32, icon)
+                    .flex_shrink(0.),
+            );
+        if !expose {
+            top = top.child(E::box_().flex_1()).child(
+                E::box_()
+                    .name("show")
+                    .size((header[2] + 12).min(130) as f32, 22.)
+                    .flex_shrink(0.),
+            );
+        }
+        root = root.child(top);
+    }
+    let mut grid = E::column().gap(gap as f32).p(if expose { 4. } else { 0. });
+    for line in (0..shown).step_by(columns) {
+        let mut row = E::row().h(height as f32).gap(gap as f32);
+        if expose {
+            row = row.justify_content(LayoutJustify::CENTER);
+        }
+        for i in line..shown.min(line + columns) {
+            let mut card = E::column()
+                .name(format!("card{i}"))
+                .size(tile as f32, height as f32)
+                .padding(
+                    if menu { 0. } else { 5. },
+                    if menu { 34. } else { 5. },
+                    0.,
+                    if menu { 4. } else { 5. },
+                );
+            if !menu {
+                card = card.child(E::box_().name(format!("shot{i}")).h(shot as f32));
+            }
+            let dim = if expose { 28. } else { 24. };
+            let inset = Some(if expose {
+                12.
+            } else if menu {
+                5.
+            } else {
+                10.
+            });
+            card = card
+                .child(
+                    E::row()
+                        .flex_1()
+                        .align_items(LayoutAlignItems::CENTER)
+                        .gap(6.)
+                        .px(if expose { 10. } else { 5. })
+                        .child(E::box_().name(format!("check{i}")).size(14., 18.))
+                        .child(E::box_().name(format!("title{i}")).flex_1().h(18.))
+                        .child(E::box_().name(format!("meta{i}")).size(72., 18.)),
+                )
+                .child(
+                    E::box_()
+                        .absolute()
+                        .inset(inset, inset, None, None)
+                        .name(format!("close{i}"))
+                        .size(dim, dim),
+                );
+            row = row.child(card);
+        }
+        grid = grid.child(row);
+    }
+    root = root.child(grid);
+    if menu {
+        let mut footer = E::column()
+            .child(E::box_().name("line").h(1.))
+            .child(E::box_().h(5.));
+        for i in 0..4 {
+            footer = footer.child(
+                E::row()
+                    .name(format!("action{i}"))
+                    .h(32.)
+                    .px(12.)
+                    .child(E::box_().name(format!("caption{i}")).flex_1()),
+            );
+        }
+        root = root.child(footer);
+    }
+    let tree = layout_to_scene(root, width, h, None);
+    let rect = |name: &str| {
+        let b = tree.rect(name).expect("named Dock panel element");
+        Region::new(b.left, b.top, b.right - b.left, b.bottom - b.top)
+    };
+    let tiles = (0..shown)
+        .map(|i| Tile {
+            card: rect(&format!("card{i}")),
+            shot: (!menu).then(|| rect(&format!("shot{i}"))),
+            dismiss: rect(&format!("close{i}")),
+            check: rect(&format!("check{i}")),
+            title: rect(&format!("title{i}")),
+            meta: rect(&format!("meta{i}")),
+        })
+        .collect();
+    let actions = match mode {
+        Mode::Menu => [Target::Show, Target::New, Target::Pin, Target::Quit]
+            .into_iter()
+            .enumerate()
+            .map(|(i, t)| (t, rect(&format!("action{i}")), rect(&format!("caption{i}"))))
+            .collect(),
+        Mode::Preview => vec![(Target::Show, rect("show"), rect("show"))],
+        Mode::Expose => vec![],
+    };
+    PanelLayout {
+        region: Region::new(x, y, width, h),
+        columns,
+        capacity: lines * columns,
+        tiles,
+        actions,
+        heading: (!menu).then(|| (rect("icon"), rect("app"), rect("count"))),
+        divider: menu.then(|| rect("line")),
     }
 }
 
@@ -73,80 +341,63 @@ pub(super) struct DockWindows {
     action: DockAction,
     cell: Region,
     size: (u32, u32),
+    mode: Mode,
+    pinned: bool,
     rows: Vec<WindowRow>,
     rows_dirty: bool,
     list: WindowPanel,
-    close: Option<(u64, WindowPanel)>,
+    layout: PanelLayout,
     scroll_steps: aurora_ui::app::ScrollSteps,
     offset: usize,
-    selected: Option<usize>,
-    keyboard: bool,
-    keyboard_selection: bool,
-    close_hover: bool,
     leave_at: Option<Instant>,
+    selected: Option<Target>,
+    keyboard: bool,
 }
-
 impl DockWindows {
-    fn visible_rows(&self) -> usize {
-        self.rows.len().min(MAX_ROWS)
-    }
-
-    pub(super) fn leave_delay(&self, now: Instant) -> Option<Duration> {
-        self.leave_at
-            .map(|deadline| deadline.saturating_duration_since(now))
-    }
-
     pub(super) fn on_output(&self, output: &wl_output::WlOutput) -> bool {
         &self.output == output
     }
-
+    pub(super) fn exposing(&self, output: &wl_output::WlOutput) -> bool {
+        self.on_output(output) && self.mode == Mode::Expose
+    }
     pub(super) fn matches(&self, surface: &wl_surface::WlSurface) -> bool {
         self.list.surface.wl_surface() == surface
-            || self
-                .close
-                .as_ref()
-                .is_some_and(|(_, panel)| panel.surface.wl_surface() == surface)
+    }
+    pub(super) fn leave_delay(&self, now: Instant) -> Option<Duration> {
+        self.leave_at.map(|at| at.saturating_duration_since(now))
+    }
+    fn enabled(&self, t: Target) -> bool {
+        !self.rows.is_empty() || !matches!(t, Target::Show | Target::Quit)
+    }
+    fn hit(&self, (x, y): (f64, f64)) -> Option<Target> {
+        for (tile, row) in self
+            .layout
+            .tiles
+            .iter()
+            .zip(self.rows.iter().skip(self.offset))
+        {
+            if tile.dismiss.contains(x, y) {
+                return Some(Target::Close(row.id));
+            }
+            if tile.card.contains(x, y) {
+                return Some(Target::Window(row.id));
+            }
+        }
+        self.layout
+            .actions
+            .iter()
+            .find(|(t, r, _)| self.enabled(*t) && r.contains(x, y))
+            .map(|a| a.0)
+    }
+    fn max_offset(&self) -> usize {
+        let cols = self.layout.columns;
+        self.rows
+            .len()
+            .saturating_sub(self.layout.capacity)
+            .div_ceil(cols)
+            * cols
     }
 }
-
-fn menu_region(size: (u32, u32), x: i32, y: i32, rows: usize) -> Region {
-    let width = chrome::APP_MENU_WIDTH.min((size.0 as i32 - 2 * EDGE).max(1));
-    let height = 2 * chrome::APP_MENU_INSET + rows as i32 * chrome::APP_MENU_ROW_HEIGHT;
-    Region::new(
-        x.clamp(EDGE, (size.0 as i32 - width - EDGE).max(EDGE)),
-        y.clamp(EDGE, (size.1 as i32 - height - EDGE).max(EDGE)),
-        width,
-        height,
-    )
-}
-
-pub(super) fn cell_right(cell: Region) -> i32 {
-    // The Dock accepts clicks across its width. The visual .dock-app is 44 px
-    // (40 px for the bottom group), centered within the 62 px Dock.
-    (cell.x + (cell.width + cell.height) / 2.0).round() as i32
-}
-
-fn list_region(size: (u32, u32), cell: Region, count: usize) -> Region {
-    menu_region(
-        size,
-        METRICS.dock_left + cell_right(cell) + EDGE,
-        METRICS.dock_top + cell.y as i32,
-        count.min(MAX_ROWS),
-    )
-}
-
-fn close_region(size: (u32, u32), list: Region, row: usize) -> Region {
-    let right = (list.x + list.width) as i32 + EDGE;
-    let left = list.x as i32 - EDGE - list.width as i32;
-    let x = if right + list.width as i32 + EDGE <= size.0 as i32 {
-        right
-    } else {
-        left
-    };
-    let y = list.y as i32 + chrome::APP_MENU_INSET + row as i32 * chrome::APP_MENU_ROW_HEIGHT;
-    menu_region(size, x, y, 1)
-}
-
 fn recent_window_key(window: &WindowInfo) -> (usize, bool) {
     (window.mru_rank.unwrap_or(usize::MAX), !window.active)
 }
@@ -174,7 +425,7 @@ impl Shell {
         &self,
         output: &wl_output::WlOutput,
         region: Region,
-        name: &str,
+        mode: Mode,
         keyboard: bool,
         qh: &QueueHandle<Self>,
     ) -> Result<WindowPanel> {
@@ -183,7 +434,11 @@ impl Shell {
             qh,
             self.compositor_state.create_surface(qh),
             Layer::Overlay,
-            Some(name),
+            Some(if mode == Mode::Expose {
+                "aurora-app-expose"
+            } else {
+                "aurora-dock-window-list"
+            }),
             Some(output),
         );
         surface.set_anchor(Anchor::TOP | Anchor::LEFT);
@@ -200,10 +455,21 @@ impl Shell {
             0.0,
             region.width,
             region.height,
-            f64::from(PANEL_RADIUS),
+            f64::from(mode.radius()),
         );
+        let anim = (!self.settings.reduce_motion)
+            .then(|| self.create_surface_anim(surface.wl_surface(), AnimTarget::DockPanel, qh))
+            .flatten();
+        if let Some(a) = anim.as_ref() {
+            let duration = if mode == Mode::Expose { 340 } else { 220 };
+            a.set_from_transform(0., 0., 0.97, 0.97, 0.5, 0.5);
+            a.set_from_opacity(0.);
+            a.animate_transform(0., 0., 1., 1., 0.5, 0.5, AnimCurve::EaseOut, duration);
+            a.animate_opacity(1., AnimCurve::EaseStandard, duration);
+        }
         surface.commit();
         Ok(WindowPanel {
+            anim,
             surface,
             acrylic,
             pool,
@@ -219,75 +485,122 @@ impl Shell {
     }
 
     pub(super) fn close_dock_windows(&mut self) {
-        if self.dock_windows.take().is_some() {
+        self.dock_hover_at = None;
+        if let Some(menu) = self.dock_windows.take() {
+            self.queue_command(ShellCommand::SetDockPreviews {
+                output: self.output_index(&menu.output),
+                app_id: menu.app_id,
+                previews: vec![],
+            });
             self.dirty = true;
         }
     }
-
-    pub(super) fn leave_dock_windows(&mut self) {
-        if let Some(menu) = self.dock_windows.as_mut() {
-            menu.leave_at = Some(Instant::now() + LEAVE_DELAY);
-        }
-    }
-
     pub(super) fn dock_window_hover(
         &mut self,
-        dock_index: usize,
+        index: usize,
         position: Option<(f64, f64)>,
-        qh: &QueueHandle<Self>,
+        _qh: &QueueHandle<Self>,
     ) {
-        self.update_dock_hover(dock_index, position);
-        let Some((x, y)) = position else {
-            let dock = &self.docks[dock_index];
-            if self
-                .dock_windows
-                .as_ref()
-                .is_some_and(|menu| menu.output == dock.output)
-            {
-                self.leave_dock_windows();
+        self.update_dock_hover(index, position);
+        let dock = &self.docks[index];
+        let hit = position
+            .and_then(|(x, y)| dock.regions.iter().find(|(r, _)| r.contains(x, y)).copied());
+        if let Some(menu) = self.dock_windows.as_mut() {
+            if menu.pinned {
+                return;
             }
-            return;
-        };
-        let dock = &self.docks[dock_index];
-        let Some((cell, action)) = dock
-            .regions
-            .iter()
-            .find(|(region, _)| region.contains(x, y))
-            .copied()
-        else {
-            self.leave_dock_windows();
-            return;
-        };
-        if self
-            .dock_windows
-            .as_ref()
-            .is_some_and(|menu| menu.output == dock.output && menu.action == action)
-        {
-            if let Some(menu) = self.dock_windows.as_mut() {
+            if menu.output == dock.output && hit.is_some_and(|(_, a)| a == menu.action) {
                 menu.leave_at = None;
+                self.dock_hover_at = None;
+                return;
             }
-            return;
+            menu.leave_at
+                .get_or_insert_with(|| Instant::now() + LEAVE_DELAY);
         }
-        self.close_dock_windows();
-        if let Err(error) = self.open_dock_windows(dock_index, action, cell, false, qh) {
-            eprintln!("could not open Dock window list: {error:?}");
+        let Some((cell, action)) = hit.filter(|(_, a)| {
+            self.dock_app_id(*a)
+                .is_some_and(|id| self.app_windows(id).nth(1).is_some())
+        }) else {
+            self.dock_hover_at = None;
+            return;
+        };
+        if !self
+            .dock_hover_at
+            .as_ref()
+            .is_some_and(|(_, out, a, r)| out == &dock.output && *a == action && *r == cell)
+        {
+            self.dock_hover_at = Some((
+                Instant::now() + Duration::from_millis(300),
+                dock.output.clone(),
+                action,
+                cell,
+            ));
         }
     }
-
-    pub(super) fn open_dock_windows(
+    pub(super) fn dock_press(
         &mut self,
-        dock_index: usize,
+        index: usize,
         action: DockAction,
         cell: Region,
-        keyboard: bool,
+        button: u32,
         qh: &QueueHandle<Self>,
     ) -> Result<()> {
+        if button == 0x111 && self.dock_app_id(action).is_some() {
+            return self.open_panel(index, action, cell, Mode::Menu, true, qh);
+        }
+        if button != 0x110 {
+            return Ok(());
+        }
+        if let Some(menu) = self.dock_windows.as_mut().filter(|m| {
+            m.output == self.docks[index].output && m.action == action && m.mode == Mode::Preview
+        }) {
+            if menu.pinned {
+                self.close_dock_windows();
+            } else {
+                menu.pinned = true;
+                menu.leave_at = None;
+                menu.list
+                    .surface
+                    .set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+                menu.list.surface.commit();
+            }
+        } else if self
+            .dock_app_id(action)
+            .is_some_and(|id| self.app_windows(id).nth(1).is_some())
+        {
+            self.open_panel(index, action, cell, Mode::Preview, true, qh)?;
+        } else {
+            self.close_dock_windows();
+            self.activate_dock(action, index, qh);
+        }
+        Ok(())
+    }
+    fn panel_metrics(&self, id: &str, count: usize, mode: Mode) -> [i32; 3] {
+        let measure =
+            |s: &str, style| self.ribbon_text.engine().measure_styled(s, style).ceil() as i32;
+        let small = TextStyle::new(11., 18., "Inter");
+        [
+            measure(&self.dock_app_name(id), heading_style(mode)),
+            measure(&count_label(count), small),
+            measure(&l10n::t(l10n::Key::DockShowAll), small),
+        ]
+    }
+    fn open_panel(
+        &mut self,
+        index: usize,
+        action: DockAction,
+        cell: Region,
+        mode: Mode,
+        pinned: bool,
+        qh: &QueueHandle<Self>,
+    ) -> Result<()> {
+        self.close_dock_windows();
         let Some(app_id) = self.dock_app_id(action).map(str::to_owned) else {
             return Ok(());
         };
         let rows = self.dock_window_rows(&app_id);
-        let dock = &self.docks[dock_index];
-        if rows.is_empty()
+        let dock = &self.docks[index];
+        if (rows.is_empty() && mode != Mode::Menu)
             || self.clip_locked
             || self.output_is_fullscreen(&dock.output)
             || self.app_menu.is_some()
@@ -299,38 +612,89 @@ impl Shell {
         }
         let size = dock.size;
         let output = dock.output.clone();
-        let region = list_region(size, cell, rows.len());
-        let list =
-            self.new_window_panel(&output, region, "aurora-dock-window-list", keyboard, qh)?;
+        let layout = panel_layout(
+            mode,
+            size,
+            &dock.layout,
+            cell,
+            rows.len(),
+            0,
+            self.panel_metrics(&app_id, rows.len(), mode),
+        );
+        let list = self.new_window_panel(&output, layout.region, mode, pinned, qh)?;
+        let selected = pinned.then(|| rows.first().map_or(Target::New, |r| Target::Window(r.id)));
         self.dock_windows = Some(DockWindows {
             app_id,
             output,
             action,
             cell,
             size,
+            mode,
+            pinned,
             rows,
             rows_dirty: false,
             list,
-            close: None,
+            layout,
             scroll_steps: Default::default(),
             offset: 0,
-            selected: keyboard.then_some(0),
-            keyboard,
-            keyboard_selection: keyboard,
-            close_hover: false,
             leave_at: None,
+            selected,
+            keyboard: false,
         });
+        self.publish_previews();
         self.dirty = true;
         Ok(())
     }
-
+    fn publish_previews(&mut self) {
+        let Some(menu) = self.dock_windows.as_ref().filter(|m| m.mode != Mode::Menu) else {
+            return;
+        };
+        let bounds = |r: Region| [r.x as i32, r.y as i32, r.width as i32, r.height as i32];
+        let previews = menu
+            .layout
+            .tiles
+            .iter()
+            .zip(menu.rows.iter().skip(menu.offset))
+            .filter_map(|(t, r)| {
+                Some(DockPreview {
+                    id: r.id,
+                    shot: bounds(t.shot?),
+                    dismiss: bounds(t.dismiss),
+                })
+            })
+            .collect();
+        let output = self.output_index(&menu.output);
+        let app_id = menu.app_id.clone();
+        let expose = menu.mode == Mode::Expose;
+        self.queue_command(ShellCommand::SetDockPreviews {
+            output,
+            app_id: app_id.clone(),
+            previews,
+        });
+        if expose {
+            self.queue_command(ShellCommand::AppExpose { app_id });
+        }
+    }
     pub(super) fn invalidate_dock_window_rows(&mut self) {
         if let Some(menu) = self.dock_windows.as_mut() {
             menu.rows_dirty = true;
         }
     }
-
     pub(super) fn tick_dock_windows(&mut self, now: Instant, qh: &QueueHandle<Self>) -> Result<()> {
+        if self
+            .dock_hover_at
+            .as_ref()
+            .is_some_and(|(at, ..)| now >= *at)
+            && let Some((_, output, action, cell)) = self.dock_hover_at.take()
+            && let Some(index) = self.docks.iter().position(|d| {
+                d.output == output && d.hover == Some(action) && d.regions.contains(&(cell, action))
+            })
+            && self
+                .dock_app_id(action)
+                .is_some_and(|id| self.app_windows(id).nth(1).is_some())
+        {
+            self.open_panel(index, action, cell, Mode::Preview, false, qh)?;
+        }
         let Some(menu) = self.dock_windows.as_ref() else {
             return Ok(());
         };
@@ -350,381 +714,428 @@ impl Shell {
             || self.drawer.is_some()
             || self.app_menu.is_some()
             || self.session_menu.is_some()
-            || menu.leave_at.is_some_and(|leave_at| now >= leave_at)
         {
             self.close_dock_windows();
+            return Ok(());
+        }
+        if menu.leave_at.is_some_and(|leave_at| now >= leave_at) {
+            let next = self.dock_hover_at.take();
+            self.close_dock_windows();
+            self.dock_hover_at = next;
             return Ok(());
         }
         if !menu.rows_dirty {
             return Ok(());
         }
         let rows = self.dock_window_rows(&menu.app_id);
-        if let Some(menu) = self.dock_windows.as_mut() {
-            menu.rows_dirty = false;
-        }
-        let Some(menu) = self.dock_windows.as_ref() else {
-            return Ok(());
-        };
-        if rows.is_empty() {
+        if rows.is_empty() && !menu.rows.is_empty() {
             self.close_dock_windows();
-        } else if rows != menu.rows {
-            let region = list_region(menu.size, menu.cell, rows.len());
-            let panel = if region == menu.list.region {
-                None
-            } else {
-                Some(self.new_window_panel(
-                    &menu.output,
-                    region,
-                    "aurora-dock-window-list",
-                    menu.keyboard,
-                    qh,
-                )?)
-            };
-            if let Some(menu) = self.dock_windows.as_mut() {
-                menu.close = None;
-                menu.rows = rows;
-                menu.offset = menu.offset.min(menu.rows.len() - menu.visible_rows());
-                menu.selected = menu.keyboard.then_some(menu.offset);
-                if let Some(panel) = panel {
-                    menu.list = panel;
+            return Ok(());
+        }
+        let metrics = self.panel_metrics(&menu.app_id, rows.len(), menu.mode);
+        let menu = self.dock_windows.as_mut().unwrap();
+        menu.rows_dirty = false;
+        menu.rows = rows;
+        let dock = self.docks.iter().find(|d| d.output == menu.output).unwrap();
+        let layout = |offset| {
+            panel_layout(
+                menu.mode,
+                menu.size,
+                &dock.layout,
+                menu.cell,
+                menu.rows.len(),
+                offset,
+                metrics,
+            )
+        };
+        menu.layout = layout(0);
+        menu.offset =
+            menu.offset.min(menu.max_offset()) / menu.layout.columns * menu.layout.columns;
+        if menu.offset > 0 {
+            menu.layout = layout(menu.offset);
+        }
+        if let Some(Target::Window(id) | Target::Close(id)) = menu.selected
+            && !menu.rows.iter().any(|r| r.id == id)
+        {
+            menu.selected = menu
+                .keyboard
+                .then(|| Target::Window(menu.rows[menu.offset].id));
+        }
+        let region = menu.layout.region;
+        if region != menu.list.region {
+            menu.list.region = region;
+            menu.list
+                .surface
+                .set_margin(region.y as i32, 0, 0, region.x as i32);
+            menu.list
+                .surface
+                .set_size(region.width as u32, region.height as u32);
+            if let Some(a) = &menu.list.acrylic {
+                a.set_region(0., 0., region.width, region.height);
+            }
+        }
+        self.publish_previews();
+        self.dirty = true;
+        Ok(())
+    }
+    pub(super) fn configure_dock_windows(&mut self, surface: &wl_surface::WlSurface) -> bool {
+        if let Some(menu) = self.dock_windows.as_mut().filter(|m| m.matches(surface)) {
+            menu.list.configured = true;
+            self.dirty = true;
+            return true;
+        }
+        false
+    }
+
+    fn panel_action(&mut self, t: Target, qh: &QueueHandle<Self>) {
+        let Some(m) = self.dock_windows.as_ref() else {
+            return;
+        };
+        if !m.enabled(t) {
+            return;
+        }
+        let app = m.app_id.clone();
+        match t {
+            Target::Show => {
+                let Some(index) = self.docks.iter().position(|d| d.output == m.output) else {
+                    return;
+                };
+                if let Err(err) = self.open_panel(index, m.action, m.cell, Mode::Expose, true, qh) {
+                    eprintln!("App Exposé: {err:#}");
                 }
             }
-            self.dirty = true;
+            Target::Close(id) => self.queue_command(ShellCommand::Close { id }),
+            Target::Window(id) => {
+                self.close_dock_windows();
+                self.queue_command(ShellCommand::Activate { id });
+            }
+            Target::New => {
+                self.close_dock_windows();
+                self.spawn_app_id(&app);
+            }
+            Target::Pin => {
+                self.close_dock_windows();
+                self.toggle_pin(app);
+            }
+            Target::Quit => {
+                self.close_dock_windows();
+                self.quit_app(&app);
+            }
         }
-        Ok(())
     }
-
-    pub(super) fn configure_dock_windows(&mut self, surface: &wl_surface::WlSurface) -> bool {
-        let Some(menu) = self
-            .dock_windows
-            .as_mut()
-            .filter(|menu| menu.matches(surface))
-        else {
+    pub(super) fn dock_windows_pointer(&mut self, event: &PointerEvent, qh: &QueueHandle<Self>) {
+        let Some(m) = self.dock_windows.as_mut() else {
+            return;
+        };
+        let hit = m.hit(event.position);
+        match event.kind {
+            PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
+                self.dock_hover_at = None;
+                m.leave_at = None;
+                self.dirty |= m.selected != hit || m.keyboard;
+                m.selected = hit;
+                m.keyboard = false;
+            }
+            PointerEventKind::Leave { .. } => {
+                if !m.pinned {
+                    m.leave_at = Some(Instant::now() + LEAVE_DELAY);
+                }
+                if !m.keyboard {
+                    m.selected = None;
+                    self.dirty = true;
+                }
+            }
+            PointerEventKind::Axis { vertical, .. } => {
+                let steps = m.scroll_steps.rows(vertical, 1);
+                if steps != 0 {
+                    m.offset = m
+                        .offset
+                        .saturating_add_signed(steps as isize * m.layout.columns as isize)
+                        .min(m.max_offset());
+                    m.rows_dirty = true;
+                    m.selected = None;
+                }
+            }
+            PointerEventKind::Press { button: 0x110, .. } => {
+                if let Some(t) = hit {
+                    self.panel_action(t, qh);
+                } else if m.mode == Mode::Expose {
+                    self.close_dock_windows();
+                }
+            }
+            PointerEventKind::Press { button: 0x112, .. } => {
+                if let Some(Target::Window(id) | Target::Close(id)) = hit {
+                    self.panel_action(Target::Close(id), qh);
+                }
+            }
+            _ => {}
+        }
+    }
+    pub(super) fn dock_windows_key(&mut self, key: Keysym, qh: &QueueHandle<Self>) -> bool {
+        let Some(m) = self.dock_windows.as_mut().filter(|m| m.pinned) else {
             return false;
         };
-        if menu.list.surface.wl_surface() == surface {
-            menu.list.configured = true;
-        } else if let Some((_, panel)) = menu.close.as_mut() {
-            panel.configured = true;
+        let targets: Vec<_> = m
+            .rows
+            .iter()
+            .map(|r| Target::Window(r.id))
+            .chain(
+                m.layout
+                    .actions
+                    .iter()
+                    .map(|a| a.0)
+                    .filter(|t| m.enabled(*t)),
+            )
+            .collect();
+        let current = targets
+            .iter()
+            .position(|t| Some(*t) == m.selected)
+            .unwrap_or(m.offset);
+        let n = targets.len();
+        let step = match key {
+            Keysym::Escape => {
+                self.close_dock_windows();
+                return true;
+            }
+            Keysym::Return | Keysym::KP_Enter | Keysym::space => {
+                self.panel_action(targets[current], qh);
+                return true;
+            }
+            Keysym::Delete => {
+                if let Target::Window(id) = targets[current] {
+                    self.panel_action(Target::Close(id), qh);
+                }
+                return true;
+            }
+            Keysym::Home => 0,
+            Keysym::End => n - 1,
+            Keysym::Left | Keysym::ISO_Left_Tab => (current + n - 1) % n,
+            Keysym::Right | Keysym::Tab => (current + 1) % n,
+            Keysym::Up => (current + n - m.layout.columns) % n,
+            Keysym::Down => (current + m.layout.columns) % n,
+            _ => return true,
+        };
+        m.keyboard = true;
+        m.selected = Some(targets[step]);
+        if step < m.rows.len() && !(m.offset..m.offset + m.layout.tiles.len()).contains(&step) {
+            m.offset = (step / m.layout.columns * m.layout.columns).min(m.max_offset());
+            m.rows_dirty = true;
         }
-        self.redraw_dock_windows();
+        self.dirty = true;
         true
     }
-
-    fn redraw_dock_windows(&mut self) {
-        if let Err(error) = self.draw_dock_windows() {
-            eprintln!("could not draw Dock window menu: {error:?}");
-        }
-    }
-
     pub(super) fn draw_dock_windows(&mut self) -> Result<()> {
-        let palette = self.palette();
-        let theme = aurora_common::theme::Theme::from(&self.settings);
-        let tint = acrylic_tint(&self.settings);
-        let opaque = self.settings.opaque_panels();
-        let Some(menu) = self.dock_windows.as_mut() else {
+        use aurora_scene::TextAlign::{Center, Left, Right};
+        use l10n::Key;
+        let Some(m) = self.dock_windows.as_ref().filter(|m| m.list.configured) else {
             return Ok(());
         };
-        let selected = menu.selected.map(|index| menu.rows[index].id);
-        let target = menu.close.as_ref().map(|(id, _)| *id);
-        let visible = menu.visible_rows();
-        let rows = menu.rows.iter().skip(menu.offset).take(visible).map(|row| {
-            (
-                row.title.as_str(),
-                row.ordinal,
-                selected == Some(row.id) || target == Some(row.id),
-                menu.keyboard_selection && menu.close.is_none() && selected == Some(row.id),
-            )
-        });
-        Self::paint_window_panel(
-            self.ribbon_text.engine(),
-            &mut menu.list,
-            &palette,
-            &theme,
-            tint,
-            opaque,
-            rows,
-            "dock.windows",
-        )?;
-        if let Some((_, panel)) = menu.close.as_mut() {
-            let close = l10n::t(l10n::Key::LauncherClose);
-            Self::paint_window_panel(
-                self.ribbon_text.engine(),
-                panel,
-                &palette,
-                &theme,
-                tint,
-                opaque,
-                [(
-                    close.as_str(),
-                    None,
-                    menu.keyboard_selection || menu.close_hover,
-                    menu.keyboard_selection,
-                )],
-                "dock.window-close",
-            )?;
-        }
-        Ok(())
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn paint_window_panel<'a>(
-        text: &aurora_text::TextRenderer,
-        panel: &mut WindowPanel,
-        palette: &ShellPalette,
-        theme: &aurora_common::theme::Theme,
-        tint: (f64, f64, f64, f64),
-        opaque: bool,
-        rows: impl IntoIterator<Item = (&'a str, Option<usize>, bool, bool)>,
-        name: &str,
-    ) -> Result<()> {
-        if !panel.configured {
-            return Ok(());
-        }
-        let (w, h) = (panel.region.width as i32, panel.region.height as i32);
+        let palette = self.palette();
+        let theme = aurora_common::theme::Theme::from(&self.settings);
+        let opaque = self.settings.opaque_panels();
+        let glass = if opaque {
+            theme.surface
+        } else {
+            theme.glass_strong
+        };
+        let pinned = Self::dock_pins(&self.settings)
+            .iter()
+            .any(|id| id.eq_ignore_ascii_case(&m.app_id));
+        let name = self.dock_app_name(&m.app_id);
+        let icon = m
+            .layout
+            .heading
+            .and_then(|(r, ..)| self.app_index(&m.app_id).map(|i| (i, r.width as i32)));
+        let icon = icon.and_then(|(i, w)| self.app_icon_at(i, w));
+        let m = self.dock_windows.as_mut().unwrap();
+        let region = m.layout.region;
+        let (w, h) = (region.width as i32, region.height as i32);
         let mut scene = menu_scene::MenuScene::new(w, h);
+        let expose = m.mode == Mode::Expose;
+        let menu = m.mode == Mode::Menu;
+        let small = TextStyle::new(11., 18., "Inter");
+        let body = TextStyle::new(12., 18., "Inter");
+        let dump = |label: &str, mut r: Region| {
+            r.x += region.x;
+            r.y += region.y;
+            dump_region(label, r);
+        };
+        dump_region(
+            match m.mode {
+                Mode::Preview => "dock.windows",
+                Mode::Menu => "dock.menu",
+                Mode::Expose => "dock.expose",
+            },
+            region,
+        );
         scene.panel(
             Region::new(0, 0, w, h),
-            PANEL_RADIUS,
-            palette.launcher_bg.as_rgba(),
-            Some(palette.glass_border.as_rgba()),
+            m.mode.radius(),
+            if expose && !opaque {
+                theme.scrim()
+            } else {
+                glass
+            },
+            (!expose).then_some(theme.glass_border),
         );
-        dump_region(name, panel.region);
-        let inset = chrome::APP_MENU_INSET;
-        let row_h = chrome::APP_MENU_ROW_HEIGHT;
-        let row_w = (w - 2 * inset).max(1);
-        let style = TextStyle::new(11.0, 16.0, "Inter");
-        for (index, (title, ordinal, selected, keyboard)) in rows.into_iter().enumerate() {
-            let top = inset + index as i32 * row_h;
-            dump_region(
-                &format!("{name}.row"),
-                Region::new(
-                    panel.region.x as i32 + inset,
-                    panel.region.y as i32 + top,
-                    row_w,
-                    row_h,
-                ),
+        if let Some((ic, app, count)) = m.layout.heading {
+            if let Some(icon) = icon {
+                scene.node(ic).image = Some(dock::rgba_icon(&icon));
+            }
+            scene.label(app, &name, heading_style(m.mode), theme.text, Left);
+            scene.label(
+                count,
+                &count_label(m.rows.len()),
+                small,
+                theme.text_2,
+                Center,
             );
-            let color = scene.row(
-                Region::new(inset, top, row_w, row_h),
-                selected,
-                keyboard,
-                palette,
-                theme.focus,
+        }
+        if let Some(line) = m.layout.divider {
+            scene.panel(line, 0., theme.hairline, None);
+        }
+        if m.rows.is_empty() {
+            scene.label(
+                m.layout.tiles[0].card,
+                &l10n::t(Key::DockEmpty),
+                body,
+                theme.text_2,
+                Center,
             );
-            let x = inset + LABEL_INSET;
-            let width = (row_w - 2 * LABEL_INSET).max(1) as f32;
-            let mut title_width = width;
-            let ordinal = ordinal.map(|ordinal| format!("({ordinal})"));
-            if let Some(ordinal) = ordinal.as_deref() {
-                let ordinal_width = text.measure_styled(ordinal, style).ceil();
-                title_width = (width - ordinal_width - LABEL_GAP).max(1.0);
-                let offset = text.measure_styled(title, style).ceil().min(title_width) + LABEL_GAP;
+        }
+        for (tile, row) in m.layout.tiles.iter().zip(m.rows.iter().skip(m.offset)) {
+            dump("dock.windows.row", tile.card);
+            dump("dock.windows.close", tile.dismiss);
+            let selected = m.selected == Some(Target::Window(row.id));
+            let close = m.selected == Some(Target::Close(row.id));
+            let bg = if selected || row.active {
+                theme.accent_soft
+            } else if expose {
+                glass
+            } else if menu {
+                [0; 4]
+            } else {
+                theme.card()
+            };
+            scene.panel(tile.card, if expose { 12. } else { 9. }, bg, None);
+            if selected && m.keyboard || expose && row.active {
+                scene.node(tile.card).stroke = Some(aurora_scene::Stroke::new(theme.accent, 2.));
+            }
+            if let Some(shot) = tile.shot {
+                dump("dock.windows.shot", shot);
+                scene.panel(shot, 6., theme.sidebar, None);
                 scene.label(
-                    Region::new(x + offset as i32, top, ordinal_width as i32, row_h),
-                    ordinal,
-                    style,
-                    color,
-                    aurora_scene::TextAlign::Left,
+                    shot,
+                    &l10n::t(Key::DockUnavailable),
+                    body,
+                    theme.text_2,
+                    Center,
+                );
+            }
+            if row.active {
+                scene.label(
+                    tile.check,
+                    "✓",
+                    TextStyle::new(13., 18., "Inter").weight(WEIGHT_STRONG),
+                    theme.accent,
+                    Center,
+                );
+            }
+            let title = match row.ordinal {
+                Some(n) => format!("{} ({})", row.title, count_label(n)),
+                None => row.title.clone(),
+            };
+            scene.label(
+                tile.title,
+                &title,
+                if m.mode == Mode::Preview { small } else { body }
+                    .weight(aurora_text::WEIGHT_MEDIUM),
+                if row.active { theme.text } else { theme.text_2 },
+                Left,
+            );
+            let meta = if row.minimized {
+                l10n::t(Key::DockMinimized)
+            } else {
+                l10n::one(Key::DockWorkspace, &count_label(row.workspace as usize + 1))
+            };
+            scene.label(
+                tile.meta,
+                &meta,
+                TextStyle::new(10., 18., "Inter"),
+                theme.text_2,
+                Right,
+            );
+            if close || !menu {
+                scene.panel(
+                    tile.dismiss,
+                    if menu { 6. } else { 14. },
+                    if close { theme.danger } else { glass },
+                    None,
                 );
             }
             scene.label(
-                Region::new(x, top, title_width as i32, row_h),
-                title,
-                style,
-                color,
-                aurora_scene::TextAlign::Left,
+                tile.dismiss,
+                "×",
+                TextStyle::new(16., 18., "Inter"),
+                if close { [255; 4] } else { theme.text },
+                Center,
             );
         }
-        if let Some(acrylic) = &panel.acrylic {
-            acrylic.set_tint(tint.0, tint.1, tint.2, tint.3);
-            acrylic.set_enabled(i32::from(!opaque));
+        for &(target, r, caption) in &m.layout.actions {
+            let (key, label) = match target {
+                Target::Show => (Key::DockShowAll, "dock.show"),
+                Target::New => (Key::DockNewWindow, "dock.new"),
+                Target::Pin => (
+                    if pinned {
+                        Key::AppMenuUnpin
+                    } else {
+                        Key::AppMenuPin
+                    },
+                    "dock.pin",
+                ),
+                Target::Quit => (Key::DockQuitAll, "dock.quit"),
+                _ => unreachable!(),
+            };
+            dump(label, r);
+            let selected = m.selected == Some(target);
+            let mut color = scene.row(r, selected, m.keyboard, &palette, theme.accent);
+            if !m.enabled(target) {
+                color[3] = (f32::from(color[3]) * 0.42) as u8;
+            } else if selected && target == Target::Quit {
+                color = theme.danger;
+            }
+            scene.label(
+                caption,
+                &l10n::t(key),
+                if menu { body } else { small },
+                color,
+                if menu { Left } else { Center },
+            );
+        }
+        if let Some(a) = &m.list.acrylic {
+            a.set_enabled(i32::from(!opaque));
         }
         dock::submit_scene(
-            &panel.surface,
-            &mut panel.pool,
-            text,
-            theme,
+            &m.list.surface,
+            &mut m.list.pool,
+            self.ribbon_text.engine(),
+            &theme,
             &scene.root,
             (w, h),
-            1.0,
+            1.,
         )
     }
-
-    fn open_window_close(&mut self, index: usize, qh: &QueueHandle<Self>) -> Result<()> {
-        let Some(menu) = self.dock_windows.as_ref() else {
-            return Ok(());
-        };
-        let id = menu.rows[index].id;
-        let region = close_region(menu.size, menu.list.region, index - menu.offset);
-        let close =
-            self.new_window_panel(&menu.output, region, "aurora-dock-window-close", true, qh)?;
-        if let Some(menu) = self.dock_windows.as_mut() {
-            menu.close = Some((id, close));
-            menu.close_hover = false;
-            menu.leave_at = None;
-        }
-        self.draw_dock_windows()
+}
+fn count_label(n: usize) -> String {
+    aurora_i18n::format_u64_current(n as u64)
+}
+fn heading_style(mode: Mode) -> TextStyle {
+    if mode == Mode::Expose {
+        TextStyle::new(18., 26., "Inter")
+    } else {
+        TextStyle::new(13., 18., "Inter")
     }
-
-    fn activate_dock_window(&mut self, index: usize) {
-        if let Some(id) = self
-            .dock_windows
-            .as_ref()
-            .and_then(|menu| menu.rows.get(index))
-            .map(|row| row.id)
-        {
-            self.close_dock_windows();
-            self.queue_command(ShellCommand::Activate { id });
-        }
-    }
-
-    fn close_dock_window(&mut self) {
-        if let Some((id, _)) = self
-            .dock_windows
-            .as_mut()
-            .and_then(|menu| menu.close.take())
-        {
-            self.queue_command(ShellCommand::Close { id });
-            if let Some(menu) = self.dock_windows.as_mut().filter(|menu| menu.keyboard) {
-                menu.keyboard_selection = true;
-                menu.list.surface.commit();
-            } else {
-                self.leave_dock_windows();
-            }
-            self.redraw_dock_windows();
-        }
-    }
-
-    pub(super) fn dock_windows_pointer(&mut self, event: &PointerEvent, qh: &QueueHandle<Self>) {
-        let Some(menu) = self.dock_windows.as_mut() else {
-            return;
-        };
-        let in_list = menu.list.surface.wl_surface() == &event.surface;
-        let (x, y) = event.position;
-        let inset = f64::from(chrome::APP_MENU_INSET);
-        let row_h = f64::from(chrome::APP_MENU_ROW_HEIGHT);
-        let panel = if in_list {
-            &menu.list
-        } else if let Some((_, panel)) = menu.close.as_ref() {
-            panel
-        } else {
-            return;
-        };
-        let row = (x >= inset
-            && x < panel.region.width - inset
-            && y >= inset
-            && y < panel.region.height - inset)
-            .then(|| ((y - inset) / row_h) as usize);
-        match event.kind {
-            PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
-                menu.leave_at = None;
-                let keyboard_selection = std::mem::take(&mut menu.keyboard_selection);
-                let selected = row.filter(|_| in_list).map(|row| menu.offset + row);
-                let close_hover = !in_list && row.is_some();
-                if menu.selected != selected
-                    || menu.close_hover != close_hover
-                    || keyboard_selection
-                {
-                    menu.selected = selected;
-                    menu.close_hover = close_hover;
-                    self.redraw_dock_windows();
-                }
-            }
-            PointerEventKind::Leave { .. } => {
-                menu.leave_at = Some(Instant::now() + LEAVE_DELAY);
-                menu.close_hover = false;
-                if !menu.keyboard_selection {
-                    menu.selected = None;
-                }
-                self.redraw_dock_windows();
-            }
-            PointerEventKind::Axis { vertical, .. } if in_list => {
-                let steps = menu.scroll_steps.rows(vertical, 1);
-                if steps != 0 {
-                    menu.close = None;
-                    menu.offset = menu
-                        .offset
-                        .saturating_add_signed(steps as isize)
-                        .min(menu.rows.len() - menu.visible_rows());
-                    menu.selected = row.map(|row| menu.offset + row);
-                    self.redraw_dock_windows();
-                }
-            }
-            PointerEventKind::Press { button: 0x110, .. } if row.is_some() => {
-                if in_list {
-                    let index = menu.offset + row.unwrap_or_default();
-                    self.activate_dock_window(index);
-                } else {
-                    self.close_dock_window();
-                }
-            }
-            PointerEventKind::Press { button: 0x111, .. } if in_list && row.is_some() => {
-                let index = menu.offset + row.unwrap_or_default();
-                if let Err(error) = self.open_window_close(index, qh) {
-                    eprintln!("could not open Dock window close menu: {error:?}");
-                }
-            }
-            _ => {}
-        }
-    }
-
-    pub(super) fn dock_windows_key(&mut self, keysym: Keysym, qh: &QueueHandle<Self>) -> bool {
-        let Some(menu) = self
-            .dock_windows
-            .as_mut()
-            .filter(|menu| menu.keyboard || menu.close.is_some())
-        else {
-            return false;
-        };
-        let selected = menu.selected.unwrap_or(menu.offset);
-        if let Some((id, _)) = menu.close.as_ref() {
-            match keysym {
-                Keysym::Return | Keysym::KP_Enter => self.close_dock_window(),
-                Keysym::Escape | Keysym::Left => {
-                    let row = menu.rows.iter().position(|row| row.id == *id);
-                    menu.close = None;
-                    menu.selected = row;
-                    menu.keyboard_selection = menu.keyboard;
-                    if menu.keyboard {
-                        // Destroying the exclusive submenu restores app focus.
-                        // Commit the list to reacquire the previous menu focus.
-                        menu.list.surface.commit();
-                    }
-                    self.redraw_dock_windows();
-                }
-                _ => {}
-            }
-            return true;
-        }
-        menu.keyboard_selection = true;
-        menu.leave_at = None;
-        match keysym {
-            Keysym::Escape | Keysym::Tab | Keysym::ISO_Left_Tab => self.close_dock_windows(),
-            Keysym::Return | Keysym::KP_Enter => self.activate_dock_window(selected),
-            Keysym::Right | Keysym::Menu => {
-                if let Err(error) = self.open_window_close(selected, qh) {
-                    eprintln!("could not open Dock window close menu: {error:?}");
-                }
-            }
-            Keysym::Up | Keysym::Down | Keysym::Home | Keysym::End => {
-                let count = menu.rows.len();
-                let next = match keysym {
-                    Keysym::Up => (selected + count - 1) % count,
-                    Keysym::Down => (selected + 1) % count,
-                    Keysym::Home => 0,
-                    _ => count - 1,
-                };
-                menu.selected = Some(next);
-                menu.offset = menu
-                    .offset
-                    .clamp((next + 1).saturating_sub(menu.visible_rows()), next);
-                self.redraw_dock_windows();
-            }
-            _ => {}
-        }
-        true
-    }
+    .weight(WEIGHT_LABEL)
 }
 
 #[cfg(test)]
@@ -769,21 +1180,5 @@ mod tests {
         assert_eq!(rows[1].ordinal, Some(1));
         assert_eq!(rows[2].title, "Files");
         assert_eq!(rows[2].ordinal, None);
-    }
-
-    #[test]
-    fn geometry_matches_the_studio_dock_window_menu() {
-        let cell = chrome::dock_layout(1, true).apps[0].region;
-        let size = (1440, 900);
-        let list = list_region(size, cell, 3);
-        assert_eq!(list, Region::new(71, 144, 172, 94));
-        assert_eq!(close_region(size, list, 1), Region::new(247, 177, 172, 38));
-
-        let list = list_region((800, 600), Region::new(0, 500, 62, 44), 10);
-        assert_eq!(list, Region::new(71, 418, 172, 178));
-        assert_eq!(
-            close_region((800, 600), Region::new(500, 400, 172, 178), 5),
-            Region::new(324, 545, 172, 38),
-        );
     }
 }

@@ -335,6 +335,7 @@ impl Frame {
                     window.as_xdg()?,
                     theme,
                     app.control_glyphs.as_ref(),
+                    (PREVIEW_WIDTH, PREVIEW_HEIGHT),
                 )
             });
             if let Some(texture) = preview {
@@ -576,18 +577,15 @@ impl Frame {
     }
 }
 
-fn hidden_thumbnail(
+pub(super) fn hidden_thumbnail(
     renderer: &mut GlesRenderer,
     window: &XdgWindow,
     theme: Theme,
     glyphs: Option<&ControlGlyphs>,
+    bounds: (i32, i32),
 ) -> Option<GlesTexture> {
     let size = window.visual_frame_size();
-    let scale = f64::from(overview::fit_scale(
-        PREVIEW_WIDTH,
-        PREVIEW_HEIGHT,
-        (size.w, size.h),
-    ));
+    let scale = f64::from(overview::fit_scale(bounds.0, bounds.1, (size.w, size.h)));
     if size.w <= 0 || size.h <= 0 {
         return None;
     }

@@ -65,25 +65,21 @@ key() { call NotifyKeyboardKeycode "$session" '{}' "$1" "$2" >/dev/null; }
 press() { key "$1" 1; key "$1" 0; }
 
 open_close_menu() {
-    # The first Dock cell opens the list at x=71. Right-click its first row.
-    move 45 164
-    sleep .12
-    click 120 164 273
+    # .dock-actions opens on the app icon with the active window first.
+    click 45 164 273
     sleep .12
 }
 
 press 30 # A inserts "a" at the start of the file.
 open_close_menu
-press 28
+press 111 # Delete requests a normal single-window close.
 wait_for_log "$tmp/comp.log" 'Close { id: 1 }'
 sleep .25
 kill -0 "$editor"
 [[ $(cat "$notes") == original ]]
 
 # The same window must still appear as a selectable row and accept a save.
-move 45 164
-sleep .12
-click 120 164 272
+click 120 100 272
 wait_for_log "$tmp/comp.log" 'Activate { id: 1 }'
 key 29 1; press 31; key 29 0 # Ctrl+S
 for _ in {1..50}; do
@@ -92,9 +88,8 @@ for _ in {1..50}; do
 done
 [[ $(cat "$notes") == aoriginal ]]
 open_close_menu
-# The menu overlaps the Editor title bar at this point. The click must
-# reach the menu instead of starting a title bar drag.
-click 270 166 272
+# The row-end close button must not activate the window.
+click 338 100 272
 timeout 6 tail --pid="$editor" -f /dev/null
 wait "$editor"
 [[ $(grep -c 'Close { id: 1 }' "$tmp/comp.log") == 2 ]]

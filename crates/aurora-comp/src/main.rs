@@ -791,6 +791,7 @@ struct App {
     /// shell connects and after it dies.
     work_areas: Vec<WorkArea>,
     dock_targets: Vec<aurora_common::ipc::DockTarget>,
+    dock_previews: Option<render::DockPreviews>,
     settings_mtime: Option<SystemTime>,
     /// Last input of any kind. The idle policy is measured from here.
     last_input_at: Instant,
@@ -1305,6 +1306,7 @@ fn setup_session_with_outputs(
         // design's default until then.
         work_areas: Vec::new(),
         dock_targets: Vec::new(),
+        dock_previews: None,
         last_input_at: test_hooks::initial_last_input(args),
         pointer_only: false,
         input_since_frame: false,

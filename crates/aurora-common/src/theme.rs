@@ -131,6 +131,15 @@ pub struct Theme {
 }
 
 impl Theme {
+    /// Studio --scrim below the ribbon in .dock-panel.expose.
+    pub fn scrim(&self) -> [u8; 4] {
+        if self.dark {
+            [2, 5, 6, 133]
+        } else {
+            [232, 240, 236, 153]
+        }
+    }
+
     /// Build the theme a settings file describes.
     pub fn from(settings: &Settings) -> Self {
         let table = if settings.dark {

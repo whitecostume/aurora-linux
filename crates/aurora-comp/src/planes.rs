@@ -223,6 +223,7 @@ impl App {
             || self.pending_lock_confirmation.is_some()
             || self.overview
             || self.switcher.is_some()
+            || self.dock_previews.is_some()
             || self.snap_preview.is_some()
             || !self.closing_windows.is_empty()
             || self.dnd_icon.is_some()
@@ -492,6 +493,7 @@ impl Desktop {
             || app.pending_lock_confirmation.is_some()
             || app.overview
             || app.switcher.is_some()
+            || app.dock_previews.is_some()
             || app.dnd_icon.is_some()
             || !app.ime_popups.is_empty()
             || app.workspace_motion(index).is_some()

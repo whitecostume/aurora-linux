@@ -372,8 +372,10 @@ impl Shell {
         let now = Instant::now();
         if let Some((id, start)) = &dock.motion.launching
             && (now.duration_since(*start) > Duration::from_secs(15)
-                || self.running_app(id).is_some() || self.matching_sni_item_for_app(id).is_some()
-                || self.tracked_pids_for_app(id).is_empty()) {
+                || self.running_app(id).is_some()
+                || self.matching_sni_item_for_app(id).is_some()
+                || self.tracked_pids_for_app(id).is_empty())
+        {
             self.docks[dock_index].motion.launching = None;
         }
 
@@ -494,7 +496,12 @@ impl Shell {
                         .find(|(id, _, _)| *id == app_id)
                         .and_then(|(_, _, icon)| self.dock_icon(icon, cell.icon.width as i32))
                 });
-            let motion = self.docks[dock_index].motion.sample(DockAction::App(index),&app_id,now,theme.reduce_motion);
+            let motion = self.docks[dock_index].motion.sample(
+                DockAction::App(index),
+                &app_id,
+                now,
+                theme.reduce_motion,
+            );
             push_dock_cell(
                 &mut root,
                 &mut ids,
@@ -536,7 +543,12 @@ impl Shell {
                     .app_windows(chrome::DOCK_SETTINGS_ID)
                     .any(|window| window.active);
             let icon = self.dock_icon(icon_name, cell.icon.width as i32);
-            let motion = self.docks[dock_index].motion.sample(action,chrome::DOCK_SETTINGS_ID,now,theme.reduce_motion);
+            let motion = self.docks[dock_index].motion.sample(
+                action,
+                chrome::DOCK_SETTINGS_ID,
+                now,
+                theme.reduce_motion,
+            );
             push_dock_cell(
                 &mut root,
                 &mut ids,
@@ -585,7 +597,9 @@ impl Shell {
         if self.app_menu.is_none()
             && !window_list_open
             && let Some(action) = hover
-            && !self.dock_app_id(action).is_some_and(|id| self.app_windows(id).nth(1).is_some())
+            && !self
+                .dock_app_id(action)
+                .is_some_and(|id| self.app_windows(id).nth(1).is_some())
             && let Some(name) = self.dock_hover_label(action)
             && let Some((cell, _)) = regions.iter().find(|(_, target)| *target == action)
         {
@@ -621,7 +635,20 @@ impl Shell {
         }
 
         let fullscreen_fade = self.chrome_opacity(&self.docks[dock_index].output);
-        let fade = fullscreen_fade * self.docks[dock_index].reveal.position();
+        let expose = self
+            .dock_windows
+            .as_ref()
+            .is_some_and(|m| m.exposing(&self.docks[dock_index].output));
+        let fade = if expose {
+            0.
+        } else {
+            fullscreen_fade * self.docks[dock_index].reveal.position()
+        };
+        if let Some(a) = &self.docks[dock_index].acrylic {
+            a.set_enabled(i32::from(
+                !expose && !self.settings.opaque_panels() && fade > 0.,
+            ));
+        }
         self.docks[dock_index].regions = regions;
         let fonts = self.ribbon_text.engine();
         let dock = &mut self.docks[dock_index];
@@ -1018,7 +1045,7 @@ impl Shell {
 #[derive(Default)]
 pub(super) struct Motion {
     cells: Vec<(DockAction, Transition, Transition)>,
-    pub(super) launching: Option<(String,Instant)>,
+    pub(super) launching: Option<(String, Instant)>,
 }
 
 #[derive(Default)]
@@ -1030,47 +1057,102 @@ struct Transition {
 
 impl Transition {
     fn value(&mut self, now: Instant, press: bool, reduce: bool) -> f32 {
-        let to = if self.target {1.} else {0.};
-        let Some(start)=self.start else{return to};
-        let ms=if reduce {70.} else if !press {140.} else if self.target {70.} else {340.};
-        let t=now.saturating_duration_since(start).as_secs_f32()*1000./ms;
-        if t>=1. {self.start=None;return to;}
+        let to = if self.target { 1. } else { 0. };
+        let Some(start) = self.start else { return to };
+        let ms = if reduce {
+            70.
+        } else if !press {
+            140.
+        } else if self.target {
+            70.
+        } else {
+            340.
+        };
+        let t = now.saturating_duration_since(start).as_secs_f32() * 1000. / ms;
+        if t >= 1. {
+            self.start = None;
+            return to;
+        }
         // dock-v2.css --spring, sampled from the current value on reversal.
-        let progress=if press && !self.target && !reduce {
-            let keys=[(0.,0.),(0.12,0.218),(0.26,0.626),(0.40,0.903),(0.56,1.023),(0.66,1.034),(1.,1.)];
-            let p=keys.windows(2).find(|p|t<=p[1].0).unwrap();
-            p[0].1+(p[1].1-p[0].1)*(t-p[0].0)/(p[1].0-p[0].0)
-        }else{1.-(1.-t).powi(3)};
-        self.from+(to-self.from)*progress
+        let progress = if press && !self.target && !reduce {
+            let keys = [
+                (0., 0.),
+                (0.12, 0.218),
+                (0.26, 0.626),
+                (0.40, 0.903),
+                (0.56, 1.023),
+                (0.66, 1.034),
+                (1., 1.),
+            ];
+            let p = keys.windows(2).find(|p| t <= p[1].0).unwrap();
+            p[0].1 + (p[1].1 - p[0].1) * (t - p[0].0) / (p[1].0 - p[0].0)
+        } else {
+            1. - (1. - t).powi(3)
+        };
+        self.from + (to - self.from) * progress
     }
 }
-struct CellMotion { hover:f32,press:f32,launch:Option<f32> }
+struct CellMotion {
+    hover: f32,
+    press: f32,
+    launch: Option<f32>,
+}
 
 impl Motion {
-    pub(super) fn target(&mut self,action:Option<DockAction>,press:bool,reduce:bool){
-        let now=Instant::now();
-        if let Some(a)=action && a!=DockAction::Launcher && !self.cells.iter().any(|c|c.0==a){
-            self.cells.push((a,Transition::default(),Transition::default()));
+    pub(super) fn target(&mut self, action: Option<DockAction>, press: bool, reduce: bool) {
+        let now = Instant::now();
+        if let Some(a) = action
+            && a != DockAction::Launcher
+            && !self.cells.iter().any(|c| c.0 == a)
+        {
+            self.cells
+                .push((a, Transition::default(), Transition::default()));
         }
-        for (a,h,p) in &mut self.cells {
-            let tr=if press {p}else{h};
-            let target=action==Some(*a);
-            if tr.target!=target {
-                tr.from=tr.value(now,press,reduce);
-                tr.target=target;
-                tr.start=Some(now);
+        for (a, h, p) in &mut self.cells {
+            let tr = if press { p } else { h };
+            let target = action == Some(*a);
+            if tr.target != target {
+                tr.from = tr.value(now, press, reduce);
+                tr.target = target;
+                tr.start = Some(now);
             }
         }
     }
-    pub(super) fn animating(&self)->bool{
-        self.launching.is_some() || self.cells.iter().any(|(_,h,p)|h.start.is_some()||p.start.is_some())
+    pub(super) fn animating(&self, reduce: bool) -> bool {
+        (!reduce && self.launching.is_some())
+            || self
+                .cells
+                .iter()
+                .any(|(_, h, p)| h.start.is_some() || p.start.is_some())
     }
-    fn sample(&mut self,action:DockAction,id:&str,now:Instant,reduce:bool)->CellMotion {
-        let (hover,press)=self.cells.iter_mut().find(|c|c.0==action).map_or((0.,0.),|(_,h,p)|(h.value(now,false,reduce),p.value(now,true,reduce)));
-        let launch=self.launching.as_ref().filter(|(app,_)|app==id && action!=DockAction::Trash).map(|(_,start)|{
-            if reduce {1.} else {0.675+0.325*(now.duration_since(*start).as_secs_f32()*std::f32::consts::PI/0.9).cos()}
-        });
-        CellMotion{hover,press,launch}
+    fn sample(&mut self, action: DockAction, id: &str, now: Instant, reduce: bool) -> CellMotion {
+        let (hover, press) = self
+            .cells
+            .iter_mut()
+            .find(|c| c.0 == action)
+            .map_or((0., 0.), |(_, h, p)| {
+                (h.value(now, false, reduce), p.value(now, true, reduce))
+            });
+        let launch = self
+            .launching
+            .as_ref()
+            .filter(|(app, _)| app == id && action != DockAction::Trash)
+            .map(|(_, start)| {
+                if reduce {
+                    1.
+                } else {
+                    0.675
+                        + 0.325
+                            * (now.duration_since(*start).as_secs_f32() * std::f32::consts::PI
+                                / 0.9)
+                                .cos()
+                }
+            });
+        CellMotion {
+            hover,
+            press,
+            launch,
+        }
     }
 }
 
@@ -1090,7 +1172,6 @@ fn push_dock_cell(
     semantic_label: String,
 ) {
     let mut cell_node = SceneNode::new(ids.next(), region_rect(cell.region));
-    cell_node.radius = 12.0;
     cell_node.interactive = true;
     cell_node.semantics = Some(Semantics {
         role: "button".into(),
@@ -1102,24 +1183,41 @@ fn push_dock_cell(
     cell_node.radius = 12. * r;
     cell_node.opacity = 1. - 0.16 * motion.press;
     if focused {
-        cell_node.fill = Some(Fill::LinearGradient {angle_deg:145., stops:vec![
-            GradientStop::new(0.,theme.card_hover()), GradientStop::new(1.,theme.accent_soft)]});
+        cell_node.fill = Some(Fill::LinearGradient {
+            angle_deg: 145.,
+            stops: vec![
+                GradientStop::new(0., theme.card_hover()),
+                GradientStop::new(1., theme.accent_soft),
+            ],
+        });
     } else if motion.hover > 0. {
-        cell_node.fill = Some(Fill::Solid(scale_alpha(theme.card_hover(),motion.hover)));
+        cell_node.fill = Some(Fill::Solid(scale_alpha(theme.card_hover(), motion.hover)));
     }
     if let Some(alpha) = motion.launch {
-        cell_node.stroke = Some(Stroke::new(scale_alpha(theme.accent,alpha),2.));
+        cell_node.stroke = Some(Stroke::new(scale_alpha(theme.accent, alpha), 2.));
     }
-    let lift = if theme.reduce_motion {0.} else {motion.hover};
-    let zoom = if theme.reduce_motion {1.} else {1. + 0.05*lift*(1.-motion.press)-0.1*motion.press};
+    let lift = if theme.reduce_motion {
+        0.
+    } else {
+        motion.hover
+    };
+    let zoom = if theme.reduce_motion {
+        1.
+    } else {
+        1. + 0.05 * lift * (1. - motion.press) - 0.1 * motion.press
+    };
     let size = (cell.icon.width * f64::from(zoom)).round().max(1.) as i32;
     let inset = (cell.icon.width - f64::from(size)) / 2.;
-    let shift = f64::from(2.*lift);
-    let (dx,dy) = match layout.edge {Left=>(shift,0.),Right=>(-shift,0.),Bottom=>(0.,-shift)};
+    let shift = f64::from(2. * lift);
+    let (dx, dy) = match layout.edge {
+        Left => (shift, 0.),
+        Right => (-shift, 0.),
+        Bottom => (0., -shift),
+    };
     let ix = (cell.icon.x - cell.region.x + inset + dx).round() as i32;
     let iy = (cell.icon.y - cell.region.y + inset + dy).round() as i32;
     let mut icon_node = SceneNode::new(ids.next(), SceneRect::xywh(ix, iy, size, size));
-    icon_node.radius = 11.*r*zoom;
+    icon_node.radius = 11. * r * zoom;
     match icon {
         Some(img) => {
             icon_node.image = Some(rgba_icon(&img));
@@ -1150,18 +1248,27 @@ fn push_dock_cell(
 
     // dock-v2.css .run-dot faces the reserved edge on every output.
     if running || background {
-        let (w,h) = if focused {(3,18)} else if background {(6,6)} else {(5,5)};
-        let d=cell.region.width as i32;
-        let mid=(d-h)/2;
-        let rect=match layout.edge {
-            Left=>SceneRect::xywh(-5,mid,w,h),
-            Right=>SceneRect::xywh(d+5-w,mid,w,h),
-            Bottom=>SceneRect::xywh(mid,d+5-w,h,w),
+        let (w, h) = if focused {
+            (3, 18)
+        } else if background {
+            (6, 6)
+        } else {
+            (5, 5)
         };
-        let mut dot=SceneNode::new(ids.next(),rect);
-        dot.radius=w as f32/2.;
-        if background {dot.stroke=Some(Stroke::new(theme.accent,1.5));}
-        else {dot.fill=Some(Fill::Solid(theme.accent));}
+        let d = cell.region.width as i32;
+        let mid = (d - h) / 2;
+        let rect = match layout.edge {
+            Left => SceneRect::xywh(-5, mid, w, h),
+            Right => SceneRect::xywh(d + 5 - w, mid, w, h),
+            Bottom => SceneRect::xywh(mid, d + 5 - w, h, w),
+        };
+        let mut dot = SceneNode::new(ids.next(), rect);
+        dot.radius = w as f32 / 2.;
+        if background {
+            dot.stroke = Some(Stroke::new(theme.accent, 1.5));
+        } else {
+            dot.fill = Some(Fill::Solid(theme.accent));
+        }
         cell_node.children.push(dot);
     }
     root.children.push(cell_node);

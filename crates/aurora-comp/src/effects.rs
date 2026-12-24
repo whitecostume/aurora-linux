@@ -117,6 +117,8 @@ impl Filter {
         let (blur, saturation) = match name {
             "aurora-ribbon" | "aurora-ribbon-secondary" => (22., 1.5),
             "aurora-dock" => (30., 1.65),
+            "aurora-dock-window-list" => (30., 1.),
+            "aurora-app-expose" => (28., 1.),
             "aurora-launcher" => (36., 1.4),
             "aurora-smart-centre" => (46., 1.6),
             "aurora-calendar" | "aurora-clipboard" | "aurora-switcher" => (40., 1.),

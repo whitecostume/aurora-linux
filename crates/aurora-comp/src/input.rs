@@ -1868,6 +1868,21 @@ impl App {
         let mut pressed_focus = None;
         let layer_under_pointer = self.layer_hit(location);
         if state == ButtonState::Pressed {
+            if self
+                .layers
+                .iter()
+                .any(|l| l.namespace == "aurora-dock-window-list" && l.configured)
+                && !self.layers.iter().any(|l| {
+                    matches!(
+                        l.namespace.as_str(),
+                        "aurora-dock" | "aurora-dock-window-list"
+                    ) && layer_under_pointer
+                        .as_ref()
+                        .is_some_and(|(s, _, _)| s == l.surface.wl_surface())
+                })
+            {
+                self.send_shell_event(ShellEvent::DismissDockWindows);
+            }
             let outside_calendar = self
                 .layers
                 .iter()

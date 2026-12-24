@@ -345,6 +345,7 @@ impl App {
         // Output indices are compacted after a detach. Wait for the new
         // per-output icon map before using any of the old indices.
         self.dock_targets.clear();
+        self.dock_previews = None;
         let state = self.layout.outputs.remove(index);
         self.disconnected_workspaces
             .insert(name.to_owned(), state.workspace);

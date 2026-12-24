@@ -622,6 +622,14 @@ pub struct DockTarget {
     pub y: i32,
 }
 
+/// Logical panel-local bounds. Only the compositor samples window pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DockPreview {
+    pub id: u64,
+    pub shot: [i32; 4],
+    pub dismiss: [i32; 4],
+}
+
 /// A snap position. Mirrors the compositor's own enum over the wire.
 ///
 /// Kept as a separate type so `aurora-common` does not depend on the
@@ -777,6 +785,7 @@ pub enum ShellEvent {
     DismissOverlays,
     /// The pointer pressed on a surface other than the calendar flyout.
     DismissCalendar,
+    DismissDockWindows,
     ToggleCalendar,
     Notification {
         title: String,
@@ -874,6 +883,14 @@ pub enum ShellCommand {
     /// A replacement snapshot. Missing windows have no visible Dock cell.
     SetDockTargets {
         targets: Vec<DockTarget>,
+    },
+    AppExpose {
+        app_id: String,
+    },
+    SetDockPreviews {
+        output: u32,
+        app_id: String,
+        previews: Vec<DockPreview>,
     },
     ToggleOverview {
         #[serde(default, skip_serializing_if = "Option::is_none")]

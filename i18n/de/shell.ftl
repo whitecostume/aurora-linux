@@ -161,3 +161,11 @@ launch-cancel = Abbrechen
 launch-architecture = Falsche Architektur. Paket: { $pkg }. System: { $host }.
 launch-damaged = Paket unvollständig oder beschädigt. Erneut herunterladen.
 launch-space = Zu wenig Speicherplatz. Bitte Speicher freigeben.
+
+dock-show-all = Alle Fenster anzeigen
+dock-new-window = Neues Fenster
+dock-quit-all = Alle beenden
+dock-unavailable = Vorschau nicht verfügbar
+dock-minimized = Minimiert
+dock-workspace = Arbeitsfläche { $arg0 }
+dock-empty = Keine offenen Fenster

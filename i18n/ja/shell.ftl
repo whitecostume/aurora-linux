@@ -149,3 +149,11 @@ launch-cancel = キャンセル
 launch-architecture = 非対応の構成です。パッケージは { $pkg }、端末は { $host } です。
 launch-damaged = パッケージが破損しています。再ダウンロードしてください。
 launch-space = ディスク容量が不足しています。空きを確保してください。
+
+dock-show-all = すべてのウィンドウを表示
+dock-new-window = 新規ウィンドウ
+dock-quit-all = すべて終了
+dock-unavailable = プレビューなし
+dock-minimized = 最小化
+dock-workspace = ワークスペース { $arg0 }
+dock-empty = 開いているウィンドウはありません

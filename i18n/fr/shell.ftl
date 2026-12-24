@@ -161,3 +161,11 @@ launch-cancel = Annuler
 launch-architecture = Architecture incompatible. Paquet : { $pkg }. Système : { $host }.
 launch-damaged = Paquet incomplet ou endommagé. Téléchargez-le à nouveau.
 launch-space = Espace disque insuffisant. Libérez de l’espace et réessayez.
+
+dock-show-all = Afficher toutes les fenêtres
+dock-new-window = Nouvelle fenêtre
+dock-quit-all = Tout quitter
+dock-unavailable = Aperçu indisponible
+dock-minimized = Réduite
+dock-workspace = Bureau { $arg0 }
+dock-empty = Aucune fenêtre ouverte

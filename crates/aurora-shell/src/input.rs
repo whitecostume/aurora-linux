@@ -48,6 +48,11 @@ impl PointerHandler for Shell {
                 }
                 _ => {}
             }
+            if matches!(event.kind, PointerEventKind::Release { button: 0x110, .. }) {
+                for dock in &mut self.docks {
+                    dock.motion.target(None, true, self.settings.reduce_motion);
+                }
+            }
             if self
                 .app_menu
                 .as_ref()
@@ -103,15 +108,25 @@ impl PointerHandler for Shell {
                 self.close_dock_windows();
             }
             if let Some(index) = dock_index
-                && let PointerEventKind::Axis { vertical, .. } = &event.kind
+                && let PointerEventKind::Axis {
+                    vertical,
+                    horizontal,
+                    ..
+                } = &event.kind
             {
-                let delta = self.scroll_steps.rows(*vertical, 1);
+                let axis = if vertical.absolute == 0. && vertical.discrete == 0 {
+                    horizontal
+                } else {
+                    vertical
+                };
+                let delta = self.scroll_steps.rows(*axis, 1);
                 self.close_dock_windows();
                 let dock = &mut self.docks[index];
                 let last = self.dock_apps.len().saturating_sub(dock.layout.apps.len());
                 let next = dock.offset.saturating_add_signed(delta as isize).min(last);
                 if next != dock.offset {
                     dock.offset = next;
+                    dock.motion = Default::default();
                     dock.hover = None;
                     self.dirty = true;
                 }
@@ -606,28 +621,19 @@ impl PointerHandler for Shell {
                     .find(|(region, _)| region.contains(x, y))
                     .copied();
                 if let Some((region, action)) = hit {
-                    match button {
-                        0x110 => {
-                            self.close_dock_windows();
-                            self.activate_dock(action, index, qh);
-                        }
-                        0x111 => {
-                            let id = self.dock_app_id(action).map(str::to_owned);
-                            if let Some(id) = id
-                                && let Err(error) = self.open_app_menu(
-                                    id,
-                                    false,
-                                    METRICS.dock_left + dock_windows::cell_right(region),
-                                    METRICS.dock_top + y as i32,
-                                    Some((index, action, region)),
-                                    qh,
-                                )
-                            {
-                                eprintln!("could not open Dock menu: {error:?}");
-                            }
-                        }
-                        _ => {}
+                    if button == 0x110 {
+                        self.docks[index].motion.target(
+                            Some(action),
+                            true,
+                            self.settings.reduce_motion,
+                        );
+                        self.dirty = true;
                     }
+                    if let Err(err) = self.dock_press(index, action, region, button, qh) {
+                        eprintln!("Dock panel: {err:?}");
+                    }
+                } else {
+                    self.close_dock_windows();
                 }
                 continue;
             }
@@ -766,21 +772,6 @@ impl Shell {
         }
         if let Some(menu) = self.app_menu.as_mut() {
             match event.keysym {
-                Keysym::Right => {
-                    let source = menu.dock_source.clone();
-                    if let Some((output, action, cell)) = source
-                        && let Some(index) =
-                            self.docks.iter().position(|dock| dock.output == output)
-                        && self
-                            .dock_app_id(action)
-                            .is_some_and(|app_id| self.app_windows(app_id).next().is_some())
-                    {
-                        self.close_app_menu();
-                        if let Err(error) = self.open_dock_windows(index, action, cell, true, qh) {
-                            eprintln!("could not open Dock window list: {error:?}");
-                        }
-                    }
-                }
                 Keysym::Escape => self.close_app_menu(),
                 Keysym::Return | Keysym::KP_Enter => {
                     let row = menu.selected.or(Some(0));
