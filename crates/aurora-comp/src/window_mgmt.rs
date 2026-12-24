@@ -2220,9 +2220,10 @@ impl App {
         }
         // Deferred from `dropped`; see `dnd_focus_target`.
         if let Some(target) = self.dnd_focus_target.take() {
-            if let Some(index) = self.index_of(&target) {
+            let root = Self::root_surface(&target);
+            if let Some(index) = self.index_of(&root) {
                 self.focus_window_at(index);
-            } else if let Some(index) = self.x11_index_of(&target)
+            } else if let Some(index) = self.x11_index_of(&root)
                 && self.window_on_active_workspace(self.windows[index].x11())
             {
                 self.focus_x11(index);

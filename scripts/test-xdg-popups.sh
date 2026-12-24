@@ -78,8 +78,35 @@ run_scene() {
         fail "protocol failure"
     fi
 }
+run_subsurface_click() {
+    rm -f "$AURORA_SESSION_FILE"
+    RUST_LOG="${RUST_LOG:-aurora_comp=info}" \
+    "$CARGO_TARGET_DIR/debug/aurora-comp" --backend headless --size 1440x900 \
+        --no-xwayland --socket popup-test --test-click-frame 50 \
+        --test-click 215,231 --exit-after-frames 90 \
+        >"$TMP/comp.log" 2>&1 &
+    COMP_PID=$!
+    for _ in {1..100}; do
+        [[ -S "$XDG_RUNTIME_DIR/popup-test" ]] && break
+        sleep 0.02
+    done
+    WAYLAND_DISPLAY=popup-test "$CARGO_TARGET_DIR/debug/aurora-test-client" --csd --subsurface \
+        >"$TMP/client.log" 2>&1 &
+    CLIENT_PID=$!
+    wait "$COMP_PID" || fail "compositor failed"
+    COMP_PID=""
+    kill "$CLIENT_PID" 2>/dev/null || true
+    wait "$CLIENT_PID" 2>/dev/null || true
+    CLIENT_PID=""
+    grep -q 'subsurface clicked (19, 55)' "$TMP/client.log" \
+        || fail "click on above-parent subsurface did not reach the subsurface"
+    if grep -q 'panicked\|protocol error' "$TMP/comp.log" "$TMP/client.log"; then
+        fail "protocol failure"
+    fi
+}
 run_scene 'visible' 990,175
 run_scene 'clicked' 990,175
 run_scene 'dismissed' 1200,700
 run_scene 'lock' 1200,700
-echo 'xdg popup test passed: CSD capabilities, placement, unclipped menu, frame callback, click, dismissal and lock handoff'
+run_subsurface_click
+echo 'xdg popup test passed: CSD capabilities, placement, unclipped menu, subsurface click, frame callback, click, dismissal and lock handoff'

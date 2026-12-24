@@ -273,7 +273,7 @@ fn main() -> Result<()> {
     let drag_log = env::var_os("AURORA_TEST_DRAG_LOG").map(PathBuf::from);
 
     let mut pool = SlotPool::new(1920 * 1080 * 4, &shm).context("creating shm pool")?;
-    let _subsurface = if args.subsurface {
+    let subsurface = if args.subsurface {
         let subcompositor: wl_subcompositor::WlSubcompositor = globals.bind(&qh, 1..=1, ())?;
         let child = compositor.create_surface(&qh);
         let subsurface = subcompositor.get_subsurface(&child, window.wl_surface(), &qh, ());
@@ -289,6 +289,8 @@ fn main() -> Result<()> {
     } else {
         None
     };
+    let subsurface_surface = subsurface.as_ref().map(|(child, _, _)| child.clone());
+    let _subsurface = subsurface;
     let output_state = OutputState::new(&globals, &qh);
     let seat_state = SeatState::new(&globals, &qh);
     let gestures = if args.gestures {
@@ -352,6 +354,7 @@ fn main() -> Result<()> {
         popup_test: args.popup,
         popup: None,
         popup_buffer: None,
+        subsurface_surface,
         seat: None,
         pool,
         data_device_manager,
@@ -400,6 +403,7 @@ struct Client {
     popup_test: bool,
     popup: Option<Popup>,
     popup_buffer: Option<Buffer>,
+    subsurface_surface: Option<wl_surface::WlSurface>,
     seat: Option<wl_seat::WlSeat>,
     pool: SlotPool,
     data_device_manager: DataDeviceManagerState,
@@ -928,6 +932,17 @@ impl PointerHandler for Client {
                     println!("popup clicked");
                     self.popup_buffer = None;
                     self.popup = None;
+                }
+                continue;
+            }
+            if self
+                .subsurface_surface
+                .as_ref()
+                .is_some_and(|surface| surface == &event.surface)
+            {
+                if let PointerEventKind::Press { .. } = event.kind {
+                    let (x, y) = event.position;
+                    println!("subsurface clicked ({x:.0}, {y:.0})");
                 }
                 continue;
             }

@@ -685,20 +685,21 @@ impl App {
     /// The output a surface belongs to. Surfaces that carry no assignment
     /// fall back to the primary output.
     pub(super) fn output_for_surface(&self, surface: &WlSurface) -> usize {
-        if let Some(w) = self.windows.iter().find(|w| w.surface() == surface) {
+        let root = Self::root_surface(surface);
+        if let Some(w) = self.windows.iter().find(|w| w.surface() == &root) {
             return w.output;
         }
         if let Some(layer) = self
             .layers
             .iter()
-            .find(|layer| layer.surface.wl_surface().id() == surface.id())
+            .find(|layer| layer.surface.wl_surface().id() == root.id())
         {
             return layer.output;
         }
         if let Some(lock) = self
             .lock_surfaces
             .iter()
-            .find(|entry| entry.surface.wl_surface() == surface)
+            .find(|entry| entry.surface.wl_surface() == &root)
             && let Some(index) = self
                 .layout
                 .outputs

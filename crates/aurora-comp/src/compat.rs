@@ -142,19 +142,27 @@ impl Compat {
 
 impl App {
     fn focused_surface_origin(&self, surface: &WlSurface) -> Point<f64, Logical> {
-        if let Some(window) = self.windows.iter().find(|w| w.surface() == surface) {
+        let mut offset = Point::<i32, Logical>::from((0, 0));
+        let mut root = surface.clone();
+        while let Some(parent) = smithay::wayland::compositor::get_parent(&root) {
+            offset += with_states(&root, |states| {
+                states
+                    .cached_state
+                    .get::<smithay::wayland::compositor::SubsurfaceCachedState>()
+                    .current()
+                    .location
+            });
+            root = parent;
+        }
+        if let Some(window) = self.windows.iter().find(|w| w.surface() == &root) {
             let pt = match window {
                 ManagedWindow::Xdg(w) => w.visual_surface_origin(),
                 ManagedWindow::X11(w) => w.geometry.loc,
             };
-            return pt.to_f64();
+            return (pt + offset).to_f64();
         }
-        if let Some(layer) = self
-            .layers
-            .iter()
-            .find(|l| l.surface.wl_surface() == surface)
-        {
-            return layer.position.to_f64();
+        if let Some(layer) = self.layers.iter().find(|l| l.surface.wl_surface() == &root) {
+            return (layer.position + offset).to_f64();
         }
         Point::from((0.0, 0.0))
     }

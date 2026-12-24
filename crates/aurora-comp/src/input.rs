@@ -707,6 +707,34 @@ impl SeatHandler for App {
 }
 
 impl App {
+    /// Resolve the interactive surface in an XDG window's surface tree under
+    /// `location`, respecting subsurface stacking and input regions.
+    ///
+    /// Clients such as Chromium implement bubbles (profile avatar dropdown,
+    /// download bubble, extensions) as `wl_subsurface` children of the
+    /// toplevel. Returning the toplevel surface directly routes pointer and
+    /// touch events to the parent window instead of the bubble.
+    pub(super) fn xdg_content_focus(
+        window: &XdgWindow,
+        location: Point<f64, Logical>,
+    ) -> (WlSurface, Point<f64, Logical>) {
+        let origin = window.visual_surface_origin();
+        under_from_surface_tree(window.surface(), location, origin, WindowSurfaceType::ALL)
+            .map_or_else(
+                || (window.surface().clone(), origin.to_f64()),
+                |(surface, surface_origin)| (surface, surface_origin.to_f64()),
+            )
+    }
+
+    /// Walk up the subsurface parent chain to the root surface.
+    pub(super) fn root_surface(surface: &WlSurface) -> WlSurface {
+        let mut current = surface.clone();
+        while let Some(parent) = smithay::wayland::compositor::get_parent(&current) {
+            current = parent;
+        }
+        current
+    }
+
     /// Move the pointer to `location` and tell the surface underneath.
     ///
     /// Returns the focused surface and its origin when the pointer landed on
@@ -786,8 +814,7 @@ impl App {
             match self.hit_test(location) {
                 Some((index, Hit::Content)) => {
                     let window = self.windows[index].xdg();
-                    let origin = window.visual_surface_origin();
-                    Some((window.surface().clone(), origin.to_f64()))
+                    Some(Self::xdg_content_focus(window, location))
                 }
                 _ => None,
             }
@@ -1132,12 +1159,10 @@ impl App {
             return Some(focus);
         }
         if let Some((index, Hit::Content)) = self.window_hit(location) {
-            let w = &self.windows[index];
-            let origin = match w {
-                ManagedWindow::Xdg(w) => w.visual_surface_origin(),
-                ManagedWindow::X11(w) => w.geometry.loc,
+            return match &self.windows[index] {
+                ManagedWindow::Xdg(w) => Some(Self::xdg_content_focus(w, location)),
+                ManagedWindow::X11(w) => Some((w.surface.clone(), w.geometry.loc.to_f64())),
             };
-            return Some((w.surface().clone(), origin.to_f64()));
         }
         None
     }
