@@ -16,6 +16,7 @@ mod input_devices;
 mod input_method;
 mod layout;
 mod machine;
+mod paper;
 mod power_profile;
 mod printers;
 mod reflow;
@@ -140,9 +141,6 @@ const POWER_MODE_H: i32 = 74;
 
 /// The sound page's slider band, from the design's `.row` plus a `.slider`.
 const SOUND_SLIDER_H: i32 = 44;
-
-/// The wallpaper page's previews: the design's `.wall` is 110 px.
-const WALL_PREVIEW_H: i32 = 110;
 
 /// The defaults page's candidate list: a 26 px row per candidate, and the note
 /// that sits under the table.
@@ -1138,10 +1136,7 @@ enum Action {
     SetRange(input_devices::Slider, i32),
     MouseNaturalScroll,
     KeyTest,
-    /// Pick a wallpaper (Auto / Studio Dark / Studio Light).
-    Wallpaper(aurora_common::settings::Wallpaper),
-    ToggleWallpaperAuto,
-    /// Toggle the lock screen's media card.
+    Paper(paper::Control),
     LockMedia,
     /// Toggle the lock screen's notification summary.
     LockNotifications,
@@ -1250,15 +1245,6 @@ fn timer_label(minutes: u32) -> String {
 }
 
 /// A 1 px line between two points, used by the nav's linear icons.
-fn wallpaper_gradient(canvas: &mut RasterSurface, rect: aurora_text::Rect, dark: bool) {
-    let (from, to) = if dark {
-        (TextColor::rgb(5, 9, 11), TextColor::rgb(30, 75, 60))
-    } else {
-        (TextColor::rgb(244, 248, 246), TextColor::rgb(200, 222, 214))
-    };
-    canvas.fill_linear_gradient(rect, 8., 0.35, [(0., from), (1., to)]);
-}
-
 fn draw_line(canvas: &mut RasterSurface, x0: i32, y0: i32, x1: i32, y1: i32, color: TextColor) {
     draw_polyline(canvas, &[(x0, y0), (x1, y1)], color);
 }
@@ -2161,6 +2147,7 @@ fn main() -> Result<()> {
         display_status: String::new(),
         display_failed: false,
         pointer_status: String::new(),
+        paper: Default::default(),
         device_overlay: None,
         scroll_steps: Default::default(),
         drag_range: None,
@@ -2337,6 +2324,7 @@ struct App {
     /// Result of the last pointer apply. Kept separate from `display_status`
     /// so a failure on one tab does not show up on the other.
     pointer_status: String,
+    paper: paper::Gallery,
     device_overlay: Option<SceneNode>,
     scroll_steps: aurora_ui::app::ScrollSteps,
     drag_range: Option<(input_devices::Slider, Region)>,
@@ -2397,6 +2385,7 @@ impl App {
             self.tab,
             Tab::Accounts
                 | Tab::Appearance
+                | Tab::Wallpaper
                 | Tab::Pointer
                 | Tab::Keyboard
                 | Tab::InputMethod
@@ -3114,179 +3103,7 @@ impl App {
                     }));
             }
             Tab::Appearance => unreachable!("appearance always uses reflow"),
-            Tab::Wallpaper => {
-                use aurora_common::settings::Wallpaper;
-                // The design's 壁纸 page: one card holding the two wallpaper
-                // previews and the follow-the-theme switch, then the lock
-                // screen decision as its own card.
-                //
-                // The previews are painted from the same tokens the compositor
-                // uses rather than decoded from the 4K PNGs: decoding two
-                // 3840×2160 images would put ~50 MB through a 6 MB shm buffer to
-                // show which wallpaper is selected, not a photo of it.
-                let desk_rows = 1;
-                let desk = layout::card(0, 0, layout::card_height(desk_rows) + WALL_PREVIEW_H + 20);
-                page.card(&mut canvas, desk);
-                page.title(
-                    &mut canvas,
-                    &mut self.text,
-                    desk,
-                    &tr::t(tr::Key::DesktopWallpaper),
-                );
-                page.title_note(
-                    &mut canvas,
-                    &mut self.text,
-                    desk,
-                    &tr::t(if self.settings.wallpaper == Wallpaper::Auto {
-                        tr::Key::FollowTheme
-                    } else {
-                        tr::Key::Manual
-                    }),
-                );
-                let gap = 8;
-                let preview_w = (desk.rect.width - 2 * layout::CARD_PAD - gap) / 2;
-                let previews = [Wallpaper::Dark, Wallpaper::Light];
-                for (index, choice) in previews.iter().enumerate() {
-                    let x = desk.rect.x + layout::CARD_PAD + index as i32 * (preview_w + gap);
-                    let rect = Region::new(x, desk.rows_top, preview_w, WALL_PREVIEW_H);
-                    let selected = self.settings.wallpaper == *choice
-                        || (self.settings.wallpaper == Wallpaper::Auto
-                            && self.settings.dark == (*choice == Wallpaper::Dark));
-                    // The preview is the wallpaper's own two endpoints: ink to
-                    // a lit corner for Studio Dark, white to a cool grey for
-                    // Studio Light.
-                    wallpaper_gradient(&mut canvas, rect.rect(), *choice == Wallpaper::Dark);
-                    if selected {
-                        canvas.stroke_rounded_rect(
-                            x as f32,
-                            desk.rows_top as f32,
-                            preview_w as f32,
-                            WALL_PREVIEW_H as f32,
-                            8.0,
-                            accent,
-                        );
-                    }
-                    // The design's label chip, which is what keeps the name
-                    // legible over either wallpaper.
-                    let label = match choice {
-                        Wallpaper::Dark => "Studio Dark",
-                        _ => "Studio Light",
-                    };
-                    canvas.fill_rounded_rect(
-                        (x + 8) as f32,
-                        (desk.rows_top + WALL_PREVIEW_H - 20) as f32,
-                        (label.len() as f32 * 4.6 + 12.0).min(preview_w as f32 - 16.0),
-                        14.0,
-                        4.0,
-                        TextColor::rgba(0x04, 0x07, 0x0A, 170),
-                    );
-                    self.text.draw(
-                        &mut canvas,
-                        label,
-                        x + 14,
-                        desk.rows_top + WALL_PREVIEW_H - 18,
-                        preview_w as f32 - 24.0,
-                        8.0,
-                        11.0,
-                        "Inter",
-                        TextWeight::MEDIUM,
-                        TextColor::rgb(0xED, 0xF6, 0xF2),
-                    );
-                    self.regions.push((rect, Action::Wallpaper(*choice)));
-                }
-
-                // The follow-the-theme row, at the card's bottom.
-                let follow_top = desk.rows_top + WALL_PREVIEW_H + 8;
-                let follow = layout::row(desk, 0);
-                let follow = layout::Row {
-                    rect: layout::Rect {
-                        y: follow_top,
-                        ..follow.rect
-                    },
-                    text: layout::Rect {
-                        y: follow_top,
-                        ..follow.text
-                    },
-                    control: layout::Rect {
-                        y: follow_top + ROW_MID - 13,
-                        ..follow.control
-                    },
-                };
-                page.row_rule(&mut canvas, follow);
-                page.row(
-                    &mut canvas,
-                    &mut self.text,
-                    follow,
-                    &tr::t(tr::Key::FollowTheme),
-                    &tr::t(tr::Key::FollowThemeDetail),
-                );
-                let following = self.settings.wallpaper == Wallpaper::Auto;
-                let right = follow.control.x + follow.control.width;
-                page.switch(
-                    &mut canvas,
-                    right,
-                    follow.rect.y + ROW_MID,
-                    following,
-                    self.switches
-                        .position(Action::ToggleWallpaperAuto, following),
-                );
-                self.regions.push((
-                    Region::from(widgets::Painter::switch_region(
-                        right,
-                        follow.rect.y + ROW_MID,
-                    )),
-                    Action::Wallpaper(Wallpaper::Auto),
-                ));
-
-                // The lock screen card: the compositor paints the lock veil
-                // from the same wallpaper, so there is one image to keep in
-                // sync rather than two. Both rows are statements of that; the
-                // blur strength lives in the lock client and is not exposed
-                // here yet.
-                let lock_rows = 2;
-                let lock = layout::card(
-                    0,
-                    desk.rect.height + layout::CARD_GAP,
-                    layout::card_height(lock_rows),
-                );
-                page.card(&mut canvas, lock);
-                page.title(
-                    &mut canvas,
-                    &mut self.text,
-                    lock,
-                    &tr::t(tr::Key::LockWallpaper),
-                );
-                let rows: [(&str, &str, &str); 2] = [
-                    (
-                        &tr::t(tr::Key::SameAsDesktop),
-                        &tr::t(tr::Key::SameAsDesktopDetail),
-                        &tr::t(tr::Key::Enabled),
-                    ),
-                    (
-                        &tr::t(tr::Key::BlurStrength),
-                        &tr::t(tr::Key::BlurStrengthDetail),
-                        &tr::t(tr::Key::Slight),
-                    ),
-                ];
-                for (index, (label, detail, value)) in rows.iter().enumerate() {
-                    let row = layout::row(lock, index as i32);
-                    if index > 0 {
-                        page.row_rule(&mut canvas, row);
-                    }
-                    page.row(&mut canvas, &mut self.text, row, label, detail);
-                    let rect = layout::Rect {
-                        x: row.control.x + row.control.width - 96,
-                        y: row.control.y,
-                        width: 96,
-                        height: widgets::SELECT_H,
-                    };
-                    // Neither row is editable in this build: the lock client
-                    // reads the wallpaper path from the shared settings file
-                    // and applies its own fixed blur. Rendering a select here
-                    // would offer a menu that does not exist.
-                    page.select(&mut canvas, &mut self.text, rect, value);
-                }
-            }
+            Tab::Wallpaper => unreachable!("wallpaper always uses reflow"),
             Tab::Lock => {
                 // The design's 锁屏 page: what the lock screen shows, then the
                 // auto-lock note. The switches write the shared settings file,
@@ -6143,6 +5960,28 @@ impl App {
         // screenshot harness sets the same field through
         // AURORA_SETTINGS_HOVER.
         let (x, y) = self.page_pointer((event.x, event.y));
+        if self.tab == Tab::Wallpaper {
+            if self.paper.confirm.is_some() && matches!(event.kind, PointerEventKind::Axis { .. }) {
+                return true;
+            }
+            if matches!(
+                event.kind,
+                PointerEventKind::Motion { .. } | PointerEventKind::Leave { .. }
+            ) {
+                let hover = self.regions.iter().find_map(|(r, a)| match a {
+                    Action::Paper(c)
+                        if r.contains(x, y)
+                            && matches!(event.kind, PointerEventKind::Motion { .. }) =>
+                    {
+                        Some(c.clone())
+                    }
+                    _ => None,
+                });
+                let changed = self.paper.hover != hover;
+                self.paper.hover = hover;
+                return changed;
+            }
+        }
         match event.kind {
             PointerEventKind::Release { button: 0x110, .. } => self.drag_range = None,
             PointerEventKind::Motion { .. } if self.drag_range.is_some() => {
@@ -6571,14 +6410,10 @@ impl App {
                 self.language_focus = None;
                 self.set_language(language);
             }
-            Action::Wallpaper(choice) => self.settings.wallpaper = choice,
-            Action::ToggleWallpaperAuto => {
-                use aurora_common::settings::Wallpaper;
-                self.settings.wallpaper = match self.settings.wallpaper {
-                    Wallpaper::Auto if self.settings.dark => Wallpaper::Dark,
-                    Wallpaper::Auto => Wallpaper::Light,
-                    _ => Wallpaper::Auto,
-                };
+            Action::Paper(control) => {
+                self.paper
+                    .act(control, &mut self.settings, &mut self.keyboard_focus);
+                self.reflow.reveal = true;
             }
             Action::LockMedia => self.settings.lock.media = !self.settings.lock.media,
             Action::LockNotifications => {
@@ -6827,6 +6662,28 @@ impl App {
     }
 
     fn handle_key(&mut self, event: KeyInput) -> bool {
+        if self.tab == Tab::Wallpaper && self.paper.confirm.is_some() {
+            use paper::Control;
+            match event.keysym {
+                Keysym::Escape => self.activate_action(Action::Paper(Control::Cancel), true),
+                Keysym::Tab | Keysym::ISO_Left_Tab | Keysym::Left | Keysym::Right => {
+                    self.next_focus(self.modifiers.shift)
+                }
+                Keysym::Return | Keysym::KP_Enter | Keysym::space => {
+                    let confirm = self.keyboard_focus == Some(Action::Paper(Control::Confirm));
+                    self.activate_action(
+                        Action::Paper(if confirm {
+                            Control::Confirm
+                        } else {
+                            Control::Cancel
+                        }),
+                        true,
+                    );
+                }
+                _ => {}
+            }
+            return true;
+        }
         if self.keyboard_focus == Some(Action::KeyTest)
             && !matches!(event.keysym, Keysym::Tab | Keysym::ISO_Left_Tab)
         {
@@ -7229,7 +7086,11 @@ impl AuroraApp for App {
             || disk.reduce_transparency != self.settings.reduce_transparency
             || disk.dock != self.settings.dock
             || (self.tab == Tab::Display && disk.fullscreen_vrr != self.settings.fullscreen_vrr)
-            || (self.tab == Tab::Wallpaper && disk.wallpaper != self.settings.wallpaper)
+            || (self.tab == Tab::Wallpaper
+                && (disk.wallpaper != self.settings.wallpaper
+                    || disk.custom_wallpaper != self.settings.custom_wallpaper
+                    || disk.wallpaper_fit != self.settings.wallpaper_fit
+                    || disk.lock_wallpaper_sync != self.settings.lock_wallpaper_sync))
             || (self.tab == Tab::Keyboard && disk.keyboard != self.settings.keyboard)
             || (self.tab == Tab::Pointer && disk.pointer != self.settings.pointer)
             || (self.tab == Tab::Power && disk.power != self.settings.power)
@@ -7259,6 +7120,9 @@ impl AuroraApp for App {
     }
 
     fn on_tick(&mut self, ctx: &mut AppContext<'_>) {
+        if self.paper.poll(&mut self.settings) && self.tab == Tab::Wallpaper {
+            ctx.request_redraw();
+        }
         if self.sound.poll(self.tab == Tab::Sound) && self.tab == Tab::Sound {
             ctx.request_redraw();
         }

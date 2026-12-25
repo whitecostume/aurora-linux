@@ -398,6 +398,7 @@ device_reference() {
     scene "$page" 1440x900 "$page-wide"
     backtab "$tabs"
     expect_layout 0 "width=1118 height=684 nav=224 scale=1.25 .*$pattern"
+    if [[ $page == wallpaper ]]; then wait_for_log "$app_log" 'paper ready thumbnails=3'; fi
     capture "$page-dark-125"
     device_variants "$page"
 }
@@ -847,26 +848,27 @@ mkdir -p "$XDG_DATA_HOME/aurora/backgrounds"
 for wallpaper in dark light; do
     ln -s "$AURORA_ASSET_DIR/wallpapers/studio-$wallpaper-3840x2160.png" "$XDG_DATA_HOME/aurora/backgrounds/"
 done
-device_reference wallpaper 3 'body_stops=3 stop_height=138 .*visible=true focus=Studio Dark$'
+device_reference wallpaper 2 'body_stops=9 stop_height=123 .*visible=true focus=paper-Builtin\(Dark\)$'
 stop_scene
 
 configure '{"text_size":125,"dark":false,"high_contrast":true}'
 scene wallpaper 800x600 wallpaper-compact
 backtab 1
-expect_layout 0 'page=Wallpaper width=698 height=520 nav=176 scale=1.25 .*body_stops=3 stop_height=34 .*visible=true focus=wallpaper-auto$'
+expect_layout 0 'page=Wallpaper width=698 height=520 nav=176 scale=1.25 .*body_stops=9 stop_height=123 .*visible=true focus=paper-Builtin\(Light\)$'
+wait_for_log "$app_log" 'paper ready thumbnails=3'
 capture wallpaper-compact-125
 before=$(wc -l <"$app_log")
 configure '{"text_size":150,"dark":false,"high_contrast":true}'
-expect_layout "$before" 'scale=1.5 .*stop_height=39 .*visible=true focus=wallpaper-auto$'
+expect_layout "$before" 'scale=1.5 .*stop_height=127 .*visible=true focus=paper-Builtin\(Light\)$'
 capture wallpaper-compact-150
-backtab 1
 key 28
 expect_settings '.wallpaper == "light"'
-key 15
+backtab 2
 key 57
 expect_settings '.wallpaper == "auto"'
+key 15
 key 57
-expect_settings '.wallpaper == "light"'
+expect_settings '.wallpaper == "dark"'
 stop_scene
 
 device_reference lock 4 'body_stops=4 stop_height=34 .*visible=true focus=lock-media$'

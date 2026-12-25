@@ -126,3 +126,6 @@ yesterday-time = Hier { $arg0 }
 kind-folder = Dossier
 kind-text = Texte
 kind-extension = Fichier { $arg0 }
+set-wallpaper = Définir comme fond d’écran
+paper-applied = Fond d’écran défini.
+paper-error = Importation impossible. Vérifiez le format et les dimensions.

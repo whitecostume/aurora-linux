@@ -21,7 +21,7 @@ aurora-apps = { path = "../aurora-apps" }
 aurora-audio = { path = "../aurora-audio" }
 aurora-bt = { path = "../aurora-bt" }
 aurora-clipboard = { path = "../aurora-clipboard" }
-aurora-common = { path = "../aurora-common", features = ["logind"] }
+aurora-common = { path = "../aurora-common", features = ["logind", "studio-wallpaper"] }
 aurora-i18n.workspace = true
 aurora-files-core.workspace = true
 aurora-ics = { path = "../aurora-ics" }

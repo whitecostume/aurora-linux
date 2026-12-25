@@ -1,3 +1,4 @@
+mod background;
 mod compat;
 mod control;
 mod cursor;
@@ -888,6 +889,7 @@ struct App {
     shadow_program_failed: bool,
     blur_program: Option<GlesTexProgram>,
     blur_program_failed: bool,
+    background: background::Background,
     wallpaper: Option<GlesTexture>,
     wallpaper_opaque: bool,
     wallpaper_key: Option<WallpaperKey>,
@@ -933,6 +935,7 @@ impl App {
     /// captured; the caller must then exit before the next swap, because the
     /// WSLg Mesa readback path invalidates the window surface.
     pub(crate) fn poll_settings(&mut self) {
+        self.poll_wallpaper();
         let mtime = Settings::mtime();
         if mtime == self.settings_mtime {
             return;
@@ -1372,6 +1375,7 @@ fn setup_session_with_outputs(
         shadow_program_failed: false,
         blur_program: None,
         blur_program_failed: false,
+        background: Default::default(),
         wallpaper: None,
         wallpaper_opaque: false,
         wallpaper_key: None,

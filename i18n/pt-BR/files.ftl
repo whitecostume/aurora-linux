@@ -126,3 +126,6 @@ yesterday-time = Ontem { $arg0 }
 kind-folder = Pasta
 kind-text = Texto
 kind-extension = Arquivo { $arg0 }
+set-wallpaper = Definir como papel de parede
+paper-applied = Papel de parede definido.
+paper-error = Falha na importação. Confira o formato e as dimensões.

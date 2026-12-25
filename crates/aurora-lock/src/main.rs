@@ -111,9 +111,11 @@ fn main() -> Result<ExitCode> {
         println!("boot lock requested");
     }
 
+    let mut settings_mtime = Settings::mtime();
     let mut settings = Settings::load();
     let chooser = chooser::Chooser::new(&settings);
     if chooser.greeter || chooser.switch {
+        settings.lock_wallpaper_sync = false;
         settings.lock.media = false;
         settings.lock.notifications = false;
     }
@@ -195,6 +197,9 @@ fn main() -> Result<ExitCode> {
             login::watch_inventory(inventory_tx)?;
         }
     }
+    let mut choice = wallpaper::Selection::new(&lock.settings, true);
+    let mut stamp = choice.stamp();
+    let mut last_probe = Instant::now();
     while !lock.exit {
         lock.poll_handoff()?;
         if lock.exit {
@@ -246,6 +251,33 @@ fn main() -> Result<ExitCode> {
             }
         }
         let mut background_changed = false;
+        if !lock.chooser.greeter
+            && !lock.chooser.switch
+            && last_probe.elapsed() >= Duration::from_millis(250)
+        {
+            last_probe = Instant::now();
+            let mtime = Settings::mtime();
+            if mtime != settings_mtime
+                && let Ok(disk) = Settings::try_load()
+            {
+                settings_mtime = mtime;
+                // Keep authentication and lock privacy policy fixed while locked.
+                lock.settings.wallpaper = disk.wallpaper;
+                lock.settings.custom_wallpaper = disk.custom_wallpaper;
+                lock.settings.wallpaper_fit = disk.wallpaper_fit;
+                lock.settings.lock_wallpaper_sync = disk.lock_wallpaper_sync;
+                lock.settings.dark = disk.dark;
+            }
+            let next = wallpaper::Selection::new(&lock.settings, true);
+            let next_stamp = next.stamp();
+            if choice != next || stamp != next_stamp {
+                choice = next;
+                stamp = next_stamp;
+                for surface in &mut lock.surfaces {
+                    surface.request_wallpaper(&lock.settings);
+                }
+            }
+        }
         for surface in &mut lock.surfaces {
             background_changed |= surface.poll_wallpaper(&lock.settings);
         }
@@ -367,6 +399,7 @@ struct LockSurfaceState {
     size: (u32, u32),
     background: Option<RasterSurface>,
     wallpaper_job: Option<std::thread::JoinHandle<Option<image::RgbaImage>>>,
+    wallpaper_pending: bool,
 }
 
 impl LockSurfaceState {
@@ -374,14 +407,15 @@ impl LockSurfaceState {
     // into the latest dimensions without delaying the first opaque frame.
     fn request_wallpaper(&mut self, settings: &Settings) {
         let (w, h) = self.size;
-        if w == 0 || h == 0 || self.wallpaper_job.is_some() {
+        self.wallpaper_pending = self.wallpaper_job.is_some();
+        if w == 0 || h == 0 || self.wallpaper_pending {
             return;
         }
-        let studio = wallpaper::studio_for(settings);
+        let selection = wallpaper::Selection::new(settings, true);
         self.wallpaper_job = std::thread::Builder::new()
             .spawn(move || {
                 // prototype.html .lock-wp: 104% cover crop and a 1px Gaussian blur.
-                let decoded = wallpaper::load(studio, w as i32, h as i32, 1.04)?;
+                let decoded = selection.render(w as i32, h as i32, 1.04)?;
                 let image = image::RgbaImage::from_raw(w, h, decoded.pixels)?;
                 Some(image::imageops::blur(&image, 1.0))
             })
@@ -396,19 +430,28 @@ impl LockSurfaceState {
         {
             return false;
         }
-        let Some(image) = self
+        let image = self
             .wallpaper_job
             .take()
-            .and_then(|job| job.join().ok().flatten())
-        else {
-            return false;
-        };
-        if image.dimensions() != self.size {
+            .and_then(|job| job.join().ok().flatten());
+        if self.wallpaper_pending
+            || image
+                .as_ref()
+                .is_some_and(|img| img.dimensions() != self.size)
+        {
             self.request_wallpaper(settings);
             return false;
         }
         let (w, h) = self.size;
-        self.background = Some(lock_background(settings, w as i32, h as i32, Some(&image)));
+        if w == 0 || h == 0 {
+            return false;
+        }
+        self.background = Some(lock_background(
+            settings,
+            w as i32,
+            h as i32,
+            image.as_ref(),
+        ));
         true
     }
 }
@@ -571,6 +614,7 @@ impl Lock {
             size: (0, 0),
             background: None,
             wallpaper_job: None,
+            wallpaper_pending: false,
         });
     }
 

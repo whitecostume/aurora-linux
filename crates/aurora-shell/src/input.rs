@@ -87,7 +87,21 @@ impl PointerHandler for Shell {
                     );
                     continue;
                 }
+                if self.transfer.dragging()
+                    && matches!(
+                        event.kind,
+                        PointerEventKind::Leave { .. } | PointerEventKind::Enter { .. }
+                    )
+                {
+                    continue;
+                }
                 let open = d.pointer(event, self.modifiers);
+                if matches!(event.kind, PointerEventKind::Motion { .. }) {
+                    self.start_desktop_drag(qh);
+                }
+                if matches!(event.kind, PointerEventKind::Release { button: 0x110, .. }) {
+                    self.transfer.clear_source();
+                }
                 if matches!(event.kind, PointerEventKind::Press { .. }) {
                     self.close_dock_windows();
                 }

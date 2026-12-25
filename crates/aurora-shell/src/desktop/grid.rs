@@ -87,6 +87,24 @@ impl Grid {
         assigned
     }
 
+    pub fn nearest_vacant(
+        &self,
+        at: (i32, i32),
+        occupied: impl Iterator<Item = Cell>,
+    ) -> Option<Cell> {
+        let taken: BTreeSet<_> = occupied.collect();
+        self.order
+            .iter()
+            .copied()
+            .filter(|c| !taken.contains(c))
+            .min_by_key(|c| {
+                let r = self.slots[c];
+                let x = i64::from(r.left + r.width() / 2) - i64::from(at.0);
+                let y = i64::from(r.top + r.height() / 2) - i64::from(at.1);
+                x * x + y * y
+            })
+    }
+
     /// Resolve the entire group before changing a single saved cell.
     pub fn destination(
         &self,
@@ -182,6 +200,14 @@ mod tests {
         );
         let cells = BTreeMap::from([(0, [0, 0]), (1, [0, 1]), (2, [1, 1])]);
         let selected = BTreeSet::from([0, 1]);
+        assert_eq!(
+            grid.nearest_vacant((1256, 204), cells.values().copied()),
+            Some([1, 0])
+        );
+        assert_eq!(
+            grid.nearest_vacant((1256, 204), grid.order.iter().copied()),
+            None
+        );
         let result = grid.destination(&cells, &selected, 0, (-118, 0)).unwrap();
         assert_eq!(result[&0], [2, 0]);
         assert_eq!(result[&1], [2, 1]);

@@ -163,6 +163,10 @@ mod enabled {
         #[arg(long, hide = true)]
         pub(crate) test_mica_checker: bool,
 
+        /// Test-only: interrupt a one-finger desktop drag before release.
+        #[arg(long, hide = true)]
+        pub(crate) test_desktop_touch: bool,
+
         /// Test-only: inject a three-finger workspace swipe.
         #[arg(long, hide = true)]
         pub(crate) test_touch_swipe: bool,
@@ -260,6 +264,7 @@ mod enabled {
         pub(crate) maximize: bool,
         pub(crate) maximize_done: bool,
         pub(crate) mica_checker: bool,
+        pub(crate) desktop_touch: bool,
         pub(crate) touch_swipe: bool,
         pub(crate) touchpad_gesture: bool,
         pub(crate) lock: bool,
@@ -355,6 +360,7 @@ mod enabled {
                 maximize: t.test_maximize,
                 maximize_done: false,
                 mica_checker: t.test_mica_checker,
+                desktop_touch: t.test_desktop_touch,
                 touch_swipe: t.test_touch_swipe,
                 touchpad_gesture: t.test_touchpad_gesture,
                 lock: t.test_lock,
@@ -1185,6 +1191,16 @@ mod enabled {
                 }
             }
 
+            if self.test.desktop_touch {
+                let time = self.frames as u32 * 16;
+                match self.frames {
+                    90 => self.on_touch_down(1, Point::from((1372., 84.)), time),
+                    98 => self.on_touch_motion(1, Point::from((1256., 84.)), time),
+                    106 => self.on_touch_cancel(),
+                    114 => self.on_touch_up(1, time),
+                    _ => {}
+                }
+            }
             if self.test.touch_swipe {
                 let slots = [(1, 900.0, 400.0), (2, 940.0, 430.0), (3, 980.0, 400.0)];
                 match self.frames {

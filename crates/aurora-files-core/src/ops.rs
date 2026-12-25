@@ -10,6 +10,8 @@
 //! is what makes a file recoverable from another file manager and what the
 //! "restore" path reads.
 
+pub mod drop;
+
 use std::{
     ffi::{CString, OsString},
     fs, io,

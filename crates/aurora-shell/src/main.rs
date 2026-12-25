@@ -301,9 +301,11 @@ fn main() -> Result<()> {
         search_ime: search_ime::SearchIme::new(&globals, &qh),
         layer_shell,
         shm,
+        transfer: desktop::transfer::Transfer::new(&event_loop, &globals, &qh)?,
         globals,
         desktop: None,
         desktop_previews: desktop::previews(&event_loop)?,
+        desktop_wallpaper: desktop::wallpapers(&event_loop, &qh)?,
         ribbons: Vec::new(),
         docks: Vec::new(),
         dock_apps: chrome::PINNED_APPS
@@ -883,8 +885,10 @@ struct Shell {
     /// One 32 px ribbon per output, in the compositor's output order.
     ribbons: Vec<Ribbon>,
     globals: wayland_client::globals::GlobalList,
+    transfer: desktop::transfer::Transfer,
     desktop: Option<desktop::Desktop>,
     desktop_previews: std::sync::mpsc::Sender<desktop::Preview>,
+    desktop_wallpaper: std::sync::mpsc::SyncSender<PathBuf>,
 
     docks: Vec<Dock>,
     dock_apps: Vec<String>,
@@ -2300,6 +2304,8 @@ impl SeatHandler for Shell {
         seat: wl_seat::WlSeat,
         capability: Capability,
     ) {
+        self.transfer
+            .attach(&mut self.seat_state, qh, &seat, capability);
         if capability == Capability::Pointer && self.pointer.is_none() {
             self.pointer = self.seat_state.get_pointer(qh, &seat).ok();
             if let Some(pointer) = &self.pointer {
@@ -2321,6 +2327,10 @@ impl SeatHandler for Shell {
         _: wl_seat::WlSeat,
         capability: Capability,
     ) {
+        if capability == Capability::Touch {
+            self.transfer.touch = None;
+            self.cancel_touch();
+        }
         if capability == Capability::Pointer
             && let Some(pointer) = self.pointer.take()
         {
@@ -2336,7 +2346,10 @@ impl SeatHandler for Shell {
         }
     }
 
-    fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, _: wl_seat::WlSeat) {}
+    fn remove_seat(&mut self, _: &Connection, _: &QueueHandle<Self>, seat: wl_seat::WlSeat) {
+        self.transfer.detach(&seat);
+        self.cancel_touch();
+    }
 }
 
 impl ShmHandler for Shell {

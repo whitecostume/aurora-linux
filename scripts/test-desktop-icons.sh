@@ -175,7 +175,9 @@ sleep .6
 capture photo
 [[ $(convert "$out/photo.png" -format '%[hex:p{1362,324}]' info:) == FF0000* ]]
 context_menu 1372 324
-click 1200 523
+# The image-only wallpaper action shifts the final trash row down by 32px.
+wait_for_log "$log" 'desktop-popup .*SetWallpaper.*Trash, Rect { left: 1153, top: 541, right: 1365, bottom: 571 }'
+click 1200 556
 sleep .35
 [[ -e "$XDG_DATA_HOME/Trash/files/image.png" ]]
 # Two disposable entries, added to the selection via Ctrl and Shift.

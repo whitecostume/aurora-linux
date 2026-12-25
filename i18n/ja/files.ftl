@@ -114,3 +114,6 @@ yesterday-time = 昨日 { $arg0 }
 kind-folder = フォルダー
 kind-text = テキスト
 kind-extension = { $arg0 } ファイル
+set-wallpaper = デスクトップの壁紙に設定
+paper-applied = 壁紙を設定しました。
+paper-error = 画像の形式とサイズを確認してください。

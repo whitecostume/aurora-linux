@@ -48,6 +48,11 @@ pub struct Settings {
     /// Which wallpaper the desktop draws. `Auto` follows `dark`.
     #[serde(deserialize_with = "compatible_enum")]
     pub wallpaper: Wallpaper,
+    /// A single managed basename, relative to the private wallpapers directory.
+    pub custom_wallpaper: Option<PathBuf>,
+    #[serde(deserialize_with = "compatible_enum")]
+    pub wallpaper_fit: WallpaperFit,
+    pub lock_wallpaper_sync: bool,
     /// Do not disturb: incoming notifications are recorded but not shown.
     pub dnd: bool,
     /// Interface language. First-party clients read this file, so changing it
@@ -275,6 +280,16 @@ impl CalendarEvent {
 pub struct StoreSettings {
     /// Catalogue URL override. Empty means the built-in default.
     pub url: String,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum WallpaperFit {
+    #[default]
+    Fill,
+    Fit,
+    Stretch,
+    Center,
 }
 
 /// Which Studio wallpaper the desktop paints.
@@ -514,6 +529,9 @@ impl Default for Settings {
             text_size: TextSize::default(),
             clipboard_history: false,
             wallpaper: Wallpaper::default(),
+            custom_wallpaper: None,
+            wallpaper_fit: WallpaperFit::Fill,
+            lock_wallpaper_sync: true,
             dnd: false,
             language: crate::i18n::Language::ZhCn,
             displays: Vec::new(),
@@ -780,6 +798,8 @@ mod tests {
     #[test]
     fn wallpaper_and_dnd_default_and_round_trip() {
         let mut settings = Settings::default();
+        assert_eq!(settings.wallpaper_fit, WallpaperFit::Fill);
+        assert!(settings.lock_wallpaper_sync && settings.custom_wallpaper.is_none());
         assert_eq!(settings.wallpaper, Wallpaper::Auto);
         assert!(!settings.dnd);
         assert!(
@@ -792,10 +812,16 @@ mod tests {
         settings.dark = true;
         assert!(!settings.wallpaper.is_dark(true), "an explicit pick wins");
 
+        settings.custom_wallpaper = Some("my image.webp".into());
+        settings.wallpaper_fit = WallpaperFit::Fit;
+        settings.lock_wallpaper_sync = false;
         settings.dnd = true;
         let json = serde_json::to_string(&settings).unwrap();
         let back: Settings = serde_json::from_str(&json).unwrap();
         assert_eq!(back.wallpaper, Wallpaper::Light);
+        assert_eq!(back.custom_wallpaper, settings.custom_wallpaper);
+        assert_eq!(back.wallpaper_fit, WallpaperFit::Fit);
+        assert!(!back.lock_wallpaper_sync);
         assert!(back.dnd);
         assert!(
             json.contains("\"wallpaper\":\"light\""),

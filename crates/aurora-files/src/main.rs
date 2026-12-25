@@ -55,7 +55,9 @@ use aurora_ui::{
 };
 
 mod chooser;
+mod desktop_drop;
 mod sidebar;
+mod wallpaper;
 
 // The design's file manager, at its own sizes: `.files-side` is 178 px,
 // `.files-toolbar` 40, `.files-head` 29, `.frow` 37, `.files-status` 24. The
@@ -190,6 +192,8 @@ fn main() -> Result<()> {
 
     let mut app = App {
         external_drop: None,
+        file_offer: None,
+        pasting: None,
         drop_events,
         drop_sender,
         next_drop_id: 0,
@@ -209,6 +213,7 @@ fn main() -> Result<()> {
         ime_cursor: None,
         modifiers: Modifiers::default(),
         needs_reload: true,
+        wallpaper: None,
         picker: chooser,
         chooser_only,
         remember_choice: false,
@@ -431,6 +436,8 @@ struct App {
     /// clears it. It is separate from [`Self::drag`], which is the in-window
     /// gesture and the source side of a drag out.
     external_drop: Option<ExternalDrop>,
+    file_offer: Option<aurora_ui::app::AppSelection>,
+    pasting: Option<u64>,
     /// Results of background copies started by an external drop. The UI polls
     /// this so a slow source pipe or a large file never blocks a frame.
     drop_events: Receiver<DropOutcome>,
@@ -461,6 +468,7 @@ struct App {
     ime_cursor: Option<[i32; 4]>,
     modifiers: Modifiers,
     needs_reload: bool,
+    wallpaper: Option<std::thread::JoinHandle<std::io::Result<()>>>,
     /// Open With dialog: shown when no application is the default for a file
     /// the user opened. Picking an entry starts it and can remember the
     /// choice.
@@ -579,6 +587,7 @@ struct Drag {
     /// grab for that press is alive. `None` for the headless hook, which has
     /// no real press and therefore cannot start a compositor drag.
     press_serial: Option<u32>,
+    desktop: desktop_drop::DesktopDrag,
 }
 
 impl Drag {
@@ -590,6 +599,7 @@ impl Drag {
             active: false,
             target: None,
             press_serial,
+            desktop: Default::default(),
         }
     }
 }
@@ -708,6 +718,7 @@ struct ContextMenu {
 enum MenuAction {
     Open,
     OpenWith,
+    SetWallpaper,
     Compress,
     Extract,
     Copy,
@@ -786,6 +797,7 @@ fn menu_label(action: MenuAction) -> String {
     let key = match action {
         MenuAction::Open => return aurora_i18n::common::files_open(),
         MenuAction::OpenWith => files::Key::OpenWith,
+        MenuAction::SetWallpaper => files::Key::SetWallpaper,
         MenuAction::Compress => files::Key::CompressZip,
         MenuAction::Extract => files::Key::ExtractHere,
         MenuAction::Copy => files::Key::Copy,
@@ -914,7 +926,12 @@ impl App {
             self.context = None;
             return;
         }
-        let mut menu = ContextMenu::new(x, y, target, !self.browser.clipboard().0.is_empty());
+        let mut menu = ContextMenu::new(
+            x,
+            y,
+            target,
+            self.file_offer.is_some() || !self.browser.clipboard().0.is_empty(),
+        );
         if collection {
             menu.items.retain(|action| {
                 matches!(
@@ -950,6 +967,14 @@ impl App {
                 .position(|action| *action == MenuAction::Trash)
                 .unwrap_or(menu.items.len());
             menu.items.insert(index, action);
+            if !collection
+                && !item.is_dir
+                && self.browser.selection().len() == 1
+                && aurora_common::wallpaper::supported(&item.path)
+            {
+                use MenuAction::*;
+                menu.items = vec![Open, OpenWith, SetWallpaper, Rename, Copy, Trash];
+            }
         }
         self.context = Some(menu);
     }
@@ -1601,6 +1626,7 @@ impl App {
         }
         let (paths, cut) = self.browser.clipboard();
         if paths.is_empty() {
+            self.paste_file_offer();
             return;
         }
         let paths = paths.to_vec();
@@ -1757,6 +1783,7 @@ impl App {
             // The hook has no pointer press, so it has no serial the
             // compositor would accept for `start_drag`.
             press_serial: None,
+            desktop: Default::default(),
         });
         if env::var_os("AURORA_FILES_DRAG_DROP").is_some()
             && let Some(drag) = self.drag.take()
@@ -2113,6 +2140,9 @@ impl App {
 
     /// Apply a finished background copy on the UI thread.
     fn apply_drop_outcome(&mut self, outcome: DropOutcome) {
+        if self.pasting == Some(outcome.id) {
+            self.pasting = None;
+        }
         self.dnd_log(&format!("external-finish {}", outcome.id));
         // `reload` clears the transient status/error lines, so the listing is
         // refreshed first and the outcome written afterwards.
@@ -2247,8 +2277,16 @@ impl App {
             surface: self.build_drag_icon(&label),
             offset: DRAG_ICON_OFFSET,
         });
+        let drag = self.drag.as_mut().unwrap();
+        drag.desktop = desktop_drop::DesktopDrag::snapshot(&drag.paths);
+        use aurora_ui::app::AppDndAction;
         ctx.start_drag(OutgoingDrag {
-            mimes: vec!["text/uri-list", "text/plain"],
+            mimes: vec![
+                ops::drop::URI_LIST,
+                "text/plain",
+                ops::drop::DESKTOP_TRANSFER,
+            ],
+            actions: AppDndAction::Copy | AppDndAction::Move,
             serial,
             icon,
         });
@@ -2318,14 +2356,7 @@ impl App {
     fn drag_payload(&self, mime: &str) -> Option<String> {
         let drag = self.drag.as_ref()?;
         match mime {
-            "text/uri-list" => {
-                let mut payload = String::new();
-                for path in &drag.paths {
-                    payload.push_str(&uri_for_path(path));
-                    payload.push('\n');
-                }
-                Some(payload)
-            }
+            ops::drop::URI_LIST => Some(ops::drop::uris(&drag.paths)),
             "text/plain" => Some(
                 drag.paths
                     .iter()
@@ -3852,7 +3883,8 @@ impl App {
             })
         });
         feedback.paint(&mut canvas, &self.theme, controls);
-        canvas_node(1, width, height, &canvas, Vec::new())
+        let overlay = self.wallpaper_menu(width, height);
+        canvas_node(1, width, height, &canvas, overlay.into_iter().collect())
     }
 
     fn sync_ime(&self, ctx: &mut AppContext<'_>) {
@@ -3899,6 +3931,9 @@ impl App {
         };
         let theme = self.theme;
         let colour = |rgba: [u8; 4]| TextColor::rgba(rgba[0], rgba[1], rgba[2], rgba[3]);
+        if menu.items.contains(&MenuAction::SetWallpaper) {
+            return;
+        }
         let file_menu = self.trash_view.is_none();
         let card = colour(if file_menu {
             theme.surface
@@ -4656,34 +4691,6 @@ fn parse_drop_line(mime: &str, line: &str) -> Option<PathBuf> {
         }
     }
     None
-}
-
-/// The `file://` URI a drag advertises for `path`.
-///
-/// Path bytes outside the URI unreserved set are percent-encoded: a file name
-/// with a space, `#` or non-ASCII character must survive the text round trip
-/// through another process. A relative path (possible when
-/// `AURORA_FILES_START` is relative) is made absolute first, because
-/// `file://` has no meaning otherwise.
-fn uri_for_path(path: &Path) -> String {
-    let absolute = if path.is_absolute() {
-        path.to_path_buf()
-    } else {
-        env::current_dir()
-            .map(|directory| directory.join(path))
-            .unwrap_or_else(|_| path.to_path_buf())
-    };
-    let mut uri = String::from("file://");
-    for byte in absolute.to_string_lossy().bytes() {
-        let unreserved =
-            byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'/');
-        if unreserved {
-            uri.push(char::from(byte));
-        } else {
-            uri.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    uri
 }
 
 /// A local calendar time, as `localtime_r` reports it.
@@ -5566,6 +5573,16 @@ impl App {
                     self.open_with(index);
                 }
             }
+            MenuAction::SetWallpaper => {
+                if self.wallpaper.is_none()
+                    && let Some(item) = target.and_then(|i| self.browser.item(i))
+                {
+                    let path = item.path.clone();
+                    self.wallpaper = Some(std::thread::spawn(move || {
+                        aurora_common::wallpaper::set_from_file(&path)
+                    }));
+                }
+            }
             MenuAction::Copy => self.set_clipboard(false),
             MenuAction::Compress => self.compress_selection(),
             MenuAction::Extract => {
@@ -6009,6 +6026,7 @@ impl AuroraApp for App {
                                 active: true,
                                 target,
                                 press_serial: None,
+                                desktop: Default::default(),
                             });
                             ctx.request_redraw();
                         }
@@ -6107,6 +6125,14 @@ impl AuroraApp for App {
         target.is_some()
     }
 
+    fn on_selection(&mut self, offer: Option<aurora_ui::app::AppSelection>) {
+        self.file_offer = offer
+            .filter(|o| o.with_mime_types(|types| types.iter().any(|m| m == ops::drop::URI_LIST)));
+        if self.file_offer.is_some() {
+            self.dnd_log("clipboard-uri-list");
+        }
+    }
+
     fn on_drop_leave(&mut self, ctx: &mut AppContext<'_>) {
         if self.external_drop.take().is_some() {
             self.dnd_log("external-leave");
@@ -6147,10 +6173,15 @@ impl AuroraApp for App {
         ctx.request_redraw();
     }
 
-    fn on_drag_send(&mut self, mime: &str) -> Option<Vec<u8>> {
-        let payload = self.drag_payload(mime)?;
-        self.dnd_log(&format!("send {mime} {}", payload.len()));
-        Some(payload.into_bytes())
+    fn on_drag_send(&mut self, mime: &str, fd: std::os::fd::OwnedFd) {
+        if mime == ops::drop::DESKTOP_TRANSFER {
+            if let Some(drag) = &mut self.drag {
+                drag.desktop.send(fd, &drag.paths);
+            }
+        } else if let Some(payload) = self.drag_payload(mime) {
+            self.dnd_log(&format!("send {mime} {}", payload.len()));
+            ops::drop::send(fd, move || payload);
+        }
     }
 
     fn on_drag_source_event(&mut self, ctx: &mut AppContext<'_>, event: DragSourceEvent) {
@@ -6159,9 +6190,13 @@ impl AuroraApp for App {
                 self.dnd_log(&format!("accept {mime}"));
             }
             DragSourceEvent::DropPerformed => {
+                if let Some(drag) = &mut self.drag {
+                    drag.desktop.dropped = true;
+                }
                 self.dnd_log("drop-performed");
             }
             DragSourceEvent::Finished => {
+                self.needs_reload |= self.drag.as_ref().is_some_and(|d| d.desktop.sent);
                 self.dnd_log("finished");
                 self.finish_external_drag();
                 ctx.request_redraw();
@@ -6172,6 +6207,9 @@ impl AuroraApp for App {
                 ctx.request_redraw();
             }
             DragSourceEvent::Action(action) => {
+                if let Some(drag) = &mut self.drag {
+                    drag.desktop.move_selected = action == aurora_ui::app::AppDndAction::Move;
+                }
                 self.dnd_log(&format!("source-action {action:?}"));
             }
         }
@@ -6207,6 +6245,15 @@ impl AuroraApp for App {
 
     fn on_tick(&mut self, ctx: &mut AppContext<'_>) {
         let mut redraw = false;
+        if self.wallpaper.as_ref().is_some_and(|job| job.is_finished()) {
+            if matches!(self.wallpaper.take().unwrap().join(), Ok(Ok(()))) {
+                self.status = files::t(files::Key::PaperApplied);
+                self.error.clear();
+            } else {
+                self.error = files::t(files::Key::PaperError);
+            }
+            redraw = true;
+        }
         if self.poll_storage() {
             redraw = true;
         }
@@ -6546,6 +6593,7 @@ mod tests {
 
     #[test]
     fn drag_uri_percent_encodes_the_path() {
+        let uri_for_path = |path: &Path| ops::drop::uris(&[path.to_owned()]).trim_end().to_owned();
         assert_eq!(
             uri_for_path(Path::new("/home/u/notes.txt")),
             "file:///home/u/notes.txt"

@@ -5,7 +5,9 @@ use aurora_common::settings::data::DesktopSort as OrderingKey;
 use aurora_files_core::ops;
 use aurora_ui::flex::{Element as E, LayoutAlignItems, LayoutJustify, layout_to_scene};
 use l10n::{Key::*, t};
-use std::os::unix::{ffi::OsStrExt, fs::MetadataExt};
+#[cfg(test)]
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Action {
@@ -16,6 +18,7 @@ pub(crate) enum Action {
     Snap,
     Align,
     Wallpaper,
+    SetWallpaper,
     Order(OrderingKey),
     Open,
     With,
@@ -61,13 +64,13 @@ impl Drop for Popup {
 }
 
 impl Desktop {
-    fn paths(&self) -> Vec<PathBuf> {
+    pub(super) fn paths(&self) -> Vec<PathBuf> {
         self.selected
             .iter()
             .map(|&i| self.files[i].item.path.clone())
             .collect()
     }
-    fn unchanged(&self) -> bool {
+    pub(super) fn unchanged(&self) -> bool {
         self.selected.iter().all(|&i| {
             let file = &self.files[i];
             file.item
@@ -91,22 +94,7 @@ impl Desktop {
     }
 }
 
-fn uris(paths: &[PathBuf]) -> String {
-    use std::fmt::Write as _;
-    let mut result = String::new();
-    for path in paths {
-        result.push_str("file://");
-        for &b in path.as_os_str().as_bytes() {
-            if b.is_ascii_alphanumeric() || b"/-._~".contains(&b) {
-                result.push(char::from(b));
-            } else {
-                let _ = write!(result, "%{b:02X}");
-            }
-        }
-        result.push_str("\r\n");
-    }
-    result
-}
+use ops::drop::uris;
 
 #[test]
 fn desktop_file_uris_escape_bytes_and_line_breaks() {
@@ -233,6 +221,9 @@ impl Shell {
                     .args(paths.iter().filter_map(|p| p.file_name()));
             }),
             Wallpaper => self.open_settings(Some("wallpaper")),
+            SetWallpaper if paths.len() == 1 => {
+                self.desktop_wallpaper.try_send(paths[0].clone())?
+            }
             Terminal => {
                 fs::create_dir_all(&dir)?;
                 Self::spawn_session_app("org.aurora.Terminal", "aurora-term", |cmd| {
@@ -534,7 +525,7 @@ impl Popup {
         match &mut self.mode {
             Mode::Menu { at, file, sort } => {
                 let single = d.selected.len() == 1;
-                let rows = if *file {
+                let mut rows = if *file {
                     vec![
                         (Open, DesktopOpen, "Enter", true),
                         (With, DesktopWith, "", single),
@@ -568,6 +559,14 @@ impl Popup {
                         (Wallpaper, DesktopWallpaper, "", true),
                     ]
                 };
+                if *file
+                    && single
+                    && let Some(i) = d.selected.first()
+                    && d.files[*i].regular
+                    && aurora_common::wallpaper::supported(&d.files[*i].item.path)
+                {
+                    rows.insert(2, (SetWallpaper, DesktopSetWallpaper, "", true));
+                }
                 let width = (226. * s).round() as i32;
                 // Chromium snaps a CSS border down to whole device pixels.
                 let density = self.scene.scale_factor();

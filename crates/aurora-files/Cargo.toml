@@ -13,7 +13,7 @@ aurora-ui.workspace = true
 anyhow.workspace = true
 gio.workspace = true
 aurora-apps = { path = "../aurora-apps" }
-aurora-common = { path = "../aurora-common" }
+aurora-common = { path = "../aurora-common", features = ["studio-wallpaper"] }
 aurora-i18n.workspace = true
 aurora-files-core = { path = "../aurora-files-core" }
 aurora-text = { path = "../aurora-text" }

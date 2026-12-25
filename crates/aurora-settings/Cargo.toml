@@ -10,6 +10,7 @@ path = "src/main.rs"
 
 [dependencies]
 aurora-ui.workspace = true
+aurora-scene.workspace = true
 anyhow.workspace = true
 aurora-appd = { path = "../aurora-appd" }
 aurora-apps = { path = "../aurora-apps" }

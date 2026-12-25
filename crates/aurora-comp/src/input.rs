@@ -1229,9 +1229,7 @@ impl App {
             // A three-finger gesture belongs to the compositor. Cancel the
             // client's touch sequence and any pointer drag before handling it
             // ourselves, so the swipe and the drag cannot both move content.
-            let touch = self.touch.clone();
-            touch.cancel(self);
-            self.touch_client_active = false;
+            self.cancel_client_touches();
             self.interrupt_pointer_grab();
             let average = self.average_touch_x().unwrap_or(location.x as f32);
             let output = self
@@ -1330,16 +1328,34 @@ impl App {
         }
     }
 
+    fn cancel_client_touches(&mut self) {
+        if !std::mem::take(&mut self.touch_client_active) {
+            return;
+        }
+        let touch = self.touch.clone();
+        // Smithay 0.7 skips cancel for slots already flushed by frame().
+        // Mark each active slot pending with its last position, without a
+        // frame. The following cancel discards this uncommitted motion.
+        for (slot, location) in self.touch_points.clone() {
+            touch.motion(
+                self,
+                None,
+                &TouchMotionEventData {
+                    slot: Some(slot.max(0) as u32).into(),
+                    location,
+                    time: self.now_ms(),
+                },
+            );
+        }
+        touch.cancel(self);
+    }
+
     pub(super) fn on_touch_cancel(&mut self) {
+        self.cancel_client_touches();
         self.touch_points.clear();
         if self.workspace_gesture.is_some() {
             // Cancelled by the device: settle without inheriting momentum.
             self.finish_workspace_gesture(false, None);
-        }
-        if self.touch_client_active {
-            let touch = self.touch.clone();
-            touch.cancel(self);
-            self.touch_client_active = false;
         }
     }
 

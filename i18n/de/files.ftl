@@ -126,3 +126,6 @@ yesterday-time = Gestern { $arg0 }
 kind-folder = Ordner
 kind-text = Text
 kind-extension = { $arg0 }-Datei
+set-wallpaper = Als Hintergrundbild festlegen
+paper-applied = Hintergrundbild festgelegt.
+paper-error = Import fehlgeschlagen. Format und Größe prüfen.

@@ -132,3 +132,6 @@ yesterday-time = Вчера { $arg0 }
 kind-folder = Папка
 kind-text = Текст
 kind-extension = Файл { $arg0 }
+set-wallpaper = Сделать фоном рабочего стола
+paper-applied = Обои установлены.
+paper-error = Ошибка импорта. Проверьте формат и размер.

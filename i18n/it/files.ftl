@@ -126,3 +126,6 @@ yesterday-time = Ieri { $arg0 }
 kind-folder = Cartella
 kind-text = Testo
 kind-extension = File { $arg0 }
+set-wallpaper = Imposta come sfondo del desktop
+paper-applied = Sfondo impostato.
+paper-error = Impossibile importare. Controlla formato e dimensioni.

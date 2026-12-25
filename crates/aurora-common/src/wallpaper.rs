@@ -8,14 +8,32 @@
 //! Decoding a 3840×2160 PNG costs roughly 33 MB of RGBA. Callers cache the
 //! result for the output size and wallpaper choice.
 
-use std::path::PathBuf;
+mod library;
+use crate::settings::WallpaperFit;
+pub use library::{Selection, gallery, import, remove};
+use std::path::{Path, PathBuf};
+
+pub fn supported(path: &Path) -> bool {
+    matches!(
+        image::ImageFormat::from_path(path),
+        Ok(image::ImageFormat::Png | image::ImageFormat::Jpeg | image::ImageFormat::WebP)
+    )
+}
+
+/// Apply the same import policy from Files and the desktop image menu.
+pub fn set_from_file(path: &Path) -> std::io::Result<()> {
+    let name = import(path)?;
+    crate::settings::Settings::edit(|s| {
+        s.custom_wallpaper = Some(name);
+        Ok(())
+    })
+}
 
 /// Installed wallpaper location. `scripts/install-assets.sh` (and the image
 /// build) put the Studio PNGs here.
 pub const SYSTEM_DIR: &str = "/usr/share/backgrounds/aurora";
 
-/// Where a user's own wallpapers would be found. Reserved for the settings
-/// app; the loader only reads it, it never writes.
+/// Legacy user overrides for the two Studio exports.
 pub fn user_dir() -> Option<PathBuf> {
     std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
@@ -61,8 +79,7 @@ pub fn candidates(studio: Studio) -> Vec<PathBuf> {
 /// Cover-crop decoded RGBA into the requested size.
 ///
 /// "Cover" means scale so the smaller ratio fills the target, then centre the
-/// overflow — a 16:9 photo on a 16:10 screen loses a strip of width, never
-/// gains letterbox bars. The design forbids stretching the wallpaper.
+/// overflow — a 16:9 photo on a 16:10 screen loses a strip of width.
 fn cover_crop(
     source: &[u8],
     src_w: u32,

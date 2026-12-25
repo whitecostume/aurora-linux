@@ -39,7 +39,6 @@ pub struct View {
     nav: Scroll,
     body: Scroll,
     pub reveal: bool,
-    wallpaper: Option<personalization::WallpaperPreviews>,
 }
 
 impl Default for View {
@@ -48,7 +47,6 @@ impl Default for View {
             nav: Scroll::default(),
             body: Scroll::default(),
             reveal: true,
-            wallpaper: None,
         }
     }
 }
@@ -369,7 +367,7 @@ impl Paint<'_> {
             matches!(current, Tab::Accounts | Tab::Pointer | Tab::Keyboard) && self.scale == 1.0;
         let width = col.width
             - 2 * x
-            - if reference_accounts || current == Tab::InputMethod {
+            - if reference_accounts || matches!(current, Tab::InputMethod | Tab::Wallpaper) {
                 1
             } else {
                 SCROLL_GUTTER
@@ -1141,7 +1139,7 @@ impl App {
             SCROLL_GUTTER
         };
         let body_width = (body_w - 2 * side_pad - gutter).max(1);
-        let bounds = if self.tab == Tab::Accounts {
+        let bounds = if matches!(self.tab, Tab::Accounts | Tab::Wallpaper) {
             rect(side_pad, paint.px(layout::CONTENT_PAD_Y), body_width, 0)
         } else {
             paint.heading(&mut body, self.tab, body_width, side_pad)
@@ -1318,14 +1316,57 @@ impl App {
             Tab::Sound => {
                 paint.sound_page(&mut body, bounds, self.sound.sink(), self.sound.cards())
             }
-            Tab::Wallpaper => paint.wallpaper(
-                &mut body,
-                bounds,
-                &self.settings,
-                self.reflow
-                    .wallpaper
-                    .get_or_insert_with(personalization::WallpaperPreviews::load),
-            ),
+            Tab::Wallpaper => {
+                self.paper.request(&self.settings);
+                let (page, controls) = crate::paper::page(
+                    &self.paper,
+                    &self.settings,
+                    self.keyboard_focus.as_ref(),
+                    &mut paint,
+                    bounds.width,
+                    width + 2 <= 960,
+                );
+                for (name, action) in controls {
+                    let r = page.rect(&name).unwrap();
+                    let at = rect(bounds.x + r.left, bounds.y + r.top, r.width(), r.height());
+                    if name.starts_with("remove-") {
+                        let idx = body.controls.len() - 1;
+                        body.controls.insert(idx, (at, action));
+                    } else {
+                        body.control(at, action);
+                    }
+                }
+                if std::env::var_os("AURORA_LAYOUT_DUMP").is_some() {
+                    for name in [
+                        "preview",
+                        "current",
+                        "pick-0",
+                        "pick-1",
+                        "pick-2",
+                        "pick-3",
+                        "add",
+                        "sync",
+                        "mode-Fit",
+                        "mode-Center",
+                        "mode-Stretch",
+                        "mode-Fill",
+                        "remove-3",
+                    ] {
+                        if let Some(r) = page.rect(name) {
+                            eprintln!(
+                                "paper name={name} x={} y={} w={} h={}",
+                                nav_w + bounds.x + r.left,
+                                bounds.y + r.top,
+                                r.width(),
+                                r.height()
+                            );
+                        }
+                    }
+                }
+                body.extent =
+                    bounds.y + page.root.bounds.height() + paint.px(layout::CONTENT_PAD_Y);
+                self.device_overlay = Some(page.root);
+            }
             Tab::Display => paint.display_body(&mut body, bounds, &display),
         };
 
@@ -1540,8 +1581,7 @@ impl App {
                     Action::BluetoothConnect(name) => format!("bt-connect-{name}"),
                     Action::BluetoothDisconnect(name) => format!("bt-disconnect-{name}"),
                     Action::BluetoothForget(name) => format!("bt-forget-{name}"),
-                    Action::Wallpaper(choice) => choice.label().into(),
-                    Action::ToggleWallpaperAuto => "wallpaper-auto".into(),
+                    Action::Paper(control) => format!("paper-{control:?}"),
                     Action::LockMedia => "lock-media".into(),
                     Action::LockNotifications => "lock-notifications".into(),
                     Action::LockUsers => "lock-users".into(),
@@ -1585,6 +1625,35 @@ impl App {
         nav.display(&mut frame, &self.reflow.nav, color(theme.hairline));
         frame.x = nav_w;
         body.display(&mut frame, &self.reflow.body, color(theme.hairline));
+        if self.tab == Tab::Wallpaper && self.paper.confirm.is_some() {
+            let (dialog, controls) = crate::paper::dialog(
+                &self.paper,
+                &self.settings,
+                self.keyboard_focus.as_ref(),
+                &mut paint,
+                width,
+                height,
+            );
+            if std::env::var_os("AURORA_LAYOUT_DUMP").is_some() {
+                let r = dialog.rect("confirm-panel").unwrap();
+                eprintln!(
+                    "paper confirm x={} y={} w={} h={}",
+                    r.left,
+                    r.top,
+                    r.width(),
+                    r.height()
+                );
+            }
+            self.regions.clear();
+            for (name, action) in controls {
+                let r = dialog.rect(&name).unwrap();
+                self.regions
+                    .push((Region::new(r.left, r.top, r.width(), r.height()), action));
+            }
+            let mut overlay = aurora_scene::Node::new(999999, dialog.root.bounds);
+            overlay.children = vec![self.device_overlay.take().unwrap(), dialog.root];
+            self.device_overlay = Some(overlay);
+        }
         canvas.fill_rect(nav_w, 0, 1, height, color(theme.hairline));
         if let Some(mut trigger) = trigger.filter(|_| popup.is_some()) {
             trigger.x += nav_w;

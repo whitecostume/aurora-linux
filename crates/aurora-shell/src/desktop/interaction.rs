@@ -2,6 +2,7 @@ use super::*;
 
 pub(super) struct Press {
     start: (i32, i32),
+    pub serial: u32,
     pub at: (i32, i32),
     pub item: Option<usize>,
     old: BTreeSet<usize>,
@@ -26,13 +27,15 @@ impl Desktop {
         })
     }
     pub(crate) fn cancel(&mut self) {
+        self.touch_id = None;
+        self.outside = false;
         if let Some(p) = self.press.take() {
             self.selected = p.old;
         }
         self.clicked = None;
         self.dirty = true;
     }
-    fn motion(&mut self, at: (i32, i32)) {
+    pub(super) fn motion(&mut self, at: (i32, i32)) {
         let hovered = self.hit(at);
         if self.hover != hovered {
             self.hover = hovered;
@@ -84,10 +87,15 @@ impl Desktop {
                     self.cancel();
                 }
             }
-            PointerEventKind::Press { button: 0x110, .. } => {
+            PointerEventKind::Press {
+                button: 0x110,
+                serial,
+                ..
+            } => {
                 let item = self.hit(at);
                 let extra = modifiers.ctrl || modifiers.shift;
                 self.press = Some(Press {
+                    serial,
                     start: at,
                     at,
                     item,

@@ -126,3 +126,6 @@ yesterday-time = Yesterday { $arg0 }
 kind-folder = Folder
 kind-text = Text
 kind-extension = { $arg0 } file
+set-wallpaper = Set as desktop wallpaper
+paper-applied = Desktop wallpaper set.
+paper-error = Could not import the image. Check its format and dimensions.

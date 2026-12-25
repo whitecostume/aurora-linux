@@ -93,7 +93,7 @@ impl Default for AcrylicData {
 }
 
 /// The wallpaper identity that produced a cached acrylic texture.
-pub(super) type WallpaperKey = (i32, i32, bool, usize, bool, wallpaper::Studio);
+pub(super) type WallpaperKey = u64;
 
 /// Cached acrylic backdrops keyed by their screen rectangle.
 pub(super) type AcrylicCache = HashMap<(i32, i32, i32, i32), (render::BackdropKey, GlesTexture)>;
@@ -572,57 +572,6 @@ impl App {
         } else {
             Color32F::new(0.94, 0.95, 0.97, 1.0)
         }
-    }
-
-    pub(super) fn ensure_wallpaper(
-        &mut self,
-        renderer: &mut GlesRenderer,
-        size: Size<i32, Physical>,
-        dark: bool,
-    ) -> Result<()> {
-        let studio = wallpaper::studio_for(&self.settings);
-        let mica_checker = test_hooks::mica_checker(self);
-        let key = (
-            size.w,
-            size.h,
-            dark,
-            self.settings.accent,
-            mica_checker,
-            studio,
-        );
-        if self.wallpaper_key == Some(key) {
-            return Ok(());
-        }
-        let pixels = if mica_checker {
-            checkerboard_pixels(size.w, size.h, dark)
-        } else if let Some(loaded) = wallpaper::load(studio, size.w, size.h, 1.0) {
-            // P0: the Studio PNG is installed. The procedural gradient below
-            // stays as the fallback for a session without the image package.
-            // Log once per cache key so "the wallpaper is blurry" has an
-            // answer in the journal instead of a guess.
-            match &loaded.source {
-                Some(path) => debug!(
-                    path = %path.display(),
-                    size = format_args!("{}x{}", size.w, size.h),
-                    "wallpaper loaded"
-                ),
-                None => debug!("wallpaper: no Studio image found, using the gradient"),
-            }
-            loaded.pixels
-        } else {
-            wallpaper_pixels(size.w, size.h, dark, self.settings.accent_rgb(dark))
-        };
-        let buffer_size: Size<i32, BufferCoord> =
-            size.to_logical(1).to_buffer(1, Transform::Normal);
-        let texture = renderer
-            .import_memory(&pixels, DrmFourcc::Abgr8888, buffer_size, false)
-            .map_err(|err| anyhow::anyhow!("uploading wallpaper: {err:?}"))?;
-        // Check once per upload. Do not infer opacity from the file format:
-        // a user wallpaper can have transparent pixels.
-        self.wallpaper_opaque = pixels.as_chunks::<4>().0.iter().all(|p| p[3] == 255);
-        self.wallpaper = Some(texture);
-        self.wallpaper_key = Some(key);
-        Ok(())
     }
 
     pub(super) fn ensure_cursor(

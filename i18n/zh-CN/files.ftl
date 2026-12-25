@@ -114,3 +114,6 @@ yesterday-time = 昨天 { $arg0 }
 kind-folder = 文件夹
 kind-text = 文本
 kind-extension = { $arg0 } 文件
+set-wallpaper = 设为桌面壁纸
+paper-applied = 已设为桌面壁纸。
+paper-error = 无法导入图片。请检查文件格式和尺寸。

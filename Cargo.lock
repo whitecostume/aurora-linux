@@ -833,6 +833,7 @@ dependencies = [
  "aurora-i18n",
  "aurora-i18n-build",
  "aurora-net",
+ "aurora-scene",
  "aurora-text",
  "aurora-ui",
  "image",

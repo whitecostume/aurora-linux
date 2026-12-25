@@ -7,7 +7,7 @@
 //! previously duplicated across every first-party Aurora application.
 
 use std::{
-    io::{Read, Write},
+    io::Read,
     num::NonZeroU32,
     sync::mpsc::{self, Receiver, Sender},
     time::{Duration, Instant, SystemTime},
@@ -98,6 +98,7 @@ use crate::{
 
 pub use aurora_motion::{CubicBezier as AppCurve, SpringConfig as AppSpring};
 pub use aurora_scene::{HitInfo, Node as SceneNode, NodeTransform};
+pub use smithay_client_toolkit::data_device_manager::data_offer::SelectionOffer as AppSelection;
 pub use smithay_client_toolkit::reexports::client::protocol::wl_data_device_manager::DndAction as AppDndAction;
 pub use smithay_client_toolkit::seat::{
     keyboard::{Keysym as AppKeysym, Modifiers as AppModifiers},
@@ -128,6 +129,7 @@ pub struct DragIcon {
 /// Request to start an outgoing Wayland `wl_data_device.start_drag` session.
 pub struct OutgoingDrag {
     pub mimes: Vec<&'static str>,
+    pub actions: DndAction,
     pub serial: u32,
     pub icon: Option<DragIcon>,
 }
@@ -519,6 +521,10 @@ pub trait AuroraApp: Sized + 'static {
     /// Called when keyboard focus leaves the window.
     fn on_focus_lost(&mut self, _ctx: &mut AppContext<'_>) {}
 
+    /// Supplies the current offer to clients that paste non-text data.
+    /// Request its bytes only in response to an explicit paste action.
+    fn on_selection(&mut self, _offer: Option<AppSelection>) {}
+
     /// Called when a requested clipboard paste completes.
     fn on_paste(&mut self, _ctx: &mut AppContext<'_>, _text: String) {}
 
@@ -550,9 +556,7 @@ pub trait AuroraApp: Sized + 'static {
     fn on_own_drag_drop(&mut self, _ctx: &mut AppContext<'_>) {}
 
     /// Called when a drop destination requests payload bytes for `mime`.
-    fn on_drag_send(&mut self, _mime: &str) -> Option<Vec<u8>> {
-        None
-    }
+    fn on_drag_send(&mut self, _mime: &str, _pipe: std::os::fd::OwnedFd) {}
 
     /// Called on outgoing drag source lifecycle events.
     fn on_drag_source_event(&mut self, _ctx: &mut AppContext<'_>, _event: DragSourceEvent) {}
@@ -931,7 +935,7 @@ impl<A: AuroraApp> Runner<A> {
             let source = cb.data_device_manager().create_drag_and_drop_source(
                 &self.qh,
                 drag.mimes,
-                DndAction::Copy,
+                drag.actions,
             );
             source.start_drag(device, self.window.wl_surface(), icon.as_ref(), drag.serial);
             if let Some(icon) = icon.as_ref() {
@@ -1642,6 +1646,11 @@ impl<A: AuroraApp> DataDeviceHandler for Runner<A> {
     fn selection(&mut self, _: &Connection, _: &QueueHandle<Self>, device: &WlDataDevice) {
         if let Some(cb) = &mut self.clipboard {
             cb.on_selection(device);
+            let offer = cb
+                .data_device()
+                .filter(|d| d.inner() == device)
+                .and_then(|d| d.data().selection_offer());
+            self.app.on_selection(offer);
         }
     }
 }
@@ -1766,9 +1775,7 @@ impl<A: AuroraApp> DataSourceHandler for Runner<A> {
             .as_ref()
             .is_some_and(|s| s.inner() == source)
         {
-            if let Some(bytes) = self.app.on_drag_send(&mime) {
-                let _ = pipe.write_all(&bytes);
-            }
+            self.app.on_drag_send(&mime, pipe.into());
             return;
         }
         if let Some(cb) = &self.clipboard {

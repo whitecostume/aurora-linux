@@ -4,6 +4,8 @@ mod grid;
 mod interaction;
 mod menu;
 mod model;
+mod touch;
+pub(super) mod transfer;
 mod view;
 
 use super::*;
@@ -43,6 +45,9 @@ pub(super) struct Desktop {
     focus: Option<usize>,
     press: Option<interaction::Press>,
     clicked: Option<(usize, u32)>,
+    drop_at: Option<(i32, i32)>,
+    touch_id: Option<i32>,
+    outside: bool,
     thumbs: BTreeMap<usize, Image>,
     requests: std::sync::mpsc::Sender<Preview>,
     generation: u64,
@@ -52,6 +57,34 @@ pub(super) struct Preview {
     generation: u64,
     index: usize,
     path: PathBuf,
+}
+
+pub(super) fn wallpapers(
+    events: &EventLoop<Shell>,
+    qh: &QueueHandle<Shell>,
+) -> Result<std::sync::mpsc::SyncSender<PathBuf>> {
+    let (tx, rx) = std::sync::mpsc::sync_channel::<PathBuf>(1);
+    let (error, failures) = channel::channel::<()>();
+    let qh = qh.clone();
+    events
+        .handle()
+        .insert_source(failures, move |event, _, shell| {
+            if matches!(event, channel::Event::Msg(())) {
+                use l10n::{Key, t};
+                shell.show_notification(t(Key::AiDesktop), t(Key::DesktopWallpaperError), &qh);
+            }
+        })
+        .map_err(|_| anyhow::anyhow!("wallpaper error channel"))?;
+    std::thread::Builder::new()
+        .name("desktop-wallpaper".into())
+        .spawn(move || {
+            for path in rx {
+                if aurora_common::wallpaper::set_from_file(&path).is_err() {
+                    let _ = error.send(());
+                }
+            }
+        })?;
+    Ok(tx)
 }
 
 pub(super) fn previews(event_loop: &EventLoop<Shell>) -> Result<std::sync::mpsc::Sender<Preview>> {
@@ -141,6 +174,9 @@ impl Shell {
             focus: None,
             press: None,
             clicked: None,
+            drop_at: None,
+            touch_id: None,
+            outside: false,
             generation: 0,
             thumbs: BTreeMap::new(),
             requests: self.desktop_previews.clone(),

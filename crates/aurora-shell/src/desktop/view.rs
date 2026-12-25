@@ -9,6 +9,18 @@ pub(super) fn anchored(rect: Rect) -> E {
         .size(rect.width() as f32, rect.height() as f32)
 }
 
+pub(super) fn art_image(image: &Image, photo: bool) -> E {
+    if photo {
+        // desktop-v2.css .desk-art.photo img includes a 3px white mat.
+        E::image(image.clone())
+            .size(54., 42.)
+            .radius(5.)
+            .border([255; 4], 3.)
+    } else {
+        E::image(image.clone()).size(56., 56.)
+    }
+}
+
 impl Desktop {
     pub(super) fn draw(
         &mut self,
@@ -38,7 +50,21 @@ impl Desktop {
         }
         let debug = cfg!(debug_assertions) && env::var_os("AURORA_LAYOUT_DUMP").is_some();
         let mut root = E::box_().size(w as f32, h as f32).clip();
-        let drag = self.press.as_ref().filter(|p| p.moved);
+        let drag = self.press.as_ref().filter(|p| p.moved && !self.outside);
+        if let Some(at) = self.drop_at
+            && let Some(cell) = self.grid.nearest_vacant(at, self.cells.values().copied())
+        {
+            let mut tint = theme.accent;
+            tint[3] = 43;
+            let slot = anchored(self.grid.slots[&cell])
+                .radius(14.)
+                .dashed_border(theme.accent, 2.);
+            root = root.child(if settings.opaque_panels() {
+                slot
+            } else {
+                slot.bg(tint)
+            });
+        }
         if let Some(p) = drag
             && let Some(i) = p.item
             && self.selected.contains(&i)
@@ -101,15 +127,7 @@ impl Desktop {
                 .find(|(key, _)| *key == icon)
                 .and_then(|(_, img)| img.as_ref());
             if let Some(image) = self.thumbs.get(&i).or(fallback) {
-                let mut img = if self.thumbs.contains_key(&i) {
-                    // desktop-v2.css .desk-art.photo img includes a 3px white mat.
-                    E::image(image.clone())
-                        .size(54., 42.)
-                        .radius(5.)
-                        .border([255; 4], 3.)
-                } else {
-                    E::image(image.clone()).size(56., 56.)
-                };
+                let mut img = art_image(image, self.thumbs.contains_key(&i));
                 if !settings.reduce_motion
                     && self
                         .press

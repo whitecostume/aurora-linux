@@ -126,3 +126,6 @@ yesterday-time = Ayer { $arg0 }
 kind-folder = Carpeta
 kind-text = Texto
 kind-extension = Archivo { $arg0 }
+set-wallpaper = Establecer como fondo de escritorio
+paper-applied = Fondo establecido.
+paper-error = No se pudo importar. Comprueba el formato y las dimensiones.

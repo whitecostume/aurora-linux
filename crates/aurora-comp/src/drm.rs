@@ -2024,6 +2024,9 @@ impl App {
             .min();
         let mut wake = |at: Instant| deadline = Some(deadline.map_or(at, |d| d.min(at)));
         if !runtime.paused {
+            if self.decoding_wallpaper() && !self.locked && !self.display_blanked {
+                wake(now + Duration::from_millis(16));
+            }
             if fallback {
                 wake(now + Duration::from_secs(1));
             }
@@ -2072,6 +2075,7 @@ impl App {
     }
 
     fn drm_poll(&mut self) {
+        self.poll_wallpaper();
         self.session.flush_if_due();
         self.poll_shell();
         self.poll_notifications();

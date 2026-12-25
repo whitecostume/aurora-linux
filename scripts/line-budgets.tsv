@@ -11,7 +11,7 @@ crates/aurora-comp/src/live_perf.rs	1183
 crates/aurora-comp/src/xwayland.rs	1153
 crates/aurora-comp/src/window.rs	1084
 crates/aurora-comp/src/output_mgmt.rs	936
-crates/aurora-comp/src/render_assets.rs	747
+crates/aurora-comp/src/render_assets.rs	696
 crates/aurora-comp/src/shell_ipc.rs	541
 crates/aurora-comp/src/control.rs	525
 crates/aurora-comp/src/trust.rs	510
