@@ -1,0 +1,9 @@
+{
+  "variants": [
+    "generic",
+    "nvidia-580",
+    "nvidia-open",
+    "virtualbox"
+  ],
+  "notes": "## What's New\n\n- Work with files and folders directly on the desktop. Select multiple items, rearrange icons, rename items with F2, and open them with Enter.\n- Drag files between the desktop and Files. Same-volume moves preserve the original files' identities, and read-only sources are copied.\n- Import a PNG, JPEG, or WebP wallpaper from Settings, Files, or the desktop. The wallpaper gallery keeps an independent copy, offers four display modes, and lets you choose whether the lock screen uses the same wallpaper.\n\n## Known Limitations\n\n- Drops from third-party apps do not yet support automatic same-volume moves. Browser drag-and-drop and access to files beyond the visible desktop grid still need validation.\n- Physical-hardware validation is pending for variable refresh rate, mixed-refresh displays, and installation, updates, and rollback on NVIDIA images.\n- VirtualBox automatic resizing and clipboard sharing can vary by host. Clipboard sharing requires bidirectional shared clipboard in the VM settings."
+}
