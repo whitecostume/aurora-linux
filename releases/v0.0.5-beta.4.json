@@ -1,0 +1,9 @@
+{
+  "variants": [
+    "generic",
+    "nvidia-580",
+    "nvidia-open",
+    "virtualbox"
+  ],
+  "notes": "## What's New\n\n- Press Super+T to focus the Dock and use the keyboard to navigate apps and their open windows. Closing the Dock panel returns focus to the previous window.\n- Dock window panels and previews render more consistently across Dock positions and display scales.\n- Refined window dragging and maximize behavior.\n\n## Known Limitations\n\n- Physical-hardware validation is still pending for variable refresh rate, mixed-refresh displays, and installation, updates, and rollback on NVIDIA images.\n- VirtualBox automatic resizing and clipboard sharing can vary by host. Clipboard sharing requires bidirectional shared clipboard in the VM settings."
+}
