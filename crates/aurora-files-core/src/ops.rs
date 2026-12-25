@@ -343,7 +343,7 @@ pub fn rename(path: &Path, new_name: &str) -> Report {
             ..Report::default()
         };
     }
-    match fs::rename(path, &target) {
+    match rename_without_replacing(path, &target) {
         Ok(()) => Report::single(target, format!("Renamed to {new_name}")),
         Err(err) => Report {
             failed: vec![(path.to_path_buf(), err.to_string())],
@@ -938,6 +938,10 @@ mod tests {
         assert!(!report.ok());
         assert!(report.message.contains("already exists"));
 
+        let broken = root.join("broken");
+        std::os::unix::fs::symlink("missing", &broken).unwrap();
+        assert!(!rename(&path, "broken").ok());
+        assert!(broken.is_symlink());
         let report = rename(&path, "new.txt");
         assert!(report.ok(), "{report:?}");
         assert!(root.join("new.txt").is_file());

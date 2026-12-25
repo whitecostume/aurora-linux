@@ -67,6 +67,9 @@ trait Document: Serialize + DeserializeOwned + Default {
         if let Some(raw) = Self::read(path)? {
             return Ok(serde_json::from_value(raw)?);
         }
+        if Self::KEYS.is_empty() {
+            return Ok(Self::default());
+        }
         let mut old = Self::read(settings)?.unwrap_or(json!({}));
         // A migration could have completed between the two reads.
         Ok(serde_json::from_value(
@@ -91,9 +94,11 @@ trait Document: Serialize + DeserializeOwned + Default {
     ) -> io::Result<T> {
         let _data = lock_document(path)?;
         let mut existing = Self::read(path)?;
-        if existing.is_none()
-            // Once migrated, an unreadable preferences file must not prevent edits.
-            || Self::read(settings).is_ok_and(|v| v.is_some_and(|mut v| Self::extract(&mut v) != json!({})))
+        // Documents born after the split never read or create preferences.
+        if !Self::KEYS.is_empty()
+            && (existing.is_none()
+                || Self::read(settings)
+                    .is_ok_and(|v| v.is_some_and(|mut v| Self::extract(&mut v) != json!({}))))
         {
             let _prefs = lock_document(settings)?;
             let (_, mut prefs) = Settings::read_document(settings)?;
@@ -291,6 +296,75 @@ impl Document for Session {
 pub fn edit_session<T>(change: impl FnOnce(&mut Session) -> io::Result<T>) -> io::Result<T> {
     Session::edit(change)
 }
+/// Shell owns custom desktop cells. Keys encode raw Unix basenames so
+/// two names that display the same replacement character remain distinct.
+#[derive(Default, Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(default)]
+pub struct DesktopLayout {
+    pub cells: std::collections::BTreeMap<String, [u32; 2]>,
+    pub offsets: std::collections::BTreeMap<String, [i32; 2]>,
+    pub align_left: bool,
+    pub free: bool,
+    pub sort: DesktopSort,
+}
+
+#[derive(Default, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DesktopSort {
+    #[default]
+    Name,
+    Type,
+    Modified,
+    Size,
+}
+
+impl Document for DesktopLayout {
+    const FILE: &str = "desktop-layout.json";
+    const KEYS: &[&str] = &[];
+}
+
+impl DesktopLayout {
+    pub fn snapshot() -> Self {
+        Self::load()
+    }
+
+    pub fn save(&self) -> io::Result<()> {
+        Self::edit(|stored| {
+            stored.clone_from(self);
+            Ok(())
+        })
+    }
+
+    pub fn key(name: &std::ffi::OsStr) -> String {
+        use std::os::unix::ffi::OsStrExt;
+        hex::encode(name.as_bytes())
+    }
+}
+
+#[test]
+fn desktop_layout_is_independent_and_preserves_unknown_fields() {
+    let temp = tempfile::tempdir().unwrap();
+    let prefs = temp.path().join("settings.json");
+    let data = temp.path().join(DesktopLayout::FILE);
+    let change = |layout: &mut DesktopLayout| {
+        layout.cells.insert("61".into(), [1, 2]);
+        Ok(())
+    };
+    DesktopLayout::edit_at(&data, &prefs, change).unwrap();
+    assert!(!prefs.exists());
+    assert_eq!(
+        DesktopLayout::load_at(&data, &prefs).unwrap().cells["61"],
+        [1, 2]
+    );
+    fs::write(&prefs, "{").unwrap();
+    fs::write(&data, r#"{"future":42}"#).unwrap();
+    DesktopLayout::edit_at(&data, &prefs, change).unwrap();
+    assert_eq!(DesktopLayout::read(&data).unwrap().unwrap()["future"], 42);
+    fs::write(&data, "{").unwrap();
+    assert!(DesktopLayout::edit_at(&data, &prefs, change).is_err());
+    assert_eq!(fs::read_to_string(&data).unwrap(), "{");
+}
+
 /// Drain dormant documents at login. A broken domain must not block safe mode.
 pub fn migrate() {
     for result in [

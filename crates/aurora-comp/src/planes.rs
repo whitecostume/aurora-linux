@@ -274,7 +274,11 @@ impl App {
         {
             return None;
         }
-        let mut layers: Vec<_> = self.layers.iter().filter(|l| l.output == index).collect();
+        let mut layers: Vec<_> = self
+            .layers
+            .iter()
+            .filter(|l| l.output == index && !below_windows(l.layer))
+            .collect();
         layers.sort_by_key(|l| layer_rank(l.layer));
         let mut elements: Vec<OutputElement> = Vec::new();
         for layer in layers.into_iter().rev() {
@@ -741,6 +745,25 @@ impl Desktop {
                 );
             }
         }
+        // OutputElement lists are front to back. The opaque fullscreen
+        // fast path above can omit these surfaces altogether.
+        let mut lower: Vec<_> = app
+            .layers
+            .iter()
+            .filter(|l| l.output == index && below_windows(l.layer))
+            .collect();
+        lower.sort_by_key(|l| layer_rank(l.layer));
+        for l in lower.into_iter().rev() {
+            let pos = (l.position - offset).to_physical_precise_round(scale);
+            elements.extend(render_elements_from_surface_tree::<_, OutputElement>(
+                renderer,
+                l.surface.wl_surface(),
+                pos,
+                scale,
+                1.,
+                Kind::Unspecified,
+            ));
+        }
         if self
             .wallpaper
             .as_ref()
@@ -802,7 +825,7 @@ impl Desktop {
             .layers
             .iter()
             .enumerate()
-            .filter(|(_, l)| l.output == index)
+            .filter(|(_, l)| l.output == index && !below_windows(l.layer))
             .collect();
         layers.sort_by_key(|(_, l)| layer_rank(l.layer));
         for (n, l) in layers.into_iter().rev() {

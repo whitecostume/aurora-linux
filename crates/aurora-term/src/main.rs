@@ -382,10 +382,17 @@ struct CellView {
 }
 
 fn main() -> Result<()> {
-    let mut args = std::env::args().skip(1);
-    let app_log = (aurora_common::DEVELOPMENT_IMAGE && args.next().as_deref() == Some("--app-log"))
-        .then(|| args.next())
-        .flatten();
+    let mut args = std::env::args_os().skip(1);
+    let first = args.next();
+    if first.as_deref() == Some(std::ffi::OsStr::new("--working-directory")) {
+        let directory = args.next().context("missing terminal working directory")?;
+        std::env::set_current_dir(directory).context("opening terminal working directory")?;
+    }
+    let app_log = (aurora_common::DEVELOPMENT_IMAGE
+        && first.as_deref() == Some(std::ffi::OsStr::new("--app-log")))
+    .then(|| args.next())
+    .flatten()
+    .map(|s| s.to_string_lossy().into_owned());
     let watching_log = app_log.is_some();
     let settings = Settings::load();
     // The window title is app chrome, so it follows the interface language.

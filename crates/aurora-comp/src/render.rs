@@ -689,6 +689,10 @@ fn draw_sampled_scene(
     let mut acrylic = resolve_acrylic(state, output_size);
     let mut layer_order = (0..state.layers.len()).collect::<Vec<_>>();
     layer_order.sort_by_key(|index| layer_rank(state.layers[*index].layer));
+    // Bottom and background belong between the wallpaper and the windows,
+    // including when acrylic needs a second compositing pass.
+    let (underlays, layer_order) = layer_order
+        .split_at(layer_order.partition_point(|&i| below_windows(state.layers[i].layer)));
     let needs_backdrop =
         state.switcher.is_some() || acrylic.iter().any(|target| target.texture.is_none());
 
@@ -708,6 +712,15 @@ fn draw_sampled_scene(
             .clear(background, &[damage])
             .map_err(|err| anyhow::anyhow!("clearing offscreen frame: {err}"))?;
         draw_workspace_wallpaper(&mut frame, state, output_size, scale, damage)?;
+        draw_scene_layers(
+            &mut frame,
+            underlays,
+            &layer_elements,
+            &[],
+            None,
+            &[damage],
+            &[],
+        )?;
         if let Some(preview) = state.snap_preview {
             draw_snap_preview(&mut frame, preview, scale, &[damage])
                 .map_err(|err| anyhow::anyhow!("drawing offscreen snap preview: {err}"))?;
@@ -818,7 +831,7 @@ fn draw_sampled_scene(
         if !needs_backdrop {
             draw_scene_layers(
                 &mut frame,
-                &layer_order,
+                layer_order,
                 &layer_elements,
                 &acrylic,
                 state.acrylic_program.as_ref(),
@@ -934,6 +947,10 @@ fn draw_sampled_scene(
     }
 
     Ok(())
+}
+
+pub(super) fn below_windows(layer: Layer) -> bool {
+    matches!(layer, Layer::Bottom | Layer::Background)
 }
 
 pub(super) fn layer_rank(layer: Layer) -> u8 {

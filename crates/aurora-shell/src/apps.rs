@@ -133,7 +133,7 @@ fn packaged_apps_use_scopes_and_terminal_uses_a_service() {
 impl Shell {
     /// Open a path with whatever claims its MIME type, the same way the file
     /// manager does: `aurora-open` resolves the default handler.
-    fn open_path(&mut self, path: &std::path::Path) {
+    pub(super) fn open_path(&mut self, path: &std::path::Path) {
         let program = std::env::current_exe()
             .ok()
             .and_then(|exe| exe.parent().map(|dir| dir.join("aurora-open")))
@@ -452,7 +452,7 @@ impl Shell {
 
     /// Spawn a first-party program, preferring the one beside the shell so a
     /// test build runs the test build.
-    fn spawn_session_app(app_id: &str, program: &str, configure: impl Fn(&mut Command)) {
+    pub(super) fn spawn_session_app(app_id: &str, program: &str, configure: impl Fn(&mut Command)) {
         let spawn = |path: &Path| {
             let mut command = session_app_command(path);
             configure(&mut command);

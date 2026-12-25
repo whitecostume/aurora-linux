@@ -61,6 +61,7 @@ aurora-text = { path = "crates/aurora-text" }
 aurora-scene = { path = "crates/aurora-scene" }
 aurora-motion = { path = "crates/aurora-motion" }
 aurora-common = { path = "crates/aurora-common" }
+aurora-files-core = { path = "crates/aurora-files-core" }
 aurora-ai-proto = { path = "crates/aurora-ai-proto" }
 aurora-sni = { path = "crates/aurora-sni" }
 aurora-i18n = { path = "crates/aurora-i18n" }

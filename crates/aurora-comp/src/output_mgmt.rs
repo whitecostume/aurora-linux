@@ -469,6 +469,9 @@ impl App {
         info!(output = %name, scale, "display scale changed");
         self.remember_display(&name, |entry| entry.scale = Some(scale));
         self.relayout_outputs();
+        // Changing scale alone does not move any logical output. Existing
+        // clients still need a new fractional scale, just like new clients.
+        self.refresh_surface_outputs();
         self.reflow_windows();
         Ok(())
     }

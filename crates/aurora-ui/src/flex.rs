@@ -395,6 +395,15 @@ impl Element {
         self
     }
 
+    pub fn dashed_border(mut self, color: [u8; 4], width: f32) -> Self {
+        self.stroke = Some(Stroke {
+            color,
+            width,
+            dashed: true,
+        });
+        self
+    }
+
     pub fn opacity(mut self, opacity: f32) -> Self {
         self.opacity = opacity.clamp(0.0, 1.0);
         self

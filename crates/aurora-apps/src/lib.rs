@@ -28,9 +28,11 @@ use serde::{Deserialize, Serialize};
 pub mod appimage;
 pub mod autostart;
 pub mod compatibility;
+mod desktop;
 pub mod flatpak;
 pub mod launcher;
 pub mod steam;
+pub use desktop::desktop_dir;
 pub mod store;
 pub use flatpak::{FlatpakRef, Permission, Risk};
 

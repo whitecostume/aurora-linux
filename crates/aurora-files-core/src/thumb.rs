@@ -86,11 +86,21 @@ pub struct ThumbnailCache {
     order: Vec<Key>,
     limit: usize,
     size: u32,
+    cover_height: Option<u32>,
 }
 
 impl ThumbnailCache {
     pub fn new(size: u32) -> Self {
         Self::with_limit(size, CACHE_ENTRIES)
+    }
+
+    /// Fixed aspect ratio preview for photo tiles. Crop before resizing so
+    /// a thin panorama cannot create an oversized intermediate bitmap.
+    pub fn cover(width: u32, height: u32) -> Self {
+        Self {
+            cover_height: Some(height.max(1)),
+            ..Self::new(width)
+        }
     }
 
     pub fn with_limit(size: u32, limit: usize) -> Self {
@@ -99,6 +109,7 @@ impl ThumbnailCache {
             order: Vec::new(),
             limit: limit.max(1),
             size: size.max(1),
+            cover_height: None,
         }
     }
 
@@ -131,7 +142,7 @@ impl ThumbnailCache {
             let decoded = if metadata.len() > MAX_SOURCE_BYTES {
                 None
             } else {
-                decode(path, self.size)
+                decode(path, self.size, self.cover_height)
             };
             self.insert(key.clone(), decoded);
         }
@@ -163,7 +174,7 @@ impl ThumbnailCache {
 }
 
 /// Decode `path` and fit it into a transparent `size`×`size` square.
-fn decode(path: &Path, size: u32) -> Option<Thumbnail> {
+fn decode(path: &Path, size: u32, cover_height: Option<u32>) -> Option<Thumbnail> {
     // `ImageReader` with explicit limits: an image can claim enormous
     // dimensions in its header, and the decoder would happily allocate them.
     let file = std::fs::File::open(path).ok()?;
@@ -175,6 +186,23 @@ fn decode(path: &Path, size: u32) -> Option<Thumbnail> {
     limits.max_image_height = Some(8192);
     reader.limits(limits);
     let image: DynamicImage = reader.decode().ok()?;
+    if let Some(h) = cover_height {
+        let (width, height) = image.dimensions();
+        let cw =
+            (u64::from(height) * u64::from(size) / u64::from(h)).clamp(1, u64::from(width)) as u32;
+        let ch =
+            (u64::from(width) * u64::from(h) / u64::from(size)).clamp(1, u64::from(height)) as u32;
+        let pixels = image
+            .crop_imm((width - cw) / 2, (height - ch) / 2, cw, ch)
+            .resize_exact(size, h, FilterType::Triangle)
+            .to_rgba8()
+            .into_raw();
+        return Some(Thumbnail {
+            width: size,
+            height: h,
+            pixels,
+        });
+    }
     Some(fit(&image, size))
 }
 

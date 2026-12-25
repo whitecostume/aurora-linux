@@ -443,7 +443,7 @@ pub fn search_roots() -> Vec<PathBuf> {
 /// to the English directory name under `$HOME`, and no `$HOME` means `None`.
 pub fn user_dir(key: &str) -> Option<PathBuf> {
     let fallback = match key {
-        "XDG_DESKTOP_DIR" => "Desktop",
+        "XDG_DESKTOP_DIR" => return aurora_apps::desktop_dir(),
         "XDG_DOCUMENTS_DIR" => "Documents",
         "XDG_DOWNLOAD_DIR" => "Downloads",
         "XDG_PICTURES_DIR" => "Pictures",

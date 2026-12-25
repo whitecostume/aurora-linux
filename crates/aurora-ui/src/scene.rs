@@ -147,10 +147,15 @@ impl SceneSurface {
             + Dispatch<WpViewport, ()>
             + 'static,
     {
-        let mut s = Self::new(globals, qh, shm, surface, initial_bytes)?;
-        s.connection = Some(connection);
-        s.backend_pref = PresentBackend::resolve(backend_pref);
-        Ok(s)
+        Ok(Self::new(globals, qh, shm, surface, initial_bytes)?
+            .with_backend(connection, backend_pref))
+    }
+
+    /// Enable GPU presentation for a surface built with shared scale globals.
+    pub fn with_backend(mut self, connection: Connection, backend_pref: PresentBackend) -> Self {
+        self.connection = Some(connection);
+        self.backend_pref = PresentBackend::resolve(backend_pref);
+        self
     }
 
     /// Construct a `SceneSurface` from pre-bound `ScaleGlobals` (for multi-surface

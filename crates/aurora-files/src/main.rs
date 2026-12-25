@@ -126,7 +126,11 @@ fn apply_settings_language(settings: &Settings) {
 fn main() -> Result<()> {
     aurora_common::set_app_oom_score();
     let mut args = env::args_os().skip(1);
-    let first = args.next();
+    let mut first = args.next();
+    let open_with = first.as_deref() == Some(std::ffi::OsStr::new("--open-with"));
+    if open_with {
+        first = args.next();
+    }
     let chooser_only = first.as_deref() == Some(std::ffi::OsStr::new("--choose-app"));
     let chooser = if chooser_only {
         let mut fields = args.by_ref().map(|arg| arg.to_string_lossy().into_owned());
@@ -260,6 +264,9 @@ fn main() -> Result<()> {
             selection.toggle(index);
         }
         app.ensure_visible(app.visible_rows());
+        if open_with {
+            app.open_with(first);
+        }
     }
 
     if let Some(target) = env::var_os("AURORA_FILES_NAVIGATE").map(PathBuf::from) {

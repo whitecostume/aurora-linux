@@ -53,6 +53,9 @@ impl PointerHandler for Shell {
                     dock.motion.target(None, true, self.settings.reduce_motion);
                 }
             }
+            if self.desktop_popup_pointer(event, qh) {
+                continue;
+            }
             if self
                 .app_menu
                 .as_ref()
@@ -71,6 +74,26 @@ impl PointerHandler for Shell {
                 .is_some_and(|menu| menu.matches(&event.surface))
             {
                 self.dock_windows_pointer(event, qh);
+                continue;
+            }
+            if let Some(d) = &mut self.desktop
+                && d.layer.wl_surface() == &event.surface
+            {
+                if matches!(event.kind, PointerEventKind::Press { button: 0x111, .. }) {
+                    self.close_dock_windows();
+                    self.desktop_context(
+                        Some((event.position.0 as i32, event.position.1 as i32)),
+                        qh,
+                    );
+                    continue;
+                }
+                let open = d.pointer(event, self.modifiers);
+                if matches!(event.kind, PointerEventKind::Press { .. }) {
+                    self.close_dock_windows();
+                }
+                if let Some(path) = open {
+                    self.open_path(&path);
+                }
                 continue;
             }
             if let PointerEventKind::Axis { vertical, .. } = &event.kind
@@ -689,11 +712,22 @@ impl KeyboardHandler for Shell {
         _: &Connection,
         _: &QueueHandle<Self>,
         _: &wl_keyboard::WlKeyboard,
-        _: &wl_surface::WlSurface,
+        surface: &wl_surface::WlSurface,
         _: u32,
         _: &[u32],
         _: &[Keysym],
     ) {
+        if let Some(d) = &mut self.desktop {
+            d.focused = d.layer.wl_surface() == surface;
+            if d.popup
+                .as_ref()
+                .is_some_and(|p| p.layer.wl_surface() != surface)
+                && !d.focused
+            {
+                d.popup = None;
+                d.dirty = true;
+            }
+        }
     }
 
     fn leave(
@@ -705,6 +739,12 @@ impl KeyboardHandler for Shell {
         _: u32,
     ) {
         self.key_repeat.cancel();
+        if let Some(d) = &mut self.desktop
+            && d.layer.wl_surface() == surface
+        {
+            d.focused = false;
+            d.cancel();
+        }
         if let Some(dock) = self
             .docks
             .iter_mut()
@@ -773,6 +813,9 @@ impl KeyboardHandler for Shell {
 
 impl Shell {
     pub(super) fn handle_key(&mut self, qh: &QueueHandle<Self>, event: KeyEvent) {
+        if self.desktop_key(&event, qh) {
+            return;
+        }
         if self.dock_windows_key(event.keysym, qh) {
             return;
         }
@@ -934,9 +977,6 @@ impl Shell {
             }
             return;
         }
-        if self.launcher.is_none() {
-            return;
-        }
         if self
             .launcher
             .as_ref()
@@ -947,6 +987,13 @@ impl Shell {
 
         match self.launcher.as_ref().map(|launcher| launcher.mode) {
             Some(OverlayMode::Apps) => self.launcher_key(event, qh),
+            None => {
+                if let Some(d) = self.desktop.as_mut().filter(|d| d.focused) {
+                    for path in d.key(event.keysym, self.modifiers) {
+                        self.open_path(&path);
+                    }
+                }
+            }
             _ if event.keysym == Keysym::Escape => self.close_launcher(),
             _ => {}
         }

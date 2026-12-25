@@ -149,6 +149,7 @@ pub(super) struct LayerWindow {
     pub(super) anchor: Anchor,
     pub(super) margins: Margins,
     pub(super) keyboard_interactivity: KeyboardInteractivity,
+    return_focus: Option<WlSurface>,
     pub(super) configured: bool,
 }
 
@@ -550,14 +551,15 @@ impl WlrLayerShellHandler for App {
             anchor: Anchor::empty(),
             margins: Margins::default(),
             keyboard_interactivity: KeyboardInteractivity::None,
+            return_focus: None,
             configured: false,
         });
         self.announce_surface_output(&wl_surface, output);
     }
 
     fn layer_destroyed(&mut self, surface: LayerSurface) {
-        self.layers.retain(|layer| layer.surface != surface);
         self.release_layer_keyboard(surface.wl_surface());
+        self.layers.retain(|layer| layer.surface != surface);
     }
 }
 
@@ -766,7 +768,23 @@ impl App {
             self.layer_keyboard_focus = None;
             let serial = self.next_serial();
             let keyboard = self.keyboard.clone();
-            if let Some(active) = self.active.clone() {
+            // A transient overlay can return keys to its own on-demand
+            // parent, provided the parent is still mapped and eligible.
+            let parent = self
+                .layers
+                .iter_mut()
+                .find(|l| l.surface.wl_surface() == surface)
+                .and_then(|l| l.return_focus.take())
+                .filter(|s| {
+                    self.layers.iter().any(|l| {
+                        l.surface.wl_surface() == s
+                            && l.keyboard_interactivity == KeyboardInteractivity::OnDemand
+                    })
+                });
+            if let Some(parent) = parent {
+                keyboard.set_focus(self, Some(parent.clone()), serial);
+                self.layer_keyboard_focus = Some(parent);
+            } else if let Some(active) = self.active.clone() {
                 keyboard.set_focus(self, Some(active), serial);
             } else {
                 keyboard.set_focus(self, None::<WlSurface>, serial);
@@ -1398,6 +1416,19 @@ impl App {
         {
             let serial = self.next_serial();
             let keyboard = self.keyboard.clone();
+            let parent = self
+                .layer_keyboard_focus
+                .as_ref()
+                .filter(|s| s.client().map(|c| c.id()) == surface.client().map(|c| c.id()))
+                .and_then(|s| self.layers.iter().find(|l| l.surface.wl_surface() == s))
+                .and_then(|l| {
+                    if l.keyboard_interactivity == KeyboardInteractivity::OnDemand {
+                        Some(l.surface.wl_surface().clone())
+                    } else {
+                        l.return_focus.clone()
+                    }
+                });
+            self.layers[index].return_focus = parent;
             keyboard.set_focus(self, Some(surface.clone()), serial);
             self.layer_keyboard_focus = Some(surface.clone());
         }
@@ -1405,31 +1436,48 @@ impl App {
 
     pub(super) fn layer_hit(&self, location: Point<f64, Logical>) -> Option<LayerHit> {
         let point = Point::from((location.x.floor() as i32, location.y.floor() as i32));
-        for layer in self.layers.iter().rev() {
-            let rect = Rectangle::new(layer.position, layer.size);
-            if !rect_contains(rect, point) {
-                continue;
+        // Check top/overlay first, even when a desktop was created later.
+        // Lower layers may only receive otherwise unclaimed input, including
+        // in the transparent margins around the Dock.
+        for rank in (0..=3).rev() {
+            for layer in self
+                .layers
+                .iter()
+                .rev()
+                .filter(|l| layer_rank(l.layer) == rank)
+            {
+                let rect = Rectangle::new(layer.position, layer.size);
+                if !rect_contains(rect, point) {
+                    continue;
+                }
+                let local = Point::from((
+                    location.x - layer.position.x as f64,
+                    location.y - layer.position.y as f64,
+                ));
+                // Honour the surface's input region, not merely its bounds. The
+                // shell's Dock surface is the 62 px pill plus a transparent strip
+                // where hover tooltips are painted; without this test that strip
+                // would swallow clicks meant for the window underneath. A surface
+                // that sets no region is fully interactive, which is wl_surface's
+                // own default.
+                let local_i32 = Point::from((local.x.floor() as i32, local.y.floor() as i32));
+                let inside_input = with_states(layer.surface.wl_surface(), |states| {
+                    let mut cached = states.cached_state.get::<SurfaceAttributes>();
+                    let attributes = cached.current();
+                    input_region_contains(attributes.input_region.as_ref(), local_i32)
+                });
+                if !inside_input {
+                    continue;
+                }
+                if below_windows(layer.layer)
+                    && (self.window_hit(location).is_some()
+                        || self.x11_popup_hit_test(location).is_some()
+                        || self.xdg_popup_hit(location).is_some())
+                {
+                    return None;
+                }
+                return Some((layer.surface.wl_surface().clone(), layer.position, local));
             }
-            let local = Point::from((
-                location.x - layer.position.x as f64,
-                location.y - layer.position.y as f64,
-            ));
-            // Honour the surface's input region, not merely its bounds. The
-            // shell's Dock surface is the 62 px pill plus a transparent strip
-            // where hover tooltips are painted; without this test that strip
-            // would swallow clicks meant for the window underneath. A surface
-            // that sets no region is fully interactive, which is wl_surface's
-            // own default.
-            let local_i32 = Point::from((local.x.floor() as i32, local.y.floor() as i32));
-            let inside_input = with_states(layer.surface.wl_surface(), |states| {
-                let mut cached = states.cached_state.get::<SurfaceAttributes>();
-                let attributes = cached.current();
-                input_region_contains(attributes.input_region.as_ref(), local_i32)
-            });
-            if !inside_input {
-                continue;
-            }
-            return Some((layer.surface.wl_surface().clone(), layer.position, local));
         }
         None
     }

@@ -1830,8 +1830,27 @@ impl App {
             if outside_calendar {
                 self.send_shell_event(ShellEvent::DismissCalendar);
             }
-            if layer_under_pointer.is_some() {
-                self.update_pointer_focus(location, time);
+            if let Some((surface, _, _)) = &layer_under_pointer {
+                let focus = self.update_pointer_focus(location, time);
+                if (button == BTN_LEFT || button == 0x111)
+                    && self.layers.iter().any(|l| {
+                        l.surface.wl_surface() == surface
+                            && l.keyboard_interactivity == KeyboardInteractivity::OnDemand
+                    })
+                    && !self.layers.iter().any(|l| {
+                        l.keyboard_interactivity == KeyboardInteractivity::Exclusive
+                            && self.layer_keyboard_focus.as_ref() == Some(l.surface.wl_surface())
+                    })
+                {
+                    let serial = self.next_serial();
+                    self.keyboard
+                        .clone()
+                        .set_focus(self, Some(surface.clone()), serial);
+                    self.layer_keyboard_focus = Some(surface.clone());
+                    if button == BTN_LEFT {
+                        pressed_focus = focus;
+                    }
+                }
             }
         }
         // A left press on an X11 popup belongs to the popup surface: the
@@ -2269,7 +2288,10 @@ impl App {
                     && !mods.shift
                     && !state.installer_kiosk
                     && !state.overview
-                    && state.layer_keyboard_focus.is_none()
+                    && !state.layers.iter().any(|l| {
+                        l.keyboard_interactivity == KeyboardInteractivity::Exclusive
+                            && state.layer_keyboard_focus.as_ref() == Some(l.surface.wl_surface())
+                    })
                 {
                     let output = state.workspace_input_output() as u32;
                     state.send_shell_event(ShellEvent::FocusDock { output });

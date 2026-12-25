@@ -74,6 +74,7 @@ pub enum Command {
     Capture { enabled: bool, generation: u64 },
     Restore(Arc<Content>),
     Copy(String),
+    Files(String),
 }
 
 /// Start the watcher on a background thread.
@@ -131,6 +132,14 @@ fn run(report: Sender<Event>, requests: channel::Channel<Command>) -> Result<()>
                 // event. Its queued sends still use its own data.
                 watcher.owned = Some(source.id());
                 connection.display().sync(&qh, (source.id(), content));
+            }
+            channel::Event::Msg(Command::Files(uris)) => {
+                let source =
+                    manager.create_data_source(&qh, FileList(Arc::new(Content::Text(uris))));
+                source.offer("text/uri-list".into());
+                device.set_selection(Some(&source));
+                watcher.pending = None;
+                watcher.owned = Some(source.id());
             }
             channel::Event::Msg(Command::Copy(text)) => {
                 // Diagnostic text is explicitly copied, but does not belong
@@ -405,6 +414,36 @@ impl Dispatch<ZwlrDataControlOfferV1, ()> for Watcher {
             offer.sensitive = true;
         } else if let Some(index) = TEXT_MIMES.iter().position(|mime| *mime == mime_type) {
             offer.text = Some(offer.text.map_or(index, |best| best.min(index)));
+        }
+    }
+}
+
+// File selections must not land in the text history or be exposed as text.
+struct FileList(Arc<Content>);
+impl Dispatch<ZwlrDataControlSourceV1, FileList> for Watcher {
+    fn event(
+        state: &mut Self,
+        source: &ZwlrDataControlSourceV1,
+        event: SourceEvent,
+        list: &FileList,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            SourceEvent::Send { mime_type, fd }
+                if mime_type == "text/uri-list" && state.writes.len() < MAX_TRANSFERS =>
+            {
+                if let Ok(write) = PendingWrite::new(fd, list.0.clone()) {
+                    state.writes.push(write);
+                }
+            }
+            SourceEvent::Cancelled => {
+                if state.owned.as_ref() == Some(&source.id()) {
+                    state.owned = None;
+                }
+                source.destroy();
+            }
+            _ => (),
         }
     }
 }

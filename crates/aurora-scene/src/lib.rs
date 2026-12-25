@@ -130,11 +130,16 @@ impl Fill {
 pub struct Stroke {
     pub color: [u8; 4],
     pub width: f32,
+    pub dashed: bool,
 }
 
 impl Stroke {
     pub const fn new(color: [u8; 4], width: f32) -> Self {
-        Self { color, width }
+        Self {
+            color,
+            width,
+            dashed: false,
+        }
     }
 }
 

@@ -23,34 +23,6 @@ pub fn appd_args(game: u64) -> [String; 5] {
     ]
 }
 
-fn desktop(home: &Path) -> PathBuf {
-    let config = env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home.join(".config"));
-    let configured = env::var("XDG_DESKTOP_DIR").ok().or_else(|| {
-        let text = fs::read_to_string(config.join("user-dirs.dirs")).ok()?;
-        text.lines().find_map(|line| {
-            line.trim()
-                .strip_prefix("XDG_DESKTOP_DIR=")
-                .map(|v| v.trim_matches('"').to_owned())
-        })
-    });
-    if let Some(dir) = configured {
-        let path = dir
-            .strip_prefix("$HOME/")
-            .map(|p| home.join(p))
-            .unwrap_or_else(|| PathBuf::from(dir));
-        if path.is_absolute()
-            && !path
-                .components()
-                .any(|c| c == std::path::Component::ParentDir)
-        {
-            return path;
-        }
-    }
-    home.join("Desktop")
-}
-
 fn paths(home: &Path, desktop: PathBuf, data: PathBuf) -> (Vec<PathBuf>, Vec<PathBuf>) {
     let steam = home.join(".var/app").join(STEAM);
     let dirs = vec![
@@ -75,7 +47,9 @@ fn paths(home: &Path, desktop: PathBuf, data: PathBuf) -> (Vec<PathBuf>, Vec<Pat
 
 fn roots() -> Option<(Vec<PathBuf>, Vec<PathBuf>)> {
     let home = PathBuf::from(env::var_os("HOME")?);
-    Some(paths(&home, desktop(&home), user_data_dir()?))
+    let (mut dirs, icons) = paths(&home, desktop_dir().unwrap_or_default(), user_data_dir()?);
+    dirs.retain(|dir| !dir.as_os_str().is_empty());
+    Some((dirs, icons))
 }
 
 fn safe_dir(path: &Path) -> bool {

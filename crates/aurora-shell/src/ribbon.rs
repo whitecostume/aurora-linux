@@ -137,7 +137,13 @@ impl Shell {
                     window.title.clone()
                 }
             })
-            .unwrap_or_default();
+            .unwrap_or_else(|| {
+                if output == 0 && self.desktop.is_some() {
+                    l10n::t(l10n::Key::AiDesktop)
+                } else {
+                    String::new()
+                }
+            });
         // prototype.html .ws-chip, .c-app, .c-time and .ai-chip share the
         // fixed 32 px ribbon. Scale line boxes, keeping controls stationary.
         let scale = self.settings.text_size.factor();

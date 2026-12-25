@@ -6,13 +6,22 @@ use anyhow::{Context, Result};
 use egl::API;
 use khronos_egl as egl;
 use skia_safe::{ColorType, gpu};
-use std::{collections::VecDeque, ffi::c_void};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    ffi::c_void,
+    sync::Mutex,
+};
 use wayland_client::{Connection, Proxy, protocol::wl_surface::WlSurface};
 use wayland_egl::WlEglSurface;
 
 const EGL_PLATFORM_WAYLAND_KHR: egl::Enum = 0x31d8;
 const EGL_BUFFER_AGE_EXT: egl::Int = 0x313d;
 const MAX_HISTORY: usize = 4;
+
+// Transient menus share the Wayland EGL display with their parent. EGL
+// initialization is not reference counted: terminating one popup would
+// invalidate all surviving contexts and silently force them back to SHM.
+static DISPLAY_USERS: Mutex<BTreeMap<usize, usize>> = Mutex::new(BTreeMap::new());
 
 type SwapBuffersWithDamageFn = unsafe extern "C" fn(
     egl::EGLDisplay,
@@ -61,7 +70,14 @@ impl EglTarget {
             )
         }
         .context("EGL Wayland display")?;
-        API.initialize(display)?;
+        {
+            let key = conn.backend().display_ptr() as usize;
+            let mut users = DISPLAY_USERS.lock().unwrap_or_else(|e| e.into_inner());
+            if !users.contains_key(&key) {
+                API.initialize(display)?;
+            }
+            *users.entry(key).or_default() += 1;
+        }
         let extensions = API
             .query_string(Some(display), egl::EXTENSIONS)
             .ok()
@@ -312,6 +328,10 @@ fn resolve_swap_with_damage(extensions: &str) -> Option<SwapBuffersWithDamageFn>
 
 impl Drop for EglTarget {
     fn drop(&mut self) {
+        // A sibling surface may have rendered most recently.
+        if self.gpu.is_some() {
+            let _ = API.make_current(self.display, self.surface, self.surface, self.context);
+        }
         drop(self.gpu.take());
         let _ = API.make_current(self.display, None, None, None);
         if let Some(s) = self.surface.take() {
@@ -320,7 +340,15 @@ impl Drop for EglTarget {
         if let Some(c) = self.context.take() {
             let _ = API.destroy_context(self.display, c);
         }
-        let _ = API.terminate(self.display);
+        let key = self._connection.backend().display_ptr() as usize;
+        let mut users = DISPLAY_USERS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(count) = users.get_mut(&key) {
+            *count -= 1;
+            if *count == 0 {
+                users.remove(&key);
+                let _ = API.terminate(self.display);
+            }
+        }
     }
 }
 

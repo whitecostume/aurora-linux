@@ -113,6 +113,13 @@ impl TextRenderer {
             .set_half_leading(true)
             .set_letter_spacing(style.letter_spacing * size)
             .set_color(Color::from_argb(a, r, g, b));
+        for &(dy, blur, alpha) in style.shadows {
+            ts.add_shadow(skia_safe::textlayout::TextShadow::new(
+                Color::from_argb(alpha, 0, 0, 0),
+                (0., dy * scale),
+                f64::from(blur * scale / 2.),
+            ));
+        }
         // Matching the nearest face alone loses intermediate weights such as 650.
         let coordinates = [
             Coordinate {
@@ -134,6 +141,9 @@ impl TextRenderer {
             ts.add_font_feature("tnum", 1);
         }
         let mut paragraph = ParagraphStyle::new();
+        if style.center_lines && width.is_finite() {
+            paragraph.set_text_align(skia_safe::textlayout::TextAlign::Center);
+        }
         // Keep the primary family's line box when a CJK fallback has
         // taller metrics. Otherwise one mixed-script run moves the baseline.
         let mut strut = StrutStyle::new();

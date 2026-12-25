@@ -408,6 +408,10 @@ fn draw(
         sp.set_anti_alias(true);
         sp.set_style(paint::Style::Stroke);
         sp.set_stroke_width(stroke.width);
+        if stroke.dashed {
+            let segment = 3. * stroke.width;
+            sp.set_path_effect(skia_safe::PathEffect::dash(&[segment, segment], 0.));
+        }
         sp.set_color(sk_color(stroke.color));
         canvas.save();
         canvas.clip_rect(visible, None, false);

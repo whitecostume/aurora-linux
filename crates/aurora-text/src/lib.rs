@@ -129,6 +129,9 @@ pub struct TextStyle {
     pub letter_spacing: f32,
     /// Enable the OpenType `tnum` feature for aligned digits.
     pub tabular_numerals: bool,
+    /// CSS text shadows (vertical offset, blur radius, black opacity).
+    pub shadows: &'static [(f32, f32, u8)],
+    pub center_lines: bool,
 }
 
 impl TextStyle {
@@ -140,6 +143,8 @@ impl TextStyle {
             weight: Weight::NORMAL,
             letter_spacing: 0.0,
             tabular_numerals: false,
+            shadows: &[],
+            center_lines: false,
         }
     }
 

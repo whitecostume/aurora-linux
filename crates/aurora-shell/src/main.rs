@@ -16,6 +16,7 @@ mod calendar_flyout;
 mod chrome;
 mod clipboard;
 mod clipboard_watch;
+mod desktop;
 mod dock;
 mod dock_state;
 mod dock_windows;
@@ -106,6 +107,7 @@ enum AnimTarget {
     Drawer,
     Veil,
     DockPanel,
+    DesktopMenu,
     Calendar,
 }
 
@@ -299,6 +301,9 @@ fn main() -> Result<()> {
         search_ime: search_ime::SearchIme::new(&globals, &qh),
         layer_shell,
         shm,
+        globals,
+        desktop: None,
+        desktop_previews: desktop::previews(&event_loop)?,
         ribbons: Vec::new(),
         docks: Vec::new(),
         dock_apps: chrome::PINNED_APPS
@@ -638,6 +643,11 @@ fn main() -> Result<()> {
         }
         if settings_mtime_changed {
             let was_enabled = shell.settings.clipboard_history;
+            if let Some(d) = &mut shell.desktop {
+                d.popup = None;
+                d.reflow = true;
+                d.dirty = true;
+            }
             let old_dock = shell.settings.dock.clone();
             shell.settings = Settings::load();
             if old_dock != shell.settings.dock {
@@ -665,6 +675,7 @@ fn main() -> Result<()> {
             }
             shell.dirty = true;
         }
+        shell.update_desktop();
         if let Some(mode) = shell.overlay_request.take()
             && let Err(err) = shell.toggle_launcher(mode, &qh)
         {
@@ -871,6 +882,9 @@ struct Shell {
 
     /// One 32 px ribbon per output, in the compositor's output order.
     ribbons: Vec<Ribbon>,
+    globals: wayland_client::globals::GlobalList,
+    desktop: Option<desktop::Desktop>,
+    desktop_previews: std::sync::mpsc::Sender<desktop::Preview>,
 
     docks: Vec<Dock>,
     dock_apps: Vec<String>,
@@ -1327,6 +1341,7 @@ impl Shell {
                     self.overlay_request = Some(OverlayMode::Windows);
                 }
                 Ok(ShellEvent::Lock) => {
+                    self.dismiss_desktop();
                     // The compositor already stopped routing input to us.
                     self.defer_app_crash();
                     self.close_session_menu();
@@ -1373,6 +1388,7 @@ impl Shell {
                 Ok(ShellEvent::FocusDock { output }) => self.focus_dock(output, None),
                 Ok(ShellEvent::DismissDockWindows) => self.close_dock_windows(),
                 Ok(ShellEvent::DismissOverlays) => {
+                    self.dismiss_desktop();
                     self.overlay_request = None;
                     self.close_app_menu();
                     self.close_dock_windows();
@@ -1553,6 +1569,9 @@ impl Shell {
         // size themselves from the primary's geometry.
         if index == 0 {
             self.screen_size = (width as u32, height as u32);
+            if let Err(err) = self.ensure_desktop(output, qh) {
+                eprintln!("desktop unavailable: {err:#}");
+            }
         }
         let area = aurora_common::ipc::WorkArea::with_dock(
             index,
@@ -1691,6 +1710,17 @@ impl Shell {
 
 impl LayerShellHandler for Shell {
     fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface) {
+        if let Some(d) = &mut self.desktop
+            && d.popup.as_ref().is_some_and(|p| p.layer == *layer)
+        {
+            d.dirty = true;
+            d.popup = None;
+            return;
+        }
+        if self.desktop.as_ref().is_some_and(|d| d.layer == *layer) {
+            self.desktop = None;
+            return;
+        }
         // Losing the chrome is fatal: without the ribbon and Dock there is no
         // way to reach anything, so exit and let the session manager restart
         // the shell rather than running blind.
@@ -1787,6 +1817,29 @@ impl LayerShellHandler for Shell {
         configure: LayerSurfaceConfigure,
         _serial: u32,
     ) {
+        if let Some(p) = self
+            .desktop
+            .as_mut()
+            .and_then(|d| d.popup.as_mut())
+            .filter(|p| p.layer == *layer)
+        {
+            p.ready = true;
+            p.dirty = true;
+            return;
+        }
+        if let Some(d) = &mut self.desktop
+            && d.layer == *layer
+        {
+            let size = (configure.new_size.0 as i32, configure.new_size.1 as i32);
+            if d.size != size {
+                d.popup = None;
+            }
+            d.reflow |= d.size != size;
+            d.size = size;
+            d.scene.invalidate();
+            d.dirty = true;
+            return;
+        }
         dock::mark_needs_commit(layer.wl_surface());
         let configured_ribbon = self
             .ribbons
@@ -2097,9 +2150,22 @@ impl CompositorHandler for Shell {
         &mut self,
         _: &Connection,
         _: &QueueHandle<Self>,
-        _: &wl_surface::WlSurface,
-        _: i32,
+        surface: &wl_surface::WlSurface,
+        factor: i32,
     ) {
+        if let Some(d) = &mut self.desktop
+            && d.layer.wl_surface() == surface
+        {
+            d.dirty |= d.scene.set_integer_scale(factor);
+        }
+        if let Some(p) = self
+            .desktop
+            .as_mut()
+            .and_then(|d| d.popup.as_mut())
+            .filter(|p| p.layer.wl_surface() == surface)
+        {
+            p.dirty |= p.scene.set_integer_scale(factor);
+        }
     }
 
     fn transform_changed(
@@ -2167,12 +2233,18 @@ impl OutputHandler for Shell {
     fn output_destroyed(
         &mut self,
         _: &Connection,
-        _: &QueueHandle<Self>,
+        qh: &QueueHandle<Self>,
         output: wl_output::WlOutput,
     ) {
         // OutputState calls this before removing the proxy, so its index is
         // still the one the compositor had before compacting its layout.
         let removed = self.output_index(&output);
+        if removed == 0 {
+            self.desktop = None;
+            if let Some(next) = self.output_state.outputs().find(|o| *o != output) {
+                let _ = self.ensure_desktop(&next, qh);
+            }
+        }
         if let Some(name) = self.output_state.info(&output).and_then(|info| info.name) {
             self.fullscreen_outputs.remove(&name);
         }
@@ -2472,7 +2544,7 @@ impl Dispatch<OrgAuroraSurfaceAnimV1, AnimTarget> for Shell {
                     Shell::destroy_surface_anim(veil.anim);
                 }
             }
-            AnimTarget::DockPanel => {}
+            AnimTarget::DockPanel | AnimTarget::DesktopMenu => {}
             AnimTarget::Calendar => {
                 if state.calendar.as_ref().is_some_and(|c| c.closing) {
                     state.calendar = None;
