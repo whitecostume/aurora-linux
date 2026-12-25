@@ -90,6 +90,8 @@ wait_for_log "$desk/To Files (2).txt" 'outgoing'
 wait_for_log "$tmp/shell.log" 'files=4 visible=4 selected=1'
 wait_for_log "$tmp/shell.log" 'x=1204 y=288'
 # Desktop Ctrl+C publishes a URI list. Files must request it on paste.
+click 460 268
+key 29 1; key 45 1; key 45 0; key 29 0
 click 1372 204
 key 29 1; key 46 1; key 46 0; key 29 0
 sleep .2
@@ -98,6 +100,7 @@ wait_for_log "$tmp/dnd.log" 'clipboard-uri-list'
 key 29 1; key 47 1; key 47 0; key 29 0
 wait_for_log "$list/To Files.txt" 'outgoing'
 cmp "$desk/To Files.txt" "$list/To Files.txt"
+[[ -f "$list/From Files.txt" ]]
 # A third-party source can only offer Copy. Even writable local files stay
 # in place. Drop on an occupied cell and reserve two distinct free slots.
 kill "${pids[-1]}"; wait "${pids[-1]}" || true

@@ -6129,6 +6129,8 @@ impl AuroraApp for App {
         self.file_offer = offer
             .filter(|o| o.with_mime_types(|types| types.iter().any(|m| m == ops::drop::URI_LIST)));
         if self.file_offer.is_some() {
+            // Never replay a stale local cut after a new file selection.
+            self.browser.clear_clipboard();
             self.dnd_log("clipboard-uri-list");
         }
     }

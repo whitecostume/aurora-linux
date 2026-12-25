@@ -95,6 +95,7 @@ wait_for_log "$prefs" '"fill"'
 press sync
 wait_for_log "$prefs" 'lock_wallpaper_sync.*false'
 press remove-3
+wait_for_log "$log" 'paper confirm x=373 y=251 w=372 h=148'
 capture remove
 tap 28
 [[ -f "$data/wallpapers/Summer.png" ]]
@@ -129,6 +130,13 @@ click 548 294
 wait_for_log "$prefs" 'Summer.png'
 capture restored
 [[ $(pixel restored 1250 450) == FF4020 ]]
+# As in test-acrylic.sh, sample the tinted Dock away from its icons.
+# The backdrop must switch from blue to red, not retain the old texture.
+blue=$(pixel blue 20 300)
+red=$(pixel restored 20 300)
+(( 16#${blue:4:2} > 16#${blue:0:2} + 10 ))
+(( 16#${red:0:2} > 16#${red:4:2} + 8 ))
+! grep -qi 'acrylic backdrop failed\|could not compile acrylic shader' "$tmp/comp.log" || exit 1
 # Use the compositor's test-only lock capture. Toggle sync after mapping.
 stop_clients
 for sync in false true; do

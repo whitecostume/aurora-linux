@@ -119,7 +119,7 @@ impl App {
         let failed = files::t(files::Key::StorageFailed);
         std::thread::spawn(move || {
             let result = ops::drop::read_list(read)
-                .map(|paths| copy_drop_sources(paths, &destination))
+                .map(|paths| ops::drop::paste(paths, &destination))
                 .map_err(|_| failed);
             let _ = sender.send(DropOutcome {
                 id,

@@ -217,13 +217,38 @@ pub fn copy(source: &Path, destination: &Path) -> io::Result<PathBuf> {
     let Some((target, _)) = target(source, destination)? else {
         return Ok(destination.join(source.file_name().unwrap()));
     };
+    stage_copy(source, destination, &target)?;
+    Ok(target)
+}
+
+/// Unlike the desktop's move receipt, pasting into the same directory
+/// requests a new, collision-safe duplicate.
+pub fn paste(paths: Vec<PathBuf>, destination: &Path) -> Report {
+    let mut report = Report::default();
+    for path in paths {
+        let result = target(&path, destination).and_then(|choice| {
+            let dest = match choice {
+                Some((dest, _)) => dest,
+                None => {
+                    // target already validated the visible UTF-8 basename.
+                    let name = path.file_name().unwrap().to_str().unwrap();
+                    destination.join(unique_name(destination, name))
+                }
+            };
+            stage_copy(&path, destination, &dest)
+        });
+        report.record(&path, result);
+    }
+    report
+}
+
+fn stage_copy(source: &Path, destination: &Path, target: &Path) -> io::Result<()> {
     let staging = tempfile::Builder::new()
         .prefix(".aurora-transfer-")
         .tempdir_in(destination)?;
     let payload = staging.path().join("payload");
     copy_recursive(source, &payload)?;
-    rename_without_replacing(&payload, &target)?;
-    Ok(target)
+    rename_without_replacing(&payload, target)
 }
 
 #[cfg(test)]
@@ -253,6 +278,20 @@ mod tests {
             assert!(paths(line).is_err(), "{line}");
         }
     }
+    #[test]
+    fn clipboard_paste_duplicates_in_place_and_rejects_recursive_copies() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("notes.txt");
+        fs::write(&file, b"notes").unwrap();
+        let report = paste(vec![file.clone(), tmp.path().to_owned()], tmp.path());
+        assert_eq!(report.done, [file]);
+        assert_eq!(report.failed.len(), 1);
+        assert_eq!(
+            fs::read(tmp.path().join("notes (2).txt")).unwrap(),
+            b"notes"
+        );
+    }
+
     #[test]
     fn drop_cross_device_defers_to_copy_and_preserves_source() {
         use std::os::unix::fs::MetadataExt;

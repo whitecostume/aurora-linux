@@ -127,6 +127,12 @@ grep -q 'tabs=2 active=1 caret=0:0 modified=false lines=1' <<<"$s_new" || {
     echo "Menu New did not focus blank tab: $s_new" >&2; exit 1
 }
 
+# A round trip must bring back both the edited document and its own caret.
+click_layout editor.tab.0
+grep -q 'tabs=2 active=0 caret=0:3 modified=true lines=2' <<<"$(last_state)"
+click_layout editor.tab.1
+grep -q 'tabs=2 active=1 caret=0:0 modified=false lines=1' <<<"$(last_state)"
+
 # 4) Verify existing shortcuts: Ctrl+N, Ctrl+T create tabs, Ctrl+W closes tab.
 ctrl_key 49 # Ctrl+N -> tabs=3
 sleep .25
