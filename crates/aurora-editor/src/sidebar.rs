@@ -2,7 +2,8 @@
 #[cfg(test)]
 use super::Rect;
 use super::{Path, PathBuf, editor};
-pub const RAIL: i32 = 224;
+#[cfg(test)]
+const RAIL: i32 = super::view::metrics::RAIL as i32;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct RailRow {
     pub(super) path: PathBuf,

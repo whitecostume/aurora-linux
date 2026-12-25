@@ -696,6 +696,9 @@ pub fn run_app<A: AuroraApp>(config: AppConfig, app: A) -> Result<A> {
         height: init_h,
         configured: false,
         resize_pending: false,
+        resizing: false,
+        configure_pending: false,
+        app_size: (init_w, init_h),
         last_configure: (None, None),
         dirty: true,
         exit: false,
@@ -792,7 +795,13 @@ pub fn run_app<A: AuroraApp>(config: AppConfig, app: A) -> Result<A> {
         }
         runner.with_ctx(|app, ctx| app.on_tick(ctx));
         runner.flush_clipboard();
-        if !runner.exit && runner.configured && runner.dirty {
+        // Drain the Wayland batch before committing. SCTK has acknowledged
+        // every serial, but only the newest geometry is useful for this frame.
+        if !runner.exit
+            && runner.configured
+            && runner.dirty
+            && !(runner.resizing && runner.frame_pending)
+        {
             runner.present()?;
         }
     }
@@ -843,6 +852,9 @@ struct Runner<A: AuroraApp> {
     height: i32,
     configured: bool,
     resize_pending: bool,
+    resizing: bool,
+    configure_pending: bool,
+    app_size: (i32, i32),
     last_configure: (Option<NonZeroU32>, Option<NonZeroU32>),
     dirty: bool,
     exit: bool,
@@ -947,13 +959,17 @@ impl<A: AuroraApp> Runner<A> {
         }
     }
 
+    fn can_present_input(&self) -> bool {
+        !self.exit && self.configured && self.dirty && !self.configure_pending && !self.resizing
+    }
+
     fn is_animating(&self) -> bool {
         self.feedback.animating() || self.animator.animating()
     }
 
     fn next_dispatch_timeout(&self) -> Duration {
         let idle = self.app.tick_timeout(self.config.tick_interval);
-        if self.is_animating() {
+        if self.is_animating() || (self.resizing && self.dirty) {
             if self.frame_pending {
                 let remaining = self
                     .frame_deadline
@@ -969,11 +985,17 @@ impl<A: AuroraApp> Runner<A> {
     }
 
     fn present(&mut self) -> Result<()> {
+        let configured = std::mem::take(&mut self.configure_pending);
+        let size = (self.width, self.height);
+        if self.app_size != size {
+            self.app_size = size;
+            self.with_ctx(|app, ctx| app.on_resize(ctx, size.0, size.1));
+        }
         self.animator.begin_frame(self.settings.reduce_motion);
         let root = self.with_ctx(|app, ctx| app.build(ctx));
         self.animator.end_frame();
         let theme = Theme::from(&self.settings);
-        let requested_frame = self.is_animating() && !self.frame_pending;
+        let requested_frame = (self.is_animating() || self.resizing) && !self.frame_pending;
         if requested_frame {
             let surface = self.window.wl_surface();
             surface.frame(&self.qh, surface.clone());
@@ -986,12 +1008,12 @@ impl<A: AuroraApp> Runner<A> {
             self.width,
             self.height,
         )?;
+        // Release can have exactly the last drawn size. Commit its ack even
+        // when the presenter skips an identical buffer, ending the grab.
+        if !report.presented && (requested_frame || configured) {
+            self.window.wl_surface().commit();
+        }
         if requested_frame {
-            if !report.presented {
-                // `present_node` skips commit when the snapshot is unchanged;
-                // commit the surface so the compositor still delivers VSync.
-                self.window.wl_surface().commit();
-            }
             self.frame_pending = true;
             self.frame_deadline = Some(Instant::now() + Duration::from_millis(50));
         }
@@ -1018,7 +1040,6 @@ impl<A: AuroraApp> WindowHandler for Runner<A> {
         config: WindowConfigure,
         _: u32,
     ) {
-        let previous = (self.width, self.height);
         let expanded = config.is_maximized() || config.is_fullscreen() || config.is_tiled();
         if self.config.fixed_floating_size {
             if expanded {
@@ -1086,14 +1107,8 @@ impl<A: AuroraApp> WindowHandler for Runner<A> {
         self.resize_pending = config.is_resizing() || expanded;
         self.configured = true;
         self.dirty = true;
-        if previous != (self.width, self.height) {
-            let (w, h) = (self.width, self.height);
-            self.with_ctx(|app, ctx| app.on_resize(ctx, w, h));
-        }
-        if let Err(err) = self.present() {
-            tracing::error!("aurora-ui present failed on configure: {err:#}");
-            self.exit = true;
-        }
+        self.resizing = config.is_resizing();
+        self.configure_pending = true;
     }
 }
 
@@ -1246,7 +1261,7 @@ impl<A: AuroraApp> TouchHandler for Runner<A> {
         }
         self.with_ctx(|app, ctx| app.on_touch(ctx, TouchInput::Down { id, x, y }));
         self.flush_clipboard();
-        if !self.exit && self.configured && self.dirty {
+        if self.can_present_input() {
             let _ = self.present();
         }
     }
@@ -1254,7 +1269,7 @@ impl<A: AuroraApp> TouchHandler for Runner<A> {
     fn up(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlTouch, _: u32, _: u32, id: i32) {
         self.with_ctx(|app, ctx| app.on_touch(ctx, TouchInput::Up { id }));
         self.flush_clipboard();
-        if !self.exit && self.configured && self.dirty {
+        if self.can_present_input() {
             let _ = self.present();
         }
     }
@@ -1270,7 +1285,7 @@ impl<A: AuroraApp> TouchHandler for Runner<A> {
     ) {
         self.with_ctx(|app, ctx| app.on_touch(ctx, TouchInput::Motion { id, x, y }));
         self.flush_clipboard();
-        if !self.exit && self.configured && self.dirty {
+        if self.can_present_input() {
             let _ = self.present();
         }
     }
@@ -1291,7 +1306,7 @@ impl<A: AuroraApp> TouchHandler for Runner<A> {
     fn cancel(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &WlTouch) {
         self.with_ctx(|app, ctx| app.on_touch(ctx, TouchInput::Cancel));
         self.flush_clipboard();
-        if !self.exit && self.configured && self.dirty {
+        if self.can_present_input() {
             let _ = self.present();
         }
     }
@@ -1330,9 +1345,7 @@ impl<A: AuroraApp> PointerHandler for Runner<A> {
             self.with_ctx(|app, ctx| app.on_pointer(ctx, input));
             self.flush_clipboard();
         }
-        if !self.exit
-            && self.configured
-            && self.dirty
+        if self.can_present_input()
             && let Err(err) = self.present()
         {
             tracing::error!("aurora-ui present failed on pointer: {err:#}");
@@ -1390,9 +1403,7 @@ impl<A: AuroraApp> KeyboardHandler for Runner<A> {
         };
         self.with_ctx(|app, ctx| app.on_key(ctx, input));
         self.flush_clipboard();
-        if !self.exit
-            && self.configured
-            && self.dirty
+        if self.can_present_input()
             && let Err(err) = self.present()
         {
             tracing::error!("aurora-ui present failed on key press: {err:#}");

@@ -109,6 +109,9 @@ jobs:
       - name: File line-count ratchet
         run: bash scripts/test-line-budget.sh
 
+      - name: Declarative UI boundaries
+        run: python3 scripts/test-ui-layout.py
+
       - name: Localization catalogues and hardcoding guard
         run: |
           bash scripts/test-i18n-catalogue.sh

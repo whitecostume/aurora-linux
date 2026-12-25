@@ -1010,6 +1010,61 @@ mod enabled {
             }
         }
 
+        // Emulate high-rate mouse input between compositor repaints. The real
+        // client must show intermediate sizes and settle on the final one.
+        fn resize_burst(&mut self) {
+            match self.frames {
+                60 => {
+                    if let Some(window) = self
+                        .windows
+                        .iter()
+                        .filter_map(ManagedWindow::as_xdg)
+                        .find(|w| w.mapped)
+                    {
+                        let corner =
+                            window.visual_position() + window.visual_frame_size().to_point();
+                        eprintln!(
+                            "resize-start {} {} {} {}",
+                            window.content_size.w,
+                            window.content_size.h,
+                            window.visual_frame_size().w,
+                            window.visual_frame_size().h
+                        );
+                        self.on_pointer_motion((corner - Point::from((3, 3))).to_f64(), 0);
+                    }
+                }
+                61 => self.on_pointer_button(0x110, ButtonState::Pressed, 0),
+                62..=77 => {
+                    let step = if self.frames <= 69 { 1.0 } else { -1.0 };
+                    for _ in 0..8 {
+                        self.on_pointer_motion(
+                            self.pointer_location + Point::from((step, step)),
+                            0,
+                        );
+                    }
+                }
+                78 => self.on_pointer_button(0x110, ButtonState::Released, 0),
+                _ => {}
+            }
+            if (62..=150).contains(&self.frames)
+                && let Some(w) = self
+                    .windows
+                    .iter()
+                    .filter_map(ManagedWindow::as_xdg)
+                    .find(|w| w.mapped)
+            {
+                eprintln!(
+                    "resize-frame {} {} {} {} {} {}",
+                    self.frames,
+                    w.content_size.w,
+                    w.content_size.h,
+                    w.interactive_resize.is_some(),
+                    w.visual_frame_size().w,
+                    w.visual_frame_size().h
+                );
+            }
+        }
+
         pub(crate) fn inject_test_input(&mut self) {
             if self.test.dnd.is_some() {
                 self.step_test_dnd();
@@ -1395,7 +1450,9 @@ mod enabled {
                 }
             }
 
-            if self.test.resize {
+            if self.test.resize && std::env::var_os("AURORA_TEST_RESIZE_BURST").is_some() {
+                self.resize_burst();
+            } else if self.test.resize {
                 match self.frames {
                     60 => {
                         if let Some(window) = self

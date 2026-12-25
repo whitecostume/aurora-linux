@@ -6,6 +6,8 @@
 //! controls, scroll areas, and text inputs) into one shared declarative
 //! vocabulary that compiles directly to [`aurora_scene::Node`] trees.
 
+pub mod chrome;
+
 use std::ops::Range;
 
 use aurora_common::theme::Theme;

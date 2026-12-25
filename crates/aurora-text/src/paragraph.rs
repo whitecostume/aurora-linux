@@ -18,17 +18,25 @@ use std::path::Path;
 
 pub struct TextRenderer {
     fonts: FontCollection,
+    studio_faces: bool,
 }
 
 impl TextRenderer {
     /// All faces come from the image asset stage, including CJK fallback.
     pub fn from_dir(dir: &Path) -> Result<Self> {
-        Self::from_files(&[
+        let mut renderer = Self::from_files(&[
             ("Inter", &dir.join("InterVariable.ttf")),
             ("Noto Sans SC", &dir.join("NotoSansSC-VF.ttf")),
             ("JetBrains Mono", &dir.join("JetBrainsMono-Regular.ttf")),
             ("JetBrains Mono", &dir.join("JetBrainsMono-Bold.ttf")),
-        ])
+        ])?;
+        renderer.studio_faces = true;
+        Ok(renderer)
+    }
+
+    /// Only the packaged family set can use Studio's measured font profiles.
+    pub fn has_studio_faces(&self) -> bool {
+        self.studio_faces
     }
 
     pub fn from_files(files: &[(&str, &Path)]) -> Result<Self> {
@@ -47,7 +55,10 @@ impl TextRenderer {
         let mut fonts = FontCollection::new();
         fonts.set_asset_font_manager(Some(provider.into()));
         fonts.disable_font_fallback();
-        Ok(Self { fonts })
+        Ok(Self {
+            fonts,
+            studio_faces: false,
+        })
     }
 
     /// Fallback backed by the host FontConfig database for development/CI runs
@@ -57,7 +68,10 @@ impl TextRenderer {
         icu::init();
         let mut fonts = FontCollection::new();
         fonts.set_default_font_manager(FontMgr::new(), None);
-        Self { fonts }
+        Self {
+            fonts,
+            studio_faces: false,
+        }
     }
 
     pub fn layout(
@@ -403,7 +417,13 @@ impl TextRenderer {
         provider.register_typeface(face, Some(name.as_str()));
         let mut fonts = FontCollection::new();
         fonts.set_asset_font_manager(Some(provider.into()));
-        Some((Self { fonts }, name))
+        Some((
+            Self {
+                fonts,
+                studio_faces: false,
+            },
+            name,
+        ))
     }
     #[allow(clippy::too_many_arguments)]
     pub fn draw(

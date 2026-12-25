@@ -182,8 +182,8 @@ impl App {
         let old = self.menu.take();
         match a {
             A::Menu(m) => {
-                if old.map(Menu::anchor) != Some(m) {
-                    self.menu = Some(m);
+                self.menu = aurora_ui::widgets::chrome::toggle_menu(old, m, Menu::anchor);
+                if self.menu.is_some() {
                     self.index = self.options(m).iter().position(|r| r.2).unwrap_or(0);
                     self.appear = std::time::Instant::now()
                 }
@@ -228,7 +228,7 @@ impl App {
                 self.modal = Some(Modal::Jump)
             }
             A::Line(i) => {
-                if self.width <= 940 {
+                if self.width <= super::view::metrics::COMPACT {
                     self.side = false
                 }
                 self.tab_mut().doc.jump(i, 0);
@@ -413,18 +413,28 @@ impl App {
         let k = event.keysym;
         let enter = matches!(k, K::Return | K::KP_Enter);
         if k == K::Escape {
-            if self.menu.take().is_some() {
+            if aurora_ui::widgets::chrome::dismiss_menu(
+                &mut self.menu,
+                &mut self.trigger_focus,
+                Menu::anchor,
+            ) {
                 return true;
             }
             if self.modal.is_some() {
                 self.act(A::Cancel)
             } else if self.search.open {
                 self.act(A::Hide)
-            } else if self.width <= 940 && self.side {
+            } else if self.width <= super::view::metrics::COMPACT && self.side {
                 self.side = false
             } else {
                 self.close_window()
             }
+            return true;
+        }
+        if let Some(m) = self.trigger_focus.take()
+            && (enter || k == K::space || k == K::Down)
+        {
+            self.act(A::Menu(m));
             return true;
         }
         if let Some(m) = self.menu {
@@ -507,9 +517,7 @@ impl App {
             Keysym::Tab => event.modifiers.shift,
             _ => return false,
         };
-        if count > 0 {
-            self.index = (self.index + if backwards { count - 1 } else { 1 }) % count
-        }
+        self.index = aurora_ui::widgets::chrome::cycle_focus(self.index, count, backwards);
         true
     }
 }

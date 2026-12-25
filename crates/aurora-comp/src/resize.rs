@@ -19,6 +19,16 @@ pub(super) struct InteractiveResize {
     start: Rectangle<i32, Logical>,
 }
 
+impl InteractiveResize {
+    // The render cache remains keyed to the actual committed buffer. Only
+    // its destination follows the pointer while the client catches up.
+    pub(super) fn preview(self, chrome: f32) -> Rectangle<i32, Logical> {
+        let mut r = self.edges.anchored(self.start, self.last);
+        r.size = frame_size_for(self.last, chrome);
+        r
+    }
+}
+
 impl ResizeEdges {
     pub(super) fn any(self) -> bool {
         self.left || self.right || self.top || self.bottom
@@ -132,6 +142,14 @@ impl App {
 }
 
 impl XdgWindow {
+    // A new move supersedes a resize even when a client never commits the
+    // release serial. A late buffer must not move it back to the old anchor.
+    pub(super) fn clear_finished_resize(&mut self) {
+        if self.interactive_resize.is_some_and(|r| r.finish.is_some()) {
+            self.interactive_resize = None;
+        }
+    }
+
     // Snap, fullscreen and output changes supersede a pending pointer resize.
     pub(super) fn configure_geometry(&mut self) {
         if self.interactive_resize.take().is_some() {

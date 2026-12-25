@@ -284,6 +284,34 @@ impl Theme {
         self.tint_over_window(0.05)
     }
 
+    /// prototype.html --card and --card-hover. Composite over the actual
+    /// parent (titlebar, popup or sidebar) instead of assuming --win.
+    pub fn studio_card(&self, hovered: bool) -> [u8; 4] {
+        if self.high_contrast {
+            return if hovered {
+                self.card_hover()
+            } else {
+                self.card()
+            };
+        }
+        if self.dark {
+            [255, 255, 255, if hovered { 27 } else { 17 }]
+        } else {
+            [11, 26, 22, if hovered { 20 } else { 11 }]
+        }
+    }
+
+    /// editor-v2.css --sub has higher contrast than --text-3.
+    pub fn editor_secondary(&self) -> [u8; 4] {
+        if self.high_contrast {
+            self.text_3
+        } else if self.dark {
+            [0x8f, 0xa4, 0x9d, 255]
+        } else {
+            [0x5b, 0x70, 0x69, 255]
+        }
+    }
+
     /// settings.html --card over another card, with its original alpha.
     pub fn card_overlay(&self) -> [u8; 4] {
         if self.dark {

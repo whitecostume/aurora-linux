@@ -69,3 +69,5 @@ overwrite = 上書きしますか？
 drop = ドロップして新しいタブで開く
 restore = 下書きを復元
 draft = 前回の下書きがあります。
+more = その他の操作
+quick-placeholder = 現在のプロジェクト内をファイル名またはパスで検索…

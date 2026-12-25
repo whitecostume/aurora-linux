@@ -220,9 +220,11 @@ strip_rgb="$(pixel_rgb "$reference" 800 108)"
 IFS=, read -r red green blue <<<"$panel_rgb"
 (( green > red+15 && green > blue )) || fail "missing active tab tint ($panel_rgb)"
 [[ "$strip_rgb" != "$panel_rgb" ]] || fail "tab and strip have identical fills"
+# The notes.txt fixture uses .ev-type.text (--sub #8fa49d), whereas
+# unclassified type marks use --fn. Count interior pixels within rounding.
 mark="$(convert "$reference" -crop "21x26+$((97+x+8))+$((85+y+4))" +repage -format %c histogram:info:- |
-    awk -F'[(,)]' '{ if ($4 > 120 && $4 > $2+30) n+=$1 } END{print n+0}')"
-(( mark > 3 )) || fail "file mark missing"
+    awk -F'[(,)]' '{ if ($2 >= 141 && $2 <= 145 && $3 >= 162 && $3 <= 166 && $4 >= 155 && $4 <= 159) n+=$1 } END{print n+0}')"
+(( mark > 3 )) || fail "missing .ev-type.text mark in --sub ($mark px)"
 # .ev-side starts below the 46px toolbar and the 46px group heading.
 current_rgb="$(pixel_rgb "$reference" 280 225)"
 idle_rgb="$(pixel_rgb "$reference" 280 257)"

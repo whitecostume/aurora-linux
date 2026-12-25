@@ -429,7 +429,7 @@ fn draw(
             &label.text,
             label.style,
             *color,
-            bounds.width().max(1.0),
+            label.paragraph_width(bounds.width()),
             label.max_lines,
             scale,
         );

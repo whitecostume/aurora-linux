@@ -69,3 +69,5 @@ overwrite = Replace existing file?
 drop = Drop to open in a new tab
 restore = Restore draft
 draft = Unsaved draft from the previous session.
+more = More actions
+quick-placeholder = Search this project by file name or path…

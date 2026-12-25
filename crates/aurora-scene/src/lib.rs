@@ -297,6 +297,8 @@ pub struct Label {
     pub align: TextAlign,
     pub max_lines: Option<usize>,
     pub vertical_center: bool,
+    /// Layout computed an intrinsic line width before snapping logical edges.
+    pub intrinsic_line: bool,
 }
 
 #[cfg(feature = "skia")]
@@ -309,7 +311,14 @@ impl Label {
             align: TextAlign::Left,
             max_lines: None,
             vertical_center: false,
+            intrinsic_line: false,
         }
+    }
+
+    /// Two snapped edges can lose up to one logical pixel of inline advance.
+    /// Allow shaping to keep the last glyph, retaining the original paint clip.
+    pub fn paragraph_width(&self, width: f32) -> f32 {
+        width.max(1.) + if self.intrinsic_line { 1. } else { 0. }
     }
 
     pub fn color(mut self, rgba: [u8; 4]) -> Self {

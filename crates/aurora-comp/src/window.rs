@@ -523,7 +523,10 @@ impl XdgWindow {
             y + dy.round() as i32,
         ));
         let size = frame_size_for(self.visual_content_size(), self.chrome());
-        let mut frame = self.dock.frame(Rectangle::new(position, size));
+        let target = self
+            .interactive_resize
+            .map_or(Rectangle::new(position, size), |r| r.preview(self.chrome()));
+        let mut frame = self.dock.frame(target);
         // Workspace motion translates both endpoints on the owning output.
         frame.loc += self.render_offset;
         frame
@@ -792,6 +795,7 @@ impl ManagedWindow {
     pub fn move_frame(&mut self, position: Point<i32, Logical>, top: i32) -> bool {
         match self {
             Self::Xdg(w) => {
+                w.clear_finished_resize();
                 w.work_top = top;
                 w.motion.pos_x.snap_to(position.x as f32);
                 w.motion.pos_y.snap_to(position.y as f32);

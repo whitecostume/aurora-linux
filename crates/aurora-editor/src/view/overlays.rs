@@ -1,9 +1,8 @@
-//! .ev-notice, .ev-pop and .ev-card share the frame's input map.
+//! .ev-notice, .ev-pop, .ev-card and .ev-quick.
 use super::*;
 impl App {
-    pub(super) fn notice(&self, f: &mut Frame, r: Rect, external: bool) {
+    pub(super) fn notice(&self, f: &mut Frame, external: bool) -> E {
         let th = self.theme;
-        let s = 12. * self.scale;
         let (msg, buttons) = if external {
             (
                 t(K::External),
@@ -24,209 +23,252 @@ impl App {
                 vec![(A::Dismiss, "×".into()), (A::Restore, t(K::Restore))],
             )
         };
-        f.box_(r, th.card(), 0.);
-        let mut right = r.x + r.width - 16;
-        for (i, (a, label)) in buttons.into_iter().enumerate() {
+        let mut row = chrome::strip(16., 7.)
+            .padding(8., 16., 9., 16.)
+            .wrap()
+            .flex_shrink(0.)
+            .bg(th.card())
+            .name("notice")
+            .child(
+                E::text(msg, ui(self.unit()))
+                    .text_color(if self.error.is_some() {
+                        th.danger
+                    } else {
+                        th.warning
+                    })
+                    .flex_1()
+                    .min_w(220.)
+                    .max_lines(3),
+            );
+        for (i, (a, label)) in buttons.into_iter().enumerate().rev() {
             if self.home && a == A::SaveAs {
                 continue;
             }
-            let width = (self.measure(&label, s) + 20).min(r.width / 4);
-            right -= width;
-            f.button(
-                self,
-                &format!("notice.{i}"),
-                Rect::new(right, r.y + 8, width, 30),
-                a,
-                label,
-                s,
-                false,
+            row = row.child(
+                self.control(f, &format!("notice.{i}"), a, &label, false, false)
+                    .h(30.)
+                    .child(line(label, ui(self.unit()), th.text_2)),
             );
-            right -= 7
         }
-        f.left(
-            Rect::new(r.x + 16, r.y, right - r.x - 16, r.height),
-            msg,
-            ui(s),
-            if self.error.is_some() {
-                th.danger
-            } else {
-                th.warning
-            },
-        )
+        row.child(controls::rule(th.hairline, false))
     }
-    fn card(&self, f: &mut Frame, r: Rect) {
-        let th = self.theme;
-        let mut glass = th.glass_strong;
-        // The scene backend has no CSS backdrop blur. Keep text underneath legible only outside the card.
-        glass[3] = glass[3].max(249);
-        let node = f.box_(r, glass, 13.);
-        node.name = Some("editor.card".into());
-        node.stroke = Some(Stroke::new(th.glass_border, 1.));
-        f.register("card", r, A::Block);
-    }
-    fn animate(&self, f: &mut Frame, first: usize, r: Rect) {
+
+    fn animate(&self, panel: E) -> E {
         if self.theme.reduce_motion {
-            return;
+            return panel;
         }
         let progress = (self.appear.elapsed().as_secs_f32() / 0.16).min(1.);
         let k = 1. - (1. - progress).powi(3);
-        let mut group = SceneNode::new(f.ids.next_id(), bounds(r)).with_opacity(k);
-        group.transform = Some(aurora_scene::NodeTransform {
-            scale_x: 0.985 + 0.015 * k,
-            scale_y: 0.985 + 0.015 * k,
-            ..Default::default()
-        });
-        group.children = f.nodes.split_off(first);
-        for node in &mut group.children {
-            let b = node.bounds;
-            node.bounds = R::xywh(b.left - r.x, b.top - r.y, b.width(), b.height())
-        }
-        f.nodes.push(group)
+        panel.opacity(k).scale(0.985 + 0.015 * k)
     }
-    pub(super) fn popup(&self, f: &mut Frame, m: Menu) {
-        let first = f.nodes.len();
+
+    pub(super) fn popup(&mut self, f: &mut Frame, m: Menu, base: &LayoutOutput) {
+        let Some((_, key)) = f
+            .triggers
+            .iter()
+            .find(|(menu, _)| *menu == m.anchor())
+            .or_else(|| f.triggers.iter().find(|(menu, _)| *menu == Menu::More))
+        else {
+            self.menu = None;
+            return;
+        };
+        let Some(mut anchor) = base.rect(key) else {
+            self.menu = None;
+            return;
+        };
+        if let Some(edge) = base.trailing_edges.get(key) {
+            anchor.right = *edge;
+        }
         let th = self.theme;
-        let s = self.scale;
-        let h = self.button_h();
         let items = self.options(m);
         let title = m.title();
+        let max = (self.width as f32 * MENU_PERCENT / 100.).min(MENU_MAX);
+        let mut panel = chrome::panel(&th, MENU_PAD, self.output_scale)
+            .min_w(MENU_MIN)
+            .max_w(max);
         let head = if title.is_empty() {
-            0
+            0.
         } else {
-            (16.38 * s).round() as i32 + 12
-        };
-        let anchor = f
-            .hits
-            .iter()
-            .find(|(_, a)| *a == A::Menu(m.anchor()))
-            .or_else(|| f.hits.iter().find(|(_, a)| *a == A::Menu(Menu::More)))
-            .expect("the more menu is always present")
-            .0;
-        let down = anchor.y < self.height / 2;
-        let available = if down {
-            self.height - anchor.y - anchor.height - 13
-        } else {
-            anchor.y - 14
-        };
-        let n = (((available - head - 14) / h).max(1) as usize).min(items.len());
-        let width = (items
-            .iter()
-            .map(|i| self.measure(&i.0, 12. * s))
-            .max()
-            .unwrap_or(0)
-            .max(self.measure(&title, 11. * s))
-            + 58)
-            .clamp(212, 480.min(self.width - 16));
-        let height = head + 14 + n as i32 * h;
-        let x = (anchor.x + anchor.width - width).max(8);
-        let y = if down {
-            anchor.y + anchor.height + 5
-        } else {
-            anchor.y - height - 6
-        };
-        let r = Rect::new(x, y, width, height);
-        self.card(f, r);
-        f.menu = r;
-        if head > 0 {
-            f.left(
-                Rect::new(x + 17, y + 7, width - 34, head),
+            let style = ui(10.92 * self.scale).weight(WEIGHT_LABEL).tracking(0.04);
+            panel = panel.child(E::column().padding(6., 10., 6., 10.).child(line(
                 title,
-                ui(10.92 * s).weight(WEIGHT_LABEL),
-                th.text_3,
-            )
-        }
-        let start = (self.index + 1).saturating_sub(n).min(items.len() - n);
-        for (i, (label, a, on)) in items.into_iter().enumerate().skip(start).take(n) {
-            let ry = y + 7 + head + (i - start) as i32 * h;
-            let row = Rect::new(x + 7, ry, width - 14, h);
-            if on || i == self.index || f.hover.as_ref() == Some(&a) {
-                f.box_(row, if on { th.accent_soft } else { th.card_hover() }, 7.);
+                style,
+                th.editor_secondary(),
+            )));
+            style.line_height + 12.
+        };
+        let capacity = (((self.height - 60) as f32
+            - head
+            - 2. * (MENU_PAD + chrome::hairline(self.output_scale)))
+            / self.button_h())
+        .floor()
+        .max(1.) as usize;
+        let start = (self.index + 1)
+            .saturating_sub(capacity)
+            .min(items.len().saturating_sub(capacity));
+        for (i, (label, a, on)) in items.into_iter().enumerate().skip(start).take(capacity) {
+            let (caption, hint) = if m == Menu::More {
+                label.split_once("    ").unwrap_or((&label, ""))
+            } else {
+                (label.as_str(), "")
+            };
+            let sub = matches!(a, A::Menu(_));
+            let mut row = self
+                .control(f, &format!("option.{m:?}.{i}"), a, caption, on, false)
+                .gap(12.)
+                .justify_content(Justify::FLEX_START)
+                .child(
+                    line(
+                        caption,
+                        ui(self.unit()),
+                        if on { th.accent } else { th.text_2 },
+                    )
+                    .flex_grow(1.),
+                );
+            if i == self.index {
+                row = row.border(th.focus, 2.);
+                row.state.focused = true;
             }
-            f.left(
-                Rect::new(x + 17, ry, width - 50, h),
-                label,
-                ui(12. * s),
-                if on { th.accent } else { th.text_2 },
-            );
-            if on || matches!(a, A::Menu(_)) {
-                f.left(
-                    Rect::new(x + width - 30, ry, 19, h),
-                    if on { "✓" } else { "›" },
-                    ui(14.),
-                    th.text_2,
-                )
+            if !hint.is_empty() {
+                row = row.child(line(
+                    hint,
+                    TextStyle::new(10.56 * self.scale, 15.84 * self.scale, "JetBrains Mono"),
+                    th.editor_secondary(),
+                ));
+            } else if on || sub {
+                row = row.child(
+                    line(if on { "✓" } else { "›" }, ui(14.), th.text_2)
+                        .w(16.)
+                        .flex_shrink(0.),
+                );
             }
-            f.register(&format!("option.{m:?}.{i}"), row, a)
+            panel = panel.child(row);
         }
-        self.animate(f, first, r)
+        let panel = f.link(self.animate(panel), "card", A::Block);
+        let mut node = self.layout(f, panel).root;
+        chrome::place_popover(&mut node, anchor, (self.width, self.height));
+        f.menu = rect(node.bounds);
+        f.mount(self, node);
     }
 
     pub(super) fn dialog(&mut self, f: &mut Frame) {
-        let (w, h, s, th) = (self.width, self.height, self.scale, self.theme);
-        let full = Rect::new(0, 0, w, h);
-        f.box_(full, th.scrim(), 0.);
-        f.register("shade", full, A::Cancel);
-        f.ime = None;
-        let first = f.nodes.len();
-        let bh = self.button_h();
-        let fh = self.field_h();
+        let (w, h, th) = (self.width, self.height, self.theme);
         let modal = self.modal.as_ref().unwrap();
-        if matches!(modal, Modal::Quick) {
-            let items = self.results();
-            let n = items
-                .len()
-                .clamp(1, if w <= 940 { 4 } else { 7 })
-                .min(((h - 100 - fh - bh) / bh).max(1) as usize);
-            let width = 510.min(w - 32);
-            let x = (w - width) / 2;
-            let y = 36;
-            let r = Rect::new(x, y, width, 46 + fh + (n as i32 + 1) * bh);
-            self.card(f, r);
-            f.input(
-                self,
-                Rect::new(x + 15, y + 15, width - 30, fh),
-                Focus::Field,
-                K::Quick,
+        let quick = matches!(modal, Modal::Quick);
+        let shade = E::column()
+            .size(w as f32, h as f32)
+            .bg(th.scrim())
+            .align_items(Align::CENTER)
+            .justify_content(if quick {
+                Justify::FLEX_START
+            } else {
+                Justify::CENTER
+            });
+        let shade = f.link(shade, "shade", A::Cancel);
+        let panel = if quick {
+            self.quick_panel(f)
+        } else {
+            self.confirm_panel(f, modal)
+        };
+        let panel = f.link(self.animate(panel), "card", A::Block);
+        let layout = self.layout(f, shade.child(panel));
+        f.ime = None;
+        f.mount(self, layout.root);
+    }
+
+    fn quick_panel(&self, f: &mut Frame) -> E {
+        let th = self.theme;
+        let items = self.results();
+        let capacity = if self.width <= COMPACT { 4 } else { 7 };
+        let space = self.height as f32 * 0.83
+            - 2. * (QUICK_PAD + chrome::hairline(self.output_scale))
+            - 16.
+            - self.field_h()
+            - self.button_h();
+        let n = capacity.min((space / self.button_h()).floor().max(1.) as usize);
+        let start = (self.index + 1)
+            .saturating_sub(n)
+            .min(items.len().saturating_sub(n));
+        let mut panel = chrome::panel(&th, QUICK_PAD, self.output_scale)
+            .width_fraction(0.94)
+            .max_w(QUICK_MAX)
+            .margin(36f32.min(self.height as f32 * 0.07), 0., 0., 0.)
+            .max_height_fraction(0.83)
+            .gap(8.)
+            .child(
+                self.field(f, Focus::Field)
+                    .independent_width()
+                    .w_full()
+                    .flex_grow(0.)
+                    .flex_shrink(0.)
+                    .h(self.field_h()),
             );
-            let top = y + 23 + fh;
-            if items.is_empty() {
-                f.left(
-                    Rect::new(x + 22, top, width - 44, bh),
-                    t(K::NoMatchesShort),
-                    ui(12. * s),
-                    th.text_3,
-                )
-            }
-            let start = (self.index + 1).saturating_sub(n);
-            for (i, p) in items.into_iter().enumerate().skip(start).take(n) {
-                let label = p
-                    .strip_prefix(&self.root)
-                    .unwrap_or(&p)
-                    .to_string_lossy()
-                    .into_owned();
-                let row = Rect::new(x + 15, top + (i - start) as i32 * bh, width - 30, bh);
-                f.button(
-                    self,
-                    &format!("result.{i}"),
-                    row,
-                    A::File(p),
-                    label,
-                    12. * s,
-                    i == self.index,
-                )
-            }
-            f.button(
-                self,
-                "browse",
-                Rect::new(x + 15, top + n as i32 * bh + 8, width - 30, bh),
-                A::Open,
-                format!("{}     Ctrl O", t(K::Browse)),
-                12. * s,
-                true,
+        let mut results = E::column().min_h(0.).clip();
+        if items.is_empty() {
+            results = results.child(
+                line(t(K::NoMatchesShort), ui(self.unit()), th.editor_secondary())
+                    .h(self.button_h()),
             );
-            self.animate(f, first, r);
-            return;
         }
+        for (i, p) in items.into_iter().enumerate().skip(start).take(n) {
+            let relative = p.strip_prefix(&self.root).unwrap_or(&p);
+            let name = relative.file_name().unwrap_or_default().to_string_lossy();
+            let directory = relative
+                .parent()
+                .filter(|path| !path.as_os_str().is_empty())
+                .map(|path| path.as_os_str())
+                .or_else(|| self.root.file_name())
+                .unwrap_or_default()
+                .to_string_lossy();
+            let selected = i == self.index;
+            let mark = file_mark(syntax::document_language(Some(&p)), &th);
+            let row = self
+                .control(
+                    f,
+                    &format!("result.{i}"),
+                    A::File(p.clone()),
+                    &relative.to_string_lossy(),
+                    selected,
+                    false,
+                )
+                .justify_content(Justify::FLEX_START)
+                .gap(12.)
+                .independent_width()
+                .child(mark)
+                .child(
+                    line(
+                        name,
+                        ui(self.unit()),
+                        if selected { th.accent } else { th.text_2 },
+                    )
+                    .flex_1(),
+                )
+                .child(
+                    line(directory, ui(self.unit() * 5. / 6.), th.editor_secondary())
+                        .max_w(QUICK_MAX * 0.4),
+                );
+            results = results.child(row);
+        }
+        panel = panel.child(results);
+        panel.child(
+            self.control(f, "browse", A::Open, &t(K::Browse), true, false)
+                .independent_width()
+                .child(
+                    E::image(icon("menu.open", th.accent))
+                        .size(16., 16.)
+                        .flex_shrink(0.),
+                )
+                .child(line(t(K::Browse), ui(self.unit()), th.accent).flex_1())
+                .child(line(
+                    "Ctrl O",
+                    TextStyle::new(10.56 * self.scale, 15.84 * self.scale, "JetBrains Mono"),
+                    th.editor_secondary(),
+                )),
+        )
+    }
+
+    fn confirm_panel(&self, f: &mut Frame, modal: &Modal) -> E {
+        let th = self.theme;
         let jump = matches!(modal, Modal::Jump);
         let close = matches!(modal, Modal::Close(_));
         let (title, msg, accept) = match modal {
@@ -252,65 +294,75 @@ impl App {
                 K::Go,
             ),
         };
-        let width = 428.min(w - 32);
-        let height = 104 + bh + (s * 42.) as i32 + if jump { fh + 12 } else { 0 };
-        let x = (w - width) / 2;
-        let y = (h - height) / 2;
-        let r = Rect::new(x, y, width, height);
-        self.card(f, r);
-        let title_h = (s * 42.) as i32;
-        let n = f.box_(Rect::new(x + 22, y + 16, width - 44, title_h), [0; 4], 0.);
-        n.label = Some(
-            Label::new(
-                title,
-                TextStyle::new(16.32 * s, 21. * s, "Inter").weight(WEIGHT_LABEL),
-            )
-            .color(th.text)
-            .max_lines(2)
-            .vertical_center(),
-        );
+        let title_style = ui(self.unit() * 1.36).weight(WEIGHT_LABEL);
+        let title = if jump {
+            line(title, title_style, th.text)
+        } else {
+            E::text(title, title_style)
+                .text_color(th.text)
+                .max_lines(2)
+                .min_h(0.)
+        };
+        let mut panel = chrome::panel(&th, DIALOG_PAD, self.output_scale)
+            .width_fraction(DIALOG_PERCENT / 100.)
+            .max_w(DIALOG_MAX)
+            .max_height_fraction(0.94)
+            .child(title);
         if jump {
-            f.input(
-                self,
-                Rect::new(x + 22, y + title_h + 24, width - 44, fh),
-                Focus::Field,
-                K::Jump,
-            )
+            panel = panel.child(
+                self.field(f, Focus::Field)
+                    .independent_width()
+                    .w_full()
+                    .flex_grow(0.)
+                    .flex_shrink(0.)
+                    .margin(12., 0., 0., 0.),
+            );
         }
-        f.left(
-            Rect::new(x + 22, y + height - bh - 76, width - 44, 40),
-            msg,
-            ui(12. * s),
-            th.text_2,
+        panel = panel.child(
+            E::text(msg, ui(self.unit()))
+                .text_color(th.text_2)
+                .max_lines(3)
+                .min_h(0.)
+                // .ev-card p and .ev-actions have collapsing block margins.
+                .margin(10., 0., 0., 0.),
         );
-        let mut right = x + width - 22;
+        let mut actions = chrome::strip(0., 7.)
+            .wrap()
+            .justify_content(Justify::FLEX_END)
+            .flex_shrink(0.)
+            .margin(20., 0., 0., 0.);
         for (idx, key, a) in [
-            (1, accept, A::Accept),
-            (0, K::Cancel, A::Cancel),
             (2, K::Discard, A::Discard),
+            (0, K::Cancel, A::Cancel),
+            (1, accept, A::Accept),
         ] {
             if idx == 2 && !close {
-                break;
+                continue;
             }
             let label = t(key);
-            let bw =
-                (self.measure(&label, 12. * s) + 30).min((width - 58) / if close { 3 } else { 2 });
-            right -= bw;
-            let r = Rect::new(right, y + height - 22 - bh, bw, bh);
-            f.button(self, &format!("dialog.{idx}"), r, a, label, 12. * s, false);
-            let node = f.nodes.last_mut().unwrap();
-            if idx == 1 {
-                node.fill = Some(Fill::Solid(th.accent));
-                node.label.as_mut().unwrap().color = Some(th.on_accent)
-            }
-            if idx == 2 {
-                node.label.as_mut().unwrap().color = Some(th.danger)
-            }
+            let color = match idx {
+                1 => th.on_accent,
+                2 => th.danger,
+                _ => th.text_2,
+            };
+            let mut b = self
+                .control(f, &format!("dialog.{idx}"), a, &label, false, false)
+                .px(15.)
+                .child(line(
+                    label,
+                    if idx == 1 {
+                        ui(self.unit()).weight(WEIGHT_LABEL)
+                    } else {
+                        ui(self.unit())
+                    },
+                    color,
+                ));
             if !jump && self.index == idx {
-                node.stroke = Some(Stroke::new(th.focus, 2.))
+                b = b.border(th.focus, 2.);
+                b.state.focused = true;
             }
-            right -= 7
+            actions = actions.child(b);
         }
-        self.animate(f, first, r)
+        panel.child(actions)
     }
 }

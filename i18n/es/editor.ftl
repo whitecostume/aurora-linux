@@ -69,3 +69,5 @@ overwrite = ¿Reemplazar archivo?
 drop = Soltar para abrir en otra pestaña
 restore = Restaurar borrador
 draft = Borrador sin guardar.
+more = Más acciones
+quick-placeholder = Buscar por nombre de archivo o ruta en el proyecto…

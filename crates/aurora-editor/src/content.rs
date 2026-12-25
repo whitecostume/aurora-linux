@@ -1,11 +1,46 @@
 //! Only shape the visible Rope slices. The measured caret stops also drive
 //! selection, highlights, horizontal scrolling and IME placement.
 use super::{
-    Action as A, App, AppPointerKind as P, Focus, Key, Modal, PointerInput, Rect, num, syntax, t,
+    Action as A, App, AppPointerKind as P, Focus, Modal, PointerInput, Rect, num, syntax,
     view::{Frame, Row, ui},
 };
-use aurora_scene::TextAlign;
+use super::{syntax::Color, view::bounds};
+use aurora_scene::{Fill, Label, Node as SceneNode, TextAlign};
 use aurora_text::{TextStyle, WEIGHT_STRONG, WEIGHT_TITLE};
+
+impl Frame {
+    fn box_(&mut self, r: Rect, c: Color, radius: f32) -> &mut SceneNode {
+        let mut n = SceneNode::new(self.ids.next_id(), bounds(r));
+        n.fill = Some(Fill::Solid(c));
+        n.radius = radius;
+        self.nodes.push(n);
+        self.nodes.last_mut().unwrap()
+    }
+    fn label(
+        &mut self,
+        r: Rect,
+        text: impl Into<String>,
+        style: TextStyle,
+        c: Color,
+        align: TextAlign,
+    ) {
+        if r.width <= 0 || r.height <= 0 {
+            return;
+        }
+        let mut n = SceneNode::new(self.ids.next_id(), bounds(r));
+        n.label = Some(
+            Label::new(text, style)
+                .color(c)
+                .align(align)
+                .single_line()
+                .vertical_center(),
+        );
+        self.nodes.push(n)
+    }
+    fn left(&mut self, r: Rect, text: impl Into<String>, s: TextStyle, c: Color) {
+        self.label(r, text, s, c, TextAlign::Left)
+    }
+}
 
 impl App {
     fn font(&self) -> f32 {
@@ -36,7 +71,7 @@ impl App {
         };
     }
     pub fn content(&mut self, f: &mut Frame) {
-        let (first, hits) = (f.nodes.len(), f.hits.len());
+        let (first, hits, ime) = (f.nodes.len(), f.hits.len(), f.ime);
         self.paint_rows(f);
         // Re-evaluate only when shaped CJK, a tab, or a wrapped paragraph took
         // more space than predicted. Never snap back while scrolling by hand.
@@ -68,7 +103,7 @@ impl App {
             f.hits.truncate(hits);
             f.visible.clear();
             f.tracks.clear();
-            f.ime = None;
+            f.ime = ime;
             self.paint_rows(f);
         }
     }
@@ -86,7 +121,10 @@ impl App {
         let mut y = r.y + 16;
         let bottom = r.y + r.height;
         f.rows = ((r.height - 16) / lh).max(1) as usize;
-        let advance = self.text.measure_styled("0", style).max(1.);
+        let advance = self
+            .text
+            .measure_styled_at_scale("0", style, self.output_scale)
+            .max(1.);
         f.cols = (width as f32 / advance).max(1.) as usize;
         f.max_top = d.lines().saturating_sub(f.rows);
         let mut max_left = 0;
@@ -152,7 +190,9 @@ impl App {
                     }
                     edges.push((visual, display.len()));
                 }
-                let metrics = self.text.measure_input_at_scale(&display, style, 1.);
+                let metrics = self
+                    .text
+                    .measure_input_at_scale(&display, style, self.output_scale);
                 let mut x = vec![body];
                 for &(i, _) in edges.iter().skip(1) {
                     let dx = metrics
@@ -291,35 +331,24 @@ impl App {
             f.tracks.push((track, thumb, vertical))
         }
     }
-    pub fn preview(&self, f: &mut Frame, r: Rect, path: i32) {
+    pub fn preview(&self, f: &mut Frame, r: Rect) {
         let s = self.scale;
         let th = self.theme;
         let tab = self.tab();
         let d = &tab.doc;
         f.preview = r;
-        f.box_(
-            Rect::new(r.x, r.y - path, 1, r.height + path),
-            th.hairline,
-            0.,
-        );
-        f.left(
-            Rect::new(r.x + 18, r.y - path, r.width - 65, path),
-            t(Key::Preview),
-            ui(11.28 * s),
-            th.text_3,
-        );
-        f.button(
-            self,
-            "preview.close",
-            Rect::new(r.x + r.width - 42, r.y - path + (path - 24) / 2, 24, 24),
-            A::Preview,
-            "×",
-            15.,
-            false,
-        );
-        let pad = if self.width <= 940 { 16 } else { 32 };
+        let pad = if self.width <= super::view::metrics::COMPACT {
+            16
+        } else {
+            32
+        };
         let width = r.width - 2 * pad;
-        let mut y = r.y + if self.width <= 940 { 16 } else { 26 };
+        let mut y = r.y
+            + if self.width <= super::view::metrics::COMPACT {
+                16
+            } else {
+                26
+            };
         for row in tab.top..d.lines() {
             if y >= r.y + r.height {
                 break;
@@ -472,12 +501,18 @@ impl App {
         let (x, y) = (event.x, event.y);
         let hit = self.frame.hit(x, y);
         match event.kind {
-            P::Leave { .. } => self.hover = None,
+            P::Leave { .. } => {
+                self.hover = None;
+                self.pressed = None;
+            }
             P::Enter { .. } | P::Motion { .. } => {
                 self.hover = hit;
                 self.drag_to(x, y)
             }
-            P::Release { .. } => self.drag = None,
+            P::Release { .. } => {
+                self.drag = None;
+                self.pressed = None;
+            }
             P::Axis {
                 vertical,
                 horizontal,
@@ -535,6 +570,8 @@ impl App {
                 }
             }
             P::Press { button: 0x110, .. } => {
+                self.pressed = event.hit.as_ref().and_then(|h| h.name.clone());
+                self.trigger_focus = None;
                 self.blink = std::time::Instant::now();
                 if self.menu.is_some()
                     && !self.frame.menu.contains(x, y)
@@ -561,7 +598,11 @@ impl App {
                             if let Some(input) = self.input() {
                                 let text = input.text().to_owned();
                                 let offset = offset + input.scroll() as f64;
-                                let metrics = self.text.measure_input_at_scale(&text, style, 1.);
+                                let metrics = self.text.measure_input_at_scale(
+                                    &text,
+                                    style,
+                                    self.output_scale,
+                                );
                                 let col = metrics
                                     .caret_x
                                     .windows(2)

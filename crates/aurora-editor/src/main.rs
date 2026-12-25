@@ -35,7 +35,7 @@ mod syntax;
 mod tabs;
 mod view;
 use dialogs::{Action, Focus, Menu, Modal};
-use editor::{Key, t};
+use editor::t;
 use tabs::Tab;
 use view::Frame;
 fn num(n: usize) -> String {
@@ -93,6 +93,9 @@ struct App {
     index: usize,
     theme: Theme,
     scale: f32,
+    output_scale: f32,
+    trigger_focus: Option<Menu>,
+    pressed: Option<String>,
     zoom: usize,
     width: i32,
     height: i32,
@@ -100,6 +103,7 @@ struct App {
     last_title: String,
     frame: Frame,
     hover: Option<Action>,
+    hover_name: Option<String>,
     drag: Option<Action>,
     scroll: ScrollSteps,
     last_tick: Instant,
@@ -143,6 +147,9 @@ impl App {
             index: 0,
             theme: Theme::from(settings),
             scale: settings.text_size.factor(),
+            output_scale: 1.,
+            trigger_focus: None,
+            pressed: None,
             zoom: 100,
             width: 0,
             height: 0,
@@ -150,6 +157,7 @@ impl App {
             last_title: String::new(),
             frame: Frame::default(),
             hover: None,
+            hover_name: None,
             drag: None,
             scroll: Default::default(),
             last_tick: now,
@@ -325,15 +333,31 @@ impl App {
 }
 impl AuroraApp for App {
     fn build(&mut self, ctx: &mut AppContext<'_>) -> SceneNode {
-        if self.width == 0 || (self.width > 940) != (ctx.width() > 940) {
-            self.side = ctx.width() > 940
+        if self.width == 0
+            || (self.width > view::metrics::COMPACT) != (ctx.width() > view::metrics::COMPACT)
+        {
+            self.side = ctx.width() > view::metrics::COMPACT
         }
-        if self.width != ctx.width() || self.height != ctx.height() {
-            self.menu = None
-        }
+        self.output_scale = ctx.scale_factor();
         self.width = ctx.width();
         self.height = ctx.height();
-        self.draw()
+        let mut root = self.draw();
+        aurora_ui::widgets::chrome::visit_controls(
+            &mut root,
+            (self.width, self.height),
+            |node, _, _| {
+                if node.semantics.as_ref().is_some_and(|s| s.role == "button") {
+                    let hovered = node.name == self.hover_name;
+                    aurora_ui::widgets::chrome::hover_fill(
+                        node,
+                        ctx.animator(),
+                        &self.theme,
+                        hovered,
+                    );
+                }
+            },
+        );
+        root
     }
     fn after_present(&mut self, ctx: &mut AppContext<'_>) {
         let title = self.title();
@@ -398,6 +422,10 @@ impl AuroraApp for App {
     }
     fn on_focus_lost(&mut self, ctx: &mut AppContext<'_>) {
         self.menu = None;
+        self.pressed = None;
+        self.hover_name = None;
+        self.hover = None;
+        self.trigger_focus = None;
         self.drag = None;
         ctx.request_redraw()
     }
@@ -456,6 +484,19 @@ impl AuroraApp for App {
         if self.pending.is_some() {
             return;
         }
+        let hover_name = if matches!(event.kind, AppPointerKind::Leave { .. }) {
+            None
+        } else {
+            event.hit.as_ref().and_then(|h| h.name.clone())
+        };
+        if self.hover_name == hover_name
+            && matches!(event.kind, AppPointerKind::Motion { .. })
+            && self.drag.is_none()
+            && self.frame.hit(event.x, event.y) == self.hover
+        {
+            return;
+        }
+        self.hover_name = hover_name;
         let had = self.modal.is_some();
         self.pointer(event);
         self.transition(had);
@@ -474,7 +515,7 @@ mod tests {
 
     /// Serializes the tests that change the process language or XDG_CONFIG_HOME;
     /// the catalogue's `t()` reads process-global state.
-    static CHROME_LOCK: Mutex<()> = Mutex::new(());
+    pub(super) static CHROME_LOCK: Mutex<()> = Mutex::new(());
     use super::sidebar::rail_heading;
     #[test]
     fn external_same_name_and_close_whole_window() {
@@ -546,19 +587,45 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         app.root = tmp.path().to_path_buf();
         app.refresh_tree();
-        for scene in ["blank", "split", "encoding"] {
+        for scene in ["blank", "split", "encoding", "goto", "quick", "replace"] {
+            app.output_scale = 1.;
             match scene {
                 "split" => {
                     app.act(Action::New);
                     app.act(Action::Lang("Markdown"));
                     app.act(Action::Preview);
+                    app.tab_mut().doc = document::Document::from_text("\n\n\n\n\n\n");
+                    app.tab_mut().doc.set(6, false);
                 }
                 "encoding" => {
                     app.act(Action::Preview);
                     app.act(Action::Lang("Text"));
                     app.tab_mut().encoding = codec::Encoding::Gb18030;
                     app.tab_mut().crlf = true;
+                    app.tab_mut().wrap = false;
+                    app.tab_mut().doc = document::Document::from_text("\n\n");
+                    app.tab_mut().doc.set(2, false);
                     app.act(Action::Menu(Menu::Encoding))
+                }
+                "goto" => {
+                    app.menu = None;
+                    app.act(Action::Jump);
+                }
+                "quick" => {
+                    app.modal = Some(Modal::Quick);
+                    app.field.clear();
+                    app.files = (0..8)
+                        .map(|i| app.root.join(format!("note-{i}.md")))
+                        .collect();
+                }
+                "replace" => {
+                    app.modal = None;
+                    app.act(Action::Find(true));
+                    app.search.query.set_text("窗口");
+                    app.search.replacement.set_text("应用窗口");
+                    app.tab_mut().doc = document::Document::from_text(&"窗口 ".repeat(9));
+                    app.scan();
+                    app.find_next(1);
                 }
                 _ => {}
             }
@@ -577,7 +644,11 @@ mod tests {
                 assert_eq!(snap.find_by_name("status"), Some(R::xywh(0, 680, 1182, 36)));
                 assert_eq!(
                     app.frame.source,
-                    Rect::new(224, 82, if scene == "split" { 479 } else { 958 }, 598)
+                    if scene == "replace" {
+                        Rect::new(224, 184, 958, 496)
+                    } else {
+                        Rect::new(224, 82, if scene == "split" { 479 } else { 958 }, 598)
+                    }
                 );
                 assert_eq!(app.gutter(), 50);
             }
@@ -591,7 +662,10 @@ mod tests {
                     .0;
                 let r = app.frame.menu;
                 assert_eq!((r.width, r.height), (212, 110));
-                assert_eq!((r.x, r.y), (768, 570));
+                // A font-dependent x is checked with the packaged fonts by
+                // editor-reference. All hosts must preserve the title gap and anchor.
+                assert!((r.y as f32 - 570.5).abs() <= 0.5);
+                assert_eq!(snap.find_by_name("editor.card"), Some(view::bounds(r)));
                 assert_eq!(r.y + r.height + 6, anchor.y);
                 assert_eq!(r.x + r.width, anchor.x + anchor.width)
             }
@@ -599,12 +673,14 @@ mod tests {
                 continue;
             };
             std::fs::create_dir_all(&out).unwrap();
-            std::fs::write(
-                out.join(format!("{scene}-scene.json")),
-                snap.layout_json().unwrap(),
-            )
-            .unwrap();
             for scale_120 in [120u32, 150, 180, 240] {
+                app.output_scale = scale_120 as f32 / 120.;
+                let snap = app.draw().snapshot(&app.theme);
+                std::fs::write(
+                    out.join(format!("{scene}-scene-{scale_120}.json")),
+                    snap.layout_json().unwrap(),
+                )
+                .unwrap();
                 let width = (1182 * scale_120).div_ceil(120);
                 let height = (716 * scale_120).div_ceil(120);
                 let mut pixels = vec![0u8; (width * height * 4) as usize];
@@ -748,3 +824,6 @@ mod tests {
         assert_eq!(active, Language::Ru);
     }
 }
+
+#[cfg(test)]
+mod component_tests;

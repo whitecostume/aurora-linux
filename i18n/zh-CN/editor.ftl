@@ -69,3 +69,5 @@ overwrite = 替换现有文件？
 drop = 松开以在新标签页中打开
 restore = 恢复草稿
 draft = 上次会话有未保存的草稿。
+more = 更多操作
+quick-placeholder = 在当前工程中搜索文件名或路径…

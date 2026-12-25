@@ -69,3 +69,5 @@ overwrite = Datei ersetzen?
 drop = In neuem Tab öffnen
 restore = Entwurf wiederherstellen
 draft = Ungespeicherter Entwurf.
+more = Weitere Aktionen
+quick-placeholder = Im Projekt nach Dateiname oder Pfad suchen…

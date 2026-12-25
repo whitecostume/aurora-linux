@@ -501,6 +501,36 @@ pub fn text_input_node(
     preedit_range: Option<Range<usize>>,
     name: Option<&str>,
 ) -> SceneNode {
+    text_input_node_at_scale(
+        ids,
+        bounds,
+        fonts,
+        input,
+        style,
+        focused,
+        placeholder,
+        preedit_range,
+        name,
+        1.,
+    )
+    .0
+}
+
+/// Resolve selection, caret and scroll at the same scale used by replay.
+/// Return the field-local caret offset for IME, even during a blink.
+#[allow(clippy::too_many_arguments)]
+pub fn text_input_node_at_scale(
+    ids: &mut IdGen,
+    bounds: SceneRect,
+    fonts: &TextRenderer,
+    input: &mut TextInput,
+    style: &InputStyle<'static>,
+    focused: bool,
+    placeholder: &str,
+    preedit_range: Option<Range<usize>>,
+    name: Option<&str>,
+    scale: f32,
+) -> (SceneNode, i32) {
     let mut box_node = SceneNode::new(ids.next_id(), bounds);
     box_node.fill = Some(Fill::Solid(style.background.as_rgba()));
     box_node.radius = style.radius;
@@ -534,6 +564,7 @@ pub fn text_input_node(
     let mut viewport = SceneNode::new(ids.next_id(), SceneRect::xywh(pad, 0, inner_w, inner_h));
     viewport.clip_children = true;
 
+    let mut caret_offset = 0;
     if display.is_empty() && !placeholder.is_empty() {
         let mut ph = SceneNode::new(ids.next_id(), SceneRect::xywh(0, 0, inner_w, inner_h));
         ph.label = Some(
@@ -543,8 +574,9 @@ pub fn text_input_node(
                 .vertical_center(),
         );
         viewport.children.push(ph);
-    } else if !display.is_empty() {
-        let metrics = fonts.measure_input_at_scale(&display, text_style, 1.0);
+    }
+    if !display.is_empty() {
+        let metrics = fonts.measure_input_at_scale(&display, text_style, scale);
         let caret_x = metrics
             .caret_x
             .get(input.cursor())
@@ -612,26 +644,16 @@ pub fn text_input_node(
             viewport.children.push(underline);
         }
 
-        if focused && input.caret_visible() {
-            let cx = (caret_x - scroll).round() as i32;
-            let mut caret = SceneNode::new(
-                ids.next_id(),
-                SceneRect::xywh(
-                    cx,
-                    text_y + 1,
-                    2,
-                    (style.line_height.ceil() as i32 - 2).max(4),
-                ),
-            );
-            caret.fill = Some(Fill::Solid(style.accent.as_rgba()));
-            viewport.children.push(caret);
-        }
-    } else if focused && input.caret_visible() {
+        caret_offset = (caret_x - scroll).round() as i32;
+    } else {
+        input.set_scroll(0.);
+    }
+    if focused && input.caret_visible() {
         let text_y = ((inner_h as f32 - style.line_height) * 0.5).round() as i32;
         let mut caret = SceneNode::new(
             ids.next_id(),
             SceneRect::xywh(
-                0,
+                caret_offset,
                 text_y + 1,
                 2,
                 (style.line_height.ceil() as i32 - 2).max(4),
@@ -642,7 +664,7 @@ pub fn text_input_node(
     }
 
     box_node.children.push(viewport);
-    box_node
+    (box_node, pad + caret_offset)
 }
 
 /// Build a thin rounded scrollbar track + thumb node pair (shared by Terminal

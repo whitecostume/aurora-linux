@@ -69,3 +69,5 @@ overwrite = Remplacer le fichier ?
 drop = Déposer pour ouvrir dans un nouvel onglet
 restore = Restaurer le brouillon
 draft = Brouillon non enregistré.
+more = Autres actions
+quick-placeholder = Rechercher un nom de fichier ou un chemin dans le projet…

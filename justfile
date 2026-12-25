@@ -25,12 +25,15 @@ i18n-check:
     ./scripts/test-i18n-catalogue.sh
     ./scripts/test-i18n-hardcoding.sh
 
+ui-layout:
+    python3 scripts/test-ui-layout.py
+
 # Enforce non-increasing line-count budgets for refactored large files (A2).
 line-budget:
     ./scripts/test-line-budget.sh
 
 # Format, lint and test the whole workspace (production + test-hooks feature).
-check: line-endings line-budget i18n-check skia-shared-lib
+check: line-endings line-budget i18n-check ui-layout skia-shared-lib
     cargo fmt --all -- --check
     cargo clippy --workspace --all-targets -- -D warnings
     cargo clippy -p aurora-comp --features test-hooks --all-targets -- -D warnings
@@ -103,6 +106,10 @@ csd:
 # Offset subsurfaces and unmapped windows.
 surface-tree:
     bash scripts/test-surface-tree.sh
+
+# High-rate, reversing drag with two real first-party clients.
+app-resize:
+    bash scripts/test-app-resize.sh
 
 # Interactive edge-resize test.
 resize:
@@ -642,6 +649,14 @@ editor:
 editor-uf2:
     ./scripts/test-editor-uf2.sh
 
+# Regenerate only after reviewing a Studio design change.
+editor-metrics:
+    bash scripts/editor-reference.sh --write
+
+# Fail on CSS drift or missing/shifted components at any output scale.
+editor-reference: skia-shared-lib
+    bash scripts/editor-reference.sh
+
 editor-accessibility:
     dbus-run-session -- bash scripts/test-editor-accessibility.sh
 
@@ -887,7 +902,7 @@ smoke: golden mica acrylic drm term-input dnd mpris files-drop shell sandbox lay
 # Full regression before a release. `golden` already runs the SSD scene, and
 # the portal/picker/notify/terminal smoke scenes are covered by the focused
 # tests above, so those duplicates are intentionally not listed.
-verify-all: check ui-feedback golden mica drm csd surface-tree resize double-click titlebar cursor cursor-resize portal portal-file portal-open-uri portal-fuse remote-desktop clipboard-portal screencast save-file doc-lifecycle desktop-app pointer snap shell shell-restart launcher app-grid steam-shortcuts open-with appimage appimage-ui editor editor-accessibility flatpak-installer flatpak-fonts flatpak-local workspace launcher-keyboard launcher-search launcher-global launcher-accessibility ai-protocol ai-ui ai-accessibility minimize restore dock-motion desktop-icons desktop-drop wallpaper desktop-interaction dock-unsaved switcher settings settings-accounts settings-input-method settings-live accessibility settings-accessibility settings-permissions settings-policy lock lock-outputs lock-accessibility greeter login-handoff osd files files-accessibility files-collections files-ops files-drop network settings-network session xwayland x11-workspaces x11-popups xdg-popups settings-system settings-display multi-output multi-output-interaction display-config hotplug settings-updates store-accessibility image-layout firstrun installer fullscreen text-input boot-splash ime ime-guard ime-fcitx capability-gate policy-signature flatpak update term-input term-accessibility dnd mpris quick-switches quick-accessibility notification-accessibility overview calendar calendar-app clipboard sandbox sandbox-gui layer-trust touch-swipe touchpad-gestures perf frame-skip trust-signature audit-chain ime-sandbox polkit-agent
+verify-all: check ui-feedback golden mica drm csd surface-tree resize app-resize double-click titlebar cursor cursor-resize portal portal-file portal-open-uri portal-fuse remote-desktop clipboard-portal screencast save-file doc-lifecycle desktop-app pointer snap shell shell-restart launcher app-grid steam-shortcuts open-with appimage appimage-ui editor editor-accessibility flatpak-installer flatpak-fonts flatpak-local workspace launcher-keyboard launcher-search launcher-global launcher-accessibility ai-protocol ai-ui ai-accessibility minimize restore dock-motion desktop-icons desktop-drop wallpaper desktop-interaction dock-unsaved switcher settings settings-accounts settings-input-method settings-live accessibility settings-accessibility settings-permissions settings-policy lock lock-outputs lock-accessibility greeter login-handoff osd files files-accessibility files-collections files-ops files-drop network settings-network session xwayland x11-workspaces x11-popups xdg-popups settings-system settings-display multi-output multi-output-interaction display-config hotplug settings-updates store-accessibility image-layout firstrun installer fullscreen text-input boot-splash ime ime-guard ime-fcitx capability-gate policy-signature flatpak update term-input term-accessibility dnd mpris quick-switches quick-accessibility notification-accessibility overview calendar calendar-app clipboard sandbox sandbox-gui layer-trust touch-swipe touchpad-gestures perf frame-skip trust-signature audit-chain ime-sandbox polkit-agent
 
 # Render typography specimens at 1x/1.5x/2x.
 type:

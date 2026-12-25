@@ -108,7 +108,7 @@ configure 125 false 2
 sleep .25
 capture light-125
 configure 150 true 2
-expect_layout 'width=1182 height=716 text_size=150 toolbar=59 rail=224 status=45 path=47 find=0 rows=15 source=958x565+224+106 gutter=75'
+expect_layout 'width=1182 height=716 text_size=150 toolbar=59 rail=224 status=45 path=46 find=0 rows=15 source=958x566+224+105 gutter=75'
 capture dark-150
 for variant in light blue violet amber reduced-motion reduced-transparency; do
     case "$variant" in
@@ -166,9 +166,9 @@ scene compact 800x600
 expect_layout 'width=694 height=508 text_size=125 toolbar=49 rail=0 status=37 path=39 find=0 rows=12'
 capture compact-125
 configure 150 false 2 true
-expect_layout 'width=694 height=508 text_size=150 toolbar=59 rail=0 status=45 path=47 find=0 rows=9'
+expect_layout 'width=694 height=508 text_size=150 toolbar=59 rail=0 status=45 path=46 find=0 rows=9'
 ctrl_key 33
-expect_layout 'width=694 height=508 text_size=150 toolbar=59 rail=0 status=45 path=47 find=67 rows=7'
+expect_layout 'width=694 height=508 text_size=150 toolbar=59 rail=0 status=45 path=47 find=66 rows=7'
 for code in 30 22 19 24 19 30; do key "$code"; done
 capture compact-150
 key 1

@@ -32,6 +32,7 @@ type CustomBuilder = Box<dyn FnOnce(&mut IdGen, SceneRect, Option<&TextRenderer>
 /// compiling into an [`aurora_scene::Node`].
 pub struct Element {
     pub style: Style,
+    independent_width: bool,
     pub fill: Option<Fill>,
     pub radius: f32,
     pub stroke: Option<Stroke>,
@@ -56,6 +57,7 @@ impl Default for Element {
     fn default() -> Self {
         Self {
             style: Style::default(),
+            independent_width: false,
             fill: None,
             radius: 0.0,
             stroke: None,
@@ -137,6 +139,27 @@ impl Element {
             },
             ..Self::default()
         }
+    }
+
+    /// For separated controls (pills with a gap), snap the measured size
+    /// independently. Contiguous cells must keep Taffy's shared edge rounding.
+    pub fn independent_width(mut self) -> Self {
+        self.independent_width = true;
+        self
+    }
+
+    pub fn grid_columns(weights: &[f32]) -> Self {
+        Self::grid(weights.iter().copied().map(fr).collect(), vec![])
+    }
+
+    pub fn max_height_fraction(mut self, fraction: f32) -> Self {
+        self.style.max_size.height = percent(fraction);
+        self
+    }
+
+    pub fn width_fraction(mut self, fraction: f32) -> Self {
+        self.style.size.width = percent(fraction);
+        self
     }
 
     /// Flexible spacer that grows to absorb leftover space along the main axis.
@@ -528,6 +551,9 @@ pub struct LayoutOutput {
     pub root: SceneNode,
     /// Global surface-local logical rectangles for every named element.
     pub rects: HashMap<String, SceneRect>,
+    /// Aligned trailing edges before independently snapping control widths.
+    /// Use these for overlays so two separate roundings never shift an anchor.
+    pub trailing_edges: HashMap<String, i32>,
     /// Computed intrinsic content height of the root (useful for scroll areas).
     pub content_size: (i32, i32),
 }
@@ -547,6 +573,7 @@ fn measure_label(
     known: Size<Option<f32>>,
     available: Size<AvailableSpace>,
     fonts: Option<&TextRenderer>,
+    scale: f32,
 ) -> Size<f32> {
     let max_width = known.width.unwrap_or_else(|| match available.width {
         AvailableSpace::Definite(w) => w.max(1.0),
@@ -555,15 +582,15 @@ fn measure_label(
     });
     let (w, h) = if let Some(fonts) = fonts {
         if label.text.is_empty() {
-            (0.0, label.style.line_height.ceil())
+            (0.0, label.style.line_height)
         } else if label.max_lines == Some(1) {
-            let intrinsic = fonts.measure_styled(&label.text, label.style).ceil();
+            let intrinsic = fonts.measure_styled_at_scale(&label.text, label.style, scale);
             let width = if max_width.is_finite() {
                 intrinsic.min(max_width)
             } else {
                 intrinsic
             };
-            (width, label.style.line_height.ceil())
+            (width, label.style.line_height)
         } else {
             let layout_w = if max_width.is_finite() {
                 max_width.max(1.0)
@@ -576,15 +603,15 @@ fn measure_label(
                 [0; 4],
                 layout_w,
                 label.max_lines,
-                1.0,
+                scale,
             );
-            let measured_w = para.longest_line().ceil();
+            let measured_w = para.longest_line() / scale;
             let width = if max_width.is_finite() {
                 measured_w.min(max_width)
             } else {
                 measured_w
             };
-            let height = para.height().ceil().max(label.style.line_height.ceil());
+            let height = (para.height() / scale).max(label.style.line_height);
             (width, height)
         }
     } else {
@@ -628,6 +655,19 @@ pub fn layout_with_ids(
     fonts: Option<&TextRenderer>,
     ids: &mut IdGen,
 ) -> LayoutOutput {
+    layout_at_scale(root, width, height, fonts, ids, 1.)
+}
+
+/// Shape at the output resolution and keep fractional advances until Taffy
+/// rounds absolute edges. Rounding each glyph run before flex accumulates error.
+pub fn layout_at_scale(
+    root: Element,
+    width: i32,
+    height: i32,
+    fonts: Option<&TextRenderer>,
+    ids: &mut IdGen,
+    scale: f32,
+) -> LayoutOutput {
     let mut tree: TaffyTree<MeasureContext> = TaffyTree::new();
     let root_id = insert_element(&mut tree, &root);
 
@@ -635,13 +675,14 @@ pub fn layout_with_ids(
         width: AvailableSpace::Definite(width.max(1) as f32),
         height: AvailableSpace::Definite(height.max(1) as f32),
     };
-    let _ = tree.compute_layout_with_measure(root_id, available, |inputs, _id, ctx, _style| {
+    tree.compute_layout_with_measure(root_id, available, |inputs, _id, ctx, _style| {
         let size = match ctx.and_then(|c| c.label.as_ref()) {
             Some(label) => measure_label(
                 label,
                 inputs.known_dimensions,
                 inputs.available_space,
                 fonts,
+                scale.max(0.1),
             ),
             None => Size {
                 width: inputs.known_dimensions.width.unwrap_or(0.0),
@@ -649,7 +690,8 @@ pub fn layout_with_ids(
             },
         };
         taffy::LayoutOutput::from_outer_size(size)
-    });
+    })
+    .expect("layout tree is constructed in this pass");
 
     let root_layout = tree.layout(root_id).copied().unwrap_or_default();
     let content_size = (
@@ -666,11 +708,23 @@ pub fn layout_with_ids(
     );
 
     let mut rects = HashMap::new();
-    let scene_root = emit_scene_node(&tree, root_id, root, (0, 0), (0, 0), fonts, ids, &mut rects);
+    let mut trailing_edges = HashMap::new();
+    let scene_root = emit_scene_node(
+        &tree,
+        root_id,
+        root,
+        (0, 0),
+        (0, 0),
+        fonts,
+        ids,
+        &mut rects,
+        &mut trailing_edges,
+    );
 
     LayoutOutput {
         root: scene_root,
         rects,
+        trailing_edges,
         content_size,
     }
 }
@@ -708,16 +762,25 @@ fn emit_scene_node(
     fonts: Option<&TextRenderer>,
     ids: &mut IdGen,
     rects: &mut HashMap<String, SceneRect>,
+    trailing_edges: &mut HashMap<String, i32>,
 ) -> SceneNode {
     let layout = tree.layout(taffy_id).copied().unwrap_or_default();
     let rel_x = layout.location.x.round() as i32 - parent_scroll.0;
     let rel_y = layout.location.y.round() as i32 - parent_scroll.1;
-    let w = layout.size.width.round().max(0.0) as i32;
+    let width = if el.independent_width {
+        tree.unrounded_layout(taffy_id).size.width
+    } else {
+        layout.size.width
+    };
+    let w = width.round().max(0.0) as i32;
     let h = layout.size.height.round().max(0.0) as i32;
     let bounds = SceneRect::xywh(rel_x, rel_y, w, h);
     let global = SceneRect::xywh(parent_origin.0 + rel_x, parent_origin.1 + rel_y, w, h);
 
     if let Some(name) = &el.name {
+        if el.independent_width {
+            trailing_edges.insert(name.clone(), global.left + layout.size.width.round() as i32);
+        }
         rects.insert(name.clone(), global);
     }
 
@@ -735,6 +798,12 @@ fn emit_scene_node(
     node.stroke = el.stroke;
     node.image = el.image;
     node.label = el.label;
+    if let Some(label) = node.label.as_mut()
+        && label.max_lines == Some(1)
+        && tree.unrounded_layout(taffy_id).size.width > w as f32
+    {
+        label.intrinsic_line = true;
+    }
     node.opacity = el.opacity;
     node.transform = el.transform;
     node.clip_children = el.clip_children;
@@ -761,6 +830,7 @@ fn emit_scene_node(
                     fonts,
                     ids,
                     rects,
+                    trailing_edges,
                 )
             })
             .collect();
