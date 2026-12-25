@@ -231,7 +231,7 @@ move 2220 580
 sleep .45
 capture secondary-dock-hidden-again
 
-# The .dock starts at local y=76 and is 577 px high with the six default
+# The .dock starts at local y=76 and is 618 px high with the six default
 # pins, two running apps and Settings. Stay on the edge when crossing into
 # the top and bottom rows to exercise vertical motion within the 2 px strip.
 dock_boundary() {
@@ -245,13 +245,13 @@ dock_boundary() {
     capture "secondary-dock-inside-$2"
 }
 dock_boundary 203 204
-dock_boundary 781 780
+dock_boundary 822 821
 
 # Removing the six pins leaves just the two running apps and Settings. The
 # bottom boundary moves up by six 51 px rows while the window stays maximized.
 settings true 2 true false '["org.aurora.Settings"]'
 sleep .45
-dock_boundary 475 474
+dock_boundary 516 515
 settings true 2 true false
 move 2220 580
 sleep .45
@@ -268,7 +268,7 @@ for variant in dark light blue violet amber reduce-transparency; do
     esac
     sleep .45
     capture "secondary-dock-hidden-$variant"
-    move 1441 780
+    move 1441 821
     sleep .85
     capture "secondary-dock-revealed-$variant"
     move 2220 580
@@ -403,7 +403,7 @@ kill -0 "$shell"
 for _ in {1..20}; do
     capture reattached
     read -r primary_dot secondary_dot < <(
-        convert "$out/reattached.png" -format '%[pixel:p{20,16}] %[pixel:p{1489,144}]\n' info:
+        convert "$out/reattached.png" -format '%[pixel:p{20,16}] %[pixel:p{1483,144}]\n' info:
     )
     if [[ "$primary_dot" == "$secondary_dot" ]]; then
         break
@@ -440,19 +440,20 @@ assert crop(hidden, *primary) == crop(revealed, *primary), "primary Dock changed
 assert crop(hidden, *dock) == crop("secondary-dock-before-dwell", *dock), "secondary Dock revealed immediately"
 assert crop(hidden, *dock) != crop(revealed, *dock), "left-edge dwell did not reveal the Dock"
 assert crop(hidden, *dock) == crop("secondary-dock-hidden-again", *dock), "secondary Dock stayed visible"
-for outside, inside in ((203, 204), (781, 780), (475, 474)):
+for outside, inside in ((203, 204), (822, 821), (516, 515)):
     assert crop(hidden, *dock) == crop(f"secondary-dock-outside-{outside}", *dock), f"Dock revealed outside its height at y={outside}"
     assert crop(hidden, *dock) != crop(f"secondary-dock-inside-{inside}", *dock), f"Dock stayed hidden within its height at y={inside}"
 for variant in ("dark", "light", "blue", "violet", "amber", "reduce-transparency"):
     before = f"secondary-dock-hidden-{variant}"
     after = f"secondary-dock-revealed-{variant}"
     assert crop(before, *dock) != crop(after, *dock), f"{variant}: bottom-edge dwell did not reveal the Dock"
-    for y in (203, 781):
+    for y in (203, 822):
         assert crop(before, 1485, y) == crop(after, 1485, y), f"{variant}: Dock extends outside its height at y={y}"
 # prototype.html .c-topbar and .ws-chip.on::before. Four original ribbon
 # slots, each with a 4px dot only for that output's selected workspace.
 def chip(scene, screen, index):
-    return crop(scene, 20 + index * 29 + screen * 1440, 16 + screen * 128)
+    # Only the selected chip expands. Each preceding chip is 20px + 3px gap.
+    return crop(scene, 20 + index * 23 + screen * 1440, 16 + screen * 128)
 
 for variant in ("dark", "light", "blue", "violet", "amber", "reduce-motion", "reduce-transparency"):
     scene = f"workspace-split-{variant}"

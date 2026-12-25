@@ -366,16 +366,11 @@ if [[ "$id" == org.chromium.Chromium ]]; then
     capture browser-version
 fi
 
-# Hover opens .dock-window-list off the sole app cell. Cross the 4 px
-# gap before right-clicking the row to reveal its .dock-window-menu.
-move 560 210
-sleep .25
-move 65 160
-sleep .12
-move 69 160
-click 120 160 273
-wait_for_log "$tmp/comp.log" 'aurora-dock-window-close'
-click 270 166
+# dock-v2.css .dock-actions exposes the close control on the first row.
+click 45 164 273
+wait_for_log "$tmp/comp.log" 'aurora-dock-window-list'
+sleep .30
+click 338 97
 expect_window 0 -1 10
 grep -Fq "Close { id: $window }" "$tmp/comp.log"
 capture closed

@@ -94,10 +94,24 @@ pub(super) struct Dock {
     pub(super) auto_hidden: bool,
     pub(super) motion: dock::Motion,
     pub(super) hover: Option<DockAction>,
+    pub(super) keyboard: Option<DockAction>,
     pub(super) regions: Vec<(Region, DockAction)>,
 }
 
 impl Dock {
+    pub(super) fn set_keyboard(&mut self, action: Option<DockAction>) {
+        if self.keyboard.is_some() != action.is_some() {
+            self.surface
+                .set_keyboard_interactivity(if action.is_some() {
+                    KeyboardInteractivity::Exclusive
+                } else {
+                    KeyboardInteractivity::None
+                });
+            self.surface.commit();
+        }
+        self.keyboard = action;
+    }
+
     pub(super) fn at_reveal_edge(&self, edge: Option<(u32, i32)>) -> bool {
         let l = &self.layout;
         let (start, len) = if l.edge == aurora_common::settings::DockPosition::Bottom {
@@ -186,6 +200,7 @@ impl Shell {
             offset: 0,
             motion: Default::default(),
             hover: None,
+            keyboard: None,
             regions: Vec::new(),
         });
         eprintln!("dock created for output {output_index}");
@@ -252,6 +267,7 @@ impl Shell {
         if apps != self.dock_apps {
             for dock in &mut self.docks {
                 dock.hover = None;
+                dock.set_keyboard(None);
             }
             self.dock_apps = apps;
         }
@@ -277,6 +293,7 @@ impl Shell {
             dock.surface.commit();
             let dock = &mut self.docks[index];
             dock.layout_key = key;
+            dock.set_keyboard(None);
             dock.hover = None;
             dock.feedback = Default::default();
             dock.motion = Default::default();

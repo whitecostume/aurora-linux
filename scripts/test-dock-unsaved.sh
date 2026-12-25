@@ -8,7 +8,7 @@ cargo build --quiet -p aurora-comp --features aurora-comp/test-hooks -p aurora-s
 tmp=$(mktemp -d /tmp/aurora-dock-unsaved.XXXXXX)
 pids=()
 cleanup() {
-    if (($? != 0)); then tail -n 30 "$tmp/"*.log >&2; fi
+    if (($? != 0)); then grep 'name=dock\.' "$tmp/shell.log" | tail -n 18 >&2 || true; tail -n 30 "$tmp/"*.log >&2; fi
     for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done
     for pid in "${pids[@]}"; do wait "$pid" 2>/dev/null || true; done
     rm -rf "$tmp"
@@ -27,7 +27,7 @@ printf '%s\n' '{"dock_pins":["org.aurora.Editor"],"reduce_motion":true}' > "$XDG
 "$bin/aurora-comp" --backend headless --no-xwayland --size 1440x900 --socket "$WAYLAND_DISPLAY" \
     --test-place 130,150 > "$tmp/comp.log" 2>&1 & pids+=("$!")
 wait_for_socket "$WAYLAND_DISPLAY"
-"$bin/aurora-shell" > "$tmp/shell.log" 2>&1 & pids+=("$!")
+AURORA_LAYOUT_DUMP=1 "$bin/aurora-shell" > "$tmp/shell.log" 2>&1 & pids+=("$!")
 "$bin/aurora-portal" > "$tmp/portal.log" 2>&1 & pids+=("$!")
 notes="$tmp/notes.txt"
 printf 'original\n' > "$notes"
@@ -89,7 +89,7 @@ done
 [[ $(cat "$notes") == aoriginal ]]
 open_close_menu
 # The row-end close button must not activate the window.
-click 338 100 272
+click 338 97 272
 timeout 6 tail --pid="$editor" -f /dev/null
 wait "$editor"
 [[ $(grep -c 'Close { id: 1 }' "$tmp/comp.log") == 2 ]]

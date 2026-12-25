@@ -785,6 +785,10 @@ pub enum ShellEvent {
     DismissOverlays,
     /// The pointer pressed on a surface other than the calendar flyout.
     DismissCalendar,
+    /// Enter Dock keyboard navigation on the output under the pointer.
+    FocusDock {
+        output: u32,
+    },
     DismissDockWindows,
     ToggleCalendar,
     Notification {

@@ -766,37 +766,7 @@ impl App {
                 });
             }
         }
-        // DockEdge carries the coordinate along the rail, local to this output.
-        let (edge, corridor) = self
-            .layout
-            .output_at(location)
-            .map_or((None, None), |index| {
-                let area = self.layout.outputs[index].rect();
-                let x = location.x - f64::from(area.loc.x);
-                let y = location.y - f64::from(area.loc.y);
-                use aurora_common::settings::DockPosition::*;
-                let (distance, along) = match self.settings.dock.position {
-                    Left => (x, y),
-                    Right => (f64::from(area.size.w) - x, y),
-                    Bottom => (f64::from(area.size.h) - y, x),
-                };
-                let output = index as u32;
-                let inside = |width: f64| {
-                    if self.settings.dock.position == Left {
-                        distance < width
-                    } else {
-                        distance <= width
-                    }
-                };
-                (
-                    inside(2.0).then_some((output, along as i32)),
-                    inside(f64::from(self.settings.dock.reserve())).then_some(output),
-                )
-            });
-        if self.dock_pointer != (edge, corridor) {
-            self.dock_pointer = (edge, corridor);
-            self.send_shell_event(ShellEvent::DockEdge { edge, corridor });
-        }
+        self.update_dock_edge(location);
         let focus = if let Some((surface, origin, _)) = self.layer_hit(location) {
             Some((surface, origin.to_f64()))
         } else if let Some(focus) = self.x11_popup_hit_test(location).and_then(|index| {
@@ -1043,44 +1013,7 @@ impl App {
             return;
         }
 
-        if let Some(Grab::Move { surface, offset }) = self.grab.clone() {
-            self.track_drag_velocity(location, time);
-            if let Some(index) = self.windows.iter().position(|w| w.surface() == &surface) {
-                let frame = match &self.windows[index] {
-                    ManagedWindow::Xdg(w) => w.frame_size(),
-                    ManagedWindow::X11(w) => self.x11_frame_rect(w).size,
-                };
-                let desktop = self.output_size();
-                let x = (location.x as i32 - offset.x).clamp(0, (desktop.w - frame.w).max(0));
-                let y = (location.y as i32 - offset.y).clamp(0, (desktop.h - frame.h).max(0));
-                let output = self.layout.output_for_position(Point::from((x, y)));
-                let top = self.work_area_for_output(output).loc.y;
-                let position = Point::from((x, y.max(top)));
-                if self.windows[index].move_frame(position, top) {
-                    self.note_scene_change();
-                }
-            }
-            self.snap_preview = self.snap_zone_at(location).map(|zone| {
-                let output = self
-                    .layout
-                    .output_at(location)
-                    .map(|index| self.layout.outputs[index].rect())
-                    .unwrap_or_else(|| self.layout.primary().rect());
-                zone.rect(output)
-            });
-
-            let serial = self.next_serial();
-            let pointer = self.pointer.clone();
-            pointer.motion(
-                self,
-                None,
-                &MotionEvent {
-                    location: Point::from((0.0, 0.0)),
-                    serial,
-                    time,
-                },
-            );
-            pointer.frame(self);
+        if self.update_move_grab(location, time) {
             return;
         }
 
@@ -1868,19 +1801,19 @@ impl App {
         let mut pressed_focus = None;
         let layer_under_pointer = self.layer_hit(location);
         if state == ButtonState::Pressed {
-            if self
-                .layers
-                .iter()
-                .any(|l| l.namespace == "aurora-dock-window-list" && l.configured)
-                && !self.layers.iter().any(|l| {
-                    matches!(
-                        l.namespace.as_str(),
-                        "aurora-dock" | "aurora-dock-window-list"
-                    ) && layer_under_pointer
-                        .as_ref()
-                        .is_some_and(|(s, _, _)| s == l.surface.wl_surface())
-                })
-            {
+            if self.layers.iter().any(|l| {
+                l.configured
+                    && (l.namespace == "aurora-dock-window-list"
+                        || l.namespace == "aurora-dock"
+                            && l.keyboard_interactivity == KeyboardInteractivity::Exclusive)
+            }) && !self.layers.iter().any(|l| {
+                matches!(
+                    l.namespace.as_str(),
+                    "aurora-dock" | "aurora-dock-window-list"
+                ) && layer_under_pointer
+                    .as_ref()
+                    .is_some_and(|(s, _, _)| s == l.surface.wl_surface())
+            }) {
                 self.send_shell_event(ShellEvent::DismissDockWindows);
             }
             let outside_calendar = self
@@ -2099,14 +2032,17 @@ impl App {
             if let Some(Grab::Move { surface, .. }) = self.grab.clone()
                 && let Some(index) = self.windows.iter().position(|w| w.surface() == &surface)
             {
+                // A click without motion leaves the maximized frame untouched,
+                // even along a snap edge on a secondary output.
+                if self.windows[index].maximized {
+                    self.interrupt_pointer_grab();
+                    self.drag_last = None;
+                    return;
+                }
                 // The pointer can reach the new output before the left edge.
                 let old = self.windows[index].output;
                 let output = self.layout.output_at(location).unwrap_or(old);
-                let area = if self.windows[index].maximized {
-                    self.maximized_area(output)
-                } else {
-                    self.work_area_for_output(output)
-                };
+                let area = self.work_area_for_output(output);
                 let frame = match &self.windows[index] {
                     ManagedWindow::Xdg(w) => w.frame_size(),
                     ManagedWindow::X11(w) => self.x11_frame_rect(w).size,
@@ -2325,6 +2261,21 @@ impl App {
                 return FilterResult::Intercept(());
             }
             if key_state == KeyState::Pressed && mods.logo {
+                // Super+T explicitly hands navigation to the Dock. Hovering never
+                // steals arrows or the context-menu key from the active client.
+                if code == 28
+                    && !mods.ctrl
+                    && !mods.alt
+                    && !mods.shift
+                    && !state.installer_kiosk
+                    && !state.overview
+                    && state.layer_keyboard_focus.is_none()
+                {
+                    let output = state.workspace_input_output() as u32;
+                    state.send_shell_event(ShellEvent::FocusDock { output });
+                    state.switcher_keys.insert(code);
+                    return FilterResult::Intercept(());
+                }
                 // Super+Alt+D opens the ribbon clock without a pointer (evdev 32 + 8).
                 if mods.alt && !mods.ctrl && code == 40 {
                     state.send_shell_event(ShellEvent::ToggleCalendar);

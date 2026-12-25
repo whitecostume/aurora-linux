@@ -366,7 +366,8 @@ impl Shell {
         let (width, height) = (dock.layout.width, dock.layout.height);
         let layout = dock.layout.clone();
         let offset = dock.offset;
-        let hover = dock.hover;
+        let keyboard = dock.keyboard;
+        let hover = keyboard.or(dock.hover);
         let window_list_open = self.dock_windows_on(&dock.output);
         let mut regions = Vec::new();
         let now = Instant::now();
@@ -413,18 +414,6 @@ impl Shell {
         pill_inner.radius = (20.0 * layout.ratio - 1.0).max(0.0);
         pill_inner.fill = Some(Fill::Solid([255, 255, 255, 6]));
         root.children.push(pill_inner);
-
-        let mut top_line = SceneNode::new(
-            ids.next(),
-            SceneRect::xywh(
-                pill_rect.left + 1,
-                pill_rect.top,
-                layout.pill.width as i32 - 2,
-                1,
-            ),
-        );
-        top_line.fill = Some(Fill::Solid(palette.hairline.as_rgba()));
-        root.children.push(top_line);
 
         // `.dock-orb`: 44x44 radius 13 with Aurora 3-stop gradient + white star glyph.
         let orb_hover = self.docks[dock_index].feedback.opacity(layout.orb);
@@ -593,6 +582,19 @@ impl Shell {
             .vertical_center(),
         );
         root.children.push(avatar);
+        if let Some((cell, _)) = regions.iter().find(|(_, action)| Some(*action) == keyboard) {
+            dump_region("dock.focus", *cell);
+            push_control_highlight(
+                &mut root,
+                &mut ids,
+                region_rect(*cell),
+                12. * layout.ratio,
+                false,
+                true,
+                theme.accent,
+                theme.card_hover(),
+            );
+        }
         // Hover tooltip (`.dock-app::after`) in the transparent strip.
         if self.app_menu.is_none()
             && !window_list_open
@@ -1246,7 +1248,7 @@ fn push_dock_cell(
     }
     cell_node.children.push(icon_node);
 
-    // dock-v2.css .run-dot faces the reserved edge on every output.
+    // dock-v2.css .run-dot sits outside the rounded cell's clip.
     if running || background {
         let (w, h) = if focused {
             (3, 18)
@@ -1257,10 +1259,12 @@ fn push_dock_cell(
         };
         let d = cell.region.width as i32;
         let mid = (d - h) / 2;
+        let cell_rect = region_rect(cell.region);
+        let (x, y) = (cell_rect.left, cell_rect.top);
         let rect = match layout.edge {
-            Left => SceneRect::xywh(-5, mid, w, h),
-            Right => SceneRect::xywh(d + 5 - w, mid, w, h),
-            Bottom => SceneRect::xywh(mid, d + 5 - w, h, w),
+            Left => SceneRect::xywh(x - 5, y + mid, w, h),
+            Right => SceneRect::xywh(x + d + 5 - w, y + mid, w, h),
+            Bottom => SceneRect::xywh(x + mid, y + d + 5 - w, h, w),
         };
         let mut dot = SceneNode::new(ids.next(), rect);
         dot.radius = w as f32 / 2.;
@@ -1269,7 +1273,8 @@ fn push_dock_cell(
         } else {
             dot.fill = Some(Fill::Solid(theme.accent));
         }
-        cell_node.children.push(dot);
+        dot.opacity = cell_node.opacity;
+        root.children.push(dot);
     }
     root.children.push(cell_node);
 }
@@ -1277,6 +1282,33 @@ fn push_dock_cell(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dock_release_reverses_from_the_current_scale_and_settles() {
+        let now = Instant::now();
+        let mut tr = Transition {
+            start: Some(now),
+            from: 0.,
+            target: true,
+        };
+        let release = now + Duration::from_millis(35);
+        let halfway = tr.value(release, true, false);
+        assert!((0. ..1.).contains(&halfway));
+        tr = Transition {
+            start: Some(release),
+            from: halfway,
+            target: false,
+        };
+        assert_eq!(tr.value(release, true, false), halfway);
+        assert!(tr.value(release + Duration::from_millis(225), true, false) < 0.);
+        assert_eq!(
+            tr.value(release + Duration::from_millis(340), true, false),
+            0.
+        );
+        assert!(tr.start.is_none());
+        tr.start = Some(now);
+        assert_eq!(tr.value(now + Duration::from_millis(70), true, true), 0.);
+    }
 
     #[test]
     fn dock_scene_matches_prototype_pill_width_and_semantics() {

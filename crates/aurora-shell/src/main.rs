@@ -277,11 +277,8 @@ fn main() -> Result<()> {
     // The ribbon is anchored to the top *and both sides*, so the compositor
     // assigns it the whole output width; it declares a 32 px exclusive zone so
     // the work area the compositor derives on its own already excludes it.
-    // The Dock is anchored top+left at (14, 76), 62 px wide and as tall as its
-    // cells need — it reserves nothing horizontally, because the work area
-    // starts at 88 regardless of how tall the Dock happens to be.
-    //
-    // Neither surface takes keyboard focus: the launcher and the windows do.
+    // Dock anchors and reserved space follow the per-session preferences.
+    // Only explicit keyboard navigation gives the Dock focus.
     // Ribbons are created per output in `new_output`; see `add_ribbon`.
 
     let output_state = OutputState::new(&globals, &qh);
@@ -1373,6 +1370,7 @@ impl Shell {
                         eprintln!("calendar open failed: {err:?}");
                     }
                 }
+                Ok(ShellEvent::FocusDock { output }) => self.focus_dock(output, None),
                 Ok(ShellEvent::DismissDockWindows) => self.close_dock_windows(),
                 Ok(ShellEvent::DismissOverlays) => {
                     self.overlay_request = None;

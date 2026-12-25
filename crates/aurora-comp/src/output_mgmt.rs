@@ -699,6 +699,9 @@ impl App {
             .toplevel
             .with_pending_state(|state| state.size = Some(size));
         window.configure_geometry();
+        // A rail change can refit an already maximized window without any
+        // user resize or maximize gesture to persist the new bounds.
+        self.persist_window(index);
     }
 
     /// The output a surface belongs to. Surfaces that carry no assignment

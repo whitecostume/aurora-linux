@@ -50,11 +50,11 @@ scene() {
     grep -q 'minimized=1' "$tmp/$name-shell.log"
 }
 
-# The second application centre is y=166 + 44 + 7. A different application
+# The second application centre is y=169 + 44 + 7. A different application
 # occupies the first slot, so a hard-coded Files anchor cannot pass.
 scene secondary false 133 --output 1440x900+1440+128 --test-place 1650,250 \
-    --test-click 2358,267 --test-click 1485,345
-scene reduced true 133 --test-place 210,122 --test-click 918,139 --test-click 45,217
+    --test-click 2358,267 --test-click 1485,348
+scene reduced true 133 --test-place 210,122 --test-click 918,139 --test-click 45,220
 python3 - "$tmp" "$out" <<'PY'
 from pathlib import Path
 from PIL import Image
@@ -71,7 +71,7 @@ for phase in ('true','false'):
         p = float(r['progress'])
         x, y, w, h = (int(r[k]) for k in ('x','y','w','h'))
         assert abs(x+w/2 - (2051*(1-p)+1485*p)) < 1.1, r
-        assert abs(y+h/2 - (528*(1-p)+345*p)) < 1.1, r
+        assert abs(y+h/2 - (528*(1-p)+348*p)) < 1.1, r
 assert 'dock-motion ' not in (tmp/'reduced.log').read_text()
 assert Image.open(out/'secondary.png').size == (2880,1028)
 assert Image.open(out/'reduced.png').size == (1440,900)

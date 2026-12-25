@@ -1,6 +1,7 @@
 mod compat;
 mod control;
 mod cursor;
+mod dock;
 mod input;
 use cursor::*;
 use input::*;

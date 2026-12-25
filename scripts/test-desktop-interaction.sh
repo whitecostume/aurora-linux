@@ -9,15 +9,16 @@ tmp=$(mktemp -d /tmp/aurora-desktop-interaction.XXXXXX)
 size="${AURORA_TEST_SIZE:-1440x900}"
 out="$PWD/out/desktop-interaction"
 if [[ "$size" != 1440x900 ]]; then out="$out/$size"; fi
-export XDG_RUNTIME_DIR="$tmp/run" XDG_DATA_HOME="$tmp/data" XDG_DATA_DIRS="$tmp/share"
+export XDG_RUNTIME_DIR="$tmp/run" XDG_DATA_HOME="$tmp/data"
 export XDG_CONFIG_HOME="$tmp/config" XDG_STATE_HOME="$tmp/state" WAYLAND_DISPLAY=aurora-interaction
 export AURORA_SESSION_FILE="$tmp/session.json" AURORA_PORTAL_AUTO_APPROVE=1
-export AURORA_ASSET_DIR="$PWD/resources/assets"
+scripts/install-assets.sh --destdir "$tmp" --only icons
+export XDG_DATA_DIRS="$tmp/usr/share"
 mkdir -m 700 "$XDG_RUNTIME_DIR"
 mkdir -p "$out" "$XDG_CONFIG_HOME/aurora" "$XDG_DATA_DIRS/applications" "$tmp/list"
 pids=()
 cleanup() {
-    if (($? != 0)); then tail -n 20 -- "$tmp/"*.log >&2; fi
+    if (($? != 0)); then grep 'name=dock\.' "$tmp/shell.log" | tail -n 18 >&2 || true; tail -n 20 -- "$tmp/"*.log >&2; fi
     for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done
     for pid in "${pids[@]}"; do wait "$pid" 2>/dev/null || true; done
     rm -rf "$tmp"
@@ -38,7 +39,7 @@ settings true 2 true false
 "$bin/aurora-comp" --backend headless --no-xwayland --size "$size" --socket "$WAYLAND_DISPLAY" \
     --test-place 130,150 > "$tmp/comp.log" 2>&1 & pids+=("$!")
 for _ in {1..100}; do [[ ! -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]] || break; sleep .03; done
-"$bin/aurora-shell" > "$tmp/shell.log" 2>&1 & pids+=("$!")
+AURORA_LAYOUT_DUMP=1 "$bin/aurora-shell" > "$tmp/shell.log" 2>&1 & pids+=("$!")
 "$bin/aurora-portal" > "$tmp/portal.log" 2>&1 & pids+=("$!")
 AURORA_LAYOUT_DUMP=1 AURORA_FILES_START="$tmp/list" "$bin/aurora-files" >> "$tmp/files.log" 2>&1 &
 files=$!; pids+=("$files")
@@ -97,6 +98,25 @@ wait_for_log "$tmp/files.log" "name=files.selected .*y=69 "
 sleep .55
 rows 69
 ! grep -q 'state=confirm' "$tmp/files.log"
+# Super+T focuses the app. Escape returns from each panel to the icon,
+# then to Files so subsequent shortcuts reach the focused client.
+move 560 210
+key 125 1; key 20 1; key 20 0; key 125 0
+wait_for_log "$tmp/shell.log" 'name=dock.focus '
+key 108 1; key 108 0
+wait_for_log "$tmp/shell.log" 'name=dock.windows '
+sleep .3
+capture dock-keyboard-preview
+key 1 1; key 1 0
+sleep .2
+key 42 1; key 68 1; key 68 0; key 42 0
+wait_for_log "$tmp/shell.log" 'name=dock.menu '
+sleep .3
+capture dock-keyboard-menu
+key 1 1; key 1 0
+sleep .2
+key 1 1; key 1 0
+sleep .2
 key 29 1; click 460 342; key 29 0  # Ctrl adds a non-adjacent row.
 capture ctrl-selection
 rows 69 143
@@ -124,10 +144,7 @@ for _ in {1..100}; do grep -q 'state=confirm' "$tmp/files.log" && break; sleep .
 grep -q 'state=confirm' "$tmp/files.log"
 key 1 1; key 1 0
 
-# The prototype's .app-menu opens four pixels from the pointer and is
-# 172×103 for a running app: Open, Unpin, a 9 px .app-menu-sep, Quit,
-# and five pixels of padding and border at each end.
-# Settings are reloaded live.
+# dock-v2.css .dock-actions with one live window and four actions.
 for variant in dark light mint blue violet amber reduce-motion reduce-transparency; do
     case "$variant" in
         light) settings false 2 false false ;;
@@ -146,6 +163,7 @@ for variant in dark light mint blue violet amber reduce-motion reduce-transparen
     capture "dock-baseline-$variant"
     click 45 164 273
     move 120 237
+    sleep .25
     capture "dock-$variant"
     key 1 1; key 1 0
 done
@@ -160,10 +178,16 @@ for variant in ('dark', 'light', 'mint', 'blue', 'violet', 'amber',
                 'reduce-motion', 'reduce-transparency'):
     menu = Image.open(out / f'dock-{variant}.png').convert('RGB')
     baseline = Image.open(out / f'dock-baseline-{variant}.png').convert('RGB')
+    if variant == 'dark':
+        # The full 3 x 18 px active indicator sits outside the icon tile.
+        accent = baseline.getpixel((19, 169))
+        assert all(baseline.getpixel((19, y)) == accent for y in (161, 176))
+        for x in (17, 21):
+            assert sum(abs(a-b) for a,b in zip(accent, baseline.getpixel((x, 169)))) > 50
     diff = ImageChops.difference(menu, baseline)
-    for y in (168, 199, 238, 270):
-        assert diff.crop((98, y, 122, y + 1)).getbbox(), (variant, y)
-    assert not diff.crop((98, 271, 122, 282)).getbbox(), variant
+    for y in (100, 145, 180, 230):
+        assert diff.crop((90, y, 115, y + 1)).getbbox(), (variant, y)
+    assert not diff.crop((400, 100, 410, 110)).getbbox(), variant
 PY
 kill "$files"
 wait "$files" || true
@@ -218,7 +242,28 @@ click "$((left + width - 50))" "$((top + 17))"
 sleep .7
 maximized=$(geometry)
 [[ "$maximized" == '88 32 '*True ]]
-read -r left_max top_max width_max _ _ <<<"$maximized"
+read -r left_max top_max width_max height_max _ <<<"$maximized"
+# Preserve the same window and account for the SSD in session geometry.
+for dock in 'right 120 100' 'bottom 80 76' 'left 100 88'; do
+    read -r edge percent reserved <<<"$dock"
+    python3 - "$XDG_CONFIG_HOME/aurora/settings.json" "$edge" "$percent" <<'PY'
+import json, sys
+path, position, size = sys.argv[1:]
+prefs = json.load(open(path))
+prefs["dock"] = dict(position=position, size=int(size), hide_on_maximize=False)
+with open(path, "w") as stream:
+    json.dump(prefs, stream)
+PY
+    sleep .75
+    capture "dock-maximized-$edge-$percent"
+    case "$edge" in
+        right) expected="0 32 $((width_max + 88 - reserved)) $height_max True" ;;
+        bottom) expected="0 32 $((width_max + 88)) $((height_max - reserved)) True" ;;
+        left) expected="$maximized" ;;
+    esac
+    actual=$(geometry)
+    [[ "$actual" == "$expected" ]] || { echo "$edge expected $expected, got $actual" >&2; exit 1; }
+done
 click "$((left_max + width_max - 125))" "$((top_max + 17))"
 sleep .65
 leave_fullscreen
@@ -295,14 +340,12 @@ click 54 16
 expect_files "^$first:0:0:0$"
 click 45 164 273
 capture dock-running-before-new-instance
-click 120 187
+click 120 173
 expect_files "^$first:0:0:0 ([0-9]+):1:0:1$"
 [[ $(files_snapshot) =~ ^$first:0:0:0\ ([0-9]+):1:0:1$ ]]
 second=${BASH_REMATCH[1]}
 
-# .dock-window-list aligns to the grid cell at y=144 and begins at
-# x=14+(62+44)/2+4. Two 28 px rows and the two 5 px insets give a height of 66.
-# The child menu starts at x=71+172+4 and aligns to the second row at y=177.
+# Two real windows on different workspaces, most recent first.
 settings true 2 true false
 for variant in dark light mint blue violet amber reduce-motion reduce-transparency; do
     case "$variant" in
@@ -315,23 +358,15 @@ for variant in dark light mint blue violet amber reduce-motion reduce-transparen
         *) settings true 2 false false ;;
     esac
     sleep .28
-    move 65 181
-    move 69 181
-    move 120 190
-    move 270 190
+    move 560 210
     sleep .28
     capture "dock-windows-baseline-$variant"
-    move 65 181
-    sleep .10
-    move 69 181
+    move 45 164
+    sleep .65
     move 120 190
     capture "dock-windows-list-$variant"
-    click 120 190 273
-    sleep .08
-    move 245 190
-    move 270 190
+    move 307 113
     capture "dock-windows-close-$variant"
-    # Wait past the 180 ms grace period before opening the list again.
     move 560 210
     sleep .25
 done
@@ -351,27 +386,20 @@ for variant in ('dark', 'light', 'mint', 'blue', 'violet', 'amber',
     baseline = frame('baseline')
     close = frame('close')
     list_delta = ImageChops.difference(listing, baseline)
-    # Sample the middle of the panel borders, away from corner radii,
-    # pointer sprite, and any Dock tooltip or active window change.
-    assert list_delta.crop((71, 162, 73, 185)).getbbox(), variant
-    assert list_delta.crop((241, 162, 243, 185)).getbbox(), variant
-    assert not list_delta.crop((244, 160, 246, 185)).getbbox(), variant
-    assert list_delta.crop((96, 144, 128, 146)).getbbox(), variant
-    assert list_delta.crop((96, 208, 128, 210)).getbbox(), variant
-    assert not list_delta.crop((96, 211, 112, 213)).getbbox(), variant
-    # The child is a single row, aligned to the second row of the list.
-    child_delta = ImageChops.difference(close, listing)
-    assert child_delta.crop((295, 177, 327, 180)).getbbox(), variant
-    assert child_delta.crop((295, 212, 327, 215)).getbbox(), variant
-    assert not child_delta.crop((295, 216, 327, 218)).getbbox(), variant
+    # Check the panel and both thumbnail interiors away from fallback text.
+    for y in (60, 250, 430):
+        assert list_delta.crop((99, y, 295, y + 1)).getbbox(), (variant, y)
+    for y in (96, 273):
+        colors = listing.crop((105, y + 5, 290, y + 48)).getcolors(100000)
+        assert len(colors) > 60, (variant, y, len(colors))
+    red = close.crop((300, 104, 318, 122))
+    assert any(r > 180 and g < 130 and b < 130 for r,g,b in red.getdata()), variant
 PY
-
-# Select the older window through the list after moving across the 4 px gap.
-# The older instance becomes most recent, on workspace 1.
-move 65 181
-sleep .10
-move 69 181
-click 120 190
+# Activate the older window on workspace 1 from a pinned preview.
+move 45 164
+click 45 164
+sleep .45
+click 120 320
 expect_files "^$first:1:0:0 $second:0:0:1$"
 # The snapshot reports focus immediately, while the titlebar is still sliding.
 sleep .7
@@ -380,6 +408,8 @@ sleep .7
 click "$((first_left + first_width - 90))" "$((first_top + 17))"
 expect_files "^$first:0:1:0 $second:0:0:1$"
 click 45 164
+sleep .35
+click 120 150
 expect_files "^$first:1:0:0 $second:0:0:1$"
 
 # The launcher still opens the existing application when Files is selected.
@@ -394,23 +424,22 @@ capture launcher-after-select
 [[ $(grep -c 'Activate { id:' "$tmp/comp.log") == "$((activations + 1))" ]]
 expect_files "^$first:1:0:0 $second:0:0:1$"
 
-# Only the selected window closes, even across workspaces.
-move 560 210
-move 65 181
-sleep .28
-move 69 181
-move 120 190
-click 120 190 273
-sleep .08
-move 245 190
-click 270 196
+# Enter App Exposé from the application menu. Middle-click the other workspace.
+click 45 164 273
+sleep .30
+capture dock-menu-two
+click 125 155
+wait_for_log "$tmp/shell.log" 'name=dock.expose x=0 y=32 w='
+sleep .45
+capture dock-expose
+click $(( ${size%x*}/2 + 220 )) 450 274
 expect_files "^$first:1:0:0$"
 grep -q "Close { id: $second }" "$tmp/comp.log"
-move 65 160
-sleep .10
-click 120 160 273
-sleep .08
-click 270 166
+key 1 1; key 1 0
+sleep .35
+click 45 164 273
+sleep .3
+click 338 97
 expect_files '^$'
 grep -q "Close { id: $first }" "$tmp/comp.log"
 move 560 210
@@ -426,21 +455,19 @@ from PIL import Image, ImageChops
 out = Path(sys.argv[1])
 baseline = Image.open(out / 'dock-windows-empty-base.png').convert('RGB')
 hover = Image.open(out / 'dock-windows-empty.png').convert('RGB')
-assert not ImageChops.difference(baseline, hover).crop((96, 180, 128, 181)).getbbox()
+# A name tooltip at the icon is expected, a window list below it is not.
+assert not ImageChops.difference(baseline, hover).crop((96, 215, 295, 285)).getbbox()
 PY
 # A left click on this empty app now launches one window, and a repeat
-# selects it. Select the sole row and close it for session cleanup.
+# selects it. Close the sole row from its menu for session cleanup.
 click 45 164
 expect_files '^[0-9]+:1:0:0$'
 launched=$(files_snapshot)
 click 45 164
 capture dock-after-first-launch
 [[ $(files_snapshot) == "$launched" ]]
-move 85 120
-move 65 160
-sleep .12
-click 120 160 273
-sleep .08
-click 270 166
+click 45 164 273
+sleep .3
+click 338 97
 expect_files '^$'
 echo "Files, Dock and fullscreen interaction scenes passed at $size ($out)."

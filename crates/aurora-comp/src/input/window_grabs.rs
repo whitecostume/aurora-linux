@@ -6,7 +6,7 @@ use smithay::{
 };
 
 use super::Grab;
-use crate::{App, FRAME_TOP};
+use crate::{App, FRAME_TOP, ManagedWindow};
 
 impl App {
     /// End any client implicit pointer grab and send `wl_pointer.leave` when
@@ -41,20 +41,6 @@ impl App {
             return;
         }
         let index = self.focus_window_at(index);
-        if self.windows[index].maximized {
-            let old_pos = self.windows[index].position;
-            let old_w = self.windows[index].xdg().frame_size().w.max(1);
-            let ratio = ((location.x - f64::from(old_pos.x)) / f64::from(old_w)).clamp(0.1, 0.9);
-            self.toggle_maximize(index);
-            let restored = self.windows[index].xdg();
-            let new_w = restored.frame_size().w.max(1);
-            let top = self.work_area_for_window(index).loc.y;
-            let new_pos = Point::from((
-                (location.x - ratio * f64::from(new_w)).round() as i32,
-                (location.y as i32 - (FRAME_TOP / 2)).max(top),
-            ));
-            self.windows[index].move_frame(new_pos, top);
-        }
         let window = self.windows[index].xdg();
         let surface = window.surface().clone();
         let offset = Point::from((
@@ -65,6 +51,70 @@ impl App {
         self.drag_last = Some((location, time));
         self.grab = Some(Grab::Move { surface, offset });
         self.release_pointer_for_compositor_grab(time);
+    }
+
+    pub(super) fn update_move_grab(&mut self, location: Point<f64, Logical>, time: u32) -> bool {
+        let Some(Grab::Move {
+            surface,
+            mut offset,
+        }) = self.grab.clone()
+        else {
+            return false;
+        };
+        if let Some(index) = self.windows.iter().position(|w| w.surface() == &surface) {
+            // A titlebar press can still be the first half of a double-click.
+            // Restore only on motion and keep the same horizontal grab point.
+            if let ManagedWindow::Xdg(window) = &self.windows[index]
+                && window.maximized
+            {
+                if self.drag_last.is_some_and(|(start, _)| start == location) {
+                    return true;
+                }
+                let ratio =
+                    (f64::from(offset.x) / f64::from(window.frame_size().w.max(1))).clamp(0.1, 0.9);
+                self.toggle_maximize(index);
+                let width = self.windows[index].xdg().frame_size().w;
+                offset = Point::from(((ratio * f64::from(width)).round() as i32, FRAME_TOP / 2));
+                self.grab = Some(Grab::Move { surface, offset });
+                self.last_title_click = None;
+            }
+            self.track_drag_velocity(location, time);
+            let frame = match &self.windows[index] {
+                ManagedWindow::Xdg(w) => w.frame_size(),
+                ManagedWindow::X11(w) => self.x11_frame_rect(w).size,
+            };
+            let desktop = self.output_size();
+            let x = (location.x as i32 - offset.x).clamp(0, (desktop.w - frame.w).max(0));
+            let y = (location.y as i32 - offset.y).clamp(0, (desktop.h - frame.h).max(0));
+            let output = self.layout.output_for_position(Point::from((x, y)));
+            let top = self.work_area_for_output(output).loc.y;
+            let position = Point::from((x, y.max(top)));
+            if self.windows[index].move_frame(position, top) {
+                self.note_scene_change();
+            }
+        }
+        self.snap_preview = self.snap_zone_at(location).map(|zone| {
+            let output = self
+                .layout
+                .output_at(location)
+                .map(|index| self.layout.outputs[index].rect())
+                .unwrap_or_else(|| self.layout.primary().rect());
+            zone.rect(output)
+        });
+
+        let serial = self.next_serial();
+        let pointer = self.pointer.clone();
+        pointer.motion(
+            self,
+            None,
+            &MotionEvent {
+                location: Point::from((0.0, 0.0)),
+                serial,
+                time,
+            },
+        );
+        pointer.frame(self);
+        true
     }
 
     pub(crate) fn start_x11_move(

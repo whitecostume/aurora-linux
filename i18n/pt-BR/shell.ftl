@@ -162,6 +162,7 @@ launch-architecture = Arquitetura incompatível. Pacote: { $pkg }. Sistema: { $h
 launch-damaged = Pacote incompleto ou danificado. Baixe-o novamente.
 launch-space = Espaço insuficiente. Libere espaço e tente novamente.
 
+dock-unpin = Desafixar
 dock-show-all = Mostrar todas as janelas
 dock-new-window = Nova janela
 dock-quit-all = Sair de todos

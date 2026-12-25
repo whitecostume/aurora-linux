@@ -615,6 +615,7 @@ impl PointerHandler for Shell {
             }
 
             if let Some(index) = dock_index {
+                self.docks[index].set_keyboard(None);
                 let hit = self.docks[index]
                     .regions
                     .iter()
@@ -700,10 +701,18 @@ impl KeyboardHandler for Shell {
         _: &Connection,
         _: &QueueHandle<Self>,
         _: &wl_keyboard::WlKeyboard,
-        _: &wl_surface::WlSurface,
+        surface: &wl_surface::WlSurface,
         _: u32,
     ) {
         self.key_repeat.cancel();
+        if let Some(dock) = self
+            .docks
+            .iter_mut()
+            .find(|d| d.surface.wl_surface() == surface && d.keyboard.is_some())
+        {
+            dock.set_keyboard(None);
+            self.dirty = true;
+        }
     }
 
     fn update_repeat_info(

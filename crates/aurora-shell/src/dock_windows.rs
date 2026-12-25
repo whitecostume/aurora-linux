@@ -11,6 +11,17 @@ struct WindowRow {
 }
 
 impl WindowRow {
+    fn meta(&self) -> String {
+        if self.minimized {
+            l10n::t(l10n::Key::DockMinimized)
+        } else {
+            l10n::one(
+                l10n::Key::DockWorkspace,
+                count_label(self.workspace as usize + 1),
+            )
+        }
+    }
+
     fn from_windows(windows: Vec<&WindowInfo>, app_name: &str) -> Vec<Self> {
         let title = |window: &WindowInfo| {
             if window.title.trim().is_empty() {
@@ -114,6 +125,16 @@ impl Mode {
     }
 }
 
+struct PanelMetrics {
+    header: [i32; 3],
+    meta: Vec<i32>,
+    scale: f32,
+}
+
+fn meta_style() -> TextStyle {
+    TextStyle::new(10., 18., "Inter")
+}
+
 // dock-v2.css .dock-panel, .instances, .instance .activate and .dismiss.
 // Keep the header and action footer stationary while paging whole grid rows.
 fn panel_layout(
@@ -121,10 +142,11 @@ fn panel_layout(
     size: (u32, u32),
     dock: &chrome::DockLayout,
     cell: Region,
-    count: usize,
     offset: usize,
-    header: [i32; 3],
+    metrics: &PanelMetrics,
 ) -> PanelLayout {
+    let count = metrics.meta.len();
+    let header = metrics.header;
     let (sw, sh) = (size.0 as i32, size.1 as i32);
     let bottom = dock.edge == DockPosition::Bottom;
     let menu = mode == Mode::Menu;
@@ -163,6 +185,14 @@ fn panel_layout(
     } else {
         2 * pad + (tile + gap) * columns as i32 - gap
     };
+    // Chromium snaps each 1px CSS border down to physical pixels. The menu
+    // has two outer borders and one footer rule. Round their combined extents
+    // only once, as place() uses offsetHeight and the grid fills the remainder.
+    let scale = metrics.scale.max(1.);
+    let loss = if menu { 1. - scale.floor() / scale } else { 0. };
+    let outer_loss = (2. * loss).round() as i32;
+    let total_loss = (3. * loss).round() as i32;
+    let extra = extra - total_loss;
     let max_h = if expose {
         sh - 160
     } else if bottom {
@@ -171,7 +201,7 @@ fn panel_layout(
         sh - 60
     };
     let lines =
-        ((max_h - 2 * pad - if expose { 0 } else { extra } + gap) / (height + gap)).max(1) as usize;
+        ((max_h - if expose { 0 } else { 2 * pad + extra } + gap) / (height + gap)).max(1) as usize;
     let shown = (lines * columns).min(count.saturating_sub(offset).max(1));
     let h = if expose {
         sh - 32
@@ -198,9 +228,22 @@ fn panel_layout(
             y.clamp(46, (sh - h - 14).max(46)),
         )
     };
+    // The row's top includes both the Dock and the panel border on side
+    // rails. A clamped or bottom-anchored panel only has the latter.
+    let top_loss = if !bottom && y > 46 && y < sh - h - 14 {
+        outer_loss
+    } else {
+        0
+    };
+    let inset = if expose { 32. } else { pad as f32 };
     let mut root = E::column()
         .size(width as f32, h as f32)
-        .p(if expose { 32. } else { pad as f32 })
+        .padding(
+            inset - top_loss as f32,
+            inset - outer_loss as f32,
+            inset,
+            inset,
+        )
         .gap(if expose {
             24.
         } else if menu {
@@ -235,7 +278,11 @@ fn panel_layout(
         }
         root = root.child(top);
     }
-    let mut grid = E::column().gap(gap as f32).p(if expose { 4. } else { 0. });
+    // At 800 px tall the two 306 px rows fit, but have only 6 px of focus gutter.
+    let gutter = (max_h - shown.div_ceil(columns) as i32 * (height + gap) + gap).clamp(0, 8);
+    let mut grid = E::column()
+        .gap(gap as f32)
+        .py(if expose { gutter as f32 / 2. } else { 0. });
     for line in (0..shown).step_by(columns) {
         let mut row = E::row().h(height as f32).gap(gap as f32);
         if expose {
@@ -244,7 +291,7 @@ fn panel_layout(
         for i in line..shown.min(line + columns) {
             let mut card = E::column()
                 .name(format!("card{i}"))
-                .size(tile as f32, height as f32)
+                .size((tile + outer_loss) as f32, height as f32)
                 .padding(
                     if menu { 0. } else { 5. },
                     if menu { 34. } else { 5. },
@@ -255,13 +302,13 @@ fn panel_layout(
                 card = card.child(E::box_().name(format!("shot{i}")).h(shot as f32));
             }
             let dim = if expose { 28. } else { 24. };
-            let inset = Some(if expose {
+            let inset = if expose {
                 12.
             } else if menu {
                 5.
             } else {
                 10.
-            });
+            };
             card = card
                 .child(
                     E::row()
@@ -269,16 +316,33 @@ fn panel_layout(
                         .align_items(LayoutAlignItems::CENTER)
                         .gap(6.)
                         .px(if expose { 10. } else { 5. })
-                        .child(E::box_().name(format!("check{i}")).size(14., 18.))
+                        .child(
+                            E::box_()
+                                .name(format!("check{i}"))
+                                .size(14., 18.)
+                                .flex_shrink(0.),
+                        )
                         .child(E::box_().name(format!("title{i}")).flex_1().h(18.))
-                        .child(E::box_().name(format!("meta{i}")).size(72., 18.)),
+                        .child(
+                            E::box_()
+                                .name(format!("meta{i}"))
+                                .size(
+                                    metrics.meta.get(offset + i).copied().unwrap_or_default()
+                                        as f32,
+                                    18.,
+                                )
+                                .flex_shrink(0.),
+                        ),
                 )
                 .child(
-                    E::box_()
+                    E::row()
                         .absolute()
-                        .inset(inset, inset, None, None)
-                        .name(format!("close{i}"))
-                        .size(dim, dim),
+                        .inset_all(0.)
+                        // Snap the right inset independently of the rounded row width.
+                        .size(tile as f32, height as f32)
+                        .p(inset)
+                        .justify_content(LayoutJustify::END)
+                        .child(E::box_().name(format!("close{i}")).size(dim, dim)),
                 );
             row = row.child(card);
         }
@@ -288,7 +352,7 @@ fn panel_layout(
     if menu {
         let mut footer = E::column()
             .child(E::box_().name("line").h(1.))
-            .child(E::box_().h(5.));
+            .child(E::box_().h((5 - (total_loss - top_loss)) as f32));
         for i in 0..4 {
             footer = footer.child(
                 E::row()
@@ -352,6 +416,7 @@ pub(super) struct DockWindows {
     leave_at: Option<Instant>,
     selected: Option<Target>,
     keyboard: bool,
+    return_focus: bool,
 }
 impl DockWindows {
     pub(super) fn on_output(&self, output: &wl_output::WlOutput) -> bool {
@@ -486,6 +551,12 @@ impl Shell {
 
     pub(super) fn close_dock_windows(&mut self) {
         self.dock_hover_at = None;
+        for dock in &mut self.docks {
+            if dock.keyboard.is_some() {
+                dock.set_keyboard(None);
+                self.dirty = true;
+            }
+        }
         if let Some(menu) = self.dock_windows.take() {
             self.queue_command(ShellCommand::SetDockPreviews {
                 output: self.output_index(&menu.output),
@@ -502,6 +573,9 @@ impl Shell {
         _qh: &QueueHandle<Self>,
     ) {
         self.update_dock_hover(index, position);
+        if self.docks.iter().any(|d| d.keyboard.is_some()) {
+            return;
+        }
         let dock = &self.docks[index];
         let hit = position
             .and_then(|(x, y)| dock.regions.iter().find(|(r, _)| r.contains(x, y)).copied());
@@ -575,15 +649,39 @@ impl Shell {
         }
         Ok(())
     }
-    fn panel_metrics(&self, id: &str, count: usize, mode: Mode) -> [i32; 3] {
+    fn panel_metrics(
+        &self,
+        id: &str,
+        rows: &[WindowRow],
+        mode: Mode,
+        output: &wl_output::WlOutput,
+    ) -> PanelMetrics {
+        // wl_output.scale is integral. Compare long sides so rotated modes
+        // also recover the fractional ratio from xdg-output's logical size.
+        let scale = self
+            .output_state
+            .info(output)
+            .and_then(|info| {
+                let (w, h) = info.logical_size?;
+                let (pw, ph) = info.modes.iter().find(|m| m.current)?.dimensions;
+                Some(pw.max(ph) as f32 / w.max(h).max(1) as f32)
+            })
+            .unwrap_or(1.);
         let measure =
             |s: &str, style| self.ribbon_text.engine().measure_styled(s, style).ceil() as i32;
         let small = TextStyle::new(11., 18., "Inter");
-        [
-            measure(&self.dock_app_name(id), heading_style(mode)),
-            measure(&count_label(count), small),
-            measure(&l10n::t(l10n::Key::DockShowAll), small),
-        ]
+        PanelMetrics {
+            scale,
+            meta: rows
+                .iter()
+                .map(|row| measure(&row.meta(), meta_style()))
+                .collect(),
+            header: [
+                measure(&self.dock_app_name(id), heading_style(mode)),
+                measure(&count_label(rows.len()), small),
+                measure(&l10n::t(l10n::Key::DockShowAll), small),
+            ],
+        }
     }
     fn open_panel(
         &mut self,
@@ -594,6 +692,11 @@ impl Shell {
         pinned: bool,
         qh: &QueueHandle<Self>,
     ) -> Result<()> {
+        let return_focus = self.docks[index].keyboard == Some(action)
+            || self
+                .dock_windows
+                .as_ref()
+                .is_some_and(|m| mode == Mode::Expose && m.return_focus);
         self.close_dock_windows();
         let Some(app_id) = self.dock_app_id(action).map(str::to_owned) else {
             return Ok(());
@@ -617,9 +720,8 @@ impl Shell {
             size,
             &dock.layout,
             cell,
-            rows.len(),
             0,
-            self.panel_metrics(&app_id, rows.len(), mode),
+            &self.panel_metrics(&app_id, &rows, mode, &output),
         );
         let list = self.new_window_panel(&output, layout.region, mode, pinned, qh)?;
         let selected = pinned.then(|| rows.first().map_or(Target::New, |r| Target::Window(r.id)));
@@ -639,7 +741,8 @@ impl Shell {
             offset: 0,
             leave_at: None,
             selected,
-            keyboard: false,
+            keyboard: return_focus,
+            return_focus,
         });
         self.publish_previews();
         self.dirty = true;
@@ -681,6 +784,13 @@ impl Shell {
         }
     }
     pub(super) fn tick_dock_windows(&mut self, now: Instant, qh: &QueueHandle<Self>) -> Result<()> {
+        if self
+            .docks
+            .iter()
+            .any(|d| d.keyboard.is_some() && !self.can_focus_dock(&d.output))
+        {
+            self.close_dock_windows();
+        }
         if self
             .dock_hover_at
             .as_ref()
@@ -732,7 +842,7 @@ impl Shell {
             self.close_dock_windows();
             return Ok(());
         }
-        let metrics = self.panel_metrics(&menu.app_id, rows.len(), menu.mode);
+        let metrics = self.panel_metrics(&menu.app_id, &rows, menu.mode, &menu.output);
         let menu = self.dock_windows.as_mut().unwrap();
         menu.rows_dirty = false;
         menu.rows = rows;
@@ -743,9 +853,8 @@ impl Shell {
                 menu.size,
                 &dock.layout,
                 menu.cell,
-                menu.rows.len(),
                 offset,
-                metrics,
+                &metrics,
             )
         };
         menu.layout = layout(0);
@@ -871,7 +980,122 @@ impl Shell {
             _ => {}
         }
     }
+    fn can_focus_dock(&self, output: &wl_output::WlOutput) -> bool {
+        !self.clip_locked
+            && !self.output_is_fullscreen(output)
+            && self.launcher.is_none()
+            && self.drawer.is_none()
+            && self.app_menu.is_none()
+            && self.session_menu.is_none()
+            && self.calendar.is_none()
+            && self.clip_popover.is_none()
+            && self.ai.modal.is_none()
+            && self.tray.popup.is_none()
+    }
+
+    pub(super) fn focus_dock(&mut self, output: u32, restore: Option<DockAction>) {
+        self.close_dock_windows();
+        let Some(index) = self.docks.iter().position(|d| {
+            d.output_index == output && d.configured && self.can_focus_dock(&d.output)
+        }) else {
+            return;
+        };
+        let dock = &mut self.docks[index];
+        if let Some((_, action)) = dock
+            .regions
+            .iter()
+            .find(|(_, action)| {
+                restore.map_or(
+                    matches!(action, DockAction::App(_) | DockAction::Settings),
+                    |old| *action == old,
+                )
+            })
+            .copied()
+        {
+            dock.set_keyboard(Some(action));
+            self.dirty = true;
+        }
+    }
+
+    fn dock_icon_key(
+        &mut self,
+        index: usize,
+        action: DockAction,
+        key: Keysym,
+        qh: &QueueHandle<Self>,
+    ) {
+        let dock = &self.docks[index];
+        let Some((cell, _)) = dock.regions.iter().find(|(_, a)| *a == action).copied() else {
+            self.close_dock_windows();
+            return;
+        };
+        let context = key == Keysym::Menu || key == Keysym::F10 && self.modifiers.shift;
+        let enter = matches!(key, Keysym::Return | Keysym::KP_Enter | Keysym::space);
+        if context || key == Keysym::Down || enter {
+            let windows = self
+                .dock_app_id(action)
+                .map_or(0, |id| self.app_windows(id).count());
+            if enter && windows < 2 {
+                self.close_dock_windows();
+                self.activate_dock(action, index, qh);
+            } else {
+                let mode = if context || windows == 0 {
+                    Mode::Menu
+                } else {
+                    Mode::Preview
+                };
+                if let Err(err) = self.open_panel(index, action, cell, mode, true, qh) {
+                    eprintln!("Dock keyboard panel: {err:#}");
+                }
+            }
+            return;
+        }
+        if key == Keysym::Escape {
+            self.close_dock_windows();
+            return;
+        }
+        // Traverse the full model so offscreen apps can be reached without a wheel.
+        let apps = self.dock_apps.len();
+        let count = apps + usize::from(dock.layout.bottom.len() == 2);
+        let current = if let DockAction::App(i) = action {
+            i
+        } else {
+            apps
+        };
+        let next = match key {
+            Keysym::Home => 0,
+            Keysym::End => count - 1,
+            Keysym::Tab if !self.modifiers.shift => (current + 1) % count,
+            Keysym::Right => (current + 1) % count,
+            Keysym::Left | Keysym::Up | Keysym::ISO_Left_Tab | Keysym::Tab => {
+                (current + count - 1) % count
+            }
+            _ => return,
+        };
+        let dock = &mut self.docks[index];
+        let target = if next == apps {
+            DockAction::Settings
+        } else {
+            dock.offset = dock
+                .offset
+                .min(next)
+                .max((next + 1).saturating_sub(dock.layout.apps.len()));
+            DockAction::App(next)
+        };
+        dock.set_keyboard(Some(target));
+        self.dirty = true;
+    }
+
     pub(super) fn dock_windows_key(&mut self, key: Keysym, qh: &QueueHandle<Self>) -> bool {
+        if let Some((index, action)) = self
+            .docks
+            .iter()
+            .enumerate()
+            .find_map(|(i, d)| Some((i, d.keyboard?)))
+        {
+            self.dock_icon_key(index, action, key, qh);
+            return true;
+        }
         let Some(m) = self.dock_windows.as_mut().filter(|m| m.pinned) else {
             return false;
         };
@@ -887,14 +1111,23 @@ impl Shell {
                     .filter(|t| m.enabled(*t)),
             )
             .collect();
+        let selected = match m.selected {
+            Some(Target::Close(id)) => Some(Target::Window(id)),
+            target => target,
+        };
         let current = targets
             .iter()
-            .position(|t| Some(*t) == m.selected)
+            .position(|t| Some(*t) == selected)
             .unwrap_or(m.offset);
         let n = targets.len();
         let step = match key {
             Keysym::Escape => {
-                self.close_dock_windows();
+                if m.return_focus {
+                    let (output, action) = (m.output.clone(), m.action);
+                    self.focus_dock(self.output_index(&output), Some(action));
+                } else {
+                    self.close_dock_windows();
+                }
                 return true;
             }
             Keysym::Return | Keysym::KP_Enter | Keysym::space => {
@@ -1053,18 +1286,7 @@ impl Shell {
                 if row.active { theme.text } else { theme.text_2 },
                 Left,
             );
-            let meta = if row.minimized {
-                l10n::t(Key::DockMinimized)
-            } else {
-                l10n::one(Key::DockWorkspace, &count_label(row.workspace as usize + 1))
-            };
-            scene.label(
-                tile.meta,
-                &meta,
-                TextStyle::new(10., 18., "Inter"),
-                theme.text_2,
-                Right,
-            );
+            scene.label(tile.meta, &row.meta(), meta_style(), theme.text_2, Right);
             if close || !menu {
                 scene.panel(
                     tile.dismiss,
@@ -1076,7 +1298,7 @@ impl Shell {
             scene.label(
                 tile.dismiss,
                 "×",
-                TextStyle::new(16., 18., "Inter"),
+                TextStyle::new(17., 17., "Inter").weight(aurora_text::WEIGHT_MEDIUM),
                 if close { [255; 4] } else { theme.text },
                 Center,
             );
@@ -1087,7 +1309,7 @@ impl Shell {
                 Target::New => (Key::DockNewWindow, "dock.new"),
                 Target::Pin => (
                     if pinned {
-                        Key::AppMenuUnpin
+                        Key::DockUnpin
                     } else {
                         Key::AppMenuPin
                     },
@@ -1141,6 +1363,128 @@ fn heading_style(mode: Mode) -> TextStyle {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn menu_snaps_combined_borders_at_fractional_output_scales() {
+        let size = (1440, 900);
+        let dock = chrome::dock_for_output(6, true, size, &Default::default());
+        for (scale, h, row_y, w, action_y) in [
+            (1., 187, 83, 262, 128),
+            (1.25, 186, 83, 262, 127),
+            (1.5, 186, 82, 263, 127),
+            (2., 187, 83, 262, 128),
+        ] {
+            let metrics = PanelMetrics {
+                header: [40, 8, 84],
+                meta: vec![92],
+                scale,
+            };
+            let menu = panel_layout(Mode::Menu, size, &dock, dock.apps[0].region, 0, &metrics);
+            assert_eq!(menu.region, Region::new(86, 76, 276, h));
+            assert_eq!(menu.tiles[0].card, Region::new(7, row_y - 76, w, 34));
+            assert_eq!(menu.tiles[0].dismiss, Region::new(240, row_y - 71, 24, 24));
+            assert_eq!(menu.actions[0].1, Region::new(7, action_y - 76, w, 32));
+        }
+    }
+
+    #[test]
+    fn dock_panels_track_the_rail_and_keep_controls_inside_the_output() {
+        use aurora_common::settings::DockSettings;
+        for size in [(1440, 900), (1280, 800), (800, 600)] {
+            for position in [
+                DockPosition::Left,
+                DockPosition::Right,
+                DockPosition::Bottom,
+            ] {
+                for percent in [80, 90, 100, 110, 120] {
+                    let prefs = DockSettings {
+                        position,
+                        size: percent,
+                        ..Default::default()
+                    };
+                    let dock = chrome::dock_for_output(6, true, size, &prefs);
+                    let cell = dock.apps[0].region;
+                    let metrics = PanelMetrics {
+                        header: [40, 8, 84],
+                        meta: vec![92, 36, 56],
+                        scale: 1.,
+                    };
+                    let panel = |mode| panel_layout(mode, size, &dock, cell, 0, &metrics);
+                    for m in [Mode::Preview, Mode::Menu] {
+                        let p = panel(m);
+                        let b = p.region;
+                        assert!(
+                            b.x >= 14.
+                                && b.y >= 46.
+                                && b.x + b.width <= size.0 as f64 - 14.
+                                && b.y + b.height <= size.1 as f64 - 14.
+                        );
+                        let inset = f64::from(prefs.thickness() + 24);
+                        match position {
+                            DockPosition::Left => assert_eq!(b.x, inset),
+                            DockPosition::Right => assert_eq!(b.x + b.width, size.0 as f64 - inset),
+                            DockPosition::Bottom => {
+                                assert_eq!(b.y + b.height, size.1 as f64 - inset)
+                            }
+                        }
+                        assert_eq!(p.tiles[0].meta.width, 92.);
+                        assert_eq!(p.tiles[1].meta.width, 36.);
+                        for t in &p.tiles {
+                            assert!(t.title.x + t.title.width <= t.meta.x);
+                            assert!(
+                                t.meta.x + t.meta.width <= t.dismiss.x
+                                    || t.meta.y >= t.dismiss.y + t.dismiss.height
+                            );
+                            assert_eq!(t.dismiss.width, 24.);
+                            let inset = if m == Mode::Menu { 5. } else { 10. };
+                            assert_eq!(
+                                t.dismiss.x + t.dismiss.width + inset,
+                                t.card.x + t.card.width
+                            );
+                            assert_eq!(t.dismiss.y, t.card.y + inset);
+                            assert_eq!(t.title.height, 18.);
+                            assert!(t.title.width > 0. && t.card.y + t.card.height <= b.height);
+                            if m == Mode::Preview {
+                                assert_eq!((t.card.width, t.card.height), (234., 169.));
+                                let s = t.shot.unwrap();
+                                assert_eq!((s.width, s.height), (224., 134.));
+                            }
+                        }
+                    }
+                    let menu = panel(Mode::Menu);
+                    assert_eq!((menu.region.width, menu.region.height), (276., 259.));
+                    assert_eq!(menu.tiles[1].card, Region::new(7, 43, 262, 34));
+                    assert_eq!(menu.actions.len(), 4);
+                    assert!(menu.actions.iter().all(|a| a.1.height == 32.));
+                    let p = panel(Mode::Preview);
+                    assert_eq!(
+                        p.region.width,
+                        if position == DockPosition::Bottom {
+                            740.
+                        } else {
+                            256.
+                        }
+                    );
+                    let view = panel(Mode::Expose);
+                    assert_eq!(
+                        view.region,
+                        Region::new(0, 32, size.0 as i32, size.1 as i32 - 32)
+                    );
+                    assert_eq!(view.tiles.len(), 3);
+                    let last = &view.tiles[2];
+                    assert_eq!(last.card.x * 2. + last.card.width, view.region.width);
+                    assert_eq!(
+                        (last.card.width, last.shot.unwrap().height),
+                        if size.0 == 800 {
+                            (290., 160.)
+                        } else {
+                            (436., 265.)
+                        }
+                    );
+                }
+            }
+        }
+    }
 
     fn window(id: u64, title: &str, rank: Option<usize>) -> WindowInfo {
         WindowInfo {

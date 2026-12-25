@@ -556,23 +556,8 @@ impl WlrLayerShellHandler for App {
     }
 
     fn layer_destroyed(&mut self, surface: LayerSurface) {
-        let id = surface.wl_surface().id();
         self.layers.retain(|layer| layer.surface != surface);
-        if self
-            .layer_keyboard_focus
-            .as_ref()
-            .is_some_and(|focused| focused.id() == id)
-        {
-            self.layer_keyboard_focus = None;
-            let serial = self.next_serial();
-            let keyboard = self.keyboard.clone();
-            if let Some(active) = self.active.clone() {
-                keyboard.set_focus(self, Some(active), serial);
-            } else {
-                keyboard.set_focus(self, None::<WlSurface>, serial);
-                set_data_device_focus(&self.display_handle, &self.seat, None);
-            }
-        }
+        self.release_layer_keyboard(surface.wl_surface());
     }
 }
 
@@ -767,6 +752,27 @@ impl App {
         self.windows
             .iter()
             .position(|window| window.surface() == active && window.fullscreen())
+    }
+
+    // A persistent layer (the Dock) may relinquish the keyboard without
+    // unmapping. Never restore over a newer layer or the session lock.
+    fn release_layer_keyboard(&mut self, surface: &WlSurface) {
+        if !self.locked
+            && self
+                .layer_keyboard_focus
+                .as_ref()
+                .is_some_and(|focused| focused == surface)
+        {
+            self.layer_keyboard_focus = None;
+            let serial = self.next_serial();
+            let keyboard = self.keyboard.clone();
+            if let Some(active) = self.active.clone() {
+                keyboard.set_focus(self, Some(active), serial);
+            } else {
+                keyboard.set_focus(self, None::<WlSurface>, serial);
+                set_data_device_focus(&self.display_handle, &self.seat, None);
+            }
+        }
     }
 
     pub(super) fn focus(&mut self, surface: &WlSurface) {
@@ -1381,7 +1387,9 @@ impl App {
             layer.surface.send_configure();
         }
 
-        if !self.locked
+        if keyboard_interactivity == KeyboardInteractivity::None {
+            self.release_layer_keyboard(surface);
+        } else if !self.locked
             && keyboard_interactivity == KeyboardInteractivity::Exclusive
             && self
                 .layer_keyboard_focus

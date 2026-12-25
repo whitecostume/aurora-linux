@@ -162,6 +162,7 @@ launch-architecture = Incompatible architecture. Package: { $pkg }. Computer: { 
 launch-damaged = Incomplete or damaged package. Download it again.
 launch-space = Not enough disk space. Free up space and try again.
 
+dock-unpin = Unpin
 dock-show-all = Show all windows
 dock-new-window = New window
 dock-quit-all = Quit all

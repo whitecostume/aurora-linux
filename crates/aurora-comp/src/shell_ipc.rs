@@ -532,17 +532,4 @@ impl App {
             }
         }
     }
-
-    pub(super) fn dock_center(&self, id: u64, output_index: usize) -> Option<Point<i32, Logical>> {
-        self.shell_stream.as_ref()?;
-        let output = self.layout.outputs.get(output_index)?.rect();
-        let target = self
-            .dock_targets
-            .iter()
-            .find(|t| t.id == id && t.output as usize == output_index)?;
-        if !(0..output.size.w).contains(&target.x) || !(0..output.size.h).contains(&target.y) {
-            return None;
-        }
-        Some(output.loc + Point::from((target.x, target.y)))
-    }
 }

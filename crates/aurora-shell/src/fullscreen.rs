@@ -218,7 +218,11 @@ impl Shell {
             let stay = dock.auto_hidden
                 && dock.reveal.target() > 0.0
                 && (self.dock_corridor == Some(output) || menu_on_output);
-            let target = if !hide || dwell || stay { 1.0 } else { 0.0 };
+            let target = if !hide || dwell || stay || dock.keyboard.is_some() {
+                1.0
+            } else {
+                0.0
+            };
             if dock.auto_hidden != hide || dock.reveal.target() != target {
                 changed = true;
                 dock.auto_hidden = hide;

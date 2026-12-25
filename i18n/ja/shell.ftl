@@ -150,6 +150,7 @@ launch-architecture = 非対応の構成です。パッケージは { $pkg }、�
 launch-damaged = パッケージが破損しています。再ダウンロードしてください。
 launch-space = ディスク容量が不足しています。空きを確保してください。
 
+dock-unpin = 固定を解除
 dock-show-all = すべてのウィンドウを表示
 dock-new-window = 新規ウィンドウ
 dock-quit-all = すべて終了

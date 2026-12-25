@@ -5873,6 +5873,9 @@ impl AuroraApp for App {
     }
 
     fn on_pointer(&mut self, ctx: &mut AppContext<'_>, event: PointerInput) {
+        // A modifier key press can precede the seat's modifier update.
+        // Use the snapshot accompanying the click, including key releases.
+        self.modifiers = event.modifiers;
         if self.handle_pointer(ctx, &event) {
             ctx.request_redraw();
         }

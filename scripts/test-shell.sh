@@ -175,15 +175,15 @@ for namespace in aurora-ribbon aurora-dock; do
             exit 1
         }
 done
-if ! grep -Eq 'set_size\([0-9]+, 475\)' "$SHELL_LOG" \
+if ! grep -Eq 'set_size\([0-9]+, 516\)' "$SHELL_LOG" \
     || ! grep -Eq 'set_margin\(76, 0, 0, 14\)' "$SHELL_LOG"; then
-    echo "Shell test failed: expected a 475 px Dock at (14,76) for six pinned apps" >&2
+    echo "Shell test failed: expected a 516 px Dock at (14,76) for six pinned apps" >&2
     exit 1
 fi
 
 # Pixel checks on the frame. The design's bands are fixed, so these are exact:
 #   - the ribbon occupies y < 32 across the full width and is dark;
-#   - the Dock pill occupies x < 62 starting at y = 76, and is dark;
+#   - the Dock pill occupies 14 <= x < 76 starting at y = 76, and is dark;
 #   - the gap between the ribbon and the Dock and the strip right of the pill
 #     are wallpaper, i.e. the Dock surface is not painting its tooltip strip.
 if command -v convert >/dev/null 2>&1; then

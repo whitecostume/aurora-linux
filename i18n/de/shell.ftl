@@ -162,6 +162,7 @@ launch-architecture = Falsche Architektur. Paket: { $pkg }. System: { $host }.
 launch-damaged = Paket unvollständig oder beschädigt. Erneut herunterladen.
 launch-space = Zu wenig Speicherplatz. Bitte Speicher freigeben.
 
+dock-unpin = Lösen
 dock-show-all = Alle Fenster anzeigen
 dock-new-window = Neues Fenster
 dock-quit-all = Alle beenden
