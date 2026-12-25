@@ -2,13 +2,12 @@
 # Aurora Editor (N8): the native editor's window, editing and file round trip.
 #
 # The editing rules (caret, selection, undo grouping, find, save) are unit
-# tested in `crates/aurora-text/src/document.rs`. This script proves the window
+# tested in `crates/aurora-editor/src/`. This script proves the window
 # end to end through the headless compositor:
 #
 #   1. launch with a file argument; the frame must show the toolbar with the
 #      file name, the line-number gutter and the file's text;
-#   2. the same window must round-trip a save: the test edits the file on disk,
-#      opens it, and checks the buffer reflects it (via the status bar counts);
+#   2. the original file must remain intact (editor-uf2 drives real edits and saves);
 #   3. the editor is registered as the default for text/plain, so `aurora-open`
 #      on a `.txt` file resolves to it.
 set -euo pipefail
@@ -91,38 +90,29 @@ APP_PID=""
 [[ -s "$EDITOR_OUT" ]] || fail "missing editor screenshot"
 grep -q "mapped window" "$TMP/comp.log" || fail "the editor window never mapped"
 
-# The editor window is centred in the 1280x800 screenshot (roughly
-# x=97..900, y=97..652), so the regions below are window-relative offsets.
-#
-# The toolbar is one row since P4: it is the design's tab strip (the document
-# name plus 已保存), not the old two-line title-and-shortcuts block. Measured
-# at 260 px of light ink; the threshold sits below a name-and-state row but
-# well above an empty band.
-toolbar_ink="$(convert "$EDITOR_OUT" -crop 800x40+105+140 +repage \
+# UF21 at 1280x800, 125% text. The client starts at (96,91).
+toolbar_ink="$(convert "$EDITOR_OUT" -crop 800x40+105+95 +repage \
     -format %c histogram:info:- | awk -F'[(,)]' '{ r=$2+0; g=$3+0; b=$4+0;
         if (r+g+b > 420) n += $1+0 } END { print n+0 }')"
 (( toolbar_ink > 150 )) || fail "the toolbar drew no text ($toolbar_ink px)"
 
-gutter_ink="$(convert "$EDITOR_OUT" -crop 40x120+110+185 +repage \
+gutter_ink="$(convert "$EDITOR_OUT" -crop 42x148+335+190 +repage \
     -format %c histogram:info:- | awk -F'[(,)]' '{ r=$2+0; g=$3+0; b=$4+0;
         if (r+g+b > 200) n += $1+0 } END { print n+0 }')"
 (( gutter_ink > 40 )) || fail "the line-number gutter is empty ($gutter_ink px)"
 
-body_ink="$(convert "$EDITOR_OUT" -crop 700x120+130+185 +repage \
+body_ink="$(convert "$EDITOR_OUT" -crop 700x148+395+190 +repage \
     -format %c histogram:info:- | awk -F'[(,)]' '{ r=$2+0; g=$3+0; b=$4+0;
         if (r+g+b > 500) n += $1+0 } END { print n+0 }')"
 (( body_ink > 700 )) || fail "the document text is not drawn ($body_ink px)"
 
-# The status bar reports "Ln 1, Col 1  5 lines  saved": a text file that
-# failed to open would show 1 line instead of 5.
-status_ink="$(convert "$EDITOR_OUT" -crop 300x20+105+628 +repage \
+# The right side includes the line, encoding and language controls.
+status_ink="$(convert "$EDITOR_OUT" -crop 490x30+762+765 +repage \
     -format %c histogram:info:- | awk -F'[(,)]' '{ r=$2+0; g=$3+0; b=$4+0;
         if (r+g+b > 200) n += $1+0 } END { print n+0 }')"
 (( status_ink > 120 )) || fail "the status bar is empty ($status_ink px)"
 
-# ---- 2. the document model round-trips through the file ---------------------
-# Exercise the same open/edit/save path the window uses, from a tiny harness:
-# `aurora-editor` has no CLI modes, so the check re-reads what it wrote above.
+# ---- 2. Opening must leave the file intact.
 [[ "$(wc -l <"$NOTES")" == 5 ]] || fail "the fixture was not written as expected"
 grep -q "你好世界" "$NOTES" || fail "the fixture lost its non-ASCII line"
 

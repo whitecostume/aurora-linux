@@ -1,320 +1,545 @@
-//! Open, Save As and Find prompt input and rendering.
-
-use super::view::{FIND_HEIGHT, PADDING, RAIL, TOOLBAR};
-use super::{App, KeyInput, Keysym, Path, PathBuf, SceneNode, TextSize, editor, env};
-use aurora_text::{
-    RasterSurface, TextColor, TextInput, TextStyle, WEIGHT_BODY, WEIGHT_TITLE, draw_text_input,
+use super::{
+    App, KeyInput, Keysym, PathBuf, Tab,
+    codec::{ENCODINGS, Encoding},
+    editor::{Key as K, one, t},
+    io::{Save, Stamp},
+    num,
+    syntax::LANGUAGES,
 };
+use aurora_text::{Movement, TextInput};
 
-/// What the path prompt is for.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum PromptKind {
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub enum Focus {
+    #[default]
+    Body,
+    Query,
+    Replacement,
+    Field,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Menu {
+    More,
+    Tabs,
+    Encoding,
+    Reopen,
+    Convert,
+    Indent,
+    Eol,
+    Language,
+    Zoom,
+}
+impl Menu {
+    pub fn anchor(self) -> Self {
+        match self {
+            Self::Reopen | Self::Convert => Self::Encoding,
+            _ => self,
+        }
+    }
+    pub fn title(self) -> String {
+        t(match self {
+            Self::More => return String::new(),
+            Self::Tabs => K::AllTabs,
+            Self::Encoding => K::Encoding,
+            Self::Reopen => K::Reopen,
+            Self::Convert => K::Convert,
+            Self::Indent => K::Indent,
+            Self::Eol => K::Eol,
+            Self::Language => K::Language,
+            Self::Zoom => K::Zoom,
+        })
+    }
+}
+pub enum Modal {
+    Quick,
+    Jump,
+    Close(bool),
+    Reload(Option<Encoding>),
+    Convert(Encoding),
+    Overwrite(PathBuf, Stamp, Save),
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Action {
+    New,
     Open,
+    Quick,
+    Side,
+    Save,
     SaveAs,
-    Find,
+    Tab(usize),
+    Close(usize),
+    File(PathBuf),
+    Folder(PathBuf),
+    Jump,
+    Line(usize),
+    Menu(Menu),
+    Decode(Encoding),
+    Encode(Encoding),
+    Eol(bool),
+    Lang(&'static str),
+    Zoom(usize),
+    Indent(bool, usize),
+    Wrap,
+    Preview,
+    Find(bool),
+    Expand,
+    Hide,
+    Exact,
+    Word,
+    Regex,
+    Next(isize),
+    Replace(bool),
+    Input(Focus),
+    Cancel,
+    Discard,
+    Accept,
+    Reload,
+    Keep,
+    Dismiss,
+    Restore,
+    Scroll(bool),
+    Select,
+    Block,
 }
-
-pub(super) struct Prompt {
-    pub(super) kind: PromptKind,
-    pub(super) input: TextInput,
-}
-
 impl App {
-    pub(super) fn prompt_key(&mut self, event: &KeyInput) {
-        let Some(prompt) = self.prompt.as_mut() else {
-            return;
-        };
-        let shift = event.modifiers.shift;
-        let ctrl = event.modifiers.ctrl;
-        match event.keysym {
-            Keysym::Escape => {
-                self.prompt = None;
+    pub fn options(&self, m: Menu) -> Vec<(String, Action, bool)> {
+        use Action as A;
+        let tab = self.tab();
+        match m {
+            Menu::Tabs => self
+                .tabs
+                .iter()
+                .enumerate()
+                .map(|(i, d)| (d.name(), A::Tab(i), i == self.active))
+                .collect(),
+            Menu::More => {
+                let mut list = vec![(format!("{}    Ctrl P", t(K::Quick)), A::Quick, false)];
+                if !self.home {
+                    list.extend([
+                        (
+                            format!("{}…    Ctrl Shift S", t(K::SaveAs)),
+                            A::SaveAs,
+                            false,
+                        ),
+                        (format!("{}    Ctrl H", t(K::Replace)), A::Find(true), false),
+                        (format!("{}    Ctrl G", t(K::Jump)), A::Jump, false),
+                        (format!("{}    Alt Z", t(K::Wrap)), A::Wrap, tab.wrap),
+                        (t(K::Zoom), A::Menu(Menu::Zoom), false),
+                        (
+                            format!("{}    Ctrl W", t(K::CloseTab)),
+                            A::Close(self.active),
+                            false,
+                        ),
+                    ])
+                }
+                list
             }
-            Keysym::Return | Keysym::KP_Enter => self.submit_prompt(),
-            Keysym::BackSpace => {
-                prompt.input.backspace();
+            Menu::Encoding => vec![
+                (t(K::Reopen), A::Menu(Menu::Reopen), false),
+                (t(K::Convert), A::Menu(Menu::Convert), false),
+            ],
+            Menu::Reopen | Menu::Convert => ENCODINGS
+                .into_iter()
+                .map(|e| {
+                    (
+                        e.label().into(),
+                        if m == Menu::Reopen {
+                            A::Decode(e)
+                        } else {
+                            A::Encode(e)
+                        },
+                        e == tab.encoding,
+                    )
+                })
+                .collect(),
+            Menu::Eol => vec![
+                ("LF".into(), A::Eol(false), !tab.crlf),
+                ("CRLF".into(), A::Eol(true), tab.crlf),
+            ],
+            Menu::Language => LANGUAGES
+                .iter()
+                .map(|&l| (l.into(), A::Lang(l), l == tab.lang()))
+                .collect(),
+            Menu::Zoom => [75, 90, 100, 110, 125, 150, 175, 200]
+                .into_iter()
+                .map(|z| (format!("{}%", num(z)), A::Zoom(z), z == self.zoom))
+                .collect(),
+            Menu::Indent => [true, false]
+                .into_iter()
+                .flat_map(|spaces| {
+                    [2, 4, 8].into_iter().map(move |n| {
+                        (
+                            indent_label(spaces, n),
+                            A::Indent(spaces, n),
+                            spaces == tab.spaces && n == tab.indent,
+                        )
+                    })
+                })
+                .collect(),
+        }
+    }
+    pub fn act(&mut self, a: Action) {
+        use Action as A;
+        let old = self.menu.take();
+        match a {
+            A::Menu(m) => {
+                if old.map(Menu::anchor) != Some(m) {
+                    self.menu = Some(m);
+                    self.index = self.options(m).iter().position(|r| r.2).unwrap_or(0);
+                    self.appear = std::time::Instant::now()
+                }
             }
-            Keysym::Left => {
-                prompt.input.move_caret(aurora_text::Movement::Left, shift);
+            A::Open => self.picker(None),
+            A::New => self.add(Tab::blank()),
+            A::Side => self.side = !self.side,
+            A::Quick => {
+                self.field.clear();
+                self.index = 0;
+                self.modal = Some(Modal::Quick);
+                self.files.clear();
+                let (tx, rx) = std::sync::mpsc::channel();
+                self.project = Some(rx);
+                let root = self.root.clone();
+                std::thread::spawn(move || super::sidebar::project_files(root, tx));
             }
-            Keysym::Right => {
-                prompt.input.move_caret(aurora_text::Movement::Right, shift);
+            A::File(p) => {
+                self.modal = None;
+                self.project = None;
+                self.open(&p)
             }
-            Keysym::a if ctrl => {
-                prompt.input.select_all();
+            A::Folder(p) => {
+                if self.expanded.contains(&p) {
+                    self.expanded.retain(|path| path != &p)
+                } else {
+                    self.expanded.push(p)
+                }
+                self.refresh_tree()
             }
-            _ => {
-                if let Some(text) = event.utf8.as_deref()
-                    && !text.is_empty()
-                    && text.chars().all(|character| !character.is_control())
+            A::Save => self.save(Save::default()),
+            A::SaveAs => self.picker(Some(Save::default())),
+            A::Tab(i) => self.switch(i),
+            A::Close(i) => self.close_tab(i),
+            A::Jump => {
+                self.field.set_text(format!(
+                    "{},{}",
+                    self.tab().doc.row() + 1,
+                    self.tab().doc.column() + 1
+                ));
+                self.field.select_all();
+                self.modal = Some(Modal::Jump)
+            }
+            A::Line(i) => {
+                if self.width <= 940 {
+                    self.side = false
+                }
+                self.tab_mut().doc.jump(i, 0);
+                self.focus = Focus::Body;
+                self.reveal()
+            }
+            A::Decode(e) => {
+                if self.tab().path.is_some() {
+                    if self.tab().dirty() {
+                        self.modal = Some(Modal::Reload(Some(e)))
+                    } else {
+                        self.reload(Some(e))
+                    }
+                }
+            }
+            A::Encode(e) => self.modal = Some(Modal::Convert(e)),
+            A::Indent(spaces, n) => {
+                self.tab_mut().spaces = spaces;
+                self.tab_mut().indent = n
+            }
+            A::Eol(crlf) => self.tab_mut().crlf = crlf,
+            A::Lang(lang) => {
+                let tab = self.tab_mut();
+                tab.language = Some(lang);
+                if lang != "Markdown" {
+                    tab.split = false
+                }
+                tab.outline()
+            }
+            A::Zoom(z) => {
+                self.zoom = z.clamp(75, 200);
+                self.reveal()
+            }
+            A::Wrap => {
+                let tab = self.tab_mut();
+                tab.wrap = !tab.wrap;
+                tab.wrap_offset = 0;
+                tab.left = 0;
+                self.reveal()
+            }
+            A::Preview => {
+                if self.tab().lang() == "Markdown" {
+                    let tab = self.tab_mut();
+                    tab.split = !tab.split;
+                    tab.wrap_offset = 0;
+                    tab.wrap = true;
+                    tab.left = 0;
+                    self.reveal()
+                }
+            }
+            A::Find(expanded) => {
+                self.search.open = true;
+                self.search.expanded = expanded;
+                self.focus = Focus::Query;
+                if let Some(s) = self
+                    .tab()
+                    .doc
+                    .selected()
+                    .filter(|s| !s.contains('\n') && s.len() < 512)
                 {
-                    prompt.input.insert_str(text);
+                    self.search.query.set_text(s)
+                }
+                self.search.query.select_all();
+                self.scan();
+                self.find_next(0)
+            }
+            A::Expand => {
+                self.search.expanded = !self.search.expanded;
+                self.focus = Focus::Query
+            }
+            A::Hide => {
+                self.search.open = false;
+                self.focus = Focus::Body;
+                self.scan()
+            }
+            A::Exact | A::Word | A::Regex => {
+                let s = &mut self.search;
+                match a {
+                    A::Exact => s.exact = !s.exact,
+                    A::Word => s.word = !s.word,
+                    _ => s.regex = !s.regex,
+                }
+                self.scan();
+                self.find_next(0)
+            }
+            A::Next(d) => self.find_next(d),
+            A::Replace(all) => self.replace_hits(all),
+            A::Input(f) => {
+                if f != Focus::Field {
+                    self.focus = f
+                }
+            }
+            A::Cancel => {
+                self.modal = None;
+                self.project = None
+            }
+            A::Discard => {
+                if let Some(Modal::Close(window)) = self.modal.take() {
+                    self.finish_close(window)
+                }
+            }
+            A::Accept => match self.modal.take() {
+                Some(Modal::Jump) => {
+                    let mut parts = self
+                        .field
+                        .text()
+                        .split([',', ':'])
+                        .map(|s| s.trim().parse::<usize>().unwrap_or(0));
+                    let row = parts.next().unwrap_or(0);
+                    let col = parts.next().unwrap_or(1);
+                    if row == 0
+                        || row > self.tab().doc.lines()
+                        || col == 0
+                        || parts.next().is_some()
+                    {
+                        self.modal = Some(Modal::Jump);
+                        self.field.select_all()
+                    } else {
+                        self.tab_mut().doc.jump(row - 1, col - 1);
+                        self.focus = Focus::Body;
+                        self.reveal()
+                    }
+                }
+                Some(Modal::Close(window)) => self.save(Save {
+                    close: Some(window),
+                    encoding: None,
+                }),
+                Some(Modal::Reload(enc)) => self.reload(enc),
+                Some(Modal::Convert(enc)) => self.save(Save {
+                    encoding: Some(enc),
+                    close: None,
+                }),
+                Some(Modal::Overwrite(path, s, save)) => self.commit(path, Some(s), save),
+                _ => {}
+            },
+            A::Reload => self.modal = Some(Modal::Reload(None)),
+            A::Keep => self.tab_mut().ignore_change = true,
+            A::Dismiss => {
+                self.error = None;
+                self.draft = None
+            }
+            A::Restore => self.restore(),
+            A::Scroll(_) | A::Select | A::Block => {}
+        }
+    }
+    pub fn input(&mut self) -> Option<&mut TextInput> {
+        match self.modal {
+            Some(Modal::Jump | Modal::Quick) => Some(&mut self.field),
+            Some(_) => None,
+            None => match self.focus {
+                Focus::Query => Some(&mut self.search.query),
+                Focus::Replacement => Some(&mut self.search.replacement),
+                _ => None,
+            },
+        }
+    }
+    pub fn update_input(&mut self) {
+        if self.modal.is_some() {
+            self.index = 0
+        } else if self.focus == Focus::Query {
+            self.scan();
+            self.find_next(0)
+        }
+    }
+    pub fn results(&self) -> Vec<PathBuf> {
+        let q = self.field.text().to_lowercase();
+        self.files
+            .iter()
+            .filter(|p| {
+                p.strip_prefix(&self.root)
+                    .unwrap_or(p)
+                    .to_string_lossy()
+                    .to_lowercase()
+                    .contains(&q)
+            })
+            .cloned()
+            .collect()
+    }
+    pub fn overlay_key(&mut self, event: &KeyInput) -> bool {
+        use Action as A;
+        use Keysym as K;
+        let k = event.keysym;
+        let enter = matches!(k, K::Return | K::KP_Enter);
+        if k == K::Escape {
+            if self.menu.take().is_some() {
+                return true;
+            }
+            if self.modal.is_some() {
+                self.act(A::Cancel)
+            } else if self.search.open {
+                self.act(A::Hide)
+            } else if self.width <= 940 && self.side {
+                self.side = false
+            } else {
+                self.close_window()
+            }
+            return true;
+        }
+        if let Some(m) = self.menu {
+            let items = self.options(m);
+            if enter || k == K::space {
+                if let Some(option) = items.get(self.index) {
+                    self.act(option.1.clone())
+                }
+            } else {
+                self.navigate(event, items.len());
+            }
+            return true;
+        }
+        match self.modal {
+            Some(Modal::Quick) => {
+                let results = self.results();
+                if event.modifiers.ctrl && k == K::o {
+                    self.picker(None);
+                    return true;
+                }
+                if enter {
+                    if let Some(p) = results.get(self.index) {
+                        self.act(A::File(p.clone()))
+                    }
+                    return true;
+                }
+                if self.navigate(event, results.len()) {
+                    return true;
+                }
+            }
+            Some(Modal::Jump) => {
+                if enter {
+                    self.act(A::Accept);
+                    return true;
+                }
+            }
+            Some(_) => {
+                let buttons = if matches!(self.modal, Some(Modal::Close(_))) {
+                    3
+                } else {
+                    2
+                };
+                if enter || k == K::space {
+                    self.act([A::Cancel, A::Accept, A::Discard][self.index % buttons].clone())
+                } else {
+                    self.navigate(event, buttons);
+                }
+                return true;
+            }
+            None => {
+                if self.search.open {
+                    if k == K::F3 || enter && self.focus != Focus::Body {
+                        self.act(if enter && self.focus == Focus::Replacement {
+                            A::Replace(false)
+                        } else {
+                            A::Next(if event.modifiers.shift { -1 } else { 1 })
+                        });
+                        return true;
+                    }
+                    if !event.modifiers.ctrl
+                        && self.focus != Focus::Body
+                        && matches!(k, K::Tab | K::ISO_Left_Tab)
+                    {
+                        self.focus = if self.focus == Focus::Query && self.search.expanded {
+                            Focus::Replacement
+                        } else {
+                            Focus::Query
+                        };
+                        return true;
+                    }
                 }
             }
         }
+        false
     }
-
-    pub(super) fn open_prompt(&mut self, kind: PromptKind, initial: &str) {
-        let mut input = TextInput::new().with_max_chars(4096);
-        input.set_text(initial);
-        self.prompt = Some(Prompt { kind, input });
-        self.needs_redraw = true;
-    }
-
-    /// Submit the current prompt.
-    pub(super) fn submit_prompt(&mut self) {
-        let Some(prompt) = self.prompt.take() else {
-            return;
+    fn navigate(&mut self, event: &KeyInput, count: usize) -> bool {
+        let backwards = match event.keysym {
+            Keysym::Up | Keysym::ISO_Left_Tab => true,
+            Keysym::Down => false,
+            Keysym::Tab => event.modifiers.shift,
+            _ => return false,
         };
-        let value = prompt.input.text().to_string();
-        match prompt.kind {
-            PromptKind::Open => {
-                let path = expand_path(&value, &self.default_directory());
-                if let Err(err) = self.open_file(&path) {
-                    eprintln!("open failed: {err}");
-                }
-            }
-            PromptKind::SaveAs => {
-                let path = expand_path(&value, &self.default_directory());
-                self.save_as(&path);
-            }
-            PromptKind::Find => self.find(value),
+        if count > 0 {
+            self.index = (self.index + if backwards { count - 1 } else { 1 }) % count
         }
-        self.needs_redraw = true;
-    }
-
-    /// The find bar's input field plus its label.
-    pub(super) fn draw_prompt(
-        &mut self,
-        mut canvas: RasterSurface,
-        width: i32,
-        y: i32,
-        label: &str,
-        feedback: &mut aurora_ui::Feedback,
-    ) -> SceneNode {
-        let height = self.height.max(1) as i32;
-        let palette = self.palette;
-        if self.text_size != TextSize::Normal {
-            let field_height = self.chrome_px(26);
-            let find_height = self.chrome_px(FIND_HEIGHT);
-            let field_y = y + (find_height - field_height) / 2;
-            let field_x = RAIL + PADDING;
-            let label_style = self.chrome_style(10.0, 14.0, "Inter");
-            let label_width = (self.text.measure_styled(label, label_style).ceil() as i32 + 2)
-                .min((width - field_x).max(1) / 3);
-            let label_x = width - PADDING - label_width;
-            let field = aurora_text::InputRect::new(
-                field_x,
-                field_y,
-                (label_x - 12 - field_x).max(1),
-                field_height,
-            );
-            let mut style = input_style(palette.accent, palette.text, palette.secondary);
-            style.font_size = 11.0 * self.text_size.factor();
-            style.line_height = 16.0 * self.text_size.factor();
-            style.radius = 7.0;
-            style.padding = 8.0;
-            let Some(prompt) = &mut self.prompt else {
-                return self.commit(canvas, width, height, feedback);
-            };
-            let caret = draw_text_input(
-                &mut canvas,
-                &mut self.text,
-                &mut prompt.input,
-                field,
-                &style,
-                true,
-                &editor::t(editor::Key::SearchPlaceholder),
-            );
-            for pad in [3, 4] {
-                canvas.stroke_rounded_rect(
-                    (field.x - pad) as f32,
-                    (field.y - pad) as f32,
-                    (field.width + 2 * pad) as f32,
-                    (field.height + 2 * pad) as f32,
-                    (6 + pad) as f32,
-                    palette.accent,
-                );
-            }
-            self.text.draw_styled(
-                &mut canvas,
-                label,
-                label_x,
-                y + (find_height - label_style.line_height.ceil() as i32) / 2,
-                label_width.max(1) as f32,
-                label_style,
-                palette.secondary,
-            );
-            self.ime_cursor(caret, field_y, field_height);
-            return self.commit(canvas, width, height, feedback);
-        }
-        let label_x = PADDING;
-        // The label's container follows the translation ("Aucune
-        // correspondance" is three times "查找") instead of clipping it or
-        // wrapping the 40 px find bar; the input keeps the remaining width.
-        let label_style = TextStyle::new(9.5, 14.0, "Inter").weight(WEIGHT_BODY);
-        let label_width = self.text.measure_styled(label, label_style).ceil() as i32;
-        self.text.draw_styled(
-            &mut canvas,
-            label,
-            label_x,
-            y + 12,
-            (label_width + 4) as f32,
-            label_style,
-            palette.secondary,
-        );
-        let style = input_style(palette.accent, palette.text, palette.secondary);
-        let field_x = (label_x + label_width + 12).max(96);
-        let field_width = (width - field_x - PADDING).max(40);
-        let Some(prompt) = self.prompt.as_mut() else {
-            return self.commit(canvas, width, height, feedback);
-        };
-        let caret = draw_text_input(
-            &mut canvas,
-            &mut self.text,
-            &mut prompt.input,
-            aurora_text::InputRect::new(field_x, y + 6, field_width, 28),
-            &style,
-            true,
-            &editor::t(editor::Key::SearchPlaceholder),
-        );
-        self.ime_cursor(caret, y + 6, 28);
-        self.commit(canvas, width, height, feedback)
-    }
-
-    pub(super) fn draw_path_prompt(&mut self, canvas: &mut RasterSurface, width: i32, height: i32) {
-        // prototype.html .app-size-card uses scaled field and text metrics.
-        let palette = self.palette;
-        let large = self.text_size != TextSize::Normal;
-        let scale = self.text_size.factor();
-        let field_offset = if large {
-            16 + self.chrome_px(18) + 12
-        } else {
-            52
-        };
-        let field_height = self.chrome_px(34);
-        let hint_offset = if large {
-            field_offset + field_height + 12
-        } else {
-            100
-        };
-        let hint_style = self.chrome_style(9.5, 13.0, "Inter").weight(WEIGHT_BODY);
-        let title_style = self.chrome_style(13.0, 18.0, "Inter").weight(WEIGHT_TITLE);
-        let toolbar = self.chrome_px(TOOLBAR);
-        canvas.fill_rect(
-            0,
-            toolbar,
-            width,
-            height - toolbar,
-            TextColor::rgba(0, 0, 0, 140),
-        );
-        let card_width = (width - 120).clamp(320, if large { 520 } else { 620 });
-        let card_height = if large {
-            hint_offset + self.chrome_px(14) + 16
-        } else {
-            150
-        };
-        let x = (width - card_width) / 2;
-        let y = (height - card_height) / 2;
-        canvas.fill_rounded_rect(
-            x as f32,
-            y as f32,
-            card_width as f32,
-            card_height as f32,
-            14.0,
-            palette.card,
-        );
-        let Some(prompt) = self.prompt.as_mut() else {
-            return;
-        };
-        let title = editor::t(match prompt.kind {
-            PromptKind::Open => editor::Key::OpenFile,
-            PromptKind::SaveAs => editor::Key::SaveAs,
-            PromptKind::Find => editor::Key::Find,
-        });
-        self.text.draw_styled(
-            canvas,
-            &title,
-            x + 20,
-            y + 18,
-            (card_width - 40) as f32,
-            title_style,
-            palette.text,
-        );
-        let mut style = input_style(palette.accent, palette.text, palette.secondary);
-        style.font_size *= scale;
-        style.line_height *= scale;
-        let field =
-            aurora_text::InputRect::new(x + 20, y + field_offset, card_width - 40, field_height);
-        let caret = draw_text_input(
-            canvas,
-            &mut self.text,
-            &mut prompt.input,
-            field,
-            &style,
-            true,
-            &editor::t(editor::Key::PathPlaceholder),
-        );
-        self.ime_cursor(caret, field.y, field.height);
-        if large {
-            for margin in [3, 4] {
-                canvas.stroke_rounded_rect(
-                    (field.x - margin) as f32,
-                    (field.y - margin) as f32,
-                    (field.width + 2 * margin) as f32,
-                    (field.height + 2 * margin) as f32,
-                    (9 + margin) as f32,
-                    palette.accent,
-                );
-            }
-            if std::env::var_os("AURORA_LAYOUT_DUMP").is_some() {
-                eprintln!("editor-path-prompt field_height={field_height}");
-            }
-        }
-        let hint = editor::t(editor::Key::ConfirmHint);
-        self.text.draw_styled(
-            canvas,
-            &hint,
-            x + 20,
-            y + hint_offset,
-            (card_width - 40) as f32,
-            hint_style,
-            palette.secondary,
-        );
+        true
     }
 }
-
-fn input_style(
-    accent: TextColor,
-    text: TextColor,
-    secondary: TextColor,
-) -> aurora_text::InputStyle<'static> {
-    aurora_text::InputStyle {
-        font_size: 13.0,
-        line_height: 18.0,
-        family: "Inter",
-        text,
-        placeholder: secondary,
-        background: TextColor::rgba(255, 255, 255, 14),
-        border: TextColor::rgba(255, 255, 255, 26),
-        accent,
-        radius: 9.0,
-        padding: 12.0,
+pub fn edit_field(input: &mut TextInput, e: &KeyInput) {
+    let shift = e.modifiers.shift;
+    match e.keysym {
+        Keysym::a if e.modifiers.ctrl => input.select_all(),
+        Keysym::BackSpace => {
+            input.backspace();
+        }
+        Keysym::Delete => {
+            input.delete_forward();
+        }
+        Keysym::Left => input.move_caret(Movement::Left, shift),
+        Keysym::Right => input.move_caret(Movement::Right, shift),
+        Keysym::Home => input.move_caret(Movement::Home, shift),
+        Keysym::End => input.move_caret(Movement::End, shift),
+        _ => {
+            if let Some(s) = &e.utf8
+                && !e.modifiers.ctrl
+            {
+                input.insert_str(s);
+            }
+        }
     }
 }
-
-/// Expand `~` and resolve a relative path against `base`.
-fn expand_path(value: &str, base: &Path) -> PathBuf {
-    let value = value.trim();
-    if let Some(rest) = value.strip_prefix("~/")
-        && let Some(home) = env::var_os("HOME")
-    {
-        return PathBuf::from(home).join(rest);
-    }
-    let path = PathBuf::from(value);
-    if path.is_absolute() {
-        path
+pub fn indent_label(spaces: bool, n: usize) -> String {
+    if spaces {
+        one(K::Spaces, num(n))
     } else {
-        base.join(path)
+        format!("Tab {}", num(n))
     }
 }

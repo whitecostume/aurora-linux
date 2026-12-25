@@ -1,562 +1,471 @@
-//! Aurora Editor — the native text editor.
-//!
-//! A single window: a status/toolbar strip, the text area with a line-number
-//! gutter, and a find bar. Editing lives in `aurora_text::Document` (pure
-//! state, unit-tested). This entry point wires the editor to AppRunner.
-//!
-//! Keys follow the usual desktop conventions:
-//!
-//! | Keys | Action |
-//! |---|---|
-//! | arrows / Home / End / PageUp / PageDown | move (Shift extends) |
-//! | Ctrl+Left/Right | word movement |
-//! | Ctrl+A / C / X / V | select all, copy, cut, paste |
-//! | Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y | undo, redo |
-//! | Ctrl+S / Ctrl+Shift+S / Ctrl+O | save, save as, open |
-//! | Ctrl+F / F3 / Shift+F3 | find, next, previous |
-//! | Escape | close the find bar, else the window |
-
+//! Native Aurora editor. AppRunner owns the window, clipboard and input method.
+use aurora_common::{
+    i18n,
+    settings::{FilePlaces, Settings},
+    theme::Theme,
+};
+use aurora_text::{TextInput, TextRenderer};
+use aurora_ui::{
+    PixelRect as Rect,
+    app::{
+        AppConfig, AppContext, AppKeysym as Keysym, AppPointerKind, AuroraApp, DropPayload,
+        KeyInput, PointerInput, ScrollSteps, run_app,
+    },
+    ime::{ImePurpose, TextInputSession},
+    scene::{CursorHint, HitInfo, SceneNode},
+};
 use std::{
     env,
     path::{Path, PathBuf},
     sync::mpsc,
     time::{Duration, Instant},
 };
-
-use anyhow::Result;
-use aurora_common::{
-    i18n,
-    settings::{Settings, TextSize},
-};
-
 mod editor {
     include!(concat!(env!("OUT_DIR"), "/i18n_editor.rs"));
 }
-use aurora_text::{Document, Position, TextRenderer};
-use aurora_ui::PixelRect as Rect;
-use aurora_ui::{
-    app::{
-        AppConfig, AppContext, AppKeysym as Keysym, AppPointerKind, AuroraApp, DropPayload,
-        KeyInput, PointerInput, run_app,
-    },
-    ime::{ImePurpose, TextInputSession},
-    scene::{CursorHint, HitInfo, PresentBackend, SceneNode},
-};
-
+mod codec;
+mod content;
 mod dialogs;
 mod document;
+mod drafts;
 mod io;
 mod search;
 mod sidebar;
 mod syntax;
 mod tabs;
 mod view;
-
-use dialogs::{Prompt, PromptKind};
-use sidebar::RailRow;
-use tabs::EditorTab;
-use view::{GUTTER, PADDING, Palette, RAIL, TOOLBAR, TabHit};
-
-fn main() -> Result<()> {
-    let initial: Option<PathBuf> = env::args()
+use dialogs::{Action, Focus, Menu, Modal};
+use editor::{Key, t};
+use tabs::Tab;
+use view::Frame;
+fn num(n: usize) -> String {
+    aurora_i18n::format_u64_current(n as u64)
+}
+fn main() -> anyhow::Result<()> {
+    let initial = env::args_os()
         .skip(1)
-        .find(|argument| !argument.starts_with('-'))
-        .map(PathBuf::from);
+        .find(|a| !a.to_string_lossy().starts_with('-'))
+        .map(PathBuf::from)
+        .map(std::path::absolute)
+        .transpose()?;
     let settings = Settings::load();
     i18n::set_language(settings.language);
-
-    let mut document = match &initial {
-        Some(path) => match Document::open(path) {
-            Ok(document) => document,
-            Err(err) => {
-                eprintln!("could not open {}: {err}", path.display());
-                Document::empty()
-            }
-        },
-        None => Document::empty(),
-    };
-    // A path given on the command line is remembered even when the file did
-    // not exist yet, so Ctrl+S creates it.
-    if document.path().is_none()
-        && let Some(path) = &initial
-    {
-        document.set_path(path);
-    }
-    let title = initial
-        .as_ref()
-        .and_then(|path| path.file_name())
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_else(|| editor::t(editor::Key::Untitled).to_string());
-    let initial_window_title = editor::one(editor::Key::WindowTitle, &title);
-
-    // The rail's root: the open document's directory, else the working
-    // directory. A file given on the command line that does not exist yet has
-    // a path but no directory on disk; its parent is still the right root, and
-    // `rail_entries` returns nothing for a directory that is not there.
-    let rail_root = initial
-        .as_ref()
-        .and_then(|path| path.parent())
-        .filter(|parent| parent.is_dir())
-        .map(Path::to_path_buf)
-        .or_else(|| env::current_dir().ok())
-        .filter(|dir| dir.is_dir())
-        .unwrap_or_else(|| PathBuf::from("/"));
-
-    let mut config = AppConfig::new("org.aurora.Editor", &initial_window_title, 900, 620);
+    let mut app = App::new(&settings, initial);
+    app.drafts_start();
+    // .ev window outer 1184×752 / 696×544 minus the compositor's 1px border and 34px SSD.
+    let mut config = AppConfig::new("org.aurora.Editor", app.title(), 1182, 716);
+    config.initial_size_from_output =
+        Some(|w, h| ((w - 106).clamp(560, 1182), (h - 92).clamp(360, 716)));
     config.min_size = Some((560, 360));
-    config.backend = PresentBackend::Auto;
-    config.tick_interval = Duration::from_millis(120);
     config.watch_settings = true;
+    config.watch_data_files = vec!["recent.json"];
+    config.enable_ime = true;
     config.enable_clipboard = true;
     config.enable_drop = true;
-    config.enable_ime = true;
-    config.settings = Some(settings.clone());
-
-    let mut app = App {
-        drop_active: false,
-        picker_rx: None,
-        width: 900,
-        height: 620,
-        exit: false,
-        text: TextRenderer::new(),
-        tabs: vec![EditorTab::new(document)],
-        active_tab: 0,
-        prompt: None,
-        status: None,
-        cell_width: 0.0,
-        caret_visible: true,
-        last_blink: Instant::now(),
-        ime_cursor: None,
-        needs_redraw: true,
-        palette: Palette::from_settings(&settings),
-        text_size: settings.text_size,
-        scroll_steps: Default::default(),
-        rail_scroll: 0,
-        rail_root,
-        rail_expanded: Vec::new(),
-        rail_hits: Vec::new(),
-        hovered_rail: None,
-        tab_close: None,
-        tab_hits: Vec::new(),
-        menu_open_btn: None,
-        menu_new_btn: None,
-        add_tab_btn: None,
-        last_title: initial_window_title,
-    };
-    app.update_text_metrics();
-
+    config.tick_interval = Duration::from_millis(100);
+    config.settings = Some(settings);
     run_app(config, app)?;
     Ok(())
 }
-
-/// A status-bar message, kept as data rather than a rendered string.
-///
-/// The status bar is one of the few places that keeps text between frames. If
-/// it stored the formatted sentence, a language switch would leave the old
-/// language there until the next action; re-rendering from these variants on
-/// every paint makes the mtime poll sufficient.
-enum Status {
-    Opened(String),
-    OpenFailed { path: String, error: String },
-    Saved(String),
-    SaveFailed(String),
-    SaveAsFailed { path: String, error: String },
-    NoMatches(String),
-    MatchCount(usize),
-    UnsavedChanges,
+struct App {
+    tabs: Vec<Tab>,
+    active: usize,
+    home: bool,
+    home_top: i32,
+    exit: bool,
+    root: PathBuf,
+    expanded: Vec<PathBuf>,
+    tree: Vec<sidebar::RailRow>,
+    side: bool,
+    rail_top: usize,
+    recent: Vec<PathBuf>,
+    files: Vec<PathBuf>,
+    project: Option<mpsc::Receiver<Vec<PathBuf>>>,
+    pending: Option<io::Picker>,
+    error: Option<String>,
+    drop_active: bool,
+    follow_caret: bool,
+    search: search::Search,
+    focus: Focus,
+    field: TextInput,
+    modal: Option<Modal>,
+    menu: Option<Menu>,
+    index: usize,
+    theme: Theme,
+    scale: f32,
+    zoom: usize,
+    width: i32,
+    height: i32,
+    text: TextRenderer,
+    last_title: String,
+    frame: Frame,
+    hover: Option<Action>,
+    drag: Option<Action>,
+    scroll: ScrollSteps,
+    last_tick: Instant,
+    blink: Instant,
+    appear: Instant,
+    draft: Option<PathBuf>,
+    drafts: Option<drafts::Session>,
 }
-
-impl Status {
-    fn text(&self) -> String {
-        match self {
-            Self::Opened(path) => editor::one(editor::Key::Opened, path),
-            Self::OpenFailed { path, error } => editor::two(editor::Key::OpenFailed, path, error),
-            Self::Saved(path) => editor::one(editor::Key::SavedPath, path),
-            Self::SaveFailed(error) => editor::one(editor::Key::SaveFailed, error),
-            Self::SaveAsFailed { path, error } => {
-                editor::two(editor::Key::SaveAsFailed, path, error)
+impl App {
+    fn new(settings: &Settings, initial: Option<PathBuf>) -> Self {
+        let root = initial
+            .as_deref()
+            .and_then(Path::parent)
+            .map(Path::to_owned)
+            .or_else(|| env::current_dir().ok())
+            .unwrap_or_else(|| PathBuf::from("/"));
+        let now = Instant::now();
+        let mut app = Self {
+            tabs: vec![Tab::blank()],
+            active: 0,
+            home: true,
+            home_top: 0,
+            exit: false,
+            root,
+            expanded: vec![],
+            tree: vec![],
+            side: true,
+            rail_top: 0,
+            recent: vec![],
+            files: vec![],
+            project: None,
+            pending: None,
+            error: None,
+            drop_active: false,
+            follow_caret: false,
+            search: Default::default(),
+            focus: Focus::Body,
+            field: TextInput::new(),
+            modal: None,
+            menu: None,
+            index: 0,
+            theme: Theme::from(settings),
+            scale: settings.text_size.factor(),
+            zoom: 100,
+            width: 0,
+            height: 0,
+            text: TextRenderer::new(),
+            last_title: String::new(),
+            frame: Frame::default(),
+            hover: None,
+            drag: None,
+            scroll: Default::default(),
+            last_tick: now,
+            blink: now,
+            appear: now,
+            draft: None,
+            drafts: None,
+        };
+        if let Some(p) = initial {
+            if p.is_dir() {
+                app.root = p;
+                app.add(Tab::blank())
+            } else if matches!(p.try_exists(), Ok(false)) {
+                app.add(Tab {
+                    path: Some(p),
+                    ..Tab::blank()
+                })
+            } else {
+                app.open(&p);
+                app.side = true
             }
-            Self::NoMatches(query) => editor::one(editor::Key::NoMatches, query),
-            Self::MatchCount(count) => editor::one(editor::Key::MatchCount, count),
-            Self::UnsavedChanges => editor::t(editor::Key::UnsavedChanges).to_string(),
+        }
+        app.refresh_tree();
+        app.load_recent();
+        app
+    }
+    fn refresh_tree(&mut self) {
+        self.tree = sidebar::rail_rows(&self.root, &self.expanded);
+        self.rail_top = self.rail_top.min(self.tree.len().saturating_sub(1))
+    }
+    fn load_recent(&mut self) {
+        self.recent = FilePlaces::load()
+            .recent
+            .into_iter()
+            .map(|r| r.path)
+            .filter(|p| p.is_file())
+            .take(4)
+            .collect()
+    }
+    fn changed(&mut self) {
+        self.tab_mut().outline();
+        self.scan();
+        self.reveal()
+    }
+    fn insert(&mut self, s: &str) {
+        if self.pending.is_some() || self.menu.is_some() {
+            return;
+        }
+        if let Some(field) = self.input() {
+            field.insert_str(s);
+            self.update_input()
+        } else if self.modal.is_none() && !self.home {
+            self.tab_mut().doc.insert(&s.replace("\r\n", "\n"));
+            self.changed()
         }
     }
-
-    /// Failure messages are painted with `theme.danger`; the successful ones
-    /// stay on the status bar's text-3 like the delivery's other entries.
-    fn is_error(&self) -> bool {
-        matches!(
-            self,
-            Self::OpenFailed { .. } | Self::SaveFailed(_) | Self::SaveAsFailed { .. }
-        )
+    fn key(&mut self, ctx: &mut AppContext<'_>, e: &KeyInput) {
+        use Action as A;
+        use Keysym as K;
+        if self.pending.is_some() || self.overlay_key(e) {
+            return;
+        }
+        let k = e.keysym;
+        let ctrl = e.modifiers.ctrl;
+        let shift = e.modifiers.shift;
+        if ctrl && k == K::v {
+            ctx.request_paste();
+            return;
+        }
+        if ctrl && matches!(k, K::c | K::x) {
+            let cut = k == K::x;
+            if let Some(input) = self.input() {
+                if let Some(s) = input.selected_text() {
+                    ctx.copy_text(s, Some(e.serial));
+                    if cut {
+                        input.delete_forward();
+                        self.update_input()
+                    }
+                }
+            } else if !self.home
+                && let Some(s) = self.tab().doc.selected()
+            {
+                ctx.copy_text(s, Some(e.serial));
+                if cut {
+                    self.tab_mut().doc.key(K::Delete, false, false, 1);
+                    self.changed()
+                }
+            }
+            return;
+        }
+        if self.modal.is_some()
+            || self.focus != Focus::Body
+                && !(ctrl
+                    && matches!(
+                        k,
+                        K::f | K::h | K::s | K::o | K::p | K::n | K::w | K::q | K::Tab
+                    ))
+        {
+            if let Some(field) = self.input() {
+                dialogs::edit_field(field, e);
+                self.update_input()
+            }
+            return;
+        }
+        if ctrl {
+            match k {
+                K::o => return self.act(A::Open),
+                K::n | K::t => return self.act(A::New),
+                K::p => return self.act(A::Quick),
+                K::q => return self.close_window(),
+                _ => {}
+            }
+        }
+        if self.home {
+            return;
+        }
+        if ctrl {
+            match k {
+                K::Tab | K::ISO_Left_Tab => {
+                    let n = self.tabs.len();
+                    return self.switch((self.active + if shift { n - 1 } else { 1 }) % n);
+                }
+                K::w => return self.close_tab(self.active),
+                K::f | K::h => return self.act(A::Find(k == K::h)),
+                K::g => return self.act(A::Jump),
+                K::s | K::S => return self.act(if shift { A::SaveAs } else { A::Save }),
+                K::plus | K::equal | K::KP_Add => return self.act(A::Zoom(self.zoom + 10)),
+                K::minus | K::KP_Subtract => return self.act(A::Zoom(self.zoom - 10)),
+                K::_0 => return self.act(A::Zoom(100)),
+                _ => {}
+            }
+        }
+        if e.modifiers.alt && k == K::z {
+            return self.act(A::Wrap);
+        }
+        let page = self.frame.rows.saturating_sub(1);
+        let tab = self.tab_mut();
+        let before = tab.doc.revision();
+        let code = !matches!(tab.lang(), "Text" | "Markdown");
+        let indent = if tab.spaces {
+            " ".repeat(tab.indent)
+        } else {
+            "\t".into()
+        };
+        match k {
+            K::Return | K::KP_Enter => tab.doc.newline(&indent, code),
+            K::Tab => tab.doc.insert(&indent),
+            K::slash if ctrl && code => tab.doc.comment(syntax::comment(tab.lang())),
+            K::Up | K::Down if e.modifiers.alt => tab.doc.move_line(k == K::Up),
+            _ => {
+                if !tab.doc.key(k, ctrl, shift, page)
+                    && !ctrl
+                    && !e.modifiers.alt
+                    && let Some(s) = &e.utf8
+                    && s.chars().all(|c| !c.is_control())
+                {
+                    tab.doc.type_text(s, code)
+                }
+            }
+        }
+        if before != tab.doc.revision() {
+            self.changed()
+        } else {
+            self.reveal()
+        }
+    }
+    fn transition(&mut self, had_modal: bool) {
+        if !had_modal && self.modal.is_some() {
+            self.index = 0;
+            self.appear = Instant::now()
+        }
     }
 }
-
-struct App {
-    /// A drag is hovering the window; the pane is outlined in the accent.
-    drop_active: bool,
-    /// Asynchronous file picker result for the visible menu "Open" button (UF2).
-    picker_rx: Option<mpsc::Receiver<Option<PathBuf>>>,
-    width: u32,
-    height: u32,
-    exit: bool,
-    text: TextRenderer,
-    tabs: Vec<EditorTab>,
-    active_tab: usize,
-    prompt: Option<Prompt>,
-    /// The last status message, rendered in the language current at paint time.
-    status: Option<Status>,
-    cell_width: f32,
-    caret_visible: bool,
-    last_blink: Instant,
-    ime_cursor: Option<[i32; 4]>,
-    needs_redraw: bool,
-    /// The appearance snapshot, re-read when the shared settings file changes.
-    palette: Palette,
-    text_size: TextSize,
-    scroll_steps: aurora_ui::app::ScrollSteps,
-    rail_scroll: usize,
-    /// The rail's root: the open document's directory, or the working
-    /// directory when the buffer has never been saved.
-    rail_root: PathBuf,
-    /// Subdirectories whose children are shown in the rail.
-    rail_expanded: Vec<PathBuf>,
-    /// The rail's rows for this frame, with their hit rectangles. Built by
-    /// `draw_rail` and read by the pointer handler, so a click opens the row
-    /// the user saw rather than a re-listed directory.
-    rail_hits: Vec<(Rect, RailRow)>,
-    /// The rail row under the pointer, for the design's `.ed-item:hover`.
-    hovered_rail: Option<PathBuf>,
-    /// The active tab's close × hit region, built by `draw`.
-    tab_close: Option<Rect>,
-    /// All visible tabs and their close × regions (UF2).
-    tab_hits: Vec<TabHit>,
-    menu_open_btn: Option<Rect>,
-    menu_new_btn: Option<Rect>,
-    add_tab_btn: Option<Rect>,
-    last_title: String,
-}
-
 impl AuroraApp for App {
     fn build(&mut self, ctx: &mut AppContext<'_>) -> SceneNode {
-        let w = ctx.width().max(1) as u32;
-        let h = ctx.height().max(1) as u32;
-        if self.width != w || self.height != h {
-            self.width = w;
-            self.height = h;
-            if self.text_size != TextSize::Normal {
-                self.ensure_caret_visible();
-            }
+        if self.width == 0 || (self.width > 940) != (ctx.width() > 940) {
+            self.side = ctx.width() > 940
         }
-        self.needs_redraw = false;
-        self.draw(ctx.feedback_mut())
+        if self.width != ctx.width() || self.height != ctx.height() {
+            self.menu = None
+        }
+        self.width = ctx.width();
+        self.height = ctx.height();
+        self.draw()
     }
-
     fn after_present(&mut self, ctx: &mut AppContext<'_>) {
         let title = self.title();
         if title != self.last_title {
             ctx.set_title(&title);
-            self.last_title = title;
+            self.last_title = title
         }
-        if let Some(rect) = self.ime_cursor {
-            ctx.sync_ime_raw(Some((rect, ImePurpose::Normal)));
-        }
+        ctx.sync_ime_raw(self.frame.ime.map(|rect| (rect, ImePurpose::Normal)));
     }
-
     fn tick_timeout(&self, default: Duration) -> Duration {
-        if self.caret_visible || self.tabs[self.active_tab].document.has_selection() {
+        if !self.theme.reduce_motion && self.appear.elapsed().as_millis() < 175 {
             Duration::from_millis(16)
         } else {
             default
         }
     }
-
     fn on_tick(&mut self, ctx: &mut AppContext<'_>) {
-        self.poll_picker();
-        if self.last_blink.elapsed() >= Duration::from_millis(530) {
-            self.last_blink = Instant::now();
-            self.caret_visible = !self.caret_visible;
-            self.needs_redraw = true;
+        let had = self.modal.is_some();
+        let mut redraw = self.poll_picker();
+        self.transition(had);
+        if let Some(rx) = &self.project {
+            for _ in 0..8 {
+                match rx.try_recv() {
+                    Ok(paths) => {
+                        self.files.extend(paths);
+                        redraw = true
+                    }
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        self.project = None;
+                        break;
+                    }
+                    Err(_) => break,
+                }
+            }
+        }
+        if self.last_tick.elapsed().as_millis() >= 530 {
+            self.last_tick = Instant::now();
+            self.check_disk();
+            self.save_draft();
+            redraw = true
+        }
+        if redraw || self.appear.elapsed().as_millis() < 260 {
+            ctx.request_redraw()
         }
         if self.exit {
-            ctx.request_exit();
-        } else if self.needs_redraw {
-            ctx.request_redraw();
+            ctx.request_exit()
         }
     }
-
-    fn on_settings_changed(&mut self, ctx: &mut AppContext<'_>, settings: &Settings) {
-        self.palette = Palette::from_settings(settings);
-        if self.text_size != settings.text_size {
-            self.text_size = settings.text_size;
-            self.update_text_metrics();
-            self.ime_cursor = None;
-            self.ensure_caret_visible();
-        }
-        self.refresh_title();
-        ctx.request_redraw();
+    fn on_settings_changed(&mut self, ctx: &mut AppContext<'_>, s: &Settings) {
+        self.theme = Theme::from(s);
+        self.scale = s.text_size.factor();
+        ctx.request_redraw()
     }
-
+    fn on_data_changed(&mut self, ctx: &mut AppContext<'_>) {
+        self.load_recent();
+        ctx.request_redraw()
+    }
+    fn on_focus_gained(&mut self, ctx: &mut AppContext<'_>) {
+        self.check_disk();
+        self.refresh_tree();
+        ctx.request_redraw()
+    }
+    fn on_focus_lost(&mut self, ctx: &mut AppContext<'_>) {
+        self.menu = None;
+        self.drag = None;
+        ctx.request_redraw()
+    }
     fn on_paste(&mut self, ctx: &mut AppContext<'_>, text: String) {
-        if self.tabs[self.active_tab].document.insert_text(&text) {
-            self.tabs[self.active_tab].document.refresh_find();
-            self.ensure_caret_visible();
-            self.needs_redraw = true;
-            ctx.request_redraw();
+        self.insert(&text);
+        ctx.request_redraw()
+    }
+    fn on_ime_ready(&mut self, ctx: &mut AppContext<'_>, ime: &mut TextInputSession) {
+        if let Some(s) = ime.take_commit() {
+            self.insert(&s);
+            ctx.request_redraw()
         }
     }
-
-    fn on_drop_hover(&mut self, ctx: &mut AppContext<'_>, _x: f64, _y: f64, active: bool) {
-        if self.drop_active != active {
-            self.drop_active = active;
-            self.needs_redraw = true;
-            ctx.request_redraw();
-        }
+    fn on_drop_hover(&mut self, ctx: &mut AppContext<'_>, _: f64, _: f64, active: bool) {
+        self.drop_active = active;
+        ctx.request_redraw()
     }
-
     fn on_drop(&mut self, ctx: &mut AppContext<'_>, payload: DropPayload) {
         self.drop_active = false;
-        self.apply_drop(payload);
-        self.needs_redraw = true;
-        ctx.request_redraw();
-    }
-
-    fn on_ime_ready(&mut self, ctx: &mut AppContext<'_>, ime: &mut TextInputSession) {
-        if let Some(text) = ime.take_commit()
-            && !text.is_empty()
-        {
-            if let Some(prompt) = self.prompt.as_mut() {
-                prompt.input.insert_str(&text);
-            } else {
-                self.tabs[self.active_tab].document.insert_text(&text);
-                self.tabs[self.active_tab].document.refresh_find();
-                self.ensure_caret_visible();
-                self.refresh_title();
-            }
-            self.caret_visible = true;
-            self.last_blink = Instant::now();
-            self.needs_redraw = true;
-            ctx.request_redraw();
+        if self.pending.is_none() && self.modal.is_none() {
+            self.apply_drop(payload)
         }
+        ctx.request_redraw()
     }
-
     fn on_close_requested(&mut self, ctx: &mut AppContext<'_>) -> bool {
-        self.try_close();
-        if self.needs_redraw {
-            ctx.request_redraw();
-        }
+        self.close_window();
+        self.index = 0;
+        ctx.request_redraw();
         self.exit
     }
-
-    fn cursor_hint_at(&self, _hit: Option<&HitInfo>, x: f64, y: f64) -> CursorHint {
-        self.cursor_hint_at(x, y)
-    }
-
     fn repeat_space(&self) -> bool {
         true
     }
-
-    fn on_key(&mut self, ctx: &mut AppContext<'_>, event: KeyInput) {
-        if !event.pressed {
+    fn on_key(&mut self, ctx: &mut AppContext<'_>, e: KeyInput) {
+        if !e.pressed {
             return;
         }
-        self.caret_visible = true;
-        self.last_blink = Instant::now();
-
-        let ctrl = event.modifiers.ctrl;
-        let shift = event.modifiers.shift;
-        if self.prompt.is_some() {
-            self.prompt_key(&event);
-            self.needs_redraw = true;
-            ctx.request_redraw();
-            return;
-        }
-
-        let mut handled = true;
-        match event.keysym {
-            Keysym::Escape => self.exit = true,
-            Keysym::c | Keysym::x if ctrl => {
-                if let Some(text) = self.tabs[self.active_tab].document.selected_text() {
-                    ctx.copy_text(text, Some(event.serial));
-                    if event.keysym == Keysym::x {
-                        self.tabs[self.active_tab].document.delete_forward();
-                        self.tabs[self.active_tab].document.refresh_find();
-                        self.ensure_caret_visible();
-                    }
-                }
-            }
-            Keysym::v if ctrl => ctx.request_paste(),
-            Keysym::F3 => {
-                self.tabs[self.active_tab].document.find_next(!shift);
-                self.ensure_caret_visible();
-            }
-            Keysym::Return | Keysym::KP_Enter => {
-                self.tabs[self.active_tab].document.newline();
-                self.tabs[self.active_tab].document.refresh_find();
-            }
-            Keysym::s | Keysym::S if ctrl && shift => {
-                let directory = self.default_directory();
-                self.open_prompt(PromptKind::SaveAs, &format!("{}/", directory.display()));
-            }
-            Keysym::s if ctrl => {
-                self.save();
-            }
-            Keysym::o if ctrl => {
-                let directory = self.default_directory();
-                self.open_prompt(PromptKind::Open, &format!("{}/", directory.display()));
-            }
-            Keysym::n | Keysym::t if ctrl => {
-                self.new_tab();
-            }
-            Keysym::w if ctrl => {
-                self.close_tab(self.active_tab);
-            }
-            Keysym::f if ctrl => self.open_find(),
-            Keysym::q if ctrl => {
-                self.exit = true;
-            }
-            _ => {
-                if self.edit_key(event.keysym, ctrl, shift) {
-                    self.ensure_caret_visible();
-                } else if let Some(text) = event.utf8.as_deref()
-                    && !text.is_empty()
-                    && !ctrl
-                    && text.chars().all(|character| !character.is_control())
-                {
-                    self.tabs[self.active_tab].document.insert_text(text);
-                    self.tabs[self.active_tab].document.refresh_find();
-                    self.ensure_caret_visible();
-                } else {
-                    handled = false;
-                }
-            }
-        }
+        let had = self.modal.is_some();
+        self.blink = Instant::now();
+        self.key(ctx, &e);
+        self.transition(had);
         if self.exit {
-            ctx.request_exit();
-        } else if handled {
-            self.needs_redraw = true;
-            self.refresh_title();
-            ctx.request_redraw();
+            ctx.request_exit()
+        } else {
+            ctx.request_redraw()
         }
     }
-
+    fn cursor_hint_at(&self, _hit: Option<&HitInfo>, x: f64, y: f64) -> CursorHint {
+        match self.frame.hit(x, y) {
+            Some(Action::Input(_) | Action::Select) => CursorHint::Text,
+            None | Some(Action::Block) => CursorHint::Default,
+            _ => CursorHint::Pointer,
+        }
+    }
     fn on_pointer(&mut self, ctx: &mut AppContext<'_>, event: PointerInput) {
-        let (x, y) = (event.x, event.y);
-        match &event.kind {
-            AppPointerKind::Enter { .. } | AppPointerKind::Motion { .. } => {
-                self.hover_rail(x, y);
-                if self.needs_redraw {
-                    ctx.request_redraw();
-                }
-                return;
-            }
-            AppPointerKind::Axis { vertical, .. }
-                if x < f64::from(RAIL) && self.text_size != TextSize::Normal =>
-            {
-                let delta = self.scroll_steps.rows(*vertical, 1) as isize;
-                self.rail_scroll = self.rail_scroll.saturating_add_signed(delta);
-                self.needs_redraw = true;
-                ctx.request_redraw();
-                return;
-            }
-            AppPointerKind::Leave { .. } => {
-                self.hover_rail(f64::from(RAIL), 0.0);
-                if self.needs_redraw {
-                    ctx.request_redraw();
-                }
-                return;
-            }
-            AppPointerKind::Press { button, .. } if *button == 0x110 && self.prompt.is_none() => {}
-            _ => return,
-        }
-        if self.cell_width <= 0.0 {
+        if self.pending.is_some() {
             return;
         }
-        if self.menu_open_btn.is_some_and(|rect| rect.contains(x, y)) {
-            self.launch_file_picker();
-            return;
-        }
-        if self.menu_new_btn.is_some_and(|rect| rect.contains(x, y))
-            || self.add_tab_btn.is_some_and(|rect| rect.contains(x, y))
-        {
-            self.new_tab();
-            ctx.request_redraw();
-            return;
-        }
-        if let Some(hit) = self
-            .tab_hits
-            .iter()
-            .find(|t| t.bounds.contains(x, y) || t.close.contains(x, y))
-            .copied()
-        {
-            if hit.close.contains(x, y) {
-                self.close_tab(hit.index);
-            } else {
-                self.switch_to_tab(hit.index);
-            }
-            self.needs_redraw = true;
-            if self.exit {
-                ctx.request_exit();
-            } else {
-                ctx.request_redraw();
-            }
-            return;
-        }
-        if x < f64::from(RAIL)
-            && let Some((_, row)) = self
-                .rail_hits
-                .iter()
-                .find(|(rect, _)| rect.contains(x, y))
-                .cloned()
-        {
-            if row.is_dir {
-                if let Some(index) = self.rail_expanded.iter().position(|path| *path == row.path) {
-                    self.rail_expanded.remove(index);
-                } else {
-                    self.rail_expanded.push(row.path.clone());
-                }
-            } else if let Some(directory) = row.path.parent() {
-                self.rail_root = directory.to_path_buf();
-            }
-            if !row.is_dir
-                && let Err(err) = self.open_file(&row.path)
-            {
-                self.status = Some(Status::OpenFailed {
-                    path: row.name.clone(),
-                    error: err.to_string(),
-                });
-            }
-            self.needs_redraw = true;
-            ctx.request_redraw();
-            return;
-        }
-        let text_top = f64::from(self.chrome_px(TOOLBAR) + PADDING);
-        let text_left = f64::from(RAIL + self.chrome_px(GUTTER) + PADDING);
-        if y < text_top {
-            return;
-        }
-        let row = ((y - text_top) / f64::from(self.line_height())).floor() as usize;
-        let column = if x < text_left {
-            0
+        let had = self.modal.is_some();
+        self.pointer(event);
+        self.transition(had);
+        if self.exit {
+            ctx.request_exit()
         } else {
-            ((x - text_left) / self.cell_width as f64).floor() as usize
-        };
-        let line = self.tabs[self.active_tab].scroll_line + row;
-        let column = self.tabs[self.active_tab].scroll_column + column;
-        let line = line.min(
-            self.tabs[self.active_tab]
-                .document
-                .line_count()
-                .saturating_sub(1),
-        );
-        self.tabs[self.active_tab]
-            .document
-            .set_caret(Position::new(line, column), event.modifiers.shift);
-        self.needs_redraw = true;
-        ctx.request_redraw();
+            ctx.request_redraw()
+        }
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -567,6 +476,161 @@ mod tests {
     /// the catalogue's `t()` reads process-global state.
     static CHROME_LOCK: Mutex<()> = Mutex::new(());
     use super::sidebar::rail_heading;
+    #[test]
+    fn external_same_name_and_close_whole_window() {
+        let _lock = CHROME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = tempfile::tempdir().unwrap();
+        let paths = ["a", "b"].map(|name| {
+            let folder = dir.path().join(name);
+            std::fs::create_dir(&folder).unwrap();
+            let p = folder.join("same.rs");
+            std::fs::write(&p, name).unwrap();
+            p
+        });
+        let mut app = App::new(&Settings::default(), Some(paths[0].clone()));
+        app.insert("edit");
+        app.open(&paths[1]);
+        assert_eq!(app.tabs.len(), 2);
+        assert_eq!(app.root, paths[0].parent().unwrap());
+        app.open(&paths[0]);
+        assert_eq!(app.active, 0);
+        app.open(&dir.path().join("missing"));
+        assert_eq!(app.active, 0);
+        assert_eq!(app.tabs.len(), 2);
+        assert_eq!(app.tab().doc.body(), "edita");
+        app.switch(1);
+        app.close_window();
+        assert!(!app.exit);
+        assert_eq!(app.active, 0);
+        app.act(Action::Cancel);
+        assert!(app.tab().dirty());
+        app.close_window();
+        app.act(Action::Accept);
+        assert!(app.exit);
+        assert_eq!(std::fs::read_to_string(&paths[0]).unwrap(), "edita");
+        assert_eq!(std::fs::read_to_string(&paths[1]).unwrap(), "b");
+    }
+    #[test]
+    fn same_trigger_closes_encoding_submenus() {
+        let _lock = CHROME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let mut app = App::new(&Settings::default(), None);
+        app.act(Action::New);
+        for sub in [Menu::Reopen, Menu::Convert] {
+            app.act(Action::Menu(Menu::Encoding));
+            app.act(Action::Menu(sub));
+            assert_eq!(app.menu, Some(sub));
+            app.act(Action::Menu(Menu::Encoding));
+            assert_eq!(app.menu, None)
+        }
+        app.act(Action::Menu(Menu::Encoding));
+        app.act(Action::Menu(Menu::Indent));
+        assert_eq!(app.menu, Some(Menu::Indent));
+        app.act(Action::Menu(Menu::Indent));
+        assert!(app.menu.is_none())
+    }
+    #[test]
+    fn studio_client_at_reference_size() {
+        use aurora_scene::{Rect as R, raster::RasterTarget};
+        let _guard = CHROME_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let settings = Settings {
+            text_size: aurora_common::settings::TextSize::Normal,
+            dark: true,
+            reduce_motion: true,
+            ..Settings::default()
+        };
+        i18n::set_language(Language::ZhCn);
+        let mut app = App::new(&settings, None);
+        app.width = 1182;
+        app.height = 716;
+        app.recent.clear();
+        let tmp = tempfile::tempdir().unwrap();
+        app.root = tmp.path().to_path_buf();
+        app.refresh_tree();
+        for scene in ["blank", "split", "encoding"] {
+            match scene {
+                "split" => {
+                    app.act(Action::New);
+                    app.act(Action::Lang("Markdown"));
+                    app.act(Action::Preview);
+                }
+                "encoding" => {
+                    app.act(Action::Preview);
+                    app.act(Action::Lang("Text"));
+                    app.tab_mut().encoding = codec::Encoding::Gb18030;
+                    app.tab_mut().crlf = true;
+                    app.act(Action::Menu(Menu::Encoding))
+                }
+                _ => {}
+            }
+            let snap = app.draw().snapshot(&app.theme);
+            assert_eq!(snap.find_by_name("bar"), Some(R::xywh(0, 0, 1182, 46)));
+            if scene == "blank" {
+                let new = app
+                    .frame
+                    .hits
+                    .iter()
+                    .find(|(r, a)| *a == Action::New && r.y > 46)
+                    .unwrap()
+                    .0;
+                assert_eq!(new, Rect::new(251, 386, 275, 40));
+            } else {
+                assert_eq!(snap.find_by_name("status"), Some(R::xywh(0, 680, 1182, 36)));
+                assert_eq!(
+                    app.frame.source,
+                    Rect::new(224, 82, if scene == "split" { 479 } else { 958 }, 598)
+                );
+                assert_eq!(app.gutter(), 50);
+            }
+            if scene == "encoding" {
+                let anchor = app
+                    .frame
+                    .hits
+                    .iter()
+                    .find(|(_, a)| *a == Action::Menu(Menu::Encoding))
+                    .unwrap()
+                    .0;
+                let r = app.frame.menu;
+                assert_eq!((r.width, r.height), (212, 110));
+                assert_eq!((r.x, r.y), (768, 570));
+                assert_eq!(r.y + r.height + 6, anchor.y);
+                assert_eq!(r.x + r.width, anchor.x + anchor.width)
+            }
+            let Some(out) = env::var_os("AURORA_EDITOR_REFERENCE").map(PathBuf::from) else {
+                continue;
+            };
+            std::fs::create_dir_all(&out).unwrap();
+            std::fs::write(
+                out.join(format!("{scene}-scene.json")),
+                snap.layout_json().unwrap(),
+            )
+            .unwrap();
+            for scale_120 in [120u32, 150, 180, 240] {
+                let width = (1182 * scale_120).div_ceil(120);
+                let height = (716 * scale_120).div_ceil(120);
+                let mut pixels = vec![0u8; (width * height * 4) as usize];
+                RasterTarget {
+                    pixels: &mut pixels,
+                    width: width as i32,
+                    height: height as i32,
+                    stride: width as usize * 4,
+                    scale_120,
+                }
+                .paint_with_text(&snap, None, Some(&app.text))
+                .unwrap();
+                for px in pixels.as_chunks_mut::<4>().0 {
+                    px.swap(0, 2)
+                }
+                image::save_buffer(
+                    out.join(format!("{scene}-native-{scale_120}.png")),
+                    &pixels,
+                    width,
+                    height,
+                    image::ColorType::Rgba8,
+                )
+                .unwrap()
+            }
+        }
+    }
     #[test]
     fn the_rail_heading_follows_the_delivery_uppercase() {
         let _guard = CHROME_LOCK
@@ -590,30 +654,6 @@ mod tests {
 
         i18n::set_language(Language::ZhCn);
         i18n::set_pseudo_locale(pseudo);
-    }
-
-    #[test]
-    fn failure_status_lines_are_painted_with_danger() {
-        assert!(
-            Status::OpenFailed {
-                path: "a.txt".to_string(),
-                error: "denied".to_string(),
-            }
-            .is_error()
-        );
-        assert!(Status::SaveFailed("disk full".to_string()).is_error());
-        assert!(
-            Status::SaveAsFailed {
-                path: "a.txt".to_string(),
-                error: "denied".to_string(),
-            }
-            .is_error()
-        );
-        assert!(!Status::Opened("/tmp/a.txt".to_string()).is_error());
-        assert!(!Status::Saved("/tmp/a.txt".to_string()).is_error());
-        assert!(!Status::NoMatches("needle".to_string()).is_error());
-        assert!(!Status::MatchCount(2).is_error());
-        assert!(!Status::UnsavedChanges.is_error());
     }
 
     #[test]
@@ -671,24 +711,6 @@ mod tests {
             editor::one(editor::Key::SavedPath, "/tmp/a.txt"),
             "/tmp/a.txt gespeichert"
         );
-
-        i18n::set_language(Language::ZhCn);
-        i18n::set_pseudo_locale(pseudo);
-    }
-
-    #[test]
-    fn a_status_message_follows_a_language_change() {
-        let _guard = CHROME_LOCK
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let pseudo = i18n::pseudo_locale();
-        i18n::set_pseudo_locale(false);
-
-        let status = Status::Saved("/tmp/a.txt".to_string());
-        i18n::set_language(Language::En);
-        assert_eq!(status.text(), "Saved /tmp/a.txt");
-        i18n::set_language(Language::Ja);
-        assert_eq!(status.text(), "/tmp/a.txt を保存しました");
 
         i18n::set_language(Language::ZhCn);
         i18n::set_pseudo_locale(pseudo);

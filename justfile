@@ -638,7 +638,7 @@ term-scroll:
 editor:
     ./scripts/test-editor.sh
 
-# UF2 editor visible Open/New menu, cancel preservation, and pinned `+` overflow.
+# UF21 includes the UF2 picker cancellation and tab preservation checks.
 editor-uf2:
     ./scripts/test-editor-uf2.sh
 

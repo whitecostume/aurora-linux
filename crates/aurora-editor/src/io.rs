@@ -1,156 +1,290 @@
-//! Picker, local file drops and document persistence.
-
-use super::tabs::EditorTab;
+//! The asynchronous picker never owns the active buffer. Commit only after a
+//! successful decode or a durable write, with the originating tab still modal.
 use super::{
-    App, Document, DropPayload, Path, PathBuf, PromptKind, Result, Status, editor, env, mpsc,
+    App, Path, PathBuf, Tab,
+    codec::Encoding,
+    dialogs::Modal,
+    document::Document,
+    editor::{Key, one, t, two},
 };
-use std::{thread, time::SystemTime};
-
-impl App {
-    /// The default directory for the open/save prompt.
-    pub(super) fn default_directory(&self) -> PathBuf {
-        if let Some(path) = self.tabs[self.active_tab].document.path()
-            && let Some(parent) = path.parent()
-        {
-            return parent.to_path_buf();
-        }
-        env::var_os("HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("/"))
+use anyhow::{Result, ensure};
+use std::{
+    fs,
+    io::Write,
+    os::unix::{ffi::OsStringExt, fs::MetadataExt},
+    sync::mpsc,
+    thread,
+};
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stamp(u64, u64, u64, i64, i64);
+impl From<fs::Metadata> for Stamp {
+    fn from(m: fs::Metadata) -> Self {
+        Self(m.dev(), m.ino(), m.len(), m.ctime(), m.ctime_nsec())
     }
-
-    /// Spawn `aurora-picker` asynchronously for the visible menu "Open" button.
-    /// Cancelling the picker leaves the active tab, cursor and unsaved edits
-    /// completely untouched (UF2).
-    pub(super) fn launch_file_picker(&mut self) {
-        if self.picker_rx.is_some() {
+}
+fn stamp(p: &Path) -> Option<Stamp> {
+    fs::metadata(p).ok().map(Stamp::from)
+}
+pub struct Picker {
+    rx: mpsc::Receiver<Result<Option<PathBuf>>>,
+    save: Option<Save>,
+}
+#[derive(Clone, Copy, Default)]
+pub struct Save {
+    pub close: Option<bool>,
+    pub encoding: Option<Encoding>,
+}
+impl Tab {
+    pub fn read(path: &Path, enc: Option<Encoding>) -> Result<Self> {
+        let before = fs::metadata(path)?;
+        ensure!(before.is_file(), "{}", t(Key::InvalidText));
+        let stamp = Some(Stamp::from(before));
+        let bytes = fs::read(path)?;
+        ensure!(stamp == self::stamp(path), "{}", t(Key::External));
+        let encoding = enc.unwrap_or_else(|| Encoding::detect(&bytes));
+        let has_bom = bytes.starts_with(b"\xff\xfe") || bytes.starts_with(b"\xfe\xff");
+        let text = encoding.decode(&bytes)?;
+        // Mixed endings retain their individual CR characters on a normal save.
+        let crlf = text.contains("\r\n")
+            && text
+                .match_indices('\n')
+                .all(|(i, _)| i > 0 && text.as_bytes()[i - 1] == b'\r');
+        let doc = if crlf {
+            Document::from_text(&text.replace("\r\n", "\n"))
+        } else {
+            Document::from_text(&text)
+        };
+        let mut tab = Self {
+            doc,
+            encoding,
+            utf16_without_bom: !has_bom && matches!(encoding, Encoding::Le | Encoding::Be),
+            crlf,
+            saved_crlf: crlf,
+            path: Some(path.to_owned()),
+            stamp,
+            ..Self::blank()
+        };
+        tab.wrap = tab.lang() == "Markdown";
+        tab.outline();
+        Ok(tab)
+    }
+    pub fn write(
+        &mut self,
+        path: &Path,
+        expected: Option<Stamp>,
+        encoding: Encoding,
+    ) -> Result<()> {
+        let mut text = self.doc.body().to_string();
+        if self.crlf {
+            text = text.replace("\r\n", "\n").replace('\n', "\r\n")
+        }
+        let data = encoding.encode(&text)?;
+        let omit_bom = self.utf16_without_bom && encoding == self.encoding;
+        let data = if omit_bom { &data[2..] } else { &data[..] };
+        let mut file = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
+        file.write_all(data)?;
+        if expected.is_some() {
+            ensure!(fs::metadata(path)?.is_file(), "{}", t(Key::InvalidText));
+            let old = fs::OpenOptions::new().write(true).open(path)?;
+            file.as_file()
+                .set_permissions(old.metadata()?.permissions())?;
+        }
+        file.as_file().sync_all()?;
+        ensure!(stamp(path) == expected, "{}", t(Key::External));
+        if expected.is_some() {
+            file.persist(path)?;
+        } else {
+            file.persist_noclobber(path)?;
+        }
+        fs::File::open(path.parent().unwrap_or(Path::new(".")))?.sync_all()?;
+        self.path = Some(path.to_owned());
+        self.stamp = stamp(path);
+        self.encoding = encoding;
+        self.utf16_without_bom = omit_bom;
+        self.saved_crlf = self.crlf;
+        self.doc.mark_saved();
+        self.external = false;
+        self.ignore_change = false;
+        self.outline();
+        Ok(())
+    }
+}
+fn pick(start: PathBuf, name: Option<String>) -> Result<Option<PathBuf>> {
+    let picker = std::env::current_exe()?.with_file_name("aurora-picker");
+    let dest = tempfile::tempdir()?;
+    let out = dest.path().join("choice");
+    let mut cmd = std::process::Command::new(if picker.is_file() {
+        picker
+    } else {
+        PathBuf::from("aurora-picker")
+    });
+    if let Some(name) = name {
+        cmd.arg("--save").arg("--name").arg(name);
+    }
+    if !cmd
+        .arg("--start")
+        .arg(start)
+        .arg("--out")
+        .arg(&out)
+        .status()?
+        .success()
+        || !out.is_file()
+    {
+        return Ok(None);
+    }
+    let path = PathBuf::from(std::ffi::OsString::from_vec(fs::read(out)?));
+    Ok(path.is_absolute().then_some(path))
+}
+fn resolve(p: &Path) -> PathBuf {
+    p.canonicalize().unwrap_or_else(|_| p.to_owned())
+}
+impl App {
+    pub fn picker(&mut self, save: Option<Save>) {
+        if self.pending.is_some() {
             return;
         }
-        let start = self.default_directory();
-        let picker_bin = env::current_exe()
-            .ok()
-            .and_then(|p| p.parent().map(|d| d.join("aurora-picker")))
-            .filter(|p| p.is_file())
-            .unwrap_or_else(|| PathBuf::from("aurora-picker"));
+        let start = self
+            .tab()
+            .path
+            .as_deref()
+            .and_then(Path::parent)
+            .unwrap_or(&self.root)
+            .to_owned();
+        let name = save.map(|_| {
+            if self.tab().path.is_some() {
+                self.tab().name()
+            } else {
+                t(Key::UntitledFile)
+            }
+        });
         let (tx, rx) = mpsc::channel();
-        self.picker_rx = Some(rx);
+        self.pending = Some(Picker { rx, save });
         thread::spawn(move || {
-            let stamp = SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_nanos());
-            let out_path = env::temp_dir().join(format!(
-                "aurora-editor-open-{}-{stamp}.txt",
-                std::process::id()
-            ));
-            let _ = std::fs::remove_file(&out_path);
-            let status = std::process::Command::new(&picker_bin)
-                .arg("--start")
-                .arg(&start)
-                .arg("--out")
-                .arg(&out_path)
-                .status();
-            let chosen = match status {
-                Ok(s) if s.success() => std::fs::read_to_string(&out_path)
-                    .ok()
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty())
-                    .map(PathBuf::from),
-                _ => None,
-            };
-            let _ = std::fs::remove_file(&out_path);
-            let _ = tx.send(chosen);
+            let _ = tx.send(pick(start, name));
         });
     }
-
-    pub(super) fn poll_picker(&mut self) {
-        let Some(rx) = self.picker_rx.take() else {
-            return;
+    pub fn poll_picker(&mut self) -> bool {
+        let Some(p) = self.pending.as_ref() else {
+            return false;
         };
-        match rx.try_recv() {
-            Ok(Some(path)) => {
-                // If already open in another tab, focus it; if the current tab is
-                // non-empty or modified, open in a fresh tab to preserve unsaved work.
-                if let Some(existing) = self.find_open_tab(&path) {
-                    self.switch_to_tab(existing);
+        let result = match p.rx.try_recv() {
+            Err(mpsc::TryRecvError::Empty) => return false,
+            Err(_) => Ok(None),
+            Ok(r) => r,
+        };
+        let save = p.save;
+        self.pending = None;
+        match result {
+            Ok(Some(p)) => {
+                self.modal = None;
+                self.project = None;
+                if let Some(save) = save {
+                    self.save_to(resolve(&p), save)
                 } else {
-                    let untouched_empty = self.tabs[self.active_tab].document.path().is_none()
-                        && !self.tabs[self.active_tab].document.modified()
-                        && self.tabs[self.active_tab].document.text().is_empty();
-                    if !untouched_empty {
-                        self.new_tab();
-                    }
-                    if let Err(err) = self.open_file(&path) {
-                        eprintln!("picker open failed: {err}");
-                    } else if let Some(parent) = path.parent() {
-                        self.rail_root = parent.to_path_buf();
-                    }
+                    self.open(&p)
                 }
-                self.needs_redraw = true;
             }
-            Ok(None) | Err(mpsc::TryRecvError::Disconnected) => {
-                // Picker cancelled: preserve active tab, cursor, and unsaved edits.
-                self.needs_redraw = true;
+            Ok(None) => {}
+            Err(e) => self.error = Some(one(Key::SaveFailed, e)),
+        }
+        true
+    }
+    pub fn open(&mut self, path: &Path) {
+        let p = resolve(path);
+        if let Some(i) = self
+            .tabs
+            .iter()
+            .position(|tab| tab.path.as_ref() == Some(&p))
+        {
+            self.switch(i)
+        } else {
+            match Tab::read(&p, None) {
+                Ok(tab) => self.add(tab),
+                Err(e) => {
+                    self.error = Some(two(Key::OpenFailed, p.display(), e));
+                    return;
+                }
             }
-            Err(mpsc::TryRecvError::Empty) => {
-                self.picker_rx = Some(rx);
+        }
+        if self.width <= 940 {
+            self.side = false
+        }
+        self.check_disk()
+    }
+    pub fn check_disk(&mut self) {
+        if let Some(path) = &self.tab().path {
+            let changed = stamp(path) != self.tab().stamp;
+            self.tab_mut().external = changed;
+            if !changed {
+                self.tab_mut().ignore_change = false
             }
         }
     }
-
-    pub(super) fn open_file(&mut self, path: &Path) -> Result<()> {
-        match Document::open(path) {
-            Ok(document) => {
-                self.tabs[self.active_tab] = EditorTab::new(document);
-                self.status = Some(Status::Opened(path.display().to_string()));
-                self.refresh_title();
-                Ok(())
-            }
-            Err(err) => {
-                self.status = Some(Status::OpenFailed {
-                    path: path.display().to_string(),
-                    error: err.to_string(),
-                });
-                Err(err.into())
+    pub fn reload(&mut self, enc: Option<Encoding>) {
+        if let Some(p) = self.tab().path.clone() {
+            match Tab::read(&p, enc) {
+                Ok(tab) => {
+                    self.tabs[self.active] = tab;
+                    self.switch(self.active)
+                }
+                Err(e) => self.error = Some(two(Key::OpenFailed, p.display(), e)),
             }
         }
     }
-
-    /// Open the first local file from a drop.
-    pub(super) fn apply_drop(&mut self, payload: DropPayload) {
+    pub fn save(&mut self, save: Save) {
+        if let Some(p) = self.tab().path.clone() {
+            self.save_to(p, save)
+        } else {
+            self.picker(Some(save))
+        }
+    }
+    fn save_to(&mut self, p: PathBuf, save: Save) {
+        if self.tab().path.as_ref() == Some(&p) {
+            self.check_disk();
+            if self.tab().external {
+                self.tab_mut().ignore_change = false;
+                self.error = None;
+                return;
+            }
+            self.commit(p, self.tab().stamp, save)
+        } else if self.tabs.iter().any(|tab| tab.path.as_ref() == Some(&p)) {
+            self.error = Some(t(Key::AlreadyOpen))
+        } else if let Some(s) = stamp(&p) {
+            self.modal = Some(Modal::Overwrite(p, s, save))
+        } else {
+            self.commit(p, None, save)
+        }
+    }
+    pub fn commit(&mut self, p: PathBuf, stamp: Option<Stamp>, save: Save) {
+        let enc = save.encoding.unwrap_or(self.tab().encoding);
+        match self.tab_mut().write(&p, stamp, enc) {
+            Ok(()) => {
+                self.error = None;
+                if let Some(window) = save.close {
+                    self.finish_close(window)
+                }
+            }
+            Err(e) => self.error = Some(two(Key::SaveAsFailed, p.display(), e)),
+        }
+    }
+    pub fn apply_drop(&mut self, payload: aurora_ui::app::DropPayload) {
         let paths = if payload.uri_list {
             parse_uri_list(&payload.text)
         } else {
-            payload
-                .text
-                .lines()
-                .map(str::trim)
-                .filter(|line| !line.is_empty())
-                .map(PathBuf::from)
-                .collect()
+            payload.text.lines().map(PathBuf::from).collect()
         };
-        let Some(path) = paths.into_iter().find(|path| path.is_file()) else {
-            return;
-        };
-        if self.tabs[self.active_tab]
-            .document
-            .path()
-            .is_some_and(|open| open == path.as_path())
-        {
-            self.status = Some(Status::Opened(path.display().to_string()));
-            self.drop_log("same", &path);
-        } else {
-            match self.open_file(&path) {
-                Ok(()) => self.drop_log("open", &path),
-                Err(err) => eprintln!("drop open failed: {err}"),
+        for path in paths.into_iter().filter(|p| p.is_file()) {
+            let same = self.tab().path.as_ref() == Some(&resolve(&path));
+            self.open(&path);
+            if self.error.is_none() {
+                self.drop_log(if same { "same" } else { "open" }, &path)
             }
         }
-        self.needs_redraw = true;
     }
-
     /// Test-only: append a line to `$AURORA_EDITOR_DROP_LOG` from the code
     /// that actually opens the dropped file.
     fn drop_log(&self, action: &str, path: &Path) {
-        let Some(log) = env::var_os("AURORA_EDITOR_DROP_LOG") else {
+        let Some(log) = std::env::var_os("AURORA_EDITOR_DROP_LOG") else {
             return;
         };
         use std::io::Write;
@@ -162,55 +296,7 @@ impl App {
             let _ = writeln!(file, "{action} {}", path.display());
         }
     }
-
-    pub(super) fn save(&mut self) -> bool {
-        if self.tabs[self.active_tab].document.path().is_none() {
-            let directory = self.default_directory();
-            self.open_prompt(
-                PromptKind::SaveAs,
-                &format!(
-                    "{}/{}",
-                    directory.display(),
-                    editor::t(editor::Key::UntitledFile)
-                ),
-            );
-            return false;
-        }
-        match self.tabs[self.active_tab].document.save() {
-            Ok(()) => {
-                self.status = Some(Status::Saved(
-                    self.tabs[self.active_tab]
-                        .document
-                        .path()
-                        .map(|path| path.display().to_string())
-                        .unwrap_or_default(),
-                ));
-                self.refresh_title();
-                true
-            }
-            Err(err) => {
-                self.status = Some(Status::SaveFailed(err.to_string()));
-                false
-            }
-        }
-    }
-
-    pub(super) fn save_as(&mut self, path: &Path) {
-        match self.tabs[self.active_tab].document.save_as(path) {
-            Ok(()) => {
-                self.status = Some(Status::Saved(path.display().to_string()));
-                self.refresh_title();
-            }
-            Err(err) => {
-                self.status = Some(Status::SaveAsFailed {
-                    path: path.display().to_string(),
-                    error: err.to_string(),
-                });
-            }
-        }
-    }
 }
-
 /// Parse a `text/uri-list` payload into local paths.
 ///
 /// RFC 2483: one URI per line, lines starting with `#` are comments, and the
@@ -255,6 +341,50 @@ fn file_uri_to_path(uri: &str) -> Option<PathBuf> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn disk_roundtrip_and_failed_conversion_preserve_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.txt");
+        for encoding in crate::codec::ENCODINGS {
+            let text = if encoding == Encoding::Gb18030 {
+                "中文🙂\r\nabc\r\n"
+            } else {
+                "中文\r\nabc\r\n"
+            };
+            let bytes = encoding.encode(text).unwrap();
+            fs::write(&path, &bytes).unwrap();
+            let mut tab = Tab::read(&path, None).unwrap();
+            assert!(tab.crlf);
+            assert_eq!(tab.encoding, encoding);
+            tab.write(&path, tab.stamp, encoding).unwrap();
+            assert_eq!(fs::read(&path).unwrap(), bytes);
+            tab.doc.insert("🙂");
+            let other = dir.path().join("other.txt");
+            assert!(tab.write(&other, None, Encoding::Gbk).is_err());
+            assert!(!other.exists() && tab.dirty());
+            assert_eq!(tab.path.as_ref(), Some(&path));
+            assert_eq!(fs::read(&path).unwrap(), bytes)
+        }
+    }
+    #[test]
+    fn shared_chinese_subset_round_trips_without_a_false_encoding_guarantee() {
+        let bytes = Encoding::Gb18030.encode("中文").unwrap();
+        assert_eq!(bytes, Encoding::Gbk.encode("中文").unwrap());
+        let enc = Encoding::detect(&bytes);
+        assert_eq!(enc.encode(&enc.decode(&bytes).unwrap()).unwrap(), bytes)
+    }
+    #[test]
+    fn external_change_blocks_even_a_previously_confirmed_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("file");
+        fs::write(&p, "old").unwrap();
+        let mut tab = Tab::read(&p, None).unwrap();
+        tab.doc.insert("change");
+        fs::write(&p, "external").unwrap();
+        assert!(tab.write(&p, tab.stamp, tab.encoding).is_err());
+        assert!(tab.dirty());
+        assert_eq!(fs::read_to_string(&p).unwrap(), "external");
+    }
     #[test]
     fn uri_list_yields_only_local_paths() {
         let payload = "# a comment\r\nfile:///home/u/a%20b.txt\r\n\

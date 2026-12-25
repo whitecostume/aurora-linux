@@ -81,6 +81,7 @@ kill -0 "$editor"
 # The same window must still appear as a selectable row and accept a save.
 click 120 100 272
 wait_for_log "$tmp/comp.log" 'Activate { id: 1 }'
+press 1 # Cancel the editor's close confirmation before saving.
 key 29 1; press 31; key 29 0 # Ctrl+S
 for _ in {1..50}; do
     [[ $(cat "$notes") == aoriginal ]] && break

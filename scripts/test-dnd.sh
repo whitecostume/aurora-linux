@@ -174,7 +174,7 @@ rm -f "$HOVER_EDITOR"
 EDITOR_HOLD_LOG="$TMP/editor-hold-drop.log"
 FILES_HOLD_LOG="$TMP/files-hold.log"
 start_compositor editor-hold \
-    --test-dnd "files->editor" \
+    --size 1440x1000 --test-dnd "files->editor" \
     --screenshot "$HOVER_EDITOR" \
     --screenshot-on-dnd \
     --exit-after-ms 20000
@@ -194,10 +194,9 @@ grep -q "^source-start$" "$FILES_HOLD_LOG" 2>/dev/null \
     || fail "the editor applied a drop that was never released"
 
 # The compositor pins the source to the top-right and the target to the
-# bottom-left (both frames must fit on screen; see `place_test_window`). At
-# 1280x800 the editor's content starts at (89, 279), including the 88 px
-# Dock work area. The pane highlight begins after the editor's rail.
-hover_editor_accent="$(accent_pixels "$HOVER_EDITOR" "4x180+266+420")"
+# bottom-left. Leave the source row visible above the taller UF21 window.
+# .ev-drop sits eight pixels inside the client edge at x=89.
+hover_editor_accent="$(accent_pixels "$HOVER_EDITOR" "6x180+95+420")"
 (( hover_editor_accent > 120 )) \
     || fail "the editor's drop highlight is missing ($hover_editor_accent px)"
 
@@ -207,7 +206,7 @@ rm -f "$EDITOR_DROP"
 EDITOR_LOG="$TMP/editor-drop.log"
 FILES_EDITOR_LOG="$TMP/files-editor.log"
 start_compositor editor \
-    --test-dnd "files->editor" \
+    --size 1440x1000 --test-dnd "files->editor" \
     --screenshot "$EDITOR_DROP" \
     --screenshot-on-dnd-end \
     --exit-after-ms 20000
@@ -295,7 +294,7 @@ rm -f "$ESCAPE_OUT"
 ESCAPE_EDITOR_LOG="$TMP/editor-escape.log"
 ESCAPE_FILES_LOG="$TMP/files-escape.log"
 start_compositor escape \
-    --test-dnd "files->editor:escape" \
+    --size 1440x1000 --test-dnd "files->editor:escape" \
     --screenshot "$ESCAPE_OUT" \
     --screenshot-on-dnd-end \
     --exit-after-ms 20000
@@ -313,7 +312,7 @@ grep -q "drag and drop cancelled" "$TMP/escape-comp.log" \
     || fail "the compositor did not cancel the drag"
 grep -qE "validated.*false" "$TMP/escape-comp.log" \
     || fail "the cancelled drag ended as a validated drop"
-escape_accent="$(accent_pixels "$ESCAPE_OUT" "4x180+266+420")"
+escape_accent="$(accent_pixels "$ESCAPE_OUT" "6x180+95+420")"
 (( escape_accent < 30 )) \
     || fail "the editor kept its drop highlight after Escape ($escape_accent px)"
 

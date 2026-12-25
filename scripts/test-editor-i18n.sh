@@ -79,7 +79,7 @@ printf 'chapter\n' >"$PROJECT/docs/chapter.md"
 # UTF-8, so clicking its row must paint OpenFailed in danger, not success mint.
 ERROR_PROJECT="$TMP/error-project"
 mkdir -p "$ERROR_PROJECT/docs"
-printf '\377\376\000bad' >"$ERROR_PROJECT/binary.bin"
+printf '\377\376\000ba' >"$ERROR_PROJECT/binary.bin"
 # Same content as the main document: the status position/line count must be
 # identical between the normal and error captures, so the ink comparison below
 # only sees a truncation, not different text.
@@ -117,7 +117,7 @@ run_scene() {
     RUST_LOG="${RUST_LOG:-aurora_comp=info,smithay=error}" \
         "$CARGO_TARGET_DIR/debug/aurora-comp" \
         --backend headless \
-        --size 1280x800 \
+        --size 1280x800 --test-place 96,50 --test-layout-log "$app_log" \
         --socket "$socket" \
         --screenshot "$out" \
         --screenshot-frame 90 \
@@ -131,6 +131,7 @@ run_scene() {
 
     local -a environment=(
         "WAYLAND_DISPLAY=$socket"
+        "AURORA_LAYOUT_DUMP=1"
         "XDG_CONFIG_HOME=$config"
         "HOME=$TMP/home"
     )
@@ -159,17 +160,14 @@ run_scene() {
     size="$(identify -format '%wx%h' "$out")"
     [[ "$size" == "1280x800" ]] || fail "$out is $size, expected 1280x800"
 
-    # The window is placed at 80,80 with a 17 px shadow and a 34 px titlebar,
-    # so the client's tab strip sits around 97x131. Count light ink there (the
-    # tab name and saved state) so an unconfigured or blank client buffer is a
-    # failure even when the compositor's own titlebar still paints.
+    # SSD content starts at (97,85). Sample .ev-bar below the title.
     local ink tab_ink
     ink="$(convert "$out" -crop 820x580+80+80 +repage \
         -format %c histogram:info:- |
         awk -F'[(,)]' '{ r=$2+0; g=$3+0; b=$4+0;
             if (r+g+b > 420) n += $1+0 } END { print n+0 }')"
     (( ink > 400 )) || fail "the editor window drew almost no text ($slug, $ink px)"
-    tab_ink="$(convert "$out" -crop 780x30+105+140 +repage \
+    tab_ink="$(convert "$out" -crop 780x36+105+90 +repage \
         -format %c histogram:info:- |
         awk -F'[(,)]' '{ r=$2+0; g=$3+0; b=$4+0;
             if (r+g+b > 420) n += $1+0 } END { print n+0 }')"
@@ -187,17 +185,13 @@ done
 # stay distinguishable from the plain English capture.
 run_scene en en-XA en-XA
 
-# Hover: the compositor's --test-click injects a pointer move at frame 55, then
-# a press and release. The move is the only pointer-injection hook available to
-# a client test, and the row under (150,235) stays hovered through frame 90.
-run_scene en en-hover "" "--test-click 150,235"
+# Target the exported file row rather than guessing a translated label width.
+run_scene en en-hover "" "--test-layout-action 55:hover:editor.rail.2"
 
-# Failure status: row 1 is binary.bin, which Document::open rejects as non-UTF-8.
-# English plus the three long-position locales (de/fr/ru) must keep the whole
-# caret position visible; only the transient danger message may be clipped.
-run_scene en en-error "" "--test-click 150,235" "$ERROR_PROJECT/notes.txt"
+# Malformed UTF-16 must leave all status controls intact.
+run_scene en en-error "" "--test-layout-action 55:click:editor.rail.1" "$ERROR_PROJECT/notes.txt"
 for language in de fr ru; do
-    run_scene "$language" "$language-error" "" "--test-click 150,235" "$ERROR_PROJECT/notes.txt"
+    run_scene "$language" "$language-error" "" "--test-layout-action 55:click:editor.rail.1" "$ERROR_PROJECT/notes.txt"
 done
 
 # Every translated chrome must differ from English. The caret blinks between
@@ -218,62 +212,35 @@ pixel_rgb() {
         -format '%[fx:int(255*r)],%[fx:int(255*g)],%[fx:int(255*b)]' info:
 }
 
-# The active tab must paint the `.ed-tab.on` surface panel and the 14 px app
-# icon, not just the accent underline. (112,145) is inside the panel between its
-# left edge and the icon; (300,145) is the plain tab strip to its right;
-# (118,145) is the violet icon tile outside its document glyph.
-panel_rgb="$(pixel_rgb "$reference" 112 145)"
-strip_rgb="$(pixel_rgb "$reference" 300 145)"
-icon_rgb="$(pixel_rgb "$reference" 118 145)"
-IFS=, read -r panel_r panel_g panel_b <<<"$panel_rgb"
-IFS=, read -r strip_r strip_g strip_b <<<"$strip_rgb"
-IFS=, read -r icon_r icon_g icon_b <<<"$icon_rgb"
-if (( panel_r < 10 || panel_r > 14 || panel_g < 16 || panel_g > 20 ||
-    panel_b < 20 || panel_b > 24 )); then
-    fail "the active tab has no --win panel (got $panel_rgb, strip $strip_rgb)"
-fi
-if (( strip_r < 14 || strip_g < 22 || strip_b < 26 )); then
-    fail "the tab strip is not --titlebar beside the tab (got $strip_rgb)"
-fi
-[[ "$panel_rgb" != "$strip_rgb" ]] \
-    || fail "the active tab panel is the same colour as the strip ($panel_rgb)"
-if (( icon_r < 100 || icon_r > 180 || icon_g < 60 || icon_g > 140 || icon_b < 200 )); then
-    fail "the tab app icon is not the shipped editor violet (got $icon_rgb)"
-fi
-
-# The current rail row must be the design's 14 % accent-soft (#102B25 over the
-# #090E11 rail), not the old 25 % accent (#164135). Sample the empty right side
-# of the notes.txt row, away from its icon and label.
-current_rgb="$(pixel_rgb "$reference" 265 235)"
-IFS=, read -r current_r current_g current_b <<<"$current_rgb"
-if (( current_r < 13 || current_r > 19 || current_g < 39 || current_g > 47 ||
-    current_b < 33 || current_b > 41 )); then
-    fail "the current rail row is not accent-soft 14 % (got $current_rgb)"
-fi
-
-# The hovered row paints --card (#171D21 over the rail), which must differ from
-# both the plain rail and the accent-soft current row.
-hover_rgb="$(pixel_rgb "$OUT_DIR/editor-en-hover.png" 265 235)"
-IFS=, read -r hover_r hover_g hover_b <<<"$hover_rgb"
-if (( hover_r < 20 || hover_r > 26 || hover_g < 26 || hover_g > 32 ||
-    hover_b < 30 || hover_b > 36 )); then
-    fail "the hovered rail row is not card (got $hover_rgb)"
-fi
-[[ "$hover_rgb" != "$current_rgb" ]] \
-    || fail "hover and current row use the same background ($hover_rgb)"
-
+# .ev-tab.ev-selected uses accent-soft over the titlebar. Locate it from
+# actual app layout and check both the tint and the file mark.
+read -r x y w h < <(awk '/^layout name=editor.tab.0 /{for(i=3;i<=6;i++){split($i,v,"=");printf "%d ",v[2]}print "";exit}' "$TMP/app-en.log")
+panel_rgb="$(pixel_rgb "$reference" "$((97+x+4))" "$((85+y+h/2))")"
+strip_rgb="$(pixel_rgb "$reference" 800 108)"
+IFS=, read -r red green blue <<<"$panel_rgb"
+(( green > red+15 && green > blue )) || fail "missing active tab tint ($panel_rgb)"
+[[ "$strip_rgb" != "$panel_rgb" ]] || fail "tab and strip have identical fills"
+mark="$(convert "$reference" -crop "21x26+$((97+x+8))+$((85+y+4))" +repage -format %c histogram:info:- |
+    awk -F'[(,)]' '{ if ($4 > 120 && $4 > $2+30) n+=$1 } END{print n+0}')"
+(( mark > 3 )) || fail "file mark missing"
+# .ev-side starts below the 46px toolbar and the 46px group heading.
+current_rgb="$(pixel_rgb "$reference" 280 225)"
+idle_rgb="$(pixel_rgb "$reference" 280 257)"
+hover_rgb="$(pixel_rgb "$OUT_DIR/editor-en-hover.png" 280 257)"
+IFS=, read -r red green blue <<<"$current_rgb"
+(( green > red+15 && green > blue )) || fail "missing current rail row ($current_rgb)"
+[[ "$hover_rgb" != "$idle_rgb" && "$hover_rgb" != "$current_rgb" ]] || fail "hover did not change row"
 # A failed open must paint the message in theme.danger (#FF6B6B), never the
-# success accent. The message sits before the right-aligned filename, so crop
-# the status band and count red-dominant pixels.
+# success accent. Compare the right-hand status controls with the normal frame.
 status_left_ink() {
-    convert "$1" -crop 230x20+285+628 +repage -format %c histogram:info:- |
+    convert "$1" -crop 540x32+720+758 +repage -format %c histogram:info:- |
         awk -F'[(,)]' '{ r=$2+0; g=$3+0; b=$4+0;
             if (r+g+b > 300) n += $1+0 } END { print n+0 }'
 }
 for language in en de fr ru; do
     capture="$OUT_DIR/editor-$language-error.png"
     danger_pixels="$(convert "$capture" \
-        -crop 390x20+400+628 +repage -format %c histogram:info:- |
+        -crop 660x43+330+133 +repage -format %c histogram:info:- |
         awk -F'[(,)]' '{ r=$2+0; g=$3+0; b=$4+0;
             if (r > 150 && g < 160 && b < 160) n += $1+0 } END { print n+0 }')"
     (( danger_pixels > 20 )) \

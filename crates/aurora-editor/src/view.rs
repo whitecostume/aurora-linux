@@ -1,1218 +1,1091 @@
-//! Editor layout, rendering and hit regions shared with the event handlers.
+//! Studio editor-v2.css. Named flex regions are the source of truth for
+//! rendering, input hit testing and the headless geometry assertions.
+use super::{
+    Action as A, App, Focus, Menu, Modal, Rect, SceneNode,
+    dialogs::indent_label,
+    editor::{Key as K, one, t, two},
+    num,
+    sidebar::RAIL,
+    syntax::{self, Color},
+};
+use aurora_scene::{Fill, Label, Rect as R, Semantics, Stroke, TextAlign};
+use aurora_text::{InputStyle, TextColor, TextStyle, WEIGHT_LABEL};
+use aurora_ui::{
+    flex::{Element as E, layout_with_ids},
+    scene::{IdGen, text_input_node},
+};
 
-use super::syntax::document_language;
-use super::{App, PromptKind, Rect, SceneNode, Settings, Status, TextSize, editor};
-use aurora_common::theme::Theme;
-use aurora_text::{RasterSurface, RowSpan, TextColor, TextStyle, TextWeight, WEIGHT_BODY};
-use aurora_ui::scene::canvas_node;
-
-const FONT_FAMILY: &str = "JetBrains Mono";
-/// The design's `.ed-code` is 12 px at 1.95 line-height.
-const FONT_SIZE: f32 = 12.0;
-const LINE_HEIGHT: f32 = 23.4;
-/// The design's `.ed-tabs` is 36 px; the tab strip is one row now, so the
-/// toolbar shrank from 44 when it also carried a shortcut hint.
-pub(super) const TOOLBAR: i32 = 36;
-/// `.ed-tabs { padding: 0 10px }`.
-const TABS_PADDING: i32 = 10;
-/// `.ed-tab { height: 27px; padding: 0 9px }`; the 36 px strip centres it.
-const TAB_HEIGHT: i32 = 27;
-const TAB_PADDING: i32 = 9;
-/// `.ed-tab .app-ic { width:14px; height:14px; border-radius:4px }`.
-const TAB_ICON: i32 = 14;
-/// `gap: 6px` inside `.ed-tab`.
-const TAB_GAP: i32 = 6;
-/// `.ed-status { gap: 15px }` between its entries.
-const STATUS_GAP: i32 = 15;
-/// The design's `.ed-status` is 25 px.
-pub(super) const STATUS: i32 = 25;
-/// `.ed-status { padding: 0 13px }`.
-const STATUS_PADDING: i32 = 13;
-pub(super) const FIND_HEIGHT: i32 = 40;
-/// The design's `.ed-gutter` is 44 px at its 11.5 px line numbers.
-pub(super) const GUTTER: i32 = 44;
-pub(super) const PADDING: i32 = 12;
-
-/// The design's `.ed-rail`: 178 px, a headed resource tree.
-pub(super) const RAIL: i32 = 178;
-/// A rail row, from `.ed-item { height:27px }`.
-pub(super) const RAIL_ROW: i32 = 27;
-/// The heading's own band, `.ed-rail-head`.
-pub(super) const RAIL_HEAD: i32 = 30;
-
-/// The shipped `resources/assets/icons/png/apps/editor-32.png` colours: a
-/// violet tile with a pale document glyph. The tab strip has no image loader,
-/// so the 14 px icon is this two-colour vector version of the same mark.
-const EDITOR_ICON_BG: TextColor = TextColor::rgb(0x8A, 0x64, 0xF9);
-const EDITOR_ICON_GLYPH: TextColor = TextColor::rgb(0xE1, 0xD7, 0xFD);
-
-/// Horizontal slots of the `.ed-status` band.
-///
-/// The caret position keeps its full measured width; the metadata and the
-/// filename are fixed slots. A transient action message only gets what is left
-/// (and is dropped entirely when that is too little), because the position is
-/// information the user needs and the message is a hint.
-#[derive(Debug, PartialEq, Eq)]
-struct StatusLayout {
-    left: i32,
-    left_width: i32,
-    meta_x: i32,
-    meta_visible: bool,
-    message_x: i32,
-    message_room: i32,
-    file_x: i32,
-    file_visible: bool,
+pub fn rect(r: R) -> Rect {
+    Rect::new(r.left, r.top, r.width(), r.height())
 }
-
-fn lay_out_status(
-    width: i32,
-    status_left: i32,
-    left_width: i32,
-    meta_total: i32,
-    file_width: i32,
-    gap: i32,
-    padding: i32,
-) -> StatusLayout {
-    let file_x = width - padding - file_width;
-    let file_visible = status_left + left_width + gap <= file_x;
-    let file_right = if file_visible {
-        file_x - gap
-    } else {
-        width - padding
-    };
-    let meta_x = status_left + left_width + gap;
-    let meta_visible = meta_x + meta_total <= file_right;
-    let message_x = meta_x + meta_total + gap;
-    let message_room = if meta_visible {
-        (file_right - message_x).max(0)
-    } else {
-        0
-    };
-    StatusLayout {
-        left: status_left,
-        left_width,
-        meta_x,
-        meta_visible,
-        message_x,
-        message_room,
-        file_x,
-        file_visible,
+pub fn bounds(r: Rect) -> R {
+    R::xywh(r.x, r.y, r.width, r.height)
+}
+pub fn ui(size: f32) -> TextStyle {
+    TextStyle::new(size, size * 1.5, "Inter")
+}
+pub struct Row {
+    pub line: usize,
+    pub start: usize,
+    pub x: Vec<i32>,
+    pub y: i32,
+}
+pub struct Frame {
+    pub ids: IdGen,
+    pub nodes: Vec<SceneNode>,
+    pub hits: Vec<(Rect, A)>,
+    pub ime: Option<[i32; 4]>,
+    pub home_max: i32,
+    pub rows: usize,
+    pub cols: usize,
+    pub visible: Vec<Row>,
+    pub source: Rect,
+    pub max_left: usize,
+    pub max_top: usize,
+    pub rail: Rect,
+    pub outline: Rect,
+    pub menu: Rect,
+    pub preview: Rect,
+    pub tracks: Vec<(Rect, Rect, bool)>,
+    pub dump: bool,
+    pub hover: Option<A>,
+}
+impl Default for Frame {
+    fn default() -> Self {
+        let zero = Rect::new(0, 0, 0, 0);
+        Self {
+            ids: IdGen::new(1),
+            nodes: vec![],
+            hits: vec![],
+            ime: None,
+            home_max: 0,
+            rows: 1,
+            cols: 1,
+            visible: vec![],
+            source: zero,
+            max_left: 0,
+            max_top: 0,
+            rail: zero,
+            outline: zero,
+            menu: zero,
+            preview: zero,
+            tracks: vec![],
+            dump: std::env::var_os("AURORA_LAYOUT_DUMP").is_some(),
+            hover: None,
+        }
     }
 }
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct TabHit {
-    pub(super) index: usize,
-    pub(super) bounds: Rect,
-    pub(super) close: Rect,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct ToolbarLayout {
-    open_btn: Rect,
-    new_btn: Rect,
-    add_btn: Rect,
-    state_x: i32,
-    tabs_left: i32,
-    tabs_right: i32,
-    visible_tabs: Vec<(usize, Rect)>,
-}
-
-/// Compute `.ed-tabs` toolbar geometry so the visible menu "Open"/"New" buttons
-/// and the pinned right-end `+` button stay visible and clickable even when tabs
-/// overflow (UF2).
-#[allow(clippy::too_many_arguments)]
-fn compute_toolbar_layout(
-    width: i32,
-    toolbar_h: i32,
-    tab_h: i32,
-    open_w: i32,
-    new_w: i32,
-    state_w: i32,
-    tab_widths: &[i32],
-    active_tab: usize,
-) -> ToolbarLayout {
-    let tab_y = (toolbar_h - tab_h) / 2;
-    let open_btn = Rect {
-        x: TABS_PADDING,
-        y: tab_y,
-        width: open_w.max(36),
-        height: tab_h,
-    };
-    let new_btn = Rect {
-        x: open_btn.x + open_btn.width + 6,
-        y: tab_y,
-        width: new_w.max(36),
-        height: tab_h,
-    };
-    let state_x = (width - TABS_PADDING - state_w).max(new_btn.x + new_btn.width + 40);
-    let add_w = tab_h.clamp(24, 34);
-    let add_btn = Rect {
-        x: (state_x - 8 - add_w).max(new_btn.x + new_btn.width + 8),
-        y: tab_y,
-        width: add_w,
-        height: tab_h,
-    };
-    let tabs_left = new_btn.x + new_btn.width + 12;
-    let tabs_right = (add_btn.x - 6).max(tabs_left);
-    let avail = (tabs_right - tabs_left).max(0);
-
-    let mut visible_tabs = Vec::new();
-    if avail > 0 && !tab_widths.is_empty() {
-        let count = tab_widths.len();
-        let active = active_tab.min(count - 1);
-        let gap = 4;
-        let total: i32 = tab_widths.iter().sum::<i32>() + gap * (count.saturating_sub(1) as i32);
-        if total <= avail {
-            let mut x = tabs_left;
-            for (i, &w) in tab_widths.iter().enumerate() {
-                visible_tabs.push((
-                    i,
-                    Rect {
-                        x,
-                        y: tab_y,
-                        width: w,
-                        height: tab_h,
-                    },
-                ));
-                x += w + gap;
-            }
-        } else {
-            // Overflow: fit as many tabs as possible anchored around active_tab
-            // without ever colliding with the pinned `+` button.
-            let min_w = 72;
-            let per_tab =
-                ((avail - gap * (count.saturating_sub(1) as i32)) / count as i32).clamp(min_w, 180);
-            let max_visible = ((avail + gap) / (per_tab + gap)).max(1) as usize;
-            let visible_count = max_visible.min(count);
-            let start = active
-                .saturating_sub(visible_count / 2)
-                .min(count.saturating_sub(visible_count));
-            let end = (start + visible_count).min(count);
-            let slot_w = ((avail - gap * (visible_count.saturating_sub(1) as i32))
-                / visible_count as i32)
-                .max(32);
-            let mut x = tabs_left;
-            for i in start..end {
-                let w = slot_w.min(tabs_right - x).max(0);
-                if w <= 0 {
-                    break;
-                }
-                visible_tabs.push((
-                    i,
-                    Rect {
-                        x,
-                        y: tab_y,
-                        width: w,
-                        height: tab_h,
-                    },
-                ));
-                x += w + gap;
-            }
-        }
-    }
-    ToolbarLayout {
-        open_btn,
-        new_btn,
-        add_btn,
-        state_x,
-        tabs_left,
-        tabs_right,
-        visible_tabs,
-    }
-}
-
-impl App {
-    pub(super) fn ime_cursor(&mut self, x: i32, y: i32, height: i32) {
-        self.ime_cursor = Some([x, y, 2, height]);
-    }
-
-    // prototype.html .ed-code, .ed-gutter, .ed-tabs, .ed-status and .ed-size-find.
-    pub(super) fn update_text_metrics(&mut self) {
-        self.cell_width = self.text.monospace_advance(self.font_size(), FONT_FAMILY);
-    }
-
-    fn font_size(&self) -> f32 {
-        FONT_SIZE * self.text_size.factor()
-    }
-
-    pub(super) fn line_height(&self) -> i32 {
-        (LINE_HEIGHT * self.text_size.factor()).floor() as i32
-    }
-
-    pub(super) fn chrome_px(&self, base: i32) -> i32 {
-        (base as f32 * self.text_size.factor()).round() as i32
-    }
-
-    pub(super) fn chrome_style(&self, font: f32, line: f32, family: &'static str) -> TextStyle {
-        let factor = self.text_size.factor();
-        TextStyle::new(font * factor, line * factor, family)
-    }
-
-    pub(super) fn visible_rows(&self) -> usize {
-        let find = self
-            .prompt
-            .as_ref()
-            .is_some_and(|prompt| prompt.kind == PromptKind::Find);
-        let find_height = if find && self.text_size != TextSize::Normal {
-            self.chrome_px(FIND_HEIGHT)
-        } else {
-            0
-        };
-        let available = self.height as i32
-            - self.chrome_px(TOOLBAR)
-            - self.chrome_px(STATUS)
-            - PADDING * 2
-            - find_height;
-        (available / self.line_height()).max(1) as usize
-    }
-
-    fn visible_columns(&self) -> usize {
-        let rail = if self.text_size == TextSize::Normal {
-            0
-        } else {
-            RAIL
-        };
-        let width = self.width as i32 - rail - self.chrome_px(GUTTER) - PADDING;
-        if self.cell_width <= 0.0 {
-            return 1;
-        }
-        ((width as f32 / self.cell_width).floor() as usize).max(1)
-    }
-
-    fn line_caret_x(&mut self, line: usize, column: usize) -> i32 {
-        let prefix: String = self.tabs[self.active_tab]
-            .document
-            .line(line)
-            .chars()
-            .take(column)
-            .skip(self.tabs[self.active_tab].scroll_column)
-            .collect();
-        self.text
-            .measure_row(
-                &prefix,
-                self.font_size(),
-                LINE_HEIGHT * self.text_size.factor(),
-                FONT_FAMILY,
-            )
-            .round() as i32
-    }
-
-    /// Keep the caret inside the visible area.
-    pub(super) fn ensure_caret_visible(&mut self) {
-        let rows = self.visible_rows();
-        let columns = self.visible_columns();
-        let tab = &mut self.tabs[self.active_tab];
-        let cursor = tab.document.cursor();
-        tab.scroll_line = tab
-            .scroll_line
-            .clamp((cursor.line + 1).saturating_sub(rows), cursor.line);
-        tab.scroll_column = tab
-            .scroll_column
-            .clamp((cursor.column + 1).saturating_sub(columns), cursor.column);
-    }
-
-    /// Truncate `text` to one line with an ellipsis when it exceeds `max_width`.
-    ///
-    /// The delivery's single-line labels (`.ed-item`, `.ed-tab`, the status
-    /// band) are `nowrap`, while [`aurora_text::TextRenderer::draw_styled`] wraps by
-    /// default: a long German or Portuguese word would otherwise flow into the
-    /// next 27 px rail row. Measuring with the same [`TextStyle`] the caller
-    /// paints with keeps weight and tracking in the fit.
-    pub(super) fn fit_line(&mut self, text: &str, style: TextStyle, max_width: f32) -> String {
-        if text.is_empty() || self.text.measure_styled(text, style) <= max_width {
-            return text.to_string();
-        }
-        let ellipsis = "…";
-        let ellipsis_width = self.text.measure_styled(ellipsis, style);
-        let mut fitted = String::new();
-        for character in text.chars() {
-            let mut candidate = fitted.clone();
-            candidate.push(character);
-            if self.text.measure_styled(&candidate, style) + ellipsis_width > max_width {
-                break;
-            }
-            fitted = candidate;
-        }
-        fitted.push('…');
-        fitted
-    }
-
-    pub(super) fn cursor_hint_at(&self, x: f64, y: f64) -> aurora_ui::CursorHint {
-        if self.prompt.is_some() {
-            return aurora_ui::CursorHint::Text;
-        }
-        if self.menu_open_btn.is_some_and(|r| r.contains(x, y))
-            || self.menu_new_btn.is_some_and(|r| r.contains(x, y))
-            || self.add_tab_btn.is_some_and(|r| r.contains(x, y))
-            || self
-                .tab_hits
-                .iter()
-                .any(|t| t.bounds.contains(x, y) || t.close.contains(x, y))
-            || self.rail_hits.iter().any(|(r, _)| r.contains(x, y))
-        {
-            return aurora_ui::CursorHint::Pointer;
-        }
-        let toolbar = f64::from(self.chrome_px(TOOLBAR));
-        let status_top = f64::from(self.height as i32 - self.chrome_px(STATUS));
-        if x >= f64::from(RAIL + self.chrome_px(GUTTER)) && y >= toolbar && y < status_top {
-            return aurora_ui::CursorHint::Text;
-        }
-        aurora_ui::CursorHint::Default
-    }
-
-    pub(super) fn draw(&mut self, feedback: &mut aurora_ui::Feedback) -> SceneNode {
-        aurora_common::profile_scope!("editor.draw");
-        let width = self.width.max(1) as i32;
-        let height = self.height.max(1) as i32;
-        let toolbar = self.chrome_px(TOOLBAR);
-        let tab_height = self.chrome_px(TAB_HEIGHT);
-        let gutter = self.chrome_px(GUTTER);
-        let status_height = self.chrome_px(STATUS);
-        let font_size = self.font_size();
-        let row_height = self.line_height();
-        let line_height = if self.text_size == TextSize::Normal {
-            LINE_HEIGHT
-        } else {
-            row_height as f32
-        };
-        if std::env::var_os("AURORA_LAYOUT_DUMP").is_some() {
-            eprintln!(
-                "editor-layout width={width} height={height} text_size={} rows={} row_height={row_height} toolbar={toolbar} gutter={gutter} status={status_height} find={} font_size={font_size}",
-                u16::from(self.text_size),
-                self.visible_rows(),
-                self.prompt
-                    .as_ref()
-                    .is_some_and(|prompt| prompt.kind == PromptKind::Find)
-            );
-            let canvas_x = RAIL + gutter;
-            let canvas_w = (width - canvas_x).max(1);
-            let canvas_h = (height - toolbar - status_height).max(1);
-            eprintln!(
-                "layout name=editor.canvas x={canvas_x} y={toolbar} w={canvas_w} h={canvas_h}"
-            );
-        }
-
-        let palette = self.palette;
-        let mut canvas = RasterSurface::new_transparent(width, height);
-        canvas.fill_rect(0, 0, width, height, palette.background);
-        self.ensure_caret_visible();
-
-        // The tab strip is the design's `.ed-tabs`: visible menu Open/New buttons,
-        // active & inactive tabs, and a pinned `+` button on the far right that stays
-        // clickable even when tabs overflow (UF2).
-        canvas.fill_rect(0, 0, width, toolbar, palette.toolbar);
-        canvas.fill_rect(0, toolbar - 1, width, 1, palette.card);
-        let tab_style = self.chrome_style(10.0, 15.0, "Inter").weight(WEIGHT_BODY);
-        let btn_style = self.chrome_style(10.0, 14.0, "Inter").weight(WEIGHT_BODY);
-        let close_style = self.chrome_style(10.0, 13.0, "Inter").weight(WEIGHT_BODY);
-        let close_width = self.text.measure_styled("×", close_style).ceil() as i32;
-
-        let open_label = editor::t(editor::Key::MenuOpen);
-        let new_label = editor::t(editor::Key::MenuNew);
-        let open_w = self.text.measure_styled(&open_label, btn_style).ceil() as i32 + 16;
-        let new_w = self.text.measure_styled(&new_label, btn_style).ceil() as i32 + 16;
-
-        let state = if self.tabs[self.active_tab].document.modified() {
-            editor::t(editor::Key::Unsaved)
-        } else {
-            editor::t(editor::Key::Saved)
-        };
-        let state_colour = if self.tabs[self.active_tab].document.modified() {
-            palette.find_current
-        } else {
-            palette.gutter_text
-        };
-        let state_style = self.chrome_style(8.5, 13.0, "Inter").weight(WEIGHT_BODY);
-        let state_width = self.text.measure_styled(&state, state_style).ceil() as i32;
-
-        let tab_labels: Vec<String> = (0..self.tabs.len()).map(|i| self.tab_label(i)).collect();
-        let tab_widths: Vec<i32> = tab_labels
-            .iter()
-            .map(|lbl| {
-                let tw = self.text.measure_styled(lbl, tab_style).ceil().min(180.0) as i32;
-                (TAB_PADDING + TAB_ICON + TAB_GAP + tw + TAB_GAP + 2 + close_width + TAB_PADDING)
-                    .clamp(84, 240)
-            })
-            .collect();
-        let bar = compute_toolbar_layout(
-            width,
-            toolbar,
-            tab_height,
-            open_w,
-            new_w,
-            state_width,
-            &tab_widths,
-            self.active_tab,
-        );
-
-        // Visible menu buttons: "Open" and "New".
-        for (rect, label, dump_name) in [
-            (bar.open_btn, open_label.as_str(), "editor.menu.open"),
-            (bar.new_btn, new_label.as_str(), "editor.menu.new"),
-        ] {
-            canvas.fill_rounded_rect(
-                rect.x as f32,
-                rect.y as f32,
-                rect.width as f32,
-                rect.height as f32,
-                6.0,
-                palette.card,
-            );
-            let tw = self.text.measure_styled(label, btn_style).ceil() as i32;
-            self.text.draw_styled(
-                &mut canvas,
-                label,
-                rect.x + ((rect.width - tw) / 2).max(4),
-                rect.y + (rect.height - self.chrome_px(14)) / 2,
-                (rect.width - 6).max(16) as f32,
-                btn_style,
-                palette.text,
-            );
-            if std::env::var_os("AURORA_LAYOUT_DUMP").is_some() {
-                eprintln!(
-                    "layout name={dump_name} x={} y={} w={} h={}",
-                    rect.x, rect.y, rect.width, rect.height
-                );
-            }
-        }
-        // Subtle separator between menu actions and tab strip.
-        canvas.fill_rect(
-            bar.new_btn.x + bar.new_btn.width + 6,
-            bar.new_btn.y + 5,
-            1,
-            (bar.new_btn.height - 10).max(8),
-            palette.card,
-        );
-
-        // Tabs.
-        self.tab_hits.clear();
-        self.tab_close = None;
-        for (idx, tab_rect) in &bar.visible_tabs {
-            let active = *idx == self.active_tab;
-            let bg = if active {
-                palette.background
-            } else {
-                palette.card
-            };
-            canvas.fill_rounded_rect(
-                tab_rect.x as f32,
-                tab_rect.y as f32,
-                tab_rect.width as f32,
-                12.0,
-                6.0,
-                bg,
-            );
-            canvas.fill_rect(
-                tab_rect.x,
-                tab_rect.y + 6,
-                tab_rect.width,
-                (tab_rect.height - 6).max(0),
-                bg,
-            );
-            let icon_x = tab_rect.x + TAB_PADDING;
-            let icon_y = tab_rect.y + (tab_rect.height - TAB_ICON) / 2;
-            canvas.fill_rounded_rect(
-                icon_x as f32,
-                icon_y as f32,
-                TAB_ICON as f32,
-                TAB_ICON as f32,
-                4.0,
-                EDITOR_ICON_BG,
-            );
-            canvas.fill_rounded_rect(
-                (icon_x + 4) as f32,
-                (icon_y + 3) as f32,
-                6.0,
-                8.0,
-                1.5,
-                EDITOR_ICON_GLYPH,
-            );
-            for line in 0..3 {
-                canvas.fill_rect(icon_x + 5, icon_y + 5 + line * 2, 4, 1, EDITOR_ICON_BG);
-            }
-            let close_x = (tab_rect.x + tab_rect.width - TAB_PADDING - close_width)
-                .max(icon_x + TAB_ICON + 6);
-            let text_x = icon_x + TAB_ICON + TAB_GAP;
-            let text_room = (close_x - text_x - TAB_GAP).max(16) as f32;
-            let fitted = self.fit_line(&tab_labels[*idx], tab_style, text_room);
-            self.text.draw_styled(
-                &mut canvas,
-                &fitted,
-                text_x,
-                tab_rect.y + (tab_rect.height - self.chrome_px(15)) / 2,
-                text_room,
-                tab_style,
-                if active {
-                    palette.text
+// Use the shipped Studio bitmaps, so the installed app needs no design checkout.
+fn icon(name: &str, tint: Color) -> aurora_scene::Image {
+    use aurora_scene::Image;
+    use std::sync::OnceLock;
+    macro_rules! bitmap {
+        ($path:literal) => {{
+            static PNG: OnceLock<Image> = OnceLock::new();
+            PNG.get_or_init(|| {
+                let pixels = image::load_from_memory(include_bytes!(concat!(
+                    "../../../resources/assets/icons/png/",
+                    $path
+                )))
+                .expect("Studio icon")
+                .into_rgba8();
+                let (width, height) = pixels.dimensions();
+                if $path.starts_with("apps/") {
+                    Image::Rgba {
+                        width,
+                        height,
+                        pixels: pixels.into_raw().into(),
+                    }
                 } else {
-                    palette.secondary
-                },
-            );
-            self.text.draw_styled(
-                &mut canvas,
-                "×",
-                close_x,
-                tab_rect.y + (tab_rect.height - self.chrome_px(13)) / 2,
-                (close_width + 4) as f32,
-                close_style,
-                palette.muted,
-            );
-            if active {
-                canvas.fill_rect(
-                    tab_rect.x,
-                    tab_rect.y + tab_rect.height - 2,
-                    tab_rect.width,
-                    2,
-                    palette.accent,
-                );
-            }
-            let close_rect = Rect {
-                x: close_x - 2,
-                y: tab_rect.y,
-                width: close_width + 4,
-                height: tab_rect.height,
-            };
-            if active {
-                self.tab_close = Some(close_rect);
-            }
-            self.tab_hits.push(TabHit {
-                index: *idx,
-                bounds: *tab_rect,
-                close: close_rect,
-            });
-            if std::env::var_os("AURORA_LAYOUT_DUMP").is_some() {
-                eprintln!(
-                    "layout name=editor.tab.{idx} x={} y={} w={} h={}",
-                    tab_rect.x, tab_rect.y, tab_rect.width, tab_rect.height
-                );
-            }
-        }
-
-        // Pinned `+` button on the far right of the tab bar (always clickable even
-        // when tabs overflow).
-        canvas.fill_rounded_rect(
-            bar.add_btn.x as f32,
-            bar.add_btn.y as f32,
-            bar.add_btn.width as f32,
-            bar.add_btn.height as f32,
-            6.0,
-            palette.card,
-        );
-        let plus_style = self.chrome_style(13.0, 15.0, "Inter").weight(WEIGHT_BODY);
-        let plus_w = self.text.measure_styled("+", plus_style).ceil() as i32;
-        self.text.draw_styled(
-            &mut canvas,
-            "+",
-            bar.add_btn.x + ((bar.add_btn.width - plus_w) / 2).max(2),
-            bar.add_btn.y + (bar.add_btn.height - self.chrome_px(15)) / 2,
-            (bar.add_btn.width - 2).max(10) as f32,
-            plus_style,
-            palette.text,
-        );
-        if std::env::var_os("AURORA_LAYOUT_DUMP").is_some() {
+                    Image::AlphaMask {
+                        width,
+                        height,
+                        alpha: pixels.into_raw().into_iter().skip(3).step_by(4).collect(),
+                        tint: [0; 4],
+                    }
+                }
+            })
+            .clone()
+        }};
+    }
+    let mut image = match name {
+        "new" => bitmap!("system/dark/plus-32.png"),
+        "menu.open" => bitmap!("system/dark/files-32.png"),
+        "menu.new" => bitmap!("system/dark/editor-32.png"),
+        "more" => bitmap!("system/dark/more-32.png"),
+        "tabs" => bitmap!("system/dark/chevron-32.png"),
+        "find" | "quick" => bitmap!("system/dark/search-32.png"),
+        "close" => bitmap!("system/dark/close-32.png"),
+        _ => bitmap!("apps/editor-128.png"),
+    };
+    if let Image::AlphaMask { tint: color, .. } = &mut image {
+        *color = tint
+    }
+    image
+}
+impl Frame {
+    pub fn hit(&self, x: f64, y: f64) -> Option<A> {
+        self.hits
+            .iter()
+            .rev()
+            .find(|(r, _)| r.contains(x, y))
+            .map(|(_, a)| a.clone())
+    }
+    pub fn register(&mut self, name: &str, r: Rect, a: A) {
+        if self.dump && !name.is_empty() {
             eprintln!(
-                "layout name=editor.tab.add x={} y={} w={} h={}",
-                bar.add_btn.x, bar.add_btn.y, bar.add_btn.width, bar.add_btn.height
+                "layout name=editor.{name} x={} y={} w={} h={}",
+                r.x, r.y, r.width, r.height
+            )
+        }
+        self.hits.push((r, a))
+    }
+    pub fn box_(&mut self, r: Rect, c: Color, radius: f32) -> &mut SceneNode {
+        let mut n = SceneNode::new(self.ids.next_id(), bounds(r));
+        n.fill = Some(Fill::Solid(c));
+        n.radius = radius;
+        self.nodes.push(n);
+        self.nodes.last_mut().unwrap()
+    }
+    pub fn label(
+        &mut self,
+        r: Rect,
+        text: impl Into<String>,
+        style: TextStyle,
+        c: Color,
+        align: TextAlign,
+    ) {
+        if r.width <= 0 || r.height <= 0 {
+            return;
+        }
+        let mut n = SceneNode::new(self.ids.next_id(), bounds(r));
+        n.label = Some(
+            Label::new(text, style)
+                .color(c)
+                .align(align)
+                .single_line()
+                .vertical_center(),
+        );
+        self.nodes.push(n)
+    }
+    pub fn left(&mut self, r: Rect, text: impl Into<String>, s: TextStyle, c: Color) {
+        self.label(r, text, s, c, TextAlign::Left)
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn button(
+        &mut self,
+        app: &App,
+        name: &str,
+        r: Rect,
+        a: A,
+        text: impl Into<String>,
+        size: f32,
+        on: bool,
+    ) {
+        let t = app.theme;
+        let caption = text.into();
+        let status = name.starts_with("status.");
+        let bg = if on {
+            t.accent_soft
+        } else if self.hover.as_ref() == Some(&a) {
+            t.card_hover()
+        } else if status || name.starts_with("dialog.") {
+            t.card()
+        } else {
+            [0; 4]
+        };
+        let symbol = match name {
+            "menu.open" | "menu.new" | "find" | "quick" | "tabs" | "more" => Some(name),
+            _ if caption == "×" => Some("close"),
+            _ => None,
+        };
+        let icon_ids = [self.ids.next_id(), self.ids.next_id(), self.ids.next_id()];
+        let image_id = self.ids.next_id();
+        let text_id = self.ids.next_id();
+        let n = self.box_(r, bg, if status { 14. } else { 7. });
+        n.interactive = true;
+        n.name = Some(format!("editor.{name}"));
+        let description = match name {
+            "save" => super::t(K::Save),
+            "preview" => super::t(K::Preview),
+            "side" => super::t(K::Explorer),
+            "menu.open" => super::t(K::OpenFile),
+            "menu.new" => super::t(K::MenuNew),
+            "quick" => super::t(K::Quick),
+            "tabs" => super::t(K::AllTabs),
+            "find" => super::t(K::Find),
+            "status.wrap" => super::t(K::Wrap),
+            _ => caption.clone(),
+        };
+        n.semantics = Some(Semantics::new("button", description));
+        if matches!(name, "side" | "preview" | "save") {
+            let (x, y) = ((r.width - 14) / 2, (r.height - 14) / 2);
+            let shapes = match name {
+                "side" => [(0, 0, 14, 14), (5, 0, 1, 14), (5, 0, 1, 1)],
+                "preview" => [(0, 1, 14, 12), (7, 1, 1, 12), (2, 5, 3, 1)],
+                _ => [(1, 1, 12, 12), (4, 1, 6, 4), (4, 8, 6, 5)],
+            };
+            for (id, (dx, dy, w, h)) in icon_ids.into_iter().zip(shapes) {
+                let mut mark = SceneNode::new(id, R::xywh(x + dx, y + dy, w, h));
+                let color = if on { t.accent } else { t.text_2 };
+                if w == 1 || h == 1 {
+                    mark.fill = Some(Fill::Solid(color))
+                } else {
+                    mark.radius = 2.;
+                    mark.stroke = Some(Stroke::new(color, 1.2))
+                }
+                n.children.push(mark)
+            }
+        } else if let Some(symbol) = symbol {
+            let side = if symbol == "close" { 13 } else { 16 };
+            let dx = if r.width <= 34 {
+                (r.width - side) / 2
+            } else if app.width <= 940 {
+                6
+            } else {
+                10
+            };
+            let mut mark = SceneNode::new(image_id, R::xywh(dx, (r.height - side) / 2, side, side));
+            mark.image = Some(icon(symbol, t.text_2));
+            n.children.push(mark);
+            if r.width > 34 {
+                let text = caption;
+                let start = dx + side + if app.width <= 940 { 4 } else { 7 };
+                n.children.push(SceneNode::new(
+                    text_id,
+                    R::xywh(start, 0, r.width - start - dx, r.height),
+                ));
+                n.children.last_mut().unwrap().label = Some(
+                    Label::new(text, ui(size))
+                        .color(t.text_2)
+                        .single_line()
+                        .vertical_center(),
+                );
+            }
+        } else {
+            n.label = Some(
+                Label::new(caption, ui(size))
+                    .color(if on { t.accent } else { t.text_2 })
+                    .align(TextAlign::Center)
+                    .single_line()
+                    .vertical_center(),
             );
         }
-        self.menu_open_btn = Some(bar.open_btn);
-        self.menu_new_btn = Some(bar.new_btn);
-        self.add_tab_btn = Some(bar.add_btn);
-
-        self.text.draw_styled(
-            &mut canvas,
-            &state,
-            bar.state_x,
-            10,
-            (state_width + 4) as f32,
-            state_style,
-            state_colour,
-        );
-
-        // The rail takes the design's 178 px from the toolbar down to the
-        // status bar; the editor pane starts to its right.
-        let pane_x = RAIL;
-        self.draw_rail(&mut canvas, height, feedback);
-
-        // Text area.
-        let text_top = toolbar + PADDING;
-        let rows = self.visible_rows();
-        let tab = &self.tabs[self.active_tab];
-        let line_count = tab.document.line_count();
-        let selection = tab.document.selection();
-        let matches = tab.document.find_matches();
-        let current_match = tab
-            .document
-            .find_current()
-            .and_then(|index| matches.get(index));
-
-        // Gutter. It sits at the left edge of the pane, not of the window.
-        canvas.fill_rect(
-            pane_x,
-            toolbar,
-            gutter,
-            height - toolbar - status_height,
-            palette.gutter,
-        );
-        for row in 0..rows {
-            let line_index = tab.scroll_line + row;
-            if line_index >= line_count {
-                break;
-            }
-            let label = format!("{}", line_index + 1);
-            let style = TextStyle::new(11.5 * self.text_size.factor(), line_height, FONT_FAMILY);
-            let label_width = self.text.measure_styled(&label, style).ceil() as i32;
-            let x = pane_x + gutter - 12 - label_width;
-            self.text.draw_styled(
-                &mut canvas,
-                &label,
-                x,
-                text_top + (row as i32) * row_height + 1,
-                48.0,
-                style.tabular(true),
-                palette.gutter_text,
-            );
+        self.register(name, r, a)
+    }
+    fn input(&mut self, app: &mut App, r: Rect, f: Focus, key: K) {
+        let t = app.theme;
+        let color = |[r, g, b, a]: Color| TextColor::rgba(r, g, b, a);
+        let style = InputStyle {
+            family: "Inter",
+            font_size: 12. * app.scale,
+            line_height: 18. * app.scale,
+            text: color(t.text),
+            placeholder: color(t.text_3),
+            background: color(t.surface),
+            border: color(t.glass_border),
+            accent: color(t.accent),
+            radius: 8.,
+            padding: 12.,
+        };
+        let focused = if f == Focus::Field {
+            true
+        } else {
+            app.modal.is_none() && app.focus == f
+        };
+        let input = match f {
+            Focus::Query => &mut app.search.query,
+            Focus::Replacement => &mut app.search.replacement,
+            _ => &mut app.field,
+        };
+        let name = format!("input.{f:?}");
+        self.nodes.push(text_input_node(
+            &mut self.ids,
+            bounds(r),
+            &app.text,
+            input,
+            &style,
+            focused,
+            &super::t(key),
+            None,
+            Some(&name),
+        ));
+        if focused {
+            let prefix: String = input.text().chars().take(input.cursor()).collect();
+            self.ime = Some([
+                r.x + 12
+                    + (app.text.measure_styled(&prefix, ui(style.font_size)) - input.scroll())
+                        as i32,
+                r.y,
+                1,
+                r.height,
+            ])
         }
-
-        for row in 0..rows {
-            let line_index = tab.scroll_line + row;
-            if line_index >= line_count {
-                break;
-            }
-            let line = tab.document.line(line_index);
-            let chars: Vec<char> = line.chars().collect();
-            let y = text_top + (row as i32) * row_height;
-            let x = pane_x + gutter + PADDING;
-
-            // Selection highlight for this line.
-            if let Some((start, end)) = selection
-                && line_index >= start.line
-                && line_index <= end.line
-            {
-                let from = if line_index == start.line {
-                    start.column
+        self.register(&name, r, A::Input(f))
+    }
+}
+fn fixed(h: i32, name: &str) -> E {
+    E::row().w_full().h(h as f32).flex_shrink(0.).name(name)
+}
+impl App {
+    pub fn measure(&self, s: &str, size: f32) -> i32 {
+        self.text.measure_styled(s, ui(size)).ceil() as i32
+    }
+    fn button_h(&self) -> i32 {
+        (30. * self.scale).round().max(34.) as i32
+    }
+    fn field_h(&self) -> i32 {
+        (31.8 * self.scale).round().max(38.) as i32
+    }
+    pub fn draw(&mut self) -> SceneNode {
+        let mut f = Frame {
+            hover: self.hover.clone(),
+            ..Default::default()
+        };
+        let (w, h, s, th) = (self.width, self.height, self.scale, self.theme);
+        // .ev-bar, .ev-path, .ev-status, .ev-find, .ev-side.
+        let bar = (39. * s).max(46.).round() as i32;
+        let status = if self.home {
+            0
+        } else {
+            (29.808 * s).max(36.).round() as i32
+        };
+        let path = (31.02 * s).max(36.).round() as i32;
+        let sidebar = self.side && !self.home;
+        let rail = if sidebar && w > 940 { RAIL } else { 0 };
+        let find = if self.search.open {
+            19 + self.field_h()
+                + if self.search.expanded {
+                    7 + self.field_h()
                 } else {
                     0
-                };
-                let to = if line_index == end.line {
-                    end.column
-                } else {
-                    chars.len()
-                };
-                let from = from.saturating_sub(tab.scroll_column);
-                let to = to.saturating_sub(tab.scroll_column);
-                if to > from {
-                    canvas.fill_rect(
-                        x + (from as f32 * self.cell_width) as i32,
-                        y,
-                        ((to - from) as f32 * self.cell_width) as i32,
-                        row_height,
-                        palette.accent_soft,
-                    );
                 }
-            }
-            // Find highlights.
-            for found in matches.iter().filter(|found| found.line == line_index) {
-                let is_current = current_match == Some(found);
-                let from = found.start.saturating_sub(tab.scroll_column);
-                let to = found.end.saturating_sub(tab.scroll_column);
-                if to > from {
-                    canvas.fill_rect(
-                        x + (from as f32 * self.cell_width) as i32,
-                        y,
-                        ((to - from) as f32 * self.cell_width) as i32,
-                        row_height,
-                        if is_current {
-                            palette.find_current
-                        } else {
-                            palette.find_other
-                        },
-                    );
-                }
-            }
-
-            // Visible slice of the line.
-            if tab.scroll_column < chars.len() {
-                let visible: String = chars
-                    .iter()
-                    .skip(tab.scroll_column)
-                    .take(self.visible_columns())
-                    .collect();
-                self.text.draw_row(
-                    &mut canvas,
-                    &[RowSpan {
-                        text: &visible,
-                        color: palette.text,
-                        weight: TextWeight::NORMAL,
-                    }],
-                    x,
-                    y,
-                    font_size,
-                    line_height,
-                    FONT_FAMILY,
-                );
-            }
-        }
-
-        // Caret.
-        if self.prompt.is_none() {
-            let cursor = tab.document.cursor();
-            if cursor.line >= tab.scroll_line && cursor.line < tab.scroll_line + rows {
-                let row = cursor.line - tab.scroll_line;
-                let x = pane_x + gutter + PADDING + self.line_caret_x(cursor.line, cursor.column);
-                let y = text_top + (row as i32) * row_height;
-                self.ime_cursor(x, y, row_height);
-                if self.caret_visible {
-                    canvas.fill_rect(x, y + 2, 2, row_height - 4, palette.caret);
-                }
-            }
-        }
-
-        // Status bar.
-        canvas.fill_rect(
-            pane_x,
-            height - status_height,
-            width - pane_x,
-            status_height,
-            palette.status,
-        );
-        let (line, column) = self.tabs[self.active_tab].document.caret_line_column();
-        let state = if self.tabs[self.active_tab].document.modified() {
-            editor::t(editor::Key::Unsaved)
         } else {
-            editor::t(editor::Key::Saved)
+            0
         };
-        let left = format!(
-            "{}   {state}",
-            editor::three(
-                editor::Key::StatusLine,
-                line,
-                column,
-                self.tabs[self.active_tab].document.line_count()
+        let external = self.tab().external && !self.tab().ignore_change;
+        let notice = if self.error.is_some() || external || self.draft.is_some() {
+            47
+        } else {
+            0
+        };
+        let stack = E::column()
+            .flex_1()
+            .min_w(0.)
+            .min_h(0.)
+            .child(fixed(notice, "notice"))
+            .child(fixed(find, "find").bg(th.titlebar))
+            .child(fixed(path, "path"))
+            .child(
+                E::row()
+                    .flex_1()
+                    .min_h(0.)
+                    .name("body")
+                    .child(E::column().flex_1().min_w(0.).name("source"))
+                    .maybe_child(
+                        self.tab()
+                            .split
+                            .then(|| E::column().flex_1().min_w(0.).name("preview")),
+                    ),
+            );
+        let layout = E::column()
+            .size(w as f32, h as f32)
+            .clip()
+            .bg(th.surface)
+            .child(fixed(bar, "bar").bg(th.titlebar))
+            .child(
+                E::row()
+                    .flex_1()
+                    .min_h(0.)
+                    .name("main")
+                    .child(E::column().w(rail as f32).flex_shrink(0.).bg(th.sidebar))
+                    .child(stack),
             )
-        );
-        let status_style = self.chrome_style(8.5, 14.0, "JetBrains Mono").tabular(true);
-        // `.ed-status` sits inside the pane and has 13 px horizontal padding:
-        // the left text starts at RAIL + 13, not at the window's 12 px page
-        // margin (which would paint it over the rail).
-        let status_left = pane_x + STATUS_PADDING;
-        let status_y = height - status_height + self.chrome_px(6);
-        // The delivery's metadata slot: Markdown/Text, UTF-8, LF, each 15 px
-        // apart. This editor always decodes UTF-8 and stores LF, so the two
-        // technical tokens are facts rather than placeholders.
-        let meta = [
-            document_language(self.tabs[self.active_tab].document.path()),
-            "UTF-8",
-            "LF",
-        ];
-        let meta_widths = [
-            self.text.measure_styled(meta[0], status_style).ceil() as i32,
-            self.text.measure_styled(meta[1], status_style).ceil() as i32,
-            self.text.measure_styled(meta[2], status_style).ceil() as i32,
-        ];
-        let meta_total = meta_widths.iter().sum::<i32>() + STATUS_GAP * (meta.len() as i32 - 1);
-
-        // The position string is not an ellipsizable slot: measure it whole
-        // and let only the transient message yield. (The delivery's status
-        // entries are fixed labels; a truncated caret position is not useful.)
-        let left_width = self.text.measure_styled(&left, status_style).ceil() as i32;
-        let file_name = self.tabs[self.active_tab]
-            .document
-            .path()
-            .and_then(|path| path.file_name())
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| editor::t(editor::Key::Untitled).to_string());
-        let file_name = self.fit_line(&file_name, status_style, (width / 3) as f32);
-        let file_width = self.text.measure_styled(&file_name, status_style).ceil() as i32;
-        let layout = lay_out_status(
-            width,
-            status_left,
-            left_width,
-            meta_total,
-            file_width,
-            STATUS_GAP,
-            STATUS_PADDING,
-        );
-        let message = self.status.as_ref().map(Status::text);
-        let message_failed = self.status.as_ref().is_some_and(Status::is_error);
-        let mut message_line: Option<(String, i32)> = None;
-        if layout.meta_visible
-            && layout.message_room >= 40
-            && let Some(message) = message
-        {
-            let message = self.fit_line(&message, status_style, layout.message_room as f32);
-            message_line = Some((message, layout.message_x));
+            .child(fixed(status, "status").bg(th.titlebar));
+        let out = layout_with_ids(layout, w, h, Some(&self.text), &mut f.ids);
+        let region = |name: &str| rect(out.rect(name).unwrap());
+        let main = region("main");
+        if !self.home {
+            self.toolbar(&mut f, bar);
         }
-        self.text.draw_styled(
-            &mut canvas,
-            &left,
-            layout.left,
-            status_y,
-            (layout.left_width + 4) as f32,
-            status_style,
-            palette.gutter_text,
-        );
-        if layout.meta_visible {
-            let mut meta_draw_x = layout.meta_x;
-            for (entry, entry_width) in meta.iter().zip(meta_widths) {
-                self.text.draw_styled(
-                    &mut canvas,
-                    entry,
-                    meta_draw_x,
-                    status_y,
-                    (entry_width + 4) as f32,
-                    status_style,
-                    palette.gutter_text,
-                );
-                meta_draw_x += entry_width + STATUS_GAP;
+        if self.home {
+            f.register("canvas", main, A::Block);
+            self.welcome(&mut f, main);
+            self.toolbar(&mut f, bar)
+        } else {
+            self.status(&mut f, region("status"));
+            if find > 0 {
+                self.find_bar(&mut f, region("find"))
             }
-        }
-        // Failures are the one status colour that is not text-3: an unreadable
-        // file or a failed save in the success mint would read as good news.
-        if let Some((message, message_x)) = message_line {
-            let message_colour = if message_failed {
-                palette.danger
-            } else {
-                palette.gutter_text
-            };
-            let message_width = self.text.measure_styled(&message, status_style).ceil() as i32;
-            self.text.draw_styled(
-                &mut canvas,
-                &message,
-                message_x,
-                status_y,
-                (message_width + 4) as f32,
-                status_style,
-                message_colour,
-            );
-        }
-        if layout.file_visible {
-            self.text.draw_styled(
-                &mut canvas,
-                &file_name,
-                layout.file_x,
-                status_y,
-                (file_width + 4) as f32,
-                status_style,
-                palette.gutter_text,
-            );
-        }
-
-        // A drag hovering the window: a two-pixel accent frame inside the
-        // editor pane. The delivery has no screen for a cross-application
-        // drag, so this reuses `--accent` rather than introducing a token or
-        // a measurement.
-        if self.drop_active {
-            let frame_x = pane_x + 1;
-            let frame_y = toolbar + 1;
-            let frame_w = width - pane_x - 2;
-            let frame_h = height - toolbar - status_height - 2;
-            canvas.stroke_rect(frame_x, frame_y, frame_w, frame_h, palette.accent);
-            canvas.stroke_rect(
-                frame_x + 1,
-                frame_y + 1,
-                frame_w - 2,
-                frame_h - 2,
-                palette.accent,
-            );
-        }
-
-        // Find bar sits above the status bar.
-        if let Some(prompt) = self.prompt.as_ref()
-            && prompt.kind == PromptKind::Find
-        {
-            let y = height - status_height - self.chrome_px(FIND_HEIGHT);
-            let from = if self.text_size == TextSize::Normal {
+            let r = region("path");
+            let src = region("source");
+            f.source = src;
+            let tab = self.tab();
+            let location = tab
+                .path
+                .as_deref()
+                .and_then(|p| p.parent())
+                .map(|p| p.to_string_lossy().replace('/', "  ›  "))
+                .unwrap_or_default();
+            let file = format!("{}   {}", syntax::mark(tab.lang()), tab.name());
+            let room = (src.width - 36).max(1);
+            let name_w = self.measure(&file, 11.28 * s).min(room);
+            let dir_w = if w <= 760 || location.is_empty() {
                 0
             } else {
-                pane_x
+                (self.measure(&location, 11.28 * s) + 24).min(room - name_w)
             };
-            canvas.fill_rect(
-                from,
-                y,
-                width - from,
-                self.chrome_px(FIND_HEIGHT),
-                palette.toolbar,
+            f.left(
+                Rect::new(r.x + 18, r.y, dir_w, r.height),
+                format!("{location}  ›"),
+                ui(11.28 * s),
+                th.text_3,
             );
-            let label = self.find_label();
-            return self.draw_prompt(canvas, width, y, &label, feedback);
-        }
-
-        // Path prompt (open / save as) is a centred card over everything.
-        if self
-            .prompt
-            .as_ref()
-            .is_some_and(|prompt| prompt.kind != PromptKind::Find)
-        {
-            self.draw_path_prompt(&mut canvas, width, height);
-        }
-
-        self.commit(canvas, width, height, feedback)
-    }
-
-    pub(super) fn commit(
-        &mut self,
-        mut canvas: RasterSurface,
-        width: i32,
-        height: i32,
-        feedback: &mut aurora_ui::Feedback,
-    ) -> SceneNode {
-        let interactive = self.prompt.is_none();
-        let controls = self
-            .menu_open_btn
-            .into_iter()
-            .chain(self.menu_new_btn)
-            .chain(self.add_tab_btn)
-            .map(|r| aurora_ui::Region::from(r).rounded(6.))
-            .chain(
-                self.tab_hits
-                    .iter()
-                    .map(|t| aurora_ui::Region::from(t.close).rounded(4.)),
-            )
-            .chain(
-                self.rail_hits
-                    .iter()
-                    .map(|(r, _)| aurora_ui::Region::from(*r).background()),
-            )
-            .filter(|_| interactive);
-        feedback.paint(&mut canvas, &self.palette.tokens, controls);
-
-        let mut ids = aurora_ui::scene::IdGen::new(2);
-        let mut overlays = Vec::new();
-        let toolbar = self.chrome_px(TOOLBAR);
-        let status_h = self.chrome_px(STATUS);
-        let gutter = self.chrome_px(GUTTER);
-        overlays.push(
-            aurora_scene::Node::new(
-                ids.next_id(),
-                aurora_scene::Rect::xywh(
-                    RAIL + gutter,
-                    toolbar,
-                    (width - RAIL - gutter).max(1),
-                    (height - toolbar - status_h).max(1),
-                ),
-            )
-            .with_name("editor.canvas")
-            .with_interactive(true)
-            .with_cursor(aurora_scene::CursorHint::Text),
-        );
-        for (rect, name, role, label) in [
-            (
-                self.menu_open_btn,
-                "editor.menu.open",
-                "button",
-                editor::t(editor::Key::MenuOpen),
-            ),
-            (
-                self.menu_new_btn,
-                "editor.menu.new",
-                "button",
-                editor::t(editor::Key::MenuNew),
-            ),
-            (
-                self.add_tab_btn,
-                "editor.tab.add",
-                "button",
-                "+".to_string(),
-            ),
-        ] {
-            if let Some(r) = rect {
-                if std::env::var_os("AURORA_LAYOUT_DUMP").is_some() {
-                    eprintln!(
-                        "layout name={name} x={} y={} w={} h={}",
-                        r.x, r.y, r.width, r.height
-                    );
-                }
-                overlays.push(
-                    aurora_scene::Node::new(
-                        ids.next_id(),
-                        aurora_scene::Rect::xywh(r.x, r.y, r.width, r.height),
-                    )
-                    .with_name(name)
-                    .with_interactive(interactive)
-                    .with_cursor(aurora_scene::CursorHint::Pointer)
-                    .with_semantics(aurora_scene::Semantics::new(role, label)),
-                );
+            f.left(
+                Rect::new(r.x + 18 + dir_w, r.y, room - dir_w, r.height),
+                file,
+                ui(11.28 * s),
+                th.text_2,
+            );
+            f.box_(
+                Rect::new(r.x, r.y + r.height - 1, r.width, 1),
+                th.hairline,
+                0.,
+            );
+            self.content(&mut f);
+            if self.tab().split {
+                self.preview(&mut f, region("preview"), path)
+            }
+            if sidebar {
+                self.sidebar(&mut f, main)
             }
         }
-        for hit in &self.tab_hits {
-            overlays.push(
-                aurora_scene::Node::new(
-                    ids.next_id(),
-                    aurora_scene::Rect::xywh(
-                        hit.bounds.x,
-                        hit.bounds.y,
-                        hit.bounds.width,
-                        hit.bounds.height,
-                    ),
-                )
-                .with_name(format!("editor.tab.{}", hit.index))
-                .with_interactive(interactive)
-                .with_cursor(aurora_scene::CursorHint::Pointer)
-                .with_semantics(aurora_scene::Semantics::new(
-                    "tab",
-                    self.tab_label(hit.index),
-                )),
-            );
+        if notice > 0 {
+            self.notice(&mut f, region("notice"), external)
         }
-        if std::env::var_os("AURORA_LAYOUT_DUMP").is_some() {
-            let caret = self.tabs[self.active_tab].document.cursor();
+        if let Some(m) = self.menu {
+            self.popup(&mut f, m)
+        }
+        if self.modal.is_some() {
+            self.dialog(&mut f)
+        }
+        if self.drop_active {
+            let r = Rect::new(8, 8, w - 16, h - 16);
+            let n = f.box_(r, th.glass_strong, 9.);
+            n.stroke = Some(Stroke {
+                color: th.accent,
+                width: 2.,
+                dashed: true,
+            });
+            f.label(r, t(K::Drop), ui(15.6 * s), th.text, TextAlign::Center)
+        }
+        if f.dump {
+            let tab = self.tab();
+            let d = &tab.doc;
             eprintln!(
-                "editor-state tabs={} active={} caret={}:{} modified={} lines={} chars={} picker_open={}",
-                self.tabs.len(),
-                self.active_tab,
-                caret.line,
-                caret.column,
-                self.tabs[self.active_tab].document.modified(),
-                self.tabs[self.active_tab].document.line_count(),
-                self.tabs[self.active_tab].document.text().chars().count(),
-                self.picker_rx.is_some()
+                "editor-state tabs={} active={} caret={}:{} modified={} lines={} menu={:?} modal={} matches={} home={} encoding={} crlf={} split={}",
+                if self.home { 0 } else { self.tabs.len() },
+                self.active,
+                d.row(),
+                d.column(),
+                tab.dirty(),
+                d.lines(),
+                self.menu,
+                self.modal.is_some(),
+                self.search.hits.len(),
+                self.home,
+                tab.encoding.label(),
+                tab.crlf,
+                tab.split
+            );
+            eprintln!(
+                "editor-layout width={w} height={h} text_size={} toolbar={bar} rail={rail} status={status} path={path} find={find} rows={} source={}x{}+{}+{} gutter={} sidebar_rows={}",
+                (s * 100.) as i32,
+                f.rows,
+                f.source.width,
+                f.source.height,
+                f.source.x,
+                f.source.y,
+                self.gutter(),
+                f.hits
+                    .iter()
+                    .filter(|(_, a)| matches!(a, A::Folder(_) | A::File(_)))
+                    .count()
             );
         }
-        canvas_node(1, width, height, &canvas, overlays)
+        let mut root = out.root;
+        root.children.append(&mut f.nodes);
+        self.frame = f;
+        root
     }
-}
-
-#[derive(Clone, Copy)]
-pub(super) struct Palette {
-    pub(super) tokens: Theme,
-    background: TextColor,
-    toolbar: TextColor,
-    status: TextColor,
-    pub(super) gutter: TextColor,
-    pub(super) gutter_text: TextColor,
-    pub(super) card: TextColor,
-    pub(super) text: TextColor,
-    pub(super) secondary: TextColor,
-    pub(super) accent: TextColor,
-    /// The design's 14 % `--accent-soft`: rail current row and code selection.
-    pub(super) accent_soft: TextColor,
-    pub(super) find_current: TextColor,
-    find_other: TextColor,
-    caret: TextColor,
-    /// Failure status text (`theme.danger`); success stays on text-3.
-    danger: TextColor,
-    /// text-3 at 50 %, for the tab's close × (`.ed-tab .x { opacity:.5 }`).
-    muted: TextColor,
-}
-
-impl Palette {
-    /// The editor's palette, from the shared tokens.
-    ///
-    /// `dark()` used to hardcode a fourth private palette; a light theme
-    /// therefore opened a black editor with white text on a white titlebar.
-    /// Every colour now comes from `Theme`, and the two highlight colours are
-    /// derived from the accent and warning tokens so all four accents keep a
-    /// readable selection.
-    pub(super) fn from_settings(settings: &Settings) -> Self {
-        let theme = Theme::from(settings);
-        let colour = |rgba: [u8; 4]| TextColor::rgba(rgba[0], rgba[1], rgba[2], rgba[3]);
-        let [cr, cg, cb, _] = theme.card();
-        let accent = colour(theme.accent);
-        Self {
-            tokens: theme,
-            background: colour(theme.surface),
-            // The toolbar and the gutter are the design's `--titlebar` and
-            // `--surface-2`, so the editor's chrome matches a window's.
-            toolbar: colour(theme.titlebar),
-            status: colour(theme.titlebar),
-            gutter: colour(theme.surface_2),
-            gutter_text: colour(theme.text_3),
-            card: TextColor::rgb(cr, cg, cb),
-            text: colour(theme.text),
-            secondary: colour(theme.text_2),
-            accent,
-            // Both `.ed-item.on` and `.ed-code .sel` use `--accent-soft`
-            // (14 %), not half-opacity accent.
-            accent_soft: colour(theme.accent_soft),
-            find_current: colour(theme.warning),
-            find_other: TextColor::rgba(theme.warning[0], theme.warning[1], theme.warning[2], 90),
-            caret: accent,
-            danger: colour(theme.danger),
-            muted: TextColor::rgba(theme.text_3[0], theme.text_3[1], theme.text_3[2], 128),
+    fn toolbar(&self, f: &mut Frame, bar: i32) {
+        let (w, s, th) = (self.width, self.scale, self.theme);
+        let small = w <= 940;
+        let pad = if small { 6 } else { 10 };
+        let gap = if small { 1 } else { 4 };
+        let h = self.button_h();
+        let y = (bar - h) / 2;
+        let mut x = pad;
+        if self.home {
+            f.box_(Rect::new(0, 0, w, bar), th.titlebar, 0.);
+            f.register("bar", Rect::new(0, 0, w, bar), A::Block);
         }
+        for (name, a, label) in [
+            ("side", A::Side, "◫".into()),
+            ("menu.open", A::Open, format!("{}…", t(K::OpenFile))),
+            ("menu.new", A::New, t(K::MenuNew)),
+        ] {
+            let icon = a == A::Side || w <= 620;
+            let caption = label;
+            let width = if icon {
+                34
+            } else {
+                // .ev-bar [data-act=open] reserves a full em for the ellipsis.
+                let text_width = if a == A::Open {
+                    self.measure(caption.trim_end_matches('…'), 12. * s) + (11. * s).ceil() as i32
+                } else {
+                    self.measure(&caption, 12. * s)
+                };
+                (text_width + if small { 32 } else { 43 }).min(if small {
+                    (66. * s) as i32 + 32
+                } else {
+                    180
+                })
+            };
+            if self.home && a == A::Side {
+                f.label(
+                    Rect::new(x, y, width, h),
+                    caption,
+                    ui(16.),
+                    th.text_3,
+                    TextAlign::Center,
+                )
+            } else {
+                let on = a == A::Side && self.side;
+                f.button(
+                    self,
+                    name,
+                    Rect::new(x, y, width, h),
+                    a,
+                    caption,
+                    if icon { 16. } else { 12. * s },
+                    on,
+                )
+            }
+            x += width + gap
+        }
+        f.box_(Rect::new(x + gap, bar / 2 - 8, 1, 17), th.hairline, 0.);
+        x += gap * 2 + 7;
+        let mut right = w - pad;
+        for (name, a, label) in [
+            ("more", A::Menu(Menu::More), "⋯"),
+            ("preview", A::Preview, "◫"),
+            ("find", A::Find(false), "⌕"),
+            ("save", A::Save, "▣"),
+        ] {
+            right -= 34;
+            let r = Rect::new(right, y, 34, h);
+            if name != "more" && (self.home || a == A::Preview && self.tab().lang() != "Markdown") {
+                f.label(r, label, ui(16.), th.text_3, TextAlign::Center)
+            } else {
+                f.button(
+                    self,
+                    name,
+                    r,
+                    a,
+                    label,
+                    16.,
+                    name == "preview" && self.tab().split,
+                )
+            }
+            right -= gap
+        }
+        if !self.home {
+            let min = (120. * s) as i32;
+            let count = self.tabs.len();
+            if (right - x) / min < count as i32 {
+                right -= 34;
+                f.button(
+                    self,
+                    "tabs",
+                    Rect::new(right, y, 34, h),
+                    A::Menu(Menu::Tabs),
+                    "⌄",
+                    16.,
+                    false,
+                );
+                right -= gap;
+            }
+            let n = (((right - x) / min).max(1) as usize).min(count);
+            let start = self.active.saturating_sub(n / 2).min(count - n);
+            let max = ((right - x - 4 * (n as i32 - 1)) / n as i32).min(if w <= 620 {
+                145
+            } else if w <= 760 {
+                175
+            } else {
+                210
+            });
+            for i in start..start + n {
+                let tab = &self.tabs[i];
+                let active = i == self.active;
+                let width = (self.measure(&tab.name(), 12. * s) + 72).min(max);
+                let r = Rect::new(x, y, width, h);
+                let bg = if active {
+                    th.accent_soft
+                } else if f.hover == Some(A::Tab(i)) {
+                    th.card()
+                } else {
+                    [0; 4]
+                };
+                let node = f.box_(r, bg, 8.);
+                if active {
+                    node.stroke = Some(Stroke::new(th.accent_soft, 1.))
+                }
+                node.name = Some(format!("editor.tab.{i}"));
+                f.register(&format!("tab.{i}"), r, A::Tab(i));
+                f.left(
+                    Rect::new(x + 10, y, 23, h),
+                    syntax::mark(tab.lang()),
+                    ui(12.).weight(WEIGHT_LABEL),
+                    syntax::roles(th.dark)[2],
+                );
+                let style = ui(12. * s);
+                f.left(
+                    Rect::new(x + 33, y, width - 64, h),
+                    tab.name(),
+                    if active {
+                        style.weight(WEIGHT_LABEL)
+                    } else {
+                        style
+                    },
+                    if active { th.text } else { th.text_2 },
+                );
+                let dot = tab.dirty() && f.hover != Some(A::Close(i));
+                f.button(
+                    self,
+                    &format!("close.{i}"),
+                    Rect::new(x + width - 28, y + (h - 24) / 2, 24, 24),
+                    A::Close(i),
+                    if dot { "●" } else { "×" },
+                    12.,
+                    false,
+                );
+                x += width + 4
+            }
+        }
+        f.box_(Rect::new(0, bar - 1, w, 1), th.hairline, 0.);
     }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_palette_uses_the_designed_row_and_status_tokens() {
-        let settings = Settings::default();
-        let palette = Palette::from_settings(&settings);
-        let theme = Theme::from(&settings);
-        assert_eq!(palette.accent_soft.as_rgba(), theme.accent_soft);
-        assert_eq!(
-            palette.accent_soft.a(),
-            36,
-            "the rail highlight is the 14 % accent-soft token, not 25 %"
-        );
-        assert_eq!(palette.secondary.as_rgba(), theme.text_2);
-        assert_eq!(palette.gutter_text.as_rgba(), theme.text_3);
-        assert_eq!(palette.card.as_rgba(), theme.card());
-        assert_eq!(palette.danger.as_rgba(), theme.danger);
-        assert_eq!(
-            palette.muted.as_rgba(),
-            [theme.text_3[0], theme.text_3[1], theme.text_3[2], 128]
-        );
-    }
-
-    #[test]
-    fn the_tab_icon_uses_the_shipped_editor_mark_colours() {
-        assert_eq!(EDITOR_ICON_BG.as_rgba(), [0x8A, 0x64, 0xF9, 0xFF]);
-        assert_eq!(EDITOR_ICON_GLYPH.as_rgba(), [0xE1, 0xD7, 0xFD, 0xFF]);
-    }
-
-    #[test]
-    fn the_status_position_keeps_its_width_when_an_error_message_is_long() {
-        // German at the 800 px reference: 217 px position, 85 px metadata and
-        // 45 px filename. The transient message only gets the remainder.
-        let layout = lay_out_status(800, 191, 217, 85, 45, STATUS_GAP, STATUS_PADDING);
-        assert_eq!(layout.left, 191);
-        assert_eq!(layout.left_width, 217);
-        assert!(layout.meta_visible);
-        assert!(layout.file_visible);
-        assert!(layout.message_room >= 40);
-        assert!(
-            layout.message_room < 291,
-            "the German error message must yield before the position does"
-        );
-
-        // At the 560 px minimum the fixed slots no longer fit together; the
-        // position and filename survive, the metadata and message are dropped.
-        let narrow = lay_out_status(560, 191, 217, 85, 45, STATUS_GAP, STATUS_PADDING);
-        assert_eq!(narrow.left_width, 217);
-        assert!(!narrow.meta_visible);
-        assert_eq!(narrow.message_room, 0);
-        assert!(narrow.file_visible);
-    }
-
-    #[test]
-    fn uf2_toolbar_keeps_open_new_and_pinned_plus_clickable_on_tab_overflow() {
-        // 25 wide tabs inside a 680 px window must never clip or collide with
-        // the visible menu Open/New buttons or the pinned right-end `+` button.
-        let tabs = vec![140; 25];
-        let bar = compute_toolbar_layout(680, 36, 27, 48, 48, 44, &tabs, 18);
-        assert!(bar.open_btn.x >= 0 && bar.open_btn.width >= 36);
-        assert!(bar.new_btn.x > bar.open_btn.x + bar.open_btn.width);
-        assert!(bar.add_btn.x > bar.new_btn.x + bar.new_btn.width);
-        assert!(bar.add_btn.x + bar.add_btn.width <= bar.state_x);
-        assert!(bar.state_x + 44 <= 680);
-        assert!(!bar.visible_tabs.is_empty());
-        assert!(
-            bar.visible_tabs.iter().any(|(idx, _)| *idx == 18),
-            "active tab must remain visible during overflow"
-        );
-        for (_, rect) in &bar.visible_tabs {
-            assert!(rect.x >= bar.tabs_left);
-            assert!(
-                rect.x + rect.width <= bar.add_btn.x,
-                "tab overlapped pinned + button: {rect:?} vs {:?}",
-                bar.add_btn
+    fn status(&self, f: &mut Frame, r: Rect) {
+        let tab = self.tab();
+        let d = &tab.doc;
+        let s = 11.04 * self.scale;
+        let th = self.theme;
+        let pad = if self.width <= 940 { 6 } else { 9 };
+        let gap = if self.width <= 940 { 3 } else { 5 };
+        let mut x = self.width - if self.width <= 940 { 6 } else { 12 };
+        let h = (s * 1.85).max(24.).round() as i32;
+        f.box_(Rect::new(0, r.y, r.width, 1), th.hairline, 0.);
+        let mut items = vec![];
+        if self.width > 760 {
+            items.push(("zoom", A::Menu(Menu::Zoom), format!("{}%", num(self.zoom))))
+        }
+        if self.width > 620 {
+            items.push(("wrap", A::Wrap, "↩".into()))
+        }
+        items.extend([
+            ("language", A::Menu(Menu::Language), tab.lang().into()),
+            (
+                "eol",
+                A::Menu(Menu::Eol),
+                if tab.crlf { "CRLF" } else { "LF" }.into(),
+            ),
+            (
+                "encoding",
+                A::Menu(Menu::Encoding),
+                tab.encoding.label().into(),
+            ),
+            (
+                "indent",
+                A::Menu(Menu::Indent),
+                indent_label(tab.spaces, tab.indent),
+            ),
+            (
+                "goto",
+                A::Jump,
+                two(K::Position, num(d.row() + 1), num(d.column() + 1)),
+            ),
+        ]);
+        let widths: Vec<_> = items
+            .iter()
+            // .ev-status button uses tabular numerals. Keep the Studio intrinsic
+            // widths as minima for fallback fonts with narrower figure advances.
+            .map(|(name, _, v)| {
+                let reference = match (*name, v.as_str()) {
+                    ("wrap", _) => return 14 + pad * 2,
+                    ("zoom", "100%") => 33,
+                    ("indent", _) => 33,
+                    ("encoding", "UTF-8") => 37,
+                    ("encoding", "GB18030") => 55,
+                    ("language", "Markdown") => 57,
+                    ("eol", "CRLF") => 28,
+                    ("eol", "LF") => 13,
+                    _ => 0,
+                };
+                let intrinsic = self.text.measure_styled(v, ui(s).tabular(true)).ceil() as i32;
+                intrinsic.max((reference as f32 * self.scale).round() as i32) + pad * 2
+            })
+            .collect();
+        let fit = ((x - 28 - gap * items.len() as i32) as f32 / widths.iter().sum::<i32>() as f32)
+            .min(1.);
+        for ((name, a, value), width) in items.into_iter().zip(widths) {
+            let width = (width as f32 * fit) as i32;
+            x -= width;
+            f.button(
+                self,
+                &format!("status.{name}"),
+                Rect::new(x, r.y + (r.height - h) / 2, width, h),
+                a,
+                value,
+                s,
+                name == "wrap" && tab.wrap,
             );
+            x -= gap
+        }
+        let mut summary = if tab.dirty() {
+            "●".to_owned()
+        } else {
+            "✓".to_owned()
+        };
+        if self.width > 760 {
+            summary += &format!("  {}", t(if tab.dirty() { K::Unsaved } else { K::Saved }))
+        }
+        if self.width > 940 {
+            summary += &format!(" · {}", one(K::Lines, num(d.lines())))
+        }
+        f.left(
+            Rect::new(12, r.y, x - 12, r.height),
+            summary,
+            ui(s),
+            th.text_3,
+        );
+    }
+
+    fn sidebar(&self, f: &mut Frame, r: Rect) {
+        let th = self.theme;
+        let s = self.scale;
+        let h = (29.4 * s).max(31.).round() as i32 + 1;
+        let head = 26 + (16.38 * s).max(20.).ceil() as i32;
+        let tab = self.tab();
+        let outline = if tab.outline.is_empty() {
+            0
+        } else {
+            (head + tab.outline.len() as i32 * h + 12).min((r.height as f32 * 0.36) as i32)
+        };
+        f.rail = Rect::new(0, r.y, RAIL, r.height - outline);
+        f.outline = Rect::new(0, r.y + r.height - outline, RAIL, outline);
+        f.box_(Rect::new(0, r.y, RAIL, r.height), th.sidebar, 0.);
+        f.register("sidebar", Rect::new(0, r.y, RAIL, r.height), A::Block);
+        let style = ui(10.92 * s).weight(WEIGHT_LABEL);
+        let title = self
+            .root
+            .file_name()
+            .and_then(|s| s.to_str())
+            .map(String::from)
+            .unwrap_or_else(super::sidebar::rail_heading);
+        f.left(
+            Rect::new(18, r.y + 3, RAIL - 62, head),
+            title,
+            style,
+            th.text_3,
+        );
+        f.button(
+            self,
+            "quick",
+            Rect::new(RAIL - 42, r.y + (head - 20) / 2, 26, 20),
+            A::Quick,
+            "⌕",
+            16.,
+            false,
+        );
+        for (i, row) in self.tree.iter().enumerate().skip(self.rail_top) {
+            let y = r.y + head + (i - self.rail_top) as i32 * h;
+            if y + h > f.outline.y {
+                break;
+            }
+            let a = if row.is_dir {
+                A::Folder(row.path.clone())
+            } else {
+                A::File(row.path.clone())
+            };
+            let area = Rect::new(10, y, RAIL - 20, h - 1);
+            let on = tab.path.as_ref() == Some(&row.path);
+            if f.hover.as_ref() == Some(&a) || on {
+                f.box_(area, if on { th.accent_soft } else { th.card_hover() }, 7.);
+            }
+            f.register(&format!("rail.{i}"), area, a);
+            let x = 18 + (16 * row.depth).min(112);
+            let mark = if row.is_dir {
+                if row.expanded { "⌄  ▱" } else { "›  ▱" }
+            } else {
+                syntax::mark(syntax::document_language(Some(&row.path)))
+            };
+            f.left(
+                Rect::new(x, y, 35, h),
+                mark,
+                ui(12.).weight(WEIGHT_LABEL),
+                syntax::roles(th.dark)[2],
+            );
+            let x = x + if row.is_dir { 43 } else { 24 };
+            f.left(
+                Rect::new(x, y, RAIL - x - 18, h),
+                &row.name,
+                ui(12. * s),
+                if on { th.accent } else { th.text_2 },
+            )
+        }
+        if outline > 0 {
+            let top = f.outline.y;
+            f.box_(Rect::new(0, top, RAIL, 1), th.hairline, 0.);
+            f.left(
+                Rect::new(18, top, RAIL - 36, head),
+                t(K::Outline),
+                style,
+                th.text_3,
+            );
+            for (i, (row, label)) in tab.outline.iter().skip(tab.outline_top).enumerate() {
+                let y = top + head + h * i as i32;
+                if y + h > r.y + r.height {
+                    break;
+                }
+                let rect = Rect::new(10, y, RAIL - 20, h - 1);
+                f.register("outline", rect, A::Line(*row));
+                f.left(
+                    Rect::new(18, y, RAIL - 36, h),
+                    format!("#   {label}"),
+                    ui(11.4 * s),
+                    th.text_2,
+                )
+            }
+        }
+        f.box_(Rect::new(RAIL - 1, r.y, 1, r.height), th.hairline, 0.);
+    }
+    fn welcome(&self, f: &mut Frame, r: Rect) {
+        let th = self.theme;
+        let s = self.scale;
+        let w = ((r.width as f32 * 0.88) as i32).min(680);
+        let x = (r.width - w) / 2;
+        let gap = if r.width <= 940 { 20 } else { 48 };
+        let single = r.width <= 620;
+        let col = if single {
+            w
+        } else {
+            ((w - gap) as f32 / 2.3).round() as i32
+        };
+        // .ev-home grid: 60px header + 10px margin + row gap. The group
+        // heading adds 16px above / 10px below its 0.91em label.
+        let head = (16.38 * s).round() as i32 + 26;
+        let h = (18. * s + 16.).max(40.).round() as i32;
+        let row_gap = if r.width <= 940 { 8 } else { 18 };
+        let header = 70 + row_gap;
+        let rows = self.recent.len().max(3) as i32;
+        let content = if single {
+            header + 2 * head + row_gap + (3 + self.recent.len().max(1) as i32) * h
+        } else {
+            header + head + rows * h
+        };
+        f.home_max = (content + 64 - r.height).max(0);
+        let y = r.y + ((r.height - content) / 2).max(4) - self.home_top.min(f.home_max);
+        f.box_(Rect::new(x, y, 60, 60), [0; 4], 0.).image = Some(icon("app", th.text));
+        f.left(
+            Rect::new(x + 75, y, w - 75, 60),
+            t(K::Home),
+            ui(24. * s).weight(WEIGHT_LABEL),
+            th.text,
+        );
+        let mut top = y + header;
+        for (idx, heading) in [K::Start, K::Recent].into_iter().enumerate() {
+            if single && idx == 1 {
+                top += head + 3 * h + row_gap
+            }
+            let left = if idx == 0 || single { x } else { x + col + gap };
+            let width = if idx == 0 { col } else { x + w - left };
+            f.left(
+                Rect::new(left + 8, top + 3, width - 16, head),
+                t(heading),
+                ui(10.92 * s).weight(WEIGHT_LABEL),
+                th.text_3,
+            );
+            let entries = if idx == 0 {
+                vec![
+                    (A::New, t(K::MenuNew), "Ctrl N".into()),
+                    (A::Open, format!("{}…", t(K::OpenFile)), "Ctrl O".into()),
+                    (A::Quick, t(K::Quick), "Ctrl P".into()),
+                ]
+            } else {
+                self.recent
+                    .iter()
+                    .map(|p| {
+                        (
+                            A::File(p.clone()),
+                            p.file_name()
+                                .unwrap_or_default()
+                                .to_string_lossy()
+                                .to_string(),
+                            p.parent()
+                                .and_then(|p| p.file_name())
+                                .unwrap_or_default()
+                                .to_string_lossy()
+                                .to_string(),
+                        )
+                    })
+                    .collect()
+            };
+            if entries.is_empty() {
+                let box_h = 34 + (18. * s).round() as i32;
+                f.box_(Rect::new(left, top + head + 12, width, box_h), [0; 4], 10.)
+                    .stroke = Some(Stroke {
+                    color: th.hairline,
+                    width: 1.,
+                    dashed: true,
+                });
+                f.left(
+                    Rect::new(left + 17, top + head + 12, width - 34, box_h),
+                    t(K::NoRecent),
+                    ui(12. * s),
+                    th.text_3,
+                )
+            }
+            for (i, (a, label, hint)) in entries.into_iter().enumerate() {
+                let y = top + head + i as i32 * h;
+                let rect = Rect::new(left, y, width, h);
+                if f.hover.as_ref() == Some(&a) {
+                    f.box_(rect, th.card_hover(), 7.);
+                }
+                if idx == 0 {
+                    f.box_(Rect::new(left + 8, y + (h - 16) / 2, 16, 16), [0; 4], 0.)
+                        .image = Some(icon(["new", "menu.open", "find"][i], th.accent));
+                }
+                f.register(&format!("home.{idx}.{i}"), rect, a);
+                let mono = TextStyle::new(10.56 * s, 15.84 * s, "JetBrains Mono");
+                let end = (self.text.measure_styled(&hint, mono).ceil() as i32 + 2).min(width / 3);
+                f.left(
+                    Rect::new(left + if idx == 0 { 34 } else { 8 }, y, width - 50 - end, h),
+                    label,
+                    ui(12. * s),
+                    th.text_2,
+                );
+                f.label(
+                    Rect::new(left + width - end - 8, y, end, h),
+                    hint,
+                    mono,
+                    th.text_3,
+                    TextAlign::Right,
+                )
+            }
+        }
+    }
+    fn find_bar(&mut self, f: &mut Frame, r: Rect) {
+        let h = self.field_h();
+        let s = self.scale * 12.;
+        let y = r.y + 9;
+        let x = r.x + 12;
+        let end = r.x + r.width - 12;
+        f.button(
+            self,
+            "expand",
+            Rect::new(x, y, 34, h),
+            A::Expand,
+            if self.search.expanded { "⌄" } else { "›" },
+            16.,
+            false,
+        );
+        let count = self.search.hits.len();
+        let label = if self.search.invalid {
+            t(K::RegexError)
+        } else if count == 0 {
+            t(K::NoMatchesShort)
+        } else {
+            format!("{} / {}", num(self.search.current + 1), num(count))
+        };
+        let cw = (self.measure(&label, s) + 12).min(125);
+        let start = end - 3 * 37 - 3 * 39 - cw;
+        f.input(
+            self,
+            Rect::new(x + 39, y, start - x - 44, h),
+            Focus::Query,
+            K::SearchPlaceholder,
+        );
+        for (i, (a, label, on)) in [
+            (A::Exact, "Aa", self.search.exact),
+            (A::Word, "ab", self.search.word),
+            (A::Regex, ".*", self.search.regex),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            f.button(
+                self,
+                &format!("option.{i}"),
+                Rect::new(start + i as i32 * 37, y, 32, h),
+                a,
+                label,
+                s,
+                on,
+            )
+        }
+        f.label(
+            Rect::new(start + 111, y, cw, h),
+            label,
+            ui(s),
+            if self.search.invalid {
+                self.theme.danger
+            } else {
+                self.theme.text_3
+            },
+            TextAlign::Center,
+        );
+        for (i, (a, label)) in [(A::Next(-1), "↑"), (A::Next(1), "↓"), (A::Hide, "×")]
+            .into_iter()
+            .enumerate()
+        {
+            f.button(
+                self,
+                &format!("nav.{i}"),
+                Rect::new(end - 112 + i as i32 * 39, y, 34, h),
+                a,
+                label,
+                16.,
+                false,
+            )
+        }
+        if self.search.expanded {
+            let y = y + h + 7;
+            let mut right = end;
+            for (name, key, all) in [
+                ("replace.all", K::ReplaceAll, true),
+                ("replace.one", K::Replace, false),
+            ] {
+                let caption = t(key);
+                let w = (self.measure(&caption, s) + 16).min((end - x - 160) / 2);
+                right -= w;
+                f.button(
+                    self,
+                    name,
+                    Rect::new(right, y, w, h),
+                    A::Replace(all),
+                    caption,
+                    s,
+                    false,
+                );
+                right -= 5
+            }
+            f.input(
+                self,
+                Rect::new(x + 39, y, right - x - 39, h),
+                Focus::Replacement,
+                K::Replace,
+            )
         }
     }
 }
+mod overlays;

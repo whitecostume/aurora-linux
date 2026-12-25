@@ -1,127 +1,147 @@
-//! Each tab owns its document, caret history and viewport, even while active.
-
-use super::{App, Document, Path, Status, editor};
-
-pub(super) struct EditorTab {
-    pub(super) document: Document,
-    pub(super) scroll_line: usize,
-    pub(super) scroll_column: usize,
+use super::{
+    App, PathBuf,
+    codec::Encoding,
+    dialogs::{Focus, Modal},
+    document::Document,
+    editor::{Key, one, t},
+    syntax,
+};
+#[derive(Default)]
+pub struct Tab {
+    pub doc: Document,
+    pub path: Option<PathBuf>,
+    pub stamp: Option<super::io::Stamp>,
+    pub encoding: Encoding,
+    pub utf16_without_bom: bool,
+    pub wrap_offset: usize,
+    pub crlf: bool,
+    pub saved_crlf: bool,
+    pub language: Option<&'static str>,
+    pub spaces: bool,
+    pub indent: usize,
+    pub top: usize,
+    pub left: usize,
+    pub wrap: bool,
+    pub split: bool,
+    pub external: bool,
+    pub ignore_change: bool,
+    pub outline: Vec<(usize, String)>,
+    pub outline_top: usize,
 }
-
-impl EditorTab {
-    pub(super) fn new(document: Document) -> Self {
+impl Tab {
+    pub fn blank() -> Self {
         Self {
-            document,
-            scroll_line: 0,
-            scroll_column: 0,
+            spaces: true,
+            indent: 4,
+            ..Default::default()
+        }
+    }
+    pub fn dirty(&self) -> bool {
+        self.doc.modified() || self.crlf != self.saved_crlf
+    }
+    pub fn lang(&self) -> &'static str {
+        self.language
+            .unwrap_or_else(|| syntax::document_language(self.path.as_deref()))
+    }
+    pub fn name(&self) -> String {
+        self.path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| t(Key::Untitled))
+    }
+    pub fn outline(&mut self) {
+        self.outline.clear();
+        if self.lang() != "Markdown" || self.doc.body().len_bytes() > 2 * 1024 * 1024 {
+            return;
+        }
+        for (i, row) in self.doc.body().lines().enumerate() {
+            if row.get_char(0) == Some('#') {
+                let s: String = row.chars().take(120).collect();
+                let head = s.trim_start_matches('#');
+                if head.starts_with(' ') {
+                    self.outline.push((i, head.trim().to_string()))
+                }
+            }
         }
     }
 }
-
 impl App {
-    /// Close the window unless the buffer has unsaved changes.
-    ///
-    /// The compositor's close button and the tab's × share this path: there is
-    /// no modal dialog yet, so an unsaved buffer keeps the window open and says
-    /// how to save or discard.
-    pub(super) fn try_close(&mut self) {
-        if self.tabs[self.active_tab].document.modified()
-            && !self.tabs[self.active_tab]
-                .document
-                .lines()
-                .iter()
-                .all(|line| line.is_empty())
-        {
-            self.status = Some(Status::UnsavedChanges);
-            self.needs_redraw = true;
+    pub fn tab(&self) -> &Tab {
+        &self.tabs[self.active]
+    }
+    pub fn tab_mut(&mut self) -> &mut Tab {
+        &mut self.tabs[self.active]
+    }
+    pub fn title(&self) -> String {
+        if self.home {
+            return t(Key::AppTitle);
+        }
+        one(
+            if self.tab().dirty() {
+                Key::WindowTitleModified
+            } else {
+                Key::WindowTitle
+            },
+            self.tab().name(),
+        )
+    }
+    pub fn switch(&mut self, i: usize) {
+        if i >= self.tabs.len() {
             return;
         }
-        self.exit = true;
+        self.active = i;
+        self.home = false;
+        self.focus = Focus::Body;
+        self.menu = None;
+        self.error = None;
+        self.scan();
     }
-
-    pub(super) fn title(&self) -> String {
-        let name = self.tabs[self.active_tab]
-            .document
-            .path()
-            .and_then(|path| path.file_name())
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| editor::t(editor::Key::Untitled).to_string());
-        if self.tabs[self.active_tab].document.modified() {
-            editor::one(editor::Key::WindowTitleModified, name)
+    pub fn add(&mut self, tab: Tab) {
+        if self.home {
+            self.tabs.clear()
+        }
+        self.tabs.push(tab);
+        self.switch(self.tabs.len() - 1);
+    }
+    pub fn close_tab(&mut self, i: usize) {
+        if self.home || i >= self.tabs.len() {
+            return;
+        }
+        if self.tabs[i].dirty() {
+            self.switch(i);
+            self.modal = Some(Modal::Close(false));
+            return;
+        }
+        self.remove(i)
+    }
+    fn remove(&mut self, i: usize) {
+        self.tabs.remove(i);
+        if self.tabs.is_empty() {
+            // Keep a non-editable empty backing buffer for the welcome scene.
+            self.tabs.push(Tab::blank());
+            self.switch(0);
+            self.home = true;
+            self.search.open = false;
         } else {
-            editor::one(editor::Key::WindowTitle, name)
+            self.switch((self.active - usize::from(i < self.active)).min(self.tabs.len() - 1))
         }
     }
-
-    pub(super) fn refresh_title(&mut self) {
-        self.needs_redraw = true;
-    }
-
-    pub(super) fn tab_label(&self, idx: usize) -> String {
-        let doc = &self.tabs[idx].document;
-        let base = doc
-            .path()
-            .and_then(|path| path.file_name())
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| editor::t(editor::Key::Untitled).to_string());
-        if doc.modified() {
-            format!("• {base}")
+    pub fn close_window(&mut self) {
+        if self.pending.is_some() || self.modal.is_some() {
+            return;
+        }
+        if let Some(i) = self.tabs.iter().position(Tab::dirty) {
+            self.switch(i);
+            self.modal = Some(Modal::Close(true));
         } else {
-            base
+            self.exit = true
         }
     }
-
-    pub(super) fn switch_to_tab(&mut self, index: usize) {
-        if index == self.active_tab || index >= self.tabs.len() {
-            return;
+    pub fn finish_close(&mut self, window: bool) {
+        self.remove(self.active);
+        if window {
+            self.close_window()
         }
-        self.active_tab = index;
-        if let Some(parent) = self.tabs[self.active_tab]
-            .document
-            .path()
-            .and_then(Path::parent)
-        {
-            self.rail_root = parent.to_path_buf();
-        }
-        self.refresh_title();
-        self.ensure_caret_visible();
-    }
-
-    /// Create and focus a new blank tab while keeping every existing tab's
-    /// document, caret and unsaved edits untouched (UF2).
-    pub(super) fn new_tab(&mut self) {
-        self.tabs.push(EditorTab::new(Document::empty()));
-        self.active_tab = self.tabs.len() - 1;
-        self.prompt = None;
-        self.refresh_title();
-    }
-
-    pub(super) fn close_tab(&mut self, index: usize) {
-        if index >= self.tabs.len() {
-            return;
-        }
-        if self.tabs.len() == 1 {
-            self.try_close();
-            return;
-        }
-        if index != self.active_tab {
-            self.switch_to_tab(index);
-        }
-        if self.tabs[self.active_tab].document.modified() {
-            self.status = Some(Status::UnsavedChanges);
-            self.needs_redraw = true;
-            return;
-        }
-        self.tabs.remove(index);
-        let next = index.min(self.tabs.len() - 1);
-        self.active_tab = next;
-        self.refresh_title();
-        self.ensure_caret_visible();
-    }
-
-    pub(super) fn find_open_tab(&self, path: &Path) -> Option<usize> {
-        self.tabs
-            .iter()
-            .position(|tab| tab.document.path() == Some(path))
     }
 }

@@ -1,8 +1,5 @@
 #!/usr/bin/env bash
-# UF2 end-to-end test: visible Open/New menu buttons, Open launching native
-# picker (cancel preserves active tab, caret, and unsaved edits), pinned
-# right-end `+` clickable even when tabs overflow, New and `+` both creating
-# focused blank tabs without disturbing original content, and existing shortcuts.
+# UF21 native toolbar, picker, tab overflow, popup toggling and close protection.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 if [[ ${1:-} != --inside ]]; then
@@ -24,6 +21,7 @@ export WAYLAND_DISPLAY=wayland-editor-uf2
 mkdir -m 700 "$XDG_RUNTIME_DIR"
 mkdir -p "$XDG_CONFIG_HOME/aurora"
 
+printf '%s\n' '{"text_size":100,"language":"zh-CN"}' >"$XDG_CONFIG_HOME/aurora/settings.json"
 NOTES="$tmp/notes.txt"
 printf 'hello world\nsecond line\n' >"$NOTES"
 
@@ -100,6 +98,25 @@ last_state() {
     grep '^editor-state ' "$ed_log" | tail -1
 }
 
+wait_for_log "$ed_log" 'width=1182 height=716 .*toolbar=46 rail=224 status=36 path=36 find=0 .*source=958x598+224+82 gutter=50'
+# Same anchor closes both the root and either encoding submenu.
+click_layout editor.status.encoding
+grep -q 'menu=Some(Encoding)' <<<"$(last_state)"
+click_layout editor.status.encoding
+grep -q 'menu=None' <<<"$(last_state)"
+for i in 0 1; do
+    click_layout editor.status.encoding
+    click_layout editor.option.Encoding.$i
+    grep -Eq 'menu=Some\((Reopen|Convert)\)' <<<"$(last_state)"
+    click_layout editor.status.encoding
+    grep -q 'menu=None' <<<"$(last_state)"
+done
+click_layout editor.status.encoding
+click_layout editor.status.eol
+grep -q 'menu=Some(Eol)' <<<"$(last_state)"
+key 1
+sleep .25
+grep -q 'menu=None' <<<"$(last_state)"
 # 1) Make an unsaved edit and advance caret (type "abc" -> caret 0:3, modified=true).
 key 30; key 48; key 46 # a b c
 sleep .25
@@ -129,7 +146,7 @@ grep -q 'tabs=2 active=1 caret=0:0 modified=false lines=1' <<<"$s_new" || {
 
 # A round trip must bring back both the edited document and its own caret.
 click_layout editor.tab.0
-grep -q 'tabs=2 active=0 caret=0:3 modified=true lines=2' <<<"$(last_state)"
+grep -q 'tabs=2 active=0 caret=0:3 modified=true lines=3' <<<"$(last_state)"
 click_layout editor.tab.1
 grep -q 'tabs=2 active=1 caret=0:0 modified=false lines=1' <<<"$(last_state)"
 
@@ -144,21 +161,46 @@ ctrl_key 17 # Ctrl+W -> tabs=3
 sleep .25
 grep -q 'tabs=3 ' <<<"$(last_state)" || { echo "Ctrl+W failed: $(last_state)" >&2; exit 1; }
 
-# 5) Create overflowing tabs (10 more via Ctrl+N -> 13 tabs), then click pinned `+`
-#    button at the right end of the tab strip -> creates & focuses tab 14 cleanly.
+# 5) The single left New action remains available at overflow.
 for _ in {1..10}; do
     ctrl_key 49
     sleep .08
 done
 sleep .25
 grep -q 'tabs=13 active=12' <<<"$(last_state)" || { echo "Overflow tabs setup failed: $(last_state)" >&2; exit 1; }
-click_layout editor.tab.add
-s_plus=$(last_state)
-grep -q 'tabs=14 active=13 caret=0:0 modified=false lines=1' <<<"$s_plus" || {
-    echo "Pinned + button failed during tab overflow: $s_plus" >&2; exit 1
-}
-
-# Verify Open, New, and pinned + buttons stay non-overlapping even with 14 overflowing tabs.
+click_layout editor.menu.new
+grep -q 'tabs=14 active=13 caret=0:0 modified=false lines=1' <<<"$(last_state)"
+click_layout editor.tabs
+grep -q 'menu=Some(Tabs)' <<<"$(last_state)"
+click_layout editor.option.Tabs.0
+grep -q 'active=0 caret=0:3 modified=true' <<<"$(last_state)"
+ctrl_key 16
+sleep .25
+grep -q 'modal=true' <<<"$(last_state)"
+key 1
+sleep .25
+grep -q 'active=0 caret=0:3 modified=true .*modal=false' <<<"$(last_state)"
+ctrl_key 35
+sleep .25
+key 30
+sleep .25
+grep -q 'matches=1 ' <<<"$(last_state)"
+key 15
+key 45
+sleep .2
+click_layout editor.replace.all
+key 1
+ctrl_key 31
+sleep .35
+grep -q '^xbchello world' "$NOTES"
+ctrl_key 25
+sleep .35
+click_layout editor.browse
+wait_for_log "$comp_log" 'mapped window id=3'
+key 1
+sleep .35
+grep -q 'modal=true' <<<"$(last_state)"
+key 1
 python3 - "$ed_log" <<'PY'
 import re, sys
 from pathlib import Path
@@ -169,10 +211,11 @@ def last_rect(name):
     return tuple(map(int, matches[-1]))
 o = last_rect("editor.menu.open")
 n = last_rect("editor.menu.new")
-a = last_rect("editor.tab.add")
+assert "editor.tab.add" not in log
+a = last_rect("editor.tabs")
 assert o[0] + o[2] < n[0], (o, n)
 assert n[0] + n[2] < a[0], (n, a)
 assert a[2] >= 24 and a[3] >= 24, a
 PY
 
-echo "UF2 editor passed: visible Open/New, cancel preserves caret & edits, pinned + clickable on 14-tab overflow, shortcuts OK"
+echo "UF21 editor passed: menus, picker, tab overflow, close protection, search and replace"
