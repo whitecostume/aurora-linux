@@ -1,0 +1,9 @@
+{
+  "variants": [
+    "generic",
+    "nvidia-580",
+    "nvidia-open",
+    "virtualbox"
+  ],
+  "notes": "## What's New\n\n- The redesigned Text Editor keeps multiple files in tabs and lets you find files in the current project with Ctrl+P. Open local files with Ctrl+O and save a copy with Ctrl+Shift+S. Closing the window checks each tab for unsaved changes.\n- Search and replace supports case-sensitive, whole-word, and regular-expression matching. Undo a Replace All in one step. The editor also supports split views with synchronized scrolling, and can reopen files using UTF-8, UTF-16, GBK, or GB18030. If a file changes on disk, reload it or save your edits to a different path.\n- During window resizing, the compositor keeps the preview aligned with the dragged edge while the app updates its contents. The editor and Files confirm the final size on release.\n\n## Known Limitations\n\n- Markdown outlines are disabled for files larger than 2 MiB. Syntax highlighting across lines and complex Markdown rendering are still incomplete.\n- Very long lines, input methods on physical hardware, and GPU resize latency still need validation."
+}
