@@ -448,7 +448,11 @@ impl App {
         }
     }
 
-    pub fn draw_storage_places(&mut self, canvas: &mut super::GpuPainter, sidebar: &sidebar::Layout) {
+    pub fn draw_storage_places(
+        &mut self,
+        canvas: &mut super::GpuPainter,
+        sidebar: &sidebar::Layout,
+    ) {
         let row = sidebar.items[sidebar::Item::Trash.index()].rect;
         let pitch = row.height as i32 + 2;
         let text = color(self.theme.text_2);

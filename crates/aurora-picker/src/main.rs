@@ -20,8 +20,8 @@ use std::{
 use anyhow::{Result, bail};
 use aurora_common::{i18n, settings::Settings, theme::Theme};
 use aurora_text::{
-    InputStyle, Movement, TextColor, TextInput, TextRenderer, TextStyle, WEIGHT_BODY,
-    WEIGHT_LABEL, WEIGHT_TITLE,
+    InputStyle, Movement, TextColor, TextInput, TextRenderer, TextStyle, WEIGHT_BODY, WEIGHT_LABEL,
+    WEIGHT_TITLE,
 };
 use aurora_ui::{
     app::{
@@ -673,50 +673,51 @@ impl App {
         );
 
         let label = |size, line, weight| TextStyle::new(size, line, "Inter").weight(weight);
-        let btn_el = |name: &str, w: f32, text: String, primary: bool, enabled: bool, focused: bool| {
-            let ink = if !enabled {
-                theme.text_3
-            } else if primary {
-                theme.on_accent
-            } else {
-                theme.text
+        let btn_el =
+            |name: &str, w: f32, text: String, primary: bool, enabled: bool, focused: bool| {
+                let ink = if !enabled {
+                    theme.text_3
+                } else if primary {
+                    theme.on_accent
+                } else {
+                    theme.text
+                };
+                let mut el = Element::row()
+                    .name(name)
+                    .size(w, CONTROL_H as f32)
+                    .radius(8.0)
+                    .align_items(LayoutAlignItems::CENTER)
+                    .justify_content(LayoutJustify::CENTER)
+                    .bg(if primary && enabled {
+                        theme.accent
+                    } else {
+                        theme.card()
+                    })
+                    .cursor(if enabled {
+                        CursorHint::Pointer
+                    } else {
+                        CursorHint::Default
+                    })
+                    .child(
+                        Element::label(
+                            SceneLabel::new(text, label(12.0, 18.0, WEIGHT_LABEL))
+                                .color(ink)
+                                .align(TextAlign::Center)
+                                .single_line()
+                                .vertical_center(),
+                        )
+                        .h_full(),
+                    );
+                if focused {
+                    el = el.border(theme.accent, 1.5);
+                } else if !(primary && enabled) {
+                    el = el.border(theme.glass_border, 1.0);
+                }
+                if enabled {
+                    el = el.interactive();
+                }
+                el
             };
-            let mut el = Element::row()
-                .name(name)
-                .size(w, CONTROL_H as f32)
-                .radius(8.0)
-                .align_items(LayoutAlignItems::CENTER)
-                .justify_content(LayoutJustify::CENTER)
-                .bg(if primary && enabled {
-                    theme.accent
-                } else {
-                    theme.card()
-                })
-                .cursor(if enabled {
-                    CursorHint::Pointer
-                } else {
-                    CursorHint::Default
-                })
-                .child(
-                    Element::label(
-                        SceneLabel::new(text, label(12.0, 18.0, WEIGHT_LABEL))
-                            .color(ink)
-                            .align(TextAlign::Center)
-                            .single_line()
-                            .vertical_center(),
-                    )
-                    .h_full(),
-                );
-            if focused {
-                el = el.border(theme.accent, 1.5);
-            } else if !(primary && enabled) {
-                el = el.border(theme.glass_border, 1.0);
-            }
-            if enabled {
-                el = el.interactive();
-            }
-            el
-        };
 
         // Top toolbar: Up button, optional tree toggle, path bar, copy-path button.
         let mut crumb_targets: Vec<(String, PathBuf)> = Vec::new();
@@ -733,15 +734,18 @@ impl App {
                 radius: 8.0,
                 padding: 10.0,
             };
-            Element::box_().flex_1().h(CONTROL_H as f32).child(text_input(
-                &self.path_input,
-                input_style,
-                true,
-                picker_l10n::t(PickerKey::PickerPathPlaceholder),
-                None,
-                CONTROL_H as f32,
-                Some("picker.path_input".into()),
-            ))
+            Element::box_()
+                .flex_1()
+                .h(CONTROL_H as f32)
+                .child(text_input(
+                    &self.path_input,
+                    input_style,
+                    true,
+                    picker_l10n::t(PickerKey::PickerPathPlaceholder),
+                    None,
+                    CONTROL_H as f32,
+                    Some("picker.path_input".into()),
+                ))
         } else {
             let crumbs = uf3::breadcrumbs(&self.current_dir);
             let crumb_style = TextStyle::new(11.5, 16.0, "JetBrains Mono");
@@ -928,17 +932,17 @@ impl App {
                         .padding(0.0, 8.0, 0.0, 8.0 + indent)
                         .align_items(LayoutAlignItems::CENTER)
                         .radius(5.0)
-                        .bg(if active { theme.accent_soft } else { [0, 0, 0, 0] })
+                        .bg(if active {
+                            theme.accent_soft
+                        } else {
+                            [0, 0, 0, 0]
+                        })
                         .interactive()
                         .cursor(CursorHint::Pointer)
                         .child(
                             Element::text(
                                 format!("{glyph} {}", row.name),
-                                label(
-                                    12.0,
-                                    17.0,
-                                    if active { WEIGHT_LABEL } else { WEIGHT_BODY },
-                                ),
+                                label(12.0, 17.0, if active { WEIGHT_LABEL } else { WEIGHT_BODY }),
                             )
                             .text_color(if active { theme.text } else { theme.text_2 })
                             .single_line()
@@ -1181,17 +1185,17 @@ impl App {
                         .px(8.0)
                         .align_items(LayoutAlignItems::CENTER)
                         .radius(5.0)
-                        .bg(if active { theme.accent_soft } else { [0, 0, 0, 0] })
+                        .bg(if active {
+                            theme.accent_soft
+                        } else {
+                            [0, 0, 0, 0]
+                        })
                         .interactive()
                         .cursor(CursorHint::Pointer)
                         .child(
                             Element::text(
                                 f.label.clone(),
-                                label(
-                                    12.0,
-                                    17.0,
-                                    if active { WEIGHT_LABEL } else { WEIGHT_BODY },
-                                ),
+                                label(12.0, 17.0, if active { WEIGHT_LABEL } else { WEIGHT_BODY }),
                             )
                             .text_color(theme.text)
                             .single_line(),

@@ -1582,7 +1582,8 @@ impl Shell {
         let fonts = self.ribbon_text.engine();
         let mut row = E::row().w(area_w as f32).wrap().gap(gap as f32);
         for (i, label) in labels.iter().enumerate() {
-            let width = (fonts.measure_styled(label, style).ceil() as i32 + 2 * px(pad)).min(area_w);
+            let width =
+                (fonts.measure_styled(label, style).ceil() as i32 + 2 * px(pad)).min(area_w);
             row = row.child(
                 E::box_()
                     .name(format!("c.{i}"))
@@ -2754,7 +2755,13 @@ impl Shell {
             row = row.child(btn);
         }
         let mut ui_ids = aurora_ui::scene::IdGen(ids.0);
-        let out = layout_with_ids(row, width, height, Some(self.ribbon_text.engine()), &mut ui_ids);
+        let out = layout_with_ids(
+            row,
+            width,
+            height,
+            Some(self.ribbon_text.engine()),
+            &mut ui_ids,
+        );
         ids.0 = ui_ids.0;
         for (name, _, _, action) in &items {
             if let Some(r) = out.rect(name) {
@@ -2818,7 +2825,8 @@ impl Shell {
             .justify_content(LayoutJustify::CENTER)
             .flex_shrink(0.0);
         if let Some(icon) = orb_icon {
-            orb = orb.child(E::image(alpha_mask_icon(&icon, [255, 255, 255, 255])).size(16.0, 16.0));
+            orb =
+                orb.child(E::image(alpha_mask_icon(&icon, [255, 255, 255, 255])).size(16.0, 16.0));
         }
 
         let mut close_btn = E::label(
@@ -2899,7 +2907,10 @@ impl Shell {
         let scope_style = TextStyle::new(8.0, 11.0, "Inter");
         let mut steps_col = E::column().w_full().margin(10.0, 0.0, 0.0, 0.0);
         for (step, icon_img) in plan.steps.iter().zip(step_icons.iter()) {
-            let scope_w = fonts.measure_styled(&step.scope, scope_style).ceil().max(1.0);
+            let scope_w = fonts
+                .measure_styled(&step.scope, scope_style)
+                .ceil()
+                .max(1.0);
             let mut step_row = E::row()
                 .w_full()
                 .h(34.0)

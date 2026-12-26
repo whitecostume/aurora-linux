@@ -215,8 +215,7 @@ impl Installer {
             theme.text_2
         };
 
-        let btn_style =
-            TextStyle::new(12.0, 18.0, "Inter").weight(aurora_text::WEIGHT_LABEL);
+        let btn_style = TextStyle::new(12.0, 18.0, "Inter").weight(aurora_text::WEIGHT_LABEL);
         let mk_btn = |name: &str, label: String, primary: bool, focused: bool| {
             let mut el = Element::row()
                 .name(name)
@@ -266,7 +265,12 @@ impl Installer {
             Element::row()
                 .w_full()
                 .justify_content(LayoutJustify::END)
-                .child(mk_btn("font.close", picker::t(Key::FontClose), false, false))
+                .child(mk_btn(
+                    "font.close",
+                    picker::t(Key::FontClose),
+                    false,
+                    false,
+                ))
         };
 
         let root = Element::column()

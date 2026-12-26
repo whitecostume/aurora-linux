@@ -1134,10 +1134,8 @@ impl App {
             {
                 let x = (pad_x + cursor_column as f32 * cell_w).round() as i32;
                 let y = (pad_y + cursor_row as f32 * cell_h).round() as i32;
-                let mut n = SceneNode::new(
-                    ids.next_id(),
-                    SceneRect::xywh(x, y, cell_w_px, cell_h_px),
-                );
+                let mut n =
+                    SceneNode::new(ids.next_id(), SceneRect::xywh(x, y, cell_w_px, cell_h_px));
                 if cursor_shape == CursorShape::Block {
                     n.fill = Some(Fill::Solid([
                         cursor_rgba[0],

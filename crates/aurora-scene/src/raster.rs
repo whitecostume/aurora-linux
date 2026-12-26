@@ -341,7 +341,8 @@ fn draw(
                     let ramp =
                         gradient::Colors::new(&colors, Some(&positions), TileMode::Clamp, None);
                     let g = gradient::Gradient::new(ramp, gradient::Interpolation::default());
-                    if let Some(shader) = gradient::shaders::radial_gradient(((cx, cy), r), &g, None)
+                    if let Some(shader) =
+                        gradient::shaders::radial_gradient(((cx, cy), r), &g, None)
                     {
                         paint.set_color(Color::WHITE);
                         paint.set_shader(shader);

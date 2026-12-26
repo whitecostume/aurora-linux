@@ -267,14 +267,7 @@ impl Page {
                     } else {
                         colors.text
                     };
-                    canvas.draw_styled(
-                        value,
-                        at.x,
-                        at.y,
-                        at.width as f32,
-                        *style,
-                        ink(color),
-                    );
+                    canvas.draw_styled(value, at.x, at.y, at.width as f32, *style, ink(color));
                 }
                 Element::Card(_) => {
                     fill(canvas, at, layout::CARD_RADIUS, card);

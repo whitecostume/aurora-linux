@@ -551,15 +551,8 @@ impl TextInputSession {
             field.set_scroll(preview.field.scroll());
             return (caret, preview.show_caret);
         }
-        let caret = painter.draw_text_input_caret(
-            fonts,
-            field,
-            rect,
-            style,
-            focused,
-            placeholder,
-            None,
-        );
+        let caret =
+            painter.draw_text_input_caret(fonts, field, rect, style, focused, placeholder, None);
         (caret, true)
     }
 }

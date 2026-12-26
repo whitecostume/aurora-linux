@@ -475,7 +475,12 @@ impl Shell {
         let inset = px(MENU_INSET);
         let sep_head = E::box_()
             .h(1.0)
-            .margin(0.0, inset as f32, (px(FIRST_ROW) - px(53) - 1).max(0) as f32, inset as f32)
+            .margin(
+                0.0,
+                inset as f32,
+                (px(FIRST_ROW) - px(53) - 1).max(0) as f32,
+                inset as f32,
+            )
             .bg(theme.hairline);
 
         let mut panel = E::column()
@@ -494,12 +499,17 @@ impl Shell {
             entries.iter().zip(glyphs.iter()).enumerate()
         {
             if index == 3 {
-                let sep_h = px(FIRST_ROW + 3 * ROW_HEIGHT + SEPARATOR)
-                    - px(FIRST_ROW + 3 * ROW_HEIGHT);
+                let sep_h =
+                    px(FIRST_ROW + 3 * ROW_HEIGHT + SEPARATOR) - px(FIRST_ROW + 3 * ROW_HEIGHT);
                 panel = panel.child(
                     E::column()
                         .h(sep_h.max(1) as f32)
-                        .margin(0.0, px(MENU_INSET + 2) as f32, 0.0, px(MENU_INSET + 2) as f32)
+                        .margin(
+                            0.0,
+                            px(MENU_INSET + 2) as f32,
+                            0.0,
+                            px(MENU_INSET + 2) as f32,
+                        )
                         .justify_content(LayoutJustify::CENTER)
                         .child(E::box_().w_full().h(1.0).bg(theme.hairline)),
                 );
@@ -664,11 +674,14 @@ impl Shell {
             .align_items(LayoutAlignItems::CENTER)
             .child(
                 E::label(
-                    SceneLabel::new("!", TextStyle::new(13.0, 20.0, "Inter").weight(WEIGHT_STRONG))
-                        .color(theme.surface)
-                        .align(TextAlign::Center)
-                        .single_line()
-                        .vertical_center(),
+                    SceneLabel::new(
+                        "!",
+                        TextStyle::new(13.0, 20.0, "Inter").weight(WEIGHT_STRONG),
+                    )
+                    .color(theme.surface)
+                    .align(TextAlign::Center)
+                    .single_line()
+                    .vertical_center(),
                 )
                 .size(CRASH_ICON as f32, CRASH_ICON as f32)
                 .radius(10.0)
@@ -677,10 +690,13 @@ impl Shell {
             )
             .child(
                 E::label(
-                    SceneLabel::new(title, TextStyle::new(18.0, 24.0, "Inter").weight(WEIGHT_TITLE))
-                        .color(theme.text)
-                        .single_line()
-                        .vertical_center(),
+                    SceneLabel::new(
+                        title,
+                        TextStyle::new(18.0, 24.0, "Inter").weight(WEIGHT_TITLE),
+                    )
+                    .color(theme.text)
+                    .single_line()
+                    .vertical_center(),
                 )
                 .flex_1()
                 .min_w(1.0)
@@ -722,15 +738,27 @@ impl Shell {
                         .justify_content(LayoutJustify::END)
                         .gap(8.0)
                         .margin(8.0, 0.0, 0.0, 0.0)
-                        .child(secondary_btn("crash.select", &select, menu.selection == Some(3)))
-                        .child(secondary_btn("crash.copy", &copy, menu.selection == Some(2))),
+                        .child(secondary_btn(
+                            "crash.select",
+                            &select,
+                            menu.selection == Some(3),
+                        ))
+                        .child(secondary_btn(
+                            "crash.copy",
+                            &copy,
+                            menu.selection == Some(2),
+                        )),
                 );
         }
 
         let bottom_actions = E::row()
             .w_full()
             .align_items(LayoutAlignItems::CENTER)
-            .child(secondary_btn("crash.toggle", toggle, menu.selection == Some(1)))
+            .child(secondary_btn(
+                "crash.toggle",
+                toggle,
+                menu.selection == Some(1),
+            ))
             .child(E::spacer())
             .child(ok_btn);
 
@@ -744,7 +772,8 @@ impl Shell {
             .child(dialog);
 
         let mut ui_ids = aurora_ui::scene::IdGen(2);
-        let out = aurora_ui::flex::layout_with_ids(root_el, width, height, Some(fonts), &mut ui_ids);
+        let out =
+            aurora_ui::flex::layout_with_ids(root_el, width, height, Some(fonts), &mut ui_ids);
         let to_region = |name: &str| {
             out.rect(name)
                 .map(|r| Region::new(r.left, r.top, r.width(), r.height()))

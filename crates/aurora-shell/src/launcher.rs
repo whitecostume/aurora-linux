@@ -980,14 +980,8 @@ impl Shell {
             })
             .child(inner);
         let mut ui_ids = aurora_ui::scene::IdGen(ids.0);
-        let mut node = layout_with_ids(
-            outer,
-            w,
-            h,
-            Some(self.ribbon_text.engine()),
-            &mut ui_ids,
-        )
-        .root;
+        let mut node =
+            layout_with_ids(outer, w, h, Some(self.ribbon_text.engine()), &mut ui_ids).root;
         ids.0 = ui_ids.0;
         node.bounds = region_rect(card);
         root.children.push(node);

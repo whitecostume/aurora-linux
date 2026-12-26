@@ -147,7 +147,15 @@ fn footer_bar(
             actions.push((n.clone(), a));
             n
         });
-        plan_button(label, Some(96.0), BUTTON_HEIGHT, theme, accent, right_name, true)
+        plan_button(
+            label,
+            Some(96.0),
+            BUTTON_HEIGHT,
+            theme,
+            accent,
+            right_name,
+            true,
+        )
     });
     Element::row()
         .w_full()
@@ -254,9 +262,7 @@ fn build_partition(
             .align_items(LayoutAlignItems::CENTER)
             .justify_content(LayoutJustify::CENTER)
             .flex_shrink(0.0)
-            .maybe_child(selected.then(|| {
-                Element::box_().size(8.0, 8.0).radius(4.0).bg(accent)
-            }));
+            .maybe_child(selected.then(|| Element::box_().size(8.0, 8.0).radius(4.0).bg(accent)));
         let detail = if layout == PartitionLayout::Reserved && !enabled {
             "Available on disks of 40 GiB or larger."
         } else {
@@ -451,11 +457,7 @@ fn build_recovery_scan(
             ),
             recovery::Scan::Ready(_) => ("No internal or removable disk detected.", theme.text_2),
         };
-        diag_panel = diag_panel.child(
-            Element::text(message, LABEL)
-                .text_color(ink)
-                .max_lines(2),
-        );
+        diag_panel = diag_panel.child(Element::text(message, LABEL).text_color(ink).max_lines(2));
     }
 
     let instructions = [
@@ -591,7 +593,11 @@ fn build_recovery_options(
         .gap(4.0)
         .radius(12.0)
         .bg(theme.surface)
-        .child(Element::text(disk, HEADING).text_color(theme.text).single_line())
+        .child(
+            Element::text(disk, HEADING)
+                .text_color(theme.text)
+                .single_line(),
+        )
         .maybe_child(target.map(|t| {
             Element::text(
                 format!("{} · {}", t.disk.model, t.disk.display_size()),

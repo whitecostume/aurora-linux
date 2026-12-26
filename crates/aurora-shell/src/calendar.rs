@@ -388,8 +388,18 @@ impl crate::Shell {
                 E::row()
                     .gap(NAV_GAP as f32)
                     .flex_shrink(0.0)
-                    .child(nav_btn("cal.prev", CalendarControl::Previous, "‹", prev_hover_amt))
-                    .child(nav_btn("cal.next", CalendarControl::Next, "›", next_hover_amt)),
+                    .child(nav_btn(
+                        "cal.prev",
+                        CalendarControl::Previous,
+                        "‹",
+                        prev_hover_amt,
+                    ))
+                    .child(nav_btn(
+                        "cal.next",
+                        CalendarControl::Next,
+                        "›",
+                        next_hover_amt,
+                    )),
             );
 
         // `.cal-week`: 7-column CSS Grid of weekday labels.
@@ -504,15 +514,23 @@ impl crate::Shell {
             .w_full()
             .h(layout.event_height as f32)
             .clip()
-            .child(E::box_().w_full().h(1.0).bg(palette.hairline.as_rgba()).flex_shrink(0.0));
+            .child(
+                E::box_()
+                    .w_full()
+                    .h(1.0)
+                    .bg(palette.hairline.as_rgba())
+                    .flex_shrink(0.0),
+            );
         events_inner.scroll_y = event_scroll;
         if entries.is_empty() {
             events_inner = events_inner.child(
-                E::label(SceneLabel::new(&empty, style(9.5, 13.0)).color(palette.tertiary.as_rgba()))
-                    .w_full()
-                    .h(empty_height.max(1) as f32)
-                    .margin(8.0, 6.0, 0.0, 6.0)
-                    .flex_shrink(0.0),
+                E::label(
+                    SceneLabel::new(&empty, style(9.5, 13.0)).color(palette.tertiary.as_rgba()),
+                )
+                .w_full()
+                .h(empty_height.max(1) as f32)
+                .margin(8.0, 6.0, 0.0, 6.0)
+                .flex_shrink(0.0),
             );
         } else {
             for (index, entry) in entries.iter().enumerate() {

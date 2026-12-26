@@ -763,12 +763,7 @@ pub fn scroll_area(
 }
 
 /// Studio horizontal progress bar (`0.0..=1.0`, rounded track + accent fill).
-pub fn progress_bar(
-    theme: &Theme,
-    fraction: f32,
-    height: f32,
-    name: Option<String>,
-) -> Element {
+pub fn progress_bar(theme: &Theme, fraction: f32, height: f32, name: Option<String>) -> Element {
     let p = StudioPalette::from_theme(theme);
     let frac = fraction.clamp(0.0, 1.0);
     let r = height * 0.5;
@@ -964,7 +959,15 @@ pub fn radio_row(
         }));
     let mut row_opts = opts;
     row_opts.selected = selected;
-    list_row(theme, title_str, subtitle, Some(ring), None, scale, row_opts)
+    list_row(
+        theme,
+        title_str,
+        subtitle,
+        Some(ring),
+        None,
+        scale,
+        row_opts,
+    )
 }
 
 /// Studio sidebar navigation item (with optional leading icon & trailing badge).
@@ -1058,7 +1061,12 @@ pub fn sidebar_nav(
         .border(p.hairline, 1.0)
         .maybe_child(header)
         .children(items)
-        .maybe_child(footer.map(|f| Element::column().w_full().margin(8.0, 0.0, 0.0, 0.0).child(f)))
+        .maybe_child(footer.map(|f| {
+            Element::column()
+                .w_full()
+                .margin(8.0, 0.0, 0.0, 0.0)
+                .child(f)
+        }))
 }
 
 /// Studio two-column key-value detail row (summary cards, metadata tables).
@@ -1215,13 +1223,11 @@ pub fn empty_state(
         .gap((8.0 * scale).round())
         .align_items(LayoutAlignItems::CENTER)
         .justify_content(LayoutJustify::CENTER)
-        .child(
-            Element::label(
-                SceneLabel::new(title, title_style)
-                    .color(p.text)
-                    .align(TextAlign::Center),
-            ),
-        )
+        .child(Element::label(
+            SceneLabel::new(title, title_style)
+                .color(p.text)
+                .align(TextAlign::Center),
+        ))
         .maybe_child(subtitle.map(|s| {
             Element::label(
                 SceneLabel::new(s, sub_style)
@@ -1435,8 +1441,20 @@ mod tests {
                 1.0,
                 ControlOpts::named("tbl.row0").selected(true),
             ))
-            .child(banner(&theme, "Ready to install", BadgeTone::Info, 1.0, None))
-            .child(empty_state(&theme, "No items", Some("Nothing here yet"), None, 1.0));
+            .child(banner(
+                &theme,
+                "Ready to install",
+                BadgeTone::Info,
+                1.0,
+                None,
+            ))
+            .child(empty_state(
+                &theme,
+                "No items",
+                Some("Nothing here yet"),
+                None,
+                1.0,
+            ));
 
         let nav = sidebar_nav(
             &theme,
@@ -1453,25 +1471,22 @@ mod tests {
             None,
             1.0,
         );
-        let root = Element::row()
-            .size(720.0, 560.0)
-            .child(nav)
-            .child(
-                Element::box_().flex_1().h_full().child(dialog_shell(
+        let root = Element::row().size(720.0, 560.0).child(nav).child(
+            Element::box_().flex_1().h_full().child(dialog_shell(
+                &theme,
+                "Install",
+                Some("Review options"),
+                body,
+                [button(
                     &theme,
-                    "Install",
-                    Some("Review options"),
-                    body,
-                    [button(
-                        &theme,
-                        "Continue",
-                        ButtonVariant::Primary,
-                        1.0,
-                        ControlOpts::named("btn.ok"),
-                    )],
+                    "Continue",
+                    ButtonVariant::Primary,
                     1.0,
-                )),
-            );
+                    ControlOpts::named("btn.ok"),
+                )],
+                1.0,
+            )),
+        );
         let out = layout_to_scene(root, 720, 560, None);
         for name in [
             "nav.general",

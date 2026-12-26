@@ -49,9 +49,7 @@ use aurora_ui::{
         KeyInput, PointerInput, run_app,
     },
     flex::{Element, LayoutAlignItems, LayoutJustify, layout_at_scale},
-    scene::{
-        CursorHint, HitInfo, IdGen, PresentBackend, SceneLabel, SceneNode, TextAlign,
-    },
+    scene::{CursorHint, HitInfo, IdGen, PresentBackend, SceneLabel, SceneNode, TextAlign},
     widgets::text_input,
 };
 
@@ -1491,19 +1489,15 @@ fn draw(app: &mut App, output_scale: f32) -> SceneNode {
                                 .w_full()
                                 .gap(12.0)
                                 .align_items(LayoutAlignItems::CENTER)
-                                .child(
-                                    Element::box_()
-                                        .flex_1()
-                                        .child(text_input(
-                                            &app.typed,
-                                            style,
-                                            true,
-                                            &disk.name,
-                                            None,
-                                            40.0,
-                                            Some(typed_name),
-                                        )),
-                                )
+                                .child(Element::box_().flex_1().child(text_input(
+                                    &app.typed,
+                                    style,
+                                    true,
+                                    &disk.name,
+                                    None,
+                                    40.0,
+                                    Some(typed_name),
+                                )))
                                 .child(erase_btn),
                         );
                 }
@@ -1556,9 +1550,10 @@ fn draw(app: &mut App, output_scale: f32) -> SceneNode {
                     .radius(4.0)
                     .bg(progress_track)
                     .clip()
-                    .maybe_child((offset_frac > 0.0).then(|| {
-                        Element::box_().width_fraction(offset_frac).h_full()
-                    }))
+                    .maybe_child(
+                        (offset_frac > 0.0)
+                            .then(|| Element::box_().width_fraction(offset_frac).h_full()),
+                    )
                     .maybe_child((filled_frac > 0.0).then(|| {
                         Element::box_()
                             .width_fraction(filled_frac)
@@ -1744,18 +1739,14 @@ fn draw(app: &mut App, output_scale: f32) -> SceneNode {
     );
     for (name, action) in action_names {
         if let Some(r) = out.rect(&name) {
-            app.regions.push((
-                Region::new(r.left, r.top, r.width(), r.height()),
-                action,
-            ));
+            app.regions
+                .push((Region::new(r.left, r.top, r.width(), r.height()), action));
         }
     }
     for (name, field) in field_names {
         if let Some(r) = out.rect(&name) {
-            app.fields.push((
-                Region::new(r.left, r.top, r.width(), r.height()),
-                field,
-            ));
+            app.fields
+                .push((Region::new(r.left, r.top, r.width(), r.height()), field));
         }
     }
     out.root

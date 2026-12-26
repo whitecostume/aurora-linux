@@ -291,12 +291,7 @@ pub fn ribbon_layout(
                 .margin(0.0, 0.0, 0.0, 9.0)
                 .flex_shrink(0.0),
         )
-        .child(
-            E::box_()
-                .min_w(9.0)
-                .flex_grow(1.0)
-                .flex_shrink(0.0),
-        )
+        .child(E::box_().min_w(9.0).flex_grow(1.0).flex_shrink(0.0))
         .child(right_group);
 
     let tree = layout_to_scene(root, width.max(1), METRICS.topbar_h, None);
@@ -1092,16 +1087,14 @@ pub fn launch_layout_paged_widths(
         .child(chips_row);
 
     if recent > 0 {
-        let mut recent_grid = E::grid_fr(recent, 1)
-            .w_full()
-            .gap(8.0)
-            .margin(label_gap as f32, 0.0, 0.0, 0.0);
+        let mut recent_grid =
+            E::grid_fr(recent, 1)
+                .w_full()
+                .gap(8.0)
+                .margin(label_gap as f32, 0.0, 0.0, 0.0);
         for i in 0..recent {
-            recent_grid = recent_grid.child(
-                E::box_()
-                    .name(format!("recent.{i}"))
-                    .h(recent_h as f32),
-            );
+            recent_grid =
+                recent_grid.child(E::box_().name(format!("recent.{i}")).h(recent_h as f32));
         }
         inner = inner
             .child(
@@ -1111,12 +1104,12 @@ pub fn launch_layout_paged_widths(
                     .margin(22.0, 4.0, 0.0, 4.0),
             )
             .child(recent_grid)
-            .child(
-                E::box_()
-                    .name("apps_label")
-                    .h(label_h as f32)
-                    .margin(section_gap as f32, 4.0, 0.0, 4.0),
-            );
+            .child(E::box_().name("apps_label").h(label_h as f32).margin(
+                section_gap as f32,
+                4.0,
+                0.0,
+                4.0,
+            ));
     } else {
         inner = inner.child(
             E::box_()
@@ -1170,7 +1163,12 @@ pub fn launch_layout_paged_widths(
                     .independent_width(),
             );
         }
-        let grid_tree = layout_to_scene(grid, column.max(1), (used_rows as i32 * row_step).max(1), None);
+        let grid_tree = layout_to_scene(
+            grid,
+            column.max(1),
+            (used_rows as i32 * row_step).max(1),
+            None,
+        );
         (0..visible_count)
             .map(|i| {
                 let b = grid_tree.rect(&format!("tile.{i}")).unwrap();
@@ -1659,13 +1657,12 @@ pub fn drawer_layout(width: i32, height: i32, scale: f32) -> DrawerLayout {
         } else {
             LayoutJustify::START
         })
-        .child(
-            E::box_()
-                .name("title")
-                .w_full()
-                .h(title_h as f32)
-                .margin(if scale > 1.0 { 0.0 } else { 2.0 }, 0.0, 0.0, 0.0),
-        )
+        .child(E::box_().name("title").w_full().h(title_h as f32).margin(
+            if scale > 1.0 { 0.0 } else { 2.0 },
+            0.0,
+            0.0,
+            0.0,
+        ))
         .child(
             E::box_()
                 .name("subtitle")
@@ -1708,14 +1705,12 @@ pub fn drawer_layout(width: i32, height: i32, scale: f32) -> DrawerLayout {
         )
         .child(head)
         .child(track)
-        .child(
-            E::box_()
-                .name("pane")
-                .w_full()
-                .flex_1()
-                .min_h(0.0)
-                .margin(12.0, 0.0, 0.0, (DRAWER_PAD - left) as f32),
-        );
+        .child(E::box_().name("pane").w_full().flex_1().min_h(0.0).margin(
+            12.0,
+            0.0,
+            0.0,
+            (DRAWER_PAD - left) as f32,
+        ));
 
     let tree = layout_to_scene(root, width.max(1), height.max(1), None);
     let rect = |name: &str| {
@@ -2071,13 +2066,12 @@ pub fn ai_progress_layout(pane: Region, top: i32, scale: f32) -> AiProgressLayou
                 .flex_1()
                 .margin(0.0, 0.0, 0.0, px(7) as f32)
                 .child(E::box_().name("heading").w_full().h(px(12) as f32))
-                .child(
-                    E::box_()
-                        .name("count")
-                        .w_full()
-                        .h(px(11) as f32)
-                        .margin(px(4) as f32, 0.0, 0.0, 0.0),
-                ),
+                .child(E::box_().name("count").w_full().h(px(11) as f32).margin(
+                    px(4) as f32,
+                    0.0,
+                    0.0,
+                    0.0,
+                )),
         );
 
     let completed_row = E::row()
@@ -2109,13 +2103,12 @@ pub fn ai_progress_layout(pane: Region, top: i32, scale: f32) -> AiProgressLayou
                 .margin(px(2) as f32, 0.0, 0.0, 0.0)
                 .flex_shrink(0.0),
         )
-        .child(
-            E::box_()
-                .name("current")
-                .flex_1()
-                .h(px(14) as f32)
-                .margin(0.0, 0.0, 0.0, px(1) as f32),
-        );
+        .child(E::box_().name("current").flex_1().h(px(14) as f32).margin(
+            0.0,
+            0.0,
+            0.0,
+            px(1) as f32,
+        ));
 
     let actions = E::row()
         .w_full()
@@ -2435,7 +2428,12 @@ pub fn slider_track(pane: Region, row: usize, scale: f32) -> Region {
         );
     let tree = layout_to_scene(slider, pane_w, row_h.max(1), None);
     let b = tree.rect("track").unwrap();
-    Region::new(pane.x as i32 + b.left, row_top + b.top, b.width(), b.height())
+    Region::new(
+        pane.x as i32 + b.left,
+        row_top + b.top,
+        b.width(),
+        b.height(),
+    )
 }
 
 /// The rect a pointer must be inside to grab a slider.

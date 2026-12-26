@@ -1666,12 +1666,7 @@ impl App {
         (self.jobs.len(), self.queued.len())
     }
 
-    fn queue_view(
-        &mut self,
-        canvas: &mut GpuPainter,
-        body: Rect,
-        dump: &mut Vec<String>,
-    ) -> f32 {
+    fn queue_view(&mut self, canvas: &mut GpuPainter, body: Rect, dump: &mut Vec<String>) -> f32 {
         let (active, waiting) = self.queue_counts();
         let query = self.search.text().trim().to_lowercase();
         let rows: Vec<_> = self

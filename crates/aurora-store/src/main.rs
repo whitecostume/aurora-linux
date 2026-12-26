@@ -949,14 +949,7 @@ impl App {
 
     /// One skeleton bar: an 8 px `.skeleton` strip whose hairline tint peaks
     /// in the middle and falls off at both ends.
-    fn skeleton_bar(
-        &self,
-        canvas: &mut GpuPainter,
-        x: f32,
-        y: f32,
-        width: f32,
-        hairline: [u8; 4],
-    ) {
+    fn skeleton_bar(&self, canvas: &mut GpuPainter, x: f32, y: f32, width: f32, hairline: [u8; 4]) {
         canvas.fill_linear_gradient_css(
             Rect::new(x, y, width, SKELETON_BAR_HEIGHT),
             3.,
@@ -1009,13 +1002,7 @@ impl App {
         lines
     }
 
-    fn draw_app_icon(
-        &mut self,
-        canvas: &mut GpuPainter,
-        app: &StoreApp,
-        name: &str,
-        rect: Rect,
-    ) {
+    fn draw_app_icon(&mut self, canvas: &mut GpuPainter, app: &StoreApp, name: &str, rect: Rect) {
         let size = rect.width as u32;
         let icon = self.icons.entry((app.id.clone(), size)).or_insert_with(|| {
             let fallback = match app.id.as_str() {

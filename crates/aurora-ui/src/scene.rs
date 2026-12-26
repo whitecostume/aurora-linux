@@ -989,15 +989,7 @@ impl GpuPainter {
         self.nodes.push(node);
     }
 
-    pub fn blend_mask(
-        &mut self,
-        alpha: &[u8],
-        w: u32,
-        h: u32,
-        x: i32,
-        y: i32,
-        tint: TextColor,
-    ) {
+    pub fn blend_mask(&mut self, alpha: &[u8], w: u32, h: u32, x: i32, y: i32, tint: TextColor) {
         if w == 0 || h == 0 || tint.a() == 0 {
             return;
         }
@@ -1307,19 +1299,14 @@ impl GpuPainter {
         {
             return self.into_node_with_overlays(overlays);
         }
-        let mut root = SceneNode::new(
-            1,
-            SceneRect::xywh(0, 0, logical_w.max(1), logical_h.max(1)),
-        );
+        let mut root = SceneNode::new(1, SceneRect::xywh(0, 0, logical_w.max(1), logical_h.max(1)));
         root.fill = Some(Fill::Solid(background.as_rgba()));
         let mut page = SceneNode::new(
             self.ids.0.saturating_add(1),
             SceneRect::xywh(origin.0, origin.1, self.width, self.height),
         );
         page.clip_children = true;
-        page.transform = Some(
-            aurora_scene::NodeTransform::scale(zoom).with_origin(0.0, 0.0),
-        );
+        page.transform = Some(aurora_scene::NodeTransform::scale(zoom).with_origin(0.0, 0.0));
         page.children = self.nodes;
         root.children.push(page);
         root.children.extend(overlays);

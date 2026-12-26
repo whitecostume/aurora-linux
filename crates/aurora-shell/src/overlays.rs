@@ -97,14 +97,16 @@ impl Shell {
             .justify_content(LayoutJustify::CENTER)
             .flex_shrink(0.0);
         if let Some(icon) = icon_bitmap {
-            badge = badge.child(E::image(alpha_mask_icon(&icon, [255, 255, 255, 255])).size(16.0, 16.0));
+            badge = badge
+                .child(E::image(alpha_mask_icon(&icon, [255, 255, 255, 255])).size(16.0, 16.0));
         }
 
         let mut text_col = E::column().flex_1().min_w(1.0).child(
             E::label(
                 SceneLabel::new(
                     &title,
-                    TextStyle::new(TOAST_TITLE_FONT, TOAST_TITLE_LINE, "Inter").weight(WEIGHT_STRONG),
+                    TextStyle::new(TOAST_TITLE_FONT, TOAST_TITLE_LINE, "Inter")
+                        .weight(WEIGHT_STRONG),
                 )
                 .color(palette.text.as_rgba())
                 .single_line(),
@@ -790,7 +792,8 @@ impl Shell {
             .justify_content(LayoutJustify::CENTER)
             .flex_shrink(0.0);
         if let Some(icon) = clipboard_icon {
-            orb = orb.child(E::image(alpha_mask_icon(&icon, [255, 255, 255, 255])).size(14.0, 14.0));
+            orb =
+                orb.child(E::image(alpha_mask_icon(&icon, [255, 255, 255, 255])).size(14.0, 14.0));
         }
         let heading_col = E::column()
             .name("clipboard.heading")
@@ -927,10 +930,12 @@ impl Shell {
                 });
                 btn.interactive = available;
                 // `.clip-off { padding: 10px 8px; gap: 9px }` — ring adds 4 px padding.
-                let mut ring = E::row()
-                    .padding(4.0, 4.0, 4.0, 4.0)
-                    .radius(11.0)
-                    .margin((scaled(9) - 4).max(0) as f32, 0.0, 0.0, 0.0);
+                let mut ring = E::row().padding(4.0, 4.0, 4.0, 4.0).radius(11.0).margin(
+                    (scaled(9) - 4).max(0) as f32,
+                    0.0,
+                    0.0,
+                    0.0,
+                );
                 if available && focus == Some(ClipAction::Enable) {
                     ring = ring.border(focus_color, 2.0);
                 }
@@ -978,13 +983,16 @@ impl Shell {
                     .gap(scaled(2) as f32)
                     .child(
                         E::label(
-                            SceneLabel::new(entry.preview(), style(10.0, 14.0).weight(WEIGHT_LABEL))
-                                .color(if interactive {
-                                    palette.text.as_rgba()
-                                } else {
-                                    clip_disabled(palette.text).as_rgba()
-                                })
-                                .single_line(),
+                            SceneLabel::new(
+                                entry.preview(),
+                                style(10.0, 14.0).weight(WEIGHT_LABEL),
+                            )
+                            .color(if interactive {
+                                palette.text.as_rgba()
+                            } else {
+                                clip_disabled(palette.text).as_rgba()
+                            })
+                            .single_line(),
                         )
                         .w_full()
                         .h(scaled(14).max(1) as f32),
@@ -1054,15 +1062,13 @@ impl Shell {
                     .radius(6.0)
                     .bg(palette.button_dim.as_rgba())
                     .child(
-                        E::label(
-                            SceneLabel::new(l10n::t(status), note_style).color(
-                                if status == l10n::Key::ClipboardCopying {
-                                    palette.secondary.as_rgba()
-                                } else {
-                                    palette.danger.as_rgba()
-                                },
-                            ),
-                        )
+                        E::label(SceneLabel::new(l10n::t(status), note_style).color(
+                            if status == l10n::Key::ClipboardCopying {
+                                palette.secondary.as_rgba()
+                            } else {
+                                palette.danger.as_rgba()
+                            },
+                        ))
                         .flex_1()
                         .min_w(1.0)
                         .h((status_h - scaled(12)).max(1) as f32),
@@ -1123,7 +1129,12 @@ impl Shell {
                     .radius(CLIP_RADIUS + index as f32)
                     .bg([0, 0, 0, alpha])
                     .absolute()
-                    .inset(Some((y + index * 3) as f32), None, None, Some((x - index) as f32)),
+                    .inset(
+                        Some((y + index * 3) as f32),
+                        None,
+                        None,
+                        Some((x - index) as f32),
+                    ),
             );
         }
         root_el = root_el.child(card_el);
@@ -1133,7 +1144,8 @@ impl Shell {
             out.rect(name)
                 .map(|r| Region::new(r.left, r.top, r.width(), r.height()))
         };
-        let card_reg = to_reg("clipboard.card").unwrap_or_else(|| Region::new(x, y, card_w, card_h));
+        let card_reg =
+            to_reg("clipboard.card").unwrap_or_else(|| Region::new(x, y, card_w, card_h));
         dump_region("clipboard.card", card_reg);
         if let Some(h) = to_reg("clipboard.heading") {
             dump_region("clipboard.heading", h);
@@ -1179,8 +1191,9 @@ impl Shell {
             }
         }
 
-        let footer_reg = to_reg("clipboard.footer")
-            .unwrap_or_else(|| Region::new(x + inset, y + card_h - inset - privacy_h, inner, privacy_h));
+        let footer_reg = to_reg("clipboard.footer").unwrap_or_else(|| {
+            Region::new(x + inset, y + card_h - inset - privacy_h, inner, privacy_h)
+        });
         let Some(popover) = self.clip_popover.as_mut() else {
             return Ok(());
         };

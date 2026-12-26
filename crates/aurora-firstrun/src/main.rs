@@ -563,7 +563,11 @@ fn draw(app: &mut App, output_scale: f32) -> SceneNode {
             .gap(12.0)
             .align_items(LayoutAlignItems::CENTER)
             .radius(10.0)
-            .bg(if active { accent_soft_step } else { [0, 0, 0, 0] })
+            .bg(if active {
+                accent_soft_step
+            } else {
+                [0, 0, 0, 0]
+            })
             .child(badge)
             .child(
                 Element::text(
@@ -758,7 +762,9 @@ fn draw(app: &mut App, output_scale: f32) -> SceneNode {
                         )),
                 );
 
-            let mut swatches = Element::row().gap(10.0).align_items(LayoutAlignItems::CENTER);
+            let mut swatches = Element::row()
+                .gap(10.0)
+                .align_items(LayoutAlignItems::CENTER);
             for (index, rgb) in aurora_common::settings::ACCENTS.iter().enumerate() {
                 let name = format!("firstrun.accent.{index}");
                 action_names.push((name.clone(), Action::Accent(index)));
@@ -963,10 +969,8 @@ fn draw(app: &mut App, output_scale: f32) -> SceneNode {
     );
     for (name, action) in action_names {
         if let Some(r) = out.rect(&name) {
-            app.regions.push((
-                Region::new(r.left, r.top, r.width(), r.height()),
-                action,
-            ));
+            app.regions
+                .push((Region::new(r.left, r.top, r.width(), r.height()), action));
         }
     }
     out.root

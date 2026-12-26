@@ -3029,7 +3029,8 @@ impl App {
         // the 24 px padded content column in a 34 px line box, its 15 px
         // description 4 px under it. `layout::PAGE_HEADING_H` then places the
         // first card.
-        canvas.draw_styled(&title,
+        canvas.draw_styled(
+            &title,
             content_x,
             content.y - permissions_offset,
             content_width as f32,
@@ -3042,7 +3043,8 @@ impl App {
             .tracking(-0.01),
             text,
         );
-        canvas.draw_styled(&subtitle,
+        canvas.draw_styled(
+            &subtitle,
             content_x,
             content.y + layout::HEAD_H1_LINE + layout::HEAD_GAP - permissions_offset,
             content_width as f32,
@@ -3128,7 +3130,8 @@ impl App {
                     layout::CARD_RADIUS,
                     card,
                 );
-                canvas.draw_text(&tr::t(tr::Key::LockContent),
+                canvas.draw_text(
+                    &tr::t(tr::Key::LockContent),
                     card_box.title.x,
                     card_box.title.y,
                     card_box.title.width as f32,
@@ -3140,7 +3143,8 @@ impl App {
                 );
                 for (index, (label, description, on, action)) in rows.iter().enumerate() {
                     let row = layout::row(card_box, index as i32);
-                    canvas.draw_text(label,
+                    canvas.draw_text(
+                        label,
                         row.text.x,
                         row.text.y + 8,
                         row.text.width as f32,
@@ -3150,7 +3154,8 @@ impl App {
                         TextWeight::MEDIUM,
                         text,
                     );
-                    canvas.draw_text(description,
+                    canvas.draw_text(
+                        description,
                         row.text.x,
                         row.text.y + 25,
                         row.text.width as f32,
@@ -3188,7 +3193,8 @@ impl App {
                     layout::CARD_RADIUS,
                     card,
                 );
-                canvas.draw_text(&tr::t(tr::Key::AutoLock),
+                canvas.draw_text(
+                    &tr::t(tr::Key::AutoLock),
                     second.title.x,
                     second.title.y,
                     second.title.width as f32,
@@ -3199,7 +3205,8 @@ impl App {
                     text,
                 );
                 let row = layout::row(second, 0);
-                canvas.draw_text(&tr::t(tr::Key::LockAfterIdle),
+                canvas.draw_text(
+                    &tr::t(tr::Key::LockAfterIdle),
                     row.text.x,
                     row.text.y + 8,
                     row.text.width as f32,
@@ -3209,7 +3216,8 @@ impl App {
                     TextWeight::MEDIUM,
                     text,
                 );
-                canvas.draw_text(&tr::t(tr::Key::LockAfterIdleDetail),
+                canvas.draw_text(
+                    &tr::t(tr::Key::LockAfterIdleDetail),
                     row.text.x,
                     row.text.y + 25,
                     row.text.width as f32,
@@ -3262,7 +3270,8 @@ impl App {
                 );
                 // `.card-h h2 { font-size:11.5px; font-weight:650 }` and the
                 // 8.5 px summary on the baseline at the right edge.
-                canvas.draw_styled(&tr::t(tr::Key::LanguageCardTitle),
+                canvas.draw_styled(
+                    &tr::t(tr::Key::LanguageCardTitle),
                     card_box.title.x,
                     card_box.title.y,
                     card_box.title.width as f32,
@@ -3628,7 +3637,8 @@ impl App {
                     }
                     if index == 0 {
                         page.label(&mut canvas, &mut self.text, row, label);
-                        canvas.draw_styled(detail,
+                        canvas.draw_styled(
+                            detail,
                             row.text.x,
                             row.text.y + 23,
                             row.text.width as f32,
@@ -3759,7 +3769,8 @@ impl App {
                         },
                     );
                     let label = format!("{preset}x");
-                    canvas.draw_text(&label,
+                    canvas.draw_text(
+                        &label,
                         rect.x + 12,
                         rect.y + 8,
                         (rect.width - 16) as f32,
@@ -3792,7 +3803,8 @@ impl App {
                 } else {
                     self.display_status.clone()
                 };
-                canvas.draw_text(&status,
+                canvas.draw_text(
+                    &status,
                     scale_card.rect.x + layout::CARD_PAD,
                     chip_y + 38,
                     (scale_card.rect.width - 2 * layout::CARD_PAD) as f32,
@@ -3992,7 +4004,8 @@ impl App {
                     let header = layout::row(wifi, row_index);
                     page.row_rule(&mut canvas, header);
                     row_index += 1;
-                    canvas.draw_text(&tr::t(tr::Key::NearbyNetworks),
+                    canvas.draw_text(
+                        &tr::t(tr::Key::NearbyNetworks),
                         header.text.x,
                         header.text.y + 9,
                         header.text.width as f32,
@@ -4142,7 +4155,8 @@ impl App {
                         layout::CARD_RADIUS,
                         card,
                     );
-                    canvas.draw_text(&tr::one(tr::Key::PasswordFor, ssid),
+                    canvas.draw_text(
+                        &tr::one(tr::Key::PasswordFor, ssid),
                         prompt.x + layout::CARD_PAD,
                         prompt.y + 15,
                         160.0,
@@ -4308,7 +4322,8 @@ impl App {
                             accent,
                         );
                     }
-                    canvas.draw_text(label,
+                    canvas.draw_text(
+                        label,
                         x,
                         preview.y + preview.height + 8,
                         mode_w as f32,
@@ -4418,7 +4433,8 @@ impl App {
                                 6.0,
                                 TextColor::rgba(255, 255, 255, 12),
                             );
-                            canvas.draw_text(glyph,
+                            canvas.draw_text(
+                                glyph,
                                 arrow.x + 8,
                                 arrow.y + 5,
                                 12.0,
@@ -4554,14 +4570,16 @@ impl App {
                     }
                     let category_label = default_category_label(row.category);
                     let type_w = 220;
-                    canvas.draw_styled(&category_label,
+                    canvas.draw_styled(
+                        &category_label,
                         geo.text.x,
                         top + 6,
                         type_w as f32,
                         TextStyle::new(10.5, 14.0, "Inter").weight(WEIGHT_LABEL),
                         text,
                     );
-                    canvas.draw_styled(row.category.hint,
+                    canvas.draw_styled(
+                        row.category.hint,
                         geo.text.x,
                         top + 22,
                         type_w as f32,
@@ -4653,7 +4671,8 @@ impl App {
                                 18,
                                 &theme,
                             );
-                            canvas.draw_text(&entry.name,
+                            canvas.draw_text(
+                                &entry.name,
                                 candidate_rect.x + 34,
                                 candidate_rect.y + 5,
                                 (candidate_rect.width - 106) as f32,
@@ -4664,7 +4683,8 @@ impl App {
                                 if selected { accent } else { text },
                             );
                             if selected {
-                                canvas.draw_text(&tr::t(tr::Key::Current),
+                                canvas.draw_text(
+                                    &tr::t(tr::Key::Current),
                                     candidate_rect.x + candidate_rect.width - 44,
                                     candidate_rect.y + 6,
                                     36.0,
@@ -4682,7 +4702,8 @@ impl App {
                             top += DEFAULTS_CANDIDATE_H;
                         }
                         if row.candidates.is_empty() && top + DEFAULTS_CANDIDATE_H <= limit {
-                            canvas.draw_text(&tr::t(tr::Key::NoAppDeclares),
+                            canvas.draw_text(
+                                &tr::t(tr::Key::NoAppDeclares),
                                 geo.text.x + 8,
                                 top + 5,
                                 geo.text.width as f32,
@@ -4901,7 +4922,8 @@ impl App {
                             TextColor::rgba(94, 102, 128, 200)
                         },
                     );
-                    canvas.draw_text(device.kind.glyph(),
+                    canvas.draw_text(
+                        device.kind.glyph(),
                         row.rect.x + 9,
                         row.rect.y + ROW_MID - 7,
                         20.0,
@@ -5587,14 +5609,16 @@ impl App {
                                 divider,
                             );
                         }
-                        canvas.draw_styled(name,
+                        canvas.draw_styled(
+                            name,
                             list_card.rect.x + layout::CARD_PAD,
                             y + 4,
                             220.0,
                             TextStyle::new(10.0, 14.0, "Inter").weight(WEIGHT_LABEL),
                             text,
                         );
-                        canvas.draw_styled(summary,
+                        canvas.draw_styled(
+                            summary,
                             list_card.rect.x + layout::CARD_PAD,
                             y + 18,
                             (list_card.rect.width - 2 * layout::CARD_PAD - 150) as f32,
@@ -5738,7 +5762,8 @@ impl App {
                         let line = index as i32 / 2;
                         let x = card_box.rect.x + layout::CARD_PAD + column * (column_w + 18);
                         let y = grid_top + line * INFO_ROW_H;
-                        canvas.draw_text(label,
+                        canvas.draw_text(
+                            label,
                             x,
                             y + 5,
                             90.0,
@@ -5748,7 +5773,8 @@ impl App {
                             TextWeight::NORMAL,
                             tertiary,
                         );
-                        canvas.draw_text(value,
+                        canvas.draw_text(
+                            value,
                             x + 94,
                             y + 5,
                             (column_w - 94) as f32,
@@ -7543,10 +7569,7 @@ mod tests {
         for tab in tabs {
             let mut canvas = GpuPainter::new(16, 16);
             draw_nav_icon(&mut canvas, tab, 1, 1, TextColor::rgb(0xFF, 0xFF, 0xFF));
-            assert!(
-                !canvas.nodes.is_empty(),
-                "{tab:?} painted no icon nodes"
-            );
+            assert!(!canvas.nodes.is_empty(), "{tab:?} painted no icon nodes");
         }
     }
 
