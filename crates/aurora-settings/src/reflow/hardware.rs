@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 
-use aurora_text::{InputRect, InputStyle, WEIGHT_LABEL, draw_text_input};
+use aurora_text::{InputRect, InputStyle, WEIGHT_LABEL};
 
 use super::{Card, Column, Paint, Rect, Row, color, fill, rect, stroke};
 use crate::{
@@ -556,14 +556,14 @@ impl Paint<'_> {
                     radius: RADIUS,
                     padding: self.px(BUTTON_PAD) as f32,
                 };
-                draw_text_input(
-                    &mut col.canvas,
+                col.canvas.draw_text_input(
                     self.text,
                     page.field(field),
                     InputRect::new(field_bounds.x, field_bounds.y, field_bounds.width, h),
                     &style,
                     focus == Some(&action),
                     hint,
+                    None,
                 );
                 col.control(field_bounds, action);
             }

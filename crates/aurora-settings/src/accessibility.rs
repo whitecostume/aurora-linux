@@ -3,9 +3,8 @@ use aurora_common::{
     settings::{Settings, TextSize},
     theme::Theme,
 };
-use aurora_text::{
-    InputRect, RasterSurface, TextColor, TextRenderer, TextStyle, WEIGHT_LABEL, WEIGHT_TITLE,
-};
+use aurora_text::{InputRect, TextColor, TextRenderer, TextStyle, WEIGHT_LABEL, WEIGHT_TITLE};
+use aurora_ui::scene::GpuPainter;
 
 use crate::{
     Action, Region, draw_polyline,
@@ -66,7 +65,7 @@ impl Layout {
 }
 
 pub fn draw(
-    canvas: &mut RasterSurface,
+    canvas: &mut GpuPainter,
     text: &mut TextRenderer,
     settings: &Settings,
     theme: &Theme,
@@ -179,8 +178,7 @@ pub fn draw(
         [84, 104, 98, 255]
     };
     round(canvas, card, 14.0, theme.card(), line);
-    text.draw_styled(
-        canvas,
+    canvas.draw_styled(
         &t(Key::Vision),
         inner_x,
         card_y + pad + 1,
@@ -195,8 +193,7 @@ pub fn draw(
         if index > 0 {
             canvas.fill_rect(inner_x, row_y, inner_w, 1, color(line));
         }
-        text.draw_styled(
-            canvas,
+        canvas.draw_styled(
             &t(label),
             inner_x,
             text_y,
@@ -204,8 +201,7 @@ pub fn draw(
             label_style,
             color(theme.text),
         );
-        text.draw_styled(
-            canvas,
+        canvas.draw_styled(
             &t(detail),
             inner_x,
             text_y + label_h,
@@ -240,8 +236,7 @@ pub fn draw(
         } else {
             button.x + (button.width - text.measure_styled(&value, style).ceil() as i32) / 2
         };
-        text.draw_styled(
-            canvas,
+        canvas.draw_styled(
             &value,
             label_x,
             label_y,
@@ -268,8 +263,8 @@ pub fn draw(
 }
 
 pub fn draw_menu(
-    canvas: &mut RasterSurface,
-    text: &mut TextRenderer,
+    canvas: &mut GpuPainter,
+    _text: &mut TextRenderer,
     settings: &Settings,
     theme: &Theme,
     anchor: InputRect,
@@ -302,8 +297,7 @@ pub fn draw_menu(
             round(canvas, rect, 6.0, theme.accent_soft, [0; 4]);
         }
         let label_y = rect.y + ((rect.height as f32 - style.line_height) / 2.0).round() as i32;
-        text.draw_styled(
-            canvas,
+        canvas.draw_styled(
             &format!("{}%", u16::from(size)),
             rect.x + 10,
             label_y,
@@ -342,7 +336,7 @@ fn color([r, g, b, a]: [u8; 4]) -> TextColor {
     TextColor::rgba(r, g, b, a)
 }
 
-fn round(canvas: &mut RasterSurface, rect: InputRect, radius: f32, fill: [u8; 4], line: [u8; 4]) {
+fn round(canvas: &mut GpuPainter, rect: InputRect, radius: f32, fill: [u8; 4], line: [u8; 4]) {
     let (x, y, w, h) = (
         rect.x as f32,
         rect.y as f32,
@@ -353,7 +347,7 @@ fn round(canvas: &mut RasterSurface, rect: InputRect, radius: f32, fill: [u8; 4]
     canvas.stroke_rounded_rect(x, y, w, h, radius, color(line));
 }
 
-pub fn focus_ring(canvas: &mut RasterSurface, rect: InputRect, ink: [u8; 4]) {
+pub fn focus_ring(canvas: &mut GpuPainter, rect: InputRect, ink: [u8; 4]) {
     for offset in FOCUS_OFFSET + 1..=FOCUS_OFFSET + FOCUS_WIDTH {
         canvas.stroke_rounded_rect(
             (rect.x - offset) as f32,

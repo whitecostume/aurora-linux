@@ -523,6 +523,45 @@ impl TextInputSession {
         );
         (caret, true)
     }
+
+    /// Pure GPU `SceneNode` counterpart of [`Self::draw_field`], emitting
+    /// native Skia Ganesh text-input nodes into [`crate::scene::GpuPainter`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_field_gpu(
+        &self,
+        painter: &mut crate::scene::GpuPainter,
+        fonts: &aurora_text::TextRenderer,
+        field: &mut TextInput,
+        rect: InputRect,
+        style: &InputStyle<'static>,
+        focused: bool,
+        active_ime: bool,
+        placeholder: &str,
+    ) -> (i32, bool) {
+        if active_ime && let Some(mut preview) = self.preview(field) {
+            let caret = painter.draw_text_input_caret(
+                fonts,
+                &mut preview.field,
+                rect,
+                style,
+                focused && preview.show_caret,
+                placeholder,
+                Some(preview.preedit_range),
+            );
+            field.set_scroll(preview.field.scroll());
+            return (caret, preview.show_caret);
+        }
+        let caret = painter.draw_text_input_caret(
+            fonts,
+            field,
+            rect,
+            style,
+            focused,
+            placeholder,
+            None,
+        );
+        (caret, true)
+    }
 }
 
 #[cfg(test)]

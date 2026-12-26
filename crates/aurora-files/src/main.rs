@@ -51,7 +51,7 @@ use aurora_ui::{
         HitInfo, KeyInput, OutgoingDrag, PointerInput, SceneNode, TouchInput, run_app,
     },
     ime::{ImePurpose, TextInputSession},
-    scene::canvas_node,
+    scene::{GpuPainter, TextAlign},
 };
 
 mod chooser;
@@ -900,7 +900,7 @@ fn load_sidebar_icon(
 /// The mask is straight alpha, so the output is the row colour at
 /// `mask * opacity`; no source RGB is involved.
 fn blend_sidebar_icon(
-    canvas: &mut RasterSurface,
+    canvas: &mut GpuPainter,
     mask: &SidebarIconMask,
     x: i32,
     y: i32,
@@ -909,8 +909,10 @@ fn blend_sidebar_icon(
 ) {
     canvas.blend_mask(
         &mask.alpha,
-        (mask.width, mask.height),
-        (x, y),
+        mask.width as u32,
+        mask.height as u32,
+        x,
+        y,
         aurora_ui::fade_color(color, opacity),
     );
 }
@@ -2492,7 +2494,7 @@ impl App {
     #[allow(clippy::too_many_arguments)]
     fn draw_line(
         &mut self,
-        canvas: &mut RasterSurface,
+        canvas: &mut GpuPainter,
         text: &str,
         x: i32,
         y: i32,
@@ -2503,10 +2505,18 @@ impl App {
         if max_width < 1.0 {
             return;
         }
-        let bitmap = self
-            .text
-            .rasterize_styled(text, style, color.as_rgba(), max_width);
-        canvas.blend_bitmap(&bitmap, x, y);
+        canvas.draw_styled_in(
+            text,
+            x,
+            y,
+            max_width.ceil().max(1.0) as i32,
+            style.line_height.ceil().max(1.0) as i32,
+            style,
+            color,
+            TextAlign::Left,
+            true,
+            false,
+        );
     }
 
     /// The width a line will actually occupy after the one-line limit.
@@ -2521,7 +2531,7 @@ impl App {
     #[allow(clippy::too_many_arguments)]
     fn draw_centered_line(
         &mut self,
-        canvas: &mut RasterSurface,
+        canvas: &mut GpuPainter,
         text: &str,
         center_x: i32,
         y: i32,
@@ -2530,16 +2540,24 @@ impl App {
         color: TextColor,
     ) {
         let width = self.line_width(text, style, limit);
-        let bitmap = self
-            .text
-            .rasterize_styled(text, style, color.as_rgba(), width);
-        canvas.blend_bitmap(&bitmap, center_x - width as i32 / 2, y);
+        canvas.draw_styled_in(
+            text,
+            center_x - width as i32 / 2,
+            y,
+            width.ceil().max(1.0) as i32,
+            style.line_height.ceil().max(1.0) as i32,
+            style,
+            color,
+            TextAlign::Left,
+            true,
+            false,
+        );
     }
 
     #[allow(clippy::too_many_arguments)]
     fn draw_right_line(
         &mut self,
-        canvas: &mut RasterSurface,
+        canvas: &mut GpuPainter,
         text: &str,
         right_x: i32,
         y: i32,
@@ -2548,10 +2566,18 @@ impl App {
         color: TextColor,
     ) {
         let width = self.line_width(text, style, limit);
-        let bitmap = self
-            .text
-            .rasterize_styled(text, style, color.as_rgba(), width);
-        canvas.blend_bitmap(&bitmap, right_x - width as i32, y);
+        canvas.draw_styled_in(
+            text,
+            right_x - width as i32,
+            y,
+            width.ceil().max(1.0) as i32,
+            style.line_height.ceil().max(1.0) as i32,
+            style,
+            color,
+            TextAlign::Left,
+            true,
+            false,
+        );
     }
 
     fn draw(
@@ -2598,7 +2624,7 @@ impl App {
         let accent_soft = colour(theme.accent_soft);
         let folder_tint = TextColor::rgba(warning.r(), warning.g(), warning.b(), 230);
 
-        let mut canvas = RasterSurface::new_transparent(width, height);
+        let mut canvas = GpuPainter::new(width, height);
         canvas.fill_rect(0, 0, width, height, background);
 
         // ---- sidebar ------------------------------------------------------
@@ -3318,15 +3344,18 @@ impl App {
                         .take(3)
                         .collect::<String>()
                         .to_uppercase();
-                    let glyph_bitmap = self.text.rasterize(
+                    canvas.draw_styled_in(
                         if glyph.is_empty() { "?" } else { &glyph },
-                        14.0,
-                        18.0,
-                        "Inter",
-                        [255, 255, 255, 240],
-                        56.0,
+                        x + 40,
+                        y + 26,
+                        56,
+                        18,
+                        TextStyle::new(14.0, 18.0, "Inter"),
+                        TextColor::rgba(255, 255, 255, 240),
+                        TextAlign::Left,
+                        true,
+                        false,
                     );
-                    canvas.blend_bitmap(&glyph_bitmap, x + 40, y + 26);
                 }
                 if self.large_grid() {
                     self.draw_centered_line(
@@ -3339,19 +3368,18 @@ impl App {
                         if selected { text } else { secondary },
                     );
                 } else {
-                    let label = self.text.rasterize(
+                    canvas.draw_styled_in(
                         &item.name,
-                        10.0,
-                        13.0,
-                        "Inter",
-                        if selected {
-                            text.as_rgba()
-                        } else {
-                            secondary.as_rgba()
-                        },
-                        (grid_item - 12) as f32,
+                        x + 6,
+                        y + 64,
+                        (grid_item - 12).max(1),
+                        13,
+                        TextStyle::new(10.0, 13.0, "Inter"),
+                        if selected { text } else { secondary },
+                        TextAlign::Left,
+                        true,
+                        false,
                     );
-                    canvas.blend_bitmap(&label, x + 6, y + 64);
                 }
                 if self.keyboard_focus && self.browser.selection().primary() == Some(index) {
                     // design-spec §3.4/§9: a 2 px accent ring with a 2 px
@@ -3863,7 +3891,7 @@ impl App {
 
     fn present(
         &mut self,
-        mut canvas: RasterSurface,
+        mut canvas: GpuPainter,
         width: i32,
         height: i32,
         feedback: &mut aurora_ui::Feedback,
@@ -3882,9 +3910,10 @@ impl App {
                 _ => r.rounded(6.),
             })
         });
-        feedback.paint(&mut canvas, &self.theme, controls);
+        let fx = feedback.paint_nodes(&mut canvas.ids, &self.theme, controls);
+        canvas.extend(fx);
         let overlay = self.wallpaper_menu(width, height);
-        canvas_node(1, width, height, &canvas, overlay.into_iter().collect())
+        canvas.into_node_with_overlays(overlay.into_iter().collect())
     }
 
     fn sync_ime(&self, ctx: &mut AppContext<'_>) {
@@ -3921,7 +3950,7 @@ impl App {
     /// `card` hover; destructive verbs are `danger` on a 10 % danger tint.
     fn draw_context_menu(
         &mut self,
-        canvas: &mut RasterSurface,
+        canvas: &mut GpuPainter,
         width: i32,
         height: i32,
         feedback: &aurora_ui::Feedback,
@@ -4025,7 +4054,7 @@ impl App {
     /// The rename / new-folder prompt.
     fn draw_prompt(
         &mut self,
-        canvas: &mut RasterSurface,
+        canvas: &mut GpuPainter,
         width: i32,
         height: i32,
         ime: &TextInputSession,
@@ -4113,9 +4142,9 @@ impl App {
             return;
         };
         let field = InputRect::new(x + 20, y + field_offset, card_width - 40, field_height);
-        let (caret, _) = ime.draw_field(
+        let (caret, _) = ime.draw_field_gpu(
             canvas,
-            &mut self.text,
+            &self.text,
             &mut prompt.input,
             field,
             &style,
@@ -4155,7 +4184,7 @@ impl App {
         );
     }
 
-    fn draw_picker(&mut self, canvas: &mut RasterSurface, width: i32, height: i32) {
+    fn draw_picker(&mut self, canvas: &mut GpuPainter, width: i32, height: i32) {
         // The dialog follows the window theme, so light mode gets a light
         // Open With card instead of a hard-coded dark one.
         let theme = self.theme;
@@ -4381,7 +4410,7 @@ impl App {
 /// font character: the states page renders an SVG silhouette and the shipped
 /// Inter face has no folder glyph, which is why the list tiles draw the same
 /// two shapes instead of "▰".
-fn draw_folder_glyph(canvas: &mut RasterSurface, x: i32, y: i32, size: i32, colour: TextColor) {
+fn draw_folder_glyph(canvas: &mut GpuPainter, x: i32, y: i32, size: i32, colour: TextColor) {
     let s = size as f32;
     // Tab first, body over it: the overlap is the folder's top edge.
     canvas.fill_rounded_rect(
@@ -4396,7 +4425,7 @@ fn draw_folder_glyph(canvas: &mut RasterSurface, x: i32, y: i32, size: i32, colo
 }
 
 /// The design's `I.warn` triangle with round joins at the app's scale.
-fn draw_warning_glyph(canvas: &mut RasterSurface, x: i32, y: i32, size: i32, colour: TextColor) {
+fn draw_warning_glyph(canvas: &mut GpuPainter, x: i32, y: i32, size: i32, colour: TextColor) {
     let s = size as f32;
     // The triangle is a little inset and its base sits above the box line;
     // the delivery's 30 px icon next to 9 px copy scales to this 34 px glyph.
@@ -5163,7 +5192,7 @@ impl App {
     /// action.
     fn draw_empty_state(
         &mut self,
-        canvas: &mut RasterSurface,
+        canvas: &mut GpuPainter,
         content_x: i32,
         content_width: i32,
         list_top: i32,
@@ -5284,7 +5313,7 @@ impl App {
 
     fn draw_collection_empty(
         &mut self,
-        canvas: &mut RasterSurface,
+        canvas: &mut GpuPainter,
         label: files::Key,
         x: i32,
         width: i32,
@@ -5347,7 +5376,7 @@ impl App {
     /// user can leave without the error card having to offer navigation.
     fn draw_error_state(
         &mut self,
-        canvas: &mut RasterSurface,
+        canvas: &mut GpuPainter,
         content_x: i32,
         content_width: i32,
         list_top: i32,
@@ -5445,7 +5474,7 @@ impl App {
     /// surface inside the card and the card-hover token under the pointer.
     fn draw_state_button(
         &mut self,
-        canvas: &mut RasterSurface,
+        canvas: &mut GpuPainter,
         label: &str,
         center_x: i32,
         y: i32,
@@ -5504,7 +5533,7 @@ impl App {
     #[allow(clippy::too_many_arguments)]
     fn draw_centered_paragraph(
         &mut self,
-        canvas: &mut RasterSurface,
+        canvas: &mut GpuPainter,
         text: &str,
         center_x: i32,
         y: i32,

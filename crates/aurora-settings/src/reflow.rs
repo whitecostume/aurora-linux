@@ -4,9 +4,10 @@ use std::borrow::Cow;
 
 use aurora_common::{settings::TextSize, theme::Theme};
 use aurora_text::{
-    InputRect, RasterSurface, TextColor, TextRenderer, TextStyle, WEIGHT_BODY, WEIGHT_LABEL,
-    WEIGHT_MEDIUM, WEIGHT_TITLE,
+    InputRect, TextColor, TextRenderer, TextStyle, WEIGHT_BODY, WEIGHT_LABEL, WEIGHT_MEDIUM,
+    WEIGHT_TITLE,
 };
+use aurora_ui::scene::GpuPainter;
 
 use crate::{
     Action, App, DisplayInfo, Language, Region, Tab, accessibility, display, display_tag,
@@ -110,7 +111,7 @@ impl View {
         self.body.offset
     }
 
-    pub fn paint_standard_body_scrollbar(&self, canvas: &mut RasterSurface, divider: TextColor) {
+    pub fn paint_standard_body_scrollbar(&self, canvas: &mut GpuPainter, divider: TextColor) {
         if let Some((top, height)) = self.body.thumb(canvas.height) {
             canvas.fill_rounded_rect(
                 (canvas.width - layout::WINDOW_BORDER - layout::CONTENT_SCROLL_W) as f32,
@@ -151,7 +152,7 @@ impl View {
 }
 
 struct Column {
-    canvas: RasterSurface,
+    canvas: GpuPainter,
     canvas_y: i32,
     controls: Vec<(Rect, Action)>,
     width: i32,
@@ -161,7 +162,7 @@ struct Column {
 impl Column {
     fn new(width: i32, height: i32) -> Self {
         Self {
-            canvas: RasterSurface::new_transparent(width, height),
+            canvas: GpuPainter::new(width, height),
             canvas_y: 0,
             controls: Vec::new(),
             width,
@@ -182,8 +183,9 @@ impl Column {
     fn clip_to_viewport(&mut self, offset: i32, height: i32) {
         // Long lists paint after scrolling is known. Carry the heading into
         // the viewport while retaining document coordinates for the controls.
-        let mut viewport = RasterSurface::new_transparent(self.width, height);
-        viewport.draw_surface(&self.canvas, 0, -offset);
+        let mut viewport = GpuPainter::new(self.width, height);
+        let prev = std::mem::replace(&mut self.canvas, GpuPainter::new(1, 1));
+        viewport.draw_sub_painter(prev, 0, -offset);
         self.canvas = viewport;
         self.canvas_y = offset;
     }
@@ -191,7 +193,7 @@ impl Column {
     fn display(self, frame: &mut Frame<'_>, scroll: &Scroll, divider: TextColor) {
         frame
             .canvas
-            .draw_surface(&self.canvas, frame.x, self.canvas_y - scroll.offset);
+            .draw_sub_painter(self.canvas, frame.x, self.canvas_y - scroll.offset);
         if let Some((top, height)) = scroll.thumb(frame.height) {
             frame.canvas.fill_rounded_rect(
                 (frame.x + self.width - 6) as f32,
@@ -211,7 +213,7 @@ impl Column {
 }
 
 struct Frame<'a> {
-    canvas: &'a mut RasterSurface,
+    canvas: &'a mut GpuPainter,
     regions: &'a mut Vec<(Region, Action)>,
     x: i32,
     height: i32,
@@ -231,7 +233,7 @@ fn rect(x: i32, y: i32, width: i32, height: i32) -> Rect {
     }
 }
 
-fn fill(canvas: &mut RasterSurface, rect: Rect, radius: f32, paint: TextColor) {
+fn fill(canvas: &mut GpuPainter, rect: Rect, radius: f32, paint: TextColor) {
     canvas.fill_rounded_rect(
         rect.x as f32,
         rect.y as f32,
@@ -242,7 +244,7 @@ fn fill(canvas: &mut RasterSurface, rect: Rect, radius: f32, paint: TextColor) {
     );
 }
 
-fn stroke(canvas: &mut RasterSurface, rect: Rect, radius: f32, paint: TextColor) {
+fn stroke(canvas: &mut GpuPainter, rect: Rect, radius: f32, paint: TextColor) {
     canvas.stroke_rounded_rect(
         rect.x as f32,
         rect.y as f32,
@@ -253,7 +255,7 @@ fn stroke(canvas: &mut RasterSurface, rect: Rect, radius: f32, paint: TextColor)
     );
 }
 
-fn ring(canvas: &mut RasterSurface, rect: Rect, theme: &Theme) {
+fn ring(canvas: &mut GpuPainter, rect: Rect, theme: &Theme) {
     accessibility::focus_ring(
         canvas,
         InputRect::new(rect.x, rect.y, rect.width, rect.height),
@@ -292,8 +294,8 @@ impl Paint<'_> {
         } else {
             ink
         };
-        self.text.draw_styled(
-            &mut col.canvas,
+        col.canvas.draw_styled_h(
+            self.text,
             value,
             at.x,
             at.y,
@@ -396,7 +398,7 @@ impl Paint<'_> {
                 radius: 0.0,
                 padding: 0.0,
             };
-            ime.draw_field(
+            ime.draw_field_gpu(
                 &mut col.canvas,
                 self.text,
                 query,
@@ -772,7 +774,7 @@ impl Paint<'_> {
             };
             TextColor::rgb(channel(0), channel(1), channel(2))
         };
-        col.canvas.fill_linear_gradient(
+        col.canvas.fill_linear_gradient_css(
             at.into(),
             10.,
             0.6,
@@ -1065,7 +1067,7 @@ impl App {
         height: i32,
         theme: &Theme,
         ime: &aurora_ui::ime::TextInputSession,
-    ) -> RasterSurface {
+    ) -> GpuPainter {
         if self.tab == Tab::Defaults {
             self.load_defaults();
         }
@@ -1613,7 +1615,7 @@ impl App {
                 })
             );
         }
-        let mut canvas = RasterSurface::new_transparent(width, height);
+        let mut canvas = GpuPainter::new(width, height);
         canvas.fill_rect(0, 0, width, height, color(theme.surface));
         canvas.fill_rect(0, 0, nav_w, height, color(theme.sidebar));
         let mut frame = Frame {

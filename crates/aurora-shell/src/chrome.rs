@@ -104,8 +104,9 @@ pub fn app_tray_inline_cap(output_width: i32) -> usize {
     if output_width < 960 { 2 } else { 4 }
 }
 
-/// Lay out the third-party SNI tray to the left of `clock_x`.
+/// Lay out the third-party SNI tray to the left of `clock_x` via `taffy` Flex.
 ///
+/// Matches `prototype.html` `.app-tray`, `.app-tray-sep`, `.tray-app`, `.tray-overflow`.
 /// When `item_count == 0`, returns an empty layout with `left_edge == clock_x`
 /// so every existing ribbon and calendar coordinate stays pixel-identical.
 pub fn app_tray_layout(
@@ -124,33 +125,52 @@ pub fn app_tray_layout(
     }
     let cap = app_tray_inline_cap(output_width);
     let visible = item_count.min(cap);
-    // `.c-right` gap (2) + `.app-tray-sep` right margin (3) + sep width (1).
-    let sep_x = clock_x - TRAY_GAP - 3 - 1;
-    let separator = Region::new(sep_x, 10, 1, 12);
-    // `.app-tray-sep` left margin (3) + `.app-tray` gap (2).
-    let mut right = sep_x - 3 - TRAY_GAP;
+    let has_overflow = item_count > cap;
 
-    let overflow = if item_count > cap {
-        let width = (overflow_label_width + 10).max(TRAY_W);
-        let region = Region::new(right - width, 4, width, 24);
-        right = region.x as i32 - TRAY_GAP;
-        Some(region)
-    } else {
-        None
-    };
-
-    let mut items = Vec::with_capacity(visible);
-    for _ in 0..visible {
-        let region = Region::new(right - TRAY_W, 4, TRAY_W, 24);
-        right = region.x as i32 - TRAY_GAP;
-        items.push(region);
+    let mut tray = E::row()
+        .size(clock_x.max(1) as f32, METRICS.topbar_h as f32)
+        .justify_content(LayoutJustify::END)
+        .align_items(LayoutAlignItems::CENTER)
+        .padding(0.0, TRAY_GAP as f32, 0.0, 0.0)
+        .gap(TRAY_GAP as f32);
+    for i in 0..visible {
+        tray = tray.child(
+            E::box_()
+                .name(format!("item.{i}"))
+                .size(TRAY_W as f32, 24.0)
+                .flex_shrink(0.0),
+        );
     }
-    items.reverse();
+    if has_overflow {
+        let width = (overflow_label_width + 10).max(TRAY_W);
+        tray = tray.child(
+            E::box_()
+                .name("overflow")
+                .size(width as f32, 24.0)
+                .flex_shrink(0.0),
+        );
+    }
+    // `.app-tray-sep { width: 1px; height: 12px; margin: 0 3px }`
+    tray = tray.child(
+        E::box_()
+            .name("sep")
+            .size(1.0, 12.0)
+            .margin(0.0, 3.0, 0.0, 3.0)
+            .flex_shrink(0.0),
+    );
 
+    let tree = layout_to_scene(tray, clock_x.max(1), METRICS.topbar_h, None);
+    let rect = |name: &str| {
+        let b = tree.rect(name).unwrap();
+        Region::new(b.left, b.top, b.width(), b.height())
+    };
+    let items: Vec<Region> = (0..visible).map(|i| rect(&format!("item.{i}"))).collect();
+    let overflow = has_overflow.then(|| rect("overflow"));
+    let separator = rect("sep");
     let left_edge = items
         .first()
         .or(overflow.as_ref())
-        .map_or(sep_x, |first| first.x as i32);
+        .map_or(separator.x as i32, |first| first.x as i32);
 
     AppTrayLayout {
         items,
@@ -160,6 +180,7 @@ pub fn app_tray_layout(
     }
 }
 
+/// Lay out the 32 px top ribbon (`prototype.html` `.c-topbar`) via `taffy` Flex.
 pub fn ribbon_layout(
     width: i32,
     workspace_count: u32,
@@ -169,52 +190,134 @@ pub fn ribbon_layout(
     ai_label_width: i32,
 ) -> RibbonLayout {
     let ai_width = AI_INSETS + ai_label_width.max(10);
-    let count = workspace_count.clamp(1, 9) as i32;
-    let mut chips = Vec::with_capacity(count as usize);
-    let mut x = RIBBON_PAD;
+    let count = workspace_count.clamp(1, 9) as usize;
+    let clock_w = clock_width + 2 * CLOCK_PAD;
+
+    // `.ws-chips { display: flex; align-items: center; gap: 3px }`
+    let mut ws_chips = E::row()
+        .align_items(LayoutAlignItems::CENTER)
+        .gap(CHIP_GAP as f32)
+        .flex_shrink(0.0);
     for i in 0..count {
-        let chip = if i as u32 != active_workspace {
+        let chip_w = if i as u32 != active_workspace {
             20
         } else {
             CHIP_W
         };
-        chips.push(Region::new(x, 6, chip, CHIP_H));
-        x += chip + CHIP_GAP;
+        ws_chips = ws_chips.child(
+            E::box_()
+                .name(format!("ws.{i}"))
+                .size(chip_w as f32, CHIP_H as f32)
+                .flex_shrink(0.0),
+        );
     }
-    // .c-topbar gap and .c-app padding-left.
-    let app_x = x + 9 - CHIP_GAP + 3;
 
-    // .c-right grows leftwards as the localized date or text size changes.
-    let right = width - RIBBON_PAD;
-    let avatar = Region::new(right - USER_TAIL - AVATAR_W, 4, AVATAR_W, 24);
-    let bell = Region::new(avatar.x as i32 - USER_INSET - 2 - TRAY_W, 4, TRAY_W, 24);
-    let battery = Region::new(bell.x as i32 - TRAY_GAP - TRAY_W, 4, TRAY_W, 24);
-    let volume = Region::new(battery.x as i32 - TRAY_GAP - TRAY_W, 4, TRAY_W, 24);
-    let wifi = Region::new(volume.x as i32 - TRAY_GAP - TRAY_W, 4, TRAY_W, 24);
-    let ai = Region::new(wifi.x as i32 - 2 - ai_width, 4, ai_width, AI_H);
-    let clock_w = clock_width + 2 * CLOCK_PAD;
-    let clock = Region::new(ai.x as i32 - 2 - clock_w, 5, clock_w, 22);
+    // `.c-right { margin-left: auto; display: flex; align-items: center; gap: 2px }`
+    let right_group = E::row()
+        .align_items(LayoutAlignItems::CENTER)
+        .gap(TRAY_GAP as f32)
+        .flex_shrink(0.0)
+        .child(
+            E::box_()
+                .name("clock")
+                .size(clock_w as f32, 22.0)
+                .flex_shrink(0.0),
+        )
+        .child(
+            E::box_()
+                .name("ai")
+                .size(ai_width as f32, AI_H as f32)
+                .margin(0.0, 0.0, 1.0, 0.0)
+                .flex_shrink(0.0),
+        )
+        .child(
+            E::box_()
+                .name("wifi")
+                .size(TRAY_W as f32, 24.0)
+                .flex_shrink(0.0),
+        )
+        .child(
+            E::box_()
+                .name("volume")
+                .size(TRAY_W as f32, 24.0)
+                .flex_shrink(0.0),
+        )
+        .child(
+            E::box_()
+                .name("battery")
+                .size(TRAY_W as f32, 24.0)
+                .flex_shrink(0.0),
+        )
+        .child(
+            E::box_()
+                .name("bell")
+                .size(TRAY_W as f32, 24.0)
+                .flex_shrink(0.0),
+        )
+        .child(
+            E::box_()
+                .name("avatar")
+                .size(AVATAR_W as f32, 24.0)
+                .margin(0.0, USER_TAIL as f32, 0.0, USER_INSET as f32)
+                .flex_shrink(0.0),
+        );
 
-    // .c-topbar has 9 px gaps. Let a long window title give way to the
-    // clock before it can overlap either group of buttons.
-    let available = clock.x as i32 - app_x - 2 * TOOL_W - 3 * 9;
-    let app_w = app_width.min(available.max(0));
-    let app_name = Region::new(app_x, 6, app_w, CHIP_H);
-    let search = Region::new(app_x + app_w + 9, 5, TOOL_W, 22);
-    let overview = Region::new(search.x as i32 + TOOL_W + 9, 5, TOOL_W, 22);
+    // `.c-topbar { height: 32px; display: flex; align-items: center; gap: 9px; padding: 0 12px }`
+    // Let a long window title (`app_name`) shrink before reaching the clock.
+    let root = E::row()
+        .size(width.max(1) as f32, METRICS.topbar_h as f32)
+        .px(RIBBON_PAD as f32)
+        .align_items(LayoutAlignItems::CENTER)
+        .child(ws_chips)
+        .child(
+            E::box_()
+                .name("app_name")
+                .size(app_width.max(0) as f32, CHIP_H as f32)
+                .min_w(0.0)
+                .flex_shrink(1.0)
+                .margin(0.0, 0.0, 0.0, 12.0),
+        )
+        .child(
+            E::box_()
+                .name("search")
+                .size(TOOL_W as f32, 22.0)
+                .margin(0.0, 0.0, 0.0, 9.0)
+                .flex_shrink(0.0),
+        )
+        .child(
+            E::box_()
+                .name("overview")
+                .size(TOOL_W as f32, 22.0)
+                .margin(0.0, 0.0, 0.0, 9.0)
+                .flex_shrink(0.0),
+        )
+        .child(
+            E::box_()
+                .min_w(9.0)
+                .flex_grow(1.0)
+                .flex_shrink(0.0),
+        )
+        .child(right_group);
+
+    let tree = layout_to_scene(root, width.max(1), METRICS.topbar_h, None);
+    let rect = |name: &str| {
+        let b = tree.rect(name).unwrap();
+        Region::new(b.left, b.top, b.width(), b.height())
+    };
+    let chips = (0..count).map(|i| rect(&format!("ws.{i}"))).collect();
 
     RibbonLayout {
         chips,
-        app_name,
-        search,
-        overview,
-        clock,
-        ai,
-        wifi,
-        volume,
-        battery,
-        bell,
-        avatar,
+        app_name: rect("app_name"),
+        search: rect("search"),
+        overview: rect("overview"),
+        clock: rect("clock"),
+        ai: rect("ai"),
+        wifi: rect("wifi"),
+        volume: rect("volume"),
+        battery: rect("battery"),
+        bell: rect("bell"),
+        avatar: rect("avatar"),
     }
 }
 
@@ -905,11 +1008,11 @@ pub fn launch_layout_paged(
     launch_layout_paged_widths(width, height, &widths, recent, visible, total, 1.0)
 }
 
-/// [`launch_layout_paged`] with measured chip widths.
+/// [`launch_layout_paged`] with measured chip widths via `taffy` Flex/Grid.
 ///
-/// The design's 46 px chip fits two Chinese characters; an English label or a
-/// pseudo-locale can be wider, so the shell measures each label and passes the
-/// widths in. The minimum keeps the design's size for short labels.
+/// Maps `prototype.html` `.launch-inner`, `.launch-head`, `.launch-search`,
+/// `.launch-chips`, `.recent-grid`, `.app-grid`, and pagination to Flexbox and
+/// CSS Grid.
 pub fn launch_layout_paged_widths(
     width: i32,
     height: i32,
@@ -931,65 +1034,117 @@ pub fn launch_layout_paged_widths(
     let chip_h = scaled(LAUNCH_CHIP_H);
     let recent_h = scaled(LAUNCH_RECENT_H);
     let tile_h = 85 + scaled(15); // .app-tile: 20 padding + 56 icon + 9 gap + name
-    let columns = launcher_columns(width, scale) as i32;
-
-    let head_inset = 4;
-    let orb = Region::new(left + head_inset, top + (head_h - 34) / 2, 34, 34);
-    let title = Region::new(
-        orb.x as i32 + 45,
-        top + (head_h - scaled(24)) / 2,
-        (column - 150).max(1),
-        scaled(24),
-    );
+    let columns = launcher_columns(width, scale);
     let esc_w = if scale > 1.0 { scaled(76) } else { 60 };
-    let esc_right = left + column - head_inset;
-    let esc = Region::new(
-        esc_right - esc_w,
-        top + (head_h - scaled(20)) / 2,
-        esc_w,
-        scaled(20),
-    );
-
-    let search_top = top + head_h + 20;
-    let search = Region::new(left, search_top, LAUNCH_SEARCH_W.min(column), search_h);
-
-    let mut chip_top = search_top + search_h + 14;
-    let mut chip_regions = Vec::with_capacity(chip_widths.len());
-    let mut chip_x = left + 2;
-    for width in chip_widths {
-        let width = (*width).clamp(LAUNCH_CHIP_W, column - 4);
-        if chip_x > left + 2 && chip_x + width > left + column - 2 {
-            chip_top += chip_h + 6;
-            chip_x = left + 2;
-        }
-        chip_regions.push(Region::new(chip_x, chip_top, width, chip_h));
-        chip_x += width + 6;
-    }
-
-    // The design's vertical flow: `.launch-sec` inherits `line-height: 1.45`
-    // (`11px * 1.45 ≈ 16 px`), a 9 px gap, then its cards/grid; sections are
-    // 22 px apart. Match Chromium's exact 16 px line box, 6 px `.app-grid`
-    // row gap and `repeat(6, 1fr)` remainder distribution.
     let label_h = scaled(16);
     let label_gap = 9;
     let section_gap = 22;
-    let list_top = chip_top + chip_h + 22;
-    let recent_label = Region::new(left + 4, list_top, column - 8, label_h);
-    let mut recent_regions = Vec::with_capacity(recent);
-    let mut apps_top = list_top;
-    if recent > 0 {
-        let cards_top = list_top + label_h + label_gap;
-        let gap = 8;
-        let card_w = (column - gap * (recent as i32 - 1)) / recent.max(1) as i32;
-        for index in 0..recent {
-            let x = left + index as i32 * (card_w + gap);
-            recent_regions.push(Region::new(x, cards_top, card_w, recent_h));
-        }
-        apps_top = cards_top + recent_h + section_gap;
+
+    // Pass 1: header, search bar, wrapped chips, recent section, and section
+    // labels via `taffy` Flex/Grid so we know exact `grid_top` for pagination.
+    let head = E::row()
+        .w_full()
+        .h(head_h as f32)
+        .px(4.0)
+        .align_items(LayoutAlignItems::CENTER)
+        .child(E::box_().name("orb").size(34.0, 34.0).flex_shrink(0.0))
+        .child(
+            E::box_()
+                .name("title")
+                .size((column - 150).max(1) as f32, scaled(24) as f32)
+                .margin(0.0, 0.0, 0.0, 11.0)
+                .flex_shrink(0.0),
+        )
+        .child(E::spacer())
+        .child(
+            E::box_()
+                .name("esc")
+                .size(esc_w as f32, scaled(20) as f32)
+                .flex_shrink(0.0),
+        );
+
+    let mut chips_row = E::row()
+        .w_full()
+        .wrap()
+        .gap(6.0)
+        .px(2.0)
+        .margin(14.0, 0.0, 0.0, 0.0);
+    for (i, &w) in chip_widths.iter().enumerate() {
+        let cw = w.clamp(LAUNCH_CHIP_W, (column - 4).max(1));
+        chips_row = chips_row.child(
+            E::box_()
+                .name(format!("chip.{i}"))
+                .size(cw as f32, chip_h as f32)
+                .flex_shrink(0.0),
+        );
     }
 
-    let apps_label = Region::new(left + 4, apps_top, column - 8, label_h);
-    let grid_top = apps_top + label_h + label_gap;
+    let mut inner = E::column()
+        .w(column as f32)
+        .margin(top as f32, 0.0, 0.0, left as f32)
+        .child(head)
+        .child(
+            E::box_()
+                .name("search")
+                .size(LAUNCH_SEARCH_W.min(column) as f32, search_h as f32)
+                .margin(20.0, 0.0, 0.0, 0.0),
+        )
+        .child(chips_row);
+
+    if recent > 0 {
+        let mut recent_grid = E::grid_fr(recent, 1)
+            .w_full()
+            .gap(8.0)
+            .margin(label_gap as f32, 0.0, 0.0, 0.0);
+        for i in 0..recent {
+            recent_grid = recent_grid.child(
+                E::box_()
+                    .name(format!("recent.{i}"))
+                    .h(recent_h as f32),
+            );
+        }
+        inner = inner
+            .child(
+                E::box_()
+                    .name("recent_label")
+                    .h(label_h as f32)
+                    .margin(22.0, 4.0, 0.0, 4.0),
+            )
+            .child(recent_grid)
+            .child(
+                E::box_()
+                    .name("apps_label")
+                    .h(label_h as f32)
+                    .margin(section_gap as f32, 4.0, 0.0, 4.0),
+            );
+    } else {
+        inner = inner.child(
+            E::box_()
+                .name("apps_label")
+                .h(label_h as f32)
+                .margin(22.0, 4.0, 0.0, 4.0),
+        );
+    }
+
+    let top_tree = layout_to_scene(
+        E::column().w(width.max(1) as f32).child(inner),
+        width.max(1),
+        height.max(1),
+        None,
+    );
+    let top_rect = |name: &str| {
+        let b = top_tree.rect(name).unwrap();
+        Region::new(b.left, b.top, b.width(), b.height())
+    };
+    let apps_label = top_rect("apps_label");
+    let recent_label = if recent > 0 {
+        top_rect("recent_label")
+    } else {
+        apps_label
+    };
+    let list_top = recent_label.y as i32;
+    let grid_top = apps_label.y as i32 + label_h + label_gap;
+
     let gap = 6;
     let row_step = tile_h + gap;
     let rows = if scale > 1.0 {
@@ -999,26 +1154,32 @@ pub fn launch_layout_paged_widths(
         let used = 322 + if recent > 0 { LAUNCH_RECENT_H + 8 } else { 0 };
         ((height - used) / tile_h).clamp(1, 4)
     };
-    let per_page = (columns * rows) as usize;
-    let tile_w = ((column - gap * (columns - 1)) as f32 / columns as f32)
-        .round()
-        .max(1.0) as i32;
-    let col_step = (column + gap) as f32 / columns as f32;
-    let mut tile_regions = Vec::with_capacity(visible);
-    for index in 0..visible {
-        let column_index = index as i32 % columns;
-        let row_index = index as i32 / columns;
-        if row_index >= rows {
-            break;
+    let per_page = columns * rows as usize;
+    let visible_count = visible.min(per_page);
+    let used_rows = visible_count.div_ceil(columns);
+
+    let tile_regions = if visible_count > 0 {
+        let mut grid = E::grid_fr(columns, used_rows)
+            .w(column as f32)
+            .gap(gap as f32);
+        for i in 0..visible_count {
+            grid = grid.child(
+                E::box_()
+                    .name(format!("tile.{i}"))
+                    .h(tile_h as f32)
+                    .independent_width(),
+            );
         }
-        let x = left + (column_index as f32 * col_step).round() as i32;
-        tile_regions.push(Region::new(
-            x,
-            grid_top + row_index * row_step,
-            tile_w,
-            tile_h,
-        ));
-    }
+        let grid_tree = layout_to_scene(grid, column.max(1), (used_rows as i32 * row_step).max(1), None);
+        (0..visible_count)
+            .map(|i| {
+                let b = grid_tree.rect(&format!("tile.{i}")).unwrap();
+                Region::new(left + b.left, grid_top + b.top, b.width(), b.height())
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
 
     // The AI card sits where the grid would be, so the two never overlap.
     let ai = Region::new(
@@ -1028,12 +1189,7 @@ pub fn launch_layout_paged_widths(
         scaled(LAUNCH_AI_H),
     );
 
-    let used_rows = if tile_regions.is_empty() {
-        0
-    } else {
-        (tile_regions.len() as i32 + columns - 1) / columns
-    };
-    let grid_bottom = grid_top + (used_rows * row_step - (row_step - tile_h)).max(0);
+    let grid_bottom = grid_top + (used_rows as i32 * row_step - (row_step - tile_h)).max(0);
     let pages = total.max(1).div_ceil(per_page).max(1);
     let dots_top = grid_bottom + 6;
     let dot_gap = 14;
@@ -1043,21 +1199,62 @@ pub fn launch_layout_paged_widths(
     if pages > 1 {
         let total_width = pages as i32 * dot_gap;
         let start = (width - total_width) / 2 + 4;
-        for index in 0..pages {
-            dots.push(Region::new(start + index as i32 * dot_gap, dots_top, 6, 6));
+        let mut pager = E::row()
+            .w(width.max(1) as f32)
+            .h(20.0)
+            .align_items(LayoutAlignItems::CENTER);
+        pager = pager
+            .child(
+                E::box_()
+                    .name("prev")
+                    .size(28.0, 20.0)
+                    .margin(0.0, 0.0, 0.0, (start - 40).max(0) as f32)
+                    .flex_shrink(0.0),
+            )
+            .child(
+                E::row()
+                    .gap(8.0)
+                    .align_items(LayoutAlignItems::CENTER)
+                    .margin(0.0, 0.0, 0.0, 12.0)
+                    .children((0..pages).map(|i| {
+                        E::box_()
+                            .name(format!("dot.{i}"))
+                            .size(6.0, 6.0)
+                            .margin(0.0, 0.0, 6.0, 0.0)
+                            .flex_shrink(0.0)
+                    })),
+            )
+            .child(
+                E::box_()
+                    .name("next")
+                    .size(28.0, 20.0)
+                    .margin(0.0, 0.0, 0.0, 22.0)
+                    .flex_shrink(0.0),
+            );
+        let ptree = layout_to_scene(pager, width.max(1), 20, None);
+        let prect = |name: &str| {
+            let b = ptree.rect(name).unwrap();
+            Region::new(b.left, dots_top - 4 + b.top, b.width(), b.height())
+        };
+        prev = prect("prev");
+        next = prect("next");
+        for i in 0..pages {
+            dots.push(prect(&format!("dot.{i}")));
         }
-        prev = Region::new(start - 40, dots_top - 4, 28, 20);
-        next = Region::new(start + total_width + 14, dots_top - 4, 28, 20);
     }
 
     LaunchLayout {
-        orb,
-        title,
-        esc,
-        search,
-        chips: chip_regions,
+        orb: top_rect("orb"),
+        title: top_rect("title"),
+        esc: top_rect("esc"),
+        search: top_rect("search"),
+        chips: (0..chip_widths.len())
+            .map(|i| top_rect(&format!("chip.{i}")))
+            .collect(),
         recent_label,
-        recent: recent_regions,
+        recent: (0..recent)
+            .map(|i| top_rect(&format!("recent.{i}")))
+            .collect(),
         apps_label,
         tiles: tile_regions,
         dots,
@@ -1079,8 +1276,9 @@ pub const SEARCH_HEADER_H: i32 = 24;
 pub const SEARCH_ROW_H: i32 = 44;
 pub const SEARCH_ROW_GAP: i32 = 2;
 
-/// Show whole rows from the search offset. When the list starts partway
-/// through a group, repeat that group's heading so its source stays visible.
+/// Show whole rows from the search offset via `taffy` Flex. When the list
+/// starts partway through a group, repeat that group's heading so its source
+/// stays visible.
 pub fn search_layout(
     grid: &LaunchLayout,
     height: i32,
@@ -1090,11 +1288,14 @@ pub fn search_layout(
 ) -> Vec<SearchGroupLayout> {
     let left = grid.orb.x as i32 - 4;
     let column = grid.recent_label.width as i32 + 8;
-    let mut y = grid.recent_label.y as i32;
+    let start_y = grid.recent_label.y as i32;
     let bottom = height - (44.0 * scale).round() as i32;
     let header_h = (SEARCH_HEADER_H as f32 * scale).round() as i32;
     let row_h = (SEARCH_ROW_H as f32 * scale).round() as i32;
-    let mut groups = Vec::new();
+    let mut y = start_y;
+    let mut specs: Vec<(usize, Vec<usize>)> = Vec::new();
+    let mut list = E::column().w(column.max(1) as f32);
+
     for (group, &count) in counts.iter().enumerate() {
         if offset >= count {
             offset -= count;
@@ -1103,24 +1304,53 @@ pub fn search_layout(
         if y + header_h + row_h > bottom {
             break;
         }
-        let header = Region::new(left, y, column, header_h);
+        let g_idx = specs.len();
+        list = list.child(
+            E::box_()
+                .name(format!("h.{g_idx}"))
+                .w_full()
+                .h(header_h as f32),
+        );
         y += header_h;
-        let mut rows = Vec::new();
+        let mut row_indices = Vec::new();
         for index in offset..count {
             if y + row_h > bottom {
                 break;
             }
-            rows.push((index, Region::new(left, y, column, row_h)));
+            list = list.child(
+                E::box_()
+                    .name(format!("r.{g_idx}.{index}"))
+                    .w_full()
+                    .h(row_h as f32)
+                    .margin(0.0, 0.0, SEARCH_ROW_GAP as f32, 0.0),
+            );
+            row_indices.push(index);
             y += row_h + SEARCH_ROW_GAP;
         }
-        groups.push(SearchGroupLayout {
-            group,
-            header,
-            rows,
-        });
+        specs.push((group, row_indices));
         offset = 0;
     }
-    groups
+
+    if specs.is_empty() {
+        return Vec::new();
+    }
+    let tree = layout_to_scene(list, column.max(1), (y - start_y).max(1), None);
+    let place = |name: &str| {
+        let b = tree.rect(name).unwrap();
+        Region::new(left + b.left, start_y + b.top, b.width(), b.height())
+    };
+    specs
+        .into_iter()
+        .enumerate()
+        .map(|(g_idx, (group, row_indices))| SearchGroupLayout {
+            group,
+            header: place(&format!("h.{g_idx}")),
+            rows: row_indices
+                .into_iter()
+                .map(|index| (index, place(&format!("r.{g_idx}.{index}"))))
+                .collect(),
+        })
+        .collect()
 }
 
 /// Which grid tile a keyboard arrow should move to.
@@ -1404,11 +1634,9 @@ pub struct DrawerLayout {
     pub pane: Region,
 }
 
-/// Lay out the drawer's header and tab strip.
+/// Lay out the drawer's header and tab strip via `taffy` Flex.
 ///
-/// `width` is the drawer surface width (402 at the design size) and `height`
-/// the output height. The surface is anchored to the top-right and full
-/// height, so the height is what the pane gets to fill.
+/// Matches `prototype.html` `.drawer`, `.dr-head`, `.dr-tabs`, `.dr-pane`.
 pub fn drawer_layout(width: i32, height: i32, scale: f32) -> DrawerLayout {
     let left = DRAWER_PAD + i32::from(scale > 1.0);
     // `.dr-head` keeps the orb fixed while its two text lines and close target grow.
@@ -1418,62 +1646,97 @@ pub fn drawer_layout(width: i32, height: i32, scale: f32) -> DrawerLayout {
         28
     };
     let close_side = drawer_px(24, scale);
-    let close_x = width - DRAWER_PAD - close_side;
-    let text_x = left + 37;
-    let text_w = (close_x - text_x - 9).max(1);
     let title_h = drawer_px(16, scale);
     let subtitle_h = drawer_px(11, scale);
-    let title_y = DRAWER_PAD
-        + if scale > 1.0 {
-            (head_h - title_h - subtitle_h - 1) / 2
-        } else {
-            2
-        };
-    let subtitle_y = if scale > 1.0 {
-        title_y + title_h + 1
-    } else {
-        DRAWER_PAD + 17
-    };
-    let orb = Region::new(left, DRAWER_PAD + (head_h - 28) / 2, 28, 28);
-    let title = Region::new(text_x, title_y, text_w, title_h);
-    let subtitle = Region::new(text_x, subtitle_y, text_w, subtitle_h);
-    let close = Region::new(
-        close_x,
-        DRAWER_PAD + (head_h - close_side) / 2,
-        close_side,
-        close_side,
-    );
-
-    // `.dr-tabs` follows the header with its 11 px gap.
-    let tabs_top = DRAWER_PAD + head_h + 11;
     let tab_h = drawer_px(DRAWER_TAB_H, scale);
-    let track = Region::new(left, tabs_top, width - left - DRAWER_PAD, tab_h + 4);
-    let tab_w = (track.width as i32 - 4 - 2 * i32::from(scale > 1.0)) / 3;
-    let mut tabs = Vec::with_capacity(3);
-    for index in 0..3 {
-        tabs.push(Region::new(
-            left + 2 + index * (tab_w + 1),
-            tabs_top + 2,
-            tab_w,
-            tab_h,
-        ));
+
+    let text_col = E::column()
+        .h_full()
+        .flex_1()
+        .margin(0.0, 9.0, 0.0, 9.0)
+        .justify_content(if scale > 1.0 {
+            LayoutJustify::CENTER
+        } else {
+            LayoutJustify::START
+        })
+        .child(
+            E::box_()
+                .name("title")
+                .w_full()
+                .h(title_h as f32)
+                .margin(if scale > 1.0 { 0.0 } else { 2.0 }, 0.0, 0.0, 0.0),
+        )
+        .child(
+            E::box_()
+                .name("subtitle")
+                .w_full()
+                .h(subtitle_h as f32)
+                .margin(if scale > 1.0 { 1.0 } else { -1.0 }, 0.0, 0.0, 0.0),
+        );
+
+    let head = E::row()
+        .w_full()
+        .h(head_h as f32)
+        .align_items(LayoutAlignItems::CENTER)
+        .child(E::box_().name("orb").size(28.0, 28.0).flex_shrink(0.0))
+        .child(text_col)
+        .child(
+            E::box_()
+                .name("close")
+                .size(close_side as f32, close_side as f32)
+                .flex_shrink(0.0),
+        );
+
+    let mut track = E::row()
+        .name("track")
+        .w_full()
+        .h((tab_h + 4) as f32)
+        .p(2.0)
+        .gap(1.0)
+        .margin(11.0, 0.0, 0.0, 0.0);
+    for i in 0..3 {
+        track = track.child(E::box_().name(format!("tab.{i}")).flex_1().h(tab_h as f32));
     }
 
-    let pane_top = tabs_top + tab_h + 4 + 12;
+    let root = E::column()
+        .size(width.max(1) as f32, height.max(1) as f32)
+        .padding(
+            DRAWER_PAD as f32,
+            DRAWER_PAD as f32,
+            DRAWER_PAD as f32,
+            left as f32,
+        )
+        .child(head)
+        .child(track)
+        .child(
+            E::box_()
+                .name("pane")
+                .w_full()
+                .flex_1()
+                .min_h(0.0)
+                .margin(12.0, 0.0, 0.0, (DRAWER_PAD - left) as f32),
+        );
+
+    let tree = layout_to_scene(root, width.max(1), height.max(1), None);
+    let rect = |name: &str| {
+        let b = tree.rect(name).unwrap();
+        Region::new(b.left, b.top, b.width(), b.height())
+    };
+    let pane_b = tree.rect("pane").unwrap();
     let pane = Region::new(
         DRAWER_PAD,
-        pane_top,
-        width - 2 * DRAWER_PAD,
-        (height - pane_top - DRAWER_PAD).max(0),
+        pane_b.top,
+        (width - 2 * DRAWER_PAD).max(0),
+        pane_b.height().max(0),
     );
 
     DrawerLayout {
-        orb,
-        title,
-        subtitle,
-        close,
-        track,
-        tabs,
+        orb: rect("orb"),
+        title: rect("title"),
+        subtitle: rect("subtitle"),
+        close: rect("close"),
+        track: rect("track"),
+        tabs: (0..3).map(|i| rect(&format!("tab.{i}"))).collect(),
         pane,
     }
 }
@@ -1494,16 +1757,26 @@ fn drawer_body(pane: Region, height: i32, scale: f32) -> (Region, Region) {
     // `.drawer` counts its left border and has a 32 px minimum heading.
     let x = pane.x as i32 + 1;
     let top = pane.y as i32 + if scale > 1.0 { 0 } else { 4 };
-    let width = pane.width as i32 - 1;
+    let width = (pane.width as i32 - 1).max(1);
     let footer_h = drawer_px(DRAWER_FOOT_H, scale);
-    let footer = Region::new(x, height - DRAWER_BOTTOM_PAD - footer_h, width, footer_h);
-    let viewport = Region::new(
-        x,
-        top,
-        width,
-        (footer.y as i32 - DRAWER_FOOT_PAD - top).max(0),
-    );
-    (viewport, footer)
+    let total_h = (height - DRAWER_BOTTOM_PAD - top).max(footer_h);
+    let col = E::column()
+        .size(width as f32, total_h as f32)
+        .gap(DRAWER_FOOT_PAD as f32)
+        .child(E::box_().name("viewport").w_full().flex_1().min_h(0.0))
+        .child(
+            E::box_()
+                .name("footer")
+                .w_full()
+                .h(footer_h as f32)
+                .flex_shrink(0.0),
+        );
+    let tree = layout_to_scene(col, width, total_h, None);
+    let place = |name: &str| {
+        let b = tree.rect(name).unwrap();
+        Region::new(x + b.left, top + b.top, b.width(), b.height())
+    };
+    (place("viewport"), place("footer"))
 }
 
 pub struct NotificationLayout {
@@ -1529,52 +1802,82 @@ pub fn notification_layout(
     const LARGE_ROW_H: i32 = 60; // `.notif` with up to four text lines
     const EMPTY_FIXED_H: i32 = 84; // `.notif-empty`: 52 padding, 22 icon, 6 + 4 gaps
     let (viewport, footer) = drawer_body(pane, height, scale);
-    let (x, top, width) = (viewport.x as i32, viewport.y as i32, viewport.width as i32);
+    let (x, top, width) = (
+        viewport.x as i32,
+        viewport.y as i32,
+        (viewport.width as i32).max(1),
+    );
     let dnd_h = drawer_px(DND_H, scale);
     let row_h = drawer_px(if scale > 1.0 { LARGE_ROW_H } else { ROW_H }, scale);
     let heading_h = drawer_px(QUICK_SECTION_LINE, scale);
-    let section_h = QUICK_SECTION_TOP + heading_h + QUICK_SECTION_BOTTOM;
     let empty = counts == [0, 0];
     let empty_h = EMPTY_FIXED_H + heading_h + drawer_px(11, scale);
-    let content_h = dnd_h
-        + if empty {
-            section_h + empty_h
-        } else {
-            counts.iter().filter(|count| **count > 0).count() as i32 * section_h
-                + counts.iter().sum::<usize>() as i32 * row_h
-        };
+
+    let mut col = E::column().w(width as f32).child(
+        E::box_()
+            .name("dnd")
+            .w_full()
+            .h(dnd_h as f32)
+            .flex_shrink(0.0),
+    );
+    for (group, &count) in counts.iter().enumerate() {
+        if count == 0 && !(group == 0 && empty) {
+            continue;
+        }
+        col = col.child(
+            E::box_()
+                .name(format!("head.{group}"))
+                .h(heading_h as f32)
+                .margin(
+                    QUICK_SECTION_TOP as f32,
+                    2.0,
+                    QUICK_SECTION_BOTTOM as f32,
+                    2.0,
+                )
+                .flex_shrink(0.0),
+        );
+        for i in 0..count {
+            col = col.child(
+                E::box_()
+                    .name(format!("row.{group}.{i}"))
+                    .w_full()
+                    .h(row_h as f32)
+                    .flex_shrink(0.0),
+            );
+        }
+    }
+    if empty {
+        col = col.child(
+            E::box_()
+                .name("empty")
+                .w_full()
+                .h(empty_h as f32)
+                .flex_shrink(0.0),
+        );
+    }
+
+    let tree = layout_to_scene(col, width, 1, None);
+    let content_h = tree.content_size.1.max(0);
     let max_scroll = (content_h - viewport.height as i32).max(0);
     let scroll = scroll.clamp(0, max_scroll);
     let y = top - scroll;
-    let dnd = Region::new(x, y, width, dnd_h);
-    let mut next_y = y + dnd_h;
-    let mut headings = [None; 2];
+    let place = |name: &str| {
+        tree.rect(name)
+            .map(|b| Region::new(x + b.left, y + b.top, b.width(), b.height()))
+    };
+    let headings = [place("head.0"), place("head.1")];
     let rows = std::array::from_fn(|group| {
-        if counts[group] == 0 && !(group == 0 && empty) {
-            return Vec::new();
-        }
-        headings[group] = Some(Region::new(
-            x + 2,
-            next_y + QUICK_SECTION_TOP,
-            width - 4,
-            heading_h,
-        ));
-        next_y += section_h;
         (0..counts[group])
-            .map(|_| {
-                let row = Region::new(x, next_y, width, row_h);
-                next_y += row_h;
-                row
-            })
+            .filter_map(|i| place(&format!("row.{group}.{i}")))
             .collect()
     });
     NotificationLayout {
         viewport,
         footer,
-        dnd,
+        dnd: place("dnd").unwrap(),
         headings,
         rows,
-        empty: empty.then(|| Region::new(x, next_y, width, empty_h)),
+        empty: empty.then(|| place("empty").unwrap()),
         scroll,
         max_scroll,
     }
@@ -1588,51 +1891,123 @@ pub fn quick_layout(
     scroll: i32,
 ) -> QuickLayout {
     let (viewport, footer) = drawer_body(pane, height, scale);
-    let (x, top, width) = (viewport.x as i32, viewport.y as i32, viewport.width as i32);
+    let (x, top, width) = (
+        viewport.x as i32,
+        viewport.y as i32,
+        (viewport.width as i32).max(1),
+    );
+    let tile_h = drawer_px(DRAWER_TILE_H, scale);
+    let slider_h = drawer_px(SLIDER_ROW_H, scale);
     let media_h = drawer_px(if has_player { MEDIA_H } else { MEDIA_EMPTY_H }, scale);
     let row_h = drawer_px(DRAWER_HISTORY_H, scale);
     let heading_h = drawer_px(QUICK_SECTION_LINE, scale);
-    let media_top =
-        slider_block_top(viewport, scale) + 2 * drawer_px(SLIDER_ROW_H, scale) + QUICK_MEDIA_GAP;
-    let heading_top = media_top + media_h + QUICK_SECTION_TOP;
-    let connections_top = heading_top + heading_h + QUICK_SECTION_BOTTOM;
-    let max_scroll = (connections_top + 2 * row_h - top - viewport.height as i32).max(0);
+
+    // `.quick-scroll` vertical Flex column: 2-row `.q-grid`, two `.slider`
+    // rows, `.media-card`/`.media-empty`, `.dr-sec`, and 2 `.quick-connection` rows.
+    let col = E::column()
+        .w(width as f32)
+        .child(
+            E::box_()
+                .name("tiles")
+                .w_full()
+                .h((2 * tile_h + 6) as f32)
+                .flex_shrink(0.0),
+        )
+        .child(
+            E::box_()
+                .name("sliders")
+                .w_full()
+                .h((2 * slider_h) as f32)
+                .flex_shrink(0.0),
+        )
+        .child(
+            E::box_()
+                .name("media")
+                .w_full()
+                .h(media_h as f32)
+                .margin(QUICK_MEDIA_GAP as f32, 0.0, 0.0, 0.0)
+                .flex_shrink(0.0),
+        )
+        .child(
+            E::box_()
+                .name("conn_heading")
+                .w_full()
+                .h(heading_h as f32)
+                .margin(
+                    QUICK_SECTION_TOP as f32,
+                    0.0,
+                    QUICK_SECTION_BOTTOM as f32,
+                    0.0,
+                )
+                .flex_shrink(0.0),
+        )
+        .child(
+            E::box_()
+                .name("conn.0")
+                .h(row_h as f32)
+                .margin(0.0, 2.0, 0.0, 2.0)
+                .flex_shrink(0.0),
+        )
+        .child(
+            E::box_()
+                .name("conn.1")
+                .h(row_h as f32)
+                .margin(0.0, 2.0, 0.0, 2.0)
+                .flex_shrink(0.0),
+        );
+
+    let tree = layout_to_scene(col, width, 1, None);
+    let content_h = tree.content_size.1.max(0);
+    let max_scroll = (content_h - viewport.height as i32).max(0);
     let scroll = scroll.clamp(0, max_scroll);
     let body = Region::new(x, top - scroll, width, viewport.height as i32);
+    let place = |name: &str| {
+        let b = tree.rect(name).unwrap();
+        Region::new(x + b.left, top - scroll + b.top, b.width(), b.height())
+    };
     QuickLayout {
         body,
         viewport,
         footer,
-        media: Region::new(x, media_top - scroll, width, media_h),
+        media: place("media"),
         tracks: [slider_track(body, 0, scale), slider_track(body, 1, scale)],
-        connections_heading: heading_top - scroll,
-        connections: [0, 1].map(|index| {
-            Region::new(
-                x + 2,
-                connections_top - scroll + index * row_h,
-                width - 4,
-                row_h,
-            )
-        }),
+        connections_heading: place("conn_heading").y as i32,
+        connections: [place("conn.0"), place("conn.1")],
         scroll,
         max_scroll,
     }
 }
 
-/// The quick-settings tile grid: 3 columns, two rows, 6 px gaps.
+/// The quick-settings tile grid (`.q-grid`): 3 columns, two rows, 6 px gaps,
+/// laid out with `taffy` CSS Grid (`grid-template-columns: repeat(3, 1fr)`).
 pub fn drawer_tiles(pane: Region, count: usize, scale: f32) -> Vec<Region> {
+    if count == 0 {
+        return Vec::new();
+    }
     let gap = 6;
     let tile_h = drawer_px(DRAWER_TILE_H, scale);
-    let width = (pane.width as i32 - gap * (DRAWER_TILE_COLUMNS - 1)) / DRAWER_TILE_COLUMNS;
+    let cols = DRAWER_TILE_COLUMNS as usize;
+    let rows = count.div_ceil(cols);
+    let mut grid = E::grid_fr(cols, rows)
+        .w((pane.width as i32).max(1) as f32)
+        .gap(gap as f32);
+    for i in 0..count {
+        grid = grid.child(E::box_().name(format!("tile.{i}")).h(tile_h as f32));
+    }
+    let tree = layout_to_scene(
+        grid,
+        (pane.width as i32).max(1),
+        (rows as i32 * (tile_h + gap)).max(1),
+        None,
+    );
     (0..count)
-        .map(|index| {
-            let column = index as i32 % DRAWER_TILE_COLUMNS;
-            let row = index as i32 / DRAWER_TILE_COLUMNS;
+        .map(|i| {
+            let b = tree.rect(&format!("tile.{i}")).unwrap();
             Region::new(
-                pane.x as i32 + column * (width + gap),
-                pane.y as i32 + row * (tile_h + gap),
-                width,
-                tile_h,
+                pane.x as i32 + b.left,
+                pane.y as i32 + b.top,
+                b.width(),
+                b.height(),
             )
         })
         .collect()
@@ -1671,32 +2046,126 @@ pub struct AiProgressLayout {
     pub background: Region,
 }
 
-/// Lay out the progress card at `top` inside `pane`.
+/// Lay out the progress card at `top` inside `pane` via `taffy` Flex.
 ///
 /// Scale the anchors in `prototype.html .ai-progress` while the pane and the
 /// 8 px gap between the two buttons keep their widths.
 pub fn ai_progress_layout(pane: Region, top: i32, scale: f32) -> AiProgressLayout {
     let x = pane.x as i32;
-    let width = pane.width as i32;
+    let width = (pane.width as i32).max(1);
     let px = |value| drawer_px(value, scale);
-    let button_width = (width - 8) / 2;
+    let card_h = px(AI_PROGRESS_H);
+
+    let header = E::row()
+        .w_full()
+        .margin(px(14) as f32, 0.0, 0.0, 0.0)
+        .child(
+            E::box_()
+                .name("orb")
+                .size(px(22) as f32, px(22) as f32)
+                .margin(px(2) as f32, 0.0, 0.0, 0.0)
+                .flex_shrink(0.0),
+        )
+        .child(
+            E::column()
+                .flex_1()
+                .margin(0.0, 0.0, 0.0, px(7) as f32)
+                .child(E::box_().name("heading").w_full().h(px(12) as f32))
+                .child(
+                    E::box_()
+                        .name("count")
+                        .w_full()
+                        .h(px(11) as f32)
+                        .margin(px(4) as f32, 0.0, 0.0, 0.0),
+                ),
+        );
+
+    let completed_row = E::row()
+        .w_full()
+        .h(px(14) as f32)
+        .margin(px(7) as f32, 0.0, 0.0, 0.0)
+        .child(
+            E::box_()
+                .name("completed_icon")
+                .size(px(12) as f32, px(12) as f32)
+                .margin(px(2) as f32, 0.0, 0.0, 0.0)
+                .flex_shrink(0.0),
+        )
+        .child(
+            E::box_()
+                .name("completed")
+                .flex_1()
+                .h(px(14) as f32)
+                .margin(0.0, 0.0, 0.0, px(1) as f32),
+        );
+
+    let current_row = E::row()
+        .w_full()
+        .h(px(14) as f32)
+        .child(
+            E::box_()
+                .name("current_icon")
+                .size(px(12) as f32, px(12) as f32)
+                .margin(px(2) as f32, 0.0, 0.0, 0.0)
+                .flex_shrink(0.0),
+        )
+        .child(
+            E::box_()
+                .name("current")
+                .flex_1()
+                .h(px(14) as f32)
+                .margin(0.0, 0.0, 0.0, px(1) as f32),
+        );
+
+    let actions = E::row()
+        .w_full()
+        .gap(8.0)
+        .margin(px(6) as f32, 0.0, 0.0, 0.0)
+        .child(
+            E::box_()
+                .name("cancel")
+                .flex_1()
+                .h(px(AI_PROGRESS_BUTTON_H) as f32),
+        )
+        .child(
+            E::box_()
+                .name("background")
+                .flex_1()
+                .h(px(AI_PROGRESS_BUTTON_H) as f32),
+        );
+
+    let card = E::column()
+        .name("card")
+        .size(width as f32, card_h as f32)
+        .child(header)
+        .child(
+            E::box_()
+                .name("bar")
+                .w_full()
+                .h(px(3) as f32)
+                .margin(px(9) as f32, 0.0, 0.0, 0.0),
+        )
+        .child(completed_row)
+        .child(current_row)
+        .child(actions);
+
+    let tree = layout_to_scene(card, width, card_h.max(1), None);
+    let place = |name: &str| {
+        let b = tree.rect(name).unwrap();
+        Region::new(x + b.left, top + b.top, b.width(), b.height())
+    };
     AiProgressLayout {
-        card: Region::new(x, top, width, px(AI_PROGRESS_H)),
-        orb: Region::new(x, top + px(16), px(22), px(22)),
-        heading: Region::new(x + px(29), top + px(14), width - px(29), px(12)),
-        count: Region::new(x + px(29), top + px(30), width - px(29), px(11)),
-        bar: Region::new(x, top + px(50), width, px(3)),
-        completed_icon: Region::new(x, top + px(62), px(12), px(12)),
-        completed: Region::new(x + px(13), top + px(60), width - px(13), px(14)),
-        current_icon: Region::new(x, top + px(76), px(12), px(12)),
-        current: Region::new(x + px(13), top + px(74), width - px(13), px(14)),
-        cancel: Region::new(x, top + px(94), button_width, px(AI_PROGRESS_BUTTON_H)),
-        background: Region::new(
-            x + button_width + 8,
-            top + px(94),
-            width - button_width - 8,
-            px(AI_PROGRESS_BUTTON_H),
-        ),
+        card: place("card"),
+        orb: place("orb"),
+        heading: place("heading"),
+        count: place("count"),
+        bar: place("bar"),
+        completed_icon: place("completed_icon"),
+        completed: place("completed"),
+        current_icon: place("current_icon"),
+        current: place("current"),
+        cancel: place("cancel"),
+        background: place("background"),
     }
 }
 
@@ -1731,59 +2200,70 @@ pub const FS_HIDE_AFTER_MS: u64 = 3000;
 pub struct FullscreenChipLayout {
     pub width: i32,
     pub height: i32,
+    #[cfg(test)]
     pub icon: Region,
+    #[cfg(test)]
     pub title: Region,
+    #[cfg(test)]
     pub subtitle: Region,
     pub exit: Region,
+    #[cfg(test)]
     pub separator: Region,
     pub ai: Region,
 }
 
-/// Lay out the fullscreen capsule.
-///
-/// Fixed width on purpose: the capsule appears over an app the user is looking
-/// at, and a capsule that changed width every time the focused window changed
-/// title would move the exit button under the pointer. The title is clipped to
-/// its slot instead.
+/// Lay out the fullscreen capsule (`.app-fs-chip`) via `taffy` Flex.
 pub fn fullscreen_chip_layout() -> FullscreenChipLayout {
-    let width = FS_PAD_LEFT
-        + FS_ICON
-        + FS_GAP
-        + FS_TITLE_W
-        + FS_GAP
-        + FS_SUB_W
-        + FS_GAP
-        + FS_EXIT_W
-        + FS_GAP
-        + FS_SEPARATOR_W
-        + FS_GAP
-        + FS_AI_W
-        + FS_PAD_RIGHT;
-    let mid = (FS_CHIP_H - FS_ICON) / 2;
-    let icon = Region::new(FS_PAD_LEFT, mid, FS_ICON, FS_ICON);
-    let title_x = FS_PAD_LEFT + FS_ICON + FS_GAP;
-    let title = Region::new(title_x, 0, FS_TITLE_W, FS_CHIP_H);
-    let sub_x = title_x + FS_TITLE_W + FS_GAP;
-    let subtitle = Region::new(sub_x, 0, FS_SUB_W, FS_CHIP_H);
-    let exit_x = sub_x + FS_SUB_W + FS_GAP;
-    let exit = Region::new(
-        exit_x,
-        (FS_CHIP_H - FS_BUTTON_H) / 2,
-        FS_EXIT_W,
-        FS_BUTTON_H,
-    );
-    let sep_x = exit_x + FS_EXIT_W + FS_GAP;
-    let separator = Region::new(sep_x, (FS_CHIP_H - 14) / 2, FS_SEPARATOR_W, 14);
-    let ai_x = sep_x + FS_SEPARATOR_W + FS_GAP;
-    let ai = Region::new(ai_x, (FS_CHIP_H - FS_BUTTON_H) / 2, FS_AI_W, FS_BUTTON_H);
+    let row = E::row()
+        .h(FS_CHIP_H as f32)
+        .padding(0.0, FS_PAD_RIGHT as f32, 0.0, FS_PAD_LEFT as f32)
+        .gap(FS_GAP as f32)
+        .align_items(LayoutAlignItems::CENTER)
+        .child(E::box_().name("icon").size(FS_ICON as f32, FS_ICON as f32))
+        .child(
+            E::box_()
+                .name("title")
+                .size(FS_TITLE_W as f32, FS_CHIP_H as f32),
+        )
+        .child(
+            E::box_()
+                .name("subtitle")
+                .size(FS_SUB_W as f32, FS_CHIP_H as f32),
+        )
+        .child(
+            E::box_()
+                .name("exit")
+                .size(FS_EXIT_W as f32, FS_BUTTON_H as f32),
+        )
+        .child(
+            E::box_()
+                .name("separator")
+                .size(FS_SEPARATOR_W as f32, 14.0),
+        )
+        .child(
+            E::box_()
+                .name("ai")
+                .size(FS_AI_W as f32, FS_BUTTON_H as f32),
+        );
+    let tree = layout_to_scene(row, 1000, FS_CHIP_H, None);
+    let rect = |name: &str| {
+        let b = tree.rect(name).unwrap();
+        Region::new(b.left, b.top, b.width(), b.height())
+    };
+    let ai = rect("ai");
+    let width = ai.x as i32 + ai.width as i32 + FS_PAD_RIGHT;
     FullscreenChipLayout {
         width,
         height: FS_CHIP_H,
-        icon,
-        title,
-        subtitle,
-        exit,
-        separator,
+        #[cfg(test)]
+        icon: rect("icon"),
+        #[cfg(test)]
+        title: rect("title"),
+        #[cfg(test)]
+        subtitle: rect("subtitle"),
+        exit: rect("exit"),
+        #[cfg(test)]
+        separator: rect("separator"),
         ai,
     }
 }
@@ -1930,21 +2410,32 @@ pub fn slider_block_top(pane: Region, scale: f32) -> i32 {
     pane.y as i32 + 2 * drawer_px(DRAWER_TILE_H, scale) + 6
 }
 
-/// The draggable part of a slider row: the `y` is the track's, not the row's.
-///
-/// The design's `.slider input[type=range]` is `flex:1;height:4px`; a 12 px
-/// thumb is painted on top and may overflow the track, which is why the hit
-/// test widens this rect rather than using it verbatim.
+/// The draggable part of a slider row (`prototype.html .slider`) via `taffy` Flex.
 pub fn slider_track(pane: Region, row: usize, scale: f32) -> Region {
     let row_h = drawer_px(SLIDER_ROW_H, scale);
     let value_w = drawer_px(SLIDER_VALUE_W, scale);
     let row_top = slider_block_top(pane, scale) + row as i32 * row_h;
-    Region::new(
-        pane.x as i32 + SLIDER_ICON_W,
-        row_top + (row_h - SLIDER_TRACK_H) / 2,
-        (pane.width as i32 - SLIDER_ICON_W - SLIDER_VALUE_GAP - value_w - SLIDER_RIGHT_PAD).max(1),
-        SLIDER_TRACK_H,
-    )
+    let pane_w = (pane.width as i32).max(1);
+    let slider = E::row()
+        .size(pane_w as f32, row_h as f32)
+        .align_items(LayoutAlignItems::CENTER)
+        .child(E::box_().w(SLIDER_ICON_W as f32).flex_shrink(0.0))
+        .child(
+            E::box_()
+                .name("track")
+                .flex_1()
+                .min_w(1.0)
+                .h(SLIDER_TRACK_H as f32),
+        )
+        .child(
+            E::box_()
+                .w(value_w as f32)
+                .margin(0.0, SLIDER_RIGHT_PAD as f32, 0.0, SLIDER_VALUE_GAP as f32)
+                .flex_shrink(0.0),
+        );
+    let tree = layout_to_scene(slider, pane_w, row_h.max(1), None);
+    let b = tree.rect("track").unwrap();
+    Region::new(pane.x as i32 + b.left, row_top + b.top, b.width(), b.height())
 }
 
 /// The rect a pointer must be inside to grab a slider.
@@ -2012,51 +2503,86 @@ pub const MEDIA_EMPTY_ICON: i32 = 26;
 pub const MEDIA_EMPTY_ICON_RADIUS: f32 = 7.0;
 pub const MEDIA_EMPTY_GLYPH: i32 = 12;
 
+/// The 34 px album tile and three transport buttons in `.media-card` via `taffy` Flex.
+fn media_card_tree(media: Region, scale: f32) -> aurora_ui::flex::LayoutOutput {
+    let side = drawer_px(MEDIA_BUTTON, scale) as f32;
+    let play_side = drawer_px(MEDIA_PLAY, scale) as f32;
+    let inset = (MEDIA_BORDER + MEDIA_PAD) as f32;
+    let w = (media.width.round() as i32).max(1);
+    let h = (media.height.round() as i32).max(1);
+    let controls = E::row()
+        .gap(1.0)
+        .align_items(LayoutAlignItems::CENTER)
+        .flex_shrink(0.0)
+        .child(E::box_().name("prev").size(side, side))
+        .child(E::box_().name("play").size(play_side, play_side))
+        .child(E::box_().name("next").size(side, side));
+    let card = E::row()
+        .size(w as f32, h as f32)
+        .px(inset)
+        .align_items(LayoutAlignItems::CENTER)
+        .child(
+            E::box_()
+                .name("album")
+                .size(MEDIA_ALBUM as f32, MEDIA_ALBUM as f32)
+                .flex_shrink(0.0),
+        )
+        .child(E::spacer())
+        .child(controls);
+    layout_to_scene(card, w, h, None)
+}
+
 /// The 34 px album tile at `border + padding` from the card's edge.
 pub fn media_album(media: Region) -> Region {
+    let tree = media_card_tree(media, 1.0);
+    let b = tree.rect("album").unwrap();
     Region::from_floats(
-        media.x + f64::from(MEDIA_BORDER + MEDIA_PAD),
-        media.y + (media.height - f64::from(MEDIA_ALBUM)) * 0.5,
-        f64::from(MEDIA_ALBUM),
-        f64::from(MEDIA_ALBUM),
+        media.x + f64::from(b.left),
+        media.y + f64::from(b.top),
+        f64::from(b.width()),
+        f64::from(b.height()),
     )
 }
 
 /// The three transport buttons, left to right: previous, play/pause, next.
 ///
-/// `.mctrl` is `margin-left:auto; gap:1px`, so the strip is flush with the
-/// card's `border + padding` right inset rather than positioned from the album
-/// tile.
+/// `.mctrl` is `margin-left:auto; gap:1px`, laid out by `taffy` Flex.
 pub fn media_controls(media: Region, scale: f32) -> [Region; 3] {
-    let side = f64::from(drawer_px(MEDIA_BUTTON, scale));
-    let play_side = f64::from(drawer_px(MEDIA_PLAY, scale));
-    let right = media.x + media.width - f64::from(MEDIA_BORDER + MEDIA_PAD);
-    let next = Region::from_floats(
-        right - side,
-        media.y + (media.height - side) * 0.5,
-        side,
-        side,
-    );
-    let play = Region::from_floats(
-        next.x - 1.0 - play_side,
-        media.y + (media.height - play_side) * 0.5,
-        play_side,
-        play_side,
-    );
-    let previous = Region::from_floats(play.x - 1.0 - side, next.y, side, side);
-    [previous, play, next]
+    let tree = media_card_tree(media, scale);
+    let place = |name: &str| {
+        let b = tree.rect(name).unwrap();
+        // Preserve exact half-pixel vertical centring for odd-sized circles in
+        // even-height cards (e.g. 25 px `.play` inside 54 px `.media-card`).
+        Region::from_floats(
+            media.x + f64::from(b.left),
+            media.y + (media.height - f64::from(b.height())) * 0.5,
+            f64::from(b.width()),
+            f64::from(b.height()),
+        )
+    };
+    [place("prev"), place("play"), place("next")]
 }
 
-/// The `.media-empty` icon well and text origin.
-///
-/// `border + padding` is 11 px, the well is 26 px and the flex `gap` is 8 px,
-/// so the text starts 45 px inside the card.
+/// The `.media-empty` icon well via `taffy` Flex.
 pub fn media_empty_icon(media: Region) -> Region {
+    let w = (media.width.round() as i32).max(1);
+    let h = (media.height.round() as i32).max(1);
+    let card = E::row()
+        .size(w as f32, h as f32)
+        .px((MEDIA_BORDER + MEDIA_EMPTY_PAD) as f32)
+        .align_items(LayoutAlignItems::CENTER)
+        .child(
+            E::box_()
+                .name("icon")
+                .size(MEDIA_EMPTY_ICON as f32, MEDIA_EMPTY_ICON as f32),
+        );
+    let tree = layout_to_scene(card, w, h, None);
+    let b = tree.rect("icon").unwrap();
     Region::from_floats(
-        media.x + f64::from(MEDIA_BORDER + MEDIA_EMPTY_PAD),
-        media.y + (media.height - f64::from(MEDIA_EMPTY_ICON)) * 0.5,
-        f64::from(MEDIA_EMPTY_ICON),
-        f64::from(MEDIA_EMPTY_ICON),
+        media.x + f64::from(b.left),
+        media.y + f64::from(b.top),
+        f64::from(b.width()),
+        f64::from(b.height()),
     )
 }
 

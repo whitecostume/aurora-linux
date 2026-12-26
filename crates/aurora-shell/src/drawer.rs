@@ -1506,14 +1506,8 @@ impl Shell {
         regions: &mut Vec<(Region, DrawerAction)>,
         scale: f32,
     ) {
+        use aurora_ui::flex::{Element as E, LayoutAlignItems, LayoutJustify, layout_with_ids};
         let px = |value| chrome::drawer_px(value, scale);
-        let mut btn = SceneNode::new(ids.next(), region_rect(foot));
-        btn.radius = 9.0;
-        btn.interactive = true;
-        btn.fill = Some(Fill::Solid(palette.card.as_rgba()));
-        btn.stroke = Some(Stroke::new(palette.hairline.as_rgba(), 1.0));
-        parent.children.push(btn);
-
         let label = if self.ai.show_all_history {
             l10n::t(l10n::Key::AiHideHistory)
         } else {
@@ -1527,36 +1521,45 @@ impl Shell {
             .measure_styled(&label, label_style)
             .ceil() as i32)
             .min(max_label_width);
-        let group_width = label_width + px(20);
-        let start = foot.x as i32 + (foot.width as i32 - group_width) / 2;
-        self.push_system_icon(
-            parent,
-            ids,
-            "clock",
-            Region::new(
-                start,
-                foot.y as i32 + (foot.height as i32 - px(12)) / 2,
-                px(12),
-                px(12),
-            ),
-            palette.secondary.as_rgba(),
+        let clock_icon = self.dock_icon("clock", 16);
+        let mut btn = E::row()
+            .size(foot.width as f32, foot.height as f32)
+            .radius(9.0)
+            .bg(palette.card.as_rgba())
+            .border(palette.hairline.as_rgba(), 1.0)
+            .gap(px(8) as f32)
+            .align_items(LayoutAlignItems::CENTER)
+            .justify_content(LayoutJustify::CENTER)
+            .interactive();
+        if let Some(img) = clock_icon {
+            btn = btn.child(
+                E::image(alpha_mask_icon(&img, palette.secondary.as_rgba()))
+                    .size(px(12) as f32, px(12) as f32)
+                    .flex_shrink(0.0),
+            );
+        }
+        btn = btn.child(
+            E::label(
+                SceneLabel::new(label, label_style)
+                    .color(palette.secondary.as_rgba())
+                    .single_line()
+                    .vertical_center(),
+            )
+            .size((label_width + 2).max(1) as f32, foot.height as f32)
+            .flex_shrink(0.0),
         );
-        let mut lbl = SceneNode::new(
-            ids.next(),
-            SceneRect::xywh(
-                start + px(20),
-                foot.y as i32,
-                (label_width + 2).max(1),
-                foot.height as i32,
-            ),
-        );
-        lbl.label = Some(
-            SceneLabel::new(label, label_style)
-                .color(palette.secondary.as_rgba())
-                .single_line()
-                .vertical_center(),
-        );
-        parent.children.push(lbl);
+        let mut ui_ids = aurora_ui::scene::IdGen(ids.0);
+        let mut node = layout_with_ids(
+            btn,
+            foot.width as i32,
+            foot.height as i32,
+            Some(self.ribbon_text.engine()),
+            &mut ui_ids,
+        )
+        .root;
+        ids.0 = ui_ids.0;
+        node.bounds = region_rect(foot);
+        parent.children.push(node);
         regions.push((foot, DrawerAction::AiShowHistory));
     }
 
@@ -1567,26 +1570,37 @@ impl Shell {
         kind: AiChipStyle,
         scale: f32,
     ) -> ([(Region, String); 3], i32) {
+        use aurora_ui::flex::{Element as E, layout_to_scene};
         let px = |value| chrome::drawer_px(value, scale);
         let (height, pad, font, _) = kind.metrics();
         let style = TextStyle::new(font * scale, 11.0 * scale, "Inter");
         let left = area.x as i32;
-        let (mut x, mut y) = (left, area.y as i32);
+        let top = area.y as i32;
+        let area_w = (area.width as i32).max(1);
         let height = px(height);
         let gap = px(4);
         let fonts = self.ribbon_text.engine();
+        let mut row = E::row().w(area_w as f32).wrap().gap(gap as f32);
+        for (i, label) in labels.iter().enumerate() {
+            let width = (fonts.measure_styled(label, style).ceil() as i32 + 2 * px(pad)).min(area_w);
+            row = row.child(
+                E::box_()
+                    .name(format!("c.{i}"))
+                    .size(width as f32, height as f32)
+                    .flex_shrink(0.0),
+            );
+        }
+        let tree = layout_to_scene(row, area_w, 1, None);
+        let mut bottom = top + height;
+        let mut idx = 0usize;
         let chips = labels.map(|label| {
-            let width = (fonts.measure_styled(&label, style).ceil() as i32 + 2 * px(pad))
-                .min(area.width as i32);
-            if x != left && x + width > left + area.width as i32 {
-                x = left;
-                y += height + gap;
-            }
-            let region = Region::new(x, y, width, height);
-            x += width + gap;
+            let b = tree.rect(&format!("c.{idx}")).unwrap();
+            idx += 1;
+            let region = Region::new(left + b.left, top + b.top, b.width(), b.height());
+            bottom = bottom.max(top + b.bottom);
             (region, label)
         });
-        (chips, y + height)
+        (chips, bottom)
     }
 
     fn paint_ai_chips(
@@ -1982,82 +1996,102 @@ impl Shell {
         controls: &mut Vec<(Region, DrawerAction)>,
         scale: f32,
     ) {
+        use aurora_ui::flex::{Element as E, LayoutAlignItems, LayoutJustify, layout_with_ids};
         let (x, y, w, h) = (
             footer.x as i32,
             footer.y as i32,
             footer.width as i32,
             footer.height as i32,
         );
-        let label = l10n::t(l10n::Key::NotificationsClearAll);
-        let style = TextStyle::new(8.5 * scale, 11.0 * scale, "Inter");
-        let label_width = self
+        let clear_label = l10n::t(l10n::Key::NotificationsClearAll);
+        let clear_style = TextStyle::new(8.5 * scale, 11.0 * scale, "Inter");
+        let clear_w = self
             .ribbon_text
             .engine()
-            .measure_styled(&label, style)
+            .measure_styled(&clear_label, clear_style)
             .ceil() as i32;
         let clear_h = chrome::drawer_px(22, scale);
-        let clear_y = y + (h - clear_h) / 2;
         let enabled = !self.history.notices.is_empty();
-        let mut color = palette.tertiary.as_rgba();
+        let mut clear_color = palette.tertiary.as_rgba();
         if !enabled {
             let background = palette.launcher_bg.as_rgba();
-            for (channel, surface) in color[..3].iter_mut().zip(background) {
+            for (channel, surface) in clear_color[..3].iter_mut().zip(background) {
                 *channel = (u16::from(*channel) + u16::from(surface)).div_ceil(2) as u8;
             }
         }
-        let mut cn = SceneNode::new(
-            ids.next(),
-            SceneRect::xywh(x + 6, clear_y, label_width.max(1), clear_h),
-        );
-        cn.label = Some(
-            SceneLabel::new(&label, style)
-                .color(color)
+        let settings_label = l10n::t(l10n::Key::NotificationsSettings);
+        let settings_style = TextStyle::new(10.0 * scale, 13.0 * scale, "Inter");
+        let settings_w = self
+            .ribbon_text
+            .engine()
+            .measure_styled(&settings_label, settings_style)
+            .ceil() as i32;
+        let settings_icon = self.status_icon("settings", 12);
+
+        let mut clear_btn = E::label(
+            SceneLabel::new(&clear_label, clear_style)
+                .color(clear_color)
+                .align(TextAlign::Center)
                 .single_line()
                 .vertical_center(),
+        )
+        .name("nf.clear")
+        .size((clear_w + 12) as f32, clear_h as f32)
+        .radius(5.0);
+        clear_btn.interactive = enabled;
+
+        let mut settings_btn = E::row()
+            .name("nf.settings")
+            .size((settings_w + 41) as f32, h as f32)
+            .px(12.0)
+            .gap(5.0)
+            .radius(8.0)
+            .bg(palette.card.as_rgba())
+            .align_items(LayoutAlignItems::CENTER)
+            .justify_content(LayoutJustify::CENTER)
+            .interactive();
+        if let Some(img) = settings_icon {
+            settings_btn = settings_btn.child(
+                E::image(alpha_mask_icon(&img, palette.secondary.as_rgba()))
+                    .size(12.0, 12.0)
+                    .flex_shrink(0.0),
+            );
+        }
+        settings_btn = settings_btn.child(
+            E::label(
+                SceneLabel::new(&settings_label, settings_style)
+                    .color(palette.secondary.as_rgba())
+                    .single_line()
+                    .vertical_center(),
+            )
+            .size(settings_w.max(1) as f32, h as f32)
+            .flex_shrink(0.0),
         );
-        parent.children.push(cn);
-        if enabled {
+
+        let row = E::row()
+            .size(w as f32, h as f32)
+            .align_items(LayoutAlignItems::CENTER)
+            .justify_content(LayoutJustify::SPACE_BETWEEN)
+            .child(clear_btn)
+            .child(settings_btn);
+        let mut ui_ids = aurora_ui::scene::IdGen(ids.0);
+        let out = layout_with_ids(row, w, h, Some(self.ribbon_text.engine()), &mut ui_ids);
+        ids.0 = ui_ids.0;
+        if enabled && let Some(r) = out.rect("nf.clear") {
             controls.push((
-                Region::new(x, clear_y, label_width + 12, clear_h),
+                Region::new(x + r.left, y + r.top, r.width(), r.height()),
                 DrawerAction::ClearAll,
             ));
         }
-
-        let label = l10n::t(l10n::Key::NotificationsSettings);
-        let style = TextStyle::new(10.0 * scale, 13.0 * scale, "Inter");
-        let label_width = self
-            .ribbon_text
-            .engine()
-            .measure_styled(&label, style)
-            .ceil() as i32;
-        let button_w = label_width + 41;
-        let button_x = x + w - button_w;
-        let button = Region::new(button_x, y, button_w, h);
-        let mut bn = SceneNode::new(ids.next(), region_rect(button));
-        bn.radius = 8.0;
-        bn.interactive = true;
-        bn.fill = Some(Fill::Solid(palette.card.as_rgba()));
-        parent.children.push(bn);
-        self.push_status_icon(
-            parent,
-            ids,
-            "settings",
-            Region::new(button_x + 12, y, 12, h),
-            12,
-            palette.secondary.as_rgba(),
-        );
-        let mut st_lbl = SceneNode::new(
-            ids.next(),
-            SceneRect::xywh(button_x + 29, y, label_width.max(1), h),
-        );
-        st_lbl.label = Some(
-            SceneLabel::new(&label, style)
-                .color(palette.secondary.as_rgba())
-                .single_line()
-                .vertical_center(),
-        );
-        parent.children.push(st_lbl);
-        controls.push((button, DrawerAction::OpenSettings));
+        if let Some(r) = out.rect("nf.settings") {
+            controls.push((
+                Region::new(x + r.left, y + r.top, r.width(), r.height()),
+                DrawerAction::OpenSettings,
+            ));
+        }
+        let mut node = out.root;
+        node.bounds = region_rect(footer);
+        parent.children.push(node);
     }
 
     /// Paint the Quick Settings pane (6 tiles, 2 sliders, media card, connections).
@@ -2125,6 +2159,8 @@ impl Shell {
                 Some(DrawerAction::Switch(Control::PowerSaver)),
             ),
         ];
+        // `.q-tile` cards laid out internally with `taffy` Flex.
+        use aurora_ui::flex::{Element as E, LayoutAlignItems, LayoutJustify, layout_with_ids};
         let tile_label = TextStyle::new(9.0 * scale, 12.0 * scale, "Inter").weight(TextWeight(550));
         for (tile, (glyph, title, state, action)) in tiles.iter().zip(switches) {
             if aurora_text::LayoutDump::from_env().enabled() {
@@ -2148,12 +2184,56 @@ impl Shell {
             } else {
                 palette.card.as_rgba()
             };
-            let mut tile_n = SceneNode::new(ids.next(), region_rect(*tile));
-            tile_n.radius = QUICK_TILE_RADIUS;
-            tile_n.interactive = state.is_some();
-            tile_n.fill = Some(Fill::Solid(tint(bg_color)));
+            let well_bg = if active {
+                palette.accent.as_rgba()
+            } else {
+                tint(if dark {
+                    [255, 255, 255, 18]
+                } else {
+                    [11, 26, 22, 13]
+                })
+            };
+            let icon_tint = if active {
+                palette.on_accent.as_rgba()
+            } else {
+                tint(palette.secondary.as_rgba())
+            };
+            let mut well = E::row()
+                .size(26.0, 26.0)
+                .radius(7.0)
+                .bg(well_bg)
+                .align_items(LayoutAlignItems::CENTER)
+                .justify_content(LayoutJustify::CENTER)
+                .flex_shrink(0.0);
+            if let Some(img) = self.dock_icon(glyph, 16) {
+                well = well.child(E::image(alpha_mask_icon(&img, icon_tint)).size(13.0, 13.0));
+            }
+            let mut tile_el = E::column()
+                .size(tile.width as f32, tile.height as f32)
+                .px(4.0)
+                .gap(px(4) as f32)
+                .radius(QUICK_TILE_RADIUS)
+                .bg(tint(bg_color))
+                .align_items(LayoutAlignItems::CENTER)
+                .justify_content(LayoutJustify::CENTER)
+                .child(well)
+                .child(
+                    E::label(
+                        SceneLabel::new(&title, tile_label)
+                            .color(if active {
+                                palette.text.as_rgba()
+                            } else {
+                                tint(palette.secondary.as_rgba())
+                            })
+                            .align(TextAlign::Center)
+                            .single_line(),
+                    )
+                    .w_full()
+                    .h(px(12) as f32),
+                );
+            tile_el.interactive = state.is_some();
             if active {
-                tile_n.stroke = Some(Stroke::new(
+                tile_el = tile_el.border(
                     [
                         accessory_accent.r(),
                         accessory_accent.g(),
@@ -2161,65 +2241,20 @@ impl Shell {
                         107,
                     ],
                     1.0,
-                ));
+                );
             }
-            parent.children.push(tile_n);
-
-            let label_h = px(12);
-            let gap = px(4);
-            let icon_y = tile.y as i32 + (tile.height as i32 - 26 - label_h - gap) / 2;
-            let icon_box = Region::from_floats(
-                tile.x + (tile.width - 26.0) * 0.5,
-                f64::from(icon_y),
-                26.0,
-                26.0,
-            );
-            let mut well = SceneNode::new(ids.next(), region_rect(icon_box));
-            well.radius = 7.0;
-            well.fill = Some(Fill::Solid(if active {
-                palette.accent.as_rgba()
-            } else {
-                let w = if dark {
-                    [255, 255, 255, 18]
-                } else {
-                    [11, 26, 22, 13]
-                };
-                tint(w)
-            }));
-            parent.children.push(well);
-
-            self.push_system_icon(
-                parent,
-                ids,
-                glyph,
-                Region::from_floats(icon_box.x + 6.5, icon_box.y + 6.5, 13.0, 13.0),
-                if active {
-                    palette.on_accent.as_rgba()
-                } else {
-                    tint(palette.secondary.as_rgba())
-                },
-            );
-
-            let mut lbl = SceneNode::new(
-                ids.next(),
-                SceneRect::xywh(
-                    tile.x as i32 + 4,
-                    icon_y + 26 + gap,
-                    (tile.width as i32 - 8).max(1),
-                    label_h,
-                ),
-            );
-            lbl.label = Some(
-                SceneLabel::new(&title, tile_label)
-                    .color(if active {
-                        palette.text.as_rgba()
-                    } else {
-                        tint(palette.secondary.as_rgba())
-                    })
-                    .align(TextAlign::Center)
-                    .single_line(),
-            );
-            parent.children.push(lbl);
+            let mut ui_ids = aurora_ui::scene::IdGen(ids.0);
+            let mut node = layout_with_ids(
+                tile_el,
+                tile.width as i32,
+                tile.height as i32,
+                Some(self.ribbon_text.engine()),
+                &mut ui_ids,
+            )
+            .root;
+            ids.0 = ui_ids.0;
+            node.bounds = region_rect(*tile);
+            parent.children.push(node);
             if state.is_some()
                 && let Some(action) = action
             {
@@ -2659,69 +2694,84 @@ impl Shell {
         regions: &mut Vec<(Region, DrawerAction)>,
         scale: f32,
     ) {
+        use aurora_ui::flex::{Element as E, LayoutAlignItems, LayoutJustify, layout_with_ids};
         let (x, y, width, height) = (
             footer.x as i32,
             footer.y as i32,
             footer.width as i32,
             footer.height as i32,
         );
-        let gap = 6;
-        let first = (width - gap) / 2;
-        for (index, (glyph, title, action)) in [
+        let style = TextStyle::new(10.0 * scale, 13.0 * scale, "Inter");
+        let items = [
             (
+                "qf.0",
                 "settings",
                 l10n::t(l10n::Key::QuickAllSettings),
                 DrawerAction::OpenSettings,
             ),
-            ("lock", l10n::t(l10n::Key::QuickLock), DrawerAction::Lock),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let button = if index == 0 {
-                Region::new(x, y, first, height)
-            } else {
-                Region::new(x + first + gap, y, width - first - gap, height)
-            };
-            let mut bn = SceneNode::new(ids.next(), region_rect(button));
-            bn.radius = 8.0;
-            bn.interactive = true;
-            bn.fill = Some(Fill::Solid(palette.card.as_rgba()));
-            parent.children.push(bn);
-
-            let style = TextStyle::new(10.0 * scale, 13.0 * scale, "Inter");
-            let text_width = self
+            (
+                "qf.1",
+                "lock",
+                l10n::t(l10n::Key::QuickLock),
+                DrawerAction::Lock,
+            ),
+        ];
+        let mut row = E::row().size(width as f32, height as f32).gap(6.0);
+        for (name, glyph, title, _) in &items {
+            let text_w = self
                 .ribbon_text
                 .engine()
-                .measure_styled(&title, style)
+                .measure_styled(title, style)
                 .ceil()
-                .min((button.width as f32 - 25.0).max(1.0)) as i32;
-            let group_width = 12 + 5 + text_width;
-            let start = button.x as i32 + (button.width as i32 - group_width) / 2;
-            self.push_system_icon(
-                parent,
-                ids,
-                glyph,
-                Region::new(start, y + (height - 12) / 2, 12, 12),
-                palette.secondary.as_rgba(),
+                .min(((width - 6) as f32 * 0.5 - 25.0).max(1.0));
+            let mut btn = E::row()
+                .name(*name)
+                .flex_1()
+                .h_full()
+                .gap(5.0)
+                .radius(8.0)
+                .bg(palette.card.as_rgba())
+                .align_items(LayoutAlignItems::CENTER)
+                .justify_content(LayoutJustify::CENTER)
+                .interactive();
+            if let Some(img) = self.dock_icon(glyph, 16) {
+                btn = btn.child(
+                    E::image(alpha_mask_icon(&img, palette.secondary.as_rgba()))
+                        .size(12.0, 12.0)
+                        .flex_shrink(0.0),
+                );
+            }
+            btn = btn.child(
+                E::label(
+                    SceneLabel::new(title, style)
+                        .color(palette.text.as_rgba())
+                        .single_line()
+                        .vertical_center(),
+                )
+                .size((text_w + 2.0).max(1.0), height as f32)
+                .flex_shrink(0.0),
             );
-            let mut lbl = SceneNode::new(
-                ids.next(),
-                SceneRect::xywh(start + 17, y, (text_width + 2).max(1), height),
-            );
-            lbl.label = Some(
-                SceneLabel::new(title, style)
-                    .color(palette.text.as_rgba())
-                    .single_line()
-                    .vertical_center(),
-            );
-            parent.children.push(lbl);
-            regions.push((button, action));
+            row = row.child(btn);
         }
+        let mut ui_ids = aurora_ui::scene::IdGen(ids.0);
+        let out = layout_with_ids(row, width, height, Some(self.ribbon_text.engine()), &mut ui_ids);
+        ids.0 = ui_ids.0;
+        for (name, _, _, action) in &items {
+            if let Some(r) = out.rect(name) {
+                regions.push((
+                    Region::new(x + r.left, y + r.top, r.width(), r.height()),
+                    *action,
+                ));
+            }
+        }
+        let mut node = out.root;
+        node.bounds = region_rect(footer);
+        parent.children.push(node);
     }
 
-    /// Paint the AI permission approval modal via `aurora-scene` + Skia.
+    /// Paint the AI permission approval modal via `taffy` Flex -> `aurora-scene` + Skia.
     pub(super) fn draw_ai_modal(&mut self) -> Result<()> {
+        use aurora_ui::flex::{Element as E, LayoutAlignItems, LayoutJustify, layout_to_scene};
         let Some(modal) = self.ai.modal.as_ref() else {
             return Ok(());
         };
@@ -2735,265 +2785,292 @@ impl Shell {
         let plan = modal.plan.clone();
         let theme = aurora_common::theme::Theme::from(&self.settings);
         let palette = self.palette();
-
-        let mut ids = IdGen(2);
-        let mut root = SceneNode::new(1, SceneRect::xywh(0, 0, width, height));
-        root.fill = Some(Fill::Solid([0x02, 0x05, 0x06, 0x80]));
-        root.semantics = Some(Semantics {
-            role: "alertdialog".into(),
-            label: "ai-modal".into(),
-            disabled: false,
-        });
-
-        let mut card_n = SceneNode::new(ids.next(), region_rect(card));
-        card_n.radius = 20.0;
-        card_n.fill = Some(Fill::Solid(theme.glass_strong));
-        card_n.stroke = Some(Stroke::new(palette.glass_border.as_rgba(), 1.0));
-        root.children.push(card_n);
-
-        let mut regions = Vec::new();
-        let x = card.x as i32;
-        let y = card.y as i32;
         let accent = palette.accent;
 
-        // Header.
-        let orb = Region::new(x + 18, y + 18, 32, 32);
-        let mut orb_n = SceneNode::new(ids.next(), region_rect(orb));
-        orb_n.radius = 10.0;
-        orb_n.fill = Some(orb_gradient());
-        if let Some(icon) = self.dock_icon("aurora", 16) {
-            let mut glyph = SceneNode::new(ids.next(), SceneRect::xywh(8, 8, 16, 16));
-            glyph.image = Some(alpha_mask_icon(&icon, [255, 255, 255, 255]));
-            orb_n.children.push(glyph);
+        // Pre-resolve icons before borrowing `self.ribbon_text`.
+        let orb_icon = self.dock_icon("aurora", 16);
+        let shield_icon = self.dock_icon("shield", 16);
+        let check_icon = self.dock_icon("check", 16);
+        let step_icons: Vec<Option<IconImage>> = plan
+            .steps
+            .iter()
+            .map(|step| {
+                let icon_name = match step.icon.as_str() {
+                    "search" => "search",
+                    "folder" => "folder",
+                    "arrow-right" => "arrow-right",
+                    "download" => "download",
+                    "shield" => "shield",
+                    "image" => "image",
+                    "monitor" => "monitor",
+                    _ => "settings",
+                };
+                self.dock_icon(icon_name, 16)
+            })
+            .collect();
+
+        let fonts = self.ribbon_text.engine();
+        let mut orb = E::row()
+            .size(32.0, 32.0)
+            .radius(10.0)
+            .fill(orb_gradient())
+            .align_items(LayoutAlignItems::CENTER)
+            .justify_content(LayoutJustify::CENTER)
+            .flex_shrink(0.0);
+        if let Some(icon) = orb_icon {
+            orb = orb.child(E::image(alpha_mask_icon(&icon, [255, 255, 255, 255])).size(16.0, 16.0));
         }
-        root.children.push(orb_n);
 
-        let mut title_n = SceneNode::new(ids.next(), SceneRect::xywh(x + 60, y + 17, 360, 17));
-        title_n.label = Some(
-            SceneLabel::new(
-                l10n::t(l10n::Key::AiModalTitle),
-                TextStyle::new(13.0, 17.0, "Inter").weight(WEIGHT_TITLE),
-            )
-            .color(palette.text.as_rgba())
-            .single_line(),
-        );
-        root.children.push(title_n);
-
-        let mut sub_n = SceneNode::new(ids.next(), SceneRect::xywh(x + 60, y + 35, 260, 12));
-        sub_n.label = Some(
-            SceneLabel::new(
-                l10n::t(l10n::Key::AiModalSubtitle),
-                TextStyle::new(9.0, 12.0, "Inter"),
-            )
-            .color(palette.tertiary.as_rgba())
-            .single_line(),
-        );
-        root.children.push(sub_n);
-
-        let close = Region::new(card.x as i32 + card.width as i32 - 42, y + 18, 24, 24);
-        let mut close_n = SceneNode::new(ids.next(), region_rect(close));
-        close_n.radius = 6.0;
-        close_n.interactive = true;
-        close_n.fill = Some(Fill::Solid(palette.button_dim.as_rgba()));
-        close_n.label = Some(
+        let mut close_btn = E::label(
             SceneLabel::new("×", TextStyle::new(15.0, 17.0, "Inter"))
                 .color(palette.secondary.as_rgba())
                 .align(TextAlign::Center)
                 .single_line()
                 .vertical_center(),
-        );
-        root.children.push(close_n);
-        regions.push((close, AiModalAction::Close));
-
-        // Prompt box.
-        let query = Region::new(x + 18, y + 60, card.width as i32 - 36, 32);
-        let mut qn = SceneNode::new(ids.next(), region_rect(query));
-        qn.radius = 9.0;
-        qn.fill = Some(Fill::Solid(palette.card.as_rgba()));
-        qn.stroke = Some(Stroke::new(palette.hairline.as_rgba(), 1.0));
-        let mut ql = SceneNode::new(
-            ids.next(),
-            SceneRect::xywh(11, 0, (query.width as i32 - 22).max(1), 32),
-        );
-        ql.label = Some(
-            SceneLabel::new(&plan.prompt, TextStyle::new(10.5, 16.0, "Inter"))
-                .color(palette.secondary.as_rgba())
-                .single_line()
-                .vertical_center(),
-        );
-        qn.children.push(ql);
-        root.children.push(qn);
-
-        // Steps.
-        let mut step_y = query.y as i32 + 42;
-        for step in &plan.steps {
-            let icon_name = match step.icon.as_str() {
-                "search" => "search",
-                "folder" => "folder",
-                "arrow-right" => "arrow-right",
-                "download" => "download",
-                "shield" => "shield",
-                "image" => "image",
-                "monitor" => "monitor",
-                _ => "settings",
-            };
-            self.push_system_icon(
-                &mut root,
-                &mut ids,
-                icon_name,
-                Region::new(x + 18, step_y + 11, 12, 12),
-                accent.as_rgba(),
-            );
-            let scope_style = TextStyle::new(8.0, 11.0, "Inter");
-            let scope_width = self
-                .ribbon_text
-                .engine()
-                .measure_styled(&step.scope, scope_style)
-                .ceil() as i32;
-            let label_width = (card.width as i32 - 38 - 18 - scope_width - 12).max(120);
-            let mut sl = SceneNode::new(
-                ids.next(),
-                SceneRect::xywh(x + 38, step_y + 10, label_width, 14),
-            );
-            sl.label = Some(
-                SceneLabel::new(&step.label, TextStyle::new(9.5, 14.0, "Inter"))
-                    .color(palette.secondary.as_rgba())
-                    .single_line(),
-            );
-            root.children.push(sl);
-
-            let mut sc = SceneNode::new(
-                ids.next(),
-                SceneRect::xywh(
-                    x + card.width as i32 - 18 - scope_width,
-                    step_y + 12,
-                    scope_width.max(1),
-                    11,
-                ),
-            );
-            sc.label = Some(
-                SceneLabel::new(&step.scope, scope_style)
-                    .color(palette.tertiary.as_rgba())
-                    .single_line(),
-            );
-            root.children.push(sc);
-            step_y += 34;
+        )
+        .name("modal.close")
+        .size(24.0, 24.0)
+        .radius(6.0)
+        .bg(palette.button_dim.as_rgba())
+        .interactive()
+        .flex_shrink(0.0);
+        if focus == AiModalAction::Close {
+            close_btn = close_btn.border(theme.focus, 2.0);
         }
 
-        // Scope note.
-        let note_y = step_y + 9;
-        self.push_system_icon(
-            &mut root,
-            &mut ids,
-            "shield",
-            Region::new(x + 18, note_y + 1, 11, 11),
-            accent.as_rgba(),
-        );
-        let mut nn = SceneNode::new(
-            ids.next(),
-            SceneRect::xywh(x + 34, note_y, (card.width as i32 - 54).max(1), 12),
-        );
-        nn.label = Some(
-            SceneLabel::new(
-                l10n::t(ai_modal_scope_key(&plan)),
-                TextStyle::new(8.5, 12.0, "Inter"),
+        let header = E::row()
+            .w_full()
+            .gap(10.0)
+            .align_items(LayoutAlignItems::CENTER)
+            .child(orb)
+            .child(
+                E::column()
+                    .flex_1()
+                    .min_w(1.0)
+                    .gap(1.0)
+                    .child(
+                        E::label(
+                            SceneLabel::new(
+                                l10n::t(l10n::Key::AiModalTitle),
+                                TextStyle::new(13.0, 17.0, "Inter").weight(WEIGHT_TITLE),
+                            )
+                            .color(palette.text.as_rgba())
+                            .single_line(),
+                        )
+                        .w_full()
+                        .h(17.0),
+                    )
+                    .child(
+                        E::label(
+                            SceneLabel::new(
+                                l10n::t(l10n::Key::AiModalSubtitle),
+                                TextStyle::new(9.0, 12.0, "Inter"),
+                            )
+                            .color(palette.tertiary.as_rgba())
+                            .single_line(),
+                        )
+                        .w_full()
+                        .h(12.0),
+                    ),
             )
-            .color(palette.tertiary.as_rgba())
-            .single_line(),
-        );
-        root.children.push(nn);
+            .child(close_btn);
 
-        // Footer buttons.
-        let foot_y = note_y + 26;
+        let prompt_box = E::row()
+            .w_full()
+            .h(32.0)
+            .px(11.0)
+            .margin(10.0, 0.0, 0.0, 0.0)
+            .radius(9.0)
+            .bg(palette.card.as_rgba())
+            .border(palette.hairline.as_rgba(), 1.0)
+            .align_items(LayoutAlignItems::CENTER)
+            .child(
+                E::label(
+                    SceneLabel::new(&plan.prompt, TextStyle::new(10.5, 16.0, "Inter"))
+                        .color(palette.secondary.as_rgba())
+                        .single_line()
+                        .vertical_center(),
+                )
+                .flex_1()
+                .min_w(1.0)
+                .h_full(),
+            );
+
+        let scope_style = TextStyle::new(8.0, 11.0, "Inter");
+        let mut steps_col = E::column().w_full().margin(10.0, 0.0, 0.0, 0.0);
+        for (step, icon_img) in plan.steps.iter().zip(step_icons.iter()) {
+            let scope_w = fonts.measure_styled(&step.scope, scope_style).ceil().max(1.0);
+            let mut step_row = E::row()
+                .w_full()
+                .h(34.0)
+                .gap(8.0)
+                .align_items(LayoutAlignItems::CENTER);
+            if let Some(img) = icon_img {
+                step_row = step_row.child(
+                    E::image(alpha_mask_icon(img, accent.as_rgba()))
+                        .size(12.0, 12.0)
+                        .flex_shrink(0.0),
+                );
+            } else {
+                step_row = step_row.child(E::box_().size(12.0, 12.0).flex_shrink(0.0));
+            }
+            step_row = step_row
+                .child(
+                    E::label(
+                        SceneLabel::new(&step.label, TextStyle::new(9.5, 14.0, "Inter"))
+                            .color(palette.secondary.as_rgba())
+                            .single_line(),
+                    )
+                    .flex_1()
+                    .min_w(120.0)
+                    .h(14.0),
+                )
+                .child(
+                    E::label(
+                        SceneLabel::new(&step.scope, scope_style)
+                            .color(palette.tertiary.as_rgba())
+                            .single_line(),
+                    )
+                    .size(scope_w, 11.0)
+                    .flex_shrink(0.0),
+                );
+            steps_col = steps_col.child(step_row);
+        }
+
+        let mut note_row = E::row()
+            .w_full()
+            .h(12.0)
+            .gap(5.0)
+            .margin(9.0, 0.0, 0.0, 0.0)
+            .align_items(LayoutAlignItems::CENTER);
+        if let Some(img) = shield_icon {
+            note_row = note_row.child(
+                E::image(alpha_mask_icon(&img, accent.as_rgba()))
+                    .size(11.0, 11.0)
+                    .flex_shrink(0.0),
+            );
+        }
+        note_row = note_row.child(
+            E::label(
+                SceneLabel::new(
+                    l10n::t(ai_modal_scope_key(&plan)),
+                    TextStyle::new(8.5, 12.0, "Inter"),
+                )
+                .color(palette.tertiary.as_rgba())
+                .single_line(),
+            )
+            .flex_1()
+            .min_w(1.0)
+            .h(12.0),
+        );
+
         let allow_style = TextStyle::new(10.0, 14.0, "Inter").weight(WEIGHT_LABEL);
         let allow_text = l10n::t(l10n::Key::AiAllow);
-        let allow_text_width = self
-            .ribbon_text
-            .engine()
-            .measure_styled(&allow_text, allow_style)
-            .ceil() as i32;
-        let allow = Region::new(
-            x + card.width as i32 - 18 - (allow_text_width + 42),
-            foot_y,
-            allow_text_width + 42,
-            30,
+        let allow_text_w = fonts.measure_styled(&allow_text, allow_style).ceil();
+        let mut allow_btn = E::row()
+            .name("modal.allow")
+            .size(allow_text_w + 42.0, 30.0)
+            .padding(0.0, 10.0, 0.0, 10.0)
+            .gap(6.0)
+            .radius(8.0)
+            .bg(accent.as_rgba())
+            .align_items(LayoutAlignItems::CENTER)
+            .justify_content(LayoutJustify::CENTER)
+            .interactive()
+            .flex_shrink(0.0);
+        if focus == AiModalAction::Allow {
+            allow_btn = allow_btn.border(palette.on_accent.as_rgba(), 2.0);
+        }
+        if let Some(img) = check_icon {
+            allow_btn = allow_btn.child(
+                E::image(alpha_mask_icon(&img, palette.on_accent.as_rgba()))
+                    .size(12.0, 12.0)
+                    .flex_shrink(0.0),
+            );
+        }
+        allow_btn = allow_btn.child(
+            E::label(
+                SceneLabel::new(allow_text, allow_style)
+                    .color(palette.on_accent.as_rgba())
+                    .single_line()
+                    .vertical_center(),
+            )
+            .size(allow_text_w + 4.0, 30.0)
+            .flex_shrink(0.0),
         );
-        let mut an = SceneNode::new(ids.next(), region_rect(allow));
-        an.radius = 8.0;
-        an.interactive = true;
-        an.fill = Some(Fill::Solid(accent.as_rgba()));
-        root.children.push(an);
-        self.push_system_icon(
-            &mut root,
-            &mut ids,
-            "check",
-            Region::new(allow.x as i32 + 10, allow.y as i32 + 9, 12, 12),
-            palette.on_accent.as_rgba(),
-        );
-        let mut al = SceneNode::new(
-            ids.next(),
-            SceneRect::xywh(
-                allow.x as i32 + 28,
-                allow.y as i32,
-                allow_text_width + 4,
-                30,
-            ),
-        );
-        al.label = Some(
-            SceneLabel::new(allow_text, allow_style)
-                .color(palette.on_accent.as_rgba())
-                .single_line()
-                .vertical_center(),
-        );
-        root.children.push(al);
-        regions.push((allow, AiModalAction::Allow));
 
         let cancel_style = TextStyle::new(10.0, 14.0, "Inter");
         let cancel_text = l10n::t(l10n::Key::AiCancel);
-        let cancel_width = self
-            .ribbon_text
-            .engine()
-            .measure_styled(&cancel_text, cancel_style)
-            .ceil() as i32
-            + 24;
-        let cancel = Region::new(allow.x as i32 - 7 - cancel_width, foot_y, cancel_width, 30);
-        let mut cn = SceneNode::new(ids.next(), region_rect(cancel));
-        cn.radius = 8.0;
-        cn.interactive = true;
-        cn.fill = Some(Fill::Solid(palette.card.as_rgba()));
-        cn.label = Some(
+        let cancel_w = fonts.measure_styled(&cancel_text, cancel_style).ceil() + 24.0;
+        let mut cancel_btn = E::label(
             SceneLabel::new(cancel_text, cancel_style)
                 .color(palette.secondary.as_rgba())
                 .align(TextAlign::Center)
                 .single_line()
                 .vertical_center(),
-        );
-        root.children.push(cn);
-        regions.push((cancel, AiModalAction::Cancel));
+        )
+        .name("modal.cancel")
+        .size(cancel_w, 30.0)
+        .radius(8.0)
+        .bg(palette.card.as_rgba())
+        .interactive()
+        .flex_shrink(0.0);
+        if focus == AiModalAction::Cancel {
+            cancel_btn = cancel_btn.border(theme.focus, 2.0);
+        }
 
-        if let Some((region, _)) = regions.iter().find(|(_, action)| *action == focus) {
-            let ring = if focus == AiModalAction::Allow {
-                palette.on_accent.as_rgba()
-            } else {
-                theme.focus
-            };
-            push_control_highlight(
-                &mut root,
-                &mut ids,
-                region_rect(*region),
-                8.0,
-                false,
-                true,
-                ring,
-                palette.card.as_rgba(),
-            );
-            dump_region("ai.modal.focus", *region);
-            if aurora_text::LayoutDump::from_env().enabled() {
-                eprintln!("ai modal focus {focus:?}");
+        let foot = E::row()
+            .w_full()
+            .margin(14.0, 0.0, 0.0, 0.0)
+            .gap(7.0)
+            .justify_content(LayoutJustify::END)
+            .child(cancel_btn)
+            .child(allow_btn);
+
+        let card_el = E::column()
+            .size(card.width as f32, card.height as f32)
+            .p(18.0)
+            .radius(20.0)
+            .bg(theme.glass_strong)
+            .border(palette.glass_border.as_rgba(), 1.0)
+            .absolute()
+            .inset(Some(card.y as f32), None, None, Some(card.x as f32))
+            .child(header)
+            .child(prompt_box)
+            .child(steps_col)
+            .child(note_row)
+            .child(foot);
+
+        let root_el = E::box_()
+            .size(width as f32, height as f32)
+            .bg([0x02, 0x05, 0x06, 0x80])
+            .relative()
+            .semantics(Semantics {
+                role: "alertdialog".into(),
+                label: "ai-modal".into(),
+                disabled: false,
+            })
+            .child(card_el);
+
+        let out = layout_to_scene(root_el, width, height, Some(fonts));
+        let mut regions = Vec::new();
+        for (name, action) in [
+            ("modal.close", AiModalAction::Close),
+            ("modal.allow", AiModalAction::Allow),
+            ("modal.cancel", AiModalAction::Cancel),
+        ] {
+            if let Some(r) = out.rect(name) {
+                let reg = Region::new(r.left, r.top, r.width(), r.height());
+                if action == focus {
+                    dump_region("ai.modal.focus", reg);
+                    if aurora_text::LayoutDump::from_env().enabled() {
+                        eprintln!("ai modal focus {focus:?}");
+                    }
+                }
+                regions.push((reg, action));
             }
         }
 
-        let fonts = self.ribbon_text.engine();
         let Some(modal) = self.ai.modal.as_mut() else {
             return Ok(());
         };
@@ -3003,7 +3080,7 @@ impl Shell {
             &mut modal.pool,
             fonts,
             &theme,
-            &root,
+            &out.root,
             (width, height),
             1.0,
             modal

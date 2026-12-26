@@ -29,14 +29,17 @@ use aurora_common::{
 mod term {
     include!(concat!(env!("OUT_DIR"), "/i18n_term.rs"));
 }
-use aurora_text::{RasterSurface, RowSpan, TextColor, TextRenderer, TextStyle, TextWeight};
+use aurora_text::{TextRenderer, TextStyle, WEIGHT_BODY, WEIGHT_TITLE};
 use aurora_ui::{
     app::{
         AppConfig, AppContext, AppKeysym as Keysym, AppPointerKind, AuroraApp, DropPayload,
         KeyInput, PointerInput, run_app,
     },
+    flex::{Element, layout_at_scale},
     ime::{ImePurpose, TextInputSession},
-    scene::{CursorHint, HitInfo, PresentBackend, SceneNode, canvas_node},
+    scene::{
+        CursorHint, Fill, HitInfo, IdGen, PresentBackend, SceneLabel, SceneNode, SceneRect, Stroke,
+    },
 };
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 
@@ -978,7 +981,7 @@ impl App {
         }
     }
 
-    fn draw(&mut self) -> SceneNode {
+    fn draw(&mut self, output_scale: f32) -> SceneNode {
         aurora_common::profile_scope!("term.draw");
         let width = self.width.max(1) as i32;
         let height = self.height.max(1) as i32;
@@ -1028,55 +1031,28 @@ impl App {
             )
         };
 
-        let mut canvas = RasterSurface::new_transparent(width, height);
-        canvas.fill_rect(
-            0,
-            0,
-            width,
-            height,
-            TextColor::rgb(
-                self.theme.background.r,
-                self.theme.background.g,
-                self.theme.background.b,
-            ),
-        );
-
+        let bg_rgba = [
+            self.theme.background.r,
+            self.theme.background.g,
+            self.theme.background.b,
+            255,
+        ];
+        let cursor_rgba = [
+            self.theme.cursor.r,
+            self.theme.cursor.g,
+            self.theme.cursor.b,
+            255,
+        ];
         let pad_x = PADDING_X;
         let pad_y = PADDING_Y;
         let cell_w = self.cell_width;
         let cell_h = self.cell_height;
         let cell_w_px = cell_w.ceil() as i32;
         let cell_h_px = cell_h.ceil() as i32;
-
-        // Cell backgrounds, the selection and a cursor block sit below the glyphs.
+        let font_size = FONT_SIZE * self.text_size.factor();
         let display_offset = self.term.grid().display_offset() as i32;
-        for (row, cells) in cells.iter().enumerate() {
-            let y = (pad_y + row as f32 * cell_h).round() as i32;
-            for (column, cell) in cells.iter().enumerate() {
-                let x = (pad_x + column as f32 * cell_w).round() as i32;
-                if cell.background != self.theme.background {
-                    canvas.fill_rect(
-                        x,
-                        y,
-                        cell_w_px,
-                        cell_h_px,
-                        TextColor::rgb(cell.background.r, cell.background.g, cell.background.b),
-                    );
-                }
-                let point = Point::new(Line(row as i32 - display_offset), Column(column));
-                if selection.is_some_and(|range| {
-                    range.contains(point)
-                        || (cell.flags.contains(Flags::WIDE_CHAR_SPACER)
-                            && column > 0
-                            && range.contains(Point::new(point.line, Column(column - 1))))
-                }) {
-                    let [r, g, b, a] = self.theme.tokens.accent_soft;
-                    canvas.fill_rect(x, y, cell_w_px, cell_h_px, TextColor::rgba(r, g, b, a));
-                }
-            }
-        }
 
-        let cursor_row = cursor.line.0 + self.term.grid().display_offset() as i32;
+        let cursor_row = cursor.line.0 + display_offset;
         let cursor_column = cursor.column.0;
         let ime_x = (pad_x + cursor_column.min(cols - 1) as f32 * cell_w).round() as i32;
         let ime_y = (pad_y + cursor_row.clamp(0, rows as i32 - 1) as f32 * cell_h).round() as i32;
@@ -1084,134 +1060,243 @@ impl App {
         let cursor_visible = cursor_shape != CursorShape::Hidden
             && (0..rows as i32).contains(&cursor_row)
             && cursor_column < cols;
-        if cursor_visible && matches!(cursor_shape, CursorShape::Block | CursorShape::HollowBlock) {
-            let x = (pad_x + cursor_column as f32 * cell_w).round() as i32;
-            let y = (pad_y + cursor_row as f32 * cell_h).round() as i32;
-            let [r, g, b] = [
-                self.theme.cursor.r,
-                self.theme.cursor.g,
-                self.theme.cursor.b,
-            ];
-            if cursor_shape == CursorShape::Block {
-                canvas.fill_rect(x, y, cell_w_px, cell_h_px, TextColor::rgba(r, g, b, 150));
-            } else {
-                canvas.stroke_rect(x, y, cell_w_px, cell_h_px, TextColor::rgb(r, g, b));
-            }
-        }
 
-        // Glyph runs: contiguous cells with the same colour and weight are
-        // shaped together, but each run starts at its exact grid column.
-        for (row, cells) in cells.iter().enumerate() {
-            let y = (pad_y + row as f32 * cell_h).round() as i32;
-            let mut column = 0;
-            while column < cols {
-                let cell = &cells[column];
-                if cell.flags.contains(Flags::WIDE_CHAR_SPACER)
-                    || cell.flags.contains(Flags::HIDDEN)
-                {
-                    column += 1;
-                    continue;
-                }
-                if cell.flags.contains(Flags::WIDE_CHAR) {
-                    if cell.character != ' ' && cell.character != '\0' {
-                        let x = (pad_x + column as f32 * cell_w).round() as i32;
-                        let mut glyph = String::new();
-                        glyph.push(cell.character);
-                        self.draw_run(&mut canvas, &glyph, x, y, cell.foreground, cell.flags);
-                    }
-                    column += 2;
-                    continue;
-                }
+        let accent_soft = self.theme.tokens.accent_soft;
+        let term_bg = self.theme.background;
+        let drop_active = self.drop_active;
 
-                let start = column;
-                let foreground = cell.foreground;
-                let bold = cell.flags.intersects(Flags::BOLD | Flags::BOLD_ITALIC);
-                let mut text = String::new();
-                while column < cols {
-                    let cell = &cells[column];
-                    if cell.flags.contains(Flags::WIDE_CHAR)
-                        || cell.flags.contains(Flags::WIDE_CHAR_SPACER)
-                        || cell.flags.contains(Flags::HIDDEN)
-                        || cell.foreground != foreground
-                        || cell.flags.intersects(Flags::BOLD | Flags::BOLD_ITALIC) != bold
-                    {
-                        break;
-                    }
-                    text.push(if cell.character == '\0' {
-                        ' '
-                    } else {
-                        cell.character
-                    });
-                    column += 1;
-                }
-                if text.chars().any(|character| character != ' ') {
-                    let x = (pad_x + start as f32 * cell_w).round() as i32;
-                    let mut flags = Flags::empty();
-                    if bold {
-                        flags |= Flags::BOLD;
-                    }
-                    self.draw_run(&mut canvas, &text, x, y, foreground, flags);
-                }
-            }
-
-            // Underline and strikeout are drawn per cell so they respect the
-            // exact grid width.
-            for (column, cell) in cells.iter().enumerate() {
-                let x = (pad_x + column as f32 * cell_w).round() as i32;
-                let color = TextColor::rgb(cell.foreground.r, cell.foreground.g, cell.foreground.b);
-                if cell.flags.contains(Flags::UNDERLINE) {
-                    canvas.fill_rect(x, y + cell_h_px - 2, cell_w_px, 1, color);
-                }
-                if cell.flags.contains(Flags::STRIKEOUT) {
-                    canvas.fill_rect(x, y + cell_h_px / 2, cell_w_px, 1, color);
-                }
-            }
-        }
-
-        if cursor_visible && !matches!(cursor_shape, CursorShape::Block | CursorShape::Hidden) {
-            let x = (pad_x + cursor_column as f32 * cell_w).round() as i32;
-            let y = (pad_y + cursor_row as f32 * cell_h).round() as i32;
-            let [r, g, b] = [
-                self.theme.cursor.r,
-                self.theme.cursor.g,
-                self.theme.cursor.b,
-            ];
-            match cursor_shape {
-                CursorShape::Beam => {
-                    canvas.fill_rect(x, y, 2, cell_h_px, TextColor::rgb(r, g, b));
-                }
-                CursorShape::Underline => {
-                    canvas.fill_rect(x, y + cell_h_px - 2, cell_w_px, 2, TextColor::rgb(r, g, b));
-                }
-                CursorShape::HollowBlock => {}
-                _ => {}
-            }
-        }
-
-        // A drag hovering the terminal: a two-pixel accent frame inside the
-        // body. The delivery has no screen for a cross-application drag, so
-        // this reuses the cursor/accent token rather than adding one.
-        if self.drop_active {
-            let colour = TextColor::rgb(
-                self.theme.cursor.r,
-                self.theme.cursor.g,
-                self.theme.cursor.b,
-            );
-            canvas.stroke_rect(0, 0, width, height, colour);
-            canvas.stroke_rect(1, 1, width - 2, height - 2, colour);
-        }
-
-        // Build retained scene-tree overlays for UF1 scrollbar, UF4 cursor hints,
-        // and A3 layout export, then present via SceneSurface (fractional scale +
-        // damage-clipped Skia replay + exact damage_buffer + idle commit skip).
-        let mut ids = aurora_ui::scene::IdGen::new(2);
-        let mut overlays = Vec::new();
-        let canvas_hit =
-            aurora_scene::Node::new(ids.next_id(), aurora_scene::Rect::xywh(0, 0, width, height))
+        // Specialized drawing inside a Flex viewport: cell backgrounds,
+        // selection spans, cursor, and glyph runs compiled directly into pure
+        // GPU `aurora_scene::Node`s (zero CPU RasterSurface / canvas_node).
+        let grid_el = Element::custom(move |ids, bounds, _fonts| {
+            let mut container = SceneNode::new(ids.next_id(), bounds)
                 .with_name("term.canvas")
                 .with_interactive(true)
-                .with_cursor(aurora_scene::CursorHint::Text);
-        overlays.push(canvas_hit);
+                .with_cursor(CursorHint::Text);
+            let mut children = Vec::new();
+
+            // 1. Cell backgrounds and selection spans (merged horizontally per row).
+            for (row, row_cells) in cells.iter().enumerate() {
+                let y = (pad_y + row as f32 * cell_h).round() as i32;
+                let mut col = 0;
+                while col < cols {
+                    let cell_bg = row_cells[col].background;
+                    if cell_bg != term_bg {
+                        let start = col;
+                        while col < cols && row_cells[col].background == cell_bg {
+                            col += 1;
+                        }
+                        let x0 = (pad_x + start as f32 * cell_w).round() as i32;
+                        let x1 = (pad_x + col as f32 * cell_w).round() as i32;
+                        let mut n = SceneNode::new(
+                            ids.next_id(),
+                            SceneRect::xywh(x0, y, (x1 - x0).max(cell_w_px), cell_h_px),
+                        );
+                        n.fill = Some(Fill::Solid([cell_bg.r, cell_bg.g, cell_bg.b, 255]));
+                        children.push(n);
+                    } else {
+                        col += 1;
+                    }
+                }
+                if let Some(range) = selection {
+                    let mut col = 0;
+                    while col < cols {
+                        let is_sel = |c: usize| {
+                            let point = Point::new(Line(row as i32 - display_offset), Column(c));
+                            range.contains(point)
+                                || (row_cells[c].flags.contains(Flags::WIDE_CHAR_SPACER)
+                                    && c > 0
+                                    && range.contains(Point::new(point.line, Column(c - 1))))
+                        };
+                        if is_sel(col) {
+                            let start = col;
+                            while col < cols && is_sel(col) {
+                                col += 1;
+                            }
+                            let x0 = (pad_x + start as f32 * cell_w).round() as i32;
+                            let x1 = (pad_x + col as f32 * cell_w).round() as i32;
+                            let mut n = SceneNode::new(
+                                ids.next_id(),
+                                SceneRect::xywh(x0, y, (x1 - x0).max(cell_w_px), cell_h_px),
+                            );
+                            n.fill = Some(Fill::Solid(accent_soft));
+                            children.push(n);
+                        } else {
+                            col += 1;
+                        }
+                    }
+                }
+            }
+
+            // 2. Block / hollow-block cursor underneath glyphs.
+            if cursor_visible
+                && matches!(cursor_shape, CursorShape::Block | CursorShape::HollowBlock)
+            {
+                let x = (pad_x + cursor_column as f32 * cell_w).round() as i32;
+                let y = (pad_y + cursor_row as f32 * cell_h).round() as i32;
+                let mut n = SceneNode::new(
+                    ids.next_id(),
+                    SceneRect::xywh(x, y, cell_w_px, cell_h_px),
+                );
+                if cursor_shape == CursorShape::Block {
+                    n.fill = Some(Fill::Solid([
+                        cursor_rgba[0],
+                        cursor_rgba[1],
+                        cursor_rgba[2],
+                        150,
+                    ]));
+                } else {
+                    n.stroke = Some(Stroke::new(cursor_rgba, 1.0));
+                }
+                children.push(n);
+            }
+
+            // 3. Contiguous glyph runs + underline/strikeout bars.
+            for (row, row_cells) in cells.iter().enumerate() {
+                let y = (pad_y + row as f32 * cell_h).round() as i32;
+                let mut column = 0;
+                while column < cols {
+                    let cell = &row_cells[column];
+                    if cell.flags.contains(Flags::WIDE_CHAR_SPACER)
+                        || cell.flags.contains(Flags::HIDDEN)
+                    {
+                        column += 1;
+                        continue;
+                    }
+                    if cell.flags.contains(Flags::WIDE_CHAR) {
+                        if cell.character != ' ' && cell.character != '\0' {
+                            let x = (pad_x + column as f32 * cell_w).round() as i32;
+                            let bold = cell.flags.intersects(Flags::BOLD | Flags::BOLD_ITALIC);
+                            let style = TextStyle::new(font_size, cell_h, FONT_FAMILY)
+                                .weight(if bold { WEIGHT_TITLE } else { WEIGHT_BODY });
+                            let mut n = SceneNode::new(
+                                ids.next_id(),
+                                SceneRect::xywh(x, y, (width - x).max(cell_w_px * 2), cell_h_px),
+                            );
+                            n.label = Some(
+                                SceneLabel::new(cell.character.to_string(), style)
+                                    .color([
+                                        cell.foreground.r,
+                                        cell.foreground.g,
+                                        cell.foreground.b,
+                                        255,
+                                    ])
+                                    .single_line(),
+                            );
+                            children.push(n);
+                        }
+                        column += 2;
+                        continue;
+                    }
+
+                    let start = column;
+                    let foreground = cell.foreground;
+                    let bold = cell.flags.intersects(Flags::BOLD | Flags::BOLD_ITALIC);
+                    let mut text = String::new();
+                    while column < cols {
+                        let cell = &row_cells[column];
+                        if cell.flags.contains(Flags::WIDE_CHAR)
+                            || cell.flags.contains(Flags::WIDE_CHAR_SPACER)
+                            || cell.flags.contains(Flags::HIDDEN)
+                            || cell.foreground != foreground
+                            || cell.flags.intersects(Flags::BOLD | Flags::BOLD_ITALIC) != bold
+                        {
+                            break;
+                        }
+                        text.push(if cell.character == '\0' {
+                            ' '
+                        } else {
+                            cell.character
+                        });
+                        column += 1;
+                    }
+                    if text.chars().any(|c| c != ' ') {
+                        let x = (pad_x + start as f32 * cell_w).round() as i32;
+                        let style = TextStyle::new(font_size, cell_h, FONT_FAMILY)
+                            .weight(if bold { WEIGHT_TITLE } else { WEIGHT_BODY });
+                        let mut n = SceneNode::new(
+                            ids.next_id(),
+                            SceneRect::xywh(x, y, (width - x).max(cell_w_px), cell_h_px),
+                        );
+                        n.label = Some(
+                            SceneLabel::new(text, style)
+                                .color([foreground.r, foreground.g, foreground.b, 255])
+                                .single_line(),
+                        );
+                        children.push(n);
+                    }
+                }
+
+                for (column, cell) in row_cells.iter().enumerate() {
+                    let x = (pad_x + column as f32 * cell_w).round() as i32;
+                    let fg = [cell.foreground.r, cell.foreground.g, cell.foreground.b, 255];
+                    if cell.flags.contains(Flags::UNDERLINE) {
+                        let mut n = SceneNode::new(
+                            ids.next_id(),
+                            SceneRect::xywh(x, y + cell_h_px - 2, cell_w_px, 1),
+                        );
+                        n.fill = Some(Fill::Solid(fg));
+                        children.push(n);
+                    }
+                    if cell.flags.contains(Flags::STRIKEOUT) {
+                        let mut n = SceneNode::new(
+                            ids.next_id(),
+                            SceneRect::xywh(x, y + cell_h_px / 2, cell_w_px, 1),
+                        );
+                        n.fill = Some(Fill::Solid(fg));
+                        children.push(n);
+                    }
+                }
+            }
+
+            // 4. Beam / underline cursor on top of glyphs.
+            if cursor_visible
+                && !matches!(
+                    cursor_shape,
+                    CursorShape::Block | CursorShape::Hidden | CursorShape::HollowBlock
+                )
+            {
+                let x = (pad_x + cursor_column as f32 * cell_w).round() as i32;
+                let y = (pad_y + cursor_row as f32 * cell_h).round() as i32;
+                let rect = match cursor_shape {
+                    CursorShape::Beam => Some(SceneRect::xywh(x, y, 2, cell_h_px)),
+                    CursorShape::Underline => {
+                        Some(SceneRect::xywh(x, y + cell_h_px - 2, cell_w_px, 2))
+                    }
+                    _ => None,
+                };
+                if let Some(r) = rect {
+                    let mut n = SceneNode::new(ids.next_id(), r);
+                    n.fill = Some(Fill::Solid(cursor_rgba));
+                    children.push(n);
+                }
+            }
+
+            container.children = children;
+            container
+        })
+        .w_full()
+        .h_full();
+
+        let mut root_el = Element::box_()
+            .size(width as f32, height as f32)
+            .bg(bg_rgba)
+            .relative()
+            .child(grid_el);
+        if drop_active {
+            root_el = root_el.border(cursor_rgba, 2.0);
+        }
+
+        let mut ids = IdGen::new(1);
+        let mut root = layout_at_scale(
+            root_el,
+            width,
+            height,
+            Some(&self.text),
+            &mut ids,
+            output_scale,
+        )
+        .root;
 
         if let Some(sb) = self.scrollbar_geometry() {
             if std::env::var_os("AURORA_LAYOUT_DUMP").is_some() {
@@ -1250,10 +1335,10 @@ impl App {
                 let [r, g, b, _] = self.theme.tokens.text;
                 [r, g, b, 88]
             };
-            overlays.push(aurora_ui::scene::scrollbar_nodes(
+            root.children.push(aurora_ui::scene::scrollbar_nodes(
                 &mut ids,
-                aurora_scene::Rect::xywh(sb.track_x, sb.track_y, sb.track_w, sb.track_h),
-                aurora_scene::Rect::xywh(sb.track_x, sb.thumb_y, sb.track_w, sb.thumb_h),
+                SceneRect::xywh(sb.track_x, sb.track_y, sb.track_w, sb.track_h),
+                SceneRect::xywh(sb.track_x, sb.thumb_y, sb.track_w, sb.thumb_h),
                 track_color,
                 thumb_color,
                 Some("term.scrollbar"),
@@ -1261,43 +1346,11 @@ impl App {
         }
 
         if let Some((mx, my, hover)) = self.menu {
-            overlays.push(self.menu_node(&mut ids, mx, my, hover));
+            root.children.push(self.menu_node(&mut ids, mx, my, hover));
         }
 
         self.dirty = false;
-        canvas_node(1, width, height, &canvas, overlays)
-    }
-
-    fn draw_run(
-        &mut self,
-        canvas: &mut RasterSurface,
-        text: &str,
-        x: i32,
-        y: i32,
-        color: Rgba,
-        flags: Flags,
-    ) {
-        if text.is_empty() {
-            return;
-        }
-        let weight = if flags.intersects(Flags::BOLD | Flags::BOLD_ITALIC) {
-            TextWeight::BOLD
-        } else {
-            TextWeight::NORMAL
-        };
-        self.text.draw_row(
-            canvas,
-            &[RowSpan {
-                text,
-                color: TextColor::rgb(color.r, color.g, color.b),
-                weight,
-            }],
-            x,
-            y,
-            FONT_SIZE * self.text_size.factor(),
-            self.cell_height,
-            FONT_FAMILY,
-        );
+        root
     }
 }
 
@@ -1513,7 +1566,7 @@ impl AuroraApp for App {
             self.recompute_cell_metrics();
             self.resize_terminal();
         }
-        self.draw()
+        self.draw(ctx.scale_factor())
     }
 
     fn after_present(&mut self, ctx: &mut AppContext<'_>) {

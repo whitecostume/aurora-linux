@@ -99,6 +99,12 @@ pub enum Fill {
         angle_deg: f32,
         stops: Vec<GradientStop>,
     },
+    /// Elliptical/circular radial gradient in normalized box coordinates.
+    RadialGradient {
+        center: (f32, f32),
+        radii: (f32, f32),
+        stops: Vec<GradientStop>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -106,6 +112,11 @@ pub(crate) enum ResolvedFill {
     Solid([u8; 4]),
     LinearGradient {
         angle_deg: f32,
+        stops: Vec<GradientStop>,
+    },
+    RadialGradient {
+        center: (f32, f32),
+        radii: (f32, f32),
         stops: Vec<GradientStop>,
     },
 }
@@ -121,8 +132,26 @@ impl Fill {
                 angle_deg: *angle_deg,
                 stops: stops.clone(),
             },
+            Self::RadialGradient {
+                center,
+                radii,
+                stops,
+            } => ResolvedFill::RadialGradient {
+                center: *center,
+                radii: *radii,
+                stops: stops.clone(),
+            },
         }
     }
+}
+
+/// Open or closed vector stroke path in node-local logical coordinates.
+#[derive(Clone, Debug, PartialEq)]
+pub struct VectorPath {
+    pub points: Vec<(f32, f32)>,
+    pub closed: bool,
+    pub width: f32,
+    pub color: [u8; 4],
 }
 
 /// Rounded-rect border stroke inset into the node bounds (matching CSS border).
@@ -573,6 +602,7 @@ pub struct Node {
     pub fill: Option<Fill>,
     pub radius: f32,
     pub stroke: Option<Stroke>,
+    pub path: Option<VectorPath>,
     pub image: Option<Image>,
     pub opacity: f32,
     /// Optional subpixel 2D transform applied to this node and its subtree.
@@ -596,6 +626,7 @@ impl Node {
             fill: None,
             radius: 0.0,
             stroke: None,
+            path: None,
             image: None,
             opacity: 1.0,
             transform: None,
@@ -702,6 +733,7 @@ impl Node {
             fill,
             radius: self.radius.max(0.0),
             stroke: self.stroke,
+            path: self.path.clone(),
             image: self.image.clone(),
             opacity: self.opacity.clamp(0.0, 1.0),
             transform,
@@ -751,6 +783,8 @@ struct Item {
     radius: f32,
     #[serde(skip)]
     stroke: Option<Stroke>,
+    #[serde(skip)]
+    path: Option<VectorPath>,
     #[serde(skip)]
     image: Option<Image>,
     #[serde(skip)]
@@ -832,7 +866,10 @@ impl Item {
     }
 
     fn is_painted(&self) -> bool {
-        let base = self.fill.is_some() || self.stroke.is_some() || self.image.is_some();
+        let base = self.fill.is_some()
+            || self.stroke.is_some()
+            || self.path.is_some()
+            || self.image.is_some();
         #[cfg(feature = "skia")]
         let base = base || self.label.is_some();
         base
@@ -963,8 +1000,10 @@ fn compare(
     let changed = a.fill != b.fill
         || a.radius != b.radius
         || a.stroke != b.stroke
+        || a.path != b.path
         || a.image != b.image
-        || ((a.fill.is_some() || a.stroke.is_some() || a.image.is_some()) && geometry_changed);
+        || ((a.fill.is_some() || a.stroke.is_some() || a.path.is_some() || a.image.is_some())
+            && geometry_changed);
     #[cfg(feature = "skia")]
     let changed = changed || a.label != b.label || (a.label.is_some() && geometry_changed);
     if changed {

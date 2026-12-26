@@ -322,6 +322,42 @@ fn draw(
                     paint.set_shader(None);
                 }
             }
+            ResolvedFill::RadialGradient {
+                center,
+                radii,
+                stops,
+            } => {
+                if !stops.is_empty() {
+                    let cx = bounds.left + bounds.width() * center.0;
+                    let cy = bounds.top + bounds.height() * center.1;
+                    let r = (bounds.width() * radii.0)
+                        .max(bounds.height() * radii.1)
+                        .max(1.0);
+                    let colors: Vec<Color4f> = stops
+                        .iter()
+                        .map(|s| Color4f::from(sk_color(s.color)))
+                        .collect();
+                    let positions: Vec<f32> = stops.iter().map(|s| s.offset).collect();
+                    let ramp =
+                        gradient::Colors::new(&colors, Some(&positions), TileMode::Clamp, None);
+                    let g = gradient::Gradient::new(ramp, gradient::Interpolation::default());
+                    if let Some(shader) = gradient::shaders::radial_gradient(((cx, cy), r), &g, None)
+                    {
+                        paint.set_color(Color::WHITE);
+                        paint.set_shader(shader);
+                        paint.set_anti_alias(item.radius > 0.0);
+                        canvas.save();
+                        canvas.clip_rect(visible, None, false);
+                        if item.radius > 0.0 {
+                            canvas.draw_round_rect(bounds, item.radius, item.radius, paint);
+                        } else {
+                            canvas.draw_rect(visible, paint);
+                        }
+                        canvas.restore();
+                        paint.set_shader(None);
+                    }
+                }
+            }
         }
     }
 
@@ -420,6 +456,32 @@ fn draw(
         } else {
             canvas.draw_rect(stroke_rect, &sp);
         }
+        canvas.restore();
+    }
+
+    if let Some(vp) = &item.path
+        && vp.points.len() >= 2
+        && vp.width > 0.0
+    {
+        let mut builder = skia_safe::PathBuilder::new();
+        builder.move_to((bounds.left + vp.points[0].0, bounds.top + vp.points[0].1));
+        for &(px, py) in &vp.points[1..] {
+            builder.line_to((bounds.left + px, bounds.top + py));
+        }
+        if vp.closed {
+            builder.close();
+        }
+        let path = builder.detach();
+        let mut pp = Paint::default();
+        pp.set_anti_alias(true);
+        pp.set_style(paint::Style::Stroke);
+        pp.set_stroke_width(vp.width);
+        pp.set_stroke_cap(paint::Cap::Round);
+        pp.set_stroke_join(paint::Join::Round);
+        pp.set_color(sk_color(vp.color));
+        canvas.save();
+        canvas.clip_rect(visible, None, false);
+        canvas.draw_path(&path, &pp);
         canvas.restore();
     }
 

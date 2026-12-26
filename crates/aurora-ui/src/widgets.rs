@@ -762,6 +762,525 @@ pub fn scroll_area(
     outer
 }
 
+/// Studio horizontal progress bar (`0.0..=1.0`, rounded track + accent fill).
+pub fn progress_bar(
+    theme: &Theme,
+    fraction: f32,
+    height: f32,
+    name: Option<String>,
+) -> Element {
+    let p = StudioPalette::from_theme(theme);
+    let frac = fraction.clamp(0.0, 1.0);
+    let r = height * 0.5;
+    let mut track = Element::row()
+        .w_full()
+        .h(height)
+        .bg(p.surface_2)
+        .radius(r)
+        .border(p.hairline, 1.0)
+        .clip()
+        .child(
+            Element::box_()
+                .width_fraction(frac)
+                .h_full()
+                .bg(p.accent)
+                .radius(r),
+        );
+    if let Some(n) = name {
+        track = track.name(n);
+    }
+    track
+}
+
+/// Studio horizontal slider (`0.0..=1.0`) with track, active fill, and thumb.
+pub fn slider(
+    theme: &Theme,
+    fraction: f32,
+    aria_label: impl Into<String>,
+    scale: f32,
+    opts: ControlOpts,
+) -> Element {
+    let p = StudioPalette::from_theme(theme);
+    let frac = fraction.clamp(0.0, 1.0);
+    let hit_h = (24.0 * scale).round();
+    let track_h = (4.0 * scale).round().max(3.0);
+    let thumb_d = (14.0 * scale).round();
+    let fill_color = if opts.disabled { p.text_3 } else { p.accent };
+    let thumb_color = if opts.disabled {
+        p.text_3
+    } else if opts.pressed || opts.hovered {
+        p.text
+    } else {
+        [255, 255, 255, 255]
+    };
+
+    let mut root = Element::row()
+        .w_full()
+        .h(hit_h)
+        .align_items(LayoutAlignItems::CENTER)
+        .relative()
+        .cursor(if opts.disabled {
+            CursorHint::Default
+        } else {
+            CursorHint::Pointer
+        })
+        .semantics(Semantics::new("slider", aria_label).disabled(opts.disabled))
+        .state(NodeState {
+            focused: opts.focused,
+            ..NodeState::default()
+        })
+        .child(
+            Element::row()
+                .w_full()
+                .h(track_h)
+                .bg(p.surface_2)
+                .radius(track_h * 0.5)
+                .clip()
+                .child(
+                    Element::box_()
+                        .width_fraction(frac)
+                        .h_full()
+                        .bg(fill_color)
+                        .radius(track_h * 0.5),
+                ),
+        )
+        .child(
+            Element::row()
+                .absolute()
+                .inset(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .align_items(LayoutAlignItems::CENTER)
+                .child(Element::box_().width_fraction(frac).h(1.0))
+                .child(
+                    Element::box_()
+                        .size(thumb_d, thumb_d)
+                        .bg(thumb_color)
+                        .radius(thumb_d * 0.5)
+                        .border(if opts.focused { p.focus } else { p.hairline }, 1.5)
+                        .translate(-thumb_d * 0.5, 0.0),
+                ),
+        );
+    if !opts.disabled {
+        root = root.interactive();
+    }
+    if let Some(n) = opts.name {
+        root = root.name(n);
+    }
+    root
+}
+
+/// Studio checkbox with label.
+pub fn checkbox(
+    theme: &Theme,
+    checked: bool,
+    label: impl Into<String>,
+    scale: f32,
+    opts: ControlOpts,
+) -> Element {
+    let p = StudioPalette::from_theme(theme);
+    let label_str = label.into();
+    let box_sz = (16.0 * scale).round();
+    let style = TextStyle::new(12.0 * scale, (17.0 * scale).round(), "Inter").weight(WEIGHT_BODY);
+    let box_bg = if checked { p.accent } else { p.surface_2 };
+    let box_border = if opts.focused {
+        p.focus
+    } else if checked {
+        p.accent
+    } else {
+        p.hairline
+    };
+    let check_style =
+        TextStyle::new(11.0 * scale, (14.0 * scale).round(), "Inter").weight(WEIGHT_TITLE);
+
+    let indicator = Element::row()
+        .size(box_sz, box_sz)
+        .align_items(LayoutAlignItems::CENTER)
+        .justify_content(LayoutJustify::CENTER)
+        .bg(box_bg)
+        .radius(4.0)
+        .border(box_border, if opts.focused { 1.5 } else { 1.0 })
+        .maybe_child(checked.then(|| {
+            Element::label(
+                SceneLabel::new("✓", check_style)
+                    .color(p.on_accent)
+                    .align(TextAlign::Center)
+                    .single_line()
+                    .vertical_center(),
+            )
+        }));
+
+    let mut row = Element::row()
+        .gap((8.0 * scale).round())
+        .align_items(LayoutAlignItems::CENTER)
+        .cursor(if opts.disabled {
+            CursorHint::Default
+        } else {
+            CursorHint::Pointer
+        })
+        .semantics(Semantics::new("checkbox", label_str.clone()).disabled(opts.disabled))
+        .state(NodeState {
+            checked: Some(checked),
+            focused: opts.focused,
+            ..NodeState::default()
+        })
+        .child(indicator)
+        .child(
+            Element::text(label_str, style)
+                .text_color(if opts.disabled { p.text_3 } else { p.text })
+                .single_line(),
+        );
+    if !opts.disabled {
+        row = row.interactive();
+    }
+    if let Some(n) = opts.name {
+        row = row.name(n);
+    }
+    row
+}
+
+/// Studio radio selection row (circle indicator + title + optional subtitle).
+pub fn radio_row(
+    theme: &Theme,
+    selected: bool,
+    title: impl Into<String>,
+    subtitle: Option<&str>,
+    scale: f32,
+    opts: ControlOpts,
+) -> Element {
+    let p = StudioPalette::from_theme(theme);
+    let title_str = title.into();
+    let outer_d = (16.0 * scale).round();
+    let inner_d = (8.0 * scale).round();
+    let ring = Element::row()
+        .size(outer_d, outer_d)
+        .align_items(LayoutAlignItems::CENTER)
+        .justify_content(LayoutJustify::CENTER)
+        .radius(outer_d * 0.5)
+        .border(if selected { p.accent } else { p.hairline }, 1.5)
+        .maybe_child(selected.then(|| {
+            Element::box_()
+                .size(inner_d, inner_d)
+                .bg(p.accent)
+                .radius(inner_d * 0.5)
+        }));
+    let mut row_opts = opts;
+    row_opts.selected = selected;
+    list_row(theme, title_str, subtitle, Some(ring), None, scale, row_opts)
+}
+
+/// Studio sidebar navigation item (with optional leading icon & trailing badge).
+pub fn sidebar_nav_item(
+    theme: &Theme,
+    label: impl Into<String>,
+    badge_text: Option<&str>,
+    leading: Option<Element>,
+    scale: f32,
+    opts: ControlOpts,
+) -> Element {
+    let p = StudioPalette::from_theme(theme);
+    let label_str = label.into();
+    let style =
+        TextStyle::new(12.5 * scale, (18.0 * scale).round(), "Inter").weight(if opts.selected {
+            WEIGHT_LABEL
+        } else {
+            WEIGHT_BODY
+        });
+    let bg = if opts.selected {
+        p.accent_soft
+    } else if opts.hovered {
+        p.card_hover
+    } else {
+        [0, 0, 0, 0]
+    };
+    let fg = if opts.disabled {
+        p.text_3
+    } else if opts.selected {
+        p.accent
+    } else {
+        p.text
+    };
+    let mut row = Element::row()
+        .w_full()
+        .h((34.0 * scale).round())
+        .px((10.0 * scale).round())
+        .gap((8.0 * scale).round())
+        .align_items(LayoutAlignItems::CENTER)
+        .bg(bg)
+        .radius(8.0)
+        .maybe_child(leading)
+        .child(
+            Element::text(label_str.clone(), style)
+                .text_color(fg)
+                .single_line()
+                .flex_1()
+                .min_w(0.0),
+        )
+        .maybe_child(badge_text.map(|b| badge(theme, b, BadgeTone::Neutral, scale)))
+        .cursor(if opts.disabled {
+            CursorHint::Default
+        } else {
+            CursorHint::Pointer
+        })
+        .semantics(Semantics::new("tab", label_str).disabled(opts.disabled))
+        .state(NodeState {
+            selected: opts.selected,
+            focused: opts.focused,
+            ..NodeState::default()
+        });
+    if opts.focused {
+        row = row.border(p.focus, 1.5);
+    }
+    if !opts.disabled {
+        row = row.interactive();
+    }
+    if let Some(n) = opts.name {
+        row = row.name(n);
+    }
+    row
+}
+
+/// Studio vertical sidebar navigation rail with optional header, items, and footer.
+pub fn sidebar_nav(
+    theme: &Theme,
+    width: f32,
+    header: Option<Element>,
+    items: impl IntoIterator<Item = Element>,
+    footer: Option<Element>,
+    scale: f32,
+) -> Element {
+    let p = StudioPalette::from_theme(theme);
+    Element::column()
+        .w(width)
+        .h_full()
+        .flex_shrink(0.0)
+        .p((12.0 * scale).round())
+        .gap((4.0 * scale).round())
+        .bg(p.surface_2)
+        .border(p.hairline, 1.0)
+        .maybe_child(header)
+        .children(items)
+        .maybe_child(footer.map(|f| Element::column().w_full().margin(8.0, 0.0, 0.0, 0.0).child(f)))
+}
+
+/// Studio two-column key-value detail row (summary cards, metadata tables).
+pub fn key_value_row(
+    theme: &Theme,
+    label: impl Into<String>,
+    value: impl Into<String>,
+    label_width: f32,
+    scale: f32,
+) -> Element {
+    let p = StudioPalette::from_theme(theme);
+    let label_style =
+        TextStyle::new(12.0 * scale, (17.0 * scale).round(), "Inter").weight(WEIGHT_LABEL);
+    let value_style = TextStyle::new(12.0 * scale, (17.0 * scale).round(), "Inter");
+    Element::row()
+        .w_full()
+        .py((6.0 * scale).round())
+        .gap((12.0 * scale).round())
+        .align_items(LayoutAlignItems::CENTER)
+        .child(
+            Element::text(label, label_style)
+                .text_color(p.text_2)
+                .single_line()
+                .w(label_width)
+                .flex_shrink(0.0),
+        )
+        .child(
+            Element::text(value, value_style)
+                .text_color(p.text)
+                .single_line()
+                .flex_1()
+                .min_w(0.0),
+        )
+}
+
+/// Studio tabular row (`columns`: `(text, weight_or_fixed_px)` where positive
+/// weights use flex grow and negative values specify fixed pixel widths).
+pub fn table_row(
+    theme: &Theme,
+    cells: &[(&str, f32)],
+    is_header: bool,
+    scale: f32,
+    opts: ControlOpts,
+) -> Element {
+    let p = StudioPalette::from_theme(theme);
+    let style = TextStyle::new(
+        if is_header { 11.0 } else { 12.0 } * scale,
+        (16.0 * scale).round(),
+        "Inter",
+    )
+    .weight(if is_header { WEIGHT_LABEL } else { WEIGHT_BODY });
+    let fg = if is_header { p.text_2 } else { p.text };
+    let bg = if is_header {
+        [0, 0, 0, 0]
+    } else if opts.selected {
+        p.accent_soft
+    } else if opts.hovered {
+        p.card_hover
+    } else {
+        [0, 0, 0, 0]
+    };
+
+    let mut row = Element::row()
+        .w_full()
+        .px((10.0 * scale).round())
+        .py((if is_header { 6.0 } else { 8.0 } * scale).round())
+        .gap((10.0 * scale).round())
+        .align_items(LayoutAlignItems::CENTER)
+        .bg(bg)
+        .radius(if is_header { 0.0 } else { 6.0 });
+
+    for &(text, spec) in cells {
+        let mut cell = Element::text(text, style)
+            .text_color(fg)
+            .single_line()
+            .min_w(0.0);
+        if spec < 0.0 {
+            cell = cell.w(-spec).flex_shrink(0.0);
+        } else {
+            cell = cell.flex_grow(spec.max(0.1)).flex_shrink(1.0);
+        }
+        row = row.child(cell);
+    }
+
+    if !is_header && let Some(name) = opts.name {
+        row = row
+            .name(name)
+            .interactive()
+            .cursor(CursorHint::Pointer)
+            .state(NodeState {
+                selected: opts.selected,
+                focused: opts.focused,
+                ..NodeState::default()
+            });
+        if opts.focused {
+            row = row.border(p.focus, 1.5);
+        }
+    }
+    row
+}
+
+/// Studio status / feedback banner with tone-tinted background and hairline.
+pub fn banner(
+    theme: &Theme,
+    message: impl Into<String>,
+    tone: BadgeTone,
+    scale: f32,
+    action: Option<Element>,
+) -> Element {
+    let p = StudioPalette::from_theme(theme);
+    let (tint, fg) = match tone {
+        BadgeTone::Neutral => (p.card, p.text_2),
+        BadgeTone::Ok => ([p.ok[0], p.ok[1], p.ok[2], 28], p.ok),
+        BadgeTone::Warn => ([p.warn[0], p.warn[1], p.warn[2], 28], p.warn),
+        BadgeTone::Err => ([p.danger[0], p.danger[1], p.danger[2], 32], p.danger),
+        BadgeTone::Info => ([p.info[0], p.info[1], p.info[2], 28], p.info),
+    };
+    let style = TextStyle::new(12.0 * scale, (17.0 * scale).round(), "Inter");
+    Element::row()
+        .w_full()
+        .px((12.0 * scale).round())
+        .py((9.0 * scale).round())
+        .gap((10.0 * scale).round())
+        .align_items(LayoutAlignItems::CENTER)
+        .bg(tint)
+        .radius(8.0)
+        .border(p.hairline, 1.0)
+        .child(
+            Element::text(message, style)
+                .text_color(fg)
+                .max_lines(3)
+                .flex_1()
+                .min_w(0.0),
+        )
+        .maybe_child(action)
+}
+
+/// Studio centered empty-state placeholder for lists and panels.
+pub fn empty_state(
+    theme: &Theme,
+    title: impl Into<String>,
+    subtitle: Option<&str>,
+    action: Option<Element>,
+    scale: f32,
+) -> Element {
+    let p = StudioPalette::from_theme(theme);
+    let title_style =
+        TextStyle::new(14.0 * scale, (20.0 * scale).round(), "Inter").weight(WEIGHT_TITLE);
+    let sub_style = TextStyle::new(12.0 * scale, (18.0 * scale).round(), "Inter");
+    Element::column()
+        .w_full()
+        .flex_1()
+        .p((24.0 * scale).round())
+        .gap((8.0 * scale).round())
+        .align_items(LayoutAlignItems::CENTER)
+        .justify_content(LayoutJustify::CENTER)
+        .child(
+            Element::label(
+                SceneLabel::new(title, title_style)
+                    .color(p.text)
+                    .align(TextAlign::Center),
+            ),
+        )
+        .maybe_child(subtitle.map(|s| {
+            Element::label(
+                SceneLabel::new(s, sub_style)
+                    .color(p.text_2)
+                    .align(TextAlign::Center)
+                    .max_lines(3),
+            )
+        }))
+        .maybe_child(action)
+}
+
+/// Studio dialog shell with title, optional subtitle, flexible body, and
+/// right-aligned action strip.
+pub fn dialog_shell(
+    theme: &Theme,
+    title: impl Into<String>,
+    subtitle: Option<&str>,
+    body: Element,
+    actions: impl IntoIterator<Item = Element>,
+    scale: f32,
+) -> Element {
+    let p = StudioPalette::from_theme(theme);
+    let pad = (24.0 * scale).round();
+    let title_style =
+        TextStyle::new(18.0 * scale, (24.0 * scale).round(), "Inter").weight(WEIGHT_TITLE);
+    let sub_style = TextStyle::new(12.0 * scale, (18.0 * scale).round(), "Inter");
+
+    let mut header = Element::column().w_full().gap((4.0 * scale).round()).child(
+        Element::text(title, title_style)
+            .text_color(p.text)
+            .single_line(),
+    );
+    if let Some(sub) = subtitle {
+        header = header.child(
+            Element::text(sub, sub_style)
+                .text_color(p.text_2)
+                .max_lines(2),
+        );
+    }
+
+    let action_strip = Element::row()
+        .w_full()
+        .gap((8.0 * scale).round())
+        .justify_content(LayoutJustify::END)
+        .align_items(LayoutAlignItems::CENTER)
+        .children(actions);
+
+    Element::column()
+        .w_full()
+        .h_full()
+        .p(pad)
+        .gap((14.0 * scale).round())
+        .bg(p.surface)
+        .child(header)
+        .child(body.flex_1().min_h(0.0).w_full())
+        .child(divider(theme))
+        .child(action_strip)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -870,5 +1389,105 @@ mod tests {
             .expect("hit save button");
         assert_eq!(hit.name.as_deref(), Some("btn.save"));
         assert_eq!(hit.cursor, CursorHint::Pointer);
+    }
+
+    #[test]
+    fn shared_round7_widgets_layout_and_hittest() {
+        let theme = Theme::from(&Settings::default());
+        let body = Element::column()
+            .w_full()
+            .gap(8.0)
+            .child(progress_bar(&theme, 0.65, 8.0, Some("prog.main".into())))
+            .child(slider(
+                &theme,
+                0.4,
+                "Volume",
+                1.0,
+                ControlOpts::named("sld.vol"),
+            ))
+            .child(checkbox(
+                &theme,
+                true,
+                "Remember choice",
+                1.0,
+                ControlOpts::named("chk.remember"),
+            ))
+            .child(radio_row(
+                &theme,
+                true,
+                "Erase disk",
+                Some("Recommended for clean install"),
+                1.0,
+                ControlOpts::named("rad.erase"),
+            ))
+            .child(key_value_row(&theme, "Language", "zh_CN.UTF-8", 120.0, 1.0))
+            .child(table_row(
+                &theme,
+                &[("Name", 2.0), ("Size", -80.0)],
+                true,
+                1.0,
+                ControlOpts::default(),
+            ))
+            .child(table_row(
+                &theme,
+                &[("nvme0n1", 2.0), ("512 GB", -80.0)],
+                false,
+                1.0,
+                ControlOpts::named("tbl.row0").selected(true),
+            ))
+            .child(banner(&theme, "Ready to install", BadgeTone::Info, 1.0, None))
+            .child(empty_state(&theme, "No items", Some("Nothing here yet"), None, 1.0));
+
+        let nav = sidebar_nav(
+            &theme,
+            180.0,
+            None,
+            [sidebar_nav_item(
+                &theme,
+                "General",
+                Some("1"),
+                None,
+                1.0,
+                ControlOpts::named("nav.general").selected(true),
+            )],
+            None,
+            1.0,
+        );
+        let root = Element::row()
+            .size(720.0, 560.0)
+            .child(nav)
+            .child(
+                Element::box_().flex_1().h_full().child(dialog_shell(
+                    &theme,
+                    "Install",
+                    Some("Review options"),
+                    body,
+                    [button(
+                        &theme,
+                        "Continue",
+                        ButtonVariant::Primary,
+                        1.0,
+                        ControlOpts::named("btn.ok"),
+                    )],
+                    1.0,
+                )),
+            );
+        let out = layout_to_scene(root, 720, 560, None);
+        for name in [
+            "nav.general",
+            "prog.main",
+            "sld.vol",
+            "chk.remember",
+            "rad.erase",
+            "tbl.row0",
+            "btn.ok",
+        ] {
+            let r = out.rect(name).unwrap_or_else(|| panic!("missing {name}"));
+            assert!(r.width() > 0 && r.height() > 0, "empty rect for {name}");
+        }
+        let snap = out.root.snapshot(&theme);
+        let ok = out.rect("btn.ok").unwrap();
+        let hit = snap.hit_info(ok.left + 8, ok.top + 8).expect("hit btn.ok");
+        assert_eq!(hit.name.as_deref(), Some("btn.ok"));
     }
 }

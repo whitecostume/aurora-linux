@@ -105,8 +105,8 @@ use aurora_common::pages;
 use aurora_common::settings::{Settings, TextSize};
 use aurora_net::nm::{NetworkManager, Status as NetworkStatus};
 use aurora_text::{
-    InputRect, InputStyle, RasterSurface, TextColor, TextInput, TextRenderer, TextStyle,
-    TextWeight, WEIGHT_BODY, WEIGHT_LABEL, WEIGHT_TITLE, draw_text_input,
+    InputRect, InputStyle, TextColor, TextInput, TextRenderer, TextStyle, TextWeight, WEIGHT_BODY,
+    WEIGHT_LABEL, WEIGHT_TITLE,
 };
 use aurora_ui::{
     app::{
@@ -114,7 +114,7 @@ use aurora_ui::{
         AppPointerKind as PointerEventKind, AuroraApp, KeyInput, PointerInput, SceneNode, run_app,
     },
     ime::TextInputSession,
-    scene::fitted_canvas_node,
+    scene::{GpuPainter, TextAlign},
 };
 use widgets::Tone;
 
@@ -1245,11 +1245,11 @@ fn timer_label(minutes: u32) -> String {
 }
 
 /// A 1 px line between two points, used by the nav's linear icons.
-fn draw_line(canvas: &mut RasterSurface, x0: i32, y0: i32, x1: i32, y1: i32, color: TextColor) {
+fn draw_line(canvas: &mut GpuPainter, x0: i32, y0: i32, x1: i32, y1: i32, color: TextColor) {
     draw_polyline(canvas, &[(x0, y0), (x1, y1)], color);
 }
 
-fn draw_polyline(canvas: &mut RasterSurface, points: &[(i32, i32)], color: TextColor) {
+fn draw_polyline(canvas: &mut GpuPainter, points: &[(i32, i32)], color: TextColor) {
     let path: Vec<_> = points
         .iter()
         .map(|&(x, y)| (x as f32 + 0.5, y as f32 + 0.5))
@@ -1257,7 +1257,7 @@ fn draw_polyline(canvas: &mut RasterSurface, points: &[(i32, i32)], color: TextC
     canvas.stroke_path(&path, false, 1., color);
 }
 
-fn stroke_circle(canvas: &mut RasterSurface, x: i32, y: i32, size: i32, color: TextColor) {
+fn stroke_circle(canvas: &mut GpuPainter, x: i32, y: i32, size: i32, color: TextColor) {
     canvas.stroke_rounded_rect(
         x as f32,
         y as f32,
@@ -1269,7 +1269,7 @@ fn stroke_circle(canvas: &mut RasterSurface, x: i32, y: i32, size: i32, color: T
 }
 
 /// The search field's 12 px magnifier (`ICONS.search` in settings.html).
-fn draw_search_icon(canvas: &mut RasterSurface, x: i32, y: i32, color: TextColor) {
+fn draw_search_icon(canvas: &mut GpuPainter, x: i32, y: i32, color: TextColor) {
     stroke_circle(canvas, x + 1, y + 1, 9, color);
     draw_line(canvas, x + 8, y + 8, x + 11, y + 11, color);
 }
@@ -1280,7 +1280,7 @@ fn draw_search_icon(canvas: &mut RasterSurface, x: i32, y: i32, color: TextColor
 /// this window has no SVG decoder, so the same shapes are composed from 1 px
 /// lines, rounded rectangles and dots. They read as the delivered glyphs at
 /// nav size without shipping a font or an image decoder.
-fn draw_nav_icon(canvas: &mut RasterSurface, tab: Tab, x: i32, y: i32, color: TextColor) {
+fn draw_nav_icon(canvas: &mut GpuPainter, tab: Tab, x: i32, y: i32, color: TextColor) {
     match tab {
         Tab::Drivers | Tab::Printers => draw_nav_icon(canvas, Tab::Display, x, y, color),
         Tab::Startup => draw_nav_icon(canvas, Tab::Defaults, x, y, color),
@@ -1499,7 +1499,7 @@ fn draw_nav_icon(canvas: &mut RasterSurface, tab: Tab, x: i32, y: i32, color: Te
 /// The design's 14 px check mark, drawn as two 2 px strokes. The language page
 /// uses the SVG `ICONS.check` path; at 14 px a bitmap glyph from a text font
 /// would not line up with the tick's box.
-fn draw_check(canvas: &mut RasterSurface, x: i32, y: i32, size: i32, color: TextColor) {
+fn draw_check(canvas: &mut GpuPainter, x: i32, y: i32, size: i32, color: TextColor) {
     // Normalised points of `m4.5 12.5 5 5 10-11` in a 24-unit viewBox.
     let points = [(0.1875_f32, 0.5208_f32), (0.3958, 0.7292), (0.8125, 0.2708)];
     let scale = size as f32;
@@ -1522,7 +1522,7 @@ fn draw_check(canvas: &mut RasterSurface, x: i32, y: i32, size: i32, color: Text
 }
 
 /// The hint's 12 px globe, the `ICONS.globe` outline at this size.
-fn draw_globe(canvas: &mut RasterSurface, x: i32, y: i32, size: i32, color: TextColor) {
+fn draw_globe(canvas: &mut GpuPainter, x: i32, y: i32, size: i32, color: TextColor) {
     canvas.stroke_rounded_rect(
         x as f32,
         y as f32,
@@ -1750,7 +1750,7 @@ fn hint_layout<'a>(
 /// `docs/localization.md` survive wrapping.
 #[allow(clippy::too_many_arguments)]
 fn draw_language_hint(
-    canvas: &mut RasterSurface,
+    canvas: &mut GpuPainter,
     renderer: &mut TextRenderer,
     x: i32,
     top: i32,
@@ -1802,8 +1802,7 @@ fn draw_language_hint(
     for (line_index, line) in laid_out.iter().enumerate() {
         let y = text_y + line_index as i32 * 13;
         for word in line {
-            renderer.draw_styled(
-                canvas,
+            canvas.draw_styled(
                 word.text,
                 text_x + word.x.round() as i32,
                 y,
@@ -1881,7 +1880,7 @@ fn power_profile_label(profile: aurora_common::power::PowerProfile) -> String {
 /// Draw a small app icon (PNG when available, else a tinted initial badge) at `(x, y)`.
 #[allow(clippy::too_many_arguments)]
 fn draw_app_icon(
-    canvas: &mut RasterSurface,
+    canvas: &mut GpuPainter,
     text: &mut TextRenderer,
     icons: &mut power_profile::IconCache,
     path: Option<&std::path::Path>,
@@ -1915,8 +1914,7 @@ fn draw_app_icon(
     let style =
         TextStyle::new((size as f32 * 0.55).max(8.0), size as f32, "Inter").weight(WEIGHT_TITLE);
     let w = text.measure_styled(&initial, style).ceil() as i32;
-    text.draw_styled(
-        canvas,
+    canvas.draw_styled(
         &initial,
         x + (size - w) / 2,
         y,
@@ -2484,7 +2482,7 @@ impl App {
 
     fn draw_text_size_menu(
         &mut self,
-        canvas: &mut RasterSurface,
+        canvas: &mut GpuPainter,
         theme: &aurora_common::theme::Theme,
     ) {
         if let Some(selected) = self.text_size_menu
@@ -2796,7 +2794,7 @@ impl App {
                 self.tab
             );
         }
-        let mut canvas = RasterSurface::new_transparent(page_w, page_h);
+        let mut canvas = GpuPainter::new(page_w, page_h);
         canvas.fill_rect(0, 0, page_w, page_h, background);
         canvas.fill_rect(0, 0, SIDEBAR, page_h, sidebar);
         canvas.fill_rect(SIDEBAR, 0, 1, page_h, divider);
@@ -2814,7 +2812,7 @@ impl App {
         let nav_height = nav_rows.last().map_or(page_h, |row| {
             (row.rect.y + row.rect.height + layout::NAV_PAD_Y).max(page_h)
         });
-        let mut nav = RasterSurface::new_transparent(SIDEBAR, nav_height);
+        let mut nav = GpuPainter::new(SIDEBAR, nav_height);
         let search = layout::search_rect();
         // `.search { background:var(--card); border:1px solid var(--hairline-2) }`
         nav.fill_rounded_rect(
@@ -2859,9 +2857,9 @@ impl App {
                 radius: 0.0,
                 padding: 0.0,
             };
-            ime.draw_field(
+            ime.draw_field_gpu(
                 &mut nav,
-                &mut self.text,
+                &self.text,
                 &mut self.nav_query,
                 nav_search_rect,
                 &style,
@@ -2870,8 +2868,7 @@ impl App {
                 &tr::t(tr::Key::NavSearch),
             );
         } else {
-            self.text.draw(
-                &mut nav,
+            nav.draw_text(
                 &tr::t(tr::Key::NavSearch),
                 nav_search_rect.x,
                 nav_search_rect.y,
@@ -2889,8 +2886,7 @@ impl App {
         ));
 
         if shown.is_empty() {
-            self.text.draw(
-                &mut nav,
+            nav.draw_text(
                 &tr::t(tr::Key::NavNoMatches),
                 layout::NAV_PAD_X + 8,
                 search.y + search.height + 20,
@@ -2906,8 +2902,7 @@ impl App {
             let page = &layout::PAGES[row.page];
             let active = self.tab == page.tab;
             if let Some(heading) = row.heading {
-                self.text.draw_styled(
-                    &mut nav,
+                nav.draw_styled(
                     &aurora_i18n::group_label(page.info.group),
                     heading.x + 8,
                     // `padding:9px 8px 4px`, then the 8.5 px line box.
@@ -2938,8 +2933,7 @@ impl App {
                 rect.y + (rect.height - layout::ITEM_ICON) / 2,
                 icon_color,
             );
-            self.text.draw_styled(
-                &mut nav,
+            nav.draw_styled(
                 &aurora_i18n::page_label(page.info.id),
                 rect.x + layout::ITEM_PAD_X + layout::ITEM_ICON + layout::ITEM_GAP,
                 rect.y + 8,
@@ -2981,7 +2975,7 @@ impl App {
         for (region, _) in &mut self.regions {
             region.y -= f64::from(nav_offset);
         }
-        canvas.draw_surface(&nav, 0, -nav_offset);
+        canvas.draw_sub_painter(nav, 0, -nav_offset);
 
         // The page area, from the same layout: 28 px padding inside 880 px of
         // content. The heading is the design's 23 px title at the top of the
@@ -3035,9 +3029,7 @@ impl App {
         // the 24 px padded content column in a 34 px line box, its 15 px
         // description 4 px under it. `layout::PAGE_HEADING_H` then places the
         // first card.
-        self.text.draw_styled(
-            &mut canvas,
-            &title,
+        canvas.draw_styled(&title,
             content_x,
             content.y - permissions_offset,
             content_width as f32,
@@ -3050,9 +3042,7 @@ impl App {
             .tracking(-0.01),
             text,
         );
-        self.text.draw_styled(
-            &mut canvas,
-            &subtitle,
+        canvas.draw_styled(&subtitle,
             content_x,
             content.y + layout::HEAD_H1_LINE + layout::HEAD_GAP - permissions_offset,
             content_width as f32,
@@ -3138,9 +3128,7 @@ impl App {
                     layout::CARD_RADIUS,
                     card,
                 );
-                self.text.draw(
-                    &mut canvas,
-                    &tr::t(tr::Key::LockContent),
+                canvas.draw_text(&tr::t(tr::Key::LockContent),
                     card_box.title.x,
                     card_box.title.y,
                     card_box.title.width as f32,
@@ -3152,9 +3140,7 @@ impl App {
                 );
                 for (index, (label, description, on, action)) in rows.iter().enumerate() {
                     let row = layout::row(card_box, index as i32);
-                    self.text.draw(
-                        &mut canvas,
-                        label,
+                    canvas.draw_text(label,
                         row.text.x,
                         row.text.y + 8,
                         row.text.width as f32,
@@ -3164,9 +3150,7 @@ impl App {
                         TextWeight::MEDIUM,
                         text,
                     );
-                    self.text.draw(
-                        &mut canvas,
-                        description,
+                    canvas.draw_text(description,
                         row.text.x,
                         row.text.y + 25,
                         row.text.width as f32,
@@ -3204,9 +3188,7 @@ impl App {
                     layout::CARD_RADIUS,
                     card,
                 );
-                self.text.draw(
-                    &mut canvas,
-                    &tr::t(tr::Key::AutoLock),
+                canvas.draw_text(&tr::t(tr::Key::AutoLock),
                     second.title.x,
                     second.title.y,
                     second.title.width as f32,
@@ -3217,9 +3199,7 @@ impl App {
                     text,
                 );
                 let row = layout::row(second, 0);
-                self.text.draw(
-                    &mut canvas,
-                    &tr::t(tr::Key::LockAfterIdle),
+                canvas.draw_text(&tr::t(tr::Key::LockAfterIdle),
                     row.text.x,
                     row.text.y + 8,
                     row.text.width as f32,
@@ -3229,9 +3209,7 @@ impl App {
                     TextWeight::MEDIUM,
                     text,
                 );
-                self.text.draw(
-                    &mut canvas,
-                    &tr::t(tr::Key::LockAfterIdleDetail),
+                canvas.draw_text(&tr::t(tr::Key::LockAfterIdleDetail),
                     row.text.x,
                     row.text.y + 25,
                     row.text.width as f32,
@@ -3284,9 +3262,7 @@ impl App {
                 );
                 // `.card-h h2 { font-size:11.5px; font-weight:650 }` and the
                 // 8.5 px summary on the baseline at the right edge.
-                self.text.draw_styled(
-                    &mut canvas,
-                    &tr::t(tr::Key::LanguageCardTitle),
+                canvas.draw_styled(&tr::t(tr::Key::LanguageCardTitle),
                     card_box.title.x,
                     card_box.title.y,
                     card_box.title.width as f32,
@@ -3296,16 +3272,17 @@ impl App {
                 let summary = tr::t(tr::Key::LanguageCardSummary);
                 let summary_style = TextStyle::new(8.5, 12.0, "Inter");
                 let summary_width = self.text.measure_styled(&summary, summary_style).ceil() as i32;
-                let summary_bitmap = self.text.rasterize_styled(
+                canvas.draw_styled_in(
                     &summary,
-                    summary_style,
-                    tertiary.as_rgba(),
-                    summary_width as f32 + 2.0,
-                );
-                canvas.blend_bitmap(
-                    &summary_bitmap,
                     card_box.title.x + card_box.title.width - summary_width,
                     card_box.title.y + 3,
+                    summary_width + 2,
+                    12,
+                    summary_style,
+                    tertiary,
+                    TextAlign::Left,
+                    true,
+                    false,
                 );
 
                 let selected_background = accent_soft;
@@ -3389,23 +3366,33 @@ impl App {
                         .measure_styled(language.label(), name_style)
                         .ceil() as i32)
                         .min(name_available.max(1));
-                    let name = self.text.rasterize_styled(
+                    canvas.draw_styled_in(
                         language.label(),
+                        name_x,
+                        rect.y + 13,
+                        name_width + 1,
+                        16,
                         name_style,
-                        text.as_rgba(),
-                        name_width as f32 + 1.0,
+                        text,
+                        TextAlign::Left,
+                        true,
+                        false,
                     );
-                    canvas.blend_bitmap(&name, name_x, rect.y + 13);
 
                     let bcp_x =
                         name_x + name_width + layout::LANG_ROW_GAP + layout::LANG_BCP_MARGIN;
-                    let bcp_bitmap = self.text.rasterize_styled(
+                    canvas.draw_styled_in(
                         bcp,
+                        bcp_x,
+                        rect.y + 15,
+                        bcp_width + 1,
+                        12,
                         bcp_style,
-                        tertiary.as_rgba(),
-                        bcp_width as f32 + 1.0,
+                        tertiary,
+                        TextAlign::Left,
+                        true,
+                        false,
                     );
-                    canvas.blend_bitmap(&bcp_bitmap, bcp_x, rect.y + 15);
 
                     // `.right` is tag then tick, 8 px apart; the tick is
                     // always laid out and only its opacity changes.
@@ -3420,16 +3407,17 @@ impl App {
                         );
                     }
                     if tag_width > 0 {
-                        let tag_bitmap = self.text.rasterize_styled(
+                        canvas.draw_styled_in(
                             &tr::t(tr::Key::DefaultTag),
-                            tag_style,
-                            tertiary.as_rgba(),
-                            tag_width as f32 + 1.0,
-                        );
-                        canvas.blend_bitmap(
-                            &tag_bitmap,
                             tick_x - layout::LANG_RIGHT_GAP - tag_width,
                             rect.y + 16,
+                            tag_width + 1,
+                            11,
+                            tag_style,
+                            tertiary,
+                            TextAlign::Left,
+                            true,
+                            false,
                         );
                     }
 
@@ -3509,7 +3497,7 @@ impl App {
                     };
                     TextColor::rgb(channel(r, 12), channel(g, 18), channel(b, 22))
                 };
-                canvas.fill_linear_gradient(
+                canvas.fill_linear_gradient_css(
                     map.into(),
                     10.,
                     0.6,
@@ -3640,9 +3628,7 @@ impl App {
                     }
                     if index == 0 {
                         page.label(&mut canvas, &mut self.text, row, label);
-                        self.text.draw_styled(
-                            &mut canvas,
-                            detail,
+                        canvas.draw_styled(detail,
                             row.text.x,
                             row.text.y + 23,
                             row.text.width as f32,
@@ -3773,9 +3759,7 @@ impl App {
                         },
                     );
                     let label = format!("{preset}x");
-                    self.text.draw(
-                        &mut canvas,
-                        &label,
+                    canvas.draw_text(&label,
                         rect.x + 12,
                         rect.y + 8,
                         (rect.width - 16) as f32,
@@ -3808,9 +3792,7 @@ impl App {
                 } else {
                     self.display_status.clone()
                 };
-                self.text.draw(
-                    &mut canvas,
-                    &status,
+                canvas.draw_text(&status,
                     scale_card.rect.x + layout::CARD_PAD,
                     chip_y + 38,
                     (scale_card.rect.width - 2 * layout::CARD_PAD) as f32,
@@ -4010,9 +3992,7 @@ impl App {
                     let header = layout::row(wifi, row_index);
                     page.row_rule(&mut canvas, header);
                     row_index += 1;
-                    self.text.draw(
-                        &mut canvas,
-                        &tr::t(tr::Key::NearbyNetworks),
+                    canvas.draw_text(&tr::t(tr::Key::NearbyNetworks),
                         header.text.x,
                         header.text.y + 9,
                         header.text.width as f32,
@@ -4162,9 +4142,7 @@ impl App {
                         layout::CARD_RADIUS,
                         card,
                     );
-                    self.text.draw(
-                        &mut canvas,
-                        &tr::one(tr::Key::PasswordFor, ssid),
+                    canvas.draw_text(&tr::one(tr::Key::PasswordFor, ssid),
                         prompt.x + layout::CARD_PAD,
                         prompt.y + 15,
                         160.0,
@@ -4194,14 +4172,14 @@ impl App {
                         radius: 7.0,
                         padding: 10.0,
                     };
-                    draw_text_input(
-                        &mut canvas,
-                        &mut self.text,
+                    canvas.draw_text_input(
+                        &self.text,
                         &mut self.network.prompt,
                         field,
                         &style,
                         true,
                         &tr::t(tr::Key::PasswordPlaceholder),
+                        None,
                     );
                     self.regions.push((
                         Region::new(field.x, field.y, field.width, field.height),
@@ -4311,7 +4289,7 @@ impl App {
                         width: mode_w - 14,
                         height: POWER_MODE_H - 30,
                     };
-                    canvas.fill_linear_gradient(
+                    canvas.fill_linear_gradient_css(
                         preview.into(),
                         6.,
                         0.4,
@@ -4330,9 +4308,7 @@ impl App {
                             accent,
                         );
                     }
-                    self.text.draw(
-                        &mut canvas,
-                        label,
+                    canvas.draw_text(label,
                         x,
                         preview.y + preview.height + 8,
                         mode_w as f32,
@@ -4442,9 +4418,7 @@ impl App {
                                 6.0,
                                 TextColor::rgba(255, 255, 255, 12),
                             );
-                            self.text.draw(
-                                &mut canvas,
-                                glyph,
+                            canvas.draw_text(glyph,
                                 arrow.x + 8,
                                 arrow.y + 5,
                                 12.0,
@@ -4580,18 +4554,14 @@ impl App {
                     }
                     let category_label = default_category_label(row.category);
                     let type_w = 220;
-                    self.text.draw_styled(
-                        &mut canvas,
-                        &category_label,
+                    canvas.draw_styled(&category_label,
                         geo.text.x,
                         top + 6,
                         type_w as f32,
                         TextStyle::new(10.5, 14.0, "Inter").weight(WEIGHT_LABEL),
                         text,
                     );
-                    self.text.draw_styled(
-                        &mut canvas,
-                        row.category.hint,
+                    canvas.draw_styled(row.category.hint,
                         geo.text.x,
                         top + 22,
                         type_w as f32,
@@ -4683,9 +4653,7 @@ impl App {
                                 18,
                                 &theme,
                             );
-                            self.text.draw(
-                                &mut canvas,
-                                &entry.name,
+                            canvas.draw_text(&entry.name,
                                 candidate_rect.x + 34,
                                 candidate_rect.y + 5,
                                 (candidate_rect.width - 106) as f32,
@@ -4696,9 +4664,7 @@ impl App {
                                 if selected { accent } else { text },
                             );
                             if selected {
-                                self.text.draw(
-                                    &mut canvas,
-                                    &tr::t(tr::Key::Current),
+                                canvas.draw_text(&tr::t(tr::Key::Current),
                                     candidate_rect.x + candidate_rect.width - 44,
                                     candidate_rect.y + 6,
                                     36.0,
@@ -4716,9 +4682,7 @@ impl App {
                             top += DEFAULTS_CANDIDATE_H;
                         }
                         if row.candidates.is_empty() && top + DEFAULTS_CANDIDATE_H <= limit {
-                            self.text.draw(
-                                &mut canvas,
-                                &tr::t(tr::Key::NoAppDeclares),
+                            canvas.draw_text(&tr::t(tr::Key::NoAppDeclares),
                                 geo.text.x + 8,
                                 top + 5,
                                 geo.text.width as f32,
@@ -4937,9 +4901,7 @@ impl App {
                             TextColor::rgba(94, 102, 128, 200)
                         },
                     );
-                    self.text.draw(
-                        &mut canvas,
-                        device.kind.glyph(),
+                    canvas.draw_text(device.kind.glyph(),
                         row.rect.x + 9,
                         row.rect.y + ROW_MID - 7,
                         20.0,
@@ -5625,18 +5587,14 @@ impl App {
                                 divider,
                             );
                         }
-                        self.text.draw_styled(
-                            &mut canvas,
-                            name,
+                        canvas.draw_styled(name,
                             list_card.rect.x + layout::CARD_PAD,
                             y + 4,
                             220.0,
                             TextStyle::new(10.0, 14.0, "Inter").weight(WEIGHT_LABEL),
                             text,
                         );
-                        self.text.draw_styled(
-                            &mut canvas,
-                            summary,
+                        canvas.draw_styled(summary,
                             list_card.rect.x + layout::CARD_PAD,
                             y + 18,
                             (list_card.rect.width - 2 * layout::CARD_PAD - 150) as f32,
@@ -5780,9 +5738,7 @@ impl App {
                         let line = index as i32 / 2;
                         let x = card_box.rect.x + layout::CARD_PAD + column * (column_w + 18);
                         let y = grid_top + line * INFO_ROW_H;
-                        self.text.draw(
-                            &mut canvas,
-                            label,
+                        canvas.draw_text(label,
                             x,
                             y + 5,
                             90.0,
@@ -5792,9 +5748,7 @@ impl App {
                             TextWeight::NORMAL,
                             tertiary,
                         );
-                        self.text.draw(
-                            &mut canvas,
-                            value,
+                        canvas.draw_text(value,
                             x + 94,
                             y + 5,
                             (column_w - 94) as f32,
@@ -5874,7 +5828,7 @@ impl App {
 
     fn commit_page(
         &mut self,
-        mut canvas: RasterSurface,
+        mut canvas: GpuPainter,
         zoom: f32,
         background: TextColor,
         _page_w: i32,
@@ -5904,16 +5858,15 @@ impl App {
             }
         });
         let theme = aurora_common::theme::Theme::from(&self.settings);
-        feedback.paint(&mut canvas, &theme, controls);
+        let fx = feedback.paint_nodes(&mut canvas.ids, &theme, controls);
+        canvas.extend(fx);
         if self.switches.animating() {
             feedback.request_frame();
         }
         let origin = layout::page_origin(width, height, zoom);
-        fitted_canvas_node(
-            1,
+        canvas.into_fitted_node(
             width,
             height,
-            &canvas,
             origin,
             zoom,
             background,
@@ -5923,7 +5876,7 @@ impl App {
 }
 
 fn draw_toggle(
-    canvas: &mut RasterSurface,
+    canvas: &mut GpuPainter,
     x: i32,
     y: i32,
     on: bool,
@@ -7588,12 +7541,11 @@ mod tests {
             Tab::About,
         ];
         for tab in tabs {
-            let mut canvas = RasterSurface::new_transparent(16, 16);
+            let mut canvas = GpuPainter::new(16, 16);
             draw_nav_icon(&mut canvas, tab, 1, 1, TextColor::rgb(0xFF, 0xFF, 0xFF));
-            let pixels = canvas.into_pixels();
             assert!(
-                pixels.chunks(4).any(|pixel| pixel[3] > 0),
-                "{tab:?} painted no icon pixels"
+                !canvas.nodes.is_empty(),
+                "{tab:?} painted no icon nodes"
             );
         }
     }

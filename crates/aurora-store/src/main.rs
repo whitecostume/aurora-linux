@@ -58,8 +58,8 @@ mod text {
     }
 }
 use aurora_text::{
-    InputRect, InputStyle, Movement, RasterSurface, TextColor, TextInput, TextRenderer, TextStyle,
-    TextWeight, WEIGHT_BODY, WEIGHT_LABEL, WEIGHT_TITLE, draw_text_input, layout::Rect,
+    InputRect, InputStyle, Movement, TextColor, TextInput, TextRenderer, TextStyle, TextWeight,
+    WEIGHT_BODY, WEIGHT_LABEL, WEIGHT_TITLE, layout::Rect,
 };
 mod library;
 mod media;
@@ -72,7 +72,7 @@ use aurora_ui::{
         AppPointerKind as PointerEventKind, AuroraApp, KeyInput, PointerInput, SceneNode, run_app,
     },
     ime::{ImePurpose, TextInputSession},
-    scene::canvas_node,
+    scene::{GpuPainter, TextAlign},
 };
 
 // The window is laid out from `layout.rs`; these are the state measurements
@@ -879,7 +879,7 @@ impl App {
     #[allow(clippy::too_many_arguments)]
     fn draw_line(
         &mut self,
-        canvas: &mut RasterSurface,
+        canvas: &mut GpuPainter,
         text: &str,
         x: i32,
         y: i32,
@@ -887,21 +887,29 @@ impl App {
         style: TextStyle,
         color: TextColor,
     ) {
-        let bitmap = self
-            .text
-            .rasterize_styled(text, style, color.as_rgba(), max_width);
-        canvas.blend_bitmap(&bitmap, x, y);
+        canvas.draw_styled_in(
+            text,
+            x,
+            y,
+            max_width.ceil().max(1.0) as i32,
+            style.line_height.ceil().max(1.0) as i32,
+            style,
+            color,
+            TextAlign::Left,
+            true,
+            false,
+        );
     }
 
     /// One `.btn` (`prototype.html:737`): 30 px high, radius 8, 0 12 px
     /// padding, 10/650. The caller fills `fill`/`color` so primary, default and
     /// danger keep the delivery's three treatments.
-    fn draw_skeleton(&mut self, canvas: &mut RasterSurface, list_top: i32, list_width: i32) {
+    fn draw_skeleton(&mut self, canvas: &mut GpuPainter, list_top: i32, list_width: i32) {
         let hairline = self.theme.hairline;
         let content_x = 24.0;
         let content_width = (list_width - 48) as f32;
         let icon_y = list_top as f32 + 24.0;
-        canvas.fill_linear_gradient(
+        canvas.fill_linear_gradient_css(
             Rect::new(content_x, icon_y, SKELETON_ICON, SKELETON_ICON),
             9.,
             1.,
@@ -943,13 +951,13 @@ impl App {
     /// in the middle and falls off at both ends.
     fn skeleton_bar(
         &self,
-        canvas: &mut RasterSurface,
+        canvas: &mut GpuPainter,
         x: f32,
         y: f32,
         width: f32,
         hairline: [u8; 4],
     ) {
-        canvas.fill_linear_gradient(
+        canvas.fill_linear_gradient_css(
             Rect::new(x, y, width, SKELETON_BAR_HEIGHT),
             3.,
             1.,
@@ -1003,7 +1011,7 @@ impl App {
 
     fn draw_app_icon(
         &mut self,
-        canvas: &mut RasterSurface,
+        canvas: &mut GpuPainter,
         app: &StoreApp,
         name: &str,
         rect: Rect,
@@ -1072,8 +1080,7 @@ impl App {
         let size = if size <= 42 { 16.0 } else { 26.0 };
         let style = TextStyle::new(size, size + 6.0, "Inter").weight(TextWeight::BOLD);
         let width = self.text.measure_styled(&initial, style).ceil();
-        self.text.draw_styled(
-            canvas,
+        canvas.draw_styled(
             &initial,
             (rect.center_x() - width * 0.5) as i32,
             (rect.center_y() - (size + 6.0) * 0.5) as i32,
@@ -1538,8 +1545,7 @@ impl AuroraApp for App {
     fn build(&mut self, ctx: &mut AppContext<'_>) -> SceneNode {
         self.width = ctx.width().max(1) as u32;
         self.height = ctx.height().max(1) as u32;
-        let canvas = self.draw_store(ctx.feedback_mut());
-        canvas_node(1, ctx.width(), ctx.height(), &canvas, Vec::new())
+        self.draw_store(ctx.feedback_mut())
     }
 
     fn after_present(&mut self, ctx: &mut AppContext<'_>) {

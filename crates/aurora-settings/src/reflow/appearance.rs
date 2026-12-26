@@ -163,7 +163,7 @@ impl Paint<'_> {
             let left = TextColor::rgba(11, 16, 20, 128);
             let right = TextColor::rgba(243, 247, 245, 128);
             let split = (at.width / 2) as f32 / at.width as f32;
-            col.canvas.fill_linear_gradient(
+            col.canvas.fill_linear_gradient_css(
                 at.into(),
                 6.,
                 1.,
@@ -309,7 +309,7 @@ impl Paint<'_> {
 
     pub(super) fn appearance_toggle(
         &mut self,
-        canvas: &mut aurora_text::RasterSurface,
+        canvas: &mut aurora_ui::scene::GpuPainter,
         at: Rect,
         on: bool,
         action: Option<&Action>,

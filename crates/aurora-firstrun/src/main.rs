@@ -27,15 +27,17 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail};
-use aurora_common::settings::Settings;
-use aurora_text::{RasterSurface, TextColor, TextRenderer, TextWeight};
+use aurora_common::{settings::Settings, theme::Theme};
+use aurora_text::{TextRenderer, TextStyle, WEIGHT_BODY, WEIGHT_LABEL, WEIGHT_TITLE};
 use aurora_ui::{
     Region,
     app::{
         AppConfig, AppContext, AppKeysym, AppPointerKind, AuroraApp, KeyInput, PointerInput,
         run_app,
     },
-    scene::{CursorHint, HitInfo, PresentBackend, SceneNode, canvas_node},
+    flex::{Element, LayoutAlignItems, LayoutJustify, layout_at_scale},
+    scene::{CursorHint, HitInfo, IdGen, PresentBackend, SceneLabel, SceneNode, TextAlign},
+    widgets::{ControlOpts, switch},
 };
 use serde::{Deserialize, Serialize};
 
@@ -487,129 +489,126 @@ impl App {
     }
 }
 
-fn draw(app: &mut App, feedback: &mut aurora_ui::Feedback) -> SceneNode {
+fn draw(app: &mut App, output_scale: f32) -> SceneNode {
     let width = app.width.max(1) as i32;
     let height = app.height.max(1) as i32;
     app.regions.clear();
 
+    let theme = Theme::from(&Settings {
+        dark: app.plan.dark,
+        reduce_motion: app.plan.reduce_motion,
+        accent: app.plan.accent,
+        ..Settings::default()
+    });
     let (background, card, text, secondary, divider) = if app.plan.dark {
         (
-            TextColor::rgb(0x0D, 0x0F, 0x14),
-            TextColor::rgb(0x18, 0x1B, 0x23),
-            TextColor::rgb(0xF2, 0xF4, 0xFA),
-            TextColor::rgb(0x9A, 0xA1, 0xB2),
-            TextColor::rgba(255, 255, 255, 16),
+            [0x0D, 0x0F, 0x14, 255],
+            [0x18, 0x1B, 0x23, 255],
+            [0xF2, 0xF4, 0xFA, 255],
+            [0x9A, 0xA1, 0xB2, 255],
+            [255, 255, 255, 16],
         )
     } else {
         (
-            TextColor::rgb(0xF6, 0xF7, 0xFB),
-            TextColor::rgb(0xFF, 0xFF, 0xFF),
-            TextColor::rgb(0x1B, 0x1E, 0x26),
-            TextColor::rgb(0x6B, 0x72, 0x80),
-            TextColor::rgba(0x20, 0x28, 0x40, 22),
+            [0xF6, 0xF7, 0xFB, 255],
+            [0xFF, 0xFF, 0xFF, 255],
+            [0x1B, 0x1E, 0x26, 255],
+            [0x6B, 0x72, 0x80, 255],
+            [0x20, 0x28, 0x40, 22],
         )
     };
-    let accent = TextColor::rgb(
-        aurora_common::settings::ACCENTS[app.plan.accent.min(3)][0],
-        aurora_common::settings::ACCENTS[app.plan.accent.min(3)][1],
-        aurora_common::settings::ACCENTS[app.plan.accent.min(3)][2],
-    );
+    let acc_rgb = aurora_common::settings::ACCENTS[app.plan.accent.min(3)];
+    let accent = [acc_rgb[0], acc_rgb[1], acc_rgb[2], 255];
+    let accent_soft_step = [acc_rgb[0], acc_rgb[1], acc_rgb[2], 38];
+    let accent_soft_row = [acc_rgb[0], acc_rgb[1], acc_rgb[2], 48];
+    let accent_ring = [acc_rgb[0], acc_rgb[1], acc_rgb[2], 60];
+    let on_accent = [0x10, 0x12, 0x18, 255];
+    let row_idle = if app.plan.dark {
+        [255, 255, 255, 8]
+    } else {
+        [0, 0, 0, 10]
+    };
 
-    let mut canvas = RasterSurface::new_transparent(width, height);
-    canvas.fill_rect(0, 0, width, height, background);
-
-    // Left rail with the step list: the wizard is linear, so showing progress
-    // matters more than navigation.
-    let rail = (width / 4).clamp(180, 260);
-    canvas.fill_rect(0, 0, rail, height, card);
-    canvas.fill_rect(rail, 0, 1, height, divider);
-    app.text.draw(
-        &mut canvas,
-        "Aurora",
-        32,
-        36,
-        200.0,
-        22.0,
-        28.0,
-        "Inter",
-        TextWeight::BOLD,
-        text,
-    );
-    app.text.draw(
-        &mut canvas,
-        "Setup",
-        32,
-        66,
-        200.0,
-        13.0,
-        18.0,
-        "Inter",
-        TextWeight::NORMAL,
-        accent,
-    );
+    let rail_w = (width / 4).clamp(180, 260) as f32;
+    let mut step_items = Element::column().w_full().gap(8.0);
     for (index, label) in STEPS.iter().enumerate() {
-        let y = 128 + index as i32 * 46;
         let active = index == app.step.index();
         let done = index < app.step.index();
-        if active {
-            canvas.fill_rounded_rect(
-                20.0,
-                y as f32,
-                (rail - 40) as f32,
-                38.0,
-                10.0,
-                TextColor::rgba(accent.r(), accent.g(), accent.b(), 38),
-            );
-        }
-        canvas.fill_rounded_rect(
-            34.0,
-            (y + 9) as f32,
-            20.0,
-            20.0,
-            10.0,
-            if active || done {
+        let badge = Element::row()
+            .size(20.0, 20.0)
+            .radius(10.0)
+            .align_items(LayoutAlignItems::CENTER)
+            .justify_content(LayoutJustify::CENTER)
+            .bg(if active || done {
                 accent
             } else {
-                TextColor::rgba(255, 255, 255, 14)
-            },
-        );
-        if done {
-            // A check mark, drawn as two line segments: a letter that happens
-            // to look like one ("v") differs in weight and baseline between
-            // fonts, and this badge is the only progress signal on screen.
-            for (from, to) in [
-                ((41.0, y as f32 + 19.0), (43.5, y as f32 + 22.0)),
-                ((43.5, y as f32 + 22.0), (48.0, y as f32 + 15.5)),
-            ] {
-                let steps = 6;
-                for step in 0..=steps {
-                    let t = step as f32 / steps as f32;
-                    let x = from.0 + (to.0 - from.0) * t;
-                    let py = from.1 + (to.1 - from.1) * t;
-                    canvas.fill_rect(x as i32, py as i32, 2, 2, TextColor::rgb(0x10, 0x12, 0x18));
-                }
-            }
-        }
-        app.text.draw(
-            &mut canvas,
-            label,
-            66,
-            y + 9,
-            160.0,
-            13.0,
-            20.0,
-            "Inter",
-            if active {
-                TextWeight::MEDIUM
-            } else {
-                TextWeight::NORMAL
-            },
-            if active { text } else { secondary },
-        );
+                [255, 255, 255, 14]
+            })
+            .maybe_child(done.then(|| {
+                Element::label(
+                    SceneLabel::new(
+                        "✓",
+                        TextStyle::new(11.0, 14.0, "Inter").weight(WEIGHT_TITLE),
+                    )
+                    .color(on_accent)
+                    .align(TextAlign::Center)
+                    .single_line()
+                    .vertical_center(),
+                )
+            }));
+        let step_row = Element::row()
+            .w_full()
+            .h(38.0)
+            .px(14.0)
+            .gap(12.0)
+            .align_items(LayoutAlignItems::CENTER)
+            .radius(10.0)
+            .bg(if active { accent_soft_step } else { [0, 0, 0, 0] })
+            .child(badge)
+            .child(
+                Element::text(
+                    *label,
+                    TextStyle::new(13.0, 20.0, "Inter").weight(if active {
+                        WEIGHT_LABEL
+                    } else {
+                        WEIGHT_BODY
+                    }),
+                )
+                .text_color(if active { text } else { secondary })
+                .single_line()
+                .flex_1()
+                .min_w(0.0),
+            );
+        step_items = step_items.child(step_row);
     }
 
-    let content_x = rail + 40;
-    let content_w = width - content_x - 40;
+    let rail = Element::column()
+        .w(rail_w)
+        .h_full()
+        .flex_shrink(0.0)
+        .bg(card)
+        .padding(36.0, 20.0, 28.0, 20.0)
+        .child(
+            Element::column()
+                .px(12.0)
+                .gap(2.0)
+                .margin(0.0, 0.0, 44.0, 0.0)
+                .child(
+                    Element::text(
+                        "Aurora",
+                        TextStyle::new(22.0, 28.0, "Inter").weight(WEIGHT_TITLE),
+                    )
+                    .text_color(text)
+                    .single_line(),
+                )
+                .child(
+                    Element::text("Setup", TextStyle::new(13.0, 18.0, "Inter"))
+                        .text_color(accent)
+                        .single_line(),
+                ),
+        )
+        .child(step_items);
+
     let (title, subtitle) = match app.step {
         Step::Language => ("Choose your language", "This sets the session locale."),
         Step::Keyboard => (
@@ -625,38 +624,15 @@ fn draw(app: &mut App, feedback: &mut aurora_ui::Feedback) -> SceneNode {
             "Aurora will start your desktop next time you log in.",
         ),
     };
-    app.text.draw(
-        &mut canvas,
-        title,
-        content_x,
-        44,
-        content_w as f32,
-        26.0,
-        34.0,
-        "Inter",
-        TextWeight::BOLD,
-        text,
-    );
-    app.text.draw(
-        &mut canvas,
-        subtitle,
-        content_x,
-        82,
-        content_w as f32,
-        13.0,
-        18.0,
-        "Inter",
-        TextWeight::NORMAL,
-        secondary,
-    );
 
-    let mut y = 124;
-    match app.step {
+    let mut action_names: Vec<(String, Action)> = Vec::new();
+    let body = match app.step {
         Step::Language => {
             let rows = app.language_visible_rows();
             app.language_scroll = app
                 .language_scroll
                 .min(LANGUAGES.len().saturating_sub(rows));
+            let mut list = Element::column().w_full().flex_1().gap(1.0).clip();
             for (index, (locale, label)) in LANGUAGES
                 .iter()
                 .enumerate()
@@ -664,175 +640,164 @@ fn draw(app: &mut App, feedback: &mut aurora_ui::Feedback) -> SceneNode {
                 .take(rows)
             {
                 let selected = app.plan.language == *locale;
-                canvas.fill_rounded_rect(
-                    content_x as f32,
-                    y as f32,
-                    content_w as f32,
-                    42.0,
-                    10.0,
-                    if selected {
-                        TextColor::rgba(accent.r(), accent.g(), accent.b(), 48)
-                    } else {
-                        TextColor::rgba(255, 255, 255, 8)
-                    },
-                );
-                app.text.draw(
-                    &mut canvas,
-                    label,
-                    content_x + 16,
-                    y + 10,
-                    (content_w - 200) as f32,
-                    13.0,
-                    20.0,
-                    "Inter",
-                    TextWeight::MEDIUM,
-                    if selected { text } else { secondary },
-                );
-                app.text.draw(
-                    &mut canvas,
-                    locale,
-                    content_x + content_w - 170,
-                    y + 12,
-                    (170 - 16) as f32,
-                    11.0,
-                    16.0,
-                    "Inter",
-                    TextWeight::NORMAL,
-                    secondary,
-                );
-                app.regions.push((
-                    Region::new(content_x, y, content_w, 42),
-                    Action::Language(index),
-                ));
-                y += 43;
+                let name = format!("firstrun.lang.{index}");
+                action_names.push((name.clone(), Action::Language(index)));
+                let row = Element::row()
+                    .name(name)
+                    .w_full()
+                    .h(42.0)
+                    .px(16.0)
+                    .gap(12.0)
+                    .align_items(LayoutAlignItems::CENTER)
+                    .radius(10.0)
+                    .bg(if selected { accent_soft_row } else { row_idle })
+                    .interactive()
+                    .cursor(CursorHint::Pointer)
+                    .child(
+                        Element::text(
+                            *label,
+                            TextStyle::new(13.0, 20.0, "Inter").weight(WEIGHT_LABEL),
+                        )
+                        .text_color(if selected { text } else { secondary })
+                        .single_line()
+                        .flex_1()
+                        .min_w(0.0),
+                    )
+                    .child(
+                        Element::text(*locale, TextStyle::new(11.0, 16.0, "Inter"))
+                            .text_color(secondary)
+                            .single_line()
+                            .flex_shrink(0.0),
+                    );
+                list = list.child(row);
             }
+            list
         }
         Step::Keyboard => {
+            let mut grid = Element::grid_columns(&[1.0, 1.0])
+                .w_full()
+                .gap_xy(16.0, 8.0);
             for (index, (layout, label)) in KEYBOARDS.iter().enumerate() {
                 let selected = app.plan.keyboard == *layout;
-                let x = content_x + (index % 2) as i32 * (content_w / 2 + 8);
-                let row = index / 2;
-                let top = 124 + row as i32 * 48;
-                canvas.fill_rounded_rect(
-                    x as f32,
-                    top as f32,
-                    (content_w / 2 - 8) as f32,
-                    40.0,
-                    10.0,
-                    if selected {
-                        TextColor::rgba(accent.r(), accent.g(), accent.b(), 48)
-                    } else {
-                        TextColor::rgba(255, 255, 255, 8)
-                    },
-                );
-                app.text.draw(
-                    &mut canvas,
-                    label,
-                    x + 14,
-                    top + 10,
-                    (content_w / 2 - 40) as f32,
-                    13.0,
-                    20.0,
-                    "Inter",
-                    TextWeight::MEDIUM,
-                    if selected { text } else { secondary },
-                );
-                app.regions.push((
-                    Region::new(x, top, content_w / 2 - 8, 40),
-                    Action::Keyboard(index),
-                ));
+                let name = format!("firstrun.kb.{index}");
+                action_names.push((name.clone(), Action::Keyboard(index)));
+                let cell = Element::row()
+                    .name(name)
+                    .h(40.0)
+                    .px(14.0)
+                    .align_items(LayoutAlignItems::CENTER)
+                    .radius(10.0)
+                    .bg(if selected { accent_soft_row } else { row_idle })
+                    .interactive()
+                    .cursor(CursorHint::Pointer)
+                    .child(
+                        Element::text(
+                            *label,
+                            TextStyle::new(13.0, 20.0, "Inter").weight(WEIGHT_LABEL),
+                        )
+                        .text_color(if selected { text } else { secondary })
+                        .single_line(),
+                    );
+                grid = grid.child(cell);
             }
+            Element::column().w_full().flex_1().child(grid)
         }
         Step::Appearance => {
-            canvas.fill_rounded_rect(
-                content_x as f32,
-                y as f32,
-                content_w as f32,
-                148.0,
-                14.0,
-                TextColor::rgba(255, 255, 255, 8),
-            );
-            app.text.draw(
-                &mut canvas,
-                "Appearance",
-                content_x + 20,
-                y + 16,
-                (content_w - 40) as f32,
-                14.0,
-                20.0,
-                "Inter",
-                TextWeight::BOLD,
-                text,
-            );
-            let toggles = [
-                ("Dark mode", app.plan.dark, Action::ToggleDark),
-                (
-                    "Reduce motion",
-                    app.plan.reduce_motion,
-                    Action::ToggleMotion,
-                ),
-            ];
-            for (index, (label, on, action)) in toggles.iter().enumerate() {
-                let top = y + 46 + index as i32 * 40;
-                app.text.draw(
-                    &mut canvas,
-                    label,
-                    content_x + 20,
-                    top + 4,
-                    (content_w - 120) as f32,
-                    13.0,
-                    20.0,
-                    "Inter",
-                    TextWeight::NORMAL,
-                    secondary,
+            action_names.push(("firstrun.dark".into(), Action::ToggleDark));
+            action_names.push(("firstrun.motion".into(), Action::ToggleMotion));
+            let toggles_card = Element::column()
+                .w_full()
+                .p(20.0)
+                .gap(16.0)
+                .radius(14.0)
+                .bg(row_idle)
+                .child(
+                    Element::text(
+                        "Appearance",
+                        TextStyle::new(14.0, 20.0, "Inter").weight(WEIGHT_TITLE),
+                    )
+                    .text_color(text)
+                    .single_line(),
+                )
+                .child(
+                    Element::row()
+                        .w_full()
+                        .h(32.0)
+                        .align_items(LayoutAlignItems::CENTER)
+                        .child(
+                            Element::text("Dark mode", TextStyle::new(13.0, 20.0, "Inter"))
+                                .text_color(secondary)
+                                .single_line()
+                                .flex_1(),
+                        )
+                        .child(switch(
+                            &theme,
+                            app.plan.dark,
+                            "Dark mode",
+                            1.25,
+                            ControlOpts::named("firstrun.dark"),
+                        )),
+                )
+                .child(
+                    Element::row()
+                        .w_full()
+                        .h(32.0)
+                        .align_items(LayoutAlignItems::CENTER)
+                        .child(
+                            Element::text("Reduce motion", TextStyle::new(13.0, 20.0, "Inter"))
+                                .text_color(secondary)
+                                .single_line()
+                                .flex_1(),
+                        )
+                        .child(switch(
+                            &theme,
+                            app.plan.reduce_motion,
+                            "Reduce motion",
+                            1.25,
+                            ControlOpts::named("firstrun.motion"),
+                        )),
                 );
-                draw_switch(&mut canvas, content_x + content_w - 76, top, *on, accent);
-                app.regions.push((
-                    Region::new(content_x + content_w - 84, top - 4, 72, 32),
-                    *action,
-                ));
-            }
-            y += 168;
-            app.text.draw(
-                &mut canvas,
-                "Accent colour",
-                content_x,
-                y,
-                content_w as f32,
-                13.0,
-                18.0,
-                "Inter",
-                TextWeight::MEDIUM,
-                text,
-            );
+
+            let mut swatches = Element::row().gap(10.0).align_items(LayoutAlignItems::CENTER);
             for (index, rgb) in aurora_common::settings::ACCENTS.iter().enumerate() {
-                let x = content_x + index as i32 * 44;
-                let color = TextColor::rgb(rgb[0], rgb[1], rgb[2]);
-                canvas.fill_rounded_rect(x as f32, (y + 26) as f32, 28.0, 28.0, 14.0, color);
-                if index == app.plan.accent {
-                    canvas.fill_rounded_rect(
-                        (x - 3) as f32,
-                        (y + 23) as f32,
-                        34.0,
-                        34.0,
-                        17.0,
-                        TextColor::rgba(accent.r(), accent.g(), accent.b(), 60),
-                    );
-                    canvas.fill_rounded_rect(x as f32, (y + 26) as f32, 28.0, 28.0, 14.0, color);
-                }
-                app.regions
-                    .push((Region::new(x - 4, y + 22, 36, 36), Action::Accent(index)));
+                let name = format!("firstrun.accent.{index}");
+                action_names.push((name.clone(), Action::Accent(index)));
+                let color = [rgb[0], rgb[1], rgb[2], 255];
+                let selected = index == app.plan.accent;
+                let swatch = Element::row()
+                    .name(name)
+                    .size(34.0, 34.0)
+                    .radius(17.0)
+                    .align_items(LayoutAlignItems::CENTER)
+                    .justify_content(LayoutJustify::CENTER)
+                    .bg(if selected { accent_ring } else { [0, 0, 0, 0] })
+                    .interactive()
+                    .cursor(CursorHint::Pointer)
+                    .child(Element::box_().size(28.0, 28.0).radius(14.0).bg(color));
+                swatches = swatches.child(swatch);
             }
+
+            Element::column()
+                .w_full()
+                .flex_1()
+                .gap(20.0)
+                .child(toggles_card)
+                .child(
+                    Element::column()
+                        .w_full()
+                        .gap(10.0)
+                        .child(
+                            Element::text(
+                                "Accent colour",
+                                TextStyle::new(13.0, 18.0, "Inter").weight(WEIGHT_LABEL),
+                            )
+                            .text_color(text)
+                            .single_line(),
+                        )
+                        .child(swatches),
+                )
         }
         Step::Ready => {
-            canvas.fill_rounded_rect(
-                content_x as f32,
-                y as f32,
-                content_w as f32,
-                200.0,
-                14.0,
-                TextColor::rgba(255, 255, 255, 8),
-            );
             let rows = [
                 ("Language", app.plan.language.clone()),
                 ("Keyboard", app.plan.keyboard.clone()),
@@ -850,153 +815,168 @@ fn draw(app: &mut App, feedback: &mut aurora_ui::Feedback) -> SceneNode {
                     .to_string(),
                 ),
             ];
-            for (index, (label, value)) in rows.iter().enumerate() {
-                let top = y + 20 + index as i32 * 40;
-                app.text.draw(
-                    &mut canvas,
-                    label,
-                    content_x + 20,
-                    top,
-                    160.0,
-                    13.0,
-                    20.0,
-                    "Inter",
-                    TextWeight::MEDIUM,
-                    text,
-                );
-                app.text.draw(
-                    &mut canvas,
-                    value,
-                    content_x + 200,
-                    top,
-                    (content_w - 220) as f32,
-                    13.0,
-                    20.0,
-                    "Inter",
-                    TextWeight::NORMAL,
-                    secondary,
+            let mut summary = Element::column()
+                .w_full()
+                .p(20.0)
+                .gap(16.0)
+                .radius(14.0)
+                .bg(row_idle);
+            for (label, value) in rows {
+                summary = summary.child(
+                    Element::row()
+                        .w_full()
+                        .align_items(LayoutAlignItems::CENTER)
+                        .gap(20.0)
+                        .child(
+                            Element::text(
+                                label,
+                                TextStyle::new(13.0, 20.0, "Inter").weight(WEIGHT_LABEL),
+                            )
+                            .text_color(text)
+                            .single_line()
+                            .w(160.0)
+                            .flex_shrink(0.0),
+                        )
+                        .child(
+                            Element::text(value, TextStyle::new(13.0, 20.0, "Inter"))
+                                .text_color(secondary)
+                                .single_line()
+                                .flex_1()
+                                .min_w(0.0),
+                        ),
                 );
             }
+            Element::column().w_full().flex_1().child(summary)
         }
-    }
+    };
 
-    if !app.status.is_empty() {
-        app.text.draw(
-            &mut canvas,
-            &app.status,
-            content_x,
-            height - 96,
-            content_w as f32,
-            12.0,
-            16.0,
-            "Inter",
-            TextWeight::NORMAL,
-            TextColor::rgb(0xF0, 0x7A, 0x7A),
-        );
-    }
-
-    // Footer: Back on the left, Next/Finish on the right.
-    let footer_y = height - 68;
-    if app.step != Step::Language {
-        let width_back = 96;
-        canvas.fill_rounded_rect(
-            content_x as f32,
-            footer_y as f32,
-            width_back as f32,
-            40.0,
-            10.0,
-            TextColor::rgba(255, 255, 255, 12),
-        );
-        app.text.draw(
-            &mut canvas,
-            "Back",
-            content_x + 28,
-            footer_y + 11,
-            60.0,
-            13.0,
-            18.0,
-            "Inter",
-            TextWeight::MEDIUM,
-            text,
-        );
-        app.regions.push((
-            Region::new(content_x, footer_y, width_back, 40),
-            Action::Back,
-        ));
-    }
-    let primary_w = 132;
-    let primary_x = content_x + content_w - primary_w;
     let primary_label = if app.step == Step::Ready {
         "Start desktop"
     } else {
         "Continue"
     };
-    canvas.fill_rounded_rect(
-        primary_x as f32,
-        footer_y as f32,
-        primary_w as f32,
-        40.0,
-        10.0,
-        accent,
-    );
-    app.text.draw(
-        &mut canvas,
-        primary_label,
-        primary_x + 20,
-        footer_y + 11,
-        (primary_w - 32) as f32,
-        13.0,
-        18.0,
-        "Inter",
-        TextWeight::BOLD,
-        TextColor::rgb(0x10, 0x12, 0x18),
-    );
-    app.regions.push((
-        Region::new(primary_x, footer_y, primary_w, 40),
-        if app.step == Step::Ready {
-            Action::Finish
-        } else {
-            Action::Next
-        },
-    ));
-
-    let theme = aurora_common::theme::Theme::from(&Settings {
-        dark: app.plan.dark,
-        reduce_motion: app.plan.reduce_motion,
-        accent: app.plan.accent,
-        ..Settings::default()
-    });
-    feedback.paint(
-        &mut canvas,
-        &theme,
-        app.regions.iter().rev().map(|(r, _)| r.rounded(8.)),
-    );
-    canvas_node(1, width, height, &canvas, Vec::new())
-}
-
-fn draw_switch(canvas: &mut RasterSurface, x: i32, y: i32, on: bool, accent: TextColor) {
-    let track = if on {
-        TextColor::rgba(accent.r(), accent.g(), accent.b(), 200)
+    let primary_action = if app.step == Step::Ready {
+        Action::Finish
     } else {
-        TextColor::rgba(255, 255, 255, 26)
+        Action::Next
     };
-    canvas.fill_rounded_rect(x as f32, y as f32, 48.0, 24.0, 12.0, track);
-    let knob_x = if on { x + 26 } else { x + 2 };
-    canvas.fill_rounded_rect(
-        knob_x as f32,
-        (y + 2) as f32,
-        20.0,
-        20.0,
-        10.0,
-        TextColor::rgb(0xFF, 0xFF, 0xFF),
+    action_names.push(("firstrun.primary".into(), primary_action));
+    if app.step != Step::Language {
+        action_names.push(("firstrun.back".into(), Action::Back));
+    }
+
+    let footer = Element::row()
+        .w_full()
+        .h(40.0)
+        .align_items(LayoutAlignItems::CENTER)
+        .maybe_child((app.step != Step::Language).then(|| {
+            Element::row()
+                .name("firstrun.back")
+                .size(96.0, 40.0)
+                .radius(10.0)
+                .bg([255, 255, 255, 12])
+                .align_items(LayoutAlignItems::CENTER)
+                .justify_content(LayoutJustify::CENTER)
+                .interactive()
+                .cursor(CursorHint::Pointer)
+                .child(
+                    Element::label(
+                        SceneLabel::new(
+                            "Back",
+                            TextStyle::new(13.0, 18.0, "Inter").weight(WEIGHT_LABEL),
+                        )
+                        .color(text)
+                        .align(TextAlign::Center)
+                        .single_line()
+                        .vertical_center(),
+                    )
+                    .h_full(),
+                )
+        }))
+        .child(Element::spacer())
+        .child(
+            Element::row()
+                .name("firstrun.primary")
+                .size(132.0, 40.0)
+                .radius(10.0)
+                .bg(accent)
+                .align_items(LayoutAlignItems::CENTER)
+                .justify_content(LayoutJustify::CENTER)
+                .interactive()
+                .cursor(CursorHint::Pointer)
+                .child(
+                    Element::label(
+                        SceneLabel::new(
+                            primary_label,
+                            TextStyle::new(13.0, 18.0, "Inter").weight(WEIGHT_TITLE),
+                        )
+                        .color(on_accent)
+                        .align(TextAlign::Center)
+                        .single_line()
+                        .vertical_center(),
+                    )
+                    .h_full(),
+                ),
+        );
+
+    let main_col = Element::column()
+        .flex_1()
+        .h_full()
+        .padding(44.0, 40.0, 28.0, 40.0)
+        .child(
+            Element::text(
+                title,
+                TextStyle::new(26.0, 34.0, "Inter").weight(WEIGHT_TITLE),
+            )
+            .text_color(text)
+            .single_line(),
+        )
+        .child(
+            Element::text(subtitle, TextStyle::new(13.0, 18.0, "Inter"))
+                .text_color(secondary)
+                .single_line()
+                .margin(4.0, 0.0, 24.0, 0.0),
+        )
+        .child(body)
+        .maybe_child((!app.status.is_empty()).then(|| {
+            Element::text(app.status.clone(), TextStyle::new(12.0, 16.0, "Inter"))
+                .text_color([0xF0, 0x7A, 0x7A, 255])
+                .single_line()
+                .margin(8.0, 0.0, 4.0, 0.0)
+        }))
+        .child(footer.margin(12.0, 0.0, 0.0, 0.0));
+
+    let root = Element::row()
+        .size(width as f32, height as f32)
+        .bg(background)
+        .child(rail)
+        .child(Element::box_().w(1.0).h_full().bg(divider))
+        .child(main_col);
+
+    let out = layout_at_scale(
+        root,
+        width,
+        height,
+        Some(&app.text),
+        &mut IdGen::new(1),
+        output_scale,
     );
+    for (name, action) in action_names {
+        if let Some(r) = out.rect(&name) {
+            app.regions.push((
+                Region::new(r.left, r.top, r.width(), r.height()),
+                action,
+            ));
+        }
+    }
+    out.root
 }
 
 impl AuroraApp for App {
     fn build(&mut self, ctx: &mut AppContext<'_>) -> SceneNode {
         self.width = ctx.width().max(1) as u32;
         self.height = ctx.height().max(1) as u32;
-        draw(self, ctx.feedback_mut())
+        draw(self, ctx.scale_factor())
     }
 
     fn on_pointer(&mut self, ctx: &mut AppContext<'_>, event: PointerInput) {

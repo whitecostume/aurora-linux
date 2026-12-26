@@ -1,7 +1,8 @@
 use std::borrow::Cow;
 
 use aurora_net::DeviceKind;
-use aurora_text::{InputRect, InputStyle, RasterSurface, WEIGHT_LABEL, draw_text_input};
+use aurora_text::{InputRect, InputStyle, WEIGHT_LABEL};
+use aurora_ui::scene::GpuPainter;
 
 use super::{Card, Column, Paint, Rect, Row, color, fill, rect, ring, stroke};
 use crate::{
@@ -549,7 +550,7 @@ fn draw_button(
 
 pub(super) fn draw_prompt(
     paint: &mut Paint<'_>,
-    canvas: &mut RasterSurface,
+    canvas: &mut GpuPainter,
     regions: &mut Vec<(Region, Action)>,
     viewport: Rect,
     network: &mut NetworkPage,
@@ -611,14 +612,14 @@ pub(super) fn draw_prompt(
         radius: 7.0,
         padding: paint.px(10) as f32,
     };
-    draw_text_input(
-        &mut panel.canvas,
+    panel.canvas.draw_text_input(
         paint.text,
         &mut network.prompt,
         InputRect::new(field.x, field.y, field.width, field.height),
         &style,
         focus != Some(&Action::NetworkPromptSubmit),
         &tr::t(tr::Key::PasswordPlaceholder),
+        None,
     );
     draw_button(paint, &mut panel, submit, &caption, true, true);
     if note_h > 0 {
@@ -636,7 +637,7 @@ pub(super) fn draw_prompt(
         field
     };
     ring(&mut panel.canvas, target, paint.theme);
-    canvas.draw_surface(&panel.canvas, viewport.x, y);
+    canvas.draw_sub_painter(panel.canvas, viewport.x, y);
     regions.clear();
     for (at, action) in [
         (field, Action::NetworkPromptField),

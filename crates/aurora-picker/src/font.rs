@@ -9,6 +9,10 @@ use std::{
 use crate::picker_l10n::{self as picker, Key};
 use anyhow::{Context, Result, ensure};
 use aurora_text::{RasterSurface, TextRenderer, TextStyle, TextWeight, WEIGHT_BODY, WEIGHT_TITLE};
+use aurora_ui::{
+    flex::{Element, LayoutAlignItems, LayoutJustify, layout_at_scale},
+    scene::{CursorHint, IdGen, SceneImage, SceneLabel, SceneNode, TextAlign},
+};
 use sha2::{Digest, Sha256};
 
 use super::{App, colour};
@@ -120,12 +124,7 @@ impl Installer {
         false
     }
 
-    pub(super) fn draw(
-        &mut self,
-        app: &mut App,
-        feedback: &mut aurora_ui::Feedback,
-        canvas: &mut RasterSurface,
-    ) {
+    pub(super) fn draw(&mut self, app: &mut App, output_scale: f32) -> SceneNode {
         let theme = app.network_theme;
         let inner_w = WIDTH as i32 - 2 * INSET;
         aurora_text::layout::dump_rect(
@@ -142,48 +141,17 @@ impl Installer {
             .as_ref()
             .map(|(_, family, _)| family.clone())
             .unwrap_or_else(|| picker::t(Key::FontInvalid));
-        app.text.draw_styled(
-            canvas,
-            &heading,
-            INSET,
-            INSET,
-            inner_w as f32,
-            TextStyle::new(20.0, 26.0, "Inter").weight(WEIGHT_TITLE),
-            colour(theme.text),
-        );
-        app.text.draw_styled(
-            canvas,
-            &format!("{} · TrueType", self.file_name),
-            INSET,
-            56,
-            inner_w as f32,
-            TextStyle::new(12.0, 18.0, "Inter").weight(WEIGHT_BODY),
-            colour(theme.text_2),
-        );
-        canvas.fill_rounded_rect(
-            INSET as f32,
-            PREVIEW_Y as f32,
-            inner_w as f32,
-            PREVIEW_H as f32,
-            10.0,
-            colour(theme.card()),
-        );
-        canvas.stroke_rounded_rect(
-            INSET as f32,
-            PREVIEW_Y as f32,
-            inner_w as f32,
-            PREVIEW_H as f32,
-            10.0,
-            colour(theme.glass_border),
-        );
-        let sample_x = INSET + 16;
-        let sample_width = (inner_w - 32) as f32;
-        if let Some((preview, family, _)) = self.font.as_mut() {
+
+        // Specialized drawing: user-supplied uninstalled TTF preview rasterized
+        // inside its Flex card viewport via the isolated preview TextRenderer.
+        let preview_content = if let Some((preview, family, _)) = self.font.as_mut() {
+            let mut specimen = RasterSurface::new_transparent(inner_w, PREVIEW_H);
+            let sample_width = (inner_w - 32) as f32;
             preview.draw(
-                canvas,
+                &mut specimen,
                 "Aurora  Aa  0123",
-                sample_x,
-                PREVIEW_Y + 28,
+                16,
+                28,
                 sample_width,
                 36.0,
                 44.0,
@@ -192,10 +160,10 @@ impl Installer {
                 colour(theme.text),
             );
             preview.draw(
-                canvas,
+                &mut specimen,
                 "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
-                sample_x,
-                PREVIEW_Y + 84,
+                16,
+                84,
                 sample_width,
                 18.0,
                 24.0,
@@ -203,17 +171,37 @@ impl Installer {
                 TextWeight::NORMAL,
                 colour(theme.text),
             );
+            let img = SceneImage::Rgba {
+                width: inner_w as u32,
+                height: PREVIEW_H as u32,
+                pixels: specimen.into_pixels().into(),
+            };
+            Element::image(img).size(inner_w as f32, PREVIEW_H as f32)
         } else {
-            app.text.draw_styled(
-                canvas,
-                &picker::t(Key::FontInvalidPreview),
-                sample_x,
-                PREVIEW_Y + 59,
-                sample_width,
-                TextStyle::new(13.0, 18.0, "Inter"),
-                colour(theme.text_2),
-            );
-        }
+            Element::row()
+                .w_full()
+                .h_full()
+                .px(16.0)
+                .align_items(LayoutAlignItems::CENTER)
+                .child(
+                    Element::text(
+                        picker::t(Key::FontInvalidPreview),
+                        TextStyle::new(13.0, 18.0, "Inter"),
+                    )
+                    .text_color(theme.text_2)
+                    .single_line(),
+                )
+        };
+
+        let preview_card = Element::box_()
+            .name("font.preview")
+            .w_full()
+            .h(PREVIEW_H as f32)
+            .radius(10.0)
+            .bg(theme.card())
+            .border(theme.glass_border, 1.0)
+            .clip()
+            .child(preview_content);
 
         let note = picker::t(match self.state {
             State::Ready => Key::FontReady,
@@ -226,64 +214,104 @@ impl Installer {
         } else {
             theme.text_2
         };
-        app.text.draw_styled(
-            canvas,
-            &note,
-            INSET,
-            PREVIEW_Y + PREVIEW_H + 16,
-            inner_w as f32,
-            TextStyle::new(12.0, 18.0, "Inter"),
-            colour(ink),
-        );
 
-        if self.can_install() {
-            app.button(
-                canvas,
-                CANCEL_X,
-                BUTTON_Y,
-                super::BUTTON_W,
-                &aurora_i18n::common::files_cancel(),
-                false,
-                true,
-            );
-            app.button(
-                canvas,
-                INSTALL_X,
-                BUTTON_Y,
-                super::BUTTON_W,
-                &picker::t(Key::FontInstall),
-                true,
-                true,
-            );
-            if self.focus_cancel {
-                canvas.stroke_rounded_rect(
-                    CANCEL_X as f32,
-                    BUTTON_Y as f32,
-                    super::BUTTON_W as f32,
-                    super::CONTROL_H as f32,
-                    8.0,
-                    colour(theme.accent),
+        let btn_style =
+            TextStyle::new(12.0, 18.0, "Inter").weight(aurora_text::WEIGHT_LABEL);
+        let mk_btn = |name: &str, label: String, primary: bool, focused: bool| {
+            let mut el = Element::row()
+                .name(name)
+                .size(super::BUTTON_W as f32, super::CONTROL_H as f32)
+                .radius(8.0)
+                .align_items(LayoutAlignItems::CENTER)
+                .justify_content(LayoutJustify::CENTER)
+                .bg(if primary { theme.accent } else { theme.card() })
+                .interactive()
+                .cursor(CursorHint::Pointer)
+                .child(
+                    Element::label(
+                        SceneLabel::new(label, btn_style)
+                            .color(if primary { theme.on_accent } else { theme.text })
+                            .align(TextAlign::Center)
+                            .single_line()
+                            .vertical_center(),
+                    )
+                    .h_full(),
                 );
+            if focused {
+                el = el.border(theme.accent, 1.5);
+            } else if !primary {
+                el = el.border(theme.glass_border, 1.0);
             }
+            el
+        };
+
+        let actions = if self.can_install() {
+            Element::row()
+                .w_full()
+                .justify_content(LayoutJustify::END)
+                .gap(8.0)
+                .child(mk_btn(
+                    "font.cancel",
+                    aurora_i18n::common::files_cancel(),
+                    false,
+                    self.focus_cancel,
+                ))
+                .child(mk_btn(
+                    "font.install",
+                    picker::t(Key::FontInstall),
+                    true,
+                    false,
+                ))
         } else {
-            app.button(
-                canvas,
-                INSTALL_X,
-                BUTTON_Y,
-                super::BUTTON_W,
-                &picker::t(Key::FontClose),
-                false,
-                true,
-            );
-        }
-        let actions = [self.can_install().then_some(CANCEL_X), Some(INSTALL_X)];
-        feedback.paint(
-            canvas,
-            &app.network_theme,
-            actions.into_iter().flatten().map(|x| {
-                aurora_ui::Region::new(x, BUTTON_Y, super::BUTTON_W, super::CONTROL_H).rounded(6.)
-            }),
-        );
+            Element::row()
+                .w_full()
+                .justify_content(LayoutJustify::END)
+                .child(mk_btn("font.close", picker::t(Key::FontClose), false, false))
+        };
+
+        let root = Element::column()
+            .size(WIDTH as f32, HEIGHT as f32)
+            .bg(theme.surface)
+            .p(INSET as f32)
+            .child(
+                Element::text(
+                    heading,
+                    TextStyle::new(20.0, 26.0, "Inter").weight(WEIGHT_TITLE),
+                )
+                .h(26.0)
+                .text_color(theme.text)
+                .single_line(),
+            )
+            .child(
+                Element::text(
+                    format!("{} · TrueType", self.file_name),
+                    TextStyle::new(12.0, 18.0, "Inter").weight(WEIGHT_BODY),
+                )
+                .h(18.0)
+                .margin(6.0, 0.0, 16.0, 0.0)
+                .text_color(theme.text_2)
+                .single_line(),
+            )
+            .child(preview_card)
+            .child(
+                Element::text(note, TextStyle::new(12.0, 18.0, "Inter"))
+                    .h(18.0)
+                    .margin(16.0, 0.0, 0.0, 0.0)
+                    .text_color(ink)
+                    .single_line(),
+            )
+            .child(Element::spacer())
+            .child(actions);
+
+        layout_at_scale(
+            root,
+            WIDTH as i32,
+            HEIGHT as i32,
+            Some(&app.text),
+            &mut IdGen::new(1),
+            output_scale,
+        )
+        .root
     }
 }
 

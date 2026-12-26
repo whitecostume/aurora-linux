@@ -20,15 +20,17 @@ use std::{
 use anyhow::{Result, bail};
 use aurora_common::{i18n, settings::Settings, theme::Theme};
 use aurora_text::{
-    InputRect, InputStyle, Movement, RasterSurface, TextColor, TextInput, TextRenderer, TextStyle,
-    TextWeight, WEIGHT_BODY, WEIGHT_LABEL, WEIGHT_TITLE, draw_text_input,
+    InputStyle, Movement, TextColor, TextInput, TextRenderer, TextStyle, WEIGHT_BODY,
+    WEIGHT_LABEL, WEIGHT_TITLE,
 };
 use aurora_ui::{
     app::{
         AppConfig, AppContext, AppKeysym as Keysym, AppPointerKind, AuroraApp, KeyInput,
         PointerInput, run_app,
     },
-    scene::{CursorHint, HitInfo, PresentBackend, SceneNode, canvas_node},
+    flex::{Element, LayoutAlignItems, LayoutJustify, layout_at_scale},
+    scene::{CursorHint, HitInfo, IdGen, PresentBackend, SceneLabel, SceneNode, TextAlign},
+    widgets::text_input,
 };
 use clap::Parser;
 use picker_l10n::Key as PickerKey;
@@ -50,9 +52,6 @@ const CONFIRM_BUTTON_H: i32 = 40;
 const NETWORK_WIDTH: u32 = 448;
 const NETWORK_HEIGHT: u32 = 194;
 const NETWORK_INSET: i32 = 24;
-const NETWORK_TITLE_Y: i32 = 22;
-const NETWORK_REQUEST_Y: i32 = 55;
-const NETWORK_HINT_Y: i32 = 82;
 const NETWORK_BUTTON_X: i32 = 120;
 const NETWORK_BUTTON_Y: i32 = 142;
 const NETWORK_BUTTON_W: i32 = 96;
@@ -589,18 +588,16 @@ impl App {
         }
     }
 
-    fn draw(&mut self, feedback: &mut aurora_ui::Feedback) -> SceneNode {
+    fn draw(&mut self, output_scale: f32) -> SceneNode {
         if let Some((mode, app)) = self.confirm.clone() {
-            return self.draw_confirm(mode, &app, feedback);
+            return self.draw_confirm(mode, &app, output_scale);
         }
         let width = self.width.max(1) as i32;
         let height = self.height.max(1) as i32;
         if let Some(mut installer) = self.font_installer.take() {
-            let mut canvas = RasterSurface::new_transparent(width, height);
-            canvas.fill_rect(0, 0, width, height, colour(self.network_theme.surface));
-            installer.draw(self, feedback, &mut canvas);
+            let root = installer.draw(self, output_scale);
             self.font_installer = Some(installer);
-            return canvas_node(1, width, height, &canvas, Vec::new());
+            return root;
         }
         let theme = self.network_theme;
         let lay = self.layout();
@@ -675,46 +672,55 @@ impl App {
             ),
         );
 
-        let mut canvas = RasterSurface::new_transparent(width, height);
-        canvas.fill_rect(0, 0, width, height, colour(theme.surface));
-
         let label = |size, line, weight| TextStyle::new(size, line, "Inter").weight(weight);
-        let heading = chooser_title(self.save, self.directory);
-        self.text.draw_styled(
-            &mut canvas,
-            &heading,
-            INSET,
-            INSET,
-            (width - 2 * INSET) as f32,
-            label(20.0, 26.0, WEIGHT_TITLE),
-            colour(theme.text),
-        );
+        let btn_el = |name: &str, w: f32, text: String, primary: bool, enabled: bool, focused: bool| {
+            let ink = if !enabled {
+                theme.text_3
+            } else if primary {
+                theme.on_accent
+            } else {
+                theme.text
+            };
+            let mut el = Element::row()
+                .name(name)
+                .size(w, CONTROL_H as f32)
+                .radius(8.0)
+                .align_items(LayoutAlignItems::CENTER)
+                .justify_content(LayoutJustify::CENTER)
+                .bg(if primary && enabled {
+                    theme.accent
+                } else {
+                    theme.card()
+                })
+                .cursor(if enabled {
+                    CursorHint::Pointer
+                } else {
+                    CursorHint::Default
+                })
+                .child(
+                    Element::label(
+                        SceneLabel::new(text, label(12.0, 18.0, WEIGHT_LABEL))
+                            .color(ink)
+                            .align(TextAlign::Center)
+                            .single_line()
+                            .vertical_center(),
+                    )
+                    .h_full(),
+                );
+            if focused {
+                el = el.border(theme.accent, 1.5);
+            } else if !(primary && enabled) {
+                el = el.border(theme.glass_border, 1.0);
+            }
+            if enabled {
+                el = el.interactive();
+            }
+            el
+        };
 
-        let mut controls = Vec::new();
-        if self.current_dir.parent().is_some() {
-            controls.push(
-                aurora_ui::Region::new(lay.up_btn.x, lay.up_btn.y, lay.up_btn.w, lay.up_btn.h)
-                    .rounded(6.),
-            );
-        }
-        self.button(
-            &mut canvas,
-            lay.up_btn.x,
-            lay.up_btn.y,
-            lay.up_btn.w,
-            "↑",
-            false,
-            self.current_dir.parent().is_some(),
-        );
-        if let Some(tb) = lay.tree_toggle_btn {
-            controls.push(aurora_ui::Region::new(tb.x, tb.y, tb.w, tb.h).rounded(6.));
-            self.button(&mut canvas, tb.x, tb.y, tb.w, "☰", self.show_tree, true);
-        }
-
-        // Windows-style path bar: clickable parent breadcrumbs in browse mode,
-        // or editable full-path TextInput when clicked / Ctrl+L.
-        self.breadcrumb_hits.clear();
-        if self.editing_path {
+        // Top toolbar: Up button, optional tree toggle, path bar, copy-path button.
+        let mut crumb_targets: Vec<(String, PathBuf)> = Vec::new();
+        let path_el = if self.editing_path {
             let input_style = InputStyle {
                 font_size: 12.0,
                 line_height: 16.0,
@@ -727,41 +733,19 @@ impl App {
                 radius: 8.0,
                 padding: 10.0,
             };
-            draw_text_input(
-                &mut canvas,
-                &mut self.text,
-                &mut self.path_input,
-                InputRect::new(
-                    lay.path_bar.x,
-                    lay.path_bar.y,
-                    lay.path_bar.w,
-                    lay.path_bar.h,
-                ),
-                &input_style,
+            Element::box_().flex_1().h(CONTROL_H as f32).child(text_input(
+                &self.path_input,
+                input_style,
                 true,
-                &picker_l10n::t(PickerKey::PickerPathPlaceholder),
-            );
+                picker_l10n::t(PickerKey::PickerPathPlaceholder),
+                None,
+                CONTROL_H as f32,
+                Some("picker.path_input".into()),
+            ))
         } else {
-            self.panel(
-                &mut canvas,
-                lay.path_bar.x,
-                lay.path_bar.y,
-                lay.path_bar.w,
-                lay.path_bar.h,
-            );
-            if self.keyboard_focus_visible && self.focus_zone == FocusZone::PathBar {
-                canvas.stroke_rounded_rect(
-                    lay.path_bar.x as f32,
-                    lay.path_bar.y as f32,
-                    lay.path_bar.w as f32,
-                    lay.path_bar.h as f32,
-                    8.0,
-                    colour(theme.accent),
-                );
-            }
             let crumbs = uf3::breadcrumbs(&self.current_dir);
             let crumb_style = TextStyle::new(11.5, 16.0, "JetBrains Mono");
-            let mut widths: Vec<i32> = crumbs
+            let widths: Vec<i32> = crumbs
                 .iter()
                 .map(|c| self.text.measure_styled(&c.label, crumb_style).ceil() as i32 + 12)
                 .collect();
@@ -776,164 +760,160 @@ impl App {
                 }
                 start += 1;
             }
-            if let Some(last) = widths.last_mut() {
-                *last = (*last).min(avail_w);
-            }
-            let mut cx = lay.path_bar.x + 8;
-            let max_x = lay.path_bar.x + lay.path_bar.w - 8;
+            let mut bar = Element::row()
+                .name("picker.path")
+                .flex_1()
+                .h(CONTROL_H as f32)
+                .px(8.0)
+                .align_items(LayoutAlignItems::CENTER)
+                .radius(8.0)
+                .bg(theme.card())
+                .border(
+                    if self.keyboard_focus_visible && self.focus_zone == FocusZone::PathBar {
+                        theme.accent
+                    } else {
+                        theme.glass_border
+                    },
+                    1.0,
+                )
+                .clip();
             for (idx, crumb) in crumbs.iter().enumerate().skip(start) {
                 if idx > start {
-                    if cx + sep_w > max_x {
-                        break;
-                    }
-                    self.text.draw_styled(
-                        &mut canvas,
-                        "›",
-                        cx + 2,
-                        lay.path_bar.y + 8,
-                        sep_w as f32,
-                        crumb_style,
-                        colour(theme.text_3),
+                    bar = bar.child(
+                        Element::text("›", crumb_style)
+                            .text_color(theme.text_3)
+                            .px(2.0)
+                            .single_line()
+                            .flex_shrink(0.0),
                     );
-                    cx += sep_w;
                 }
-                let seg_w = widths[idx].min(max_x - cx).max(0);
-                if seg_w <= 8 {
-                    break;
-                }
-                let hit = uf3::BoxRect {
-                    x: cx,
-                    y: lay.path_bar.y + 3,
-                    w: seg_w,
-                    h: lay.path_bar.h - 6,
-                };
-                controls.push(aurora_ui::Region::new(hit.x, hit.y, hit.w, hit.h).rounded(5.));
+                let cname = format!("picker.crumb.{idx}");
+                crumb_targets.push((cname.clone(), crumb.path.clone()));
                 let is_last = idx + 1 == crumbs.len();
-                self.text.draw_styled(
-                    &mut canvas,
-                    &crumb.label,
-                    cx + 6,
-                    lay.path_bar.y + 8,
-                    (seg_w - 8).max(8) as f32,
-                    crumb_style,
-                    colour(if is_last { theme.text } else { theme.text_2 }),
-                );
-                self.breadcrumb_hits.push((hit, crumb.path.clone()));
-                cx += seg_w;
-            }
-        }
-
-        // Dedicated Copy Path button beside the path bar (UF3).
-        let cp = lay.copy_path_btn;
-        controls.push(aurora_ui::Region::new(cp.x, cp.y, cp.w, cp.h).rounded(6.));
-        self.panel(&mut canvas, cp.x, cp.y, cp.w, cp.h);
-        if self.keyboard_focus_visible && self.focus_zone == FocusZone::CopyPath {
-            canvas.stroke_rounded_rect(
-                cp.x as f32,
-                cp.y as f32,
-                cp.w as f32,
-                cp.h as f32,
-                8.0,
-                colour(theme.accent),
-            );
-        }
-        // Two overlapping document rectangles representing copy-to-clipboard.
-        let ic_x = cp.x + (cp.w - 13) / 2;
-        let ic_y = cp.y + (cp.h - 14) / 2;
-        canvas.stroke_rounded_rect(
-            (ic_x + 4) as f32,
-            ic_y as f32,
-            9.0,
-            10.0,
-            2.0,
-            colour(theme.text_2),
-        );
-        canvas.fill_rounded_rect(
-            ic_x as f32,
-            (ic_y + 4) as f32,
-            9.0,
-            10.0,
-            2.0,
-            colour(theme.card()),
-        );
-        canvas.stroke_rounded_rect(
-            ic_x as f32,
-            (ic_y + 4) as f32,
-            9.0,
-            10.0,
-            2.0,
-            colour(theme.text),
-        );
-
-        // Expandable directory tree sidebar (UF3).
-        dump.rect(
-            "picker.copy_path",
-            aurora_text::layout::Rect::new(
-                lay.copy_path_btn.x as f32,
-                lay.copy_path_btn.y as f32,
-                lay.copy_path_btn.w as f32,
-                lay.copy_path_btn.h as f32,
-            ),
-        );
-        if std::env::var_os("AURORA_LAYOUT_DUMP").is_some() {
-            let tree_synced = self.tree_rows.iter().any(|r| r.path == self.current_dir);
-            eprintln!(
-                "picker-state dir={} filter={} entries={} tree_synced={} focus={:?}",
-                self.current_dir.display(),
-                self.active_filter,
-                self.entries.len(),
-                tree_synced,
-                self.focus_zone
-            );
-        }
-        if let Some(tp) = lay.tree_pane {
-            self.panel(&mut canvas, tp.x, tp.y, tp.w, tp.h);
-            if self.keyboard_focus_visible && self.focus_zone == FocusZone::Tree {
-                canvas.stroke_rounded_rect(
-                    tp.x as f32,
-                    tp.y as f32,
-                    tp.w as f32,
-                    tp.h as f32,
-                    8.0,
-                    colour(theme.accent),
+                bar = bar.child(
+                    Element::row()
+                        .name(cname)
+                        .h((CONTROL_H - 6) as f32)
+                        .px(6.0)
+                        .align_items(LayoutAlignItems::CENTER)
+                        .radius(5.0)
+                        .interactive()
+                        .cursor(CursorHint::Pointer)
+                        .child(
+                            Element::text(crumb.label.clone(), crumb_style)
+                                .text_color(if is_last { theme.text } else { theme.text_2 })
+                                .single_line(),
+                        ),
                 );
             }
-            let column = label(11.0, 16.0, WEIGHT_LABEL);
-            self.text.draw_styled(
-                &mut canvas,
-                &picker_l10n::t(PickerKey::PickerFolders),
-                tp.x + 10,
-                tp.y + 6,
-                (tp.w - 20).max(20) as f32,
-                column,
-                colour(theme.text_2),
+            bar
+        };
+
+        let copy_icon = Element::box_()
+            .size(13.0, 14.0)
+            .relative()
+            .child(
+                Element::box_()
+                    .absolute()
+                    .inset(Some(0.0), None, None, Some(4.0))
+                    .size(9.0, 10.0)
+                    .radius(2.0)
+                    .border(theme.text_2, 1.0),
+            )
+            .child(
+                Element::box_()
+                    .absolute()
+                    .inset(Some(4.0), None, None, Some(0.0))
+                    .size(9.0, 10.0)
+                    .radius(2.0)
+                    .bg(theme.card())
+                    .border(theme.text, 1.0),
             );
-            canvas.fill_rect(
-                tp.x + 1,
-                tp.y + HEADER_H - 1,
-                tp.w - 2,
-                1,
-                colour(theme.hairline),
-            );
+        let copy_btn = Element::row()
+            .name("picker.copy_path")
+            .size(lay.copy_path_btn.w as f32, CONTROL_H as f32)
+            .radius(8.0)
+            .bg(theme.card())
+            .border(
+                if self.keyboard_focus_visible && self.focus_zone == FocusZone::CopyPath {
+                    theme.accent
+                } else {
+                    theme.glass_border
+                },
+                1.0,
+            )
+            .align_items(LayoutAlignItems::CENTER)
+            .justify_content(LayoutJustify::CENTER)
+            .interactive()
+            .cursor(CursorHint::Pointer)
+            .child(copy_icon);
+
+        let toolbar = Element::row()
+            .w_full()
+            .h(CONTROL_H as f32)
+            .gap(GAP as f32)
+            .align_items(LayoutAlignItems::CENTER)
+            .child(btn_el(
+                "picker.up",
+                lay.up_btn.w as f32,
+                "↑".into(),
+                false,
+                self.current_dir.parent().is_some(),
+                false,
+            ))
+            .maybe_child(lay.tree_toggle_btn.map(|tb| {
+                btn_el(
+                    "picker.tree_toggle",
+                    tb.w as f32,
+                    "☰".into(),
+                    self.show_tree,
+                    true,
+                    false,
+                )
+            }))
+            .child(path_el)
+            .child(copy_btn);
+
+        // Tree pane (when visible).
+        let tree_el = lay.tree_pane.map(|tp| {
+            let mut pane = Element::column()
+                .name("picker.tree")
+                .w(tp.w as f32)
+                .h_full()
+                .flex_shrink(0.0)
+                .radius(8.0)
+                .bg(theme.card())
+                .border(
+                    if self.keyboard_focus_visible && self.focus_zone == FocusZone::Tree {
+                        theme.accent
+                    } else {
+                        theme.glass_border
+                    },
+                    1.0,
+                )
+                .clip()
+                .child(
+                    Element::row()
+                        .w_full()
+                        .h(HEADER_H as f32)
+                        .px(10.0)
+                        .align_items(LayoutAlignItems::CENTER)
+                        .child(
+                            Element::text(
+                                picker_l10n::t(PickerKey::PickerFolders),
+                                label(11.0, 16.0, WEIGHT_LABEL),
+                            )
+                            .text_color(theme.text_2)
+                            .single_line(),
+                        ),
+                )
+                .child(Element::box_().w_full().h(1.0).bg(theme.hairline));
             let tree_row_h = 26;
             let visible_tree = ((tp.h - HEADER_H) / tree_row_h).max(1) as usize;
             let end = (self.tree_offset + visible_tree).min(self.tree_rows.len());
-            for (slot, row) in self.tree_rows[self.tree_offset..end].iter().enumerate() {
-                let ry = tp.y + HEADER_H + slot as i32 * tree_row_h;
+            for row in &self.tree_rows[self.tree_offset..end] {
                 let active = row.path == self.current_dir;
-                controls
-                    .push(aurora_ui::Region::new(tp.x + 2, ry, tp.w - 4, tree_row_h).rounded(5.));
-                if active {
-                    canvas.fill_rounded_rect(
-                        (tp.x + 2) as f32,
-                        ry as f32,
-                        (tp.w - 4) as f32,
-                        tree_row_h as f32,
-                        5.0,
-                        colour(theme.accent_soft),
-                    );
-                }
-                let indent = (row.depth.min(4) as i32) * 10;
+                let indent = (row.depth.min(4) as f32) * 10.0;
                 let glyph = if !row.has_children {
                     "·"
                 } else if row.expanded {
@@ -941,164 +921,180 @@ impl App {
                 } else {
                     "▸"
                 };
-                let tx = tp.x + 8 + indent;
-                let label_w = (tp.x + tp.w - tx - 8).max(16) as f32;
-                let line = format!("{glyph} {}", row.name);
-                self.text.draw_styled(
-                    &mut canvas,
-                    &line,
-                    tx,
-                    ry + 4,
-                    label_w,
-                    label(12.0, 17.0, if active { WEIGHT_LABEL } else { WEIGHT_BODY }),
-                    colour(if active { theme.text } else { theme.text_2 }),
+                pane = pane.child(
+                    Element::row()
+                        .w_full()
+                        .h(tree_row_h as f32)
+                        .padding(0.0, 8.0, 0.0, 8.0 + indent)
+                        .align_items(LayoutAlignItems::CENTER)
+                        .radius(5.0)
+                        .bg(if active { theme.accent_soft } else { [0, 0, 0, 0] })
+                        .interactive()
+                        .cursor(CursorHint::Pointer)
+                        .child(
+                            Element::text(
+                                format!("{glyph} {}", row.name),
+                                label(
+                                    12.0,
+                                    17.0,
+                                    if active { WEIGHT_LABEL } else { WEIGHT_BODY },
+                                ),
+                            )
+                            .text_color(if active { theme.text } else { theme.text_2 })
+                            .single_line()
+                            .min_w(0.0),
+                        ),
                 );
             }
-        }
+            pane
+        });
 
         // Main file list pane.
         let lp = lay.list_pane;
-        self.panel(&mut canvas, lp.x, lp.y, lp.w, lp.h);
-        if self.keyboard_focus_visible && self.focus_zone == FocusZone::List {
-            canvas.stroke_rounded_rect(
-                lp.x as f32,
-                lp.y as f32,
-                lp.w as f32,
-                lp.h as f32,
-                8.0,
-                colour(theme.accent),
-            );
-        }
-        let name_x = lp.x + 12;
-        let size_right = lp.x + lp.w - 12;
         let show_size_col = lp.w >= 260;
-        let name_w = (if show_size_col {
-            size_right - name_x - 84
-        } else {
-            size_right - name_x
-        })
-        .max(40) as f32;
-        let column = label(11.0, 16.0, WEIGHT_LABEL);
-        self.text.draw_styled(
-            &mut canvas,
-            &aurora_i18n::common::files_column_name(),
-            name_x,
-            lp.y + 6,
-            name_w,
-            column,
-            colour(theme.text_2),
-        );
-        if show_size_col {
-            self.right_label(
-                &mut canvas,
-                &aurora_i18n::common::files_column_size(),
-                size_right,
-                lp.y + 6,
-                column,
-                colour(theme.text_2),
-            );
-        }
-        canvas.fill_rect(
-            lp.x + 1,
-            lp.y + HEADER_H - 1,
-            lp.w - 2,
-            1,
-            colour(theme.hairline),
-        );
+        let column_style = label(11.0, 16.0, WEIGHT_LABEL);
+        let mut list_pane = Element::column()
+            .name("picker.list")
+            .flex_1()
+            .h_full()
+            .min_w(0.0)
+            .radius(8.0)
+            .bg(theme.card())
+            .border(
+                if self.keyboard_focus_visible && self.focus_zone == FocusZone::List {
+                    theme.accent
+                } else {
+                    theme.glass_border
+                },
+                1.0,
+            )
+            .clip()
+            .child(
+                Element::row()
+                    .w_full()
+                    .h(HEADER_H as f32)
+                    .px(12.0)
+                    .align_items(LayoutAlignItems::CENTER)
+                    .child(
+                        Element::text(aurora_i18n::common::files_column_name(), column_style)
+                            .text_color(theme.text_2)
+                            .single_line()
+                            .flex_1(),
+                    )
+                    .maybe_child(show_size_col.then(|| {
+                        Element::text(aurora_i18n::common::files_column_size(), column_style)
+                            .text_color(theme.text_2)
+                            .single_line()
+                            .flex_shrink(0.0)
+                    })),
+            )
+            .child(Element::box_().w_full().h(1.0).bg(theme.hairline));
 
         if self.entries.is_empty() {
-            self.text.draw_styled(
-                &mut canvas,
-                &picker_l10n::t(PickerKey::PickerEmpty),
-                lp.x + 16,
-                lp.y + HEADER_H + 16,
-                (lp.w - 32).max(40) as f32,
-                label(13.0, 18.0, WEIGHT_BODY),
-                colour(theme.text_2),
+            list_pane = list_pane.child(
+                Element::text(
+                    picker_l10n::t(PickerKey::PickerEmpty),
+                    label(13.0, 18.0, WEIGHT_BODY),
+                )
+                .text_color(theme.text_2)
+                .padding(16.0, 16.0, 0.0, 16.0),
             );
-        }
-
-        let vis_rows = ((lp.h - HEADER_H) / ROW_HEIGHT).max(1) as usize;
-        for index in self.offset..(self.offset + vis_rows).min(self.entries.len()) {
-            let y = lp.y + HEADER_H + (index - self.offset) as i32 * ROW_HEIGHT;
-            dump.rect(
-                &format!("picker.row.{index}"),
-                aurora_text::layout::Rect::new(
-                    lp.x as f32,
-                    y as f32,
-                    lp.w as f32,
-                    ROW_HEIGHT as f32,
-                ),
-            );
-            controls.push(aurora_ui::Region::new(lp.x, y, lp.w, ROW_HEIGHT).rounded(6.));
-            let entry = &self.entries[index];
-            let selected = index == self.selected;
-            if selected {
-                canvas.fill_rounded_rect(
-                    (lp.x + 1) as f32,
-                    y as f32,
-                    (lp.w - 2) as f32,
-                    ROW_HEIGHT as f32,
-                    5.0,
-                    colour(theme.accent_soft),
+        } else {
+            let vis_rows = ((lp.h - HEADER_H) / ROW_HEIGHT).max(1) as usize;
+            for index in self.offset..(self.offset + vis_rows).min(self.entries.len()) {
+                let y = lp.y + HEADER_H + (index - self.offset) as i32 * ROW_HEIGHT;
+                dump.rect(
+                    &format!("picker.row.{index}"),
+                    aurora_text::layout::Rect::new(
+                        lp.x as f32,
+                        y as f32,
+                        lp.w as f32,
+                        ROW_HEIGHT as f32,
+                    ),
+                );
+                let entry = &self.entries[index];
+                let selected = index == self.selected;
+                let glyph = if entry.is_dir { "▸" } else { "▪" };
+                let size = entry.size.map(file_size).unwrap_or_else(|| "—".into());
+                list_pane = list_pane.child(
+                    Element::row()
+                        .w_full()
+                        .h(ROW_HEIGHT as f32)
+                        .px(12.0)
+                        .gap(8.0)
+                        .align_items(LayoutAlignItems::CENTER)
+                        .radius(5.0)
+                        .bg(if selected {
+                            theme.accent_soft
+                        } else {
+                            [0, 0, 0, 0]
+                        })
+                        .interactive()
+                        .cursor(CursorHint::Pointer)
+                        .child(
+                            Element::text(
+                                format!("{glyph}  {}", entry.name),
+                                label(
+                                    13.0,
+                                    18.0,
+                                    if selected { WEIGHT_LABEL } else { WEIGHT_BODY },
+                                ),
+                            )
+                            .text_color(theme.text)
+                            .single_line()
+                            .flex_1()
+                            .min_w(0.0),
+                        )
+                        .maybe_child(show_size_col.then(|| {
+                            Element::text(size, column_style)
+                                .text_color(theme.text_2)
+                                .single_line()
+                                .flex_shrink(0.0)
+                        })),
                 );
             }
-            let glyph = if entry.is_dir { "▸" } else { "▪" };
-            let name = format!("{glyph}  {}", entry.name);
-            let size = entry.size.map(file_size).unwrap_or_else(|| "—".into());
-            self.text.draw_styled(
-                &mut canvas,
-                &name,
-                name_x,
-                y + 8,
-                name_w,
-                label(
-                    13.0,
-                    18.0,
-                    if selected { WEIGHT_LABEL } else { WEIGHT_BODY },
-                ),
-                colour(theme.text),
-            );
-            if show_size_col {
-                self.right_label(
-                    &mut canvas,
-                    &size,
-                    size_right,
-                    y + 9,
-                    column,
-                    colour(theme.text_2),
-                );
-            }
         }
 
-        if let Some(sb) = lay.save_name_bar {
-            let name_label = picker_l10n::t(PickerKey::PickerFileName);
+        let panes = Element::row()
+            .w_full()
+            .flex_1()
+            .min_h(0.0)
+            .gap(GAP as f32)
+            .maybe_child(tree_el)
+            .child(list_pane);
+
+        let save_row = lay.save_name_bar.map(|_| {
             let style = label(13.0, 18.0, WEIGHT_BODY);
-            let input_x = sb.x + self.text.measure_styled(&name_label, style).ceil() as i32 + GAP;
-            self.text.draw_styled(
-                &mut canvas,
-                &name_label,
-                sb.x,
-                sb.y + 8,
-                (input_x - sb.x).max(20) as f32,
-                style,
-                colour(theme.text),
-            );
-            let box_w = (sb.x + sb.w - input_x).max(60);
-            self.panel(&mut canvas, input_x, sb.y, box_w, sb.h);
-            self.text.draw_styled(
-                &mut canvas,
-                &self.name,
-                input_x + 10,
-                sb.y + 8,
-                (box_w - 20).max(20) as f32,
-                style,
-                colour(theme.text),
-            );
-        }
+            Element::row()
+                .w_full()
+                .h(CONTROL_H as f32)
+                .gap(GAP as f32)
+                .align_items(LayoutAlignItems::CENTER)
+                .child(
+                    Element::text(picker_l10n::t(PickerKey::PickerFileName), style)
+                        .text_color(theme.text)
+                        .single_line()
+                        .flex_shrink(0.0),
+                )
+                .child(
+                    Element::row()
+                        .flex_1()
+                        .h(CONTROL_H as f32)
+                        .px(10.0)
+                        .align_items(LayoutAlignItems::CENTER)
+                        .radius(8.0)
+                        .bg(theme.card())
+                        .border(theme.glass_border, 1.0)
+                        .child(
+                            Element::text(self.name.clone(), style)
+                                .text_color(theme.text)
+                                .single_line()
+                                .min_w(0.0),
+                        ),
+                )
+        });
 
-        // File type filter selector (UF3).
-        if let Some(fb) = lay.filter_btn {
+        let filter_btn = lay.filter_btn.map(|fb| {
             let filter_text = self
                 .current_filter()
                 .map(|f| {
@@ -1109,93 +1105,56 @@ impl App {
                     )
                 })
                 .unwrap_or_else(|| picker_l10n::t(PickerKey::PickerAllFiles));
-            self.panel(&mut canvas, fb.x, fb.y, fb.w, fb.h);
-            if self.keyboard_focus_visible && self.focus_zone == FocusZone::Filter {
-                canvas.stroke_rounded_rect(
-                    fb.x as f32,
-                    fb.y as f32,
-                    fb.w as f32,
-                    fb.h as f32,
-                    8.0,
-                    colour(theme.accent),
-                );
-            }
-            self.text.draw_styled(
-                &mut canvas,
-                &filter_text,
-                fb.x + 10,
-                fb.y + 8,
-                (fb.w - 20).max(24) as f32,
-                label(11.5, 17.0, WEIGHT_BODY),
-                colour(theme.text),
-            );
-            controls.push(aurora_ui::Region::new(fb.x, fb.y, fb.w, fb.h).rounded(6.));
-        }
-
-        self.button(
-            &mut canvas,
-            lay.cancel_btn.x,
-            lay.cancel_btn.y,
-            lay.cancel_btn.w,
-            &aurora_i18n::common::files_cancel(),
-            false,
-            true,
-        );
-        if self.keyboard_focus_visible && self.focus_zone == FocusZone::Cancel {
-            canvas.stroke_rounded_rect(
-                lay.cancel_btn.x as f32,
-                lay.cancel_btn.y as f32,
-                lay.cancel_btn.w as f32,
-                lay.cancel_btn.h as f32,
-                8.0,
-                colour(theme.accent),
-            );
-        }
-        let primary_label = self.primary_label();
-        let can_submit = self.can_submit();
-        self.button(
-            &mut canvas,
-            lay.primary_btn.x,
-            lay.primary_btn.y,
-            lay.primary_btn.w,
-            &primary_label,
-            true,
-            can_submit,
-        );
-        if self.keyboard_focus_visible && self.focus_zone == FocusZone::Primary {
-            canvas.stroke_rounded_rect(
-                (lay.primary_btn.x - 2) as f32,
-                (lay.primary_btn.y - 2) as f32,
-                (lay.primary_btn.w + 4) as f32,
-                (lay.primary_btn.h + 4) as f32,
-                10.0,
-                colour(theme.accent),
-            );
-        }
-
-        controls.push(
-            aurora_ui::Region::new(
-                lay.cancel_btn.x,
-                lay.cancel_btn.y,
-                lay.cancel_btn.w,
-                lay.cancel_btn.h,
-            )
-            .rounded(6.),
-        );
-        if can_submit {
-            controls.push(
-                aurora_ui::Region::new(
-                    lay.primary_btn.x,
-                    lay.primary_btn.y,
-                    lay.primary_btn.w,
-                    lay.primary_btn.h,
+            Element::row()
+                .name("picker.filter")
+                .size(fb.w as f32, CONTROL_H as f32)
+                .px(10.0)
+                .align_items(LayoutAlignItems::CENTER)
+                .radius(8.0)
+                .bg(theme.card())
+                .border(
+                    if self.keyboard_focus_visible && self.focus_zone == FocusZone::Filter {
+                        theme.accent
+                    } else {
+                        theme.glass_border
+                    },
+                    1.0,
                 )
-                .rounded(6.),
-            );
-        }
+                .interactive()
+                .cursor(CursorHint::Pointer)
+                .child(
+                    Element::text(filter_text, label(11.5, 17.0, WEIGHT_BODY))
+                        .text_color(theme.text)
+                        .single_line()
+                        .min_w(0.0),
+                )
+        });
 
-        // Open filter dropdown popover above the filter button.
-        if self.filter_menu_open
+        let footer = Element::row()
+            .w_full()
+            .h(CONTROL_H as f32)
+            .gap(GAP as f32)
+            .align_items(LayoutAlignItems::CENTER)
+            .maybe_child(filter_btn)
+            .child(Element::spacer())
+            .child(btn_el(
+                "picker.cancel",
+                lay.cancel_btn.w as f32,
+                aurora_i18n::common::files_cancel(),
+                false,
+                true,
+                self.keyboard_focus_visible && self.focus_zone == FocusZone::Cancel,
+            ))
+            .child(btn_el(
+                "picker.primary",
+                lay.primary_btn.w as f32,
+                self.primary_label(),
+                true,
+                self.can_submit(),
+                self.keyboard_focus_visible && self.focus_zone == FocusZone::Primary,
+            ));
+
+        let filter_overlay = if self.filter_menu_open
             && let Some(fb) = lay.filter_btn
             && !self.filters.is_empty()
         {
@@ -1204,61 +1163,95 @@ impl App {
             let menu_w = fb.w.max(200).min(width - 2 * INSET);
             let menu_x = fb.x.min(width - INSET - menu_w).max(INSET);
             let menu_y = (fb.y - menu_h - 4).max(INSET);
-            canvas.fill_rounded_rect(
-                menu_x as f32,
-                menu_y as f32,
-                menu_w as f32,
-                menu_h as f32,
-                8.0,
-                colour(theme.surface),
-            );
-            canvas.stroke_rounded_rect(
-                menu_x as f32,
-                menu_y as f32,
-                menu_w as f32,
-                menu_h as f32,
-                8.0,
-                colour(theme.accent),
-            );
+            let mut menu = Element::column()
+                .absolute()
+                .inset(Some(menu_y as f32), None, None, Some(menu_x as f32))
+                .size(menu_w as f32, menu_h as f32)
+                .p(4.0)
+                .radius(8.0)
+                .bg(theme.surface)
+                .border(theme.accent, 1.0)
+                .clip();
             for (idx, f) in self.filters.iter().enumerate() {
-                let ry = menu_y + 4 + idx as i32 * row_h;
-                if ry + row_h > menu_y + menu_h {
-                    break;
-                }
-                if idx == self.active_filter {
-                    canvas.fill_rounded_rect(
-                        (menu_x + 4) as f32,
-                        ry as f32,
-                        (menu_w - 8) as f32,
-                        row_h as f32,
-                        5.0,
-                        colour(theme.accent_soft),
-                    );
-                }
-                controls
-                    .push(aurora_ui::Region::new(menu_x + 4, ry, menu_w - 8, row_h).rounded(5.));
-                self.text.draw_styled(
-                    &mut canvas,
-                    &f.label,
-                    menu_x + 12,
-                    ry + 5,
-                    (menu_w - 24).max(20) as f32,
-                    label(
-                        12.0,
-                        17.0,
-                        if idx == self.active_filter {
-                            WEIGHT_LABEL
-                        } else {
-                            WEIGHT_BODY
-                        },
-                    ),
-                    colour(theme.text),
+                let active = idx == self.active_filter;
+                menu = menu.child(
+                    Element::row()
+                        .w_full()
+                        .h(row_h as f32)
+                        .px(8.0)
+                        .align_items(LayoutAlignItems::CENTER)
+                        .radius(5.0)
+                        .bg(if active { theme.accent_soft } else { [0, 0, 0, 0] })
+                        .interactive()
+                        .cursor(CursorHint::Pointer)
+                        .child(
+                            Element::text(
+                                f.label.clone(),
+                                label(
+                                    12.0,
+                                    17.0,
+                                    if active { WEIGHT_LABEL } else { WEIGHT_BODY },
+                                ),
+                            )
+                            .text_color(theme.text)
+                            .single_line(),
+                        ),
                 );
             }
-        }
+            Some(menu)
+        } else {
+            None
+        };
 
-        feedback.paint(&mut canvas, &theme, controls);
-        canvas_node(1, width, height, &canvas, Vec::new())
+        let root = Element::box_()
+            .size(width as f32, height as f32)
+            .bg(theme.surface)
+            .relative()
+            .child(
+                Element::column()
+                    .w_full()
+                    .h_full()
+                    .p(INSET as f32)
+                    .gap(GAP as f32)
+                    .child(
+                        Element::text(
+                            chooser_title(self.save, self.directory),
+                            label(20.0, 26.0, WEIGHT_TITLE),
+                        )
+                        .h(HEADING_H as f32)
+                        .text_color(theme.text)
+                        .single_line(),
+                    )
+                    .child(toolbar)
+                    .child(panes)
+                    .maybe_child(save_row)
+                    .child(footer),
+            )
+            .maybe_child(filter_overlay);
+
+        let out = layout_at_scale(
+            root,
+            width,
+            height,
+            Some(&self.text),
+            &mut IdGen::new(1),
+            output_scale,
+        );
+        self.breadcrumb_hits.clear();
+        for (cname, path) in crumb_targets {
+            if let Some(r) = out.rect(&cname) {
+                self.breadcrumb_hits.push((
+                    uf3::BoxRect {
+                        x: r.left,
+                        y: r.top,
+                        w: r.width(),
+                        h: r.height(),
+                    },
+                    path,
+                ));
+            }
+        }
+        out.root
     }
 
     fn primary_label(&self) -> String {
@@ -1282,159 +1275,79 @@ impl App {
         }
     }
 
-    fn panel(&self, canvas: &mut RasterSurface, x: i32, y: i32, w: i32, h: i32) {
-        let (x, y, w, h) = (x as f32, y as f32, w as f32, h as f32);
-        canvas.fill_rounded_rect(x, y, w, h, 8.0, colour(self.network_theme.card()));
-        canvas.stroke_rounded_rect(x, y, w, h, 8.0, colour(self.network_theme.glass_border));
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn button(
-        &mut self,
-        canvas: &mut RasterSurface,
-        x: i32,
-        y: i32,
-        w: i32,
-        label: &str,
-        primary: bool,
-        enabled: bool,
-    ) {
-        let theme = self.network_theme;
-        if primary && enabled {
-            canvas.fill_rounded_rect(
-                x as f32,
-                y as f32,
-                w as f32,
-                CONTROL_H as f32,
-                8.0,
-                colour(theme.accent),
-            );
-        } else {
-            self.panel(canvas, x, y, w, CONTROL_H);
-        }
-        let style = TextStyle::new(12.0, 18.0, "Inter").weight(WEIGHT_LABEL);
-        let span = self.text.measure_styled(label, style).round() as i32;
-        let ink = if !enabled {
-            theme.text_3
-        } else if primary {
-            theme.on_accent
-        } else {
-            theme.text
-        };
-        self.text.draw_styled(
-            canvas,
-            label,
-            x + (w - span) / 2,
-            y + 8,
-            w as f32,
-            style,
-            colour(ink),
-        );
-    }
-
-    fn right_label(
-        &mut self,
-        canvas: &mut RasterSurface,
-        text: &str,
-        right: i32,
-        y: i32,
-        style: TextStyle,
-        colour: TextColor,
-    ) {
-        let width = self.text.measure_styled(text, style).ceil() as i32;
-        self.text.draw_styled(
-            canvas,
-            text,
-            right - width,
-            y,
-            width as f32 + 2.0,
-            style,
-            colour,
-        );
-    }
-
-    fn draw_confirm(
-        &mut self,
-        mode: ConfirmMode,
-        app: &str,
-        feedback: &mut aurora_ui::Feedback,
-    ) -> SceneNode {
+    fn draw_confirm(&mut self, mode: ConfirmMode, app: &str, output_scale: f32) -> SceneNode {
         if let Some(actions) = mode.permission_actions() {
-            return self.draw_permission(app, mode, actions.len(), feedback);
+            return self.draw_permission(app, mode, actions.len(), output_scale);
         }
         let width = self.width.max(1) as i32;
         let height = self.height.max(1) as i32;
-        let mut canvas = RasterSurface::new_transparent(width, height);
-        canvas.fill_rect(0, 0, width, height, TextColor::rgb(0x0F, 0x11, 0x16));
-        canvas.fill_rect(0, 0, width, 2, TextColor::rgb(0x40, 0x6E, 0xFF));
-        self.text.draw(
-            &mut canvas,
-            &mode.title(),
-            28,
-            20,
-            width as f32 - 56.0,
-            17.0,
-            23.0,
-            "Inter",
-            TextWeight::BOLD,
-            TextColor::rgb(0xF0, 0xF2, 0xF8),
-        );
-        self.text.draw(
-            &mut canvas,
-            app,
-            28,
-            56,
-            width as f32 - 56.0,
-            12.0,
-            17.0,
-            "Inter",
-            TextWeight::MEDIUM,
-            TextColor::rgb(0x40, 0x8E, 0xFF),
-        );
-        self.text.draw(
-            &mut canvas,
-            mode.detail(),
-            28,
-            82,
-            width as f32 - 56.0,
-            11.0,
-            16.0,
-            "Inter",
-            TextWeight::NORMAL,
-            TextColor::rgb(0x8A, 0x92, 0xA4),
-        );
-        let button_y = confirm_button_y(height);
-        for (index, (label, background)) in [
-            ("Allow", TextColor::rgb(0x40, 0x6E, 0xFF)),
-            ("Deny", TextColor::rgb(0x2A, 0x2F, 0x3A)),
-        ]
-        .iter()
-        .enumerate()
-        {
-            let x = confirm_button_x(index);
-            canvas.fill_rounded_rect(
-                x as f32,
-                button_y as f32,
-                CONFIRM_BUTTON_W as f32,
-                CONFIRM_BUTTON_H as f32,
-                10.0,
-                *background,
+        let btn = |label: &str, bg: [u8; 4]| {
+            Element::row()
+                .size(CONFIRM_BUTTON_W as f32, CONFIRM_BUTTON_H as f32)
+                .px(16.0)
+                .radius(10.0)
+                .bg(bg)
+                .align_items(LayoutAlignItems::CENTER)
+                .interactive()
+                .cursor(CursorHint::Pointer)
+                .child(
+                    Element::text(
+                        label,
+                        TextStyle::new(12.0, 17.0, "Inter").weight(WEIGHT_LABEL),
+                    )
+                    .text_color([0xF0, 0xF2, 0xF8, 255])
+                    .single_line(),
+                )
+        };
+        let root = Element::column()
+            .size(width as f32, height as f32)
+            .bg([0x0F, 0x11, 0x16, 255])
+            .child(Element::box_().w_full().h(2.0).bg([0x40, 0x6E, 0xFF, 255]))
+            .child(
+                Element::column()
+                    .w_full()
+                    .flex_1()
+                    .padding(18.0, 28.0, 24.0, 28.0)
+                    .child(
+                        Element::text(
+                            mode.title(),
+                            TextStyle::new(17.0, 23.0, "Inter").weight(WEIGHT_TITLE),
+                        )
+                        .text_color([0xF0, 0xF2, 0xF8, 255])
+                        .single_line(),
+                    )
+                    .child(
+                        Element::text(
+                            app,
+                            TextStyle::new(12.0, 17.0, "Inter").weight(WEIGHT_LABEL),
+                        )
+                        .margin(13.0, 0.0, 0.0, 0.0)
+                        .text_color([0x40, 0x8E, 0xFF, 255])
+                        .single_line(),
+                    )
+                    .child(
+                        Element::text(mode.detail(), TextStyle::new(11.0, 16.0, "Inter"))
+                            .margin(9.0, 0.0, 0.0, 0.0)
+                            .text_color([0x8A, 0x92, 0xA4, 255])
+                            .max_lines(2),
+                    )
+                    .child(Element::spacer())
+                    .child(
+                        Element::row()
+                            .gap(18.0)
+                            .child(btn("Allow", [0x40, 0x6E, 0xFF, 255]))
+                            .child(btn("Deny", [0x2A, 0x2F, 0x3A, 255])),
+                    ),
             );
-            self.text.draw(
-                &mut canvas,
-                label,
-                x + 16,
-                button_y + 11,
-                (CONFIRM_BUTTON_W - 24) as f32,
-                12.0,
-                17.0,
-                "Inter",
-                TextWeight::MEDIUM,
-                TextColor::rgb(0xF0, 0xF2, 0xF8),
-            );
-        }
-
-        self.present_consent(canvas, width, height, feedback)
+        layout_at_scale(
+            root,
+            width,
+            height,
+            Some(&self.text),
+            &mut IdGen::new(1),
+            output_scale,
+        )
+        .root
     }
 
     fn draw_permission(
@@ -1442,143 +1355,102 @@ impl App {
         app: &str,
         mode: ConfirmMode,
         count: usize,
-        feedback: &mut aurora_ui::Feedback,
+        output_scale: f32,
     ) -> SceneNode {
         let width = NETWORK_WIDTH as i32;
         let height = NETWORK_HEIGHT as i32;
-        let mut canvas = RasterSurface::new_transparent(width, height);
         let theme = self.network_theme;
-        let color = |[r, g, b, a]: [u8; 4]| TextColor::rgba(r, g, b, a);
         let labels = if mode == ConfirmMode::Camera {
             camera_labels()
         } else {
             network_labels()
         };
-        let text_width = (width - 2 * NETWORK_INSET) as f32;
-        canvas.fill_rect(0, 0, width, height, color(theme.surface));
-        self.text.draw_styled(
-            &mut canvas,
-            &labels[1],
-            NETWORK_INSET,
-            NETWORK_TITLE_Y,
-            text_width,
-            TextStyle::new(18.0, 24.0, "Inter").weight(WEIGHT_TITLE),
-            color(theme.text),
-        );
         let body = TextStyle::new(12.0, 18.0, "Inter");
         let app_style = body.weight(WEIGHT_LABEL);
-        let request = format!(" {}", labels[2]);
-        let request_width = self.text.measure_styled(&request, body).ceil();
-        let app_width = self
-            .text
-            .measure_styled(app, app_style)
-            .ceil()
-            .min(text_width - request_width);
-        self.text.draw_styled(
-            &mut canvas,
-            app,
-            NETWORK_INSET,
-            NETWORK_REQUEST_Y,
-            app_width,
-            app_style,
-            color(theme.text),
-        );
-        self.text.draw_styled(
-            &mut canvas,
-            &request,
-            NETWORK_INSET + app_width as i32,
-            NETWORK_REQUEST_Y,
-            request_width,
-            body,
-            color(theme.text_2),
-        );
-        self.text.draw_styled(
-            &mut canvas,
-            &labels[3],
-            NETWORK_INSET,
-            NETWORK_HINT_Y,
-            text_width,
-            body,
-            color(theme.text_2),
-        );
-        let style = TextStyle::new(12.0, 18.0, "Inter").weight(WEIGHT_LABEL);
+        let btn_style = TextStyle::new(12.0, 18.0, "Inter").weight(WEIGHT_LABEL);
+
+        let mut btn_row = Element::row()
+            .w_full()
+            .justify_content(LayoutJustify::END)
+            .gap(NETWORK_BUTTON_GAP as f32);
         for (index, label) in labels[labels.len() - count..].iter().enumerate() {
-            let x = permission_button_x(index, count);
             let (fill, foreground) = if index + 1 == count {
                 (theme.accent, theme.on_accent)
             } else {
                 (theme.card(), theme.text)
             };
-            canvas.fill_rounded_rect(
-                x as f32,
-                NETWORK_BUTTON_Y as f32,
-                NETWORK_BUTTON_W as f32,
-                NETWORK_BUTTON_H as f32,
-                8.0,
-                color(fill),
-            );
-            if self.network_keyboard_focus && self.network_focus == index {
-                canvas.stroke_rounded_rect(
-                    (x - 2) as f32,
-                    (NETWORK_BUTTON_Y - 2) as f32,
-                    (NETWORK_BUTTON_W + 4) as f32,
-                    (NETWORK_BUTTON_H + 4) as f32,
-                    10.0,
-                    color(theme.accent),
+            let mut b = Element::row()
+                .size(NETWORK_BUTTON_W as f32, NETWORK_BUTTON_H as f32)
+                .radius(8.0)
+                .bg(fill)
+                .align_items(LayoutAlignItems::CENTER)
+                .justify_content(LayoutJustify::CENTER)
+                .interactive()
+                .cursor(CursorHint::Pointer)
+                .child(
+                    Element::label(
+                        SceneLabel::new(label.clone(), btn_style)
+                            .color(foreground)
+                            .align(TextAlign::Center)
+                            .single_line()
+                            .vertical_center(),
+                    )
+                    .h_full(),
                 );
+            if self.network_keyboard_focus && self.network_focus == index {
+                b = b.border(theme.accent, 2.0);
             }
-            let label_x = x
-                + ((NETWORK_BUTTON_W as f32 - self.text.measure_styled(label, style)) / 2.0).round()
-                    as i32;
-            self.text.draw_styled(
-                &mut canvas,
-                label,
-                label_x,
-                NETWORK_BUTTON_Y + 7,
-                NETWORK_BUTTON_W as f32,
-                style,
-                color(foreground),
-            );
+            btn_row = btn_row.child(b);
         }
-        self.present_consent(canvas, width, height, feedback)
-    }
 
-    fn present_consent(
-        &mut self,
-        mut canvas: RasterSurface,
-        width: i32,
-        height: i32,
-        feedback: &mut aurora_ui::Feedback,
-    ) -> SceneNode {
-        let options = self
-            .confirm
-            .as_ref()
-            .and_then(|(mode, _)| mode.permission_actions());
-        let count = options.map_or(2, |actions| actions.len());
-        feedback.paint(
-            &mut canvas,
-            &self.network_theme,
-            (0..count).map(|i| {
-                if options.is_some() {
-                    aurora_ui::Region::new(
-                        permission_button_x(i, count),
-                        NETWORK_BUTTON_Y,
-                        NETWORK_BUTTON_W,
-                        NETWORK_BUTTON_H,
+        let root = Element::column()
+            .size(width as f32, height as f32)
+            .bg(theme.surface)
+            .padding(22.0, NETWORK_INSET as f32, 20.0, NETWORK_INSET as f32)
+            .child(
+                Element::text(
+                    labels[1].clone(),
+                    TextStyle::new(18.0, 24.0, "Inter").weight(WEIGHT_TITLE),
+                )
+                .h(24.0)
+                .text_color(theme.text)
+                .single_line(),
+            )
+            .child(
+                Element::row()
+                    .w_full()
+                    .margin(9.0, 0.0, 0.0, 0.0)
+                    .child(
+                        Element::text(app, app_style)
+                            .text_color(theme.text)
+                            .single_line(),
                     )
-                    .rounded(8.)
-                } else {
-                    aurora_ui::Region::new(
-                        confirm_button_x(i),
-                        confirm_button_y(height),
-                        CONFIRM_BUTTON_W,
-                        CONFIRM_BUTTON_H,
-                    )
-                    .rounded(10.)
-                }
-            }),
-        );
-        canvas_node(1, width, height, &canvas, Vec::new())
+                    .child(
+                        Element::text(format!(" {}", labels[2]), body)
+                            .text_color(theme.text_2)
+                            .single_line()
+                            .flex_1()
+                            .min_w(0.0),
+                    ),
+            )
+            .child(
+                Element::text(labels[3].clone(), body)
+                    .margin(9.0, 0.0, 0.0, 0.0)
+                    .text_color(theme.text_2)
+                    .max_lines(2),
+            )
+            .child(Element::spacer())
+            .child(btn_row);
+
+        layout_at_scale(
+            root,
+            width,
+            height,
+            Some(&self.text),
+            &mut IdGen::new(1),
+            output_scale,
+        )
+        .root
     }
 
     fn move_selection(&mut self, delta: i32) {
@@ -1667,7 +1539,7 @@ impl AuroraApp for App {
             self.width = ctx.width().max(1) as u32;
             self.height = ctx.height().max(1) as u32;
         }
-        self.draw(ctx.feedback_mut())
+        self.draw(ctx.scale_factor())
     }
 
     fn on_paste(&mut self, ctx: &mut AppContext<'_>, text: String) {

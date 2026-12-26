@@ -1,19 +1,15 @@
 //! Skia + `aurora-scene` rendering for Shell transient overlays:
 //! notification toasts, volume/brightness OSD, clipboard history popover,
-//! and the Alt+Tab / window-switcher overlay.
+//! and the Alt+Tab / window-switcher overlay, laid out via `aurora_ui::flex` (`taffy`).
 
-use super::dock::{
-    IdGen, alpha_mask_icon, orb_gradient, push_control_highlight, region_rect, submit_scene,
-    submit_with_effects,
-};
+use super::dock::{alpha_mask_icon, orb_gradient, submit_scene, submit_with_effects};
 use super::*;
 
-use aurora_scene::{
-    Fill, Label as SceneLabel, Node as SceneNode, Rect as SceneRect, Semantics, Stroke, TextAlign,
-};
+use aurora_scene::{CursorHint, Label as SceneLabel, Semantics, TextAlign};
+use aurora_ui::flex::{Element as E, LayoutAlignItems, LayoutJustify, layout_to_scene};
 
 impl Shell {
-    /// Draw a single notification toast card via `aurora-scene` + Skia.
+    /// Draw a single notification toast card via `taffy` Flex -> `aurora-scene` + Skia.
     pub(super) fn draw_toast(&mut self, index: usize) -> Result<()> {
         let palette = self.palette();
         let theme = aurora_common::theme::Theme::from(&self.settings);
@@ -65,166 +61,173 @@ impl Shell {
         toast.feedback.sample(theme.reduce_motion);
         let close_hover = toast.feedback.opacity(close);
 
-        let mut ids = IdGen(2);
-        let mut root = SceneNode::new(1, SceneRect::xywh(0, 0, width, height));
-        root.semantics = Some(Semantics {
-            role: "status".into(),
-            label: "toast".into(),
-            disabled: false,
-        });
+        let icon_bitmap = self
+            .dock_icon(icon_key, 16)
+            .or_else(|| self.dock_icon("aurora", 16));
+
+        let mut root_el = E::box_()
+            .size(width as f32, height as f32)
+            .relative()
+            .semantics(Semantics {
+                role: "status".into(),
+                label: "toast".into(),
+                disabled: false,
+            });
 
         // Soft shadow ring around the card.
         for step in 0..TOAST_SHADOW {
             let inset = step;
             let alpha = (4 + step * 4).clamp(4, 28) as u8;
-            let mut sh = SceneNode::new(
-                ids.next(),
-                SceneRect::xywh(inset, inset, width - inset * 2, height - inset * 2),
+            root_el = root_el.child(
+                E::box_()
+                    .size((width - inset * 2) as f32, (height - inset * 2) as f32)
+                    .radius(chrome::TOAST_RADIUS + (TOAST_SHADOW - step) as f32)
+                    .bg([0, 0, 0, alpha])
+                    .absolute()
+                    .inset(Some(inset as f32), None, None, Some(inset as f32)),
             );
-            sh.radius = chrome::TOAST_RADIUS + (TOAST_SHADOW - step) as f32;
-            sh.fill = Some(Fill::Solid([0, 0, 0, alpha]));
-            root.children.push(sh);
         }
-
-        let card_y = TOAST_SHADOW;
-        let mut card = SceneNode::new(
-            ids.next(),
-            SceneRect::xywh(TOAST_SHADOW, card_y, chrome::TOAST_W, card_height),
-        );
-        card.radius = chrome::TOAST_RADIUS;
-        card.fill = Some(Fill::Solid(palette.launcher_bg.as_rgba()));
-        card.stroke = Some(Stroke::new(palette.glass_border.as_rgba(), 1.0));
-        root.children.push(card);
 
         // Aurora gradient icon badge + white star glyph.
-        let icon_x = TOAST_SHADOW + chrome::TOAST_PAD;
-        let icon_y = card_y + chrome::TOAST_PAD;
-        let mut badge = SceneNode::new(
-            ids.next(),
-            SceneRect::xywh(icon_x, icon_y, chrome::TOAST_ICON, chrome::TOAST_ICON),
-        );
-        badge.radius = chrome::TOAST_ICON_RADIUS;
-        badge.fill = Some(orb_gradient());
-        let icon_bitmap = self
-            .dock_icon(icon_key, 16)
-            .or_else(|| self.dock_icon("aurora", 16));
+        let mut badge = E::row()
+            .size(chrome::TOAST_ICON as f32, chrome::TOAST_ICON as f32)
+            .radius(chrome::TOAST_ICON_RADIUS)
+            .fill(orb_gradient())
+            .align_items(LayoutAlignItems::CENTER)
+            .justify_content(LayoutJustify::CENTER)
+            .flex_shrink(0.0);
         if let Some(icon) = icon_bitmap {
-            let gx = (chrome::TOAST_ICON - 16) / 2;
-            let gy = (chrome::TOAST_ICON - 16) / 2;
-            let mut glyph = SceneNode::new(ids.next(), SceneRect::xywh(gx, gy, 16, 16));
-            glyph.image = Some(alpha_mask_icon(&icon, [255, 255, 255, 255]));
-            badge.children.push(glyph);
+            badge = badge.child(E::image(alpha_mask_icon(&icon, [255, 255, 255, 255])).size(16.0, 16.0));
         }
-        root.children.push(badge);
 
-        // Title + wrapped body (max 2 lines).
-        let text_left = TOAST_SHADOW + chrome::TOAST_PAD + chrome::TOAST_ICON + 9;
-        let text_width = (close.x as i32 - text_left - 6).max(1);
-        let mut title_n = SceneNode::new(
-            ids.next(),
-            SceneRect::xywh(
-                text_left,
-                card_y + chrome::TOAST_PAD - 1,
-                text_width,
-                TOAST_TITLE_LINE.ceil() as i32,
-            ),
-        );
-        title_n.label = Some(
-            SceneLabel::new(
-                &title,
-                TextStyle::new(TOAST_TITLE_FONT, TOAST_TITLE_LINE, "Inter").weight(WEIGHT_STRONG),
-            )
-            .color(palette.text.as_rgba())
-            .single_line(),
-        );
-        root.children.push(title_n);
-
-        if !body.is_empty() {
-            let mut body_n = SceneNode::new(
-                ids.next(),
-                SceneRect::xywh(
-                    text_left,
-                    card_y + chrome::TOAST_PAD + chrome::TOAST_TITLE_H,
-                    text_width,
-                    (TOAST_BODY_LINE * 2.0).ceil() as i32,
-                ),
-            );
-            body_n.label = Some(
+        let mut text_col = E::column().flex_1().min_w(1.0).child(
+            E::label(
                 SceneLabel::new(
-                    &body,
-                    TextStyle::new(TOAST_BODY_FONT, TOAST_BODY_LINE, "Inter"),
+                    &title,
+                    TextStyle::new(TOAST_TITLE_FONT, TOAST_TITLE_LINE, "Inter").weight(WEIGHT_STRONG),
                 )
-                .color(palette.secondary.as_rgba())
-                .max_lines(2),
+                .color(palette.text.as_rgba())
+                .single_line(),
+            )
+            .w_full()
+            .h(TOAST_TITLE_LINE.ceil()),
+        );
+        if !body.is_empty() {
+            text_col = text_col.child(
+                E::label(
+                    SceneLabel::new(
+                        &body,
+                        TextStyle::new(TOAST_BODY_FONT, TOAST_BODY_LINE, "Inter"),
+                    )
+                    .color(palette.secondary.as_rgba())
+                    .max_lines(2),
+                )
+                .w_full()
+                .h((TOAST_BODY_LINE * 2.0).ceil())
+                .margin(1.0, 0.0, 0.0, 0.0),
             );
-            root.children.push(body_n);
         }
 
-        // Close button (`×`).
-        let mut close_n = SceneNode::new(ids.next(), region_rect(close));
-        close_n.radius = 4.0;
-        close_n.interactive = true;
-        if close_hover > 0.01 {
-            close_n.fill = Some(Fill::Solid(theme.card_hover()));
-        }
-        close_n.label = Some(
+        let mut close_btn = E::label(
             SceneLabel::new("×", TextStyle::new(13.0, 15.0, "Inter"))
                 .color(palette.tertiary.as_rgba())
                 .align(TextAlign::Center)
                 .single_line()
                 .vertical_center(),
-        );
-        root.children.push(close_n);
+        )
+        .name("toast.close")
+        .size(chrome::TOAST_CLOSE as f32, chrome::TOAST_CLOSE as f32)
+        .radius(4.0)
+        .interactive()
+        .flex_shrink(0.0);
+        if close_hover > 0.01 {
+            close_btn = close_btn.bg(theme.card_hover());
+        }
+
+        let top_row = E::row()
+            .w_full()
+            .gap(9.0)
+            .align_items(LayoutAlignItems::START)
+            .child(badge)
+            .child(text_col)
+            .child(close_btn);
+
+        let track_w = chrome::TOAST_W - 2 * chrome::TOAST_PAD;
+        let life_w = (track_w as f32 * life as f32 / TOAST_LIFE_STEPS as f32).round() as i32;
+        let mut life_track = E::row()
+            .w_full()
+            .h(chrome::TOAST_LIFE_H as f32)
+            .radius(1.0)
+            .bg(palette.button_dim.as_rgba())
+            .flex_shrink(0.0);
+        if life_w > 0 {
+            life_track = life_track.child(
+                E::box_()
+                    .size(life_w as f32, chrome::TOAST_LIFE_H as f32)
+                    .radius(1.0)
+                    .bg(palette.accent.as_rgba()),
+            );
+        }
+
+        let card_y = TOAST_SHADOW;
+        let mut card = E::column()
+            .name("toast.card")
+            .size(chrome::TOAST_W as f32, card_height as f32)
+            .padding(
+                chrome::TOAST_PAD as f32,
+                chrome::TOAST_PAD as f32,
+                0.0,
+                chrome::TOAST_PAD as f32,
+            )
+            .radius(chrome::TOAST_RADIUS)
+            .bg(palette.launcher_bg.as_rgba())
+            .border(palette.glass_border.as_rgba(), 1.0)
+            .relative()
+            .absolute()
+            .inset(Some(card_y as f32), None, None, Some(TOAST_SHADOW as f32))
+            .child(top_row)
+            .child(E::spacer())
+            .child(life_track);
+
+        // Action buttons (B16) when supplied by the sender.
+        for (btn_region, btn_label) in &action_buttons {
+            card = card.child(
+                E::label(
+                    SceneLabel::new(
+                        btn_label,
+                        TextStyle::new(9.5, 13.0, "Inter").weight(WEIGHT_LABEL),
+                    )
+                    .color(palette.text.as_rgba())
+                    .align(TextAlign::Center)
+                    .single_line()
+                    .vertical_center(),
+                )
+                .size(btn_region.width as f32, btn_region.height as f32)
+                .radius(5.0)
+                .bg(theme.accent_soft)
+                .border(theme.accent, 1.0)
+                .interactive()
+                .cursor(CursorHint::Pointer)
+                .absolute()
+                .inset(
+                    Some((btn_region.y as i32 - card_y) as f32),
+                    None,
+                    None,
+                    Some((btn_region.x as i32 - TOAST_SHADOW) as f32),
+                ),
+            );
+        }
+
+        root_el = root_el.child(card);
+        let fonts = self.ribbon_text.engine();
+        let out = layout_to_scene(root_el, width, height, Some(fonts));
+
         if std::env::var_os("AURORA_LAYOUT_DUMP").is_some() {
             dump_region(
                 "toast.card",
                 Region::new(TOAST_SHADOW, card_y, chrome::TOAST_W, card_height),
             );
             dump_region("toast.close", close);
-        }
-
-        // Action buttons (B16) when supplied by the sender.
-        for (btn_region, btn_label) in &action_buttons {
-            let mut btn = SceneNode::new(ids.next(), region_rect(*btn_region));
-            btn.radius = 5.0;
-            btn.fill = Some(Fill::Solid(theme.accent_soft));
-            btn.stroke = Some(Stroke::new(theme.accent, 1.0));
-            btn.interactive = true;
-            btn.cursor = aurora_scene::CursorHint::Pointer;
-            btn.label = Some(
-                SceneLabel::new(
-                    btn_label,
-                    TextStyle::new(9.5, 13.0, "Inter").weight(WEIGHT_LABEL),
-                )
-                .color(palette.text.as_rgba())
-                .align(TextAlign::Center)
-                .single_line()
-                .vertical_center(),
-            );
-            root.children.push(btn);
-        }
-
-        // Countdown bar pinned to bottom of card.
-        let track_w = chrome::TOAST_W - 2 * chrome::TOAST_PAD;
-        let bar_x = TOAST_SHADOW + chrome::TOAST_PAD;
-        let bar_y = card_y + card_height - chrome::TOAST_LIFE_H;
-        let mut track = SceneNode::new(
-            ids.next(),
-            SceneRect::xywh(bar_x, bar_y, track_w, chrome::TOAST_LIFE_H),
-        );
-        track.radius = 1.0;
-        track.fill = Some(Fill::Solid(palette.button_dim.as_rgba()));
-        root.children.push(track);
-
-        let life_w = (track_w as f32 * life as f32 / TOAST_LIFE_STEPS as f32).round() as i32;
-        if life_w > 0 {
-            let mut bar = SceneNode::new(
-                ids.next(),
-                SceneRect::xywh(bar_x, bar_y, life_w, chrome::TOAST_LIFE_H),
-            );
-            bar.radius = 1.0;
-            bar.fill = Some(Fill::Solid(palette.accent.as_rgba()));
-            root.children.push(bar);
         }
 
         if has_acrylic && let Some(acrylic) = self.toasts[index].acrylic.as_ref() {
@@ -239,7 +242,6 @@ impl Shell {
             acrylic.set_enabled(i32::from(!self.settings.opaque_panels()));
         }
 
-        let fonts = self.ribbon_text.engine();
         let Some(toast) = self.toasts.get_mut(index) else {
             return Ok(());
         };
@@ -248,14 +250,14 @@ impl Shell {
             &mut toast.pool,
             fonts,
             &theme,
-            &root,
+            &out.root,
             (width, height),
             opacity,
             toast.feedback.effects(&theme, [close.background()]),
         )
     }
 
-    /// Draw the volume/brightness/mute OSD capsule via `aurora-scene` + Skia.
+    /// Draw the volume/brightness/mute OSD capsule via `taffy` Flex -> `aurora-scene` + Skia.
     pub(super) fn draw_osd(&mut self) -> Result<()> {
         let palette = self.palette();
         let theme = aurora_common::theme::Theme::from(&self.settings);
@@ -268,96 +270,123 @@ impl Shell {
         let value = osd.value.min(100);
         let opacity = osd.appear.position().clamp(0.0, 1.0);
 
-        let mut ids = IdGen(2);
-        let mut root = SceneNode::new(1, SceneRect::xywh(0, 0, width, height));
-        root.semantics = Some(Semantics {
-            role: "status".into(),
-            label: "osd".into(),
-            disabled: false,
-        });
-
-        let mut shadow = SceneNode::new(ids.next(), SceneRect::xywh(2, 2, width - 4, height - 4));
-        shadow.radius = 20.0;
-        shadow.fill = Some(Fill::Solid([0, 0, 0, 80]));
-        root.children.push(shadow);
-
-        let mut card = SceneNode::new(ids.next(), SceneRect::xywh(4, 4, width - 8, height - 8));
-        card.radius = 18.0;
-        card.fill = Some(Fill::Solid(palette.launcher_bg.as_rgba()));
-        root.children.push(card);
-
         let (icon_name, fallback_glyph, label) = match kind.as_str() {
             "brightness" => ("brightness", "☀", l10n::t(l10n::Key::Brightness)),
             "mute" => ("volume", "×", l10n::t(l10n::Key::Muted)),
             _ => ("volume", "●", l10n::t(l10n::Key::Volume)),
         };
-        if let Some(icon) = self.status_icon(icon_name, 20) {
-            let mut ic = SceneNode::new(ids.next(), SceneRect::xywh(20, 20, 20, 20));
+        let icon_el = if let Some(icon) = self.status_icon(icon_name, 20) {
             let tint = if kind == "mute" {
                 palette.tertiary.as_rgba()
             } else {
                 palette.text.as_rgba()
             };
-            ic.image = Some(alpha_mask_icon(&icon, tint));
-            root.children.push(ic);
+            E::image(alpha_mask_icon(&icon, tint))
+                .size(20.0, 20.0)
+                .margin(16.0, 0.0, 0.0, 0.0)
+                .flex_shrink(0.0)
         } else {
-            let mut ic = SceneNode::new(ids.next(), SceneRect::xywh(20, 18, 24, 24));
-            ic.label = Some(
+            E::label(
                 SceneLabel::new(fallback_glyph, TextStyle::new(18.0, 22.0, "Inter"))
                     .color(palette.text.as_rgba())
                     .single_line()
                     .vertical_center(),
-            );
-            root.children.push(ic);
-        }
-
-        let mut lbl = SceneNode::new(
-            ids.next(),
-            SceneRect::xywh(56, 18, (width - 120).max(1), 18),
-        );
-        lbl.label = Some(
-            SceneLabel::new(
-                label,
-                TextStyle::new(13.0, 18.0, "Inter").weight(WEIGHT_LABEL),
             )
-            .color(palette.text.as_rgba())
-            .single_line(),
-        );
-        root.children.push(lbl);
+            .size(20.0, 24.0)
+            .margin(14.0, 0.0, 0.0, 0.0)
+            .flex_shrink(0.0)
+        };
 
         let value_label = if kind == "mute" {
             "—".to_string()
         } else {
             format!("{value}%")
         };
-        let mut val_n = SceneNode::new(ids.next(), SceneRect::xywh(width - 84, 18, 64, 18));
-        val_n.label = Some(
-            SceneLabel::new(value_label, TextStyle::new(13.0, 18.0, "Inter"))
-                .color(palette.secondary.as_rgba())
-                .align(TextAlign::Right)
-                .single_line(),
-        );
-        root.children.push(val_n);
-
-        // Level track at (56, 44, width - 76, 8) — verified by `scripts/test-osd.sh`.
-        let track_x = 56;
         let track_w = (width - 76).max(1);
-        let mut track = SceneNode::new(ids.next(), SceneRect::xywh(track_x, 44, track_w, 8));
-        track.radius = 4.0;
-        track.fill = Some(Fill::Solid(palette.search_bg.as_rgba()));
-        root.children.push(track);
-
+        let mut track = E::row()
+            .w_full()
+            .h(8.0)
+            .radius(4.0)
+            .bg(palette.search_bg.as_rgba())
+            .margin(8.0, 0.0, 0.0, 0.0);
         if kind != "mute" && value > 0 {
             let filled = (track_w as f32 * (value as f32 / 100.0)).round() as i32;
             if filled > 0 {
-                let mut bar = SceneNode::new(ids.next(), SceneRect::xywh(track_x, 44, filled, 8));
-                bar.radius = 4.0;
-                bar.fill = Some(Fill::Solid(palette.accent.as_rgba()));
-                root.children.push(bar);
+                track = track.child(
+                    E::box_()
+                        .size(filled as f32, 8.0)
+                        .radius(4.0)
+                        .bg(palette.accent.as_rgba()),
+                );
             }
         }
 
+        // Level track lands at (56, 44, width - 76, 8) — verified by `scripts/test-osd.sh`.
+        let right_col = E::column()
+            .flex_1()
+            .min_w(1.0)
+            .margin(14.0, 0.0, 0.0, 16.0)
+            .child(
+                E::row()
+                    .w_full()
+                    .h(18.0)
+                    .align_items(LayoutAlignItems::CENTER)
+                    .child(
+                        E::label(
+                            SceneLabel::new(
+                                label,
+                                TextStyle::new(13.0, 18.0, "Inter").weight(WEIGHT_LABEL),
+                            )
+                            .color(palette.text.as_rgba())
+                            .single_line(),
+                        )
+                        .flex_1()
+                        .min_w(1.0)
+                        .h(18.0),
+                    )
+                    .child(
+                        E::label(
+                            SceneLabel::new(value_label, TextStyle::new(13.0, 18.0, "Inter"))
+                                .color(palette.secondary.as_rgba())
+                                .align(TextAlign::Right)
+                                .single_line(),
+                        )
+                        .size(64.0, 18.0)
+                        .flex_shrink(0.0),
+                    ),
+            )
+            .child(track);
+
+        let card = E::row()
+            .size((width - 8) as f32, (height - 8) as f32)
+            .padding(0.0, 16.0, 0.0, 16.0)
+            .radius(18.0)
+            .bg(palette.launcher_bg.as_rgba())
+            .absolute()
+            .inset(Some(4.0), None, None, Some(4.0))
+            .child(icon_el)
+            .child(right_col);
+
+        let root_el = E::box_()
+            .size(width as f32, height as f32)
+            .relative()
+            .semantics(Semantics {
+                role: "status".into(),
+                label: "osd".into(),
+                disabled: false,
+            })
+            .child(
+                E::box_()
+                    .size((width - 4) as f32, (height - 4) as f32)
+                    .radius(20.0)
+                    .bg([0, 0, 0, 80])
+                    .absolute()
+                    .inset(Some(2.0), None, None, Some(2.0)),
+            )
+            .child(card);
+
         let fonts = self.ribbon_text.engine();
+        let out = layout_to_scene(root_el, width, height, Some(fonts));
         let Some(osd) = self.osd.as_mut() else {
             return Ok(());
         };
@@ -369,14 +398,14 @@ impl Shell {
             &mut osd.pool,
             fonts,
             &theme,
-            &root,
+            &out.root,
             (width, height),
             opacity,
         )
     }
 
     /// Paint the launcher overlay: fullscreen app grid (`launcher.rs`) or
-    /// Alt+Tab window switcher via `aurora-scene` + Skia.
+    /// Alt+Tab window switcher via `taffy` Flex -> `aurora-scene` + Skia.
     pub(super) fn draw_launcher(&mut self) -> Result<()> {
         if !self.launcher.as_ref().is_some_and(|l| {
             l.mode == OverlayMode::Apps && l.focus == LauncherFocus::Search && !l.closing
@@ -408,41 +437,6 @@ impl Shell {
         let opacity = launcher.appear.position().clamp(0.0, 1.0);
         let mut selected_idx = launcher.selected;
 
-        let mut ids = IdGen(2);
-        let mut root = SceneNode::new(1, SceneRect::xywh(0, 0, width, height));
-        let mut card = SceneNode::new(ids.next(), SceneRect::xywh(0, 0, width, height));
-        card.radius = 20.0;
-        card.fill = Some(Fill::Solid(palette.launcher_bg.as_rgba()));
-        root.children.push(card);
-
-        let mut bar = SceneNode::new(ids.next(), SceneRect::xywh(24, 0, 48, 2));
-        bar.radius = 1.0;
-        bar.fill = Some(Fill::Solid(palette.accent.as_rgba()));
-        root.children.push(bar);
-
-        let mut heading = SceneNode::new(ids.next(), SceneRect::xywh(24, 24, 300, 24));
-        heading.label = Some(
-            SceneLabel::new(
-                "Switch windows",
-                TextStyle::new(18.0, 24.0, "Inter").weight(WEIGHT_TITLE),
-            )
-            .color(palette.text.as_rgba())
-            .single_line(),
-        );
-        root.children.push(heading);
-
-        let mut close_btn = SceneNode::new(ids.next(), region_rect(close));
-        close_btn.radius = 8.0;
-        close_btn.fill = Some(Fill::Solid(palette.button.as_rgba()));
-        close_btn.label = Some(
-            SceneLabel::new("×", TextStyle::new(16.0, 18.0, "Inter"))
-                .color(palette.secondary.as_rgba())
-                .align(TextAlign::Center)
-                .single_line()
-                .vertical_center(),
-        );
-        root.children.push(close_btn);
-
         let windows: Vec<_> = self
             .windows
             .iter()
@@ -450,108 +444,179 @@ impl Shell {
             .take(3)
             .cloned()
             .collect();
-        let mut buttons = Vec::new();
-        if windows.is_empty() {
-            let mut empty = SceneNode::new(
-                ids.next(),
-                SceneRect::xywh(24, 140, (width - 48).max(1), 20),
-            );
-            empty.label = Some(
-                SceneLabel::new(
-                    "No windows on this workspace",
-                    TextStyle::new(14.0, 20.0, "Inter"),
-                )
-                .color(palette.secondary.as_rgba()),
-            );
-            root.children.push(empty);
-        } else {
-            selected_idx = selected_idx.min(windows.len() - 1);
-            for (index, window) in windows.iter().enumerate() {
-                let x = 24;
-                let y = 80 + index as i32 * 88;
-                let selected = index == selected_idx;
-                let active = Some(window.id) == self.active;
-                let tile = Region::new(x, y, 472, 76);
 
-                if active {
-                    let mut active_line =
-                        SceneNode::new(ids.next(), SceneRect::xywh(x + 16, 46, 440, 2));
-                    active_line.radius = 1.0;
-                    active_line.fill = Some(Fill::Solid([
-                        palette.accent.r(),
-                        palette.accent.g(),
-                        palette.accent.b(),
-                        220,
-                    ]));
-                    root.children.push(active_line);
-                }
-
-                let mut row = SceneNode::new(ids.next(), region_rect(tile));
-                row.radius = 14.0;
-                row.interactive = true;
-                row.fill = Some(Fill::Solid(if selected {
-                    [
-                        palette.accent.r(),
-                        palette.accent.g(),
-                        palette.accent.b(),
-                        48,
-                    ]
-                } else {
-                    palette.card.as_rgba()
-                }));
-
-                let mut badge = SceneNode::new(ids.next(), SceneRect::xywh(16, 16, 44, 44));
-                badge.radius = 12.0;
-                badge.fill = Some(Fill::Solid([
-                    palette.accent.r(),
-                    palette.accent.g(),
-                    palette.accent.b(),
-                    90,
-                ]));
-                badge.label = Some(
-                    SceneLabel::new("W", TextStyle::new(18.0, 22.0, "Inter"))
-                        .color(palette.text.as_rgba())
+        let mut card = E::column()
+            .size(width as f32, height as f32)
+            .padding(0.0, 24.0, 24.0, 24.0)
+            .radius(20.0)
+            .bg(palette.launcher_bg.as_rgba())
+            .relative()
+            .child(
+                E::box_()
+                    .size(48.0, 2.0)
+                    .radius(1.0)
+                    .bg(palette.accent.as_rgba()),
+            )
+            .child(
+                E::row()
+                    .w_full()
+                    .h(24.0)
+                    .margin(22.0, 0.0, 0.0, 0.0)
+                    .align_items(LayoutAlignItems::CENTER)
+                    .child(
+                        E::label(
+                            SceneLabel::new(
+                                "Switch windows",
+                                TextStyle::new(18.0, 24.0, "Inter").weight(WEIGHT_TITLE),
+                            )
+                            .color(palette.text.as_rgba())
+                            .single_line(),
+                        )
+                        .size(300.0, 24.0),
+                    ),
+            )
+            .child(
+                E::label(
+                    SceneLabel::new("×", TextStyle::new(16.0, 18.0, "Inter"))
+                        .color(palette.secondary.as_rgba())
                         .align(TextAlign::Center)
                         .single_line()
                         .vertical_center(),
-                );
-                row.children.push(badge);
+                )
+                .size(close.width as f32, close.height as f32)
+                .radius(8.0)
+                .bg(palette.button.as_rgba())
+                .absolute()
+                .inset(Some(close.y as f32), None, None, Some(close.x as f32)),
+            );
 
+        if windows.is_empty() {
+            card = card.child(
+                E::label(
+                    SceneLabel::new(
+                        "No windows on this workspace",
+                        TextStyle::new(14.0, 20.0, "Inter"),
+                    )
+                    .color(palette.secondary.as_rgba()),
+                )
+                .w_full()
+                .h(20.0)
+                .margin(92.0, 0.0, 0.0, 0.0),
+            );
+        } else {
+            selected_idx = selected_idx.min(windows.len() - 1);
+            let mut list = E::column().w_full().gap(12.0).margin(32.0, 0.0, 0.0, 0.0);
+            for (index, window) in windows.iter().enumerate() {
+                let selected = index == selected_idx;
+                let active = Some(window.id) == self.active;
+                if active {
+                    card = card.child(
+                        E::box_()
+                            .size(440.0, 2.0)
+                            .radius(1.0)
+                            .bg([
+                                palette.accent.r(),
+                                palette.accent.g(),
+                                palette.accent.b(),
+                                220,
+                            ])
+                            .absolute()
+                            .inset(Some(46.0), None, None, Some(40.0)),
+                    );
+                }
                 let title_text = if window.title.is_empty() {
                     window.app_id.as_str()
                 } else {
                     window.title.as_str()
                 };
-                let mut t_node = SceneNode::new(ids.next(), SceneRect::xywh(76, 16, 360, 20));
-                t_node.label = Some(
-                    SceneLabel::new(
-                        title_text,
-                        TextStyle::new(15.0, 20.0, "Inter").weight(WEIGHT_TITLE),
-                    )
-                    .color(palette.text.as_rgba())
-                    .single_line(),
-                );
-                row.children.push(t_node);
-
                 let subtitle = if window.minimized {
                     "Minimized".to_string()
                 } else {
                     window.app_id.clone()
                 };
-                let mut s_node = SceneNode::new(ids.next(), SceneRect::xywh(76, 42, 360, 16));
-                s_node.label = Some(
-                    SceneLabel::new(subtitle, TextStyle::new(12.0, 16.0, "Inter"))
-                        .color(palette.secondary.as_rgba())
-                        .single_line(),
-                );
-                row.children.push(s_node);
-
-                root.children.push(row);
-                buttons.push((tile, LauncherAction::Window(window.id)));
+                let row = E::row()
+                    .name(format!("sw.win.{index}"))
+                    .size(472.0, 76.0)
+                    .p(16.0)
+                    .gap(16.0)
+                    .radius(14.0)
+                    .align_items(LayoutAlignItems::CENTER)
+                    .interactive()
+                    .bg(if selected {
+                        [
+                            palette.accent.r(),
+                            palette.accent.g(),
+                            palette.accent.b(),
+                            48,
+                        ]
+                    } else {
+                        palette.card.as_rgba()
+                    })
+                    .child(
+                        E::label(
+                            SceneLabel::new("W", TextStyle::new(18.0, 22.0, "Inter"))
+                                .color(palette.text.as_rgba())
+                                .align(TextAlign::Center)
+                                .single_line()
+                                .vertical_center(),
+                        )
+                        .size(44.0, 44.0)
+                        .radius(12.0)
+                        .bg([
+                            palette.accent.r(),
+                            palette.accent.g(),
+                            palette.accent.b(),
+                            90,
+                        ])
+                        .flex_shrink(0.0),
+                    )
+                    .child(
+                        E::column()
+                            .flex_1()
+                            .min_w(1.0)
+                            .gap(6.0)
+                            .child(
+                                E::label(
+                                    SceneLabel::new(
+                                        title_text,
+                                        TextStyle::new(15.0, 20.0, "Inter").weight(WEIGHT_TITLE),
+                                    )
+                                    .color(palette.text.as_rgba())
+                                    .single_line(),
+                                )
+                                .w_full()
+                                .h(20.0),
+                            )
+                            .child(
+                                E::label(
+                                    SceneLabel::new(subtitle, TextStyle::new(12.0, 16.0, "Inter"))
+                                        .color(palette.secondary.as_rgba())
+                                        .single_line(),
+                                )
+                                .w_full()
+                                .h(16.0),
+                            ),
+                    );
+                list = list.child(row);
             }
+            card = card.child(list);
         }
 
         let fonts = self.ribbon_text.engine();
+        let out = layout_to_scene(card, width, height, Some(fonts));
+        let buttons: Vec<(Region, LauncherAction)> = windows
+            .iter()
+            .enumerate()
+            .filter_map(|(i, w)| {
+                out.rect(&format!("sw.win.{i}")).map(|r| {
+                    (
+                        Region::new(r.left, r.top, r.width(), r.height()),
+                        LauncherAction::Window(w.id),
+                    )
+                })
+            })
+            .collect();
+
         let Some(launcher) = self.launcher.as_mut() else {
             return Ok(());
         };
@@ -562,7 +627,7 @@ impl Shell {
             &mut launcher.pool,
             fonts,
             &theme,
-            &root,
+            &out.root,
             (width, height),
             opacity,
             launcher
@@ -571,7 +636,7 @@ impl Shell {
         )
     }
 
-    /// Paint the clipboard history popover via `aurora-scene` + Skia.
+    /// Paint the clipboard history popover via `taffy` Flex -> `aurora-scene` + Skia.
     pub(super) fn draw_clipboard(&mut self) -> Result<()> {
         let palette = self.palette();
         let theme = aurora_common::theme::Theme::from(&self.settings);
@@ -631,7 +696,9 @@ impl Shell {
         ]
         .map(|(action, key, enabled)| {
             let label = l10n::t(key);
-            let btn_w = fonts.measure_styled(&label, caption_style).ceil() as i32 + 2 * action_pad;
+            let btn_w = (fonts.measure_styled(&label, caption_style).ceil() as i32
+                + 2 * action_pad)
+                .min(inner / 2);
             (action, label, enabled, btn_w)
         });
         let actions_width = buttons[0].3 + buttons[1].3 + action_gap;
@@ -657,11 +724,6 @@ impl Shell {
             heading_content + scaled(10) + if stacked { scaled(9) + action_h } else { 0 }
         } else {
             CLIP_HEAD
-        };
-        let actions_y = if stacked {
-            heading_content + scaled(9)
-        } else {
-            (heading_content - action_h) / 2
         };
         let privacy = l10n::t(l10n::Key::ClipboardPrivacy);
         let privacy_w = (inner - 17).max(1);
@@ -711,357 +773,396 @@ impl Shell {
             .map(|name| self.status_icon(name, 15));
 
         let fonts = self.ribbon_text.engine();
-        let mut ids = IdGen(2);
-        let mut root = SceneNode::new(1, SceneRect::xywh(0, 0, width, height));
-        root.semantics = Some(Semantics {
-            role: "dialog".into(),
-            label: "clipboard".into(),
-            disabled: false,
-        });
-
-        // `.scrim` background wash.
         let scrim_rgba = if self.settings.dark {
             [2, 5, 6, 133]
         } else {
             [232, 240, 236, 153]
         };
-        root.fill = Some(Fill::Solid(scrim_rgba));
-
         let x = (width - card_w) / 2;
         let y = (height - card_h) / 2;
-        dump_region("clipboard.card", Region::new(x, y, card_w, card_h));
 
-        // Shadow layers under card.
-        for (index, alpha) in [(3_i32, 24u8), (2, 40), (1, 60)] {
-            let mut sh = SceneNode::new(
-                ids.next(),
-                SceneRect::xywh(x - index, y + index * 3, card_w + index * 2, card_h + index),
-            );
-            sh.radius = CLIP_RADIUS + index as f32;
-            sh.fill = Some(Fill::Solid([0, 0, 0, alpha]));
-            root.children.push(sh);
-        }
-
-        let mut card = SceneNode::new(ids.next(), SceneRect::xywh(x, y, card_w, card_h));
-        card.radius = CLIP_RADIUS;
-        card.fill = Some(Fill::Solid(palette.launcher_bg.as_rgba()));
-        card.stroke = Some(Stroke::new(palette.glass_border.as_rgba(), 1.0));
-        root.children.push(card);
-
-        let head_top = y + inset;
-        dump_region(
-            "clipboard.heading",
-            Region::new(x + inset + heading_x, head_top, heading_w, heading_content),
-        );
-        let orb_x = x + inset;
-        let orb_y = head_top + (heading_content - 26) / 2;
-        let mut orb = SceneNode::new(ids.next(), SceneRect::xywh(orb_x, orb_y, 26, 26));
-        orb.radius = 8.0;
-        orb.fill = Some(orb_gradient());
+        // `.clip-head` built with `taffy` Flex (row or stacked column when large).
+        let mut orb = E::row()
+            .size(26.0, 26.0)
+            .radius(8.0)
+            .fill(orb_gradient())
+            .align_items(LayoutAlignItems::CENTER)
+            .justify_content(LayoutJustify::CENTER)
+            .flex_shrink(0.0);
         if let Some(icon) = clipboard_icon {
-            let mut glyph = SceneNode::new(ids.next(), SceneRect::xywh(6, 6, 14, 14));
-            glyph.image = Some(alpha_mask_icon(&icon, [255, 255, 255, 255]));
-            orb.children.push(glyph);
+            orb = orb.child(E::image(alpha_mask_icon(&icon, [255, 255, 255, 255])).size(14.0, 14.0));
         }
-        root.children.push(orb);
-
-        let mut title_n = SceneNode::new(
-            ids.next(),
-            SceneRect::xywh(x + inset + heading_x, head_top, heading_w, title_h.max(1)),
-        );
-        title_n.label = Some(SceneLabel::new(&title, title_style).color(palette.text.as_rgba()));
-        root.children.push(title_n);
-
-        let mut note_n = SceneNode::new(
-            ids.next(),
-            SceneRect::xywh(
-                x + inset + heading_x,
-                head_top + title_h + 1,
-                heading_w,
-                caption_h.max(1),
-            ),
-        );
-        note_n.label =
-            Some(SceneLabel::new(&note, caption_style).color(palette.tertiary.as_rgba()));
-        root.children.push(note_n);
-
-        let mut right = x + card_w - inset;
-        let mut clear = Region::new(0, 0, 0, 0);
-        let mut disable = clear;
-        let mut enable = clear;
-        for ((action, label, enabled, button_width), hit) in
-            buttons.into_iter().zip([&mut clear, &mut disable])
-        {
-            let button_width = button_width.min(inner / 2);
-            right -= button_width;
-            let top = head_top + actions_y;
-            let region = Region::new(right, top, button_width, action_h);
-            if action == ClipAction::Disable {
-                dump_region("clipboard.actions", region);
-            }
-            if enabled {
-                *hit = region;
-                push_control_highlight(
-                    &mut root,
-                    &mut ids,
-                    region_rect(region),
-                    5.0,
-                    hover == Some(action),
-                    focus == Some(action),
-                    focus_color,
-                    palette.card.as_rgba(),
-                );
-            }
-            let mut lbl = SceneNode::new(
-                ids.next(),
-                SceneRect::xywh(
-                    right + action_pad,
-                    top,
-                    (button_width - 2 * action_pad).max(1),
-                    action_h,
-                ),
+        let heading_col = E::column()
+            .name("clipboard.heading")
+            .size(heading_w as f32, heading_content as f32)
+            .flex_shrink(0.0)
+            .child(
+                E::label(SceneLabel::new(&title, title_style).color(palette.text.as_rgba()))
+                    .w_full()
+                    .h(title_h.max(1) as f32),
+            )
+            .child(
+                E::label(SceneLabel::new(&note, caption_style).color(palette.tertiary.as_rgba()))
+                    .w_full()
+                    .h(caption_h.max(1) as f32)
+                    .margin(1.0, 0.0, 0.0, 0.0),
             );
-            lbl.label = Some(
+
+        // Action buttons laid out left-to-right: Disable then Clear (matching original right-to-left loop).
+        let make_action_btn = |(action, label, enabled, btn_w): (ClipAction, String, bool, i32)| {
+            let mut btn = E::label(
                 SceneLabel::new(label, caption_style)
                     .color(if enabled {
                         palette.tertiary.as_rgba()
                     } else {
                         clip_disabled(palette.tertiary).as_rgba()
                     })
-                    .single_line()
-                    .vertical_center(),
-            );
-            root.children.push(lbl);
-            right -= action_gap;
-        }
-
-        // Rows or empty/off state.
-        let list_top = head_top + heading_h;
-        let now = aurora_clipboard::now();
-        let mut rows = Vec::new();
-        if !recording || self.clipboard.is_empty() {
-            let text_w = fonts.measure_styled(&empty, empty_style).ceil() as i32;
-            let left = ((inner - text_w) / 2).max(scaled(8));
-            let empty_y = list_top
-                + if recording {
-                    (body_h - empty_h) / 2
-                } else {
-                    scaled(10)
-                };
-            let mut empty_n = SceneNode::new(
-                ids.next(),
-                SceneRect::xywh(
-                    x + inset + left,
-                    empty_y,
-                    (inner - left - scaled(8)).max(1),
-                    empty_h.max(1),
-                ),
-            );
-            empty_n.label =
-                Some(SceneLabel::new(&empty, empty_style).color(palette.secondary.as_rgba()));
-            root.children.push(empty_n);
-        }
-        if !recording {
-            let label = l10n::t(l10n::Key::ClipboardEnable);
-            let btn_style = style(10.5, 15.0).weight(WEIGHT_LABEL);
-            let text_w = fonts.measure_styled(&label, btn_style).ceil() as i32;
-            let button_w = (text_w + 2 * scaled(10)).min(inner);
-            let left = x + (card_w - button_w) / 2;
-            let top = list_top + empty_h + scaled(19);
-            let button_h = scaled(30);
-            let region = Region::new(left, top, button_w, button_h);
-            if available {
-                enable = region;
-                if focus == Some(ClipAction::Enable) {
-                    let mut ring = SceneNode::new(
-                        ids.next(),
-                        SceneRect::xywh(left - 4, top - 4, button_w + 8, button_h + 8),
-                    );
-                    ring.radius = 11.0;
-                    ring.stroke = Some(Stroke::new(focus_color, 2.0));
-                    root.children.push(ring);
-                }
-            }
-            let mut btn = SceneNode::new(ids.next(), region_rect(region));
-            btn.radius = 7.0;
-            btn.interactive = available;
-            btn.fill = Some(Fill::Solid(if available {
-                palette.accent.as_rgba()
-            } else {
-                palette.button_dim.as_rgba()
-            }));
-            btn.label = Some(
-                SceneLabel::new(label, btn_style)
-                    .color(if available {
-                        palette.on_accent.as_rgba()
-                    } else {
-                        palette.tertiary.as_rgba()
-                    })
                     .align(TextAlign::Center)
                     .single_line()
                     .vertical_center(),
-            );
-            root.children.push(btn);
-        }
+            )
+            .name(if action == ClipAction::Clear {
+                "clip.clear"
+            } else {
+                "clip.disable"
+            })
+            .size(btn_w as f32, action_h as f32)
+            .radius(5.0)
+            .flex_shrink(0.0);
+            btn.interactive = enabled;
+            if enabled && hover == Some(action) {
+                btn = btn.bg(palette.card.as_rgba());
+            }
+            if enabled && focus == Some(action) {
+                btn = btn.border(focus_color, 2.0);
+            }
+            btn
+        };
+        let actions_row = E::row()
+            .gap(action_gap as f32)
+            .justify_content(LayoutJustify::END)
+            .flex_shrink(0.0)
+            .child(make_action_btn(buttons[1].clone()))
+            .child(make_action_btn(buttons[0].clone()));
 
-        for (index, entry) in self
+        let head_el = if stacked {
+            E::column()
+                .w_full()
+                .h(heading_h as f32)
+                .child(
+                    E::row()
+                        .w_full()
+                        .h(heading_content as f32)
+                        .gap(scaled(9) as f32)
+                        .align_items(LayoutAlignItems::CENTER)
+                        .child(orb)
+                        .child(heading_col),
+                )
+                .child(
+                    E::row()
+                        .w_full()
+                        .justify_content(LayoutJustify::END)
+                        .margin(scaled(9) as f32, 0.0, 0.0, 0.0)
+                        .child(actions_row),
+                )
+        } else {
+            E::row()
+                .w_full()
+                .h(heading_h as f32)
+                .padding(0.0, 0.0, (heading_h - heading_content).max(0) as f32, 0.0)
+                .align_items(LayoutAlignItems::CENTER)
+                .child(orb)
+                .child(heading_col.margin(0.0, 0.0, 0.0, scaled(9) as f32))
+                .child(E::spacer())
+                .child(actions_row)
+        };
+
+        // Body: rows or empty/off state via `taffy` Flex.
+        let now = aurora_clipboard::now();
+        let visible_entries: Vec<&aurora_clipboard::Entry> = self
             .clipboard
             .entries()
             .iter()
             .skip(first)
             .take(if recording { visible } else { 0 })
-            .enumerate()
-        {
-            let row = Region::new(x + inset, list_top + index as i32 * row_h, inner, row_h);
-            dump_region("clipboard.row", row);
-            rows.push(row);
-            let action = ClipAction::Entry(index + first);
-            let interactive = available && !copying;
-            push_control_highlight(
-                &mut root,
-                &mut ids,
-                region_rect(row),
-                8.0,
-                interactive && hover == Some(action),
-                interactive && focus == Some(action),
-                focus_color,
-                palette.card.as_rgba(),
-            );
-            let kind = entry.kind();
-            let icon = match kind {
-                aurora_clipboard::Kind::Text => &row_icons[0],
-                aurora_clipboard::Kind::Link => &row_icons[1],
-                aurora_clipboard::Kind::Path => &row_icons[2],
-                aurora_clipboard::Kind::Command => &row_icons[3],
-                aurora_clipboard::Kind::Image => &row_icons[4],
-            };
-            let icon_color = if interactive {
-                palette.secondary.as_rgba()
+            .collect();
+        let mut body_el = E::column().w_full().h(body_h as f32).flex_shrink(0.0);
+        if !recording || self.clipboard.is_empty() {
+            let empty_lbl = E::label(
+                SceneLabel::new(&empty, empty_style)
+                    .color(palette.secondary.as_rgba())
+                    .align(TextAlign::Center),
+            )
+            .w((inner - 2 * scaled(8)).max(1) as f32)
+            .h(empty_h.max(1) as f32);
+            if recording {
+                body_el = body_el
+                    .align_items(LayoutAlignItems::CENTER)
+                    .justify_content(LayoutJustify::CENTER)
+                    .child(empty_lbl);
             } else {
-                clip_disabled(palette.secondary).as_rgba()
-            };
-            if let Some(image) = icon {
-                let mut ic = SceneNode::new(
-                    ids.next(),
-                    SceneRect::xywh(
-                        row.x as i32 + scaled(8) + 5,
-                        row.y as i32 + (row_h - 15) / 2,
-                        15,
-                        15,
-                    ),
-                );
-                ic.image = Some(alpha_mask_icon(image, icon_color));
-                root.children.push(ic);
+                let label = l10n::t(l10n::Key::ClipboardEnable);
+                let btn_style = style(10.5, 15.0).weight(WEIGHT_LABEL);
+                let text_w = fonts.measure_styled(&label, btn_style).ceil() as i32;
+                let button_w = (text_w + 2 * scaled(10)).min(inner);
+                let button_h = scaled(30);
+                let mut btn = E::label(
+                    SceneLabel::new(label, btn_style)
+                        .color(if available {
+                            palette.on_accent.as_rgba()
+                        } else {
+                            palette.tertiary.as_rgba()
+                        })
+                        .align(TextAlign::Center)
+                        .single_line()
+                        .vertical_center(),
+                )
+                .name("clip.enable")
+                .size(button_w as f32, button_h as f32)
+                .radius(7.0)
+                .bg(if available {
+                    palette.accent.as_rgba()
+                } else {
+                    palette.button_dim.as_rgba()
+                });
+                btn.interactive = available;
+                // `.clip-off { padding: 10px 8px; gap: 9px }` — ring adds 4 px padding.
+                let mut ring = E::row()
+                    .padding(4.0, 4.0, 4.0, 4.0)
+                    .radius(11.0)
+                    .margin((scaled(9) - 4).max(0) as f32, 0.0, 0.0, 0.0);
+                if available && focus == Some(ClipAction::Enable) {
+                    ring = ring.border(focus_color, 2.0);
+                }
+                body_el = body_el
+                    .align_items(LayoutAlignItems::CENTER)
+                    .padding(scaled(10) as f32, 0.0, 0.0, 0.0)
+                    .child(empty_lbl)
+                    .child(ring.child(btn));
             }
-            let text_x = scaled(8) + 26 + scaled(9);
-            let text_y = (row_h - scaled(28)) / 2;
-            let text_w = (inner - text_x - scaled(17)).clamp(1, 330);
-            let mut prev_n = SceneNode::new(
-                ids.next(),
-                SceneRect::xywh(
-                    row.x as i32 + text_x,
-                    row.y as i32 + text_y,
-                    text_w,
-                    scaled(14).max(1),
-                ),
-            );
-            prev_n.label = Some(
-                SceneLabel::new(entry.preview(), style(10.0, 14.0).weight(WEIGHT_LABEL))
-                    .color(if interactive {
-                        palette.text.as_rgba()
-                    } else {
-                        clip_disabled(palette.text).as_rgba()
-                    })
-                    .single_line(),
-            );
-            root.children.push(prev_n);
-
-            let meta = format!(
-                "{} · {}",
-                clip_kind_label(kind),
-                aurora_i18n::relative_time(now.saturating_sub(entry.at))
-            );
-            let mut meta_n = SceneNode::new(
-                ids.next(),
-                SceneRect::xywh(
-                    row.x as i32 + text_x,
-                    row.y as i32 + text_y + scaled(16),
-                    text_w,
-                    scaled(12).max(1),
-                ),
-            );
-            meta_n.label = Some(
-                SceneLabel::new(meta, caption_style)
-                    .color(palette.tertiary.as_rgba())
-                    .single_line(),
-            );
-            root.children.push(meta_n);
-
-            if index + first < CLIP_VISIBLE {
-                let hint = (index + first + 1).to_string();
-                let hint_style = TextStyle::new(7.5 * scale, 11.0 * scale, "JetBrains Mono");
-                let hint_w = fonts.measure_styled(&hint, hint_style).ceil() as i32;
-                let mut hint_n = SceneNode::new(
-                    ids.next(),
-                    SceneRect::xywh(
-                        row.x as i32 + row.width as i32 - hint_w - 12,
-                        row.y as i32 + (row_h - scaled(11)) / 2,
-                        (hint_w + 4).max(1),
-                        scaled(11).max(1),
-                    ),
-                );
-                hint_n.label = Some(
-                    SceneLabel::new(hint, hint_style)
-                        .color(palette.tertiary.as_rgba())
-                        .single_line(),
-                );
-                root.children.push(hint_n);
-            }
-        }
-
-        // Footer note & optional status banner.
-        let foot_y = y + card_h - inset - privacy_h;
-        if let Some(status) = self.clip_status {
-            let status_y = foot_y - status_h - 8;
-            let mut banner = SceneNode::new(
-                ids.next(),
-                SceneRect::xywh(x + inset, status_y, inner, status_h),
-            );
-            banner.radius = 6.0;
-            banner.fill = Some(Fill::Solid(palette.button_dim.as_rgba()));
-            let mut b_lbl = SceneNode::new(
-                ids.next(),
-                SceneRect::xywh(
-                    scaled(8),
-                    scaled(6),
-                    status_w,
-                    (status_h - scaled(12)).max(1),
-                ),
-            );
-            b_lbl.label = Some(SceneLabel::new(l10n::t(status), note_style).color(
-                if status == l10n::Key::ClipboardCopying {
+        } else {
+            for (index, entry) in visible_entries.iter().enumerate() {
+                let action = ClipAction::Entry(index + first);
+                let interactive = available && !copying;
+                let kind = entry.kind();
+                let icon = match kind {
+                    aurora_clipboard::Kind::Text => &row_icons[0],
+                    aurora_clipboard::Kind::Link => &row_icons[1],
+                    aurora_clipboard::Kind::Path => &row_icons[2],
+                    aurora_clipboard::Kind::Command => &row_icons[3],
+                    aurora_clipboard::Kind::Image => &row_icons[4],
+                };
+                let icon_color = if interactive {
                     palette.secondary.as_rgba()
                 } else {
-                    palette.danger.as_rgba()
-                },
-            ));
-            banner.children.push(b_lbl);
-            root.children.push(banner);
+                    clip_disabled(palette.secondary).as_rgba()
+                };
+                let mut icon_slot = E::row()
+                    .size(26.0, 26.0)
+                    .align_items(LayoutAlignItems::CENTER)
+                    .justify_content(LayoutJustify::CENTER)
+                    .flex_shrink(0.0);
+                if let Some(image) = icon {
+                    icon_slot = icon_slot
+                        .child(E::image(alpha_mask_icon(image, icon_color)).size(15.0, 15.0));
+                }
+                let meta = format!(
+                    "{} · {}",
+                    clip_kind_label(kind),
+                    aurora_i18n::relative_time(now.saturating_sub(entry.at))
+                );
+                let text_col = E::column()
+                    .flex_1()
+                    .min_w(1.0)
+                    .max_w(330.0)
+                    .gap(scaled(2) as f32)
+                    .child(
+                        E::label(
+                            SceneLabel::new(entry.preview(), style(10.0, 14.0).weight(WEIGHT_LABEL))
+                                .color(if interactive {
+                                    palette.text.as_rgba()
+                                } else {
+                                    clip_disabled(palette.text).as_rgba()
+                                })
+                                .single_line(),
+                        )
+                        .w_full()
+                        .h(scaled(14).max(1) as f32),
+                    )
+                    .child(
+                        E::label(
+                            SceneLabel::new(meta, caption_style)
+                                .color(palette.tertiary.as_rgba())
+                                .single_line(),
+                        )
+                        .w_full()
+                        .h(scaled(12).max(1) as f32),
+                    );
+                let mut row_el = E::row()
+                    .name(format!("clip.row.{index}"))
+                    .w_full()
+                    .h(row_h as f32)
+                    .padding(0.0, 12.0, 0.0, scaled(8) as f32)
+                    .gap(scaled(9) as f32)
+                    .radius(8.0)
+                    .align_items(LayoutAlignItems::CENTER)
+                    .child(icon_slot)
+                    .child(text_col);
+                row_el.interactive = interactive;
+                if interactive && hover == Some(action) {
+                    row_el = row_el.bg(palette.card.as_rgba());
+                }
+                if interactive && focus == Some(action) {
+                    row_el = row_el.border(focus_color, 2.0);
+                }
+                if index + first < CLIP_VISIBLE {
+                    let hint = (index + first + 1).to_string();
+                    let hint_style = TextStyle::new(7.5 * scale, 11.0 * scale, "JetBrains Mono");
+                    let hint_w = fonts.measure_styled(&hint, hint_style).ceil();
+                    row_el = row_el.child(
+                        E::label(
+                            SceneLabel::new(hint, hint_style)
+                                .color(palette.tertiary.as_rgba())
+                                .align(TextAlign::Right)
+                                .single_line(),
+                        )
+                        .size((hint_w + 4.0).max(1.0), scaled(11).max(1) as f32)
+                        .flex_shrink(0.0),
+                    );
+                }
+                body_el = body_el.child(row_el);
+            }
         }
-        if let Some(icon) = shield_icon {
-            let mut sh_ic =
-                SceneNode::new(ids.next(), SceneRect::xywh(x + inset, foot_y + 1, 11, 11));
-            sh_ic.image = Some(alpha_mask_icon(&icon, palette.accent.as_rgba()));
-            root.children.push(sh_ic);
-        }
-        let mut priv_n = SceneNode::new(
-            ids.next(),
-            SceneRect::xywh(x + inset + 17, foot_y, privacy_w, privacy_h.max(1)),
-        );
-        priv_n.label =
-            Some(SceneLabel::new(&privacy, note_style).color(palette.tertiary.as_rgba()));
-        root.children.push(priv_n);
 
+        // Footer note & optional status banner via `taffy` Flex.
+        let mut foot_el = E::column()
+            .w_full()
+            .flex_1()
+            .justify_content(LayoutJustify::END);
+        if let Some(status) = self.clip_status {
+            foot_el = foot_el.child(
+                E::row()
+                    .w_full()
+                    .h(status_h as f32)
+                    .padding(
+                        scaled(6) as f32,
+                        scaled(8) as f32,
+                        scaled(6) as f32,
+                        scaled(8) as f32,
+                    )
+                    .margin(0.0, 0.0, 8.0, 0.0)
+                    .radius(6.0)
+                    .bg(palette.button_dim.as_rgba())
+                    .child(
+                        E::label(
+                            SceneLabel::new(l10n::t(status), note_style).color(
+                                if status == l10n::Key::ClipboardCopying {
+                                    palette.secondary.as_rgba()
+                                } else {
+                                    palette.danger.as_rgba()
+                                },
+                            ),
+                        )
+                        .flex_1()
+                        .min_w(1.0)
+                        .h((status_h - scaled(12)).max(1) as f32),
+                    ),
+            );
+        }
+        let mut privacy_row = E::row()
+            .name("clipboard.footer")
+            .w_full()
+            .h(privacy_h.max(1) as f32)
+            .gap(6.0)
+            .align_items(LayoutAlignItems::START);
+        if let Some(icon) = shield_icon {
+            privacy_row = privacy_row.child(
+                E::image(alpha_mask_icon(&icon, palette.accent.as_rgba()))
+                    .size(11.0, 11.0)
+                    .margin(1.0, 0.0, 0.0, 0.0)
+                    .flex_shrink(0.0),
+            );
+        } else {
+            privacy_row = privacy_row.child(E::box_().size(11.0, 11.0).flex_shrink(0.0));
+        }
+        privacy_row = privacy_row.child(
+            E::label(SceneLabel::new(&privacy, note_style).color(palette.tertiary.as_rgba()))
+                .flex_1()
+                .min_w(1.0)
+                .h(privacy_h.max(1) as f32),
+        );
+        foot_el = foot_el.child(privacy_row);
+
+        let card_el = E::column()
+            .name("clipboard.card")
+            .size(card_w as f32, card_h as f32)
+            .p(inset as f32)
+            .radius(CLIP_RADIUS)
+            .bg(palette.launcher_bg.as_rgba())
+            .border(palette.glass_border.as_rgba(), 1.0)
+            .absolute()
+            .inset(Some(y as f32), None, None, Some(x as f32))
+            .child(head_el)
+            .child(body_el)
+            .child(foot_el);
+
+        let mut root_el = E::box_()
+            .size(width as f32, height as f32)
+            .bg(scrim_rgba)
+            .relative()
+            .semantics(Semantics {
+                role: "dialog".into(),
+                label: "clipboard".into(),
+                disabled: false,
+            });
+        // Shadow layers under card.
+        for (index, alpha) in [(3_i32, 24u8), (2, 40), (1, 60)] {
+            root_el = root_el.child(
+                E::box_()
+                    .size((card_w + index * 2) as f32, (card_h + index) as f32)
+                    .radius(CLIP_RADIUS + index as f32)
+                    .bg([0, 0, 0, alpha])
+                    .absolute()
+                    .inset(Some((y + index * 3) as f32), None, None, Some((x - index) as f32)),
+            );
+        }
+        root_el = root_el.child(card_el);
+
+        let out = layout_to_scene(root_el, width, height, Some(fonts));
+        let to_reg = |name: &str| {
+            out.rect(name)
+                .map(|r| Region::new(r.left, r.top, r.width(), r.height()))
+        };
+        let card_reg = to_reg("clipboard.card").unwrap_or_else(|| Region::new(x, y, card_w, card_h));
+        dump_region("clipboard.card", card_reg);
+        if let Some(h) = to_reg("clipboard.heading") {
+            dump_region("clipboard.heading", h);
+        }
+        if let Some(d) = to_reg("clip.disable") {
+            dump_region("clipboard.actions", d);
+        }
+        let clear = if buttons[0].2 {
+            to_reg("clip.clear").unwrap_or_else(|| Region::new(0, 0, 0, 0))
+        } else {
+            Region::new(0, 0, 0, 0)
+        };
+        let disable = if buttons[1].2 {
+            to_reg("clip.disable").unwrap_or_else(|| Region::new(0, 0, 0, 0))
+        } else {
+            Region::new(0, 0, 0, 0)
+        };
+        let enable = if !recording && available {
+            to_reg("clip.enable").unwrap_or_else(|| Region::new(0, 0, 0, 0))
+        } else {
+            Region::new(0, 0, 0, 0)
+        };
+        let mut rows = Vec::with_capacity(visible_entries.len());
+        for index in 0..visible_entries.len() {
+            if let Some(row) = to_reg(&format!("clip.row.{index}")) {
+                dump_region("clipboard.row", row);
+                rows.push(row);
+            }
+        }
         if let Some(action) = focus
             && std::env::var_os("AURORA_LAYOUT_DUMP").is_some()
         {
@@ -1078,6 +1179,8 @@ impl Shell {
             }
         }
 
+        let footer_reg = to_reg("clipboard.footer")
+            .unwrap_or_else(|| Region::new(x + inset, y + card_h - inset - privacy_h, inner, privacy_h));
         let Some(popover) = self.clip_popover.as_mut() else {
             return Ok(());
         };
@@ -1091,13 +1194,13 @@ impl Shell {
         popover.disable = disable;
         popover.first = first;
         popover.visible = visible;
-        popover.card = Region::new(x, y, card_w, card_h);
+        popover.card = card_reg;
         submit_with_effects(
             &popover.surface,
             &mut popover.pool,
             fonts,
             &theme,
-            &root,
+            &out.root,
             (width, height),
             appear,
             popover.feedback.effects(
@@ -1112,10 +1215,7 @@ impl Shell {
         )?;
         // A scene test may stop the shell mid-draw. The footer marks the end
         // of this layout dump once its buffer has been committed.
-        dump_region(
-            "clipboard.footer",
-            Region::new(x + inset, foot_y, inner, privacy_h),
-        );
+        dump_region("clipboard.footer", footer_reg);
         Ok(())
     }
 }

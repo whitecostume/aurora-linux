@@ -3,7 +3,8 @@ use crate::menu_scene::MenuScene;
 use aurora_common::ipc::{AppCrash, MAX_CRASH_TRACE_BYTES};
 use aurora_common::theme::Theme;
 use aurora_motion::CubicBezier;
-use aurora_scene::{Fill, GradientStop, Stroke, TextAlign};
+use aurora_scene::{Fill, GradientStop, TextAlign};
+use aurora_ui::flex::{Element as E, LayoutAlignItems, LayoutJustify, layout_to_scene};
 
 mod crash_stack;
 mod launch_failure;
@@ -397,121 +398,187 @@ impl Shell {
         theme: &Theme,
         copy: &MenuLabels,
     ) {
+        use aurora_scene::Label as SceneLabel;
+
+        let (surf_w, surf_h) = (menu.size.0 as i32, menu.size.1 as i32);
         let x = rect.x as i32;
         let y = rect.y as i32;
         let scale = SessionScale(self.settings.text_size.factor());
         let px = |value| scale.px(value);
         let dump = aurora_text::LayoutDump::from_env();
         dump.rect("session.menu", rect.rect());
-        scene.panel(rect, 12., theme.glass_strong, Some(theme.glass_border));
 
-        // .menu-head .ava is a 28 px circle with the local user's initial.
+        // Pre-resolve row glyph masks before building the declarative tree.
+        let entries = visible_menu_entries(menu.can_suspend);
+        let glyph_size = px(GLYPH_SIZE);
+        let glyphs: Vec<Option<IconImage>> = entries
+            .iter()
+            .map(|(_, _, glyph, _)| self.status_icon(glyph, glyph_size))
+            .collect();
+
+        // prototype.html .menu, .menu-head, .menu-item, .menu-sep via `taffy` Flex.
         let name = self.user_name();
         let initial: String = name.chars().take(1).flat_map(char::to_uppercase).collect();
-        let avatar = Region::new(x + px(13), y + px(16), px(28), px(28));
-        let n = scene.node(avatar);
-        n.radius = avatar.width as f32 / 2.;
-        n.fill = Some(Fill::LinearGradient {
-            angle_deg: 135.,
+        let ava_side = px(28) as f32;
+        let avatar = E::label(
+            SceneLabel::new(initial, scale.style(9.5, 14.0).weight(WEIGHT_STRONG))
+                .color([255; 4])
+                .align(TextAlign::Center)
+                .single_line()
+                .vertical_center(),
+        )
+        .size(ava_side, ava_side)
+        .radius(ava_side / 2.0)
+        .fill(Fill::LinearGradient {
+            angle_deg: 135.0,
             stops: vec![
-                GradientStop::new(0., [74, 123, 255, 255]),
-                GradientStop::new(1., [34, 197, 138, 255]),
+                GradientStop::new(0.0, [74, 123, 255, 255]),
+                GradientStop::new(1.0, [34, 197, 138, 255]),
             ],
-        });
-        scene.label(
-            avatar,
-            &initial,
-            scale.style(9.5, 14.).weight(WEIGHT_STRONG),
-            [255; 4],
-            TextAlign::Center,
-        );
-        scene.label(
-            Region::new(x + px(49), y + px(15), px(145), px(15)),
-            &name,
-            scale.style(10.5, 15.).weight(WEIGHT_LABEL),
-            theme.text,
-            TextAlign::Left,
-        );
-        scene.label(
-            Region::new(x + px(49), y + px(32), px(145), px(12)),
-            &copy.account,
-            scale.style(8.5, 12.),
-            theme.text_3,
-            TextAlign::Left,
-        );
-        for (inset, top) in [(MENU_INSET, 53), (MENU_INSET + 2, 152)] {
-            scene.panel(
-                Region::new(
-                    x + px(inset),
-                    y + px(top),
-                    rect.width as i32 - 2 * px(inset),
-                    1,
-                ),
-                0.,
-                theme.hairline,
-                None,
+        })
+        .flex_shrink(0.0);
+
+        let head = E::row()
+            .w_full()
+            .h(px(53) as f32)
+            .padding(px(15) as f32, px(14) as f32, px(9) as f32, px(13) as f32)
+            .gap(px(8) as f32)
+            .align_items(LayoutAlignItems::CENTER)
+            .child(avatar)
+            .child(
+                E::column()
+                    .flex_1()
+                    .min_w(1.0)
+                    .gap(px(2) as f32)
+                    .child(
+                        E::label(
+                            SceneLabel::new(name, scale.style(10.5, 15.0).weight(WEIGHT_LABEL))
+                                .color(theme.text)
+                                .single_line()
+                                .vertical_center(),
+                        )
+                        .w_full()
+                        .h(px(15) as f32),
+                    )
+                    .child(
+                        E::label(
+                            SceneLabel::new(&copy.account, scale.style(8.5, 12.0))
+                                .color(theme.text_3)
+                                .single_line()
+                                .vertical_center(),
+                        )
+                        .w_full()
+                        .h(px(12) as f32),
+                    ),
             );
-        }
-        menu.regions.clear();
-        for (index, (label_index, action, glyph, shortcut)) in
-            visible_menu_entries(menu.can_suspend)
-                .into_iter()
-                .enumerate()
+
+        let inset = px(MENU_INSET);
+        let sep_head = E::box_()
+            .h(1.0)
+            .margin(0.0, inset as f32, (px(FIRST_ROW) - px(53) - 1).max(0) as f32, inset as f32)
+            .bg(theme.hairline);
+
+        let mut panel = E::column()
+            .name("session.menu")
+            .size(rect.width as f32, rect.height as f32)
+            .radius(12.0)
+            .bg(theme.glass_strong)
+            .border(theme.glass_border, 1.0)
+            .absolute()
+            .inset(Some(y as f32), None, None, Some(x as f32))
+            .child(head)
+            .child(sep_head);
+
+        let shortcut_style = scale.style(8.0, 12.0);
+        for (index, ((label_index, action, _, shortcut), glyph_img)) in
+            entries.iter().zip(glyphs.iter()).enumerate()
         {
-            let row = scale.row(rect, index);
-            let top = row.y as i32;
-            dump.rect("session.menu.row", row.rect());
-            let hovered = menu.selection == Some(index);
-            if hovered {
-                scene.panel(row, 6., theme.accent_soft, None);
+            if index == 3 {
+                let sep_h = px(FIRST_ROW + 3 * ROW_HEIGHT + SEPARATOR)
+                    - px(FIRST_ROW + 3 * ROW_HEIGHT);
+                panel = panel.child(
+                    E::column()
+                        .h(sep_h.max(1) as f32)
+                        .margin(0.0, px(MENU_INSET + 2) as f32, 0.0, px(MENU_INSET + 2) as f32)
+                        .justify_content(LayoutJustify::CENTER)
+                        .child(E::box_().w_full().h(1.0).bg(theme.hairline)),
+                );
             }
-            let ink = if action == Action::PowerOff {
+            let row_geom = scale.row(rect, index);
+            let hovered = menu.selection == Some(index);
+            let ink = if *action == Action::PowerOff {
                 theme.danger
             } else if hovered {
                 theme.text
             } else {
                 theme.text_2
             };
-            let cell = |left, w| Region::new(x + px(left), top, px(w), row.height as i32);
-            self.push_status_icon(
-                &mut scene.root,
-                &mut scene.ids,
-                glyph,
-                cell(14, GLYPH_SIZE),
-                px(GLYPH_SIZE),
-                ink,
+            let mut row_el = E::row()
+                .name(format!("menu.row.{index}"))
+                .h(row_geom.height as f32)
+                .margin(0.0, inset as f32, 0.0, inset as f32)
+                .padding(0.0, px(8) as f32, 0.0, px(8) as f32)
+                .gap(px(8) as f32)
+                .radius(6.0)
+                .align_items(LayoutAlignItems::CENTER)
+                .interactive();
+            if hovered {
+                row_el = row_el.bg(theme.accent_soft);
+            }
+            let icon_el = match glyph_img {
+                Some(img) => E::image(dock::alpha_mask_icon(img, ink))
+                    .size(glyph_size as f32, glyph_size as f32)
+                    .flex_shrink(0.0),
+                None => E::box_()
+                    .size(glyph_size as f32, glyph_size as f32)
+                    .flex_shrink(0.0),
+            };
+            row_el = row_el.child(icon_el).child(
+                E::label(
+                    SceneLabel::new(&copy.rows[*label_index], scale.style(9.5, 14.0))
+                        .color(ink)
+                        .single_line()
+                        .vertical_center(),
+                )
+                .flex_1()
+                .min_w(1.0)
+                .h_full(),
             );
-            let style = scale.style(8., 12.);
-            let shortcut_width = self
-                .ribbon_text
-                .engine()
-                .measure_styled(shortcut, style)
-                .ceil() as i32;
-            let right = x + px(196);
-            let label_width = (right - shortcut_width - px(35) - x - px(6)).max(1);
-            scene.label(
-                Region::new(x + px(35), top, label_width, row.height as i32),
-                &copy.rows[label_index],
-                scale.style(9.5, 14.),
-                ink,
-                TextAlign::Left,
-            );
-            if shortcut_width > 0 {
-                scene.label(
-                    Region::new(
-                        right - shortcut_width,
-                        top,
-                        shortcut_width,
-                        row.height as i32,
-                    ),
-                    shortcut,
-                    style,
-                    theme.text_3,
-                    TextAlign::Right,
+            if !shortcut.is_empty() {
+                let sw = self
+                    .ribbon_text
+                    .engine()
+                    .measure_styled(shortcut, shortcut_style)
+                    .ceil();
+                row_el = row_el.child(
+                    E::label(
+                        SceneLabel::new(*shortcut, shortcut_style)
+                            .color(theme.text_3)
+                            .align(TextAlign::Right)
+                            .single_line()
+                            .vertical_center(),
+                    )
+                    .size(sw.max(1.0), row_geom.height as f32)
+                    .flex_shrink(0.0),
                 );
             }
-            menu.regions.push((row, action));
+            panel = panel.child(row_el);
         }
+
+        let root_el = E::box_()
+            .size(surf_w as f32, surf_h as f32)
+            .relative()
+            .child(panel);
+        let out = layout_to_scene(root_el, surf_w, surf_h, Some(self.ribbon_text.engine()));
+        menu.regions.clear();
+        for (index, &(_, action, _, _)) in entries.iter().enumerate() {
+            if let Some(r) = out.rect(&format!("menu.row.{index}")) {
+                let row = Region::new(r.left, r.top, r.width(), r.height());
+                dump.rect("session.menu.row", row.rect());
+                menu.regions.push((row, action));
+            }
+        }
+        scene.root = out.root;
     }
 
     fn paint_app_crash(
@@ -521,6 +588,8 @@ impl Shell {
         theme: &Theme,
         stack: &mut crash_stack::Stack,
     ) {
+        use aurora_scene::Label as SceneLabel;
+
         let (width, height) = (menu.size.0 as i32, menu.size.1 as i32);
         if let Some(reason) = &stack.report.failure {
             self.paint_launch_failure(scene, menu, theme, &stack.report.app_id, reason);
@@ -528,7 +597,6 @@ impl Shell {
         }
         let mut shade = theme.ink;
         shade[3] = if theme.dark { 128 } else { 46 };
-        scene.panel(Region::new(0, 0, width, height), 0., shade, None);
 
         let (dialog_width, dialog_height) = if stack.expanded {
             (crash_stack::WIDTH, crash_stack::HEIGHT)
@@ -536,153 +604,173 @@ impl Shell {
             (CRASH_WIDTH, CRASH_HEIGHT)
         };
         let dialog_width = dialog_width.min((width - 32).max(1));
-        let (x, y) = ((width - dialog_width) / 2, (height - dialog_height) / 2);
-        let dialog = Region::new(x, y, dialog_width, dialog_height);
-        aurora_text::LayoutDump::from_env().rect("session.crash", dialog.rect());
-        scene.panel(
-            dialog,
-            METRICS.window_radius,
-            theme.surface,
-            Some(theme.glass_border),
-        );
         let (title, okay) = crash_labels(self.settings.language);
-        let icon_x = x + CRASH_PADDING;
-        let icon_y = y + CRASH_PADDING + 2;
-        let text_x = icon_x + CRASH_ICON + CRASH_ICON_GAP;
-        let text_width = (x + dialog_width - CRASH_PADDING - text_x).max(1);
-        let icon = Region::new(icon_x, icon_y, CRASH_ICON, CRASH_ICON);
-        scene.panel(icon, 10., theme.danger, None);
-        scene.label(
-            icon,
-            "!",
-            TextStyle::new(13., 20., "Inter").weight(WEIGHT_STRONG),
-            theme.surface,
-            TextAlign::Center,
-        );
-        scene.label(
-            Region::new(text_x, y + CRASH_PADDING, text_width, 24),
-            &title,
-            TextStyle::new(18., 24., "Inter").weight(WEIGHT_TITLE),
-            theme.text,
-            TextAlign::Left,
-        );
         let app_id = stack.report.app_id.as_str();
         let name = self
             .app_index(app_id)
             .map_or(app_id, |index| self.apps.entries()[index].name.as_str());
-        scene.label(
-            Region::new(text_x, y + CRASH_PADDING + 30, text_width, 20),
-            name,
-            TextStyle::new(13., 20., "Inter"),
-            theme.text_2,
-            TextAlign::Left,
-        );
+        let [show, hide, select, copy, _] = crash_stack::labels(self.settings.language);
+        let toggle = if stack.expanded { &hide } else { &show };
+        let btn_style = TextStyle::new(13.0, 20.0, "Inter").weight(WEIGHT_LABEL);
+        let fonts = self.ribbon_text.engine();
+        let measure_btn = |label: &str| fonts.measure_styled(label, btn_style).ceil() + 26.0;
 
-        let bx = x + dialog_width - CRASH_PADDING - CRASH_BUTTON_WIDTH;
-        let by = y + dialog_height - CRASH_PADDING - CRASH_BUTTON_HEIGHT;
-        // .crash-actions :focus-visible has a 2px outline with 2px offset.
-        let focus = scene.node(Region::new(
-            bx - 4,
-            by - 4,
-            CRASH_BUTTON_WIDTH + 8,
-            CRASH_BUTTON_HEIGHT + 8,
-        ));
-        focus.radius = 12.;
-        focus.stroke = Some(Stroke::new(theme.accent, 2.));
-        let mut button = theme.accent;
+        let mut ok_bg = theme.accent;
         if menu.selection == Some(0) {
-            for (value, ink) in button.iter_mut().zip(theme.on_accent) {
+            for (value, ink) in ok_bg.iter_mut().zip(theme.on_accent) {
                 *value = ((u16::from(*value) * 92 + u16::from(ink) * 8) / 100) as u8;
             }
         }
-        let bounds = Region::new(bx, by, CRASH_BUTTON_WIDTH, CRASH_BUTTON_HEIGHT);
-        scene.panel(bounds, 8., button, None);
-        scene.label(
-            bounds,
-            &okay,
-            TextStyle::new(13., 20., "Inter").weight(WEIGHT_LABEL),
-            theme.on_accent,
-            TextAlign::Center,
-        );
-        menu.regions.clear();
-        menu.regions.push((bounds, Action::Cancel));
-        let [show, hide, select, copy, _] = crash_stack::labels(self.settings.language);
-        let left = x + CRASH_PADDING;
-        let right = x + dialog_width - CRASH_PADDING;
-        let toggle = if stack.expanded { &hide } else { &show };
-        self.crash_button(
-            scene,
-            menu,
-            theme,
-            (left, by),
-            false,
-            toggle,
-            Action::ToggleStack,
-        );
-        if stack.expanded {
-            stack.paint(
-                scene,
-                self.ribbon_text.engine(),
-                theme,
-                Region::new(
-                    left,
-                    y + crash_stack::TOP,
-                    right - left,
-                    crash_stack::VIEW_HEIGHT,
-                ),
+        let ok_btn = E::row()
+            .padding(4.0, 4.0, 4.0, 4.0)
+            .radius(12.0)
+            .border(theme.accent, 2.0)
+            .margin(-4.0, -4.0, -4.0, 0.0)
+            .child(
+                E::label(
+                    SceneLabel::new(okay, btn_style)
+                        .color(theme.on_accent)
+                        .align(TextAlign::Center)
+                        .single_line()
+                        .vertical_center(),
+                )
+                .name("crash.ok")
+                .size(CRASH_BUTTON_WIDTH as f32, CRASH_BUTTON_HEIGHT as f32)
+                .radius(8.0)
+                .bg(ok_bg)
+                .interactive(),
             );
-            let tools_y = y + crash_stack::TOP + crash_stack::VIEW_HEIGHT + 8;
-            let copy_width = self.crash_button(
-                scene,
-                menu,
-                theme,
-                (right, tools_y),
-                true,
-                &copy,
-                Action::CopyStack,
-            );
-            self.crash_button(
-                scene,
-                menu,
-                theme,
-                (right - copy_width - 8, tools_y),
-                true,
-                &select,
-                Action::SelectStack,
-            );
-        }
-    }
 
-    #[allow(clippy::too_many_arguments)]
-    fn crash_button(
-        &mut self,
-        scene: &mut MenuScene,
-        menu: &mut SessionMenu,
-        theme: &Theme,
-        (edge, y): (i32, i32),
-        align_right: bool,
-        label: &str,
-        action: Action,
-    ) -> i32 {
-        let style = TextStyle::new(13.0, 20.0, "Inter").weight(WEIGHT_LABEL);
-        let w = self
-            .ribbon_text
-            .engine()
-            .measure_styled(label, style)
-            .ceil() as i32
-            + 26;
-        let x = if align_right { edge - w } else { edge };
-        let hover = menu.selection == Some(menu.regions.len());
-        let bounds = Region::new(x, y, w, 34);
-        scene.panel(
-            bounds,
-            8.,
-            if hover { theme.card() } else { theme.surface },
-            Some(theme.glass_border),
-        );
-        scene.label(bounds, label, style, theme.text, TextAlign::Center);
-        menu.regions.push((bounds, action));
-        w
+        let secondary_btn = |name: &str, label: &str, hovered: bool| {
+            E::label(
+                SceneLabel::new(label, btn_style)
+                    .color(theme.text)
+                    .align(TextAlign::Center)
+                    .single_line()
+                    .vertical_center(),
+            )
+            .name(name)
+            .size(measure_btn(label), 34.0)
+            .radius(8.0)
+            .bg(if hovered { theme.card() } else { theme.surface })
+            .border(theme.glass_border, 1.0)
+            .interactive()
+        };
+
+        let heading = E::row()
+            .w_full()
+            .h(24.0)
+            .gap(CRASH_ICON_GAP as f32)
+            .align_items(LayoutAlignItems::CENTER)
+            .child(
+                E::label(
+                    SceneLabel::new("!", TextStyle::new(13.0, 20.0, "Inter").weight(WEIGHT_STRONG))
+                        .color(theme.surface)
+                        .align(TextAlign::Center)
+                        .single_line()
+                        .vertical_center(),
+                )
+                .size(CRASH_ICON as f32, CRASH_ICON as f32)
+                .radius(10.0)
+                .bg(theme.danger)
+                .flex_shrink(0.0),
+            )
+            .child(
+                E::label(
+                    SceneLabel::new(title, TextStyle::new(18.0, 24.0, "Inter").weight(WEIGHT_TITLE))
+                        .color(theme.text)
+                        .single_line()
+                        .vertical_center(),
+                )
+                .flex_1()
+                .min_w(1.0)
+                .h(24.0),
+            );
+
+        let mut dialog = E::column()
+            .name("crash.dialog")
+            .size(dialog_width as f32, dialog_height as f32)
+            .p(CRASH_PADDING as f32)
+            .radius(METRICS.window_radius)
+            .bg(theme.surface)
+            .border(theme.glass_border, 1.0)
+            .child(heading)
+            .child(
+                E::label(
+                    SceneLabel::new(name, TextStyle::new(13.0, 20.0, "Inter"))
+                        .color(theme.text_2)
+                        .single_line()
+                        .vertical_center(),
+                )
+                .h(20.0)
+                .margin(6.0, 0.0, 0.0, (CRASH_ICON + CRASH_ICON_GAP) as f32),
+            );
+
+        if stack.expanded {
+            let stack_top_gap = (crash_stack::TOP - CRASH_PADDING - 50).max(0);
+            dialog = dialog
+                .child(
+                    E::box_()
+                        .name("crash.stack")
+                        .w_full()
+                        .h(crash_stack::VIEW_HEIGHT as f32)
+                        .margin(stack_top_gap as f32, 0.0, 0.0, 0.0),
+                )
+                .child(
+                    E::row()
+                        .w_full()
+                        .justify_content(LayoutJustify::END)
+                        .gap(8.0)
+                        .margin(8.0, 0.0, 0.0, 0.0)
+                        .child(secondary_btn("crash.select", &select, menu.selection == Some(3)))
+                        .child(secondary_btn("crash.copy", &copy, menu.selection == Some(2))),
+                );
+        }
+
+        let bottom_actions = E::row()
+            .w_full()
+            .align_items(LayoutAlignItems::CENTER)
+            .child(secondary_btn("crash.toggle", toggle, menu.selection == Some(1)))
+            .child(E::spacer())
+            .child(ok_btn);
+
+        dialog = dialog.child(E::spacer()).child(bottom_actions);
+
+        let root_el = E::row()
+            .size(width as f32, height as f32)
+            .bg(shade)
+            .align_items(LayoutAlignItems::CENTER)
+            .justify_content(LayoutJustify::CENTER)
+            .child(dialog);
+
+        let mut ui_ids = aurora_ui::scene::IdGen(2);
+        let out = aurora_ui::flex::layout_with_ids(root_el, width, height, Some(fonts), &mut ui_ids);
+        let to_region = |name: &str| {
+            out.rect(name)
+                .map(|r| Region::new(r.left, r.top, r.width(), r.height()))
+        };
+        if let Some(d) = to_region("crash.dialog") {
+            aurora_text::LayoutDump::from_env().rect("session.crash", d.rect());
+        }
+        menu.regions.clear();
+        for (name, action) in [
+            ("crash.ok", Action::Cancel),
+            ("crash.toggle", Action::ToggleStack),
+            ("crash.copy", Action::CopyStack),
+            ("crash.select", Action::SelectStack),
+        ] {
+            if let Some(r) = to_region(name) {
+                menu.regions.push((r, action));
+            }
+        }
+        let stack_rect = to_region("crash.stack");
+        scene.root = out.root;
+        scene.ids = crate::dock::IdGen(ui_ids.0);
+        if stack.expanded
+            && let Some(stack_rect) = stack_rect
+        {
+            stack.paint(scene, self.ribbon_text.engine(), theme, stack_rect);
+        }
     }
 
     fn paint_power_confirmation(
@@ -693,6 +781,8 @@ impl Shell {
         copy: &MenuLabels,
         action: Action,
     ) {
+        use aurora_scene::Label as SceneLabel;
+
         let width = menu.size.0 as i32;
         let height = menu.size.1 as i32;
         // .power-backdrop uses a different scrim for each theme.
@@ -701,92 +791,140 @@ impl Shell {
         } else {
             [11, 26, 22, 46]
         };
-        scene.panel(Region::new(0, 0, width, height), 0., scrim, None);
         let scale = SessionScale(self.settings.text_size.factor());
         let px = |value| scale.px(value);
         let w = px(DIALOG_WIDTH);
         let h = px(DIALOG_HEIGHT);
-        let x = (width - w) / 2;
-        let y = (height - h) / 2;
-        let dump = aurora_text::LayoutDump::from_env();
-        dump.rect("session.power", Region::new(x, y, w, h).rect());
-        scene.panel(
-            Region::new(x, y, w, h),
-            8.,
-            theme.surface,
-            Some(theme.hairline),
-        );
-        let line = |top, height| Region::new(x + px(10), y + px(top), w - 2 * px(10), px(height));
         let index = usize::from(action == Action::Restart);
-        let title = scale.style(9., 13.).weight(WEIGHT_TITLE);
-        let body = scale.style(7., 11.2);
-        scene.label(
-            line(10, 13),
-            &copy.titles[index],
-            title,
-            theme.text,
-            TextAlign::Left,
-        );
-        scene.label(
-            line(25, 11),
-            &copy.warning,
-            body,
-            theme.text_3,
-            TextAlign::Left,
-        );
+        let title = scale.style(9.0, 13.0).weight(WEIGHT_TITLE);
+        let body = scale.style(7.0, 11.2);
         let countdown = scale
-            .style(24., 32.)
+            .style(24.0, 32.0)
             .weight(aurora_text::WEIGHT_LIGHT)
             .tracking(-0.03)
             .tabular(true);
-        scene.label(
-            line(40, 32),
-            &aurora_i18n::format_u64_current(menu.seconds),
-            countdown,
-            theme.warning,
-            TextAlign::Left,
-        );
-        scene.label(
-            line(77, 11),
-            &copy.hints[index],
-            body,
-            theme.text_3,
-            TextAlign::Left,
-        );
 
-        menu.regions.clear();
-        let mut right = x + w - px(10);
-        for (index, (label, action)) in [
-            (copy.cancel.as_str(), Action::Cancel),
-            (copy.rows[4].as_str(), Action::Restart),
-            (copy.power_now.as_str(), Action::PowerOff),
-        ]
-        .into_iter()
-        .enumerate()
-        .rev()
-        {
-            let size =
-                self.ribbon_text.engine().measure_styled(label, body).ceil() as i32 + 2 * px(8);
-            let left = right - size;
-            let top = y + px(98);
-            let fill = if menu.selection == Some(index) {
+        let fonts = self.ribbon_text.engine();
+        let specs = [
+            ("power.0", copy.cancel.as_str(), Action::Cancel),
+            ("power.1", copy.rows[4].as_str(), Action::Restart),
+            ("power.2", copy.power_now.as_str(), Action::PowerOff),
+        ];
+        let mut actions_row = E::row()
+            .w_full()
+            .justify_content(LayoutJustify::END)
+            .gap(px(4) as f32)
+            .margin((px(98) - px(77) - px(11)).max(0) as f32, 0.0, 0.0, 0.0);
+        for (i, &(name, label, btn_action)) in specs.iter().enumerate() {
+            let bw = fonts.measure_styled(label, body).ceil() + 2.0 * px(8) as f32;
+            let fill = if menu.selection == Some(i) {
                 theme.accent_soft
             } else {
                 theme.hairline
             };
-            let button = Region::new(left, top, size, px(BUTTON_HEIGHT));
-            scene.panel(button, 4., fill, Some(theme.hairline));
-            let ink = if action == Action::PowerOff {
+            let ink = if btn_action == Action::PowerOff {
                 theme.danger
             } else {
                 theme.text_2
             };
-            scene.label(button, label, body, ink, TextAlign::Center);
-            dump.rect("session.power.button", button.rect());
-            menu.regions.push((button, action));
-            right = left - px(4);
+            actions_row = actions_row.child(
+                E::label(
+                    SceneLabel::new(label, body)
+                        .color(ink)
+                        .align(TextAlign::Center)
+                        .single_line()
+                        .vertical_center(),
+                )
+                .name(name)
+                .size(bw, px(BUTTON_HEIGHT) as f32)
+                .radius(4.0)
+                .bg(fill)
+                .border(theme.hairline, 1.0)
+                .interactive()
+                .flex_shrink(0.0),
+            );
         }
-        menu.regions.reverse();
+
+        let dialog = E::column()
+            .name("power.dialog")
+            .size(w as f32, h as f32)
+            .p(px(10) as f32)
+            .radius(8.0)
+            .bg(theme.surface)
+            .border(theme.hairline, 1.0)
+            .child(
+                E::label(
+                    SceneLabel::new(&copy.titles[index], title)
+                        .color(theme.text)
+                        .single_line()
+                        .vertical_center(),
+                )
+                .w_full()
+                .h(px(13) as f32),
+            )
+            .child(
+                E::label(
+                    SceneLabel::new(&copy.warning, body)
+                        .color(theme.text_3)
+                        .single_line()
+                        .vertical_center(),
+                )
+                .w_full()
+                .h(px(11) as f32)
+                .margin((px(25) - px(10) - px(13)).max(0) as f32, 0.0, 0.0, 0.0),
+            )
+            .child(
+                E::label(
+                    SceneLabel::new(aurora_i18n::format_u64_current(menu.seconds), countdown)
+                        .color(theme.warning)
+                        .single_line()
+                        .vertical_center(),
+                )
+                .w_full()
+                .h(px(32) as f32)
+                .margin((px(40) - px(25) - px(11)).max(0) as f32, 0.0, 0.0, 0.0),
+            )
+            .child(
+                E::label(
+                    SceneLabel::new(&copy.hints[index], body)
+                        .color(theme.text_3)
+                        .single_line()
+                        .vertical_center(),
+                )
+                .w_full()
+                .h(px(11) as f32)
+                .margin((px(77) - px(40) - px(32)).max(0) as f32, 0.0, 0.0, 0.0),
+            )
+            .child(actions_row);
+
+        let root_el = E::box_()
+            .size(width as f32, height as f32)
+            .bg(scrim)
+            .padding(
+                ((height - h) / 2) as f32,
+                0.0,
+                0.0,
+                ((width - w) / 2) as f32,
+            )
+            .child(dialog);
+
+        let out = layout_to_scene(root_el, width, height, Some(fonts));
+        let dump = aurora_text::LayoutDump::from_env();
+        if let Some(r) = out.rect("power.dialog") {
+            dump.rect(
+                "session.power",
+                Region::new(r.left, r.top, r.width(), r.height()).rect(),
+            );
+        }
+        menu.regions.clear();
+        for &(name, _, btn_action) in &specs {
+            if let Some(r) = out.rect(name) {
+                let button = Region::new(r.left, r.top, r.width(), r.height());
+                dump.rect("session.power.button", button.rect());
+                menu.regions.push((button, btn_action));
+            }
+        }
+        scene.root = out.root;
     }
 
     pub(super) fn session_menu_pointer(&mut self, event: &PointerEvent, qh: &QueueHandle<Self>) {

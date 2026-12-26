@@ -478,13 +478,6 @@ impl Shell {
                 .launcher
                 .as_ref()
                 .map_or(0.0, |l| l.feedback.opacity(card));
-            let mut card_node = SceneNode::new(ids.next(), region_rect(card));
-            card_node.radius = 12.0;
-            card_node.fill = Some(Fill::Solid(if hover > 0.01 {
-                theme.card_hover()
-            } else {
-                palette.card.as_rgba()
-            }));
             // `.recent-card { border: 1px solid var(--hairline-2) }` (5 % vs 8 % hairline).
             let recent_border = if theme.high_contrast {
                 theme.hairline
@@ -496,13 +489,6 @@ impl Shell {
                     (theme.hairline[3] * 5 / 8).max(1),
                 ]
             };
-            card_node.stroke = Some(Stroke::new(recent_border, 1.0));
-            card_node.interactive = true;
-            card_node.semantics = Some(Semantics {
-                role: "button".into(),
-                label: format!("launcher.recent.{index}"),
-                disabled: false,
-            });
             let icon = self
                 .dock_icon("editor", 32)
                 .filter(|_| item.mime.starts_with("text/"))
@@ -512,42 +498,69 @@ impl Shell {
                 })
                 .or_else(|| self.dock_icon("files", 32))
                 .or_else(|| self.dock_icon("folder", 32));
-            let mut icon_node = SceneNode::new(
-                ids.next(),
-                SceneRect::xywh(10, (card.height as i32 - 32) / 2, 32, 32),
-            );
-            icon_node.radius = 9.0;
+            use aurora_ui::flex::{Element as E, LayoutAlignItems, layout_with_ids};
+            let mut icon_el = E::box_().size(32.0, 32.0).radius(9.0).flex_shrink(0.0);
             match icon {
-                Some(icon) => icon_node.image = Some(rgba_icon(&icon)),
-                None => icon_node.fill = Some(Fill::Solid(palette.accent.as_rgba())),
+                Some(icon) => icon_el.image = Some(rgba_icon(&icon)),
+                None => icon_el = icon_el.bg(palette.accent.as_rgba()),
             }
-            card_node.children.push(icon_node);
-
-            let text_w = (card.width as i32 - 60).max(1);
-            let text_y = (card.height as i32 - scaled(27)) / 2;
-            let mut title_n =
-                SceneNode::new(ids.next(), SceneRect::xywh(52, text_y, text_w, scaled(14)));
-            title_n.label = Some(
-                SceneLabel::new(
-                    item.display_name(),
-                    text_style(11.0, 14.0).weight(WEIGHT_LABEL),
-                )
-                .color(palette.text.as_rgba())
-                .single_line(),
-            );
-            card_node.children.push(title_n);
-
-            let mut loc_n = SceneNode::new(
-                ids.next(),
-                SceneRect::xywh(52, text_y + scaled(15), text_w, scaled(12)),
-            );
-            loc_n.label = Some(
-                SceneLabel::new(item.location(), text_style(9.5, 12.0))
-                    .color(palette.tertiary.as_rgba())
-                    .single_line(),
-            );
-            card_node.children.push(loc_n);
-
+            let card_el = E::row()
+                .size(card.width as f32, card.height as f32)
+                .px(10.0)
+                .gap(10.0)
+                .radius(12.0)
+                .bg(if hover > 0.01 {
+                    theme.card_hover()
+                } else {
+                    palette.card.as_rgba()
+                })
+                .border(recent_border, 1.0)
+                .align_items(LayoutAlignItems::CENTER)
+                .interactive()
+                .semantics(Semantics {
+                    role: "button".into(),
+                    label: format!("launcher.recent.{index}"),
+                    disabled: false,
+                })
+                .child(icon_el)
+                .child(
+                    E::column()
+                        .flex_1()
+                        .min_w(1.0)
+                        .gap(1.0)
+                        .child(
+                            E::label(
+                                SceneLabel::new(
+                                    item.display_name(),
+                                    text_style(11.0, 14.0).weight(WEIGHT_LABEL),
+                                )
+                                .color(palette.text.as_rgba())
+                                .single_line(),
+                            )
+                            .w_full()
+                            .h(scaled(14) as f32),
+                        )
+                        .child(
+                            E::label(
+                                SceneLabel::new(item.location(), text_style(9.5, 12.0))
+                                    .color(palette.tertiary.as_rgba())
+                                    .single_line(),
+                            )
+                            .w_full()
+                            .h(scaled(12) as f32),
+                        ),
+                );
+            let mut ui_ids = aurora_ui::scene::IdGen(ids.0);
+            let mut card_node = layout_with_ids(
+                card_el,
+                card.width as i32,
+                card.height as i32,
+                Some(self.ribbon_text.engine()),
+                &mut ui_ids,
+            )
+            .root;
+            ids.0 = ui_ids.0;
+            card_node.bounds = region_rect(card);
             root.children.push(card_node);
             recent_buttons.push((card, LauncherAction::Recent(index)));
         }
@@ -865,106 +878,119 @@ impl Shell {
         query: &str,
         scale: f32,
     ) {
+        use aurora_ui::flex::{Element as E, LayoutAlignItems, layout_with_ids};
         let card = layout.ai;
-        let mut outer = SceneNode::new(ids.next(), region_rect(card));
-        outer.radius = 16.0;
-        outer.fill = Some(Fill::LinearGradient {
-            angle_deg: 135.0,
-            stops: vec![
-                GradientStop::new(0.0, [0x40, 0x6E, 0xFF, 140]),
-                GradientStop::new(0.5, [0x8B, 0x5C, 0xF6, 140]),
-                GradientStop::new(1.0, [0x22, 0xC5, 0x8A, 140]),
-            ],
-        });
-        outer.interactive = true;
-        outer.semantics = Some(Semantics {
-            role: "button".into(),
-            label: "launcher.ai".into(),
-            disabled: false,
-        });
-
         let w = card.width as i32;
         let h = card.height as i32;
-        let mut inner = SceneNode::new(
-            ids.next(),
-            SceneRect::xywh(1, 1, (w - 2).max(1), (h - 2).max(1)),
-        );
-        inner.radius = 15.0;
-        inner.fill = Some(Fill::Solid(palette.launcher_bg.as_rgba()));
-        if let Some(icon) = self.dock_icon("sparkle", 16) {
-            let mut star = SceneNode::new(
-                ids.next(),
-                SceneRect::xywh(13, ((h - 2 - 22) / 2).max(0), 22, 22),
-            );
-            star.image = Some(alpha_mask_icon(&icon, [0x9B, 0x7B, 0xFF, 0xFF]));
-            inner.children.push(star);
-        }
-
         let label = if query.is_empty() {
             crate::l10n::t(crate::l10n::Key::LauncherAskAi).to_string()
         } else {
             crate::l10n::one(crate::l10n::Key::LauncherAskAiQuery, query)
         };
-        let text_y = (((h - 2) as f32 - 30.0 * scale) * 0.5).round() as i32;
-        let text_w = (w - 140).max(1);
-        let mut title = SceneNode::new(
-            ids.next(),
-            SceneRect::xywh(47, text_y, text_w, (16.0 * scale).ceil() as i32),
-        );
-        title.label = Some(
-            SceneLabel::new(
-                label,
-                TextStyle::new(12.0 * scale, 16.0 * scale, "Inter").weight(WEIGHT_LABEL),
+        let sparkle = self.dock_icon("sparkle", 16);
+        let mut inner = E::row()
+            .w_full()
+            .h_full()
+            .padding(0.0, 14.0, 0.0, 13.0)
+            .gap(12.0)
+            .radius(15.0)
+            .bg(palette.launcher_bg.as_rgba())
+            .align_items(LayoutAlignItems::CENTER);
+        if let Some(icon) = sparkle {
+            inner = inner.child(
+                E::image(alpha_mask_icon(&icon, [0x9B, 0x7B, 0xFF, 0xFF]))
+                    .size(22.0, 22.0)
+                    .flex_shrink(0.0),
+            );
+        } else {
+            inner = inner.child(E::box_().size(22.0, 22.0).flex_shrink(0.0));
+        }
+        inner = inner
+            .child(
+                E::column()
+                    .flex_1()
+                    .min_w(1.0)
+                    .gap((2.0 * scale).round())
+                    .child(
+                        E::label(
+                            SceneLabel::new(
+                                label,
+                                TextStyle::new(12.0 * scale, 16.0 * scale, "Inter")
+                                    .weight(WEIGHT_LABEL),
+                            )
+                            .color(palette.text.as_rgba())
+                            .single_line(),
+                        )
+                        .w_full()
+                        .h((16.0 * scale).ceil()),
+                    )
+                    .child(
+                        E::label(
+                            SceneLabel::new(
+                                crate::l10n::t(crate::l10n::Key::LauncherAiPreview),
+                                TextStyle::new(9.0 * scale, 12.0 * scale, "Inter"),
+                            )
+                            .color(palette.tertiary.as_rgba())
+                            .single_line(),
+                        )
+                        .w_full()
+                        .h((12.0 * scale).ceil()),
+                    ),
             )
-            .color(palette.text.as_rgba())
-            .single_line(),
-        );
-        inner.children.push(title);
+            .child(
+                E::label(
+                    SceneLabel::new(
+                        "AI",
+                        TextStyle::new(8.5 * scale, 12.0 * scale, "Inter").weight(WEIGHT_STRONG),
+                    )
+                    .color([255, 255, 255, 255])
+                    .align(TextAlign::Center)
+                    .single_line()
+                    .vertical_center(),
+                )
+                .size(40.0, 24.0)
+                .radius(6.0)
+                .fill(Fill::LinearGradient {
+                    angle_deg: 135.0,
+                    stops: vec![
+                        GradientStop::new(0.0, [0x40, 0x6E, 0xFF, 220]),
+                        GradientStop::new(1.0, [0x8B, 0x5C, 0xF6, 220]),
+                    ],
+                })
+                .flex_shrink(0.0),
+            );
 
-        let mut sub = SceneNode::new(
-            ids.next(),
-            SceneRect::xywh(
-                47,
-                text_y + (18.0 * scale).round() as i32,
-                text_w,
-                (12.0 * scale).ceil() as i32,
-            ),
-        );
-        sub.label = Some(
-            SceneLabel::new(
-                crate::l10n::t(crate::l10n::Key::LauncherAiPreview),
-                TextStyle::new(9.0 * scale, 12.0 * scale, "Inter"),
-            )
-            .color(palette.tertiary.as_rgba())
-            .single_line(),
-        );
-        inner.children.push(sub);
-
-        let mut tag = SceneNode::new(
-            ids.next(),
-            SceneRect::xywh((w - 55).max(0), ((h - 2 - 24) / 2).max(0), 40, 24),
-        );
-        tag.radius = 6.0;
-        tag.fill = Some(Fill::LinearGradient {
-            angle_deg: 135.0,
-            stops: vec![
-                GradientStop::new(0.0, [0x40, 0x6E, 0xFF, 220]),
-                GradientStop::new(1.0, [0x8B, 0x5C, 0xF6, 220]),
-            ],
-        });
-        tag.label = Some(
-            SceneLabel::new(
-                "AI",
-                TextStyle::new(8.5 * scale, 12.0 * scale, "Inter").weight(WEIGHT_STRONG),
-            )
-            .color([255, 255, 255, 255])
-            .align(TextAlign::Center)
-            .single_line()
-            .vertical_center(),
-        );
-        inner.children.push(tag);
-        outer.children.push(inner);
-        root.children.push(outer);
+        let outer = E::box_()
+            .size(w as f32, h as f32)
+            .p(1.0)
+            .radius(16.0)
+            .fill(Fill::LinearGradient {
+                angle_deg: 135.0,
+                stops: vec![
+                    GradientStop::new(0.0, [0x40, 0x6E, 0xFF, 140]),
+                    GradientStop::new(0.5, [0x8B, 0x5C, 0xF6, 140]),
+                    GradientStop::new(1.0, [0x22, 0xC5, 0x8A, 140]),
+                ],
+            })
+            .interactive()
+            .semantics(Semantics {
+                role: "button".into(),
+                label: "launcher.ai".into(),
+                disabled: false,
+            })
+            .child(inner);
+        let mut ui_ids = aurora_ui::scene::IdGen(ids.0);
+        let mut node = layout_with_ids(
+            outer,
+            w,
+            h,
+            Some(self.ribbon_text.engine()),
+            &mut ui_ids,
+        )
+        .root;
+        ids.0 = ui_ids.0;
+        node.bounds = region_rect(card);
+        root.children.push(node);
     }
 
     fn build_search_results_scene(

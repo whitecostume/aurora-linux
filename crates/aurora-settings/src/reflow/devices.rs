@@ -288,7 +288,7 @@ impl Paint<'_> {
                 preview.width - 2 * padding,
                 preview_h,
             );
-            col.canvas.fill_linear_gradient(
+            col.canvas.fill_linear_gradient_css(
                 swatch.into(),
                 6.,
                 swatch.width as f32 / (swatch.width + swatch.height) as f32,

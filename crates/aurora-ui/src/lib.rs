@@ -387,6 +387,34 @@ impl Feedback {
         }
     }
 
+    /// Emit GPU [`aurora_scene::Node`] hover tints for pure scene-tree painters.
+    pub fn paint_nodes(
+        &mut self,
+        ids: &mut scene::IdGen,
+        theme: &Theme,
+        controls: impl IntoIterator<Item = Control>,
+    ) -> Vec<scene::SceneNode> {
+        let mut out = Vec::new();
+        for effect in self.effects(theme, controls) {
+            if let Some((radius, tint)) = effect.tint {
+                let r = effect.bounds.rect();
+                let mut node = scene::SceneNode::new(
+                    ids.next_id(),
+                    scene::SceneRect::xywh(
+                        r.x.round() as i32,
+                        r.y.round() as i32,
+                        r.width.round() as i32,
+                        r.height.round() as i32,
+                    ),
+                );
+                node.fill = Some(scene::Fill::Solid(tint.as_rgba()));
+                node.radius = radius;
+                out.push(node);
+            }
+        }
+        out
+    }
+
     pub fn effects(
         &mut self,
         theme: &Theme,

@@ -5,9 +5,10 @@ use aurora_common::{
     theme::{self, Theme},
 };
 use aurora_text::{
-    InputRect, InputStyle, RasterSurface, TextColor, TextRenderer, TextStyle, TextWeight,
-    WEIGHT_BODY, WEIGHT_LABEL, WEIGHT_TITLE, draw_text_input,
+    InputRect, InputStyle, TextColor, TextRenderer, TextStyle, TextWeight, WEIGHT_BODY,
+    WEIGHT_LABEL, WEIGHT_TITLE,
 };
+use aurora_ui::scene::GpuPainter;
 
 use crate::{
     Action,
@@ -224,7 +225,7 @@ impl Page {
 
     pub fn draw(
         &self,
-        canvas: &mut RasterSurface,
+        canvas: &mut GpuPainter,
         text: &mut TextRenderer,
         state: &mut Accounts,
         paint: Draw<'_>,
@@ -266,8 +267,7 @@ impl Page {
                     } else {
                         colors.text
                     };
-                    text.draw_styled(
-                        canvas,
+                    canvas.draw_styled(
                         value,
                         at.x,
                         at.y,
@@ -298,14 +298,14 @@ impl Page {
                         radius: 8.0,
                         padding: 10.0 * self.scale,
                     };
-                    draw_text_input(
-                        canvas,
+                    canvas.draw_text_input(
                         text,
                         state.field(*field),
                         InputRect::new(at.x, at.y, at.width, at.height),
                         &style,
                         focused,
                         "",
+                        None,
                     );
                     if !focused || *invalid {
                         stroke(
@@ -419,8 +419,7 @@ impl Page {
                     } else {
                         label_rect.x + (label_rect.width - w) / 2
                     };
-                    text.draw_styled(
-                        canvas,
+                    canvas.draw_styled(
                         label,
                         left,
                         label_rect.y + (label_rect.height - text_height) / 2,
@@ -450,7 +449,7 @@ pub(crate) struct Draw<'a> {
     pub height: i32,
 }
 
-fn fill(canvas: &mut RasterSurface, at: Rect, radius: f32, color: [u8; 4]) {
+fn fill(canvas: &mut GpuPainter, at: Rect, radius: f32, color: [u8; 4]) {
     canvas.fill_rounded_rect(
         at.x as f32,
         at.y as f32,
@@ -461,7 +460,7 @@ fn fill(canvas: &mut RasterSurface, at: Rect, radius: f32, color: [u8; 4]) {
     );
 }
 
-fn stroke(canvas: &mut RasterSurface, at: Rect, radius: f32, color: [u8; 4]) {
+fn stroke(canvas: &mut GpuPainter, at: Rect, radius: f32, color: [u8; 4]) {
     canvas.stroke_rounded_rect(
         at.x as f32,
         at.y as f32,
@@ -472,7 +471,7 @@ fn stroke(canvas: &mut RasterSurface, at: Rect, radius: f32, color: [u8; 4]) {
     );
 }
 
-pub(crate) fn person(canvas: &mut RasterSurface, x: i32, y: i32, size: i32, color: TextColor) {
+pub(crate) fn person(canvas: &mut GpuPainter, x: i32, y: i32, size: i32, color: TextColor) {
     let middle = x + size / 2;
     let head = (size / 3).max(3);
     let h = rect(middle - head / 2, y + size / 9, head, head);
@@ -493,7 +492,7 @@ pub(crate) fn person(canvas: &mut RasterSurface, x: i32, y: i32, size: i32, colo
 }
 
 fn avatar_draw(
-    canvas: &mut RasterSurface,
+    canvas: &mut GpuPainter,
     text: &mut TextRenderer,
     _colors: &Theme,
     at: Rect,
@@ -514,7 +513,7 @@ fn avatar_draw(
         }
     } else {
         // settings-accounts.css .account-avatar uses the greeter gradient.
-        canvas.fill_linear_gradient(
+        canvas.fill_linear_gradient_css(
             at.into(),
             radius,
             at.width as f32 / (at.width + at.height) as f32,
@@ -534,8 +533,7 @@ fn avatar_draw(
         .collect();
     let style = TextStyle::new(11.0 * scale, 16.0 * scale, "Inter").weight(WEIGHT_TITLE);
     let width = text.measure_styled(&initial, style).ceil() as i32;
-    text.draw_styled(
-        canvas,
+    canvas.draw_styled(
         &initial,
         at.x + (at.width - width) / 2,
         at.y + (at.height - (16.0 * scale).round() as i32) / 2,

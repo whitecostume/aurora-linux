@@ -4,11 +4,12 @@
 
 use aurora_common::theme::Theme;
 pub use aurora_scene::{
-    CursorHint, HitInfo, Node as SceneNode, Rect as SceneRect, scale::ScaleGlobals,
+    CursorHint, Fill, GradientStop, HitInfo, Image as SceneImage, Label as SceneLabel,
+    Node as SceneNode, NodeState, Rect as SceneRect, Semantics, Stroke, TextAlign, VectorPath,
+    scale::ScaleGlobals,
 };
 use aurora_scene::{
-    Fill, GradientStop, Image as SceneImage, Label as SceneLabel, NodeState, Semantics, Snapshot,
-    Stroke, TextAlign,
+    Snapshot,
     egl::EglTarget,
     scale::SurfaceScale,
     shm::{PresentReport, ShmPresenter},
@@ -764,6 +765,566 @@ pub fn fitted_canvas_node(
 /// Helper to wrap a `TextColor` into straight RGBA bytes.
 pub fn rgba(c: TextColor) -> [u8; 4] {
     c.as_rgba()
+}
+
+/// Pure GPU retained-scene painter emitting native [`aurora_scene::Node`] trees
+/// without any CPU pixel buffer (`RasterSurface`) or whole-frame bitmap bridge.
+///
+/// Used alongside `aurora_ui::flex` (`taffy`) to compile vector shapes,
+/// gradients, paths, images, and SkParagraph text directly for Skia Ganesh
+/// `EglTarget` GPU rendering with partial damage tracking.
+pub struct GpuPainter {
+    pub width: i32,
+    pub height: i32,
+    pub ids: IdGen,
+    pub nodes: Vec<SceneNode>,
+}
+
+impl GpuPainter {
+    pub fn new(width: i32, height: i32) -> Self {
+        Self {
+            width: width.max(1),
+            height: height.max(1),
+            ids: IdGen::new(2),
+            nodes: Vec::new(),
+        }
+    }
+
+    pub fn width(&self) -> i32 {
+        self.width
+    }
+
+    pub fn height(&self) -> i32 {
+        self.height
+    }
+
+    pub fn push_node(&mut self, node: SceneNode) {
+        self.nodes.push(node);
+    }
+
+    pub fn extend(&mut self, nodes: impl IntoIterator<Item = SceneNode>) {
+        self.nodes.extend(nodes);
+    }
+
+    pub fn fill_rect(&mut self, x: i32, y: i32, w: i32, h: i32, color: TextColor) {
+        if w <= 0 || h <= 0 || color.a() == 0 {
+            return;
+        }
+        let mut node = SceneNode::new(self.ids.next_id(), SceneRect::xywh(x, y, w, h));
+        node.fill = Some(Fill::Solid(color.as_rgba()));
+        self.nodes.push(node);
+    }
+
+    pub fn fill_rounded_rect(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        radius: f32,
+        color: TextColor,
+    ) {
+        let rw = w.round() as i32;
+        let rh = h.round() as i32;
+        if rw <= 0 || rh <= 0 || color.a() == 0 {
+            return;
+        }
+        let mut node = SceneNode::new(
+            self.ids.next_id(),
+            SceneRect::xywh(x.round() as i32, y.round() as i32, rw, rh),
+        );
+        node.fill = Some(Fill::Solid(color.as_rgba()));
+        node.radius = radius.max(0.0);
+        self.nodes.push(node);
+    }
+
+    pub fn stroke_rect(&mut self, x: i32, y: i32, w: i32, h: i32, color: TextColor) {
+        if w <= 0 || h <= 0 || color.a() == 0 {
+            return;
+        }
+        let mut node = SceneNode::new(self.ids.next_id(), SceneRect::xywh(x, y, w, h));
+        node.stroke = Some(Stroke::new(color.as_rgba(), 1.0));
+        self.nodes.push(node);
+    }
+
+    pub fn stroke_rounded_rect(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        radius: f32,
+        color: TextColor,
+    ) {
+        self.stroke_rounded_rect_width(x, y, w, h, radius, 1.0, color);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn stroke_rounded_rect_width(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        radius: f32,
+        stroke_w: f32,
+        color: TextColor,
+    ) {
+        let rw = w.round() as i32;
+        let rh = h.round() as i32;
+        if rw <= 0 || rh <= 0 || color.a() == 0 || stroke_w <= 0.0 {
+            return;
+        }
+        let mut node = SceneNode::new(
+            self.ids.next_id(),
+            SceneRect::xywh(x.round() as i32, y.round() as i32, rw, rh),
+        );
+        node.radius = radius.max(0.0);
+        node.stroke = Some(Stroke::new(color.as_rgba(), stroke_w));
+        self.nodes.push(node);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn fill_linear_gradient(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        radius: f32,
+        angle_deg: f32,
+        stops: Vec<GradientStop>,
+    ) {
+        let rw = w.round() as i32;
+        let rh = h.round() as i32;
+        if rw <= 0 || rh <= 0 || stops.is_empty() {
+            return;
+        }
+        let mut node = SceneNode::new(
+            self.ids.next_id(),
+            SceneRect::xywh(x.round() as i32, y.round() as i32, rw, rh),
+        );
+        node.radius = radius.max(0.0);
+        node.fill = Some(Fill::LinearGradient { angle_deg, stops });
+        self.nodes.push(node);
+    }
+
+    pub fn stroke_path(
+        &mut self,
+        points: &[(f32, f32)],
+        closed: bool,
+        width: f32,
+        color: TextColor,
+    ) {
+        if points.len() < 2 || width <= 0.0 || color.a() == 0 {
+            return;
+        }
+        let mut min_x = f32::INFINITY;
+        let mut min_y = f32::INFINITY;
+        let mut max_x = f32::NEG_INFINITY;
+        let mut max_y = f32::NEG_INFINITY;
+        for &(px, py) in points {
+            min_x = min_x.min(px);
+            min_y = min_y.min(py);
+            max_x = max_x.max(px);
+            max_y = max_y.max(py);
+        }
+        let pad = width.ceil() + 1.0;
+        let left = (min_x - pad).floor() as i32;
+        let top = (min_y - pad).floor() as i32;
+        let right = (max_x + pad).ceil() as i32;
+        let bottom = (max_y + pad).ceil() as i32;
+        let local_pts: Vec<(f32, f32)> = points
+            .iter()
+            .map(|&(px, py)| (px - left as f32, py - top as f32))
+            .collect();
+        let mut node = SceneNode::new(self.ids.next_id(), SceneRect::new(left, top, right, bottom));
+        node.path = Some(VectorPath {
+            points: local_pts,
+            closed,
+            width,
+            color: color.as_rgba(),
+        });
+        self.nodes.push(node);
+    }
+
+    pub fn blend_rgba(&mut self, pixels: &[u8], w: u32, h: u32, x: i32, y: i32) {
+        if w == 0 || h == 0 {
+            return;
+        }
+        let mut node = SceneNode::new(
+            self.ids.next_id(),
+            SceneRect::xywh(x, y, w as i32, h as i32),
+        );
+        node.image = Some(SceneImage::Rgba {
+            width: w,
+            height: h,
+            pixels: Arc::from(pixels),
+        });
+        self.nodes.push(node);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_rgba_rect(
+        &mut self,
+        pixels: &[u8],
+        src_w: u32,
+        src_h: u32,
+        x: i32,
+        y: i32,
+        dst_w: i32,
+        dst_h: i32,
+        radius: f32,
+    ) {
+        if src_w == 0 || src_h == 0 || dst_w <= 0 || dst_h <= 0 {
+            return;
+        }
+        let mut node = SceneNode::new(self.ids.next_id(), SceneRect::xywh(x, y, dst_w, dst_h));
+        node.radius = radius.max(0.0);
+        node.image = Some(SceneImage::Rgba {
+            width: src_w,
+            height: src_h,
+            pixels: Arc::from(pixels),
+        });
+        self.nodes.push(node);
+    }
+
+    pub fn blend_mask(
+        &mut self,
+        alpha: &[u8],
+        w: u32,
+        h: u32,
+        x: i32,
+        y: i32,
+        tint: TextColor,
+    ) {
+        if w == 0 || h == 0 || tint.a() == 0 {
+            return;
+        }
+        let mut node = SceneNode::new(
+            self.ids.next_id(),
+            SceneRect::xywh(x, y, w as i32, h as i32),
+        );
+        node.image = Some(SceneImage::AlphaMask {
+            width: w,
+            height: h,
+            alpha: Arc::from(alpha),
+            tint: tint.as_rgba(),
+        });
+        self.nodes.push(node);
+    }
+
+    pub fn blend_bitmap(&mut self, bitmap: &aurora_text::TextBitmap, x: i32, y: i32) {
+        if bitmap.width == 0 || bitmap.height == 0 {
+            return;
+        }
+        self.blend_rgba(&bitmap.pixels, bitmap.width, bitmap.height, x, y);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_styled(
+        &mut self,
+        text: &str,
+        x: i32,
+        y: i32,
+        max_width: f32,
+        style: TextStyle,
+        color: TextColor,
+    ) {
+        if text.is_empty() || color.a() == 0 {
+            return;
+        }
+        let w = max_width.ceil().max(1.0) as i32;
+        let h = (self.height - y).max(style.line_height.ceil() as i32);
+        let mut node = SceneNode::new(self.ids.next_id(), SceneRect::xywh(x, y, w, h));
+        node.label = Some(SceneLabel::new(text, style).color(color.as_rgba()));
+        self.nodes.push(node);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_styled_h(
+        &mut self,
+        fonts: &TextRenderer,
+        text: &str,
+        x: i32,
+        y: i32,
+        max_width: f32,
+        style: TextStyle,
+        color: TextColor,
+    ) -> i32 {
+        if text.is_empty() {
+            return 0;
+        }
+        let h = fonts.measure_wrapped_styled(text, style, max_width);
+        self.draw_styled(text, x, y, max_width, style, color);
+        h
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_text(
+        &mut self,
+        text: &str,
+        x: i32,
+        y: i32,
+        max_width: f32,
+        font_size: f32,
+        line_height: f32,
+        family: &'static str,
+        weight: aurora_text::TextWeight,
+        color: TextColor,
+    ) {
+        let style = TextStyle::new(font_size, line_height, family).weight(weight);
+        self.draw_styled(text, x, y, max_width, style, color);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_styled_in(
+        &mut self,
+        text: &str,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        style: TextStyle,
+        color: TextColor,
+        align: TextAlign,
+        single_line: bool,
+        vertical_center: bool,
+    ) {
+        if text.is_empty() || w <= 0 || h <= 0 || color.a() == 0 {
+            return;
+        }
+        let mut label = SceneLabel::new(text, style)
+            .color(color.as_rgba())
+            .align(align);
+        if single_line {
+            label = label.single_line();
+        }
+        if vertical_center {
+            label = label.vertical_center();
+        }
+        let mut node = SceneNode::new(self.ids.next_id(), SceneRect::xywh(x, y, w, h));
+        node.label = Some(label);
+        self.nodes.push(node);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_text_input(
+        &mut self,
+        fonts: &TextRenderer,
+        input: &mut TextInput,
+        rect: aurora_text::InputRect,
+        style: &InputStyle<'static>,
+        focused: bool,
+        placeholder: &str,
+        preedit_range: Option<Range<usize>>,
+    ) {
+        let node = text_input_node(
+            &mut self.ids,
+            SceneRect::xywh(rect.x, rect.y, rect.width, rect.height),
+            fonts,
+            input,
+            style,
+            focused,
+            placeholder,
+            preedit_range,
+            None,
+        );
+        self.nodes.push(node);
+    }
+
+    pub fn fill_linear_gradient_css(
+        &mut self,
+        r: crate::Rect,
+        radius: f32,
+        horizontal_axis: f32,
+        stops: impl IntoIterator<Item = (f32, TextColor)>,
+    ) {
+        // Matches `RasterSurface::fill_linear_gradient(rect, radius, dir, stops)`:
+        // `dir` is horizontal (1.0 -> 90 deg left-to-right; 0.0 -> 180 deg top-to-bottom).
+        let angle_deg = if horizontal_axis.abs() >= 0.5 {
+            90.0
+        } else {
+            180.0
+        };
+        let stops: Vec<GradientStop> = stops
+            .into_iter()
+            .map(|(off, c)| GradientStop::new(off, c.as_rgba()))
+            .collect();
+        self.fill_linear_gradient(r.x, r.y, r.width, r.height, radius, angle_deg, stops);
+    }
+
+    pub fn fill_radial_gradient(
+        &mut self,
+        r: crate::Rect,
+        radius: f32,
+        center: (f32, f32),
+        radii: (f32, f32),
+        colors: [TextColor; 2],
+    ) {
+        let rw = r.width.round() as i32;
+        let rh = r.height.round() as i32;
+        if rw <= 0 || rh <= 0 {
+            return;
+        }
+        let mut node = SceneNode::new(
+            self.ids.next_id(),
+            SceneRect::xywh(r.x.round() as i32, r.y.round() as i32, rw, rh),
+        );
+        node.radius = radius.max(0.0);
+        node.fill = Some(Fill::RadialGradient {
+            center,
+            radii,
+            stops: vec![
+                GradientStop::new(0.0, colors[0].as_rgba()),
+                GradientStop::new(1.0, colors[1].as_rgba()),
+            ],
+        });
+        self.nodes.push(node);
+    }
+
+    pub fn blend_rgba_scaled(
+        &mut self,
+        pixels: &[u8],
+        src: (u32, u32),
+        dst: (i32, i32),
+        size: (u32, u32),
+    ) {
+        self.draw_rgba_rect(
+            pixels,
+            src.0,
+            src.1,
+            dst.0,
+            dst.1,
+            size.0 as i32,
+            size.1 as i32,
+            0.0,
+        );
+    }
+
+    pub fn with_rounded_clip(
+        &mut self,
+        r: crate::Rect,
+        radius: f32,
+        f: impl FnOnce(&mut GpuPainter),
+    ) {
+        let clip_rect = SceneRect::xywh(
+            r.x.round() as i32,
+            r.y.round() as i32,
+            r.width.round().max(1.0) as i32,
+            r.height.round().max(1.0) as i32,
+        );
+        let mut sub = GpuPainter {
+            width: self.width,
+            height: self.height,
+            ids: IdGen::new(self.ids.0),
+            nodes: Vec::new(),
+        };
+        f(&mut sub);
+        self.ids.0 = sub.ids.0;
+        // Shift sub-nodes into clip container's local coordinate system.
+        for child in &mut sub.nodes {
+            child.bounds = SceneRect::new(
+                child.bounds.left - clip_rect.left,
+                child.bounds.top - clip_rect.top,
+                child.bounds.right - clip_rect.left,
+                child.bounds.bottom - clip_rect.top,
+            );
+        }
+        let mut container = SceneNode::new(self.ids.next_id(), clip_rect);
+        container.radius = radius.max(0.0);
+        container.clip_children = true;
+        container.children = sub.nodes;
+        self.nodes.push(container);
+    }
+
+    pub fn draw_sub_painter(&mut self, mut sub: GpuPainter, dx: i32, dy: i32) {
+        let mut container = SceneNode::new(
+            self.ids.next_id(),
+            SceneRect::xywh(dx, dy, sub.width, sub.height),
+        );
+        container.clip_children = true;
+        container.children.append(&mut sub.nodes);
+        self.ids.0 = self.ids.0.max(sub.ids.0);
+        self.nodes.push(container);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_text_input_caret(
+        &mut self,
+        fonts: &TextRenderer,
+        input: &mut TextInput,
+        rect: aurora_text::InputRect,
+        style: &InputStyle<'static>,
+        focused: bool,
+        placeholder: &str,
+        preedit_range: Option<Range<usize>>,
+    ) -> i32 {
+        let (node, caret_local) = text_input_node_at_scale(
+            &mut self.ids,
+            SceneRect::xywh(rect.x, rect.y, rect.width, rect.height),
+            fonts,
+            input,
+            style,
+            focused,
+            placeholder,
+            preedit_range,
+            None,
+            1.0,
+        );
+        self.nodes.push(node);
+        rect.x + caret_local
+    }
+
+    pub fn into_node(self) -> SceneNode {
+        let mut root = SceneNode::new(1, SceneRect::xywh(0, 0, self.width, self.height));
+        root.clip_children = true;
+        root.children = self.nodes;
+        root
+    }
+
+    pub fn into_node_with_overlays(self, overlays: Vec<SceneNode>) -> SceneNode {
+        let mut root = self.into_node();
+        root.children.extend(overlays);
+        root
+    }
+
+    /// Wrap this pure GPU node tree inside `(logical_w, logical_h)` with
+    /// crisp vector GPU scaling when `zoom != 1.0` (zero pixel rasterization).
+    pub fn into_fitted_node(
+        self,
+        logical_w: i32,
+        logical_h: i32,
+        origin: (i32, i32),
+        zoom: f32,
+        background: TextColor,
+        overlays: Vec<SceneNode>,
+    ) -> SceneNode {
+        if self.width == logical_w
+            && self.height == logical_h
+            && origin == (0, 0)
+            && (zoom - 1.0).abs() < 1e-4
+        {
+            return self.into_node_with_overlays(overlays);
+        }
+        let mut root = SceneNode::new(
+            1,
+            SceneRect::xywh(0, 0, logical_w.max(1), logical_h.max(1)),
+        );
+        root.fill = Some(Fill::Solid(background.as_rgba()));
+        let mut page = SceneNode::new(
+            self.ids.0.saturating_add(1),
+            SceneRect::xywh(origin.0, origin.1, self.width, self.height),
+        );
+        page.clip_children = true;
+        page.transform = Some(
+            aurora_scene::NodeTransform::scale(zoom).with_origin(0.0, 0.0),
+        );
+        page.children = self.nodes;
+        root.children.push(page);
+        root.children.extend(overlays);
+        root
+    }
 }
 
 #[cfg(test)]

@@ -419,87 +419,113 @@ impl Shell {
         };
 
         let size = (size.0 as i32, size.1 as i32);
-        let mut scene = menu_scene::MenuScene::new(size.0, size.1);
-        // prototype.html .tray-menu / .tray-overflow-menu inherit .app-menu.
-        scene.panel(
-            Region::new(x, y, w, h),
-            10.,
-            palette.launcher_bg.as_rgba(),
-            Some(palette.glass_border.as_rgba()),
-        );
         let style = TextStyle::new(11.0 * scale, 16.0 * scale, "Inter");
+        let row_h = chrome::app_menu_row_height(scale);
         let popup = self.tray.popup.as_mut().expect("tray popup exists");
-        for (index, top, height, is_sep) in ranges {
+
+        // prototype.html .tray-menu / .tray-overflow-menu inherit .app-menu:
+        // laid out with `taffy` Flex directly outputting `aurora_scene::Node`.
+        use aurora_ui::flex::{Element as E, LayoutAlignItems, layout_to_scene};
+        let mut menu_col = E::column()
+            .name("tray.card")
+            .size(w as f32, h as f32)
+            .p(inset as f32)
+            .radius(10.0)
+            .bg(palette.launcher_bg.as_rgba())
+            .border(palette.glass_border.as_rgba(), 1.0)
+            .absolute()
+            .inset(Some(y as f32), None, None, Some(x as f32));
+
+        let row_count = match &popup.kind {
+            TrayPopupKind::ItemMenu { entries, .. } => entries.len(),
+            TrayPopupKind::Overflow { items } => items.len(),
+        };
+        for index in 0..row_count {
+            let is_sep = matches!(
+                &popup.kind,
+                TrayPopupKind::ItemMenu { entries, .. } if entries[index].is_separator
+            );
             if is_sep {
-                scene.panel(
-                    Region::new(
-                        x + inset + 4,
-                        top + height / 2,
-                        (w - 2 * (inset + 4)).max(1),
-                        1,
-                    ),
-                    0.,
-                    palette.hairline.as_rgba(),
-                    None,
+                menu_col = menu_col.child(
+                    E::column()
+                        .name(format!("row.{index}"))
+                        .w_full()
+                        .h(chrome::MENU_SEPARATOR_HEIGHT as f32)
+                        .px(4.0)
+                        .justify_content(aurora_ui::flex::LayoutJustify::CENTER)
+                        .child(E::box_().w_full().h(1.0).bg(palette.hairline.as_rgba())),
                 );
                 continue;
             }
             let (label, enabled, overflow) = match &popup.kind {
                 TrayPopupKind::ItemMenu { entries, .. } => {
-                    let Some(entry) = entries.get(index) else {
-                        continue;
-                    };
-                    (&entry.label, entry.enabled, false)
+                    let entry = &entries[index];
+                    (entry.label.clone(), entry.enabled, false)
                 }
-                TrayPopupKind::Overflow { items } => {
-                    let Some(item) = items.get(index) else {
-                        continue;
-                    };
-                    (&item.title, true, true)
-                }
+                TrayPopupKind::Overflow { items } => (items[index].title.clone(), true, true),
             };
-            let row = Region::new(x + inset, top, w - 2 * inset, height);
-            let ink = if enabled {
-                scene.row(
-                    row,
-                    selected_idx == Some(index),
-                    keyboard_focus,
-                    &palette,
-                    theme.focus,
-                )
-            } else {
+            let is_selected = enabled && selected_idx == Some(index);
+            let accent = palette.accent.as_rgba();
+            let ink = if !enabled {
                 dock::scale_alpha(palette.text.as_rgba(), 0.42)
+            } else if is_selected {
+                accent
+            } else {
+                palette.text.as_rgba()
             };
-            let mut left = x + inset + 8;
-            if overflow {
-                let icon = Region::new(left, top + (height - 16) / 2, 16, 16);
-                if let Some(Some(image)) = overflow_icons.get(index) {
-                    let scale = 16. / image.width.max(image.height).max(1) as f64;
-                    let (iw, ih) = (
-                        (image.width as f64 * scale).round(),
-                        (image.height as f64 * scale).round(),
-                    );
-                    let bounds = Region::from_floats(
-                        icon.x + (16. - iw) / 2.,
-                        icon.y + (16. - ih) / 2.,
-                        iw,
-                        ih,
-                    );
-                    scene.node(bounds).image = Some(dock::rgba_icon(image));
-                } else {
-                    let tint = TILE_TINTS[icon_tint(label)];
-                    scene.panel(icon, 4., [tint.0, tint.1, tint.2, 255], None);
+            let mut row_el = E::row()
+                .name(format!("row.{index}"))
+                .w_full()
+                .h(row_h as f32)
+                .px(8.0)
+                .gap(7.0)
+                .radius(6.0)
+                .align_items(LayoutAlignItems::CENTER);
+            row_el.interactive = enabled;
+            if is_selected {
+                row_el = row_el.bg([accent[0], accent[1], accent[2], 36]);
+                if keyboard_focus {
+                    row_el = row_el.border(theme.focus, 2.0);
                 }
-                left += 16 + 7;
             }
-            scene.label(
-                Region::new(left, top, (x + w - inset - 8 - left).max(1), height),
-                label,
-                style,
-                ink,
-                aurora_scene::TextAlign::Left,
+            if overflow {
+                let mut icon_box = E::row()
+                    .size(16.0, 16.0)
+                    .flex_shrink(0.0)
+                    .align_items(LayoutAlignItems::CENTER)
+                    .justify_content(aurora_ui::flex::LayoutJustify::CENTER);
+                if let Some(Some(image)) = overflow_icons.get(index) {
+                    let img_scale = 16.0 / image.width.max(image.height).max(1) as f32;
+                    let iw = (image.width as f32 * img_scale).round().max(1.0);
+                    let ih = (image.height as f32 * img_scale).round().max(1.0);
+                    icon_box = icon_box.child(E::image(dock::rgba_icon(image)).size(iw, ih));
+                } else {
+                    let tint = TILE_TINTS[icon_tint(&label)];
+                    icon_box = icon_box.radius(4.0).bg([tint.0, tint.1, tint.2, 255]);
+                }
+                row_el = row_el.child(icon_box);
+            }
+            row_el = row_el.child(
+                E::label(
+                    aurora_scene::Label::new(label, style)
+                        .color(ink)
+                        .align(aurora_scene::TextAlign::Left)
+                        .single_line()
+                        .vertical_center(),
+                )
+                .flex_1()
+                .min_w(1.0)
+                .h_full(),
             );
+            menu_col = menu_col.child(row_el);
         }
+
+        let root_el = E::box_()
+            .size(size.0 as f32, size.1 as f32)
+            .relative()
+            .semantics(aurora_scene::Semantics::new("menu", "tray-menu"))
+            .child(menu_col);
+        let out = layout_to_scene(root_el, size.0, size.1, Some(self.ribbon_text.engine()));
 
         if let Some(acrylic) = &popup.acrylic {
             acrylic.set_enabled(i32::from(!self.settings.opaque_panels()));
@@ -509,7 +535,7 @@ impl Shell {
             &mut popup.pool,
             self.ribbon_text.engine(),
             &theme,
-            &scene.root,
+            &out.root,
             size,
             1.0,
         )

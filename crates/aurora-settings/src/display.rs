@@ -1,5 +1,6 @@
 use aurora_common::ipc::DisplayMode;
-use aurora_text::{RasterSurface, TextColor, TextRenderer, TextStyle, WEIGHT_BODY, WEIGHT_LABEL};
+use aurora_text::{TextColor, TextRenderer, TextStyle, WEIGHT_BODY, WEIGHT_LABEL};
+use aurora_ui::scene::GpuPainter;
 
 use crate::{Action, Region, draw_check, format_refresh, layout::Rect};
 
@@ -60,8 +61,8 @@ impl ResolutionMenu {
 
     pub fn draw(
         &self,
-        canvas: &mut RasterSurface,
-        text: &mut TextRenderer,
+        canvas: &mut GpuPainter,
+        _text: &mut TextRenderer,
         paint: MenuPaint<'_>,
         regions: &mut Vec<(Region, Action)>,
     ) {
@@ -141,8 +142,7 @@ impl ResolutionMenu {
             } else {
                 WEIGHT_BODY
             });
-            text.draw_styled(
-                canvas,
+            canvas.draw_styled(
                 &label,
                 rect.x + px(OPTION_PADDING),
                 rect.y + (rect.height - px(13)) / 2,

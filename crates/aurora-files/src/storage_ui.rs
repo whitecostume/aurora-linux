@@ -448,7 +448,7 @@ impl App {
         }
     }
 
-    pub fn draw_storage_places(&mut self, canvas: &mut RasterSurface, sidebar: &sidebar::Layout) {
+    pub fn draw_storage_places(&mut self, canvas: &mut super::GpuPainter, sidebar: &sidebar::Layout) {
         let row = sidebar.items[sidebar::Item::Trash.index()].rect;
         let pitch = row.height as i32 + 2;
         let text = color(self.theme.text_2);
@@ -479,7 +479,7 @@ impl App {
 
     pub fn draw_storage(
         &mut self,
-        canvas: &mut RasterSurface,
+        canvas: &mut super::GpuPainter,
         width: i32,
         height: i32,
         ime: &TextInputSession,
@@ -679,9 +679,9 @@ impl App {
             };
             let focused = self.storage.focus == index;
             let field_rect = InputRect::new(left, cursor, inner, input_height);
-            let (caret, _) = ime.draw_field(
+            let (caret, _) = ime.draw_field_gpu(
                 canvas,
-                &mut self.text,
+                &self.text,
                 &mut self.storage.fields[index].1,
                 field_rect,
                 &style,
@@ -792,7 +792,7 @@ impl App {
     #[allow(clippy::too_many_arguments)]
     fn storage_button(
         &mut self,
-        canvas: &mut RasterSurface,
+        canvas: &mut super::GpuPainter,
         right: i32,
         y: i32,
         height: i32,

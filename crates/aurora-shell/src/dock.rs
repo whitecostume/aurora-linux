@@ -715,53 +715,50 @@ impl Shell {
             [0xB8, 0x28, 0x28, 26]
         };
 
-        let mut ids = IdGen(2);
-        let mut root = SceneNode::new(1, SceneRect::xywh(0, 0, surf_w, surf_h));
-        root.semantics = Some(Semantics {
-            role: "menu".into(),
-            label: "app-menu".into(),
-            disabled: false,
-        });
-
-        // `.app-menu` rounded 10 px strong glass card.
-        let mut card = SceneNode::new(ids.next(), SceneRect::xywh(x, y, w, h));
-        card.radius = 10.0;
-        card.fill = Some(Fill::Solid(palette.launcher_bg.as_rgba()));
-        card.stroke = Some(Stroke::new(palette.glass_border.as_rgba(), 1.0));
-
+        // `.app-menu` rounded 10 px strong glass card laid out with `taffy` Flex.
+        use aurora_ui::flex::{Element as E, LayoutAlignItems, LayoutJustify, layout_to_scene};
         let style = TextStyle::new(11.0 * scale, 16.0 * scale, "Inter");
-        for (index, (row_y, is_quit, label_key)) in labels.into_iter().enumerate() {
+        let mut card = E::column()
+            .name("app.menu")
+            .size(w as f32, h as f32)
+            .p(inset as f32)
+            .radius(10.0)
+            .bg(palette.launcher_bg.as_rgba())
+            .border(palette.glass_border.as_rgba(), 1.0)
+            .absolute()
+            .inset(Some(y as f32), None, None, Some(x as f32));
+
+        let mut focus_dump_idx: Option<usize> = None;
+        for (index, (_row_y, is_quit, label_key)) in labels.into_iter().enumerate() {
             if is_quit {
-                let mut sep = SceneNode::new(
-                    ids.next(),
-                    SceneRect::xywh(
-                        inset + 4,
-                        row_y - chrome::MENU_SEPARATOR_HEIGHT / 2 - 1,
-                        (w - 2 * (inset + 4)).max(1),
-                        1,
-                    ),
+                card = card.child(
+                    E::column()
+                        .w_full()
+                        .h(chrome::MENU_SEPARATOR_HEIGHT as f32)
+                        .px(4.0)
+                        .justify_content(LayoutJustify::CENTER)
+                        .child(E::box_().w_full().h(1.0).bg(palette.hairline.as_rgba())),
                 );
-                sep.fill = Some(Fill::Solid(palette.hairline.as_rgba()));
-                card.children.push(sep);
             }
-            let row_w = (w - 2 * inset).max(1);
             let is_selected = selected == Some(index);
-            let mut row = SceneNode::new(ids.next(), SceneRect::xywh(inset, row_y, row_w, row_h));
-            row.radius = 6.0;
-            row.interactive = true;
+            let mut row = E::row()
+                .name(format!("row.{index}"))
+                .w_full()
+                .h(row_h as f32)
+                .px(8.0)
+                .radius(6.0)
+                .align_items(LayoutAlignItems::CENTER)
+                .interactive();
             let text_color = if is_selected {
                 let accent = palette.accent;
-                row.fill = Some(Fill::Solid(if is_quit {
+                row = row.bg(if is_quit {
                     danger_bg
                 } else {
                     [accent.r(), accent.g(), accent.b(), 36]
-                }));
+                });
                 if keyboard_focus {
-                    row.stroke = Some(Stroke::new(focus_color, 2.0));
-                    dump_region(
-                        "launcher.menu.focus",
-                        Region::new(x + inset, y + row_y, row_w, row_h),
-                    );
+                    row = row.border(focus_color, 2.0);
+                    focus_dump_idx = Some(index);
                 }
                 if is_quit { danger_fg } else { accent.as_rgba() }
             } else if is_quit {
@@ -769,22 +766,40 @@ impl Shell {
             } else {
                 palette.text.as_rgba()
             };
-            let mut lbl = SceneNode::new(
-                ids.next(),
-                SceneRect::xywh(8, 0, (row_w - 16).max(1), row_h),
+            row = row.child(
+                E::label(
+                    SceneLabel::new(l10n::t(label_key), style)
+                        .color(text_color)
+                        .single_line()
+                        .vertical_center(),
+                )
+                .flex_1()
+                .min_w(1.0)
+                .h_full(),
             );
-            lbl.label = Some(
-                SceneLabel::new(l10n::t(label_key), style)
-                    .color(text_color)
-                    .single_line()
-                    .vertical_center(),
-            );
-            row.children.push(lbl);
-            card.children.push(row);
+            card = card.child(row);
         }
-        root.children.push(card);
 
+        let root_el = E::box_()
+            .size(surf_w as f32, surf_h as f32)
+            .relative()
+            .semantics(Semantics {
+                role: "menu".into(),
+                label: "app-menu".into(),
+                disabled: false,
+            })
+            .child(card);
         let fonts = self.ribbon_text.engine();
+        let out = layout_to_scene(root_el, surf_w, surf_h, Some(fonts));
+        if let Some(idx) = focus_dump_idx
+            && let Some(r) = out.rect(&format!("row.{idx}"))
+        {
+            dump_region(
+                "launcher.menu.focus",
+                Region::new(r.left, r.top, r.width(), r.height()),
+            );
+        }
+
         let Some(menu) = self.app_menu.as_mut() else {
             return Ok(());
         };
@@ -792,8 +807,9 @@ impl Shell {
             acrylic.set_enabled(i32::from(!opaque_panels));
         }
         let controls = (0..menu.row_count())
-            .map(|row| {
-                Region::new(x + inset, menu.row_y(row), (w - 2 * inset).max(1), row_h).custom()
+            .filter_map(|row| {
+                out.rect(&format!("row.{row}"))
+                    .map(|r| Region::new(r.left, r.top, r.width(), r.height()).custom())
             })
             .collect::<Vec<_>>();
         submit_with_effects(
@@ -801,7 +817,7 @@ impl Shell {
             &mut menu.pool,
             fonts,
             &theme,
-            &root,
+            &out.root,
             (surf_w, surf_h),
             1.0,
             menu.feedback.effects(&theme, controls),
@@ -893,141 +909,140 @@ impl Shell {
         let exit_hover = chip.feedback.opacity(layout.exit);
         let ai_hover = chip.feedback.opacity(layout.ai);
 
-        let mut ids = IdGen(2);
-        let mut root = SceneNode::new(1, SceneRect::xywh(0, 0, width, height));
-        let mut capsule = SceneNode::new(ids.next(), SceneRect::xywh(0, drop, width, height));
-        capsule.radius = chrome::FS_CHIP_RADIUS;
-        capsule.fill = Some(Fill::Solid(palette.launcher_bg.as_rgba()));
-        capsule.stroke = Some(Stroke::new(palette.glass_border.as_rgba(), 1.0));
-
-        // App icon (18x18, radius 5)
-        let mut icon_node = SceneNode::new(
-            ids.next(),
-            SceneRect::xywh(
-                layout.icon.x.round() as i32,
-                layout.icon.y.round() as i32,
-                chrome::FS_ICON,
-                chrome::FS_ICON,
-            ),
-        );
-        icon_node.radius = 5.0;
+        // `.app-fs-chip` laid out via `taffy` Flex directly outputting `SceneNode`.
+        use aurora_ui::flex::{Element as E, LayoutAlignItems, layout_to_scene};
+        let mut icon_el = E::box_()
+            .size(chrome::FS_ICON as f32, chrome::FS_ICON as f32)
+            .radius(5.0)
+            .flex_shrink(0.0);
         if let Some(img) = icon {
-            icon_node.image = Some(rgba_icon(&img));
+            icon_el.image = Some(rgba_icon(&img));
         } else {
-            icon_node.fill = Some(Fill::Solid(palette.accent.as_rgba()));
+            icon_el = icon_el.bg(palette.accent.as_rgba());
         }
-        capsule.children.push(icon_node);
-
-        // Title + "Fullscreen" subtitle
         let label = if title.is_empty() {
             chrome::app_display_name(&app_id)
         } else {
             title
         };
-        let mut title_n = SceneNode::new(
-            ids.next(),
-            SceneRect::xywh(
-                layout.title.x.round() as i32,
-                0,
-                layout.title.width.round().max(1.0) as i32,
-                height,
-            ),
-        );
-        title_n.label = Some(
-            SceneLabel::new(
-                label,
-                TextStyle::new(CHIP_TITLE_FONT, CHIP_TITLE_LINE, "Inter").weight(WEIGHT_LABEL),
+        let exit_btn = E::row()
+            .name("chip.exit")
+            .size(chrome::FS_EXIT_W as f32, chrome::FS_BUTTON_H as f32)
+            .padding(0.0, 3.0, 0.0, 5.0)
+            .radius(5.0)
+            .bg(if exit_hover > 0.01 {
+                theme.card_hover()
+            } else {
+                palette.button.as_rgba()
+            })
+            .align_items(LayoutAlignItems::CENTER)
+            .interactive()
+            .flex_shrink(0.0)
+            .child(
+                E::label(
+                    SceneLabel::new("Esc", TextStyle::new(7.5, 10.0, "Inter"))
+                        .color(palette.tertiary.as_rgba())
+                        .single_line()
+                        .vertical_center(),
+                )
+                .size(20.0, chrome::FS_BUTTON_H as f32)
+                .flex_shrink(0.0),
             )
-            .color(palette.text.as_rgba())
-            .single_line()
-            .vertical_center(),
-        );
-        capsule.children.push(title_n);
-
-        let mut sub_n = SceneNode::new(
-            ids.next(),
-            SceneRect::xywh(
-                layout.subtitle.x.round() as i32,
-                0,
-                layout.subtitle.width.round().max(1.0) as i32,
-                height,
-            ),
-        );
-        sub_n.label = Some(
-            SceneLabel::new(
-                l10n::t(l10n::Key::Fullscreen),
-                TextStyle::new(9.0, 12.0, "Inter"),
-            )
-            .color(palette.tertiary.as_rgba())
-            .single_line()
-            .vertical_center(),
-        );
-        capsule.children.push(sub_n);
-
-        // Exit button (`Esc` + "Exit fullscreen")
-        let mut exit_btn = SceneNode::new(ids.next(), region_rect(layout.exit));
-        exit_btn.radius = 5.0;
-        exit_btn.fill = Some(Fill::Solid(if exit_hover > 0.01 {
-            theme.card_hover()
-        } else {
-            palette.button.as_rgba()
-        }));
-        let exit_h = layout.exit.height.round() as i32;
-        let mut keycap = SceneNode::new(ids.next(), SceneRect::xywh(5, 0, 20, exit_h));
-        keycap.label = Some(
-            SceneLabel::new("Esc", TextStyle::new(7.5, 10.0, "Inter"))
-                .color(palette.tertiary.as_rgba())
-                .single_line()
-                .vertical_center(),
-        );
-        exit_btn.children.push(keycap);
-
-        let mut exit_lbl = SceneNode::new(
-            ids.next(),
-            SceneRect::xywh(
-                25,
-                0,
-                (layout.exit.width.round() as i32 - 28).max(1),
-                exit_h,
-            ),
-        );
-        exit_lbl.label = Some(
-            SceneLabel::new(
-                l10n::t(l10n::Key::ExitFullscreen),
-                TextStyle::new(9.0, 12.0, "Inter"),
-            )
-            .color(palette.secondary.as_rgba())
-            .single_line()
-            .vertical_center(),
-        );
-        exit_btn.children.push(exit_lbl);
-        capsule.children.push(exit_btn);
-
-        // Hairline separator
-        let mut sep = SceneNode::new(ids.next(), region_rect(layout.separator));
-        sep.fill = Some(Fill::Solid(palette.hairline.as_rgba()));
-        capsule.children.push(sep);
-
-        // AI button
-        let mut ai_btn = SceneNode::new(ids.next(), region_rect(layout.ai));
-        ai_btn.radius = 5.0;
-        ai_btn.fill = Some(Fill::Solid(if ai_hover > 0.01 {
-            theme.card_hover()
-        } else {
-            palette.card.as_rgba()
-        }));
-        ai_btn.label = Some(
+            .child(
+                E::label(
+                    SceneLabel::new(
+                        l10n::t(l10n::Key::ExitFullscreen),
+                        TextStyle::new(9.0, 12.0, "Inter"),
+                    )
+                    .color(palette.secondary.as_rgba())
+                    .single_line()
+                    .vertical_center(),
+                )
+                .flex_1()
+                .min_w(1.0)
+                .h_full(),
+            );
+        let ai_btn = E::label(
             SceneLabel::new("AI", TextStyle::new(9.0, 12.0, "Inter"))
                 .color(palette.text.as_rgba())
                 .align(TextAlign::Center)
                 .single_line()
                 .vertical_center(),
-        );
-        capsule.children.push(ai_btn);
+        )
+        .name("chip.ai")
+        .size(chrome::FS_AI_W as f32, chrome::FS_BUTTON_H as f32)
+        .radius(5.0)
+        .bg(if ai_hover > 0.01 {
+            theme.card_hover()
+        } else {
+            palette.card.as_rgba()
+        })
+        .interactive()
+        .flex_shrink(0.0);
 
-        root.children.push(capsule);
+        let capsule = E::row()
+            .size(width as f32, height as f32)
+            .padding(
+                0.0,
+                chrome::FS_PAD_RIGHT as f32,
+                0.0,
+                chrome::FS_PAD_LEFT as f32,
+            )
+            .gap(chrome::FS_GAP as f32)
+            .align_items(LayoutAlignItems::CENTER)
+            .radius(chrome::FS_CHIP_RADIUS)
+            .bg(palette.launcher_bg.as_rgba())
+            .border(palette.glass_border.as_rgba(), 1.0)
+            .absolute()
+            .inset(Some(drop as f32), None, None, Some(0.0))
+            .child(icon_el)
+            .child(
+                E::label(
+                    SceneLabel::new(
+                        label,
+                        TextStyle::new(CHIP_TITLE_FONT, CHIP_TITLE_LINE, "Inter")
+                            .weight(WEIGHT_LABEL),
+                    )
+                    .color(palette.text.as_rgba())
+                    .single_line()
+                    .vertical_center(),
+                )
+                .size(chrome::FS_TITLE_W as f32, height as f32)
+                .flex_shrink(0.0),
+            )
+            .child(
+                E::label(
+                    SceneLabel::new(
+                        l10n::t(l10n::Key::Fullscreen),
+                        TextStyle::new(9.0, 12.0, "Inter"),
+                    )
+                    .color(palette.tertiary.as_rgba())
+                    .single_line()
+                    .vertical_center(),
+                )
+                .size(chrome::FS_SUB_W as f32, height as f32)
+                .flex_shrink(0.0),
+            )
+            .child(exit_btn)
+            .child(
+                E::box_()
+                    .size(chrome::FS_SEPARATOR_W as f32, 14.0)
+                    .bg(palette.hairline.as_rgba())
+                    .flex_shrink(0.0),
+            )
+            .child(ai_btn);
 
+        let root_el = E::box_()
+            .size(width as f32, height as f32)
+            .relative()
+            .child(capsule);
         let fonts = self.ribbon_text.engine();
+        let out = layout_to_scene(root_el, width, height, Some(fonts));
+        let chip = self
+            .fullscreen_outputs
+            .get_mut(name)
+            .and_then(|entry| entry.chip.as_mut())
+            .expect("fullscreen chip still exists");
         chip.buttons = vec![(layout.exit, ChipAction::Exit), (layout.ai, ChipAction::Ai)];
         chip.dirty = false;
         submit_with_effects(
@@ -1035,7 +1050,7 @@ impl Shell {
             &mut chip.pool,
             fonts,
             &theme,
-            &root,
+            &out.root,
             (width, height),
             alpha,
             chip.feedback

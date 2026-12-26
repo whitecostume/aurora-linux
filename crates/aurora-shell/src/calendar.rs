@@ -157,15 +157,13 @@ pub fn step(year: i32, month: u32, delta: i32) -> (i32, u32) {
 pub struct Layout {
     pub pad: i32,
     pub nav: i32,
-    pub week_y: i32,
+    #[cfg(test)]
     pub grid_y: i32,
     pub day: i32,
-    pub event_y: i32,
     pub event_row: i32,
     pub event_gap: i32,
     pub event_height: i32,
     pub event_scroll_max: i32,
-    pub footer_y: i32,
     pub footer_height: i32,
     pub height: i32,
 }
@@ -201,15 +199,13 @@ impl Layout {
         Self {
             pad,
             nav,
-            week_y,
+            #[cfg(test)]
             grid_y,
             day,
-            event_y,
             event_row,
             event_gap,
             event_height,
             event_scroll_max: event_content - event_height,
-            footer_y,
             footer_height,
             height: footer_y + footer_height + pad,
         }
@@ -223,17 +219,12 @@ impl crate::Shell {
     /// month heading, two arrows, a Monday/Sunday-first week row, 28 px day
     /// cells, a clipped scrollable event list, and a footer.
     pub(super) fn draw_calendar(&mut self) -> anyhow::Result<()> {
-        use crate::dock::{
-            IdGen, push_control_highlight, region_rect, scale_alpha, submit_with_effects,
-        };
+        use crate::dock::{scale_alpha, submit_with_effects};
         use crate::{
             CALENDAR_SHADOW, CalendarControl, Region, calendar_month_grid, l10n, week_starts_sunday,
         };
         use aurora_common::i18n;
-        use aurora_scene::{
-            Fill, Label as SceneLabel, Node as SceneNode, Rect as SceneRect, Semantics, Stroke,
-            TextAlign,
-        };
+        use aurora_scene::{Label as SceneLabel, Semantics, TextAlign};
         use aurora_text::{TextStyle, WEIGHT_LABEL, WEIGHT_STRONG, WEIGHT_TITLE};
         use chrono::Datelike;
         use smithay_client_toolkit::{reexports::client::Proxy, shell::WaylandSurface};
@@ -312,92 +303,42 @@ impl crate::Shell {
             }
         }
 
-        let mut ids = IdGen(2);
-        let mut root = SceneNode::new(1, SceneRect::xywh(0, 0, width, height));
-        root.semantics = Some(Semantics {
-            role: "dialog".into(),
-            label: "calendar".into(),
-            disabled: false,
-        });
+        use aurora_ui::flex::{Element as E, LayoutAlignItems, LayoutJustify, layout_to_scene};
+
+        let mut root_el = E::box_()
+            .size(width as f32, height as f32)
+            .relative()
+            .semantics(Semantics {
+                role: "dialog".into(),
+                label: "calendar".into(),
+                disabled: false,
+            });
 
         // Soft shadow ring under the `.cal` card.
         for (index, alpha) in [(3_i32, 18u8), (2, 30), (1, 46)] {
-            let mut sh = SceneNode::new(
-                ids.next(),
-                SceneRect::xywh(
-                    panel_reg.x as i32 - index,
-                    panel_reg.y as i32 + index * 2,
-                    WIDTH + index * 2,
-                    layout.height + index,
-                ),
+            root_el = root_el.child(
+                E::box_()
+                    .size((WIDTH + index * 2) as f32, (layout.height + index) as f32)
+                    .radius(RADIUS + index as f32)
+                    .bg([0x02, 0x05, 0x06, alpha])
+                    .absolute()
+                    .inset(
+                        Some((panel_reg.y as i32 + index * 2) as f32),
+                        None,
+                        None,
+                        Some((panel_reg.x as i32 - index) as f32),
+                    ),
             );
-            sh.radius = RADIUS + index as f32;
-            sh.fill = Some(Fill::Solid([0x02, 0x05, 0x06, alpha]));
-            root.children.push(sh);
         }
 
-        // Glass card.
-        let mut card = SceneNode::new(ids.next(), region_rect(panel_reg));
-        card.radius = RADIUS;
-        card.fill = Some(Fill::Solid(palette.launcher_bg.as_rgba()));
-        card.stroke = Some(Stroke::new(palette.glass_border.as_rgba(), 1.0));
-        root.children.push(card);
-
-        let content_x = panel_reg.x as i32 + layout.pad;
-        let top = panel_reg.y as i32;
-        let nav_y = top + layout.pad + i32::from(scale == 1.0);
-        let next = Region::new(
-            content_x + content_w - layout.nav,
-            nav_y,
-            layout.nav,
-            layout.nav,
-        );
-        let previous = Region::new(
-            next.x as i32 - layout.nav - NAV_GAP,
-            nav_y,
-            layout.nav,
-            layout.nav,
-        );
-
-        let mut heading = SceneNode::new(
-            ids.next(),
-            SceneRect::xywh(
-                content_x,
-                nav_y + (layout.nav - px(16)) / 2,
-                (previous.x as i32 - content_x - 8).max(1),
-                px(16).max(1),
-            ),
-        );
-        heading.label = Some(
-            SceneLabel::new(
-                aurora_i18n::month_year(year, month),
-                style(11.5, 16.0).weight(WEIGHT_TITLE),
-            )
-            .color(palette.text.as_rgba())
-            .single_line()
-            .vertical_center(),
-        );
-        root.children.push(heading);
-
-        for (control, region, glyph) in [
-            (CalendarControl::Previous, previous, "‹"),
-            (CalendarControl::Next, next, "›"),
-        ] {
-            let mut btn = SceneNode::new(ids.next(), region_rect(region));
-            btn.radius = 5.0;
-            btn.interactive = true;
-            // prototype.html .cal-head button has a transparent resting state.
-            let hover = panel.feedback.opacity(region);
-            if hover > 0. {
-                btn.fill = Some(Fill::Solid(scale_alpha(theme.card_overlay(), hover)));
-            }
-            if focus == Some(control) {
-                btn.stroke = Some(Stroke::new(focus_ink, 2.0));
-            }
-            btn.label = Some(
+        // `.cal-head`: month/year heading + previous/next buttons.
+        let prev_hover_amt = panel.feedback.opacity(panel.previous);
+        let next_hover_amt = panel.feedback.opacity(panel.next);
+        let nav_btn = |name: &str, control: CalendarControl, glyph: &str, hover: f32| {
+            let mut btn = E::label(
                 SceneLabel::new(glyph, style(13.0, 16.0))
                     .color(
-                        if hover > 0. {
+                        if hover > 0.0 {
                             palette.text
                         } else {
                             palette.tertiary
@@ -407,256 +348,326 @@ impl crate::Shell {
                     .align(TextAlign::Center)
                     .single_line()
                     .vertical_center(),
-            );
-            root.children.push(btn);
-        }
-
-        let week_start = usize::from(week_starts_sunday(i18n::language())) * 6;
-        let usable = content_w - 6 * DAY_GAP;
-        let column = |index| {
-            let left = index * usable / 7;
-            (
-                content_x + left + index * DAY_GAP,
-                (index + 1) * usable / 7 - left,
             )
+            .name(name)
+            .size(layout.nav as f32, layout.nav as f32)
+            .radius(5.0)
+            .interactive()
+            .flex_shrink(0.0);
+            if hover > 0.0 {
+                btn = btn.bg(scale_alpha(theme.card_overlay(), hover));
+            }
+            if focus == Some(control) {
+                btn = btn.border(focus_ink, 2.0);
+            }
+            btn
         };
-        let week_style = style(8.0, 11.0);
-        for index in 0..7 {
-            let label = aurora_i18n::weekday_narrow((week_start + index) % 7);
-            let (x, col_w) = column(index as i32);
-            let mut wd = SceneNode::new(
-                ids.next(),
-                SceneRect::xywh(x, top + layout.week_y, col_w, px(11).max(1)),
-            );
-            wd.label = Some(
-                SceneLabel::new(label, week_style)
-                    .color(palette.tertiary.as_rgba())
-                    .align(TextAlign::Center)
+        let head_top_adj = i32::from(scale == 1.0);
+        let head_bottom_gap = px(HEAD_MARGIN) + i32::from(scale > 1.0) - head_top_adj;
+        let cal_head = E::row()
+            .w_full()
+            .h(layout.nav as f32)
+            .margin(head_top_adj as f32, 0.0, head_bottom_gap.max(0) as f32, 0.0)
+            .align_items(LayoutAlignItems::CENTER)
+            .child(
+                E::label(
+                    SceneLabel::new(
+                        aurora_i18n::month_year(year, month),
+                        style(11.5, 16.0).weight(WEIGHT_TITLE),
+                    )
+                    .color(palette.text.as_rgba())
                     .single_line()
                     .vertical_center(),
+                )
+                .flex_1()
+                .min_w(1.0)
+                .h(px(16).max(1) as f32)
+                .margin(0.0, 8.0, 0.0, 0.0),
+            )
+            .child(
+                E::row()
+                    .gap(NAV_GAP as f32)
+                    .flex_shrink(0.0)
+                    .child(nav_btn("cal.prev", CalendarControl::Previous, "‹", prev_hover_amt))
+                    .child(nav_btn("cal.next", CalendarControl::Next, "›", next_hover_amt)),
             );
-            root.children.push(wd);
+
+        // `.cal-week`: 7-column CSS Grid of weekday labels.
+        let week_start = usize::from(week_starts_sunday(i18n::language())) * 6;
+        let week_style = style(8.0, 11.0);
+        let mut cal_week = E::grid_fr(7, 1)
+            .w_full()
+            .h(px(WEEK_LINE).max(1) as f32)
+            .gap_xy(DAY_GAP as f32, 0.0)
+            .margin(0.0, 0.0, px(WEEK_MARGIN) as f32, 0.0);
+        for index in 0..7 {
+            let label = aurora_i18n::weekday_narrow((week_start + index) % 7);
+            cal_week = cal_week.child(
+                E::label(
+                    SceneLabel::new(label, week_style)
+                        .color(palette.tertiary.as_rgba())
+                        .align(TextAlign::Center)
+                        .single_line()
+                        .vertical_center(),
+                )
+                .h(px(WEEK_LINE).max(1) as f32),
+            );
         }
 
-        let mut day_hits = Vec::with_capacity(grid.days.len());
+        // `.cal-grid`: 7-column CSS Grid of 28 px day cells.
+        let prev_days = panel.days.clone();
+        let mut cal_grid = E::grid_fr(7, rows as usize)
+            .name("cal.grid")
+            .w_full()
+            .gap(DAY_GAP as f32);
         for (index, day) in grid.days.iter().enumerate() {
-            let (x, col_w) = column((index % 7) as i32);
-            let y = top + layout.grid_y + (index / 7) as i32 * (layout.day + DAY_GAP);
-            let cell = Region::new(x, y, col_w, layout.day);
-            day_hits.push((cell, day.day));
             let Some(number) = day.day else {
+                cal_grid = cal_grid.child(
+                    E::box_()
+                        .name(format!("cal.day.{index}"))
+                        .h(layout.day as f32),
+                );
                 continue;
             };
-            let mut day_node = SceneNode::new(ids.next(), region_rect(cell));
-            day_node.radius = 5.0;
-            day_node.interactive = true;
-            // prototype.html .cal-day:hover keeps today's accent unchanged.
-            let hover = panel.feedback.opacity(cell);
-            if !day.today && hover > 0. {
-                day_node.fill = Some(Fill::Solid(scale_alpha(theme.card_overlay(), hover)));
-            }
-            let ink = if day.today {
-                day_node.fill = Some(Fill::Solid(palette.accent.as_rgba()));
-                palette.on_accent.as_rgba()
-            } else if selected == number {
-                day_node.stroke = Some(Stroke::new(focus_ink, 1.0));
-                focus_ink
-            } else {
-                palette.secondary.as_rgba()
-            };
-            if focus == Some(CalendarControl::Day(number)) {
-                let ring = if day.today {
-                    palette.on_accent.as_rgba()
-                } else {
-                    focus_ink
-                };
-                day_node.stroke = Some(Stroke::new(ring, 2.0));
-            }
+            let hover = prev_days
+                .get(index)
+                .map_or(0.0, |(r, _)| panel.feedback.opacity(*r));
             let mut day_style = style(9.5, 13.0);
             if day.today {
                 day_style = day_style.weight(WEIGHT_STRONG);
             } else if selected == number {
                 day_style = day_style.weight(WEIGHT_LABEL);
             }
-            day_node.label = Some(
-                SceneLabel::new(number.to_string(), day_style)
-                    .color(ink)
-                    .align(TextAlign::Center)
-                    .single_line()
-                    .vertical_center(),
-            );
-            if day.has_event {
-                let dot_x = (col_w as f32 * 0.5 - 1.5).round() as i32;
-                let mut dot =
-                    SceneNode::new(ids.next(), SceneRect::xywh(dot_x, layout.day - 7, 3, 3));
-                dot.radius = 1.5;
-                dot.fill = Some(Fill::Solid(if day.today {
+            let ink = if day.today {
+                palette.on_accent.as_rgba()
+            } else if selected == number {
+                focus_ink
+            } else {
+                palette.secondary.as_rgba()
+            };
+            let mut cell_el = E::column()
+                .name(format!("cal.day.{index}"))
+                .h(layout.day as f32)
+                .radius(5.0)
+                .relative()
+                .align_items(LayoutAlignItems::CENTER)
+                .justify_content(LayoutJustify::CENTER)
+                .interactive()
+                .child(
+                    E::label(
+                        SceneLabel::new(number.to_string(), day_style)
+                            .color(ink)
+                            .align(TextAlign::Center)
+                            .single_line()
+                            .vertical_center(),
+                    )
+                    .w_full()
+                    .h_full(),
+                );
+            if day.today {
+                cell_el = cell_el.bg(palette.accent.as_rgba());
+            } else if hover > 0.0 {
+                cell_el = cell_el.bg(scale_alpha(theme.card_overlay(), hover));
+            }
+            if focus == Some(CalendarControl::Day(number)) {
+                let ring = if day.today {
                     palette.on_accent.as_rgba()
                 } else {
-                    palette.accent.as_rgba()
-                }));
-                day_node.children.push(dot);
+                    focus_ink
+                };
+                cell_el = cell_el.border(ring, 2.0);
+            } else if !day.today && selected == number {
+                cell_el = cell_el.border(focus_ink, 1.0);
             }
-            root.children.push(day_node);
+            if day.has_event {
+                cell_el = cell_el.child(
+                    E::box_()
+                        .size(3.0, 3.0)
+                        .radius(1.5)
+                        .bg(if day.today {
+                            palette.on_accent.as_rgba()
+                        } else {
+                            palette.accent.as_rgba()
+                        })
+                        .absolute()
+                        .inset(Some((layout.day - 7) as f32), None, None, None),
+                );
+            }
+            cal_grid = cal_grid.child(cell_el);
         }
 
-        // Scrollable, clipped event list (`.cal-events`).
-        let events = Region::new(
-            content_x,
-            top + layout.event_y,
-            content_w,
-            layout.event_height,
-        );
-        let mut list_node = SceneNode::new(ids.next(), region_rect(events));
-        list_node.clip_children = true;
-        let mut sep = SceneNode::new(ids.next(), SceneRect::xywh(0, -event_scroll, content_w, 1));
-        sep.fill = Some(Fill::Solid(palette.hairline.as_rgba()));
-        list_node.children.push(sep);
-
-        if entries.is_empty() {
-            let mut empty_node = SceneNode::new(
-                ids.next(),
-                SceneRect::xywh(
-                    6,
-                    9 - event_scroll,
-                    (content_w - 12).max(1),
-                    empty_height.max(1),
-                ),
-            );
-            empty_node.label =
-                Some(SceneLabel::new(&empty, style(9.5, 13.0)).color(palette.tertiary.as_rgba()));
-            list_node.children.push(empty_node);
-        }
+        // `.cal-events`: clipped scrollable Flex column.
+        let right_pad = px(6) + i32::from(layout.event_scroll_max > 0) * 6;
         let title_style = style(9.5, 13.0).weight(WEIGHT_LABEL);
         let time_style = style(8.0, 11.0);
-        let text_x = px(6) + 3 + px(8);
-        let right_pad = px(6) + i32::from(layout.event_scroll_max > 0) * 6;
-        let text_w = (content_w - text_x - right_pad).max(1);
-        for (index, entry) in entries.iter().enumerate() {
-            let y = 1 + layout.event_gap + index as i32 * (layout.event_row + layout.event_gap)
-                - event_scroll;
-            if y + layout.event_row <= 0 {
-                continue;
+        let mut events_inner = E::column()
+            .w_full()
+            .h(layout.event_height as f32)
+            .clip()
+            .child(E::box_().w_full().h(1.0).bg(palette.hairline.as_rgba()).flex_shrink(0.0));
+        events_inner.scroll_y = event_scroll;
+        if entries.is_empty() {
+            events_inner = events_inner.child(
+                E::label(SceneLabel::new(&empty, style(9.5, 13.0)).color(palette.tertiary.as_rgba()))
+                    .w_full()
+                    .h(empty_height.max(1) as f32)
+                    .margin(8.0, 6.0, 0.0, 6.0)
+                    .flex_shrink(0.0),
+            );
+        } else {
+            for (index, entry) in entries.iter().enumerate() {
+                let bar_color = if index == 1 {
+                    [0x6F, 0xA8, 0xFF, 255]
+                } else {
+                    palette.accent.as_rgba()
+                };
+                events_inner = events_inner.child(
+                    E::row()
+                        .w_full()
+                        .h(layout.event_row as f32)
+                        .margin(layout.event_gap as f32, 0.0, 0.0, 0.0)
+                        .padding(0.0, right_pad as f32, 0.0, px(6) as f32)
+                        .gap(px(8) as f32)
+                        .align_items(LayoutAlignItems::CENTER)
+                        .flex_shrink(0.0)
+                        .child(
+                            E::box_()
+                                .size(3.0, 22.0)
+                                .radius(2.0)
+                                .bg(bar_color)
+                                .flex_shrink(0.0),
+                        )
+                        .child(
+                            E::column()
+                                .flex_1()
+                                .min_w(1.0)
+                                .gap(1.0)
+                                .child(
+                                    E::label(
+                                        SceneLabel::new(&entry.event.title, title_style)
+                                            .color(palette.text.as_rgba())
+                                            .single_line(),
+                                    )
+                                    .w_full()
+                                    .h(px(13).max(1) as f32),
+                                )
+                                .child(
+                                    E::label(
+                                        SceneLabel::new(entry.event.time_label(), time_style)
+                                            .color(palette.tertiary.as_rgba())
+                                            .single_line(),
+                                    )
+                                    .w_full()
+                                    .h(px(11).max(1) as f32),
+                                ),
+                        ),
+                );
             }
-            if y >= layout.event_height {
-                break;
-            }
-            let bar_color = if index == 1 {
-                [0x6F, 0xA8, 0xFF, 255]
-            } else {
-                palette.accent.as_rgba()
-            };
-            let mut bar = SceneNode::new(
-                ids.next(),
-                SceneRect::xywh(px(6), y + (layout.event_row - 22) / 2, 3, 22),
-            );
-            bar.radius = 2.0;
-            bar.fill = Some(Fill::Solid(bar_color));
-            list_node.children.push(bar);
-
-            let text_y = y + (layout.event_row - px(13) - px(11) - 1) / 2;
-            let mut title_n = SceneNode::new(
-                ids.next(),
-                SceneRect::xywh(text_x, text_y, text_w, px(13).max(1)),
-            );
-            title_n.label = Some(
-                SceneLabel::new(&entry.event.title, title_style)
-                    .color(palette.text.as_rgba())
-                    .single_line(),
-            );
-            list_node.children.push(title_n);
-
-            let mut time_n = SceneNode::new(
-                ids.next(),
-                SceneRect::xywh(text_x, text_y + px(13) + 1, text_w, px(11).max(1)),
-            );
-            time_n.label = Some(
-                SceneLabel::new(entry.event.time_label(), time_style)
-                    .color(palette.tertiary.as_rgba())
-                    .single_line(),
-            );
-            list_node.children.push(time_n);
         }
+        let mut events_wrap = E::box_()
+            .name("cal.events")
+            .w_full()
+            .h(layout.event_height as f32)
+            .margin(px(EVENT_MARGIN) as f32, 0.0, 0.0, 0.0)
+            .relative()
+            .child(events_inner);
         if layout.event_scroll_max > 0 {
             let h = layout.event_height;
             let thumb = (h * h / (h + layout.event_scroll_max)).clamp(h.min(8), h);
             let sy = (h - thumb) * event_scroll / layout.event_scroll_max;
-            let mut bar = SceneNode::new(ids.next(), SceneRect::xywh(content_w - 3, sy, 3, thumb));
-            bar.fill = Some(Fill::Solid(palette.hairline.as_rgba()));
-            list_node.children.push(bar);
-        }
-        root.children.push(list_node);
-        if focus == Some(CalendarControl::Events) {
-            push_control_highlight(
-                &mut root,
-                &mut ids,
-                region_rect(events),
-                2.0,
-                false,
-                true,
-                focus_ink,
-                palette.card.as_rgba(),
+            events_wrap = events_wrap.child(
+                E::box_()
+                    .size(3.0, thumb as f32)
+                    .bg(palette.hairline.as_rgba())
+                    .absolute()
+                    .inset(Some(sy as f32), Some(0.0), None, None),
             );
         }
+        if focus == Some(CalendarControl::Events) {
+            events_wrap = events_wrap.radius(2.0).border(focus_ink, 2.0);
+        }
 
-        // Footer (`.cal-foot`).
+        // `.cal-foot`: today's date + "Open Calendar" button.
         let foot_style = style(8.5, 12.0);
-        let foot_y = top + layout.footer_y;
         let open_label = l10n::t(l10n::Key::CalendarOpen);
         let open_w = fonts.measure_styled(&open_label, foot_style).ceil() as i32;
-        let open = Region::new(
-            content_x + content_w - open_w - 16,
-            foot_y - (20 - layout.footer_height).max(0) / 2,
-            open_w + 16,
-            layout.footer_height.max(20),
-        );
-        let label_y = foot_y + (layout.footer_height - px(12)) / 2;
-        let mut today_n = SceneNode::new(
-            ids.next(),
-            SceneRect::xywh(
-                content_x,
-                label_y,
-                (open.x as i32 - content_x - 8).max(1),
-                px(12).max(1),
-            ),
-        );
-        today_n.label = Some(
-            SceneLabel::new(
-                aurora_i18n::today_date(today.month(), today.day()),
-                foot_style,
-            )
-            .color(palette.tertiary.as_rgba())
-            .single_line(),
-        );
-        root.children.push(today_n);
-
-        let mut open_n = SceneNode::new(
-            ids.next(),
-            SceneRect::xywh(
-                open.x as i32 + 8,
-                label_y,
-                (open_w + 1).max(1),
-                px(12).max(1),
-            ),
-        );
-        open_n.label = Some(
+        let open_h = layout.footer_height.max(20);
+        let mut open_btn = E::label(
             SceneLabel::new(&open_label, foot_style)
                 .color(palette.secondary.as_rgba())
-                .single_line(),
-        );
-        root.children.push(open_n);
+                .align(TextAlign::Center)
+                .single_line()
+                .vertical_center(),
+        )
+        .name("cal.open")
+        .size((open_w + 16) as f32, open_h as f32)
+        .radius(5.0)
+        .interactive()
+        .flex_shrink(0.0);
         if focus == Some(CalendarControl::Open) {
-            push_control_highlight(
-                &mut root,
-                &mut ids,
-                region_rect(open),
-                5.0,
-                false,
-                true,
-                focus_ink,
-                palette.card.as_rgba(),
-            );
+            open_btn = open_btn.border(focus_ink, 2.0);
         }
+        let cal_foot = E::row()
+            .w_full()
+            .h(layout.footer_height as f32)
+            .margin(px(FOOT_TOP) as f32, 0.0, 0.0, 0.0)
+            .align_items(LayoutAlignItems::CENTER)
+            .justify_content(LayoutJustify::SPACE_BETWEEN)
+            .child(
+                E::label(
+                    SceneLabel::new(
+                        aurora_i18n::today_date(today.month(), today.day()),
+                        foot_style,
+                    )
+                    .color(palette.tertiary.as_rgba())
+                    .single_line()
+                    .vertical_center(),
+                )
+                .flex_1()
+                .min_w(1.0)
+                .h(px(12).max(1) as f32)
+                .margin(0.0, 8.0, 0.0, 0.0),
+            )
+            .child(open_btn);
+
+        let card = E::column()
+            .name("cal.card")
+            .size(WIDTH as f32, layout.height as f32)
+            .p(layout.pad as f32)
+            .radius(RADIUS)
+            .bg(palette.launcher_bg.as_rgba())
+            .border(palette.glass_border.as_rgba(), 1.0)
+            .absolute()
+            .inset(
+                Some(panel_reg.y as f32),
+                None,
+                None,
+                Some(panel_reg.x as f32),
+            )
+            .child(cal_head)
+            .child(cal_week)
+            .child(cal_grid)
+            .child(events_wrap)
+            .child(cal_foot);
+
+        root_el = root_el.child(card);
+        let out = layout_to_scene(root_el, width, height, Some(fonts));
+        let to_reg = |name: &str| {
+            let r = out.rect(name).unwrap();
+            Region::new(r.left, r.top, r.width(), r.height())
+        };
+        let previous = to_reg("cal.prev");
+        let next = to_reg("cal.next");
+        let events = to_reg("cal.events");
+        let open = to_reg("cal.open");
+        let grid_reg = to_reg("cal.grid");
+        let day_hits: Vec<(Region, Option<u32>)> = grid
+            .days
+            .iter()
+            .enumerate()
+            .map(|(i, d)| (to_reg(&format!("cal.day.{i}")), d.day))
+            .collect();
+        let root = out.root;
 
         let dump = aurora_text::LayoutDump::from_env();
         if dump.enabled() {
@@ -677,15 +688,7 @@ impl crate::Shell {
             place("calendar.flyout.previous", previous);
             place("calendar.flyout.events", events);
             place("calendar.footer_open", open);
-            place(
-                "calendar.flyout.grid",
-                Region::new(
-                    content_x,
-                    panel_reg.y as i32 + layout.grid_y,
-                    content_w,
-                    rows * (layout.day + DAY_GAP) - DAY_GAP,
-                ),
-            );
+            place("calendar.flyout.grid", grid_reg);
             if let Some(control) = focus {
                 let rect = match control {
                     CalendarControl::Previous => Some(previous),

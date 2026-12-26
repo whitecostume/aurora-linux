@@ -39,8 +39,8 @@ use std::{
 use anyhow::{Context, Result, bail};
 use aurora_common::{settings::Settings, theme::Theme};
 use aurora_text::{
-    CharFilter, InputRect, InputStyle, MemoryClipboard, Movement, RasterSurface, TextColor,
-    TextInput, TextRenderer, TextWeight, draw_text_input,
+    CharFilter, InputStyle, MemoryClipboard, Movement, TextColor, TextInput, TextRenderer,
+    TextStyle, WEIGHT_BODY, WEIGHT_LABEL, WEIGHT_TITLE,
 };
 use aurora_ui::{
     Region,
@@ -48,7 +48,11 @@ use aurora_ui::{
         AppConfig, AppContext, AppDecorations, AppKeysym as Keysym, AppPointerKind, AuroraApp,
         KeyInput, PointerInput, run_app,
     },
-    scene::{CursorHint, HitInfo, PresentBackend, SceneNode, canvas_node},
+    flex::{Element, LayoutAlignItems, LayoutJustify, layout_at_scale},
+    scene::{
+        CursorHint, HitInfo, IdGen, PresentBackend, SceneLabel, SceneNode, TextAlign,
+    },
+    widgets::text_input,
 };
 
 mod disks;
@@ -648,7 +652,7 @@ fn password_field() -> TextInput {
         .reject_char(':')
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Action {
     Select(usize),
     Next,
@@ -1085,698 +1089,683 @@ fn char_index_at(
     index
 }
 
-fn draw(app: &mut App, feedback: &mut aurora_ui::Feedback) -> SceneNode {
+fn draw(app: &mut App, output_scale: f32) -> SceneNode {
     let width = app.width.max(1) as i32;
     let height = app.height.max(1) as i32;
     app.regions.clear();
     app.fields.clear();
 
     let installer_state = app.state.lock().unwrap().clone();
-    let mut accent = TextColor::rgb(0x40, 0x6E, 0xFF);
+    let mut accent = [0x40, 0x6E, 0xFF, 255];
     let (mut background, mut card, mut text, mut secondary, mut danger) = (
-        TextColor::rgb(0x0D, 0x0F, 0x14),
-        TextColor::rgb(0x18, 0x1B, 0x23),
-        TextColor::rgb(0xF2, 0xF4, 0xFA),
-        TextColor::rgb(0x9A, 0xA1, 0xB2),
-        TextColor::rgb(0xF0, 0x7A, 0x7A),
+        [0x0D, 0x0F, 0x14, 255],
+        [0x18, 0x1B, 0x23, 255],
+        [0xF2, 0xF4, 0xFA, 255],
+        [0x9A, 0xA1, 0xB2, 255],
+        [0xF0, 0x7A, 0x7A, 255],
     );
-    let mut progress_panel = TextColor::rgb(0x17, 0x1A, 0x1F);
-    let mut progress_track = TextColor::rgb(0x24, 0x27, 0x2C);
+    let mut progress_panel = [0x17, 0x1A, 0x1F, 255];
+    let mut progress_track = [0x24, 0x27, 0x2C, 255];
     if let Some(settings) = &app.appearance {
         let theme = Theme::from(settings);
-        let color = |[r, g, b, a]: [u8; 4]| TextColor::rgba(r, g, b, a);
-        accent = color(theme.accent);
+        accent = theme.accent;
         if !theme.dark {
-            background = color(theme.ink);
-            card = color(theme.sidebar);
-            text = color(theme.text);
-            secondary = color(theme.text_2);
-            danger = color(theme.danger);
-            progress_panel = color(theme.surface);
-            progress_track = color(theme.card());
+            background = theme.ink;
+            card = theme.sidebar;
+            text = theme.text;
+            secondary = theme.text_2;
+            danger = theme.danger;
+            progress_panel = theme.surface;
+            progress_track = theme.card();
         }
     }
 
     let theme = Theme::from(app.appearance.as_ref().unwrap_or(&Settings::default()));
-    let planning = matches!(app.step, Step::Partition | Step::Recovery);
-    if planning {
+    let planning_step = matches!(app.step, Step::Partition | Step::Recovery);
+    if planning_step {
         [background, card, text, secondary, danger] = [
             theme.ink,
             theme.sidebar,
             theme.text,
             theme.text_2,
             theme.danger,
-        ]
-        .map(planning::color);
+        ];
         if app.appearance.is_none() {
             let [r, g, b] = aurora_common::theme::ACCENTS[0];
-            accent = TextColor::rgb(r, g, b);
+            accent = [r, g, b, 255];
         }
     }
-    let mut canvas = RasterSurface::new_transparent(width, height);
-    canvas.fill_rect(0, 0, width, height, background);
 
-    let rail = 260;
-    canvas.fill_rect(0, 0, rail, height, card);
-    canvas.fill_rect(rail, 0, 1, height, TextColor::rgba(255, 255, 255, 16));
-    app.text.draw(
-        &mut canvas,
-        "Install Aurora",
-        32,
-        36,
-        210.0,
-        20.0,
-        26.0,
-        "Inter",
-        TextWeight::BOLD,
-        text,
-    );
-    app.text.draw(
-        &mut canvas,
-        "This erases a disk",
-        32,
-        64,
-        210.0,
-        12.0,
-        17.0,
-        "Inter",
-        TextWeight::NORMAL,
-        danger,
-    );
+    let mut action_names: Vec<(String, Action)> = Vec::new();
+    let mut field_names: Vec<(String, Field)> = Vec::new();
+
+    let accent_soft = [accent[0], accent[1], accent[2], 40];
+    let accent_row = [accent[0], accent[1], accent[2], 46];
+    let on_accent_ink = [0x10, 0x12, 0x18, 255];
+
+    let mut steps_col = Element::column().w_full().gap(8.0);
     for (index, label) in STEPS.iter().enumerate() {
-        let y = 124 + index as i32 * 46;
         let active = app.step.index() == Some(index);
         let done = app.step.index().is_some_and(|step| index < step);
-        if active {
-            canvas.fill_rounded_rect(
-                20.0,
-                y as f32,
-                216.0,
-                38.0,
-                10.0,
-                TextColor::rgba(accent.r(), accent.g(), accent.b(), 40),
-            );
-        }
-        canvas.fill_rounded_rect(
-            34.0,
-            (y + 9) as f32,
-            20.0,
-            20.0,
-            10.0,
-            if active || done {
+        let badge = Element::row()
+            .size(20.0, 20.0)
+            .radius(10.0)
+            .align_items(LayoutAlignItems::CENTER)
+            .justify_content(LayoutJustify::CENTER)
+            .bg(if active || done {
                 accent
             } else {
-                TextColor::rgba(255, 255, 255, 14)
-            },
-        );
-        if done {
-            for (from, to) in [
-                ((41.0, y as f32 + 19.0), (43.5, y as f32 + 22.0)),
-                ((43.5, y as f32 + 22.0), (48.0, y as f32 + 15.5)),
-            ] {
-                let steps = 6;
-                for step in 0..=steps {
-                    let t = step as f32 / steps as f32;
-                    let x = from.0 + (to.0 - from.0) * t;
-                    let py = from.1 + (to.1 - from.1) * t;
-                    canvas.fill_rect(x as i32, py as i32, 2, 2, TextColor::rgb(0x10, 0x12, 0x18));
-                }
-            }
-        }
-        app.text.draw(
-            &mut canvas,
-            label,
-            66,
-            y + 9,
-            160.0,
-            13.0,
-            20.0,
-            "Inter",
-            if active {
-                TextWeight::MEDIUM
-            } else {
-                TextWeight::NORMAL
-            },
-            if active { text } else { secondary },
+                [255, 255, 255, 14]
+            })
+            .maybe_child(done.then(|| {
+                Element::label(
+                    SceneLabel::new(
+                        "✓",
+                        TextStyle::new(11.0, 14.0, "Inter").weight(WEIGHT_TITLE),
+                    )
+                    .color(on_accent_ink)
+                    .align(TextAlign::Center)
+                    .single_line()
+                    .vertical_center(),
+                )
+            }));
+        steps_col = steps_col.child(
+            Element::row()
+                .w_full()
+                .h(38.0)
+                .px(14.0)
+                .gap(12.0)
+                .radius(10.0)
+                .align_items(LayoutAlignItems::CENTER)
+                .bg(if active { accent_soft } else { [0, 0, 0, 0] })
+                .child(badge)
+                .child(
+                    Element::text(
+                        *label,
+                        TextStyle::new(13.0, 20.0, "Inter").weight(if active {
+                            WEIGHT_LABEL
+                        } else {
+                            WEIGHT_BODY
+                        }),
+                    )
+                    .text_color(if active { text } else { secondary })
+                    .single_line(),
+                ),
         );
     }
 
-    let content_x = rail + 40;
-    let content_w = width - content_x - 40;
-    if app.step != Step::Installing && app.reset.is_none() {
-        planning::draw_recovery_entry(app, &mut canvas, height, &theme, accent);
-    }
-    if planning {
-        planning::draw(
-            app,
-            &mut canvas,
-            content_x,
-            content_w,
-            height,
+    let recovery_btn = (app.step != Step::Installing && app.reset.is_none()).then(|| {
+        planning::recovery_entry(
+            app.step == Step::Recovery,
             &theme,
             accent,
-        );
-    }
-    let (title, subtitle) = match app.step {
-        Step::Partition | Step::Recovery => ("", ""),
-        Step::Disk => (
-            "Choose where to install",
-            "Every disk here will be wiped. The medium you booted from is not listed.",
-        ),
-        Step::Account => (
-            "Create your account",
-            "The session runs as this account. Use it to sign in and unlock the desktop.",
-        ),
-        Step::Confirm => (
-            "Confirm the disk",
-            "This cannot be undone. Type the disk name exactly as shown.",
-        ),
-        Step::Installing => ("Installing", "Do not power off. The disk is being written."),
-        Step::Done if installer_state.failed => (
-            "Installation failed",
-            "The disk may be partially written. Check the message below.",
-        ),
-        Step::Done => (
-            "Installation complete",
-            "Remove the installation medium, then restart into Aurora.",
-        ),
-    };
-    app.text.draw(
-        &mut canvas,
-        title,
-        content_x,
-        44,
-        content_w as f32,
-        25.0,
-        33.0,
-        "Inter",
-        TextWeight::BOLD,
-        text,
-    );
-    app.text.draw(
-        &mut canvas,
-        subtitle,
-        content_x,
-        82,
-        content_w as f32,
-        13.0,
-        18.0,
-        "Inter",
-        TextWeight::NORMAL,
-        secondary,
-    );
+            &mut action_names,
+        )
+    });
 
-    let mut y = 124;
-    match app.step {
-        Step::Partition | Step::Recovery => {}
-        Step::Disk => {
-            if app.disks.is_empty() {
-                canvas.fill_rounded_rect(
-                    content_x as f32,
-                    y as f32,
-                    content_w as f32,
-                    96.0,
-                    12.0,
-                    TextColor::rgba(255, 255, 255, 8),
-                );
-                app.text.draw(
-                    &mut canvas,
-                    "No installable disk found.",
-                    content_x + 20,
-                    y + 20,
-                    (content_w - 40) as f32,
-                    14.0,
-                    20.0,
-                    "Inter",
-                    TextWeight::MEDIUM,
-                    text,
-                );
-                app.text.draw(
-                    &mut canvas,
-                    "Attach a disk and reopen the installer.",
-                    content_x + 20,
-                    y + 46,
-                    (content_w - 40) as f32,
-                    12.0,
-                    17.0,
-                    "Inter",
-                    TextWeight::NORMAL,
-                    secondary,
-                );
-            }
-            for (index, disk) in app.disks.iter().enumerate() {
-                let selected = index == app.selected;
-                let row = 56;
-                canvas.fill_rounded_rect(
-                    content_x as f32,
-                    y as f32,
-                    content_w as f32,
-                    row as f32,
-                    10.0,
-                    if selected {
-                        TextColor::rgba(accent.r(), accent.g(), accent.b(), 46)
-                    } else {
-                        TextColor::rgba(255, 255, 255, 8)
-                    },
-                );
-                app.text.draw(
-                    &mut canvas,
-                    &disk.path,
-                    content_x + 16,
-                    y + 8,
-                    (content_w / 2) as f32,
-                    14.0,
-                    19.0,
-                    "Inter",
-                    TextWeight::MEDIUM,
-                    if selected { text } else { secondary },
-                );
-                app.text.draw(
-                    &mut canvas,
-                    &disk.display_size(),
-                    content_x + 16,
-                    y + 30,
-                    (content_w / 2) as f32,
-                    11.0,
-                    15.0,
-                    "Inter",
-                    TextWeight::NORMAL,
-                    secondary,
-                );
-                if !disk.model.is_empty() {
-                    app.text.draw(
-                        &mut canvas,
-                        &disk.model,
-                        content_x + content_w / 2 + 16,
-                        y + 18,
-                        (content_w / 2 - 32) as f32,
-                        11.0,
-                        15.0,
-                        "Inter",
-                        TextWeight::NORMAL,
-                        secondary,
-                    );
-                }
-                app.regions.push((
-                    Region::new(content_x, y, content_w, row),
-                    Action::Select(index),
-                ));
-                y += row + 8;
-            }
-        }
-        Step::Account => {
-            let fields = [
-                ("Account name", Field::Account, "Your name"),
-                ("Password", Field::Password, "At least 8 characters"),
-                ("Confirm password", Field::Confirm, "Type it again"),
-            ];
-            for (label, field, placeholder) in fields {
-                app.text.draw(
-                    &mut canvas,
-                    label,
-                    content_x,
-                    y,
-                    content_w as f32,
-                    12.0,
-                    17.0,
-                    "Inter",
-                    TextWeight::MEDIUM,
-                    secondary,
-                );
-                y += 22;
-                let focused = app.focus == field;
-                let style = input_style(accent, text, secondary);
-                let input = match field {
-                    Field::Account => &mut app.account,
-                    Field::Password => &mut app.password,
-                    Field::Confirm => &mut app.password_confirm,
-                    Field::Typed => &mut app.typed,
-                };
-                draw_text_input(
-                    &mut canvas,
-                    &mut app.text,
-                    input,
-                    InputRect::new(content_x, y, content_w, 42),
-                    &style,
-                    focused,
-                    placeholder,
-                );
-                app.regions.push((
-                    Region::new(content_x, y, content_w, 42),
-                    Action::Focus(field),
-                ));
-                app.fields
-                    .push((Region::new(content_x, y, content_w, 42), field));
-                y += 52;
-            }
-            app.text.draw(
-                &mut canvas,
-                "Tab moves between fields. This is the account you sign in with.",
-                content_x,
-                y + 2,
-                content_w as f32,
-                11.0,
-                16.0,
-                "Inter",
-                TextWeight::NORMAL,
-                secondary,
-            );
-        }
-        Step::Confirm => {
-            // Clone first: drawing needs `app.text` mutably while the disk is
-            // read, and `Disk` is a handful of strings.
-            if let Some(disk) = app.selected_disk().cloned() {
-                canvas.fill_rounded_rect(
-                    content_x as f32,
-                    y as f32,
-                    content_w as f32,
-                    116.0,
-                    12.0,
-                    TextColor::rgba(0xF0, 0x7A, 0x7A, 26),
-                );
-                app.text.draw(
-                    &mut canvas,
-                    "Every partition on this disk will be destroyed",
-                    content_x + 20,
-                    y + 16,
-                    (content_w - 40) as f32,
-                    14.0,
-                    20.0,
-                    "Inter",
-                    TextWeight::MEDIUM,
-                    danger,
-                );
-                app.text.draw(
-                    &mut canvas,
-                    &format!("{}  ·  {}", disk.path, disk.display_size()),
-                    content_x + 20,
-                    y + 42,
-                    (content_w - 40) as f32,
-                    13.0,
-                    18.0,
-                    "Inter",
-                    TextWeight::NORMAL,
-                    text,
-                );
-                if !disk.model.is_empty() {
-                    app.text.draw(
-                        &mut canvas,
-                        &disk.model,
-                        content_x + 20,
-                        y + 64,
-                        (content_w - 40) as f32,
-                        11.0,
-                        15.0,
-                        "Inter",
-                        TextWeight::NORMAL,
-                        secondary,
-                    );
-                }
-                app.text.draw(
-                    &mut canvas,
-                    self::planning::layout_summary(app.layout),
-                    content_x + 20,
-                    y + 84,
-                    (content_w - 40) as f32,
-                    12.0,
-                    17.0,
-                    "Inter",
-                    TextWeight::MEDIUM,
-                    text,
-                );
-                y += 136;
-                app.text.draw(
-                    &mut canvas,
-                    &format!("Type {} to continue", disk.name),
-                    content_x,
-                    y,
-                    content_w as f32,
-                    13.0,
-                    18.0,
-                    "Inter",
-                    TextWeight::NORMAL,
-                    secondary,
-                );
-                y += 26;
-                let style = input_style(accent, text, secondary);
-                draw_text_input(
-                    &mut canvas,
-                    &mut app.text,
-                    &mut app.typed,
-                    InputRect::new(content_x, y, content_w - 140, 40),
-                    &style,
-                    true,
-                    &disk.name,
-                );
-                app.fields
-                    .push((Region::new(content_x, y, content_w - 140, 40), Field::Typed));
-                let erase_x = content_x + content_w - 128;
-                let enabled = app.typed.text() == disk.name;
-                canvas.fill_rounded_rect(
-                    erase_x as f32,
-                    y as f32,
-                    128.0,
-                    40.0,
-                    10.0,
-                    if enabled {
-                        TextColor::rgb(0xD6, 0x45, 0x45)
-                    } else {
-                        TextColor::rgba(0xFF, 0xFF, 0xFF, 10)
-                    },
-                );
-                app.text.draw(
-                    &mut canvas,
-                    "Erase disk",
-                    erase_x + 20,
-                    y + 11,
-                    100.0,
-                    13.0,
-                    18.0,
-                    "Inter",
-                    TextWeight::BOLD,
-                    if enabled { text } else { secondary },
-                );
-                if enabled {
-                    app.regions
-                        .push((Region::new(erase_x, y, 128, 40), Action::Install));
-                }
-            }
-        }
-        Step::Installing | Step::Done => {
-            let ok = !installer_state.failed;
-            canvas.fill_rounded_rect(
-                content_x as f32,
-                y as f32,
-                content_w as f32,
-                116.0,
-                12.0,
-                progress_panel,
-            );
-            let status = if installer_state.message.is_empty() {
-                "Waiting for bootc"
-            } else {
-                &installer_state.message
-            };
-            app.text.draw(
-                &mut canvas,
-                status,
-                content_x + 20,
-                y + 18,
-                (content_w - 40) as f32,
-                13.0,
-                18.0,
-                "Inter",
-                TextWeight::MEDIUM,
-                if ok { text } else { danger },
-            );
-            let track_x = content_x + 20;
-            let track_y = y + 52;
-            let track_w = content_w - 40;
-            canvas.fill_rounded_rect(
-                track_x as f32,
-                track_y as f32,
-                track_w as f32,
-                8.0,
-                4.0,
-                progress_track,
-            );
-            let elapsed = installer_state
-                .started
-                .map(|start| start.elapsed())
-                .unwrap_or_default();
-            let reduce_motion = app
-                .appearance
-                .as_ref()
-                .is_some_and(|settings| settings.reduce_motion);
-            // installer.html .install-track i uses a 24% segment and a 1.8 s travel time.
-            let (offset, filled) = if let Some(progress) = installer_state.progress {
-                (0.0, track_w as f32 * progress)
-            } else if app.step == Step::Installing {
-                let phase = elapsed.as_secs_f32() / 1.8 % 2.0;
-                let position = if reduce_motion {
-                    0.29
-                } else {
-                    0.38 * (1.0 - (phase * std::f32::consts::PI).cos())
-                };
-                (track_w as f32 * position, track_w as f32 * 0.24)
-            } else {
-                (0.0, 0.0)
-            };
-            if filled > 0.0 {
-                canvas.fill_rounded_rect(
-                    track_x as f32 + offset,
-                    track_y as f32,
-                    filled,
-                    8.0,
-                    4.0,
-                    if ok { accent } else { danger },
-                );
-            }
-            let facts = if let Some(progress) = installer_state.progress {
-                format!("{:.0}%", progress * 100.0)
-            } else if let Some(bytes) = installer_state.written_bytes() {
-                format!(
-                    "{} written · {} s elapsed",
-                    human_size(bytes),
-                    elapsed.as_secs()
+    let rail = Element::column()
+        .w(260.0)
+        .h_full()
+        .flex_shrink(0.0)
+        .bg(card)
+        .padding(36.0, 20.0, 28.0, 20.0)
+        .child(
+            Element::column()
+                .px(12.0)
+                .gap(2.0)
+                .margin(0.0, 0.0, 42.0, 0.0)
+                .child(
+                    Element::text(
+                        "Install Aurora",
+                        TextStyle::new(20.0, 26.0, "Inter").weight(WEIGHT_TITLE),
+                    )
+                    .text_color(text)
+                    .single_line(),
                 )
-            } else if app.step == Step::Installing {
-                format!("{} s elapsed", elapsed.as_secs())
-            } else {
-                String::new()
-            };
-            app.text.draw(
-                &mut canvas,
-                &facts,
-                content_x + 20,
-                y + 72,
-                (content_w - 40) as f32,
-                12.0,
-                17.0,
-                "Inter",
-                TextWeight::NORMAL,
-                secondary,
-            );
-        }
-    }
+                .child(
+                    Element::text("This erases a disk", TextStyle::new(12.0, 17.0, "Inter"))
+                        .text_color(danger)
+                        .single_line(),
+                ),
+        )
+        .child(steps_col)
+        .child(Element::spacer())
+        .maybe_child(recovery_btn);
 
-    if !app.status.is_empty() {
-        app.text.draw(
-            &mut canvas,
-            &app.status,
-            content_x,
-            height - 96,
-            content_w as f32,
-            12.0,
-            16.0,
-            "Inter",
-            TextWeight::NORMAL,
-            danger,
-        );
-    }
-
-    let footer_y = height - 68;
-    if matches!(app.step, Step::Account | Step::Confirm) {
-        let width_back = 96;
-        canvas.fill_rounded_rect(
-            content_x as f32,
-            footer_y as f32,
-            width_back as f32,
-            40.0,
-            10.0,
-            TextColor::rgba(255, 255, 255, 12),
-        );
-        app.text.draw(
-            &mut canvas,
-            "Back",
-            content_x + 28,
-            footer_y + 11,
-            60.0,
-            13.0,
-            18.0,
-            "Inter",
-            TextWeight::MEDIUM,
-            text,
-        );
-        app.regions.push((
-            Region::new(content_x, footer_y, width_back, 40),
-            Action::Back,
-        ));
-    }
-    if matches!(app.step, Step::Disk | Step::Account) {
-        let w = 132;
-        let x = content_x + content_w - w;
-        let enabled = match app.step {
-            Step::Disk => !app.disks.is_empty(),
-            Step::Account => app.account_ready(),
-            _ => false,
+    let main_content = if planning_step {
+        planning::build(app, &theme, accent, &mut action_names)
+    } else {
+        let (title, subtitle) = match app.step {
+            Step::Partition | Step::Recovery => ("", ""),
+            Step::Disk => (
+                "Choose where to install",
+                "Every disk here will be wiped. The medium you booted from is not listed.",
+            ),
+            Step::Account => (
+                "Create your account",
+                "The session runs as this account. Use it to sign in and unlock the desktop.",
+            ),
+            Step::Confirm => (
+                "Confirm the disk",
+                "This cannot be undone. Type the disk name exactly as shown.",
+            ),
+            Step::Installing => ("Installing", "Do not power off. The disk is being written."),
+            Step::Done if installer_state.failed => (
+                "Installation failed",
+                "The disk may be partially written. Check the message below.",
+            ),
+            Step::Done => (
+                "Installation complete",
+                "Remove the installation medium, then restart into Aurora.",
+            ),
         };
-        canvas.fill_rounded_rect(
-            x as f32,
-            footer_y as f32,
-            w as f32,
-            40.0,
-            10.0,
+
+        let to_tc = |[r, g, b, a]: [u8; 4]| TextColor::rgba(r, g, b, a);
+        let body = match app.step {
+            Step::Partition | Step::Recovery => Element::box_(),
+            Step::Disk => {
+                let mut col = Element::column().w_full().flex_1().gap(8.0);
+                if app.disks.is_empty() {
+                    col = col.child(
+                        Element::column()
+                            .w_full()
+                            .p(20.0)
+                            .gap(6.0)
+                            .radius(12.0)
+                            .bg([255, 255, 255, 8])
+                            .child(
+                                Element::text(
+                                    "No installable disk found.",
+                                    TextStyle::new(14.0, 20.0, "Inter").weight(WEIGHT_LABEL),
+                                )
+                                .text_color(text)
+                                .single_line(),
+                            )
+                            .child(
+                                Element::text(
+                                    "Attach a disk and reopen the installer.",
+                                    TextStyle::new(12.0, 17.0, "Inter"),
+                                )
+                                .text_color(secondary)
+                                .single_line(),
+                            ),
+                    );
+                }
+                for (index, disk) in app.disks.iter().enumerate() {
+                    let selected = index == app.selected;
+                    let name = format!("inst.disk.{index}");
+                    action_names.push((name.clone(), Action::Select(index)));
+                    col = col.child(
+                        Element::row()
+                            .name(name)
+                            .w_full()
+                            .h(56.0)
+                            .px(16.0)
+                            .gap(16.0)
+                            .radius(10.0)
+                            .align_items(LayoutAlignItems::CENTER)
+                            .bg(if selected {
+                                accent_row
+                            } else {
+                                [255, 255, 255, 8]
+                            })
+                            .interactive()
+                            .cursor(CursorHint::Pointer)
+                            .child(
+                                Element::column()
+                                    .flex_1()
+                                    .gap(3.0)
+                                    .child(
+                                        Element::text(
+                                            disk.path.clone(),
+                                            TextStyle::new(14.0, 19.0, "Inter")
+                                                .weight(WEIGHT_LABEL),
+                                        )
+                                        .text_color(if selected { text } else { secondary })
+                                        .single_line(),
+                                    )
+                                    .child(
+                                        Element::text(
+                                            disk.display_size(),
+                                            TextStyle::new(11.0, 15.0, "Inter"),
+                                        )
+                                        .text_color(secondary)
+                                        .single_line(),
+                                    ),
+                            )
+                            .maybe_child((!disk.model.is_empty()).then(|| {
+                                Element::text(
+                                    disk.model.clone(),
+                                    TextStyle::new(11.0, 15.0, "Inter"),
+                                )
+                                .text_color(secondary)
+                                .single_line()
+                                .flex_1()
+                            })),
+                    );
+                }
+                col
+            }
+            Step::Account => {
+                let style = input_style(to_tc(accent), to_tc(text), to_tc(secondary));
+                let mut col = Element::column().w_full().flex_1().gap(10.0);
+                let fields = [
+                    ("Account name", Field::Account, "Your name", &app.account),
+                    (
+                        "Password",
+                        Field::Password,
+                        "At least 8 characters",
+                        &app.password,
+                    ),
+                    (
+                        "Confirm password",
+                        Field::Confirm,
+                        "Type it again",
+                        &app.password_confirm,
+                    ),
+                ];
+                for (label, field, placeholder, input) in fields {
+                    let name = format!("inst.field.{field:?}");
+                    action_names.push((name.clone(), Action::Focus(field)));
+                    field_names.push((name.clone(), field));
+                    col = col.child(
+                        Element::column()
+                            .w_full()
+                            .gap(5.0)
+                            .child(
+                                Element::text(
+                                    label,
+                                    TextStyle::new(12.0, 17.0, "Inter").weight(WEIGHT_LABEL),
+                                )
+                                .text_color(secondary)
+                                .single_line(),
+                            )
+                            .child(text_input(
+                                input,
+                                style,
+                                app.focus == field,
+                                placeholder,
+                                None,
+                                42.0,
+                                Some(name),
+                            )),
+                    );
+                }
+                col.child(
+                    Element::text(
+                        "Tab moves between fields. This is the account you sign in with.",
+                        TextStyle::new(11.0, 16.0, "Inter"),
+                    )
+                    .text_color(secondary)
+                    .single_line()
+                    .margin(2.0, 0.0, 0.0, 0.0),
+                )
+            }
+            Step::Confirm => {
+                let mut col = Element::column().w_full().flex_1().gap(16.0);
+                if let Some(disk) = app.selected_disk().cloned() {
+                    let warn_card = Element::column()
+                        .w_full()
+                        .p(20.0)
+                        .gap(6.0)
+                        .radius(12.0)
+                        .bg([0xF0, 0x7A, 0x7A, 26])
+                        .child(
+                            Element::text(
+                                "Every partition on this disk will be destroyed",
+                                TextStyle::new(14.0, 20.0, "Inter").weight(WEIGHT_LABEL),
+                            )
+                            .text_color(danger)
+                            .single_line(),
+                        )
+                        .child(
+                            Element::text(
+                                format!("{}  ·  {}", disk.path, disk.display_size()),
+                                TextStyle::new(13.0, 18.0, "Inter"),
+                            )
+                            .text_color(text)
+                            .single_line(),
+                        )
+                        .maybe_child((!disk.model.is_empty()).then(|| {
+                            Element::text(disk.model.clone(), TextStyle::new(11.0, 15.0, "Inter"))
+                                .text_color(secondary)
+                                .single_line()
+                        }))
+                        .child(
+                            Element::text(
+                                self::planning::layout_summary(app.layout),
+                                TextStyle::new(12.0, 17.0, "Inter").weight(WEIGHT_LABEL),
+                            )
+                            .text_color(text)
+                            .single_line(),
+                        );
+
+                    let style = input_style(to_tc(accent), to_tc(text), to_tc(secondary));
+                    let typed_name = "inst.field.Typed".to_string();
+                    field_names.push((typed_name.clone(), Field::Typed));
+                    let enabled = app.typed.text() == disk.name;
+                    let mut erase_btn = Element::row()
+                        .size(128.0, 40.0)
+                        .radius(10.0)
+                        .align_items(LayoutAlignItems::CENTER)
+                        .justify_content(LayoutJustify::CENTER)
+                        .bg(if enabled {
+                            [0xD6, 0x45, 0x45, 255]
+                        } else {
+                            [255, 255, 255, 10]
+                        })
+                        .cursor(if enabled {
+                            CursorHint::Pointer
+                        } else {
+                            CursorHint::Default
+                        })
+                        .child(
+                            Element::label(
+                                SceneLabel::new(
+                                    "Erase disk",
+                                    TextStyle::new(13.0, 18.0, "Inter").weight(WEIGHT_TITLE),
+                                )
+                                .color(if enabled { text } else { secondary })
+                                .align(TextAlign::Center)
+                                .single_line()
+                                .vertical_center(),
+                            )
+                            .h_full(),
+                        );
+                    if enabled {
+                        action_names.push(("inst.erase".into(), Action::Install));
+                        erase_btn = erase_btn.name("inst.erase").interactive();
+                    }
+                    col = col
+                        .child(warn_card)
+                        .child(
+                            Element::text(
+                                format!("Type {} to continue", disk.name),
+                                TextStyle::new(13.0, 18.0, "Inter"),
+                            )
+                            .text_color(secondary)
+                            .single_line(),
+                        )
+                        .child(
+                            Element::row()
+                                .w_full()
+                                .gap(12.0)
+                                .align_items(LayoutAlignItems::CENTER)
+                                .child(
+                                    Element::box_()
+                                        .flex_1()
+                                        .child(text_input(
+                                            &app.typed,
+                                            style,
+                                            true,
+                                            &disk.name,
+                                            None,
+                                            40.0,
+                                            Some(typed_name),
+                                        )),
+                                )
+                                .child(erase_btn),
+                        );
+                }
+                col
+            }
+            Step::Installing | Step::Done => {
+                let ok = !installer_state.failed;
+                let status = if installer_state.message.is_empty() {
+                    "Waiting for bootc"
+                } else {
+                    &installer_state.message
+                };
+                let elapsed = installer_state
+                    .started
+                    .map(|start| start.elapsed())
+                    .unwrap_or_default();
+                let reduce_motion = app
+                    .appearance
+                    .as_ref()
+                    .is_some_and(|settings| settings.reduce_motion);
+                let (offset_frac, filled_frac) = if let Some(progress) = installer_state.progress {
+                    (0.0, progress.clamp(0.0, 1.0))
+                } else if app.step == Step::Installing {
+                    let phase = elapsed.as_secs_f32() / 1.8 % 2.0;
+                    let position = if reduce_motion {
+                        0.29
+                    } else {
+                        0.38 * (1.0 - (phase * std::f32::consts::PI).cos())
+                    };
+                    (position, 0.24)
+                } else {
+                    (0.0, 0.0)
+                };
+                let facts = if let Some(progress) = installer_state.progress {
+                    format!("{:.0}%", progress * 100.0)
+                } else if let Some(bytes) = installer_state.written_bytes() {
+                    format!(
+                        "{} written · {} s elapsed",
+                        human_size(bytes),
+                        elapsed.as_secs()
+                    )
+                } else if app.step == Step::Installing {
+                    format!("{} s elapsed", elapsed.as_secs())
+                } else {
+                    String::new()
+                };
+                let bar = Element::row()
+                    .w_full()
+                    .h(8.0)
+                    .radius(4.0)
+                    .bg(progress_track)
+                    .clip()
+                    .maybe_child((offset_frac > 0.0).then(|| {
+                        Element::box_().width_fraction(offset_frac).h_full()
+                    }))
+                    .maybe_child((filled_frac > 0.0).then(|| {
+                        Element::box_()
+                            .width_fraction(filled_frac)
+                            .h_full()
+                            .radius(4.0)
+                            .bg(if ok { accent } else { danger })
+                    }));
+
+                Element::column().w_full().flex_1().child(
+                    Element::column()
+                        .w_full()
+                        .p(20.0)
+                        .gap(16.0)
+                        .radius(12.0)
+                        .bg(progress_panel)
+                        .child(
+                            Element::text(
+                                status,
+                                TextStyle::new(13.0, 18.0, "Inter").weight(WEIGHT_LABEL),
+                            )
+                            .text_color(if ok { text } else { danger })
+                            .single_line(),
+                        )
+                        .child(bar)
+                        .child(
+                            Element::text(facts, TextStyle::new(12.0, 17.0, "Inter"))
+                                .text_color(secondary)
+                                .single_line(),
+                        ),
+                )
+            }
+        };
+
+        let back_btn = matches!(app.step, Step::Account | Step::Confirm).then(|| {
+            action_names.push(("inst.back".into(), Action::Back));
+            Element::row()
+                .name("inst.back")
+                .size(96.0, 40.0)
+                .radius(10.0)
+                .bg([255, 255, 255, 12])
+                .align_items(LayoutAlignItems::CENTER)
+                .justify_content(LayoutJustify::CENTER)
+                .interactive()
+                .cursor(CursorHint::Pointer)
+                .child(
+                    Element::label(
+                        SceneLabel::new(
+                            "Back",
+                            TextStyle::new(13.0, 18.0, "Inter").weight(WEIGHT_LABEL),
+                        )
+                        .color(text)
+                        .align(TextAlign::Center)
+                        .single_line()
+                        .vertical_center(),
+                    )
+                    .h_full(),
+                )
+        });
+
+        let right_btn = if matches!(app.step, Step::Disk | Step::Account) {
+            let enabled = match app.step {
+                Step::Disk => !app.disks.is_empty(),
+                Step::Account => app.account_ready(),
+                _ => false,
+            };
+            let mut btn = Element::row()
+                .size(132.0, 40.0)
+                .radius(10.0)
+                .align_items(LayoutAlignItems::CENTER)
+                .justify_content(LayoutJustify::CENTER)
+                .bg(if enabled { accent } else { [255, 255, 255, 10] })
+                .cursor(if enabled {
+                    CursorHint::Pointer
+                } else {
+                    CursorHint::Default
+                })
+                .child(
+                    Element::label(
+                        SceneLabel::new(
+                            "Continue",
+                            TextStyle::new(13.0, 18.0, "Inter").weight(WEIGHT_TITLE),
+                        )
+                        .color(if enabled { on_accent_ink } else { secondary })
+                        .align(TextAlign::Center)
+                        .single_line()
+                        .vertical_center(),
+                    )
+                    .h_full(),
+                );
             if enabled {
-                accent
-            } else {
-                TextColor::rgba(255, 255, 255, 10)
-            },
+                action_names.push(("inst.next".into(), Action::Next));
+                btn = btn.name("inst.next").interactive();
+            }
+            Some(btn)
+        } else if app.step == Step::Done && !installer_state.failed {
+            action_names.push(("inst.reboot".into(), Action::Reboot));
+            Some(
+                Element::row()
+                    .name("inst.reboot")
+                    .size(132.0, 40.0)
+                    .radius(10.0)
+                    .bg(accent)
+                    .align_items(LayoutAlignItems::CENTER)
+                    .justify_content(LayoutJustify::CENTER)
+                    .interactive()
+                    .cursor(CursorHint::Pointer)
+                    .child(
+                        Element::label(
+                            SceneLabel::new(
+                                "Restart",
+                                TextStyle::new(13.0, 18.0, "Inter").weight(WEIGHT_TITLE),
+                            )
+                            .color(on_accent_ink)
+                            .align(TextAlign::Center)
+                            .single_line()
+                            .vertical_center(),
+                        )
+                        .h_full(),
+                    ),
+            )
+        } else {
+            None
+        };
+
+        Element::column()
+            .w_full()
+            .h_full()
+            .child(
+                Element::text(
+                    title,
+                    TextStyle::new(25.0, 33.0, "Inter").weight(WEIGHT_TITLE),
+                )
+                .h(33.0)
+                .text_color(text)
+                .single_line(),
+            )
+            .child(
+                Element::text(subtitle, TextStyle::new(13.0, 18.0, "Inter"))
+                    .h(18.0)
+                    .margin(5.0, 0.0, 24.0, 0.0)
+                    .text_color(secondary)
+                    .single_line(),
+            )
+            .child(body)
+            .maybe_child((!app.status.is_empty()).then(|| {
+                Element::text(app.status.clone(), TextStyle::new(12.0, 16.0, "Inter"))
+                    .text_color(danger)
+                    .single_line()
+                    .margin(8.0, 0.0, 4.0, 0.0)
+            }))
+            .child(
+                Element::row()
+                    .w_full()
+                    .h(40.0)
+                    .margin(12.0, 0.0, 0.0, 0.0)
+                    .align_items(LayoutAlignItems::CENTER)
+                    .maybe_child(back_btn)
+                    .child(Element::spacer())
+                    .maybe_child(right_btn),
+            )
+    };
+
+    let root = Element::row()
+        .size(width as f32, height as f32)
+        .bg(background)
+        .child(rail)
+        .child(Element::box_().w(1.0).h_full().bg([255, 255, 255, 16]))
+        .child(
+            Element::column()
+                .flex_1()
+                .h_full()
+                .padding(44.0, 40.0, 28.0, 40.0)
+                .child(main_content),
         );
-        app.text.draw(
-            &mut canvas,
-            "Continue",
-            x + 22,
-            footer_y + 11,
-            (w - 32) as f32,
-            13.0,
-            18.0,
-            "Inter",
-            TextWeight::BOLD,
-            if enabled {
-                TextColor::rgb(0x10, 0x12, 0x18)
-            } else {
-                secondary
-            },
-        );
-        if enabled {
-            app.regions
-                .push((Region::new(x, footer_y, w, 40), Action::Next));
+
+    let out = layout_at_scale(
+        root,
+        width,
+        height,
+        Some(&app.text),
+        &mut IdGen::new(1),
+        output_scale,
+    );
+    for (name, action) in action_names {
+        if let Some(r) = out.rect(&name) {
+            app.regions.push((
+                Region::new(r.left, r.top, r.width(), r.height()),
+                action,
+            ));
         }
     }
-    if app.step == Step::Done && !installer_state.failed {
-        let w = 132;
-        let x = content_x + content_w - w;
-        canvas.fill_rounded_rect(x as f32, footer_y as f32, w as f32, 40.0, 10.0, accent);
-        app.text.draw(
-            &mut canvas,
-            "Restart",
-            x + 30,
-            footer_y + 11,
-            (w - 32) as f32,
-            13.0,
-            18.0,
-            "Inter",
-            TextWeight::BOLD,
-            TextColor::rgb(0x10, 0x12, 0x18),
-        );
-        app.regions
-            .push((Region::new(x, footer_y, w, 40), Action::Reboot));
+    for (name, field) in field_names {
+        if let Some(r) = out.rect(&name) {
+            app.fields.push((
+                Region::new(r.left, r.top, r.width(), r.height()),
+                field,
+            ));
+        }
     }
-
-    feedback.paint(
-        &mut canvas,
-        &theme,
-        app.regions.iter().map(|(r, _)| r.rounded(8.)),
-    );
-    canvas_node(1, width, height, &canvas, Vec::new())
+    out.root
 }
 
 impl AuroraApp for App {
     fn build(&mut self, ctx: &mut AppContext<'_>) -> SceneNode {
         self.width = ctx.width().max(1) as u32;
         self.height = ctx.height().max(1) as u32;
-        draw(self, ctx.feedback_mut())
+        draw(self, ctx.scale_factor())
     }
 
     fn on_tick(&mut self, ctx: &mut AppContext<'_>) {

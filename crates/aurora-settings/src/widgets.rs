@@ -19,9 +19,9 @@
 //! `aurora_text::draw_text_input`.
 
 use aurora_text::{
-    RasterSurface, TextColor, TextRenderer, TextStyle, TextWeight, WEIGHT_BODY, WEIGHT_LABEL,
-    WEIGHT_TITLE,
+    TextColor, TextRenderer, TextStyle, TextWeight, WEIGHT_BODY, WEIGHT_LABEL, WEIGHT_TITLE,
 };
+use aurora_ui::scene::{GpuPainter, TextAlign};
 
 use crate::layout;
 
@@ -100,7 +100,7 @@ impl Painter {
 
     /// Paint a card's background. The caller draws its heading with
     /// [`Self::title`] so a card can also show a right-aligned note there.
-    pub fn card(&self, canvas: &mut RasterSurface, card: layout::Card) {
+    pub fn card(&self, canvas: &mut GpuPainter, card: layout::Card) {
         let rect = card.rect;
         canvas.fill_rounded_rect(
             rect.x as f32,
@@ -115,13 +115,12 @@ impl Painter {
     /// A card's heading, at the top-left of its title row.
     pub fn title(
         &self,
-        canvas: &mut RasterSurface,
-        text: &mut TextRenderer,
+        canvas: &mut GpuPainter,
+        _text: &mut TextRenderer,
         card: layout::Card,
         label: &str,
     ) {
-        text.draw_styled(
-            canvas,
+        canvas.draw_styled(
             label,
             card.title.x,
             card.title.y,
@@ -138,7 +137,7 @@ impl Painter {
     /// it put every note one full column-width to the left of the card's edge.
     pub fn title_note(
         &self,
-        canvas: &mut RasterSurface,
+        canvas: &mut GpuPainter,
         text: &mut TextRenderer,
         card: layout::Card,
         label: &str,
@@ -147,31 +146,29 @@ impl Painter {
             return;
         }
         let width = text.measure(label, BADGE_SIZE, "Inter").ceil() as i32;
-        let bitmap = text.rasterize(
+        canvas.draw_styled_in(
             label,
-            BADGE_SIZE,
-            12.0,
-            "Inter",
-            self.palette.tertiary.as_rgba(),
-            width as f32 + 2.0,
-        );
-        canvas.blend_bitmap(
-            &bitmap,
             card.title.x + card.title.width - width,
             card.title.y + 3,
+            width + 2,
+            12,
+            TextStyle::new(BADGE_SIZE, 12.0, "Inter"),
+            self.palette.tertiary,
+            TextAlign::Left,
+            true,
+            false,
         );
     }
 
     /// A row's label, at its measured place inside the row.
     pub fn label(
         &self,
-        canvas: &mut RasterSurface,
-        text: &mut TextRenderer,
+        canvas: &mut GpuPainter,
+        _text: &mut TextRenderer,
         row: layout::Row,
         label: &str,
     ) {
-        text.draw_styled(
-            canvas,
+        canvas.draw_styled(
             label,
             row.text.x,
             row.text.y + 7,
@@ -184,13 +181,12 @@ impl Painter {
     /// A row's description, directly under its label.
     pub fn detail(
         &self,
-        canvas: &mut RasterSurface,
-        text: &mut TextRenderer,
+        canvas: &mut GpuPainter,
+        _text: &mut TextRenderer,
         row: layout::Row,
         detail: &str,
     ) {
-        text.draw_styled(
-            canvas,
+        canvas.draw_styled(
             detail,
             row.text.x,
             row.text.y + 23,
@@ -203,7 +199,7 @@ impl Painter {
     /// Both lines of a row.
     pub fn row(
         &self,
-        canvas: &mut RasterSurface,
+        canvas: &mut GpuPainter,
         text: &mut TextRenderer,
         row: layout::Row,
         label: &str,
@@ -215,7 +211,7 @@ impl Painter {
 
     /// The 1 px separator the design draws between rows, but not above the
     /// first one.
-    pub fn row_rule(&self, canvas: &mut RasterSurface, row: layout::Row) {
+    pub fn row_rule(&self, canvas: &mut GpuPainter, row: layout::Row) {
         canvas.fill_rect(
             row.rect.x,
             row.rect.y,
@@ -228,7 +224,7 @@ impl Painter {
     /// The design's 28×16 switch, right-aligned against `right`.
     pub fn switch(
         &self,
-        canvas: &mut RasterSurface,
+        canvas: &mut GpuPainter,
         right: i32,
         center_y: i32,
         on: bool,
@@ -280,7 +276,7 @@ impl Painter {
     /// badges can be laid out right to left.
     pub fn badge(
         &self,
-        canvas: &mut RasterSurface,
+        canvas: &mut GpuPainter,
         text: &mut TextRenderer,
         right: i32,
         center_y: i32,
@@ -288,14 +284,6 @@ impl Painter {
         tone: Tone,
     ) -> i32 {
         let text_width = text.measure(label, BADGE_SIZE, "Inter").ceil() as i32;
-        let bitmap = text.rasterize(
-            label,
-            BADGE_SIZE,
-            11.0,
-            "Inter",
-            self.badge_ink(tone).as_rgba(),
-            text_width as f32 + 2.0,
-        );
         let width = text_width + 12;
         let x = right - width;
         let y = center_y - BADGE_H / 2;
@@ -307,7 +295,18 @@ impl Painter {
             5.0,
             self.badge_background(tone),
         );
-        canvas.blend_bitmap(&bitmap, x + 6, y + 4);
+        canvas.draw_styled_in(
+            label,
+            x + 6,
+            y + 4,
+            text_width + 2,
+            11,
+            TextStyle::new(BADGE_SIZE, 11.0, "Inter"),
+            self.badge_ink(tone),
+            TextAlign::Left,
+            true,
+            false,
+        );
         width
     }
 
@@ -341,7 +340,7 @@ impl Painter {
     /// paints it at 42 % like `.button.disabled`.
     pub fn button(
         &self,
-        canvas: &mut RasterSurface,
+        canvas: &mut GpuPainter,
         text: &mut TextRenderer,
         rect: layout::Rect,
         label: &str,
@@ -368,34 +367,29 @@ impl Painter {
             6.0,
             self.palette.hairline,
         );
-        // No ellipsis on a button: a label that does not fit 120 px wraps to
-        // two lines at the same 9 px (localization.md §4.1). `rasterize_wrapped`
-        // clamps at two lines, so even a pathological translation stays inside
-        // the 27 px chip.
         let inner = (rect.width - 8).max(8);
         let lines = text
             .wrap_lines(label, BUTTON_SIZE, BUTTON_LINE, "Inter", inner as f32, 2)
             .max(1);
-        let bitmap = text.rasterize_wrapped(
+        let text_h = (lines as f32 * BUTTON_LINE).ceil() as i32;
+        canvas.draw_styled_in(
             label,
-            BUTTON_SIZE,
-            BUTTON_LINE,
-            "Inter",
-            ink.as_rgba(),
-            inner as f32,
-            lines,
-        );
-        canvas.blend_bitmap(
-            &bitmap,
             rect.x + 4,
-            rect.y + (rect.height - bitmap.height as i32) / 2,
+            rect.y + (rect.height - text_h) / 2,
+            inner,
+            text_h,
+            TextStyle::new(BUTTON_SIZE, BUTTON_LINE, "Inter"),
+            ink,
+            TextAlign::Center,
+            lines == 1,
+            false,
         );
     }
 
     /// A primary button: accent fill, on-accent label.
     pub fn primary_button(
         &self,
-        canvas: &mut RasterSurface,
+        canvas: &mut GpuPainter,
         text: &mut TextRenderer,
         rect: layout::Rect,
         label: &str,
@@ -423,27 +417,26 @@ impl Painter {
         let lines = text
             .wrap_lines(label, BUTTON_SIZE, BUTTON_LINE, "Inter", inner as f32, 2)
             .max(1);
-        let bitmap = text.rasterize_wrapped(
+        let text_h = (lines as f32 * BUTTON_LINE).ceil() as i32;
+        canvas.draw_styled_in(
             label,
-            BUTTON_SIZE,
-            BUTTON_LINE,
-            "Inter",
-            ink.as_rgba(),
-            inner as f32,
-            lines,
-        );
-        canvas.blend_bitmap(
-            &bitmap,
             rect.x + 4,
-            rect.y + (rect.height - bitmap.height as i32) / 2,
+            rect.y + (rect.height - text_h) / 2,
+            inner,
+            text_h,
+            TextStyle::new(BUTTON_SIZE, BUTTON_LINE, "Inter"),
+            ink,
+            TextAlign::Center,
+            lines == 1,
+            false,
         );
     }
 
     /// A select box: the design's bordered 26 px chip with its value.
     pub fn select(
         &self,
-        canvas: &mut RasterSurface,
-        text: &mut TextRenderer,
+        canvas: &mut GpuPainter,
+        _text: &mut TextRenderer,
         rect: layout::Rect,
         value: &str,
     ) {
@@ -463,15 +456,18 @@ impl Painter {
             6.0,
             self.palette.hairline,
         );
-        let bitmap = text.rasterize(
+        canvas.draw_styled_in(
             value,
-            BUTTON_SIZE,
-            14.0,
-            "Inter",
-            self.palette.secondary.as_rgba(),
-            rect.width as f32 - 20.0,
+            rect.x + 8,
+            rect.y + 6,
+            (rect.width - 20).max(1),
+            14,
+            TextStyle::new(BUTTON_SIZE, 14.0, "Inter"),
+            self.palette.secondary,
+            TextAlign::Left,
+            true,
+            false,
         );
-        canvas.blend_bitmap(&bitmap, rect.x + 8, rect.y + 6);
         // The design's chevron, drawn as three strokes so no font glyph is
         // needed (Inter's "v" sits on the baseline and reads as a letter).
         let cx = rect.x + rect.width - 12;
@@ -485,7 +481,7 @@ impl Painter {
     /// each option so the caller can register actions.
     pub fn segmented(
         &self,
-        canvas: &mut RasterSurface,
+        canvas: &mut GpuPainter,
         text: &mut TextRenderer,
         rect: layout::Rect,
         options: &[&str],
@@ -530,18 +526,17 @@ impl Painter {
                 .measure(option, BUTTON_SIZE, "Inter")
                 .ceil()
                 .min(item.width as f32 - 4.0);
-            let bitmap = text.rasterize(
+            canvas.draw_styled_in(
                 option,
-                BUTTON_SIZE,
-                13.0,
-                "Inter",
-                ink.as_rgba(),
-                text_width + 2.0,
-            );
-            canvas.blend_bitmap(
-                &bitmap,
                 item.x + (item.width - text_width as i32) / 2,
-                item.y + (item.height - bitmap.height as i32) / 2,
+                item.y + (item.height - 13) / 2,
+                text_width.ceil() as i32 + 2,
+                13,
+                TextStyle::new(BUTTON_SIZE, 13.0, "Inter"),
+                ink,
+                TextAlign::Left,
+                true,
+                false,
             );
             rects.push(item);
         }
@@ -552,8 +547,8 @@ impl Painter {
     /// right. `percent` is 0..=100.
     pub fn slider(
         &self,
-        canvas: &mut RasterSurface,
-        text: &mut TextRenderer,
+        canvas: &mut GpuPainter,
+        _text: &mut TextRenderer,
         rect: layout::Rect,
         percent: f32,
     ) {
@@ -589,8 +584,7 @@ impl Painter {
             6.0,
             TextColor::rgb(0xFF, 0xFF, 0xFF),
         );
-        text.draw(
-            canvas,
+        canvas.draw_text(
             &format!("{percent:.0}%"),
             rect.x + track_w + 8,
             center - 6,
@@ -606,7 +600,7 @@ impl Painter {
     /// The design's dashed empty state.
     pub fn empty(
         &self,
-        canvas: &mut RasterSurface,
+        canvas: &mut GpuPainter,
         text: &mut TextRenderer,
         rect: layout::Rect,
         heading: &str,
@@ -636,44 +630,47 @@ impl Painter {
             .measure(body, DETAIL_SIZE, "Inter")
             .ceil()
             .min(rect.width as f32 - 16.0);
-        let head = text.rasterize(
+        let head_h = 14;
+        let body_h = DETAIL_LINE.ceil() as i32;
+        let top = rect.y + (rect.height - head_h - body_h - 4) / 2;
+        canvas.draw_styled_in(
             heading,
-            10.0,
-            14.0,
-            "Inter",
-            self.palette.secondary.as_rgba(),
-            head_width + 2.0,
+            rect.x + (rect.width - head_width as i32) / 2,
+            top,
+            head_width.ceil() as i32 + 2,
+            head_h,
+            TextStyle::new(10.0, 14.0, "Inter"),
+            self.palette.secondary,
+            TextAlign::Left,
+            true,
+            false,
         );
-        let body = text.rasterize(
+        canvas.draw_styled_in(
             body,
-            DETAIL_SIZE,
-            DETAIL_LINE,
-            "Inter",
-            self.palette.tertiary.as_rgba(),
-            body_width + 2.0,
-        );
-        let top = rect.y + (rect.height - head.height as i32 - body.height as i32 - 4) / 2;
-        canvas.blend_bitmap(&head, rect.x + (rect.width - head_width as i32) / 2, top);
-        canvas.blend_bitmap(
-            &body,
             rect.x + (rect.width - body_width as i32) / 2,
-            top + head.height as i32 + 4,
+            top + head_h + 4,
+            body_width.ceil() as i32 + 2,
+            body_h,
+            TextStyle::new(DETAIL_SIZE, DETAIL_LINE, "Inter"),
+            self.palette.tertiary,
+            TextAlign::Left,
+            true,
+            false,
         );
     }
 
     /// The design's `.note`: a small accent dot, then one line of text.
     pub fn note(
         &self,
-        canvas: &mut RasterSurface,
-        text: &mut TextRenderer,
+        canvas: &mut GpuPainter,
+        _text: &mut TextRenderer,
         x: i32,
         y: i32,
         width: i32,
         label: &str,
     ) {
         canvas.fill_rounded_rect(x as f32, (y + 5) as f32, 3.0, 3.0, 1.5, self.palette.accent);
-        text.draw(
-            canvas,
+        canvas.draw_text(
             label,
             x + 10,
             y,

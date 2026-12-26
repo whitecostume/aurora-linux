@@ -245,7 +245,7 @@ fn contains(rect: Rect, (x, y): (f64, f64)) -> bool {
     aurora_ui::Region::from(rect).contains(x, y)
 }
 
-fn fill(canvas: &mut RasterSurface, r: Rect, color: TextColor) {
+fn fill(canvas: &mut GpuPainter, r: Rect, color: TextColor) {
     canvas.fill_rect(
         r.x.round() as i32,
         r.y.round() as i32,
@@ -256,7 +256,7 @@ fn fill(canvas: &mut RasterSurface, r: Rect, color: TextColor) {
 }
 
 fn box_at(
-    canvas: &mut RasterSurface,
+    canvas: &mut GpuPainter,
     r: Rect,
     radius: f32,
     color: TextColor,
@@ -268,7 +268,7 @@ fn box_at(
     }
 }
 
-pub(super) fn contain_image(canvas: &mut RasterSurface, image: &image::RgbaImage, r: Rect) {
+pub(super) fn contain_image(canvas: &mut GpuPainter, image: &image::RgbaImage, r: Rect) {
     let w = r.width.round() as u32;
     let h = r.height.round() as u32;
     if w == 0 || h == 0 {
@@ -463,7 +463,7 @@ impl App {
         (version != installed.version).then_some(version)
     }
 
-    fn glyph(&mut self, canvas: &mut RasterSurface, name: &'static str, r: Rect) {
+    fn glyph(&mut self, canvas: &mut GpuPainter, name: &'static str, r: Rect) {
         let dark = self.theme.dark;
         let glyph = self.ui.glyphs.entry((name, dark)).or_insert_with(|| {
             let mode = if dark { "dark" } else { "light" };
@@ -499,7 +499,7 @@ impl App {
         self.ui.pointer.is_some_and(|pointer| contains(r, pointer))
     }
 
-    fn ring(&self, canvas: &mut RasterSurface, rect: Rect, action: &Control) {
+    fn ring(&self, canvas: &mut GpuPainter, rect: Rect, action: &Control) {
         if self.keyboard_focused && self.ui.focus.as_ref() == Some(action) {
             let ink = readable_accent(self.theme);
             canvas.stroke_rounded_rect(rect.x, rect.y, rect.width, rect.height, 8.0, ink);
@@ -523,7 +523,7 @@ impl App {
 
     fn store_button(
         &mut self,
-        canvas: &mut RasterSurface,
+        canvas: &mut GpuPainter,
         r: Rect,
         label: &str,
         action: Option<Control>,
@@ -580,7 +580,7 @@ impl App {
 
     fn store_line(
         &mut self,
-        canvas: &mut RasterSurface,
+        canvas: &mut GpuPainter,
         value: &str,
         r: Rect,
         style: TextStyle,
@@ -602,7 +602,7 @@ impl App {
 
     fn store_centered(
         &mut self,
-        canvas: &mut RasterSurface,
+        canvas: &mut GpuPainter,
         value: &str,
         r: Rect,
         style: TextStyle,
@@ -625,7 +625,7 @@ impl App {
 
     fn frame_head(
         &mut self,
-        canvas: &mut RasterSurface,
+        canvas: &mut GpuPainter,
         side: f32,
         gutter: f32,
         header: f32,
@@ -779,9 +779,8 @@ impl App {
         );
         let font_size = self.px(12.0);
         let line_height = self.px(18.0);
-        let caret = draw_text_input(
-            canvas,
-            &mut self.text,
+        let caret = canvas.draw_text_input_caret(
+            &self.text,
             &mut self.search,
             input,
             &InputStyle {
@@ -798,6 +797,7 @@ impl App {
             },
             self.search_focused,
             &text::t(placeholder),
+            None,
         );
         if self.search_focused {
             self.ime_cursor = Some((caret, input.y, input.height));
@@ -805,7 +805,7 @@ impl App {
         self.add_control(search, Control::Search);
     }
 
-    fn sidebar(&mut self, canvas: &mut RasterSurface, side: f32) {
+    fn sidebar(&mut self, canvas: &mut GpuPainter, side: f32) {
         fill(
             canvas,
             rect(0.0, 0.0, side, self.height as f32),
@@ -891,7 +891,7 @@ impl App {
 
     fn filters<S: AsRef<str>>(
         &mut self,
-        canvas: &mut RasterSurface,
+        canvas: &mut GpuPainter,
         area: Rect,
         choices: &[(S, Control, bool)],
         right: bool,
@@ -949,7 +949,7 @@ impl App {
         y + height
     }
 
-    fn hero(&mut self, canvas: &mut RasterSurface, r: Rect, entry: &Entry) {
+    fn hero(&mut self, canvas: &mut GpuPainter, r: Rect, entry: &Entry) {
         let backdrop = self.media.hero();
         if backdrop.is_some() {
             aurora_text::LayoutDump::from_env().rect("store.wallpaper", r);
@@ -964,7 +964,7 @@ impl App {
                     (r.x.round() as i32, r.y.round() as i32),
                     (r.width.round() as u32, r.height.round() as u32),
                 );
-                c.fill_linear_gradient(
+                c.fill_linear_gradient_css(
                     r,
                     0.,
                     1.,
@@ -1064,7 +1064,7 @@ impl App {
 
     fn app_copy(
         &mut self,
-        canvas: &mut RasterSurface,
+        canvas: &mut GpuPainter,
         r: Rect,
         entry: &Entry,
         subtitle: &str,
@@ -1096,7 +1096,7 @@ impl App {
 
     fn quiet(
         &mut self,
-        canvas: &mut RasterSurface,
+        canvas: &mut GpuPainter,
         r: Rect,
         title: Key,
         note: Key,
@@ -1149,7 +1149,7 @@ impl App {
 
     fn discover_view(
         &mut self,
-        canvas: &mut RasterSurface,
+        canvas: &mut GpuPainter,
         body: Rect,
         dump: &mut Vec<String>,
     ) -> f32 {
@@ -1331,7 +1331,7 @@ impl App {
         y + list_height(rows, card_h)
     }
 
-    fn progress(&mut self, canvas: &mut RasterSurface, r: Rect, progress: Option<u8>) {
+    fn progress(&mut self, canvas: &mut GpuPainter, r: Rect, progress: Option<u8>) {
         let bar = rect(r.x, r.center_y() - 2.0, 84.0, 4.0);
         box_at(canvas, bar, 2.0, palette_line(self.theme, true), None);
         let width = bar.width * progress.map_or(0.28, |percent| percent as f32 / 100.0);
@@ -1355,7 +1355,7 @@ impl App {
         }
     }
 
-    fn notice(&mut self, canvas: &mut RasterSurface, r: Rect, message: &str, error: bool) {
+    fn notice(&mut self, canvas: &mut GpuPainter, r: Rect, message: &str, error: bool) {
         let color = if error {
             self.theme.danger
         } else {
@@ -1385,7 +1385,7 @@ impl App {
 
     fn inventory_view(
         &mut self,
-        canvas: &mut RasterSurface,
+        canvas: &mut GpuPainter,
         body: Rect,
         updates: bool,
         dump: &mut Vec<String>,
@@ -1668,7 +1668,7 @@ impl App {
 
     fn queue_view(
         &mut self,
-        canvas: &mut RasterSurface,
+        canvas: &mut GpuPainter,
         body: Rect,
         dump: &mut Vec<String>,
     ) -> f32 {
@@ -1805,7 +1805,7 @@ impl App {
 
     fn detail_view(
         &mut self,
-        canvas: &mut RasterSurface,
+        canvas: &mut GpuPainter,
         body: Rect,
         entry: &Entry,
         dump: &mut Vec<String>,
@@ -2078,19 +2078,26 @@ impl App {
         );
         y += 30.0;
         if !about.is_empty() {
+            let style = TextStyle::new(13.0, 21.45, "Inter");
             let lines =
                 self.wrap_centered(about, self.store_style(13.0, 21.45, WEIGHT_BODY), width, 12);
-            let bitmap = self.text.rasterize_wrapped(
+            let h = self
+                .text
+                .measure_wrapped_styled(about, style, width)
+                .min((lines.len().max(1) as f32 * 21.45).ceil() as i32);
+            canvas.draw_styled_in(
                 about,
-                13.0,
-                21.45,
-                "Inter",
-                self.theme.text_2,
-                width,
-                lines.len().max(1),
+                body.x as i32,
+                y as i32,
+                width.ceil().max(1.0) as i32,
+                h.max(22),
+                style,
+                col(self.theme.text_2),
+                TextAlign::Left,
+                false,
+                false,
             );
-            canvas.blend_bitmap(&bitmap, body.x as i32, y as i32);
-            y += bitmap.height as f32;
+            y += h as f32;
         }
         y += 16.0;
         fill(
@@ -2175,7 +2182,7 @@ impl App {
 
     fn screenshot(
         &mut self,
-        canvas: &mut RasterSurface,
+        canvas: &mut GpuPainter,
         r: Rect,
         shot: &media::Shot,
         thumbnail: bool,
@@ -2200,7 +2207,7 @@ impl App {
         }
     }
 
-    fn gallery(&mut self, canvas: &mut RasterSurface, entry: &Entry, index: usize) {
+    fn gallery(&mut self, canvas: &mut GpuPainter, entry: &Entry, index: usize) {
         let details = self.media.get(&entry.app.id);
         let Some(image) = details.shots.get(index) else {
             self.ui.shot = None;
@@ -2279,7 +2286,7 @@ impl App {
         );
     }
 
-    pub(super) fn draw_store(&mut self, feedback: &mut aurora_ui::Feedback) -> RasterSurface {
+    pub(super) fn draw_store(&mut self, feedback: &mut aurora_ui::Feedback) -> SceneNode {
         if self.library.loaded
             && let Some(reference) = self.ui.requested_remove.take()
             && let Some(app) = self
@@ -2315,7 +2322,7 @@ impl App {
         self.ui.top = top;
         let mut corrected = false;
         let (mut canvas, body, mut dump) = loop {
-            let mut canvas = RasterSurface::new_transparent(self.width as i32, self.height as i32);
+            let mut canvas = GpuPainter::new(self.width as i32, self.height as i32);
             fill(&mut canvas, rect(0.0, 0.0, w, h), col(self.theme.surface));
             let body = rect(
                 side + gutter,
@@ -2477,8 +2484,9 @@ impl App {
                     _ => r.rounded(6.),
                 }
             });
-        feedback.paint(&mut canvas, &self.theme, controls);
-        canvas
+        let fx = feedback.paint_nodes(&mut canvas.ids, &self.theme, controls);
+        canvas.extend(fx);
+        canvas.into_node()
     }
 
     fn fire_store(&mut self, action: Control) {
@@ -2814,6 +2822,6 @@ fn remote_label(remote: &str) -> &str {
     }
 }
 
-fn box_outline(canvas: &mut RasterSurface, r: Rect, radius: f32, color: TextColor) {
+fn box_outline(canvas: &mut GpuPainter, r: Rect, radius: f32, color: TextColor) {
     canvas.stroke_rounded_rect(r.x, r.y, r.width, r.height, radius, color);
 }

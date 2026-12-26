@@ -9,15 +9,17 @@ use super::{
 use anyhow::Result;
 use aurora_apps::{PackageInstaller, Risk};
 use aurora_common::{i18n, settings::Settings, theme::Theme};
-use aurora_text::{
-    RasterSurface, TextColor, TextRenderer, TextStyle, WEIGHT_BODY, WEIGHT_LABEL, WEIGHT_TITLE,
-};
+use aurora_text::{TextRenderer, TextStyle, WEIGHT_BODY, WEIGHT_LABEL, WEIGHT_TITLE};
 use aurora_ui::{
     app::{
         AppConfig, AppContext, AppKeysym, AppPointerKind, AuroraApp, KeyInput, PointerInput,
         run_app,
     },
-    scene::{CursorHint, HitInfo, PresentBackend, SceneNode, canvas_node},
+    flex::{Element, LayoutAlignItems, LayoutJustify, layout_at_scale},
+    scene::{
+        CursorHint, HitInfo, IdGen, PresentBackend, SceneImage, SceneLabel, SceneNode, TextAlign,
+    },
+    widgets::progress_bar,
 };
 use std::{
     path::PathBuf,
@@ -208,9 +210,6 @@ pub fn run(path: PathBuf, format: PackageInstaller) -> Result<()> {
     Ok(())
 }
 
-fn color(value: [u8; 4]) -> TextColor {
-    TextColor::rgba(value[0], value[1], value[2], value[3])
-}
 fn button_at(x: f64, y: f64) -> Option<usize> {
     buttons().iter().position(|r| r.contains(x, y))
 }
@@ -462,92 +461,42 @@ impl App {
             _ => self.exit = true,
         }
     }
-    fn draw(&mut self, feedback: &mut aurora_ui::Feedback) -> SceneNode {
+    fn draw(&mut self, output_scale: f32) -> SceneNode {
         if !self.issues.is_empty() {
             return self.draw_blocked();
         }
-        let mut canvas = RasterSurface::new_transparent(WIDTH, HEIGHT);
-        canvas.fill_rect(0, 0, WIDTH, HEIGHT, color(self.theme.surface));
+        let t = self.theme;
         let view = view::Presentation::for_app(self);
         let rows = view.rows;
-        let mut paragraph =
-            |value: &str, x: i32, y: i32, width: f32, size: f32, line: f32, weight, ink| {
-                self.text.draw_styled(
-                    &mut canvas,
-                    value,
-                    x,
-                    y,
-                    width,
-                    TextStyle::new(size, line, "Inter").weight(weight),
-                    color(ink),
-                );
+        let label = |s: String, size, line, weight, ink| {
+            Element::text(s, TextStyle::new(size, line, "Inter").weight(weight))
+                .h(line)
+                .single_line()
+                .text_color(ink)
+        };
+        let center = || {
+            Element::row()
+                .align_items(LayoutAlignItems::CENTER)
+                .justify_content(LayoutJustify::CENTER)
+        };
+
+        let icon_el = if let Some(icon) = &self.package_icon {
+            let img = SceneImage::Rgba {
+                width: icon.width(),
+                height: icon.height(),
+                pixels: icon.as_raw().clone().into(),
             };
-        paragraph(
-            &view.eyebrow,
-            INSET,
-            20,
-            BODY_W as f32,
-            9.5,
-            14.0,
-            WEIGHT_BODY,
-            self.theme.text_2,
-        );
-        paragraph(
-            &rows[0],
-            INSET,
-            42,
-            BODY_W as f32,
-            18.0,
-            26.0,
-            WEIGHT_TITLE,
-            self.theme.text,
-        );
-        paragraph(
-            &rows[1],
-            INSET,
-            78,
-            BODY_W as f32,
-            12.0,
-            18.0,
-            WEIGHT_BODY,
-            self.theme.text_2,
-        );
-        canvas.fill_rounded_rect(24.0, 130.0, 512.0, 84.0, 10.0, color(self.theme.sidebar));
-        canvas.stroke_rounded_rect(24.0, 130.0, 512.0, 84.0, 10.0, color(self.theme.hairline));
-        // appimage-installer.html .appimage-icon sits 14 px from the card's
-        // left edge and 21 px below its 1 px border.
-        const ICON_X: i32 = INSET + 14;
-        const ICON_Y: i32 = 130 + 1 + 21;
-        if let Some(icon) = &self.package_icon {
-            canvas.blend_rgba(
-                icon.as_raw(),
-                icon.width(),
-                icon.height(),
-                ICON_X + ((ICON_SIZE - icon.width()) / 2) as i32,
-                ICON_Y + ((ICON_SIZE - icon.height()) / 2) as i32,
-            );
+            center()
+                .size(ICON_SIZE as f32, ICON_SIZE as f32)
+                .child(Element::image(img).size(icon.width() as f32, icon.height() as f32))
         } else {
-            let size = ICON_SIZE as f32;
-            canvas.fill_rounded_rect(
-                ICON_X as f32,
-                ICON_Y as f32,
-                size,
-                size,
-                11.0,
-                color(self.theme.accent_soft),
-            );
-            let icon_style = TextStyle::new(20.0, 28.0, "Inter").weight(WEIGHT_TITLE);
-            let aw = self.text.measure_styled(view.glyph, icon_style);
-            self.text.draw_styled(
-                &mut canvas,
-                view.glyph,
-                ICON_X + (size - aw).round() as i32 / 2,
-                ICON_Y + 6,
-                size,
-                icon_style,
-                color(self.theme.accent),
-            );
-        }
+            center()
+                .size(ICON_SIZE as f32, ICON_SIZE as f32)
+                .bg(t.accent_soft)
+                .radius(11.0)
+                .child(label(view.glyph.into(), 20.0, 28.0, WEIGHT_TITLE, t.accent))
+        };
+
         let filename = self
             .path
             .file_name()
@@ -556,56 +505,38 @@ impl App {
             .into_owned();
         let file_style = TextStyle::new(12.0, 18.0, "Inter").weight(WEIGHT_LABEL);
         let filename = ellipsize(&mut self.text, &filename, file_style, 430.0);
-        self.text.draw_styled(
-            &mut canvas,
-            &filename,
-            90,
-            149,
-            430.0,
-            file_style,
-            color(self.theme.text),
-        );
         let meta_style = TextStyle::new(11.0, 16.0, "Inter");
         let metadata = ellipsize(&mut self.text, &view.metadata, meta_style, 430.0);
-        self.text.draw_styled(
-            &mut canvas,
-            &metadata,
-            90,
-            173,
-            430.0,
-            meta_style,
-            color(self.theme.text_2),
-        );
-        // appimage-installer.html .package-runtime, the third row in the card.
-        if let Some(label) = view.extra_metadata {
-            let label = ellipsize(&mut self.text, &label, meta_style, 430.0);
-            self.text.draw_styled(
-                &mut canvas,
-                &label,
-                90,
-                189,
-                430.0,
-                meta_style,
-                color(self.theme.text_2),
+        let extra = view
+            .extra_metadata
+            .as_deref()
+            .map(|s| ellipsize(&mut self.text, s, meta_style, 430.0));
+
+        // appimage-installer.html .appimage-file: 512x84 at y=130.
+        let file_card = Element::row()
+            .name("file")
+            .w_full()
+            .h(84.0)
+            .bg(t.sidebar)
+            .border(t.hairline, 1.0)
+            .radius(10.0)
+            .padding(18.0, 15.0, 0.0, 14.0)
+            .gap(12.0)
+            .child(icon_el.margin(3.0, 0.0, 0.0, 0.0))
+            .child(
+                Element::column()
+                    .w(430.0)
+                    .gap(if extra.is_some() { 2.0 } else { 6.0 })
+                    .child(label(filename, 12.0, 18.0, WEIGHT_LABEL, t.text))
+                    .child(label(metadata, 11.0, 16.0, WEIGHT_BODY, t.text_2))
+                    .maybe_child(extra.map(|s| label(s, 11.0, 16.0, WEIGHT_BODY, t.text_2))),
             );
-        }
-        self.text.draw_styled(
-            &mut canvas,
-            if self.state == State::Installing {
-                &view.progress.0
-            } else {
-                &rows[2]
-            },
-            24,
-            234,
-            512.0,
-            TextStyle::new(11.5, 16.0, "Inter").weight(WEIGHT_LABEL),
-            color(if self.state == State::Error {
-                self.theme.danger
-            } else {
-                self.theme.text
-            }),
-        );
+
+        let status_heading = if self.state == State::Installing {
+            view.progress.0.clone()
+        } else {
+            rows[2].clone()
+        };
         let mut detail = if self.state == State::Installing {
             view.progress.1
         } else {
@@ -618,133 +549,173 @@ impl App {
         {
             detail = ellipsize(&mut self.text, error, detail_style, BODY_W as f32);
         }
-        self.text.draw_styled(
-            &mut canvas,
-            &detail,
-            24,
-            258,
-            512.0,
-            detail_style,
-            color(self.theme.text_2),
-        );
+
         let permissions = view.permissions;
         let scrollable = permissions.len() > PERMISSION_ROWS;
-        for (index, permission) in permissions
+        let mut perm_col = Element::column().flex_1().min_w(0.0);
+        for permission in permissions
             .iter()
             .skip(self.permission_offset)
             .take(PERMISSION_ROWS)
-            .enumerate()
         {
-            let label = &permission.label;
-            let label = ellipsize(&mut self.text, &format!("• {label}"), detail_style, 502.0);
-            let ink = if permission.risk == Risk::High {
-                self.theme.danger
-            } else {
-                self.theme.text_2
-            };
-            self.text.draw_styled(
-                &mut canvas,
-                &label,
-                INSET,
-                PERMISSION_Y + index as i32 * 18,
-                502.0,
+            let text = ellipsize(
+                &mut self.text,
+                &format!("• {}", permission.label),
                 detail_style,
-                color(ink),
+                502.0,
             );
+            let ink = if permission.risk == Risk::High {
+                t.danger
+            } else {
+                t.text_2
+            };
+            perm_col = perm_col.child(label(text, 11.0, 18.0, WEIGHT_BODY, ink));
         }
-        if scrollable {
-            let thumb = 72.0 * PERMISSION_ROWS as f32 / permissions.len() as f32;
-            let offset = 72.0 * self.permission_offset as f32 / permissions.len() as f32;
-            canvas.fill_rounded_rect(
-                532.0,
-                PERMISSION_Y as f32 + offset,
-                4.0,
-                thumb,
-                2.0,
-                color(self.theme.hairline),
-            );
-        }
-        if matches!(self.state, State::Installing | State::CancelConfirm) {
-            canvas.fill_rounded_rect(24.0, 306.0, 512.0, 6.0, 3.0, color(self.theme.sidebar));
-            canvas.fill_rounded_rect(
-                24.0,
-                306.0,
-                512.0 * self.progress.clamp(0.0, 1.0),
-                6.0,
-                3.0,
-                color(self.theme.accent),
-            );
-        }
-        feedback.sample(self.theme.reduce_motion);
-        let mut controls = Vec::with_capacity(2);
-        for (index, button) in buttons().into_iter().enumerate() {
+
+        let detail_area = if !permissions.is_empty() {
+            let mut row = Element::row()
+                .w_full()
+                .h(PERMISSION_HEIGHT as f32)
+                .child(perm_col);
+            if scrollable {
+                let thumb = 72.0 * PERMISSION_ROWS as f32 / permissions.len() as f32;
+                let offset = 72.0 * self.permission_offset as f32 / permissions.len() as f32;
+                row = row.child(
+                    Element::column()
+                        .w(4.0)
+                        .h(72.0)
+                        .padding(offset, 0.0, 0.0, 0.0)
+                        .child(Element::box_().w(4.0).h(thumb).radius(2.0).bg(t.hairline)),
+                );
+            }
+            row
+        } else {
+            let mut col = Element::column()
+                .w_full()
+                .h(PERMISSION_HEIGHT as f32)
+                .child(
+                    Element::text(detail, detail_style)
+                        .text_color(t.text_2)
+                        .max_lines(2),
+                );
+            if matches!(self.state, State::Installing | State::CancelConfirm) {
+                col = col.child(
+                    progress_bar(&t, self.progress, 6.0, Some("installer.progress".into()))
+                        .margin(30.0, 0.0, 0.0, 0.0),
+                );
+            }
+            col
+        };
+
+        let mut action_row = Element::row()
+            .w_full()
+            .justify_content(LayoutJustify::END)
+            .align_items(LayoutAlignItems::CENTER)
+            .gap(4.0);
+        for index in 0..2 {
             if index < self.first_action() {
                 continue;
             }
             let enabled = self.enabled(index);
-            if enabled {
-                controls.push(aurora_ui::Region::from(button).background());
-            }
             let danger = index == 1 && self.state == State::CancelConfirm;
             let mut fill = if danger {
-                self.theme.danger
+                t.danger
             } else if index == 1 {
-                self.theme.accent
+                t.accent
             } else {
-                self.theme.sidebar
+                t.sidebar
             };
             let mut ink = if danger {
-                self.theme.surface
+                t.surface
             } else if index == 1 {
-                self.theme.on_accent
+                t.on_accent
             } else {
-                self.theme.text
+                t.text
             };
             if !enabled {
-                fill = blend(fill, self.theme.surface, 0.5);
-                ink = blend(ink, self.theme.surface, 0.5);
-            } else {
-                let amount = feedback.hover_amount(button.into(), self.hover == Some(index));
+                fill = blend(fill, t.surface, 0.5);
+                ink = blend(ink, t.surface, 0.5);
+            } else if self.hover == Some(index) {
                 for channel in &mut fill[..3] {
-                    *channel = (*channel as f32 * (1.0 + 0.12 * amount)).min(255.0) as u8;
+                    *channel = (*channel as f32 * 1.12).min(255.0) as u8;
                 }
             }
-            canvas.fill_rounded_rect(
-                button.x as f32,
-                button.y as f32,
-                button.width as f32,
-                button.height as f32,
-                8.0,
-                color(fill),
-            );
+            let mut btn = center()
+                .name(if index == 0 { "cancel" } else { "install" })
+                .size(BUTTON_W as f32, BUTTON_H as f32)
+                .radius(8.0)
+                .bg(fill)
+                .cursor(if enabled {
+                    CursorHint::Pointer
+                } else {
+                    CursorHint::Default
+                })
+                .child(
+                    Element::label(
+                        SceneLabel::new(
+                            rows[index + 4].clone(),
+                            TextStyle::new(11.0, 16.0, "Inter").weight(WEIGHT_LABEL),
+                        )
+                        .color(ink)
+                        .align(TextAlign::Center)
+                        .single_line()
+                        .vertical_center(),
+                    )
+                    .h_full(),
+                );
+            if enabled {
+                btn = btn.interactive();
+            }
+            let mut wrap = center().size(136.0, 40.0).radius(12.0);
             if enabled && self.focus == Some(index) {
-                for expand in [3.0, 4.0] {
-                    canvas.stroke_rounded_rect(
-                        button.x as f32 - expand,
-                        button.y as f32 - expand,
-                        button.width as f32 + expand * 2.0,
-                        button.height as f32 + expand * 2.0,
-                        8.0 + expand,
-                        color(self.theme.accent),
-                    );
-                }
+                wrap = wrap.border(t.accent, 2.0);
             }
-            let style = TextStyle::new(11.0, 16.0, "Inter").weight(WEIGHT_LABEL);
-            let label = &rows[index + 4];
-            let width = self.text.measure_styled(label, style);
-            self.text.draw_styled(
-                &mut canvas,
-                label,
-                button.x + ((button.width as f32 - width) / 2.0).round() as i32,
-                button.y + 8,
-                button.width as f32,
-                style,
-                color(ink),
-            );
+            action_row = action_row.child(wrap.child(btn));
         }
-        feedback.paint(&mut canvas, &self.theme, controls);
+
+        let root = Element::column()
+            .size(WIDTH as f32, HEIGHT as f32)
+            .bg(t.surface)
+            .padding(20.0, INSET as f32, 20.0, INSET as f32)
+            .child(label(view.eyebrow, 9.5, 14.0, WEIGHT_BODY, t.text_2))
+            .child(
+                label(rows[0].clone(), 18.0, 26.0, WEIGHT_TITLE, t.text).margin(8.0, 0.0, 0.0, 0.0),
+            )
+            .child(
+                Element::text(rows[1].clone(), TextStyle::new(12.0, 18.0, "Inter"))
+                    .text_color(t.text_2)
+                    .max_lines(2)
+                    .h(36.0)
+                    .margin(10.0, 0.0, 16.0, 0.0),
+            )
+            .child(file_card)
+            .child(
+                label(
+                    status_heading,
+                    11.5,
+                    16.0,
+                    WEIGHT_LABEL,
+                    if self.state == State::Error {
+                        t.danger
+                    } else {
+                        t.text
+                    },
+                )
+                .margin(20.0, 0.0, 8.0, 0.0),
+            )
+            .child(detail_area)
+            .child(action_row.margin(16.0, 0.0, 0.0, 0.0));
+
+        let output = layout_at_scale(
+            root,
+            WIDTH,
+            HEIGHT,
+            Some(&self.text),
+            &mut IdGen::new(1),
+            output_scale,
+        );
         self.dirty = false;
-        canvas_node(1, WIDTH, HEIGHT, &canvas, Vec::new())
+        output.root
     }
 }
 
@@ -785,7 +756,7 @@ fn ellipsize(text: &mut TextRenderer, value: &str, style: TextStyle, width: f32)
 
 impl AuroraApp for App {
     fn build(&mut self, ctx: &mut AppContext<'_>) -> SceneNode {
-        self.draw(ctx.feedback_mut())
+        self.draw(ctx.scale_factor())
     }
 
     fn after_present(&mut self, _ctx: &mut AppContext<'_>) {
