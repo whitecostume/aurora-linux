@@ -1,0 +1,9 @@
+{
+  "variants": [
+    "generic",
+    "nvidia-580",
+    "nvidia-open",
+    "virtualbox"
+  ],
+  "notes": "## What's New\n\n- First-party apps including Calendar, Files, Settings, Terminal, Store, and Installer now use a shared layout system and GPU-accelerated rendering when available, with an automatic software fallback.\n- The desktop shell now uses shared layout rules for the top bar, launcher, quick settings, calendar, notifications, and session menus.\n\n## Known Limitations\n\n- Redraw performance at 2× scale and EGL presentation across multiple monitors still need validation on physical hardware."
+}
