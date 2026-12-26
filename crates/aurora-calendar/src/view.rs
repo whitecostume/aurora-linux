@@ -328,9 +328,7 @@ pub fn build(text: &TextRenderer, scene: Scene<'_>) -> Frame {
     };
     let today_w = btn_w(&today_str, false);
     let new_w = btn_w(&new_str, true).min(scene.width - 2 * pad);
-    let title_w = text
-        .measure_styled(&title_str, metrics.style(MONTH))
-        .ceil() as i32;
+    let title_w = text.measure_styled(&title_str, metrics.style(MONTH)).ceil() as i32;
     let left_cluster_w = button_h * 2 + gap * 2 + today_w;
     let available = scene.width - 2 * pad - left_cluster_w - new_w;
     let wrap = available < title_w + 2 * gap;
@@ -474,8 +472,7 @@ pub fn build(text: &TextRenderer, scene: Scene<'_>) -> Frame {
     } else {
         2 * pad + button_h + 1
     };
-    let mut toolbar_out =
-        layout_with_ids(toolbar_el, scene.width, toolbar_h, Some(text), &mut ids);
+    let mut toolbar_out = layout_with_ids(toolbar_el, scene.width, toolbar_h, Some(text), &mut ids);
     for (name, ctrl) in [
         ("cal.prev", Control::Previous),
         ("cal.next", Control::Next),
@@ -514,8 +511,7 @@ pub fn build(text: &TextRenderer, scene: Scene<'_>) -> Frame {
     } else {
         scene.width - AGENDA
     };
-    let min_month_h =
-        2 * pad + metrics.px(WEEKDAYS) + GAP + metrics.px(DAY_MIN) * 6 + CELL_GAP * 5;
+    let min_month_h = 2 * pad + metrics.px(WEEKDAYS) + GAP + metrics.px(DAY_MIN) * 6 + CELL_GAP * 5;
     let month_height = if stack {
         min_month_h
     } else {
@@ -541,7 +537,8 @@ pub fn build(text: &TextRenderer, scene: Scene<'_>) -> Frame {
 
     let dates = month_days(scene.selected);
     let pad_in = (metrics.px(5) + 1) as f32;
-    let day_cell_inner_w = ((month_width - 2 * pad - 6 * CELL_GAP) / 7 - 2 * (metrics.px(5) + 1)).max(1);
+    let day_cell_inner_w =
+        ((month_width - 2 * pad - 6 * CELL_GAP) / 7 - 2 * (metrics.px(5) + 1)).max(1);
     let mut day_grid = Element::grid_fr(7, 6)
         .w_full()
         .flex_1()
@@ -639,13 +636,13 @@ pub fn build(text: &TextRenderer, scene: Scene<'_>) -> Frame {
 
     // Build agenda panel declaratively using taffy Flex.
     let weekday = scene.selected.weekday().num_days_from_monday() as usize;
-    let agenda_heading = aurora_i18n::month_day(scene.selected.month(), scene.selected.day(), weekday);
+    let agenda_heading =
+        aurora_i18n::month_day(scene.selected.month(), scene.selected.day(), weekday);
     let mut agenda_inner = Element::column()
         .w_full()
         .p(pad as f32)
         .child(
-            Element::text(&agenda_heading, metrics.style(HEADING))
-                .text_color(palette.theme.text),
+            Element::text(&agenda_heading, metrics.style(HEADING)).text_color(palette.theme.text),
         )
         .child(
             Element::text(one(Key::Total, entries.len()), metrics.style(SMALL))
@@ -678,12 +675,9 @@ pub fn build(text: &TextRenderer, scene: Scene<'_>) -> Frame {
                 when.push_str(&zone_name(&series.zone));
             }
             let footer_el = if entry.imported {
-                Element::text(t(Key::Imported), metrics.style(SMALL))
-                    .text_color(palette.muted)
+                Element::text(t(Key::Imported), metrics.style(SMALL)).text_color(palette.muted)
             } else {
-                let repeat = entry
-                    .series
-                    .map_or(CalendarRepeat::None, |s| s.repeat);
+                let repeat = entry.series.map_or(CalendarRepeat::None, |s| s.repeat);
                 let edit = t(if repeat == CalendarRepeat::None {
                     Key::Edit
                 } else {
@@ -770,8 +764,7 @@ pub fn build(text: &TextRenderer, scene: Scene<'_>) -> Frame {
         .min_w(0.0)
         .p(pad as f32)
         .child(
-            Element::text(&agenda_heading, metrics.style(HEADING))
-                .text_color(palette.theme.text),
+            Element::text(&agenda_heading, metrics.style(HEADING)).text_color(palette.theme.text),
         )
         .child(
             Element::text(one(Key::Total, entries.len()), metrics.style(SMALL))
@@ -805,9 +798,7 @@ pub fn build(text: &TextRenderer, scene: Scene<'_>) -> Frame {
             let footer_el = if entry.imported {
                 Element::text(t(Key::Imported), metrics.style(SMALL)).text_color(palette.muted)
             } else {
-                let repeat = entry
-                    .series
-                    .map_or(CalendarRepeat::None, |s| s.repeat);
+                let repeat = entry.series.map_or(CalendarRepeat::None, |s| s.repeat);
                 let edit = t(if repeat == CalendarRepeat::None {
                     Key::Edit
                 } else {
@@ -1001,8 +992,13 @@ pub fn build(text: &TextRenderer, scene: Scene<'_>) -> Frame {
     root.children.push(body_viewport_node);
 
     if max_scroll > 0 {
-        root.children
-            .push(scroll_bar(&mut ids, viewport, scroll, body_height, palette.muted));
+        root.children.push(scroll_bar(
+            &mut ids,
+            viewport,
+            scroll,
+            body_height,
+            palette.muted,
+        ));
     }
 
     // ---- 3. Event modal form (taffy Flex/Grid) ----------------------------
@@ -1246,9 +1242,8 @@ fn build_form(
     }
 
     if let Some(error) = form.error {
-        form_col = form_col.child(
-            Element::text(t(error), metrics.style(BODY)).text_color(palette.error),
-        );
+        form_col =
+            form_col.child(Element::text(t(error), metrics.style(BODY)).text_color(palette.error));
     }
 
     let save_label = t(Key::Save);
@@ -1450,7 +1445,13 @@ fn build_form(
     let _ = inner_width;
     let mut modal_nodes = vec![scrim, shell, panel];
     if max_scroll > 0 {
-        modal_nodes.push(scroll_bar(ids, viewport, scroll, content_height, palette.muted));
+        modal_nodes.push(scroll_bar(
+            ids,
+            viewport,
+            scroll,
+            content_height,
+            palette.muted,
+        ));
     }
     (modal_nodes, scroll, max_scroll)
 }
