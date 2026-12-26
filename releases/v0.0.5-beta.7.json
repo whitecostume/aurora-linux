@@ -1,0 +1,9 @@
+{
+  "variants": [
+    "generic",
+    "nvidia-580",
+    "nvidia-open",
+    "virtualbox"
+  ],
+  "notes": "## What's New\n\n- Added Fcitx5 Rime integration and Input Method settings for Shuangpin, Left Shift language switching, and importing Sogou `.scel` and plain-text dictionaries.\n- Aurora’s candidate panel follows the text cursor, supports horizontal and vertical layouts, and lets you select, pin, or remove candidates.\n- Optional cloud Pinyin is off by default and requires confirmation before use. The top bar shows a network indicator when cloud Pinyin is active.\n- Fixed pointer focus delivery when a Wayland app creates or replaces its pointer object.\n\n## Known Limitations\n\n- The full Rime Ice dictionary and Octagram offline language model are not bundled with these images.\n- Chinese input cold-start and typing latency, candidate placement in third-party apps, and mixed-scale multi-monitor behavior still need validation on physical hardware."
+}
