@@ -208,6 +208,7 @@ fn to_rect(r: InputRect) -> SceneRect {
     SceneRect::xywh(r.x, r.y, r.width, r.height)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn make_button(
     palette: Palette,
     metrics: Metrics,

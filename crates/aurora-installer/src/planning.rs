@@ -2,7 +2,9 @@
 //! `aurora_ui::flex` (`taffy`) + native `aurora_scene::Node` trees.
 
 use aurora_common::theme::{Theme, on_accent};
-use aurora_text::{TextRenderer, TextStyle, WEIGHT_LABEL, WEIGHT_MEDIUM, WEIGHT_TITLE};
+#[cfg(test)]
+use aurora_text::TextRenderer;
+use aurora_text::{TextStyle, WEIGHT_LABEL, WEIGHT_MEDIUM, WEIGHT_TITLE};
 use aurora_ui::{
     flex::{Element, LayoutAlignItems, LayoutJustify},
     scene::{CursorHint, SceneLabel, TextAlign},
