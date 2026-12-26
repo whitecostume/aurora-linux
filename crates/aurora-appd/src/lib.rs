@@ -1328,6 +1328,14 @@ impl Sandbox {
                 .arg("/usr/share/fcitx5/addon")
                 .arg("/app/data/fcitx5/addon");
         }
+        // Expose the image's verified rime-ice + Octagram LM tree read-only at
+        // `/usr/share/rime-data` inside the sandbox when present.
+        if self.trusted_ime && Path::new("/usr/share/aurora/rime-data").is_dir() {
+            command
+                .arg("--ro-bind")
+                .arg("/usr/share/aurora/rime-data")
+                .arg("/usr/share/rime-data");
+        }
 
         // When the portal's FUSE document filesystem is mounted before this
         // app starts, bind only this app's virtual directory over the regular

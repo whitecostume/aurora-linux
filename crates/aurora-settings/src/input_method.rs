@@ -19,6 +19,7 @@ const TRANS: &str = "fcitx://config/addon/chttrans";
 const FUZZY: [&str; 6] = ["Z_ZH", "C_CH", "S_SH", "IN_ING", "AN_ANG", "EN_ENG"];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
 pub enum Change {
     Add(String),
     Move(String, bool),
@@ -34,9 +35,17 @@ pub enum Change {
     EngineNetwork(String, bool),
     EngineRollback(String),
     SafeMode,
+    RimeSchema(String),
+    SogouShiftSwitch,
+    SogouMixedEn,
+    SogouSmartDecimal,
+    CandidateOrientation,
+    CloudPinyin(bool, bool),
+    CloudProvider(String),
 }
 
 #[derive(Debug, PartialEq, Eq)]
+#[allow(dead_code)]
 pub struct Snapshot {
     pub active: Vec<String>,
     pub available: Vec<String>,
@@ -48,6 +57,9 @@ pub struct Snapshot {
     pub conversion: Option<bool>,
     pub third_party: Vec<aurora_appd::ime_engine::EngineSummary>,
     pub safe_mode: bool,
+    pub habits: aurora_ime::rime::SogouHabits,
+    pub rime_status: aurora_ime::rime::RimeStatus,
+    pub cloud: aurora_ime::cloud::CloudPinyinConfig,
 }
 
 fn string(value: &str) -> OwnedValue {
@@ -151,6 +163,9 @@ fn snapshot(proxy: &Proxy<'_>) -> Result<Snapshot> {
             .map(|reg| reg.summaries())
             .unwrap_or_default(),
         safe_mode: aurora_appd::ime_engine::is_safe_mode(),
+        habits: aurora_ime::rime::SogouHabits::load(),
+        rime_status: aurora_ime::rime::detect_rime_status(),
+        cloud: aurora_ime::cloud::CloudPinyinConfig::load(),
     })
 }
 
@@ -170,7 +185,7 @@ pub fn apply(change: Change) -> Result<Snapshot> {
             match change {
                 Add(id) => {
                     ensure!(
-                        matches!(id.as_str(), "keyboard-us" | "pinyin" | "shuangpin")
+                        matches!(id.as_str(), "keyboard-us" | "rime" | "pinyin" | "shuangpin")
                             && expected.available.contains(&id)
                             && index(&id).is_err(),
                         "invalid engine"
@@ -281,13 +296,74 @@ pub fn apply(change: Change) -> Result<Snapshot> {
             (TRANS, map)
         }
         Dictionary(import, file) => {
-            phrases::transfer(import, file.as_ref(), || {
-                proxy.call::<_, _, ()>(
-                    "SetConfig",
-                    &("fcitx://config/addon/pinyin/customphrase", string("")),
-                )?;
-                Ok(())
-            })?;
+            if import && file.to_ascii_lowercase().ends_with(".scel") {
+                aurora_ime::dict::import_dictionary_file(std::path::Path::new(&file))?;
+                let _ = proxy.call::<_, _, ()>("ReloadConfig", &());
+            } else {
+                phrases::transfer(import, file.as_ref(), || {
+                    proxy.call::<_, _, ()>(
+                        "SetConfig",
+                        &("fcitx://config/addon/pinyin/customphrase", string("")),
+                    )?;
+                    Ok(())
+                })?;
+            }
+            return snapshot(&proxy);
+        }
+        RimeSchema(id) => {
+            let schema = aurora_ime::rime::RimeSchema::from_schema_id(&id)
+                .context("unsupported Rime schema")?;
+            let mut habits = aurora_ime::rime::SogouHabits::load();
+            habits.schema = schema;
+            habits.save()?;
+            habits.apply_to_user_rime_dir()?;
+            let _ = proxy.call::<_, _, ()>("ReloadConfig", &());
+            return snapshot(&proxy);
+        }
+        SogouShiftSwitch => {
+            let mut habits = aurora_ime::rime::SogouHabits::load();
+            habits.shift_single_tap_switch = !habits.shift_single_tap_switch;
+            habits.save()?;
+            habits.apply_to_user_rime_dir()?;
+            let _ = proxy.call::<_, _, ()>("ReloadConfig", &());
+            return snapshot(&proxy);
+        }
+        SogouMixedEn => {
+            let mut habits = aurora_ime::rime::SogouHabits::load();
+            habits.mixed_cn_en = !habits.mixed_cn_en;
+            habits.save()?;
+            habits.apply_to_user_rime_dir()?;
+            let _ = proxy.call::<_, _, ()>("ReloadConfig", &());
+            return snapshot(&proxy);
+        }
+        SogouSmartDecimal => {
+            let mut habits = aurora_ime::rime::SogouHabits::load();
+            habits.smart_decimal_after_digit = !habits.smart_decimal_after_digit;
+            habits.save()?;
+            habits.apply_to_user_rime_dir()?;
+            let _ = proxy.call::<_, _, ()>("ReloadConfig", &());
+            return snapshot(&proxy);
+        }
+        CandidateOrientation => {
+            let mut habits = aurora_ime::rime::SogouHabits::load();
+            habits.vertical_candidates = !habits.vertical_candidates;
+            habits.save()?;
+            return snapshot(&proxy);
+        }
+        CloudPinyin(enable, confirmed) => {
+            let mut cloud = aurora_ime::cloud::CloudPinyinConfig::load();
+            cloud.set_enabled(enable, confirmed)?;
+            cloud.save()?;
+            return snapshot(&proxy);
+        }
+        CloudProvider(name) => {
+            let mut cloud = aurora_ime::cloud::CloudPinyinConfig::load();
+            cloud.provider = match name.to_ascii_lowercase().as_str() {
+                "baidu" => aurora_ime::cloud::CloudProvider::Baidu,
+                "custom" => aurora_ime::cloud::CloudProvider::Custom,
+                _ => aurora_ime::cloud::CloudProvider::Google,
+            };
+            cloud.save()?;
             return snapshot(&proxy);
         }
         EngineToggle(id, on) => {

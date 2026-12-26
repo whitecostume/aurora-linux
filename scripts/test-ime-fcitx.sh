@@ -206,8 +206,8 @@ if grep -q "rejecting input-method\|rejecting virtual-keyboard" "$COMP_LOG"; the
     cat "$COMP_LOG" >&2
     exit 1
 fi
-if ! grep -q "input method popup shown" "$COMP_LOG"; then
-    echo "fcitx5 test failed: candidate popup was not created" >&2
+if ! grep -q "input method popup shown\|input method panel shown" "$COMP_LOG"; then
+    echo "fcitx5 test failed: candidate popup/panel was not created" >&2
     exit 1
 fi
 

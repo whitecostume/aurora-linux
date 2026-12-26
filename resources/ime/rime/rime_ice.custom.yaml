@@ -1,0 +1,38 @@
+# Aurora rime_ice (雾凇拼音) overlay aligned with Sogou typing habits (UF22 · I2–I3)
+patch:
+  recognizer/patterns/number: "^[0-9]+([.:/-][0-9]+)*$"
+  recognizer/patterns/email: "^[A-Za-z][-_.0-9A-Za-z]*@.*$"
+  recognizer/patterns/url: "^(www[.]|https?:|ftp[.:]|mailto:|file:).*$|^[a-z]+[.].+$"
+  recognizer/patterns/calc: "^=.*$"
+  # Seamless Chinese/English mixed input (vscode, API, iPhone without switching)
+  melt_eng/enable_sentence: false
+  melt_eng/initial_quality: 1.1
+  cn_en/initial_quality: 0.9
+  # Smart half-width decimal point after digits (e.g. 3.14)
+  punctuator/half_shape/'.': { commit: '.' }
+  # Whole-sentence typing, dynamic frequency learning, and user-imported .scel/.txt dict
+  translator/enable_user_dict: true
+  translator/enable_sentence: true
+  translator/enable_completion: true
+  translator/dictionary: rime_ice
+  custom_phrase/user_dict: custom_phrase
+  # Fuzzy pinyin + adjacent-key tolerance
+  speller/algebra/+:
+    - derive/^([zcs])h/$1/
+    - derive/^([zcs])([^h])/$1h$2/
+    - derive/([aei])n$/$1ng/
+    - derive/([aei])ng$/$1n/
+    - derive/^n/l/
+    - derive/^l/n/
+    - abbrev/^([a-z]).+$/$1/
+  # Compact offline Octagram Chinese language model (wanxiang-lts-zh-hans.gram)
+  grammar/language: wanxiang-lts-zh-hans
+  grammar/collocation_max_length: 5
+  grammar/collocation_min_length: 2
+  grammar/collocation_penalty: -12
+  grammar/non_collocation_penalty: -12
+  grammar/weak_collocation_penalty: -24
+  grammar/rear_penalty: -18
+  translator/contextual_suggestions: true
+  translator/max_homophones: 7
+  translator/max_homographs: 7

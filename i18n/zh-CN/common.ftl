@@ -222,3 +222,9 @@ search-recent-parent = 最近 · { $parent }
 page-input-method-label = 输入法
     .keywords = 输入法 拼音 双拼 词库 fcitx5
 page-keyboard-label = 键盘
+
+# UF22 Round 6 · Flagship Chinese IME
+ime-menu-pin = 置顶词条
+ime-menu-add-phrase = 加入自定义短语
+ime-menu-delete = 删除此词条
+ime-cloud-tag = 云

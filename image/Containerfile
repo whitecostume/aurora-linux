@@ -110,6 +110,7 @@ RUN reposdir=""; \
         tar \
         slirp4netns \
         fcitx5 \
+        fcitx5-rime \
         fcitx5-chinese-addons \
         glibc-langpack-en \
         glibc-langpack-zh \

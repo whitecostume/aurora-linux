@@ -20,7 +20,7 @@ use smithay::{
     },
 };
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     time::{Duration, Instant},
 };
 use wayland_protocols::wp::text_input::zv3::server::{
@@ -53,6 +53,8 @@ const TIMEOUT: Duration = Duration::from_millis(200);
 pub(super) struct Guard {
     sensitive: HashSet<ObjectId>,
     protected: Option<ObjectId>,
+    pending_cursor: HashMap<ObjectId, aurora_common::ipc::ImeRect>,
+    committed_cursor: Option<(ObjectId, aurora_common::ipc::ImeRect)>,
     pending: Vec<(Keycode, KeyState)>,
     since: Option<Instant>,
     stalled: bool,
@@ -65,6 +67,7 @@ impl Guard {
 
     pub(super) fn focus_changed(&mut self) {
         self.protected = None;
+        self.committed_cursor = None;
         self.stalled = false;
         self.responded();
     }
@@ -91,7 +94,33 @@ impl Guard {
     }
 }
 
+pub(super) fn trusted_acrylic_client(client: &Client) -> bool {
+    super::trusted_binary_client(
+        client,
+        &["aurora-shell", "aurora-portal", "aurora-ime-panel"],
+    )
+}
+
+pub(super) fn trusted_ime_panel_layer(
+    actual: &std::path::Path,
+    layer: super::Layer,
+    namespace: &str,
+) -> bool {
+    let allowed = super::executable_matches(actual, "aurora-ime-panel")
+        && matches!(layer, super::Layer::Top | super::Layer::Overlay)
+        && matches!(namespace, "aurora-ime-panel" | "aurora-ime-capsule");
+    if allowed && namespace == "aurora-ime-panel" {
+        tracing::info!("input method panel shown");
+    }
+    allowed
+}
+
 impl App {
+    pub(super) fn handle_ime_cursor_control(&self, mut stream: std::os::unix::net::UnixStream) {
+        let data = serde_json::to_string(&self.ime_cursor_snapshot()).unwrap_or_default();
+        crate::control::respond_control_data(&mut stream, &data);
+    }
+
     fn ime_grab(&self) -> bool {
         self.keyboard
             .with_grab(|_, grab| grab.is::<InputMethodKeyboardGrab>())
@@ -108,6 +137,68 @@ impl App {
         if self.locked || self.ime.protected.is_some() || self.ime.stalled {
             self.ime.responded();
             self.release_ime();
+        }
+    }
+
+    pub(super) fn ime_cursor_snapshot(&self) -> aurora_common::ipc::ImeCursorSnapshot {
+        use aurora_common::ipc::{ImeCursorSnapshot, ImeRect};
+
+        let sensitive = self.locked || self.ime.protected.is_some();
+        let focused_surface = self.seat.text_input().focus();
+        let mut output_idx = self.layout.primary;
+        let mut surface_origin = (0i32, 0i32);
+        let mut focused_app_id = None;
+
+        if let Some(surface) = focused_surface.as_ref() {
+            if let Some(win) = self.windows.iter().find(|w| w.surface() == surface) {
+                let origin = win
+                    .as_xdg()
+                    .map(|xdg| xdg.visual_surface_origin())
+                    .unwrap_or(win.position);
+                surface_origin = (origin.x, origin.y);
+                output_idx = win.output;
+                focused_app_id = Some(win.app_id.clone());
+            } else if let Some(layer) = self
+                .layers
+                .iter()
+                .find(|layer| layer.surface.wl_surface() == surface)
+            {
+                surface_origin = (layer.position.x, layer.position.y);
+                output_idx = layer.output;
+                focused_app_id = Some(layer.namespace.clone());
+            }
+        }
+
+        let work = self.work_area_for_output(output_idx);
+        let scale_120 = self
+            .layout
+            .outputs
+            .get(output_idx)
+            .map(|o| (o.scale * 120.0).round().clamp(60.0, 480.0) as u32)
+            .unwrap_or(120);
+
+        let cursor = if sensitive {
+            None
+        } else {
+            self.ime.committed_cursor.as_ref().map(|(_, r)| ImeRect {
+                x: surface_origin.0 + r.x,
+                y: surface_origin.1 + r.y,
+                width: r.width.max(1),
+                height: r.height.max(1),
+            })
+        };
+
+        ImeCursorSnapshot {
+            cursor,
+            output: ImeRect {
+                x: work.loc.x,
+                y: work.loc.y,
+                width: work.size.w,
+                height: work.size.h,
+            },
+            scale_120,
+            sensitive,
+            focused_app_id,
         }
     }
 
@@ -180,15 +271,44 @@ impl Dispatch<ZwpTextInputV3, TextInputUserData> for App {
                         state.ime.sensitive.remove(&id);
                     }
                 }
+                TextRequest::SetCursorRectangle {
+                    x,
+                    y,
+                    width,
+                    height,
+                } => {
+                    state.ime.pending_cursor.insert(
+                        id.clone(),
+                        aurora_common::ipc::ImeRect {
+                            x: *x,
+                            y: *y,
+                            width: *width,
+                            height: *height,
+                        },
+                    );
+                }
                 TextRequest::Disable => {
                     state.ime.sensitive.remove(&id);
+                    state.ime.pending_cursor.remove(&id);
+                    if state
+                        .ime
+                        .committed_cursor
+                        .as_ref()
+                        .is_some_and(|(cid, _)| cid == &id)
+                    {
+                        state.ime.committed_cursor = None;
+                    }
                 }
                 TextRequest::Commit => {
+                    if let Some(rect) = state.ime.pending_cursor.get(&id).copied() {
+                        state.ime.committed_cursor = Some((id.clone(), rect));
+                    }
                     if state.ime.sensitive.contains(&id) || state.locked {
                         // Replace pending enable *before* Smithay commits it.
                         // This also drops buffered surrounding text without
                         // sending even a transient activation to the IME.
                         state.ime.protected = Some(id);
+                        state.ime.committed_cursor = None;
                         state.guard_ime();
                         TextInputManagerState::request(
                             state,
@@ -217,6 +337,15 @@ impl Dispatch<ZwpTextInputV3, TextInputUserData> for App {
     ) {
         let id = resource.id();
         state.ime.sensitive.remove(&id);
+        state.ime.pending_cursor.remove(&id);
+        if state
+            .ime
+            .committed_cursor
+            .as_ref()
+            .is_some_and(|(cid, _)| cid == &id)
+        {
+            state.ime.committed_cursor = None;
+        }
         if state.ime.protected.as_ref() == Some(&id) {
             state.ime.protected = None;
         }

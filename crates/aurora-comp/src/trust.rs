@@ -92,11 +92,11 @@ pub(super) fn control_screenshot_allowed(stream: &UnixStream) -> bool {
         .any(|name| executable_matches(&path, name))
 }
 
-/// Components allowed to bind screen-capture and acrylic. They are part of
-/// the signed system image and, in a development build, the binaries next to
-/// the compositor. Ordinary apps never see these globals: the capability
-/// bypasses the portal permission prompt, so a compromised app must not be
-/// able to read every pixel.
+/// Components allowed to bind screen-capture. They are part of the signed
+/// system image and, in a development build, the binaries next to the
+/// compositor. Ordinary apps never see this global: the capability bypasses
+/// the portal permission prompt, so a compromised app must not be able to read
+/// every pixel.
 pub(super) const TRUSTED_CAPTURE_BINARIES: &[&str] =
     &["aurora-shell", "aurora-portal", "aurora-screencast"];
 

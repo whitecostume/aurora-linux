@@ -140,6 +140,30 @@ pub enum ControlRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         repeat_rate: Option<i32>,
     },
+    /// Query the focused text-input cursor rectangle and active output work
+    /// area in logical coordinates for trusted IME candidate panel placement.
+    #[serde(rename = "ime.cursor")]
+    ImeCursor,
+}
+
+/// Logical rectangle reported in [`ImeCursorSnapshot`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImeRect {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+/// Focused text-input cursor & output bounds returned by `ime.cursor`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImeCursorSnapshot {
+    pub cursor: Option<ImeRect>,
+    pub output: ImeRect,
+    pub scale_120: u32,
+    pub sensitive: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub focused_app_id: Option<String>,
 }
 
 impl ControlRequest {
@@ -161,6 +185,7 @@ impl ControlRequest {
             Self::InputPointerAxis { .. } => "input.pointer.axis",
             Self::PointerApply { .. } => "pointer.apply",
             Self::KeyboardApply { .. } => "keyboard.apply",
+            Self::ImeCursor => "ime.cursor",
         }
     }
 
@@ -193,6 +218,7 @@ const KNOWN_CONTROL_KINDS: &[&str] = &[
     "input.pointer.axis",
     "pointer.apply",
     "keyboard.apply",
+    "ime.cursor",
 ];
 
 /// Decode a single JSON control line, distinguishing unknown requests from
@@ -231,7 +257,7 @@ pub fn parse_control_request(bytes: &[u8]) -> Result<ControlRequest, (ControlErr
     }
     // Serde's `deny_unknown_fields` does not inspect extra keys on internally
     // tagged unit variants, so enforce exact key sets for them explicitly.
-    if matches!(kind.as_str(), "snapshot" | "display.list") && object.len() != 1 {
+    if matches!(kind.as_str(), "snapshot" | "display.list" | "ime.cursor") && object.len() != 1 {
         return Err((
             ControlErrorCode::MalformedRequest,
             format!("malformed {kind} request: unexpected field"),

@@ -242,3 +242,9 @@ search-recent-parent = Недавние · { $parent }
 page-input-method-label = Метод ввода
     .keywords = ввод пиньинь шуанпинь словарь fcitx5
 page-keyboard-label = Клавиатура
+
+# UF22 Round 6 · Flagship Chinese IME
+ime-menu-pin = Закрепить вариант
+ime-menu-add-phrase = Добавить фразу
+ime-menu-delete = Удалить запись
+ime-cloud-tag = Обл.

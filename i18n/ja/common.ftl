@@ -222,3 +222,9 @@ search-recent-parent = 最近 · { $parent }
 page-input-method-label = 入力方式
     .keywords = 入力方式 ピンイン 双拼 辞書 fcitx5
 page-keyboard-label = キーボード
+
+# UF22 Round 6 · Flagship Chinese IME
+ime-menu-pin = 候補を先頭に固定
+ime-menu-add-phrase = ユーザー辞書に追加
+ime-menu-delete = この語句を削除
+ime-cloud-tag = 雲

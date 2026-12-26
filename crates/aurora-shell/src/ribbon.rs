@@ -1,5 +1,21 @@
 use super::*;
 
+/// True when optional Cloud Pinyin or a third-party network IME engine is
+/// currently active (`$XDG_RUNTIME_DIR/aurora-ime-status.json`).
+fn ime_net_active() -> bool {
+    let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR") else {
+        return false;
+    };
+    let path = std::path::PathBuf::from(runtime).join("aurora-ime-status.json");
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return false;
+    };
+    serde_json::from_str::<serde_json::Value>(&raw)
+        .ok()
+        .and_then(|v| v.get("net_active")?.as_bool())
+        .unwrap_or(false)
+}
+
 /// A click on the ribbon.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum RibbonAction {
@@ -531,6 +547,65 @@ impl Shell {
         }
 
         ribbon_regions.push((layout.clock, RibbonAction::Clock));
+
+        // UF22 · I3: visible amber NET badge (`.ime-ribbon-net` in ime-v2.css)
+        // whenever optional Cloud Pinyin or a network-enabled third-party IME
+        // engine is active. Hidden when offline so default Ribbon geometry stays
+        // untouched.
+        if ime_net_active() {
+            let right_edge = if tray_layout.items.is_empty() {
+                layout.clock.x as i32 - 8
+            } else {
+                tray_layout.left_edge - 8
+            };
+            let badge_w = 30;
+            let badge_h = 16;
+            let badge_x = (right_edge - badge_w).max(8);
+            let badge_y = (height - badge_h) / 2;
+            let (bg, border, fg) = if theme.dark {
+                (
+                    [0xF5, 0xB9, 0x4C, 51],
+                    [0xF5, 0xB9, 0x4C, 140],
+                    TextColor::rgba(0xF5, 0xB9, 0x4C, 255),
+                )
+            } else {
+                (
+                    [0xB4, 0x6C, 0x0C, 36],
+                    [0xB4, 0x6C, 0x0C, 115],
+                    TextColor::rgba(0x9C, 0x5B, 0x08, 255),
+                )
+            };
+            let mut net_node = SceneNode::new(
+                ids.next(),
+                SceneRect::xywh(badge_x, badge_y, badge_w, badge_h),
+            )
+            .with_name("ribbon.ime.net")
+            .with_semantics(Semantics::new("status", "NET"));
+            net_node.fill = Some(Fill::Solid(bg));
+            net_node.stroke = Some(Stroke::new(border, 1.0));
+            net_node.radius = 4.0;
+            root.children.push(net_node);
+            let net_style = TextStyle::new(9.0, 12.0, "Inter").weight(WEIGHT_TITLE);
+            push_label(
+                &mut root,
+                &mut ids,
+                "ime-net",
+                "NET",
+                net_style,
+                fg,
+                Region::new(badge_x, badge_y, badge_w, badge_h),
+                true,
+            );
+            dump.rect(
+                "ribbon.ime.net",
+                aurora_text::Rect::new(
+                    badge_x as f32,
+                    badge_y as f32,
+                    badge_w as f32,
+                    badge_h as f32,
+                ),
+            );
+        }
 
         // AI chip.
         let ai = layout.ai;

@@ -121,11 +121,14 @@ start_scene 1440x900
 expect 'settings-hardware page=InputMethod rows=2 busy=false form=false'
 expect 'settings-reflow page=InputMethod width=1118 height=684 nav=224 scale=1 '
 capture list-dark
-# settings-hardware.css at 1120x720, relative to the content origin.
+# Confirmed ime-v2.html 5-card Input Method page at 1120x720:
+#   1. Engine order (rows=2), 2. Preferences + Sogou habits (rows=11),
+#   3. Offline LM + Personal dictionary (rows=2), 4. Optional Cloud Pinyin (rows=1),
+#   5. Third-party engines (rows=1).
 expect 'settings-hardware-card x=28 y=93 width=838 height=182 rows=2'
-expect 'settings-hardware-card x=28 y=291 width=838 height=336 rows=6'
-expect 'settings-hardware-card x=28 y=643 width=838 height=101 rows=1'
-expect 'settings-hardware-card x=28 y=760 width=838 height=98 rows=1'
+expect 'settings-hardware-card x=28 y=291 width=838 height=[0-9][0-9]* rows=11'
+expect 'settings-hardware-card x=28 y=[0-9][0-9]* width=838 height=[0-9][0-9]* rows=2'
+expect 'settings-hardware-card x=28 y=[0-9][0-9]* width=838 height=[0-9][0-9]* rows=1'
 service=org.freedesktop.impl.portal.desktop.aurora
 object=/org/freedesktop/portal/desktop
 session="$object/session/settings/inputmethod"

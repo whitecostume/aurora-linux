@@ -79,6 +79,7 @@ BINARIES=(
     aurora-lock
     aurora-notify
     aurora-ime
+    aurora-ime-panel
     aurora-picker
     aurora-portal
     aurora-screencast
@@ -158,6 +159,12 @@ RESOURCES=(
     "resources/applications/aurora-term.desktop:/usr/share/applications/aurora-term.desktop"
     "resources/applications/aurora-mimeapps.list:/etc/xdg/aurora-mimeapps.list"
     "resources/mime/aurora-appimage.xml:/usr/share/mime/packages/aurora-appimage.xml"
+    "resources/ime/rime/default.custom.yaml:/usr/share/aurora/ime/rime/default.custom.yaml"
+    "resources/ime/rime/rime_ice.custom.yaml:/usr/share/aurora/ime/rime/rime_ice.custom.yaml"
+    "resources/ime/rime/double_pinyin_flypy.custom.yaml:/usr/share/aurora/ime/rime/double_pinyin_flypy.custom.yaml"
+    "resources/ime/rime/double_pinyin.custom.yaml:/usr/share/aurora/ime/rime/double_pinyin.custom.yaml"
+    "resources/ime/rime/double_pinyin_mspy.custom.yaml:/usr/share/aurora/ime/rime/double_pinyin_mspy.custom.yaml"
+    "resources/ime/rime/double_pinyin_abc.custom.yaml:/usr/share/aurora/ime/rime/double_pinyin_abc.custom.yaml"
     # The catalogue the store falls back to when neither the network nor a
     # cache answers (a fresh install whose default URL is unreachable). The
     # same file is published at store/index.json in the repository.

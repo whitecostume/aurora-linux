@@ -1,0 +1,29 @@
+# Aurora default Rime configuration (UF22 · I2)
+# Default Chinese engine: rime_ice (雾凇拼音), with full Shuangpin suite:
+#   - double_pinyin_flypy (小鹤双拼)
+#   - double_pinyin       (搜狗双拼)
+#   - double_pinyin_mspy  (微软双拼)
+#   - double_pinyin_abc   (自然码双拼)
+patch:
+  schema_list:
+    - schema: rime_ice
+    - schema: double_pinyin_flypy
+    - schema: double_pinyin
+    - schema: double_pinyin_mspy
+    - schema: double_pinyin_abc
+  menu/page_size: 5
+  ascii_composer/good_old_caps_lock: true
+  ascii_composer/switch_key:
+    # Single-tap Left Shift toggles CN/EN; combo keys never trigger.
+    Shift_L: commit_code
+    Shift_R: noop
+    Control_L: noop
+    Control_R: noop
+  key_binder/bindings/+:
+    # Enter in composing mode commits raw English preedit directly.
+    - { when: composing, accept: Return, send: Escape }
+    - { when: has_menu, accept: minus, send: Page_Up }
+    - { when: has_menu, accept: equal, send: Page_Down }
+    - { when: has_menu, accept: Page_Up, send: Page_Up }
+    - { when: has_menu, accept: Page_Down, send: Page_Down }
+    - { when: has_menu, accept: Control+1, send: Shift+Delete }

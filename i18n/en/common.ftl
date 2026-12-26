@@ -234,3 +234,9 @@ search-recent-parent = Recent · { $parent }
 page-input-method-label = Input Method
     .keywords = input method pinyin shuangpin dictionary fcitx5
 page-keyboard-label = Keyboard
+
+# UF22 Round 6 · Flagship Chinese IME
+ime-menu-pin = Pin candidate
+ime-menu-add-phrase = Add custom phrase
+ime-menu-delete = Delete entry
+ime-cloud-tag = Cloud

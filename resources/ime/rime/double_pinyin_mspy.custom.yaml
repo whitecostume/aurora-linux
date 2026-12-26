@@ -1,0 +1,10 @@
+# Aurora Microsoft Shuangpin (微软双拼) overlay
+patch:
+  recognizer/patterns/number: "^[0-9]+([.:/-][0-9]+)*$"
+  melt_eng/initial_quality: 1.1
+  cn_en/initial_quality: 0.9
+  punctuator/half_shape/'.': { commit: '.' }
+  translator/enable_user_dict: true
+  translator/enable_sentence: true
+  translator/contextual_suggestions: true
+  grammar/language: wanxiang-lts-zh-hans

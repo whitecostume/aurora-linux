@@ -257,7 +257,7 @@ impl GlobalDispatch<OrgAuroraAcrylicManagerV1, ()> for App {
         _data: &(),
         data_init: &mut DataInit<'_, App>,
     ) {
-        if trusted_capture_client(client) {
+        if ime_guard::trusted_acrylic_client(client) {
             info!("acrylic manager bound by a trusted client");
             data_init.init(resource, ());
         } else {

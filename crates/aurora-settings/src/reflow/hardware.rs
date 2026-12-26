@@ -75,7 +75,18 @@ fn back() -> Tool {
     tool(t(Key::HwBack), Control::Back)
 }
 
-fn input_cards(s: &Snapshot) -> [(String, Vec<Entry>); 3] {
+fn schema_label(schema: aurora_ime::rime::RimeSchema) -> String {
+    use aurora_ime::rime::RimeSchema;
+    t(match schema {
+        RimeSchema::RimeIce => Key::ImeSchemaRimeIce,
+        RimeSchema::DoublePinyinFlypy => Key::ImeSchemaFlypy,
+        RimeSchema::DoublePinyin => Key::ImeSchemaSogou,
+        RimeSchema::DoublePinyinMspy => Key::ImeSchemaMspy,
+        RimeSchema::DoublePinyinAbc => Key::ImeSchemaAbc,
+    })
+}
+
+fn input_cards(s: &Snapshot) -> [(String, Vec<Entry>); 4] {
     let switch = |on| t(if on { Key::On } else { Key::Off });
     let option = |key, value: Option<String>, change| {
         entry(t(key), "").tools(vec![match value {
@@ -83,10 +94,81 @@ fn input_cards(s: &Snapshot) -> [(String, Vec<Entry>); 3] {
             None => (t(Key::HwUnavailable), None, Tone::Default),
         }])
     };
+    let next_schema = s.habits.schema.next().schema_id().to_string();
+    let lm_detail = if s.rime_status.grammar_model_installed {
+        let mb = aurora_i18n::format_fixed_current(
+            s.rime_status.grammar_model_bytes as f64 / (1024.0 * 1024.0),
+            1,
+        );
+        format!("{} ({mb} MiB)", t(Key::ImeLmReady))
+    } else {
+        t(Key::ImeLmMissing)
+    };
+    let (provider_label, next_provider) = match s.cloud.provider {
+        aurora_ime::cloud::CloudProvider::Google => ("Google (HTTPS)", "baidu"),
+        aurora_ime::cloud::CloudProvider::Baidu => ("Baidu (HTTPS)", "custom"),
+        aurora_ime::cloud::CloudProvider::Custom => ("Custom (HTTPS)", "google"),
+    };
+    let mut cloud_rows = vec![
+        entry(
+            t(Key::ImeCloud),
+            t(if s.cloud.enabled {
+                Key::ImeCloudDetailOn
+            } else {
+                Key::ImeCloudDetailOff
+            }),
+        )
+        .tools(vec![if s.cloud.enabled {
+            (
+                t(Key::ImeCloudDisable),
+                Some(Action::Hardware(Control::Ime(Change::CloudPinyin(
+                    false, true,
+                )))),
+                Tone::Danger,
+            )
+        } else {
+            primary(t(Key::ImeCloudEnable), Control::CloudConfirmOpen)
+        }]),
+    ];
+    if s.cloud.enabled {
+        cloud_rows.push(entry(t(Key::ImeCloudProvider), "").tools(vec![tool(
+            provider_label.to_string(),
+            Control::Ime(Change::CloudProvider(next_provider.to_string())),
+        )]));
+    }
     [
         (
             t(Key::ImePreferences),
             vec![
+                option(
+                    Key::ImeSchema,
+                    Some(schema_label(s.habits.schema)),
+                    Change::RimeSchema(next_schema),
+                ),
+                option(
+                    Key::ImeShiftSwitch,
+                    Some(switch(s.habits.shift_single_tap_switch)),
+                    Change::SogouShiftSwitch,
+                ),
+                option(
+                    Key::ImeMixedEn,
+                    Some(switch(s.habits.mixed_cn_en)),
+                    Change::SogouMixedEn,
+                ),
+                option(
+                    Key::ImeSmartDecimal,
+                    Some(switch(s.habits.smart_decimal_after_digit)),
+                    Change::SogouSmartDecimal,
+                ),
+                option(
+                    Key::ImeLayout,
+                    Some(t(if s.habits.vertical_candidates {
+                        Key::ImeLayoutVertical
+                    } else {
+                        Key::ImeLayoutHorizontal
+                    })),
+                    Change::CandidateOrientation,
+                ),
                 option(
                     Key::ImeShortcut,
                     Some(if s.shortcut.is_empty() {
@@ -127,11 +209,15 @@ fn input_cards(s: &Snapshot) -> [(String, Vec<Entry>); 3] {
         ),
         (
             t(Key::ImePersonal),
-            vec![entry(t(Key::ImeDictionary), t(Key::ImeLocal)).tools(vec![
-                tool(t(Key::ImeImport), Control::Dictionary(true)),
-                tool(t(Key::ImeExport), Control::Dictionary(false)),
-            ])],
+            vec![
+                entry(t(Key::ImeLm), lm_detail),
+                entry(t(Key::ImeDictionary), t(Key::ImeLocal)).tools(vec![
+                    tool(t(Key::ImeImport), Control::Dictionary(true)),
+                    tool(t(Key::ImeExport), Control::Dictionary(false)),
+                ]),
+            ],
         ),
+        (t(Key::ImeCloud), cloud_rows),
         (
             t(Key::ImeThird),
             if s.third_party.is_empty() {
@@ -217,6 +303,13 @@ impl Paint<'_> {
             title = t(Key::HwWorking);
             entries.push(entry(t(Key::HwPleaseWait), t(Key::HwReadingStatus)));
             tools.push((t(Key::HwRefresh), None, Tone::Default));
+        } else if page.cloud_confirm {
+            title = t(Key::ImeCloudConfirmTitle);
+            entries.push(entry(t(Key::ImeCloud), t(Key::ImeCloudConfirmBody)));
+            tools.extend([
+                tool(t(Key::AccountCancel), Control::Back),
+                primary(t(Key::ImeConfirm), Control::CloudConfirmAccept),
+            ]);
         } else if let Some(import) = page.dictionary {
             title = t(if import {
                 Key::ImeImportTitle
@@ -245,6 +338,7 @@ impl Paint<'_> {
                     for (i, id) in snapshot.active.iter().enumerate() {
                         let name = match id.as_str() {
                             "keyboard-us" => t(Key::ImeEnglish),
+                            "rime" => t(Key::ImeRime),
                             "pinyin" => t(Key::ImePinyin),
                             "shuangpin" => t(Key::ImeDouble),
                             _ => id.clone(),
@@ -268,6 +362,7 @@ impl Paint<'_> {
                         entries.push(entry(name, id).tools(actions));
                     }
                     for (id, key) in [
+                        ("rime", Key::ImeAddRime),
                         ("pinyin", Key::ImeAddPinyin),
                         ("shuangpin", Key::ImeAddDouble),
                     ] {
@@ -409,6 +504,7 @@ impl Paint<'_> {
         if let Some(Data::InputMethod(snapshot)) = &page.data
             && !page.busy()
             && page.dictionary.is_none()
+            && !page.cloud_confirm
         {
             for (title, entries) in input_cards(snapshot) {
                 let card = Card::new(

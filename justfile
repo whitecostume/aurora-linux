@@ -826,6 +826,9 @@ ime:
 ime-im2-im3:
     ./scripts/test-ime-im2-im3.sh
 
+ime-round6:
+    ./scripts/test-ime-round6.sh
+
 # Trusted-only screencopy/data-control: real capture/clipboard probes plus an
 # untrusted client that must be denied.
 capability-gate:

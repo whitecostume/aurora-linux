@@ -234,3 +234,9 @@ search-recent-parent = Zuletzt · { $parent }
 page-input-method-label = Eingabemethode
     .keywords = Eingabe Pinyin Shuangpin Wörterbuch fcitx5
 page-keyboard-label = Tastatur
+
+# UF22 Round 6 · Flagship Chinese IME
+ime-menu-pin = Vorschlag anheften
+ime-menu-add-phrase = Als eigene Phrase speichern
+ime-menu-delete = Eintrag löschen
+ime-cloud-tag = Cloud

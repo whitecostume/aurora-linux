@@ -137,7 +137,7 @@ echo "staged $staged binaries and ${#libs[@]} shared libraries in $STAGING"
 TRUST_STAGING="$ROOT/image/aurora-trust"
 rm -rf "$TRUST_STAGING"
 mkdir -p "$TRUST_STAGING"
-TRUSTED_BINARIES=(aurora-shell aurora-portal aurora-screencast aurora-lock aurora-ime aurora-ai)
+TRUSTED_BINARIES=(aurora-shell aurora-portal aurora-screencast aurora-lock aurora-ime aurora-ime-panel aurora-ai)
 (
     if [[ ! -f "$TRUST_SEED" ]]; then
         TRUST_SEED=$(mktemp /tmp/aurora-dev-seed.XXXXXX)

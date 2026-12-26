@@ -261,19 +261,22 @@ impl App {
             );
             return;
         }
-        // A sample must not wake an idle desktop or create its own first frame.
-        if let ControlRequest::PerfSample { duration_ms } = request {
-            self.live_perf.start(
+        // Samples and cursor queries must not wake an idle desktop.
+        if !matches!(
+            request,
+            ControlRequest::PerfSample { .. } | ControlRequest::ImeCursor
+        ) {
+            self.note_scene_change();
+        }
+        match request {
+            ControlRequest::Hello { .. } => unreachable!(),
+            ControlRequest::PerfSample { duration_ms } => self.live_perf.start(
                 stream,
                 duration_ms,
                 self.locked,
                 self.window_texture_cache.stats,
-            );
-            return;
-        }
-        self.note_scene_change();
-        match request {
-            ControlRequest::Hello { .. } | ControlRequest::PerfSample { .. } => unreachable!(),
+            ),
+            ControlRequest::ImeCursor => self.handle_ime_cursor_control(stream),
             // The compositor's view of the desktop, for the shell and for
             // tests that need to assert what the taskbar will show.
             ControlRequest::Snapshot => {

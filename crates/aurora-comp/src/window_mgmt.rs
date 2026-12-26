@@ -517,7 +517,7 @@ impl WlrLayerShellHandler for App {
         layer: Layer,
         namespace: String,
     ) {
-        let trusted = self.trusted_layer_client(&surface);
+        let trusted = self.trusted_layer_client(&surface, layer, &namespace);
         info!(?layer, namespace, trusted, "new layer surface");
         if !trusted {
             warn!(
@@ -723,7 +723,12 @@ impl ShmHandler for App {
 }
 
 impl App {
-    pub(super) fn trusted_layer_client(&self, surface: &LayerSurface) -> bool {
+    pub(super) fn trusted_layer_client(
+        &self,
+        surface: &LayerSurface,
+        layer: Layer,
+        namespace: &str,
+    ) -> bool {
         // Layer-shell is a trusted-only capability: an ordinary app must not
         // be able to cover the lock screen or steal clicks from the panel.
         let Some(client) = surface.wl_surface().client() else {
@@ -737,6 +742,7 @@ impl App {
             return false;
         };
         executable_matches(&actual, "aurora-shell")
+            || ime_guard::trusted_ime_panel_layer(&actual, layer, namespace)
     }
     pub(super) fn index_of(&self, surface: &WlSurface) -> Option<usize> {
         self.windows

@@ -818,19 +818,69 @@ fn report_crash(id: &AppId, status: std::process::ExitStatus) {
     aurora_common::ipc::report_app_crash(id.as_str(), status, true, field.as_deref());
 }
 
+fn rime_addon_available() -> bool {
+    if Path::new("/usr/lib64/fcitx5/librime.so").exists() {
+        return true;
+    }
+    std::fs::read_dir("/usr/lib")
+        .ok()
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .any(|entry| entry.path().join("fcitx5/librime.so").exists())
+}
+
+fn seed_rime_overlays(space: &AppSpace) {
+    let src_dir = Path::new("/usr/share/aurora/ime/rime");
+    if !src_dir.is_dir() {
+        return;
+    }
+    let dst_dir = space.data().join("fcitx5/rime");
+    if std::fs::create_dir_all(&dst_dir).is_err() {
+        return;
+    }
+    if let Ok(entries) = std::fs::read_dir(src_dir) {
+        for entry in entries.flatten() {
+            let src = entry.path();
+            if src.is_file()
+                && let Some(name) = src.file_name()
+            {
+                let dst = dst_dir.join(name);
+                if !dst.exists() {
+                    let _ = std::fs::copy(&src, &dst);
+                }
+            }
+        }
+    }
+}
+
+fn find_ime_panel_binary() -> Option<PathBuf> {
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(sibling) = exe.parent().map(|p| p.join("aurora-ime-panel"))
+        && sibling.is_file()
+    {
+        return Some(sibling);
+    }
+    let system = PathBuf::from("/usr/bin/aurora-ime-panel");
+    system.is_file().then_some(system)
+}
+
 /// Run the trusted input method inside its sandbox.
 ///
 /// The unit's cgroup, not an app scope, is what the compositor checks. The
 /// sandbox still has no network, no GPU, a private /etc and an image-pinned
 /// addon directory.
-fn run_ime(arguments: Vec<OsString>) -> Result<()> {
+fn run_ime(mut arguments: Vec<OsString>) -> Result<()> {
     let id = AppId::parse("org.freedesktop.fcitx5")?;
     let space = AppSpace::for_current_user(&id)?;
     space.ensure()?;
     let config = space.config().join("fcitx5");
     std::fs::create_dir_all(&config)?;
-    // A fresh account needs Pinyin in the input-method group. Keep any
-    // existing profile, including users who chose a different layout.
+    let safe_mode = aurora_appd::ime_engine::is_safe_mode();
+    let use_rime = !safe_mode && rime_addon_available();
+    // A fresh account defaults to Rime (雾凇拼音) when fcitx5-rime is installed
+    // with built-in libime Pinyin kept as minimal fallback. Keep any existing
+    // profile, including users who chose a different layout.
     match std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -838,14 +888,26 @@ fn run_ime(arguments: Vec<OsString>) -> Result<()> {
     {
         Ok(mut profile) => {
             use std::io::Write;
-            profile.write_all(
-                b"[Groups/0]\nName=Default\nDefault Layout=us\nDefaultIM=pinyin\n\n\
-                  [Groups/0/Items/0]\nName=keyboard-us\nLayout=\n\n\
-                  [Groups/0/Items/1]\nName=pinyin\nLayout=\n\n[GroupOrder]\n0=Default\n",
-            )?;
+            if use_rime {
+                profile.write_all(
+                    b"[Groups/0]\nName=Default\nDefault Layout=us\nDefaultIM=rime\n\n\
+                      [Groups/0/Items/0]\nName=keyboard-us\nLayout=\n\n\
+                      [Groups/0/Items/1]\nName=rime\nLayout=\n\n\
+                      [Groups/0/Items/2]\nName=pinyin\nLayout=\n\n[GroupOrder]\n0=Default\n",
+                )?;
+            } else {
+                profile.write_all(
+                    b"[Groups/0]\nName=Default\nDefault Layout=us\nDefaultIM=pinyin\n\n\
+                      [Groups/0/Items/0]\nName=keyboard-us\nLayout=\n\n\
+                      [Groups/0/Items/1]\nName=pinyin\nLayout=\n\n[GroupOrder]\n0=Default\n",
+                )?;
+            }
         }
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
         Err(error) => return Err(error.into()),
+    }
+    if use_rime {
+        seed_rime_overlays(&space);
     }
     let mut sandbox = Sandbox::ime(space);
     AuditLog::record(
@@ -863,12 +925,43 @@ fn run_ime(arguments: Vec<OsString>) -> Result<()> {
     }
     let bus = ime_bus::Bus::start()?;
     sandbox.set_bus_socket(Some(bus.socket.clone()));
+
+    let is_fcitx = binary.file_name() == Some(OsStr::new("fcitx5"));
+    let use_classicui = std::env::var("AURORA_IME_USE_CLASSICUI").as_deref() == Ok("1");
+    let no_panel = std::env::var("AURORA_IME_NO_PANEL").as_deref() == Ok("1");
+    let mut panel_child: Option<std::process::Child> = None;
+
+    if is_fcitx
+        && !use_classicui
+        && !no_panel
+        && let Some(panel_bin) = find_ime_panel_binary()
+    {
+        // Spawn trusted `aurora-ime-panel` outside fcitx5's bwrap sandbox in
+        // this systemd unit's cgroup so it owns org.kde.impanel on the private
+        // IME bus and renders the native scene-tree candidate overlay.
+        let mut pcmd = std::process::Command::new(&panel_bin);
+        crate::network_consent::child_lifetime(&mut pcmd);
+        if let Ok(child) = pcmd.spawn() {
+            panel_child = Some(child);
+            if !arguments
+                .iter()
+                .any(|a| a.to_string_lossy().contains("classicui"))
+            {
+                arguments.push(OsString::from("--disable=classicui"));
+            }
+        }
+    }
+
     let mut command = sandbox
         .command(binary.as_os_str(), &arguments)
         .context("building the input-method sandbox")?;
     let status = command
         .status()
         .with_context(|| format!("starting {}", binary.display()))?;
+    if let Some(mut child) = panel_child {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
     sandbox.cleanup_document_binding();
     drop(bus);
     match status.code() {

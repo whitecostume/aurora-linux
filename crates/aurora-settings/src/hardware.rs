@@ -18,6 +18,8 @@ pub enum Field {
 pub enum Control {
     Ime(input_method::Change),
     Dictionary(bool),
+    CloudConfirmOpen,
+    CloudConfirmAccept,
     Refresh,
     Back,
     Add,
@@ -46,6 +48,7 @@ pub struct Page {
     pub data: Option<Data>,
     pub message: Option<(bool, String)>,
     pub dictionary: Option<bool>,
+    pub cloud_confirm: bool,
     pub add_printer: bool,
     pub remove_printer: Option<String>,
     pub name: TextInput,
@@ -117,6 +120,7 @@ impl Page {
             Ok(data) => {
                 self.data = Some(data);
                 self.dictionary = None;
+                self.cloud_confirm = false;
                 self.add_printer = false;
                 self.remove_printer = None;
                 if matches!(operation, Operation::Mutate) {
@@ -192,7 +196,12 @@ impl Page {
             Control::Field(_) => return,
             Control::Dictionary(import) => {
                 self.dictionary = Some(import);
+                self.cloud_confirm = false;
                 self.name = TextInput::new().with_max_chars(4096);
+                return;
+            }
+            Control::CloudConfirmOpen => {
+                self.cloud_confirm = true;
                 return;
             }
             Control::Add if tab == Tab::Printers => {
@@ -213,10 +222,12 @@ impl Page {
             }
             Control::Back
                 if self.dictionary.is_some()
+                    || self.cloud_confirm
                     || self.add_printer
                     || self.remove_printer.is_some() =>
             {
                 self.dictionary = None;
+                self.cloud_confirm = false;
                 self.add_printer = false;
                 self.remove_printer = None;
                 return;
@@ -230,6 +241,10 @@ impl Page {
         self.run(tab, operation, move || {
             match control {
                 Control::Ime(change) => return input_method::apply(change).map(Data::InputMethod),
+                Control::CloudConfirmAccept => {
+                    return input_method::apply(input_method::Change::CloudPinyin(true, true))
+                        .map(Data::InputMethod);
+                }
                 Control::Submit if tab == Tab::InputMethod => {
                     return input_method::apply(input_method::Change::Dictionary(
                         dictionary.expect("dictionary form"),

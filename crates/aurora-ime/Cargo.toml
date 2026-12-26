@@ -19,16 +19,22 @@ path = "src/bin/panel.rs"
 [dependencies]
 anyhow.workspace = true
 aurora-appd = { path = "../aurora-appd" }
-aurora-common = { path = "../aurora-common" }
+aurora-common.workspace = true
+aurora-i18n.workspace = true
 aurora-scene = { path = "../aurora-scene", features = ["skia"] }
-aurora-text = { path = "../aurora-text" }
+aurora-text.workspace = true
+aurora-ui.workspace = true
 clap.workspace = true
+hex.workspace = true
 image.workspace = true
 libc.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 smithay-client-toolkit.workspace = true
+tempfile.workspace = true
 wayland-client.workspace = true
 wayland-protocols = { workspace = true, features = ["client"] }
 wayland-protocols-misc = { workspace = true, features = ["client"] }
+wayland-protocols-wlr = { workspace = true, features = ["client"] }
 zbus.workspace = true
