@@ -1,5 +1,6 @@
 //! Pointer, keyboard, touch, touchpad gestures, grabs, IME and clipboard/DnD.
 
+mod pointer_focus;
 mod scroll;
 mod window_grabs;
 
@@ -577,6 +578,8 @@ impl App {
         );
         pointer.frame(self);
         pointer.unset_grab(self, serial, time);
+        self.pointer_focus_pending = false;
+        self.pointer_entered_ids.clear();
         self.dnd_source = None;
         self.dnd_icon = None;
         self.dnd_active = false;
@@ -796,26 +799,7 @@ impl App {
             }
         };
 
-        let serial = self.next_serial();
-        let pointer = self.pointer.clone();
-        let prev_surface = pointer.current_focus();
-        if prev_surface.as_ref() != focus.as_ref().map(|(s, _)| s) {
-            self.timing
-                .set_cursor(smithay::input::pointer::CursorImageStatus::Named(
-                    smithay::input::pointer::CursorIcon::Default,
-                ));
-        }
-        pointer.motion(
-            self,
-            focus.clone(),
-            &MotionEvent {
-                location,
-                serial,
-                time,
-            },
-        );
-        pointer.frame(self);
-        focus
+        self.deliver_pointer_motion(focus, location, time, true)
     }
 
     /// Milliseconds since the compositor started, for synthetic input events.

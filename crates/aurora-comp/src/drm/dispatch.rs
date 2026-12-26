@@ -13,6 +13,9 @@ impl App {
             return Ok(());
         };
         let dispatched = display.dispatch_clients(self);
+        if matches!(dispatched, Ok(count) if count > 0) {
+            self.sync_deferred_pointer_focus();
+        }
         if !self.pending_imports.is_empty() {
             let drm = self.drm.clone();
             if let Some(runtime) = drm.borrow_mut().as_mut() {

@@ -611,6 +611,9 @@ pub fn run_app<A: AuroraApp>(config: AppConfig, app: A) -> Result<A> {
     let shell = XdgShell::bind(&globals, &qh)?;
     let shm = Shm::bind(&globals, &qh)?;
     let outputs = OutputState::new(&globals, &qh);
+    // Bind wl_seat before creating the toplevel so seat capabilities (and
+    // wl_seat.get_pointer) arrive before xdg_surface.configure.
+    let seats = SeatState::new(&globals, &qh);
     let surface = compositor.create_surface(&qh);
     let window = shell.create_window(surface, config.decorations, &qh);
     window.set_title(config.title.clone());
@@ -662,7 +665,7 @@ pub fn run_app<A: AuroraApp>(config: AppConfig, app: A) -> Result<A> {
         registry: RegistryState::new(&globals),
         outputs,
         outputs_changed: false,
-        seats: SeatState::new(&globals, &qh),
+        seats,
         shm,
         window,
         scene,

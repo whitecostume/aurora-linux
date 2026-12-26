@@ -27,6 +27,8 @@ impl App {
             },
         );
         pointer.frame(self);
+        self.pointer_focus_pending = false;
+        self.pointer_entered_ids.clear();
     }
 
     pub(crate) fn start_xdg_move(

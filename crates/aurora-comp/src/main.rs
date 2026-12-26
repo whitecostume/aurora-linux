@@ -769,6 +769,11 @@ struct App {
     popup_grabs: Vec<PopupGrab<Self>>,
 
     pointer: PointerHandle<Self>,
+    /// True when the pointer sits over a surface whose client has not bound
+    /// `wl_pointer` yet; replayed once the client dispatches `get_pointer`.
+    pointer_focus_pending: bool,
+    /// `WlPointer` object IDs that received `enter` for the current focus.
+    pointer_entered_ids: Vec<wayland_server::backend::ObjectId>,
     touch: TouchHandle<Self>,
     touch_points: HashMap<i32, Point<f64, Logical>>,
     touch_client_active: bool,
@@ -1283,6 +1288,8 @@ fn setup_session_with_outputs(
         popup_manager: PopupManager::default(),
         popup_grabs: Vec::new(),
         pointer,
+        pointer_focus_pending: false,
+        pointer_entered_ids: Vec::new(),
         touch,
         touch_points: HashMap::new(),
         touch_client_active: false,

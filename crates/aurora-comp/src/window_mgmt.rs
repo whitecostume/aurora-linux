@@ -1802,18 +1802,7 @@ impl App {
             keyboard.set_focus(self, keyboard_focus, serial);
         }
 
-        let serial = self.next_serial();
-        let pointer = self.pointer.clone();
-        pointer.motion(
-            self,
-            focus,
-            &MotionEvent {
-                location,
-                serial,
-                time,
-            },
-        );
-        pointer.frame(self);
+        self.deliver_pointer_motion(focus, location, time, false);
     }
 
     pub(super) fn workspace_input_output(&self) -> usize {
@@ -2214,6 +2203,9 @@ impl App {
         // disconnected since the last frame is noticed before the next
         // motion reaches Smithay's grab.
         self.poll_dnd_source();
+        if dispatched > 0 {
+            self.sync_deferred_pointer_focus();
+        }
         // `ClientDndGrabHandler::started` runs before the DnD grab is
         // installed, so the offer cannot be sent from there. Deliver the
         // current pointer position to the grab now that it exists: a drag
