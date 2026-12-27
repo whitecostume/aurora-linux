@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Fetch and SHA-256 verify pinned rime-ice (雾凇拼音) and offline Octagram
 # Chinese language model for image staging, with local cache reuse and
-# deterministic `--fixture` fallback for offline development / CI checks.
+# an explicit `--fixture` mode for offline tests.
 #
 # Usage:
 #   scripts/fetch-rime-assets.sh --dest <dir> [--cache <dir>] [--fixture]
@@ -11,14 +11,14 @@ DEST=""
 CACHE="${AURORA_RIME_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/aurora/rime-assets}"
 FIXTURE=0
 
-# Pinned upstream revisions (override with AURORA_RIME_ICE_URL / SHA256 for
-# air-gapped mirrors; SHA-256 is always verified when non-empty).
-RIME_ICE_REF="${AURORA_RIME_ICE_REF:-2025.03.05}"
-RIME_ICE_URL="${AURORA_RIME_ICE_URL:-https://github.com/iDvel/rime-ice/archive/refs/tags/${RIME_ICE_REF}.tar.gz}"
-RIME_ICE_SHA256="${AURORA_RIME_ICE_SHA256:-}"
+# Rime Ice 2026.06.30 and the upstream LTS Octagram asset. Pin the Git
+# revision and release asset ID because tag names can be moved or reused.
+RIME_ICE_REF="${AURORA_RIME_ICE_REF:-6810e8916d160498620a16fef2135956fecbd485}"
+RIME_ICE_URL="${AURORA_RIME_ICE_URL:-https://codeload.github.com/iDvel/rime-ice/tar.gz/${RIME_ICE_REF}}"
+RIME_ICE_SHA256="${AURORA_RIME_ICE_SHA256:-5e83281482af949fef9e34fb034432f874ec47d537a11f7210cce2965e35960c}"
 
-GRAMMAR_URL="${AURORA_RIME_GRAMMAR_URL:-https://github.com/amzxyz/RIME-LMDG/releases/download/LTS/wanxiang-lts-zh-hans.gram}"
-GRAMMAR_SHA256="${AURORA_RIME_GRAMMAR_SHA256:-}"
+GRAMMAR_URL="${AURORA_RIME_GRAMMAR_URL:-https://api.github.com/repos/amzxyz/rime-wanxiang-data/releases/assets/920606382}"
+GRAMMAR_SHA256="${AURORA_RIME_GRAMMAR_SHA256:-f524299e34277883f36068ec2cd036bac91d16656c39f66279c91408aa0a742b}"
 
 while (( $# > 0 )); do
     case "$1" in
@@ -34,9 +34,9 @@ if [[ -z "$DEST" ]]; then
     exit 2
 fi
 
-mkdir -p "$DEST" "$CACHE"
+mkdir -p "$DEST"
 
-if (( FIXTURE )) || [[ "${AURORA_RIME_OFFLINE:-0}" == 1 && ! -f "$CACHE/rime-ice.tar.gz" ]]; then
+if (( FIXTURE )); then
     # Deterministic lightweight fixture so offline CI and dev tests can verify
     # staging, schema overlays, and LM detection without internet access.
     cat >"$DEST/rime_ice.schema.yaml" <<'EOF'
@@ -58,28 +58,41 @@ EOF
     exit 0
 fi
 
-verify_sha256() {
-    local file="$1" expected="$2"
-    if [[ -n "$expected" ]]; then
-        echo "${expected}  ${file}" | sha256sum -c - >/dev/null
+mkdir -p "$CACHE"
+work=$(mktemp -d "$CACHE/.rime-stage.XXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+
+fetch() {
+    local name="$1" url="$2" expected="$3" digest
+    [[ "$expected" =~ ^[[:xdigit:]]{64}$ ]] || { echo "Invalid SHA-256 for $name" >&2; return 1; }
+    local cached="$CACHE/${expected,,}-$name"
+    if [[ ! -f "$cached" ]]; then
+        if [[ "${AURORA_RIME_OFFLINE:-0}" == 1 ]]; then
+            echo "Missing offline Rime asset: $cached" >&2
+            return 1
+        fi
+        curl --fail --silent --show-error --location --retry 3 \
+            --header 'Accept: application/octet-stream' --output "$work/$name" "$url"
+        digest=$(sha256sum <"$work/$name")
+        [[ "${digest%% *}" == "${expected,,}" ]] || { echo "SHA-256 mismatch for $name" >&2; return 1; }
+        mv -f -- "$work/$name" "$cached"
     fi
+    digest=$(sha256sum <"$cached")
+    [[ "${digest%% *}" == "${expected,,}" ]] || { echo "SHA-256 mismatch for $cached" >&2; return 1; }
+    printf '%s\n' "$cached"
 }
 
-if [[ ! -f "$CACHE/rime-ice-${RIME_ICE_REF}.tar.gz" ]]; then
-    curl -fsSL -o "$CACHE/rime-ice-${RIME_ICE_REF}.tar.gz.tmp" "$RIME_ICE_URL"
-    verify_sha256 "$CACHE/rime-ice-${RIME_ICE_REF}.tar.gz.tmp" "$RIME_ICE_SHA256"
-    mv "$CACHE/rime-ice-${RIME_ICE_REF}.tar.gz.tmp" "$CACHE/rime-ice-${RIME_ICE_REF}.tar.gz"
-fi
-verify_sha256 "$CACHE/rime-ice-${RIME_ICE_REF}.tar.gz" "$RIME_ICE_SHA256"
+ice=$(fetch rime-ice.tar.gz "$RIME_ICE_URL" "$RIME_ICE_SHA256")
+grammar=$(fetch wanxiang-lts-zh-hans.gram "$GRAMMAR_URL" "$GRAMMAR_SHA256")
+mkdir "$work/source"
+tar -xzf "$ice" --strip-components=1 -C "$work/source"
+test -s "$work/source/rime_ice.schema.yaml"
+test -s "$work/source/rime_ice.dict.yaml"
 
-tar -xzf "$CACHE/rime-ice-${RIME_ICE_REF}.tar.gz" --strip-components=1 -C "$DEST"
-
-if [[ ! -f "$CACHE/wanxiang-lts-zh-hans.gram" ]]; then
-    curl -fsSL -o "$CACHE/wanxiang-lts-zh-hans.gram.tmp" "$GRAMMAR_URL"
-    verify_sha256 "$CACHE/wanxiang-lts-zh-hans.gram.tmp" "$GRAMMAR_SHA256"
-    mv "$CACHE/wanxiang-lts-zh-hans.gram.tmp" "$CACHE/wanxiang-lts-zh-hans.gram"
-fi
-verify_sha256 "$CACHE/wanxiang-lts-zh-hans.gram" "$GRAMMAR_SHA256"
-install -m 0644 "$CACHE/wanxiang-lts-zh-hans.gram" "$DEST/wanxiang-lts-zh-hans.gram"
+# Keep platform-specific configs, screenshots and other repository files out
+# of the runtime tree. Keep the license alongside the shipped source data.
+cp -R -- "$work/source/"{cn_dicts,en_dicts,lua,opencc,LICENSE,default.yaml,custom_phrase.txt} \
+    "$work/source/"*.schema.yaml "$work/source/"*.dict.yaml "$work/source/"symbols*.yaml "$DEST/"
+cp -- "$grammar" "$DEST/wanxiang-lts-zh-hans.gram"
 
 echo "staged verified rime-ice (${RIME_ICE_REF}) + wanxiang-lts-zh-hans.gram into $DEST"

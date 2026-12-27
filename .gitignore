@@ -7,6 +7,7 @@
 !tests/golden/*.png
 /image/aurora/
 /image/aurora-trust/
+/image/aurora-rime-data/
 /image/aurora-flatpak-fonts/
 /image/flatpak-repo/
 # The design delivery, checked out next to the source in CI.

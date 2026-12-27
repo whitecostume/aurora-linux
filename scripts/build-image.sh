@@ -73,6 +73,12 @@ if ! command -v cosign >/dev/null 2>&1; then
     echo "warning: cosign is not installed; sign the image before publishing" >&2
 fi
 
+# The Fcitx RPM contains the Rime addon, while Aurora's default schema needs
+# a separately pinned dictionary. Stage it before the expensive Rust build.
+RIME_STAGING="$ROOT/image/aurora-rime-data"
+rm -rf -- "$RIME_STAGING"
+bash "$ROOT/scripts/fetch-rime-assets.sh" --dest "$RIME_STAGING"
+
 echo "building the workspace components"
 # Prepare the verified shared Skia library and stub archive before building
 # release binaries. Release executables resolve /usr/lib/aurora via $ORIGIN

@@ -17,6 +17,8 @@ Thank you to the projects and maintainers listed below. Aurora is an independent
 
 Fedora RPMs, Flatpak apps, and runtimes are distributed under their respective upstream licenses. The Cosign binary in the release image is covered by the license of the bundled Cosign release. [Image package configuration](image/Containerfile) · [Flatpak preinstallation script](scripts/build-local-flatpak-repo.sh) · [Cosign v3.1.6 license](https://github.com/sigstore/cosign/blob/v3.1.6/LICENSE)
 
+The image bundles Rime Ice schemas, dictionaries and Lua scripts (GPL-3.0-only) and the Wanxiang LTS Simplified Chinese Octagram model by amzxyz (CC BY 4.0). The asset fetcher records the exact upstream inputs. [Rime Ice source and license](https://github.com/iDvel/rime-ice/tree/6810e8916d160498620a16fef2135956fecbd485) · [Wanxiang model and license](https://github.com/amzxyz/rime-wanxiang-data) · [Asset fetcher](scripts/fetch-rime-assets.sh)
+
 ## Main Rust dependencies
 
 | Dependency | Use in Aurora | License |

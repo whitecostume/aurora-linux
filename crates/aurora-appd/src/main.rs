@@ -830,6 +830,19 @@ fn rime_addon_available() -> bool {
         .any(|entry| entry.path().join("fcitx5/librime.so").exists())
 }
 
+fn rime_ice_available() -> bool {
+    // Match the effective shared data directory inside Sandbox::ime.
+    let bundled = Path::new("/usr/share/aurora/rime-data");
+    let data = if bundled.is_dir() {
+        bundled
+    } else {
+        Path::new("/usr/share/rime-data")
+    };
+    ["rime_ice.schema.yaml", "rime_ice.dict.yaml"]
+        .into_iter()
+        .all(|name| data.join(name).metadata().is_ok_and(|m| m.is_file() && m.len() > 0))
+}
+
 fn seed_rime_overlays(space: &AppSpace) {
     let src_dir = Path::new("/usr/share/aurora/ime/rime");
     if !src_dir.is_dir() {
@@ -877,10 +890,9 @@ fn run_ime(mut arguments: Vec<OsString>) -> Result<()> {
     let config = space.config().join("fcitx5");
     std::fs::create_dir_all(&config)?;
     let safe_mode = aurora_appd::ime_engine::is_safe_mode();
-    let use_rime = !safe_mode && rime_addon_available();
-    // A fresh account defaults to Rime (雾凇拼音) when fcitx5-rime is installed
-    // with built-in libime Pinyin kept as minimal fallback. Keep any existing
-    // profile, including users who chose a different layout.
+    let use_rime = !safe_mode && rime_addon_available() && rime_ice_available();
+    // Only select the bundled schema once both its addon and dictionary are
+    // available. Keep existing profiles, including custom layouts.
     match std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)

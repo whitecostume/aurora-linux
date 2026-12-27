@@ -17,6 +17,8 @@
 
 Fedora RPM、Flatpak 应用和运行时各自适用上游许可证。发行镜像中的 Cosign 二进制见对应发行版的上游许可。 [镜像包配置](image/Containerfile) · [Flatpak 预装脚本](scripts/build-local-flatpak-repo.sh) · [Cosign v3.1.6 许可](https://github.com/sigstore/cosign/blob/v3.1.6/LICENSE)
 
+镜像随附雾凇拼音方案、词库与 Lua 脚本（GPL-3.0-only），以及 amzxyz 的万象 LTS 简体中文八股文语法模型（CC BY 4.0）。素材下载脚本记录了所用的上游版本。 [雾凇拼音源码与许可](https://github.com/iDvel/rime-ice/tree/6810e8916d160498620a16fef2135956fecbd485) · [万象模型与许可](https://github.com/amzxyz/rime-wanxiang-data) · [素材下载脚本](scripts/fetch-rime-assets.sh)
+
 ## 主要 Rust 依赖
 
 | 依赖 | 在 Aurora 中的用途 | 许可证 |

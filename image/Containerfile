@@ -112,6 +112,7 @@ RUN reposdir=""; \
         fcitx5 \
         fcitx5-rime \
         fcitx5-chinese-addons \
+        librime-lua \
         glibc-langpack-en \
         glibc-langpack-zh \
         glibc-langpack-ja \
@@ -187,6 +188,18 @@ COPY image/aurora /usr/lib/aurora/staging
 COPY image/install-aurora.sh /usr/lib/aurora/install-aurora.sh
 COPY image/install-to-disk.sh /usr/lib/image/install-to-disk.sh
 COPY resources /usr/lib/resources
+
+# Preserve Fedora's schemas for existing Rime users. Appd exposes the merged
+# tree read-only to Fcitx, whose shared data path is /usr/share/rime-data.
+RUN --mount=type=bind,source=image/aurora-rime-data,target=/run/aurora-rime-data,ro \
+    test -s /run/aurora-rime-data/rime_ice.schema.yaml \
+    && test -s /run/aurora-rime-data/rime_ice.dict.yaml \
+    && test -s /run/aurora-rime-data/cn_dicts/base.dict.yaml \
+    && test -s /run/aurora-rime-data/lua/date_translator.lua \
+    && test -s /run/aurora-rime-data/wanxiang-lts-zh-hans.gram \
+    && mkdir -p /usr/share/aurora/rime-data \
+    && cp -a /usr/share/rime-data/. /usr/share/aurora/rime-data/ \
+    && cp -R /run/aurora-rime-data/. /usr/share/aurora/rime-data/
 # install-aurora.sh resolves `store/index.json` relative to its own
 # /usr/lib/aurora location, i.e. /usr/lib/store/index.json. The catalogue lives
 # at the repository root, not under resources/, so it needs its own COPY.

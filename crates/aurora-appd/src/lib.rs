@@ -1335,6 +1335,24 @@ impl Sandbox {
                 .arg("--ro-bind")
                 .arg("/usr/share/aurora/rime-data")
                 .arg("/usr/share/rime-data");
+
+            // Rime Lua searches the user directory before the shared data.
+            // Use the same image scripts in both locations so a learned
+            // dictionary can remain writable without shadowing IME code.
+            if Path::new("/usr/share/aurora/rime-data/lua").is_dir() {
+                command
+                    .arg("--dir")
+                    .arg("/app/data/fcitx5/rime")
+                    .arg("--ro-bind")
+                    .arg("/usr/share/aurora/rime-data/lua")
+                    .arg("/app/data/fcitx5/rime/lua")
+                    .arg("--ro-bind")
+                    .arg("/dev/null")
+                    .arg("/app/data/fcitx5/rime/rime.lua")
+                    .arg("--setenv")
+                    .arg("LUA_CPATH")
+                    .arg("");
+            }
         }
 
         // When the portal's FUSE document filesystem is mounted before this
