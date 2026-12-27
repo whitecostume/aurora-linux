@@ -523,7 +523,11 @@ impl DbusProxy {
     ///
     /// Returns `Ok(None)` when the session has no `DBUS_SESSION_BUS_ADDRESS`
     /// or `xdg-dbus-proxy` is unavailable, so offline/headless tests still run.
-    pub fn start_for_appimage(id: &AppId, policy: &AppPolicy) -> Result<Option<Self>> {
+    pub fn start_for_appimage(
+        id: &AppId,
+        desktop_id: Option<&str>,
+        policy: &AppPolicy,
+    ) -> Result<Option<Self>> {
         let Some(address) = env::var_os("DBUS_SESSION_BUS_ADDRESS") else {
             return Ok(None);
         };
@@ -554,8 +558,12 @@ impl DbusProxy {
             }
             Err(err) => return Err(err),
         };
+        let gate_app_id = desktop_id
+            .filter(|name| validate_bus_name(name).is_ok())
+            .unwrap_or(id.as_str())
+            .to_string();
         let gate_policy = sni_gate::SniGatePolicy {
-            app_id: Some(id.as_str().to_string()),
+            app_id: Some(gate_app_id),
             extra_talk: policy.dbus_talk.clone(),
         };
         let gate = sni_gate::SniBusGate::start(gate_socket.clone(), upstream_socket, gate_policy)?;
@@ -1231,6 +1239,10 @@ impl Sandbox {
             "/etc/passwd",
             "/etc/group",
             "/etc/nsswitch.conf",
+            // Distro-managed symlinks under /usr/bin (such as /usr/bin/awk ->
+            // /etc/alternatives/awk -> /usr/bin/gawk) and Fedora's NSS trust
+            // link resolve through /etc/alternatives; it holds no secrets.
+            "/etc/alternatives",
         ] {
             if Path::new(path).exists() {
                 command.arg("--ro-bind").arg(path).arg(path);
@@ -1239,9 +1251,7 @@ impl Sandbox {
         if self.policy.network || self.managed_network {
             // Networked apps (including Electron/Chromium AppImages using NSS
             // and OpenSSL) need loopback resolution and the system's public CA
-            // trust store. On Fedora, `/usr/lib64/libnssckbi.so` resolves via
-            // `/etc/alternatives/libnssckbi.so.<arch>` to `p11-kit-trust.so`
-            // and `/etc/ssl/cert.pem` symlinks into `/etc/pki/ca-trust`.
+            // trust store. `/etc/ssl/cert.pem` symlinks into `/etc/pki/ca-trust`.
             // Deliberately skip `/etc/pki/tls/private` and machine secrets.
             for path in [
                 "/etc/hosts",
@@ -1258,8 +1268,6 @@ impl Sandbox {
                 "/etc/pki/tls/fips_local.cnf",
                 "/etc/crypto-policies",
                 "/etc/pkcs11",
-                "/etc/alternatives/libnssckbi.so.x86_64",
-                "/etc/alternatives/libnssckbi.so.aarch64",
             ] {
                 if Path::new(path).exists() {
                     command.arg("--ro-bind").arg(path).arg(path);
@@ -1432,6 +1440,14 @@ impl Sandbox {
         }
         if wayland.is_some() {
             set("WAYLAND_DISPLAY", OsStr::new("wayland-0"));
+            if !self.trusted_ime {
+                // Guide cross-platform toolkits inside AppImages to prefer
+                // native Wayland while preserving automatic X11 fallback for
+                // X11-only packages.
+                set("QT_QPA_PLATFORM", OsStr::new("wayland;xcb"));
+                set("ELECTRON_OZONE_PLATFORM_HINT", OsStr::new("auto"));
+                set("GDK_BACKEND", OsStr::new("wayland,x11"));
+            }
         }
         if self.bus_socket.is_some() {
             set(
@@ -1649,7 +1665,9 @@ fn build_flatpak_command(
     // and glycin Flatpak and strips portal app-ID isolation.
     command.arg("--talk-name=org.kde.StatusNotifierWatcher");
     if policy.wayland {
-        command.arg("--socket=wayland");
+        command
+            .arg("--socket=wayland")
+            .arg("--env=ELECTRON_OZONE_PLATFORM_HINT=auto");
     } else {
         command.arg("--nosocket=wayland");
     }
@@ -1921,6 +1939,37 @@ mod tests {
                 .windows(2)
                 .any(|window| window[0] == "--remount-ro" && window[1] == "/")
         );
+        if Path::new("/etc/alternatives").exists() {
+            assert!(arguments.windows(3).any(|w| {
+                w[0] == "--ro-bind" && w[1] == "/etc/alternatives" && w[2] == "/etc/alternatives"
+            }));
+        }
+    }
+
+    #[test]
+    fn wayland_toolkit_hints_follow_wayland_socket_availability() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("wayland-0");
+        fs::write(&sock, b"").unwrap();
+        let space = AppSpace::at(dir.path().join("app"));
+        let mut sandbox = Sandbox::new(space, AppPolicy::default());
+        sandbox.host_runtime = Some(dir.path().to_path_buf());
+        let command = sandbox.command(OsStr::new("/bin/sh"), &[]).unwrap();
+        let args: Vec<String> = command
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        for (k, v) in [
+            ("QT_QPA_PLATFORM", "wayland;xcb"),
+            ("ELECTRON_OZONE_PLATFORM_HINT", "auto"),
+            ("GDK_BACKEND", "wayland,x11"),
+        ] {
+            assert!(
+                args.windows(3)
+                    .any(|w| w[0] == "--setenv" && w[1] == k && w[2] == v),
+                "missing {k}={v} in {args:?}"
+            );
+        }
     }
 
     #[test]

@@ -626,6 +626,7 @@ impl App {
     fn frame_head(
         &mut self,
         canvas: &mut GpuPainter,
+        ime: &aurora_ui::ime::TextInputSession,
         side: f32,
         gutter: f32,
         header: f32,
@@ -779,25 +780,27 @@ impl App {
         );
         let font_size = self.px(12.0);
         let line_height = self.px(18.0);
-        let caret = canvas.draw_text_input_caret(
+        let style = InputStyle {
+            font_size,
+            line_height,
+            family: "Inter",
+            text: col(self.theme.text),
+            placeholder: col(self.theme.text_2),
+            background: TextColor::rgba(0, 0, 0, 0),
+            border: TextColor::rgba(0, 0, 0, 0),
+            accent: readable_accent(self.theme),
+            radius: 0.0,
+            padding: 0.0,
+        };
+        let (caret, _) = ime.draw_field_gpu(
+            canvas,
             &self.text,
             &mut self.search,
             input,
-            &InputStyle {
-                font_size,
-                line_height,
-                family: "Inter",
-                text: col(self.theme.text),
-                placeholder: col(self.theme.text_2),
-                background: TextColor::rgba(0, 0, 0, 0),
-                border: TextColor::rgba(0, 0, 0, 0),
-                accent: readable_accent(self.theme),
-                radius: 0.0,
-                padding: 0.0,
-            },
+            &style,
+            self.search_focused,
             self.search_focused,
             &text::t(placeholder),
-            None,
         );
         if self.search_focused {
             self.ime_cursor = Some((caret, input.y, input.height));
@@ -2281,7 +2284,11 @@ impl App {
         );
     }
 
-    pub(super) fn draw_store(&mut self, feedback: &mut aurora_ui::Feedback) -> SceneNode {
+    pub(super) fn draw_store(
+        &mut self,
+        feedback: &mut aurora_ui::Feedback,
+        ime: &aurora_ui::ime::TextInputSession,
+    ) -> SceneNode {
         if self.library.loaded
             && let Some(reference) = self.ui.requested_remove.take()
             && let Some(app) = self
@@ -2377,7 +2384,7 @@ impl App {
         });
         let content_controls = std::mem::take(&mut self.ui.controls);
         self.sidebar(&mut canvas, side);
-        self.frame_head(&mut canvas, side, gutter, top, detail.is_some());
+        self.frame_head(&mut canvas, ime, side, gutter, top, detail.is_some());
         if let Some(content_focus) = content_focus {
             self.ui.focus_controls.clone_from(&self.ui.controls);
             self.ui.fixed_controls = self.ui.controls.len();

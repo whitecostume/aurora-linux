@@ -92,7 +92,7 @@ pub struct SogouHabits {
     pub smart_decimal_after_digit: bool,
     /// Fuzzy pinyin (`z/zh`, `c/ch`, `s/sh`, `an/ang`, `en/eng`, `in/ing`) + typo tolerance.
     pub fuzzy_pinyin: bool,
-    /// Candidate count per page (3..=9, default 5).
+    /// Candidate count per page (3..=9, default 7).
     pub page_size: u8,
     /// Horizontal vs vertical candidate panel orientation.
     pub vertical_candidates: bool,
@@ -109,7 +109,7 @@ impl Default for SogouHabits {
             enter_commits_raw_ascii: true,
             smart_decimal_after_digit: true,
             fuzzy_pinyin: true,
-            page_size: 5,
+            page_size: 7,
             vertical_candidates: false,
             offline_lm_enabled: true,
         }
@@ -171,10 +171,10 @@ impl SogouHabits {
                 schemas.push_str(&format!("    - schema: {}\n", other.schema_id()));
             }
         }
-        let enter_binding = if self.enter_commits_raw_ascii {
-            "    - { when: composing, accept: Return, send: Escape }\n"
+        let enter_action = if self.enter_commits_raw_ascii {
+            "commit_raw_input"
         } else {
-            ""
+            "commit_composition"
         };
         format!(
             "# Managed by Aurora IME preferences (UF22)\n\
@@ -188,10 +188,15 @@ impl SogouHabits {
              \x20   Shift_R: noop\n\
              \x20   Control_L: noop\n\
              \x20   Control_R: noop\n\
+             \x20 editor/bindings/Return: {enter_action}\n\
+             \x20 editor/bindings/KP_Enter: {enter_action}\n\
              \x20 key_binder/bindings/+:\n\
-             {enter_binding}\
+             \x20   - {{ when: has_menu, accept: Up, send: Up }}\n\
+             \x20   - {{ when: has_menu, accept: Down, send: Down }}\n\
              \x20   - {{ when: has_menu, accept: minus, send: Page_Up }}\n\
              \x20   - {{ when: has_menu, accept: equal, send: Page_Down }}\n\
+             \x20   - {{ when: has_menu, accept: Page_Up, send: Page_Up }}\n\
+             \x20   - {{ when: has_menu, accept: Page_Down, send: Page_Down }}\n\
              \x20   - {{ when: has_menu, accept: Control+1, send: Shift+Delete }}\n"
         )
     }
@@ -402,7 +407,13 @@ mod tests {
         assert!(def.contains("- schema: double_pinyin_abc"));
         assert!(def.contains("menu/page_size: 7"));
         assert!(def.contains("Shift_L: commit_code"));
-        assert!(def.contains("accept: Return, send: Escape"));
+        assert!(def.contains("editor/bindings/Return: commit_raw_input"));
+        assert!(def.contains("editor/bindings/KP_Enter: commit_raw_input"));
+        assert!(!def.contains("accept: Return, send: Escape"));
+        assert!(def.contains("accept: Page_Up, send: Page_Up"));
+        assert!(def.contains("accept: Page_Down, send: Page_Down"));
+        assert!(def.contains("accept: Up, send: Up"));
+        assert!(def.contains("accept: Down, send: Down"));
 
         let schema_lm = habits.render_schema_custom_yaml(true);
         assert!(schema_lm.contains("grammar/language: wanxiang-lts-zh-hans"));

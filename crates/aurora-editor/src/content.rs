@@ -243,22 +243,94 @@ impl App {
                 if !selection.is_empty() {
                     highlight(f, selection.start, selection.end, sel)
                 }
+                let caret_on_row = self.focus == Focus::Body
+                    && self.modal.is_none()
+                    && (at..=until).contains(&d.caret());
+                let inline_preedit = caret_on_row
+                    .then_some(self.ime_preedit.as_ref())
+                    .flatten()
+                    .filter(|(text, _, _)| !text.is_empty());
+                let preedit_info = inline_preedit.map(|(pre_text, pre_begin, pre_end)| {
+                    let pre_metrics =
+                        self.text
+                            .measure_input_at_scale(pre_text, style, self.output_scale);
+                    let pre_w = pre_metrics.width.ceil().max(1.) as i32;
+                    let pre_caret_dx = if *pre_begin >= 0 && *pre_end >= 0 {
+                        let mut clamped = (*pre_begin as usize).min(pre_text.len());
+                        while clamped > 0 && !pre_text.is_char_boundary(clamped) {
+                            clamped -= 1;
+                        }
+                        let ch_idx = pre_text[..clamped].chars().count();
+                        Some(
+                            pre_metrics
+                                .caret_x
+                                .get(ch_idx)
+                                .copied()
+                                .unwrap_or(pre_metrics.width)
+                                .round() as i32,
+                        )
+                    } else {
+                        None
+                    };
+                    (d.caret() - at, pre_text.as_str(), pre_w, pre_caret_dx)
+                });
+                let split_visual = preedit_info.map(|(c, _, _, _)| edges[c].0);
+                let shift_w = preedit_info.map_or(0, |(_, _, w, _)| w);
                 let mut offset = 0;
                 for (run, color) in syntax::tokens(&display[..edges[count].1], tab.lang(), &th) {
-                    let dx = metrics.caret_x[offset].round() as i32;
-                    offset += run.chars().count();
-                    let end_x = metrics.caret_x[offset].round() as i32;
-                    f.left(
-                        Rect::new(body + dx, y, end_x - dx + 4, lh),
-                        run,
-                        style,
-                        color,
-                    );
+                    let run_chars = run.chars().count();
+                    let run_end = offset + run_chars;
+                    if let Some(split) = split_visual
+                        && offset < split
+                        && split < run_end
+                    {
+                        let cut_chars = split - offset;
+                        let cut_byte = run
+                            .char_indices()
+                            .nth(cut_chars)
+                            .map_or(run.len(), |(b, _)| b);
+                        let dx0 = metrics.caret_x[offset].round() as i32;
+                        let dx_mid = metrics.caret_x[split].round() as i32;
+                        let dx1 = metrics.caret_x[run_end].round() as i32;
+                        f.left(
+                            Rect::new(body + dx0, y, dx_mid - dx0 + 4, lh),
+                            &run[..cut_byte],
+                            style,
+                            color,
+                        );
+                        f.left(
+                            Rect::new(body + dx_mid + shift_w, y, dx1 - dx_mid + 4, lh),
+                            &run[cut_byte..],
+                            style,
+                            color,
+                        );
+                    } else {
+                        let dx = metrics.caret_x[offset].round() as i32;
+                        let end_x = metrics.caret_x[run_end].round() as i32;
+                        let extra = if split_visual.is_some_and(|split| offset >= split) {
+                            shift_w
+                        } else {
+                            0
+                        };
+                        f.left(
+                            Rect::new(body + dx + extra, y, end_x - dx + 4, lh),
+                            run,
+                            style,
+                            color,
+                        );
+                    }
+                    offset = run_end;
                 }
-                if self.focus == Focus::Body
-                    && self.modal.is_none()
-                    && (at..=until).contains(&d.caret())
-                {
+                if let Some((caret_col, pre_text, pre_w, pre_caret_dx)) = preedit_info {
+                    let cx = x[caret_col];
+                    f.left(Rect::new(cx, y, pre_w + 4, lh), pre_text, style, th.text);
+                    f.box_(Rect::new(cx, y + lh - 2, pre_w.max(2), 2), th.accent, 0.);
+                    // Anchor the candidate bar below the start of the inline preedit.
+                    f.ime = Some([cx, y, pre_w.max(1), lh]);
+                    if let Some(caret_dx) = pre_caret_dx {
+                        f.box_(Rect::new(cx + caret_dx, y + 2, 2, lh - 4), th.accent, 0.);
+                    }
+                } else if caret_on_row {
                     let cx = x[d.caret() - at];
                     f.ime = Some([cx, y, 1, lh]);
                     if self.blink.elapsed().as_millis() % 1060 < 530 && selection.is_empty() {

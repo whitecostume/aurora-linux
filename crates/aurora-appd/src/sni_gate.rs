@@ -545,13 +545,53 @@ struct DeniedRequest {
     reason: String,
 }
 
+/// System/desktop/IME/wallet/tray services under `org.kde.*` that an ordinary
+/// sandboxed application must never be allowed to claim via its own `desktop_id`.
+fn is_reserved_kde_service(id: &str) -> bool {
+    let Some(tail) = id.strip_prefix("org.kde.") else {
+        return false;
+    };
+    let head = tail.split(['.', '-']).next().unwrap_or("");
+    let lower = head.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "" | "statusnotifierwatcher"
+            | "statusnotifierhost"
+            | "statusnotifieritem"
+            | "impanel"
+            | "impanel2"
+            | "kwalletd"
+            | "kwalletd5"
+            | "kwalletd6"
+            | "plasmashell"
+            | "kwin"
+            | "kded"
+            | "kded5"
+            | "kded6"
+            | "kglobalaccel"
+            | "klauncher"
+            | "ksplash"
+            | "shutdown"
+            | "logoutprompt"
+            | "solid"
+            | "activitymanager"
+            | "screensaver"
+            | "klipper"
+    )
+}
+
 fn is_own_app_bus_name(name: &str, app_id: Option<&str>) -> bool {
     app_id.is_some_and(|id| {
         !id.is_empty()
+            && id.split('.').count() >= 3
+            && !is_reserved_kde_service(id)
             && (name == id
-                || name
-                    .strip_prefix(id)
-                    .is_some_and(|rest| rest.starts_with('.')))
+                || name.strip_prefix(id).is_some_and(|rest| {
+                    rest.starts_with('.')
+                        || rest.strip_prefix('-').is_some_and(|pid| {
+                            !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit())
+                        })
+                }))
     })
 }
 
@@ -985,5 +1025,41 @@ mod tests {
         assert_eq!(reply_text, "reply-fd-ok");
 
         server.join().unwrap();
+    }
+
+    #[test]
+    fn own_kde_app_bus_name_allows_kdbusservice_pid_suffix_and_blocks_reserved() {
+        assert!(is_own_app_bus_name(
+            "org.kde.kdenlive",
+            Some("org.kde.kdenlive")
+        ));
+        assert!(is_own_app_bus_name(
+            "org.kde.kdenlive-42",
+            Some("org.kde.kdenlive")
+        ));
+        assert!(is_own_app_bus_name(
+            "org.kde.kdenlive.helper",
+            Some("org.kde.kdenlive")
+        ));
+        assert!(!is_own_app_bus_name(
+            "org.kde.kdenlive-abc",
+            Some("org.kde.kdenlive")
+        ));
+        assert!(!is_own_app_bus_name(
+            "org.kde.kwalletd5",
+            Some("org.kde.kdenlive")
+        ));
+        assert!(!is_own_app_bus_name(
+            "org.kde.StatusNotifierWatcher",
+            Some("org.kde.StatusNotifierWatcher")
+        ));
+        assert!(!is_own_app_bus_name(
+            "org.kde.impanel",
+            Some("org.kde.impanel")
+        ));
+        assert!(!is_own_app_bus_name(
+            "org.kde.kwalletd6",
+            Some("org.kde.kwalletd6")
+        ));
     }
 }

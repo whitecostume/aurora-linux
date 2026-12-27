@@ -111,6 +111,7 @@ struct App {
     appear: Instant,
     draft: Option<PathBuf>,
     drafts: Option<drafts::Session>,
+    ime_preedit: Option<(String, i32, i32)>,
 }
 impl App {
     fn new(settings: &Settings, initial: Option<PathBuf>) -> Self {
@@ -165,6 +166,7 @@ impl App {
             appear: now,
             draft: None,
             drafts: None,
+            ime_preedit: None,
         };
         if let Some(p) = initial {
             if p.is_dir() {
@@ -427,6 +429,7 @@ impl AuroraApp for App {
         self.hover = None;
         self.trigger_focus = None;
         self.drag = None;
+        self.ime_preedit = None;
         ctx.request_redraw()
     }
     fn on_paste(&mut self, ctx: &mut AppContext<'_>, text: String) {
@@ -434,8 +437,17 @@ impl AuroraApp for App {
         ctx.request_redraw()
     }
     fn on_ime_ready(&mut self, ctx: &mut AppContext<'_>, ime: &mut TextInputSession) {
-        if let Some(s) = ime.take_commit() {
+        let (commit, preedit_changed) = ime.take_raw();
+        let mut redraw = preedit_changed;
+        self.ime_preedit = ime
+            .preedit()
+            .map(|(text, begin, end)| (text.to_owned(), begin, end));
+        if let Some(s) = commit {
             self.insert(&s);
+            redraw = true;
+        }
+        if redraw {
+            self.blink = Instant::now();
             ctx.request_redraw()
         }
     }

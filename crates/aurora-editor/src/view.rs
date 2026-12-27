@@ -183,19 +183,43 @@ impl Frame {
             Focus::Replacement => &mut app.search.replacement,
             _ => &mut app.field,
         };
+        let preedit = if focused {
+            app.ime_preedit.as_ref().and_then(|(text, begin, end)| {
+                aurora_ui::ime::preview_with_preedit(input, text, *begin, *end)
+            })
+        } else {
+            None
+        };
         let name = format!("input.{f:?}");
-        let (node, caret) = text_input_node_at_scale(
-            &mut self.ids,
-            local,
-            &app.text,
-            input,
-            &style,
-            focused,
-            &super::t(key),
-            None,
-            Some(&format!("editor.{name}")),
-            app.output_scale,
-        );
+        let (node, caret) = if let Some(mut preview) = preedit {
+            let result = text_input_node_at_scale(
+                &mut self.ids,
+                local,
+                &app.text,
+                &mut preview.field,
+                &style,
+                focused && preview.show_caret,
+                &super::t(key),
+                Some(preview.preedit_range),
+                Some(&format!("editor.{name}")),
+                app.output_scale,
+            );
+            input.set_scroll(preview.field.scroll());
+            result
+        } else {
+            text_input_node_at_scale(
+                &mut self.ids,
+                local,
+                &app.text,
+                input,
+                &style,
+                focused,
+                &super::t(key),
+                None,
+                Some(&format!("editor.{name}")),
+                app.output_scale,
+            )
+        };
         if focused {
             self.ime = Some([r.x + caret, r.y, 1, r.height]);
         }

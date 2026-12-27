@@ -11,7 +11,7 @@ patch:
     - schema: double_pinyin
     - schema: double_pinyin_mspy
     - schema: double_pinyin_abc
-  menu/page_size: 5
+  menu/page_size: 7
   ascii_composer/good_old_caps_lock: true
   ascii_composer/switch_key:
     # Single-tap Left Shift toggles CN/EN; combo keys never trigger.
@@ -19,9 +19,14 @@ patch:
     Shift_R: noop
     Control_L: noop
     Control_R: noop
+  # Enter while composing commits the raw ASCII input rather than cancelling it
+  # or picking a Chinese candidate. Left/Right move the inline preedit cursor;
+  # Up/Down step through candidates; Page_Up/Page_Down (and -/=) change pages.
+  editor/bindings/Return: commit_raw_input
+  editor/bindings/KP_Enter: commit_raw_input
   key_binder/bindings/+:
-    # Enter in composing mode commits raw English preedit directly.
-    - { when: composing, accept: Return, send: Escape }
+    - { when: has_menu, accept: Up, send: Up }
+    - { when: has_menu, accept: Down, send: Down }
     - { when: has_menu, accept: minus, send: Page_Up }
     - { when: has_menu, accept: equal, send: Page_Down }
     - { when: has_menu, accept: Page_Up, send: Page_Up }

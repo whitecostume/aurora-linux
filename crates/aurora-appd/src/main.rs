@@ -612,8 +612,9 @@ fn run(
         appimage.map_or(program, Path::as_os_str),
         &resolved.signature,
     )?;
-    let dbus_proxy = if appimage.is_some() {
-        DbusProxy::start_for_appimage(&id, &policy)?
+    let dbus_proxy = if let Some(path) = appimage {
+        let desktop_id = read_appimage_manifest(path).and_then(|m| m.desktop_id);
+        DbusProxy::start_for_appimage(&id, desktop_id.as_deref(), &policy)?
     } else if policy.portals {
         Some(DbusProxy::start(&space, &policy.dbus_talk)?)
     } else {
@@ -871,6 +872,47 @@ fn seed_rime_overlays(space: &AppSpace) {
     }
 }
 
+fn seed_fcitx_inline_preedit_config(config_dir: &Path) -> Result<()> {
+    // Seed default Fcitx5 global and engine configs only when absent so user
+    // overrides and test fixtures remain intact. Inline preedit renders the
+    // composing pinyin inside the focused text field while Up/Down step
+    // candidates and Page_Up/Page_Down turn pages.
+    let conf_dir = config_dir.join("conf");
+    std::fs::create_dir_all(&conf_dir)?;
+    let write_if_absent = |path: PathBuf, content: &[u8]| -> Result<()> {
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(path)
+        {
+            Ok(mut file) => {
+                use std::io::Write;
+                file.write_all(content)?;
+                Ok(())
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => Ok(()),
+            Err(err) => Err(err.into()),
+        }
+    };
+    write_if_absent(
+        config_dir.join("config"),
+        b"[Hotkey/PrevPage]\n0=Page_Up\n1=minus\n\n\
+          [Hotkey/NextPage]\n0=Page_Down\n1=equal\n\n\
+          [Hotkey/PrevCandidate]\n0=Up\n\n\
+          [Hotkey/NextCandidate]\n0=Down\n\n\
+          [Behavior]\nPreeditEnabledByDefault=True\nDefaultPageSize=7\n",
+    )?;
+    write_if_absent(
+        conf_dir.join("rime.conf"),
+        b"PreeditMode=ComposingText\nPreeditInApplication=True\n",
+    )?;
+    write_if_absent(
+        conf_dir.join("pinyin.conf"),
+        b"PageSize=7\nPreeditInApplication=True\nPreeditMode=Composing pinyin\nPinyinInPreedit=True\n",
+    )?;
+    Ok(())
+}
+
 fn find_ime_panel_binary() -> Option<PathBuf> {
     if let Ok(exe) = std::env::current_exe()
         && let Some(sibling) = exe.parent().map(|p| p.join("aurora-ime-panel"))
@@ -925,6 +967,7 @@ fn run_ime(mut arguments: Vec<OsString>) -> Result<()> {
     if use_rime {
         seed_rime_overlays(&space);
     }
+    seed_fcitx_inline_preedit_config(&config)?;
     let mut sandbox = Sandbox::ime(space);
     AuditLog::record(
         sandbox.space(),

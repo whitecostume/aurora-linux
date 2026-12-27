@@ -363,12 +363,30 @@ impl TextInputSession {
         self.sent = Some(current);
     }
 
+    /// Active uncommitted IME preedit text and UTF-8 byte caret offsets
+    /// `(text, cursor_begin, cursor_end)` when present.
+    pub fn preedit(&self) -> Option<(&str, i32, i32)> {
+        self.preedit
+            .as_ref()
+            .filter(|p| !p.0.is_empty())
+            .map(|(text, begin, end)| (text.as_str(), *begin, *end))
+    }
+
     /// Take the committed text from the pending `Done` batch without applying
     /// it to a `TextInput` (used by terminal PTYs).
     pub fn take_commit(&mut self) -> Option<String> {
+        self.take_raw().0
+    }
+
+    /// Take committed text and report whether the active preedit changed
+    /// (used by non-`TextInput` surfaces such as the code editor and terminal
+    /// PTY that render inline preedit directly).
+    pub fn take_raw(&mut self) -> (Option<String>, bool) {
         let mut batch = std::mem::take(&mut self.pending);
+        let previous = self.preedit.take();
         self.preedit = batch.preedit.take().filter(|p| !p.0.is_empty());
-        batch.commit.take()
+        let preedit_changed = previous != self.preedit;
+        (batch.commit.take(), preedit_changed)
     }
 
     /// Handle one `ZwpTextInputV3` event from the Wayland dispatcher.
@@ -449,37 +467,8 @@ impl TextInputSession {
     /// Build a temporary preview field with the uncommitted preedit spliced at
     /// the current caret/selection without mutating `field`.
     pub fn preview(&self, field: &TextInput) -> Option<ImePreview> {
-        if field.masked() {
-            return None;
-        }
         let (text, begin, end) = self.preedit.as_ref()?;
-        if text.is_empty() {
-            return None;
-        }
-        let mut copy = field.clone();
-        let start = field.selection().map_or(field.cursor(), |r| r.0);
-        let preedit_chars = text.chars().count();
-        copy.insert_str(text);
-        let inserted_end = copy.cursor();
-        let offset = |n: i32| {
-            if n < 0 {
-                return inserted_end;
-            }
-            let n = (n as usize).min(text.len());
-            let mut clamped = n;
-            while clamped > 0 && !text.is_char_boundary(clamped) {
-                clamped -= 1;
-            }
-            (start + text[..clamped].chars().count()).min(inserted_end)
-        };
-        let (a, b) = (offset(*begin), offset(*end));
-        copy.pointer_press(b, false);
-        copy.pointer_press(a, true);
-        Some(ImePreview {
-            field: copy,
-            preedit_range: start..(start + preedit_chars).min(inserted_end),
-            show_caret: *begin >= 0 && *end >= 0,
-        })
+        preview_with_preedit(field, text, *begin, *end)
     }
 
     /// Draw `field` (or its active preedit preview with underline when `active`
@@ -555,6 +544,43 @@ impl TextInputSession {
             painter.draw_text_input_caret(fonts, field, rect, style, focused, placeholder, None);
         (caret, true)
     }
+}
+
+/// Build a temporary preview field with `preedit` spliced at the active
+/// caret/selection without mutating `field`.
+pub fn preview_with_preedit(
+    field: &TextInput,
+    text: &str,
+    begin: i32,
+    end: i32,
+) -> Option<ImePreview> {
+    if field.masked() || text.is_empty() {
+        return None;
+    }
+    let mut copy = field.clone();
+    let start = field.selection().map_or(field.cursor(), |r| r.0);
+    let preedit_chars = text.chars().count();
+    copy.insert_str(text);
+    let inserted_end = copy.cursor();
+    let offset = |n: i32| {
+        if n < 0 {
+            return inserted_end;
+        }
+        let n = (n as usize).min(text.len());
+        let mut clamped = n;
+        while clamped > 0 && !text.is_char_boundary(clamped) {
+            clamped -= 1;
+        }
+        (start + text[..clamped].chars().count()).min(inserted_end)
+    };
+    let (a, b) = (offset(begin), offset(end));
+    copy.pointer_press(b, false);
+    copy.pointer_press(a, true);
+    Some(ImePreview {
+        field: copy,
+        preedit_range: start..(start + preedit_chars).min(inserted_end),
+        show_caret: begin >= 0 && end >= 0,
+    })
 }
 
 #[cfg(test)]
@@ -657,5 +683,21 @@ mod tests {
         assert!(window.is_char_boundary(cursor as usize));
         assert!(window.is_char_boundary(anchor as usize));
         assert_eq!(cursor, anchor);
+    }
+
+    #[test]
+    fn take_raw_reports_preedit_transitions_and_exposes_inline_preedit() {
+        let mut session = TextInputSession::default();
+        session.pending.preedit = Some(("s'd'fa".into(), 6, 6));
+        let (commit, changed) = session.take_raw();
+        assert_eq!(commit, None);
+        assert!(changed);
+        assert_eq!(session.preedit(), Some(("s'd'fa", 6, 6)));
+
+        session.pending.commit = Some("手动阀".into());
+        let (commit, changed) = session.take_raw();
+        assert_eq!(commit.as_deref(), Some("手动阀"));
+        assert!(changed);
+        assert_eq!(session.preedit(), None);
     }
 }

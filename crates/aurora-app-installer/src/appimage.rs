@@ -114,7 +114,8 @@ fn install(image: &Path, dry_run: bool) -> Result<()> {
         |_| {},
     )?;
     println!(
-        "name:        {}\ninstalled {}",
+        "id:          {}\nname:        {}\ninstalled {}",
+        installed.id,
         installed.name,
         installed.path.display()
     );
@@ -190,6 +191,7 @@ fn remove(id: &str, dry_run: bool) -> Result<()> {
     let mut moved = Vec::new();
     for path in [
         directory.join(format!("{id}.png")),
+        directory.join(format!("{id}.svg")),
         appimage_manifest_path(&image),
         image,
     ] {
@@ -228,7 +230,7 @@ struct PayloadMetadata {
 
 /// Read `*.desktop` and the icon from an extracted AppImage root.
 fn read_extracted(root: &Path) -> Result<PayloadMetadata> {
-    let text = aurora_apps::appimage::read_desktop(root)?;
+    let (desktop_id, text) = aurora_apps::appimage::read_desktop_with_id(root)?;
     let entry = DesktopFields::parse(&text);
     let icon_source = entry
         .icon
@@ -245,6 +247,7 @@ fn read_extracted(root: &Path) -> Result<PayloadMetadata> {
                 .map(|name| name.to_string_lossy().into_owned()),
             categories: entry.categories,
             mime_types: entry.mime_types,
+            desktop_id,
             version: entry.version,
             startup_wm_class: entry.startup_wm_class,
             app_run_no_sandbox: Some(aurora_apps::appimage::app_run_no_sandbox(&text)),
@@ -257,24 +260,57 @@ fn dir_icon(root: &Path) -> Option<PathBuf> {
     aurora_apps::appimage::inside_payload(root, &root.join(".DirIcon"))
 }
 
+fn is_supported_icon_ext(path: &Path) -> bool {
+    matches!(
+        path.extension().and_then(|ext| ext.to_str()),
+        Some("png" | "svg")
+    )
+}
+
+/// Detect `"png"` or `"svg"` from the icon path's extension or leading bytes
+/// (needed when `.DirIcon` is a plain file without an extension).
+pub(crate) fn detect_icon_extension(path: &Path) -> Option<&'static str> {
+    match path.extension().and_then(|ext| ext.to_str()) {
+        Some("png") => return Some("png"),
+        Some("svg") => return Some("svg"),
+        _ => {}
+    }
+    let bytes = fs::read(path).ok()?;
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Some("png");
+    }
+    let head = std::str::from_utf8(&bytes[..bytes.len().min(512)]).ok()?;
+    if head.contains("<svg") || head.trim_start().starts_with("<?xml") {
+        return Some("svg");
+    }
+    None
+}
+
 /// Find an icon by name inside an extracted AppImage and return its path.
+/// Prefers raster PNG over SVG when both exist.
 fn locate_icon(root: &Path, name: &str) -> Option<PathBuf> {
     // An absolute Icon= is already a path inside the extracted tree.
     if name.starts_with('/') {
         let path = root.join(name.trim_start_matches('/'));
         return aurora_apps::appimage::inside_payload(root, &path)
-            .filter(|path| path.extension().is_some_and(|ext| ext == "png"));
+            .filter(|path| is_supported_icon_ext(path));
     }
     let direct = root.join(name);
-    for candidate in [direct.clone(), direct.with_extension("png")] {
+    for candidate in [
+        direct.clone(),
+        direct.with_extension("png"),
+        direct.with_extension("svg"),
+    ] {
         if let Some(path) = aurora_apps::appimage::inside_payload(root, &candidate)
-            && path.extension().is_some_and(|ext| ext == "png")
+            && is_supported_icon_ext(&path)
         {
             return Some(path);
         }
     }
-    // Theme directories: `<root>/**/icons/**/<name>.png`.
+    // Theme & pixmap directories: `<root>/**/icons/**/<name>.{png,svg}`.
+    // Prefer PNG over SVG when both are present.
     let mut stack = vec![root.to_path_buf()];
+    let mut svg_fallback: Option<PathBuf> = None;
     while let Some(directory) = stack.pop() {
         let Ok(entries) = fs::read_dir(&directory) else {
             continue;
@@ -291,16 +327,16 @@ fn locate_icon(root: &Path, name: &str) -> Option<PathBuf> {
                 .unwrap_or("");
             if stem == name
                 && let Some(path) = aurora_apps::appimage::inside_payload(root, &path)
-                && matches!(
-                    path.extension().and_then(|extension| extension.to_str()),
-                    Some("png")
-                )
             {
-                return Some(path);
+                match path.extension().and_then(|ext| ext.to_str()) {
+                    Some("png") => return Some(path),
+                    Some("svg") if svg_fallback.is_none() => svg_fallback = Some(path),
+                    _ => {}
+                }
             }
         }
     }
-    None
+    svg_fallback
 }
 
 /// The `[Desktop Entry]` keys the installer needs, with localized names
@@ -510,6 +546,37 @@ Icon=/opt/fancy/logo.png
         );
         symlink(&secret, root.join("bad.desktop")).unwrap();
         assert!(read_extracted(&root).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn svg_icons_and_desktop_id_are_extracted_with_png_preferred() {
+        let root = tempdir("svg-icon");
+        fs::create_dir_all(root.join("usr/share/applications")).unwrap();
+        fs::create_dir_all(root.join("usr/share/icons/hicolor/scalable/apps")).unwrap();
+        fs::write(
+            root.join("usr/share/applications/org.kde.kdenlive.desktop"),
+            "[Desktop Entry]\nType=Application\nName=Kdenlive\nIcon=org.kde.kdenlive\n",
+        )
+        .unwrap();
+        fs::write(
+            root.join("usr/share/icons/hicolor/scalable/apps/org.kde.kdenlive.svg"),
+            b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>",
+        )
+        .unwrap();
+        let metadata = read_extracted(&root).unwrap();
+        assert_eq!(
+            metadata.manifest.desktop_id.as_deref(),
+            Some("org.kde.kdenlive")
+        );
+        assert_eq!(
+            metadata.manifest.icon.as_deref(),
+            Some("org.kde.kdenlive.svg")
+        );
+        assert_eq!(
+            detect_icon_extension(metadata.icon_source.as_deref().unwrap()),
+            Some("svg")
+        );
         fs::remove_dir_all(root).unwrap();
     }
 }

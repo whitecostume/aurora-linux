@@ -1,0 +1,2238 @@
+{
+  "snapshot_date": "2026-12-27T12:48:10Z",
+  "source": "https://flathub.org/api/v2/collection/popular",
+  "web_source": "https://flathub.org/en/apps/collection/popular/1",
+  "count": 100,
+  "apps": [
+    {
+      "rank": 1,
+      "app_id": "org.mozilla.firefox",
+      "name": "Firefox",
+      "summary": "Fast, Private & Safe Web Browser",
+      "developer": "Mozilla",
+      "main_category": "network",
+      "categories": [
+        "Network",
+        "WebBrowser"
+      ],
+      "runtime": "org.freedesktop.Platform/x86_64/25.08",
+      "arches": [
+        "x86_64",
+        "aarch64"
+      ],
+      "installs_last_month": 221828,
+      "is_free_license": true,
+      "verified": true,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/org.mozilla.firefox.flatpakref",
+      "version": "162.0.2"
+    },
+    {
+      "rank": 2,
+      "app_id": "org.vinegarhq.Sober",
+      "name": "Sober",
+      "summary": "Play, chat & explore on Roblox",
+      "developer": "VinegarHQ & Sober contributors",
+      "main_category": "game",
+      "categories": [
+        "Game",
+        "GNOME",
+        "GTK"
+      ],
+      "runtime": "org.gnome.Platform/x86_64/51",
+      "arches": [
+        "x86_64"
+      ],
+      "installs_last_month": 209503,
+      "is_free_license": false,
+      "verified": true,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/org.vinegarhq.Sober.flatpakref",
+      "version": "1.8.0"
+    },
+    {
+      "rank": 3,
+      "app_id": "com.google.Chrome",
+      "name": "Google Chrome",
+      "summary": "The browser built to be yours",
+      "developer": "Google",
+      "main_category": "network",
+      "categories": [
+        "Network",
+        "WebBrowser"
+      ],
+      "runtime": "org.freedesktop.Platform/x86_64/26.08",
+      "arches": [
+        "x86_64",
+        "aarch64"
+      ],
+      "installs_last_month": 175517,
+      "is_free_license": false,
+      "verified": false,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/com.google.Chrome.flatpakref",
+      "version": "159.0.8154.112-1"
+    },
+    {
+      "rank": 4,
+      "app_id": "com.discordapp.Discord",
+      "name": "Discord",
+      "summary": "Talk, play, hang out",
+      "developer": "Discord Inc.",
+      "main_category": "network",
+      "categories": [
+        "InstantMessaging",
+        "Network"
+      ],
+      "runtime": "org.freedesktop.Platform/x86_64/26.08",
+      "arches": [
+        "x86_64"
+      ],
+      "installs_last_month": 156977,
+      "is_free_license": false,
+      "verified": true,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/com.discordapp.Discord.flatpakref",
+      "version": "1.0.177"
+    },
+    {
+      "rank": 5,
+      "app_id": "com.brave.Browser",
+      "name": "Brave",
+      "summary": "Fast Internet, AI, Adblock",
+      "developer": "Brave Software",
+      "main_category": "network",
+      "categories": [
+        "Network",
+        "WebBrowser"
+      ],
+      "runtime": "org.freedesktop.Platform/x86_64/26.08",
+      "arches": [
+        "x86_64",
+        "aarch64"
+      ],
+      "installs_last_month": 156142,
+      "is_free_license": true,
+      "verified": true,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/com.brave.Browser.flatpakref",
+      "version": "1.101.68"
+    },
+    {
+      "rank": 6,
+      "app_id": "com.usebottles.bottles",
+      "name": "Bottles",
+      "summary": "Run Windows software",
+      "developer": "The Bottles Contributors",
+      "main_category": "utility",
+      "categories": [
+        "Utility",
+        "Game",
+        "Graphics",
+        "3DGraphics",
+        "Emulator",
+        "GNOME",
+        "GTK"
+      ],
+      "runtime": "org.gnome.Platform/x86_64/50",
+      "arches": [
+        "x86_64"
+      ],
+      "installs_last_month": 120942,
+      "is_free_license": true,
+      "verified": true,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/com.usebottles.bottles.flatpakref",
+      "version": "67.13"
+    },
+    {
+      "rank": 7,
+      "app_id": "io.github.kolunmi.Bazaar",
+      "name": "Bazaar",
+      "summary": "Discover and install apps",
+      "developer": "The Bazaar Contributors",
+      "main_category": "system",
+      "categories": [
+        "System",
+        "Utility"
+      ],
+      "runtime": "org.gnome.Platform/x86_64/51",
+      "arches": [
+        "x86_64",
+        "aarch64"
+      ],
+      "installs_last_month": 117748,
+      "is_free_license": true,
+      "verified": true,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/io.github.kolunmi.Bazaar.flatpakref",
+      "version": "0.10.2"
+    },
+    {
+      "rank": 8,
+      "app_id": "com.spotify.Client",
+      "name": "Spotify",
+      "summary": "Online music streaming service",
+      "developer": "Spotify",
+      "main_category": "audiovideo",
+      "categories": [
+        "Audio",
+        "Music",
+        "Player",
+        "AudioVideo"
+      ],
+      "runtime": "org.freedesktop.Platform/x86_64/25.08",
+      "arches": [
+        "x86_64"
+      ],
+      "installs_last_month": 103539,
+      "is_free_license": false,
+      "verified": false,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/com.spotify.Client.flatpakref",
+      "version": "1.2.95.453.g0eeebbed"
+    },
+    {
+      "rank": 9,
+      "app_id": "org.kicad.KiCad",
+      "name": "KiCad",
+      "summary": "An EDA suite for schematic and circuit board design",
+      "developer": "The KiCad Developers",
+      "main_category": "",
+      "categories": [
+        "Electronics",
+        "Engineering"
+      ],
+      "runtime": "org.gnome.Sdk/x86_64/51",
+      "arches": [
+        "x86_64",
+        "aarch64"
+      ],
+      "installs_last_month": 98573,
+      "is_free_license": true,
+      "verified": true,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/org.kicad.KiCad.flatpakref",
+      "version": "10.0.9"
+    },
+    {
+      "rank": 10,
+      "app_id": "org.videolan.VLC",
+      "name": "VLC",
+      "summary": "VLC media player, the open-source multimedia player",
+      "developer": "VideoLAN et al.",
+      "main_category": "audiovideo",
+      "categories": [
+        "AudioVideo",
+        "Player",
+        "Recorder"
+      ],
+      "runtime": "org.kde.Platform/x86_64/5.15-25.08",
+      "arches": [
+        "x86_64",
+        "aarch64"
+      ],
+      "installs_last_month": 98046,
+      "is_free_license": true,
+      "verified": false,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/org.videolan.VLC.flatpakref",
+      "version": "3.0.24"
+    },
+    {
+      "rank": 11,
+      "app_id": "com.heroicgameslauncher.hgl",
+      "name": "Heroic",
+      "summary": "Play Epic, GOG and Amazon Games",
+      "developer": "Heroic Games Launcher",
+      "main_category": "game",
+      "categories": [
+        "Game",
+        "PackageManager"
+      ],
+      "runtime": "org.freedesktop.Platform/x86_64/26.08",
+      "arches": [
+        "x86_64",
+        "aarch64"
+      ],
+      "installs_last_month": 94667,
+      "is_free_license": true,
+      "verified": true,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/com.heroicgameslauncher.hgl.flatpakref",
+      "version": "v2.22.4"
+    },
+    {
+      "rank": 12,
+      "app_id": "com.valvesoftware.Steam",
+      "name": "Steam",
+      "summary": "Launcher for the Steam software distribution service",
+      "developer": "Valve Corporation",
+      "main_category": "game",
+      "categories": [
+        "Game",
+        "PackageManager"
+      ],
+      "runtime": "org.freedesktop.Platform/x86_64/26.08",
+      "arches": [
+        "x86_64"
+      ],
+      "installs_last_month": 89589,
+      "is_free_license": false,
+      "verified": false,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/com.valvesoftware.Steam.flatpakref",
+      "version": "1.0.0.87"
+    },
+    {
+      "rank": 13,
+      "app_id": "org.telegram.desktop",
+      "name": "Telegram",
+      "summary": "New era of messaging",
+      "developer": "Telegram FZ-LLC",
+      "main_category": "network",
+      "categories": [
+        "Network",
+        "InstantMessaging"
+      ],
+      "runtime": "org.gnome.Platform/x86_64/51",
+      "arches": [
+        "x86_64",
+        "aarch64"
+      ],
+      "installs_last_month": 88032,
+      "is_free_license": true,
+      "verified": true,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/org.telegram.desktop.flatpakref",
+      "version": "7.5.4"
+    },
+    {
+      "rank": 14,
+      "app_id": "com.obsproject.Studio",
+      "name": "OBS Studio",
+      "summary": "Live stream and record videos",
+      "developer": "OBS Project",
+      "main_category": "audiovideo",
+      "categories": [
+        "AudioVideo",
+        "Recorder"
+      ],
+      "runtime": "org.freedesktop.Platform/x86_64/26.08",
+      "arches": [
+        "x86_64"
+      ],
+      "installs_last_month": 87001,
+      "is_free_license": true,
+      "verified": true,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/com.obsproject.Studio.flatpakref",
+      "version": "33.0.3"
+    },
+    {
+      "rank": 15,
+      "app_id": "com.github.tchx84.Flatseal",
+      "name": "Flatseal",
+      "summary": "Manage Flatpak permissions",
+      "developer": "Martin Abente Lahaye",
+      "main_category": "utility",
+      "categories": [
+        "Utility"
+      ],
+      "runtime": "org.gnome.Platform/x86_64/50",
+      "arches": [
+        "x86_64",
+        "aarch64"
+      ],
+      "installs_last_month": 84596,
+      "is_free_license": true,
+      "verified": true,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/com.github.tchx84.Flatseal.flatpakref",
+      "version": "2.4.1"
+    },
+    {
+      "rank": 16,
+      "app_id": "org.localsend.localsend_app",
+      "name": "LocalSend",
+      "summary": "Share files to nearby devices",
+      "developer": "Tien Do Nam",
+      "main_category": "network",
+      "categories": [
+        "Network",
+        "FileTransfer",
+        "Utility"
+      ],
+      "runtime": "org.freedesktop.Platform/x86_64/26.08",
+      "arches": [
+        "x86_64",
+        "aarch64"
+      ],
+      "installs_last_month": 76036,
+      "is_free_license": true,
+      "verified": true,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/org.localsend.localsend_app.flatpakref",
+      "version": "1.19.1"
+    },
+    {
+      "rank": 17,
+      "app_id": "it.mijorus.gearlever",
+      "name": "Gear Lever",
+      "summary": "Manage AppImages",
+      "developer": "Lorenzo Paderi",
+      "main_category": "utility",
+      "categories": [
+        "Utility"
+      ],
+      "runtime": "org.gnome.Platform/x86_64/50",
+      "arches": [
+        "x86_64",
+        "aarch64"
+      ],
+      "installs_last_month": 75066,
+      "is_free_license": true,
+      "verified": true,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/it.mijorus.gearlever.flatpakref",
+      "version": "4.6.2"
+    },
+    {
+      "rank": 18,
+      "app_id": "org.onlyoffice.desktopeditors",
+      "name": "ONLYOFFICE Desktop Editors",
+      "summary": "Office productivity suite",
+      "developer": "ONLYOFFICE",
+      "main_category": "office",
+      "categories": [
+        "Office",
+        "WordProcessor",
+        "Spreadsheet",
+        "Presentation"
+      ],
+      "runtime": "org.freedesktop.Platform/x86_64/25.08",
+      "arches": [
+        "x86_64",
+        "aarch64"
+      ],
+      "installs_last_month": 72588,
+      "is_free_license": true,
+      "verified": true,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/org.onlyoffice.desktopeditors.flatpakref",
+      "version": "10.0.5"
+    },
+    {
+      "rank": 19,
+      "app_id": "com.mattjakeman.ExtensionManager",
+      "name": "Extension Manager",
+      "summary": "Install GNOME Extensions",
+      "developer": "Matthew Jakeman",
+      "main_category": "utility",
+      "categories": [
+        "Utility"
+      ],
+      "runtime": "org.gnome.Platform/x86_64/51",
+      "arches": [
+        "x86_64",
+        "aarch64"
+      ],
+      "installs_last_month": 68198,
+      "is_free_license": true,
+      "verified": true,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/com.mattjakeman.ExtensionManager.flatpakref",
+      "version": "0.7.0"
+    },
+    {
+      "rank": 20,
+      "app_id": "org.prismlauncher.PrismLauncher",
+      "name": "Prism Launcher",
+      "summary": "Custom Minecraft Launcher to easily manage multiple Minecraft installations at once",
+      "developer": "Prism Launcher Contributors",
+      "main_category": "game",
+      "categories": [
+        "Game",
+        "ActionGame",
+        "AdventureGame",
+        "Simulation",
+        "PackageManager"
+      ],
+      "runtime": "org.kde.Platform/x86_64/6.10",
+      "arches": [
+        "x86_64",
+        "aarch64"
+      ],
+      "installs_last_month": 66190,
+      "is_free_license": true,
+      "verified": true,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/org.prismlauncher.PrismLauncher.flatpakref",
+      "version": "12.0.0"
+    },
+    {
+      "rank": 21,
+      "app_id": "org.ppsspp.PPSSPP",
+      "name": "PPSSPP",
+      "summary": "A PlayStation Portable emulator",
+      "developer": "Henrik Rydgård",
+      "main_category": "game",
+      "categories": [
+        "Game",
+        "Emulator"
+      ],
+      "runtime": "org.freedesktop.Platform/x86_64/26.08",
+      "arches": [
+        "x86_64",
+        "aarch64"
+      ],
+      "installs_last_month": 57907,
+      "is_free_license": true,
+      "verified": true,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/org.ppsspp.PPSSPP.flatpakref",
+      "version": "2.0.2"
+    },
+    {
+      "rank": 22,
+      "app_id": "org.libreoffice.LibreOffice",
+      "name": "LibreOffice",
+      "summary": "The LibreOffice productivity suite",
+      "developer": "The Document Foundation",
+      "main_category": "office",
+      "categories": [
+        "Office"
+      ],
+      "runtime": "org.freedesktop.Platform/x86_64/26.08",
+      "arches": [
+        "x86_64",
+        "aarch64"
+      ],
+      "installs_last_month": 57010,
+      "is_free_license": true,
+      "verified": true,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/org.libreoffice.LibreOffice.flatpakref",
+      "version": "26.8.4.1"
+    },
+    {
+      "rank": 23,
+      "app_id": "org.qbittorrent.qBittorrent",
+      "name": "qBittorrent",
+      "summary": "An open-source Bittorrent client",
+      "developer": "The qBittorrent Project",
+      "main_category": "network",
+      "categories": [
+        "Network",
+        "FileTransfer",
+        "P2P"
+      ],
+      "runtime": "org.kde.Platform/x86_64/6.11",
+      "arches": [
+        "x86_64",
+        "aarch64"
+      ],
+      "installs_last_month": 56634,
+      "is_free_license": true,
+      "verified": true,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/org.qbittorrent.qBittorrent.flatpakref",
+      "version": "5.3.2"
+    },
+    {
+      "rank": 24,
+      "app_id": "net.davidotek.pupgui2",
+      "name": "ProtonUp-Qt",
+      "summary": "Install Wine- and Proton-based compatibility tools",
+      "developer": "DavidoTek",
+      "main_category": "game",
+      "categories": [
+        "Game",
+        "Utility"
+      ],
+      "runtime": "org.kde.Platform/x86_64/6.10",
+      "arches": [
+        "x86_64",
+        "aarch64"
+      ],
+      "installs_last_month": 55910,
+      "is_free_license": true,
+      "verified": true,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/net.davidotek.pupgui2.flatpakref",
+      "version": "2.16.0"
+    },
+    {
+      "rank": 25,
+      "app_id": "md.obsidian.Obsidian",
+      "name": "Obsidian",
+      "summary": "Markdown-based knowledge base",
+      "developer": "Obsidian",
+      "main_category": "office",
+      "categories": [
+        "Office"
+      ],
+      "runtime": "org.freedesktop.Platform/x86_64/26.08",
+      "arches": [
+        "x86_64",
+        "aarch64"
+      ],
+      "installs_last_month": 55889,
+      "is_free_license": false,
+      "verified": true,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/md.obsidian.Obsidian.flatpakref",
+      "version": "1.16.2"
+    },
+    {
+      "rank": 26,
+      "app_id": "org.gimp.GIMP",
+      "name": "GNU Image Manipulation Program",
+      "summary": "High-end image creation and manipulation",
+      "developer": "The GIMP team",
+      "main_category": "graphics",
+      "categories": [
+        "Graphics",
+        "2DGraphics",
+        "RasterGraphics"
+      ],
+      "runtime": "org.gnome.Platform/x86_64/51",
+      "arches": [
+        "x86_64",
+        "aarch64"
+      ],
+      "installs_last_month": 54862,
+      "is_free_license": true,
+      "verified": true,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/org.gimp.GIMP.flatpakref",
+      "version": "3.2.8"
+    },
+    {
+      "rank": 27,
+      "app_id": "org.libretro.RetroArch",
+      "name": "RetroArch",
+      "summary": "Frontend for emulators, game engines and media players",
+      "developer": "libretro",
+      "main_category": "game",
+      "categories": [
+        "Game",
+        "Emulator"
+      ],
+      "runtime": "org.kde.Platform/x86_64/6.11",
+      "arches": [
+        "x86_64",
+        "aarch64"
+      ],
+      "installs_last_month": 53702,
+      "is_free_license": true,
+      "verified": true,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/org.libretro.RetroArch.flatpakref",
+      "version": "1.22.2"
+    },
+    {
+      "rank": 28,
+      "app_id": "net.lutris.Lutris",
+      "name": "Lutris",
+      "summary": "Video game preservation platform",
+      "developer": "Lutris Team",
+      "main_category": "game",
+      "categories": [
+        "Game",
+        "PackageManager"
+      ],
+      "runtime": "org.gnome.Platform/x86_64/51",
+      "arches": [
+        "x86_64"
+      ],
+      "installs_last_month": 50703,
+      "is_free_license": true,
+      "verified": true,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/net.lutris.Lutris.flatpakref",
+      "version": "0.5.23"
+    },
+    {
+      "rank": 29,
+      "app_id": "com.visualstudio.code",
+      "name": "Visual Studio Code",
+      "summary": "Code editing. Redefined",
+      "developer": "Microsoft Corporation",
+      "main_category": "development",
+      "categories": [
+        "TextEditor",
+        "Development",
+        "IDE"
+      ],
+      "runtime": "org.freedesktop.Sdk/x86_64/26.08",
+      "arches": [
+        "x86_64",
+        "aarch64"
+      ],
+      "installs_last_month": 48606,
+      "is_free_license": false,
+      "verified": false,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/com.visualstudio.code.flatpakref",
+      "version": "1.151.1"
+    },
+    {
+      "rank": 30,
+      "app_id": "com.bitwarden.desktop",
+      "name": "Bitwarden Password Manager",
+      "summary": "Secure your digital life",
+      "developer": "Bitwarden Inc.",
+      "main_category": "utility",
+      "categories": [
+        "Utility"
+      ],
+      "runtime": "org.freedesktop.Platform/x86_64/26.08",
+      "arches": [
+        "x86_64",
+        "aarch64"
+      ],
+      "installs_last_month": 48132,
+      "is_free_license": false,
+      "verified": true,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/com.bitwarden.desktop.flatpakref",
+      "version": "2026.11.2"
+    },
+    {
+      "rank": 31,
+      "app_id": "io.gitlab.librewolf-community",
+      "name": "LibreWolf",
+      "summary": "LibreWolf Web Browser",
+      "developer": "LibreWolf Community",
+      "main_category": "network",
+      "categories": [
+        "Network",
+        "WebBrowser"
+      ],
+      "runtime": "org.freedesktop.Platform/x86_64/26.08",
+      "arches": [
+        "x86_64",
+        "aarch64"
+      ],
+      "installs_last_month": 47459,
+      "is_free_license": true,
+      "verified": true,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/io.gitlab.librewolf-community.flatpakref",
+      "version": "162.0.1-1"
+    },
+    {
+      "rank": 32,
+      "app_id": "org.DolphinEmu.dolphin-emu",
+      "name": "Dolphin Emulator",
+      "summary": "GameCube / Wii / Triforce Emulator",
+      "developer": "Dolphin Emulator Project",
+      "main_category": "game",
+      "categories": [
+        "Game",
+        "Emulator"
+      ],
+      "runtime": "org.kde.Platform/x86_64/6.11",
+      "arches": [
+        "x86_64",
+        "aarch64"
+      ],
+      "installs_last_month": 46674,
+      "is_free_license": true,
+      "verified": false,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/org.DolphinEmu.dolphin-emu.flatpakref",
+      "version": "2612"
+    },
+    {
+      "rank": 33,
+      "app_id": "io.github.phase1geo.minder",
+      "name": "Minder",
+      "summary": "Create, develop and visualize your ideas",
+      "developer": "Trevor Williams",
+      "main_category": "utility",
+      "categories": [
+        "Utility",
+        "Office",
+        "Development"
+      ],
+      "runtime": "org.gnome.Platform/x86_64/51",
+      "arches": [
+        "x86_64",
+        "aarch64"
+      ],
+      "installs_last_month": 46627,
+      "is_free_license": true,
+      "verified": true,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/io.github.phase1geo.minder.flatpakref",
+      "version": "3.1.0"
+    },
+    {
+      "rank": 34,
+      "app_id": "io.missioncenter.MissionCenter",
+      "name": "Mission Center",
+      "summary": "Monitor system resource usage",
+      "developer": "Mission Center Developers",
+      "main_category": "system",
+      "categories": [
+        "System",
+        "Monitor"
+      ],
+      "runtime": "org.gnome.Platform/x86_64/50",
+      "arches": [
+        "x86_64",
+        "aarch64"
+      ],
+      "installs_last_month": 46038,
+      "is_free_license": true,
+      "verified": true,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/io.missioncenter.MissionCenter.flatpakref",
+      "version": "1.2.0"
+    },
+    {
+      "rank": 35,
+      "app_id": "com.vysp3r.ProtonPlus",
+      "name": "ProtonPlus",
+      "summary": "Manage compatibility tools",
+      "developer": "Vysp3r",
+      "main_category": "game",
+      "categories": [
+        "Game",
+        "GameTool"
+      ],
+      "runtime": "org.gnome.Platform/x86_64/51",
+      "arches": [
+        "x86_64",
+        "aarch64"
+      ],
+      "installs_last_month": 45033,
+      "is_free_license": true,
+      "verified": true,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/com.vysp3r.ProtonPlus.flatpakref",
+      "version": "0.6.10"
+    },
+    {
+      "rank": 36,
+      "app_id": "app.zen_browser.zen",
+      "name": "Zen",
+      "summary": "Stay focused, browse faster",
+      "developer": "Zen Team",
+      "main_category": "network",
+      "categories": [
+        "Network",
+        "WebBrowser"
+      ],
+      "runtime": "org.freedesktop.Platform/x86_64/25.08",
+      "arches": [
+        "x86_64",
+        "aarch64"
+      ],
+      "installs_last_month": 43726,
+      "is_free_license": true,
+      "verified": true,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/app.zen_browser.zen.flatpakref",
+      "version": "1.28b"
+    },
+    {
+      "rank": 37,
+      "app_id": "com.protonvpn.www",
+      "name": "Proton VPN",
+      "summary": "Secures your internet and protects your online privacy",
+      "developer": "Proton AG",
+      "main_category": "network",
+      "categories": [
+        "Network"
+      ],
+      "runtime": "org.gnome.Platform/x86_64/51",
+      "arches": [
+        "x86_64",
+        "aarch64"
+      ],
+      "installs_last_month": 43575,
+      "is_free_license": true,
+      "verified": false,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/com.protonvpn.www.flatpakref",
+      "version": "4.22.0"
+    },
+    {
+      "rank": 38,
+      "app_id": "org.chromium.Chromium",
+      "name": "Chromium Web Browser",
+      "summary": "The web browser from Chromium project",
+      "developer": "The Chromium Authors",
+      "main_category": "network",
+      "categories": [
+        "Network",
+        "WebBrowser"
+      ],
+      "runtime": "org.freedesktop.Platform/x86_64/25.08",
+      "arches": [
+        "x86_64",
+        "aarch64"
+      ],
+      "installs_last_month": 42334,
+      "is_free_license": true,
+      "verified": false,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/org.chromium.Chromium.flatpakref",
+      "version": "159.0.8154.112"
+    },
+    {
+      "rank": 39,
+      "app_id": "com.stremio.Stremio",
+      "name": "Stremio",
+      "summary": "Freedom to Stream",
+      "developer": "Stremio",
+      "main_category": "utility",
+      "categories": [
+        "Utility",
+        "AudioVideo",
+        "Video",
+        "Player"
+      ],
+      "runtime": "org.gnome.Platform/x86_64/50",
+      "arches": [
+        "x86_64",
+        "aarch64"
+      ],
+      "installs_last_month": 40505,
+      "is_free_license": true,
+      "verified": true,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/com.stremio.Stremio.flatpakref",
+      "version": "1.3.1"
+    },
+    {
+      "rank": 40,
+      "app_id": "com.github.Matoking.protontricks",
+      "name": "Protontricks",
+      "summary": "Apps and fixes for Proton games",
+      "developer": "Janne Pulkkinen",
+      "main_category": "utility",
+      "categories": [
+        "Utility"
+      ],
+      "runtime": "org.freedesktop.Platform/x86_64/26.08",
+      "arches": [
+        "x86_64",
+        "aarch64"
+      ],
+      "installs_last_month": 39684,
+      "is_free_license": true,
+      "verified": true,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/com.github.Matoking.protontricks.flatpakref",
+      "version": "1.15.2"
+    },
+    {
+      "rank": 41,
+      "app_id": "com.bambulab.BambuStudio",
+      "name": "Bambu Studio",
+      "summary": "Get perfect 3D prints!",
+      "developer": "Bambu Lab",
+      "main_category": "graphics",
+      "categories": [
+        "Graphics",
+        "3DGraphics",
+        "Engineering"
+      ],
+      "runtime": "org.gnome.Platform/x86_64/51",
+      "arches": [
+        "x86_64",
+        "aarch64"
+      ],
+      "installs_last_month": 39529,
+      "is_free_license": true,
+      "verified": true,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/com.bambulab.BambuStudio.flatpakref",
+      "version": "2.9.2.65 Public Release"
+    },
+    {
+      "rank": 42,
+      "app_id": "io.freetubeapp.FreeTube",
+      "name": "FreeTube",
+      "summary": "Watch YouTube privately",
+      "developer": "FreeTube Team",
+      "main_category": "audiovideo",
+      "categories": [
+        "AudioVideo",
+        "Video",
+        "Player",
+        "Feed",
+        "Network"
+      ],
+      "runtime": "org.freedesktop.Platform/x86_64/26.08",
+      "arches": [
+        "x86_64",
+        "aarch64"
+      ],
+      "installs_last_month": 37486,
+      "is_free_license": true,
+      "verified": true,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/io.freetubeapp.FreeTube.flatpakref",
+      "version": "v0.26.1-beta"
+    },
+    {
+      "rank": 43,
+      "app_id": "org.kde.kdenlive",
+      "name": "Kdenlive",
+      "summary": "Video editor",
+      "developer": "KDE",
+      "main_category": "audiovideo",
+      "categories": [
+        "AudioVideo",
+        "AudioVideoEditing"
+      ],
+      "runtime": "org.kde.Platform/x86_64/6.11",
+      "arches": [
+        "x86_64",
+        "aarch64"
+      ],
+      "installs_last_month": 36431,
+      "is_free_license": true,
+      "verified": true,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/org.kde.kdenlive.flatpakref",
+      "version": "26.12.0"
+    },
+    {
+      "rank": 44,
+      "app_id": "com.ktechpit.whatsie",
+      "name": "Whatsie",
+      "summary": "Feature-rich WhatsApp Web client for the Linux desktop",
+      "developer": "Keshav Bhatt",
+      "main_category": "network",
+      "categories": [
+        "Network",
+        "InstantMessaging"
+      ],
+      "runtime": "org.kde.Platform/x86_64/6.11",
+      "arches": [
+        "x86_64",
+        "aarch64"
+      ],
+      "installs_last_month": 34680,
+      "is_free_license": true,
+      "verified": true,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/com.ktechpit.whatsie.flatpakref",
+      "version": "6.3.0"
+    },
+    {
+      "rank": 45,
+      "app_id": "net.kuribo64.melonDS",
+      "name": "melonDS",
+      "summary": "Nintendo DS and DSi emulator",
+      "developer": "Arisotura",
+      "main_category": "game",
+      "categories": [
+        "Game",
+        "Emulator"
+      ],
+      "runtime": "org.kde.Platform/x86_64/6.11",
+      "arches": [
+        "x86_64",
+        "aarch64"
+      ],
+      "installs_last_month": 34668,
+      "is_free_license": true,
+      "verified": true,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/net.kuribo64.melonDS.flatpakref",
+      "version": "1.1"
+    },
+    {
+      "rank": 46,
+      "app_id": "org.fedoraproject.MediaWriter",
+      "name": "Fedora Media Writer",
+      "summary": "Create a Fedora live USB drive",
+      "developer": "Jan Grulich",
+      "main_category": "system",
+      "categories": [
+        "System"
+      ],
+      "runtime": "org.kde.Platform/x86_64/6.11",
+      "arches": [
+        "x86_64",
+        "aarch64"
+      ],
+      "installs_last_month": 33019,
+      "is_free_license": true,
+      "verified": true,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/org.fedoraproject.MediaWriter.flatpakref",
+      "version": "5.3.2"
+    },
+    {
+      "rank": 47,
+      "app_id": "com.epicgames.launcher",
+      "name": "Epic Games Launcher",
+      "summary": "Download, install, and play games from the Epic Games Store",
+      "developer": "Epic Games, Inc.",
+      "main_category": "game",
+      "categories": [
+        "Game",
+        "LauncherStore"
+      ],
+      "runtime": "org.gnome.Platform/x86_64/51",
+      "arches": [
+        "x86_64"
+      ],
+      "installs_last_month": 32714,
+      "is_free_license": false,
+      "verified": false,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/com.epicgames.launcher.flatpakref",
+      "version": "0.139.0"
+    },
+    {
+      "rank": 48,
+      "app_id": "com.rustdesk.RustDesk",
+      "name": "RustDesk",
+      "summary": "Secure remote desktop access",
+      "developer": "RustDesk",
+      "main_category": "utility",
+      "categories": [
+        "Utility"
+      ],
+      "runtime": "org.freedesktop.Platform/x86_64/25.08",
+      "arches": [
+        "x86_64",
+        "aarch64"
+      ],
+      "installs_last_month": 32343,
+      "is_free_license": true,
+      "verified": true,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/com.rustdesk.RustDesk.flatpakref",
+      "version": "1.5.5"
+    },
+    {
+      "rank": 49,
+      "app_id": "app.xemu.xemu",
+      "name": "xemu",
+      "summary": "Original Xbox Emulator",
+      "developer": "xemu project",
+      "main_category": "game",
+      "categories": [
+        "Game",
+        "Emulator"
+      ],
+      "runtime": "org.freedesktop.Platform/x86_64/26.08",
+      "arches": [
+        "x86_64",
+        "aarch64"
+      ],
+      "installs_last_month": 31616,
+      "is_free_license": true,
+      "verified": true,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/app.xemu.xemu.flatpakref",
+      "version": "0.8.136"
+    },
+    {
+      "rank": 50,
+      "app_id": "dev.vencord.Vesktop",
+      "name": "Vesktop",
+      "summary": "Customizable Discord client",
+      "developer": "Vencord Contributors",
+      "main_category": "network",
+      "categories": [
+        "InstantMessaging",
+        "Network"
+      ],
+      "runtime": "org.freedesktop.Platform/x86_64/26.08",
+      "arches": [
+        "x86_64",
+        "aarch64"
+      ],
+      "installs_last_month": 31329,
+      "is_free_license": true,
+      "verified": true,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/dev.vencord.Vesktop.flatpakref",
+      "version": "1.7.3"
+    },
+    {
+      "rank": 51,
+      "app_id": "org.kde.krita",
+      "name": "Krita",
+      "summary": "Digital Painting, Creative Freedom",
+      "developer": "Krita Foundation",
+      "main_category": "graphics",
+      "categories": [
+        "Graphics",
+        "2DGraphics",
+        "RasterGraphics"
+      ],
+      "runtime": "org.freedesktop.Platform/x86_64/26.08",
+      "arches": [
+        "x86_64",
+        "aarch64"
+      ],
+      "installs_last_month": 31119,
+      "is_free_license": true,
+      "verified": true,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/org.kde.krita.flatpakref",
+      "version": "5.3.5"
+    },
+    {
+      "rank": 52,
+      "app_id": "com.moonlight_stream.Moonlight",
+      "name": "Moonlight",
+      "summary": "Stream games and other applications from another PC running Sunshine or GeForce Experience",
+      "developer": "Moonlight Game Streaming Team",
+      "main_category": "game",
+      "categories": [
+        "Game",
+        "Network",
+        "RemoteAccess"
+      ],
+      "runtime": "org.kde.Platform/x86_64/6.11",
+      "arches": [
+        "x86_64",
+        "aarch64"
+      ],
+      "installs_last_month": 30728,
+      "is_free_license": true,
+      "verified": true,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/com.moonlight_stream.Moonlight.flatpakref",
+      "version": "6.2.0"
+    },
+    {
+      "rank": 53,
+      "app_id": "org.freecad.FreeCAD",
+      "name": "FreeCAD",
+      "summary": "An open source parametric 3D CAD modeler",
+      "developer": "The FreeCAD Team",
+      "main_category": "graphics",
+      "categories": [
+        "Graphics",
+        "Science",
+        "Education",
+        "Engineering"
+      ],
+      "runtime": "org.kde.Platform/x86_64/6.11",
+      "arches": [
+        "x86_64",
+        "aarch64"
+      ],
+      "installs_last_month": 30691,
+      "is_free_license": true,
+      "verified": true,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/org.freecad.FreeCAD.flatpakref",
+      "version": "26.3.0"
+    },
+    {
+      "rank": 54,
+      "app_id": "org.torproject.torbrowser-launcher",
+      "name": "Tor Browser Launcher",
+      "summary": "A program to help you download, keep updated, and run Tor Browser",
+      "developer": "Tor Project",
+      "main_category": "network",
+      "categories": [
+        "Network",
+        "WebBrowser"
+      ],
+      "runtime": "org.kde.Platform/x86_64/6.11",
+      "arches": [
+        "x86_64",
+        "aarch64"
+      ],
+      "installs_last_month": 29677,
+      "is_free_license": true,
+      "verified": true,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/org.torproject.torbrowser-launcher.flatpakref",
+      "version": "0.3.9"
+    },
+    {
+      "rank": 55,
+      "app_id": "io.github.peazip.PeaZip",
+      "name": "PeaZip",
+      "summary": "Free file archiver utility",
+      "developer": "Giorgio Tani",
+      "main_category": "utility",
+      "categories": [
+        "Utility",
+        "Archiving",
+        "Compression"
+      ],
+      "runtime": "org.kde.Platform/x86_64/6.10",
+      "arches": [
+        "x86_64",
+        "aarch64"
+      ],
+      "installs_last_month": 28894,
+      "is_free_license": true,
+      "verified": true,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/io.github.peazip.PeaZip.flatpakref",
+      "version": "11.5.0"
+    },
+    {
+      "rank": 56,
+      "app_id": "org.keepassxc.KeePassXC",
+      "name": "KeePassXC",
+      "summary": "Secure and Full-featured Password Manager",
+      "developer": "KeePassXC Team",
+      "main_category": "utility",
+      "categories": [
+        "Utility",
+        "Security"
+      ],
+      "runtime": "org.kde.Platform/x86_64/6.11",
+      "arches": [
+        "x86_64",
+        "aarch64"
+      ],
+      "installs_last_month": 28851,
+      "is_free_license": true,
+      "verified": true,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/org.keepassxc.KeePassXC.flatpakref",
+      "version": "2.8.0"
+    },
+    {
+      "rank": 57,
+      "app_id": "org.mozilla.thunderbird",
+      "name": "Thunderbird",
+      "summary": "Thunderbird is a free and open source email, newsfeed, chat, and calendaring client",
+      "developer": "MZLA Technologies, part of the Mozilla Foundation",
+      "main_category": "network",
+      "categories": [
+        "Calendar",
+        "Chat",
+        "ContactManagement",
+        "Email",
+        "Feed",
+        "InstantMessaging",
+        "IRCClient",
+        "Network",
+        "News",
+        "Office"
+      ],
+      "runtime": "org.freedesktop.Platform/x86_64/25.08",
+      "arches": [
+        "x86_64"
+      ],
+      "installs_last_month": 28538,
+      "is_free_license": true,
+      "verified": true,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/org.mozilla.thunderbird.flatpakref",
+      "version": "162.0"
+    },
+    {
+      "rank": 58,
+      "app_id": "com.github.wwmm.easyeffects",
+      "name": "Easy Effects",
+      "summary": "Simple audio effects",
+      "developer": "Wellington Wallace",
+      "main_category": "audiovideo",
+      "categories": [
+        "AudioVideo",
+        "Audio"
+      ],
+      "runtime": "org.kde.Platform/x86_64/6.11",
+      "arches": [
+        "x86_64",
+        "aarch64"
+      ],
+      "installs_last_month": 27676,
+      "is_free_license": true,
+      "verified": true,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/com.github.wwmm.easyeffects.flatpakref",
+      "version": "8.3.3"
+    },
+    {
+      "rank": 59,
+      "app_id": "org.gnome.baobab",
+      "name": "Disk Usage Analyzer",
+      "summary": "Check folder sizes and available disk space",
+      "developer": "The GNOME Project",
+      "main_category": "system",
+      "categories": [
+        "System",
+        "Filesystem",
+        "Utility"
+      ],
+      "runtime": "org.gnome.Platform/x86_64/51",
+      "arches": [
+        "x86_64",
+        "aarch64"
+      ],
+      "installs_last_month": 27614,
+      "is_free_license": true,
+      "verified": true,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/org.gnome.baobab.flatpakref",
+      "version": "50.0"
+    },
+    {
+      "rank": 60,
+      "app_id": "org.fcitx.Fcitx5",
+      "name": "Fcitx 5",
+      "summary": "Input Method",
+      "developer": "The Fcitx Team",
+      "main_category": "system",
+      "categories": [
+        "System",
+        "Utility"
+      ],
+      "runtime": "org.kde.Platform/x86_64/6.11",
+      "arches": [
+        "x86_64",
+        "aarch64"
+      ],
+      "installs_last_month": 27608,
+      "is_free_license": true,
+      "verified": true,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/org.fcitx.Fcitx5.flatpakref",
+      "version": "5.1.25"
+    },
+    {
+      "rank": 61,
+      "app_id": "org.vinegarhq.Vinegar",
+      "name": "Vinegar",
+      "summary": "Run Roblox Studio on Linux",
+      "developer": "VinegarHQ",
+      "main_category": "game",
+      "categories": [
+        "Game",
+        "PackageManager"
+      ],
+      "runtime": "org.gnome.Platform/x86_64/50",
+      "arches": [
+        "x86_64"
+      ],
+      "installs_last_month": 27328,
+      "is_free_license": true,
+      "verified": true,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/org.vinegarhq.Vinegar.flatpakref",
+      "version": "1.9.4"
+    },
+    {
+      "rank": 62,
+      "app_id": "org.blender.Blender",
+      "name": "Blender",
+      "summary": "Free and open source 3D creation suite",
+      "developer": "Blender Foundation",
+      "main_category": "graphics",
+      "categories": [
+        "Graphics",
+        "3DGraphics"
+      ],
+      "runtime": "org.freedesktop.Platform/x86_64/26.08",
+      "arches": [
+        "x86_64"
+      ],
+      "installs_last_month": 27244,
+      "is_free_license": true,
+      "verified": false,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/org.blender.Blender.flatpakref",
+      "version": "5.3"
+    },
+    {
+      "rank": 63,
+      "app_id": "com.microsoft.Edge",
+      "name": "Microsoft Edge",
+      "summary": "Introducing the new Microsoft Edge web browser. It’s time to expect more. More privacy. More control. More productivity. More value.",
+      "developer": "Microsoft Corporation",
+      "main_category": "network",
+      "categories": [
+        "Network",
+        "WebBrowser"
+      ],
+      "runtime": "org.freedesktop.Platform/x86_64/25.08",
+      "arches": [
+        "x86_64"
+      ],
+      "installs_last_month": 26737,
+      "is_free_license": false,
+      "verified": false,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/com.microsoft.Edge.flatpakref",
+      "version": "159.0.4402.72-1"
+    },
+    {
+      "rank": 64,
+      "app_id": "com.orcaslicer.OrcaSlicer",
+      "name": "OrcaSlicer",
+      "summary": "Get even more perfect prints!",
+      "developer": "SoftFever",
+      "main_category": "graphics",
+      "categories": [
+        "Graphics",
+        "3DGraphics",
+        "Engineering"
+      ],
+      "runtime": "org.gnome.Platform/x86_64/50",
+      "arches": [
+        "x86_64",
+        "aarch64"
+      ],
+      "installs_last_month": 26592,
+      "is_free_license": true,
+      "verified": true,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/com.orcaslicer.OrcaSlicer.flatpakref",
+      "version": "2.5.4"
+    },
+    {
+      "rank": 65,
+      "app_id": "org.scummvm.ScummVM",
+      "name": "ScummVM",
+      "summary": "Interpreter for numerous adventure games and role-playing games",
+      "developer": "The ScummVM Team",
+      "main_category": "game",
+      "categories": [
+        "Game",
+        "AdventureGame",
+        "RolePlaying"
+      ],
+      "runtime": "org.freedesktop.Platform/x86_64/26.08",
+      "arches": [
+        "x86_64",
+        "aarch64"
+      ],
+      "installs_last_month": 26159,
+      "is_free_license": true,
+      "verified": true,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/org.scummvm.ScummVM.flatpakref",
+      "version": "2026.4.0"
+    },
+    {
+      "rank": 66,
+      "app_id": "com.github.unrud.VideoDownloader",
+      "name": "Video Downloader",
+      "summary": "Download web videos",
+      "developer": "Unrud",
+      "main_category": "network",
+      "categories": [
+        "Network"
+      ],
+      "runtime": "org.gnome.Platform/x86_64/51",
+      "arches": [
+        "x86_64",
+        "aarch64"
+      ],
+      "installs_last_month": 25999,
+      "is_free_license": true,
+      "verified": true,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/com.github.unrud.VideoDownloader.flatpakref",
+      "version": "0.12.31"
+    },
+    {
+      "rank": 67,
+      "app_id": "io.github.shiiion.primehack",
+      "name": "PrimeHack",
+      "summary": "Dolphin Emu fork for various Metroid Prime mods",
+      "developer": "Shiiion, SirMangler",
+      "main_category": "game",
+      "categories": [
+        "Game",
+        "Emulator"
+      ],
+      "runtime": "org.kde.Platform/x86_64/6.10",
+      "arches": [
+        "x86_64",
+        "aarch64"
+      ],
+      "installs_last_month": 25819,
+      "is_free_license": true,
+      "verified": true,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/io.github.shiiion.primehack.flatpakref",
+      "version": "1.0.9"
+    },
+    {
+      "rank": 68,
+      "app_id": "org.gnome.Loupe",
+      "name": "Image Viewer",
+      "summary": "View and edit images",
+      "developer": "The GNOME Project",
+      "main_category": "graphics",
+      "categories": [
+        "Graphics",
+        "Viewer",
+        "GTK",
+        "GNOME"
+      ],
+      "runtime": "org.gnome.Platform/x86_64/51",
+      "arches": [
+        "x86_64",
+        "aarch64"
+      ],
+      "installs_last_month": 25260,
+      "is_free_license": true,
+      "verified": true,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/org.gnome.Loupe.flatpakref",
+      "version": "51.2"
+    },
+    {
+      "rank": 69,
+      "app_id": "com.supermodel3.Supermodel",
+      "name": "Supermodel",
+      "summary": "A Sega Model 3 Arcade Emulator",
+      "developer": "The Supermodel Team",
+      "main_category": "game",
+      "categories": [
+        "Game",
+        "ArcadeGame",
+        "Emulator"
+      ],
+      "runtime": "org.freedesktop.Platform/x86_64/26.08",
+      "arches": [
+        "x86_64",
+        "aarch64"
+      ],
+      "installs_last_month": 25100,
+      "is_free_license": true,
+      "verified": false,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/com.supermodel3.Supermodel.flatpakref",
+      "version": "0.3a-20261025-git-1481545"
+    },
+    {
+      "rank": 70,
+      "app_id": "com.rtosta.zapzap",
+      "name": "ZapZap",
+      "summary": "Desktop client for web messaging",
+      "developer": "Rafael Tosta",
+      "main_category": "network",
+      "categories": [
+        "Chat",
+        "InstantMessaging",
+        "Network"
+      ],
+      "runtime": "org.kde.Platform/x86_64/6.11",
+      "arches": [
+        "x86_64",
+        "aarch64"
+      ],
+      "installs_last_month": 24879,
+      "is_free_license": true,
+      "verified": true,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/com.rtosta.zapzap.flatpakref",
+      "version": "7.5.3"
+    },
+    {
+      "rank": 71,
+      "app_id": "org.winehq.Wine",
+      "name": "Wine",
+      "summary": "Run Windows applications on Linux",
+      "developer": "Wine Project",
+      "main_category": "",
+      "categories": [],
+      "runtime": "org.freedesktop.Platform/x86_64/25.08",
+      "arches": [
+        "x86_64"
+      ],
+      "installs_last_month": 24629,
+      "is_free_license": true,
+      "verified": false,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/org.winehq.Wine.flatpakref",
+      "version": "11.0"
+    },
+    {
+      "rank": 72,
+      "app_id": "io.mrarm.mcpelauncher",
+      "name": "Minecraft Bedrock Launcher",
+      "summary": "Download and play Minecraft Bedrock Edition on GNU/Linux",
+      "developer": "minecraft-linux",
+      "main_category": "game",
+      "categories": [
+        "Game",
+        "PackageManager"
+      ],
+      "runtime": "org.kde.Platform/x86_64/6.10",
+      "arches": [
+        "x86_64",
+        "aarch64"
+      ],
+      "installs_last_month": 24480,
+      "is_free_license": true,
+      "verified": false,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/io.mrarm.mcpelauncher.flatpakref",
+      "version": "v1.8.9"
+    },
+    {
+      "rank": 73,
+      "app_id": "fr.handbrake.ghb",
+      "name": "HandBrake",
+      "summary": "Video Transcoder",
+      "developer": "HandBrake Team",
+      "main_category": "audiovideo",
+      "categories": [
+        "AudioVideo",
+        "Video",
+        "AudioVideoEditing"
+      ],
+      "runtime": "org.gnome.Platform/x86_64/51",
+      "arches": [
+        "x86_64"
+      ],
+      "installs_last_month": 24202,
+      "is_free_license": true,
+      "verified": true,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/fr.handbrake.ghb.flatpakref",
+      "version": "1.12.0"
+    },
+    {
+      "rank": 74,
+      "app_id": "org.signal.Signal",
+      "name": "Signal Desktop",
+      "summary": "Private messenger",
+      "developer": "Signal Foundation",
+      "main_category": "network",
+      "categories": [
+        "Network",
+        "InstantMessaging",
+        "Chat"
+      ],
+      "runtime": "org.freedesktop.Platform/x86_64/26.08",
+      "arches": [
+        "x86_64",
+        "aarch64"
+      ],
+      "installs_last_month": 23805,
+      "is_free_license": true,
+      "verified": false,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/org.signal.Signal.flatpakref",
+      "version": "8.39.3"
+    },
+    {
+      "rank": 75,
+      "app_id": "org.gnome.Calculator",
+      "name": "Calculator",
+      "summary": "Perform arithmetic, scientific or financial calculations",
+      "developer": "The GNOME Project",
+      "main_category": "utility",
+      "categories": [
+        "Utility",
+        "Calculator"
+      ],
+      "runtime": "org.gnome.Platform/x86_64/51",
+      "arches": [
+        "x86_64",
+        "aarch64"
+      ],
+      "installs_last_month": 23477,
+      "is_free_license": true,
+      "verified": true,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/org.gnome.Calculator.flatpakref",
+      "version": "51.1"
+    },
+    {
+      "rank": 76,
+      "app_id": "org.jellyfin.JellyfinDesktop",
+      "name": "Jellyfin Desktop",
+      "summary": "Jellyfin desktop client",
+      "developer": "Jellyfin",
+      "main_category": "audiovideo",
+      "categories": [
+        "AudioVideo",
+        "Video",
+        "Player",
+        "TV"
+      ],
+      "runtime": "org.kde.Platform/x86_64/6.11",
+      "arches": [
+        "x86_64",
+        "aarch64"
+      ],
+      "installs_last_month": 23122,
+      "is_free_license": true,
+      "verified": true,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/org.jellyfin.JellyfinDesktop.flatpakref",
+      "version": "2.0.0"
+    },
+    {
+      "rank": 77,
+      "app_id": "org.gnome.Snapshot",
+      "name": "Camera",
+      "summary": "Take pictures and videos",
+      "developer": "The GNOME Project",
+      "main_category": "audiovideo",
+      "categories": [
+        "AudioVideo",
+        "Video",
+        "Recorder"
+      ],
+      "runtime": "org.gnome.Platform/x86_64/51",
+      "arches": [
+        "x86_64",
+        "aarch64"
+      ],
+      "installs_last_month": 22926,
+      "is_free_license": true,
+      "verified": true,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/org.gnome.Snapshot.flatpakref",
+      "version": "51.0"
+    },
+    {
+      "rank": 78,
+      "app_id": "org.audacityteam.Audacity",
+      "name": "Audacity",
+      "summary": "Audacity is the world's most popular audio editing and recording app",
+      "developer": "Muse Group",
+      "main_category": "audiovideo",
+      "categories": [
+        "AudioVideo",
+        "Audio"
+      ],
+      "runtime": "org.kde.Platform/x86_64/6.11",
+      "arches": [
+        "x86_64",
+        "aarch64"
+      ],
+      "installs_last_month": 22683,
+      "is_free_license": true,
+      "verified": false,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/org.audacityteam.Audacity.flatpakref",
+      "version": "4.0.2"
+    },
+    {
+      "rank": 79,
+      "app_id": "app.ryujinx.Ryujinx",
+      "name": "Ryujinx (Ryubing)",
+      "summary": "A Nintendo Switch Emulator",
+      "developer": "Ryujinx team",
+      "main_category": "game",
+      "categories": [
+        "Emulator",
+        "Game"
+      ],
+      "runtime": "org.freedesktop.Platform/x86_64/26.08",
+      "arches": [
+        "x86_64",
+        "aarch64"
+      ],
+      "installs_last_month": 22614,
+      "is_free_license": true,
+      "verified": false,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/app.ryujinx.Ryujinx.flatpakref",
+      "version": "1.4.0"
+    },
+    {
+      "rank": 80,
+      "app_id": "com.github.PintaProject.Pinta",
+      "name": "Pinta",
+      "summary": "Edit images and paint digitally",
+      "developer": "Jonathan Pobst",
+      "main_category": "graphics",
+      "categories": [
+        "Graphics",
+        "2DGraphics",
+        "RasterGraphics"
+      ],
+      "runtime": "org.gnome.Platform/x86_64/51",
+      "arches": [
+        "x86_64",
+        "aarch64"
+      ],
+      "installs_last_month": 22080,
+      "is_free_license": true,
+      "verified": true,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/com.github.PintaProject.Pinta.flatpakref",
+      "version": "3.1.2"
+    },
+    {
+      "rank": 81,
+      "app_id": "org.gnome.Showtime",
+      "name": "Video Player",
+      "summary": "Watch without distraction",
+      "developer": "The GNOME Project",
+      "main_category": "audiovideo",
+      "categories": [
+        "AudioVideo",
+        "Video",
+        "Player"
+      ],
+      "runtime": "org.gnome.Platform/x86_64/51",
+      "arches": [
+        "x86_64",
+        "aarch64"
+      ],
+      "installs_last_month": 21876,
+      "is_free_license": true,
+      "verified": true,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/org.gnome.Showtime.flatpakref",
+      "version": "50.1.1"
+    },
+    {
+      "rank": 82,
+      "app_id": "org.gnome.Papers",
+      "name": "Document Viewer",
+      "summary": "Read documents",
+      "developer": "The GNOME Project",
+      "main_category": "office",
+      "categories": [
+        "Office",
+        "Viewer",
+        "Graphics",
+        "2DGraphics",
+        "VectorGraphics"
+      ],
+      "runtime": "org.gnome.Platform/x86_64/51",
+      "arches": [
+        "x86_64",
+        "aarch64"
+      ],
+      "installs_last_month": 21731,
+      "is_free_license": true,
+      "verified": true,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/org.gnome.Papers.flatpakref",
+      "version": "51.1"
+    },
+    {
+      "rank": 83,
+      "app_id": "io.gitlab.adhami3310.Impression",
+      "name": "Impression",
+      "summary": "Create bootable drives",
+      "developer": "Khaleel Al-Adhami",
+      "main_category": "utility",
+      "categories": [
+        "Utility",
+        "System",
+        "DiscBurning"
+      ],
+      "runtime": "org.gnome.Platform/x86_64/51",
+      "arches": [
+        "x86_64",
+        "aarch64"
+      ],
+      "installs_last_month": 21013,
+      "is_free_license": true,
+      "verified": true,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/io.gitlab.adhami3310.Impression.flatpakref",
+      "version": "3.8.0"
+    },
+    {
+      "rank": 84,
+      "app_id": "us.zoom.Zoom",
+      "name": "Zoom",
+      "summary": "Video Conferencing, Web Conferencing, Webinars, Screen Sharing",
+      "developer": "zoom.us",
+      "main_category": "network",
+      "categories": [
+        "Network",
+        "InstantMessaging",
+        "VideoConference",
+        "Telephony"
+      ],
+      "runtime": "org.freedesktop.Platform/x86_64/25.08",
+      "arches": [
+        "x86_64"
+      ],
+      "installs_last_month": 21000,
+      "is_free_license": false,
+      "verified": false,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/us.zoom.Zoom.flatpakref",
+      "version": "7.2.5.6661"
+    },
+    {
+      "rank": 85,
+      "app_id": "io.github.linx_systems.ClamUI",
+      "name": "ClamUI",
+      "summary": "GUI for ClamAV",
+      "developer": "ClamUI Contributors",
+      "main_category": "system",
+      "categories": [
+        "System",
+        "Security",
+        "Utility"
+      ],
+      "runtime": "org.gnome.Platform/x86_64/51",
+      "arches": [
+        "x86_64",
+        "aarch64"
+      ],
+      "installs_last_month": 20970,
+      "is_free_license": true,
+      "verified": true,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/io.github.linx_systems.ClamUI.flatpakref",
+      "version": "0.6.2"
+    },
+    {
+      "rank": 86,
+      "app_id": "org.mozilla.thunderbird_esr",
+      "name": "Thunderbird ESR",
+      "summary": "Thunderbird is a free and open source email, newsfeed, chat, and calendaring client",
+      "developer": "MZLA Technologies, part of the Mozilla Foundation",
+      "main_category": "network",
+      "categories": [
+        "Calendar",
+        "Chat",
+        "ContactManagement",
+        "Email",
+        "Feed",
+        "InstantMessaging",
+        "IRCClient",
+        "Network",
+        "News",
+        "Office"
+      ],
+      "runtime": "org.freedesktop.Platform/x86_64/25.08",
+      "arches": [
+        "x86_64"
+      ],
+      "installs_last_month": 20889,
+      "is_free_license": true,
+      "verified": true,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/org.mozilla.thunderbird_esr.flatpakref",
+      "version": "153.9.0esr"
+    },
+    {
+      "rank": 87,
+      "app_id": "net.nokyan.Resources",
+      "name": "Resources",
+      "summary": "Keep an eye on system resources",
+      "developer": "nokyan",
+      "main_category": "system",
+      "categories": [
+        "System"
+      ],
+      "runtime": "org.gnome.Platform/x86_64/50",
+      "arches": [
+        "x86_64",
+        "aarch64"
+      ],
+      "installs_last_month": 20660,
+      "is_free_license": true,
+      "verified": true,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/net.nokyan.Resources.flatpakref",
+      "version": "1.10.2"
+    },
+    {
+      "rank": 88,
+      "app_id": "org.inkscape.Inkscape",
+      "name": "Inkscape",
+      "summary": "Vector Graphics Editor",
+      "developer": "The Inkscape Community",
+      "main_category": "graphics",
+      "categories": [
+        "Graphics"
+      ],
+      "runtime": "org.gnome.Platform/x86_64/50",
+      "arches": [
+        "x86_64",
+        "aarch64"
+      ],
+      "installs_last_month": 20612,
+      "is_free_license": true,
+      "verified": true,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/org.inkscape.Inkscape.flatpakref",
+      "version": "1.4.4"
+    },
+    {
+      "rank": 89,
+      "app_id": "dev.lizardbyte.app.Sunshine",
+      "name": "Sunshine",
+      "summary": "GameStream host for Moonlight",
+      "developer": "LizardByte",
+      "main_category": "network",
+      "categories": [
+        "RemoteAccess",
+        "Network"
+      ],
+      "runtime": "org.kde.Platform/x86_64/6.11",
+      "arches": [
+        "x86_64",
+        "aarch64"
+      ],
+      "installs_last_month": 20586,
+      "is_free_license": true,
+      "verified": true,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/dev.lizardbyte.app.Sunshine.flatpakref",
+      "version": "2026.914.233613"
+    },
+    {
+      "rank": 90,
+      "app_id": "net.pcsx2.PCSX2",
+      "name": "PCSX2",
+      "summary": "PlayStation 2 emulator",
+      "developer": "PCSX2 Team",
+      "main_category": "game",
+      "categories": [
+        "Game",
+        "Emulator"
+      ],
+      "runtime": "org.kde.Platform/x86_64/6.10",
+      "arches": [
+        "x86_64"
+      ],
+      "installs_last_month": 20472,
+      "is_free_license": true,
+      "verified": true,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/net.pcsx2.PCSX2.flatpakref",
+      "version": "v2.8.2"
+    },
+    {
+      "rank": 91,
+      "app_id": "de.haeckerfelix.Shortwave",
+      "name": "Shortwave",
+      "summary": "Listen to internet radio",
+      "developer": "Felix Häcker",
+      "main_category": "audiovideo",
+      "categories": [
+        "Audio",
+        "AudioVideo"
+      ],
+      "runtime": "org.gnome.Platform/x86_64/51",
+      "arches": [
+        "x86_64",
+        "aarch64"
+      ],
+      "installs_last_month": 20440,
+      "is_free_license": true,
+      "verified": true,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/de.haeckerfelix.Shortwave.flatpakref",
+      "version": "5.1.0"
+    },
+    {
+      "rank": 92,
+      "app_id": "com.mojang.Minecraft",
+      "name": "Minecraft Launcher",
+      "summary": "Create your own world in one of the most popular video games",
+      "developer": "Mojang AB",
+      "main_category": "game",
+      "categories": [
+        "Game"
+      ],
+      "runtime": "org.freedesktop.Platform/x86_64/26.08",
+      "arches": [
+        "x86_64"
+      ],
+      "installs_last_month": 20047,
+      "is_free_license": false,
+      "verified": false,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/com.mojang.Minecraft.flatpakref",
+      "version": "2.1.3"
+    },
+    {
+      "rank": 93,
+      "app_id": "com.vscodium.codium",
+      "name": "VSCodium",
+      "summary": "Telemetry-less code editing",
+      "developer": "The VSCodium team",
+      "main_category": "development",
+      "categories": [
+        "TextEditor",
+        "Development",
+        "IDE",
+        "Utility"
+      ],
+      "runtime": "org.freedesktop.Sdk/x86_64/26.08",
+      "arches": [
+        "x86_64",
+        "aarch64"
+      ],
+      "installs_last_month": 19569,
+      "is_free_license": true,
+      "verified": true,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/com.vscodium.codium.flatpakref",
+      "version": "1.143.17232"
+    },
+    {
+      "rank": 94,
+      "app_id": "io.github.flattool.Warehouse",
+      "name": "Warehouse",
+      "summary": "Manage all things Flatpak",
+      "developer": "Heliguy",
+      "main_category": "system",
+      "categories": [
+        "System",
+        "Utility"
+      ],
+      "runtime": "org.gnome.Platform/x86_64/51",
+      "arches": [
+        "x86_64",
+        "aarch64"
+      ],
+      "installs_last_month": 19476,
+      "is_free_license": true,
+      "verified": true,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/io.github.flattool.Warehouse.flatpakref",
+      "version": "2.2.0"
+    },
+    {
+      "rank": 95,
+      "app_id": "com.github.jeromerobert.pdfarranger",
+      "name": "PDF Arranger",
+      "summary": "Merge, shuffle, and crop PDFs",
+      "developer": "The PDF Arranger team",
+      "main_category": "office",
+      "categories": [
+        "Office"
+      ],
+      "runtime": "org.gnome.Platform/x86_64/50",
+      "arches": [
+        "x86_64",
+        "aarch64"
+      ],
+      "installs_last_month": 19378,
+      "is_free_license": true,
+      "verified": true,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/com.github.jeromerobert.pdfarranger.flatpakref",
+      "version": "1.14.0"
+    },
+    {
+      "rank": 96,
+      "app_id": "io.github.ilya_zlobintsev.LACT",
+      "name": "LACT",
+      "summary": "Control your graphics cards",
+      "developer": "Ilya Zlobintsev",
+      "main_category": "system",
+      "categories": [
+        "System"
+      ],
+      "runtime": "org.gnome.Platform/x86_64/51",
+      "arches": [
+        "x86_64",
+        "aarch64"
+      ],
+      "installs_last_month": 19054,
+      "is_free_license": true,
+      "verified": true,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/io.github.ilya_zlobintsev.LACT.flatpakref",
+      "version": "0.10.2"
+    },
+    {
+      "rank": 97,
+      "app_id": "ru.linux_gaming.PortProton",
+      "name": "PortProton",
+      "summary": "Run Windows games on Linux easily",
+      "developer": "Mikhail Tergoev",
+      "main_category": "game",
+      "categories": [
+        "Game",
+        "Utility"
+      ],
+      "runtime": "org.freedesktop.Platform/x86_64/25.08",
+      "arches": [
+        "x86_64"
+      ],
+      "installs_last_month": 18967,
+      "is_free_license": true,
+      "verified": true,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/ru.linux_gaming.PortProton.flatpakref",
+      "version": "1.7.5"
+    },
+    {
+      "rank": 98,
+      "app_id": "io.github.streetpea.Chiaki4deck",
+      "name": "chiaki-ng",
+      "summary": "Free and Open Source Client for PlayStation Remote Play",
+      "developer": "Street Pea",
+      "main_category": "game",
+      "categories": [
+        "Game",
+        "Network",
+        "RemoteAccess"
+      ],
+      "runtime": "org.kde.Platform/x86_64/6.11",
+      "arches": [
+        "x86_64",
+        "aarch64"
+      ],
+      "installs_last_month": 18742,
+      "is_free_license": true,
+      "verified": true,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/io.github.streetpea.Chiaki4deck.flatpakref",
+      "version": "1.10.1"
+    },
+    {
+      "rank": 99,
+      "app_id": "io.github.Faugus.faugus-launcher",
+      "name": "Faugus",
+      "summary": "A lightweight and minimalist game launcher",
+      "developer": "Faugus",
+      "main_category": "game",
+      "categories": [
+        "Game"
+      ],
+      "runtime": "org.gnome.Platform/x86_64/51",
+      "arches": [
+        "x86_64"
+      ],
+      "installs_last_month": 18473,
+      "is_free_license": true,
+      "verified": true,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/io.github.Faugus.faugus-launcher.flatpakref",
+      "version": "2.7.2"
+    },
+    {
+      "rank": 100,
+      "app_id": "io.github.jeffshee.Hidamari",
+      "name": "Hidamari",
+      "summary": "Video wallpaper for Linux",
+      "developer": "Jeff Shee",
+      "main_category": "utility",
+      "categories": [
+        "GTK",
+        "Utility"
+      ],
+      "runtime": "org.gnome.Platform/x86_64/50",
+      "arches": [
+        "x86_64",
+        "aarch64"
+      ],
+      "installs_last_month": 18122,
+      "is_free_license": true,
+      "verified": true,
+      "flatpakref_url": "https://dl.flathub.org/repo/appstream/io.github.jeffshee.Hidamari.flatpakref",
+      "version": "3.7"
+    }
+  ]
+}

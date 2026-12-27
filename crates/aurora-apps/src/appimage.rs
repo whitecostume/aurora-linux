@@ -4,7 +4,10 @@ use std::{
     io::Read,
     os::{
         fd::AsRawFd,
-        unix::{fs::OpenOptionsExt, process::CommandExt},
+        unix::{
+            fs::{FileExt, OpenOptionsExt},
+            process::CommandExt,
+        },
     },
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -13,9 +16,80 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 
+fn is_valid_squashfs_superblock(block: &[u8], file_len: u64, offset: u64) -> bool {
+    if block.len() < 96 || &block[0..4] != b"hsqs" {
+        return false;
+    }
+    let inodes = u32::from_le_bytes(block[4..8].try_into().unwrap());
+    let block_size = u32::from_le_bytes(block[12..16].try_into().unwrap());
+    let compression = u16::from_le_bytes(block[20..22].try_into().unwrap());
+    let block_log = u16::from_le_bytes(block[22..24].try_into().unwrap());
+    let major = u16::from_le_bytes(block[28..30].try_into().unwrap());
+    let minor = u16::from_le_bytes(block[30..32].try_into().unwrap());
+    let used = u64::from_le_bytes(block[40..48].try_into().unwrap());
+    major == 4
+        && minor == 0
+        && (1..=6).contains(&compression)
+        && (12..=20).contains(&block_log)
+        && block_size == (1u32 << block_log)
+        && inodes > 0
+        && used >= 96
+        && used <= file_len.saturating_sub(offset)
+}
+
+/// Compute the byte size of an ELF binary from its section header table
+/// (`e_shoff + e_shentsize * e_shnum`), matching the AppImage Type 2 spec.
+fn elf_end_offset(header: &[u8]) -> Option<u64> {
+    if header.len() < 64 || &header[0..4] != b"\x7fELF" {
+        return None;
+    }
+    let le = match header[5] {
+        1 => true,
+        2 => false,
+        _ => return None,
+    };
+    let read_u16 = |off: usize| -> u16 {
+        let bytes: [u8; 2] = header[off..off + 2].try_into().unwrap();
+        if le {
+            u16::from_le_bytes(bytes)
+        } else {
+            u16::from_be_bytes(bytes)
+        }
+    };
+    let read_u32 = |off: usize| -> u32 {
+        let bytes: [u8; 4] = header[off..off + 4].try_into().unwrap();
+        if le {
+            u32::from_le_bytes(bytes)
+        } else {
+            u32::from_be_bytes(bytes)
+        }
+    };
+    let read_u64 = |off: usize| -> u64 {
+        let bytes: [u8; 8] = header[off..off + 8].try_into().unwrap();
+        if le {
+            u64::from_le_bytes(bytes)
+        } else {
+            u64::from_be_bytes(bytes)
+        }
+    };
+    let (shoff, shentsize, shnum) = match header[4] {
+        2 => (read_u64(40), u64::from(read_u16(58)), u64::from(read_u16(60))),
+        1 => (
+            u64::from(read_u32(32)),
+            u64::from(read_u16(46)),
+            u64::from(read_u16(48)),
+        ),
+        _ => return None,
+    };
+    if shoff == 0 || shentsize == 0 || shnum == 0 {
+        return None;
+    }
+    shoff.checked_add(shentsize.checked_mul(shnum)?)
+}
+
 pub fn squashfs_offset(file: &mut File) -> Result<usize> {
     let len = file.metadata()?.len();
-    // The runtime is normally a few hundred KiB. Bound inspection even for
+    // The runtime is normally under a few MiB. Bound inspection even for
     // a malformed multi-gigabyte download; never execute its ELF header.
     let mut header = Vec::new();
     file.take(16 * 1024 * 1024).read_to_end(&mut header)?;
@@ -23,6 +97,19 @@ pub fn squashfs_offset(file: &mut File) -> Result<usize> {
         header.starts_with(b"\x7fELF") && header.get(8..11) == Some(b"AI\x02"),
         "not a Type 2 AppImage"
     );
+    // Per the AppImage Type 2 spec, the SquashFS payload immediately follows
+    // the ELF section table. Checking this offset first skips false-positive
+    // `hsqs` byte sequences embedded inside modern static runtimes.
+    if let Some(elf_end) = elf_end_offset(&header)
+        && elf_end.saturating_add(96) <= len
+    {
+        let mut block = [0u8; 96];
+        if file.read_exact_at(&mut block, elf_end).is_ok()
+            && is_valid_squashfs_superblock(&block, len, elf_end)
+        {
+            return usize::try_from(elf_end).context("AppImage SquashFS offset exceeds usize");
+        }
+    }
     header
         .windows(4)
         .enumerate()
@@ -31,9 +118,7 @@ pub fn squashfs_offset(file: &mut File) -> Result<usize> {
                 return None;
             }
             let block = header.get(at..at + 96)?;
-            let used = u64::from_le_bytes(block[40..48].try_into().ok()?);
-            let major = u16::from_le_bytes(block[28..30].try_into().ok()?);
-            (major == 4 && used >= 96 && used <= len.saturating_sub(at as u64)).then_some(at)
+            is_valid_squashfs_superblock(block, len, at as u64).then_some(at)
         })
         .context("no valid SquashFS payload in AppImage")
 }
@@ -47,6 +132,12 @@ pub fn inside_payload(root: &Path, path: &Path) -> Option<PathBuf> {
 pub const DESKTOP_PATTERNS: [&str; 2] = ["*.desktop", "usr/share/applications/*.desktop"];
 
 pub fn read_desktop(root: &Path) -> Result<String> {
+    read_desktop_with_id(root).map(|(_, text)| text)
+}
+
+/// Read the primary `.desktop` file from an extracted AppImage root and return
+/// both its desktop file stem (for example `org.kde.kdenlive`) and its text.
+pub fn read_desktop_with_id(root: &Path) -> Result<(Option<String>, String)> {
     // Desktop files live in `<root>/` or `<root>/usr/share/applications/`.
     let mut candidates = Vec::new();
     for directory in [root.to_path_buf(), root.join("usr/share/applications")] {
@@ -71,7 +162,12 @@ pub fn read_desktop(root: &Path) -> Result<String> {
         fs::metadata(desktop)?.len() <= 256 * 1024,
         "desktop metadata is too large"
     );
-    Ok(fs::read_to_string(desktop)?)
+    let stem = desktop
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    Ok((stem, fs::read_to_string(desktop)?))
 }
 
 pub fn app_run_no_sandbox(desktop: &str) -> bool {
@@ -189,5 +285,59 @@ pub fn extract(
             return Ok(());
         }
         std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    fn make_valid_sqfs_superblock(bytes_used: u64) -> [u8; 96] {
+        let mut block = [0u8; 96];
+        block[0..4].copy_from_slice(b"hsqs");
+        block[4..8].copy_from_slice(&42u32.to_le_bytes()); // inodes
+        block[12..16].copy_from_slice(&(131072u32).to_le_bytes()); // block_size = 1<<17
+        block[20..22].copy_from_slice(&4u16.to_le_bytes()); // xz
+        block[22..24].copy_from_slice(&17u16.to_le_bytes()); // block_log
+        block[28..30].copy_from_slice(&4u16.to_le_bytes()); // major
+        block[30..32].copy_from_slice(&0u16.to_le_bytes()); // minor
+        block[40..48].copy_from_slice(&bytes_used.to_le_bytes());
+        block
+    }
+
+    #[test]
+    fn squashfs_offset_skips_false_positive_hsqs_inside_elf_runtime() {
+        let mut file = tempfile::tempfile().unwrap();
+        let elf_size: usize = 4096;
+        let mut data = vec![0u8; elf_size];
+        // Type 2 64-bit LE ELF header whose section table ends at `elf_size`.
+        data[0..4].copy_from_slice(b"\x7fELF");
+        data[4] = 2; // 64-bit
+        data[5] = 1; // LE
+        data[6] = 1; // version
+        data[8..11].copy_from_slice(b"AI\x02");
+        data[40..48].copy_from_slice(&((elf_size - 64) as u64).to_le_bytes()); // e_shoff
+        data[58..60].copy_from_slice(&64u16.to_le_bytes()); // e_shentsize
+        data[60..62].copy_from_slice(&1u16.to_le_bytes()); // e_shnum
+
+        // Plant a decoy `hsqs` inside the ELF runtime that passes the old
+        // weak `major == 4 && used >= 96` check (as seen in type2-runtime).
+        let decoy = 512;
+        data[decoy..decoy + 4].copy_from_slice(b"hsqs");
+        data[decoy + 28..decoy + 30].copy_from_slice(&4u16.to_le_bytes());
+        data[decoy + 40..decoy + 48].copy_from_slice(&1024u64.to_le_bytes());
+
+        // Real SquashFS superblock at `elf_size`.
+        let mut payload = vec![0u8; 512];
+        payload[0..96].copy_from_slice(&make_valid_sqfs_superblock(512));
+        data.extend_from_slice(&payload);
+
+        file.write_all(&data).unwrap();
+        file.sync_all().unwrap();
+        let mut reader = file.try_clone().unwrap();
+        use std::io::Seek;
+        reader.seek(std::io::SeekFrom::Start(0)).unwrap();
+        assert_eq!(squashfs_offset(&mut reader).unwrap(), elf_size);
     }
 }

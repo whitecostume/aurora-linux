@@ -373,11 +373,17 @@ fn open_bundle(file: &File) -> gio::File {
 pub fn main() -> Result<()> {
     let arguments: Vec<_> = std::env::args_os().skip(1).collect();
     if arguments.iter().any(|arg| arg == "--help" || arg == "-h") {
-        println!("aurora-flatpak [--describe] <file.flatpakref|file.flatpak>");
+        println!(
+            "aurora-flatpak [--describe] <file.flatpakref|file.flatpak>\n\
+             aurora-flatpak install [--replace] <file.flatpakref|file.flatpak>"
+        );
         return Ok(());
     }
+    let install_mode = arguments.first().is_some_and(|arg| arg == "install");
+    let replace = arguments.iter().any(|arg| arg == "--replace");
     let path = arguments
         .iter()
+        .skip(usize::from(install_mode))
         .find(|arg| !arg.as_encoded_bytes().starts_with(b"-"))
         .map(PathBuf::from)
         .context("no .flatpakref or .flatpak given")?;
@@ -386,6 +392,15 @@ pub fn main() -> Result<()> {
         Some(aurora_apps::PackageInstaller::Flatpak)
     ) {
         bail!("{} is not a .flatpakref or .flatpak file", path.display());
+    }
+    if install_mode {
+        let source = Source::open(&path)?;
+        let issues = source.issues()?;
+        ensure!(issues.is_empty(), "incompatible Flatpak: {issues:?}");
+        let cancel = gio::Cancellable::new();
+        source.install(replace, &cancel, |_| {})?;
+        println!("installed {}", source.reference.name);
+        return Ok(());
     }
     if arguments.iter().any(|arg| arg == "--describe") {
         print_summary(&Source::open(&path)?.reference, &path);

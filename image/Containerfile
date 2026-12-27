@@ -98,6 +98,7 @@ RUN reposdir=""; \
         tuned-ppd \
         gnome-network-displays \
         libatomic \
+        libsecret \
         gstreamer1-plugin-openh264 \
         openh264 \
         flatpak \

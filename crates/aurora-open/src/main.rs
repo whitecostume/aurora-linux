@@ -36,6 +36,7 @@ fn main() -> Result<ExitCode> {
     let mut print_mime = false;
     let mut dry_run = false;
     let mut set_default: Option<(String, String)> = None;
+    let mut inspect_app: Option<String> = None;
 
     let mut index = 0;
     while index < arguments.len() {
@@ -65,6 +66,15 @@ fn main() -> Result<ExitCode> {
                 dry_run = true;
                 index += 1;
             }
+            "--inspect-app" => {
+                inspect_app = Some(
+                    arguments
+                        .get(index + 1)
+                        .context("--inspect-app needs an application id")?
+                        .clone(),
+                );
+                index += 2;
+            }
             "--set-default" => {
                 let mime = arguments
                     .get(index + 1)
@@ -83,6 +93,52 @@ fn main() -> Result<ExitCode> {
                 index += 1;
             }
         }
+    }
+
+    if let Some(app_id) = inspect_app {
+        let registry = Registry::load();
+        let entry = registry.get(&app_id).or_else(|| {
+            registry
+                .entries()
+                .iter()
+                .find(|entry| entry.matches_window_id(&app_id))
+        });
+        let report = match entry {
+            Some(entry) => {
+                let icon_path = registry.app_icon_path(entry, 64);
+                let icon_exists = icon_path.as_ref().is_some_and(|p| p.is_file());
+                let icon_bytes = icon_path
+                    .as_ref()
+                    .and_then(|p| std::fs::metadata(p).ok())
+                    .map(|m| m.len())
+                    .unwrap_or(0);
+                let icon_ext = icon_path
+                    .as_ref()
+                    .and_then(|p| p.extension())
+                    .and_then(|e| e.to_str())
+                    .unwrap_or("");
+                serde_json::json!({
+                    "found": true,
+                    "id": entry.id,
+                    "name": entry.name,
+                    "comment": entry.comment,
+                    "source": entry.source.label(),
+                    "categories": entry.categories,
+                    "startup_wm_class": entry.startup_wm_class,
+                    "icon_path": icon_path.as_ref().map(|p| p.display().to_string()),
+                    "icon_exists": icon_exists,
+                    "icon_bytes": icon_bytes,
+                    "icon_ext": icon_ext,
+                    "terminal": entry.terminal,
+                })
+            }
+            None => serde_json::json!({
+                "found": false,
+                "id": app_id,
+            }),
+        };
+        println!("{}", serde_json::to_string(&report)?);
+        return Ok(ExitCode::SUCCESS);
     }
 
     if let Some((mime, app_id)) = set_default {

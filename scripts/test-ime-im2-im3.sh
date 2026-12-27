@@ -112,7 +112,7 @@ python3 - "$HORIZ_META" <<'PY'
 import json, sys
 meta = json.loads(sys.argv[1])
 assert meta["width"] >= 200, meta
-assert meta["height"] >= 60, meta
+assert 36 <= meta["height"] <= 52, meta
 assert meta["phys_width"] > meta["width"], meta
 p = meta["placement"]
 assert p is not None, meta

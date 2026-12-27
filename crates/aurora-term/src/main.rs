@@ -492,6 +492,7 @@ fn main() -> Result<()> {
         last_edge_scroll: Instant::now() - EDGE_SCROLL_INTERVAL,
         menu: None,
         drop_active: false,
+        ime_preedit: None,
         width: 900,
         height: 600,
         exit: false,
@@ -546,6 +547,7 @@ struct App {
     menu: Option<(i32, i32, Option<usize>)>,
     /// A drag is hovering the terminal; the body is outlined in the accent.
     drop_active: bool,
+    ime_preedit: Option<(String, i32, i32)>,
     dirty: bool,
     title: Arc<Mutex<Option<String>>>,
     last_title: String,
@@ -1062,8 +1064,38 @@ impl App {
             && cursor_column < cols;
 
         let accent_soft = self.theme.tokens.accent_soft;
+        let fg_rgba = self.theme.tokens.text;
         let term_bg = self.theme.background;
         let drop_active = self.drop_active;
+        let inline_preedit = self
+            .ime_preedit
+            .as_ref()
+            .filter(|(text, _, _)| !text.is_empty() && self.pty_allows_ime())
+            .map(|(text, begin, end)| {
+                let pre_style = TextStyle::new(font_size, cell_h, FONT_FAMILY).weight(WEIGHT_BODY);
+                let pre_metrics = self
+                    .text
+                    .measure_input_at_scale(text, pre_style, output_scale);
+                let pre_w = pre_metrics.width.ceil().max(cell_w) as i32;
+                let pre_caret_dx = if *begin >= 0 && *end >= 0 {
+                    let mut clamped = (*begin as usize).min(text.len());
+                    while clamped > 0 && !text.is_char_boundary(clamped) {
+                        clamped -= 1;
+                    }
+                    let ch_idx = text[..clamped].chars().count();
+                    Some(
+                        pre_metrics
+                            .caret_x
+                            .get(ch_idx)
+                            .copied()
+                            .unwrap_or(pre_metrics.width)
+                            .round() as i32,
+                    )
+                } else {
+                    None
+                };
+                (text.clone(), pre_style, pre_w, pre_caret_dx)
+            });
 
         // Specialized drawing inside a Flex viewport: cell backgrounds,
         // selection spans, cursor, and glyph runs compiled directly into pure
@@ -1267,6 +1299,46 @@ impl App {
                     let mut n = SceneNode::new(ids.next_id(), r);
                     n.fill = Some(Fill::Solid(cursor_rgba));
                     children.push(n);
+                }
+            }
+
+            // 5. Inline IME preedit overlay with underline at the terminal cursor.
+            if let Some((pre_text, pre_style, pre_w, pre_caret_dx)) = inline_preedit.as_ref() {
+                let px = ime_x.min((width - 8).max(0));
+                let py = ime_y;
+                let draw_w = (*pre_w).min((width - px).max(cell_w_px));
+                let mut bg_node = SceneNode::new(
+                    ids.next_id(),
+                    SceneRect::xywh(px, py, draw_w + 4, cell_h_px),
+                );
+                bg_node.fill = Some(Fill::Solid(bg_rgba));
+                children.push(bg_node);
+
+                let mut txt_node = SceneNode::new(
+                    ids.next_id(),
+                    SceneRect::xywh(px, py, draw_w + 4, cell_h_px),
+                );
+                txt_node.label = Some(
+                    SceneLabel::new(pre_text.as_str(), *pre_style)
+                        .color(fg_rgba)
+                        .single_line(),
+                );
+                children.push(txt_node);
+
+                let mut under = SceneNode::new(
+                    ids.next_id(),
+                    SceneRect::xywh(px, py + cell_h_px - 2, draw_w.max(2), 2),
+                );
+                under.fill = Some(Fill::Solid(cursor_rgba));
+                children.push(under);
+
+                if let Some(caret_dx) = pre_caret_dx {
+                    let mut caret = SceneNode::new(
+                        ids.next_id(),
+                        SceneRect::xywh(px + *caret_dx, py + 1, 2, (cell_h_px - 2).max(1)),
+                    );
+                    caret.fill = Some(Fill::Solid(cursor_rgba));
+                    children.push(caret);
                 }
             }
 
@@ -1629,15 +1701,31 @@ impl AuroraApp for App {
     }
 
     fn on_ime_ready(&mut self, ctx: &mut AppContext<'_>, ime: &mut TextInputSession) {
-        if let Some(text) = ime.take_commit()
+        let (commit, preedit_changed) = ime.take_raw();
+        let mut redraw = preedit_changed;
+        self.ime_preedit = if self.pty_allows_ime() {
+            ime.preedit()
+                .map(|(text, begin, end)| (text.to_owned(), begin, end))
+        } else {
+            None
+        };
+        if let Some(text) = commit
             && self.pty_allows_ime()
         {
             self.write_input(text.as_bytes());
+            redraw = true;
+        }
+        if redraw {
+            self.dirty = true;
             ctx.request_redraw();
         }
     }
 
     fn on_focus_lost(&mut self, ctx: &mut AppContext<'_>) {
+        if self.ime_preedit.take().is_some() {
+            self.dirty = true;
+            ctx.request_redraw();
+        }
         if self.menu.take().is_some() {
             self.dirty = true;
             ctx.request_redraw();

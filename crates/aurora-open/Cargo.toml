@@ -12,3 +12,4 @@ path = "src/main.rs"
 anyhow.workspace = true
 aurora-apps = { path = "../aurora-apps" }
 aurora-common = { path = "../aurora-common" }
+serde_json.workspace = true

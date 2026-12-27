@@ -137,6 +137,7 @@ fn parse_rect4(spec: &str) -> Result<(i32, i32, i32, i32)> {
 #[derive(Default)]
 struct SharedPanelState {
     candidate: CandidateState,
+    preedit_shown: bool,
     visible: bool,
     spot_rect: Option<CursorRect>,
     dirty: bool,
@@ -207,7 +208,13 @@ impl KimpanelService {
                 .collect();
             st.candidate.has_prev = has_prev;
             st.candidate.has_next = has_next;
-            st.candidate.selected = usize::try_from(cursor).unwrap_or(0);
+            st.candidate.selected = if st.candidate.candidates.is_empty() {
+                0
+            } else {
+                usize::try_from(cursor)
+                    .unwrap_or(0)
+                    .min(st.candidate.candidates.len() - 1)
+            };
             st.candidate.hovered = None;
             st.candidate.context_menu_index = None;
             st.candidate.layout = match layout {
@@ -217,7 +224,9 @@ impl KimpanelService {
             };
             st.candidate.safe_mode = safe;
             st.candidate.engine_network_allowed = cloud_cfg.is_active(safe);
-            st.visible = !st.candidate.candidates.is_empty() || !st.candidate.preedit.is_empty();
+            st.candidate.show_preedit_fallback =
+                st.preedit_shown && !st.candidate.preedit.is_empty();
+            st.visible = !st.candidate.candidates.is_empty() || st.candidate.show_preedit_fallback;
             st.generation = st.generation.wrapping_add(1);
             st.dirty = true;
 
@@ -242,19 +251,15 @@ impl KimpanelService {
                     && st.candidate.preedit == preedit
                     && !st.candidate.candidates.iter().any(|c| c.text == word)
                 {
-                    let insert_at = usize::from(!st.candidate.candidates.is_empty());
-                    st.candidate.candidates.insert(
-                        insert_at,
-                        CandidateItem {
-                            label: format!("{}.", insert_at + 1),
-                            text: word,
-                            comment: String::new(),
-                            cloud: true,
-                        },
-                    );
-                    for (i, c) in st.candidate.candidates.iter_mut().enumerate() {
-                        c.label = format!("{}.", i + 1);
-                    }
+                    // Append at the tail so Fcitx5's Up/Down cursor and
+                    // SelectCandidate(0..n) indices stay aligned 1:1.
+                    let next_label = (st.candidate.candidates.len() + 1).to_string();
+                    st.candidate.candidates.push(CandidateItem {
+                        label: next_label,
+                        text: word,
+                        comment: String::new(),
+                        cloud: true,
+                    });
                     st.dirty = true;
                 }
             });
@@ -269,6 +274,9 @@ impl KimpanelService {
                 .map(str::to_string)
                 .collect();
             st.candidate.preedit = text;
+            st.candidate.show_preedit_fallback =
+                st.preedit_shown && !st.candidate.preedit.is_empty();
+            st.visible = !st.candidate.candidates.is_empty() || st.candidate.show_preedit_fallback;
             st.dirty = true;
         }
     }
@@ -293,18 +301,21 @@ impl KimpanelService {
                 st.candidate.candidates.clear();
                 st.candidate.context_menu_index = None;
             }
-            st.visible = show || !st.candidate.preedit.is_empty();
+            st.visible = show || st.candidate.show_preedit_fallback;
             st.dirty = true;
         }
     }
 
     fn show_preedit(&self, show: bool) {
         if let Ok(mut st) = self.shared.lock() {
+            st.preedit_shown = show;
             if !show {
                 st.candidate.preedit.clear();
                 st.candidate.preedit_segments.clear();
             }
-            st.visible = show || !st.candidate.candidates.is_empty();
+            st.candidate.show_preedit_fallback =
+                st.preedit_shown && !st.candidate.preedit.is_empty();
+            st.visible = !st.candidate.candidates.is_empty() || st.candidate.show_preedit_fallback;
             st.dirty = true;
         }
     }

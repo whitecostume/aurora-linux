@@ -80,6 +80,10 @@ pub struct CandidateState {
     /// network access enabled; displays a visible amber `NET` badge.
     pub engine_network_allowed: bool,
     pub safe_mode: bool,
+    /// True when the focused client cannot render inline preedit (e.g. a
+    /// legacy X11 app) and the panel must show a fallback preedit row.
+    #[serde(default)]
+    pub show_preedit_fallback: bool,
     /// Optional right-click candidate context menu anchored at candidate index.
     #[serde(default)]
     pub context_menu_index: Option<usize>,
@@ -111,6 +115,7 @@ impl Default for CandidateState {
             engine_label: "Rime".to_string(),
             engine_network_allowed: false,
             safe_mode: false,
+            show_preedit_fallback: false,
             context_menu_index: None,
             cloud_badge_label: "NET".to_string(),
             footer_hint: String::new(),
@@ -223,10 +228,18 @@ fn centered_label(text: impl Into<String>, style: TextStyle, color: [u8; 4]) -> 
     )
 }
 
-/// Build an `aurora-scene` tree via `aurora_ui::flex` (`taffy`) for `state`
-/// matching `Aurora_Design/aurora-studio/ime-v2.css` selectors:
-/// `.ime-panel`, `.ime-head`, `.ime-preedit`, `.ime-badge-*`, `.ime-pager`,
-/// `.ime-cands`, `.ime-cand`, and optional `.ime-menu`.
+fn display_candidate_label(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    trimmed.strip_suffix('.').unwrap_or(trimmed)
+}
+
+/// Build an `aurora-scene` tree via `aurora_ui::flex` (`taffy`) for `state`.
+///
+/// Horizontal layout renders a single compact candidate row (`1 词 ... 7 词 | ◀ ▶`)
+/// because composing text is rendered inline inside the focused text field.
+/// Selected candidates display a soft highlight pill with a left accent bar.
+/// A compact preedit header row is shown only as a fallback when a client
+/// cannot render inline preedit (`show_preedit_fallback` or empty candidates).
 pub fn build_candidate_scene(
     state: &CandidateState,
     settings: &Settings,
@@ -236,31 +249,37 @@ pub fn build_candidate_scene(
     let s = settings.text_size.factor();
     let px = |v: f32| (v * s).round();
 
-    // Typography tokens from ime-v2.css
     let preedit_style = TextStyle::new(12.0 * s, 16.0 * s, "Inter").weight(WEIGHT_LABEL);
     let aux_style = TextStyle::new(10.0 * s, 14.0 * s, "Inter").weight(WEIGHT_BODY);
-    let badge_style = TextStyle::new(9.5 * s, 13.0 * s, "Inter").weight(WEIGHT_TITLE);
-    let pager_style = TextStyle::new(12.0 * s, 16.0 * s, "Inter").weight(WEIGHT_LABEL);
-    let num_style = TextStyle::new(10.5 * s, 14.0 * s, "Inter").weight(WEIGHT_TITLE);
-    let cand_style = TextStyle::new(13.0 * s, 18.0 * s, "Inter").weight(WEIGHT_LABEL);
-    let cand_sel_style = TextStyle::new(13.0 * s, 18.0 * s, "Inter").weight(WEIGHT_TITLE);
+    let pager_style = TextStyle::new(11.0 * s, 14.0 * s, "Inter").weight(WEIGHT_LABEL);
+    let num_style = TextStyle::new(12.0 * s, 16.0 * s, "Inter").weight(WEIGHT_LABEL);
+    let num_sel_style = TextStyle::new(12.0 * s, 16.0 * s, "Inter").weight(WEIGHT_TITLE);
+    let cand_style = TextStyle::new(13.5 * s, 18.0 * s, "Inter").weight(WEIGHT_LABEL);
+    let cand_sel_style = TextStyle::new(13.5 * s, 18.0 * s, "Inter").weight(WEIGHT_TITLE);
     let comment_style = TextStyle::new(10.0 * s, 14.0 * s, "Inter").weight(WEIGHT_BODY);
     let cloud_style = TextStyle::new(8.5 * s, 12.0 * s, "Inter").weight(WEIGHT_TITLE);
     let hint_style = TextStyle::new(9.5 * s, 13.0 * s, "Inter").weight(WEIGHT_BODY);
     let menu_style = TextStyle::new(11.5 * s, 16.0 * s, "Inter").weight(WEIGHT_LABEL);
 
-    let (warn_bg, warn_line, warn_fg) = warn_colors(settings.dark);
+    let (warn_bg, _warn_line, warn_fg) = warn_colors(settings.dark);
     let panel_bg = panel_bg_color(&theme, settings);
 
-    let pad_x = px(12.0);
-    let pad_y = px(10.0);
-    let panel_gap = px(6.0);
-    let head_h = px(24.0);
-    let badge_h = px(19.0);
-    let pager_sz = px(22.0);
+    let pad_x = px(8.0);
+    let pad_y = px(6.0);
+    let panel_gap = px(5.0);
+    let head_h = px(22.0);
+    let pager_sz = px(24.0);
+    let pager_gap = px(2.0);
     let item_h = px(30.0);
     let item_pad_x = px(9.0);
-    let item_gap = px(5.0);
+    let item_gap = px(4.0);
+    let indicator_w = 3.0f32;
+    let indicator_gap = px(5.0);
+
+    let selected_idx =
+        (!state.candidates.is_empty()).then(|| state.selected.min(state.candidates.len() - 1));
+    let show_preedit_row = (state.show_preedit_fallback || state.candidates.is_empty())
+        && (!state.preedit.is_empty() || !state.aux_up.is_empty());
 
     let segs: Vec<&str> = if !state.preedit_segments.is_empty() {
         state.preedit_segments.iter().map(String::as_str).collect()
@@ -282,35 +301,29 @@ pub fn build_candidate_scene(
         " "
     };
 
-    let mut preedit_w = 0.0f32;
-    if !segs.is_empty() {
-        for (idx, seg) in segs.iter().enumerate() {
-            preedit_w += text.measure_styled(seg, preedit_style).ceil() + px(4.0);
-            if idx + 1 < segs.len() {
-                preedit_w += text.measure_styled("'", aux_style).ceil() + px(2.0);
+    let head_w = if show_preedit_row {
+        let mut preedit_w = 0.0f32;
+        if !segs.is_empty() {
+            for (idx, seg) in segs.iter().enumerate() {
+                preedit_w += text.measure_styled(seg, preedit_style).ceil() + px(4.0);
+                if idx + 1 < segs.len() {
+                    preedit_w += text.measure_styled("'", aux_style).ceil() + px(2.0);
+                }
             }
+            preedit_w += 4.0;
+        } else {
+            preedit_w = text.measure_styled(preedit_display, preedit_style).ceil() + px(6.0);
         }
-        preedit_w += 4.0;
-    } else {
-        preedit_w = text.measure_styled(preedit_display, preedit_style).ceil() + px(6.0);
-    }
-    let aux_w = if !state.aux_up.is_empty() && !state.preedit.is_empty() {
-        text.measure_styled(&state.aux_up, aux_style).ceil() + px(6.0)
+        let aux_w = if !state.aux_up.is_empty() && !state.preedit.is_empty() {
+            text.measure_styled(&state.aux_up, aux_style).ceil() + px(6.0)
+        } else {
+            0.0
+        };
+        preedit_w + aux_w
     } else {
         0.0
     };
 
-    let engine_w = text.measure_styled(&state.engine_label, badge_style).ceil() + px(12.0);
-    let safe_w = if state.safe_mode {
-        text.measure_styled("SAFE", badge_style).ceil() + px(12.0)
-    } else {
-        0.0
-    };
-    let net_w = if state.engine_network_allowed {
-        text.measure_styled("NET", badge_style).ceil() + px(12.0)
-    } else {
-        0.0
-    };
     let cloud_tag_owned;
     let cloud_tag = if state.cloud_badge_label.is_empty() {
         cloud_tag_owned = aurora_i18n::common::t(aurora_i18n::common::Key::ImeCloudTag);
@@ -320,26 +333,19 @@ pub fn build_candidate_scene(
     };
     let cloud_tag_w = text.measure_styled(cloud_tag, cloud_style).ceil() + px(8.0);
 
-    let badges_w = engine_w
-        + if safe_w > 0.0 { safe_w + px(5.0) } else { 0.0 }
-        + if net_w > 0.0 { net_w + px(5.0) } else { 0.0 };
-    let pager_w = pager_sz * 2.0 + px(3.0);
-    let head_w = preedit_w + aux_w + px(10.0) + badges_w + px(8.0) + pager_w;
+    let pager_w = pager_sz * 2.0 + pager_gap;
+    let divider_w = 1.0f32;
 
     let cand_widths: Vec<f32> = state
         .candidates
         .iter()
         .enumerate()
         .map(|(idx, item)| {
-            let st = if idx == state.selected {
-                cand_sel_style
-            } else {
-                cand_style
-            };
-            let num_w = text
-                .measure_styled(&item.label, num_style)
-                .ceil()
-                .max(px(12.0));
+            let selected = selected_idx == Some(idx);
+            let st = if selected { cand_sel_style } else { cand_style };
+            let nst = if selected { num_sel_style } else { num_style };
+            let label = display_candidate_label(&item.label);
+            let num_w = text.measure_styled(label, nst).ceil().max(px(10.0));
             let word_w = text.measure_styled(&item.text, st).ceil();
             let comment_w = if item.comment.is_empty() {
                 0.0
@@ -351,7 +357,13 @@ pub fn build_candidate_scene(
             } else {
                 0.0
             };
-            item_pad_x * 2.0 + num_w + px(5.0) + word_w + comment_w + cw
+            let ind_w = if selected {
+                indicator_w + indicator_gap
+            } else {
+                0.0
+            };
+            let left_pad = if selected { px(5.0) } else { item_pad_x };
+            left_pad + ind_w + num_w + px(5.0) + word_w + comment_w + cw + item_pad_x
         })
         .collect();
 
@@ -359,8 +371,13 @@ pub fn build_candidate_scene(
         CandidateLayout::Horizontal => {
             let sum: f32 = cand_widths.iter().sum::<f32>()
                 + item_gap * (cand_widths.len().saturating_sub(1) as f32);
+            let row_w = if state.candidates.is_empty() {
+                pager_w
+            } else {
+                sum + px(6.0) + divider_w + px(6.0) + pager_w
+            };
             (
-                sum,
+                row_w,
                 if state.candidates.is_empty() {
                     0.0
                 } else {
@@ -369,7 +386,11 @@ pub fn build_candidate_scene(
             )
         }
         CandidateLayout::Vertical => {
-            let max_w = cand_widths.iter().copied().fold(0.0f32, f32::max);
+            let max_w = cand_widths
+                .iter()
+                .copied()
+                .fold(0.0f32, f32::max)
+                .max(pager_w);
             let sum_h = item_h * (state.candidates.len() as f32)
                 + px(3.0) * (state.candidates.len().saturating_sub(1) as f32);
             (max_w, sum_h)
@@ -388,11 +409,11 @@ pub fn build_candidate_scene(
     };
 
     let min_panel_w = match state.layout {
-        CandidateLayout::Horizontal => px(236.0),
-        CandidateLayout::Vertical => px(248.0),
+        CandidateLayout::Horizontal => px(140.0),
+        CandidateLayout::Vertical => px(200.0),
     };
     let max_panel_w = match state.layout {
-        CandidateLayout::Horizontal => px(640.0),
+        CandidateLayout::Horizontal => px(860.0),
         CandidateLayout::Vertical => px(380.0),
     };
     let inner_w = head_w
@@ -401,12 +422,31 @@ pub fn build_candidate_scene(
         .max(min_panel_w - 2.0 * pad_x)
         .min(max_panel_w - 2.0 * pad_x);
     let panel_w = (inner_w + 2.0 * pad_x).round() as i32;
-    let mut panel_h = pad_y * 2.0 + head_h;
+
+    let mut panel_h = pad_y * 2.0;
+    let mut sections = 0usize;
+    if show_preedit_row {
+        panel_h += head_h;
+        sections += 1;
+    }
     if !state.candidates.is_empty() {
-        panel_h += panel_gap + 1.0 + panel_gap + cands_h;
+        if sections > 0 {
+            panel_h += panel_gap + 1.0 + panel_gap;
+        }
+        panel_h += cands_h;
+        if state.layout == CandidateLayout::Vertical {
+            panel_h += panel_gap + pager_sz;
+        }
+        sections += 1;
     }
     if hint_h > 0.0 {
-        panel_h += panel_gap + hint_h;
+        if sections > 0 {
+            panel_h += panel_gap;
+        }
+        panel_h += hint_h;
+    }
+    if sections == 0 && hint_h == 0.0 {
+        panel_h += item_h;
     }
     let panel_h = panel_h.round() as i32;
 
@@ -424,127 +464,11 @@ pub fn build_candidate_scene(
         panel_h
     };
 
-    // ---- Header row (.ime-head) ----
-    let mut preedit_row = Element::row()
-        .flex_1()
-        .h(head_h)
-        .align_items(LayoutAlignItems::CENTER)
-        .gap(px(2.0))
-        .name("ime-preedit")
-        .semantics(Semantics::new("text", preedit_display));
-
-    if !segs.is_empty() {
-        for (idx, seg) in segs.iter().enumerate() {
-            let active = idx == state.active_segment;
-            let seg_w = text.measure_styled(seg, preedit_style).ceil() + px(4.0);
-            let mut seg_el = Element::row()
-                .w(seg_w)
-                .h(px(20.0))
-                .radius(4.0)
-                .align_items(LayoutAlignItems::CENTER)
-                .justify_content(LayoutJustify::CENTER)
-                .child(
-                    Element::text(*seg, preedit_style)
-                        .text_color(if active { theme.focus } else { theme.text })
-                        .single_line()
-                        .vertical_center(),
-                );
-            if active {
-                seg_el = seg_el.fill(Fill::AccentSoft);
-            }
-            preedit_row = preedit_row.child(seg_el);
-            if idx + 1 < segs.len() {
-                preedit_row = preedit_row.child(
-                    Element::text("'", aux_style)
-                        .text_color(theme.text_3)
-                        .single_line()
-                        .vertical_center(),
-                );
-            }
-        }
-        preedit_row = preedit_row.child(
-            Element::box_()
-                .w(2.0)
-                .h(px(14.0))
-                .radius(1.0)
-                .fill(Fill::Accent)
-                .name("ime-caret"),
-        );
-    } else {
-        preedit_row = preedit_row.child(
-            Element::text(preedit_display, preedit_style)
-                .text_color(theme.text)
-                .single_line()
-                .vertical_center(),
-        );
-    }
-    if !state.aux_up.is_empty() && !state.preedit.is_empty() {
-        preedit_row = preedit_row.child(
-            Element::text(&state.aux_up, aux_style)
-                .text_color(theme.text_3)
-                .single_line()
-                .vertical_center(),
-        );
-    }
-
-    let mut badges_row = Element::row()
-        .align_items(LayoutAlignItems::CENTER)
-        .gap(px(5.0))
-        .flex_shrink(0.0)
-        .child(
-            Element::row()
-                .w(engine_w)
-                .h(badge_h)
-                .radius(5.0)
-                .fill(Fill::AccentSoft)
-                .align_items(LayoutAlignItems::CENTER)
-                .justify_content(LayoutJustify::CENTER)
-                .name("ime-engine-badge")
-                .semantics(Semantics::new("status", state.engine_label.clone()))
-                .child(centered_label(
-                    &state.engine_label,
-                    badge_style,
-                    theme.focus,
-                )),
-        );
-
-    if state.safe_mode {
-        badges_row = badges_row.child(
-            Element::row()
-                .w(safe_w)
-                .h(badge_h)
-                .radius(5.0)
-                .bg(theme.card())
-                .border(theme.hairline, 1.0)
-                .align_items(LayoutAlignItems::CENTER)
-                .justify_content(LayoutJustify::CENTER)
-                .name("ime-safe-badge")
-                .semantics(Semantics::new("status", "SAFE"))
-                .child(centered_label("SAFE", badge_style, theme.text_2)),
-        );
-    }
-
-    if state.engine_network_allowed {
-        badges_row = badges_row.child(
-            Element::row()
-                .w(net_w)
-                .h(badge_h)
-                .radius(5.0)
-                .bg(warn_bg)
-                .border(warn_line, 1.0)
-                .align_items(LayoutAlignItems::CENTER)
-                .justify_content(LayoutJustify::CENTER)
-                .name("ime-network-badge")
-                .semantics(Semantics::new("status", "Engine network enabled"))
-                .child(centered_label("NET", badge_style, warn_fg)),
-        );
-    }
-
+    // ---- Pager controls (◀ ▶ only, matching the single-row bar) ----
     let mut prev_btn = Element::row()
         .w(pager_sz)
         .h(pager_sz)
         .radius(6.0)
-        .bg(theme.card())
         .align_items(LayoutAlignItems::CENTER)
         .justify_content(LayoutJustify::CENTER)
         .name("ime-page-prev")
@@ -555,7 +479,7 @@ pub fn build_candidate_scene(
         })
         .semantics(Semantics::new("button", "Previous page").disabled(!state.has_prev))
         .child(centered_label(
-            "‹",
+            "◀",
             pager_style,
             if state.has_prev {
                 theme.text
@@ -571,7 +495,6 @@ pub fn build_candidate_scene(
         .w(pager_sz)
         .h(pager_sz)
         .radius(6.0)
-        .bg(theme.card())
         .align_items(LayoutAlignItems::CENTER)
         .justify_content(LayoutJustify::CENTER)
         .name("ime-page-next")
@@ -582,7 +505,7 @@ pub fn build_candidate_scene(
         })
         .semantics(Semantics::new("button", "Next page").disabled(!state.has_next))
         .child(centered_label(
-            "›",
+            "▶",
             pager_style,
             if state.has_next {
                 theme.text
@@ -596,20 +519,11 @@ pub fn build_candidate_scene(
 
     let pager_row = Element::row()
         .align_items(LayoutAlignItems::CENTER)
-        .gap(px(3.0))
+        .gap(pager_gap)
         .flex_shrink(0.0)
+        .name("ime-pager")
         .child(prev_btn)
         .child(next_btn);
-
-    let head_row = Element::row()
-        .w_full()
-        .h(head_h)
-        .align_items(LayoutAlignItems::CENTER)
-        .gap(px(8.0))
-        .name("ime-head")
-        .child(preedit_row)
-        .child(badges_row)
-        .child(pager_row);
 
     // ---- Panel body (.ime-panel) ----
     let mut panel_el = Element::column()
@@ -619,24 +533,90 @@ pub fn build_candidate_scene(
         .py(pad_y)
         .gap(panel_gap)
         .bg(panel_bg)
-        .radius(12.0)
+        .radius(10.0)
         .border(theme.hairline, 1.0)
         .clip()
-        .name("ime-panel")
-        .child(head_row);
+        .name("ime-panel");
+
+    if show_preedit_row {
+        let mut preedit_row = Element::row()
+            .w_full()
+            .h(head_h)
+            .align_items(LayoutAlignItems::CENTER)
+            .gap(px(2.0))
+            .name("ime-preedit")
+            .semantics(Semantics::new("text", preedit_display));
+
+        if !segs.is_empty() {
+            for (idx, seg) in segs.iter().enumerate() {
+                let active = idx == state.active_segment;
+                let seg_w = text.measure_styled(seg, preedit_style).ceil() + px(4.0);
+                let mut seg_el = Element::row()
+                    .w(seg_w)
+                    .h(px(18.0))
+                    .radius(4.0)
+                    .align_items(LayoutAlignItems::CENTER)
+                    .justify_content(LayoutJustify::CENTER)
+                    .child(
+                        Element::text(*seg, preedit_style)
+                            .text_color(if active { theme.focus } else { theme.text })
+                            .single_line()
+                            .vertical_center(),
+                    );
+                if active {
+                    seg_el = seg_el.fill(Fill::AccentSoft);
+                }
+                preedit_row = preedit_row.child(seg_el);
+                if idx + 1 < segs.len() {
+                    preedit_row = preedit_row.child(
+                        Element::text("'", aux_style)
+                            .text_color(theme.text_3)
+                            .single_line()
+                            .vertical_center(),
+                    );
+                }
+            }
+            preedit_row = preedit_row.child(
+                Element::box_()
+                    .w(2.0)
+                    .h(px(14.0))
+                    .radius(1.0)
+                    .fill(Fill::Accent)
+                    .name("ime-caret"),
+            );
+        } else {
+            preedit_row = preedit_row.child(
+                Element::text(preedit_display, preedit_style)
+                    .text_color(theme.text)
+                    .single_line()
+                    .vertical_center(),
+            );
+        }
+        if !state.aux_up.is_empty() && !state.preedit.is_empty() {
+            preedit_row = preedit_row.child(
+                Element::text(&state.aux_up, aux_style)
+                    .text_color(theme.text_3)
+                    .single_line()
+                    .vertical_center(),
+            );
+        }
+        panel_el = panel_el.child(preedit_row);
+    }
 
     if !state.candidates.is_empty() {
-        panel_el = panel_el.child(
-            Element::box_()
-                .w_full()
-                .h(1.0)
-                .bg(theme.hairline)
-                .name("ime-sep"),
-        );
+        if show_preedit_row {
+            panel_el = panel_el.child(
+                Element::box_()
+                    .w_full()
+                    .h(1.0)
+                    .bg(theme.hairline)
+                    .name("ime-sep"),
+            );
+        }
 
         let mut cands_el = match state.layout {
             CandidateLayout::Horizontal => Element::row()
-                .w_full()
+                .flex_1()
                 .h(cands_h)
                 .align_items(LayoutAlignItems::CENTER)
                 .gap(item_gap),
@@ -645,14 +625,21 @@ pub fn build_candidate_scene(
         .name("ime-cands");
 
         for (idx, item) in state.candidates.iter().enumerate() {
-            let selected = idx == state.selected;
+            let selected = selected_idx == Some(idx);
             let hovered = state.hovered == Some(idx);
             let st = if selected { cand_sel_style } else { cand_style };
+            let nst = if selected { num_sel_style } else { num_style };
+            let label = display_candidate_label(&item.label);
             let mut row = Element::row()
                 .h(item_h)
-                .px(item_pad_x)
+                .padding(
+                    0.0,
+                    item_pad_x,
+                    0.0,
+                    if selected { px(5.0) } else { item_pad_x },
+                )
                 .gap(px(5.0))
-                .radius(8.0)
+                .radius(7.0)
                 .align_items(LayoutAlignItems::CENTER)
                 .name(format!("ime-cand-{idx}"))
                 .interactive()
@@ -662,24 +649,28 @@ pub fn build_candidate_scene(
                     focused: hovered,
                     ..Default::default()
                 })
-                .semantics(Semantics::new(
-                    "option",
-                    format!("{} {}", item.label, item.text),
-                ));
+                .semantics(Semantics::new("option", format!("{label} {}", item.text)));
             row = match state.layout {
                 CandidateLayout::Horizontal => row.w(cand_widths[idx]),
                 CandidateLayout::Vertical => row.w_full(),
             };
             if selected {
-                row = row.fill(Fill::AccentSoft).border(theme.accent, 1.0);
+                row = row.fill(Fill::AccentSoft).child(
+                    Element::box_()
+                        .w(indicator_w)
+                        .h(px(16.0))
+                        .radius(1.5)
+                        .fill(Fill::Accent)
+                        .name("ime-cand-indicator"),
+                );
             } else if hovered {
                 row = row.bg(theme.card_hover());
             }
 
             row = row
                 .child(
-                    Element::text(&item.label, num_style)
-                        .text_color(if selected { theme.focus } else { theme.text_3 })
+                    Element::text(label, nst)
+                        .text_color(if selected { theme.text } else { theme.text_3 })
                         .single_line()
                         .vertical_center(),
                 )
@@ -714,7 +705,37 @@ pub fn build_candidate_scene(
             cands_el = cands_el.child(row);
         }
 
-        panel_el = panel_el.child(cands_el);
+        match state.layout {
+            CandidateLayout::Horizontal => {
+                let single_bar = Element::row()
+                    .w_full()
+                    .h(cands_h)
+                    .align_items(LayoutAlignItems::CENTER)
+                    .gap(px(6.0))
+                    .name("ime-bar")
+                    .child(cands_el)
+                    .child(
+                        Element::box_()
+                            .w(divider_w)
+                            .h(px(18.0))
+                            .bg(theme.hairline)
+                            .flex_shrink(0.0)
+                            .name("ime-pager-sep"),
+                    )
+                    .child(pager_row);
+                panel_el = panel_el.child(single_bar);
+            }
+            CandidateLayout::Vertical => {
+                panel_el = panel_el.child(cands_el).child(
+                    Element::row()
+                        .w_full()
+                        .h(pager_sz)
+                        .align_items(LayoutAlignItems::CENTER)
+                        .justify_content(LayoutJustify::END)
+                        .child(pager_row),
+                );
+            }
+        }
     }
 
     if !state.footer_hint.is_empty() {
@@ -1039,6 +1060,7 @@ mod tests {
             engine_label: "Rime".into(),
             engine_network_allowed: true,
             safe_mode: false,
+            show_preedit_fallback: false,
             context_menu_index: None,
             cloud_badge_label: "NET".into(),
             footer_hint: String::new(),
@@ -1108,7 +1130,7 @@ mod tests {
                     let mut state = sample_state(layout);
                     state.context_menu_index = Some(1);
                     let built = build_candidate_scene(&state, &settings, &mut renderer);
-                    assert!(built.width >= 236);
+                    assert!(built.width >= 140);
                     assert!(built.height >= 120);
                     let snap = built.root.snapshot(&theme);
                     let cand0 = built.rects.get("ime-cand-0").expect("candidate 0 rect");
@@ -1119,10 +1141,29 @@ mod tests {
                         hit.name.as_deref().and_then(hit_target_from_name),
                         Some(HitTarget::Candidate(0))
                     );
-                    assert!(find_named(&built.root, "ime-network-badge").is_some());
+                    assert!(find_named(&built.root, "ime-cand-indicator").is_some());
+                    assert!(find_named(&built.root, "ime-page-prev").is_some());
+                    assert!(find_named(&built.root, "ime-page-next").is_some());
+                    assert!(find_named(&built.root, "ime-preedit").is_none());
+                    assert!(find_named(&built.root, "ime-engine-badge").is_none());
+                    assert!(find_named(&built.root, "ime-network-badge").is_none());
                     assert!(find_named(&built.root, "ime-menu-pin-1").is_some());
                     assert!(find_named(&built.root, "ime-menu-delete-1").is_some());
                 }
+
+                // Single-row horizontal bar without context menu stays compact (~42px at 1x)
+                // and clamps an out-of-range selection cleanly.
+                let mut single = sample_state(CandidateLayout::Horizontal);
+                single.selected = 99;
+                let single_built = build_candidate_scene(&single, &settings, &mut renderer);
+                assert!(find_named(&single_built.root, "ime-bar").is_some());
+                assert!(find_named(&single_built.root, "ime-cand-indicator").is_some());
+                assert!(find_named(&single_built.root, "ime-preedit").is_none());
+
+                // Legacy non-inline clients can still request the fallback preedit row.
+                single.show_preedit_fallback = true;
+                let fallback_built = build_candidate_scene(&single, &settings, &mut renderer);
+                assert!(find_named(&fallback_built.root, "ime-preedit").is_some());
 
                 let cap = build_capsule_scene(
                     &CapsuleState {

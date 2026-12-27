@@ -1259,6 +1259,10 @@ pub struct AppImageManifest {
     pub categories: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mime_types: Vec<String>,
+    /// File stem of the payload's `.desktop` entry (e.g. `org.kde.kdenlive`),
+    /// used to scope per-app D-Bus ownership without widening `org.kde.*`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desktop_id: Option<String>,
     /// `Version=` from the payload's desktop file, for display.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,

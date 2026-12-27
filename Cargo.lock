@@ -732,6 +732,7 @@ dependencies = [
  "anyhow",
  "aurora-apps",
  "aurora-common",
+ "serde_json",
 ]
 
 [[package]]

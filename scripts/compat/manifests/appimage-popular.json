@@ -1,0 +1,1237 @@
+{
+  "snapshot_date": "2026-12-27T12:52:18Z",
+  "sources": {
+    "portable_linux_apps_am": {
+      "url": "https://raw.githubusercontent.com/ivan-hc/AM/main/programs/x86_64-apps",
+      "entries_seen": 11524
+    },
+    "appimage_github_io": {
+      "url": "https://appimage.github.io/feed.json",
+      "entries_seen": 5458
+    },
+    "appimagehub": {
+      "url": "https://www.appimagehub.com/browse?ord=down",
+      "status": "timeout_or_error: <urlopen error [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed: Hostname mismatch, certificate is not valid for 'www.appimagehub.com'. (_ssl.c:1001)>"
+    }
+  },
+  "count": 78,
+  "apps": [
+    {
+      "slug": "obsidian",
+      "name": "Obsidian",
+      "version": "v1.16.2",
+      "category": "Productivity",
+      "toolkit_hint": "Electron",
+      "download_url": "https://github.com/obsidianmd/obsidian-releases/releases/download/v1.16.2/Obsidian-1.16.2.AppImage",
+      "filename": "Obsidian-1.16.2.AppImage",
+      "size_bytes": 134831776,
+      "sources": [
+        "portable-linux-apps(AM)",
+        "appimage.github.io"
+      ],
+      "notes": "Knowledge base",
+      "rank": 1
+    },
+    {
+      "slug": "bitwarden",
+      "name": "Bitwarden",
+      "version": "desktop-v2026.11.2",
+      "category": "Security",
+      "toolkit_hint": "Electron",
+      "download_url": "https://github.com/bitwarden/clients/releases/download/desktop-v2026.11.2/bit-Bitwarden-2026.11.2-x86_64.AppImage",
+      "filename": "bit-Bitwarden-2026.11.2-x86_64.AppImage",
+      "size_bytes": 164800909,
+      "sources": [
+        "portable-linux-apps(AM)",
+        "appimage.github.io"
+      ],
+      "notes": "Password manager (desktop release)",
+      "rank": 2
+    },
+    {
+      "slug": "keepassxc",
+      "name": "KeePassXC",
+      "version": "2.8.0",
+      "category": "Security",
+      "toolkit_hint": "Qt",
+      "download_url": "https://github.com/keepassxreboot/keepassxc/releases/download/2.8.0/KeePassXC-2.8.0-1-x86_64.AppImage",
+      "filename": "KeePassXC-2.8.0-1-x86_64.AppImage",
+      "size_bytes": 52062712,
+      "sources": [
+        "portable-linux-apps(AM)",
+        "appimage.github.io"
+      ],
+      "notes": "Password manager",
+      "rank": 3
+    },
+    {
+      "slug": "audacity",
+      "name": "Audacity",
+      "version": "Audacity-4.0.2",
+      "category": "Audio",
+      "toolkit_hint": "wxWidgets/Qt",
+      "download_url": "https://github.com/audacity/audacity/releases/download/Audacity-4.0.2/audacity-linux-4.0.2-x86_64.AppImage",
+      "filename": "audacity-linux-4.0.2-x86_64.AppImage",
+      "size_bytes": 73726456,
+      "sources": [
+        "portable-linux-apps(AM)",
+        "appimage.github.io"
+      ],
+      "notes": "Audio editor",
+      "rank": 4
+    },
+    {
+      "slug": "krita",
+      "name": "Krita",
+      "version": "6.0.5",
+      "category": "Graphics",
+      "toolkit_hint": "Qt",
+      "download_url": "https://download.kde.org/stable/krita/6.0.5/krita-6.0.5-x86_64.AppImage",
+      "filename": "krita-6.0.5-x86_64.AppImage",
+      "size_bytes": 403442168,
+      "sources": [
+        "portable-linux-apps(AM)",
+        "appimage.github.io"
+      ],
+      "notes": "Digital painting",
+      "rank": 5
+    },
+    {
+      "slug": "kdenlive",
+      "name": "Kdenlive",
+      "version": "26.12",
+      "category": "Video",
+      "toolkit_hint": "Qt",
+      "download_url": "https://download.kde.org/stable/kdenlive/26.12/linux/kdenlive-26.12.0-x86_64.AppImage",
+      "filename": "kdenlive-26.12.0-x86_64.AppImage",
+      "size_bytes": 217762296,
+      "sources": [
+        "portable-linux-apps(AM)",
+        "appimage.github.io"
+      ],
+      "notes": "Video editor",
+      "rank": 6
+    },
+    {
+      "slug": "artcraftlauncher",
+      "name": "ArtCraftLauncher",
+      "version": "v0.21.3",
+      "category": "Graphics",
+      "toolkit_hint": "Electron/Custom",
+      "download_url": "https://github.com/storytold/craft-launcher/releases/download/v0.21.3/artcraft-launcher-0.21.3-linux-x86_64.AppImage",
+      "filename": "artcraft-launcher-0.21.3-linux-x86_64.AppImage",
+      "size_bytes": 25446904,
+      "sources": [
+        "upstream-official-release"
+      ],
+      "notes": "ArtCraft launcher",
+      "rank": 7
+    },
+    {
+      "slug": "godot",
+      "name": "Godot Engine",
+      "version": "4.7.2@2026-12-07_1796681106",
+      "category": "Development",
+      "toolkit_hint": "Custom/OpenGL",
+      "download_url": "https://github.com/pkgforge-dev/Godot-AppImage/releases/download/4.7.2%402026-12-07_1796681106/Godot_Engine-4.7.2-anylinux-x86_64.AppImage",
+      "filename": "Godot_Engine-4.7.2-anylinux-x86_64.AppImage",
+      "size_bytes": 137727548,
+      "sources": [
+        "portable-linux-apps(AM)",
+        "appimage.github.io"
+      ],
+      "notes": "Game engine (AM/pkgforge AppImage)",
+      "rank": 8
+    },
+    {
+      "slug": "blender",
+      "name": "Blender",
+      "version": "continuous-stable",
+      "category": "Graphics",
+      "toolkit_hint": "Custom/OpenGL",
+      "download_url": "https://github.com/ivan-hc/Blender-appimage/releases/download/continuous-stable/Blender-5.3.0-stable+v53.02f0899d78e3-x86_64.AppImage",
+      "filename": "Blender-5.3.0-stable+v53.02f0899d78e3-x86_64.AppImage",
+      "size_bytes": 471255544,
+      "sources": [
+        "portable-linux-apps(AM)"
+      ],
+      "notes": "3D creation suite",
+      "rank": 9
+    },
+    {
+      "slug": "qqmusic",
+      "name": "QQ Music",
+      "version": "1.1.5",
+      "category": "Audio",
+      "toolkit_hint": "Electron",
+      "download_url": "https://dldir1.qq.com/music/clntupate/linux/AppImage/qqmusic-1.1.5.AppImage",
+      "filename": "qqmusic-1.1.5.AppImage",
+      "size_bytes": 85298278,
+      "sources": [
+        "appimage.github.io"
+      ],
+      "notes": "Chinese music client",
+      "rank": 10
+    },
+    {
+      "slug": "wechat",
+      "name": "WeChat",
+      "version": "",
+      "category": "Network",
+      "toolkit_hint": "Qt/Custom",
+      "download_url": "https://dldir1v6.qq.com/weixin/Universal/Linux/WeChatLinux_x86_64.AppImage",
+      "filename": "WeChatLinux_x86_64.AppImage",
+      "size_bytes": 316848632,
+      "sources": [
+        "portable-linux-apps(AM)"
+      ],
+      "notes": "Chinese messaging client",
+      "rank": 11
+    },
+    {
+      "slug": "localsend",
+      "name": "LocalSend",
+      "version": "v1.19.1",
+      "category": "Network",
+      "toolkit_hint": "Flutter",
+      "download_url": "https://github.com/localsend/localsend/releases/download/v1.19.1/LocalSend-1.19.1-linux-x86-64.AppImage",
+      "filename": "LocalSend-1.19.1-linux-x86-64.AppImage",
+      "size_bytes": 61809856,
+      "sources": [
+        "portable-linux-apps(AM)"
+      ],
+      "notes": "Local file sharing",
+      "rank": 12
+    },
+    {
+      "slug": "ksnip",
+      "name": "ksnip",
+      "version": "v1.10.1",
+      "category": "Utility",
+      "toolkit_hint": "Qt",
+      "download_url": "https://github.com/ksnip/ksnip/releases/download/v1.10.1/ksnip-1.10.1-x86_64.AppImage",
+      "filename": "ksnip-1.10.1-x86_64.AppImage",
+      "size_bytes": 32269504,
+      "sources": [
+        "portable-linux-apps(AM)",
+        "appimage.github.io"
+      ],
+      "notes": "Screenshot tool (X11)",
+      "rank": 13
+    },
+    {
+      "slug": "flameshot",
+      "name": "Flameshot",
+      "version": "v15.0.0",
+      "category": "Utility",
+      "toolkit_hint": "Qt",
+      "download_url": "https://github.com/flameshot-org/flameshot/releases/download/v15.0.0/Flameshot-15.0.0.x86_64.AppImage",
+      "filename": "Flameshot-15.0.0.x86_64.AppImage",
+      "size_bytes": 58296824,
+      "sources": [
+        "portable-linux-apps(AM)",
+        "appimage.github.io"
+      ],
+      "notes": "Screenshot tool",
+      "rank": 14
+    },
+    {
+      "slug": "joplin",
+      "name": "Joplin",
+      "version": "v3.7.27",
+      "category": "Productivity",
+      "toolkit_hint": "Electron",
+      "download_url": "https://github.com/laurent22/joplin/releases/download/v3.7.27/Joplin-3.7.27.AppImage",
+      "filename": "Joplin-3.7.27.AppImage",
+      "size_bytes": 207403448,
+      "sources": [
+        "portable-linux-apps(AM)",
+        "appimage.github.io"
+      ],
+      "notes": "Note taking",
+      "rank": 15
+    },
+    {
+      "slug": "logseq",
+      "name": "Logseq",
+      "version": "2.0.4",
+      "category": "Productivity",
+      "toolkit_hint": "Electron",
+      "download_url": "https://github.com/logseq/logseq/releases/download/2.0.4/Logseq-linux-x86_64-2.0.4.AppImage",
+      "filename": "Logseq-linux-x86_64-2.0.4.AppImage",
+      "size_bytes": 182306797,
+      "sources": [
+        "portable-linux-apps(AM)"
+      ],
+      "notes": "Knowledge graph",
+      "rank": 16
+    },
+    {
+      "slug": "zettlr",
+      "name": "Zettlr",
+      "version": "v4.11.1",
+      "category": "Productivity",
+      "toolkit_hint": "Electron",
+      "download_url": "https://github.com/Zettlr/Zettlr/releases/download/v4.11.1/Zettlr-4.11.1-x86_64.AppImage",
+      "filename": "Zettlr-4.11.1-x86_64.AppImage",
+      "size_bytes": 173072436,
+      "sources": [
+        "portable-linux-apps(AM)",
+        "appimage.github.io"
+      ],
+      "notes": "Markdown editor",
+      "rank": 17
+    },
+    {
+      "slug": "marktext",
+      "name": "MarkText",
+      "version": "v0.24.0",
+      "category": "Productivity",
+      "toolkit_hint": "Electron",
+      "download_url": "https://github.com/marktext/marktext/releases/download/v0.24.0/marktext-linux-0.24.0.AppImage",
+      "filename": "marktext-linux-0.24.0.AppImage",
+      "size_bytes": 177672554,
+      "sources": [
+        "portable-linux-apps(AM)",
+        "appimage.github.io"
+      ],
+      "notes": "Markdown editor",
+      "rank": 18
+    },
+    {
+      "slug": "anytype",
+      "name": "Anytype",
+      "version": "v0.58.0",
+      "category": "Productivity",
+      "toolkit_hint": "Electron",
+      "download_url": "https://github.com/anyproto/anytype-ts/releases/download/v0.58.0/Anytype-0.58.0.AppImage",
+      "filename": "Anytype-0.58.0.AppImage",
+      "size_bytes": 293096572,
+      "sources": [
+        "portable-linux-apps(AM)"
+      ],
+      "notes": "Local-first workspace",
+      "rank": 19
+    },
+    {
+      "slug": "standard-notes",
+      "name": "Standard Notes",
+      "version": "@standardnotes/desktop@3.203.7",
+      "category": "Productivity",
+      "toolkit_hint": "Electron",
+      "download_url": "https://github.com/standardnotes/app/releases/download/%40standardnotes%2Fdesktop%403.203.7/standard-notes-3.203.7-linux-x86_64.AppImage",
+      "filename": "standard-notes-3.203.7-linux-x86_64.AppImage",
+      "size_bytes": 167162293,
+      "sources": [
+        "portable-linux-apps(AM)",
+        "appimage.github.io"
+      ],
+      "notes": "Encrypted notes",
+      "rank": 20
+    },
+    {
+      "slug": "notesnook",
+      "name": "Notesnook",
+      "version": "v3.4.15",
+      "category": "Productivity",
+      "toolkit_hint": "Electron",
+      "download_url": "https://github.com/streetwriters/notesnook/releases/download/v3.4.15/notesnook_linux_x86_64.AppImage",
+      "filename": "notesnook_linux_x86_64.AppImage",
+      "size_bytes": 113996054,
+      "sources": [
+        "portable-linux-apps(AM)"
+      ],
+      "notes": "Private notes",
+      "rank": 21
+    },
+    {
+      "slug": "freecad",
+      "name": "FreeCAD",
+      "version": "26.3",
+      "category": "Graphics",
+      "toolkit_hint": "Qt",
+      "download_url": "https://github.com/FreeCAD/FreeCAD/releases/download/26.3/FreeCAD_26.3-Linux-x86_64.AppImage",
+      "filename": "FreeCAD_26.3-Linux-x86_64.AppImage",
+      "size_bytes": 767343096,
+      "sources": [
+        "portable-linux-apps(AM)",
+        "appimage.github.io"
+      ],
+      "notes": "3D CAD modeler",
+      "rank": 22
+    },
+    {
+      "slug": "inkscape",
+      "name": "Inkscape",
+      "version": "continuous",
+      "category": "Graphics",
+      "toolkit_hint": "GTK",
+      "download_url": "https://github.com/ivan-hc/Inkscape-appimage/releases/download/continuous/Inkscape_1.4.4-9-archimage5.0-x86_64.AppImage",
+      "filename": "Inkscape_1.4.4-9-archimage5.0-x86_64.AppImage",
+      "size_bytes": 127179256,
+      "sources": [
+        "portable-linux-apps(AM)",
+        "appimage.github.io"
+      ],
+      "notes": "Vector graphics",
+      "rank": 23
+    },
+    {
+      "slug": "gimp",
+      "name": "GIMP",
+      "version": "continuous-stable",
+      "category": "Graphics",
+      "toolkit_hint": "GTK",
+      "download_url": "https://github.com/ivan-hc/GIMP-appimage/releases/download/continuous-stable/GNU-Image-Manipulation-Program_3.2.8-2-archimage5.0-x86_64.AppImage",
+      "filename": "GNU-Image-Manipulation-Program_3.2.8-2-archimage5.0-x86_64.AppImage",
+      "size_bytes": 191801848,
+      "sources": [
+        "portable-linux-apps(AM)",
+        "appimage.github.io"
+      ],
+      "notes": "Image editor (AM community AppImage)",
+      "rank": 24
+    },
+    {
+      "slug": "darktable",
+      "name": "darktable",
+      "version": "release-5.8.0",
+      "category": "Graphics",
+      "toolkit_hint": "GTK",
+      "download_url": "https://github.com/darktable-org/darktable/releases/download/release-5.8.0/Darktable-5.8.0-x86_64.AppImage",
+      "filename": "Darktable-5.8.0-x86_64.AppImage",
+      "size_bytes": 185870840,
+      "sources": [
+        "portable-linux-apps(AM)",
+        "appimage.github.io"
+      ],
+      "notes": "RAW photo workflow",
+      "rank": 25
+    },
+    {
+      "slug": "upscayl",
+      "name": "Upscayl",
+      "version": "v2.15.0",
+      "category": "Graphics",
+      "toolkit_hint": "Electron",
+      "download_url": "https://github.com/upscayl/upscayl/releases/download/v2.15.0/upscayl-2.15.0-linux.AppImage",
+      "filename": "upscayl-2.15.0-linux.AppImage",
+      "size_bytes": 312749864,
+      "sources": [
+        "portable-linux-apps(AM)",
+        "appimage.github.io"
+      ],
+      "notes": "AI image upscaler",
+      "rank": 26
+    },
+    {
+      "slug": "drawio",
+      "name": "draw.io",
+      "version": "v33.0.9",
+      "category": "Graphics",
+      "toolkit_hint": "Electron",
+      "download_url": "https://github.com/jgraph/drawio-desktop/releases/download/v33.0.9/drawio-x86_64-33.0.9.AppImage",
+      "filename": "drawio-x86_64-33.0.9.AppImage",
+      "size_bytes": 156847378,
+      "sources": [
+        "portable-linux-apps(AM)",
+        "appimage.github.io"
+      ],
+      "notes": "Diagram editor",
+      "rank": 27
+    },
+    {
+      "slug": "pencils2d",
+      "name": "Pencil2D",
+      "version": "v0.7.2",
+      "category": "Graphics",
+      "toolkit_hint": "Qt",
+      "download_url": "https://github.com/pencil2d/pencil/releases/download/v0.7.2/pencil2d-linux-amd64-v0.7.2.AppImage",
+      "filename": "pencil2d-linux-amd64-v0.7.2.AppImage",
+      "size_bytes": 60471800,
+      "sources": [
+        "upstream-official-release"
+      ],
+      "notes": "2D animation",
+      "rank": 28
+    },
+    {
+      "slug": "musescore",
+      "name": "MuseScore Studio",
+      "version": "v4.7.8",
+      "category": "Audio",
+      "toolkit_hint": "Qt",
+      "download_url": "https://github.com/musescore/MuseScore/releases/download/v4.7.8/MuseScore-Studio-4.7.8.261202124-x86_64.AppImage",
+      "filename": "MuseScore-Studio-4.7.8.261202124-x86_64.AppImage",
+      "size_bytes": 192752120,
+      "sources": [
+        "portable-linux-apps(AM)",
+        "appimage.github.io"
+      ],
+      "notes": "Music notation",
+      "rank": 29
+    },
+    {
+      "slug": "lmms",
+      "name": "LMMS",
+      "version": "v1.2.2",
+      "category": "Audio",
+      "toolkit_hint": "Qt",
+      "download_url": "https://github.com/LMMS/lmms/releases/download/v1.2.2/lmms-1.2.2-linux-x86_64.AppImage",
+      "filename": "lmms-1.2.2-linux-x86_64.AppImage",
+      "size_bytes": 96362536,
+      "sources": [
+        "portable-linux-apps(AM)",
+        "appimage.github.io"
+      ],
+      "notes": "Digital audio workstation",
+      "rank": 30
+    },
+    {
+      "slug": "losslesscut",
+      "name": "LosslessCut",
+      "version": "v3.70.2",
+      "category": "Video",
+      "toolkit_hint": "Electron",
+      "download_url": "https://github.com/mifi/lossless-cut/releases/download/v3.70.2/LosslessCut-linux-x86_64.AppImage",
+      "filename": "LosslessCut-linux-x86_64.AppImage",
+      "size_bytes": 221357823,
+      "sources": [
+        "appimage.github.io"
+      ],
+      "notes": "Lossless video trimmer",
+      "rank": 31
+    },
+    {
+      "slug": "shotcut",
+      "name": "Shotcut",
+      "version": "v26.11.15",
+      "category": "Video",
+      "toolkit_hint": "Qt",
+      "download_url": "https://github.com/mltframework/shotcut/releases/download/v26.11.15/shotcut-linux-x86_64-26.11.15.AppImage",
+      "filename": "shotcut-linux-x86_64-26.11.15.AppImage",
+      "size_bytes": 216413376,
+      "sources": [
+        "portable-linux-apps(AM)",
+        "appimage.github.io"
+      ],
+      "notes": "Video editor",
+      "rank": 32
+    },
+    {
+      "slug": "freetube",
+      "name": "FreeTube",
+      "version": "v0.26.1-beta",
+      "category": "Video",
+      "toolkit_hint": "Electron",
+      "download_url": "https://github.com/FreeTubeApp/FreeTube/releases/download/v0.26.1-beta/freetube-0.26.1-beta-amd64.AppImage",
+      "filename": "freetube-0.26.1-beta-amd64.AppImage",
+      "size_bytes": 118978837,
+      "sources": [
+        "portable-linux-apps(AM)",
+        "appimage.github.io"
+      ],
+      "notes": "YouTube client",
+      "rank": 33
+    },
+    {
+      "slug": "heroic",
+      "name": "Heroic Games Launcher",
+      "version": "v2.22.4",
+      "category": "Game",
+      "toolkit_hint": "Electron",
+      "download_url": "https://github.com/Heroic-Games-Launcher/HeroicGamesLauncher/releases/download/v2.22.4/Heroic-2.22.4-linux-x86_64.AppImage",
+      "filename": "Heroic-2.22.4-linux-x86_64.AppImage",
+      "size_bytes": 158632422,
+      "sources": [
+        "portable-linux-apps(AM)",
+        "appimage.github.io"
+      ],
+      "notes": "Epic/GOG/Amazon launcher",
+      "rank": 34
+    },
+    {
+      "slug": "prismlauncher",
+      "name": "Prism Launcher",
+      "version": "12.0.0",
+      "category": "Game",
+      "toolkit_hint": "Qt",
+      "download_url": "https://github.com/PrismLauncher/PrismLauncher/releases/download/12.0.0/PrismLauncher-Linux-x86_64.AppImage",
+      "filename": "PrismLauncher-Linux-x86_64.AppImage",
+      "size_bytes": 98427192,
+      "sources": [
+        "portable-linux-apps(AM)",
+        "appimage.github.io"
+      ],
+      "notes": "Minecraft launcher",
+      "rank": 35
+    },
+    {
+      "slug": "pcsx2",
+      "name": "PCSX2",
+      "version": "v2.8.2",
+      "category": "Game",
+      "toolkit_hint": "Qt",
+      "download_url": "https://github.com/PCSX2/pcsx2/releases/download/v2.8.2/pcsx2-v2.8.2-linux-appimage-x64-Qt.AppImage",
+      "filename": "pcsx2-v2.8.2-linux-appimage-x64-Qt.AppImage",
+      "size_bytes": 60119544,
+      "sources": [
+        "portable-linux-apps(AM)"
+      ],
+      "notes": "PS2 emulator",
+      "rank": 36
+    },
+    {
+      "slug": "rpcs3",
+      "name": "RPCS3",
+      "version": "build-127867be7ace3eb40b2bdc0ac0b2e75bfedce18b",
+      "category": "Game",
+      "toolkit_hint": "Qt",
+      "download_url": "https://github.com/RPCS3/rpcs3-binaries-linux/releases/download/build-127867be7ace3eb40b2bdc0ac0b2e75bfedce18b/rpcs3-v0.0.44-20783-127867be_linux64.AppImage",
+      "filename": "rpcs3-v0.0.44-20783-127867be_linux64.AppImage",
+      "size_bytes": 84066152,
+      "sources": [
+        "portable-linux-apps(AM)",
+        "appimage.github.io"
+      ],
+      "notes": "PS3 emulator",
+      "rank": 37
+    },
+    {
+      "slug": "ppsspp",
+      "name": "PPSSPP",
+      "version": "v2.0.2",
+      "category": "Game",
+      "toolkit_hint": "Qt/SDL",
+      "download_url": "https://github.com/hrydgard/ppsspp/releases/download/v2.0.2/PPSSPP-v2.0.2-anylinux-x86_64.AppImage",
+      "filename": "PPSSPP-v2.0.2-anylinux-x86_64.AppImage",
+      "size_bytes": 61331557,
+      "sources": [
+        "portable-linux-apps(AM)",
+        "appimage.github.io"
+      ],
+      "notes": "PSP emulator",
+      "rank": 38
+    },
+    {
+      "slug": "flycast",
+      "name": "Flycast",
+      "version": "v2.7",
+      "category": "Game",
+      "toolkit_hint": "SDL/OpenGL",
+      "download_url": "https://github.com/flyinghead/flycast/releases/download/v2.7/flycast-x86_64-2.7.AppImage",
+      "filename": "flycast-x86_64-2.7.AppImage",
+      "size_bytes": 20396536,
+      "sources": [
+        "portable-linux-apps(AM)"
+      ],
+      "notes": "Dreamcast emulator",
+      "rank": 39
+    },
+    {
+      "slug": "duckstation",
+      "name": "DuckStation",
+      "version": "latest",
+      "category": "Game",
+      "toolkit_hint": "Qt",
+      "download_url": "https://github.com/stenzek/duckstation/releases/download/latest/DuckStation-x64-SSE2.AppImage",
+      "filename": "DuckStation-x64-SSE2.AppImage",
+      "size_bytes": 97636640,
+      "sources": [
+        "portable-linux-apps(AM)",
+        "appimage.github.io"
+      ],
+      "notes": "PS1 emulator",
+      "rank": 40
+    },
+    {
+      "slug": "azahar",
+      "name": "Azahar",
+      "version": "2127.1.1",
+      "category": "Game",
+      "toolkit_hint": "Qt",
+      "download_url": "https://github.com/azahar-emu/azahar/releases/download/2127.1.1/azahar.AppImage",
+      "filename": "azahar.AppImage",
+      "size_bytes": 135600632,
+      "sources": [
+        "portable-linux-apps(AM)"
+      ],
+      "notes": "3DS emulator",
+      "rank": 41
+    },
+    {
+      "slug": "heroic-umu",
+      "name": "ProtonUp-Qt",
+      "version": "v2.16.0",
+      "category": "Game",
+      "toolkit_hint": "Qt",
+      "download_url": "https://github.com/DavidoTek/ProtonUp-Qt/releases/download/v2.16.0/ProtonUp-Qt-2.16.0-x86_64.AppImage",
+      "filename": "ProtonUp-Qt-2.16.0-x86_64.AppImage",
+      "size_bytes": 57752056,
+      "sources": [
+        "portable-linux-apps(AM)"
+      ],
+      "notes": "Proton compatibility manager",
+      "rank": 42
+    },
+    {
+      "slug": "vesktop",
+      "name": "Vesktop",
+      "version": "v1.7.3",
+      "category": "Network",
+      "toolkit_hint": "Electron",
+      "download_url": "https://github.com/Vencord/Vesktop/releases/download/v1.7.3/Vesktop-1.7.3.AppImage",
+      "filename": "Vesktop-1.7.3.AppImage",
+      "size_bytes": 119780072,
+      "sources": [
+        "portable-linux-apps(AM)"
+      ],
+      "notes": "Discord client",
+      "rank": 43
+    },
+    {
+      "slug": "ferdium",
+      "name": "Ferdium",
+      "version": "v7.2.3",
+      "category": "Network",
+      "toolkit_hint": "Electron",
+      "download_url": "https://github.com/ferdium/ferdium-app/releases/download/v7.2.3/Ferdium-linux-Portable-7.2.3-x86_64.AppImage",
+      "filename": "Ferdium-linux-Portable-7.2.3-x86_64.AppImage",
+      "size_bytes": 173196736,
+      "sources": [
+        "portable-linux-apps(AM)",
+        "appimage.github.io"
+      ],
+      "notes": "Multi-service messenger",
+      "rank": 44
+    },
+    {
+      "slug": "session",
+      "name": "Session",
+      "version": "v1.19.2",
+      "category": "Network",
+      "toolkit_hint": "Electron",
+      "download_url": "https://github.com/session-foundation/session-desktop/releases/download/v1.19.2/session-desktop-linux-x86_64-1.19.2.AppImage",
+      "filename": "session-desktop-linux-x86_64-1.19.2.AppImage",
+      "size_bytes": 175314760,
+      "sources": [
+        "appimage.github.io"
+      ],
+      "notes": "Private messenger",
+      "rank": 45
+    },
+    {
+      "slug": "zen-browser",
+      "name": "Zen Browser",
+      "version": "1.28b",
+      "category": "Network",
+      "toolkit_hint": "Gecko/GTK",
+      "download_url": "https://github.com/zen-browser/desktop/releases/download/1.28b/zen-x86_64.AppImage",
+      "filename": "zen-x86_64.AppImage",
+      "size_bytes": 151627904,
+      "sources": [
+        "portable-linux-apps(AM)"
+      ],
+      "notes": "Firefox-based browser",
+      "rank": 46
+    },
+    {
+      "slug": "floorp",
+      "name": "Floorp",
+      "version": "v12.21.6-daylight.1@2026-12-22_1797974104",
+      "category": "Network",
+      "toolkit_hint": "Gecko/GTK",
+      "download_url": "https://github.com/Portable-Linux-Apps/floorp-AppImage/releases/download/v12.21.6-daylight.1%402026-12-22_1797974104/Floorp-v12.21.6-daylight.1-x86_64.AppImage",
+      "filename": "Floorp-v12.21.6-daylight.1-x86_64.AppImage",
+      "size_bytes": 125868160,
+      "sources": [
+        "portable-linux-apps(AM)",
+        "appimage.github.io"
+      ],
+      "notes": "Firefox-based browser",
+      "rank": 47
+    },
+    {
+      "slug": "rustdesk",
+      "name": "RustDesk",
+      "version": "1.5.5",
+      "category": "Network",
+      "toolkit_hint": "Flutter",
+      "download_url": "https://github.com/rustdesk/rustdesk/releases/download/1.5.5/rustdesk-1.5.5-x86_64.AppImage",
+      "filename": "rustdesk-1.5.5-x86_64.AppImage",
+      "size_bytes": 89164280,
+      "sources": [
+        "portable-linux-apps(AM)",
+        "appimage.github.io"
+      ],
+      "notes": "Remote desktop",
+      "rank": 48
+    },
+    {
+      "slug": "nextcloud",
+      "name": "Nextcloud Desktop",
+      "version": "v35.0.7",
+      "category": "Network",
+      "toolkit_hint": "Qt",
+      "download_url": "https://github.com/nextcloud-releases/desktop/releases/download/v35.0.7/Nextcloud-35.0.7-x86_64.AppImage",
+      "filename": "Nextcloud-35.0.7-x86_64.AppImage",
+      "size_bytes": 63764984,
+      "sources": [
+        "portable-linux-apps(AM)",
+        "appimage.github.io"
+      ],
+      "notes": "Cloud sync client",
+      "rank": 49
+    },
+    {
+      "slug": "telegram",
+      "name": "Telegram Desktop",
+      "version": "v7.5.4@2026-12-22_1797973899",
+      "category": "Network",
+      "toolkit_hint": "Qt",
+      "download_url": "https://github.com/Portable-Linux-Apps/Telegram-AppImage/releases/download/v7.5.4%402026-12-22_1797973899/Telegram-v7.5.4-x86_64.AppImage",
+      "filename": "Telegram-v7.5.4-x86_64.AppImage",
+      "size_bytes": 110442624,
+      "sources": [
+        "portable-linux-apps(AM)"
+      ],
+      "notes": "Messaging client (AM AppImage)",
+      "rank": 50
+    },
+    {
+      "slug": "vscodium",
+      "name": "VSCodium",
+      "version": "1.143.17232",
+      "category": "Development",
+      "toolkit_hint": "Electron",
+      "download_url": "https://github.com/VSCodium/vscodium/releases/download/1.143.17232/VSCodium-1.143.17232-anylinux-x86_64.AppImage",
+      "filename": "VSCodium-1.143.17232-anylinux-x86_64.AppImage",
+      "size_bytes": 194749973,
+      "sources": [
+        "portable-linux-apps(AM)"
+      ],
+      "notes": "Code editor",
+      "rank": 51
+    },
+    {
+      "slug": "bruno",
+      "name": "Bruno",
+      "version": "v4.4.0",
+      "category": "Development",
+      "toolkit_hint": "Electron",
+      "download_url": "https://github.com/usebruno/bruno/releases/download/v4.4.0/bruno_4.4.0_x86_64_linux.AppImage",
+      "filename": "bruno_4.4.0_x86_64_linux.AppImage",
+      "size_bytes": 174813608,
+      "sources": [
+        "portable-linux-apps(AM)"
+      ],
+      "notes": "API client",
+      "rank": 52
+    },
+    {
+      "slug": "insomnia",
+      "name": "Insomnia",
+      "version": "core@13.5.0",
+      "category": "Development",
+      "toolkit_hint": "Electron",
+      "download_url": "https://github.com/Kong/insomnia/releases/download/core%4013.5.0/Insomnia.Core-13.5.0.AppImage",
+      "filename": "Insomnia.Core-13.5.0.AppImage",
+      "size_bytes": 677456481,
+      "sources": [
+        "portable-linux-apps(AM)",
+        "appimage.github.io"
+      ],
+      "notes": "API client",
+      "rank": 53
+    },
+    {
+      "slug": "beekeeper-studio",
+      "name": "Beekeeper Studio",
+      "version": "v6.3.7",
+      "category": "Development",
+      "toolkit_hint": "Electron",
+      "download_url": "https://github.com/beekeeper-studio/beekeeper-studio/releases/download/v6.3.7/Beekeeper-Studio-6.3.7.AppImage",
+      "filename": "Beekeeper-Studio-6.3.7.AppImage",
+      "size_bytes": 364290184,
+      "sources": [
+        "portable-linux-apps(AM)",
+        "appimage.github.io"
+      ],
+      "notes": "SQL client",
+      "rank": 54
+    },
+    {
+      "slug": "lapce",
+      "name": "Lapce",
+      "version": "v0.4.6@2026-12-21_1797893525",
+      "category": "Development",
+      "toolkit_hint": "Floem/Wayland",
+      "download_url": "https://github.com/Portable-Linux-Apps/lapce-AppImage/releases/download/v0.4.6%402026-12-21_1797893525/Lapce-v0.4.6-x86_64.AppImage",
+      "filename": "Lapce-v0.4.6-x86_64.AppImage",
+      "size_bytes": 20711552,
+      "sources": [
+        "portable-linux-apps(AM)"
+      ],
+      "notes": "Rust code editor",
+      "rank": 55
+    },
+    {
+      "slug": "orcaslicer",
+      "name": "OrcaSlicer",
+      "version": "v2.5.4",
+      "category": "Graphics",
+      "toolkit_hint": "wxWidgets/GTK",
+      "download_url": "https://github.com/OrcaSlicer/OrcaSlicer/releases/download/v2.5.4/OrcaSlicer_Linux_AppImage_Ubuntu2404_V2.5.4.AppImage",
+      "filename": "OrcaSlicer_Linux_AppImage_Ubuntu2404_V2.5.4.AppImage",
+      "size_bytes": 201214456,
+      "sources": [
+        "portable-linux-apps(AM)"
+      ],
+      "notes": "3D printer slicer",
+      "rank": 56
+    },
+    {
+      "slug": "cura",
+      "name": "UltiMaker Cura",
+      "version": "5.14.1",
+      "category": "Graphics",
+      "toolkit_hint": "Qt",
+      "download_url": "https://github.com/Ultimaker/Cura/releases/download/5.14.1/UltiMaker-Cura-5.14.1-linux-X64.AppImage",
+      "filename": "UltiMaker-Cura-5.14.1-linux-X64.AppImage",
+      "size_bytes": 371010040,
+      "sources": [
+        "portable-linux-apps(AM)",
+        "appimage.github.io"
+      ],
+      "notes": "3D printer slicer",
+      "rank": 57
+    },
+    {
+      "slug": "cryptomator",
+      "name": "Cryptomator",
+      "version": "1.20.0",
+      "category": "Security",
+      "toolkit_hint": "JavaFX",
+      "download_url": "https://github.com/cryptomator/cryptomator/releases/download/1.20.0/cryptomator-1.20.0-x86_64.AppImage",
+      "filename": "cryptomator-1.20.0-x86_64.AppImage",
+      "size_bytes": 59128312,
+      "sources": [
+        "portable-linux-apps(AM)",
+        "appimage.github.io"
+      ],
+      "notes": "Cloud encryption",
+      "rank": 58
+    },
+    {
+      "slug": "rpi-imager",
+      "name": "Raspberry Pi Imager",
+      "version": "v2.1.0",
+      "category": "Utility",
+      "toolkit_hint": "Qt",
+      "download_url": "https://github.com/raspberrypi/rpi-imager/releases/download/v2.1.0/imager-cli_2.1.0_amd64.AppImage",
+      "filename": "imager-cli_2.1.0_amd64.AppImage",
+      "size_bytes": 11938296,
+      "sources": [
+        "portable-linux-apps(AM)"
+      ],
+      "notes": "SD card imager",
+      "rank": 59
+    },
+    {
+      "slug": "onlyoffice",
+      "name": "ONLYOFFICE Desktop Editors",
+      "version": "v10.0.0",
+      "category": "Office",
+      "toolkit_hint": "Qt",
+      "download_url": "https://github.com/ONLYOFFICE/appimage-desktopeditors/releases/download/v10.0.0/DesktopEditors-x86_64.AppImage",
+      "filename": "DesktopEditors-x86_64.AppImage",
+      "size_bytes": 425810424,
+      "sources": [
+        "portable-linux-apps(AM)",
+        "appimage.github.io"
+      ],
+      "notes": "Office suite",
+      "rank": 60
+    },
+    {
+      "slug": "libreoffice",
+      "name": "LibreOffice",
+      "version": "20261220-213318",
+      "category": "Office",
+      "toolkit_hint": "GTK/VCL",
+      "download_url": "https://github.com/ivan-hc/LibreOffice-appimage/releases/download/20261220-213318/LibreOffice-fresh-all_26.8.3-2-archimage5.0-x86_64.AppImage",
+      "filename": "LibreOffice-fresh-all_26.8.3-2-archimage5.0-x86_64.AppImage",
+      "size_bytes": 386472440,
+      "sources": [
+        "portable-linux-apps(AM)"
+      ],
+      "notes": "Office suite (AM AppImage)",
+      "rank": 61
+    },
+    {
+      "slug": "appflowy",
+      "name": "AppFlowy",
+      "version": "0.16.0",
+      "category": "Productivity",
+      "toolkit_hint": "Flutter",
+      "download_url": "https://github.com/AppFlowy-IO/AppFlowy/releases/download/0.16.0/AppFlowy-0.16.0-linux-x86_64.AppImage",
+      "filename": "AppFlowy-0.16.0-linux-x86_64.AppImage",
+      "size_bytes": 191490552,
+      "sources": [
+        "portable-linux-apps(AM)"
+      ],
+      "notes": "Open Notion alternative",
+      "rank": 62
+    },
+    {
+      "slug": "siyuan",
+      "name": "SiYuan",
+      "version": "v3.9.1",
+      "category": "Productivity",
+      "toolkit_hint": "Electron",
+      "download_url": "https://github.com/siyuan-note/siyuan/releases/download/v3.9.1/siyuan-3.9.1-linux.AppImage",
+      "filename": "siyuan-3.9.1-linux.AppImage",
+      "size_bytes": 290245005,
+      "sources": [
+        "portable-linux-apps(AM)"
+      ],
+      "notes": "Chinese/EN knowledge base",
+      "rank": 63
+    },
+    {
+      "slug": "alacritty",
+      "name": "Alacritty",
+      "version": "v0.17.0@2026-12-22_1797965187",
+      "category": "System",
+      "toolkit_hint": "Wayland/OpenGL",
+      "download_url": "https://github.com/pkgforge-dev/alacritty-AppImage/releases/download/v0.17.0%402026-12-22_1797965187/Alacritty-v0.17.0-anylinux-x86_64.AppImage",
+      "filename": "Alacritty-v0.17.0-anylinux-x86_64.AppImage",
+      "size_bytes": 20147916,
+      "sources": [
+        "portable-linux-apps(AM)"
+      ],
+      "notes": "Terminal emulator",
+      "rank": 64
+    },
+    {
+      "slug": "wezterm",
+      "name": "WezTerm",
+      "version": "20240203-110809-5046fc22",
+      "category": "System",
+      "toolkit_hint": "Wayland/OpenGL",
+      "download_url": "https://github.com/wezterm/wezterm/releases/download/20240203-110809-5046fc22/WezTerm-20240203-110809-5046fc22-Ubuntu20.04.AppImage",
+      "filename": "WezTerm-20240203-110809-5046fc22-Ubuntu20.04.AppImage",
+      "size_bytes": 49505472,
+      "sources": [
+        "portable-linux-apps(AM)",
+        "appimage.github.io"
+      ],
+      "notes": "Terminal emulator",
+      "rank": 65
+    },
+    {
+      "slug": "ghostty",
+      "name": "Ghostty",
+      "version": "v1.4.0",
+      "category": "System",
+      "toolkit_hint": "GTK4",
+      "download_url": "https://github.com/pkgforge-dev/ghostty-appimage/releases/download/v1.4.0/Ghostty-1.4.0-x86_64.AppImage",
+      "filename": "Ghostty-1.4.0-x86_64.AppImage",
+      "size_bytes": 49217678,
+      "sources": [
+        "portable-linux-apps(AM)",
+        "appimage.github.io"
+      ],
+      "notes": "Terminal emulator",
+      "rank": 66
+    },
+    {
+      "slug": "peazip",
+      "name": "PeaZip",
+      "version": "last-master",
+      "category": "Utility",
+      "toolkit_hint": "Qt/GTK",
+      "download_url": "https://github.com/ferion11/PeaZip_Appimage/releases/download/last-master/PeaZip-11.5.0-1-anylinux-x86_64.AppImage",
+      "filename": "PeaZip-11.5.0-1-anylinux-x86_64.AppImage",
+      "size_bytes": 53265927,
+      "sources": [
+        "portable-linux-apps(AM)"
+      ],
+      "notes": "Archive manager",
+      "rank": 67
+    },
+    {
+      "slug": "vlc",
+      "name": "VLC",
+      "version": "continuous",
+      "category": "Video",
+      "toolkit_hint": "Qt",
+      "download_url": "https://github.com/ivan-hc/VLC-appimage/releases/download/continuous/VLC-media-player_3.0.24-8-archimage5.0-x86_64.AppImage",
+      "filename": "VLC-media-player_3.0.24-8-archimage5.0-x86_64.AppImage",
+      "size_bytes": 157919736,
+      "sources": [
+        "portable-linux-apps(AM)",
+        "appimage.github.io"
+      ],
+      "notes": "Media player",
+      "rank": 68
+    },
+    {
+      "slug": "handbrake",
+      "name": "HandBrake",
+      "version": "continuous",
+      "category": "Video",
+      "toolkit_hint": "GTK",
+      "download_url": "https://github.com/ivan-hc/Handbrake-appimage/releases/download/continuous/HandBrake_1.12.0-1-archimage5.0-x86_64.AppImage",
+      "filename": "HandBrake_1.12.0-1-archimage5.0-x86_64.AppImage",
+      "size_bytes": 283068920,
+      "sources": [
+        "portable-linux-apps(AM)"
+      ],
+      "notes": "Video transcoder",
+      "rank": 69
+    },
+    {
+      "slug": "bottles",
+      "name": "Bottles",
+      "version": "67.12-1",
+      "category": "Game",
+      "toolkit_hint": "GTK4",
+      "download_url": "https://github.com/ivan-hc/Bottles-appimage/releases/download/67.12-1/Bottles_67.12-1-archimage5.0-x86_64.AppImage",
+      "filename": "Bottles_67.12-1-archimage5.0-x86_64.AppImage",
+      "size_bytes": 294275200,
+      "sources": [
+        "portable-linux-apps(AM)",
+        "appimage.github.io"
+      ],
+      "notes": "Wine manager",
+      "rank": 70
+    },
+    {
+      "slug": "moonlight",
+      "name": "Moonlight",
+      "version": "v6.2.0",
+      "category": "Network",
+      "toolkit_hint": "Qt",
+      "download_url": "https://github.com/moonlight-stream/moonlight-qt/releases/download/v6.2.0/Moonlight-6.2.0-x86_64.AppImage",
+      "filename": "Moonlight-6.2.0-x86_64.AppImage",
+      "size_bytes": 54032888,
+      "sources": [
+        "portable-linux-apps(AM)",
+        "appimage.github.io"
+      ],
+      "notes": "Game streaming client",
+      "rank": 71
+    },
+    {
+      "slug": "qbittorrent-enhanced",
+      "name": "qBittorrent Enhanced",
+      "version": "release-5.3.1.10",
+      "category": "Network",
+      "toolkit_hint": "Qt",
+      "download_url": "https://github.com/c0re100/qBittorrent-Enhanced-Edition/releases/download/release-5.3.1.10/qBittorrent-Enhanced-Edition-x86_64.AppImage",
+      "filename": "qBittorrent-Enhanced-Edition-x86_64.AppImage",
+      "size_bytes": 32414200,
+      "sources": [
+        "portable-linux-apps(AM)",
+        "appimage.github.io"
+      ],
+      "notes": "BitTorrent client",
+      "rank": 72
+    },
+    {
+      "slug": "thunderbird",
+      "name": "Thunderbird",
+      "version": "continuous-stable",
+      "category": "Network",
+      "toolkit_hint": "Gecko/GTK",
+      "download_url": "https://github.com/ivan-hc/Thunderbird-appimage/releases/download/continuous-stable/Thunderbird-stable-162.0-x86_64.AppImage",
+      "filename": "Thunderbird-stable-162.0-x86_64.AppImage",
+      "size_bytes": 99869639,
+      "sources": [
+        "portable-linux-apps(AM)",
+        "appimage.github.io"
+      ],
+      "notes": "Email client",
+      "rank": 73
+    },
+    {
+      "slug": "bambu-studio",
+      "name": "Bambu Studio",
+      "version": "v02.09.02.65",
+      "category": "Graphics",
+      "toolkit_hint": "wxWidgets/GTK",
+      "download_url": "https://github.com/bambulab/BambuStudio/releases/download/v02.09.02.65/BambuStudio_ubuntu24.04-v02.09.02.65-20261208142859.AppImage",
+      "filename": "BambuStudio_ubuntu24.04-v02.09.02.65-20261208142859.AppImage",
+      "size_bytes": 188738040,
+      "sources": [
+        "upstream-official-release"
+      ],
+      "notes": "3D slicer",
+      "rank": 74
+    },
+    {
+      "slug": "imhex",
+      "name": "ImHex",
+      "version": "v1.38.1",
+      "category": "Development",
+      "toolkit_hint": "GLFW/ImGui",
+      "download_url": "https://github.com/WerWolv/ImHex/releases/download/v1.38.1/imhex-1.38.1-x86_64.AppImage",
+      "filename": "imhex-1.38.1-x86_64.AppImage",
+      "size_bytes": 189676024,
+      "sources": [
+        "portable-linux-apps(AM)",
+        "appimage.github.io"
+      ],
+      "notes": "Hex editor",
+      "rank": 75
+    },
+    {
+      "slug": "openscad",
+      "name": "OpenSCAD",
+      "version": "openscad-2021.01",
+      "category": "Graphics",
+      "toolkit_hint": "Qt",
+      "download_url": "https://github.com/openscad/openscad/releases/download/openscad-2021.01/OpenSCAD-2021.01-x86_64.AppImage",
+      "filename": "OpenSCAD-2021.01-x86_64.AppImage",
+      "size_bytes": 40759336,
+      "sources": [
+        "portable-linux-apps(AM)",
+        "appimage.github.io"
+      ],
+      "notes": "Parametric 3D CAD",
+      "rank": 76
+    },
+    {
+      "slug": "stellarium",
+      "name": "Stellarium",
+      "version": "v26.3",
+      "category": "Science",
+      "toolkit_hint": "Qt",
+      "download_url": "https://github.com/Stellarium/stellarium/releases/download/v26.3/Stellarium-26.3-qt6-x86_64.AppImage",
+      "filename": "Stellarium-26.3-qt6-x86_64.AppImage",
+      "size_bytes": 598770880,
+      "sources": [
+        "portable-linux-apps(AM)",
+        "appimage.github.io"
+      ],
+      "notes": "Planetarium",
+      "rank": 77
+    },
+    {
+      "slug": "calibre",
+      "name": "Calibre",
+      "version": "continuous-stable",
+      "category": "Office",
+      "toolkit_hint": "Qt",
+      "download_url": "https://github.com/ivan-hc/Calibre-appimage/releases/download/continuous-stable/Calibre-stable_9.21.0-x86_64.AppImage",
+      "filename": "Calibre-stable_9.21.0-x86_64.AppImage",
+      "size_bytes": 274568096,
+      "sources": [
+        "portable-linux-apps(AM)"
+      ],
+      "notes": "E-book manager",
+      "rank": 78
+    }
+  ]
+}

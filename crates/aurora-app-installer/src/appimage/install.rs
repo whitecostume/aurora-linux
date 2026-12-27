@@ -224,12 +224,17 @@ pub fn install(
     let name = manifest.name.clone().unwrap_or_else(|| source.stem.clone());
     // Use an app-specific icon name. Payload Icon= cannot replace another
     // application's icon or name a path outside this private extraction tree.
-    let icon_path = directory.join(format!("{}.png", source.stem));
-    let staged_icon = staging.path().join("icon.png");
-    let has_icon = if let Some(icon) = metadata.icon_source {
-        let stat = fs::metadata(&icon)?;
+    let icon_ext = metadata
+        .icon_source
+        .as_deref()
+        .and_then(super::detect_icon_extension);
+    let icon_filename = icon_ext.map(|ext| format!("{}.{ext}", source.stem));
+    let icon_path = icon_filename.as_ref().map(|name| directory.join(name));
+    let staged_icon = icon_ext.map(|ext| staging.path().join(format!("icon.{ext}")));
+    let has_icon = if let (Some(icon), Some(staged)) = (&metadata.icon_source, &staged_icon) {
+        let stat = fs::metadata(icon)?;
         if stat.len() <= 8 * 1024 * 1024 {
-            fs::copy(icon, &staged_icon)?;
+            fs::copy(icon, staged)?;
             true
         } else {
             false
@@ -237,15 +242,15 @@ pub fn install(
     } else {
         false
     };
-    manifest.icon = has_icon.then(|| format!("{}.png", source.stem));
-    if has_icon {
-        ordinary_or_absent(&icon_path)?;
+    manifest.icon = if has_icon { icon_filename } else { None };
+    if has_icon && let Some(path) = &icon_path {
+        ordinary_or_absent(path)?;
     }
     let staged_manifest = appimage_manifest_path(&payload);
     aurora_apps::write_appimage_manifest(&payload, &manifest)?;
     File::open(&staged_manifest)?.sync_all()?;
-    if has_icon {
-        File::open(&staged_icon)?.sync_all()?;
+    if has_icon && let Some(staged) = &staged_icon {
+        File::open(staged)?.sync_all()?;
     }
     fs::set_permissions(&payload, fs::Permissions::from_mode(0o755))?;
     control.checkpoint()?;
@@ -269,9 +274,11 @@ pub fn install(
         );
     }
     let mut files = vec![(staged_manifest, manifest_path)];
-    if has_icon {
-        ordinary_or_absent(&icon_path)?;
-        files.push((staged_icon, icon_path));
+    if has_icon
+        && let (Some(staged), Some(path)) = (staged_icon, icon_path)
+    {
+        ordinary_or_absent(&path)?;
+        files.push((staged, path));
     }
     // Rename the executable last: readers see the old payload until every
     // new companion is ready. Roll back companions if any rename fails.
@@ -344,8 +351,12 @@ fn extract(image: &File, offset: usize, root: &Path, control: &Control) -> Resul
             desktop,
             themed_desktop,
             "*.png",
+            "*.svg",
             ".DirIcon",
             "usr/share/icons/*/*/apps/*.png",
+            "usr/share/icons/*/*/apps/*.svg",
+            "usr/share/pixmaps/*.png",
+            "usr/share/pixmaps/*.svg",
         ],
         || control.cancelled.load(Ordering::Acquire),
     )

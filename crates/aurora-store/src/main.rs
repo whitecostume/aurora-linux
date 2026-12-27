@@ -1532,7 +1532,8 @@ impl AuroraApp for App {
     fn build(&mut self, ctx: &mut AppContext<'_>) -> SceneNode {
         self.width = ctx.width().max(1) as u32;
         self.height = ctx.height().max(1) as u32;
-        self.draw_store(ctx.feedback_mut())
+        let (feedback, ime) = ctx.feedback_and_ime();
+        self.draw_store(feedback, ime)
     }
 
     fn after_present(&mut self, ctx: &mut AppContext<'_>) {
