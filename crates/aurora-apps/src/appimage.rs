@@ -1,7 +1,7 @@
-//! Bounded data-only reads of an AppImage's SquashFS metadata.
+//! Bounded data-only reads of an AppImage's SquashFS or DwarFS metadata.
 use std::{
     fs::{self, File, OpenOptions},
-    io::Read,
+    io::{Read, Write},
     os::{
         fd::AsRawFd,
         unix::{
@@ -15,6 +15,31 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
+use dwarfs::{
+    Archive, ArchiveIndex, AsChunks, Inode, InodeKind, archive::Config as DwarfsConfig,
+    positioned_io::Slice,
+};
+
+const MAX_EXTRACTED_FILES: usize = 128;
+const MAX_EXTRACTED_FILE_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_EXTRACTED_TOTAL_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_PATH_DEPTH: usize = 8;
+const MAX_DWARFS_ENTRIES_VISITED: usize = 250_000;
+const MAX_SYMLINK_HOPS: usize = 8;
+
+/// Container format carried after the Type 2 ELF runtime.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PayloadKind {
+    SquashFs,
+    DwarFs,
+}
+
+/// Verified payload format and byte offset within a Type 2 AppImage.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PayloadLocation {
+    pub kind: PayloadKind,
+    pub offset: u64,
+}
 
 fn is_valid_squashfs_superblock(block: &[u8], file_len: u64, offset: u64) -> bool {
     if block.len() < 96 || &block[0..4] != b"hsqs" {
@@ -35,6 +60,25 @@ fn is_valid_squashfs_superblock(block: &[u8], file_len: u64, offset: u64) -> boo
         && inodes > 0
         && used >= 96
         && used <= file_len.saturating_sub(offset)
+}
+
+fn is_valid_dwarfs_header(block: &[u8], file_len: u64, offset: u64) -> bool {
+    if block.len() < 64 || &block[0..6] != b"DWARFS" {
+        return false;
+    }
+    let major = block[6];
+    let minor = block[7];
+    let section_number = u32::from_le_bytes(block[48..52].try_into().unwrap());
+    let section_type = u16::from_le_bytes(block[52..54].try_into().unwrap());
+    let compress_algo = u16::from_le_bytes(block[54..56].try_into().unwrap());
+    let payload_size = u64::from_le_bytes(block[56..64].try_into().unwrap());
+    dwarfs::SUPPORTED_VERSION_RANGE.contains(&(major, minor))
+        && section_number == 0
+        && section_type <= 10
+        && compress_algo <= 6
+        && 64u64
+            .checked_add(payload_size)
+            .is_some_and(|end| end <= file_len.saturating_sub(offset))
 }
 
 /// Compute the byte size of an ELF binary from its section header table
@@ -91,7 +135,9 @@ fn elf_end_offset(header: &[u8]) -> Option<u64> {
     shoff.checked_add(shentsize.checked_mul(shnum)?)
 }
 
-pub fn squashfs_offset(file: &mut File) -> Result<usize> {
+/// Locate the SquashFS or DwarFS filesystem payload appended to a Type 2
+/// AppImage without executing its ELF runtime.
+pub fn payload_location(file: &mut File) -> Result<PayloadLocation> {
     let len = file.metadata()?.len();
     // The runtime is normally under a few MiB. Bound inspection even for
     // a malformed multi-gigabyte download; never execute its ELF header.
@@ -101,30 +147,64 @@ pub fn squashfs_offset(file: &mut File) -> Result<usize> {
         header.starts_with(b"\x7fELF") && header.get(8..11) == Some(b"AI\x02"),
         "not a Type 2 AppImage"
     );
-    // Per the AppImage Type 2 spec, the SquashFS payload immediately follows
+    // Per the AppImage Type 2 spec, the filesystem payload immediately follows
     // the ELF section table. Checking this offset first skips false-positive
-    // `hsqs` byte sequences embedded inside modern static runtimes.
-    if let Some(elf_end) = elf_end_offset(&header)
-        && elf_end.saturating_add(96) <= len
-    {
-        let mut block = [0u8; 96];
-        if file.read_exact_at(&mut block, elf_end).is_ok()
-            && is_valid_squashfs_superblock(&block, len, elf_end)
-        {
-            return usize::try_from(elf_end).context("AppImage SquashFS offset exceeds usize");
+    // magic strings embedded inside modern static runtimes (type2-runtime,
+    // uruntime).
+    if let Some(elf_end) = elf_end_offset(&header) {
+        if elf_end.saturating_add(96) <= len {
+            let mut block = [0u8; 96];
+            if file.read_exact_at(&mut block, elf_end).is_ok() {
+                if is_valid_squashfs_superblock(&block, len, elf_end) {
+                    return Ok(PayloadLocation {
+                        kind: PayloadKind::SquashFs,
+                        offset: elf_end,
+                    });
+                }
+                if is_valid_dwarfs_header(&block, len, elf_end) {
+                    return Ok(PayloadLocation {
+                        kind: PayloadKind::DwarFs,
+                        offset: elf_end,
+                    });
+                }
+            }
+        } else if elf_end.saturating_add(64) <= len {
+            let mut block = [0u8; 64];
+            if file.read_exact_at(&mut block, elf_end).is_ok()
+                && is_valid_dwarfs_header(&block, len, elf_end)
+            {
+                return Ok(PayloadLocation {
+                    kind: PayloadKind::DwarFs,
+                    offset: elf_end,
+                });
+            }
         }
     }
-    header
-        .windows(4)
-        .enumerate()
-        .find_map(|(at, magic)| {
-            if magic != b"hsqs" {
-                return None;
-            }
-            let block = header.get(at..at + 96)?;
-            is_valid_squashfs_superblock(block, len, at as u64).then_some(at)
-        })
-        .context("no valid SquashFS payload in AppImage")
+    if let Some(at) = header.windows(4).enumerate().find_map(|(at, magic)| {
+        if magic != b"hsqs" {
+            return None;
+        }
+        let block = header.get(at..at + 96)?;
+        is_valid_squashfs_superblock(block, len, at as u64).then_some(at as u64)
+    }) {
+        return Ok(PayloadLocation {
+            kind: PayloadKind::SquashFs,
+            offset: at,
+        });
+    }
+    if let Some(at) = header.windows(6).enumerate().find_map(|(at, magic)| {
+        if magic != b"DWARFS" {
+            return None;
+        }
+        let block = header.get(at..at + 64)?;
+        is_valid_dwarfs_header(block, len, at as u64).then_some(at as u64)
+    }) {
+        return Ok(PayloadLocation {
+            kind: PayloadKind::DwarFs,
+            offset: at,
+        });
+    }
+    bail!("no valid SquashFS or DwarFS payload in AppImage")
 }
 
 pub fn inside_payload(root: &Path, path: &Path) -> Option<PathBuf> {
@@ -209,10 +289,10 @@ pub fn legacy_app_run_no_sandbox(path: &Path) -> Result<bool> {
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)?;
     ensure!(file.metadata()?.is_file(), "AppImage is not a regular file");
-    let offset = squashfs_offset(&mut file)?;
+    let payload = payload_location(&mut file)?;
     let scratch = tempfile::tempdir()?;
     let root = scratch.path().join("root");
-    extract(&file, offset, &root, &DESKTOP_PATTERNS, || false)?;
+    extract(&file, payload, &root, &DESKTOP_PATTERNS, || false)?;
     Ok(read_desktop(&root).is_ok_and(|desktop| app_run_no_sandbox(&desktop)))
 }
 
@@ -253,6 +333,16 @@ fn path_matches_pattern(rel_path: &str, pattern: &str) -> bool {
         .iter()
         .zip(pat_parts.iter())
         .all(|(seg, pat)| glob_segment_matches(pat, seg))
+}
+
+fn dir_could_match_pattern(rel_dir: &str, pattern: &str) -> bool {
+    let dir_parts: Vec<&str> = rel_dir.split('/').collect();
+    let pat_parts: Vec<&str> = pattern.split('/').collect();
+    dir_parts.len() < pat_parts.len()
+        && dir_parts
+            .iter()
+            .zip(pat_parts.iter())
+            .all(|(seg, pat)| glob_segment_matches(pat, seg))
 }
 
 fn configure_unsquashfs_limits(command: &mut Command, fd: i32) {
@@ -334,6 +424,23 @@ fn run_unsquashfs_bounded(
 
 pub fn extract(
     image: &File,
+    payload: PayloadLocation,
+    root: &Path,
+    patterns: &[&str],
+    cancelled: impl Fn() -> bool,
+) -> Result<()> {
+    match payload.kind {
+        PayloadKind::SquashFs => {
+            let offset =
+                usize::try_from(payload.offset).context("AppImage SquashFS offset exceeds usize")?;
+            extract_squashfs(image, offset, root, patterns, cancelled)
+        }
+        PayloadKind::DwarFs => extract_dwarfs(image, payload.offset, root, patterns, cancelled),
+    }
+}
+
+fn extract_squashfs(
+    image: &File,
     offset: usize,
     root: &Path,
     patterns: &[&str],
@@ -362,13 +469,13 @@ pub fn extract(
         if rel.is_empty()
             || rel.starts_with('/')
             || rel.split('/').any(|seg| seg.is_empty() || seg == "..")
-            || rel.split('/').count() > 8
+            || rel.split('/').count() > MAX_PATH_DEPTH
         {
             continue;
         }
         if patterns.iter().any(|pat| path_matches_pattern(rel, pat)) {
             matched.push(rel.to_owned());
-            if matched.len() >= 128 {
+            if matched.len() >= MAX_EXTRACTED_FILES {
                 break;
             }
         }
@@ -402,6 +509,234 @@ pub fn extract(
     Ok(())
 }
 
+fn resolve_dwarfs_path<'a>(
+    index: &'a ArchiveIndex,
+    base_parts: &[String],
+    target: &str,
+    hops_remaining: usize,
+) -> Option<(Inode<'a>, Vec<String>)> {
+    if target.is_empty() || target.contains('\0') {
+        return None;
+    }
+    let mut components: Vec<String> = if target.starts_with('/') {
+        Vec::new()
+    } else {
+        base_parts.to_vec()
+    };
+    for seg in target.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                components.pop()?;
+            }
+            name => components.push(name.to_owned()),
+        }
+    }
+    if components.len() > 32 {
+        return None;
+    }
+    let mut current: Inode<'a> = index.root().into();
+    let mut walked: Vec<String> = Vec::new();
+    for seg in &components {
+        let dir = match current.classify() {
+            InodeKind::Directory(dir) => dir,
+            _ => return None,
+        };
+        let entry = dir.get(seg.as_bytes())?;
+        let next = entry.inode();
+        match next.classify() {
+            InodeKind::Symlink(link) => {
+                if hops_remaining == 0 {
+                    return None;
+                }
+                let (resolved, resolved_parts) =
+                    resolve_dwarfs_path(index, &walked, link.target(), hops_remaining - 1)?;
+                current = resolved;
+                walked = resolved_parts;
+            }
+            _ => {
+                current = next;
+                walked.push(seg.clone());
+            }
+        }
+    }
+    Some((current, walked))
+}
+
+fn resolve_dwarfs_inode<'a>(
+    index: &'a ArchiveIndex,
+    parent_parts: &[String],
+    inode: Inode<'a>,
+) -> Option<Inode<'a>> {
+    match inode.classify() {
+        InodeKind::Symlink(link) => {
+            resolve_dwarfs_path(index, parent_parts, link.target(), MAX_SYMLINK_HOPS - 1)
+                .map(|(resolved, _)| resolved)
+        }
+        _ => Some(inode),
+    }
+}
+
+struct DwarfsWalkState<'a> {
+    index: &'a ArchiveIndex,
+    patterns: &'a [&'a str],
+    cancelled: &'a dyn Fn() -> bool,
+    deadline: Instant,
+    visited: usize,
+    matched: Vec<(String, dwarfs::File<'a>)>,
+}
+
+fn walk_dwarfs_dir<'a>(
+    state: &mut DwarfsWalkState<'a>,
+    dir: dwarfs::Dir<'a>,
+    parts: &mut Vec<String>,
+) -> Result<()> {
+    if (state.cancelled)() || Instant::now() > state.deadline {
+        bail!("AppImage metadata reading cancelled or timed out");
+    }
+    for entry in dir.entries() {
+        state.visited += 1;
+        if state.visited > MAX_DWARFS_ENTRIES_VISITED {
+            bail!("AppImage metadata directory exceeds traversal limit");
+        }
+        if state.visited.is_multiple_of(1024)
+            && ((state.cancelled)() || Instant::now() > state.deadline)
+        {
+            bail!("AppImage metadata reading cancelled or timed out");
+        }
+        let name = entry.name();
+        if name.is_empty()
+            || matches!(name, "." | "..")
+            || name.contains('/')
+            || name.contains('\0')
+        {
+            continue;
+        }
+        let rel = if parts.is_empty() {
+            name.to_owned()
+        } else {
+            format!("{}/{name}", parts.join("/"))
+        };
+        let depth = parts.len() + 1;
+        if depth > MAX_PATH_DEPTH {
+            continue;
+        }
+        let inode = entry.inode();
+        if state.matched.len() < MAX_EXTRACTED_FILES
+            && state
+                .patterns
+                .iter()
+                .any(|pat| path_matches_pattern(&rel, pat))
+            && let Some(resolved) = resolve_dwarfs_inode(state.index, parts, inode)
+            && let InodeKind::File(file) = resolved.classify()
+        {
+            state.matched.push((rel.clone(), file));
+        }
+        if depth < MAX_PATH_DEPTH
+            && state
+                .patterns
+                .iter()
+                .any(|pat| dir_could_match_pattern(&rel, pat))
+            && let Some(resolved) = resolve_dwarfs_inode(state.index, parts, inode)
+            && let InodeKind::Directory(subdir) = resolved.classify()
+        {
+            parts.push(name.to_owned());
+            walk_dwarfs_dir(state, subdir, parts)?;
+            parts.pop();
+        }
+    }
+    Ok(())
+}
+
+fn extract_dwarfs(
+    image: &File,
+    offset: u64,
+    root: &Path,
+    patterns: &[&str],
+    cancelled: impl Fn() -> bool,
+) -> Result<()> {
+    // Pure-Rust data-only DwarFS parser; the downloaded ELF runtime is never
+    // executed. Wrap the payload in a `positioned_io::Slice` so the archive
+    // starts at relative offset 0 (avoiding dwarfs 0.2.1's `new_with_offset`
+    // section-index offset mismatch) and strictly bound all memory and output.
+    let file_len = image.metadata()?.len();
+    let slice_len = file_len
+        .checked_sub(offset)
+        .context("AppImage DwarFS offset exceeds file size")?;
+    let slice = Slice::new(image, offset, Some(slice_len));
+    let mut config = DwarfsConfig::default();
+    config
+        .section_index_size_limit(2 * 1024 * 1024)
+        .metadata_schema_size_limit(64 * 1024)
+        .metadata_size_limit(32 * 1024 * 1024)
+        .block_cache_size_limit(64 * 1024 * 1024);
+    let (index, mut archive) = Archive::new_with_config(slice, &config)
+        .context("cannot read AppImage payload (corrupt or unsupported DwarFS)")?;
+
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let mut state = DwarfsWalkState {
+        index: &index,
+        patterns,
+        cancelled: &cancelled,
+        deadline,
+        visited: 0,
+        matched: Vec::new(),
+    };
+    let mut parts = Vec::new();
+    walk_dwarfs_dir(&mut state, index.root(), &mut parts)?;
+
+    fs::create_dir_all(root)?;
+    if state.matched.is_empty() {
+        return Ok(());
+    }
+
+    // Group reads by first backing DwarFS block so LRU decompression cache hits
+    // stay high without keeping large blocks pinned.
+    state.matched.sort_by_key(|(rel, file)| {
+        (
+            file.as_chunks().next().map_or(u32::MAX, |c| c.section_idx()),
+            rel.clone(),
+        )
+    });
+
+    let mut total_written = 0u64;
+    for (rel, file) in state.matched {
+        if cancelled() || Instant::now() > deadline {
+            bail!("AppImage metadata reading cancelled or timed out");
+        }
+        let expected_size = file.as_chunks().total_size();
+        if expected_size > MAX_EXTRACTED_FILE_BYTES
+            || total_written.saturating_add(expected_size) > MAX_EXTRACTED_TOTAL_BYTES
+        {
+            continue;
+        }
+        let mut reader = file.as_reader(&mut archive);
+        let mut buf = Vec::with_capacity(expected_size.min(1024 * 1024) as usize);
+        reader
+            .by_ref()
+            .take(MAX_EXTRACTED_FILE_BYTES + 1)
+            .read_to_end(&mut buf)
+            .context("cannot read AppImage payload file from DwarFS")?;
+        if buf.len() as u64 > MAX_EXTRACTED_FILE_BYTES {
+            continue;
+        }
+        total_written = total_written.saturating_add(buf.len() as u64);
+        let destination = root.join(&rel);
+        if let Some(parent) = destination.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let mut out = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .custom_flags(libc::O_NOFOLLOW)
+            .mode(0o600)
+            .open(&destination)?;
+        out.write_all(&buf)?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -420,10 +755,19 @@ mod tests {
         block
     }
 
-    #[test]
-    fn squashfs_offset_skips_false_positive_hsqs_inside_elf_runtime() {
-        let mut file = tempfile::tempfile().unwrap();
-        let elf_size: usize = 4096;
+    fn make_valid_dwarfs_header(payload_size: u64) -> [u8; 64] {
+        let mut block = [0u8; 64];
+        block[0..6].copy_from_slice(b"DWARFS");
+        block[6] = 2; // major
+        block[7] = 5; // minor
+        block[48..52].copy_from_slice(&0u32.to_le_bytes()); // section_number = 0
+        block[52..54].copy_from_slice(&0u16.to_le_bytes()); // BLOCK
+        block[54..56].copy_from_slice(&2u16.to_le_bytes()); // ZSTD
+        block[56..64].copy_from_slice(&payload_size.to_le_bytes());
+        block
+    }
+
+    fn make_type2_elf(elf_size: usize) -> Vec<u8> {
         let mut data = vec![0u8; elf_size];
         // Type 2 64-bit LE ELF header whose section table ends at `elf_size`.
         data[0..4].copy_from_slice(b"\x7fELF");
@@ -434,6 +778,14 @@ mod tests {
         data[40..48].copy_from_slice(&((elf_size - 64) as u64).to_le_bytes()); // e_shoff
         data[58..60].copy_from_slice(&64u16.to_le_bytes()); // e_shentsize
         data[60..62].copy_from_slice(&1u16.to_le_bytes()); // e_shnum
+        data
+    }
+
+    #[test]
+    fn payload_location_skips_false_positive_hsqs_inside_elf_runtime() {
+        let mut file = tempfile::tempfile().unwrap();
+        let elf_size: usize = 4096;
+        let mut data = make_type2_elf(elf_size);
 
         // Plant a decoy `hsqs` inside the ELF runtime that passes the old
         // weak `major == 4 && used >= 96` check (as seen in type2-runtime).
@@ -452,7 +804,44 @@ mod tests {
         let mut reader = file.try_clone().unwrap();
         use std::io::Seek;
         reader.seek(std::io::SeekFrom::Start(0)).unwrap();
-        assert_eq!(squashfs_offset(&mut reader).unwrap(), elf_size);
+        assert_eq!(
+            payload_location(&mut reader).unwrap(),
+            PayloadLocation {
+                kind: PayloadKind::SquashFs,
+                offset: elf_size as u64,
+            }
+        );
+    }
+
+    #[test]
+    fn payload_location_detects_dwarfs_and_skips_env_strings_in_uruntime() {
+        let mut file = tempfile::tempfile().unwrap();
+        let elf_size: usize = 4096;
+        let mut data = make_type2_elf(elf_size);
+
+        // Plant uruntime env-var strings (`DWARFS_BLOCKSIZE`) and a decoy `hsqs`
+        // string inside the ELF runtime before `elf_end`.
+        let env_str = b"DWARFS_BLOCKSIZE=512K";
+        data[800..800 + env_str.len()].copy_from_slice(env_str);
+        data[1200..1204].copy_from_slice(b"hsqs");
+
+        // Real DwarFS v2.5 section 0 header at `elf_size`.
+        let mut payload = vec![0u8; 256];
+        payload[0..64].copy_from_slice(&make_valid_dwarfs_header(192));
+        data.extend_from_slice(&payload);
+
+        file.write_all(&data).unwrap();
+        file.sync_all().unwrap();
+        let mut reader = file.try_clone().unwrap();
+        use std::io::Seek;
+        reader.seek(std::io::SeekFrom::Start(0)).unwrap();
+        assert_eq!(
+            payload_location(&mut reader).unwrap(),
+            PayloadLocation {
+                kind: PayloadKind::DwarFs,
+                offset: elf_size as u64,
+            }
+        );
     }
 
     #[test]
@@ -468,5 +857,18 @@ mod tests {
             "usr/share/icons/hicolor/256x256/apps/app.xpm",
             "usr/share/icons/*/*/apps/*.png"
         ));
+        assert!(dir_could_match_pattern(
+            "usr/share/icons",
+            "usr/share/icons/*/*/apps/*.png"
+        ));
+        assert!(dir_could_match_pattern(
+            "usr/share/icons/hicolor/256x256/apps",
+            "usr/share/icons/*/*/apps/*.png"
+        ));
+        assert!(!dir_could_match_pattern(
+            "usr/lib",
+            "usr/share/icons/*/*/apps/*.png"
+        ));
+        assert!(!dir_could_match_pattern("usr", "*.desktop"));
     }
 }

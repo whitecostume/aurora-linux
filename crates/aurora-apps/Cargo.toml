@@ -8,6 +8,7 @@ license.workspace = true
 anyhow.workspace = true
 aurora-i18n.workspace = true
 chrono.workspace = true
+dwarfs.workspace = true
 libc.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -36,12 +36,12 @@ pub fn has_system_wrapper(path: &Path) -> Result<bool> {
         image.metadata()?.is_file(),
         "AppImage is not a regular file"
     );
-    let offset = appimage::squashfs_offset(&mut image)?;
+    let payload = appimage::payload_location(&mut image)?;
     let scratch = tempfile::tempdir()?;
     let root = scratch.path().join("metadata");
     appimage::extract(
         &image,
-        offset,
+        payload,
         &root,
         &[MANIFEST, "install-apparmor.sh"],
         || false,

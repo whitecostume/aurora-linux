@@ -16,7 +16,7 @@ pub struct Source {
     pub path: PathBuf,
     pub stem: String,
     pub size: u64,
-    offset: usize,
+    payload: Option<appimage::PayloadLocation>,
 }
 
 impl Source {
@@ -49,14 +49,14 @@ impl Source {
             "invalid filename"
         );
         let mut issues: Vec<_> = compatibility::elf_issue(&file).into_iter().collect();
-        let offset = match appimage::squashfs_offset(&mut file) {
-            Ok(at) => at,
+        let payload = match appimage::payload_location(&mut file) {
+            Ok(location) => Some(location),
             Err(err) if err.is::<std::io::Error>() => return Err(err),
             Err(_) => {
                 if !issues.contains(&Issue::Damaged) {
                     issues.push(Issue::Damaged);
                 }
-                0
+                None
             }
         };
         file.seek(SeekFrom::Start(0))?;
@@ -66,7 +66,7 @@ impl Source {
                 path: path.to_owned(),
                 stem,
                 size: stat.len(),
-                offset,
+                payload,
             },
             issues,
         ))
@@ -77,9 +77,10 @@ impl Source {
     }
 
     pub fn icon_bytes(&self) -> Result<Option<Vec<u8>>> {
+        let payload = self.payload.context("AppImage has no valid payload")?;
         let scratch = tempfile::tempdir()?;
         let root = scratch.path().join("root");
-        extract(&self.file, self.offset, &root, &Control::default())?;
+        extract(&self.file, payload, &root, &Control::default())?;
         let icon = super::read_extracted(&root)
             .ok()
             .and_then(|metadata| metadata.icon_source)
@@ -153,8 +154,11 @@ pub fn install(
     control.checkpoint()?;
     let mut issues: Vec<_> = compatibility::elf_issue(&source.file).into_iter().collect();
     compatibility::check_space(&mut issues, directory, source.size)?;
+    let Some(payload_loc) = source.payload else {
+        anyhow::bail!("package check failed: {issues:?}");
+    };
     ensure!(
-        issues.is_empty() && source.offset != 0 && source.file.metadata()?.len() == source.size,
+        issues.is_empty() && source.file.metadata()?.len() == source.size,
         "package check failed: {issues:?}"
     );
     fs::create_dir_all(directory)?;
@@ -212,7 +216,7 @@ pub fn install(
         fraction: 0.92,
     });
     let root = staging.path().join("extracted");
-    extract(&File::open(&payload)?, source.offset, &root, control)?;
+    extract(&File::open(&payload)?, payload_loc, &root, control)?;
     let metadata = super::read_extracted(&root).unwrap_or_else(|error| {
         eprintln!("note: could not read metadata ({error}); using the filename");
         super::PayloadMetadata {
@@ -339,11 +343,16 @@ fn commit(files: &[(PathBuf, PathBuf)], staging: &Path) -> Result<()> {
     result
 }
 
-fn extract(image: &File, offset: usize, root: &Path, control: &Control) -> Result<()> {
+fn extract(
+    image: &File,
+    payload: appimage::PayloadLocation,
+    root: &Path,
+    control: &Control,
+) -> Result<()> {
     let [desktop, themed_desktop, portable_desktop] = appimage::DESKTOP_PATTERNS;
     appimage::extract(
         image,
-        offset,
+        payload,
         root,
         &[
             desktop,
@@ -364,10 +373,11 @@ fn extract(image: &File, offset: usize, root: &Path, control: &Control) -> Resul
 }
 
 pub fn describe(source: &Source, directory: &Path) -> Result<()> {
+    let payload = source.payload.context("AppImage has no valid payload")?;
     let scratch = tempfile::tempdir()?;
     extract(
         &source.file,
-        source.offset,
+        payload,
         &scratch.path().join("root"),
         &Control::default(),
     )?;

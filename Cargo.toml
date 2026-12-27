@@ -84,6 +84,7 @@ calloop = "0.14"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 clap = { version = "4", features = ["derive"] }
 drm-fourcc = "2.2"
+dwarfs = { version = "0.2.1", default-features = false, features = ["zstd", "lzma", "lz4"] }
 ed25519-dalek = "2"
 fuser = "0.19"
 gio = { version = "0.21", features = ["v2_66"] }
