@@ -16,3 +16,16 @@ comp-overview-window-count = {
         [many] { $count } окон
        *[other] { $count } окна
 }
+# B20 workspace management
+comp-overview-add = + Новая область
+comp-overview-added = Создана область { $index }
+comp-overview-deleted = Область { $removed } удалена
+comp-overview-deleted-moved = {
+    $count ->
+        [one] Область { $removed } удалена, { $count } окно перенесено в { $target }
+        [few] Область { $removed } удалена, { $count } окна перенесены в { $target }
+        [many] Область { $removed } удалена, { $count } окон перенесены в { $target }
+       *[other] Область { $removed } удалена, { $count } окон перенесены в { $target }
+}
+comp-overview-renamed = Область { $index } переименована в «{ $name }»
+comp-overview-name-cleared = Имя области { $index } сброшено

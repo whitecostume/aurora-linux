@@ -1742,54 +1742,7 @@ impl App {
                 || self.layout.outputs[self.overview_output].contains(location))
             && self.grab.is_none()
         {
-            match state {
-                ButtonState::Pressed => {
-                    // A press on a miniature starts a drag; the release decides
-                    // between "moved to another column" and "focused it". A
-                    // press anywhere else in a column switches to that
-                    // workspace, which is the design's "click a column to
-                    // switch"; outside the columns it closes the overview.
-                    if let Some(slot) = self.overview_card_at(location) {
-                        self.overview_selected = slot;
-                        let card = self.overview_cards().into_iter().nth(slot);
-                        if let Some(card) = card {
-                            let offset = Point::from((
-                                location.x - f64::from(card.card.loc.x),
-                                location.y - f64::from(card.card.loc.y),
-                            ));
-                            self.overview_drag = Some(OverviewDrag {
-                                id: card.id,
-                                column: card.column,
-                                offset,
-                                at: location,
-                                moved: false,
-                            });
-                        }
-                    } else if let Some(column) = self.overview_column_at(location) {
-                        self.switch_workspace_on(self.overview_output, column as u32);
-                        self.overview = false;
-                        self.overview_progress.set_target(0.0);
-                        if self.settings.reduce_motion {
-                            self.overview_progress.snap_to(0.0);
-                        }
-                    } else {
-                        self.toggle_overview_on(self.overview_output);
-                    }
-                }
-                ButtonState::Released => {
-                    if let Some(drag) = self.overview_drag.take() {
-                        if drag.moved {
-                            // The drop column is the one under the pointer at
-                            // release, not the one it started in.
-                            if let Some(target) = self.overview_column_at(location) {
-                                self.move_window_by_id_to_workspace(drag.id, target as u32);
-                            }
-                        } else {
-                            self.activate_overview_selection();
-                        }
-                    }
-                }
-            }
+            self.handle_overview_button(location, state);
             return;
         }
 
@@ -2090,7 +2043,7 @@ impl App {
     }
 
     pub(super) fn handle_snap_shortcut(&mut self, keycode: u32) -> bool {
-        if (10..=13).contains(&keycode) {
+        if (10..=18).contains(&keycode) {
             self.switch_workspace(keycode - 10);
             return true;
         }
@@ -2190,171 +2143,174 @@ impl App {
         let serial = self.next_serial();
         let keyboard = self.keyboard.clone();
         self.guard_ime();
-        let hit = keyboard.input::<(), _>(self, keycode, key_state, serial, 0, |state, mods, _| {
-            let code: u32 = keycode.into();
-            if key_state == KeyState::Released && state.switcher_keys.remove(&code) {
-                return FilterResult::Intercept(());
-            }
-            if state.locked {
-                // No shortcut may escape the lock screen; the digits only
-                // matter for the lock UI itself, which is a Wayland client.
-                return FilterResult::Forward;
-            }
-            if key_state == KeyState::Released && state.switcher.is_some() && !mods.alt {
-                state.finish_switcher(true);
-                return FilterResult::Forward;
-            }
-            if key_state == KeyState::Pressed
-                && mods.alt
-                && !mods.ctrl
-                && !mods.logo
-                && code == 23
-                && !state.overview
-                && !state.dnd_active
-                && !state.popup_grabs.iter().any(|grab| !grab.has_ended())
-            {
-                state.move_switcher(mods.shift);
-                state.switcher_keys.insert(code);
-                return FilterResult::Intercept(());
-            }
-            if key_state == KeyState::Pressed && state.switcher.is_some() {
-                state.switcher_keys.insert(code);
-                match code {
-                    9 => state.finish_switcher(false),
-                    36 | 104 => state.finish_switcher(true),
-                    113 => state.move_switcher(true),
-                    114 => state.move_switcher(false),
-                    _ => {}
-                }
-                return FilterResult::Intercept(());
-            }
-            if key_state == KeyState::Pressed && state.overview {
-                match code {
-                    9 => state.toggle_overview_on(state.overview_output),
-                    36 => state.activate_overview_selection(),
-                    113 | 111 => state.move_overview_selection(-1),
-                    114 | 116 => state.move_overview_selection(1),
-                    _ => {}
-                }
-                return FilterResult::Intercept(());
-            }
-            // Escape abandons a client drag before it reaches the focused
-            // window: the drag owns the pointer, so the key would otherwise
-            // type into the source while the icon kept following the cursor.
-            if key_state == KeyState::Pressed && code == 9 && state.dnd_active {
-                state.cancel_dnd();
-                return FilterResult::Intercept(());
-            }
-            if state.shortcuts_inhibited() {
-                return FilterResult::Forward;
-            }
-            // B28 (`developer-guide.md` §5.5): F11 (xkb 95) and Super+F (xkb 41)
-            // always leave fullscreen (except the live-ISO installer kiosk).
-            // Escape (xkb 9) only leaves fullscreen for first-party Aurora apps
-            // (`org.aurora.*`), so third-party games and browsers receive Escape.
-            if key_state == KeyState::Pressed
-                && !state.installer_kiosk
-                && let Some(index) = state.fullscreen_window()
-            {
-                let universal = code == 95 || (mods.logo && code == 41);
-                let first_party_esc =
-                    code == 9 && state.windows[index].app_id.starts_with("org.aurora.");
-                if universal || first_party_esc {
-                    state.set_fullscreen(index, false);
+        let hit = keyboard.input::<(), _>(
+            self,
+            keycode,
+            key_state,
+            serial,
+            0,
+            |state, mods, keysym| {
+                let code: u32 = keycode.into();
+                if key_state == KeyState::Released && state.switcher_keys.remove(&code) {
                     return FilterResult::Intercept(());
                 }
-            }
-            if key_state == KeyState::Pressed
-                && mods.ctrl
-                && (mods.alt || mods.logo)
-                && matches!(code, 113 | 114)
-            {
-                let output = state.workspace_input_output();
-                let index = state.active_workspace(output);
-                let index = if code == 113 {
-                    index.saturating_sub(1)
-                } else {
-                    index + 1
-                };
-                state.switch_workspace_on(output, index);
-                return FilterResult::Intercept(());
-            }
-            if key_state == KeyState::Pressed && mods.logo {
-                // Super+T explicitly hands navigation to the Dock. Hovering never
-                // steals arrows or the context-menu key from the active client.
-                if code == 28
+                if state.locked {
+                    // No shortcut may escape the lock screen; the digits only
+                    // matter for the lock UI itself, which is a Wayland client.
+                    return FilterResult::Forward;
+                }
+                if key_state == KeyState::Released && state.switcher.is_some() && !mods.alt {
+                    state.finish_switcher(true);
+                    return FilterResult::Forward;
+                }
+                if key_state == KeyState::Pressed
+                    && mods.alt
                     && !mods.ctrl
-                    && !mods.alt
-                    && !mods.shift
-                    && !state.installer_kiosk
+                    && !mods.logo
+                    && code == 23
                     && !state.overview
-                    && !state.layers.iter().any(|l| {
-                        l.keyboard_interactivity == KeyboardInteractivity::Exclusive
-                            && state.layer_keyboard_focus.as_ref() == Some(l.surface.wl_surface())
-                    })
+                    && !state.dnd_active
+                    && !state.popup_grabs.iter().any(|grab| !grab.has_ended())
                 {
-                    let output = state.workspace_input_output() as u32;
-                    state.send_shell_event(ShellEvent::FocusDock { output });
+                    state.move_switcher(mods.shift);
                     state.switcher_keys.insert(code);
                     return FilterResult::Intercept(());
                 }
-                // Super+Alt+D opens the ribbon clock without a pointer (evdev 32 + 8).
-                if mods.alt && !mods.ctrl && code == 40 {
-                    state.send_shell_event(ShellEvent::ToggleCalendar);
+                if key_state == KeyState::Pressed && state.switcher.is_some() {
+                    state.switcher_keys.insert(code);
+                    match code {
+                        9 => state.finish_switcher(false),
+                        36 | 104 => state.finish_switcher(true),
+                        113 => state.move_switcher(true),
+                        114 => state.move_switcher(false),
+                        _ => {}
+                    }
                     return FilterResult::Intercept(());
                 }
-                if state.handle_snap_shortcut(code) {
+                if key_state == KeyState::Pressed && state.overview {
+                    state.handle_overview_key(code, *mods, keysym);
                     return FilterResult::Intercept(());
                 }
-                if code == 65 {
-                    state.send_shell_event(ShellEvent::ToggleLauncher);
+                // Escape abandons a client drag before it reaches the focused
+                // window: the drag owns the pointer, so the key would otherwise
+                // type into the source while the icon kept following the cursor.
+                if key_state == KeyState::Pressed && code == 9 && state.dnd_active {
+                    state.cancel_dnd();
                     return FilterResult::Intercept(());
                 }
-                if code == 23 {
-                    state.toggle_overview();
+                if state.shortcuts_inhibited() {
+                    return FilterResult::Forward;
+                }
+                // B28 (`developer-guide.md` §5.5): F11 (xkb 95) and Super+F (xkb 41)
+                // always leave fullscreen (except the live-ISO installer kiosk).
+                // Escape (xkb 9) only leaves fullscreen for first-party Aurora apps
+                // (`org.aurora.*`), so third-party games and browsers receive Escape.
+                if key_state == KeyState::Pressed
+                    && !state.installer_kiosk
+                    && let Some(index) = state.fullscreen_window()
+                {
+                    let universal = code == 95 || (mods.logo && code == 41);
+                    let first_party_esc =
+                        code == 9 && state.windows[index].app_id.starts_with("org.aurora.");
+                    if universal || first_party_esc {
+                        state.set_fullscreen(index, false);
+                        return FilterResult::Intercept(());
+                    }
+                }
+                if key_state == KeyState::Pressed
+                    && mods.ctrl
+                    && (mods.alt || mods.logo)
+                    && matches!(code, 113 | 114)
+                {
+                    let output = state.workspace_input_output();
+                    let index = state.active_workspace(output);
+                    let index = if code == 113 {
+                        index.saturating_sub(1)
+                    } else {
+                        index + 1
+                    };
+                    state.switch_workspace_on(output, index);
                     return FilterResult::Intercept(());
                 }
-                // Super+L locks the session, matching the Windows shortcut.
-                if code == 46 {
-                    state.request_session_lock();
+                if key_state == KeyState::Pressed && mods.logo {
+                    // Super+T explicitly hands navigation to the Dock. Hovering never
+                    // steals arrows or the context-menu key from the active client.
+                    if code == 28
+                        && !mods.ctrl
+                        && !mods.alt
+                        && !mods.shift
+                        && !state.installer_kiosk
+                        && !state.overview
+                        && !state.layers.iter().any(|l| {
+                            l.keyboard_interactivity == KeyboardInteractivity::Exclusive
+                                && state.layer_keyboard_focus.as_ref()
+                                    == Some(l.surface.wl_surface())
+                        })
+                    {
+                        let output = state.workspace_input_output() as u32;
+                        state.send_shell_event(ShellEvent::FocusDock { output });
+                        state.switcher_keys.insert(code);
+                        return FilterResult::Intercept(());
+                    }
+                    // Super+Alt+D opens the ribbon clock without a pointer (evdev 32 + 8).
+                    if mods.alt && !mods.ctrl && code == 40 {
+                        state.send_shell_event(ShellEvent::ToggleCalendar);
+                        return FilterResult::Intercept(());
+                    }
+                    if state.handle_snap_shortcut(code) {
+                        return FilterResult::Intercept(());
+                    }
+                    if code == 65 {
+                        let output = state.workspace_input_output() as u32;
+                        state.send_shell_event(ShellEvent::ToggleLauncherOn { output });
+                        return FilterResult::Intercept(());
+                    }
+                    if code == 23 {
+                        state.toggle_overview();
+                        return FilterResult::Intercept(());
+                    }
+                    // Super+L locks the session, matching the Windows shortcut.
+                    if code == 46 {
+                        state.request_session_lock();
+                        return FilterResult::Intercept(());
+                    }
+                    // Super+A opens quick settings (evdev 30 + 8).
+                    if code == 38 {
+                        state.send_shell_event(ShellEvent::ToggleControlCentre);
+                        return FilterResult::Intercept(());
+                    }
+                    // Super+N opens the notification pane, the shortcut the
+                    // design lists for the bell. Evdev 49 is `n`.
+                    if code == 57 {
+                        state.send_shell_event(ShellEvent::ToggleSmartCentre);
+                        return FilterResult::Intercept(());
+                    }
+                    // Super+V opens the clipboard history. The clipboard is one of
+                    // the few things a compositor is the only component able to
+                    // read, so the popover is the shell's and this is the key that
+                    // reaches it. Evdev 47 maps to XKB 55 for `v`.
+                    if code == 55 {
+                        state.send_shell_event(ShellEvent::ToggleClipboard);
+                        return FilterResult::Intercept(());
+                    }
+                }
+                // The media keys. They are handled by the shell, which owns the
+                // level caches and the OSD, so the compositor only maps the keycode
+                // and forwards the intent. Intercepting them here is also what
+                // stops a focused video player from acting on the same press: the
+                // design has one volume, and it is the system's.
+                //
+                // xkb keycodes are evdev + 8, so these are the XF86 keys as the
+                // kernel numbers them + 8.
+                if key_state == KeyState::Pressed
+                    && let Some(key) = media_key(code)
+                {
+                    state.send_shell_event(ShellEvent::MediaKey { key });
                     return FilterResult::Intercept(());
                 }
-                // Super+A opens quick settings (evdev 30 + 8).
-                if code == 38 {
-                    state.send_shell_event(ShellEvent::ToggleControlCentre);
-                    return FilterResult::Intercept(());
-                }
-                // Super+N opens the notification pane, the shortcut the
-                // design lists for the bell. Evdev 49 is `n`.
-                if code == 57 {
-                    state.send_shell_event(ShellEvent::ToggleSmartCentre);
-                    return FilterResult::Intercept(());
-                }
-                // Super+V opens the clipboard history. The clipboard is one of
-                // the few things a compositor is the only component able to
-                // read, so the popover is the shell's and this is the key that
-                // reaches it. Evdev 47 maps to XKB 55 for `v`.
-                if code == 55 {
-                    state.send_shell_event(ShellEvent::ToggleClipboard);
-                    return FilterResult::Intercept(());
-                }
-            }
-            // The media keys. They are handled by the shell, which owns the
-            // level caches and the OSD, so the compositor only maps the keycode
-            // and forwards the intent. Intercepting them here is also what
-            // stops a focused video player from acting on the same press: the
-            // design has one volume, and it is the system's.
-            //
-            // xkb keycodes are evdev + 8, so these are the XF86 keys as the
-            // kernel numbers them + 8.
-            if key_state == KeyState::Pressed
-                && let Some(key) = media_key(code)
-            {
-                state.send_shell_event(ShellEvent::MediaKey { key });
-                return FilterResult::Intercept(());
-            }
-            FilterResult::Forward
-        });
+                FilterResult::Forward
+            },
+        );
         if hit.is_none() {
             self.observe_ime_key(keycode, key_state);
         }

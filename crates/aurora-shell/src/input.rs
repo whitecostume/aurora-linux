@@ -68,6 +68,10 @@ impl PointerHandler for Shell {
                 self.tray_menu_pointer(event, qh);
                 continue;
             }
+            if self.workspace_popup_matches(&event.surface) {
+                self.workspace_popup_pointer(event, qh);
+                continue;
+            }
             if self
                 .dock_windows
                 .as_ref()
@@ -692,7 +696,14 @@ impl PointerHandler for Shell {
                 .find(|(region, _)| region.contains(x, y))
                 .copied();
             if button == 0x111 {
-                if let Some((region, RibbonAction::TrayItem(slot))) = hit
+                if let Some((region, RibbonAction::Workspace(ws))) = hit {
+                    let output = self.ribbons[ribbon_index].output.clone();
+                    if let Err(err) =
+                        self.open_workspace_menu(ws, region.x.round() as i32, &output, qh)
+                    {
+                        eprintln!("could not open workspace menu: {err:#}");
+                    }
+                } else if let Some((region, RibbonAction::TrayItem(slot))) = hit
                     && let Some(key) = self.tray.items.get(slot).map(|item| item.key.clone())
                 {
                     let output = self.ribbons[ribbon_index].output.clone();
@@ -834,6 +845,9 @@ impl Shell {
             return;
         }
         if self.tray_menu_key(event.keysym, qh) {
+            return;
+        }
+        if self.workspace_popup_key(&event, qh) {
             return;
         }
         if let Some(menu) = self.app_menu.as_mut() {

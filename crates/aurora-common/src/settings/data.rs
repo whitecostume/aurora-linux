@@ -341,6 +341,112 @@ impl DesktopLayout {
     }
 }
 
+pub const MIN_WORKSPACES: usize = 1;
+pub const MAX_WORKSPACES: usize = 9;
+pub const DEFAULT_WORKSPACES: usize = 4;
+pub const MAX_WORKSPACE_NAME_CHARS: usize = 24;
+
+/// Normalize a user-provided workspace name: strip control characters, trim
+/// surrounding whitespace, and cap at [`MAX_WORKSPACE_NAME_CHARS`] scalars.
+pub fn normalize_workspace_name(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .map(|ch| if ch.is_control() { ' ' } else { ch })
+        .collect();
+    cleaned
+        .trim()
+        .chars()
+        .take(MAX_WORKSPACE_NAME_CHARS)
+        .collect()
+}
+
+/// Global workspace list and optional names, persisted in
+/// `$XDG_DATA_HOME/aurora/workspaces.json` (`aurora-comp` is the sole writer).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WorkspaceList {
+    pub names: Vec<String>,
+}
+
+impl Default for WorkspaceList {
+    fn default() -> Self {
+        Self {
+            names: vec![String::new(); DEFAULT_WORKSPACES],
+        }
+    }
+}
+
+impl Document for WorkspaceList {
+    const FILE: &str = "workspaces.json";
+    const KEYS: &[&str] = &[];
+}
+
+impl WorkspaceList {
+    pub fn normalized_names(&self) -> Vec<String> {
+        if self.names.is_empty() {
+            return vec![String::new(); DEFAULT_WORKSPACES];
+        }
+        self.names
+            .iter()
+            .take(MAX_WORKSPACES)
+            .map(|name| normalize_workspace_name(name))
+            .collect()
+    }
+
+    pub fn snapshot() -> Self {
+        let loaded = Self::load();
+        Self {
+            names: loaded.normalized_names(),
+        }
+    }
+
+    pub fn save_names(names: &[String]) -> io::Result<()> {
+        let normalized: Vec<String> = if names.is_empty() {
+            vec![String::new(); MIN_WORKSPACES]
+        } else {
+            names
+                .iter()
+                .take(MAX_WORKSPACES)
+                .map(|name| normalize_workspace_name(name))
+                .collect()
+        };
+        Self::edit(|stored| {
+            stored.names = normalized;
+            Ok(())
+        })
+    }
+}
+
+#[test]
+fn workspace_list_normalizes_and_preserves_unknown_fields() {
+    let temp = tempfile::tempdir().unwrap();
+    let prefs = temp.path().join("settings.json");
+    let data = temp.path().join(WorkspaceList::FILE);
+    assert_eq!(
+        WorkspaceList::load_at(&data, &prefs)
+            .unwrap()
+            .normalized_names(),
+        vec![String::new(); DEFAULT_WORKSPACES]
+    );
+    fs::write(&data, r#"{"names":["  Dev\t",""],"future":42}"#).unwrap();
+    let loaded = WorkspaceList::load_at(&data, &prefs).unwrap();
+    assert_eq!(loaded.normalized_names(), vec!["Dev", ""]);
+    WorkspaceList::edit_at(&data, &prefs, |stored| {
+        stored.names = vec![
+            normalize_workspace_name("  Design  "),
+            normalize_workspace_name(&"a".repeat(40)),
+        ];
+        Ok(())
+    })
+    .unwrap();
+    let raw = WorkspaceList::read(&data).unwrap().unwrap();
+    assert_eq!(raw["future"], 42);
+    let saved = WorkspaceList::load_at(&data, &prefs).unwrap();
+    assert_eq!(saved.names.len(), 2);
+    assert_eq!(saved.names[0], "Design");
+    assert_eq!(saved.names[1].chars().count(), MAX_WORKSPACE_NAME_CHARS);
+}
+
 #[test]
 fn desktop_layout_is_independent_and_preserves_unknown_fields() {
     let temp = tempfile::tempdir().unwrap();

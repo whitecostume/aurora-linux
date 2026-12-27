@@ -179,10 +179,28 @@ impl Shell {
         let clock_width = self
             .ribbon_text
             .width(&clock, clock_style, palette.secondary);
-        let mut layout = ribbon_layout(
+        let name_style = TextStyle::new(10.0 * scale, 14.0 * scale, "Inter").weight(WEIGHT_LABEL);
+        let ws_count = self.workspace_count.clamp(1, 9) as usize;
+        let compact_chips = ws_count >= 7 || width < 1000;
+        let chip_widths: Vec<i32> = (0..ws_count)
+            .map(|i| {
+                let active = i as u32 == workspace;
+                let name = self
+                    .workspace_names
+                    .get(i)
+                    .map(String::as_str)
+                    .unwrap_or("");
+                let name_w = if name.is_empty() {
+                    0
+                } else {
+                    self.ribbon_text.width(name, name_style, palette.text)
+                };
+                chrome::workspace_chip_width(active, name_w, compact_chips)
+            })
+            .collect();
+        let mut layout = chrome::ribbon_layout_with_chip_widths(
             width,
-            self.workspace_count,
-            workspace,
+            &chip_widths,
             self.ribbon_text.width(&app_name, app_style, palette.text),
             clock_width,
             chrome::ai_label_slot(scale, self.ribbon_text.width("AI", ai_style, palette.text)),
@@ -373,15 +391,28 @@ impl Shell {
             false,
         );
 
-        // Workspace chips.
+        // Workspace chips (B20: optional custom name with compact fallback).
         for (ws_index, region) in layout.chips.iter().enumerate() {
             let number = ws_index + 1;
             let active = ws_index as u32 == workspace;
+            let ws_name = self
+                .workspace_names
+                .get(ws_index)
+                .map(String::as_str)
+                .unwrap_or("");
+            let show_name = !ws_name.is_empty() && (!compact_chips || active);
             let mut chip = SceneNode::new(ids.next(), region_rect(*region))
                 .with_name(format!("ribbon.ws.{number}"))
                 .with_interactive(true)
                 .with_cursor(CursorHint::Pointer)
-                .with_semantics(Semantics::new("tab", number.to_string()));
+                .with_semantics(Semantics::new(
+                    "tab",
+                    if ws_name.is_empty() {
+                        number.to_string()
+                    } else {
+                        format!("{number} {ws_name}")
+                    },
+                ));
             chip.radius = 6.0;
             if active {
                 chip.fill = Some(Fill::Solid(palette.card.as_rgba()));
@@ -401,6 +432,8 @@ impl Shell {
             let number_width = self.ribbon_text.width(&number_text, number_style, color);
             let number_x = if active {
                 region.x as i32 + 14
+            } else if show_name {
+                region.x as i32 + 7
             } else {
                 region.x as i32 + (region.width as i32 - number_width) / 2
             };
@@ -419,6 +452,25 @@ impl Shell {
                 ),
                 false,
             );
+            if show_name {
+                let name_x = number_x + number_width + 4;
+                let max_name_w = (region.x as i32 + region.width as i32 - 6 - name_x).max(8);
+                push_label(
+                    &mut root,
+                    &mut ids,
+                    "workspace.name",
+                    ws_name,
+                    name_style,
+                    color,
+                    Region::new(
+                        name_x,
+                        line_y(name_style),
+                        max_name_w,
+                        name_style.line_height.ceil() as i32,
+                    ),
+                    false,
+                );
+            }
             workspace_regions.push((*region, ws_index as u32));
             ribbon_regions.push((*region, RibbonAction::Workspace(ws_index as u32)));
         }

@@ -68,6 +68,7 @@ impl App {
                 })
                 .map(|output| output as u32)
                 .collect(),
+            workspace_names: self.workspace_names().to_vec(),
         }
     }
 
@@ -203,13 +204,10 @@ impl App {
                     self.apply_snap(index, zone.into());
                 }
             }
-            ShellCommand::MoveWindowToWorkspace {
-                id,
-                index: workspace,
-            } => {
-                let workspace = workspace.min(self.workspace_count.saturating_sub(1));
-                self.move_window_by_id_to_workspace(id, workspace);
-            }
+            cmd @ (ShellCommand::MoveWindowToWorkspace { .. }
+            | ShellCommand::AddWorkspace
+            | ShellCommand::RemoveWorkspace { .. }
+            | ShellCommand::RenameWorkspace { .. }) => self.apply_workspace_shell_command(cmd),
             ShellCommand::FocusWindow { id } => {
                 self.apply_shell_command(ShellCommand::Activate { id });
             }

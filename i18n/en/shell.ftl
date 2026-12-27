@@ -195,3 +195,13 @@ desktop-permanent = Delete the selection permanently?
 desktop-warning = These items will bypass the Trash and cannot be recovered.
 desktop-delete = Delete permanently
 desktop-failed = File operation failed. Check the name and permissions.
+# B20 workspace ribbon menu & inline rename
+workspace-menu-rename = Rename workspace…
+workspace-menu-add = New workspace
+workspace-menu-delete = Delete workspace
+workspace-menu-move-hint = Windows→{ $target }
+workspace-rename-title = Rename workspace { $index }
+workspace-rename-clear-hint = Leave blank for number
+workspace-rename-placeholder = Workspace { $index }
+workspace-rename-save = Save
+workspace-rename-cancel = Cancel

@@ -180,7 +180,22 @@ pub fn app_tray_layout(
     }
 }
 
+/// Compute one ribbon workspace chip's logical width (`workspaces-v2.css` `.ws-chip`).
+///
+/// Unnamed chips stay exact `26 px` (active) / `20 px` (inactive). Named chips
+/// grow up to `96 px` (`84 px` when compact or `count >= 7`, while non-active
+/// chips collapse to number-only `20 px` so the 32 px ribbon never crowds).
+pub fn workspace_chip_width(active: bool, name_width: i32, compact: bool) -> i32 {
+    if name_width <= 0 || (compact && !active) {
+        return if active { CHIP_W } else { 20 };
+    }
+    let max_w = if compact { 84 } else { 96 };
+    let base = if active { 28 } else { 22 };
+    (base + 4 + name_width).clamp(if active { CHIP_W } else { 20 }, max_w)
+}
+
 /// Lay out the 32 px top ribbon (`prototype.html` `.c-topbar`) via `taffy` Flex.
+#[cfg(test)]
 pub fn ribbon_layout(
     width: i32,
     workspace_count: u32,
@@ -189,8 +204,29 @@ pub fn ribbon_layout(
     clock_width: i32,
     ai_label_width: i32,
 ) -> RibbonLayout {
-    let ai_width = AI_INSETS + ai_label_width.max(10);
     let count = workspace_count.clamp(1, 9) as usize;
+    let chip_widths: Vec<i32> = (0..count)
+        .map(|i| {
+            if i as u32 == active_workspace {
+                CHIP_W
+            } else {
+                20
+            }
+        })
+        .collect();
+    ribbon_layout_with_chip_widths(width, &chip_widths, app_width, clock_width, ai_label_width)
+}
+
+/// Lay out the 32 px top ribbon with explicit per-chip widths (supports B20 named chips).
+pub fn ribbon_layout_with_chip_widths(
+    width: i32,
+    chip_widths: &[i32],
+    app_width: i32,
+    clock_width: i32,
+    ai_label_width: i32,
+) -> RibbonLayout {
+    let ai_width = AI_INSETS + ai_label_width.max(10);
+    let count = chip_widths.len().clamp(1, 9);
     let clock_w = clock_width + 2 * CLOCK_PAD;
 
     // `.ws-chips { display: flex; align-items: center; gap: 3px }`
@@ -198,16 +234,11 @@ pub fn ribbon_layout(
         .align_items(LayoutAlignItems::CENTER)
         .gap(CHIP_GAP as f32)
         .flex_shrink(0.0);
-    for i in 0..count {
-        let chip_w = if i as u32 != active_workspace {
-            20
-        } else {
-            CHIP_W
-        };
+    for (i, &chip_w) in chip_widths.iter().take(count).enumerate() {
         ws_chips = ws_chips.child(
             E::box_()
                 .name(format!("ws.{i}"))
-                .size(chip_w as f32, CHIP_H as f32)
+                .size(chip_w.max(20) as f32, CHIP_H as f32)
                 .flex_shrink(0.0),
         );
     }
@@ -3002,5 +3033,26 @@ mod drawer_tests {
             menu.height,
             (2 * APP_MENU_INSET + 3 * APP_MENU_ROW_HEIGHT + MENU_SEPARATOR_HEIGHT) as f64
         );
+    }
+
+    #[test]
+    fn b20_workspace_chip_widths_respect_named_caps_and_compact_collapse() {
+        // Unnamed chips match the original 26 px active / 20 px inactive baseline.
+        assert_eq!(workspace_chip_width(true, 0, false), CHIP_W);
+        assert_eq!(workspace_chip_width(false, 0, false), 20);
+        // Named chips grow cleanly up to 96 px (84 px active in compact mode).
+        assert_eq!(workspace_chip_width(true, 30, false), 62);
+        assert_eq!(workspace_chip_width(true, 200, false), 96);
+        assert_eq!(workspace_chip_width(false, 200, false), 96);
+        // Compact / 7-9 workspace mode collapses non-active chips to number-only 20 px.
+        assert_eq!(workspace_chip_width(false, 40, true), 20);
+        assert_eq!(workspace_chip_width(true, 200, true), 84);
+
+        let widths = [62, 54, 20, 20];
+        let layout = ribbon_layout_with_chip_widths(1440, &widths, 40, 100, 16);
+        assert_eq!(layout.chips.len(), 4);
+        assert_eq!(layout.chips[0].width, 62.0);
+        assert_eq!(layout.chips[1].width, 54.0);
+        assert_eq!(layout.chips[2].width, 20.0);
     }
 }

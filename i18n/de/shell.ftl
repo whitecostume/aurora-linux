@@ -195,3 +195,13 @@ desktop-permanent = Auswahl endgültig löschen?
 desktop-warning = Diese Objekte werden ohne Papierkorb gelöscht und können nicht wiederhergestellt werden.
 desktop-delete = Löschen
 desktop-failed = Vorgang fehlgeschlagen. Namen und Rechte prüfen.
+# B20 workspace ribbon menu & inline rename
+workspace-menu-rename = Arbeitsfläche umbenennen…
+workspace-menu-add = Neue Arbeitsfläche
+workspace-menu-delete = Arbeitsfläche löschen
+workspace-menu-move-hint = Fenster→{ $target }
+workspace-rename-title = Arbeitsfläche { $index } umbenennen
+workspace-rename-clear-hint = Leer für Nummer
+workspace-rename-placeholder = Arbeitsfläche { $index }
+workspace-rename-save = Speichern
+workspace-rename-cancel = Abbrechen

@@ -163,22 +163,42 @@ fn app_hits(
         .collect()
 }
 
+/// True when `needle` contains ≥ 2 whitespace-separated tokens and every token
+/// appears in at least one of the provided lowercased fields.
+fn all_tokens_match(needle: &str, fields: &[&str]) -> bool {
+    let mut tokens = needle.split_whitespace();
+    let Some(first) = tokens.next() else {
+        return false;
+    };
+    let Some(second) = tokens.next() else {
+        return false;
+    };
+    std::iter::once(first)
+        .chain(std::iter::once(second))
+        .chain(tokens)
+        .all(|token| fields.iter().any(|field| field.contains(token)))
+}
+
 fn app_score(entry: &AppEntry, needle: &str) -> Option<u8> {
     let name = entry.name.to_lowercase();
+    let id = entry.id.to_lowercase();
+    let comment = entry.comment.to_lowercase();
+    let cats: String = entry
+        .categories
+        .iter()
+        .map(|c| c.to_lowercase())
+        .collect::<Vec<_>>()
+        .join(" ");
     if name == needle {
         Some(0)
     } else if name.starts_with(needle) {
         Some(1)
     } else if name.contains(needle) {
         Some(2)
-    } else if entry.id.to_lowercase().contains(needle)
-        || entry.comment.to_lowercase().contains(needle)
-        || entry
-            .categories
-            .iter()
-            .any(|category| category.to_lowercase().contains(needle))
-    {
+    } else if id.contains(needle) || comment.contains(needle) || cats.contains(needle) {
         Some(3)
+    } else if all_tokens_match(needle, &[&name, &id, &comment, &cats]) {
+        Some(4)
     } else {
         None
     }
@@ -207,6 +227,7 @@ fn setting_hits(needle: &str) -> Vec<Hit> {
 
 fn setting_score(page: &aurora_common::pages::Page, needle: &str) -> Option<u8> {
     let label = aurora_i18n::page_label(page.id).to_lowercase();
+    let group = aurora_i18n::group_label(page.group).to_lowercase();
     if label == needle {
         Some(0)
     } else if label.starts_with(needle) {
@@ -215,6 +236,12 @@ fn setting_score(page: &aurora_common::pages::Page, needle: &str) -> Option<u8> 
         Some(2)
     } else if aurora_i18n::page_matches(page, needle) {
         Some(3)
+    } else if needle.contains(char::is_whitespace)
+        && needle.split_whitespace().all(|tok| {
+            label.contains(tok) || group.contains(tok) || aurora_i18n::page_matches(page, tok)
+        })
+    {
+        Some(4)
     } else {
         None
     }
@@ -240,7 +267,14 @@ fn file_hits(needle: &str, recents: &[RecentItem], files: Option<&FileIndex>) ->
             .file_name()
             .and_then(|name| name.to_str())
             .unwrap_or("");
-        let Some(score) = file_score(&name, needle).or_else(|| file_score(file_name, needle))
+        let parent = item
+            .path
+            .parent()
+            .map(shorten_home)
+            .unwrap_or_default()
+            .to_lowercase();
+        let Some(score) = file_score_with_parent(&name, &parent, needle)
+            .or_else(|| file_score_with_parent(file_name, &parent, needle))
         else {
             continue;
         };
@@ -258,7 +292,13 @@ fn file_hits(needle: &str, recents: &[RecentItem], files: Option<&FileIndex>) ->
     }
     if let Some(files) = files {
         for entry in files.entries() {
-            let Some(score) = file_score(&entry.name, needle) else {
+            let parent = entry
+                .path
+                .parent()
+                .map(shorten_home)
+                .unwrap_or_default()
+                .to_lowercase();
+            let Some(score) = file_score_with_parent(&entry.name, &parent, needle) else {
                 continue;
             };
             if !seen.insert(entry.path.clone()) {
@@ -303,7 +343,7 @@ fn file_hits(needle: &str, recents: &[RecentItem], files: Option<&FileIndex>) ->
         .collect()
 }
 
-fn file_score(name: &str, needle: &str) -> Option<u8> {
+fn file_score_with_parent(name: &str, parent_lower: &str, needle: &str) -> Option<u8> {
     let name = name.to_lowercase();
     if name == needle {
         Some(0)
@@ -311,6 +351,8 @@ fn file_score(name: &str, needle: &str) -> Option<u8> {
         Some(1)
     } else if name.contains(needle) {
         Some(2)
+    } else if all_tokens_match(needle, &[&name, parent_lower]) {
+        Some(4)
     } else {
         None
     }
@@ -780,5 +822,50 @@ mod tests {
             shorten_with_home(Path::new("/home/aurora2/Documents"), home),
             "/home/aurora2/Documents"
         );
+    }
+
+    #[test]
+    fn multi_token_queries_match_across_title_metadata_and_parent_path() {
+        let apps = vec![app(
+            "org.aurora.Editor",
+            "Aurora Editor",
+            "Modern markdown code editor",
+            &["Utility", "TextEditor"],
+        )];
+        let root = temp_dir("multi");
+        let docs = root.join("DesignDocs");
+        fs::create_dir_all(&docs).unwrap();
+        fs::write(docs.join("roadmap.md"), b"# roadmap\n").unwrap();
+        let files = FileIndex::from_roots(std::slice::from_ref(&root));
+
+        let app_groups = search(
+            &apps,
+            &HashMap::new(),
+            "editor markdown",
+            Category::All,
+            &[],
+            None,
+        );
+        assert!(
+            app_groups
+                .iter()
+                .any(|g| g.source == Source::App && g.hits.len() == 1)
+        );
+
+        let file_groups = search(
+            &apps,
+            &HashMap::new(),
+            "designdocs roadmap",
+            Category::All,
+            &[],
+            Some(&files),
+        );
+        assert!(
+            file_groups
+                .iter()
+                .any(|g| g.source == Source::File && g.hits.len() == 1)
+        );
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

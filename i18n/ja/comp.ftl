@@ -10,3 +10,10 @@ comp-overview-footer = Esc で閉じる · サムネイルをドラッグして�
 comp-overview-current = 現在
 comp-overview-empty = 空
 comp-overview-window-count = { $count } 個のウィンドウ
+# B20 workspace management
+comp-overview-add = + 新しいワークスペース
+comp-overview-added = ワークスペース { $index } を作成しました
+comp-overview-deleted = ワークスペース { $removed } を削除しました
+comp-overview-deleted-moved = ワークスペース { $removed } を削除し、{ $count } 個のウィンドウを { $target } へ移動しました
+comp-overview-renamed = ワークスペース { $index } を「{ $name }」に変更しました
+comp-overview-name-cleared = ワークスペース { $index } の名前を解除しました

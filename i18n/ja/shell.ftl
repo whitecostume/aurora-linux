@@ -183,3 +183,13 @@ desktop-permanent = 選択項目を完全に削除しますか？
 desktop-warning = ゴミ箱には移動せず、復元できなくなります。
 desktop-delete = 完全に削除
 desktop-failed = 操作できません。名前と権限を確認してください。
+# B20 workspace ribbon menu & inline rename
+workspace-menu-rename = ワークスペース名を変更…
+workspace-menu-add = 新しいワークスペース
+workspace-menu-delete = ワークスペースを削除
+workspace-menu-move-hint = 移動→{ $target }
+workspace-rename-title = ワークスペース { $index } の名前を変更
+workspace-rename-clear-hint = 空欄で番号に戻す
+workspace-rename-placeholder = ワークスペース { $index }
+workspace-rename-save = 保存
+workspace-rename-cancel = キャンセル

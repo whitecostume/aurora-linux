@@ -21,8 +21,14 @@
 pub struct Column {
     /// The column's own rectangle.
     pub rect: Rect,
-    /// The inner header strip (number on the left, count on the right).
+    /// The inner header strip (number, optional name, status, and actions).
     pub header: Rect,
+    /// Rename pencil button (`22 × 22`) inside the header.
+    pub rename_button: Rect,
+    /// Delete `×` button (`22 × 22`) at the right edge of the header.
+    pub delete_button: Rect,
+    /// Inline rename input box inside the header (`workspaces-v2.css` `.ov-rename-input`).
+    pub rename_input: Rect,
     /// Where the first miniature's top edge goes.
     pub content_top: i32,
     /// The dashed drop target, when the column has room for one.
@@ -81,8 +87,18 @@ impl Rect {
     }
 }
 
-/// Four workspaces, matching the design and the ribbon's chip count.
+/// Default four workspaces; dynamic workspace count ranges over `1..=9` (B20).
 pub const COLUMNS: usize = 4;
+pub const MIN_COLUMNS: usize = 1;
+pub const MAX_COLUMNS: usize = 9;
+/// Maximum width of a single column when 1 or 2 workspaces are shown (`workspaces-v2.css`).
+pub const MAX_SPARSE_COL_W: i32 = 420;
+/// Column header action button size (`workspaces-v2.css` `.ov-act`).
+pub const ACTION_BTN: i32 = 22;
+pub const ACTION_GAP: i32 = 2;
+/// Top-right "+ New workspace" button (`workspaces-v2.css` `.ov-add`).
+pub const ADD_BTN_W: i32 = 112;
+pub const ADD_BTN_H: i32 = 26;
 /// Gap between columns, and between miniatures inside one.
 pub const GAP: i32 = 12;
 /// The design's column height.
@@ -137,8 +153,8 @@ void main() {
 /// Inner padding of a column, and the gap between its children.
 pub const COLUMN_PAD: i32 = 11;
 pub const COLUMN_GAP: i32 = 9;
-/// The header strip: a 9.5 px line, 6 px of padding under it, and a 1 px rule.
-pub const HEADER_H: i32 = 21;
+/// The header strip: index + optional name + status + 22 px actions + 1 px rule (`workspaces-v2.css`).
+pub const HEADER_H: i32 = 26;
 /// A miniature is the design's 189 px; its label overlaps it by 4 px.
 pub const MINI_H: i32 = 189;
 pub const LABEL_H: i32 = 18;
@@ -155,21 +171,28 @@ pub const PAD_LEFT: i32 = 100;
 pub const TITLE_H: i32 = 26;
 pub const FOOT_H: i32 = 26;
 
-/// The whole overview: the title line, the four columns and the footer.
+/// The whole overview: the title line, add button, dynamic columns (1..=9) and footer.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Layout {
     pub title: Rect,
+    pub add_button: Rect,
     pub columns: Vec<Column>,
+    pub rows: usize,
+    pub cols: usize,
     pub footer: Rect,
 }
 
 impl Layout {
     pub fn translate(&mut self, x: i32, y: i32) {
         self.title.translate(x, y);
+        self.add_button.translate(x, y);
         self.footer.translate(x, y);
         for column in &mut self.columns {
             column.rect.translate(x, y);
             column.header.translate(x, y);
+            column.rename_button.translate(x, y);
+            column.delete_button.translate(x, y);
+            column.rename_input.translate(x, y);
             column.content_top += y;
             if let Some(empty) = column.empty.as_mut() {
                 empty.translate(x, y);
@@ -178,10 +201,23 @@ impl Layout {
     }
 }
 
-/// Lay out the overview for `width` × `height`.
+/// Lay out the overview for `width` × `height` with the default 4 workspaces.
+#[allow(dead_code)]
 pub fn layout(width: i32, height: i32) -> Layout {
+    layout_for(width, height, COLUMNS)
+}
+
+/// Lay out the overview for `width` × `height` and `count` workspaces (`1..=9`).
+///
+/// Matches `aurora-studio/workspaces-v2.css`:
+/// - `1..=4`: single row; `1..=2` cap column width at 420 px centered, `3..=4`
+///   fill the box evenly (4 columns at 1440×900 = exact 320×560 px).
+/// - `5..=9`: two balanced rows (`cols = ceil(count / 2)`), equal row height
+///   inside the same 560 px container with no scrolling.
+pub fn layout_for(width: i32, height: i32, count: usize) -> Layout {
     let width = width.max(1);
     let height = height.max(1);
+    let count = count.clamp(MIN_COLUMNS, MAX_COLUMNS);
     // The padded box; a short output keeps a positive height by clamping.
     let box_x = PAD_LEFT.min(width / 4);
     let box_w = (width - box_x - PAD_RIGHT).max(1);
@@ -190,21 +226,65 @@ pub fn layout(width: i32, height: i32) -> Layout {
 
     // The columns keep the design's 560 px unless the output cannot hold them,
     // in which case they take what the box leaves after the title and footer.
-    let column_h = COLUMN_HEIGHT.min((box_h - TITLE_H - FOOT_H).max(120));
-    let total_h = TITLE_H + column_h + FOOT_H;
+    let total_col_h = COLUMN_HEIGHT.min((box_h - TITLE_H - FOOT_H).max(120));
+    let total_h = TITLE_H + total_col_h + FOOT_H;
     let top = box_top + ((box_h - total_h) / 2).max(0);
 
-    let column_w = (box_w - GAP * (COLUMNS as i32 - 1)) / COLUMNS as i32;
-    let columns = (0..COLUMNS)
+    let (rows, cols) = if count <= 4 {
+        (1, count)
+    } else {
+        (2, count.div_ceil(2))
+    };
+    let row_h = if rows == 1 {
+        total_col_h
+    } else {
+        ((total_col_h - GAP) / 2).max(80)
+    };
+    let raw_col_w = ((box_w - GAP * (cols as i32 - 1)) / cols as i32).max(40);
+    let col_w = if rows == 1 && cols <= 2 {
+        raw_col_w.min(MAX_SPARSE_COL_W)
+    } else {
+        raw_col_w
+    };
+    let grid_w = col_w * cols as i32 + GAP * (cols as i32 - 1);
+    let grid_x = if rows == 1 && cols <= 2 {
+        box_x + ((box_w - grid_w) / 2).max(0)
+    } else {
+        box_x
+    };
+
+    let columns = (0..count)
         .map(|index| {
+            let row = index / cols;
+            let col = index % cols;
             let rect = Rect::new(
-                box_x + index as i32 * (column_w + GAP),
-                top + TITLE_H,
-                column_w,
-                column_h,
+                grid_x + col as i32 * (col_w + GAP),
+                top + TITLE_H + row as i32 * (row_h + GAP),
+                col_w,
+                row_h,
             );
             let inner = rect.inset(COLUMN_PAD);
             let header = Rect::new(inner.x, inner.y, inner.width, HEADER_H);
+            let btn_y = header.y + ((header.height - 4 - ACTION_BTN) / 2).max(0);
+            let delete_button = Rect::new(
+                header.x + header.width - ACTION_BTN,
+                btn_y,
+                ACTION_BTN,
+                ACTION_BTN,
+            );
+            let rename_button = Rect::new(
+                delete_button.x - ACTION_GAP - ACTION_BTN,
+                btn_y,
+                ACTION_BTN,
+                ACTION_BTN,
+            );
+            let input_x = header.x + 24;
+            let rename_input = Rect::new(
+                input_x,
+                btn_y,
+                (header.x + header.width - input_x).max(24),
+                ACTION_BTN,
+            );
             let content_top = inner.y + HEADER_H + COLUMN_GAP;
             let content_bottom = inner.y + inner.height;
             // The dashed slot fills whatever the miniatures leave; a column
@@ -218,18 +298,32 @@ pub fn layout(width: i32, height: i32) -> Layout {
             Column {
                 rect,
                 header,
+                rename_button,
+                delete_button,
+                rename_input,
                 content_top,
                 empty: (empty.height > 24).then_some(empty),
             }
         })
         .collect();
 
+    let add_w = ADD_BTN_W.min((box_w / 2).max(60));
+    let add_button = Rect::new(
+        box_x + box_w - add_w,
+        top - 2,
+        add_w,
+        ADD_BTN_H.min(TITLE_H + 4),
+    );
+
     Layout {
-        title: Rect::new(box_x + 2, top, box_w - 4, TITLE_H - GAP),
+        title: Rect::new(box_x + 2, top, (box_w - add_w - 16).max(40), TITLE_H - GAP),
+        add_button,
         columns,
+        rows,
+        cols,
         footer: Rect::new(
             box_x + 2,
-            top + TITLE_H + column_h + 2,
+            top + TITLE_H + total_col_h + 2,
             box_w - 4,
             FOOT_H - 4,
         ),
@@ -281,6 +375,35 @@ pub fn column_at(layout: &Layout, x: f64, y: f64) -> Option<usize> {
         .columns
         .iter()
         .position(|column| column.rect.contains(x, y))
+}
+
+/// Whether (`x`, `y`) hits the top-right "+ New workspace" button.
+pub fn add_button_at(layout: &Layout, x: f64, y: f64) -> bool {
+    layout.add_button.contains(x, y)
+}
+
+/// Which column's rename button (`22 × 22`) contains (`x`, `y`).
+pub fn rename_button_at(layout: &Layout, x: f64, y: f64) -> Option<usize> {
+    layout
+        .columns
+        .iter()
+        .position(|column| column.rename_button.contains(x, y))
+}
+
+/// Which column's delete `×` button (`22 × 22`) contains (`x`, `y`).
+pub fn delete_button_at(layout: &Layout, x: f64, y: f64) -> Option<usize> {
+    layout
+        .columns
+        .iter()
+        .position(|column| column.delete_button.contains(x, y))
+}
+
+/// Which column's header bar contains (`x`, `y`) (for double-click rename).
+pub fn header_at(layout: &Layout, x: f64, y: f64) -> Option<usize> {
+    layout
+        .columns
+        .iter()
+        .position(|column| column.header.contains(x, y))
 }
 
 /// The `(column, slot)` a pointer is over, if any.
@@ -496,5 +619,40 @@ mod tests {
         assert_eq!(fit_scale(298, 189, (100, 60)), 1.0);
         // A zero-size client cannot divide by zero.
         assert!(fit_scale(298, 189, (0, 0)) > 0.0);
+    }
+
+    #[test]
+    fn dynamic_layouts_cover_one_through_nine_workspaces() {
+        for count in MIN_COLUMNS..=MAX_COLUMNS {
+            let l = layout_for(1440, 900, count);
+            assert_eq!(l.columns.len(), count);
+            if count <= 4 {
+                assert_eq!(l.rows, 1);
+                assert_eq!(l.cols, count);
+            } else {
+                assert_eq!(l.rows, 2);
+                assert_eq!(l.cols, count.div_ceil(2));
+            }
+            for col in &l.columns {
+                assert!(col.rect.width > 0 && col.rect.height > 0);
+                assert!(col.rect.x >= PAD_LEFT && col.rect.x + col.rect.width <= 1440 - PAD_RIGHT);
+                assert!(col.delete_button.x >= col.rename_button.x + col.rename_button.width);
+                assert!(col.header.contains(
+                    f64::from(col.delete_button.x + 2),
+                    f64::from(col.delete_button.y + 2)
+                ));
+            }
+            // Compact 800×600 never overflows or produces negative bounds.
+            let compact = layout_for(800, 600, count);
+            assert_eq!(compact.columns.len(), count);
+            for col in &compact.columns {
+                assert!(col.rect.width > 0 && col.rect.height > 0);
+                assert!(col.rect.x + col.rect.width <= 800);
+                assert!(col.rect.y + col.rect.height <= 600);
+            }
+        }
+        // Sparse 1..=2 columns are capped at 420 px and centered.
+        let one = layout_for(1440, 900, 1);
+        assert_eq!(one.columns[0].rect.width, MAX_SPARSE_COL_W);
     }
 }

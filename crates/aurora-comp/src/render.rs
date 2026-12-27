@@ -1824,8 +1824,11 @@ fn draw_overview(
         };
         draw_text(frame, &text.title, layout.title.x, layout.title.y + 4)?;
         draw_text(frame, &text.footer, layout.footer.x, layout.footer.y)?;
+        let renaming_col = state.workspaces.overview_renaming.as_ref().map(|(c, _)| *c);
         for (index, column) in layout.columns.iter().enumerate() {
-            if let Some(texture) = text.columns.get(index) {
+            if renaming_col != Some(index)
+                && let Some(texture) = text.columns.get(index)
+            {
                 draw_text(
                     frame,
                     texture,
@@ -1835,6 +1838,9 @@ fn draw_overview(
             }
         }
     }
+    workspaces::draw_overview_b20_chrome(
+        frame, state, layout, text, scale, progress, accent, damage,
+    )?;
 
     let grow = 0.92 + 0.08 * progress;
     for (slot, card) in cards.iter().enumerate() {

@@ -198,28 +198,7 @@ impl OverviewDrag {
     }
 }
 
-/// The overview's static text, rasterized once per open.
-///
-/// The bitmaps are produced where `TextRenderer` is reachable (`toggle_overview`
-/// and the workspace-change paths) and uploaded to a texture on the next frame,
-/// the same lifecycle the window titles use. `columns` is one entry per
-/// workspace: the number and the count.
-pub(super) struct OverviewText {
-    pub(super) title: TextBitmap,
-    pub(super) footer: TextBitmap,
-    pub(super) columns: Vec<TextBitmap>,
-}
-
-/// The GPU side of [`OverviewText`], uploaded once per rasterization.
-///
-/// Separate from the bitmaps so the rasterization can happen where the text
-/// renderer lives and the upload where the renderer does — the same split the
-/// window titles use.
-pub(super) struct OverviewTextures {
-    pub(super) title: GlesTexture,
-    pub(super) footer: GlesTexture,
-    pub(super) columns: Vec<GlesTexture>,
-}
+pub(super) use crate::workspaces::{OverviewText, OverviewTextures};
 
 pub(super) struct OutputLockSurface {
     // Indices shift at hotplug. A detached connector must never lend its
@@ -787,14 +766,16 @@ impl App {
                             && l.keyboard_interactivity == KeyboardInteractivity::OnDemand
                     })
                 });
+            let layer_output = self
+                .layers
+                .iter()
+                .find(|l| l.surface.wl_surface() == surface)
+                .map_or(self.layout.primary, |l| l.output);
             if let Some(parent) = parent {
                 keyboard.set_focus(self, Some(parent.clone()), serial);
                 self.layer_keyboard_focus = Some(parent);
-            } else if let Some(active) = self.active.clone() {
-                keyboard.set_focus(self, Some(active), serial);
             } else {
-                keyboard.set_focus(self, None::<WlSurface>, serial);
-                set_data_device_focus(&self.display_handle, &self.seat, None);
+                self.restore_focus_after_layer(layer_output);
             }
         }
     }
@@ -1878,9 +1859,9 @@ impl App {
             })
     }
 
-    /// How many thumbnails each of the four columns holds.
+    /// How many thumbnails each workspace column holds.
     pub(super) fn overview_counts(&self) -> Vec<usize> {
-        (0..overview::COLUMNS as u32)
+        (0..self.workspace_count)
             .map(|workspace| self.workspace_windows(workspace).count())
             .collect()
     }
@@ -1888,7 +1869,8 @@ impl App {
     /// The overview's column geometry for this output.
     pub(super) fn overview_layout(&self) -> overview::Layout {
         let output = self.layout.outputs[self.overview_output].rect();
-        let mut layout = overview::layout(output.size.w, output.size.h);
+        let mut layout =
+            overview::layout_for(output.size.w, output.size.h, self.workspace_count as usize);
         layout.translate(output.loc.x, output.loc.y);
         layout
     }
@@ -1975,11 +1957,15 @@ impl App {
                 .iter()
                 .position(|card| Some(card.id) == active_id)
                 .unwrap_or(0);
+            self.workspaces.overview_focused_col = self.active_workspace(output) as usize;
+            self.workspaces.overview_renaming = None;
+            self.workspaces.overview_feedback = None;
             self.rasterize_overview_text();
             info!(windows = cards.len(), "opening overview");
         } else {
             self.overview_drag = None;
             self.overview_text = None;
+            self.workspaces.overview_renaming = None;
             info!("closing overview");
         }
     }

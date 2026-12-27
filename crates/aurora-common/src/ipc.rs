@@ -782,8 +782,16 @@ pub enum ShellEvent {
         output_workspaces: Vec<u32>,
         #[serde(default)]
         maximized_outputs: Vec<u32>,
+        /// Global workspace names (length equals `workspace_count`, empty = unnamed).
+        #[serde(default)]
+        workspace_names: Vec<String>,
     },
     ToggleLauncher,
+    /// Open/toggle the launcher on a specific output index (e.g. Super+Space on
+    /// a secondary monitor). Legacy `ToggleLauncher` stays supported for older peers.
+    ToggleLauncherOn {
+        output: u32,
+    },
     ToggleSwitcher,
     /// The compositor asks the shell to start a session lock (Super+L).
     /// The shell owns the `ext-session-lock-v1` object and draws the lock UI.
@@ -946,6 +954,17 @@ pub enum ShellCommand {
         id: u64,
         index: u32,
     },
+    /// Append a new unnamed workspace (up to 9 total).
+    AddWorkspace,
+    /// Delete workspace `index` (min 1 remaining); moves its windows to `max(index - 1, 0)`.
+    RemoveWorkspace {
+        index: u32,
+    },
+    /// Rename workspace `index` (trimmed, max 24 chars; empty restores default number).
+    RenameWorkspace {
+        index: u32,
+        name: String,
+    },
     FocusWindow {
         id: u64,
     },
@@ -1015,6 +1034,16 @@ mod tests {
                 output_name: "Aurora-0".into(),
             },
             ShellEvent::WorkspaceChanged { index: 2, count: 4 },
+            ShellEvent::ToggleLauncherOn { output: 1 },
+            ShellEvent::Snapshot {
+                windows: Vec::new(),
+                active: None,
+                workspace: 1,
+                workspace_count: 2,
+                output_workspaces: vec![1],
+                maximized_outputs: Vec::new(),
+                workspace_names: vec!["Dev".into(), "".into()],
+            },
         ];
         for event in events {
             let json = serde_json::to_string(&event).expect("serialises");
@@ -1064,6 +1093,12 @@ mod tests {
                 zone: SnapZone::Right,
             },
             ShellCommand::MoveWindowToWorkspace { id: 7, index: 3 },
+            ShellCommand::AddWorkspace,
+            ShellCommand::RemoveWorkspace { index: 2 },
+            ShellCommand::RenameWorkspace {
+                index: 1,
+                name: "Design".into(),
+            },
             ShellCommand::FocusWindow { id: 7 },
             ShellCommand::ForceClose { ids: vec![7, 8] },
         ];

@@ -656,7 +656,11 @@ impl Shell {
                 self.tab_launcher(symbol == Keysym::ISO_Left_Tab || self.modifiers.shift);
             }
             Keysym::Up | Keysym::Down if focus == LauncherFocus::Search => {
-                launcher.selected = 0;
+                launcher.selected = if symbol == Keysym::Up && search_mode && count > 0 {
+                    count - 1
+                } else {
+                    0
+                };
                 launcher.offset = 0;
                 launcher.focus = LauncherFocus::Result;
             }
@@ -668,24 +672,28 @@ impl Shell {
             | Keysym::End
                 if focus == LauncherFocus::Result =>
             {
-                let dx = i32::from(symbol == Keysym::Right) - i32::from(symbol == Keysym::Left);
-                let dy = i32::from(symbol == Keysym::Down) - i32::from(symbol == Keysym::Up);
-                let start = launcher.selected;
-                launcher.selected = match symbol {
-                    Keysym::Home => 0,
-                    Keysym::End => count.saturating_sub(1),
-                    _ if search_mode => list_neighbour(start, count, dy),
-                    _ => chrome::grid_neighbour(
-                        start,
-                        count,
-                        chrome::launcher_columns(
-                            launcher.width as i32,
-                            self.settings.text_size.factor(),
+                if search_mode && symbol == Keysym::Up && launcher.selected == 0 {
+                    launcher.focus = LauncherFocus::Search;
+                } else {
+                    let dx = i32::from(symbol == Keysym::Right) - i32::from(symbol == Keysym::Left);
+                    let dy = i32::from(symbol == Keysym::Down) - i32::from(symbol == Keysym::Up);
+                    let start = launcher.selected;
+                    launcher.selected = match symbol {
+                        Keysym::Home => 0,
+                        Keysym::End => count.saturating_sub(1),
+                        _ if search_mode => list_neighbour(start, count, dy),
+                        _ => chrome::grid_neighbour(
+                            start,
+                            count,
+                            chrome::launcher_columns(
+                                launcher.width as i32,
+                                self.settings.text_size.factor(),
+                            ),
+                            dx,
+                            dy,
                         ),
-                        dx,
-                        dy,
-                    ),
-                };
+                    };
+                }
             }
             Keysym::Left | Keysym::Right | Keysym::Home | Keysym::End
                 if focus == LauncherFocus::Search =>
@@ -703,6 +711,21 @@ impl Shell {
             }
             _ => {
                 let changed = match symbol {
+                    Keysym::BackSpace if self.modifiers.ctrl => {
+                        let mut any = false;
+                        while launcher.search.text().ends_with(char::is_whitespace)
+                            && launcher.search.backspace()
+                        {
+                            any = true;
+                        }
+                        while !launcher.search.text().is_empty()
+                            && !launcher.search.text().ends_with(char::is_whitespace)
+                            && launcher.search.backspace()
+                        {
+                            any = true;
+                        }
+                        any
+                    }
                     Keysym::BackSpace => launcher.search.backspace(),
                     Keysym::Delete if focus == LauncherFocus::Search => {
                         launcher.search.delete_forward()

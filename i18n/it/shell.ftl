@@ -195,3 +195,13 @@ desktop-permanent = Eliminare la selezione per sempre?
 desktop-warning = Gli elementi non passeranno dal cestino e non saranno recuperabili.
 desktop-delete = Elimina
 desktop-failed = Operazione non riuscita. Controlla nome e permessi.
+# B20 workspace ribbon menu & inline rename
+workspace-menu-rename = Rinomina spazio…
+workspace-menu-add = Nuovo spazio di lavoro
+workspace-menu-delete = Elimina spazio di lavoro
+workspace-menu-move-hint = Finestre→{ $target }
+workspace-rename-title = Rinomina spazio { $index }
+workspace-rename-clear-hint = Vuoto per numero
+workspace-rename-placeholder = Spazio { $index }
+workspace-rename-save = Salva
+workspace-rename-cancel = Annulla

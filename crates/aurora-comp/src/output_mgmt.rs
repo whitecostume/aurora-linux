@@ -288,7 +288,7 @@ impl App {
         let name = state.name.clone();
         let position = spec.position;
         if let Some(workspace) = self.disconnected_workspaces.remove(&name) {
-            state.workspace = workspace;
+            state.workspace = workspace.min(self.workspace_count.saturating_sub(1));
         }
         let index = self.layout.push(state, Some(position));
         // Re-normalise: the new output may sit left of or above the old ones.
@@ -403,6 +403,27 @@ impl App {
         self.pointer_location.y = self.pointer_location.y.clamp(0.0, desktop.h - 1.0);
         if self.locked {
             self.update_locked_focus(self.now_ms());
+        } else {
+            // Re-evaluate keyboard focus on the surviving primary output after
+            // migrating windows and layers from the detached display.
+            let stale_layer = self
+                .layer_keyboard_focus
+                .as_ref()
+                .is_some_and(|s| !self.layers.iter().any(|l| l.surface.wl_surface() == s));
+            if stale_layer {
+                self.layer_keyboard_focus = None;
+            }
+            let active_valid = self.active.as_ref().is_some_and(|s| {
+                self.windows.iter().any(|w| {
+                    w.surface() == s
+                        && w.listed()
+                        && !w.minimized()
+                        && w.workspace == self.active_workspace(w.output)
+                })
+            });
+            if self.layer_keyboard_focus.is_none() && !active_valid {
+                self.focus_workspace(primary);
+            }
         }
         self.note_scene_change();
         info!(output = %name, "output detached");

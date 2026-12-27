@@ -201,3 +201,13 @@ desktop-permanent = Удалить выбранное безвозвратно?
 desktop-warning = Элементы будут удалены без помещения в корзину. Восстановить их будет невозможно.
 desktop-delete = Удалить
 desktop-failed = Операция не выполнена. Проверьте имя и права доступа.
+# B20 workspace ribbon menu & inline rename
+workspace-menu-rename = Переименовать область…
+workspace-menu-add = Новая область
+workspace-menu-delete = Удалить область
+workspace-menu-move-hint = Окна→{ $target }
+workspace-rename-title = Переименовать область { $index }
+workspace-rename-clear-hint = Пусто — по номеру
+workspace-rename-placeholder = Область { $index }
+workspace-rename-save = Сохранить
+workspace-rename-cancel = Отмена

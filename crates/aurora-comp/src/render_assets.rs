@@ -608,55 +608,9 @@ impl App {
     /// Rasterize the overview's static text for the current state.
     ///
     /// The counts and the active workspace change while the overview can be
-    /// open (a drag reassigns a window), so this runs again after a move
-    /// rather than only on open.
+    /// open (a drag reassigns a window, or B20 adds/renames/deletes a workspace).
     pub(super) fn rasterize_overview_text(&mut self) {
-        let color = if self.settings.dark {
-            [0xDC, 0xE1, 0xEE, 0xFF]
-        } else {
-            [0x1B, 0x1E, 0x26, 0xFF]
-        };
-        let muted = if self.settings.dark {
-            [0x72, 0x87, 0x7F, 0xFF]
-        } else {
-            [0x5C, 0x62, 0x70, 0xFF]
-        };
-        let lang = self.settings.language;
-        let title_str = l10n::text(lang, l10n::Key::CompOverviewTitle);
-        let footer_str = l10n::text(lang, l10n::Key::CompOverviewFooter);
-        let title = self
-            .text_renderer
-            .rasterize(&title_str, 14.0, 18.0, "Inter", color, 200.0);
-        let footer = self
-            .text_renderer
-            .rasterize(&footer_str, 8.5, 11.0, "Inter", muted, 420.0);
-        let counts = self.overview_counts();
-        let active = self.active_workspace(self.overview_output);
-        let columns = (0..overview::COLUMNS)
-            .map(|index| {
-                // The design shows the number and a status: "Current" on the
-                // active column, the window count otherwise, "Empty" when there
-                // is nothing to count.
-                let count = counts.get(index).copied().unwrap_or(0);
-                let status = if index as u32 == active {
-                    l10n::text(lang, l10n::Key::CompOverviewCurrent)
-                } else if count == 0 {
-                    l10n::text(lang, l10n::Key::CompOverviewEmpty)
-                } else {
-                    l10n::comp_overview_window_count_for(lang, count as i64)
-                };
-                let label = format!("0{}  {status}", index + 1);
-                self.text_renderer
-                    .rasterize(&label, 9.5, 12.0, "Inter", muted, 120.0)
-            })
-            .collect();
-        self.overview_text = Some(OverviewText {
-            title,
-            footer,
-            columns,
-        });
-        // The old texture is stale the moment the bitmaps are replaced.
-        self.overview_textures = None;
+        self.rasterize_overview_text_impl();
     }
 
     /// Upload the overview text, if it is rasterized and not yet uploaded.
@@ -675,13 +629,17 @@ impl App {
                 .import_memory(&pixels, DrmFourcc::Abgr8888, size, false)
                 .ok()
         };
-        let (Some(title), Some(footer)) = (
+        let (Some(title), Some(footer), Some(add_label), Some(count_label)) = (
             upload(renderer, &text.title),
             upload(renderer, &text.footer),
+            upload(renderer, &text.add_label),
+            upload(renderer, &text.count_label),
         ) else {
             warn!("could not upload the overview text");
             return;
         };
+        let feedback = text.feedback.as_ref().and_then(|b| upload(renderer, b));
+        let rename_text = text.rename_text.as_ref().and_then(|b| upload(renderer, b));
         let columns: Vec<GlesTexture> = text
             .columns
             .iter()
@@ -690,6 +648,10 @@ impl App {
         self.overview_textures = Some(OverviewTextures {
             title,
             footer,
+            add_label,
+            count_label,
+            feedback,
+            rename_text,
             columns,
         });
     }

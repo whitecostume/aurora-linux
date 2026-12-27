@@ -39,6 +39,7 @@ mod ribbon_text;
 mod search_ime;
 mod session_menu;
 mod tray;
+mod workspace_menu;
 use ai_session::*;
 use apps::*;
 use calendar_flyout::*;
@@ -53,7 +54,7 @@ use ribbon::*;
 
 use aurora_ai_proto::{AiAction, AiHistoryEntry, AiPlan, AiRequest, AiResponse};
 use aurora_mpris::Control as MediaControl;
-use chrome::{Region, TOOLTIP_SPACE, ribbon_layout};
+use chrome::{Region, TOOLTIP_SPACE};
 use chrono::Datelike;
 // The launcher's chips are the registry's categories: the shell paints them and
 // `aurora-apps` decides what they contain, so both name the same enum.
@@ -352,6 +353,7 @@ fn main() -> Result<()> {
         active: None,
         workspace: 0,
         workspace_count: 1,
+        workspace_names: Vec::new(),
         output_workspaces: Vec::new(),
         work_areas: Vec::new(),
         published_work_areas: Vec::new(),
@@ -372,6 +374,7 @@ fn main() -> Result<()> {
         toasts: Vec::new(),
         osd: None,
         overlay_request: None,
+        overlay_output: None,
         drawer_request: None,
         settings,
         launches: aurora_common::settings::data::launches(),
@@ -387,6 +390,7 @@ fn main() -> Result<()> {
         ai: AiUi::new(),
         media: media::MediaCache::default(),
         tray: tray::TrayState::default(),
+        workspace_popup: None,
     };
 
     // The Wayland clipboard connection and transfers run off the paint loop.
@@ -678,10 +682,22 @@ fn main() -> Result<()> {
             shell.dirty = true;
         }
         shell.update_desktop();
-        if let Some(mode) = shell.overlay_request.take()
-            && let Err(err) = shell.toggle_launcher(mode, &qh)
-        {
-            eprintln!("overlay toggle failed: {err:?}");
+        if let Some(mode) = shell.overlay_request.take() {
+            let output_idx = shell.overlay_output.take();
+            let target_output = output_idx.and_then(|idx| {
+                shell
+                    .docks
+                    .get(idx as usize)
+                    .map(|dock| dock.output.clone())
+                    .or_else(|| shell.ribbons.get(idx as usize).map(|r| r.output.clone()))
+            });
+            let res = match target_output {
+                Some(output) => shell.toggle_launcher_on(mode, Some(output), &qh),
+                None => shell.toggle_launcher(mode, &qh),
+            };
+            if let Err(err) = res {
+                eprintln!("overlay toggle failed: {err:?}");
+            }
         }
         // `AURORA_CALENDAR_OPEN=1` opens the flyout before the first frame,
         // which is how the scene test captures it: the ribbon's clock is a
@@ -948,6 +964,7 @@ struct Shell {
     active: Option<u64>,
     workspace: u32,
     workspace_count: u32,
+    workspace_names: Vec<String>,
     output_workspaces: Vec<u32>,
     /// The usable area of each output, published to the compositor because
     /// only the shell knows the ribbon and Dock geometry.
@@ -984,6 +1001,7 @@ struct Shell {
     toasts: Vec<Toast>,
     osd: Option<Osd>,
     overlay_request: Option<OverlayMode>,
+    overlay_output: Option<u32>,
     /// A drawer tab to open once the event queue has drained. The IPC handler
     /// cannot open a surface itself (it has no `QueueHandle`), so it records
     /// the request and the main loop acts on it.
@@ -1018,6 +1036,7 @@ struct Shell {
     media: media::MediaCache,
     /// Third-party SNI system tray watcher state and dropdown menus.
     tray: tray::TrayState,
+    workspace_popup: Option<workspace_menu::WorkspacePopup>,
 }
 
 impl Shell {
@@ -1298,6 +1317,7 @@ impl Shell {
                     workspace_count,
                     output_workspaces,
                     maximized_outputs,
+                    workspace_names,
                 }) => {
                     let windows_changed = windows != self.windows;
                     let changed = maximized_outputs != self.maximized_outputs
@@ -1305,14 +1325,17 @@ impl Shell {
                         || windows_changed
                         || active != self.active
                         || workspace != self.workspace
-                        || workspace_count != self.workspace_count;
+                        || workspace_count != self.workspace_count
+                        || workspace_names != self.workspace_names;
                     if changed {
                         let minimized = windows.iter().filter(|window| window.minimized).count();
                         eprintln!(
-                            "snapshot windows={} active={:?} workspace={} minimized={} output_workspaces={:?}",
+                            "snapshot windows={} active={:?} workspace={} count={} names={:?} minimized={} output_workspaces={:?}",
                             windows.len(),
                             active,
                             workspace,
+                            workspace_count,
+                            workspace_names,
                             minimized,
                             output_workspaces
                         );
@@ -1323,6 +1346,7 @@ impl Shell {
                         self.active = active;
                         self.workspace = workspace;
                         self.workspace_count = workspace_count;
+                        self.workspace_names = workspace_names;
                         self.output_workspaces = output_workspaces;
                         self.maximized_outputs = maximized_outputs;
                         self.dirty = true;
@@ -1340,6 +1364,11 @@ impl Shell {
                 }
                 Ok(ShellEvent::ToggleLauncher) => {
                     self.overlay_request = Some(OverlayMode::Apps);
+                    self.overlay_output = None;
+                }
+                Ok(ShellEvent::ToggleLauncherOn { output }) => {
+                    self.overlay_request = Some(OverlayMode::Apps);
+                    self.overlay_output = Some(output);
                 }
                 Ok(ShellEvent::ToggleSwitcher) => {
                     self.overlay_request = Some(OverlayMode::Windows);
@@ -1350,6 +1379,7 @@ impl Shell {
                     self.defer_app_crash();
                     self.close_session_menu();
                     self.close_app_menu();
+                    self.close_workspace_popup();
                     self.close_dock_windows();
                     self.calendar = None;
                     self.clip_popover = None;
@@ -1395,6 +1425,7 @@ impl Shell {
                     self.dismiss_desktop();
                     self.overlay_request = None;
                     self.close_app_menu();
+                    self.close_workspace_popup();
                     self.close_dock_windows();
                     if !self.showing_app_crash() {
                         self.close_session_menu();
@@ -1754,6 +1785,8 @@ impl LayerShellHandler for Shell {
             self.close_app_menu();
         } else if self.tray_menu_matches(layer.wl_surface()) {
             self.close_tray_menu();
+        } else if self.workspace_popup_matches(layer.wl_surface()) {
+            self.close_workspace_popup();
         } else if self
             .dock_windows
             .as_ref()
@@ -1891,6 +1924,9 @@ impl LayerShellHandler for Shell {
             return;
         }
         if self.configure_tray_menu(layer.wl_surface(), configure.new_size) {
+            return;
+        }
+        if self.configure_workspace_popup(layer.wl_surface(), configure.new_size) {
             return;
         }
 

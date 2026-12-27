@@ -14,3 +14,14 @@ comp-overview-window-count = {
         [one] { $count } finestra
        *[other] { $count } finestre
 }
+# B20 workspace management
+comp-overview-add = + Nuovo spazio di lavoro
+comp-overview-added = Spazio di lavoro { $index } creato
+comp-overview-deleted = Spazio di lavoro { $removed } eliminato
+comp-overview-deleted-moved = {
+    $count ->
+        [one] Spazio { $removed } eliminato, { $count } finestra spostata in { $target }
+       *[other] Spazio { $removed } eliminato, { $count } finestre spostate in { $target }
+}
+comp-overview-renamed = Spazio { $index } rinominato in «{ $name }»
+comp-overview-name-cleared = Nome spazio { $index } rimosso

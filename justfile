@@ -684,6 +684,10 @@ flatpak-repo:
 workspace:
     ./scripts/test-workspace.sh
 
+# B20 dynamic workspaces (1..9), naming, deletion migration, ribbon menu & multi-output focus.
+workspaces-b20:
+    dbus-run-session -- bash ./scripts/test-workspaces-b20.sh
+
 # Launcher keyboard focus/Escape test.
 launcher-keyboard:
     ./scripts/test-launcher-keyboard.sh

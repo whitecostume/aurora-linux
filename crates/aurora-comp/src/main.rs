@@ -41,6 +41,7 @@ pub(crate) mod l10n {
 mod timing;
 mod titlebar;
 mod vulkan_probe;
+mod workspaces;
 mod xwayland;
 
 use aurora_common::wallpaper;
@@ -692,6 +693,7 @@ struct App {
     active: Option<WlSurface>,
     layer_keyboard_focus: Option<WlSurface>,
     workspace_count: u32,
+    workspaces: workspaces::WorkspacesState,
     disconnected_workspaces: HashMap<String, u32>,
     workspace_gesture: Option<WorkspaceGesture>,
     touchpad_swipe: Option<TouchpadSwipe>,
@@ -1247,7 +1249,10 @@ fn setup_session_with_outputs(
         display_handle: dh.clone(),
         active: None,
         layer_keyboard_focus: None,
-        workspace_count: 4,
+        workspaces: workspaces::WorkspacesState::load(),
+        workspace_count: aurora_common::settings::data::WorkspaceList::snapshot()
+            .normalized_names()
+            .len() as u32,
         disconnected_workspaces: HashMap::new(),
         workspace_gesture: None,
         touchpad_swipe: None,

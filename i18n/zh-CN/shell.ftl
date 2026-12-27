@@ -183,3 +183,13 @@ desktop-permanent = 永久删除所选项目？
 desktop-warning = 这些项目不会移至废纸篓，删除后无法恢复。
 desktop-delete = 永久删除
 desktop-failed = 文件操作失败，请检查名称和权限。
+# B20 workspace ribbon menu & inline rename
+workspace-menu-rename = 重命名工作区…
+workspace-menu-add = 新建工作区
+workspace-menu-delete = 删除工作区
+workspace-menu-move-hint = 窗口→{ $target }
+workspace-rename-title = 重命名工作区 { $index }
+workspace-rename-clear-hint = 留空恢复编号
+workspace-rename-placeholder = 工作区 { $index }
+workspace-rename-save = 保存
+workspace-rename-cancel = 取消
