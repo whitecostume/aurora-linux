@@ -507,7 +507,7 @@ impl DbusProxy {
             .context("portals requested but DBUS_SESSION_BUS_ADDRESS is not set")?;
         let socket = space.runtime().join("bus");
         let _ = fs::remove_file(&socket);
-        let child = spawn_xdg_dbus_proxy(&address, &socket, true, false, extra_talk)?;
+        let child = spawn_xdg_dbus_proxy(&address, &socket, true, false, None, extra_talk)?;
         Ok(Self {
             child,
             socket,
@@ -544,11 +544,13 @@ impl DbusProxy {
         let _ = fs::set_permissions(private_dir.path(), fs::Permissions::from_mode(0o700));
         let upstream_socket = private_dir.path().join("upstream.sock");
         let gate_socket = private_dir.path().join("bus");
+        let own_app_id = desktop_id.filter(|name| is_safe_own_app_bus_name(name));
         let child = match spawn_xdg_dbus_proxy(
             &address,
             &upstream_socket,
             policy.portals,
             true,
+            own_app_id,
             &policy.dbus_talk,
         ) {
             Ok(child) => child,
@@ -594,6 +596,7 @@ fn spawn_xdg_dbus_proxy(
     socket: &Path,
     portals: bool,
     tray_and_mpris: bool,
+    own_app_id: Option<&str>,
     extra_talk: &[String],
 ) -> Result<Child> {
     let proxy =
@@ -613,6 +616,12 @@ fn spawn_xdg_dbus_proxy(
             // `org.kde.StatusNotifierItem-<pid>-<seq>` before forwarding here.
             .arg("--own=org.kde.*")
             .arg("--own=org.mpris.MediaPlayer2.*");
+    }
+    if let Some(app_id) = own_app_id {
+        // Allow GApplication / GtkApplication AppImages to register their own
+        // reverse-DNS desktop ID while blocking all reserved system namespaces.
+        validate_bus_name(app_id)?;
+        command.arg(format!("--own={app_id}"));
     }
     for name in extra_talk {
         validate_bus_name(name)?;
@@ -658,6 +667,64 @@ fn validate_bus_name(name: &str) -> Result<()> {
         bail!("invalid D-Bus name: {name}");
     }
     Ok(())
+}
+
+/// Whether an AppImage's `desktop_id` is safe to grant `--own=<desktop_id>` on
+/// `xdg-dbus-proxy` so `GApplication` / `GtkApplication` apps can register
+/// their own single-instance name without reaching any system/desktop service.
+fn is_safe_own_app_bus_name(name: &str) -> bool {
+    if validate_bus_name(name).is_err() {
+        return false;
+    }
+    let segments: Vec<&str> = name.split('.').collect();
+    if segments.len() < 3
+        || segments
+            .iter()
+            .any(|seg| seg.is_empty() || seg.as_bytes()[0].is_ascii_digit())
+    {
+        return false;
+    }
+    let lower = name.to_ascii_lowercase();
+    let blocked_prefixes = [
+        "org.freedesktop.",
+        "org.aurora.",
+        "io.aurora.",
+        "org.kde.",
+        "org.fcitx.",
+        "org.ibus.",
+        "org.maliit.",
+        "org.gtk.",
+        "org.a11y.",
+        "ca.desrt.dconf",
+        "org.bluez.",
+        "org.pipewire.",
+        "org.pulseaudio.",
+        "com.canonical.",
+    ];
+    if blocked_prefixes.iter().any(|p| lower.starts_with(p)) {
+        return false;
+    }
+    if let Some(tail) = lower.strip_prefix("org.gnome.") {
+        let head = tail.split(['.', '-']).next().unwrap_or("");
+        if matches!(
+            head,
+            "" | "shell"
+                | "sessionmanager"
+                | "settingsdaemon"
+                | "keyring"
+                | "mutter"
+                | "screensaver"
+                | "panel"
+                | "desktop"
+                | "onlineaccounts"
+                | "gdm"
+                | "evolution"
+                | "controlcenter"
+        ) {
+            return false;
+        }
+    }
+    true
 }
 
 /// Session audit trail for application launches.
@@ -2445,5 +2512,24 @@ mod tests {
         assert!(datagram.contains("SYSLOG_IDENTIFIER=aurora-appd"));
         assert!(datagram.contains("AURORA_AUDIT=1"));
         fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn appimage_own_dbus_name_allows_app_ids_and_blocks_system_services() {
+        assert!(is_safe_own_app_bus_name("com.mitchellh.ghostty"));
+        assert!(is_safe_own_app_bus_name("io.github.example_app"));
+        assert!(is_safe_own_app_bus_name("org.gnome.Loupe"));
+
+        // Must never allow non-reverse-DNS or reserved system/desktop names.
+        assert!(!is_safe_own_app_bus_name("ghostty"));
+        assert!(!is_safe_own_app_bus_name("com.1bad.app"));
+        assert!(!is_safe_own_app_bus_name("org.freedesktop.portal.Desktop"));
+        assert!(!is_safe_own_app_bus_name("org.freedesktop.secrets"));
+        assert!(!is_safe_own_app_bus_name("org.aurora.Settings"));
+        assert!(!is_safe_own_app_bus_name("org.kde.kwalletd6"));
+        assert!(!is_safe_own_app_bus_name("org.gnome.Shell"));
+        assert!(!is_safe_own_app_bus_name("org.gnome.keyring"));
+        assert!(!is_safe_own_app_bus_name("org.fcitx.Fcitx5"));
+        assert!(!is_safe_own_app_bus_name("org.gtk.vfs.Daemon"));
     }
 }

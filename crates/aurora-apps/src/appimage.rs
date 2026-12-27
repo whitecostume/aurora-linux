@@ -431,8 +431,8 @@ pub fn extract(
 ) -> Result<()> {
     match payload.kind {
         PayloadKind::SquashFs => {
-            let offset =
-                usize::try_from(payload.offset).context("AppImage SquashFS offset exceeds usize")?;
+            let offset = usize::try_from(payload.offset)
+                .context("AppImage SquashFS offset exceeds usize")?;
             extract_squashfs(image, offset, root, patterns, cancelled)
         }
         PayloadKind::DwarFs => extract_dwarfs(image, payload.offset, root, patterns, cancelled),
@@ -694,7 +694,9 @@ fn extract_dwarfs(
     // stay high without keeping large blocks pinned.
     state.matched.sort_by_key(|(rel, file)| {
         (
-            file.as_chunks().next().map_or(u32::MAX, |c| c.section_idx()),
+            file.as_chunks()
+                .next()
+                .map_or(u32::MAX, |c| c.section_idx()),
             rel.clone(),
         )
     });
