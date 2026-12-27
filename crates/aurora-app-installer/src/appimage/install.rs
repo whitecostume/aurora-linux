@@ -274,9 +274,7 @@ pub fn install(
         );
     }
     let mut files = vec![(staged_manifest, manifest_path)];
-    if has_icon
-        && let (Some(staged), Some(path)) = (staged_icon, icon_path)
-    {
+    if has_icon && let (Some(staged), Some(path)) = (staged_icon, icon_path) {
         ordinary_or_absent(&path)?;
         files.push((staged, path));
     }
@@ -342,7 +340,7 @@ fn commit(files: &[(PathBuf, PathBuf)], staging: &Path) -> Result<()> {
 }
 
 fn extract(image: &File, offset: usize, root: &Path, control: &Control) -> Result<()> {
-    let [desktop, themed_desktop] = appimage::DESKTOP_PATTERNS;
+    let [desktop, themed_desktop, portable_desktop] = appimage::DESKTOP_PATTERNS;
     appimage::extract(
         image,
         offset,
@@ -350,11 +348,14 @@ fn extract(image: &File, offset: usize, root: &Path, control: &Control) -> Resul
         &[
             desktop,
             themed_desktop,
+            portable_desktop,
             "*.png",
             "*.svg",
             ".DirIcon",
             "usr/share/icons/*/*/apps/*.png",
             "usr/share/icons/*/*/apps/*.svg",
+            "share/icons/*/*/apps/*.png",
+            "share/icons/*/*/apps/*.svg",
             "usr/share/pixmaps/*.png",
             "usr/share/pixmaps/*.svg",
         ],

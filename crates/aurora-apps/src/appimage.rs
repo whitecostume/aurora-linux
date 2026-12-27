@@ -73,7 +73,11 @@ fn elf_end_offset(header: &[u8]) -> Option<u64> {
         }
     };
     let (shoff, shentsize, shnum) = match header[4] {
-        2 => (read_u64(40), u64::from(read_u16(58)), u64::from(read_u16(60))),
+        2 => (
+            read_u64(40),
+            u64::from(read_u16(58)),
+            u64::from(read_u16(60)),
+        ),
         1 => (
             u64::from(read_u32(32)),
             u64::from(read_u16(46)),
@@ -129,7 +133,11 @@ pub fn inside_payload(root: &Path, path: &Path) -> Option<PathBuf> {
     (path.starts_with(root) && path.is_file()).then_some(path)
 }
 
-pub const DESKTOP_PATTERNS: [&str; 2] = ["*.desktop", "usr/share/applications/*.desktop"];
+pub const DESKTOP_PATTERNS: [&str; 3] = [
+    "*.desktop",
+    "usr/share/applications/*.desktop",
+    "share/applications/*.desktop",
+];
 
 pub fn read_desktop(root: &Path) -> Result<String> {
     read_desktop_with_id(root).map(|(_, text)| text)
@@ -138,16 +146,21 @@ pub fn read_desktop(root: &Path) -> Result<String> {
 /// Read the primary `.desktop` file from an extracted AppImage root and return
 /// both its desktop file stem (for example `org.kde.kdenlive`) and its text.
 pub fn read_desktop_with_id(root: &Path) -> Result<(Option<String>, String)> {
-    // Desktop files live in `<root>/` or `<root>/usr/share/applications/`.
+    // Desktop files live in `<root>/`, `<root>/usr/share/applications/`, or
+    // `<root>/share/applications/` (used by portable AppDirs like Audacity 4 /
+    // MuseScore 4).
     let mut candidates = Vec::new();
-    for directory in [root.to_path_buf(), root.join("usr/share/applications")] {
+    for directory in [
+        root.to_path_buf(),
+        root.join("usr/share/applications"),
+        root.join("share/applications"),
+    ] {
         let Ok(entries) = fs::read_dir(&directory) else {
             continue;
         };
         for entry in entries.flatten() {
             let path = entry.path();
             if path.extension().and_then(|extension| extension.to_str()) == Some("desktop")
-                && fs::symlink_metadata(&path).is_ok_and(|stat| stat.is_file())
                 && inside_payload(root, &path).is_some()
             {
                 candidates.push(path);
@@ -203,39 +216,46 @@ pub fn legacy_app_run_no_sandbox(path: &Path) -> Result<bool> {
     Ok(read_desktop(&root).is_ok_and(|desktop| app_run_no_sandbox(&desktop)))
 }
 
-pub fn extract(
-    image: &File,
-    offset: usize,
-    root: &Path,
-    patterns: &[&str],
-    cancelled: impl Fn() -> bool,
-) -> Result<()> {
-    // unsquashfs parses data; the downloaded ELF/runtime is never executed.
-    // Select metadata only, avoiding unpacking the application's binaries.
-    let fd = image.as_raw_fd();
-    let mut command = Command::new("unsquashfs");
-    command
-        .args([
-            "-no-progress",
-            "-no-xattrs",
-            "-processors",
-            "1",
-            "-data-queue",
-            "8",
-            "-frag-queue",
-            "8",
-            "-max-depth",
-            "8",
-            "-d",
-        ])
-        .arg(root)
-        .arg("-o")
-        .arg(offset.to_string())
-        .arg(format!("/proc/self/fd/{fd}"))
-        .args(patterns)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
+fn glob_segment_matches(pattern: &str, text: &str) -> bool {
+    let p = pattern.as_bytes();
+    let t = text.as_bytes();
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let (mut star_p, mut star_t) = (None, 0usize);
+    while ti < t.len() {
+        if pi < p.len() && p[pi] == t[ti] {
+            pi += 1;
+            ti += 1;
+        } else if pi < p.len() && p[pi] == b'*' {
+            star_p = Some(pi);
+            pi += 1;
+            star_t = ti;
+        } else if let Some(sp) = star_p {
+            pi = sp + 1;
+            star_t += 1;
+            ti = star_t;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == b'*' {
+        pi += 1;
+    }
+    pi == p.len()
+}
+
+fn path_matches_pattern(rel_path: &str, pattern: &str) -> bool {
+    let path_parts: Vec<&str> = rel_path.split('/').collect();
+    let pat_parts: Vec<&str> = pattern.split('/').collect();
+    if path_parts.len() != pat_parts.len() {
+        return false;
+    }
+    path_parts
+        .iter()
+        .zip(pat_parts.iter())
+        .all(|(seg, pat)| glob_segment_matches(pat, seg))
+}
+
+fn configure_unsquashfs_limits(command: &mut Command, fd: i32) {
     // Bound malformed metadata independently of the application's full size.
     // SAFETY: the child callback makes only raw system calls and returns.
     // It does not allocate, log or access shared process state.
@@ -267,9 +287,30 @@ pub fn extract(
             Ok(())
         });
     }
+}
+
+fn run_unsquashfs_bounded(
+    command: &mut Command,
+    cancelled: &impl Fn() -> bool,
+    capture_stdout: bool,
+) -> Result<Vec<u8>> {
+    if capture_stdout {
+        command.stdout(Stdio::piped());
+    } else {
+        command.stdout(Stdio::null());
+    }
+    command.stdin(Stdio::null()).stderr(Stdio::null());
     let mut child = command
         .spawn()
         .context("cannot start AppImage data reader (unsquashfs)")?;
+    let stdout_handle = capture_stdout.then(|| {
+        let mut reader = child.stdout.take().expect("piped stdout");
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = reader.by_ref().take(8 * 1024 * 1024).read_to_end(&mut buf);
+            buf
+        })
+    });
     let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         if cancelled() || Instant::now() > deadline {
@@ -278,14 +319,87 @@ pub fn extract(
             bail!("AppImage metadata reading cancelled or timed out");
         }
         if let Some(status) = child.try_wait()? {
+            let out = stdout_handle
+                .and_then(|h| h.join().ok())
+                .unwrap_or_default();
             ensure!(
                 status.success(),
                 "cannot read AppImage payload (corrupt or unsupported SquashFS)"
             );
-            return Ok(());
+            return Ok(out);
         }
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+pub fn extract(
+    image: &File,
+    offset: usize,
+    root: &Path,
+    patterns: &[&str],
+    cancelled: impl Fn() -> bool,
+) -> Result<()> {
+    // unsquashfs parses data; the downloaded ELF/runtime is never executed.
+    // First list entries and filter in Rust rather than passing globs to
+    // unsquashfs: squashfs-tools 4.6.1 hits a tcache double-free when its
+    // internal wildcard matcher scans certain Type 2 archives (e.g. Audacity 4,
+    // MuseScore 4). Extracting exact pre-validated paths also bounds the work.
+    let fd = image.as_raw_fd();
+    let mut list_cmd = Command::new("unsquashfs");
+    list_cmd
+        .args(["-no-progress", "-o"])
+        .arg(offset.to_string())
+        .arg("-l")
+        .arg(format!("/proc/self/fd/{fd}"));
+    configure_unsquashfs_limits(&mut list_cmd, fd);
+    let listing = run_unsquashfs_bounded(&mut list_cmd, &cancelled, true)?;
+
+    let mut matched = Vec::new();
+    for line in String::from_utf8_lossy(&listing).lines() {
+        let Some(rel) = line.strip_prefix("squashfs-root/") else {
+            continue;
+        };
+        if rel.is_empty()
+            || rel.starts_with('/')
+            || rel.split('/').any(|seg| seg.is_empty() || seg == "..")
+            || rel.split('/').count() > 8
+        {
+            continue;
+        }
+        if patterns.iter().any(|pat| path_matches_pattern(rel, pat)) {
+            matched.push(rel.to_owned());
+            if matched.len() >= 128 {
+                break;
+            }
+        }
+    }
+    if matched.is_empty() {
+        fs::create_dir_all(root)?;
+        return Ok(());
+    }
+
+    let mut command = Command::new("unsquashfs");
+    command
+        .args([
+            "-no-progress",
+            "-no-xattrs",
+            "-no-wildcards",
+            "-processors",
+            "1",
+            "-data-queue",
+            "8",
+            "-frag-queue",
+            "8",
+            "-d",
+        ])
+        .arg(root)
+        .arg("-o")
+        .arg(offset.to_string())
+        .arg(format!("/proc/self/fd/{fd}"))
+        .args(&matched);
+    configure_unsquashfs_limits(&mut command, fd);
+    let _ = run_unsquashfs_bounded(&mut command, &cancelled, false)?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -339,5 +453,20 @@ mod tests {
         use std::io::Seek;
         reader.seek(std::io::SeekFrom::Start(0)).unwrap();
         assert_eq!(squashfs_offset(&mut reader).unwrap(), elf_size);
+    }
+
+    #[test]
+    fn metadata_path_matcher_filters_exact_depth_and_globs() {
+        assert!(path_matches_pattern("foo.desktop", "*.desktop"));
+        assert!(!path_matches_pattern("a/foo.desktop", "*.desktop"));
+        assert!(path_matches_pattern(
+            "usr/share/icons/hicolor/256x256/apps/app.png",
+            "usr/share/icons/*/*/apps/*.png"
+        ));
+        assert!(path_matches_pattern(".DirIcon", ".DirIcon"));
+        assert!(!path_matches_pattern(
+            "usr/share/icons/hicolor/256x256/apps/app.xpm",
+            "usr/share/icons/*/*/apps/*.png"
+        ));
     }
 }

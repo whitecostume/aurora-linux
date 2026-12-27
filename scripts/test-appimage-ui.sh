@@ -174,10 +174,11 @@ mkdir "$TMP/tools"
 cat >"$TMP/tools/unsquashfs" <<'PY'
 #!/usr/bin/python3
 import os, sys, time
-for arg in sys.argv[1:]:
-    if arg.startswith('/proc/self/fd/') and '/.install-' in os.readlink(arg):
-        time.sleep(5)
-        break
+if '-l' not in sys.argv[1:]:
+    for arg in sys.argv[1:]:
+        if arg.startswith('/proc/self/fd/') and '/.install-' in os.readlink(arg):
+            time.sleep(5)
+            break
 os.execv('/usr/bin/unsquashfs', ['unsquashfs', *sys.argv[1:]])
 PY
 chmod +x "$TMP/tools/unsquashfs"
