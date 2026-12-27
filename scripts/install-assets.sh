@@ -92,6 +92,11 @@ install_icons() {
         "system-software-install:store"
         "preferences-system:settings"
         "aurora-ai:ai"
+        "user-trash:trash"
+        "user-trash-full:trash-full"
+        "application-x-executable:app-installer"
+        "aurora-installer:installer"
+        "applets-screenshooter:screenshot"
     )
 
     for size in 16 24 32 48 64 128 256 512; do

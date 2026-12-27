@@ -90,105 +90,117 @@ pub struct Page {
     pub info: &'static pages::Page,
 }
 
-/// Every page, in nav order.
+/// Every canonical sidebar page, in UF29 nav order (5 groups, 12 pages).
 ///
 /// The labels themselves live in `aurora_common::pages` because the shell's
 /// launcher also needs to turn a query into the flag that opens the page; a
 /// second copy of the strings here would let the search result and the page it
 /// opens drift apart.
-pub const PAGES: [Page; 22] = [
+pub const PAGES: [Page; 12] = [
     Page {
         tab: Tab::Appearance,
         info: &pages::PAGES[0],
     },
     Page {
-        tab: Tab::Wallpaper,
+        tab: Tab::Lock,
         info: &pages::PAGES[1],
     },
     Page {
-        tab: Tab::Lock,
+        tab: Tab::Display,
         info: &pages::PAGES[2],
     },
     Page {
-        tab: Tab::Accounts,
+        tab: Tab::Sound,
         info: &pages::PAGES[3],
     },
     Page {
-        tab: Tab::Display,
+        tab: Tab::Pointer,
         info: &pages::PAGES[4],
     },
     Page {
-        tab: Tab::Pointer,
+        tab: Tab::Bluetooth,
         info: &pages::PAGES[5],
     },
     Page {
-        tab: Tab::Keyboard,
+        tab: Tab::Power,
         info: &pages::PAGES[6],
     },
     Page {
-        tab: Tab::Sound,
+        tab: Tab::Network,
         info: &pages::PAGES[7],
     },
     Page {
-        tab: Tab::Power,
+        tab: Tab::Language,
         info: &pages::PAGES[8],
     },
     Page {
-        tab: Tab::Updates,
+        tab: Tab::Permissions,
         info: &pages::PAGES[9],
     },
     Page {
-        tab: Tab::Language,
-        // The delivery draws a globe; this window's nav uses one glyph per
-        // page, so use a Latin letter rather than a Chinese character that
-        // would read as text in every language.
+        tab: Tab::Accessibility,
         info: &pages::PAGES[10],
     },
     Page {
-        tab: Tab::InputMethod,
+        tab: Tab::About,
         info: &pages::PAGES[11],
     },
-    Page {
-        tab: Tab::Accessibility,
-        info: &pages::PAGES[12],
-    },
-    Page {
-        tab: Tab::Drivers,
-        info: &pages::PAGES[13],
-    },
-    Page {
-        tab: Tab::Startup,
-        info: &pages::PAGES[14],
-    },
-    Page {
-        tab: Tab::Storage,
-        info: &pages::PAGES[15],
-    },
-    Page {
-        tab: Tab::Network,
-        info: &pages::PAGES[16],
-    },
-    Page {
-        tab: Tab::Bluetooth,
-        info: &pages::PAGES[17],
-    },
-    Page {
-        tab: Tab::Printers,
-        info: &pages::PAGES[18],
-    },
-    Page {
-        tab: Tab::Permissions,
-        info: &pages::PAGES[19],
-    },
-    Page {
-        tab: Tab::Defaults,
-        info: &pages::PAGES[20],
-    },
-    Page {
-        tab: Tab::About,
-        info: &pages::PAGES[21],
-    },
 ];
+
+/// Map any tab (including merged sub-tabs) to its canonical sidebar tab.
+pub const fn nav_tab(tab: Tab) -> Tab {
+    match tab {
+        Tab::Wallpaper => Tab::Appearance,
+        Tab::Accounts => Tab::Lock,
+        Tab::Keyboard => Tab::Pointer,
+        Tab::Printers => Tab::Bluetooth,
+        Tab::InputMethod => Tab::Language,
+        Tab::Defaults | Tab::Startup => Tab::Permissions,
+        Tab::Updates | Tab::Drivers | Tab::Storage => Tab::About,
+        other => other,
+    }
+}
+
+/// Segmented sub-tabs rendered beneath the page header for merged pages.
+pub const fn sub_tabs(tab: Tab) -> &'static [Tab] {
+    match nav_tab(tab) {
+        Tab::Appearance => &[Tab::Appearance, Tab::Wallpaper],
+        Tab::Lock => &[Tab::Lock, Tab::Accounts],
+        Tab::Pointer => &[Tab::Pointer, Tab::Keyboard],
+        Tab::Bluetooth => &[Tab::Bluetooth, Tab::Printers],
+        Tab::Language => &[Tab::Language, Tab::InputMethod],
+        Tab::Permissions => &[Tab::Permissions, Tab::Defaults, Tab::Startup],
+        _ => &[],
+    }
+}
+
+/// Map any `Tab` (canonical or merged sub-tab) back to its shared `PageId`.
+pub const fn page_id_for(tab: Tab) -> pages::PageId {
+    match tab {
+        Tab::Appearance => pages::PageId::Appearance,
+        Tab::Wallpaper => pages::PageId::Wallpaper,
+        Tab::Lock => pages::PageId::Lock,
+        Tab::Accounts => pages::PageId::Accounts,
+        Tab::Display => pages::PageId::Display,
+        Tab::Pointer => pages::PageId::Pointer,
+        Tab::Keyboard => pages::PageId::Keyboard,
+        Tab::Sound => pages::PageId::Sound,
+        Tab::Power => pages::PageId::Power,
+        Tab::Updates => pages::PageId::Updates,
+        Tab::Network => pages::PageId::Network,
+        Tab::Bluetooth => pages::PageId::Bluetooth,
+        Tab::Permissions => pages::PageId::Permissions,
+        Tab::Defaults => pages::PageId::Defaults,
+        Tab::About => pages::PageId::About,
+        Tab::Language => pages::PageId::Language,
+        Tab::InputMethod => pages::PageId::InputMethod,
+        Tab::Accessibility => pages::PageId::Accessibility,
+        Tab::Drivers => pages::PageId::Drivers,
+        Tab::Startup => pages::PageId::Startup,
+        Tab::Storage => pages::PageId::Storage,
+        Tab::Printers => pages::PageId::Printers,
+    }
+}
 
 /// One nav row's rectangle, and the group heading above it if it opens one.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -682,50 +694,45 @@ mod tests {
 
     #[test]
     fn the_nav_puts_the_search_above_the_first_heading() {
-        let rows = nav_rows(&[0, 1, 2, 3, 4]);
+        let rows = nav_rows(&[0, 1, 2, 3]);
         let search = search_rect();
         let first = rows[0];
         assert!(first.heading.is_some(), "the first row opens its group");
         let heading = first.heading.unwrap();
         assert!(heading.y >= search.y + search.height + SEARCH_GAP);
         assert!(first.rect.y > heading.y, "the row sits under its heading");
-        // Pages 0–2 are all in 个性化, so only the first carries a heading;
-        // page 3 is 账户, which opens 系统 and gets its own.
+        // Pages 0–1 are both in 外观与个性, so only the first carries a heading;
+        // page 2 is 显示, which opens 硬件与视听 and gets its own.
         assert!(rows[1].heading.is_none());
-        assert!(rows[2].heading.is_none());
-        assert!(rows[3].heading.is_some(), "a new group opens a heading");
-        assert!(rows[4].heading.is_none(), "the rest of 系统 is plain rows");
+        assert!(rows[2].heading.is_some(), "a new group opens a heading");
+        assert!(rows[3].heading.is_none(), "the rest of group 1 are plain rows");
     }
 
     #[test]
-    fn accessibility_follows_language_in_the_system_group() {
-        // settings.html NAV: 系统 (display, pointer, sound, power, updates,
-        // language). The row must sit under 系统's heading, after 更新.
+    fn streamlined_twelve_page_nav_order_matches_spec() {
         let rows = nav_rows(&(0..PAGES.len()).collect::<Vec<_>>());
-        let language = rows
-            .iter()
-            .find(|row| PAGES[row.page].tab == Tab::Language)
-            .expect("language row");
         let ordered: Vec<Tab> = rows.iter().map(|row| PAGES[row.page].tab).collect();
-        let index = ordered
-            .iter()
-            .position(|tab| *tab == Tab::Language)
-            .expect("language row");
-        assert_eq!(index, 10);
-        assert_eq!(ordered[9], Tab::Updates);
-        assert_eq!(ordered[12], Tab::Accessibility);
-        assert_eq!(ordered[13], Tab::Drivers);
-        assert_eq!(ordered[16], Tab::Network);
-        // The heading above it belongs to 系统; the language row does not open
-        // one itself, so its rectangle starts 30 px (item) plus the design's
-        // 2 px nav gap under the previous row.
-        assert!(language.heading.is_none());
-        assert_eq!(language.rect.height, ITEM_H);
         assert_eq!(
-            language.rect.y,
-            rows[index - 1].rect.y + ITEM_H + NAV_GAP,
-            "语言 follows 更新 directly"
+            ordered,
+            vec![
+                Tab::Appearance,
+                Tab::Lock,
+                Tab::Display,
+                Tab::Sound,
+                Tab::Pointer,
+                Tab::Bluetooth,
+                Tab::Power,
+                Tab::Network,
+                Tab::Language,
+                Tab::Permissions,
+                Tab::Accessibility,
+                Tab::About,
+            ]
         );
+        // Language follows Network inside Connection & Input without a new heading.
+        assert!(rows[8].heading.is_none());
+        assert_eq!(rows[8].rect.height, ITEM_H);
+        assert_eq!(rows[8].rect.y, rows[7].rect.y + ITEM_H + NAV_GAP);
     }
 
     #[test]
@@ -780,6 +787,8 @@ mod tests {
 
     #[test]
     fn a_group_that_starts_mid_list_still_gets_its_heading() {
+        let _lock = crate::tests::LANGUAGE_LOCK.lock().unwrap();
+        aurora_common::i18n::set_language(aurora_common::i18n::Language::ZhCn);
         // Searching for two pages in different groups must show both headings.
         let shown = filter("网络");
         let rows = nav_rows(&shown);
@@ -796,6 +805,8 @@ mod tests {
 
     #[test]
     fn the_search_matches_labels_english_names_and_keywords() {
+        let _lock = crate::tests::LANGUAGE_LOCK.lock().unwrap();
+        aurora_common::i18n::set_language(aurora_common::i18n::Language::ZhCn);
         // Empty shows everything.
         assert_eq!(filter("").len(), PAGES.len());
         assert_eq!(filter("   ").len(), PAGES.len());
@@ -807,6 +818,11 @@ mod tests {
         assert_eq!(by_english, by_label);
         let by_keyword = filter("wifi");
         assert_eq!(by_keyword, by_label);
+        // Merged sub-page keywords still resolve to their canonical parent.
+        assert!(filter("壁纸").iter().any(|&i| PAGES[i].tab == Tab::Appearance));
+        assert!(filter("打印机").iter().any(|&i| PAGES[i].tab == Tab::Bluetooth));
+        assert!(filter("输入法").iter().any(|&i| PAGES[i].tab == Tab::Language));
+        assert!(filter("更新").iter().any(|&i| PAGES[i].tab == Tab::About));
         // Case does not matter.
         assert_eq!(filter("NETWORK"), by_label);
         // A query nothing matches shows nothing, so the nav is empty rather
@@ -815,7 +831,7 @@ mod tests {
     }
 
     #[test]
-    fn rows_never_overlap_and_the_column_grows_downwards() {
+    fn rows_never_overlap_and_the_column_fits_reference_without_scrolling() {
         let rows = nav_rows(&(0..PAGES.len()).collect::<Vec<_>>());
         for pair in rows.windows(2) {
             assert!(
@@ -823,9 +839,13 @@ mod tests {
                 "rows overlap"
             );
         }
-        // The nav uses its own scroll region.
+        // UF29: all 5 groups and 12 pages fit inside the 1120×720 client area
+        // (height 684 px) without scrolling.
         let bottom = rows.last().expect("rows").rect.y + rows.last().unwrap().rect.height;
-        assert_eq!(bottom, 890, "the nav's content height changed");
+        assert!(
+            bottom + NAV_PAD_Y <= REFERENCE.1 - 36,
+            "12-page nav overflows 1120x720 client height: bottom={bottom}"
+        );
         // And it fits the column's width.
         for row in &rows {
             assert!(row.rect.x + row.rect.width <= NAV_W);

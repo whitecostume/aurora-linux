@@ -13,6 +13,22 @@ use aurora_scene::{
 
 pub(super) struct IdGen(pub(super) u64);
 
+fn trash_has_items() -> bool {
+    let dir = std::env::var_os("XDG_DATA_HOME")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".local/share"))
+        });
+    let Some(files_dir) = dir.map(|d| d.join("Trash/files")) else {
+        return false;
+    };
+    std::fs::read_dir(files_dir)
+        .ok()
+        .and_then(|mut it| it.next())
+        .is_some()
+}
+
 impl IdGen {
     pub(super) fn next(&mut self) -> u64 {
         let id = self.0;
@@ -518,8 +534,13 @@ impl Shell {
                     "dock.settings",
                 )
             } else {
+                let trash_icon = if trash_has_items() {
+                    "trash-full"
+                } else {
+                    "trash"
+                };
                 (
-                    "trash",
+                    trash_icon,
                     l10n::t(l10n::Key::DockTrash),
                     DockAction::Trash,
                     "dock.trash",

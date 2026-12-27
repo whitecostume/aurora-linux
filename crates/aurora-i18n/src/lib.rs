@@ -90,19 +90,28 @@ pub fn ai_chip_label(key: common::Key) -> String {
     common::attr(key, "chip")
 }
 
-/// Whether a lower-cased query matches a settings page in the current language
-/// (via its localized label, `.keywords` attribute, group heading, or English
-/// name and keywords).
-pub fn page_matches(page: &aurora_common::pages::Page, needle: &str) -> bool {
-    let key = page_key(page.id);
-    page.matches(needle)
-        || page_label(page.id).to_lowercase().contains(needle)
+fn page_id_matches(id: aurora_common::pages::PageId, needle: &str) -> bool {
+    let key = page_key(id);
+    page_label(id).to_lowercase().contains(needle)
         || common::attr(key, "keywords")
             .to_lowercase()
             .contains(needle)
         || common::attr_for(Language::En, key, "keywords")
             .to_lowercase()
             .contains(needle)
+}
+
+/// Whether a lower-cased query matches a settings page in the current language
+/// (via its localized label, `.keywords` attribute, absorbed sub-pages, group
+/// heading, or English name and keywords).
+pub fn page_matches(page: &aurora_common::pages::Page, needle: &str) -> bool {
+    page.matches(needle)
+        || page_id_matches(page.id, needle)
+        || page
+            .id
+            .sub_pages()
+            .iter()
+            .any(|sub| page_id_matches(*sub, needle))
         || group_label(page.group).to_lowercase().contains(needle)
 }
 

@@ -44,7 +44,7 @@ check_count() {
         fail "$label: expected $expected files matching $pattern, found $actual"
 }
 
-check_count "$ASSETS/icons/png/apps" '*.png' 104 "application PNG sizes"
+check_count "$ASSETS/icons/png/apps" '*.png' 136 "application PNG sizes"
 check_count "$ASSETS/icons/png/system/dark" '*.png' 232 "system PNGs, dark"
 check_count "$ASSETS/icons/png/system/light" '*.png' 232 "system PNGs, light"
 check_count "$ASSETS/wallpapers" '*.png' 4 "wallpaper exports"
@@ -77,11 +77,16 @@ for size in 16 24 32 48 64 128 256 512; do
 done
 # Legacy Icon= aliases, which is what the existing desktop files point at.
 for alias in system-file-manager utilities-terminal accessories-text-editor \
-    system-software-install preferences-system aurora-ai; do
+    system-software-install preferences-system aurora-ai \
+    user-trash user-trash-full application-x-executable aurora-installer \
+    applets-screenshooter; do
     [[ -f "$THEME/48x48/apps/$alias.png" ]] ||
         fail "missing the legacy alias $alias"
 done
-[[ -f "$THEME/48x48/apps/files.png" ]] || fail "missing the 48x48 app icons"
+for icon in files terminal editor settings store calendar trash trash-full ai \
+    browser photos music mail calc app-installer installer screenshot; do
+    [[ -f "$THEME/48x48/apps/$icon.png" ]] || fail "missing the 48x48 app icon $icon"
+done
 for size in 16 24 32 48; do
     [[ -f "$THEME/${size}x${size}/status/wifi.png" ]] ||
         fail "missing ${size}x${size}/status/wifi.png"
@@ -204,6 +209,9 @@ comparisons=0
 while IFS= read -r vendored; do
     relative="${vendored#"$ASSETS"/}"
     source="$DESIGN/$relative"
+    if [[ ! -f "$source" && "$relative" == cursors/* ]]; then
+        source="$DESIGN/cursors/png/${relative#cursors/}"
+    fi
     [[ -f "$source" ]] ||
         fail "$relative is vendored but missing from the delivery"
     cmp -s "$source" "$vendored" ||

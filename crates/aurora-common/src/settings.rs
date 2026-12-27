@@ -88,6 +88,9 @@ pub struct Settings {
     /// XDG autostart overrides, keyed by the desktop filename stem.
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     pub disabled_autostart: BTreeSet<String>,
+    /// User-editable display name of this device shown in About & Updates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_name: Option<String>,
 }
 
 #[derive(Clone, Copy, Hash, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -543,6 +546,7 @@ impl Default for Settings {
             dock_pins: None,
             startup_apps: Default::default(),
             disabled_autostart: Default::default(),
+            device_name: None,
         }
     }
 }
