@@ -3870,11 +3870,6 @@ impl App {
             );
         }
 
-        // ---- context menu -------------------------------------------------
-        if self.context.is_some() {
-            self.draw_context_menu(&mut canvas, width, height, feedback);
-        }
-
         // ---- prompt -------------------------------------------------------
         if self.prompt.is_some() {
             self.draw_prompt(&mut canvas, width, height, ime);
@@ -3912,7 +3907,11 @@ impl App {
         });
         let fx = feedback.paint_nodes(&mut canvas.ids, &self.theme, controls);
         canvas.extend(fx);
-        let overlay = self.wallpaper_menu(width, height);
+        let overlay = if self.prompt.is_none() && self.picker.is_none() && !self.storage.visible() {
+            self.context_menu(width, height, &mut canvas.ids)
+        } else {
+            None
+        };
         canvas.into_node_with_overlays(overlay.into_iter().collect())
     }
 
@@ -3940,114 +3939,6 @@ impl App {
             }));
         } else {
             ctx.sync_ime(None);
-        }
-    }
-
-    /// The right-click menu, drawn at the pointer with its items.
-    ///
-    /// Follows the delivery's `.menu`: 210 px wide, 12 px radius, 5 px inner
-    /// padding, 30 px rows at 9.5 px `text-2`, a hairline border and the
-    /// `card` hover; destructive verbs are `danger` on a 10 % danger tint.
-    fn draw_context_menu(
-        &mut self,
-        canvas: &mut GpuPainter,
-        width: i32,
-        height: i32,
-        feedback: &aurora_ui::Feedback,
-    ) {
-        let Some(menu) = self.context.as_ref() else {
-            return;
-        };
-        let theme = self.theme;
-        let colour = |rgba: [u8; 4]| TextColor::rgba(rgba[0], rgba[1], rgba[2], rgba[3]);
-        if menu.items.contains(&MenuAction::SetWallpaper) {
-            return;
-        }
-        let file_menu = self.trash_view.is_none();
-        let card = colour(if file_menu {
-            theme.surface
-        } else {
-            theme.glass_strong
-        });
-        let hover_card = colour(theme.card());
-        let border = colour(if file_menu {
-            theme.glass_border
-        } else {
-            theme.hairline
-        });
-        let text = colour(theme.text);
-        let secondary = colour(theme.text_2);
-        let danger = colour(theme.danger);
-        // `prototype.html .files-collection-menu` is also used to add a star
-        // in an ordinary folder. Trash retains its own menu.
-        let (width_menu, pad, row, radius) = if file_menu {
-            (184, 7, 28, 8.0)
-        } else {
-            (210, 5, 30, 12.0)
-        };
-        let height_menu = menu.items.len() as i32 * row + pad * 2;
-        let x = (menu.x as i32).min(width - width_menu - 8);
-        let y = (menu.y as i32).min(height - height_menu - 8);
-        canvas.fill_rounded_rect(
-            x as f32,
-            y as f32,
-            width_menu as f32,
-            height_menu as f32,
-            radius,
-            card,
-        );
-        canvas.stroke_rounded_rect(
-            x as f32,
-            y as f32,
-            width_menu as f32,
-            height_menu as f32,
-            radius,
-            border,
-        );
-        let entries: Vec<MenuAction> = menu.items.clone();
-        for (index, action) in entries.into_iter().enumerate() {
-            let row_y = y + pad + index as i32 * row;
-            let destructive = menu_destructive(action);
-            let hovered = self.hover == Some(Hover::Menu(action));
-            let amount = feedback.hover_amount(
-                Region::new(x + pad, row_y, width_menu - pad * 2, row),
-                hovered,
-            );
-            if amount > 0. {
-                let background = if destructive {
-                    TextColor::rgba(danger.r(), danger.g(), danger.b(), 26)
-                } else {
-                    hover_card
-                };
-                canvas.fill_rounded_rect(
-                    (x + pad) as f32,
-                    row_y as f32,
-                    (width_menu - pad * 2) as f32,
-                    row as f32,
-                    6.0,
-                    aurora_ui::fade_color(background, amount),
-                );
-            }
-            let colour = if destructive {
-                danger
-            } else if hovered {
-                text
-            } else {
-                secondary
-            };
-            self.draw_line(
-                canvas,
-                &menu_label(action),
-                x + pad + 8,
-                row_y + 7,
-                (width_menu - (pad + 8) * 2) as f32,
-                TextStyle::new(9.5, 14.0, "Inter").weight(WEIGHT_BODY),
-                colour,
-            );
-            self.regions.push((
-                Region::new(x + pad, row_y, width_menu - pad * 2, row),
-                Action::Menu(action),
-            ));
         }
     }
 
