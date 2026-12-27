@@ -1,0 +1,9 @@
+{
+  "variants": [
+    "generic",
+    "nvidia-580",
+    "nvidia-open",
+    "virtualbox"
+  ],
+  "notes": "## What's New\n\n- Create, name, and remove up to nine workspaces from the overview and top bar. Workspace names and order persist across sessions.\n- The launcher handles multi-word searches and improves keyboard navigation.\n- The input method displays composing text inline in supported fields and uses a simpler candidate panel. The system image includes Rime Ice and its language model.\n- Flatpak apps can be installed, and AppImage integration recognizes more desktop metadata and icon layouts, including portable AppDirs.\n- Files uses a consistent context menu for files, collections, Trash, and wallpapers.\n\n## Known Limitations\n\n- Redraw performance at 2× scale and EGL presentation across multiple monitors still need validation on physical hardware."
+}
