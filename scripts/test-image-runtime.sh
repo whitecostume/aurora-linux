@@ -12,7 +12,7 @@ for name in aurora-shell aurora-portal aurora-screencast aurora-lock aurora-ime 
     aurora-appd verify-trust --public-key /etc/aurora/trust.pub --name "$name" \
         --binary "/usr/bin/$name" --manifest "/usr/lib/aurora/trust/$name.trust"
 done
-rpm -q greetd fcitx5 fcitx5-rime fcitx5-chinese-addons librime-lua
+rpm -q greetd fcitx5 fcitx5-rime fcitx5-chinese-addons librime-lua librime-octagram
 for asset in rime_ice.schema.yaml rime_ice.dict.yaml cn_dicts/base.dict.yaml \
     luna_pinyin.schema.yaml lua/date_translator.lua wanxiang-lts-zh-hans.gram; do
     test -s "/usr/share/aurora/rime-data/$asset" || { echo "Missing Rime data: $asset" >&2; exit 1; }

@@ -113,6 +113,7 @@ RUN reposdir=""; \
         fcitx5-rime \
         fcitx5-chinese-addons \
         librime-lua \
+        librime-octagram \
         glibc-langpack-en \
         glibc-langpack-zh \
         glibc-langpack-ja \

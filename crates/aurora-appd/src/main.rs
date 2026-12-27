@@ -840,7 +840,11 @@ fn rime_ice_available() -> bool {
     };
     ["rime_ice.schema.yaml", "rime_ice.dict.yaml"]
         .into_iter()
-        .all(|name| data.join(name).metadata().is_ok_and(|m| m.is_file() && m.len() > 0))
+        .all(|name| {
+            data.join(name)
+                .metadata()
+                .is_ok_and(|m| m.is_file() && m.len() > 0)
+        })
 }
 
 fn seed_rime_overlays(space: &AppSpace) {
