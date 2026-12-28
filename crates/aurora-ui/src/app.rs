@@ -2001,7 +2001,10 @@ mod tests {
             clamp_floating_size((800, 520), Some((420, 320)), Some((640, 480))),
             (640, 480)
         );
-        assert_eq!(clamp_floating_size((300, 150), Some((420, 320)), None), (420, 320));
+        assert_eq!(
+            clamp_floating_size((300, 150), Some((420, 320)), None),
+            (420, 320)
+        );
         assert_eq!(
             clamp_floating_size((500, 400), Some((500, 400)), Some((300, 200))),
             (500, 400)

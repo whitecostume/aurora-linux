@@ -1011,26 +1011,18 @@ impl App {
                 let size = states
                     .data_map
                     .get::<RendererSurfaceStateUserData>()
-                    .and_then(|state| state.lock().ok().and_then(|state| state.surface_size()));
-                let metadata = states
+                    .and_then(|s| s.lock().ok().and_then(|s| s.surface_size()));
+                let toplevel = states
                     .data_map
                     .get::<XdgToplevelSurfaceData>()
-                    .and_then(|state| {
-                        state
-                            .lock()
-                            .ok()
-                            .map(|state| (state.title.clone(), state.app_id.clone()))
-                    });
-                let (geometry, min_size, max_size) = {
-                    let mut cached = states.cached_state.get::<SurfaceCachedState>();
-                    let current = cached.current();
-                    (current.geometry, current.min_size, current.max_size)
-                };
-                let configure = states
-                    .data_map
-                    .get::<XdgToplevelSurfaceData>()
-                    .and_then(|data| data.lock().ok()?.current_serial);
-                (size, geometry, min_size, max_size, metadata, configure)
+                    .and_then(|d| d.lock().ok())
+                    .map(|s| ((s.title.clone(), s.app_id.clone()), s.current_serial));
+                let mut cached = states.cached_state.get::<SurfaceCachedState>();
+                let c = cached.current();
+                let (metadata, configure) = toplevel.map_or((None, None), |(m, c)| (Some(m), c));
+                (
+                    size, c.geometry, c.min_size, c.max_size, metadata, configure,
+                )
             });
 
         if size.is_none() {
