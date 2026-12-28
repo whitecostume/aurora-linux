@@ -5905,21 +5905,32 @@ impl AuroraApp for App {
         let has_drag_source = ctx.has_drag_source();
         let (feedback, ime, animator) = ctx.feedback_ime_animator();
         let mut root = self.draw(feedback, ime, animator, has_drag_source);
-        // UF36: subtle cross-fade + rise when switching directories or views.
+        // UF36: in-place content-only cross-fade when switching directories or
+        // sidebar places (sidebar and toolbar stay completely stationary).
         let dir_key = (
             self.directory.clone(),
             self.trash_view.is_some(),
             self.collection_label(),
         );
         let (dir_gen, _) = self.dir_transition.observe(dir_key, 0);
-        aurora_ui::widgets::motion::apply_view_transition(
+        let w = self.width.max(1) as i32;
+        let h = self.height.max(1) as i32;
+        let scale = self.text_size.factor();
+        let compact = scale > 1.0 && w <= 720;
+        let content_x = if compact { 0 } else { SIDEBAR + 1 };
+        let toolbar_h = self.px(TOOLBAR);
+        aurora_ui::widgets::motion::apply_content_crossfade(
             &mut root,
             ctx.animator(),
             "files.dir",
             dir_gen,
-            0.0,
-            6.0,
-            aurora_ui::anim::SpringConfig::SNAPPY,
+            aurora_ui::scene::SceneRect::xywh(
+                content_x,
+                toolbar_h,
+                (w - content_x).max(0),
+                (h - toolbar_h).max(0),
+            ),
+            self.theme.surface,
         );
         root
     }

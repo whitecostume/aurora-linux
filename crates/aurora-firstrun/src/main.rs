@@ -983,22 +983,28 @@ impl AuroraApp for App {
         self.width = ctx.width().max(1) as u32;
         self.height = ctx.height().max(1) as u32;
         let mut root = draw(self, ctx.scale_factor());
-        // UF36: directional slide + cross-fade between wizard steps.
-        let (step_gen, step_dir) = self.step_transition.observe_ord(self.step);
+        // UF36: in-place step cross-fade on wizard content (header/footer chrome stays steady).
+        let (step_gen, _) = self.step_transition.observe_ord(self.step);
         if step_gen > 0 {
-            let dir = if step_dir == 0 {
-                1.0
-            } else {
-                f32::from(step_dir)
-            };
-            aurora_ui::widgets::motion::apply_view_transition(
+            let surface = Theme::from(&Settings {
+                dark: self.plan.dark,
+                accent: self.plan.accent,
+                reduce_motion: self.plan.reduce_motion,
+                ..Settings::default()
+            })
+            .surface;
+            aurora_ui::widgets::motion::apply_content_crossfade(
                 &mut root,
                 ctx.animator(),
                 "firstrun.step",
                 step_gen,
-                dir * 28.0,
-                0.0,
-                aurora_ui::anim::SpringConfig::SMOOTH,
+                aurora_ui::scene::SceneRect::xywh(
+                    0,
+                    92,
+                    self.width as i32,
+                    (self.height as i32 - 160).max(0),
+                ),
+                surface,
             );
         }
         root

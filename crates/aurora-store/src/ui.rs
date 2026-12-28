@@ -2741,7 +2741,8 @@ impl App {
         let fx = feedback.paint_nodes(&mut canvas.ids, &self.theme, controls);
         canvas.extend(fx);
         let mut root = canvas.into_node();
-        // UF36: smooth SMOOTH + FADE transition when navigating between pages or app detail.
+        // UF36: in-place content-only cross-fade when switching tabs/categories/detail
+        // (sidebar and header stay stationary with zero vertical jump).
         let route_key = format!(
             "{:?}:{}:{}",
             self.ui.page,
@@ -2749,14 +2750,20 @@ impl App {
             self.ui.selection.as_ref().map_or("", |s| s.id.as_str())
         );
         let (route_gen, _) = self.ui.route_transition.observe(route_key, 0);
-        aurora_ui::widgets::motion::apply_view_transition(
+        let content_x = side.round() as i32 + 1;
+        let content_y = top.round() as i32;
+        aurora_ui::widgets::motion::apply_content_crossfade(
             &mut root,
             animator,
             "store.route",
             route_gen,
-            0.0,
-            8.0,
-            aurora_ui::anim::SpringConfig::SMOOTH,
+            aurora_ui::scene::SceneRect::xywh(
+                content_x,
+                content_y,
+                (self.width as i32 - content_x).max(0),
+                (self.height as i32 - content_y).max(0),
+            ),
+            self.theme.surface,
         );
         root
     }

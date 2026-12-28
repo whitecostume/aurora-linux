@@ -12,7 +12,7 @@
 //! - Full `reduce_motion` degradation and zero idle redraws once settled.
 
 use aurora_common::theme::Theme;
-use aurora_motion::{CubicBezier, FADE_FAST_SECS, FADE_SECS, RectSample, SpringConfig};
+use aurora_motion::{CubicBezier, FADE_FAST_SECS, RectSample, SpringConfig};
 use aurora_scene::{Fill, Node, NodeTransform, Rect as SceneRect, Stroke};
 
 use crate::anim::Animator;
@@ -88,7 +88,45 @@ pub fn find_node_mut<'a>(root: &'a mut Node, name: &str) -> Option<&'a mut Node>
     None
 }
 
-/// Apply a `FADE` + spring slide entrance to `node` keyed by `generation`.
+/// Apply a subtle in-place cross-fade ONLY over `content_rect` using a
+/// surface-coloured veil (`0.45 -> 0.0` over `FADE_FAST` 120 ms) with zero
+/// spatial displacement (`dx = 0, dy = 0`). Keeps the window background,
+/// sidebar, toolbars and tab strips completely stationary and opaque.
+pub fn apply_content_crossfade(
+    root: &mut Node,
+    animator: &mut Animator,
+    key_prefix: &str,
+    generation: u64,
+    content_rect: SceneRect,
+    surface_bg: [u8; 4],
+) {
+    if generation == 0 || content_rect.width() <= 0 || content_rect.height() <= 0 {
+        return;
+    }
+    let veil_k = animator.ease_from(
+        format!("{key_prefix}.veil.{generation}"),
+        0.45,
+        0.0,
+        FADE_FAST_SECS,
+        CubicBezier::EASE_OUT,
+    );
+    if veil_k <= 0.004 {
+        return;
+    }
+    let id = max_node_id(root).saturating_add(1);
+    let mut veil = Node::new(id, content_rect);
+    let a = ((surface_bg[3] as f32) * veil_k.clamp(0.0, 1.0)).round() as u8;
+    veil.fill = Some(Fill::Solid([
+        surface_bg[0],
+        surface_bg[1],
+        surface_bg[2],
+        a,
+    ]));
+    root.children.push(veil);
+}
+
+/// Apply a `FADE` + spring slide entrance to a non-root sub-node (such as a
+/// calendar month grid or sidebar panel) keyed by `generation`.
 /// When `generation == 0` (initial launch), this is a no-op with zero wakeups.
 pub fn apply_view_transition(
     node: &mut Node,
@@ -105,10 +143,10 @@ pub fn apply_view_transition(
     let geo = animator.spring_from(format!("{key_prefix}.geo.{generation}"), 0.0, 1.0, config);
     let op = animator.ease_from(
         format!("{key_prefix}.op.{generation}"),
-        0.0,
+        0.55,
         1.0,
-        FADE_SECS,
-        CubicBezier::EASE_STANDARD,
+        FADE_FAST_SECS,
+        CubicBezier::EASE_OUT,
     );
     let dx = from_dx * (1.0 - geo);
     let dy = from_dy * (1.0 - geo);

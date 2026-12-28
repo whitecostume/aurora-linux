@@ -7128,16 +7128,28 @@ impl AuroraApp for App {
         self.output_scale = ctx.scale_factor().max(1.0);
         let (feedback, ime, animator) = ctx.feedback_ime_animator();
         let mut root = self.draw(feedback, ime, animator);
-        // UF36: page cross-fade on tab switch + collapsible About drawer reveal.
+        // UF36: in-place content-only cross-fade on tab switch (keeps sidebar
+        // and window chrome completely stationary with zero vertical jump) +
+        // collapsible About drawer reveal.
         let (page_gen, _) = self.page_transition.observe(self.tab, 0);
-        aurora_ui::widgets::motion::apply_view_transition(
+        let theme = aurora_common::theme::Theme::from(&self.settings);
+        let w = self.width.max(1) as i32;
+        let h = self.height.max(1) as i32;
+        let nav_x = if self.uses_reflow() {
+            layout::NAV_W
+        } else {
+            let zoom = layout::zoom(w, h);
+            let origin = layout::page_origin(w, h, zoom);
+            origin.0 + (layout::NAV_W as f32 * zoom).round() as i32
+        }
+        .clamp(0, w);
+        aurora_ui::widgets::motion::apply_content_crossfade(
             &mut root,
             ctx.animator(),
             "settings.page",
             page_gen,
-            0.0,
-            6.0,
-            aurora_ui::anim::SpringConfig::SMOOTH,
+            aurora_ui::scene::SceneRect::xywh(nav_x + 1, 0, (w - nav_x - 1).max(0), h),
+            theme.surface,
         );
         if self.about_advanced_open
             && let Some(drawer) =

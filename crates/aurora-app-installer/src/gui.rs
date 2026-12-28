@@ -759,17 +759,16 @@ fn ellipsize(text: &mut TextRenderer, value: &str, style: TextStyle, width: f32)
 impl AuroraApp for App {
     fn build(&mut self, ctx: &mut AppContext<'_>) -> SceneNode {
         let mut root = self.draw(ctx.scale_factor());
-        // UF36: smooth stage transition cross-fade + subtle vertical slide.
+        // UF36: in-place stage cross-fade (opaque background, zero vertical jump).
         let stage_key = self.state.name();
         let (stage_gen, _) = self.stage_transition.observe(stage_key, 0);
-        aurora_ui::widgets::motion::apply_view_transition(
+        aurora_ui::widgets::motion::apply_content_crossfade(
             &mut root,
             ctx.animator(),
             "appinst.stage",
             stage_gen,
-            0.0,
-            6.0,
-            aurora_ui::anim::SpringConfig::SMOOTH,
+            aurora_ui::scene::SceneRect::xywh(0, 0, WIDTH, HEIGHT),
+            self.theme.surface,
         );
         root
     }

@@ -1546,18 +1546,22 @@ impl AuroraApp for App {
             self.height = ctx.height().max(1) as u32;
         }
         let mut root = self.draw(ctx.scale_factor());
-        // UF36: smooth directory cross-fade in file browser mode, or anchor
-        // entrance on consent/font-installer dialog cards.
+        // UF36: in-place content cross-fade on directory change (no whole-window slide).
         if self.confirm.is_none() && self.font_installer.is_none() {
             let (dir_gen, _) = self.dir_transition.observe(self.current_dir.clone(), 0);
-            aurora_ui::widgets::motion::apply_view_transition(
+            let list_x = if self.show_tree { 200 } else { 0 };
+            aurora_ui::widgets::motion::apply_content_crossfade(
                 &mut root,
                 ctx.animator(),
                 "picker.dir",
                 dir_gen,
-                0.0,
-                5.0,
-                aurora_ui::anim::SpringConfig::SNAPPY,
+                aurora_ui::scene::SceneRect::xywh(
+                    list_x,
+                    48,
+                    (self.width as i32 - list_x).max(0),
+                    (self.height as i32 - 96).max(0),
+                ),
+                self.network_theme.surface,
             );
         }
         root
