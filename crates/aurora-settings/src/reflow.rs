@@ -1656,13 +1656,24 @@ impl App {
                         }
                     }
                 }
-                Tab::Sound => eprintln!(
-                    "settings-sound hardware={} sink_volume={:?} sink_muted={:?} sink_name={:?}",
-                    self.sound.cards().len(),
-                    self.sound.sink().map(|(_, volume, _)| *volume),
-                    self.sound.sink().map(|(_, _, muted)| *muted),
-                    self.sound.sink().map(|(name, _, _)| name)
-                ),
+                Tab::Sound => {
+                    eprintln!(
+                        "settings-sound hardware={} sink_volume={:?} sink_muted={:?} sink_name={:?}",
+                        self.sound.cards().len(),
+                        self.sound.sink().map(|(_, volume, _)| *volume),
+                        self.sound.sink().map(|(_, _, muted)| *muted),
+                        self.sound.sink().map(|(name, _, _)| name)
+                    );
+                    for (name, r) in &about_dump_rects {
+                        eprintln!(
+                            "settings-sound-rect name={name} x={} y={} w={} h={}",
+                            nav_w + r.left,
+                            r.top - self.reflow.body.offset,
+                            r.width(),
+                            r.height()
+                        );
+                    }
+                }
                 Tab::Display => eprintln!(
                     "settings-display outputs={} primary={:?}",
                     self.outputs.len(),

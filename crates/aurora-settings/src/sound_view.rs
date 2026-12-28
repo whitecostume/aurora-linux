@@ -217,10 +217,15 @@ fn slider_control(
     let track_h = s(4.0, f).max(4.0);
     let thumb = s(12.0, f);
     let hit_h = s(24.0, f);
-    let fill_w = ((width - thumb) * f32::from(pct) / 100.0 + thumb * 0.5)
-        .clamp(0.0, width)
-        .round();
+    let usable = (width - thumb).max(0.0);
+    let fill_w = (usable * f32::from(pct) / 100.0).round();
+    let rest_w = (usable - fill_w).max(0.0);
     let accent = if muted { theme.text_3 } else { theme.accent };
+    let thumb_border = if theme.dark {
+        [0, 0, 0, 80]
+    } else {
+        [0, 0, 0, 48]
+    };
 
     let mut track_wrap = Element::row()
         .name(name)
@@ -228,24 +233,26 @@ fn slider_control(
         .align_items(LayoutAlignItems::CENTER)
         .flex_shrink(0.0)
         .child(
-            Element::row()
-                .size(width, track_h)
+            Element::box_()
+                .size(fill_w, track_h)
+                .radius(track_h * 0.5)
+                .bg(accent)
+                .flex_shrink(0.0),
+        )
+        .child(
+            Element::box_()
+                .size(thumb, thumb)
+                .radius(thumb * 0.5)
+                .bg([255, 255, 255, 255])
+                .border(thumb_border, 1.0)
+                .flex_shrink(0.0),
+        )
+        .child(
+            Element::box_()
+                .size(rest_w, track_h)
                 .radius(track_h * 0.5)
                 .bg(theme.hairline)
-                .align_items(LayoutAlignItems::CENTER)
-                .child(
-                    Element::box_()
-                        .size(fill_w.max(0.0), track_h)
-                        .radius(track_h * 0.5)
-                        .bg(accent),
-                )
-                .child(
-                    Element::box_()
-                        .size(thumb, thumb)
-                        .radius(thumb * 0.5)
-                        .bg([255, 255, 255, 255])
-                        .border(theme.hairline, 1.0),
-                ),
+                .flex_shrink(0.0),
         );
     track_wrap.interactive = true;
     track_wrap.cursor = CursorHint::Pointer;
@@ -544,10 +551,15 @@ pub(crate) fn build_sound_page(
             .align_items(LayoutAlignItems::CENTER)
             .flex_shrink(0.0);
         if mic_live && !src.muted {
+            let (badge_bg, badge_fg) = if theme.dark {
+                ([0xF5, 0x9E, 0x0B, 42], [0xF5, 0x9E, 0x0B, 255])
+            } else {
+                ([0xF5, 0x9E, 0x0B, 36], [0xB4, 0x53, 0x09, 255])
+            };
             mic_controls = mic_controls.child(pill_badge(
                 tr::t(tr::Key::SoundActive),
-                [0xF5, 0x9E, 0x0B, 42],
-                [0xF5, 0x9E, 0x0B, 255],
+                badge_bg,
+                badge_fg,
                 f,
             ));
         }
