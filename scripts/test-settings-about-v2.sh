@@ -99,6 +99,16 @@ chmod +x "$TMP/commands/dbus-send"
 for transfer in verifying preparing pulling deploying staged; do
     TRANSFER="$transfer" PATH="$TMP/commands:$PATH" capture_case "transfer-$transfer" "--about" "1440x900" "1" true 2 100
 done
+capture_transfer() {
+    local name="$1"
+    shift
+    TRANSFER=pulling PATH="$TMP/commands:$PATH" capture_case "transfer-$name" "--about" "$@"
+}
+capture_transfer light "1440x900" 1 false 2 100
+capture_transfer compact "800x600" 1 true 0 100
+capture_transfer 125x "1800x1125" 1.25 true 1 100
+capture_transfer 150x "2160x1350" 1.5 true 3 100
+capture_transfer 200x "2880x1800" 2 true 2 100 true true
 
 # 1. Theme, accent, accessibility, and size matrix
 capture_case "about-dark-1x" "--about" "1440x900" "1" true 2 100
@@ -142,10 +152,11 @@ for stage in ["verifying", "preparing", "pulling", "deploying", "staged"]:
     rects, _ = parse_rects("transfer-" + stage)
     assert ("about.update_apply" in rects) == (stage == "staged"), stage
     assert ("about.transfer" in rects) == (stage == "pulling"), stage
-    if stage == "pulling":
-        track, fill = rects["about.transfer"], rects["about.transferred"]
-        assert track[3] == fill[3] == 6 and track[:2] == fill[:2], (track, fill)
-        assert abs(fill[2] - track[2] * 1940904220 / 3130490669) <= 0.5, (track, fill)
+for case in ["pulling", "light", "compact", "125x", "150x", "200x"]:
+    rects, _ = parse_rects("transfer-" + case)
+    track, fill = rects["about.transfer"], rects["about.transferred"]
+    assert track[3] == fill[3] == 6 and track[:2] == fill[:2], (track, fill)
+    assert abs(fill[2] - track[2] * 1940904220 / 3130490669) <= 0.5, (track, fill)
 required = [
     "about.hero", "about.emblem", "about.device_name", "about.rename",
     "about.updates", "about.update_check", "about.flatpak_store",
