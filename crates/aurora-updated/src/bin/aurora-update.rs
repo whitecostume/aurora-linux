@@ -158,8 +158,15 @@ fn print_status(status: &UpdateStatus, json: bool) -> Result<()> {
             "up to date"
         }
     );
-    if status.phase == aurora_updated::Phase::Downloading {
-        println!("progress: {:.0}%", status.progress * 100.0);
+    if let Some(aurora_updated::Download::Pulling { bytes, total }) = status.download {
+        if total > 0 {
+            println!(
+                "progress: {}% ({bytes}/{total} B)",
+                (status.progress * 100.0).floor()
+            );
+        } else {
+            println!("downloaded: {bytes} B");
+        }
     }
     if status.flatpak_updates > 0 {
         println!("apps:    {} pending", status.flatpak_updates);

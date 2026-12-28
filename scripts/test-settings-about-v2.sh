@@ -81,6 +81,25 @@ capture_case() {
     grep -q "mapped window" "$comp_log" || { echo "Window did not map for $name" >&2; cat "$comp_log" "$app_log" >&2; exit 1; }
 }
 
+# Replay the public GetStatus payload, including a single large missing layer.
+mkdir -p "$TMP/commands"
+cat >"$TMP/commands/dbus-send" <<'SH'
+#!/bin/sh
+case "$*" in
+    *org.aurora.Update1.GetStatus*)
+        if [ "$TRANSFER" = staged ]; then
+            echo '{"phase":"staged","staged":"v1.2.3"}'
+        else
+            printf '{"phase":"downloading","download":{"stage":"%s","bytes":1940904220,"total":3130490669},"download_bytes_per_second":5000000}\n' "$TRANSFER"
+        fi ;;
+    *) exit 1 ;;
+esac
+SH
+chmod +x "$TMP/commands/dbus-send"
+for transfer in verifying preparing pulling deploying staged; do
+    TRANSFER="$transfer" PATH="$TMP/commands:$PATH" capture_case "transfer-$transfer" "--about" "1440x900" "1" true 2 100
+done
+
 # 1. Theme, accent, accessibility, and size matrix
 capture_case "about-dark-1x" "--about" "1440x900" "1" true 2 100
 capture_case "about-light-1x" "--about" "1440x900" "1" false 2 100
@@ -119,6 +138,14 @@ def parse_rects(name):
     return rects, log
 
 base, base_log = parse_rects("about-dark-1x")
+for stage in ["verifying", "preparing", "pulling", "deploying", "staged"]:
+    rects, _ = parse_rects("transfer-" + stage)
+    assert ("about.update_apply" in rects) == (stage == "staged"), stage
+    assert ("about.transfer" in rects) == (stage == "pulling"), stage
+    if stage == "pulling":
+        track, fill = rects["about.transfer"], rects["about.transferred"]
+        assert track[3] == fill[3] == 6 and track[:2] == fill[:2], (track, fill)
+        assert abs(fill[2] - track[2] * 1940904220 / 3130490669) <= 0.5, (track, fill)
 required = [
     "about.hero", "about.emblem", "about.device_name", "about.rename",
     "about.updates", "about.update_check", "about.flatpak_store",

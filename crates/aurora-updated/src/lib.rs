@@ -13,7 +13,7 @@ use std::{
     collections::{HashMap, VecDeque},
     env, fs,
     io::{BufRead, BufReader},
-    os::unix::process::CommandExt,
+    os::{fd::AsRawFd, unix::process::CommandExt},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
@@ -32,6 +32,8 @@ use zbus::{
     zvariant::{Structure, Value},
 };
 
+mod download_progress;
+pub use download_progress::Download;
 mod download_rate;
 use download_rate::DownloadRate;
 
@@ -78,6 +80,8 @@ pub struct UpdateStatus {
     pub flatpak_message: String,
     pub progress: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub download: Option<Download>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub download_bytes_per_second: Option<u64>,
     pub message: String,
     pub last_checked: Option<u64>,
@@ -94,6 +98,7 @@ impl Default for UpdateStatus {
             flatpak_check_failed: false,
             flatpak_message: String::new(),
             progress: 0.0,
+            download: None,
             download_bytes_per_second: None,
             message: "Idle".to_string(),
             last_checked: None,
@@ -895,6 +900,13 @@ impl Inner {
             }
             self.cancelled.store(false, Ordering::SeqCst);
         }
+        self.set_status(|status| {
+            status.phase = Phase::Downloading;
+            status.progress = 0.0;
+            status.download = Some(Download::Verifying);
+            status.message = "Verifying image signature".into();
+        });
+        self.emit_state();
         let update = match verify_image_signature(&self.bootc) {
             Ok(update) => update,
             Err(err) => {
@@ -908,12 +920,7 @@ impl Inner {
                 )));
             }
         };
-        self.set_status(|status| {
-            status.phase = Phase::Downloading;
-            status.progress = 0.0;
-            status.message = "Starting download".to_string();
-        });
-        self.emit_state();
+        self.report_download(Download::Preparing);
         let inner = Arc::clone(self);
         let parallel = env::var_os("AURORA_UPDATE_PARALLEL").is_some_and(|value| value == "1");
         std::thread::spawn(move || inner.download_worker(update, parallel));
@@ -927,6 +934,7 @@ impl Inner {
             let _child = self.child.lock().unwrap();
             let mut status = self.status.lock().unwrap();
             update(&mut status);
+            status.download = None;
             persist(&self.state_path, &status);
             self.busy.store(false, Ordering::SeqCst);
         }
@@ -941,7 +949,10 @@ impl Inner {
                     if self.cancelled.load(Ordering::SeqCst) {
                         return Ok(false);
                     }
-                    return update.unlock_verified_deployment(&self.bootc, &self.cancelled);
+                    self.report_download(Download::Verifying);
+                    return update.unlock_verified_deployment(&self.bootc, &self.cancelled, || {
+                        self.report_download(Download::Deploying)
+                    });
                 }
                 Ok(true)
             });
@@ -1000,7 +1011,7 @@ impl Inner {
                 // bootc auto-detects images in its own container store.
                 // Seed the update reference even on an offline ISO install,
                 // where the booted image can still refer to the ISO payload.
-                self.report_download_progress(0.02, "Downloading image layers");
+                self.report_download(Download::Pulling { bytes: 0, total: 0 });
                 self.run_download_command(
                     &["image", "cmd", "pull", &update.reference],
                     "pulling image into bootc storage",
@@ -1014,19 +1025,23 @@ impl Inner {
         } else {
             &["upgrade"]
         };
-        let mut progress = 0.02f64;
-        self.run_download_command(args, "running bootc upgrade", true, |line| {
-            let next = parse_progress(line).unwrap_or_else(|| (progress + 0.03).min(0.95));
-            progress = progress.max(next.min(0.99));
-            self.report_download_progress(progress, line);
-        })
+        self.run_download_command(args, "running bootc upgrade", true, |_| {})
     }
 
-    fn report_download_progress(&self, progress: f64, message: &str) {
-        self.set_status(|status| {
+    fn report_download(&self, download: Download) {
+        // Progress is ephemeral. Writing the state file for every chunk would
+        // put disk I/O on the same path as bootc's progress pipe.
+        let progress = download.fraction();
+        let message = download.message();
+        {
+            let mut status = self.status.lock().unwrap();
+            if status.download == Some(download) || self.cancelled.load(Ordering::SeqCst) {
+                return;
+            }
+            status.download = Some(download);
             status.progress = progress;
-            status.message = message.to_string();
-        });
+            status.message = message.into();
+        }
         self.emit_progress(progress, message);
         self.emit_state();
     }
@@ -1038,15 +1053,34 @@ impl Inner {
         measure_rate: bool,
         mut on_stdout: impl FnMut(&str),
     ) -> Result<()> {
-        let (stdout, stderr) = {
+        let (stdout, stderr, progress_pipe) = {
             let mut slot = self.child.lock().unwrap();
             // Hold the slot across the check and spawn so Cancel either
             // prevents this stage or finds its process group to kill.
             if self.cancelled.load(Ordering::SeqCst) {
                 bail!("update cancelled");
             }
-            let mut child = Command::new(&self.bootc)
-                .args(args)
+            let mut command = Command::new(&self.bootc);
+            command.args(args);
+            let pipe = if args.first() == Some(&"upgrade") {
+                let (read, write) = std::io::pipe()?;
+                let fd = write.as_raw_fd();
+                command.arg("--progress-fd").arg(fd.to_string());
+                // SAFETY: fcntl is async-signal-safe. Clear CLOEXEC solely on
+                // this child's pipe writer, never on the daemon's descriptor.
+                unsafe {
+                    command.pre_exec(move || {
+                        if libc::fcntl(fd, libc::F_SETFD, 0) == -1 {
+                            return Err(std::io::Error::last_os_error());
+                        }
+                        Ok(())
+                    });
+                }
+                Some((read, write))
+            } else {
+                None
+            };
+            let mut child = command
                 .process_group(0)
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
@@ -1068,9 +1102,18 @@ impl Inner {
                     None
                 },
             });
-            (stdout, stderr)
+            (stdout, stderr, pipe.map(|(read, _)| read))
         };
         let (stdout_result, last_error) = std::thread::scope(|threads| {
+            if let Some(pipe) = progress_pipe {
+                threads.spawn(move || {
+                    for line in BufReader::new(pipe).split(b'\n').map_while(Result::ok) {
+                        if let Some(event) = Download::parse(&line) {
+                            self.report_download(event);
+                        }
+                    }
+                });
+            }
             // Drain stderr while reading stdout. A full stderr pipe would
             // otherwise block bootc, even if it is still producing progress.
             let stderr_thread = threads.spawn(move || {
@@ -1234,16 +1277,6 @@ fn emit_progress_signal(connection: &Connection, progress: f64, message: &str) {
         return;
     };
     let _ = async_io::block_on(UpdateService::progress(&emitter, progress, message));
-}
-
-fn parse_progress(line: &str) -> Option<f64> {
-    let start = line.find(|character: char| character.is_ascii_digit())?;
-    let rest = &line[start..];
-    let end = rest
-        .find(|character: char| !character.is_ascii_digit())
-        .unwrap_or(rest.len());
-    let value: u32 = rest[..end].parse().ok()?;
-    (line.contains('%') && value <= 100).then_some(value as f64 / 100.0)
 }
 
 fn flatpak_percent(line: &str) -> Option<i16> {
@@ -1431,7 +1464,12 @@ impl ReleaseUpdate {
         Ok(Some(format!("{}@sha256:{digest}", self.repository)))
     }
 
-    fn unlock_verified_deployment(&self, bootc: &Path, cancelled: &AtomicBool) -> Result<bool> {
+    fn unlock_verified_deployment(
+        &self,
+        bootc: &Path,
+        cancelled: &AtomicBool,
+        deploying: impl FnOnce(),
+    ) -> Result<bool> {
         let output = Command::new(bootc).args(["status", "--json"]).output()?;
         let status = self.check_origin(&output)?;
         let Some(image) = self.staged_image(&status)? else {
@@ -1443,6 +1481,7 @@ impl ReleaseUpdate {
         if cancelled.load(Ordering::SeqCst) {
             return Ok(false);
         }
+        deploying();
         let output = Command::new(bootc)
             .args(["upgrade", "--from-downloaded"])
             .output()?;
@@ -1731,6 +1770,7 @@ fn load_status(path: &Path) -> Option<UpdateStatus> {
     status.flatpak_updates = 0;
     status.flatpak_check_failed = false;
     status.flatpak_message.clear();
+    status.download = None;
     status.download_bytes_per_second = None;
     Some(status)
 }
@@ -1817,7 +1857,16 @@ impl UpdateService {
             .authorize(connection, &header, "download")
             .await?;
         let uid = caller_uid(connection, &header).await?;
-        self.inner.start_download()?;
+        // Keep GetStatus responsive while cosign checks the channel. Preserve
+        // Download's existing error response on a rejected signature.
+        let inner = self.inner.clone();
+        let (send, recv) = async_channel::bounded(1);
+        std::thread::spawn(move || {
+            let _ = send.send_blocking(inner.start_download());
+        });
+        recv.recv()
+            .await
+            .map_err(|_| fdo::Error::Failed("download worker stopped".into()))??;
         Ok(self.inner.status_json_for(uid))
     }
 
@@ -2055,14 +2104,6 @@ mod tests {
     }
 
     #[test]
-    fn progress_lines_are_parsed() {
-        assert_eq!(parse_progress("Downloading 42%"), Some(0.42));
-        assert_eq!(parse_progress("Staging 100%"), Some(1.0));
-        assert_eq!(parse_progress("no percentage here"), None);
-        assert_eq!(parse_progress("999%"), None);
-    }
-
-    #[test]
     fn status_round_trips_through_json() {
         let status = UpdateStatus {
             phase: Phase::Staged,
@@ -2073,6 +2114,7 @@ mod tests {
             flatpak_check_failed: true,
             flatpak_message: "2 application updates".to_string(),
             progress: 1.0,
+            download: None,
             download_bytes_per_second: None,
             message: "Update staged".to_string(),
             last_checked: Some(42),
@@ -2386,7 +2428,16 @@ mod tests {
                 r#"#!/bin/sh
 set -eu
 dir=${0%/*}
-printf '%s\n' "$*" >> "$dir/calls"
+if [ "$1" = upgrade ]; then
+    case "$2" in
+        --download-only) printf '%s\n' "upgrade --download-only" >> "$dir/calls";;
+        *) printf '%s\n' "upgrade" >> "$dir/calls";;
+    esac
+    for fd do :; done
+    printf '%s\n' '{"type":"ProgressBytes","task":"pulling","bytes":80,"bytesTotal":100}' > "/proc/self/fd/$fd"
+else
+    printf '%s\n' "$*" >> "$dir/calls"
+fi
 case "$1 ${2:-} ${3:-}" in
     'image cmd list')
         case "$(cat "$dir/mode")" in

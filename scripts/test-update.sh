@@ -43,7 +43,9 @@ case "${1:-} ${2:-}" in
             (read -r -t 25 _ <>"$state/download-gate") &
             gate_pid=$!
         fi
-        printf 'bootc %s\n' "$*" >>"$state/update-calls"
+        [[ "$2" == --progress-fd ]]
+        printf '%s\n' '{"type":"ProgressBytes","task":"pulling","bytes":1250000000,"bytesTotal":3125000000,"bytesCached":7000000000}' >&"$3"
+        printf 'bootc upgrade\n' >>"$state/update-calls"
         if [[ -n "$gate_pid" ]]; then
             wait "$gate_pid"
         fi
@@ -335,6 +337,12 @@ done
 diff -u <(printf 'bootc upgrade\n') "$FAKE_STATE/update-calls"
 status=$("$UPDATE" status --json)
 grep -q '"phase":"downloading"' <<<"$status"
+for _ in {1..100}; do
+    status=$("$UPDATE" status --json)
+    jq -e '.download.bytes == 1250000000 and .download.total == 3125000000 and .progress == 0.4' <<<"$status" >/dev/null && break
+    sleep 0.02
+done
+jq -e '.download.stage == "pulling" and .progress == 0.4' <<<"$status" >/dev/null
 # A second mutating operation must be refused while the first is running.
 if gdbus call --session --timeout 5 --dest org.aurora.Update1 \
     --object-path /org/aurora/Update1 \

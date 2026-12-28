@@ -40,6 +40,11 @@ printf 'test key\n' >"$AURORA_COSIGN_KEY"
 cat >"$AURORA_BOOTC" <<'FAKE'
 #!/usr/bin/env bash
 set -euo pipefail
+if [[ "${1:-} ${2:-}" == "upgrade --download-only" ]]; then
+    [[ "${3:-}" == --progress-fd && -p "/proc/self/fd/$4" ]]
+    printf '%s\n' '{"type":"ProgressSteps","task":"staging"}' >&"$4"
+    set -- upgrade --download-only
+fi
 printf 'bootc %s\n' "$*" >>"$TEST_STATE/calls"
 case "$*" in
     "status --json")
@@ -87,6 +92,9 @@ for _ in {1..100}; do
     sleep 0.02
 done
 
+# The daemon reads the booted version once before it accepts D-Bus calls.
+diff -u <(printf 'bootc status --json\n') "$TEST_STATE/calls"
+: >"$TEST_STATE/calls"
 # Refuse an unsigned tag before the first storage or download command.
 if "$UPDATE" download --timeout 10 >"$TEST_STATE/denied" 2>&1; then
     echo "download accepted an unsigned tag" >&2

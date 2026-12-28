@@ -463,10 +463,9 @@ pub(crate) fn build_overview(
 
     let (headline, detail) = info.headline();
     let (dot_color, badge_text, badge_bg, badge_fg) = if is_downloading {
-        let pct = (info.progress * 100.0).round().clamp(0.0, 100.0) as u32;
         (
             theme.info,
-            tr::one(tr::Key::AboutStatusDownloading, pct),
+            info.transfer_badge(),
             badge_tone(theme.info, 32),
             theme.info,
         )
@@ -506,7 +505,7 @@ pub(crate) fn build_overview(
     if is_staged {
         update_actions = update_actions.child(action_button(
             "about.update_apply",
-            tr::t(tr::Key::Install),
+            tr::t(tr::Key::UpdateRestart),
             true,
             false,
             theme,
@@ -533,7 +532,7 @@ pub(crate) fn build_overview(
     } else if is_downloading {
         update_actions = update_actions.child(action_button(
             "about.update_check",
-            tr::t(tr::Key::Checking),
+            tr::t(tr::Key::UpdateWorking),
             false,
             true,
             theme,
@@ -579,9 +578,10 @@ pub(crate) fn build_overview(
         )
         .child(update_actions);
 
-    let progress_el = is_downloading.then(|| {
-        let pct = (info.progress as f32).clamp(0.02, 1.0);
+    let progress_el = info.transfer_fraction().map(|fraction| {
+        let pct = fraction as f32;
         Element::row()
+            .name("about.transfer")
             .w_full()
             .h(s(6.0, f))
             .radius(3.0)
@@ -589,6 +589,7 @@ pub(crate) fn build_overview(
             .clip()
             .child(
                 Element::box_()
+                    .name("about.transferred")
                     .width_fraction(pct)
                     .h_full()
                     .radius(3.0)

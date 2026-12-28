@@ -134,8 +134,8 @@ impl SystemPage {
             ],
             None,
         );
-        if update.phase == "downloading" {
-            available.progress = Some((update.progress.clamp(0.0, 1.0) * 100.0).round() as u8);
+        if let Some(fraction) = update.transfer_fraction() {
+            available.progress = Some((fraction * 100.0).floor() as u8);
             if update.download_bytes_per_second.is_some()
                 && update.error.is_empty()
                 && std::env::var_os("AURORA_LAYOUT_DUMP").is_some()

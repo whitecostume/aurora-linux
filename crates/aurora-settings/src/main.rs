@@ -750,6 +750,9 @@ struct UpdateInfo {
     flatpak_check_failed: bool,
     progress: f64,
     download_bytes_per_second: Option<u64>,
+    download_stage: Option<String>,
+    download_bytes: Option<u64>,
+    download_total: Option<u64>,
     message: String,
     /// Why the last query or request failed, if it did.
     error: String,
@@ -769,10 +772,81 @@ fn download_rate(bytes: u64) -> String {
         rate /= 1_000.0;
         unit = next;
     }
-    format!("{rate:.1} {unit}")
+    format!("{} {unit}", aurora_i18n::format_fixed_current(rate, 1))
+}
+
+fn download_size(bytes: u64) -> String {
+    let mut value = bytes as f64;
+    let mut unit = "B";
+    for next in ["KB", "MB", "GB", "TB"] {
+        if value < 1000.0 {
+            break;
+        }
+        value /= 1000.0;
+        unit = next;
+    }
+    format!(
+        "{} {unit}",
+        aurora_i18n::format_fixed_current(value, if unit == "B" { 0 } else { 2 })
+    )
 }
 
 impl UpdateInfo {
+    fn transfer_fraction(&self) -> Option<f64> {
+        if self.phase != "downloading" {
+            return None;
+        }
+        match self.download_stage.as_deref() {
+            Some("pulling") => {
+                let total = self.download_total.filter(|&n| n > 0)?;
+                Some(self.download_bytes?.min(total) as f64 / total as f64)
+            }
+            // A previous service only provides a fraction.
+            None => Some(self.progress.clamp(0.0, 1.0)),
+            _ => None,
+        }
+    }
+
+    fn transfer_badge(&self) -> String {
+        use tr::Key;
+        match self.download_stage.as_deref() {
+            Some("verifying") => tr::t(Key::UpdateVerifyBadge),
+            Some("deploying") => tr::t(Key::UpdateDeployBadge),
+            Some("preparing") => tr::t(Key::UpdatePrepareBadge),
+            _ => self.transfer_fraction().map_or_else(
+                || tr::t(Key::UpdatePulling),
+                |value| tr::one(Key::AboutStatusDownloading, (value * 100.0).floor() as u32),
+            ),
+        }
+    }
+
+    fn download_headline(&self) -> (String, String) {
+        use tr::Key;
+        let labels = match self.download_stage.as_deref() {
+            Some("verifying") => (Key::UpdateVerifyTitle, Key::UpdateVerifyNote),
+            Some("preparing") => (Key::UpdatePrepareTitle, Key::UpdatePrepareNote),
+            Some("deploying") => (Key::UpdateDeployTitle, Key::UpdateDeployNote),
+            _ => {
+                let speed = self.download_bytes_per_second.map(download_rate);
+                if let Some(bytes) = self.download_bytes {
+                    let mut detail = download_size(bytes);
+                    if let Some(total) = self.download_total.filter(|&n| n > 0) {
+                        detail.push_str(&format!(" / {}", download_size(total)));
+                    }
+                    if let Some(rate) = speed {
+                        detail.push_str(&format!(" · {rate}"));
+                    }
+                    return (tr::t(Key::UpdatePulling), detail);
+                }
+                return (
+                    self.transfer_badge(),
+                    speed.unwrap_or_else(|| self.message.clone()),
+                );
+            }
+        };
+        (tr::t(labels.0), tr::t(labels.1))
+    }
+
     fn display_version(&self) -> String {
         self.current
             .clone()
@@ -789,6 +863,9 @@ impl UpdateInfo {
             flatpak_check_failed: false,
             progress: 0.0,
             download_bytes_per_second: None,
+            download_stage: None,
+            download_bytes: None,
+            download_total: None,
             message: tr::t(tr::Key::UpdateServiceUnreachable).to_string(),
             error: String::new(),
         }
@@ -819,24 +896,14 @@ impl UpdateInfo {
                 },
             ),
             "checking" => (tr::t(tr::Key::Checking).to_string(), self.message.clone()),
-            "downloading" => (
-                tr::one(
-                    tr::Key::DownloadingProgress,
-                    format!("{:.0}", self.progress * 100.0),
-                ),
-                // settings.html .update-row .txt span is the live detail
-                // line. Keep the status message until a rate is available.
-                self.download_bytes_per_second
-                    .map(download_rate)
-                    .unwrap_or_else(|| self.message.clone()),
-            ),
+            "downloading" => self.download_headline(),
             "applying" => (
                 tr::t(tr::Key::ApplyingApps).to_string(),
                 self.message.clone(),
             ),
             "staged" => (
-                tr::t(tr::Key::Ready).to_string(),
-                tr::t(tr::Key::RebootToImage).to_string(),
+                tr::t(tr::Key::UpdateStagedTitle),
+                tr::t(tr::Key::UpdateStagedNote),
             ),
             "rebooting" => (tr::t(tr::Key::Rebooting).to_string(), self.message.clone()),
             "failed" => (
@@ -993,6 +1060,12 @@ impl UpdateInfo {
                 .get("progress")
                 .and_then(|value| value.as_f64())
                 .unwrap_or(0.0),
+            download_stage: value
+                .pointer("/download/stage")
+                .and_then(|v| v.as_str())
+                .map(str::to_owned),
+            download_bytes: value.pointer("/download/bytes").and_then(|v| v.as_u64()),
+            download_total: value.pointer("/download/total").and_then(|v| v.as_u64()),
             download_bytes_per_second: value
                 .get("download_bytes_per_second")
                 .and_then(serde_json::Value::as_u64),
@@ -5444,7 +5517,11 @@ impl App {
                     .push((Region::from(check), Action::UpdateCheck));
 
                 // The available update, with its progress and actions.
-                let available_rows = if update.phase == "downloading" { 2 } else { 1 };
+                let available_rows = if update.transfer_fraction().is_some() {
+                    2
+                } else {
+                    1
+                };
                 let available = layout::card(
                     0,
                     current.rect.height + layout::CARD_GAP,
@@ -5509,7 +5586,7 @@ impl App {
                 // The progress bar, only while downloading. It is a row of its
                 // own so the card's height accounts for it rather than drawing
                 // over the row above.
-                if update.phase == "downloading" {
+                if let Some(fraction) = update.transfer_fraction() {
                     let progress = layout::row(available, 1);
                     let track = layout::Rect {
                         x: progress.rect.x,
@@ -5525,7 +5602,7 @@ impl App {
                         3.0,
                         TextColor::rgba(255, 255, 255, 14),
                     );
-                    let filled = ((track.width as f64) * update.progress.clamp(0.0, 1.0)) as i32;
+                    let filled = ((track.width as f64) * fraction) as i32;
                     if filled > 0 {
                         canvas.fill_rounded_rect(
                             track.x as f32,
@@ -7043,11 +7120,12 @@ impl AuroraApp for App {
         if self.finish_update_request() {
             ctx.request_redraw();
         } else if matches!(self.tab, Tab::About | Tab::Updates)
-            && self.update_request.is_none()
-            && matches!(
-                self.update.phase.as_str(),
-                "checking" | "downloading" | "applying"
-            )
+            && (matches!(self.update_request, Some((UpdateRequest::Download, _, _)))
+                || (self.update_request.is_none()
+                    && matches!(
+                        self.update.phase.as_str(),
+                        "checking" | "downloading" | "applying"
+                    )))
             && self.last_update_poll.elapsed() >= Duration::from_millis(500)
         {
             self.update = UpdateInfo::request_status();
@@ -7082,6 +7160,26 @@ mod tests {
         let session_test = UpdateRequest::Download.command(true, true);
         assert_eq!(session_test.get_program(), "dbus-send");
         assert_eq!(session_test.get_args().next().unwrap(), "--session");
+    }
+
+    #[test]
+    fn large_layer_progress_uses_bytes_and_hides_the_meter_outside_the_pull() {
+        let _language = LANGUAGE_LOCK.lock().unwrap();
+        let mut update = UpdateInfo::empty();
+        update.phase = "downloading".into();
+        update.progress = 0.05;
+        update.download_stage = Some("pulling".into());
+        update.download_bytes = Some(1_250_000_000);
+        update.download_total = Some(3_125_000_000);
+        assert_eq!(update.transfer_fraction(), Some(0.4));
+        assert!(update.headline().1.contains("GB / "));
+        update.download_total = Some(0);
+        assert_eq!(update.transfer_fraction(), None);
+        for stage in ["verifying", "deploying", "preparing"] {
+            update.download_stage = Some(stage.into());
+            assert!(!update.transfer_badge().contains('%'));
+            assert_eq!(update.transfer_fraction(), None);
+        }
     }
 
     #[test]
