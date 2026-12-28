@@ -3,7 +3,7 @@
 
 use super::dock::{
     IdGen, alpha_mask_icon, orb_gradient, push_control_highlight, push_dashed_rounded_rect,
-    region_rect, rgba_icon, scale_alpha, submit_with_effects,
+    region_rect, rgba_icon, submit_with_effects,
 };
 use super::*;
 
@@ -646,6 +646,8 @@ impl Shell {
             return Ok(());
         };
         // The .q-tile:hover tint and the press transform share clipped hit regions.
+        // Use Feedback's translucent Hover::Tint rather than opaque theme.card_hover(),
+        // because this node sits on top of the painted tile/button content.
         let effects = {
             let fixed = chrome_regions
                 .iter()
@@ -661,6 +663,7 @@ impl Shell {
                     DrawerAction::Slider(_) | DrawerAction::AiFocus | DrawerAction::Notice(_) => {
                         return None;
                     }
+                    DrawerAction::Dnd if !quick => 8.0,
                     DrawerAction::Switch(_)
                     | DrawerAction::Dnd
                     | DrawerAction::Dark
@@ -669,24 +672,32 @@ impl Shell {
                     {
                         QUICK_TILE_RADIUS
                     }
+                    DrawerAction::QuickConnection(_) => 7.0,
+                    DrawerAction::Media(MediaControl::PlayPause) => r.width as f32 * 0.5,
+                    DrawerAction::Media(_) => 5.0,
+                    DrawerAction::OpenSettings | DrawerAction::Lock => 8.0,
+                    DrawerAction::DismissNotice(_) | DrawerAction::ClearAll => 5.0,
+                    DrawerAction::AiSend => 7.0,
+                    DrawerAction::AiShowHistory => 9.0,
                     _ => 6.0,
                 };
-                Some((r, radius))
+                Some(r.rounded(radius))
             });
-            let effects = drawer
-                .feedback
-                .effects(&theme, controls.clone().map(|(r, _)| r.background()))
-                .collect::<Vec<_>>();
-            for (r, radius) in controls {
-                let hover = drawer.feedback.opacity(r);
-                if hover > 0.01 && r.width > 0.0 && r.height > 0.0 {
-                    let mut ov = SceneNode::new(ids.next(), region_rect(r));
+            let mut presses = Vec::new();
+            for effect in drawer.feedback.effects(&theme, controls) {
+                if let Some((radius, tint)) = effect.tint
+                    && tint.as_rgba()[3] > 0
+                {
+                    let mut ov = SceneNode::new(ids.next(), region_rect(effect.bounds));
                     ov.radius = radius;
-                    ov.fill = Some(Fill::Solid(scale_alpha(theme.card_hover(), hover)));
+                    ov.fill = Some(Fill::Solid(tint.as_rgba()));
                     root.children.push(ov);
                 }
+                if effect.scale < 1.0 {
+                    presses.push(effect);
+                }
             }
-            effects
+            presses
         };
         if let Some(acrylic) = &drawer.acrylic {
             acrylic.set_region(

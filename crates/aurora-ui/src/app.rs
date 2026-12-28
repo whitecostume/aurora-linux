@@ -1116,6 +1116,25 @@ impl<A: AuroraApp> Runner<A> {
     }
 }
 
+fn clamp_floating_size(
+    size: (i32, i32),
+    min_size: Option<(i32, i32)>,
+    max_floating_size: Option<(i32, i32)>,
+) -> (i32, i32) {
+    let (mut w, mut h) = (size.0.max(1), size.1.max(1));
+    if let Some((min_w, min_h)) = min_size {
+        w = w.max(min_w.max(1));
+        h = h.max(min_h.max(1));
+    }
+    if let Some((max_w, max_h)) = max_floating_size {
+        let min_w = min_size.map_or(1, |(mw, _)| mw.max(1));
+        let min_h = min_size.map_or(1, |(_, mh)| mh.max(1));
+        w = w.min(max_w.max(min_w));
+        h = h.min(max_h.max(min_h));
+    }
+    (w, h)
+}
+
 impl<A: AuroraApp> WindowHandler for Runner<A> {
     fn request_close(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &Window) {
         let should_exit = self.with_ctx(|app, ctx| app.on_close_requested(ctx));
@@ -1161,10 +1180,8 @@ impl<A: AuroraApp> WindowHandler for Runner<A> {
             {
                 (self.width, self.height) = if expanded {
                     size
-                } else if let Some((max_w, max_h)) = self.config.max_floating_size {
-                    (size.0.min(max_w), size.1.min(max_h))
                 } else {
-                    size
+                    clamp_floating_size(size, self.config.min_size, self.config.max_floating_size)
                 };
             } else if !self.configured
                 && let Some(chooser) = self.config.initial_size_from_output
@@ -1183,10 +1200,8 @@ impl<A: AuroraApp> WindowHandler for Runner<A> {
             let size = (w.get() as i32, h.get() as i32);
             (self.width, self.height) = if expanded {
                 size
-            } else if let Some((max_w, max_h)) = self.config.max_floating_size {
-                (size.0.min(max_w), size.1.min(max_h))
             } else {
-                size
+                clamp_floating_size(size, self.config.min_size, self.config.max_floating_size)
             };
         } else if !self.configured
             && let Some((w, h)) = config.suggested_bounds
@@ -1967,3 +1982,29 @@ delegate_shm!(@<A: AuroraApp> Runner<A>);
 delegate_xdg_shell!(@<A: AuroraApp> Runner<A>);
 delegate_xdg_window!(@<A: AuroraApp> Runner<A>);
 delegate_registry!(@<A: AuroraApp> Runner<A>);
+
+#[cfg(test)]
+mod tests {
+    use super::clamp_floating_size;
+
+    #[test]
+    fn clamp_floating_size_enforces_min_and_max_bounds() {
+        assert_eq!(
+            clamp_floating_size((448, 194), Some((420, 320)), Some((640, 480))),
+            (448, 320)
+        );
+        assert_eq!(
+            clamp_floating_size((300, 150), Some((420, 320)), Some((640, 480))),
+            (420, 320)
+        );
+        assert_eq!(
+            clamp_floating_size((800, 520), Some((420, 320)), Some((640, 480))),
+            (640, 480)
+        );
+        assert_eq!(clamp_floating_size((300, 150), Some((420, 320)), None), (420, 320));
+        assert_eq!(
+            clamp_floating_size((500, 400), Some((500, 400)), Some((300, 200))),
+            (500, 400)
+        );
+    }
+}

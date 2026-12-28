@@ -138,4 +138,93 @@ wait "$PICKER" || true
 PICKER=
 [[ -s "$OUT" && "$(cat "$TMP/choice")" == "$TMP/docs/scene.blend" ]]
 [[ "$(cat "$TMP/filter-out")" == "0" ]]
+
+# Regression: opening a small network permission card (448x194) must not poison
+# session.json for the file picker (640x480), and even a stale tiny saved entry
+# for org.aurora.Picker must be clamped to min_size so the directory tree stays
+# visible.
+PERM_SESSION="$TMP/session-after-perm.json"
+rm -f "$PERM_SESSION"
+AURORA_SESSION_FILE="$PERM_SESSION" "$CARGO_TARGET_DIR/debug/aurora-comp" \
+    --backend headless --no-xwayland --size 1440x900 --socket wayland-picker-perm \
+    --exit-after-frames 50 >"$TMP/comp.log" 2>&1 &
+COMP=$!
+for _ in {1..100}; do [[ -S "$XDG_RUNTIME_DIR/wayland-picker-perm" ]] && break; sleep .025; done
+WAYLAND_DISPLAY=wayland-picker-perm "$CARGO_TARGET_DIR/debug/aurora-picker" \
+    --confirm-network --app 'Firefox (org.mozilla.firefox)' >"$TMP/perm.log" 2>&1 &
+PICKER=$!
+wait "$COMP"
+COMP=
+kill "$PICKER" 2>/dev/null || true
+wait "$PICKER" 2>/dev/null || true
+PICKER=
+
+AURORA_SESSION_FILE="$PERM_SESSION" "$CARGO_TARGET_DIR/debug/aurora-comp" \
+    --backend headless --no-xwayland --size 1440x900 --socket wayland-picker-after-perm \
+    --exit-after-frames 70 >"$TMP/comp.log" 2>&1 &
+COMP=$!
+for _ in {1..100}; do [[ -S "$XDG_RUNTIME_DIR/wayland-picker-after-perm" ]] && break; sleep .025; done
+WAYLAND_DISPLAY=wayland-picker-after-perm AURORA_LAYOUT_DUMP=1 \
+    "$CARGO_TARGET_DIR/debug/aurora-picker" --start "$TMP/docs" --out "$TMP/choice-perm" \
+    >"$TMP/picker-after-perm.log" 2>&1 &
+PICKER=$!
+wait "$COMP"
+COMP=
+kill "$PICKER" 2>/dev/null || true
+wait "$PICKER" 2>/dev/null || true
+PICKER=
+
+STALE_SESSION="$TMP/session-stale.json"
+cat >"$STALE_SESSION" <<'JSON'
+{
+  "windows": [
+    {
+      "app_id": "org.aurora.Picker",
+      "workspace": 0,
+      "x": 100,
+      "y": 100,
+      "width": 448,
+      "height": 194,
+      "maximized": false
+    }
+  ]
+}
+JSON
+AURORA_SESSION_FILE="$STALE_SESSION" "$CARGO_TARGET_DIR/debug/aurora-comp" \
+    --backend headless --no-xwayland --size 1440x900 --socket wayland-picker-stale \
+    --exit-after-frames 70 >"$TMP/comp.log" 2>&1 &
+COMP=$!
+for _ in {1..100}; do [[ -S "$XDG_RUNTIME_DIR/wayland-picker-stale" ]] && break; sleep .025; done
+WAYLAND_DISPLAY=wayland-picker-stale AURORA_LAYOUT_DUMP=1 \
+    "$CARGO_TARGET_DIR/debug/aurora-picker" --start "$TMP/docs" --out "$TMP/choice-stale" \
+    >"$TMP/picker-stale.log" 2>&1 &
+PICKER=$!
+wait "$COMP"
+COMP=
+kill "$PICKER" 2>/dev/null || true
+wait "$PICKER" 2>/dev/null || true
+PICKER=
+
+python3 - "$TMP/picker-after-perm.log" "$TMP/picker-stale.log" <<'PY'
+import re, sys
+from pathlib import Path
+
+def last_rect(text, name):
+    matches = re.findall(rf"layout name={re.escape(name)} x=(\d+) y=(\d+) w=(\d+) h=(\d+)", text)
+    assert matches, f"missing {name}"
+    return tuple(map(int, matches[-1]))
+
+after_perm = Path(sys.argv[1]).read_text()
+tree_perm = last_rect(after_perm, "picker.tree")
+list_perm = last_rect(after_perm, "picker.list")
+# Full 640x480 picker keeps the directory tree and list tall (~306px body).
+assert tree_perm[3] >= 250 and list_perm[3] >= 250, (tree_perm, list_perm)
+
+stale = Path(sys.argv[2]).read_text()
+tree_stale = last_rect(stale, "picker.tree")
+list_stale = last_rect(stale, "picker.list")
+# Clamped to min_size (420x320) -> ~146px body so tree and file rows remain visible.
+assert tree_stale[3] >= 120 and list_stale[3] >= 120, (tree_stale, list_stale)
+PY
+
 echo 'Picker UF3 passed: path bar, directory tree, Blender *.blend filter, narrow non-overlap, open/save/folder variants'

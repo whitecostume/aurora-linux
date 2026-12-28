@@ -215,15 +215,40 @@ impl SessionStore {
     }
 }
 
-/// Keep the restored frame inside the output's usable rectangle. Otherwise a
-/// client-drawn titlebar can end up entirely under the ribbon.
+/// Keep the restored frame inside the output's usable rectangle and within the
+/// client's declared xdg_toplevel min/max size limits (where 0 means
+/// unconstrained on that axis). Otherwise a client-drawn titlebar can end up
+/// under the ribbon, or a stale saved size can squash a dialog below its
+/// minimum usable geometry.
 pub fn clamp_to_work_area(
     saved: &SavedWindow,
     area: Rectangle<i32, Logical>,
     frame_inset: Size<i32, Logical>,
+    min_size: Size<i32, Logical>,
+    max_size: Size<i32, Logical>,
 ) -> SavedWindow {
-    let width = saved.width.clamp(1, (area.size.w - frame_inset.w).max(1));
-    let height = saved.height.clamp(1, (area.size.h - frame_inset.h).max(1));
+    let clamp_axis = |value: i32, avail: i32, min: i32, max: i32| {
+        let avail = avail.max(1);
+        let lo = min.max(1).min(avail);
+        let hi = if max > 0 {
+            max.max(lo).min(avail)
+        } else {
+            avail
+        };
+        value.clamp(lo, hi)
+    };
+    let width = clamp_axis(
+        saved.width,
+        area.size.w - frame_inset.w,
+        min_size.w,
+        max_size.w,
+    );
+    let height = clamp_axis(
+        saved.height,
+        area.size.h - frame_inset.h,
+        min_size.h,
+        max_size.h,
+    );
     let position = clamp_frame(
         Point::from((saved.x, saved.y)),
         Size::from((width + frame_inset.w, height + frame_inset.h)),
@@ -317,12 +342,62 @@ mod tests {
             &saved,
             Rectangle::new(Point::from((88, 32)), Size::from((1352, 868))),
             Size::from((2, 36)),
+            Size::from((0, 0)),
+            Size::from((0, 0)),
         );
         assert_eq!(clamped.width, 1350);
         assert_eq!(clamped.height, 832);
         assert_eq!(clamped.x, 88);
         assert_eq!(clamped.y, 32);
         assert_eq!(clamped.workspace, 1);
+    }
+
+    #[test]
+    fn clamp_respects_min_and_max_size_hints() {
+        let area = Rectangle::new(Point::from((0, 32)), Size::from((1440, 868)));
+        let inset = Size::from((2, 36));
+        let stale_small = SavedWindow {
+            app_id: "org.aurora.Picker".into(),
+            workspace: 0,
+            x: 100,
+            y: 100,
+            width: 300,
+            height: 194,
+            maximized: false,
+        };
+        let raised = clamp_to_work_area(
+            &stale_small,
+            area,
+            inset,
+            Size::from((420, 320)),
+            Size::from((640, 480)),
+        );
+        assert_eq!((raised.width, raised.height), (420, 320));
+
+        let oversized = SavedWindow {
+            width: 900,
+            height: 700,
+            ..stale_small.clone()
+        };
+        let capped = clamp_to_work_area(
+            &oversized,
+            area,
+            inset,
+            Size::from((420, 320)),
+            Size::from((640, 480)),
+        );
+        assert_eq!((capped.width, capped.height), (640, 480));
+
+        // A tiny output still clamps inside the work area without panicking.
+        let tiny_area = Rectangle::new(Point::from((0, 0)), Size::from((300, 200)));
+        let tiny = clamp_to_work_area(
+            &stale_small,
+            tiny_area,
+            inset,
+            Size::from((420, 320)),
+            Size::from((640, 480)),
+        );
+        assert_eq!((tiny.width, tiny.height), (298, 164));
     }
 
     #[test]

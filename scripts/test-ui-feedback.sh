@@ -146,7 +146,7 @@ capture_quick() {
 for variant in "${variants[@]}"; do
     apply_variant "$variant"
     capture_quick "quick-$variant" false
-    move 1364 134
+    move 1410 134
     capture_quick "quick-$variant-hover" true
     move 720 800
     if [[ $variant == mint ]]; then capture_quick quick false; fi
@@ -191,16 +191,20 @@ assert rect('footer') == (17, 856, 369, 30)
 
 x, y, w, h = tiles[2]
 x += 1440 - 402
-assert x <= 1364 < x + w and y <= 134 < y + h, tiles[2]
+assert x <= 1410 < x + w and y <= 134 < y + h, tiles[2]
 # Keep the pointer outside the samples. A 6 px tint reaches the corner
 # sample, while the .q-tile's 11 px tint leaves it clear.
 edge = (x + 10, y + 2, x + w - 10, y + 8)
 corner = (x + 2, y + 2, x + 3, y + 3)
+content = (x + 30, y + 12, x + w - 30, y + h - 8)
 for variant in sys.argv[3:]:
     idle = 'quick-' + variant
     hover = idle + '-hover'
     assert diff(idle, hover, edge), f'{variant}: DND tile did not highlight'
     assert not diff(idle, hover, corner), f'{variant}: DND hover extends beyond the tile radius'
+    # Hover uses a translucent tint; an opaque overlay would flatten the icon and label.
+    lo, hi = crop(hover, content).convert('L').getextrema()
+    assert hi - lo >= 20, f'{variant}: DND hover occluded tile content (luma range {lo}..{hi})'
 assert not diff('quick-mint', 'quick', edge), 'DND highlight did not fade out'
 print('UI feedback passed at 1440x900 with a 1120x720 Settings window')
 PY

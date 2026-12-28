@@ -1006,31 +1006,32 @@ impl App {
             return;
         };
 
-        let (size, geometry, metadata, configure) = with_states(surface, |states| {
-            let size = states
-                .data_map
-                .get::<RendererSurfaceStateUserData>()
-                .and_then(|state| state.lock().ok().and_then(|state| state.surface_size()));
-            let metadata = states
-                .data_map
-                .get::<XdgToplevelSurfaceData>()
-                .and_then(|state| {
-                    state
-                        .lock()
-                        .ok()
-                        .map(|state| (state.title.clone(), state.app_id.clone()))
-                });
-            let geometry = states
-                .cached_state
-                .get::<SurfaceCachedState>()
-                .current()
-                .geometry;
-            let configure = states
-                .data_map
-                .get::<XdgToplevelSurfaceData>()
-                .and_then(|data| data.lock().ok()?.current_serial);
-            (size, geometry, metadata, configure)
-        });
+        let (size, geometry, min_size, max_size, metadata, configure) =
+            with_states(surface, |states| {
+                let size = states
+                    .data_map
+                    .get::<RendererSurfaceStateUserData>()
+                    .and_then(|state| state.lock().ok().and_then(|state| state.surface_size()));
+                let metadata = states
+                    .data_map
+                    .get::<XdgToplevelSurfaceData>()
+                    .and_then(|state| {
+                        state
+                            .lock()
+                            .ok()
+                            .map(|state| (state.title.clone(), state.app_id.clone()))
+                    });
+                let (geometry, min_size, max_size) = {
+                    let mut cached = states.cached_state.get::<SurfaceCachedState>();
+                    let current = cached.current();
+                    (current.geometry, current.min_size, current.max_size)
+                };
+                let configure = states
+                    .data_map
+                    .get::<XdgToplevelSurfaceData>()
+                    .and_then(|data| data.lock().ok()?.current_serial);
+                (size, geometry, min_size, max_size, metadata, configure)
+            });
 
         if size.is_none() {
             return;
@@ -1077,6 +1078,8 @@ impl App {
                         saved,
                         self.work_area_for_output(output),
                         frame_inset,
+                        min_size,
+                        max_size,
                     )
                 })
         } else {

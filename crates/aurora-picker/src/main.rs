@@ -205,6 +205,21 @@ fn chooser_title(save: bool, directory: bool) -> String {
     }
 }
 
+fn app_id_for_mode(installing_font: bool, confirm_mode: Option<ConfirmMode>) -> &'static str {
+    if installing_font {
+        "org.aurora.FontInstaller"
+    } else if confirm_mode
+        .and_then(ConfirmMode::permission_actions)
+        .is_some()
+    {
+        "org.aurora.PermissionPrompt"
+    } else if confirm_mode.is_some() {
+        "org.aurora.Consent"
+    } else {
+        "org.aurora.Picker"
+    }
+}
+
 fn main() -> Result<()> {
     let args = Args::parse();
     let settings = Settings::load();
@@ -270,11 +285,9 @@ fn main() -> Result<()> {
     } else {
         chooser_title(args.save, args.directory)
     };
-    let app_id = if installing_font {
-        "org.aurora.FontInstaller"
-    } else {
-        "org.aurora.Picker"
-    };
+    // Keep permission/consent dialogs on separate app_ids so their small
+    // geometry in session.json never overwrites the file picker's saved size.
+    let app_id = app_id_for_mode(installing_font, confirm_mode);
     let (init_w, init_h) = if installing_font {
         (font::WIDTH as i32, font::HEIGHT as i32)
     } else if permission_card {
@@ -2073,5 +2086,24 @@ impl AuroraApp for App {
         } else {
             ctx.request_redraw();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn distinct_dialog_modes_do_not_share_file_picker_app_id() {
+        let picker = app_id_for_mode(false, None);
+        assert_eq!(picker, "org.aurora.Picker");
+        assert_ne!(app_id_for_mode(false, Some(ConfirmMode::Network)), picker);
+        assert_ne!(app_id_for_mode(false, Some(ConfirmMode::Camera)), picker);
+        assert_ne!(app_id_for_mode(false, Some(ConfirmMode::Remote)), picker);
+        assert_ne!(
+            app_id_for_mode(false, Some(ConfirmMode::ScreenCast)),
+            picker
+        );
+        assert_eq!(app_id_for_mode(true, None), "org.aurora.FontInstaller");
     }
 }
