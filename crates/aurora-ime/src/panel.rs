@@ -42,17 +42,76 @@ pub struct CapsuleState {
     pub trad_label: String,
     pub mode_label: String,
     pub net_active: bool,
+    #[serde(skip)]
+    pub hovered: Option<HitTarget>,
 }
 
 impl Default for CapsuleState {
     fn default() -> Self {
+        Self::localized(
+            true,
+            true,
+            false,
+            crate::rime::RimeSchema::RimeIce,
+            false,
+            false,
+            false,
+        )
+    }
+}
+
+impl CapsuleState {
+    /// Build a localized [`CapsuleState`] using the active `aurora-i18n`
+    /// language (no hardcoded CJK literals in Rust).
+    pub fn localized(
+        chinese_active: bool,
+        punct_chinese: bool,
+        traditional: bool,
+        schema: crate::rime::RimeSchema,
+        cloud_active: bool,
+        safe_mode: bool,
+        net_active: bool,
+    ) -> Self {
+        use aurora_i18n::common::{Key, t};
+        let lang_label = if chinese_active {
+            t(Key::ImeLangZh)
+        } else {
+            t(Key::ImeLangEn)
+        };
+        let punct_label = if punct_chinese {
+            t(Key::ImePunctZh)
+        } else {
+            t(Key::ImePunctEn)
+        };
+        let trad_label = if traditional {
+            t(Key::ImeTradTrad)
+        } else {
+            t(Key::ImeTradSim)
+        };
+        let mode_label = if !chinese_active {
+            t(Key::ImeModeEnglish)
+        } else if safe_mode {
+            t(Key::ImeModeSafe)
+        } else if cloud_active {
+            t(Key::ImeModeCloud)
+        } else {
+            use crate::rime::RimeSchema;
+            match schema {
+                RimeSchema::RimeIce => t(Key::ImeModePinyin),
+                RimeSchema::DoublePinyinFlypy => t(Key::ImeModeFlypy),
+                RimeSchema::DoublePinyin => t(Key::ImeModeSogou),
+                RimeSchema::DoublePinyinMspy => t(Key::ImeModeMspy),
+                RimeSchema::DoublePinyinAbc => t(Key::ImeModeAbc),
+            }
+        };
         Self {
-            lang_label: "CN".to_string(),
-            chinese_active: true,
-            punct_label: ".".to_string(),
-            trad_label: "SC".to_string(),
-            mode_label: "Pinyin".to_string(),
-            net_active: false,
+            lang_label,
+            chinese_active,
+            punct_label,
+            trad_label,
+            mode_label,
+            net_active,
+            hovered: None,
         }
     }
 }
@@ -159,6 +218,42 @@ pub struct CursorRect {
 
 const EDGE_MARGIN: i32 = 8;
 const CURSOR_GAP: i32 = 6;
+/// Default inset from the bottom-right corner of the work area (`.ime-capsule`
+/// in `ime-v2.js`: `right: 22px; bottom: 22px`).
+const CAPSULE_MARGIN: i32 = 22;
+/// Elevated bottom inset when the candidate panel occupies the bottom-right
+/// corner (`ime-v2.js` edge scene: `bottom: 124px`).
+const CAPSULE_LIFTED_BOTTOM: i32 = 124;
+
+/// Compute the floating status capsule's top-left `(x, y)` in logical output
+/// coordinates (bottom-right of `output`, lifting above `candidate_rect` if
+/// they would overlap).
+pub fn place_capsule(
+    capsule_size: (i32, i32),
+    output: OutputBounds,
+    candidate_rect: Option<(i32, i32, i32, i32)>,
+) -> (i32, i32) {
+    let (cw, ch) = (capsule_size.0.max(1), capsule_size.1.max(1));
+    let min_x = output.x + EDGE_MARGIN;
+    let max_x = (output.x + output.width - cw - EDGE_MARGIN).max(min_x);
+    let x = (output.x + output.width - cw - CAPSULE_MARGIN).clamp(min_x, max_x);
+
+    let min_y = output.y + EDGE_MARGIN;
+    let max_y = (output.y + output.height - ch - EDGE_MARGIN).max(min_y);
+    let default_y = (output.y + output.height - ch - CAPSULE_MARGIN).clamp(min_y, max_y);
+
+    if let Some((px, py, pw, ph)) = candidate_rect {
+        let overlaps =
+            x < px + pw + EDGE_MARGIN && x + cw + EDGE_MARGIN > px && default_y < py + ph + EDGE_MARGIN && default_y + ch + EDGE_MARGIN > py;
+        if overlaps {
+            let lifted_y = (output.y + output.height - ch - CAPSULE_LIFTED_BOTTOM)
+                .min(py - ch - EDGE_MARGIN)
+                .clamp(min_y, max_y);
+            return (x, lifted_y);
+        }
+    }
+    (x, default_y)
+}
 
 /// Compute the panel's top-left `(x, y)` in logical output coordinates so it
 /// follows `cursor` (preferring below, flipping above when overflowing the
@@ -873,7 +968,8 @@ pub fn build_capsule_scene(
     let cap_h = px(34.0);
     let btn_h = px(24.0);
     let pad_x = px(6.0);
-    let gap = px(3.0);
+    let gap = px(2.0);
+    let div_w = 5.0; // 1px hairline + 2px horizontal margin on each side (.ime-cap-div)
 
     let btn_w = |label: &str, text: &mut TextRenderer| -> f32 {
         (text.measure_styled(label, btn_style).ceil() + px(14.0)).max(px(26.0))
@@ -890,17 +986,25 @@ pub fn build_capsule_scene(
 
     let width = (pad_x * 2.0
         + lang_w
-        + 1.0
+        + div_w
         + punct_w
         + trad_w
-        + 1.0
+        + div_w
         + mode_w
-        + if net_w > 0.0 { net_w + gap } else { 0.0 }
+        + if net_w > 0.0 { net_w + gap + 3.0 } else { 0.0 }
         + gap * 5.0)
         .round() as i32;
     let height = cap_h.round() as i32;
 
-    let make_btn = |name: &str, label: &str, w: f32, active: bool| {
+    let make_btn = |name: &str, label: &str, w: f32, active: bool, target: HitTarget| {
+        let hovered = state.hovered == Some(target);
+        let text_color = if active {
+            theme.focus
+        } else if hovered {
+            theme.text
+        } else {
+            theme.text_2
+        };
         let mut el = Element::row()
             .w(w)
             .h(btn_h)
@@ -911,18 +1015,23 @@ pub fn build_capsule_scene(
             .cursor(CursorHint::Pointer)
             .name(name)
             .semantics(Semantics::new("button", label))
-            .child(centered_label(
-                label,
-                btn_style,
-                if active { theme.focus } else { theme.text_2 },
-            ));
+            .child(centered_label(label, btn_style, text_color));
         if active {
             el = el.fill(Fill::AccentSoft);
+        } else if hovered {
+            el = el.bg(theme.card_hover());
         }
         el
     };
 
-    let divider = || Element::box_().w(1.0).h(px(14.0)).bg(theme.hairline);
+    let divider = || {
+        Element::row()
+            .w(div_w)
+            .h(px(14.0))
+            .align_items(LayoutAlignItems::CENTER)
+            .justify_content(LayoutJustify::CENTER)
+            .child(Element::box_().w(1.0).h(px(14.0)).bg(theme.hairline))
+    };
 
     let mut root_el = Element::row()
         .w(width as f32)
@@ -940,6 +1049,7 @@ pub fn build_capsule_scene(
             &state.lang_label,
             lang_w,
             state.chinese_active,
+            HitTarget::CapsuleLang,
         ))
         .child(divider())
         .child(make_btn(
@@ -947,10 +1057,23 @@ pub fn build_capsule_scene(
             &state.punct_label,
             punct_w,
             false,
+            HitTarget::CapsulePunct,
         ))
-        .child(make_btn("ime-cap-trad", &state.trad_label, trad_w, false))
+        .child(make_btn(
+            "ime-cap-trad",
+            &state.trad_label,
+            trad_w,
+            false,
+            HitTarget::CapsuleTrad,
+        ))
         .child(divider())
-        .child(make_btn("ime-cap-mode", &state.mode_label, mode_w, false));
+        .child(make_btn(
+            "ime-cap-mode",
+            &state.mode_label,
+            mode_w,
+            false,
+            HitTarget::CapsuleMode,
+        ));
 
     if state.net_active {
         root_el = root_el.child(
@@ -1179,5 +1302,57 @@ mod tests {
                 assert!(find_named(&cap.root, "ime-capsule-net-badge").is_some());
             }
         }
+    }
+
+    #[test]
+    fn capsule_placement_anchors_bottom_right_and_lifts_for_candidate_overlap() {
+        let out = OutputBounds {
+            x: 88,
+            y: 32,
+            width: 1352,
+            height: 868,
+        };
+        let (x, y) = place_capsule((160, 34), out, None);
+        assert_eq!(x, 88 + 1352 - 160 - CAPSULE_MARGIN);
+        assert_eq!(y, 32 + 868 - 34 - CAPSULE_MARGIN);
+
+        // Candidate panel near the bottom-right corner lifts the capsule clear.
+        let (lx, ly) = place_capsule((160, 34), out, Some((1180, 820, 240, 42)));
+        assert_eq!(lx, x);
+        assert!(ly + 34 <= 820 - EDGE_MARGIN);
+    }
+
+    #[test]
+    fn capsule_localized_labels_follow_active_language() {
+        use aurora_common::i18n::Language;
+        aurora_i18n::set_language(Language::ZhCn);
+        let zh = CapsuleState::localized(
+            true,
+            true,
+            false,
+            crate::rime::RimeSchema::RimeIce,
+            false,
+            false,
+            false,
+        );
+        assert_eq!(zh.lang_label, aurora_i18n::common::t(aurora_i18n::common::Key::ImeLangZh));
+        assert_eq!(zh.punct_label, aurora_i18n::common::t(aurora_i18n::common::Key::ImePunctZh));
+        assert_eq!(zh.trad_label, aurora_i18n::common::t(aurora_i18n::common::Key::ImeTradSim));
+        assert_eq!(zh.mode_label, aurora_i18n::common::t(aurora_i18n::common::Key::ImeModePinyin));
+
+        aurora_i18n::set_language(Language::En);
+        let en = CapsuleState::localized(
+            false,
+            false,
+            true,
+            crate::rime::RimeSchema::DoublePinyinFlypy,
+            false,
+            false,
+            false,
+        );
+        assert_eq!(en.lang_label, "EN");
+        assert_eq!(en.punct_label, ".");
+        assert_eq!(en.trad_label, "TC");
+        assert_eq!(en.mode_label, "English");
     }
 }

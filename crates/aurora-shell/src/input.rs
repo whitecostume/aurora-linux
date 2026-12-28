@@ -68,6 +68,10 @@ impl PointerHandler for Shell {
                 self.tray_menu_pointer(event, qh);
                 continue;
             }
+            if self.ime_menu_matches(&event.surface) {
+                self.ime_menu_pointer(event);
+                continue;
+            }
             if self.workspace_popup_matches(&event.surface) {
                 self.workspace_popup_pointer(event, qh);
                 continue;
@@ -711,6 +715,12 @@ impl PointerHandler for Shell {
                     if let Err(err) = self.open_tray_menu(&key, &output, anchor_right_x, qh) {
                         eprintln!("could not open tray menu: {err:#}");
                     }
+                } else if let Some((region, RibbonAction::Ime)) = hit {
+                    let output = self.ribbons[ribbon_index].output.clone();
+                    let anchor_right_x = (region.x + region.width).round() as i32;
+                    if let Err(err) = self.toggle_ime_menu(&output, anchor_right_x, qh) {
+                        eprintln!("could not open IME menu: {err:#}");
+                    }
                 }
                 continue;
             }
@@ -723,6 +733,9 @@ impl PointerHandler for Shell {
                 Some(RibbonAction::TrayItem(_) | RibbonAction::TrayOverflow)
             ) {
                 self.close_tray_menu();
+            }
+            if !matches!(action, Some(RibbonAction::Ime)) {
+                self.close_ime_menu();
             }
             if let Some((region, action)) = hit {
                 self.activate_ribbon(action, region, ribbon_index, qh);
@@ -845,6 +858,9 @@ impl Shell {
             return;
         }
         if self.tray_menu_key(event.keysym, qh) {
+            return;
+        }
+        if self.ime_menu_key(event.keysym) {
             return;
         }
         if self.workspace_popup_key(&event, qh) {

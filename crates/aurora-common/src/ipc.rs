@@ -162,6 +162,9 @@ pub struct ImeCursorSnapshot {
     pub output: ImeRect,
     pub scale_120: u32,
     pub sensitive: bool,
+    /// True when a non-sensitive text input field is actively enabled/focused.
+    #[serde(default)]
+    pub active: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub focused_app_id: Option<String>,
 }

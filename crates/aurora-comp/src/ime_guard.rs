@@ -53,6 +53,8 @@ const TIMEOUT: Duration = Duration::from_millis(500);
 pub(super) struct Guard {
     sensitive: HashSet<ObjectId>,
     protected: Option<ObjectId>,
+    pending_enabled: HashMap<ObjectId, bool>,
+    committed_enabled: Option<ObjectId>,
     pending_cursor: HashMap<ObjectId, aurora_common::ipc::ImeRect>,
     committed_cursor: Option<(ObjectId, aurora_common::ipc::ImeRect)>,
     pending: Vec<(Keycode, KeyState)>,
@@ -67,6 +69,7 @@ impl Guard {
 
     pub(super) fn focus_changed(&mut self) {
         self.protected = None;
+        self.committed_enabled = None;
         self.committed_cursor = None;
         self.stalled = false;
         self.responded();
@@ -135,6 +138,8 @@ pub(super) fn trusted_ime_panel_layer(
         && matches!(namespace, "aurora-ime-panel" | "aurora-ime-capsule");
     if allowed && namespace == "aurora-ime-panel" {
         tracing::info!("input method panel shown");
+    } else if allowed && namespace == "aurora-ime-capsule" {
+        tracing::info!("input method capsule shown");
     }
     allowed
 }
@@ -225,6 +230,8 @@ impl App {
             })
         };
 
+        let active = !sensitive && (self.ime.committed_enabled.is_some() || cursor.is_some());
+
         ImeCursorSnapshot {
             cursor,
             output: ImeRect {
@@ -235,6 +242,7 @@ impl App {
             },
             scale_120,
             sensitive,
+            active,
             focused_app_id,
         }
     }
@@ -328,9 +336,16 @@ impl Dispatch<ZwpTextInputV3, TextInputUserData> for App {
                         },
                     );
                 }
+                TextRequest::Enable => {
+                    state.ime.pending_enabled.insert(id, true);
+                }
                 TextRequest::Disable => {
                     state.ime.sensitive.remove(&id);
+                    state.ime.pending_enabled.insert(id.clone(), false);
                     state.ime.pending_cursor.remove(&id);
+                    if state.ime.committed_enabled.as_ref() == Some(&id) {
+                        state.ime.committed_enabled = None;
+                    }
                     if state
                         .ime
                         .committed_cursor
@@ -349,6 +364,7 @@ impl Dispatch<ZwpTextInputV3, TextInputUserData> for App {
                         // This also drops buffered surrounding text without
                         // sending even a transient activation to the IME.
                         state.ime.protected = Some(id);
+                        state.ime.committed_enabled = None;
                         state.ime.committed_cursor = None;
                         state.guard_ime();
                         TextInputManagerState::request(
@@ -360,8 +376,17 @@ impl Dispatch<ZwpTextInputV3, TextInputUserData> for App {
                             dh,
                             init,
                         );
-                    } else if state.ime.protected.as_ref() == Some(&id) {
-                        state.ime.protected = None;
+                    } else {
+                        if let Some(&enabled) = state.ime.pending_enabled.get(&id) {
+                            if enabled {
+                                state.ime.committed_enabled = Some(id.clone());
+                            } else if state.ime.committed_enabled.as_ref() == Some(&id) {
+                                state.ime.committed_enabled = None;
+                            }
+                        }
+                        if state.ime.protected.as_ref() == Some(&id) {
+                            state.ime.protected = None;
+                        }
                     }
                 }
                 _ => {}
@@ -378,7 +403,11 @@ impl Dispatch<ZwpTextInputV3, TextInputUserData> for App {
     ) {
         let id = resource.id();
         state.ime.sensitive.remove(&id);
+        state.ime.pending_enabled.remove(&id);
         state.ime.pending_cursor.remove(&id);
+        if state.ime.committed_enabled.as_ref() == Some(&id) {
+            state.ime.committed_enabled = None;
+        }
         if state
             .ime
             .committed_cursor

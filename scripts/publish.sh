@@ -163,6 +163,7 @@ build)
     export AURORA_TRUST_SEED="$scratch/trust.seed" AURORA_REQUIRE_TRUST=1
     export AURORA_RELEASE_IMAGE="$bootc_repo:build-${GITHUB_RUN_ID:?}-${GITHUB_RUN_ATTEMPT:?}-$variant"
     export AURORA_IMAGE_VARIANT="$variant"
+    export AURORA_RELEASE_VERSION="$version"
     if [[ "$variant" == virtualbox ]]; then
         export AURORA_VBOX_PASSWORD=aurora AURORA_VBOXMANAGE="$(command -v VBoxManage)"
     fi

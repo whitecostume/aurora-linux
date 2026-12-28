@@ -217,6 +217,7 @@ impl Shell {
     ) -> Result<()> {
         let already_same = self.tray.active_item_key() == Some(key);
         self.close_tray_menu();
+        self.close_ime_menu();
         self.close_app_menu();
         self.close_dock_windows();
         self.close_calendar();
@@ -255,6 +256,7 @@ impl Shell {
     ) -> Result<()> {
         let already_open = self.tray.overflow_open();
         self.close_tray_menu();
+        self.close_ime_menu();
         self.close_app_menu();
         self.close_dock_windows();
         self.close_calendar();

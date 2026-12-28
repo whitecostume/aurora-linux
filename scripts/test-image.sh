@@ -441,18 +441,23 @@ for action in actions:
     assert defaults.findtext("allow_active") == auth
 PY
 
-for setting in 'User=root' 'Type=dbus' 'BusName=org.aurora.Update1' 'NoNewPrivileges=yes' \
+for setting in 'Type=dbus' 'BusName=org.aurora.Update1' 'NoNewPrivileges=yes' \
     'ProtectKernelModules=yes' 'ProtectKernelLogs=yes' 'ProtectClock=yes' 'ProtectHostname=yes' \
-    'LockPersonality=yes' 'SystemCallArchitectures=native'; do
+    'LockPersonality=yes' 'SystemCallArchitectures=native' \
+    'ReadOnlyPaths=/root -/run/user /etc'; do
     grep -Fxq "$setting" "$DEST/usr/lib/systemd/system/aurora-updated.service" || {
         echo "Image test failed: aurora-updated.service lacks $setting" >&2
         exit 1
     }
 done
-grep -q '^ReadOnlyPaths=.*/etc/shadow' "$DEST/usr/lib/systemd/system/aurora-updated.service" || {
-    echo "Image test failed: aurora-updated.service must keep /etc/shadow read-only" >&2
+if grep -Eq '^User=' "$DEST/usr/lib/systemd/system/aurora-updated.service"; then
+    echo "Image test failed: aurora-updated needs implicit root for runuser on Fedora 44" >&2
     exit 1
-}
+fi
+if grep -Eq '^ReadOnlyPaths=.*/etc/(g?shadow)([[:space:]]|$)' "$DEST/usr/lib/systemd/system/aurora-updated.service"; then
+    echo "Image test failed: SELinux blocks individual shadow mounts in aurora-updated.service" >&2
+    exit 1
+fi
 for setting in 'User=root' 'Type=dbus' 'BusName=org.aurora.Accounts1' 'NoNewPrivileges=yes' \
     'PrivateNetwork=yes' 'PrivateDevices=yes' 'ProtectSystem=strict' 'ProtectKernelTunables=yes' \
     'ProtectKernelModules=yes' 'ProtectControlGroups=yes' 'RestrictNamespaces=yes' \

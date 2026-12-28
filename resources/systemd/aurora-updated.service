@@ -11,9 +11,9 @@ BusName=org.aurora.Update1
 ExecStart=/usr/bin/aurora-updated
 Restart=on-failure
 RestartSec=2
-# The service talks to bootc/polkit on the system bus and writes its status
-# file. It runs as root because bootc itself requires it.
-User=root
+# Use the system manager's default root identity for bootc. With this
+# sandbox, explicit User=root on Fedora 44 drops effective CAP_SETUID
+# and prevents runuser from entering the caller's Flatpak installation.
 NoNewPrivileges=yes
 # Image pulls and their helpers run in this unit's cgroup. Use its ingress
 # counter to measure transfer speed independently of bootc's progress output.
@@ -21,9 +21,10 @@ IPAccounting=yes
 # Flatpak runs as the session user in this mount namespace and writes to
 # their home. On bootc /home resolves to /var/home. ProtectHome would
 # make that mount read-only even with a same-path ReadWritePaths entry.
-# Account databases stay strictly read-only here: local account management lives
-# in the separate aurora-accountsd.service unit.
-ReadOnlyPaths=/root -/run/user /etc/passwd /etc/shadow /etc/group /etc/gshadow
+# Fedora SELinux denies init_t mounton shadow_t. Protect the parent directory
+# so systemd never bind-mounts shadow or gshadow during namespace setup.
+# Only the separate account service needs to write the account databases.
+ReadOnlyPaths=/root -/run/user /etc
 PrivateTmp=yes
 ProtectKernelModules=yes
 ProtectKernelLogs=yes

@@ -68,6 +68,7 @@ impl Shell {
     ) -> Result<()> {
         self.close_app_menu();
         self.close_tray_menu();
+        self.close_ime_menu();
         self.close_session_menu();
         self.close_calendar();
         self.close_dock_windows();

@@ -11,6 +11,8 @@ pub(super) struct Pacing {
     pub data: aurora_common::settings::data::Watch,
     settings: Option<OwnedFd>,
     settings_dirty: bool,
+    ime_runtime: Option<OwnedFd>,
+    ime_dirty: bool,
     apps: Option<OwnedFd>,
     pub apps_dirty: bool,
     retry: Instant,
@@ -35,6 +37,9 @@ impl Pacing {
         if let Some(fd) = data.source() {
             peers.register(fd)?;
         }
+        let ime_runtime = std::env::var_os("XDG_RUNTIME_DIR")
+            .and_then(|dir| wake::directories([std::path::PathBuf::from(dir)]).ok())
+            .filter(|fd| peers.register(fd).is_ok());
         let apps = watch_apps(&peers);
         Ok(Self {
             data,
@@ -42,6 +47,8 @@ impl Pacing {
             pending: None,
             settings,
             settings_dirty: true,
+            ime_runtime,
+            ime_dirty: true,
             apps,
             apps_dirty: true,
             retry: Instant::now(),
@@ -51,6 +58,9 @@ impl Pacing {
         self.peers.drain()?;
         if let Some(fd) = &self.settings {
             self.settings_dirty |= wake::drain_changes(fd)?;
+        }
+        if let Some(fd) = &self.ime_runtime {
+            self.ime_dirty |= wake::drain_changes(fd)?;
         }
         let retry = Instant::now() >= self.retry && self.apps.is_none();
         if retry
@@ -69,6 +79,9 @@ impl Pacing {
     }
     pub fn settings_changed(&mut self) -> bool {
         self.settings.is_none() || std::mem::take(&mut self.settings_dirty)
+    }
+    pub fn ime_status_changed(&mut self) -> bool {
+        self.ime_runtime.is_none() || std::mem::take(&mut self.ime_dirty)
     }
     pub fn waiting(&self) -> bool {
         self.pending

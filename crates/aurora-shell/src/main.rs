@@ -24,6 +24,7 @@ mod drawer;
 mod drawer_state;
 mod fullscreen;
 mod icons;
+mod ime_menu;
 mod input;
 mod launcher;
 mod launcher_state;
@@ -292,6 +293,7 @@ fn main() -> Result<()> {
     // settings file poll below switches it live.
     i18n::set_language(settings.language);
     let cursor_shape = aurora_ui::cursor::CursorShapeClient::bind(&globals, &qh);
+    let initial_ime_status = ime_menu::read_ime_status(settings.language);
     let mut shell = Shell {
         pacing: pacing::Pacing::new(&event_loop)?,
         registry_state: RegistryState::new(&globals),
@@ -390,6 +392,8 @@ fn main() -> Result<()> {
         ai: AiUi::new(),
         media: media::MediaCache::default(),
         tray: tray::TrayState::default(),
+        ime_status: initial_ime_status,
+        ime_popup: None,
         workspace_popup: None,
     };
 
@@ -666,6 +670,7 @@ fn main() -> Result<()> {
             shell.dnd = shell.settings.dnd;
             shell.settings_mtime = settings_mtime;
             i18n::set_language(shell.settings.language);
+            shell.refresh_ime_status();
             shell.update_acrylic();
             shell.redraw_session_menu(&qh);
             if was_enabled != shell.settings.clipboard_history {
@@ -679,6 +684,9 @@ fn main() -> Result<()> {
             {
                 chip.dirty = true;
             }
+            shell.dirty = true;
+        }
+        if shell.pacing.ime_status_changed() && shell.refresh_ime_status() {
             shell.dirty = true;
         }
         shell.update_desktop();
@@ -1036,6 +1044,9 @@ struct Shell {
     media: media::MediaCache,
     /// Third-party SNI system tray watcher state and dropdown menus.
     tray: tray::TrayState,
+    /// Cached runtime IME status for `.ime-ribbon-pill` and dropdown menu.
+    ime_status: ime_menu::ImeStatus,
+    ime_popup: Option<ime_menu::ImePopup>,
     workspace_popup: Option<workspace_menu::WorkspacePopup>,
 }
 
@@ -1379,6 +1390,7 @@ impl Shell {
                     self.defer_app_crash();
                     self.close_session_menu();
                     self.close_app_menu();
+                    self.close_ime_menu();
                     self.close_workspace_popup();
                     self.close_dock_windows();
                     self.calendar = None;
@@ -1425,6 +1437,7 @@ impl Shell {
                     self.dismiss_desktop();
                     self.overlay_request = None;
                     self.close_app_menu();
+                    self.close_ime_menu();
                     self.close_workspace_popup();
                     self.close_dock_windows();
                     if !self.showing_app_crash() {
@@ -1785,6 +1798,8 @@ impl LayerShellHandler for Shell {
             self.close_app_menu();
         } else if self.tray_menu_matches(layer.wl_surface()) {
             self.close_tray_menu();
+        } else if self.ime_menu_matches(layer.wl_surface()) {
+            self.close_ime_menu();
         } else if self.workspace_popup_matches(layer.wl_surface()) {
             self.close_workspace_popup();
         } else if self
@@ -1924,6 +1939,9 @@ impl LayerShellHandler for Shell {
             return;
         }
         if self.configure_tray_menu(layer.wl_surface(), configure.new_size) {
+            return;
+        }
+        if self.configure_ime_menu(layer.wl_surface(), configure.new_size) {
             return;
         }
         if self.configure_workspace_popup(layer.wl_surface(), configure.new_size) {

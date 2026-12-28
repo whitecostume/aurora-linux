@@ -16,7 +16,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$ROOT/target}"
-cargo build --quiet -p aurora-comp --features aurora-comp/test-hooks -p aurora-ime -p aurora-appd
+cargo build --quiet -p aurora-comp --features aurora-comp/test-hooks -p aurora-ime -p aurora-appd -p aurora-shell
 
 BIN="$CARGO_TARGET_DIR/debug"
 OUT_DIR="${1:-out/ime-round6}"
@@ -24,11 +24,16 @@ mkdir -p "$OUT_DIR"
 
 TMP="$(mktemp -d /tmp/aurora-ime-round6.XXXXXX)"
 COMP_PID=""
+SHELL_PID=""
+PANEL_PID=""
+CLIENT_PID=""
 cleanup() {
-    if [[ -n "$COMP_PID" ]]; then
-        kill "$COMP_PID" 2>/dev/null || true
-        wait "$COMP_PID" 2>/dev/null || true
-    fi
+    for pid in "$CLIENT_PID" "$PANEL_PID" "$SHELL_PID" "$COMP_PID"; do
+        if [[ -n "$pid" ]]; then
+            kill "$pid" 2>/dev/null || true
+            wait "$pid" 2>/dev/null || true
+        fi
+    done
     rm -rf "$TMP"
 }
 trap cleanup EXIT
@@ -190,12 +195,229 @@ data = json.loads(resp["data"])
 assert data["output"]["width"] > 0 and data["output"]["height"] > 0, data
 assert data["scale_120"] >= 60, data
 assert data["sensitive"] is False, data
+assert data["active"] is False, data
 s.close()
 PY
 
 kill "$COMP_PID" 2>/dev/null || true
 wait "$COMP_PID" 2>/dev/null || true
 COMP_PID=""
+
+# ---- 5b. Live Ribbon `.ime-ribbon-pill` + IME dropdown menu (`aurora-ime-menu`)
+printf '{"language":"zh-CN","dark":true,"accent":2,"reduce_motion":true,"reduce_transparency":false,"text_size":100}\n' \
+    >"$XDG_CONFIG_HOME/aurora/settings.json"
+printf '{"lang_label":"中","chinese_active":true,"current_im":"rime","punct_chinese":true,"traditional":false,"net_active":true}\n' \
+    >"$XDG_RUNTIME_DIR/aurora-ime-status.json"
+chmod 600 "$XDG_RUNTIME_DIR/aurora-ime-status.json"
+
+SOCKET_MENU="wayland-ime-probe-$$"
+RUST_LOG="aurora_comp=info,smithay=error" \
+    "$BIN/aurora-comp" \
+    --backend headless \
+    --no-xwayland \
+    --size 1440x900 \
+    --socket "$SOCKET_MENU" \
+    --refresh 30 \
+    --exit-after-frames 180 \
+    >"$TMP/comp-probe.log" 2>&1 &
+COMP_PID=$!
+
+for _ in $(seq 1 50); do
+    [[ -S "$XDG_RUNTIME_DIR/$SOCKET_MENU" ]] && break
+    sleep 0.05
+done
+test -S "$XDG_RUNTIME_DIR/$SOCKET_MENU"
+
+WAYLAND_DISPLAY="$SOCKET_MENU" AURORA_LAYOUT_DUMP=1 AURORA_PERF_OSD=0 \
+    AURORA_ASSET_DIR="$ROOT/resources/assets" \
+    "$BIN/aurora-shell" >"$TMP/shell-probe.log" 2>&1 &
+SHELL_PID=$!
+
+for _ in $(seq 1 80); do
+    grep -q "layout name=ribbon.ime " "$TMP/shell-probe.log" 2>/dev/null && break
+    sleep 0.05
+done
+grep -q "layout name=ribbon.ime " "$TMP/shell-probe.log"
+
+read -r IME_CX IME_CY < <(python3 - "$TMP/shell-probe.log" <<'PY'
+import re, sys
+text = open(sys.argv[1], encoding="utf-8", errors="ignore").read()
+def rect(name):
+    m = list(re.finditer(r"layout name=" + re.escape(name) + r" x=(\d+) y=(\d+) w=(\d+) h=(\d+)", text))
+    assert m, f"missing {name}"
+    return tuple(map(int, m[-1].groups()))
+cx, cy, cw, ch = rect("ribbon.clock")
+ix, iy, iw, ih = rect("ribbon.ime")
+assert iy == 5 and ih == 22, (ix, iy, iw, ih)
+assert ix + iw + 6 == cx, f"ime pill right edge ({ix+iw}) should sit 6px left of clock ({cx})"
+print(ix + iw // 2, iy + ih // 2)
+PY
+)
+
+kill "$SHELL_PID" "$COMP_PID" 2>/dev/null || true
+wait "$SHELL_PID" 2>/dev/null || true
+wait "$COMP_PID" 2>/dev/null || true
+SHELL_PID=""
+COMP_PID=""
+
+# Click `ribbon.ime` to open `aurora-ime-menu`, capture screenshot, and verify menu layout.
+SOCKET_CLICK="wayland-ime-click-$$"
+RUST_LOG="aurora_comp=info,smithay=error" \
+    "$BIN/aurora-comp" \
+    --backend headless \
+    --no-xwayland \
+    --size 1440x900 \
+    --socket "$SOCKET_CLICK" \
+    --refresh 30 \
+    --test-click-frame 60 \
+    --test-click "${IME_CX},${IME_CY}" \
+    --screenshot "$OUT_DIR/ribbon-ime-menu-dark.png" \
+    --screenshot-frame 110 \
+    --exit-after-frames 130 \
+    >"$TMP/comp-menu.log" 2>&1 &
+COMP_PID=$!
+
+for _ in $(seq 1 50); do
+    [[ -S "$XDG_RUNTIME_DIR/$SOCKET_CLICK" ]] && break
+    sleep 0.05
+done
+WAYLAND_DISPLAY="$SOCKET_CLICK" AURORA_LAYOUT_DUMP=1 AURORA_PERF_OSD=0 \
+    AURORA_ASSET_DIR="$ROOT/resources/assets" \
+    "$BIN/aurora-shell" >"$TMP/shell-menu.log" 2>&1 &
+SHELL_PID=$!
+
+wait "$COMP_PID" || true
+COMP_PID=""
+kill "$SHELL_PID" 2>/dev/null || true
+wait "$SHELL_PID" 2>/dev/null || true
+SHELL_PID=""
+
+test -s "$OUT_DIR/ribbon-ime-menu-dark.png"
+read -r ROW0_CX ROW0_CY < <(python3 - "$TMP/shell-menu.log" <<'PY'
+import re, sys
+text = open(sys.argv[1], encoding="utf-8", errors="ignore").read()
+def rect(name):
+    m = list(re.finditer(r"layout name=" + re.escape(name) + r" x=(\d+) y=(\d+) w=(\d+) h=(\d+)", text))
+    assert m, f"missing {name}"
+    return tuple(map(int, m[-1].groups()))
+mx, my, mw, mh = rect("ime.menu")
+assert my == 36 and mw >= 196 and mh >= 120, (mx, my, mw, mh)
+r0x, r0y, r0w, r0h = rect("ime.menu.row.0")
+print(r0x + r0w // 2, r0y + r0h // 2)
+PY
+)
+
+# Click `ribbon.ime` then row 0 (`keyboard-us`) and verify status flips to English.
+SOCKET_SELECT="wayland-ime-select-$$"
+RUST_LOG="aurora_comp=info,smithay=error" \
+    "$BIN/aurora-comp" \
+    --backend headless \
+    --no-xwayland \
+    --size 1440x900 \
+    --socket "$SOCKET_SELECT" \
+    --refresh 30 \
+    --test-click-frame 60 \
+    --test-click "${IME_CX},${IME_CY}" \
+    --test-click "${ROW0_CX},${ROW0_CY}" \
+    --exit-after-frames 140 \
+    >"$TMP/comp-select.log" 2>&1 &
+COMP_PID=$!
+
+for _ in $(seq 1 50); do
+    [[ -S "$XDG_RUNTIME_DIR/$SOCKET_SELECT" ]] && break
+    sleep 0.05
+done
+WAYLAND_DISPLAY="$SOCKET_SELECT" AURORA_LAYOUT_DUMP=1 AURORA_PERF_OSD=0 \
+    AURORA_ASSET_DIR="$ROOT/resources/assets" \
+    "$BIN/aurora-shell" >"$TMP/shell-select.log" 2>&1 &
+SHELL_PID=$!
+
+wait "$COMP_PID" || true
+COMP_PID=""
+kill "$SHELL_PID" 2>/dev/null || true
+wait "$SHELL_PID" 2>/dev/null || true
+SHELL_PID=""
+
+grep -q "ime menu: selected keyboard-us" "$TMP/shell-select.log"
+grep -q '"chinese_active":false' "$XDG_RUNTIME_DIR/aurora-ime-status.json"
+
+# ---- 5c. Live focus-gated floating capsule (`aurora-ime-capsule`) ---------
+# Verify the capsule stays hidden when no text input is focused, and appears
+# at the bottom-right corner as soon as a text-input-v3 field gains focus.
+SOCKET_CAP="wayland-ime-cap-$$"
+RUST_LOG="aurora_comp=info,smithay=error" \
+    "$BIN/aurora-comp" \
+    --backend headless \
+    --no-xwayland \
+    --size 1440x900 \
+    --socket "$SOCKET_CAP" \
+    --refresh 30 \
+    --test-click-frame 90 \
+    --test-click "300,200" \
+    --screenshot "$OUT_DIR/live-capsule-dark.png" \
+    --screenshot-frame 150 \
+    --exit-after-frames 180 \
+    >"$TMP/comp-cap.log" 2>&1 &
+COMP_PID=$!
+
+for _ in $(seq 1 50); do
+    [[ -S "$XDG_RUNTIME_DIR/$SOCKET_CAP" ]] && break
+    sleep 0.05
+done
+test -S "$XDG_RUNTIME_DIR/$SOCKET_CAP"
+
+# Start a private D-Bus for aurora-ime-panel and launch the live daemon.
+IME_BUS_CFG="$TMP/ime-bus.conf"
+cat >"$IME_BUS_CFG" <<EOF
+<busconfig>
+  <listen>unix:path=$XDG_RUNTIME_DIR/aurora-ime.bus</listen>
+  <type>session</type><auth>EXTERNAL</auth>
+  <policy context="default">
+    <allow user="*"/>
+    <allow own="*"/>
+    <allow send_destination="*"/>
+    <allow receive_sender="*"/>
+  </policy>
+</busconfig>
+EOF
+dbus-daemon --nofork --config-file="$IME_BUS_CFG" >"$TMP/ime-bus.log" 2>&1 &
+BUS_PID=$!
+for _ in $(seq 1 40); do
+    [[ -S "$XDG_RUNTIME_DIR/aurora-ime.bus" ]] && break
+    sleep 0.05
+done
+
+WAYLAND_DISPLAY="$SOCKET_CAP" "$BIN/aurora-ime-panel" >"$TMP/panel-cap.log" 2>&1 &
+PANEL_PID=$!
+sleep 0.35
+
+# Before any text input is focused, the floating capsule must NOT be mapped.
+if grep -q "input method capsule shown" "$TMP/comp-cap.log"; then
+    echo "Round 6 test failed: floating capsule mapped before any text input focused" >&2
+    cat "$TMP/comp-cap.log" >&2
+    exit 1
+fi
+
+# Launch aurora-text-input; the scheduled click at frame 90 focuses it.
+WAYLAND_DISPLAY="$SOCKET_CAP" "$BIN/aurora-text-input" --out "$TMP/ti.txt" >"$TMP/ti.log" 2>&1 &
+CLIENT_PID=$!
+
+wait "$COMP_PID" || true
+COMP_PID=""
+kill "$CLIENT_PID" "$PANEL_PID" "$BUS_PID" 2>/dev/null || true
+wait "$CLIENT_PID" 2>/dev/null || true
+wait "$PANEL_PID" 2>/dev/null || true
+wait "$BUS_PID" 2>/dev/null || true
+CLIENT_PID=""
+PANEL_PID=""
+
+grep -q "input method capsule shown" "$TMP/comp-cap.log" || {
+    echo "Round 6 test failed: aurora-ime-capsule was not mapped after focusing text input" >&2
+    cat "$TMP/comp-cap.log" >&2
+    cat "$TMP/panel-cap.log" >&2
+    exit 1
+}
+test -s "$OUT_DIR/live-capsule-dark.png"
 
 # ---- 6. I4: Panel layout + rasterization latency benchmark ----------------
 BENCH_JSON="$("$BIN/aurora-ime-panel" --benchmark-latency 40 --scale-120 120)"

@@ -218,6 +218,11 @@ fi
 build_args=()
 build_args+=(--build-arg "AURORA_DEVELOPMENT_IMAGE=$development")
 build_args+=(--build-arg "AURORA_IMAGE_VARIANT=$variant")
+# bootc reports the OCI version of each deployment. Without an override
+# release images inherit Fedora's build number, even across Aurora releases.
+if [[ -n "${AURORA_RELEASE_VERSION:-}" ]]; then
+    build_args+=(--label "org.opencontainers.image.version=$AURORA_RELEASE_VERSION")
+fi
 if [[ -n "${AURORA_PREBUILT_FLATPAK_REPO:-}" ]]; then
     build_args+=(--volume "$(realpath "$AURORA_PREBUILT_FLATPAK_REPO"):/run/aurora-prebuilt:ro")
     build_args+=(--build-arg "AURORA_PREBUILT_FLATPAK=1")

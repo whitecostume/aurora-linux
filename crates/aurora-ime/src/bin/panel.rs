@@ -13,13 +13,14 @@
 use std::{
     env,
     io::{BufRead, BufReader, Write as _},
+    os::fd::AsRawFd,
     os::unix::net::UnixStream,
     path::PathBuf,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use anyhow::{Context, Result};
@@ -37,7 +38,7 @@ use aurora_ime::{
     panel::{
         CandidateItem, CandidateLayout, CandidateState, CapsuleState, CursorRect, HitTarget,
         OutputBounds, build_candidate_scene, build_capsule_scene, hit_target_from_name,
-        place_panel,
+        place_capsule, place_panel,
     },
     rime::{SogouHabits, spawn_background_warmup},
 };
@@ -134,15 +135,44 @@ fn parse_rect4(spec: &str) -> Result<(i32, i32, i32, i32)> {
     Ok((parts[0], parts[1], parts[2], parts[3]))
 }
 
-#[derive(Default)]
 struct SharedPanelState {
     candidate: CandidateState,
     preedit_shown: bool,
     visible: bool,
+    kimpanel_enabled: bool,
+    current_im: String,
+    chinese_active: bool,
+    punct_chinese: bool,
+    traditional: bool,
+    capsule_hovered: Option<HitTarget>,
+    capsule_dirty: bool,
+    input_focused: bool,
     spot_rect: Option<CursorRect>,
     dirty: bool,
     pending_actions: Vec<PanelAction>,
     generation: u64,
+}
+
+impl Default for SharedPanelState {
+    fn default() -> Self {
+        Self {
+            candidate: CandidateState::default(),
+            preedit_shown: false,
+            visible: false,
+            kimpanel_enabled: false,
+            current_im: "rime".to_string(),
+            chinese_active: true,
+            punct_chinese: true,
+            traditional: false,
+            capsule_hovered: None,
+            capsule_dirty: true,
+            input_focused: false,
+            spot_rect: None,
+            dirty: false,
+            pending_actions: Vec::new(),
+            generation: 0,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -150,10 +180,70 @@ enum PanelAction {
     SelectCandidate(i32),
     PageUp,
     PageDown,
-    TriggerProperty(String),
+    ToggleChinese,
+    TogglePunct,
+    ToggleTrad,
+    CycleSchema,
     PinCandidate(usize),
     AddCustomPhrase(usize),
     DeleteCandidate(usize),
+}
+
+fn is_english_im_id(im: &str) -> bool {
+    let lower = im.trim().to_ascii_lowercase();
+    lower.is_empty()
+        || lower.starts_with("keyboard-")
+        || matches!(lower.as_str(), "en" | "us" | "english")
+}
+
+/// Parse one kimpanel property string (`key:label:icon:tip:hint`) and update
+/// shared capsule/status fields. Returns true when any field changed.
+fn apply_kimpanel_property(st: &mut SharedPanelState, prop: &str) -> bool {
+    let mut parts = prop.split(':');
+    let key = parts.next().unwrap_or_default();
+    let label = parts.next().unwrap_or_default();
+    let icon = parts.next().unwrap_or_default();
+    let mut changed = false;
+    if key == "/Fcitx/im" || key.ends_with("/im") {
+        if !label.is_empty() && st.candidate.engine_label != label {
+            st.candidate.engine_label = label.to_string();
+            st.dirty = true;
+            changed = true;
+        }
+        let next_chinese = !(icon.contains("keyboard") || is_english_im_id(label));
+        if st.chinese_active != next_chinese {
+            st.chinese_active = next_chinese;
+            changed = true;
+        }
+    } else if key.contains("punctuation") {
+        let next_punct = if icon.contains("inactive") || label == "." {
+            false
+        } else if icon.contains("active") || !label.is_empty() {
+            true
+        } else {
+            st.punct_chinese
+        };
+        if st.punct_chinese != next_punct {
+            st.punct_chinese = next_punct;
+            changed = true;
+        }
+    } else if key.contains("chttrans") {
+        let next_trad = if icon.contains("active") && !icon.contains("inactive") {
+            true
+        } else if icon.contains("inactive") {
+            false
+        } else {
+            st.traditional
+        };
+        if st.traditional != next_trad {
+            st.traditional = next_trad;
+            changed = true;
+        }
+    }
+    if changed {
+        st.capsule_dirty = true;
+    }
+    changed
 }
 
 /// D-Bus kimpanel receiver on Fcitx5's private IME bus (`org.kde.impanel2` +
@@ -329,17 +419,41 @@ impl KimpanelService {
         }
     }
 
-    fn update_property(&self, prop: String) {
-        // kimpanel property format: `key:label:icon:tip:hint`
-        let mut parts = prop.split(':');
-        let key = parts.next().unwrap_or_default();
-        let label = parts.next().unwrap_or_default();
-        if key.contains("im") && !label.is_empty() {
-            if let Ok(mut st) = self.shared.lock() {
-                st.candidate.engine_label = label.to_string();
-                st.dirty = true;
+    fn enable(&self, enabled: bool) {
+        if let Ok(mut st) = self.shared.lock()
+            && st.kimpanel_enabled != enabled
+        {
+            st.kimpanel_enabled = enabled;
+            st.capsule_dirty = true;
+        }
+    }
+
+    fn register_properties(&self, props: Vec<String>) {
+        let snapshot = if let Ok(mut st) = self.shared.lock() {
+            for prop in &props {
+                apply_kimpanel_property(&mut st, prop);
             }
-            publish_runtime_status(label);
+            Some(runtime_status_from_shared(&st))
+        } else {
+            None
+        };
+        if let Some(status) = snapshot {
+            let _ = status.write();
+        }
+    }
+
+    fn update_property(&self, prop: String) {
+        let snapshot = if let Ok(mut st) = self.shared.lock() {
+            if apply_kimpanel_property(&mut st, &prop) {
+                Some(runtime_status_from_shared(&st))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        if let Some(status) = snapshot {
+            let _ = status.write();
         }
     }
 
@@ -359,25 +473,91 @@ impl KimpanelService {
     async fn panel_created2(emitter: &SignalEmitter<'_>) -> zbus::Result<()>;
 }
 
-fn publish_runtime_status(engine_label: &str) {
+fn runtime_status_from_shared(st: &SharedPanelState) -> RuntimeImeStatus {
+    let settings = Settings::load();
+    aurora_i18n::set_language(settings.language);
     let safe = aurora_appd::ime_engine::is_safe_mode();
     let cloud = CloudPinyinConfig::load();
+    let cloud_active = cloud.is_active(safe);
     let third_party_net = aurora_appd::ime_engine::EngineRegistry::load()
         .map(|reg| reg.engines.values().any(|e| e.enabled && e.network_allowed))
         .unwrap_or(false);
-    let status = RuntimeImeStatus {
-        lang_label: if engine_label.eq_ignore_ascii_case("en")
-            || engine_label.eq_ignore_ascii_case("us")
-        {
-            "EN".to_string()
-        } else {
-            "CN".to_string()
-        },
-        engine_label: engine_label.to_string(),
-        net_active: cloud.is_active(safe) || (!safe && third_party_net),
+    let net_active = cloud_active || (!safe && third_party_net);
+    let habits = SogouHabits::load();
+    let cap = CapsuleState::localized(
+        st.chinese_active,
+        st.punct_chinese,
+        st.traditional,
+        habits.schema,
+        cloud_active,
+        safe,
+        net_active,
+    );
+    RuntimeImeStatus {
+        lang_label: cap.lang_label,
+        chinese_active: st.chinese_active,
+        current_im: st.current_im.clone(),
+        engine_label: st.candidate.engine_label.clone(),
+        punct_chinese: st.punct_chinese,
+        traditional: st.traditional,
+        mode_label: cap.mode_label,
+        net_active,
         safe_mode: safe,
-    };
+        input_focused: st.input_focused || st.kimpanel_enabled || st.visible,
+    }
+}
+
+fn publish_runtime_status(engine_label: &str) {
+    let mut st = SharedPanelState::default();
+    st.candidate.engine_label = engine_label.to_string();
+    st.chinese_active = !is_english_im_id(engine_label);
+    let status = runtime_status_from_shared(&st);
     let _ = status.write();
+}
+
+fn sync_from_fcitx_controller(
+    conn: &zbus::blocking::Connection,
+    shared: &Arc<Mutex<SharedPanelState>>,
+) {
+    let Ok(proxy) = zbus::blocking::Proxy::new(
+        conn,
+        "org.fcitx.Fcitx5",
+        "/controller",
+        "org.fcitx.Fcitx.Controller1",
+    ) else {
+        return;
+    };
+    let Ok(current_im) = proxy.call::<_, _, String>("CurrentInputMethod", &()) else {
+        return;
+    };
+    let state_code = proxy.call::<_, _, i32>("State", &()).unwrap_or(2);
+    let chinese = if state_code == 1 {
+        false
+    } else {
+        !is_english_im_id(&current_im)
+    };
+    let to_publish = if let Ok(mut st) = shared.lock() {
+        let mut changed = false;
+        if st.current_im != current_im {
+            st.current_im = current_im;
+            changed = true;
+        }
+        if st.chinese_active != chinese {
+            st.chinese_active = chinese;
+            changed = true;
+        }
+        if changed {
+            st.capsule_dirty = true;
+            Some(runtime_status_from_shared(&st))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    if let Some(status) = to_publish {
+        let _ = status.write();
+    }
 }
 
 /// Query compositor's read-only `ime.cursor` over `aurora-control.sock`.
@@ -616,12 +796,22 @@ struct WaylandPanelApp {
     surface: Option<LayerSurface>,
     configured: bool,
     last_snapshot: Option<SceneSnapshot>,
+    capsule_pool: SlotPool,
+    capsule_surface: Option<LayerSurface>,
+    capsule_configured: bool,
+    capsule_snapshot: Option<SceneSnapshot>,
+    capsule_size: (i32, i32),
+    capsule_pos: (i32, i32),
     text: TextRenderer,
     shared: Arc<Mutex<SharedPanelState>>,
     pointer: Option<wl_pointer::WlPointer>,
+    pointer_surface: Option<wl_surface::WlSurface>,
     pointer_pos: (f64, f64),
     panel_size: (i32, i32),
     panel_pos: (i32, i32),
+    last_focus_poll: Instant,
+    last_cursor_snap: Option<ImeCursorSnapshot>,
+    last_settings_mtime: Option<SystemTime>,
     exit: Arc<AtomicBool>,
 }
 
@@ -661,34 +851,145 @@ impl WaylandPanelApp {
         self.surface = None;
         self.configured = false;
         self.last_snapshot = None;
+        self.panel_size = (0, 0);
+    }
+
+    fn ensure_capsule_surface(
+        &mut self,
+        qh: &QueueHandle<Self>,
+        width: i32,
+        height: i32,
+        x: i32,
+        y: i32,
+    ) {
+        if self.capsule_surface.is_none() {
+            let wl_surface = self.compositor_state.create_surface(qh);
+            let layer = self.layer_shell.create_layer_surface(
+                qh,
+                wl_surface,
+                Layer::Overlay,
+                Some("aurora-ime-capsule"),
+                None,
+            );
+            layer.set_anchor(Anchor::TOP | Anchor::LEFT);
+            layer.set_keyboard_interactivity(KeyboardInteractivity::None);
+            layer.set_exclusive_zone(-1);
+            layer.set_size(width.max(1) as u32, height.max(1) as u32);
+            layer.set_margin(y.max(0), 0, 0, x.max(0));
+            layer.commit();
+            self.capsule_surface = Some(layer);
+            self.capsule_configured = false;
+            self.capsule_size = (width, height);
+            self.capsule_pos = (x, y);
+        } else if let Some(layer) = &self.capsule_surface
+            && (self.capsule_size != (width, height) || self.capsule_pos != (x, y))
+        {
+            layer.set_size(width.max(1) as u32, height.max(1) as u32);
+            layer.set_margin(y.max(0), 0, 0, x.max(0));
+            layer.commit();
+            self.capsule_size = (width, height);
+            self.capsule_pos = (x, y);
+        }
+    }
+
+    fn hide_capsule(&mut self) {
+        self.capsule_surface = None;
+        self.capsule_configured = false;
+        self.capsule_snapshot = None;
+        self.capsule_size = (0, 0);
+    }
+
+    fn poll_focus_if_due(&mut self) {
+        if self.last_focus_poll.elapsed() < Duration::from_millis(50) {
+            return;
+        }
+        self.last_focus_poll = Instant::now();
+        let snap = query_compositor_cursor();
+        let settings_mtime = Settings::mtime();
+        let settings_changed = settings_mtime != self.last_settings_mtime;
+        if settings_changed {
+            self.last_settings_mtime = settings_mtime;
+        }
+        let cursor_changed = snap != self.last_cursor_snap;
+        if cursor_changed {
+            self.last_cursor_snap = snap.clone();
+        }
+        if cursor_changed || settings_changed {
+            let focused = snap.as_ref().is_some_and(|s| s.active && !s.sensitive);
+            let status_to_write = if let Ok(mut guard) = self.shared.lock() {
+                let focus_changed = guard.input_focused != focused;
+                guard.input_focused = focused;
+                guard.capsule_dirty = true;
+                if settings_changed && guard.visible {
+                    guard.dirty = true;
+                }
+                if focus_changed || settings_changed {
+                    Some(runtime_status_from_shared(&guard))
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            if let Some(status) = status_to_write {
+                let _ = status.write();
+            }
+        }
     }
 
     fn redraw_if_needed(&mut self, qh: &QueueHandle<Self>) {
-        let (visible, state, spot_rect) = {
+        let (
+            panel_dirty,
+            capsule_dirty,
+            visible,
+            kimpanel_enabled,
+            state,
+            spot_rect,
+            chinese_active,
+            punct_chinese,
+            traditional,
+            capsule_hovered,
+        ) = {
             let Ok(mut guard) = self.shared.lock() else {
                 return;
             };
-            if !guard.dirty {
+            if !guard.dirty && !guard.capsule_dirty {
                 return;
             }
+            let pd = guard.dirty;
+            let cd = guard.capsule_dirty;
             guard.dirty = false;
-            (guard.visible, guard.candidate.clone(), guard.spot_rect)
+            guard.capsule_dirty = false;
+            (
+                pd,
+                cd,
+                guard.visible,
+                guard.kimpanel_enabled,
+                guard.candidate.clone(),
+                guard.spot_rect,
+                guard.chinese_active,
+                guard.punct_chinese,
+                guard.traditional,
+                guard.capsule_hovered,
+            )
         };
 
-        if !visible {
-            self.hide_surface();
-            return;
-        }
-
         let settings = Settings::load();
+        aurora_i18n::set_language(settings.language);
         let theme = Theme::from(&settings);
-        let built = build_candidate_scene(&state, &settings, &mut self.text);
-        let snapshot = built.root.snapshot(&theme);
 
-        // Prefer compositor-known text-input-v3 cursor rect; fall back to
-        // kimpanel SetSpotRect for XIM / D-Bus clients (WeChat/QQ/WPS).
-        let comp_cursor = query_compositor_cursor();
-        let (cursor, output, scale_120, sensitive) = match comp_cursor {
+        // Prefer fresh compositor cursor snapshot when candidate panel updates,
+        // otherwise reuse the polled snapshot for capsule placement/visibility.
+        let comp_cursor = if panel_dirty {
+            let fresh = query_compositor_cursor();
+            self.last_cursor_snap = fresh.clone();
+            fresh
+        } else {
+            self.last_cursor_snap
+                .clone()
+                .or_else(query_compositor_cursor)
+        };
+        let (cursor, output, scale_120, sensitive, cursor_active) = match comp_cursor {
             Some(snap) => {
                 let out = OutputBounds {
                     x: snap.output.x,
@@ -711,7 +1012,7 @@ impl WaylandPanelApp {
                         width: 2,
                         height: 20,
                     });
-                (cur, out, snap.scale_120.max(120), snap.sensitive)
+                (cur, out, snap.scale_120.max(120), snap.sensitive, snap.active)
             }
             None => {
                 let out = OutputBounds {
@@ -726,43 +1027,118 @@ impl WaylandPanelApp {
                     width: 2,
                     height: 20,
                 });
-                (cur, out, 120, false)
+                (cur, out, 120, false, false)
             }
         };
 
-        if sensitive {
-            self.hide_surface();
-            return;
-        }
-
-        let (px, py) = place_panel(cursor, (built.width, built.height), output);
-        self.ensure_surface(qh, built.width, built.height, px, py);
-        if !self.configured {
-            // Re-mark dirty so configure callback paints immediately.
-            if let Ok(mut guard) = self.shared.lock() {
-                guard.dirty = true;
+        // 1. Candidate panel (aurora-ime-panel)
+        if panel_dirty || sensitive {
+            if !visible || sensitive {
+                self.hide_surface();
+            } else {
+                let built = build_candidate_scene(&state, &settings, &mut self.text);
+                let snapshot = built.root.snapshot(&theme);
+                let (px, py) = place_panel(cursor, (built.width, built.height), output);
+                self.ensure_surface(qh, built.width, built.height, px, py);
+                if !self.configured {
+                    if let Ok(mut guard) = self.shared.lock() {
+                        guard.dirty = true;
+                    }
+                } else if let Ok((bgra, phys_w, phys_h)) = rasterize_snapshot_bgra(
+                    &snapshot,
+                    &self.text,
+                    built.width,
+                    built.height,
+                    scale_120,
+                ) {
+                    let stride = phys_w * 4;
+                    if let Some(layer) = &self.surface
+                        && let Ok((buffer, canvas)) = self.pool.create_buffer(
+                            phys_w,
+                            phys_h,
+                            stride,
+                            wl_shm::Format::Argb8888,
+                        )
+                    {
+                        let len = canvas.len().min(bgra.len());
+                        canvas[..len].copy_from_slice(&bgra[..len]);
+                        let wl = layer.wl_surface();
+                        let _ = buffer.attach_to(wl);
+                        wl.damage_buffer(0, 0, phys_w, phys_h);
+                        wl.commit();
+                        self.last_snapshot = Some(snapshot);
+                    }
+                }
             }
-            return;
         }
 
-        let Ok((bgra, phys_w, phys_h)) =
-            rasterize_snapshot_bgra(&snapshot, &self.text, built.width, built.height, scale_120)
-        else {
-            return;
-        };
-        let stride = phys_w * 4;
-        if let Some(layer) = &self.surface
-            && let Ok((buffer, canvas)) =
-                self.pool
-                    .create_buffer(phys_w, phys_h, stride, wl_shm::Format::Argb8888)
-        {
-            let len = canvas.len().min(bgra.len());
-            canvas[..len].copy_from_slice(&bgra[..len]);
-            let wl = layer.wl_surface();
-            let _ = buffer.attach_to(wl);
-            wl.damage_buffer(0, 0, phys_w, phys_h);
-            wl.commit();
-            self.last_snapshot = Some(snapshot);
+        // 2. Floating status capsule (aurora-ime-capsule): visible ONLY when a
+        // non-sensitive text input is focused.
+        let show_capsule = !sensitive && (cursor_active || kimpanel_enabled || visible);
+        if capsule_dirty || panel_dirty || !show_capsule {
+            if !show_capsule {
+                self.hide_capsule();
+                return;
+            }
+            let safe = aurora_appd::ime_engine::is_safe_mode();
+            let cloud_active = CloudPinyinConfig::load().is_active(safe);
+            let third_party_net = aurora_appd::ime_engine::EngineRegistry::load()
+                .map(|reg| reg.engines.values().any(|e| e.enabled && e.network_allowed))
+                .unwrap_or(false);
+            let net_active = cloud_active || (!safe && third_party_net);
+            let habits = SogouHabits::load();
+            let mut cap_state = CapsuleState::localized(
+                chinese_active,
+                punct_chinese,
+                traditional,
+                habits.schema,
+                cloud_active,
+                safe,
+                net_active,
+            );
+            cap_state.hovered = capsule_hovered;
+
+            let built = build_capsule_scene(&cap_state, &settings, &mut self.text);
+            let snapshot = built.root.snapshot(&theme);
+            let panel_rect = (self.surface.is_some() && self.panel_size.0 > 0).then_some((
+                self.panel_pos.0,
+                self.panel_pos.1,
+                self.panel_size.0,
+                self.panel_size.1,
+            ));
+            let (cx, cy) = place_capsule((built.width, built.height), output, panel_rect);
+            self.ensure_capsule_surface(qh, built.width, built.height, cx, cy);
+            if !self.capsule_configured {
+                if let Ok(mut guard) = self.shared.lock() {
+                    guard.capsule_dirty = true;
+                }
+                return;
+            }
+            if let Ok((bgra, phys_w, phys_h)) = rasterize_snapshot_bgra(
+                &snapshot,
+                &self.text,
+                built.width,
+                built.height,
+                scale_120,
+            ) {
+                let stride = phys_w * 4;
+                if let Some(layer) = &self.capsule_surface
+                    && let Ok((buffer, canvas)) = self.capsule_pool.create_buffer(
+                        phys_w,
+                        phys_h,
+                        stride,
+                        wl_shm::Format::Argb8888,
+                    )
+                {
+                    let len = canvas.len().min(bgra.len());
+                    canvas[..len].copy_from_slice(&bgra[..len]);
+                    let wl = layer.wl_surface();
+                    let _ = buffer.attach_to(wl);
+                    wl.damage_buffer(0, 0, phys_w, phys_h);
+                    wl.commit();
+                    self.capsule_snapshot = Some(snapshot);
+                }
+            }
         }
     }
 }
@@ -813,21 +1189,40 @@ impl OutputHandler for WaylandPanelApp {
 }
 
 impl LayerShellHandler for WaylandPanelApp {
-    fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, _: &LayerSurface) {
-        self.hide_surface();
+    fn closed(&mut self, _: &Connection, _: &QueueHandle<Self>, layer: &LayerSurface) {
+        if self
+            .capsule_surface
+            .as_ref()
+            .is_some_and(|c| c.wl_surface() == layer.wl_surface())
+        {
+            self.hide_capsule();
+        } else {
+            self.hide_surface();
+        }
     }
 
     fn configure(
         &mut self,
         _: &Connection,
         qh: &QueueHandle<Self>,
-        _: &LayerSurface,
+        layer: &LayerSurface,
         _: LayerSurfaceConfigure,
         _: u32,
     ) {
-        self.configured = true;
-        if let Ok(mut guard) = self.shared.lock() {
-            guard.dirty = true;
+        if self
+            .capsule_surface
+            .as_ref()
+            .is_some_and(|c| c.wl_surface() == layer.wl_surface())
+        {
+            self.capsule_configured = true;
+            if let Ok(mut guard) = self.shared.lock() {
+                guard.capsule_dirty = true;
+            }
+        } else {
+            self.configured = true;
+            if let Ok(mut guard) = self.shared.lock() {
+                guard.dirty = true;
+            }
         }
         self.redraw_if_needed(qh);
     }
@@ -874,39 +1269,69 @@ impl PointerHandler for WaylandPanelApp {
         events: &[PointerEvent],
     ) {
         for event in events {
+            let on_capsule = self
+                .capsule_surface
+                .as_ref()
+                .is_some_and(|c| c.wl_surface() == &event.surface);
             match event.kind {
                 PointerEventKind::Enter { .. } | PointerEventKind::Motion { .. } => {
+                    self.pointer_surface = Some(event.surface.clone());
                     self.pointer_pos = event.position;
-                    let hit = self.last_snapshot.as_ref().and_then(|snap| {
+                    let snap = if on_capsule {
+                        self.capsule_snapshot.as_ref()
+                    } else {
+                        self.last_snapshot.as_ref()
+                    };
+                    let hit = snap.and_then(|snap| {
                         snap.hit_info(event.position.0 as i32, event.position.1 as i32)
                             .and_then(|info| info.name.as_deref().and_then(hit_target_from_name))
                     });
                     if let Ok(mut st) = self.shared.lock() {
-                        let next_hover = match hit {
-                            Some(HitTarget::Candidate(idx)) => Some(idx),
-                            _ => None,
-                        };
-                        if st.candidate.hovered != next_hover {
-                            st.candidate.hovered = next_hover;
-                            st.dirty = true;
+                        if on_capsule {
+                            if st.capsule_hovered != hit {
+                                st.capsule_hovered = hit;
+                                st.capsule_dirty = true;
+                            }
+                        } else {
+                            let next_hover = match hit {
+                                Some(HitTarget::Candidate(idx)) => Some(idx),
+                                _ => None,
+                            };
+                            if st.candidate.hovered != next_hover {
+                                st.candidate.hovered = next_hover;
+                                st.dirty = true;
+                            }
                         }
                     }
                 }
                 PointerEventKind::Leave { .. } => {
-                    if let Ok(mut st) = self.shared.lock()
-                        && st.candidate.hovered.is_some()
-                    {
-                        st.candidate.hovered = None;
-                        st.dirty = true;
+                    if self.pointer_surface.as_ref() == Some(&event.surface) {
+                        self.pointer_surface = None;
+                    }
+                    if let Ok(mut st) = self.shared.lock() {
+                        if on_capsule {
+                            if st.capsule_hovered.is_some() {
+                                st.capsule_hovered = None;
+                                st.capsule_dirty = true;
+                            }
+                        } else if st.candidate.hovered.is_some() {
+                            st.candidate.hovered = None;
+                            st.dirty = true;
+                        }
                     }
                 }
                 PointerEventKind::Press { button, .. } => {
-                    let hit = self.last_snapshot.as_ref().and_then(|snap| {
+                    let snap = if on_capsule {
+                        self.capsule_snapshot.as_ref()
+                    } else {
+                        self.last_snapshot.as_ref()
+                    };
+                    let hit = snap.and_then(|snap| {
                         snap.hit_info(self.pointer_pos.0 as i32, self.pointer_pos.1 as i32)
                             .and_then(|info| info.name.as_deref().and_then(hit_target_from_name))
                     });
                     if let Ok(mut st) = self.shared.lock() {
-                        if button == BTN_RIGHT {
+                        if button == BTN_RIGHT && !on_capsule {
                             if let Some(HitTarget::Candidate(idx)) = hit {
                                 st.candidate.context_menu_index =
                                     if st.candidate.context_menu_index == Some(idx) {
@@ -949,18 +1374,16 @@ impl PointerHandler for WaylandPanelApp {
                                     st.dirty = true;
                                 }
                                 Some(HitTarget::CapsuleLang) => {
-                                    st.pending_actions
-                                        .push(PanelAction::TriggerProperty("/Fcitx/im".into()));
+                                    st.pending_actions.push(PanelAction::ToggleChinese);
                                 }
                                 Some(HitTarget::CapsulePunct) => {
-                                    st.pending_actions.push(PanelAction::TriggerProperty(
-                                        "/Fcitx/punctuation".into(),
-                                    ));
+                                    st.pending_actions.push(PanelAction::TogglePunct);
                                 }
                                 Some(HitTarget::CapsuleTrad) => {
-                                    st.pending_actions.push(PanelAction::TriggerProperty(
-                                        "/Fcitx/chttrans".into(),
-                                    ));
+                                    st.pending_actions.push(PanelAction::ToggleTrad);
+                                }
+                                Some(HitTarget::CapsuleMode) => {
+                                    st.pending_actions.push(PanelAction::CycleSchema);
                                 }
                                 _ => {
                                     if st.candidate.context_menu_index.is_some() {
@@ -972,7 +1395,7 @@ impl PointerHandler for WaylandPanelApp {
                         }
                     }
                 }
-                PointerEventKind::Axis { vertical, .. } => {
+                PointerEventKind::Axis { vertical, .. } if !on_capsule => {
                     let delta = vertical.absolute + (vertical.discrete as f64);
                     if let Ok(mut st) = self.shared.lock() {
                         if delta > 0.0 && st.candidate.has_next {
@@ -1051,12 +1474,14 @@ fn run_live_daemon() -> Result<()> {
                 let _ = zbus::block_on(KimpanelService::panel_created2(iface.signal_emitter()));
             }
 
+            let mut last_controller_sync = Instant::now() - Duration::from_secs(1);
             while !dbus_exit.load(Ordering::SeqCst) {
                 let actions: Vec<PanelAction> = dbus_shared
                     .lock()
                     .map(|mut st| std::mem::take(&mut st.pending_actions))
                     .unwrap_or_default();
-                if !actions.is_empty()
+                let had_actions = !actions.is_empty();
+                if had_actions
                     && let Ok(iface) = conn
                         .object_server()
                         .interface::<_, KimpanelService>("/org/kde/impanel")
@@ -1077,10 +1502,70 @@ fn run_live_daemon() -> Result<()> {
                                     emitter,
                                 ));
                             }
-                            PanelAction::TriggerProperty(key) => {
+                            PanelAction::ToggleChinese => {
+                                let toggled = zbus::blocking::Proxy::new(
+                                    &conn,
+                                    "org.fcitx.Fcitx5",
+                                    "/controller",
+                                    "org.fcitx.Fcitx.Controller1",
+                                )
+                                .and_then(|proxy| proxy.call::<_, _, ()>("Toggle", &()))
+                                .is_ok();
+                                if !toggled {
+                                    let _ = zbus::block_on(KimpanelService::trigger_property(
+                                        emitter,
+                                        "/Fcitx/im",
+                                    ));
+                                }
+                                if let Ok(mut st) = dbus_shared.lock() {
+                                    st.chinese_active = !st.chinese_active;
+                                    st.capsule_dirty = true;
+                                    let status = runtime_status_from_shared(&st);
+                                    drop(st);
+                                    let _ = status.write();
+                                }
+                            }
+                            PanelAction::TogglePunct => {
                                 let _ = zbus::block_on(KimpanelService::trigger_property(
-                                    emitter, &key,
+                                    emitter,
+                                    "/Fcitx/punctuation",
                                 ));
+                                if let Ok(mut st) = dbus_shared.lock() {
+                                    st.punct_chinese = !st.punct_chinese;
+                                    st.capsule_dirty = true;
+                                    let status = runtime_status_from_shared(&st);
+                                    drop(st);
+                                    let _ = status.write();
+                                }
+                            }
+                            PanelAction::ToggleTrad => {
+                                let _ = zbus::block_on(KimpanelService::trigger_property(
+                                    emitter,
+                                    "/Fcitx/chttrans",
+                                ));
+                                if let Ok(mut st) = dbus_shared.lock() {
+                                    st.traditional = !st.traditional;
+                                    st.capsule_dirty = true;
+                                    let status = runtime_status_from_shared(&st);
+                                    drop(st);
+                                    let _ = status.write();
+                                }
+                            }
+                            PanelAction::CycleSchema => {
+                                let mut habits = SogouHabits::load();
+                                habits.schema = habits.schema.next();
+                                let _ = habits.save();
+                                let _ = habits.apply_to_user_rime_dir();
+                                let _ = zbus::block_on(KimpanelService::trigger_property(
+                                    emitter,
+                                    "/Fcitx/rime/deploy",
+                                ));
+                                if let Ok(mut st) = dbus_shared.lock() {
+                                    st.capsule_dirty = true;
+                                    let status = runtime_status_from_shared(&st);
+                                    drop(st);
+                                    let _ = status.write();
+                                }
                             }
                             PanelAction::PinCandidate(idx) | PanelAction::AddCustomPhrase(idx) => {
                                 // Persist candidate into custom phrases & select it.
@@ -1097,7 +1582,11 @@ fn run_live_daemon() -> Result<()> {
                         }
                     }
                 }
-                std::thread::sleep(Duration::from_millis(8));
+                if had_actions || last_controller_sync.elapsed() >= Duration::from_millis(250) {
+                    last_controller_sync = Instant::now();
+                    sync_from_fcitx_controller(&conn, &dbus_shared);
+                }
+                std::thread::sleep(Duration::from_millis(12));
             }
         })?;
 
@@ -1111,6 +1600,7 @@ fn run_live_daemon() -> Result<()> {
         let layer_shell = LayerShell::bind(&globals, &qh)?;
         let shm = Shm::bind(&globals, &qh)?;
         let pool = SlotPool::new(256 * 1024, &shm)?;
+        let capsule_pool = SlotPool::new(128 * 1024, &shm)?;
 
         let mut app = WaylandPanelApp {
             registry_state: RegistryState::new(&globals),
@@ -1123,24 +1613,46 @@ fn run_live_daemon() -> Result<()> {
             surface: None,
             configured: false,
             last_snapshot: None,
+            capsule_pool,
+            capsule_surface: None,
+            capsule_configured: false,
+            capsule_snapshot: None,
+            capsule_size: (0, 0),
+            capsule_pos: (0, 0),
             text: TextRenderer::new(),
             shared: Arc::clone(&shared),
             pointer: None,
+            pointer_surface: None,
             pointer_pos: (0.0, 0.0),
             panel_size: (0, 0),
             panel_pos: (0, 0),
+            last_focus_poll: Instant::now() - Duration::from_secs(1),
+            last_cursor_snap: None,
+            last_settings_mtime: Settings::mtime(),
             exit: Arc::clone(&exit),
         };
         let _ = event_queue.roundtrip(&mut app);
 
         while !app.exit.load(Ordering::SeqCst) {
+            app.poll_focus_if_due();
             app.redraw_if_needed(&qh);
             let _ = event_queue.dispatch_pending(&mut app);
             let _ = conn.flush();
             if let Some(guard) = event_queue.prepare_read() {
-                let _ = guard.read();
+                let mut pfd = libc::pollfd {
+                    fd: guard.connection_fd().as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
+                // SAFETY: `pfd` points to a valid single `pollfd` struct for the
+                // lifetime of this syscall and `guard` keeps the Wayland fd open.
+                let ready = unsafe { libc::poll(&mut pfd, 1, 50) };
+                if ready > 0 && (pfd.revents & libc::POLLIN) != 0 {
+                    let _ = guard.read();
+                } else {
+                    drop(guard);
+                }
             }
-            std::thread::sleep(Duration::from_millis(4));
         }
         return Ok(());
     }
@@ -1190,15 +1702,23 @@ fn main() -> Result<()> {
     }
 
     let settings = Settings::load();
+    aurora_i18n::set_language(settings.language);
 
     if let Some(cap_path) = &args.capsule_png {
         let mut text = TextRenderer::new();
         let theme = Theme::from(&settings);
-        let state = CapsuleState {
-            net_active: CloudPinyinConfig::load()
-                .is_active(aurora_appd::ime_engine::is_safe_mode()),
-            ..Default::default()
-        };
+        let safe = aurora_appd::ime_engine::is_safe_mode();
+        let cloud_active = CloudPinyinConfig::load().is_active(safe);
+        let habits = SogouHabits::load();
+        let state = CapsuleState::localized(
+            true,
+            true,
+            false,
+            habits.schema,
+            cloud_active,
+            safe,
+            cloud_active,
+        );
         let built = build_capsule_scene(&state, &settings, &mut text);
         let snap = built.root.snapshot(&theme);
         let (bgra, phys_w, phys_h) =

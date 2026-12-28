@@ -13,7 +13,7 @@ use std::{
     collections::{HashMap, VecDeque},
     env, fs,
     io::{BufRead, BufReader},
-    os::unix::{fs::PermissionsExt, process::CommandExt},
+    os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
@@ -283,9 +283,8 @@ impl UpdateService {
         let state_path = default_state_path();
         let bootc = bootc_command();
         let mut status = load_status(&state_path).unwrap_or_default();
-        if matches!(status.phase, Phase::Staged | Phase::Rebooting)
-            && let Some(host) = read_bootc_status(&bootc)
-            && reconcile_deployment(&mut status, &host)
+        if let Some(host) = read_bootc_status(&bootc)
+            && refresh_deployment(&mut status, &host)
         {
             persist(&state_path, &status);
         }
@@ -1269,11 +1268,29 @@ fn read_bootc_status(bootc: &Path) -> Option<serde_json::Value> {
 }
 
 fn deployment_version(entry: &serde_json::Value) -> Option<String> {
-    entry
-        .pointer("/image/version")
-        .or_else(|| entry.get("version"))?
-        .as_str()
+    ["/image/version", "/version"]
+        .into_iter()
+        .filter_map(|path| entry.pointer(path)?.as_str())
+        .map(str::trim)
+        .find(|value| !value.is_empty())
         .map(str::to_owned)
+}
+
+// A fresh installation has no state file, and an external deployment can
+// change the booted image while the persisted state still says idle.
+fn refresh_deployment(status: &mut UpdateStatus, host: &serde_json::Value) -> bool {
+    if matches!(status.phase, Phase::Staged | Phase::Rebooting)
+        && reconcile_deployment(status, host)
+    {
+        return true;
+    }
+    if let Some(current) = deployment_version(&host["status"]["booted"])
+        && status.current.as_ref() != Some(&current)
+    {
+        status.current = Some(current);
+        return true;
+    }
+    false
 }
 
 fn bootc_identity(bootc: &Path) -> (Option<String>, Option<String>) {
@@ -1725,14 +1742,13 @@ fn persist(path: &Path, status: &UpdateStatus) {
     if fs::create_dir_all(parent).is_err() {
         return;
     }
-    let _ = fs::set_permissions(parent, fs::Permissions::from_mode(0o700));
-    let Ok(text) = serde_json::to_vec_pretty(status) else {
+    // StateDirectory is shared with the public Flatpak fonts repository.
+    // Keep the file private from creation without changing directory access.
+    let Ok(mut temporary) = tempfile::NamedTempFile::new_in(parent) else {
         return;
     };
-    let temporary = path.with_extension("json.tmp");
-    if fs::write(&temporary, text).is_ok() {
-        let _ = fs::set_permissions(&temporary, fs::Permissions::from_mode(0o600));
-        let _ = fs::rename(&temporary, path);
+    if serde_json::to_writer_pretty(&mut temporary, status).is_ok() {
+        let _ = temporary.persist(path);
     }
 }
 
@@ -1923,7 +1939,40 @@ impl UpdateService {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
     use std::sync::OnceLock;
+
+    #[test]
+    fn update_state_is_private_but_keeps_the_flatpak_repo_accessible() {
+        let root = tempfile::tempdir().unwrap();
+        fs::set_permissions(root.path(), fs::Permissions::from_mode(0o755)).unwrap();
+        let path = root.path().join("update-status.json");
+        persist(&path, &UpdateStatus::default());
+        assert_eq!(
+            root.path().metadata().unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+        assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+    }
+
+    #[test]
+    fn startup_refreshes_the_booted_version_without_consuming_pending_updates() {
+        let mut status = UpdateStatus::default();
+        let mut host =
+            serde_json::json!({"status":{"booted":{"image":{"version":"44.20261227.0"}}}});
+        assert!(refresh_deployment(&mut status, &host));
+        assert_eq!(status.current.as_deref(), Some("44.20261227.0"));
+        assert!(!refresh_deployment(&mut status, &host));
+        status.phase = Phase::Staged;
+        status.staged = Some("v3".into());
+        host["status"]["staged"] = serde_json::json!({"image":{"version":"v3"}});
+        host["status"]["booted"] = serde_json::json!({"image":{"version":null},"version":"v2"});
+        assert!(refresh_deployment(&mut status, &host));
+        assert!(!refresh_deployment(&mut status, &serde_json::json!({})));
+        assert_eq!(status.current.as_deref(), Some("v2"));
+        assert_eq!(status.staged.as_deref(), Some("v3"));
+        assert_eq!(status.phase, Phase::Staged);
+    }
 
     #[test]
     fn restart_waits_for_bootc_and_reports_a_missed_deployment() {

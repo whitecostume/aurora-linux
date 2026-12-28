@@ -37,6 +37,7 @@ impl Bus {
             <allow send_interface="org.fcitx.Fcitx.Controller1"/>
             <allow send_interface="org.kde.impanel"/>
             <allow send_interface="org.kde.impanel2"/>
+            <allow send_interface="org.kde.kimpanel.inputmethod"/>
             <allow send_requested_reply="true"/>
             <allow receive_sender="*"/>
           </policy>

@@ -68,13 +68,36 @@ impl Default for CloudPinyinConfig {
 }
 
 /// Live IME status snapshot shared with `aurora-shell` Ribbon (`0600`).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RuntimeImeStatus {
     pub lang_label: String,
+    pub chinese_active: bool,
+    pub current_im: String,
     pub engine_label: String,
+    pub punct_chinese: bool,
+    pub traditional: bool,
+    pub mode_label: String,
     pub net_active: bool,
     pub safe_mode: bool,
+    pub input_focused: bool,
+}
+
+impl Default for RuntimeImeStatus {
+    fn default() -> Self {
+        Self {
+            lang_label: String::new(),
+            chinese_active: true,
+            current_im: String::new(),
+            engine_label: String::new(),
+            punct_chinese: true,
+            traditional: false,
+            mode_label: String::new(),
+            net_active: false,
+            safe_mode: false,
+            input_focused: false,
+        }
+    }
 }
 
 impl RuntimeImeStatus {

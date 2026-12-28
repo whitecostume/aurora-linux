@@ -1,21 +1,5 @@
 use super::*;
 
-/// True when optional Cloud Pinyin or a third-party network IME engine is
-/// currently active (`$XDG_RUNTIME_DIR/aurora-ime-status.json`).
-fn ime_net_active() -> bool {
-    let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR") else {
-        return false;
-    };
-    let path = std::path::PathBuf::from(runtime).join("aurora-ime-status.json");
-    let Ok(raw) = std::fs::read_to_string(path) else {
-        return false;
-    };
-    serde_json::from_str::<serde_json::Value>(&raw)
-        .ok()
-        .and_then(|v| v.get("net_active")?.as_bool())
-        .unwrap_or(false)
-}
-
 /// A click on the ribbon.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum RibbonAction {
@@ -24,6 +8,7 @@ pub(super) enum RibbonAction {
     Overview,
     TrayItem(usize),
     TrayOverflow,
+    Ime,
     Clock,
     Ai,
     Wifi,
@@ -205,6 +190,30 @@ impl Shell {
             clock_width,
             chrome::ai_label_slot(scale, self.ribbon_text.width("AI", ai_style, palette.text)),
         );
+        // `.ime-ribbon-pill` (ime-v2.css): height 22, padding 0 8, gap 5,
+        // radius 6, margin-right 4 (6 px total before clock with `.c-right` gap 2).
+        let ime_lang = self.ime_status.lang_label.clone();
+        let ime_net = self.ime_status.net_active;
+        let ime_open = self.ime_popup.is_some();
+        let ime_lang_style =
+            TextStyle::new(11.0 * scale, 15.0 * scale, "Inter").weight(aurora_text::WEIGHT_LABEL);
+        let ime_net_style =
+            TextStyle::new(9.0 * scale, 12.0 * scale, "Inter").weight(aurora_text::WEIGHT_STRONG);
+        let ime_lang_w = self
+            .ribbon_text
+            .width(&ime_lang, ime_lang_style, palette.text)
+            .max(10);
+        let ime_net_w = if ime_net {
+            (self.ribbon_text.width("NET", ime_net_style, palette.text) + 10).max(28)
+        } else {
+            0
+        };
+        let ime_pill_w = (8 + ime_lang_w + if ime_net { 5 + ime_net_w } else { 0 } + 8).max(26);
+        let ime_pill_h = 22;
+        let ime_pill_y = (height - ime_pill_h) / 2;
+        let ime_pill_x = (layout.clock.x as i32 - 6 - ime_pill_w).max(8);
+        let ime_pill = Region::new(ime_pill_x, ime_pill_y, ime_pill_w, ime_pill_h);
+
         let tray_cap = chrome::app_tray_inline_cap(width);
         let overflow_count = self.tray.items.len().saturating_sub(tray_cap);
         let overflow_label = (overflow_count > 0).then(|| format!("+{overflow_count}"));
@@ -216,7 +225,7 @@ impl Shell {
         });
         let tray_layout = chrome::app_tray_layout(
             width,
-            layout.clock.x as i32,
+            ime_pill_x,
             self.tray.items.len(),
             overflow_label_width,
         );
@@ -227,6 +236,10 @@ impl Shell {
                 layout.clock.y as i32,
                 layout.clock.width as i32,
                 layout.clock.height as i32,
+            );
+            eprintln!(
+                "layout name=ribbon.ime x={} y={} w={} h={}",
+                ime_pill.x as i32, ime_pill.y as i32, ime_pill.width as i32, ime_pill.height as i32,
             );
             for (i, region) in tray_layout.items.iter().enumerate() {
                 eprintln!(
@@ -247,16 +260,13 @@ impl Shell {
                 );
             }
         }
-        // Keep a long window title clear of the third-party tray just as it
-        // clears the clock when the tray is empty.
-        if !tray_layout.items.is_empty() {
-            let max_app_w =
-                (tray_layout.left_edge - layout.app_name.x as i32 - 2 * 24 - 3 * 9).max(0);
-            if layout.app_name.width as i32 > max_app_w {
-                layout.app_name.width = f64::from(max_app_w);
-                layout.search.x = layout.app_name.x + layout.app_name.width + 9.0;
-                layout.overview.x = layout.search.x + 24.0 + 9.0;
-            }
+        // Keep a long window title clear of the third-party tray and IME pill.
+        let right_boundary = tray_layout.left_edge;
+        let max_app_w = (right_boundary - layout.app_name.x as i32 - 2 * 24 - 3 * 9).max(0);
+        if layout.app_name.width as i32 > max_app_w {
+            layout.app_name.width = f64::from(max_app_w);
+            layout.search.x = layout.app_name.x + layout.app_name.width + 9.0;
+            layout.overview.x = layout.search.x + 24.0 + 9.0;
         }
         let tray_icons: Vec<Option<IconImage>> = self
             .tray
@@ -600,19 +610,48 @@ impl Shell {
 
         ribbon_regions.push((layout.clock, RibbonAction::Clock));
 
-        // UF22 · I3: visible amber NET badge (`.ime-ribbon-net` in ime-v2.css)
-        // whenever optional Cloud Pinyin or a network-enabled third-party IME
-        // engine is active. Hidden when offline so default Ribbon geometry stays
-        // untouched.
-        if ime_net_active() {
-            let right_edge = if tray_layout.items.is_empty() {
-                layout.clock.x as i32 - 8
+        // UF22 · `.ime-ribbon-pill` + optional amber `.ime-ribbon-net` badge
+        // (ime-v2.css): clickable input-method indicator immediately left of
+        // the clock.
+        let mut ime_node = SceneNode::new(ids.next(), region_rect(ime_pill))
+            .with_name("ribbon.ime")
+            .with_interactive(true)
+            .with_cursor(CursorHint::Pointer)
+            .with_semantics(Semantics::new("button", ime_lang.clone()));
+        ime_node.radius = 6.0;
+        if ime_open {
+            let a = palette.accent;
+            ime_node.fill = Some(Fill::Solid([a.r(), a.g(), a.b(), 36]));
+            ime_node.stroke = Some(Stroke::new([a.r(), a.g(), a.b(), 107], 1.0));
+        } else {
+            ime_node.fill = Some(Fill::Solid(palette.card.as_rgba()));
+        }
+        root.children.push(ime_node);
+        let lang_bounds = if ime_net {
+            Region::new(ime_pill_x + 8, ime_pill_y, ime_lang_w, ime_pill_h)
+        } else {
+            ime_pill
+        };
+        push_label(
+            &mut root,
+            &mut ids,
+            "ime-lang",
+            &ime_lang,
+            ime_lang_style,
+            if ime_open {
+                palette.accent
             } else {
-                tray_layout.left_edge - 8
-            };
-            let badge_w = 30;
+                palette.text
+            },
+            lang_bounds,
+            true,
+        );
+        dump.rect("ribbon.ime", ime_pill.rect());
+        ribbon_regions.push((ime_pill, RibbonAction::Ime));
+
+        if ime_net {
             let badge_h = 16;
-            let badge_x = (right_edge - badge_w).max(8);
+            let badge_x = ime_pill_x + 8 + ime_lang_w + 5;
             let badge_y = (height - badge_h) / 2;
             let (bg, border, fg) = if theme.dark {
                 (
@@ -629,7 +668,7 @@ impl Shell {
             };
             let mut net_node = SceneNode::new(
                 ids.next(),
-                SceneRect::xywh(badge_x, badge_y, badge_w, badge_h),
+                SceneRect::xywh(badge_x, badge_y, ime_net_w, badge_h),
             )
             .with_name("ribbon.ime.net")
             .with_semantics(Semantics::new("status", "NET"));
@@ -637,15 +676,14 @@ impl Shell {
             net_node.stroke = Some(Stroke::new(border, 1.0));
             net_node.radius = 4.0;
             root.children.push(net_node);
-            let net_style = TextStyle::new(9.0, 12.0, "Inter").weight(WEIGHT_TITLE);
             push_label(
                 &mut root,
                 &mut ids,
                 "ime-net",
                 "NET",
-                net_style,
+                ime_net_style,
                 fg,
-                Region::new(badge_x, badge_y, badge_w, badge_h),
+                Region::new(badge_x, badge_y, ime_net_w, badge_h),
                 true,
             );
             dump.rect(
@@ -653,7 +691,7 @@ impl Shell {
                 aurora_text::Rect::new(
                     badge_x as f32,
                     badge_y as f32,
-                    badge_w as f32,
+                    ime_net_w as f32,
                     badge_h as f32,
                 ),
             );
@@ -896,6 +934,13 @@ impl Shell {
                 let anchor_right_x = (region.x + region.width).round() as i32;
                 if let Err(err) = self.open_tray_overflow(&output, anchor_right_x, cap, qh) {
                     eprintln!("could not open tray overflow: {err:#}");
+                }
+            }
+            RibbonAction::Ime => {
+                let output = self.ribbons[index].output.clone();
+                let anchor_right_x = (region.x + region.width).round() as i32;
+                if let Err(err) = self.toggle_ime_menu(&output, anchor_right_x, qh) {
+                    eprintln!("could not open IME menu: {err:#}");
                 }
             }
             RibbonAction::Workspace(workspace) => {
