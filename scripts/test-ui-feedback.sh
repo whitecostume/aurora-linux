@@ -61,23 +61,24 @@ move() {
 button() { call NotifyPointerButton "$session" '{}' "$1" "$2" >/dev/null; }
 
 "$bin/aurora-settings" > "$tmp/settings.log" 2>&1 & pids+=("$!")
-wait_for_log "$tmp/settings.log" "settings-standard"
+wait_for_log "$tmp/settings.log" "settings-reflow"
 wait_for_log "$tmp/shell.log" "ribbon created"
 capture() {
     sleep .55
     capture_headless "$out/$1.png"
 }
 # The output contains the 1120 x 720 outer Settings window. The
-# compositor owns the 34 px titlebar and border. The client fits the
-# design to the remaining 1118 x 684 at 95% zoom.
-grep -q 'settings-standard page=Appearance width=1118 height=684 nav=240 zoom=0.95' "$tmp/settings.log"
+# compositor owns the 34 px titlebar and border. The 12-page reflow
+# layout fits the remaining 1118 x 684 client area with a 224 px nav rail.
+grep -q 'settings-reflow page=Appearance width=1118 height=684 nav=224 scale=1' "$tmp/settings.log"
 move 600 850
 capture idle
 move 43 171
 capture dock
-# settings.html .nav-item, first row. Clicking the current page
-# keeps its contents stable, isolating the animation from navigation.
-move 220 204
+# settings.html .nav-item, first row (client x=10..204, y=78..108 -> desktop
+# x=141..335, y=193..223). Clicking the current page keeps its contents stable,
+# isolating the animation from navigation.
+move 210 208
 capture hover
 button 272 1
 capture press
@@ -91,7 +92,7 @@ import sys
 from PIL import Image
 from pathlib import Path
 def row(name):
-    return Image.open(Path(sys.argv[1]) / (name + '.png')).crop((155,185,390,223)).tobytes()
+    return Image.open(Path(sys.argv[1]) / (name + '.png')).crop((141,193,335,223)).tobytes()
 sys.exit(row('release') != row('hover'))
 PY
     then break; fi
@@ -167,13 +168,13 @@ def diff(a, b, box):
 
 # Exclude the cursor and text. The hover tint reaches the right edge,
 # which retreats on press and returns exactly when released.
-row = (155, 185, 390, 223)
-edge = (350, 195, 384, 216)
+row = (141, 193, 335, 223)
+edge = (300, 198, 332, 218)
 assert diff('idle', 'hover', edge), 'missing hover background'
 assert diff('hover', 'press', edge), 'missing press transform'
 assert not diff('release', 'hover', row), 'release did not settle'
 assert not diff('reduce-motion', 'reduced-press', row), 'reduced motion moved'
-assert not diff('hover', 'press', (170, 225, 377, 249)), 'adjacent item moved'
+assert not diff('hover', 'press', (150, 228, 330, 248)), 'adjacent item moved'
 assert diff('idle', 'dock', (23, 144, 65, 167)), 'Dock did not lift'
 assert not diff('idle', 'dock', (23, 90, 65, 125)), 'Dock orb moved'
 for name in sys.argv[3:]:
