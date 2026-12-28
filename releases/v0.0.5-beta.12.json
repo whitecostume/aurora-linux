@@ -1,0 +1,9 @@
+{
+  "variants": [
+    "generic",
+    "nvidia-580",
+    "nvidia-open",
+    "virtualbox"
+  ],
+  "notes": "## What's New\n\n- Three-finger touchpad swipes track your fingers as you switch workspaces or open Overview. Swipe inward from the right edge to open Control Centre, or pinch with four fingers to open the launcher. Touchpad settings let you turn multi-finger gestures off or change their direction.\n- Workspace indicators, the Dock, launcher, calendar and notifications have smoother transitions. First-party apps also animate page and panel changes and respect Reduce Motion.\n- About & Updates shows system download progress in more detail and can update installed Flatpak apps and their runtimes.\n- Fixed file icons appearing off-centre in list view at scaled resolutions.\n\n## Known Limitations\n\n- Touchpad feel, animation performance at 2× scale and EGL presentation across multiple monitors still need validation on physical hardware."
+}
