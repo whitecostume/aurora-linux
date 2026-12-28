@@ -169,7 +169,7 @@ def diff(a, b, box):
 # Exclude the cursor and text. The hover tint reaches the right edge,
 # which retreats on press and returns exactly when released.
 row = (141, 193, 335, 223)
-edge = (300, 198, 332, 218)
+edge = (300, 198, 335, 218)
 assert diff('idle', 'hover', edge), 'missing hover background'
 assert diff('hover', 'press', edge), 'missing press transform'
 assert not diff('release', 'hover', row), 'release did not settle'

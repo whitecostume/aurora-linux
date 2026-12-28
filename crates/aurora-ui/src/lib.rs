@@ -387,7 +387,8 @@ impl Feedback {
         }
     }
 
-    /// Emit GPU [`aurora_scene::Node`] hover tints for pure scene-tree painters.
+    /// Emit GPU [`aurora_scene::Node`] hover tints and tactile press transforms
+    /// for pure scene-tree painters.
     pub fn paint_nodes(
         &mut self,
         ids: &mut scene::IdGen,
@@ -409,6 +410,9 @@ impl Feedback {
                 );
                 node.fill = Some(scene::Fill::Solid(tint.as_rgba()));
                 node.radius = radius;
+                if effect.scale < 0.9995 {
+                    node.transform = Some(NodeTransform::scale(effect.scale));
+                }
                 out.push(node);
             }
         }
