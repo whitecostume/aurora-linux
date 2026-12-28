@@ -1,0 +1,9 @@
+{
+  "variants": [
+    "generic",
+    "nvidia-580",
+    "nvidia-open",
+    "virtualbox"
+  ],
+  "notes": "## What's New\n\n- Manage audio output, microphones and per-app volume in Sound settings. Choose a system sound theme and control when sound effects play.\n- Page changes fade within the content area while surrounding controls stay in place. Control Centre tiles use rounded hover highlights that keep their contents visible."
+}
