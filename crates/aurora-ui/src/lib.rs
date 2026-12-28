@@ -170,9 +170,9 @@ enum Hover {
     Dock,
 }
 
-// design-spec §8.1–3. Motion uses the analytic spring even on slow frames.
+// Motion Spec v2 §4.3: tactile button press scales to 0.97 -> 1.0 via TACTILE.
 // The 120 ms ease-out is reserved for colour.
-const PRESS_SCALE: f32 = 0.98;
+const PRESS_SCALE: f32 = 0.97;
 const FRAME: Duration = Duration::from_millis(16);
 
 #[derive(Debug)]
@@ -188,8 +188,8 @@ impl Transition {
         Self {
             control,
             fade: HoverFade::default(),
-            down: Spring::new(SpringConfig::SNAPPY, 0.),
-            lift: Spring::new(SpringConfig::SNAPPY, 0.),
+            down: Spring::new(SpringConfig::TACTILE, 0.),
+            lift: Spring::new(SpringConfig::TACTILE, 0.),
         }
     }
 }
@@ -273,7 +273,7 @@ impl Feedback {
                         && let Some(t) = self.active.iter_mut().find(|t| t.control == c)
                     {
                         t.down
-                            .set_velocity(2. * SpringConfig::SNAPPY.natural_frequency());
+                            .set_velocity(2. * SpringConfig::TACTILE.natural_frequency());
                     }
                     self.dirty = true;
                 }

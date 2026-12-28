@@ -125,7 +125,7 @@ impl App {
             start_position: start.loc,
             start_content: start.size,
         });
-        self.snap_preview = None;
+        self.snap_preview.clear();
     }
 
     pub(super) fn finish_resize(&mut self, index: usize) {

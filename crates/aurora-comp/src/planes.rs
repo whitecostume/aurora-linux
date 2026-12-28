@@ -224,7 +224,7 @@ impl App {
             || self.overview
             || self.switcher.is_some()
             || self.dock_previews.is_some()
-            || self.snap_preview.is_some()
+            || self.snap_preview.is_visible()
             || !self.closing_windows.is_empty()
             || self.dnd_icon.is_some()
             || !self.ime_popups.is_empty()
@@ -718,17 +718,20 @@ impl Desktop {
         // Keep output damage history alive across both edges of the preview.
         // The front-to-back stack places the border above the fill, behind
         // window shadows, and includes both in local acrylic samples.
-        let preview = app.snap_preview.filter(|rect| rect.overlaps(output.rect()));
-        let preview_physical = preview.map(|mut rect| {
+        let preview = app
+            .snap_preview
+            .current()
+            .filter(|(rect, _)| rect.overlaps(output.rect()));
+        let preview_physical = preview.map(|(mut rect, _)| {
             rect.loc -= offset;
             rect.to_physical_precise_round(scale)
         });
-        if let Some(mut rect) = preview {
+        if let Some((mut rect, alpha)) = preview {
             rect.loc -= offset;
             let ids = self
                 .preview_ids
                 .get_or_insert_with(|| std::array::from_fn(|_| Id::new()));
-            for ((part, color), id) in render::snap_parts(rect, scale)
+            for ((part, color), id) in render::snap_parts(rect, alpha, scale)
                 .into_iter()
                 .zip(ids.iter())
                 .rev()

@@ -25,18 +25,19 @@
 
   <description summary="compositor-driven surface animations">
     This protocol lets a trusted Aurora shell component delegate transform,
-    opacity and clip animations for its surfaces and subsurfaces to the
-    compositor. The client paints its content once and declares target states
-    with aurora-motion curve tokens; the compositor interpolates at display
-    refresh / presentation time, handles mid-flight retargeting and reversal,
-    and enforces the global reduce_motion accessibility setting.
+    opacity, clip, corner radius and backdrop blur animations for its surfaces
+    and subsurfaces to the compositor. The client paints its content once and
+    declares target states with aurora-motion v2 curve tokens; the compositor
+    interpolates at display refresh / presentation time, handles mid-flight
+    retargeting, velocity handoff and reversal, and enforces the global
+    reduce_motion accessibility setting.
 
     Warning! The protocol described in this file is a private Aurora
     extension restricted to trusted binaries. Backward incompatible changes
     may be made without bumping the major version.
   </description>
 
-  <interface name="org_aurora_anim_manager_v1" version="1">
+  <interface name="org_aurora_anim_manager_v1" version="2">
     <description summary="manager for compositor-driven surface animations">
       An interface for creating animation controllers bound to surfaces.
     </description>
@@ -58,25 +59,30 @@
     </request>
   </interface>
 
-  <interface name="org_aurora_surface_anim_v1" version="1">
+  <interface name="org_aurora_surface_anim_v1" version="2">
     <description summary="animation controller for a surface">
-      Controls compositor-side translation, scaling, opacity and clip
-      transitions for one wl_surface. Retargeting a channel while it is in
-      flight continues smoothly from the current visual state (preserving
-      spring velocity for spring curves).
+      Controls compositor-side translation, scaling, opacity, clip, corner
+      radius and backdrop blur strength transitions for one wl_surface.
+      Retargeting a channel while it is in flight continues smoothly from the
+      current visual state (preserving spring velocity for spring curves).
     </description>
 
     <enum name="curve">
-      <description summary="interpolation curve token from aurora-motion">
+      <description summary="interpolation curve token from aurora-motion v2">
         Selects either an analytic spring preset or a timed easing curve.
-        Duration is ignored for instant and spring curves.
+        Duration is ignored for instant and spring curves. Opacity and blur
+        channels clamp spring curves to critical damping (zero overshoot).
       </description>
       <entry name="instant" value="0" summary="snap immediately to target"/>
-      <entry name="spring_snappy" value="1" summary="SpringConfig::SNAPPY (420, 30, 1)"/>
-      <entry name="spring_gentle" value="2" summary="SpringConfig::GENTLE (220, 26, 1)"/>
+      <entry name="spring_snappy" value="1" summary="SpringConfig::SNAPPY (0.28s, 0.0)"/>
+      <entry name="spring_gentle" value="2" summary="Legacy alias for SpringConfig::FLUID (0.46s, 0.05)"/>
       <entry name="ease_out" value="3" summary="CubicBezier(0.16, 1.0, 0.3, 1.0)"/>
       <entry name="ease_standard" value="4" summary="CubicBezier(0.25, 0.1, 0.25, 1.0)"/>
       <entry name="linear" value="5" summary="linear interpolation"/>
+      <entry name="spring_tactile" value="6" since="2" summary="SpringConfig::TACTILE (0.22s, 0.12)"/>
+      <entry name="spring_smooth" value="7" since="2" summary="SpringConfig::SMOOTH (0.36s, 0.0)"/>
+      <entry name="spring_fluid" value="8" since="2" summary="SpringConfig::FLUID (0.46s, 0.05)"/>
+      <entry name="spring_bouncy" value="9" since="2" summary="SpringConfig::BOUNCY (0.38s, 0.22)"/>
     </enum>
 
     <request name="set_from_transform">
@@ -130,7 +136,8 @@
     <request name="animate_opacity">
       <description summary="animate opacity to target">
         Starts or retargets surface opacity (0.0..1.0). Also scales any
-        attached acrylic backdrop opacity on the same surface.
+        attached acrylic backdrop opacity on the same surface. Spring curves
+        are clamped to critical damping so opacity never overshoots.
       </description>
       <arg name="opacity" type="fixed"/>
       <arg name="curve" type="uint" enum="curve"/>
@@ -158,7 +165,8 @@
 
     <request name="clear">
       <description summary="reset animation state to identity">
-        Resets transform to identity, opacity to 1.0 and clears clipping.
+        Resets transform to identity, opacity to 1.0, blur strength to 1.0,
+        clears corner-radius override and clears clipping.
       </description>
     </request>
 
@@ -166,6 +174,55 @@
       <description summary="destroy the animation controller">
         Detaches animation state from the surface, restoring identity rendering.
       </description>
+    </request>
+
+    <request name="set_transform_velocity" since="2">
+      <description summary="inject initial spring velocity for transform channels">
+        Seeds velocity (logical px/s for dx/dy, units/s for scale_x/scale_y)
+        for the current or next spring-driven animate_transform request, so a
+        gesture or drag release hands momentum seamlessly into the compositor.
+      </description>
+      <arg name="vx" type="fixed" summary="horizontal translation velocity in logical px/s"/>
+      <arg name="vy" type="fixed" summary="vertical translation velocity in logical px/s"/>
+      <arg name="vscale_x" type="fixed" summary="horizontal scale velocity per second"/>
+      <arg name="vscale_y" type="fixed" summary="vertical scale velocity per second"/>
+    </request>
+
+    <request name="set_from_corner_radius" since="2">
+      <description summary="seed initial animated corner radius when idle">
+        Sets the current animated corner radius (logical px) when idle. A
+        negative value clears the override so attached acrylic uses its own radius.
+      </description>
+      <arg name="radius" type="fixed" summary="corner radius in logical px, or negative to clear"/>
+    </request>
+
+    <request name="animate_corner_radius" since="2">
+      <description summary="animate attached acrylic corner radius">
+        Starts or retargets the animated corner radius (logical px) for any
+        acrylic backdrop attached to this surface. Negative radius clears the
+        override immediately.
+      </description>
+      <arg name="radius" type="fixed"/>
+      <arg name="curve" type="uint" enum="curve"/>
+      <arg name="duration_ms" type="uint"/>
+    </request>
+
+    <request name="set_from_blur_strength" since="2">
+      <description summary="seed initial backdrop blur strength when idle">
+        Sets the blur strength multiplier (0.0..1.0) immediately when idle.
+      </description>
+      <arg name="strength" type="fixed" summary="multiplier in 0.0..1.0"/>
+    </request>
+
+    <request name="animate_blur_strength" since="2">
+      <description summary="animate attached acrylic backdrop blur strength">
+        Starts or retargets the blur strength multiplier (0.0..1.0) applied to
+        the Gaussian sigma of any acrylic backdrop on this surface. Spring
+        curves are clamped to critical damping so blur never overshoots.
+      </description>
+      <arg name="strength" type="fixed"/>
+      <arg name="curve" type="uint" enum="curve"/>
+      <arg name="duration_ms" type="uint"/>
     </request>
 
     <event name="settled">

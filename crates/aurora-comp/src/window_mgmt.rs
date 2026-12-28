@@ -127,7 +127,10 @@ pub(super) fn workspace_offset(
     let Some((from, to, direction, progress)) = motion else {
         return (workspace == active).then_some(0);
     };
-    let shift = (progress * width as f32) as i32;
+    let shift = (progress * width as f32).round() as i32;
+    if from == to {
+        return (workspace == from).then_some(-direction * shift);
+    }
     if workspace == from {
         Some(-direction * shift)
     } else {
@@ -1189,9 +1192,11 @@ impl App {
                     "mapped window"
                 );
                 if reduce_motion {
+                    window.scale.snap_to(1.0);
                     window.opacity.snap_to(1.0);
                     window.slide.snap_to(0.0);
                 } else {
+                    window.scale.set_target(1.0);
                     window.opacity.set_target(1.0);
                     window.slide.set_target(0.0);
                 }
@@ -2095,7 +2100,7 @@ impl App {
         }
         self.layout.outputs[output].workspace_transition =
             (!self.settings.reduce_motion).then(|| {
-                let mut progress = Spring::new(SpringConfig::GENTLE, 0.0);
+                let mut progress = Spring::new(SpringConfig::FLUID, 0.0);
                 progress.set_target(1.0);
                 WorkspaceTransition {
                     from,
@@ -2149,6 +2154,7 @@ impl App {
     /// Whether a compositor-owned animation is still moving.
     pub(super) fn animating(&self) -> bool {
         !self.overview_progress.is_settled()
+            || self.snap_preview.is_animating()
             || !self.closing_windows.is_empty()
             || self
                 .surface_anims
@@ -2182,6 +2188,7 @@ impl App {
                 .any(|window| {
                     window.control_fades.iter().any(|fade| !fade.is_settled())
                         || !window.dock.progress.is_settled()
+                        || !window.scale.is_settled()
                         || !window.opacity.is_settled()
                         || !window.slide.is_settled()
                         || !window.motion.settled()
@@ -2320,6 +2327,7 @@ impl App {
             return;
         }
         self.overview_progress.step(dt);
+        self.snap_preview.step(dt, self.settings.reduce_motion);
         if let Some(switcher) = self.switcher.as_mut() {
             switcher.step(dt, self.settings.reduce_motion);
         }
@@ -2405,6 +2413,7 @@ impl App {
                     window.alpha()
                 );
             }
+            window.scale.step(dt);
             window.opacity.step(dt);
             window.slide.step(dt);
             window.motion.step(dt);
@@ -2412,6 +2421,7 @@ impl App {
 
             if window.closing
                 && !window.close_sent
+                && window.scale.is_settled()
                 && window.opacity.is_settled()
                 && window.slide.is_settled()
             {
@@ -2450,9 +2460,11 @@ impl App {
         window.closing = true;
         self.shell_dirty = true;
         if self.settings.reduce_motion {
+            window.scale.snap_to(0.0);
             window.opacity.snap_to(0.0);
             window.slide.snap_to(0.0);
         } else {
+            window.scale.set_target(0.0);
             window.opacity.set_target(0.0);
             window.slide.set_target(0.0);
         }

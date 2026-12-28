@@ -1081,7 +1081,7 @@ impl App {
             }
         }
 
-        self.snap_preview = None;
+        self.snap_preview.clear();
         self.update_pointer_focus(location, time);
     }
 
@@ -1187,9 +1187,11 @@ impl App {
             let direction = if delta < 0.0 { 1 } else { -1 };
             let candidate = gesture.from as i32 + direction;
             if candidate < 0 || candidate >= count {
-                gesture.direction = 0;
+                // Boundary rubber-band resistance (Motion Spec v2: c = 0.55).
+                gesture.direction = direction;
                 gesture.to = gesture.from;
-                gesture.progress = 0.0;
+                gesture.progress =
+                    (aurora_motion::RubberBand::apply(delta.abs(), width) / width).clamp(0.0, 0.45);
             } else {
                 gesture.direction = direction;
                 gesture.to = candidate as u32;
@@ -1352,7 +1354,7 @@ impl App {
             return;
         };
         // The gesture owns the workspace; no drag preview survives it.
-        self.snap_preview = None;
+        self.snap_preview.clear();
         self.grab = None;
         let output = gesture.output;
         let width = self.layout.outputs[output].logical_size.w.max(1) as f32;
@@ -1363,11 +1365,13 @@ impl App {
             .filter(|time| time.saturating_sub(gesture.last_time) <= GESTURE_STALE_MS)
             .map(|_| directed_gesture_velocity(gesture.velocity, gesture.direction))
             .unwrap_or(0.0);
-        let commit = workspace_gesture_commits(
-            allow_commit && gesture.direction != 0,
-            gesture.progress,
-            directed_velocity,
-        );
+        let boundary = gesture.from == gesture.to;
+        let commit = !boundary
+            && workspace_gesture_commits(
+                allow_commit && gesture.direction != 0,
+                gesture.progress,
+                directed_velocity,
+            );
         // A gesture that never moved still settles on the workspace it started
         // from. That matters when it caught an in-flight keyboard switch:
         // `active_workspace` was already advanced to the target, and the
@@ -1390,8 +1394,12 @@ impl App {
             // Hand the gesture's momentum to the settle: a flick keeps its
             // speed and a catch-up from an in-flight switch continues from
             // the progress it was caught at.
-            let mut progress = Spring::new(SpringConfig::GENTLE, gesture.progress);
-            progress.set_velocity(directed_velocity / width);
+            let mut progress = Spring::new(SpringConfig::FLUID, gesture.progress);
+            progress.set_velocity(if boundary {
+                0.0
+            } else {
+                directed_velocity / width
+            });
             progress.set_target(if commit { 1.0 } else { 0.0 });
             self.layout.outputs[output].workspace_transition = Some(WorkspaceTransition {
                 from: gesture.from,

@@ -1,9 +1,10 @@
-//! Compositor-driven surface animation channel (`org_aurora_anim_manager_v1`).
+//! Compositor-driven surface animation channel (`org_aurora_anim_manager_v1` v2).
 //!
-//! Trusted shell clients declare transform, opacity and clip transitions with
-//! `aurora-motion` curve tokens; the compositor steps them per vblank, handles
-//! mid-flight retargeting/reversal, enforces global `reduce_motion`, and moves
-//! attached acrylic backdrops in lockstep.
+//! Trusted shell clients declare transform, opacity, clip, corner radius and
+//! backdrop blur transitions with `aurora-motion` v2 curve tokens; the
+//! compositor steps them per vblank, handles mid-flight retargeting, velocity
+//! handoff and reversal, enforces global `reduce_motion`, and moves attached
+//! acrylic backdrops in lockstep.
 
 use std::sync::{Arc, Mutex};
 
@@ -49,15 +50,18 @@ pub(crate) use protocol::{
 };
 
 /// Signature ease-out curve matching `prototype.html` `.launch-inner` / `.drawer`.
-const STUDIO_EASE_OUT: CubicBezier = CubicBezier::new(0.16, 1.0, 0.3, 1.0);
+const STUDIO_EASE_OUT: CubicBezier = CubicBezier::EASE_OUT;
 /// Standard CSS `ease` curve matching `prototype.html` opacity fades.
-const STUDIO_EASE_STANDARD: CubicBezier = CubicBezier::new(0.25, 0.1, 0.25, 1.0);
+const STUDIO_EASE_STANDARD: CubicBezier = CubicBezier::EASE_STANDARD;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Curve {
     Instant,
+    SpringTactile,
     SpringSnappy,
-    SpringGentle,
+    SpringSmooth,
+    SpringFluid,
+    SpringBouncy,
     EaseOut,
     EaseStandard,
     Linear,
@@ -67,12 +71,26 @@ impl Curve {
     fn from_wire(value: smithay::reexports::wayland_server::WEnum<WireCurve>) -> Self {
         match value.into_result() {
             Ok(WireCurve::Instant) => Self::Instant,
+            Ok(WireCurve::SpringTactile) => Self::SpringTactile,
             Ok(WireCurve::SpringSnappy) => Self::SpringSnappy,
-            Ok(WireCurve::SpringGentle) => Self::SpringGentle,
+            Ok(WireCurve::SpringSmooth) => Self::SpringSmooth,
+            Ok(WireCurve::SpringGentle | WireCurve::SpringFluid) => Self::SpringFluid,
+            Ok(WireCurve::SpringBouncy) => Self::SpringBouncy,
             Ok(WireCurve::EaseOut) => Self::EaseOut,
             Ok(WireCurve::EaseStandard) => Self::EaseStandard,
             Ok(WireCurve::Linear) => Self::Linear,
             Err(_) => Self::EaseOut,
+        }
+    }
+
+    fn spring_config(self) -> Option<SpringConfig> {
+        match self {
+            Self::SpringTactile => Some(SpringConfig::TACTILE),
+            Self::SpringSnappy => Some(SpringConfig::SNAPPY),
+            Self::SpringSmooth => Some(SpringConfig::SMOOTH),
+            Self::SpringFluid => Some(SpringConfig::FLUID),
+            Self::SpringBouncy => Some(SpringConfig::BOUNCY),
+            _ => None,
         }
     }
 }
@@ -94,6 +112,7 @@ enum ScalarDriver {
 struct AnimatedScalar {
     value: f32,
     target: f32,
+    pending_velocity: f32,
     driver: ScalarDriver,
 }
 
@@ -102,6 +121,7 @@ impl AnimatedScalar {
         Self {
             value: initial,
             target: initial,
+            pending_velocity: 0.0,
             driver: ScalarDriver::Settled,
         }
     }
@@ -117,41 +137,70 @@ impl AnimatedScalar {
         }
     }
 
-    fn retarget(&mut self, target: f32, curve: Curve, duration_ms: u32, reduce_motion: bool) {
+    fn set_velocity(&mut self, velocity: f32) {
+        if !velocity.is_finite() {
+            return;
+        }
+        match &mut self.driver {
+            ScalarDriver::Spring(spring) => {
+                spring.set_velocity(velocity);
+                self.pending_velocity = 0.0;
+            }
+            _ => {
+                self.pending_velocity = velocity;
+            }
+        }
+    }
+
+    fn retarget(
+        &mut self,
+        target: f32,
+        curve: Curve,
+        duration_ms: u32,
+        reduce_motion: bool,
+        allow_overshoot: bool,
+    ) {
         if !target.is_finite() {
             return;
         }
+        let seeded_velocity = std::mem::take(&mut self.pending_velocity);
         self.target = target;
         if reduce_motion
             || matches!(curve, Curve::Instant)
-            || (self.value - target).abs() <= 1e-4 && !self.is_moving()
+            || ((self.value - target).abs() <= 1e-4
+                && !self.is_moving()
+                && seeded_velocity.abs() <= 1e-3)
         {
             self.value = target;
             self.driver = ScalarDriver::Settled;
             return;
         }
-        match curve {
-            Curve::Instant => {
-                self.value = target;
-                self.driver = ScalarDriver::Settled;
+        if let Some(mut config) = curve.spring_config() {
+            if !allow_overshoot {
+                config = config.critically_damped();
             }
-            Curve::SpringSnappy | Curve::SpringGentle => {
-                let config = if matches!(curve, Curve::SpringSnappy) {
-                    SpringConfig::SNAPPY
-                } else {
-                    SpringConfig::GENTLE
-                };
-                let mut spring = match self.driver {
-                    ScalarDriver::Spring(existing) => {
-                        let mut s = existing;
-                        s.set_config(config);
-                        s
+            let mut spring = match self.driver {
+                ScalarDriver::Spring(existing) => {
+                    let mut s = existing;
+                    s.set_config(config);
+                    if seeded_velocity.abs() > 1e-5 {
+                        s.set_velocity(seeded_velocity);
                     }
-                    _ => Spring::new(config, self.value),
-                };
-                spring.set_target(target);
-                self.driver = ScalarDriver::Spring(spring);
-            }
+                    s
+                }
+                _ => {
+                    let mut s = Spring::new(config, self.value);
+                    if seeded_velocity.abs() > 1e-5 {
+                        s.set_velocity(seeded_velocity);
+                    }
+                    s
+                }
+            };
+            spring.set_target(target);
+            self.driver = ScalarDriver::Spring(spring);
+            return;
+        }
+        match curve {
             Curve::EaseOut | Curve::EaseStandard | Curve::Linear => {
                 let duration = (duration_ms as f32) / 1000.0;
                 if duration <= 0.0 {
@@ -173,17 +222,23 @@ impl AnimatedScalar {
                     bezier,
                 };
             }
+            _ => {
+                self.value = target;
+                self.driver = ScalarDriver::Settled;
+            }
         }
     }
 
     fn snap(&mut self) {
         self.value = self.target;
+        self.pending_velocity = 0.0;
         self.driver = ScalarDriver::Settled;
     }
 
     fn reset(&mut self, value: f32) {
         self.value = value;
         self.target = value;
+        self.pending_velocity = 0.0;
         self.driver = ScalarDriver::Settled;
     }
 
@@ -236,6 +291,8 @@ pub(crate) struct SurfaceAnimSnapshot {
     pub anchor_y: f32,
     pub opacity: f32,
     pub clip: Option<[f32; 4]>,
+    pub corner_radius: Option<f32>,
+    pub blur_strength: f32,
     pub active: bool,
 }
 
@@ -250,6 +307,8 @@ impl Default for SurfaceAnimSnapshot {
             anchor_y: 0.5,
             opacity: 1.0,
             clip: None,
+            corner_radius: None,
+            blur_strength: 1.0,
             active: false,
         }
     }
@@ -264,6 +323,8 @@ impl SurfaceAnimSnapshot {
             && (self.scale_y - 1.0).abs() < 1e-4
             && (self.opacity - 1.0).abs() < 1e-4
             && self.clip.is_none()
+            && self.corner_radius.is_none()
+            && (self.blur_strength - 1.0).abs() < 1e-4
     }
 
     pub(crate) fn has_scale(&self) -> bool {
@@ -326,6 +387,9 @@ struct SurfaceAnimState {
     clip_y: AnimatedScalar,
     clip_w: AnimatedScalar,
     clip_h: AnimatedScalar,
+    corner_radius_enabled: bool,
+    corner_radius: AnimatedScalar,
+    blur_strength: AnimatedScalar,
     serial: u32,
     pending_settled: Option<u32>,
     resource: Option<OrgAuroraSurfaceAnimV1>,
@@ -346,6 +410,9 @@ impl Default for SurfaceAnimState {
             clip_y: AnimatedScalar::new(0.0),
             clip_w: AnimatedScalar::new(0.0),
             clip_h: AnimatedScalar::new(0.0),
+            corner_radius_enabled: false,
+            corner_radius: AnimatedScalar::new(0.0),
+            blur_strength: AnimatedScalar::new(1.0),
             serial: 0,
             pending_settled: None,
             resource: None,
@@ -370,7 +437,11 @@ impl SurfaceAnimState {
     }
 
     fn is_moving(&self) -> bool {
-        self.transform_moving() || self.opacity.is_moving() || self.clip_moving()
+        self.transform_moving()
+            || self.opacity.is_moving()
+            || self.clip_moving()
+            || (self.corner_radius_enabled && self.corner_radius.is_moving())
+            || self.blur_strength.is_moving()
     }
 
     fn snapshot(&self) -> SurfaceAnimSnapshot {
@@ -388,6 +459,10 @@ impl SurfaceAnimState {
                 self.clip_w.value,
                 self.clip_h.value,
             ]),
+            corner_radius: self
+                .corner_radius_enabled
+                .then_some(self.corner_radius.value.max(0.0)),
+            blur_strength: self.blur_strength.value.clamp(0.0, 1.0),
             active: self.is_moving(),
         }
     }
@@ -415,6 +490,10 @@ impl SurfaceAnimState {
             changed |= self.clip_w.step(dt, reduce_motion);
             changed |= self.clip_h.step(dt, reduce_motion);
         }
+        if self.corner_radius_enabled {
+            changed |= self.corner_radius.step(dt, reduce_motion);
+        }
+        changed |= self.blur_strength.step(dt, reduce_motion);
         let now_moving = self.is_moving();
         if was_moving && !now_moving {
             self.queue_settled();
@@ -442,6 +521,9 @@ impl SurfaceAnimState {
         self.clip_y.reset(0.0);
         self.clip_w.reset(0.0);
         self.clip_h.reset(0.0);
+        self.corner_radius_enabled = false;
+        self.corner_radius.reset(0.0);
+        self.blur_strength.reset(1.0);
         self.pending_settled = None;
     }
 }
@@ -680,6 +762,37 @@ impl Dispatch<OrgAuroraSurfaceAnimV1, SurfaceAnimData> for App {
                 });
                 state.note_scene_change();
             }
+            SurfaceAnimRequest::SetTransformVelocity {
+                vx,
+                vy,
+                vscale_x,
+                vscale_y,
+            } => {
+                data.update(|s| {
+                    s.dx.set_velocity(vx as f32);
+                    s.dy.set_velocity(vy as f32);
+                    s.scale_x.set_velocity(vscale_x as f32);
+                    s.scale_y.set_velocity(vscale_y as f32);
+                });
+            }
+            SurfaceAnimRequest::SetFromCornerRadius { radius } => {
+                data.update(|s| {
+                    if radius < 0.0 {
+                        s.corner_radius_enabled = false;
+                    } else if !s.corner_radius.is_moving() {
+                        s.corner_radius_enabled = true;
+                        s.corner_radius.set_from_if_idle(radius as f32);
+                    }
+                });
+                state.note_scene_change();
+            }
+            SurfaceAnimRequest::SetFromBlurStrength { strength } => {
+                data.update(|s| {
+                    s.blur_strength
+                        .set_from_if_idle((strength as f32).clamp(0.0, 1.0));
+                });
+                state.note_scene_change();
+            }
             SurfaceAnimRequest::AnimateTransform {
                 dx,
                 dy,
@@ -694,19 +807,21 @@ impl Dispatch<OrgAuroraSurfaceAnimV1, SurfaceAnimData> for App {
                 data.update(|s| {
                     s.anchor_x = (anchor_x as f32).clamp(0.0, 1.0);
                     s.anchor_y = (anchor_y as f32).clamp(0.0, 1.0);
-                    s.dx.retarget(dx as f32, curve, duration_ms, reduce_motion);
-                    s.dy.retarget(dy as f32, curve, duration_ms, reduce_motion);
+                    s.dx.retarget(dx as f32, curve, duration_ms, reduce_motion, true);
+                    s.dy.retarget(dy as f32, curve, duration_ms, reduce_motion, true);
                     s.scale_x.retarget(
                         (scale_x as f32).max(0.01),
                         curve,
                         duration_ms,
                         reduce_motion,
+                        true,
                     );
                     s.scale_y.retarget(
                         (scale_y as f32).max(0.01),
                         curve,
                         duration_ms,
                         reduce_motion,
+                        true,
                     );
                     if !s.is_moving() {
                         s.queue_settled();
@@ -726,6 +841,7 @@ impl Dispatch<OrgAuroraSurfaceAnimV1, SurfaceAnimData> for App {
                         curve,
                         duration_ms,
                         reduce_motion,
+                        false,
                     );
                     if !s.is_moving() {
                         s.queue_settled();
@@ -757,16 +873,67 @@ impl Dispatch<OrgAuroraSurfaceAnimV1, SurfaceAnimData> for App {
                             s.clip_h.reset(height as f32);
                         }
                         s.clip_x
-                            .retarget(x as f32, curve, duration_ms, reduce_motion);
+                            .retarget(x as f32, curve, duration_ms, reduce_motion, true);
                         s.clip_y
-                            .retarget(y as f32, curve, duration_ms, reduce_motion);
+                            .retarget(y as f32, curve, duration_ms, reduce_motion, true);
                         s.clip_w
-                            .retarget(width as f32, curve, duration_ms, reduce_motion);
+                            .retarget(width as f32, curve, duration_ms, reduce_motion, true);
                         s.clip_h
-                            .retarget(height as f32, curve, duration_ms, reduce_motion);
+                            .retarget(height as f32, curve, duration_ms, reduce_motion, true);
                         if !s.is_moving() {
                             s.queue_settled();
                         }
+                    }
+                });
+                state.note_scene_change();
+            }
+            SurfaceAnimRequest::AnimateCornerRadius {
+                radius,
+                curve,
+                duration_ms,
+            } => {
+                let curve = Curve::from_wire(curve);
+                data.update(|s| {
+                    if radius < 0.0 {
+                        s.corner_radius_enabled = false;
+                        if !s.is_moving() {
+                            s.queue_settled();
+                        }
+                    } else {
+                        if !s.corner_radius_enabled {
+                            s.corner_radius_enabled = true;
+                            s.corner_radius.reset(radius as f32);
+                        }
+                        s.corner_radius.retarget(
+                            radius as f32,
+                            curve,
+                            duration_ms,
+                            reduce_motion,
+                            true,
+                        );
+                        if !s.is_moving() {
+                            s.queue_settled();
+                        }
+                    }
+                });
+                state.note_scene_change();
+            }
+            SurfaceAnimRequest::AnimateBlurStrength {
+                strength,
+                curve,
+                duration_ms,
+            } => {
+                let curve = Curve::from_wire(curve);
+                data.update(|s| {
+                    s.blur_strength.retarget(
+                        (strength as f32).clamp(0.0, 1.0),
+                        curve,
+                        duration_ms,
+                        reduce_motion,
+                        false,
+                    );
+                    if !s.is_moving() {
+                        s.queue_settled();
                     }
                 });
                 state.note_scene_change();
@@ -783,6 +950,8 @@ impl Dispatch<OrgAuroraSurfaceAnimV1, SurfaceAnimData> for App {
                     s.clip_y.snap();
                     s.clip_w.snap();
                     s.clip_h.snap();
+                    s.corner_radius.snap();
+                    s.blur_strength.snap();
                     if was_moving {
                         s.queue_settled();
                     }
@@ -812,7 +981,7 @@ mod tests {
     fn studio_ease_out_matches_cubic_bezier_midpoints() {
         let mut s = SurfaceAnimState::default();
         s.dy.set_from_if_idle(10.0);
-        s.dy.retarget(0.0, Curve::EaseOut, 500, false);
+        s.dy.retarget(0.0, Curve::EaseOut, 500, false, true);
         assert!(s.is_moving());
         s.step(0.25, false);
         let expected = 10.0 * (1.0 - STUDIO_EASE_OUT.ease(0.5));
@@ -831,7 +1000,8 @@ mod tests {
     fn mid_flight_reversal_is_continuous_and_ignores_set_from() {
         let mut s = SurfaceAnimState::default();
         s.opacity.set_from_if_idle(0.0);
-        s.opacity.retarget(1.0, Curve::SpringSnappy, 0, false);
+        s.opacity
+            .retarget(1.0, Curve::SpringSnappy, 0, false, false);
         for _ in 0..8 {
             s.step(1.0 / 120.0, false);
         }
@@ -843,7 +1013,8 @@ mod tests {
         assert!((s.opacity.value - mid).abs() < 1e-6);
 
         // Retargeting back to 0 starts smoothly from `mid` without a jump.
-        s.opacity.retarget(0.0, Curve::SpringSnappy, 0, false);
+        s.opacity
+            .retarget(0.0, Curve::SpringSnappy, 0, false, false);
         assert!((s.opacity.value - mid).abs() < 1e-6);
         for _ in 0..240 {
             s.step(1.0 / 120.0, false);
@@ -853,10 +1024,46 @@ mod tests {
     }
 
     #[test]
+    fn v2_velocity_corner_radius_and_no_overshoot_opacity_blur() {
+        // Velocity injection accelerates a transform spring beyond a rest start.
+        let mut rest = SurfaceAnimState::default();
+        rest.dx.retarget(100.0, Curve::SpringFluid, 0, false, true);
+        let mut flung = SurfaceAnimState::default();
+        flung.dx.set_velocity(800.0);
+        flung.dx.retarget(100.0, Curve::SpringFluid, 0, false, true);
+        rest.step(1.0 / 60.0, false);
+        flung.step(1.0 / 60.0, false);
+        assert!(flung.dx.value > rest.dx.value + 5.0);
+
+        // Opacity & blur enforce critical damping even when passed SpringBouncy.
+        let mut s = SurfaceAnimState::default();
+        s.opacity.set_from_if_idle(0.0);
+        s.opacity
+            .retarget(1.0, Curve::SpringBouncy, 0, false, false);
+        s.blur_strength.set_from_if_idle(0.0);
+        s.blur_strength
+            .retarget(1.0, Curve::SpringBouncy, 0, false, false);
+        s.corner_radius_enabled = true;
+        s.corner_radius.set_from_if_idle(10.0);
+        s.corner_radius
+            .retarget(0.0, Curve::SpringSnappy, 0, false, true);
+
+        for _ in 0..300 {
+            s.step(1.0 / 120.0, false);
+            assert!(s.opacity.value <= 1.0 + 1e-4);
+            assert!(s.blur_strength.value <= 1.0 + 1e-4);
+        }
+        let snap = s.snapshot();
+        assert!(!snap.active);
+        assert_eq!(snap.corner_radius, Some(0.0));
+        assert!((snap.blur_strength - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
     fn reduce_motion_snaps_immediately_and_queues_settled() {
         let mut s = SurfaceAnimState::default();
         s.dx.set_from_if_idle(360.0);
-        s.dx.retarget(0.0, Curve::EaseOut, 300, true);
+        s.dx.retarget(0.0, Curve::EaseOut, 300, true, true);
         assert!(!s.is_moving());
         assert_eq!(s.dx.value, 0.0);
         s.queue_settled();
@@ -874,6 +1081,8 @@ mod tests {
             anchor_y: 0.5,
             opacity: 0.8,
             clip: None,
+            corner_radius: Some(12.0),
+            blur_strength: 1.0,
             active: true,
         };
         let rect = snap
@@ -883,7 +1092,6 @@ mod tests {
                 Rectangle::new((0, 0).into(), (200, 100).into()),
             )
             .expect("transformed rect");
-        // Center is (100, 50); 0.5 scale gives [50..150] x [25..75] + (100+20, 100-10) = (170, 115), 100x50.
         assert_eq!(rect, Rectangle::new((170, 115).into(), (100, 50).into()));
     }
 }

@@ -32,9 +32,12 @@ mod render;
 use render::*;
 mod schedule;
 mod session;
+mod snap_preview;
 mod surface_anim;
 mod switcher;
 mod test_hooks;
+mod window_motion;
+use window_motion::*;
 pub(crate) mod l10n {
     include!(concat!(env!("OUT_DIR"), "/i18n_comp.rs"));
 }
@@ -564,11 +567,8 @@ const CLOSE_HOVER: [u8; 4] = [0xFF, 0x6B, 0x6B, 0xFF];
 
 mod window;
 use window::{
-    ClosingWindow, FullscreenRestore, ManagedWindow, WindowLifecycle, WindowLookup, WindowState,
-    X11Popup, X11Window, XdgWindow,
+    FullscreenRestore, ManagedWindow, WindowLookup, WindowState, X11Popup, X11Window, XdgWindow,
 };
-#[cfg(test)]
-use window::{DockMotion, dock_frame};
 
 /// A zero axis fills the output, e.g. prototype.html .c-topbar spans the
 /// width while its height stays fixed, and a full-height drawer does the reverse.
@@ -838,7 +838,7 @@ struct App {
     live_perf: live_perf::LivePerf,
     perf_osd: Option<perf_osd::PerfOsd>,
     pending_screenshot: Option<(PathBuf, UnixStream)>,
-    snap_preview: Option<Rectangle<i32, Logical>>,
+    snap_preview: snap_preview::SnapPreview,
     closing_windows: Vec<ClosingWindow>,
     surface_anims: Vec<surface_anim::SurfaceAnimData>,
     /// The Live ISO has no shell to restore an accidentally windowed kiosk.
@@ -984,6 +984,7 @@ impl App {
             {
                 let progress = &mut window.dock.progress;
                 progress.snap_to(progress.target());
+                window.scale.snap_to(window.scale.target());
                 window.opacity.snap_to(window.opacity.target());
                 window.slide.snap_to(window.slide.target());
                 window.motion.pos_x.snap_to(window.motion.pos_x.target());
@@ -1002,6 +1003,7 @@ impl App {
                 window.lifecycle.snap();
                 window.transition = None;
             }
+            self.snap_preview.clear();
             self.closing_windows.clear();
             if let Some(switcher) = self.switcher.as_mut() {
                 switcher.snap();
@@ -1140,7 +1142,7 @@ fn setup_session_with_outputs(
     // executable-identity gate as screencopy and data-control.
     let _acrylic_global = dh.create_global::<App, OrgAuroraAcrylicManagerV1, ()>(2, ());
     // Compositor-driven surface animations for trusted shell components (3.1).
-    let _anim_global = dh.create_global::<App, surface_anim::OrgAuroraAnimManagerV1, ()>(1, ());
+    let _anim_global = dh.create_global::<App, surface_anim::OrgAuroraAnimManagerV1, ()>(2, ());
     let xdg_shell_state = XdgShellState::new::<App>(&dh);
     let xdg_decoration_state = XdgDecorationState::new::<App>(&dh);
     let mut outputs = outputs.into_iter();
@@ -1354,7 +1356,7 @@ fn setup_session_with_outputs(
             && std::env::var_os("AURORA_PERF_OSD").as_deref() != Some(std::ffi::OsStr::new("0")))
         .then(perf_osd::PerfOsd::new),
         pending_screenshot: None,
-        snap_preview: None,
+        snap_preview: snap_preview::SnapPreview::default(),
         closing_windows: Vec::new(),
         surface_anims: Vec::new(),
         installer_kiosk: args.spawn_installer,
@@ -1368,7 +1370,7 @@ fn setup_session_with_outputs(
         dnd_icon_logged: false,
         lock_mapped_frame: None,
         overview: false,
-        overview_progress: Spring::new(SpringConfig::GENTLE, 0.0),
+        overview_progress: Spring::new(SpringConfig::FLUID, 0.0),
         overview_output: 0,
         switcher: None,
         switcher_mru: std::collections::VecDeque::new(),

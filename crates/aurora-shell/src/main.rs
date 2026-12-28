@@ -272,7 +272,7 @@ fn main() -> Result<()> {
         .ok();
     // Optional: compositor-driven surface animation channel (3.1).
     let anim_manager = globals
-        .bind::<OrgAuroraAnimManagerV1, _, _>(&qh, 1..=1, ())
+        .bind::<OrgAuroraAnimManagerV1, _, _>(&qh, 1..=2, ())
         .map_err(|err| eprintln!("surface animation manager unavailable: {err}"))
         .ok();
 

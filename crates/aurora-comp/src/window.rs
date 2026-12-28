@@ -52,248 +52,11 @@ impl WindowState {
     }
 }
 
-/// Shared open/close opacity, vertical entrance slide and fullscreen chrome
-/// fade springs used by both XDG and X11 windows.
-pub(super) struct WindowLifecycle {
-    pub opacity: Spring,
-    pub slide: Spring,
-    /// 1.0 decorated, 0.0 undecorated. Drives the frame inset and titlebar
-    /// opacity so entering/exiting fullscreen morphs smoothly and reverses
-    /// cleanly mid-flight.
-    pub chrome: Spring,
-}
-
-impl WindowLifecycle {
-    /// Start an open animation from transparent + 12 px below, or snap
-    /// immediately to the settled state when `reduced` is true.
-    pub fn opening(decorated: bool, reduced: bool) -> Self {
-        let chrome_val = if decorated { 1.0 } else { 0.0 };
-        let mut opacity = Spring::new(SpringConfig::SNAPPY, if reduced { 1.0 } else { 0.0 });
-        let mut slide = Spring::new(SpringConfig::SNAPPY, if reduced { 0.0 } else { 12.0 });
-        if !reduced {
-            opacity.set_target(1.0);
-            slide.set_target(0.0);
-        }
-        Self {
-            opacity,
-            slide,
-            chrome: Spring::new(SpringConfig::GENTLE, chrome_val),
-        }
-    }
-
-    pub fn set_chrome(&mut self, decorated: bool, reduced: bool) {
-        let target = if decorated { 1.0 } else { 0.0 };
-        if reduced {
-            self.chrome.snap_to(target);
-        } else {
-            self.chrome.set_config(SpringConfig::GENTLE);
-            self.chrome.set_target(target);
-        }
-    }
-
-    pub fn snap(&mut self) {
-        self.opacity.snap_to(self.opacity.target());
-        self.slide.snap_to(self.slide.target());
-        self.chrome.snap_to(self.chrome.target());
-    }
-
-    pub fn step(&mut self, dt: f32, reduced: bool) {
-        if reduced {
-            self.snap();
-        } else {
-            self.opacity.step(dt);
-            self.slide.step(dt);
-            self.chrome.step(dt);
-        }
-    }
-
-    pub fn settled(&self) -> bool {
-        self.opacity.is_settled() && self.slide.is_settled() && self.chrome.is_settled()
-    }
-
-    pub fn alpha(&self) -> f32 {
-        self.opacity.position().clamp(0.0, 1.0)
-    }
-
-    pub fn chrome(&self) -> f32 {
-        self.chrome.position().clamp(0.0, 1.0)
-    }
-
-    pub fn appearance(&self, closing: bool) -> aurora_motion::Transform2D {
-        aurora_motion::Transform2D::window(self.opacity.position(), closing)
-    }
-}
-
-/// Offscreen fade-out snapshot retained briefly after an X11 or self-closing
-/// Wayland client destroys its surface, reusing the cached window texture so
-/// both protocols share the same closing curve without holding dead surfaces.
-pub(super) struct ClosingWindow {
-    pub id: u64,
-    pub output: usize,
-    pub workspace: u32,
-    pub rect: Rectangle<i32, Logical>,
-    pub radius: f32,
-    pub opacity: Spring,
-    pub texture: GlesTexture,
-}
-
-impl ClosingWindow {
-    pub fn new(
-        id: u64,
-        output: usize,
-        workspace: u32,
-        rect: Rectangle<i32, Logical>,
-        radius: f32,
-        start_alpha: f32,
-        texture: GlesTexture,
-    ) -> Self {
-        let mut opacity = Spring::new(SpringConfig::SNAPPY, start_alpha.clamp(0.0, 1.0));
-        opacity.set_target(0.0);
-        Self {
-            id,
-            output,
-            workspace,
-            rect,
-            radius,
-            opacity,
-            texture,
-        }
-    }
-
-    pub fn step(&mut self, dt: f32, reduced: bool) {
-        if reduced {
-            self.opacity.snap_to(0.0);
-        } else {
-            self.opacity.step(dt);
-        }
-    }
-
-    pub fn settled(&self) -> bool {
-        self.opacity.is_settled() || self.alpha() <= 0.005
-    }
-
-    pub fn alpha(&self) -> f32 {
-        self.opacity.position().clamp(0.0, 1.0)
-    }
-
-    pub fn visual_rect(&self) -> Rectangle<i32, Logical> {
-        closing_visual_rect(self.rect, self.opacity.position())
-    }
-}
-
-fn closing_visual_rect(rect: Rectangle<i32, Logical>, opacity: f32) -> Rectangle<i32, Logical> {
-    let transform = aurora_motion::Transform2D::window(opacity, true);
-    let (dx, dy) = transform.offset(rect.size.w, rect.size.h);
-    let size = Size::from((
-        (rect.size.w as f32 * transform.scale).round().max(1.0) as i32,
-        (rect.size.h as f32 * transform.scale).round().max(1.0) as i32,
-    ));
-    Rectangle::new(
-        Point::from((
-            rect.loc.x + dx.round() as i32,
-            rect.loc.y + dy.round() as i32,
-        )),
-        size,
-    )
-}
-
 #[derive(Clone, Copy)]
 pub(super) struct FullscreenRestore {
     pub position: Point<i32, Logical>,
     pub size: Size<i32, Logical>,
     pub maximized: bool,
-}
-
-/// A presentation transform shared by XWayland and xdg toplevels.
-/// Never send a configure or overwrite the window's restore rectangle.
-pub(super) struct DockMotion {
-    just_started: bool,
-    pub progress: Spring,
-    pub center: Option<Point<i32, Logical>>,
-}
-
-impl Default for DockMotion {
-    fn default() -> Self {
-        Self {
-            just_started: false,
-            progress: Spring::new(SpringConfig::SNAPPY, 0.0),
-            center: None,
-        }
-    }
-}
-
-impl DockMotion {
-    pub fn retarget(&mut self, minimize: bool, center: Option<Point<i32, Logical>>, reduced: bool) {
-        // A new transition picks up a moved icon. Reversing in flight
-        // preserves the endpoint and velocity even after a Dock reorder.
-        if self.progress.is_settled() {
-            self.center = center;
-        }
-        self.just_started = !reduced;
-        let target = f32::from(minimize);
-        if reduced {
-            self.progress.snap_to(target);
-        } else {
-            self.progress.set_target(target);
-        }
-    }
-
-    pub fn step(&mut self, dt: f32, reduced: bool) {
-        // A slow render or idle wait *before* the click is not elapsed
-        // animation time. Bound only the first sample after retargeting.
-        if reduced {
-            self.progress.snap_to(self.progress.target());
-        } else if !self.progress.is_settled() {
-            self.progress.step(if self.just_started {
-                dt.min(1. / 60.)
-            } else {
-                dt
-            });
-        }
-        self.just_started = false;
-    }
-
-    pub fn alpha(&self) -> f32 {
-        1.0 - self.progress.position().clamp(0., 1.)
-    }
-
-    pub fn frame(&self, frame: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
-        dock_frame(frame, self.center, self.progress.position())
-    }
-}
-
-/// prototype.html .window.minimized ends at 20% scale. When the shell
-/// supplies a visible icon, centre the shrinking frame there. Without one
-/// use the prototype's translateX(-120px) about the left centre.
-pub(super) fn dock_frame(
-    frame: Rectangle<i32, Logical>,
-    icon: Option<Point<i32, Logical>>,
-    progress: f32,
-) -> Rectangle<i32, Logical> {
-    let p = progress.clamp(0.0, 1.0);
-    if p == 0.0 {
-        return frame;
-    }
-    let scale = 1.0 - 0.8 * p;
-    let size = Size::from((
-        (frame.size.w as f32 * scale).round().max(1.) as i32,
-        (frame.size.h as f32 * scale).round().max(1.) as i32,
-    ));
-    let (dx, dy) = if let Some(icon) = icon {
-        (
-            (icon.x - frame.loc.x) as f32 - frame.size.w as f32 * 0.1,
-            (icon.y - frame.loc.y) as f32 - frame.size.h as f32 * 0.1,
-        )
-    } else {
-        (-120.0, frame.size.h as f32 * 0.4)
-    };
-    Rectangle::new(
-        Point::from((
-            frame.loc.x + (dx * p).round() as i32,
-            frame.loc.y + (dy * p).round() as i32,
-        )),
-        size,
-    )
 }
 
 pub(super) struct X11Window {
@@ -439,6 +202,7 @@ pub(super) struct XdgWindow {
     pub(super) interactive_resize: Option<InteractiveResize>,
     pub work_top: i32,
 
+    pub scale: Spring,
     pub opacity: Spring,
     pub slide: Spring,
     pub motion: FrameMotion,
@@ -477,10 +241,11 @@ impl XdgWindow {
             interactive_resize: None,
             // `prototype.html` reserves the 32 px workspace ribbon.
             work_top: METRICS.work_top,
-            opacity: Spring::new(SpringConfig::SNAPPY, 0.0),
-            slide: Spring::new(SpringConfig::SNAPPY, 12.0),
+            scale: Spring::new(SpringConfig::SMOOTH, 0.0),
+            opacity: Spring::new(SpringConfig::SNAPPY.critically_damped(), 0.0),
+            slide: Spring::new(SpringConfig::SMOOTH, 12.0),
             motion: FrameMotion::new(Rectangle::new((80, 80).into(), (800, 520).into())),
-            chrome: Spring::new(SpringConfig::GENTLE, 1.0),
+            chrome: Spring::new(SpringConfig::SMOOTH, 1.0),
             render_offset: Point::from((0, 0)),
             render_visible: true,
             minimized: false,
@@ -500,7 +265,7 @@ impl XdgWindow {
     // Normal geometry springs track the configured content. The map/close
     // transform affects only the destination, never a client configure.
     pub fn appearance(&self) -> aurora_motion::Transform2D {
-        aurora_motion::Transform2D::window(self.opacity.position(), self.closing)
+        aurora_motion::Transform2D::window(self.scale.position(), self.closing)
     }
 
     pub fn visual_position(&self) -> Point<i32, Logical> {
@@ -598,7 +363,7 @@ impl XdgWindow {
         self.content_size = content_size;
         let chrome = if decorated { 1.0 } else { 0.0 };
         let config = if self.fullscreen || self.chrome.target() != chrome {
-            SpringConfig::GENTLE
+            SpringConfig::SMOOTH
         } else {
             SpringConfig::SNAPPY
         };
@@ -942,142 +707,5 @@ impl ManagedWindow {
     }
     pub fn x11_mut(&mut self) -> &mut X11Window {
         self.as_x11_mut().expect("X11 window index")
-    }
-}
-
-/// Both protocols animate the four edges with the same spring preset.
-/// A reversal changes targets in place, preserving the current velocity.
-pub(super) struct FrameMotion {
-    pub pos_x: Spring,
-    pub pos_y: Spring,
-    pub size_w: Spring,
-    pub size_h: Spring,
-}
-
-impl FrameMotion {
-    pub fn new(r: Rectangle<i32, Logical>) -> Self {
-        let spring = |x| Spring::new(SpringConfig::SNAPPY, x as f32);
-        Self {
-            pos_x: spring(r.loc.x),
-            pos_y: spring(r.loc.y),
-            size_w: spring(r.size.w),
-            size_h: spring(r.size.h),
-        }
-    }
-    fn axes(&mut self) -> [&mut Spring; 4] {
-        [
-            &mut self.pos_x,
-            &mut self.pos_y,
-            &mut self.size_w,
-            &mut self.size_h,
-        ]
-    }
-    pub fn retarget(&mut self, r: Rectangle<i32, Logical>, config: SpringConfig, snap: bool) {
-        for (axis, value) in self
-            .axes()
-            .into_iter()
-            .zip([r.loc.x, r.loc.y, r.size.w, r.size.h])
-        {
-            if snap {
-                axis.snap_to(value as f32);
-            } else {
-                axis.set_config(config);
-                axis.set_target(value as f32);
-            }
-        }
-    }
-    pub fn step(&mut self, dt: f32) {
-        for axis in self.axes() {
-            axis.step(dt);
-        }
-    }
-    pub fn settled(&self) -> bool {
-        [&self.pos_x, &self.pos_y, &self.size_w, &self.size_h]
-            .iter()
-            .all(|s| s.is_settled())
-    }
-    pub fn targets(&self, r: Rectangle<i32, Logical>) -> bool {
-        self.pos_x.target() == r.loc.x as f32
-            && self.pos_y.target() == r.loc.y as f32
-            && self.size_w.target() == r.size.w as f32
-            && self.size_h.target() == r.size.h as f32
-    }
-    pub fn rect(&self) -> Rectangle<i32, Logical> {
-        let px = |s: &Spring| s.position().round() as i32;
-        Rectangle::new(
-            (px(&self.pos_x), px(&self.pos_y)).into(),
-            (px(&self.size_w).max(1), px(&self.size_h).max(1)).into(),
-        )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn geometry_reverses_continuously_and_reduced_motion_snaps() {
-        let start = Rectangle::new((230, 160).into(), (640, 480).into());
-        let end = Rectangle::new((88, 32).into(), (1352, 868).into());
-        let mut motion = FrameMotion::new(start);
-        motion.retarget(end, SpringConfig::SNAPPY, false);
-        motion.step(1. / 60.);
-        let middle = motion.rect();
-        assert!(
-            middle.loc.x < start.loc.x
-                && middle.loc.y < start.loc.y
-                && middle.size.w > start.size.w
-                && middle.size.h > start.size.h
-        );
-        assert_ne!(middle, end);
-        motion.retarget(start, SpringConfig::SNAPPY, false);
-        assert_eq!(motion.rect(), middle);
-        for _ in 0..180 {
-            motion.step(1. / 60.);
-        }
-        assert!(motion.settled() && motion.targets(start));
-        assert_eq!(motion.rect(), start);
-        motion.retarget(end, SpringConfig::GENTLE, true);
-        assert_eq!(motion.rect(), end);
-        assert!(motion.settled());
-    }
-
-    #[test]
-    fn window_lifecycle_opens_and_reverses_chrome_mid_flight() {
-        let mut lc = WindowLifecycle::opening(true, false);
-        assert!(!lc.settled());
-        assert_eq!(lc.alpha(), 0.0);
-        assert_eq!(lc.chrome(), 1.0);
-        for _ in 0..6 {
-            lc.step(1. / 60., false);
-        }
-        assert!(lc.alpha() > 0.2 && lc.alpha() < 1.0);
-
-        // Enter fullscreen then reverse mid-flight: chrome preserves continuity.
-        lc.set_chrome(false, false);
-        for _ in 0..4 {
-            lc.step(1. / 60., false);
-        }
-        let mid = lc.chrome();
-        assert!(mid > 0.05 && mid < 0.95);
-        lc.set_chrome(true, false);
-        assert_eq!(lc.chrome(), mid);
-        for _ in 0..180 {
-            lc.step(1. / 60., false);
-        }
-        assert!(lc.settled() && lc.alpha() == 1.0 && lc.chrome() == 1.0);
-        // Reduced motion settles immediately.
-        let reduced = WindowLifecycle::opening(true, true);
-        assert!(reduced.settled() && reduced.alpha() == 1.0 && reduced.slide.position() == 0.0);
-    }
-
-    #[test]
-    fn closing_transform_shrinks_about_center() {
-        let base = Rectangle::new((200, 140).into(), (800, 520).into());
-        let full = closing_visual_rect(base, 1.0);
-        assert_eq!(full, base);
-        let mid = closing_visual_rect(base, 0.4);
-        assert!(mid.size.w < base.size.w && mid.size.h < base.size.h);
-        assert!(mid.loc.x > base.loc.x && mid.loc.y > base.loc.y);
     }
 }

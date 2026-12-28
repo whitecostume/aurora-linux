@@ -95,7 +95,7 @@ impl App {
                 self.note_scene_change();
             }
         }
-        self.snap_preview = self.snap_zone_at(location).map(|zone| {
+        let zone_rect = self.snap_zone_at(location).map(|zone| {
             let output = self
                 .layout
                 .output_at(location)
@@ -103,6 +103,8 @@ impl App {
                 .unwrap_or_else(|| self.layout.primary().rect());
             zone.rect(output)
         });
+        self.snap_preview
+            .set_target(zone_rect, self.settings.reduce_motion);
 
         let serial = self.next_serial();
         let pointer = self.pointer.clone();
@@ -172,6 +174,6 @@ impl App {
             }
         }
         self.grab = None;
-        self.snap_preview = None;
+        self.snap_preview.clear();
     }
 }

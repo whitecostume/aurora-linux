@@ -524,7 +524,7 @@ impl XwmHandler for App {
             start_position: entry.position,
             start_content: entry.geometry.size,
         });
-        self.snap_preview = None;
+        self.snap_preview.clear();
         let time = self.now_ms();
         self.release_pointer_for_compositor_grab(time);
     }

@@ -64,7 +64,7 @@ pub fn control(
         e = e.border(theme.focus, 2.);
     }
     if opts.pressed && !theme.reduce_motion {
-        e = e.scale(0.98);
+        e = e.scale(0.97);
     }
     e.interactive().cursor(CursorHint::Pointer)
 }
@@ -210,6 +210,72 @@ pub fn place_popover(node: &mut aurora_scene::Node, anchor: SceneRect, viewport:
     node.bounds = SceneRect::xywh(x, y, size.0, size.1);
 }
 
+/// Standard `SNAPPY` mount/unmount `presence` driver for menus and popovers.
+pub fn popover_presence(
+    animator: &mut crate::anim::Animator,
+    key: impl AsRef<str>,
+    open: bool,
+) -> Option<f32> {
+    animator.presence(key, open, crate::anim::SpringConfig::SNAPPY)
+}
+
+/// Place a popover against `anchor` and apply Motion Spec v2 anchor-origin
+/// expand/collapse motion (`scale 0.94 -> 1.0`, small travel from trigger edge,
+/// critically-damped opacity). Under `reduce_motion`, keeps geometry fixed and
+/// only modulates opacity.
+pub fn place_animated_popover(
+    node: &mut aurora_scene::Node,
+    anchor: SceneRect,
+    viewport: (i32, i32),
+    progress: f32,
+    reduce_motion: bool,
+) {
+    place_popover(node, anchor, viewport);
+    let p = progress.clamp(0.0, 1.0);
+    node.opacity *= p;
+    if !reduce_motion && p < 0.999 {
+        let hidden = 1.0 - p;
+        let opens_down = node.bounds.top >= anchor.top;
+        let dy = if opens_down { -6.0 } else { 6.0 } * hidden;
+        let s = 0.94 + 0.06 * p;
+        node.transform = Some(aurora_scene::NodeTransform {
+            translate_x: 0.0,
+            translate_y: dy,
+            scale_x: s,
+            scale_y: s,
+            origin_x: 0.5,
+            origin_y: if opens_down { 0.0 } else { 1.0 },
+            ..Default::default()
+        });
+    }
+}
+
+/// Standard `SMOOTH` mount/unmount `presence` driver for modal dialogs.
+pub fn dialog_presence(
+    animator: &mut crate::anim::Animator,
+    key: impl AsRef<str>,
+    open: bool,
+) -> Option<f32> {
+    animator.presence(key, open, crate::anim::SpringConfig::SMOOTH)
+}
+
+/// Apply Motion Spec v2 enter/exit transform & opacity to a dialog container.
+pub fn apply_dialog_motion(node: &mut aurora_scene::Node, progress: f32, reduce_motion: bool) {
+    let p = progress.clamp(0.0, 1.0);
+    node.opacity *= p;
+    if !reduce_motion && p < 0.999 {
+        let hidden = 1.0 - p;
+        let s = 0.95 + 0.05 * p;
+        node.transform = Some(aurora_scene::NodeTransform {
+            translate_x: 0.0,
+            translate_y: 10.0 * hidden,
+            scale_x: s,
+            scale_y: s,
+            ..Default::default()
+        });
+    }
+}
+
 /// Shared keyboard dismissal and focus return, including submenu roots.
 pub fn dismiss_menu<M: Copy>(
     current: &mut Option<M>,
@@ -291,16 +357,16 @@ pub fn hover_fill(
     let k = animator.ease(
         name,
         if hovered { 1. } else { 0. },
-        0.12,
-        crate::anim::CubicBezier::new(0.25, 0.1, 0.25, 1.),
+        aurora_motion::FADE_FAST_SECS,
+        crate::anim::CubicBezier::EASE_STANDARD,
     );
     if k <= 0. {
         return;
     }
     let hover = theme.studio_card(true);
-    node.fill = Some(aurora_scene::Fill::Solid(std::array::from_fn(|i| {
-        (base[i] as f32 * (1. - k) + hover[i] as f32 * k).round() as u8
-    })));
+    node.fill = Some(aurora_scene::Fill::Solid(aurora_motion::lerp_oklab(
+        base, hover, k,
+    )));
 }
 
 /// .ev-file and .ev-outline rows share margins, alignment and indentation.
@@ -355,7 +421,7 @@ mod tests {
         assert!(disabled.semantics.unwrap().disabled);
         let active = button(&theme, opts.clone().pressed(true).focused(true));
         assert!(active.state.focused && active.stroke.is_some());
-        assert_eq!(active.transform.unwrap().scale_x, 0.98);
+        assert_eq!(active.transform.unwrap().scale_x, 0.97);
         let mut animator = crate::anim::Animator::new();
         let mut sample = |dt, hovered, reduced| {
             animator.begin_frame_with_dt(dt, reduced);

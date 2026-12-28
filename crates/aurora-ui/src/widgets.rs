@@ -7,6 +7,7 @@
 //! vocabulary that compiles directly to [`aurora_scene::Node`] trees.
 
 pub mod chrome;
+pub mod motion;
 
 use std::ops::Range;
 

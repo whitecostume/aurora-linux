@@ -90,7 +90,10 @@ use wayland_protocols::wp::{
 };
 
 use crate::{
-    anim::{Animator, CubicBezier, SpringConfig},
+    anim::{
+        Animator, CubicBezier, RectSample, ScrollPhysicsInput, ScrollPhysicsSample, SpringConfig,
+        Stagger,
+    },
     cursor::CursorShapeClient,
     ime::{ImeOutcome, ImePurpose, ImeTarget, TextInputSession},
     scene::{ActiveBackend, PresentBackend, SceneSurface},
@@ -377,6 +380,76 @@ impl<'a> AppContext<'a> {
         config: SpringConfig,
     ) -> Option<f32> {
         self.animator.presence(key, visible, config)
+    }
+
+    pub fn set_animation_velocity(&mut self, key: impl AsRef<str>, velocity: f32) {
+        self.animator.set_velocity(key, velocity);
+    }
+
+    pub fn animate_spring_with_velocity(
+        &mut self,
+        key: impl AsRef<str>,
+        target: f32,
+        velocity: f32,
+        config: SpringConfig,
+    ) -> f32 {
+        self.animator
+            .spring_with_velocity(key, target, velocity, config)
+    }
+
+    pub fn animate_vec2(
+        &mut self,
+        key: impl AsRef<str>,
+        target: (f32, f32),
+        config: SpringConfig,
+    ) -> (f32, f32) {
+        self.animator.vec2(key, target, config)
+    }
+
+    pub fn animate_rect(
+        &mut self,
+        key: impl AsRef<str>,
+        target: RectSample,
+        config: SpringConfig,
+    ) -> RectSample {
+        self.animator.rect(key, target, config)
+    }
+
+    pub fn animate_color(
+        &mut self,
+        key: impl AsRef<str>,
+        target: [u8; 4],
+        config: SpringConfig,
+    ) -> [u8; 4] {
+        self.animator.color(key, target, config)
+    }
+
+    pub fn animate_scroll_physics(
+        &mut self,
+        key: impl AsRef<str>,
+        input: ScrollPhysicsInput,
+    ) -> ScrollPhysicsSample {
+        self.animator.scroll_physics(key, input)
+    }
+
+    pub fn animate_stagger_presence(
+        &mut self,
+        key: impl AsRef<str>,
+        index: usize,
+        visible: bool,
+        stagger: Stagger,
+        config: SpringConfig,
+    ) -> Option<f32> {
+        self.animator
+            .stagger_presence(key, index, visible, stagger, config)
+    }
+
+    pub fn trigger_shake(&mut self, key: impl AsRef<str>) {
+        self.animator.trigger_shake(key);
+    }
+
+    pub fn animate_shake(&mut self, key: impl AsRef<str>) -> f32 {
+        self.animator.shake(key)
     }
 
     pub fn window(&self) -> &Window {
@@ -672,6 +745,7 @@ pub fn run_app<A: AuroraApp>(config: AppConfig, app: A) -> Result<A> {
         cursor_shape,
         feedback: crate::Feedback::default(),
         animator: Animator::new(),
+        pressed_control: None,
         frame_pending: false,
         frame_deadline: None,
         key_repeat: KeyRepeat::default(),
@@ -828,6 +902,7 @@ struct Runner<A: AuroraApp> {
     cursor_shape: CursorShapeClient,
     feedback: crate::Feedback,
     animator: Animator,
+    pressed_control: Option<String>,
     frame_pending: bool,
     frame_deadline: Option<Instant>,
     key_repeat: KeyRepeat,
@@ -995,9 +1070,15 @@ impl<A: AuroraApp> Runner<A> {
             self.with_ctx(|app, ctx| app.on_resize(ctx, size.0, size.1));
         }
         self.animator.begin_frame(self.settings.reduce_motion);
-        let root = self.with_ctx(|app, ctx| app.build(ctx));
-        self.animator.end_frame();
+        let mut root = self.with_ctx(|app, ctx| app.build(ctx));
         let theme = Theme::from(&self.settings);
+        crate::widgets::motion::apply_widget_motion(
+            &mut root,
+            &mut self.animator,
+            &theme,
+            self.pressed_control.as_deref(),
+        );
+        self.animator.end_frame();
         let requested_frame = (self.is_animating() || self.resizing) && !self.frame_pending;
         if requested_frame {
             let surface = self.window.wl_surface();
@@ -1331,6 +1412,22 @@ impl<A: AuroraApp> PointerHandler for Runner<A> {
             let fb_pos = self.app.feedback_pointer_pos(x, y);
             self.feedback.pointer(&event.kind, fb_pos);
             let hit = self.scene.hit_test(x, y);
+            match event.kind {
+                PointerEventKind::Press { button: 0x110, .. } => {
+                    let next = hit.as_ref().and_then(|h| h.name.clone());
+                    if next != self.pressed_control {
+                        self.pressed_control = next;
+                        self.dirty = true;
+                    }
+                }
+                PointerEventKind::Release { button: 0x110, .. }
+                | PointerEventKind::Leave { .. }
+                    if self.pressed_control.take().is_some() =>
+                {
+                    self.dirty = true;
+                }
+                _ => {}
+            }
             let app_hint = self.app.cursor_hint_at(hit.as_ref(), x, y);
             let hint = if app_hint == CursorHint::Default {
                 self.feedback.cursor_hint()

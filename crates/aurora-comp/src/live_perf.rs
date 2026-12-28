@@ -929,7 +929,7 @@ impl crate::App {
             .recorder
             .record(elapsed, started.duration_since(previous));
         let ms = elapsed.as_secs_f64() * 1000.;
-        let preview = self.snap_preview.is_some();
+        let preview = self.snap_preview.is_visible();
         let after_preview = std::mem::replace(&mut sample.preview_visible, preview) && !preview;
         if preview {
             sample.preview_ms.push(ms);

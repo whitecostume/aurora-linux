@@ -721,8 +721,8 @@ fn draw_sampled_scene(
             &[damage],
             &[],
         )?;
-        if let Some(preview) = state.snap_preview {
-            draw_snap_preview(&mut frame, preview, scale, &[damage])
+        if let Some((preview, alpha)) = state.snap_preview.current() {
+            draw_snap_preview(&mut frame, preview, alpha, scale, &[damage])
                 .map_err(|err| anyhow::anyhow!("drawing offscreen snap preview: {err}"))?;
         }
         for closing in &state.closing_windows {
@@ -1885,12 +1885,42 @@ fn draw_overview(
         )?;
 
         // Card geometry is logical; the scene is rendered at `scale`, so the
-        // thumbnail's own scale maps scene pixels into card pixels.
-        let thumb_w = (card.thumb.size.w as f32 * grow).round().max(1.0) as i32;
-        let thumb_h = (card.thumb.size.h as f32 * grow).round().max(1.0) as i32;
-        let thumb_x = card_rect.loc.x + (card_rect.size.w - thumb_w) / 2;
-        let thumb_y = card_rect.loc.y + (card_rect.size.h - thumb_h) / 2;
-        let thumb_scale = card.scale * grow;
+        // thumbnail's own scale maps scene pixels into card pixels. While
+        // entering/exiting overview, active-workspace thumbnails zoom smoothly
+        // from their live window geometry into the card slot.
+        let target_w = (card.thumb.size.w as f32 * grow).round().max(1.0) as i32;
+        let target_h = (card.thumb.size.h as f32 * grow).round().max(1.0) as i32;
+        let target_x = card_rect.loc.x + (card_rect.size.w - target_w) / 2;
+        let target_y = card_rect.loc.y + (card_rect.size.h - target_h) / 2;
+        let lerp_i = |a: i32, b: i32, t: f32| (a as f32 + (b - a) as f32 * t).round() as i32;
+        let live_phys = if !dragging && progress < 0.999 && card.column as u32 == active_workspace {
+            let lr = match card.window {
+                OverviewWindow::Wayland(i) => {
+                    let w = state.windows[i].xdg();
+                    Rectangle::new(w.visual_content_origin(), w.visual_content_size())
+                }
+                OverviewWindow::X11(i) => state.x11_frame_rect(state.windows[i].x11()),
+            };
+            Some(lr.to_physical_precise_round(scale))
+        } else {
+            None
+        };
+        let (thumb_x, thumb_y, thumb_w, thumb_h) = if let Some(live) = live_phys {
+            let t = progress.clamp(0.0, 1.0);
+            (
+                lerp_i(live.loc.x, target_x, t),
+                lerp_i(live.loc.y, target_y, t),
+                lerp_i(live.size.w, target_w, t).max(1),
+                lerp_i(live.size.h, target_h, t).max(1),
+            )
+        } else {
+            (target_x, target_y, target_w, target_h)
+        };
+        let thumb_scale = if live_phys.is_some() && card.thumb.size.w > 0 {
+            card.scale * (thumb_w as f32 / card.thumb.size.w as f32)
+        } else {
+            card.scale * grow
+        };
         let card_alpha = if dragging { 0.40 } else { 1.0 };
 
         let title_texture = match card.window {
@@ -2376,7 +2406,7 @@ pub(super) fn acrylic_targets(
         // the full-output region of the session menu is a power confirmation.
         let power_backdrop = layer.namespace == "aurora-session-menu" && region == layer_rect;
         let include_layers = power_backdrop || layer.namespace == "aurora-ai-modal";
-        let filter = if power_backdrop {
+        let mut filter = if power_backdrop {
             effects::Filter {
                 sigma: (if app.settings.dark { 5. } else { 3. }) * scale as f32,
                 saturation: 1.,
@@ -2384,12 +2414,14 @@ pub(super) fn acrylic_targets(
         } else {
             effects::Filter::for_layer(&layer.namespace, scale)
         };
+        filter.sigma = (filter.sigma * anim.blur_strength).max(0.5);
+        let base_radius = anim.corner_radius.unwrap_or(acrylic.radius);
         targets.push(AcrylicTarget {
             include_layers,
             filter,
             layer: index,
             destination,
-            radius: acrylic.radius * radius_scale * scale as f32,
+            radius: base_radius * radius_scale * scale as f32,
             tint: acrylic.tint,
             opacity: effective_opacity,
             texture: None,
@@ -2690,7 +2722,7 @@ fn backdrop_key(
         || !app.windows.iter().all(|w| w.as_x11().is_none())
         || !app.x11_popups.is_empty()
         || !app.closing_windows.is_empty()
-        || app.snap_preview.is_some()
+        || app.snap_preview.is_visible()
         || (app.grab.is_some() && app.layout.outputs.len() > 1)
         || (0..app.layout.outputs.len()).any(|idx| app.workspace_motion(idx).is_some())
     {
@@ -3332,10 +3364,11 @@ fn draw_frame_rect<F: Frame<TextureId = GlesTexture>>(
 fn draw_snap_preview<F: Frame>(
     frame: &mut F,
     rect: Rectangle<i32, Logical>,
+    alpha: f32,
     scale: f64,
     damage: &[Rectangle<i32, Physical>],
 ) -> Result<(), F::Error> {
-    for (part, color) in snap_parts(rect, scale) {
+    for (part, color) in snap_parts(rect, alpha, scale) {
         frame.draw_solid(part, damage, color)?;
     }
     Ok(())
@@ -3343,12 +3376,14 @@ fn draw_snap_preview<F: Frame>(
 
 pub(super) fn snap_parts(
     rect: Rectangle<i32, Logical>,
+    alpha: f32,
     scale: f64,
 ) -> [(Rectangle<i32, Physical>, Color32F); 5] {
     let rect = rect.to_physical_precise_round(scale);
-    let fill = premul(0.25, 0.45, 1.0, 0.16);
+    let a = alpha.clamp(0.0, 1.0);
+    let fill = premul(0.25, 0.45, 1.0, 0.16 * a);
 
-    let border = premul(0.35, 0.55, 1.0, 0.55);
+    let border = premul(0.35, 0.55, 1.0, 0.55 * a);
     let thickness = (2.0 * scale).round().max(1.0) as i32;
     let strips = [
         Rectangle::new(rect.loc, Size::from((rect.size.w, thickness))),
