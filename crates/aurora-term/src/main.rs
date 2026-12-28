@@ -1679,7 +1679,22 @@ impl AuroraApp for App {
             self.recompute_cell_metrics();
             self.resize_terminal();
         }
-        self.draw(scale)
+        let mut root = self.draw(scale);
+        // UF36: smooth anchor-scaled reveal for the terminal context menu popover.
+        if self.menu.is_some()
+            && let Some(menu_node) =
+                aurora_ui::widgets::motion::find_node_mut(&mut root, "term.menu")
+        {
+            aurora_ui::widgets::motion::apply_panel_reveal(
+                menu_node,
+                ctx.animator(),
+                "term.menu",
+                0.0,
+                -4.0,
+                0.94,
+            );
+        }
+        root
     }
 
     fn after_present(&mut self, ctx: &mut AppContext<'_>) {

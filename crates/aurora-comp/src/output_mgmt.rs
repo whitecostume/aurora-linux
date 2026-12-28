@@ -323,7 +323,7 @@ impl App {
         self.finish_switcher(false);
         self.interrupt_pointer_grab();
         self.workspace_gesture = None;
-        self.touchpad_swipe = None;
+        self.cancel_touchpad_gestures();
         if self.overview_output == index {
             self.overview = false;
             self.overview_progress.snap_to(0.0);

@@ -39,6 +39,9 @@ pub(super) enum WorkspacePopupKind {
 pub(super) struct WorkspacePopup {
     pub(super) surface: LayerSurface,
     pub(super) pool: SlotPool,
+    pub(super) anim: Option<OrgAuroraSurfaceAnimV1>,
+    pub(super) anchor_norm: (f64, f64),
+    pub(super) closing: bool,
     pub(super) output: wl_output::WlOutput,
     pub(super) size: (u32, u32),
     pub(super) configured: bool,
@@ -56,7 +59,39 @@ impl Shell {
     }
 
     pub(super) fn close_workspace_popup(&mut self) {
-        self.workspace_popup = None;
+        let reduce = self.settings.reduce_motion;
+        if let Some(popup) = self.workspace_popup.as_mut()
+            && !reduce
+            && !popup.closing
+            && let Some(a) = popup.anim.as_ref()
+        {
+            popup.closing = true;
+            popup
+                .surface
+                .set_keyboard_interactivity(KeyboardInteractivity::None);
+            a.animate_transform(
+                0.0,
+                -4.0,
+                0.94,
+                0.94,
+                popup.anchor_norm.0,
+                popup.anchor_norm.1,
+                AnimCurve::SpringSnappy,
+                0,
+            );
+            a.animate_opacity(0.0, AnimCurve::EaseStandard, 120);
+            popup.surface.commit();
+            return;
+        }
+        if let Some(popup) = self.workspace_popup.take() {
+            Self::destroy_surface_anim(popup.anim);
+        }
+    }
+
+    pub(super) fn drop_workspace_popup_immediate(&mut self) {
+        if let Some(popup) = self.workspace_popup.take() {
+            Self::destroy_surface_anim(popup.anim);
+        }
     }
 
     pub(super) fn open_workspace_menu(
@@ -122,6 +157,8 @@ impl Shell {
         kind: WorkspacePopupKind,
         qh: &QueueHandle<Self>,
     ) -> Result<()> {
+        // Opening a fresh popup replaces any closing animation immediately.
+        self.drop_workspace_popup_immediate();
         let size = self
             .docks
             .iter()
@@ -139,12 +176,37 @@ impl Shell {
         surface.set_size(0, 0);
         surface.set_exclusive_zone(-1);
         surface.set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
+        let anchor_norm = (
+            (f64::from(anchor_x) / f64::from(size.0.max(1))).clamp(0.0, 1.0),
+            (36.0 / f64::from(size.1.max(1))).clamp(0.0, 1.0),
+        );
+        let anim = (!self.settings.reduce_motion)
+            .then(|| self.create_surface_anim(surface.wl_surface(), AnimTarget::WorkspacePopup, qh))
+            .flatten();
+        if let Some(a) = anim.as_ref() {
+            a.set_from_transform(0.0, -4.0, 0.94, 0.94, anchor_norm.0, anchor_norm.1);
+            a.set_from_opacity(0.0);
+            a.animate_transform(
+                0.0,
+                0.0,
+                1.0,
+                1.0,
+                anchor_norm.0,
+                anchor_norm.1,
+                AnimCurve::SpringSnappy,
+                0,
+            );
+            a.animate_opacity(1.0, AnimCurve::EaseStandard, 120);
+        }
         surface.commit();
         let pool = SlotPool::new((size.0 * size.1 * 4).max(4) as usize, &self.shm)
             .context("creating workspace popup pool")?;
         self.workspace_popup = Some(WorkspacePopup {
             surface,
             pool,
+            anim,
+            anchor_norm,
+            closing: false,
             output: output.clone(),
             size,
             configured: false,

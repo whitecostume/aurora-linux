@@ -239,6 +239,11 @@ impl crate::Shell {
         let width = panel.width as i32;
         let (year, month, selected) = (panel.year, panel.month, panel.selected);
         let appear = panel.appear.position().clamp(0.0, 1.0);
+        let month_slide = if theme.reduce_motion {
+            0.0
+        } else {
+            panel.month_slide.position()
+        };
         let shadow = CALENDAR_SHADOW;
         let scale = self.settings.text_size.factor();
         let px = |value| (value as f32 * scale).round() as i32;
@@ -653,6 +658,7 @@ impl crate::Shell {
             .size(WIDTH as f32, layout.height as f32)
             .p(layout.pad as f32)
             .radius(RADIUS)
+            .clip()
             .bg(palette.launcher_bg.as_rgba())
             .border(palette.glass_border.as_rgba(), 1.0)
             .absolute()
@@ -685,7 +691,20 @@ impl crate::Shell {
             .enumerate()
             .map(|(i, d)| (to_reg(&format!("cal.day.{i}")), d.day))
             .collect();
-        let root = out.root;
+        let mut root = out.root;
+        if month_slide.abs() > 0.2 {
+            fn slide_cal_grid(node: &mut aurora_scene::Node, dx: f32) {
+                if node.name.as_deref() == Some("cal.grid") {
+                    node.transform = Some(aurora_scene::NodeTransform::translate(dx, 0.0));
+                    node.opacity = (1.0 - (dx.abs() / 36.0)).clamp(0.45, 1.0);
+                    return;
+                }
+                for child in &mut node.children {
+                    slide_cal_grid(child, dx);
+                }
+            }
+            slide_cal_grid(&mut root, month_slide);
+        }
 
         let dump = aurora_text::LayoutDump::from_env();
         if dump.enabled() {

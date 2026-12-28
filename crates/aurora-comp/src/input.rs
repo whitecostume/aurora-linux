@@ -2,7 +2,10 @@
 
 mod pointer_focus;
 mod scroll;
+mod touchpad_gesture;
 mod window_grabs;
+
+pub(super) use touchpad_gesture::{TouchpadPinch, TouchpadSwipe};
 
 use super::*;
 
@@ -72,6 +75,7 @@ pub(super) fn gesture_seed_delta(direction: i32, progress: f32, width: f32) -> f
     -direction as f32 * progress * width
 }
 
+#[cfg(test)]
 pub(super) fn workspace_gesture_commits(
     allow: bool,
     progress: f32,
@@ -377,26 +381,6 @@ pub(super) struct WorkspaceGesture {
 pub(super) struct CaughtSwitch {
     pub(super) direction: i32,
     pub(super) to: u32,
-}
-
-/// A libinput touchpad swipe. Swipes with three or more fingers belong to the
-/// compositor; the axis is chosen once travel passes a threshold.
-pub(super) struct TouchpadSwipe {
-    pub(super) output: usize,
-    pub(super) fingers: u32,
-    /// Signed displacement from the start of the gesture.
-    pub(super) dx: f64,
-    pub(super) dy: f64,
-    pub(super) mode: TouchpadSwipeMode,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum TouchpadSwipeMode {
-    /// Not enough travel to tell a horizontal workspace swipe from a vertical
-    /// overview swipe.
-    Undecided,
-    Workspace,
-    Overview,
 }
 
 impl GlobalDispatch<InputMethodManagerV2, ()> for App {
@@ -1367,10 +1351,11 @@ impl App {
             .unwrap_or(0.0);
         let boundary = gesture.from == gesture.to;
         let commit = !boundary
-            && workspace_gesture_commits(
+            && touchpad_gesture::workspace_commits_with_decay(
                 allow_commit && gesture.direction != 0,
                 gesture.progress,
                 directed_velocity,
+                width,
             );
         // A gesture that never moved still settles on the workspace it started
         // from. That matters when it caught an in-flight keyboard switch:
@@ -1409,254 +1394,6 @@ impl App {
             });
         }
         self.update_workspace_projection();
-    }
-
-    /// Touchpad pinch: forward to the focused surface through
-    /// `pointer-gestures-v1`. The compositor has no zoom of its own, so apps
-    /// (image viewers, browsers, maps) decide what the gesture means.
-    pub(super) fn on_touchpad_pinch_begin(&mut self, fingers: u32, time: u32) {
-        self.note_waking_input();
-        if self.locked {
-            return;
-        }
-        let serial = self.next_serial();
-        let pointer = self.pointer.clone();
-        pointer.gesture_pinch_begin(
-            self,
-            &GesturePinchBeginEvent {
-                serial,
-                time,
-                fingers,
-            },
-        );
-    }
-
-    pub(super) fn on_touchpad_pinch_update(
-        &mut self,
-        delta: Point<f64, Logical>,
-        scale: f64,
-        rotation: f64,
-        time: u32,
-    ) {
-        if self.locked {
-            return;
-        }
-        let pointer = self.pointer.clone();
-        pointer.gesture_pinch_update(
-            self,
-            &GesturePinchUpdateEvent {
-                time,
-                delta,
-                scale,
-                rotation,
-            },
-        );
-    }
-
-    pub(super) fn on_touchpad_pinch_end(&mut self, cancelled: bool, time: u32) {
-        self.note_input();
-        if self.locked {
-            return;
-        }
-        let serial = self.next_serial();
-        let pointer = self.pointer.clone();
-        pointer.gesture_pinch_end(
-            self,
-            &GesturePinchEndEvent {
-                serial,
-                time,
-                cancelled,
-            },
-        );
-    }
-
-    /// Touchpad hold: forward like pinch. A client uses it for a press-and-
-    /// hold (context menu, drag lock) without the compositor guessing.
-    pub(super) fn on_touchpad_hold_begin(&mut self, fingers: u32, time: u32) {
-        self.note_waking_input();
-        if self.locked {
-            return;
-        }
-        let serial = self.next_serial();
-        let pointer = self.pointer.clone();
-        pointer.gesture_hold_begin(
-            self,
-            &GestureHoldBeginEvent {
-                serial,
-                time,
-                fingers,
-            },
-        );
-    }
-
-    pub(super) fn on_touchpad_hold_end(&mut self, cancelled: bool, time: u32) {
-        self.note_input();
-        if self.locked {
-            return;
-        }
-        let serial = self.next_serial();
-        let pointer = self.pointer.clone();
-        pointer.gesture_hold_end(
-            self,
-            &GestureHoldEndEvent {
-                serial,
-                time,
-                cancelled,
-            },
-        );
-    }
-
-    /// Touchpad swipe. Three or more fingers are the compositor's: horizontal
-    /// travel switches workspaces and vertical travel opens or closes the
-    /// overview. Fewer fingers are forwarded so apps can interpret them.
-    pub(super) fn on_touchpad_swipe_begin(&mut self, fingers: u32, time: u32) {
-        self.note_waking_input();
-        if self.locked {
-            return;
-        }
-        if fingers >= 3 {
-            // One compositor gesture at a time; a second device cannot start
-            // a competing swipe.
-            if self.workspace_gesture.is_some() || self.touchpad_swipe.is_some() {
-                return;
-            }
-            self.interrupt_pointer_grab();
-            self.touchpad_swipe = Some(TouchpadSwipe {
-                output: self.workspace_input_output(),
-                fingers,
-                dx: 0.0,
-                dy: 0.0,
-                mode: TouchpadSwipeMode::Undecided,
-            });
-            return;
-        }
-        if self.touchpad_swipe.is_some() {
-            return;
-        }
-        let serial = self.next_serial();
-        let pointer = self.pointer.clone();
-        pointer.gesture_swipe_begin(
-            self,
-            &GestureSwipeBeginEvent {
-                serial,
-                time,
-                fingers,
-            },
-        );
-    }
-
-    pub(super) fn on_touchpad_swipe_update(&mut self, dx: f64, dy: f64, time: u32) {
-        self.note_input();
-        if self.locked {
-            return;
-        }
-        let Some(swipe) = self.touchpad_swipe.as_mut() else {
-            let pointer = self.pointer.clone();
-            pointer.gesture_swipe_update(
-                self,
-                &GestureSwipeUpdateEvent {
-                    time,
-                    delta: Point::from((dx, dy)),
-                },
-            );
-            return;
-        };
-        swipe.dx += dx;
-        swipe.dy += dy;
-        if swipe.mode == TouchpadSwipeMode::Undecided
-            && swipe.dx.abs().max(swipe.dy.abs()) >= TOUCHPAD_SWIPE_THRESHOLD
-        {
-            swipe.mode = if swipe.dx.abs() >= swipe.dy.abs() {
-                TouchpadSwipeMode::Workspace
-            } else {
-                TouchpadSwipeMode::Overview
-            };
-        }
-        let (mode, mut horizontal) = (swipe.mode, swipe.dx);
-        if mode != TouchpadSwipeMode::Workspace {
-            return;
-        }
-        let started = self.workspace_gesture.is_none();
-        if started {
-            let output = self
-                .touchpad_swipe
-                .as_ref()
-                .map_or(self.layout.primary, |swipe| swipe.output);
-            let (from, to, direction, progress, seed, caught) = self.workspace_gesture_seed(output);
-            horizontal += seed as f64;
-            if let Some(swipe) = self.touchpad_swipe.as_mut() {
-                swipe.dx = horizontal;
-            }
-            self.workspace_gesture = Some(WorkspaceGesture {
-                output,
-                from,
-                to,
-                direction,
-                progress,
-                start_x: 0.0,
-                last_delta: horizontal as f32,
-                last_time: time,
-                velocity: 0.0,
-                caught,
-            });
-        }
-        // The first update only anchors the seeded progress; later updates
-        // carry real velocity into the gesture.
-        self.workspace_gesture_motion(horizontal as f32, time);
-        if started && let Some(gesture) = self.workspace_gesture.as_ref() {
-            info!(
-                from = gesture.from,
-                to = gesture.to,
-                direction = gesture.direction,
-                progress = gesture.progress,
-                caught = gesture.caught.is_some(),
-                fingers = self
-                    .touchpad_swipe
-                    .as_ref()
-                    .map(|swipe| swipe.fingers)
-                    .unwrap_or_default(),
-                "touchpad workspace swipe begins"
-            );
-        }
-    }
-
-    pub(super) fn on_touchpad_swipe_end(&mut self, cancelled: bool, time: u32) {
-        self.note_input();
-        if self.locked {
-            return;
-        }
-        if let Some(swipe) = self.touchpad_swipe.take() {
-            match swipe.mode {
-                TouchpadSwipeMode::Workspace => {
-                    self.finish_workspace_gesture(!cancelled, (!cancelled).then_some(time))
-                }
-                TouchpadSwipeMode::Overview if !cancelled => {
-                    // Up opens when closed, down closes when open. A swipe in
-                    // the direction that would overshoot does nothing.
-                    let open = swipe.dy <= -TOUCHPAD_SWIPE_COMMIT && !self.overview;
-                    let close = swipe.dy >= TOUCHPAD_SWIPE_COMMIT && self.overview;
-                    if open || close {
-                        self.toggle_overview_on(if close {
-                            self.overview_output
-                        } else {
-                            swipe.output
-                        });
-                    }
-                }
-                _ => {}
-            }
-            return;
-        }
-        let serial = self.next_serial();
-        let pointer = self.pointer.clone();
-        pointer.gesture_swipe_end(
-            self,
-            &GestureSwipeEndEvent {
-                serial,
-                time,
-                cancelled,
-            },
-        );
     }
 
     pub(super) fn on_pointer_button(&mut self, button: u32, state: ButtonState, time: u32) {

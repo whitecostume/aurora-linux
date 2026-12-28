@@ -436,30 +436,43 @@ impl App {
     /// present so partial requests retain prior settings.
     pub(super) fn apply_pointer_request(
         &mut self,
-        speed: Option<f64>,
-        acceleration: Option<bool>,
-        natural_scroll: Option<bool>,
-        tap_to_click: Option<bool>,
-        mouse_natural_scroll: Option<bool>,
-        scroll_speed: Option<f64>,
+        req: aurora_common::ipc::ControlRequest,
     ) -> String {
-        if let Some(speed) = speed {
-            self.settings.pointer.speed = speed;
-        }
-        if let Some(acceleration) = acceleration {
-            self.settings.pointer.acceleration = acceleration;
-        }
-        if let Some(natural_scroll) = natural_scroll {
-            self.settings.pointer.natural_scroll = natural_scroll;
-        }
-        if let Some(tap_to_click) = tap_to_click {
-            self.settings.pointer.tap_to_click = tap_to_click;
-        }
-        if let Some(natural) = mouse_natural_scroll {
-            self.settings.pointer.mouse_natural_scroll = natural;
-        }
-        if let Some(speed) = scroll_speed {
-            self.settings.pointer.scroll_speed = speed;
+        if let aurora_common::ipc::ControlRequest::PointerApply {
+            speed,
+            acceleration,
+            natural_scroll,
+            tap_to_click,
+            mouse_natural_scroll,
+            scroll_speed,
+            touchpad_gestures,
+            natural_gestures,
+        } = req
+        {
+            if let Some(speed) = speed {
+                self.settings.pointer.speed = speed;
+            }
+            if let Some(acceleration) = acceleration {
+                self.settings.pointer.acceleration = acceleration;
+            }
+            if let Some(natural_scroll) = natural_scroll {
+                self.settings.pointer.natural_scroll = natural_scroll;
+            }
+            if let Some(tap_to_click) = tap_to_click {
+                self.settings.pointer.tap_to_click = tap_to_click;
+            }
+            if let Some(natural) = mouse_natural_scroll {
+                self.settings.pointer.mouse_natural_scroll = natural;
+            }
+            if let Some(speed) = scroll_speed {
+                self.settings.pointer.scroll_speed = speed;
+            }
+            if let Some(enabled) = touchpad_gestures {
+                self.settings.pointer.touchpad_gestures = enabled;
+            }
+            if let Some(natural) = natural_gestures {
+                self.settings.pointer.natural_gestures = natural;
+            }
         }
         self.apply_pointer_settings();
         let devices = self
@@ -469,13 +482,15 @@ impl App {
             .map(|runtime| runtime.pointer_device_names().len())
             .unwrap_or(0);
         format!(
-            "{{\"speed\":{},\"acceleration\":{},\"natural_scroll\":{},\"tap_to_click\":{},\"mouse_natural_scroll\":{},\"scroll_speed\":{},\"devices\":{devices}}}",
+            "{{\"speed\":{},\"acceleration\":{},\"natural_scroll\":{},\"tap_to_click\":{},\"mouse_natural_scroll\":{},\"scroll_speed\":{},\"touchpad_gestures\":{},\"natural_gestures\":{},\"devices\":{devices}}}",
             self.settings.pointer.clamped_speed(),
             self.settings.pointer.acceleration,
             self.settings.pointer.natural_scroll,
             self.settings.pointer.tap_to_click,
             self.settings.pointer.mouse_natural_scroll,
-            self.settings.pointer.wheel_multiplier()
+            self.settings.pointer.wheel_multiplier(),
+            self.settings.pointer.touchpad_gestures,
+            self.settings.pointer.natural_gestures
         )
     }
 }

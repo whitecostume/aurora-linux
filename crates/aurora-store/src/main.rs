@@ -1534,8 +1534,8 @@ impl AuroraApp for App {
         self.width = ctx.width().max(1) as u32;
         self.height = ctx.height().max(1) as u32;
         self.ui.output_scale = ctx.scale_factor();
-        let (feedback, ime) = ctx.feedback_and_ime();
-        self.draw_store(feedback, ime)
+        let (feedback, ime, animator) = ctx.feedback_ime_animator();
+        self.draw_store(feedback, ime, animator)
     }
 
     fn after_present(&mut self, ctx: &mut AppContext<'_>) {

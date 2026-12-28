@@ -697,6 +697,7 @@ struct App {
     disconnected_workspaces: HashMap<String, u32>,
     workspace_gesture: Option<WorkspaceGesture>,
     touchpad_swipe: Option<TouchpadSwipe>,
+    touchpad_pinch: Option<TouchpadPinch>,
     /// Pointer velocity during a move/resize, handed to the snap spring on
     /// release so a flicked window keeps its momentum.
     drag_velocity: Point<f64, Logical>,
@@ -1258,6 +1259,7 @@ fn setup_session_with_outputs(
         disconnected_workspaces: HashMap::new(),
         workspace_gesture: None,
         touchpad_swipe: None,
+        touchpad_pinch: None,
         drag_velocity: Point::from((0.0, 0.0)),
         drag_last: None,
         layers: Vec::new(),

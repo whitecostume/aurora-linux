@@ -202,25 +202,62 @@ impl Shell {
         root.children.push(close_n);
         chrome_regions.push((close, DrawerAction::Close));
 
-        // Tab strip.
+        // Tab strip with matched-geometry SNAPPY sliding capsule (UF35).
         let track = shift(layout.track);
         let mut track_n = SceneNode::new(ids.next(), region_rect(track));
         track_n.radius = 8.0;
         track_n.fill = Some(Fill::Solid(palette.card.as_rgba()));
         root.children.push(track_n);
 
+        let active_tab_index = chrome::DrawerTab::CHOICES
+            .iter()
+            .position(|candidate| *candidate == tab)
+            .unwrap_or(0);
+        if let Some(active_region) = layout.tabs.get(active_tab_index) {
+            let target = aurora_motion::RectSample::new(
+                active_region.x as f32,
+                active_region.y as f32,
+                active_region.width as f32,
+                active_region.height as f32,
+                6.0,
+            );
+            let sample = if let Some(drawer) = self.drawer.as_mut() {
+                match drawer.tab_capsule.as_mut() {
+                    Some(capsule) => {
+                        if self.settings.reduce_motion {
+                            capsule.snap_to(target);
+                        } else if capsule.target() != target {
+                            capsule.set_target(target);
+                        }
+                        capsule.value()
+                    }
+                    None => {
+                        drawer.tab_capsule =
+                            Some(aurora_motion::SpringRect::new(SpringConfig::SNAPPY, target));
+                        target
+                    }
+                }
+            } else {
+                target
+            };
+            let mut pill = SceneNode::new(
+                ids.next(),
+                SceneRect::xywh(
+                    sample.x.round() as i32 + slide,
+                    sample.y.round() as i32,
+                    sample.width.round().max(1.0) as i32,
+                    sample.height.round().max(1.0) as i32,
+                ),
+            );
+            pill.radius = sample.radius;
+            pill.fill = Some(Fill::Solid(palette.launcher_bg.as_rgba()));
+            root.children.push(pill);
+        }
+
         let unread = self.history.unread();
         for (index, region) in layout.tabs.iter().enumerate() {
             let region = shift(*region);
-            let active = chrome::DrawerTab::CHOICES
-                .get(index)
-                .is_some_and(|candidate| *candidate == tab);
-            if active {
-                let mut pill = SceneNode::new(ids.next(), region_rect(region));
-                pill.radius = 6.0;
-                pill.fill = Some(Fill::Solid(palette.launcher_bg.as_rgba()));
-                root.children.push(pill);
-            }
+            let active = index == active_tab_index;
             let label = chrome::DrawerTab::CHOICES[index].label();
             let style = TextStyle::new(9.5 * scale, 12.0 * scale, "Inter").weight(if active {
                 WEIGHT_LABEL

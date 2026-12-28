@@ -328,18 +328,19 @@ pub fn media_controls(media: Rect, scale: f32) -> MediaControls {
 
 /// The card's horizontal offset while a wrong-password shake runs.
 ///
-/// The design's keyframes are `-5 px, +5, -3, +3` over 350 ms, so this is a
-/// damped oscillation that ends exactly at zero. `elapsed_ms` past the shake's
-/// start; anything at or beyond 350 ms is settled.
+/// Uses `aurora_motion::Shake` (`Motion Spec v2` §3 / §4.3: 8 px damped
+/// sinusoidal oscillation, 3 cycles over 360 ms). `elapsed_ms` past the shake's
+/// start; anything at or beyond 360 ms is settled at zero.
 pub fn shake_offset(elapsed_ms: u32) -> f64 {
-    match elapsed_ms {
-        0..=70 => -5.0,
-        71..=140 => 5.0,
-        141..=210 => -3.0,
-        211..=280 => 3.0,
-        281..=350 => -1.0,
-        _ => 0.0,
+    if elapsed_ms >= 360 {
+        return 0.0;
     }
+    let mut shake = aurora_ui::anim::Shake::default();
+    shake.trigger();
+    if elapsed_ms > 0 {
+        shake.step(elapsed_ms as f32 / 1000.0, false);
+    }
+    f64::from(shake.offset())
 }
 
 /// Whether a password attempt should be rejected for being empty.
@@ -374,13 +375,13 @@ pub fn unlock_duration(reduce_motion: bool) -> u32 {
 
 pub fn unlock_progress(elapsed_ms: u32, reduce_motion: bool) -> (i32, f32) {
     let t = (elapsed_ms as f32 / unlock_duration(reduce_motion) as f32).clamp(0.0, 1.0);
-    let eased = 1.0 - (1.0 - t).powi(3);
+    let eased = aurora_ui::anim::CubicBezier::EASE_OUT.ease(t);
     let rise = if reduce_motion {
         0
     } else {
         -(eased * UNLOCK_RISE as f32).round() as i32
     };
-    (rise, 1.0 - eased)
+    (rise, (1.0 - eased).clamp(0.0, 1.0))
 }
 
 #[cfg(test)]
@@ -504,16 +505,19 @@ mod tests {
 
     #[test]
     fn the_shake_is_the_designs_damped_five_pixel_wobble() {
-        // The keyframes: -5, +5, -3, +3, then settle at zero.
-        assert_eq!(shake_offset(0), -5.0);
-        assert_eq!(shake_offset(70), -5.0);
-        assert_eq!(shake_offset(71), 5.0);
-        assert_eq!(shake_offset(141), -3.0);
-        assert_eq!(shake_offset(211), 3.0);
-        assert_eq!(shake_offset(281), -1.0);
-        assert_eq!(shake_offset(350), -1.0);
-        // Settled after the design's 350 ms.
-        assert_eq!(shake_offset(351), 0.0);
+        // Damped sinusoidal Shake (Motion Spec v2): oscillates both positive
+        // and negative with decaying amplitude, then settles cleanly at 0.
+        let mut min_x = 0.0_f64;
+        let mut max_x = 0.0_f64;
+        for ms in (0..360).step_by(10) {
+            let v = shake_offset(ms);
+            min_x = min_x.min(v);
+            max_x = max_x.max(v);
+        }
+        assert!(max_x > 3.0, "expected positive excursion, got {max_x}");
+        assert!(min_x < -2.0, "expected negative excursion, got {min_x}");
+        // Settled after 360 ms.
+        assert_eq!(shake_offset(360), 0.0);
         assert_eq!(shake_offset(10_000), 0.0);
     }
 

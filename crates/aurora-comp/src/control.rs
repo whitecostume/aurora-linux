@@ -447,22 +447,8 @@ impl App {
                 self.inject_pointer_axis(delta_x, delta_y, time);
                 respond_control_ok(&mut stream);
             }
-            ControlRequest::PointerApply {
-                speed,
-                acceleration,
-                natural_scroll,
-                tap_to_click,
-                mouse_natural_scroll,
-                scroll_speed,
-            } => {
-                let data = self.apply_pointer_request(
-                    speed,
-                    acceleration,
-                    natural_scroll,
-                    tap_to_click,
-                    mouse_natural_scroll,
-                    scroll_speed,
-                );
+            req @ ControlRequest::PointerApply { .. } => {
+                let data = self.apply_pointer_request(req);
                 respond_control_data(&mut stream, &data);
             }
             ControlRequest::KeyboardApply {

@@ -270,6 +270,7 @@ impl Shell {
         let height = osd.height.max(1) as i32;
         let kind = osd.kind.clone();
         let value = osd.value.min(100);
+        let smooth_value = osd.display_value.position().clamp(0.0, 100.0);
         let opacity = osd.appear.position().clamp(0.0, 1.0);
 
         let (icon_name, fallback_glyph, label) = match kind.as_str() {
@@ -311,8 +312,8 @@ impl Shell {
             .radius(4.0)
             .bg(palette.search_bg.as_rgba())
             .margin(8.0, 0.0, 0.0, 0.0);
-        if kind != "mute" && value > 0 {
-            let filled = (track_w as f32 * (value as f32 / 100.0)).round() as i32;
+        if kind != "mute" && smooth_value > 0.0 {
+            let filled = (track_w as f32 * (smooth_value / 100.0)).round() as i32;
             if filled > 0 {
                 track = track.child(
                     E::box_()

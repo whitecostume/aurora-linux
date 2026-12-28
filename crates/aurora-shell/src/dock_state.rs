@@ -16,6 +16,9 @@ pub(super) struct AppMenu {
     pub(super) surface: LayerSurface,
     pub(super) pool: SlotPool,
     pub(super) acrylic: Option<OrgAuroraAcrylicV1>,
+    pub(super) anim: Option<OrgAuroraSurfaceAnimV1>,
+    pub(super) anchor_norm: (f64, f64),
+    pub(super) closing: bool,
     pub(super) id: String,
     pub(super) launcher: bool,
     pub(super) dock_source: Option<(wl_output::WlOutput, DockAction, Region)>,
@@ -413,7 +416,10 @@ impl Shell {
         dock_source: Option<(usize, DockAction, Region)>,
         qh: &QueueHandle<Self>,
     ) -> Result<()> {
-        self.close_app_menu();
+        if let Some(menu) = self.app_menu.take() {
+            Self::destroy_overlay_acrylic(menu.acrylic);
+            Self::destroy_surface_anim(menu.anim);
+        }
         self.close_tray_menu();
         self.close_dock_windows();
         let dock = dock_source.map(|(index, _, _)| &self.docks[index]);
@@ -467,12 +473,37 @@ impl Shell {
             region.height,
             10.0,
         );
+        let anchor_norm = (
+            (f64::from(x) / f64::from(size.0.max(1))).clamp(0.0, 1.0),
+            (f64::from(y) / f64::from(size.1.max(1))).clamp(0.0, 1.0),
+        );
+        let anim = (!self.settings.reduce_motion)
+            .then(|| self.create_surface_anim(surface.wl_surface(), AnimTarget::AppMenu, qh))
+            .flatten();
+        if let Some(a) = anim.as_ref() {
+            a.set_from_transform(0.0, 0.0, 0.94, 0.94, anchor_norm.0, anchor_norm.1);
+            a.set_from_opacity(0.0);
+            a.animate_transform(
+                0.0,
+                0.0,
+                1.0,
+                1.0,
+                anchor_norm.0,
+                anchor_norm.1,
+                AnimCurve::SpringSnappy,
+                0,
+            );
+            a.animate_opacity(1.0, AnimCurve::EaseStandard, 120);
+        }
         surface.commit();
         self.app_menu = Some(AppMenu {
             feedback: aurora_ui::Feedback::default(),
             surface,
             pool,
             acrylic,
+            anim,
+            anchor_norm,
+            closing: false,
             id,
             launcher,
             dock_source,
@@ -490,8 +521,36 @@ impl Shell {
     }
 
     pub(super) fn close_app_menu(&mut self) {
+        let reduce = self.settings.reduce_motion;
+        if let Some(menu) = self.app_menu.as_mut()
+            && !reduce
+            && !menu.closing
+            && let Some(a) = menu.anim.as_ref()
+        {
+            menu.closing = true;
+            menu.surface
+                .set_keyboard_interactivity(KeyboardInteractivity::None);
+            a.animate_transform(
+                0.0,
+                0.0,
+                0.94,
+                0.94,
+                menu.anchor_norm.0,
+                menu.anchor_norm.1,
+                AnimCurve::SpringSnappy,
+                0,
+            );
+            a.animate_opacity(0.0, AnimCurve::EaseStandard, 120);
+            menu.surface.commit();
+            for dock in &mut self.docks {
+                dock.hover = None;
+            }
+            self.dirty = true;
+            return;
+        }
         if let Some(menu) = self.app_menu.take() {
             Self::destroy_overlay_acrylic(menu.acrylic);
+            Self::destroy_surface_anim(menu.anim);
             for dock in &mut self.docks {
                 dock.hover = None;
             }
@@ -652,7 +711,8 @@ impl Shell {
                     } else {
                         self.spawn_app_id(&app_id);
                         if !self.tracked_pids_for_app(&app_id).is_empty() {
-                            self.docks[index].motion.launching = Some((app_id, Instant::now()));
+                            let reduce = self.settings.reduce_motion;
+                            self.docks[index].motion.trigger_launch(&app_id, reduce);
                             self.dirty = true;
                         }
                     }

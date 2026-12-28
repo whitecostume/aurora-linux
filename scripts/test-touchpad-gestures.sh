@@ -45,7 +45,7 @@ RUST_LOG="${RUST_LOG:-aurora_comp=info,smithay=error}" \
     --backend headless \
     --socket "$SOCKET" \
     --screenshot "$OUT" \
-    --screenshot-frame 200 \
+    --screenshot-frame 245 \
     --exit-after-frames 260 \
     --test-touchpad-gesture \
     >"$COMP_LOG" 2>&1 &
@@ -86,10 +86,19 @@ grep -q "opening overview" <<<"$CLEAN_LOG" ||
     fail "the vertical swipe did not open the overview"
 grep -q "closing overview" <<<"$CLEAN_LOG" ||
     fail "the downward swipe did not close the overview"
+# UF37: 4-finger pinch inward triggers the launcher; 3-finger right-edge swipe
+# triggers the Smart Centre drawer.
+grep -q "touchpad pinch launcher gesture" <<<"$CLEAN_LOG" ||
+    fail "the 4-finger pinch did not trigger the launcher"
+grep -q "touchpad edge drawer gesture" <<<"$CLEAN_LOG" ||
+    fail "the right-edge swipe did not trigger the Smart Centre drawer"
 
-# Pinch and hold are forwarded to the focused window.
+# Pinch and hold are forwarded to the focused window (2-finger only; 4-finger is consumed).
 grep -q "gesture-pinch-begin fingers=2" "$CLIENT_LOG" ||
     fail "the client did not receive pinch begin"
+if grep -q "gesture-pinch-begin fingers=4" "$CLIENT_LOG"; then
+    fail "a four-finger pinch leaked to the client"
+fi
 grep -q "gesture-pinch-update" "$CLIENT_LOG" ||
     fail "the client did not receive pinch updates"
 grep -q "gesture-pinch-end cancelled=0" "$CLIENT_LOG" ||

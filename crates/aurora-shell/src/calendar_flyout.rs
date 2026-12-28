@@ -39,6 +39,8 @@ pub(super) struct CalendarFlyout {
     pub(super) focus: Option<CalendarControl>,
     pub(super) anim: Option<OrgAuroraSurfaceAnimV1>,
     pub(super) appear: Spring,
+    /// Horizontal month-switch slide offset (`SNAPPY`, `±28 -> 0 px`).
+    pub(super) month_slide: Spring,
     pub(super) closing: bool,
     pub(super) configured: bool,
 }
@@ -135,7 +137,10 @@ impl Shell {
             existing.closing = false;
             if let Some(anim) = existing.anim.as_ref() {
                 anim.animate_transform(0.0, 0.0, 1.0, 1.0, 0.5, 0.0, AnimCurve::SpringSnappy, 0);
-                anim.animate_opacity(1.0, AnimCurve::SpringSnappy, 0);
+                anim.animate_opacity(1.0, AnimCurve::EaseStandard, 120);
+                if anim.version() >= 2 {
+                    anim.animate_blur_strength(1.0, AnimCurve::EaseStandard, 120);
+                }
             } else {
                 existing.appear.set_target(1.0);
             }
@@ -175,10 +180,14 @@ impl Shell {
         let pool = SlotPool::new(pool_size, &self.shm).context("creating the calendar pool")?;
         let anim = self.create_surface_anim(layer.wl_surface(), AnimTarget::Calendar, qh);
         if let Some(anim) = anim.as_ref() {
-            anim.set_from_transform(0.0, -8.0, 1.0, 1.0, 0.5, 0.0);
+            anim.set_from_transform(0.0, -6.0, 0.94, 0.94, 0.5, 0.0);
             anim.set_from_opacity(0.0);
             anim.animate_transform(0.0, 0.0, 1.0, 1.0, 0.5, 0.0, AnimCurve::SpringSnappy, 0);
-            anim.animate_opacity(1.0, AnimCurve::SpringSnappy, 0);
+            anim.animate_opacity(1.0, AnimCurve::EaseStandard, 120);
+            if anim.version() >= 2 {
+                anim.set_from_blur_strength(0.0);
+                anim.animate_blur_strength(1.0, AnimCurve::EaseStandard, 120);
+            }
         }
         let mut appear = Spring::new(SpringConfig::SNAPPY, 0.0);
         appear.set_target(1.0);
@@ -215,6 +224,7 @@ impl Shell {
             focus: None,
             anim,
             appear,
+            month_slide: Spring::new(SpringConfig::SNAPPY, 0.0),
             closing: false,
             configured: false,
         });
@@ -259,8 +269,13 @@ impl Shell {
     }
 
     fn select_calendar_date(panel: &mut CalendarFlyout, year: i32, month: u32, day: u32) {
-        if (panel.year, panel.month) != (year, month) {
+        let old_key = panel.year * 12 + panel.month as i32;
+        let new_key = year * 12 + month as i32;
+        if old_key != new_key {
             eprintln!("calendar month {year}-{month:02}");
+            let dir = if new_key > old_key { 1.0 } else { -1.0 };
+            panel.month_slide.snap_to(dir * 28.0);
+            panel.month_slide.set_target(0.0);
         }
         eprintln!("calendar selected day {day}");
         panel.year = year;
@@ -371,8 +386,11 @@ impl Shell {
         }
         calendar.closing = true;
         if let Some(anim) = calendar.anim.as_ref() {
-            anim.animate_transform(0.0, -8.0, 1.0, 1.0, 0.5, 0.0, AnimCurve::SpringSnappy, 0);
-            anim.animate_opacity(0.0, AnimCurve::SpringSnappy, 0);
+            anim.animate_transform(0.0, -6.0, 0.94, 0.94, 0.5, 0.0, AnimCurve::SpringSnappy, 0);
+            anim.animate_opacity(0.0, AnimCurve::EaseStandard, 120);
+            if anim.version() >= 2 {
+                anim.animate_blur_strength(0.0, AnimCurve::EaseStandard, 120);
+            }
         } else {
             calendar.appear.set_target(0.0);
         }
@@ -383,11 +401,19 @@ impl Shell {
         calendar.surface.commit();
     }
 
-    /// Step the flyout's spring and drop it once a close has finished.
+    /// Step the flyout's springs and drop it once a close has finished.
     pub(super) fn tick_calendar(&mut self, dt: f32) {
+        let reduce = self.settings.reduce_motion;
         let Some(calendar) = self.calendar.as_mut() else {
             return;
         };
+        if !calendar.month_slide.is_settled() {
+            if reduce {
+                calendar.month_slide.snap_to(0.0);
+            } else {
+                calendar.month_slide.step(dt);
+            }
+        }
         if calendar.anim.is_some() {
             return;
         }
@@ -398,11 +424,12 @@ impl Shell {
         }
     }
 
-    /// Whether the flyout's open or close animation is still running.
+    /// Whether the flyout's open/close or month-slide animation is still running.
     pub(super) fn calendar_animating(&self) -> bool {
-        self.calendar
-            .as_ref()
-            .is_some_and(|calendar| !calendar.appear.is_settled())
+        self.calendar.as_ref().is_some_and(|calendar| {
+            (calendar.anim.is_none() && !calendar.appear.is_settled())
+                || (!self.settings.reduce_motion && !calendar.month_slide.is_settled())
+        })
     }
 
     // --- smart centre -----------------------------------------------------

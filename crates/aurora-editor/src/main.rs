@@ -112,6 +112,8 @@ struct App {
     draft: Option<PathBuf>,
     drafts: Option<drafts::Session>,
     ime_preedit: Option<(String, i32, i32)>,
+    tab_transition: aurora_ui::widgets::motion::ViewTransition<(bool, usize)>,
+    side_transition: aurora_ui::widgets::motion::ViewTransition<bool>,
 }
 impl App {
     fn new(settings: &Settings, initial: Option<PathBuf>) -> Self {
@@ -167,6 +169,8 @@ impl App {
             draft: None,
             drafts: None,
             ime_preedit: None,
+            tab_transition: aurora_ui::widgets::motion::ViewTransition::default(),
+            side_transition: aurora_ui::widgets::motion::ViewTransition::default(),
         };
         if let Some(p) = initial {
             if p.is_dir() {
@@ -344,18 +348,60 @@ impl AuroraApp for App {
         self.width = ctx.width();
         self.height = ctx.height();
         let mut root = self.draw();
+        let animator = ctx.animator();
+        // UF36: editor-specific Motion v2 animations applied post-layout so
+        // `view/` layout bounds stay exact for `just editor-reference`.
+        // 1) Tab switch / tab close settle on tab strip + subtle content fade.
+        let (tab_gen, _) = self.tab_transition.observe((self.home, self.active), 0);
+        if tab_gen > 0
+            && let Some(target) = aurora_ui::widgets::motion::find_node_mut(&mut root, "tabs")
+        {
+            aurora_ui::widgets::motion::apply_view_transition(
+                target,
+                animator,
+                "editor.tabs",
+                tab_gen,
+                0.0,
+                0.0,
+                aurora_ui::anim::SpringConfig::SNAPPY,
+            );
+        }
+        // 2) Find & replace bar smooth slide-down reveal.
+        if self.search.open
+            && let Some(find_node) = aurora_ui::widgets::motion::find_node_mut(&mut root, "find")
+        {
+            aurora_ui::widgets::motion::apply_panel_reveal(
+                find_node,
+                animator,
+                "editor.find",
+                0.0,
+                -22.0,
+                1.0,
+            );
+        }
+        // 3) Sidebar fold/reveal horizontal spring slide.
+        let (side_gen, _) = self.side_transition.observe(self.side, 0);
+        if self.side
+            && side_gen > 0
+            && let Some(tree_node) = aurora_ui::widgets::motion::find_node_mut(&mut root, "tree")
+        {
+            aurora_ui::widgets::motion::apply_view_transition(
+                tree_node,
+                animator,
+                "editor.side",
+                side_gen,
+                -18.0,
+                0.0,
+                aurora_ui::anim::SpringConfig::SMOOTH,
+            );
+        }
         aurora_ui::widgets::chrome::visit_controls(
             &mut root,
             (self.width, self.height),
             |node, _, _| {
                 if node.semantics.as_ref().is_some_and(|s| s.role == "button") {
                     let hovered = node.name == self.hover_name;
-                    aurora_ui::widgets::chrome::hover_fill(
-                        node,
-                        ctx.animator(),
-                        &self.theme,
-                        hovered,
-                    );
+                    aurora_ui::widgets::chrome::hover_fill(node, animator, &self.theme, hovered);
                 }
             },
         );

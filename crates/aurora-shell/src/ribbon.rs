@@ -40,6 +40,33 @@ pub(super) struct Ribbon {
     /// Workspace chip hit areas. Kept separate from `regions` because the
     /// overview also switches workspaces and reads this list.
     workspace_regions: Vec<(Region, u32)>,
+    /// Matched-geometry sliding capsule for the active workspace chip
+    /// (`Motion Spec v2` §4.2: `SNAPPY` `SpringRect`).
+    pub(super) ws_capsule: Option<aurora_motion::SpringRect>,
+}
+
+impl Ribbon {
+    pub(super) fn capsule_animating(&self) -> bool {
+        self.ws_capsule
+            .as_ref()
+            .is_some_and(|capsule| !capsule.is_settled())
+    }
+
+    pub(super) fn tick_capsule(&mut self, dt: f32, reduce_motion: bool) -> bool {
+        let Some(capsule) = self.ws_capsule.as_mut() else {
+            return false;
+        };
+        if capsule.is_settled() {
+            return false;
+        }
+        if reduce_motion {
+            let target = capsule.target();
+            capsule.snap_to(target);
+        } else {
+            capsule.step(dt);
+        }
+        true
+    }
 }
 
 impl Shell {
@@ -99,6 +126,7 @@ impl Shell {
             configured: false,
             regions: Vec::new(),
             workspace_regions: Vec::new(),
+            ws_capsule: None,
         });
         self.chrome_input_enabled.push(true);
         Ok(())
@@ -402,6 +430,54 @@ impl Shell {
         );
 
         // Workspace chips (B20: optional custom name with compact fallback).
+        // UF35: slide the active workspace capsule smoothly with SNAPPY SpringRect.
+        let active_capsule = layout.chips.get(workspace as usize).map(|active_region| {
+            let target = aurora_motion::RectSample::new(
+                active_region.x as f32,
+                active_region.y as f32,
+                active_region.width as f32,
+                active_region.height as f32,
+                6.0,
+            );
+            let ribbon = &mut self.ribbons[index];
+            let sample = match ribbon.ws_capsule.as_mut() {
+                Some(capsule) => {
+                    if self.settings.reduce_motion {
+                        capsule.snap_to(target);
+                    } else if capsule.target() != target {
+                        capsule.set_target(target);
+                    }
+                    capsule.value()
+                }
+                None => {
+                    ribbon.ws_capsule =
+                        Some(aurora_motion::SpringRect::new(SpringConfig::SNAPPY, target));
+                    target
+                }
+            };
+            let sliding = ribbon.capsule_animating();
+            (sample, sliding)
+        });
+        let capsule_sliding = active_capsule.is_some_and(|(_, sliding)| sliding);
+        if let Some((sample, true)) = active_capsule {
+            let mut pill = SceneNode::new(
+                ids.next(),
+                SceneRect::xywh(
+                    sample.x.round() as i32,
+                    sample.y.round() as i32,
+                    sample.width.round().max(1.0) as i32,
+                    sample.height.round().max(1.0) as i32,
+                ),
+            );
+            pill.radius = sample.radius;
+            pill.fill = Some(Fill::Solid(palette.card.as_rgba()));
+            pill.stroke = Some(Stroke::new(palette.hairline.as_rgba(), 1.0));
+            let mut dot = SceneNode::new(ids.next(), SceneRect::xywh(6, 8, 4, 4));
+            dot.fill = Some(Fill::Solid(palette.accent.as_rgba()));
+            dot.radius = 2.0;
+            pill.children.push(dot);
+            root.children.push(pill);
+        }
         for (ws_index, region) in layout.chips.iter().enumerate() {
             let number = ws_index + 1;
             let active = ws_index as u32 == workspace;
@@ -424,7 +500,7 @@ impl Shell {
                     },
                 ));
             chip.radius = 6.0;
-            if active {
+            if active && !capsule_sliding {
                 chip.fill = Some(Fill::Solid(palette.card.as_rgba()));
                 chip.stroke = Some(Stroke::new(palette.hairline.as_rgba(), 1.0));
                 let mut dot = SceneNode::new(ids.next(), SceneRect::xywh(6, 8, 4, 4));

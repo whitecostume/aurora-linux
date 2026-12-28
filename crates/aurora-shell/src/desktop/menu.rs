@@ -766,12 +766,20 @@ impl Popup {
             if self.actions.is_empty()
                 && let Some(a) = &self.anim
             {
-                let x = (r.left + r.right) as f64 / (2. * w as f64);
-                let y = (r.top + r.bottom) as f64 / (2. * h as f64);
-                a.set_from_transform(0., 0., 0.98, 0.98, x, y);
+                let (ax, ay) = match &self.mode {
+                    Mode::Menu { at, .. } => (
+                        (f64::from(at.0) / f64::from(w.max(1))).clamp(0.0, 1.0),
+                        (f64::from(at.1) / f64::from(h.max(1))).clamp(0.0, 1.0),
+                    ),
+                    _ => (
+                        (r.left + r.right) as f64 / (2. * w as f64),
+                        (r.top + r.bottom) as f64 / (2. * h as f64),
+                    ),
+                };
+                a.set_from_transform(0., 0., 0.94, 0.94, ax, ay);
                 a.set_from_opacity(0.);
-                a.animate_transform(0., 0., 1., 1., x, y, AnimCurve::EaseOut, 180);
-                a.animate_opacity(1., AnimCurve::EaseStandard, 180);
+                a.animate_transform(0., 0., 1., 1., ax, ay, AnimCurve::SpringSnappy, 0);
+                a.animate_opacity(1., AnimCurve::EaseStandard, 120);
             }
         }
         self.actions = targets

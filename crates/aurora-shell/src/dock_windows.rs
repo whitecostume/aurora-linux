@@ -490,6 +490,7 @@ impl Shell {
         &self,
         output: &wl_output::WlOutput,
         region: Region,
+        prev_origin: Option<(f64, f64)>,
         mode: Mode,
         keyboard: bool,
         qh: &QueueHandle<Self>,
@@ -526,11 +527,39 @@ impl Shell {
             .then(|| self.create_surface_anim(surface.wl_surface(), AnimTarget::DockPanel, qh))
             .flatten();
         if let Some(a) = anim.as_ref() {
-            let duration = if mode == Mode::Expose { 340 } else { 220 };
-            a.set_from_transform(0., 0., 0.97, 0.97, 0.5, 0.5);
-            a.set_from_opacity(0.);
-            a.animate_transform(0., 0., 1., 1., 0.5, 0.5, AnimCurve::EaseOut, duration);
-            a.animate_opacity(1., AnimCurve::EaseStandard, duration);
+            let (ax, ay) = if mode == Mode::Expose {
+                (0.5, 0.5)
+            } else {
+                match self.settings.dock.position {
+                    aurora_common::settings::DockPosition::Left => (0.0, 0.5),
+                    aurora_common::settings::DockPosition::Right => (1.0, 0.5),
+                    aurora_common::settings::DockPosition::Bottom => (0.5, 1.0),
+                }
+            };
+            let (curve, opacity_ms, from_scale) = if mode == Mode::Expose {
+                (AnimCurve::SpringFluid, 200, 0.96)
+            } else {
+                (AnimCurve::SpringSnappy, 120, 0.94)
+            };
+            let (dx, dy, from_scale, from_opacity) =
+                if let Some((px, py)) = prev_origin.filter(|_| mode == Mode::Preview) {
+                    (
+                        (px - region.x).clamp(-320.0, 320.0),
+                        (py - region.y).clamp(-320.0, 320.0),
+                        0.98,
+                        0.85,
+                    )
+                } else {
+                    (0.0, 0.0, from_scale, 0.0)
+                };
+            a.set_from_transform(dx, dy, from_scale, from_scale, ax, ay);
+            a.set_from_opacity(from_opacity);
+            a.animate_transform(0., 0., 1., 1., ax, ay, curve, 0);
+            a.animate_opacity(1., AnimCurve::EaseStandard, opacity_ms);
+            if a.version() >= 2 && prev_origin.is_none() {
+                a.set_from_blur_strength(0.);
+                a.animate_blur_strength(1., AnimCurve::EaseStandard, opacity_ms);
+            }
         }
         surface.commit();
         Ok(WindowPanel {
@@ -547,6 +576,45 @@ impl Shell {
         self.dock_windows
             .as_ref()
             .is_some_and(|menu| menu.on_output(output))
+    }
+
+    /// Open or toggle App Exposé for `app_id` on `output_index` (UF37 3-finger swipe down).
+    pub(super) fn toggle_app_expose_for_gesture(
+        &mut self,
+        output_index: u32,
+        app_id: &str,
+        qh: &QueueHandle<Self>,
+    ) {
+        if self
+            .dock_windows
+            .as_ref()
+            .is_some_and(|m| m.mode == Mode::Expose)
+        {
+            self.close_dock_windows();
+            return;
+        }
+        let Some(dock_index) = self
+            .docks
+            .iter()
+            .position(|d| self.output_index(&d.output) == output_index)
+            .or_else(|| (!self.docks.is_empty()).then_some(0))
+        else {
+            return;
+        };
+        let canonical_target = chrome::canonical_app_id(app_id);
+        let target = self.docks[dock_index]
+            .regions
+            .iter()
+            .find(|(_, action)| {
+                self.dock_app_id(*action)
+                    .is_some_and(|id| chrome::canonical_app_id(id) == canonical_target)
+            })
+            .copied();
+        if let Some((cell, action)) = target
+            && let Err(err) = self.open_panel(dock_index, action, cell, Mode::Expose, true, qh)
+        {
+            eprintln!("app expose gesture open failed: {err:#}");
+        }
     }
 
     pub(super) fn close_dock_windows(&mut self) {
@@ -692,6 +760,16 @@ impl Shell {
         pinned: bool,
         qh: &QueueHandle<Self>,
     ) -> Result<()> {
+        let prev_origin = self
+            .dock_windows
+            .as_ref()
+            .filter(|m| {
+                mode == Mode::Preview
+                    && m.mode == Mode::Preview
+                    && m.output == self.docks[index].output
+                    && m.action != action
+            })
+            .map(|m| (m.layout.region.x, m.layout.region.y));
         let return_focus = self.docks[index].keyboard == Some(action)
             || self
                 .dock_windows
@@ -723,7 +801,7 @@ impl Shell {
             0,
             &self.panel_metrics(&app_id, &rows, mode, &output),
         );
-        let list = self.new_window_panel(&output, layout.region, mode, pinned, qh)?;
+        let list = self.new_window_panel(&output, layout.region, prev_origin, mode, pinned, qh)?;
         let selected = pinned.then(|| rows.first().map_or(Target::New, |r| Target::Window(r.id)));
         self.dock_windows = Some(DockWindows {
             app_id,

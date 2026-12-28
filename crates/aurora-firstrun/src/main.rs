@@ -95,7 +95,7 @@ const KEYBOARDS: &[(&str, &str)] = &[
 
 const STEPS: [&str; 4] = ["Language", "Keyboard", "Appearance", "Ready"];
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 enum Step {
     Language,
     Keyboard,
@@ -316,6 +316,7 @@ fn run_wizard() -> Result<()> {
         regions: Vec::new(),
         finished: false,
         status: String::new(),
+        step_transition: aurora_ui::widgets::motion::ViewTransition::default(),
     };
 
     let mut config = AppConfig::new("org.aurora.FirstRun", "Aurora Setup", 900, 620);
@@ -366,6 +367,7 @@ struct App {
     /// the session can start the desktop.
     finished: bool,
     status: String,
+    step_transition: aurora_ui::widgets::motion::ViewTransition<Step>,
 }
 
 /// Where the wizard records its own completion, so a second login goes
@@ -980,7 +982,26 @@ impl AuroraApp for App {
     fn build(&mut self, ctx: &mut AppContext<'_>) -> SceneNode {
         self.width = ctx.width().max(1) as u32;
         self.height = ctx.height().max(1) as u32;
-        draw(self, ctx.scale_factor())
+        let mut root = draw(self, ctx.scale_factor());
+        // UF36: directional slide + cross-fade between wizard steps.
+        let (step_gen, step_dir) = self.step_transition.observe_ord(self.step);
+        if step_gen > 0 {
+            let dir = if step_dir == 0 {
+                1.0
+            } else {
+                f32::from(step_dir)
+            };
+            aurora_ui::widgets::motion::apply_view_transition(
+                &mut root,
+                ctx.animator(),
+                "firstrun.step",
+                step_gen,
+                dir * 28.0,
+                0.0,
+                aurora_ui::anim::SpringConfig::SMOOTH,
+            );
+        }
+        root
     }
 
     fn on_pointer(&mut self, ctx: &mut AppContext<'_>, event: PointerInput) {

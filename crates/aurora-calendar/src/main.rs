@@ -69,6 +69,7 @@ fn main() -> Result<()> {
         reveal_focus: false,
         last_text_size: settings.text_size,
         pending_dumps: Vec::new(),
+        month_transition: aurora_ui::widgets::motion::ViewTransition::default(),
     };
 
     run_app(config, app)?;
@@ -92,6 +93,7 @@ struct CalendarApp {
     reveal_focus: bool,
     last_text_size: aurora_common::settings::TextSize,
     pending_dumps: Vec<(String, aurora_text::InputRect, i32)>,
+    month_transition: aurora_ui::widgets::motion::ViewTransition<(i32, u32)>,
 }
 
 impl CalendarApp {
@@ -324,7 +326,40 @@ impl AuroraApp for CalendarApp {
         }
         self.hits = frame.hits;
         self.pending_dumps = frame.dumps;
-        frame.root
+        let month_key = (self.selected.year(), self.selected.month());
+        let (month_gen, month_dir) = self.month_transition.observe_ord(month_key);
+        let mut root = frame.root;
+        // UF36: horizontal month slide on month change + modal dialog reveal.
+        if month_gen > 0
+            && let Some(month_node) =
+                aurora_ui::widgets::motion::find_node_mut(&mut root, "cal.month")
+        {
+            let dir = if month_dir == 0 {
+                1.0
+            } else {
+                f32::from(month_dir)
+            };
+            aurora_ui::widgets::motion::apply_view_transition(
+                month_node,
+                ctx.animator(),
+                "cal.month.slide",
+                month_gen,
+                dir * 32.0,
+                0.0,
+                aurora_ui::anim::SpringConfig::SNAPPY,
+            );
+        }
+        if modal && let Some(dialog) = root.children.last_mut() {
+            aurora_ui::widgets::motion::apply_panel_reveal(
+                dialog,
+                ctx.animator(),
+                "cal.modal",
+                0.0,
+                8.0,
+                0.94,
+            );
+        }
+        root
     }
 
     fn after_present(&mut self, ctx: &mut AppContext<'_>) {

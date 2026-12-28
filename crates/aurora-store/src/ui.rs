@@ -152,6 +152,11 @@ pub(super) struct State {
     opened_updates: bool,
     pub(super) output_scale: f32,
     glyphs: HashMap<(&'static str, bool), Option<image::RgbaImage>>,
+    route_transition: aurora_ui::widgets::motion::ViewTransition<String>,
+    hovered_card_id: Option<String>,
+    card_lifts: HashMap<String, f32>,
+    smooth_progress: HashMap<usize, f32>,
+    progress_slot: usize,
 }
 
 impl State {
@@ -1320,21 +1325,44 @@ impl App {
             }
             visible += 1;
             let action = Control::Detail(entry.selection());
+            let hovered = self.is_hovered(r) || self.ui.hover_fixture.as_ref() == Some(&action);
+            if hovered {
+                self.ui.hovered_card_id = Some(entry.app.id.clone());
+            }
+            let lift = self
+                .ui
+                .card_lifts
+                .get(&entry.app.id)
+                .copied()
+                .unwrap_or(0.0);
+            let draw_r = if lift.abs() > 0.01 {
+                rect(r.x, r.y - 2.5 * lift, r.width, r.height)
+            } else {
+                r
+            };
             box_at(
                 canvas,
-                r,
+                draw_r,
                 10.0,
-                panel_fill(
-                    self.theme,
-                    self.is_hovered(r) || self.ui.hover_fixture.as_ref() == Some(&action),
-                ),
-                Some(palette_line(self.theme, false)),
+                panel_fill(self.theme, hovered),
+                Some(if lift > 0.15 {
+                    alpha(self.theme.accent, (64.0 * lift).round() as u8)
+                } else {
+                    palette_line(self.theme, false)
+                }),
             );
-            self.app_copy(canvas, r, entry, entry.summary(), r.right() - 36.0, false);
+            self.app_copy(
+                canvas,
+                draw_r,
+                entry,
+                entry.summary(),
+                draw_r.right() - 36.0,
+                false,
+            );
             self.glyph(
                 canvas,
                 "arrow-right",
-                rect(r.right() - 24.0, r.center_y() - 6.5, 13.0, 13.0),
+                rect(draw_r.right() - 24.0, draw_r.center_y() - 6.5, 13.0, 13.0),
             );
             self.ring(canvas, r, &action);
             self.add_control(r, action);
@@ -1351,9 +1379,20 @@ impl App {
     }
 
     fn progress(&mut self, canvas: &mut GpuPainter, r: Rect, progress: Option<u8>) {
+        let slot = self.ui.progress_slot;
+        self.ui.progress_slot += 1;
         let bar = rect(r.x, r.center_y() - 2.0, 84.0, 4.0);
         box_at(canvas, bar, 2.0, palette_line(self.theme, true), None);
-        let width = bar.width * progress.map_or(0.28, |percent| percent as f32 / 100.0);
+        let target_frac = progress.map_or(0.28, |percent| percent as f32 / 100.0);
+        let smooth_frac = self
+            .ui
+            .smooth_progress
+            .get(&slot)
+            .copied()
+            .unwrap_or(target_frac)
+            .clamp(0.0, 1.0);
+        self.ui.smooth_progress.insert(slot, target_frac);
+        let width = bar.width * smooth_frac;
         if width > 0.0 {
             box_at(
                 canvas,
@@ -2467,7 +2506,41 @@ impl App {
         &mut self,
         feedback: &mut aurora_ui::Feedback,
         ime: &aurora_ui::ime::TextInputSession,
+        animator: &mut aurora_ui::anim::Animator,
     ) -> SceneNode {
+        // UF36: advance TACTILE hover micro-lifts for cards and SMOOTH progress bars.
+        let hovered_id = self.ui.hovered_card_id.take();
+        if let Some(id) = hovered_id.as_deref() {
+            self.ui.card_lifts.entry(id.to_owned()).or_insert(0.0);
+        }
+        let lift_keys: Vec<String> = self.ui.card_lifts.keys().cloned().collect();
+        for id in lift_keys {
+            let target = if hovered_id.as_deref() == Some(id.as_str()) {
+                1.0
+            } else {
+                0.0
+            };
+            let v = animator.spring(
+                format!("store.card.lift.{id}"),
+                target,
+                aurora_ui::anim::SpringConfig::TACTILE,
+            );
+            if target == 0.0 && v.abs() < 0.002 {
+                self.ui.card_lifts.remove(&id);
+            } else {
+                self.ui.card_lifts.insert(id, v);
+            }
+        }
+        let prev_targets: Vec<(usize, f32)> = self.ui.smooth_progress.drain().collect();
+        for (slot, target) in prev_targets {
+            let v = animator.spring(
+                format!("store.progress.{slot}"),
+                target,
+                aurora_ui::anim::SpringConfig::SMOOTH,
+            );
+            self.ui.smooth_progress.insert(slot, v);
+        }
+        self.ui.progress_slot = 0;
         if self.library.loaded
             && let Some(reference) = self.ui.requested_remove.take()
             && let Some(app) = self
@@ -2667,7 +2740,25 @@ impl App {
             });
         let fx = feedback.paint_nodes(&mut canvas.ids, &self.theme, controls);
         canvas.extend(fx);
-        canvas.into_node()
+        let mut root = canvas.into_node();
+        // UF36: smooth SMOOTH + FADE transition when navigating between pages or app detail.
+        let route_key = format!(
+            "{:?}:{}:{}",
+            self.ui.page,
+            self.ui.category,
+            self.ui.selection.as_ref().map_or("", |s| s.id.as_str())
+        );
+        let (route_gen, _) = self.ui.route_transition.observe(route_key, 0);
+        aurora_ui::widgets::motion::apply_view_transition(
+            &mut root,
+            animator,
+            "store.route",
+            route_gen,
+            0.0,
+            8.0,
+            aurora_ui::anim::SpringConfig::SMOOTH,
+        );
+        root
     }
 
     fn fire_store(&mut self, action: Control) {

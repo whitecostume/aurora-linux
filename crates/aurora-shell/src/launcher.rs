@@ -170,6 +170,18 @@ impl Shell {
         let per_page = self.launcher_layout(recent_count, 0, 0).page_size;
         let launcher = self.launcher.as_mut().expect("checked above");
         launcher.feedback.sample(self.settings.reduce_motion);
+        let stagger_active = launcher.stagger_active && !self.settings.reduce_motion;
+        let stagger_elapsed = launcher.stagger_elapsed;
+        let stagger_schedule = aurora_motion::Stagger::new(0.016, 0.100);
+        let stagger_factor = |index: usize| -> f32 {
+            if !stagger_active {
+                return 1.0;
+            }
+            let delay = stagger_schedule.delay_for(index);
+            let t = ((stagger_elapsed - delay) / launcher_state::LAUNCHER_STAGGER_ITEM_SECS)
+                .clamp(0.0, 1.0);
+            aurora_motion::CubicBezier::EASE_OUT.ease(t)
+        };
         let focus = launcher.focus;
         if !search_mode {
             launcher.selected = launcher.selected.min(results.len().saturating_sub(1));
@@ -299,6 +311,14 @@ impl Shell {
         }
         let search_rect = region_rect(layout.search);
         let mut search_node = SceneNode::new(ids.next(), search_rect);
+        if stagger_active {
+            let p = stagger_factor(0);
+            search_node.opacity = p;
+            if p < 0.999 {
+                search_node.transform =
+                    Some(aurora_scene::NodeTransform::translate(0.0, (1.0 - p) * 6.0));
+            }
+        }
         search_node.radius = 16.0;
         search_node.fill = Some(Fill::Solid(palette.launcher_bg.as_rgba()));
         search_node.stroke = Some(Stroke::new(palette.glass_border.as_rgba(), 1.0));
@@ -630,6 +650,16 @@ impl Shell {
                     .as_ref()
                     .map_or(0.0, |l| l.feedback.hover_amount(tile, focused));
                 let mut tile_node = SceneNode::new(ids.next(), region_rect(tile));
+                if stagger_active {
+                    let p = stagger_factor(visible + 1);
+                    tile_node.opacity = p;
+                    if p < 0.999 {
+                        tile_node.transform = Some(aurora_scene::NodeTransform::translate(
+                            0.0,
+                            (1.0 - p) * 10.0,
+                        ));
+                    }
+                }
                 tile_node.radius = 16.0;
                 if focused {
                     tile_node.fill = Some(Fill::Solid([accent.r(), accent.g(), accent.b(), 36]));

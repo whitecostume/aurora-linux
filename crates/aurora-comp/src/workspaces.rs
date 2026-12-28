@@ -249,7 +249,7 @@ impl App {
             output.workspace_transition = None;
         }
         self.workspace_gesture = None;
-        self.touchpad_swipe = None;
+        self.cancel_touchpad_gestures();
 
         self.workspaces.overview_focused_col =
             (target as usize).min(self.workspaces.names.len() - 1);

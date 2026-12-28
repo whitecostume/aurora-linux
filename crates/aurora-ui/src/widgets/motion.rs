@@ -12,7 +12,7 @@
 //! - Full `reduce_motion` degradation and zero idle redraws once settled.
 
 use aurora_common::theme::Theme;
-use aurora_motion::{CubicBezier, FADE_FAST_SECS, RectSample, SpringConfig};
+use aurora_motion::{CubicBezier, FADE_FAST_SECS, FADE_SECS, RectSample, SpringConfig};
 use aurora_scene::{Fill, Node, NodeTransform, Rect as SceneRect, Stroke};
 
 use crate::anim::Animator;
@@ -21,6 +21,176 @@ use crate::anim::Animator;
 pub const BUTTON_PRESS_SCALE: f32 = 0.97;
 /// Active slider thumb enlargement during pointer drag.
 pub const SLIDER_THUMB_DRAG_SCALE: f32 = 1.18;
+
+/// Tracks a discrete view key (active page, directory, step, month, route) so
+/// first-party apps trigger smooth transitions on navigation without playing a
+/// spurious animation on initial launch.
+#[derive(Clone, Debug)]
+pub struct ViewTransition<K> {
+    current: Option<K>,
+    generation: u64,
+    direction: i8,
+}
+
+impl<K> Default for ViewTransition<K> {
+    fn default() -> Self {
+        Self {
+            current: None,
+            generation: 0,
+            direction: 0,
+        }
+    }
+}
+
+impl<K: PartialEq> ViewTransition<K> {
+    /// Update the tracked key with an explicit directional hint (`-1`, `0`, `+1`).
+    /// Returns `(generation, direction)`; `generation == 0` on the initial view.
+    pub fn observe(&mut self, key: K, direction: i8) -> (u64, i8) {
+        match &self.current {
+            None => {
+                self.current = Some(key);
+                (0, 0)
+            }
+            Some(prev) if prev == &key => (self.generation, self.direction),
+            Some(_) => {
+                self.current = Some(key);
+                self.generation = self.generation.wrapping_add(1).max(1);
+                self.direction = direction;
+                (self.generation, self.direction)
+            }
+        }
+    }
+}
+
+impl<K: Ord> ViewTransition<K> {
+    /// Like [`Self::observe`], deriving direction automatically from `Ord`
+    /// (`+1` when advancing, `-1` when going backward).
+    pub fn observe_ord(&mut self, key: K) -> (u64, i8) {
+        let dir = match &self.current {
+            Some(prev) if &key > prev => 1,
+            Some(prev) if &key < prev => -1,
+            _ => 0,
+        };
+        self.observe(key, dir)
+    }
+}
+
+/// Locate a descendant `Node` by semantic `name` (depth-first).
+pub fn find_node_mut<'a>(root: &'a mut Node, name: &str) -> Option<&'a mut Node> {
+    if root.name.as_deref() == Some(name) {
+        return Some(root);
+    }
+    for child in &mut root.children {
+        if let Some(found) = find_node_mut(child, name) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+/// Apply a `FADE` + spring slide entrance to `node` keyed by `generation`.
+/// When `generation == 0` (initial launch), this is a no-op with zero wakeups.
+pub fn apply_view_transition(
+    node: &mut Node,
+    animator: &mut Animator,
+    key_prefix: &str,
+    generation: u64,
+    from_dx: f32,
+    from_dy: f32,
+    config: SpringConfig,
+) {
+    if generation == 0 {
+        return;
+    }
+    let geo = animator.spring_from(format!("{key_prefix}.geo.{generation}"), 0.0, 1.0, config);
+    let op = animator.ease_from(
+        format!("{key_prefix}.op.{generation}"),
+        0.0,
+        1.0,
+        FADE_SECS,
+        CubicBezier::EASE_STANDARD,
+    );
+    let dx = from_dx * (1.0 - geo);
+    let dy = from_dy * (1.0 - geo);
+    if dx.abs() > 0.1 || dy.abs() > 0.1 {
+        let base = node.transform.unwrap_or_default();
+        node.transform = Some(NodeTransform {
+            translate_x: base.translate_x + dx,
+            translate_y: base.translate_y + dy,
+            ..base
+        });
+    }
+    if op < 0.999 {
+        node.opacity *= op.clamp(0.0, 1.0);
+    }
+}
+
+/// Apply an anchor-scaled spring reveal (e.g. find bar, modal dialog, popover)
+/// using `SpringConfig::SNAPPY` and `FADE_FAST` opacity.
+pub fn apply_panel_reveal(
+    node: &mut Node,
+    animator: &mut Animator,
+    key: &str,
+    from_dx: f32,
+    from_dy: f32,
+    from_scale: f32,
+) {
+    let geo = animator.spring_from(format!("{key}.geo"), 0.0, 1.0, SpringConfig::SNAPPY);
+    let op = animator.ease_from(
+        format!("{key}.op"),
+        0.0,
+        1.0,
+        FADE_FAST_SECS,
+        CubicBezier::EASE_OUT,
+    );
+    let dx = from_dx * (1.0 - geo);
+    let dy = from_dy * (1.0 - geo);
+    let scale = from_scale + (1.0 - from_scale) * geo;
+    if dx.abs() > 0.1 || dy.abs() > 0.1 || (scale - 1.0).abs() > 0.001 {
+        let base = node.transform.unwrap_or_default();
+        node.transform = Some(NodeTransform {
+            translate_x: base.translate_x + dx,
+            translate_y: base.translate_y + dy,
+            scale_x: base.scale_x * scale,
+            scale_y: base.scale_y * scale,
+            ..base
+        });
+    }
+    if op < 0.999 {
+        node.opacity *= op.clamp(0.0, 1.0);
+    }
+}
+
+/// Apply a subtle `TACTILE` hover micro-lift (`-2.5 px` Y, `1.012×` scale) to a
+/// card node (e.g. `aurora-store` app cards).
+pub fn apply_card_hover_lift(node: &mut Node, animator: &mut Animator, key: &str, hovered: bool) {
+    let k = animator.spring(key, if hovered { 1.0 } else { 0.0 }, SpringConfig::TACTILE);
+    if k.abs() > 0.002 {
+        let base = node.transform.unwrap_or_default();
+        let s = 1.0 + 0.012 * k;
+        node.transform = Some(NodeTransform {
+            translate_y: base.translate_y - 2.5 * k,
+            scale_x: base.scale_x * s,
+            scale_y: base.scale_y * s,
+            ..base
+        });
+    }
+}
+
+/// Smoothly slide a matched-geometry selection capsule (`SNAPPY` `SpringRect`)
+/// toward `target` and return the animated rectangle and whether it is in flight.
+pub fn sample_sliding_capsule(
+    animator: &mut Animator,
+    key: &str,
+    target: RectSample,
+) -> (RectSample, bool) {
+    let sample = animator.rect(key, target, SpringConfig::SNAPPY);
+    let moving = (sample.x - target.x).abs() > 0.5
+        || (sample.y - target.y).abs() > 0.5
+        || (sample.width - target.width).abs() > 0.5
+        || (sample.height - target.height).abs() > 0.5;
+    (sample, moving)
+}
 
 /// Walk a compiled scene tree and attach built-in micro-interactions to shared
 /// Studio widgets using `animator`. Safe to call on every frame; first-frame

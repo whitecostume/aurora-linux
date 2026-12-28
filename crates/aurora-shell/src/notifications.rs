@@ -23,7 +23,12 @@ pub(super) struct Toast {
     pub(super) actions: Vec<aurora_common::ipc::NotificationAction>,
     pub(super) action_regions: Vec<(Region, String)>,
     pub(super) acrylic: Option<OrgAuroraAcrylicV1>,
+    /// Geometric pop-in spring (`Motion Spec v2` §4.2: `BOUNCY`).
+    pub(super) appear_geo: Spring,
+    /// Opacity spring (`SNAPPY`, critically damped — zero overshoot per Criterion 2).
     pub(super) appear: Spring,
+    /// Stack vertical slot spring (`SNAPPY`) for smooth queue repacking when cards join/leave.
+    pub(super) slot_bottom: Spring,
     pub(super) closing: bool,
     /// When the toast is due to leave. While `paused` this is stale and
     /// `held` is what remains.
@@ -52,6 +57,8 @@ pub(super) struct Osd {
     pub(super) value: u8,
     pub(super) acrylic: Option<OrgAuroraAcrylicV1>,
     pub(super) appear: Spring,
+    /// Smoothly interpolated level bar (`SNAPPY`) across repeated key presses.
+    pub(super) display_value: Spring,
     pub(super) closing: bool,
     pub(super) expires: Instant,
 }
@@ -186,11 +193,15 @@ impl Shell {
             }
         };
 
+        let mut appear_geo = Spring::new(SpringConfig::BOUNCY, 0.0);
+        appear_geo.set_target(1.0);
         let mut appear = Spring::new(SpringConfig::SNAPPY, 0.0);
         appear.set_target(1.0);
         if reduce_motion {
+            appear_geo.snap_to(1.0);
             appear.snap_to(1.0);
         }
+        let slot_bottom = Spring::new(SpringConfig::SNAPPY, bottom as f32);
 
         // The × button, already in *surface* coordinates: pointer events are
         // surface-local, and the card sits TOAST_SHADOW in from the surface
@@ -229,7 +240,9 @@ impl Shell {
             actions,
             action_regions,
             acrylic: None,
+            appear_geo,
             appear,
+            slot_bottom,
             closing: false,
             expires: Instant::now() + TOAST_LIFETIME,
             paused: false,
@@ -288,15 +301,20 @@ impl Shell {
     /// layer-shell wants — the gap between the output edge and the surface —
     /// is the card offset minus that padding.
     pub(super) fn reflow_toasts(&mut self) {
+        let reduce = self.settings.reduce_motion;
         let heights: Vec<i32> = self.toasts.iter().map(|toast| toast.card_height).collect();
         let offsets = chrome::toast_stack(&heights);
-        for (toast, bottom) in self.toasts.iter_mut().zip(offsets) {
-            // The enter animation is a 16 px rise: an animating card sits
-            // lower than its resting slot and climbs into it, which is cheap
-            // here because the offset is already a bottom margin. Moving the
-            // card inside its own buffer would clip — the surface is only
-            // TOAST_SHADOW px taller than the card.
-            let rise = ((1.0 - toast.appear.position().clamp(0.0, 1.0)) * 16.0).round() as i32;
+        for (toast, target_bottom) in self.toasts.iter_mut().zip(offsets) {
+            let target_f = target_bottom as f32;
+            if reduce {
+                toast.slot_bottom.snap_to(target_f);
+            } else if (toast.slot_bottom.target() - target_f).abs() > 0.1 {
+                toast.slot_bottom.set_target(target_f);
+            }
+            // The enter animation is a 16 px BOUNCY rise into the card's
+            // smoothly-repacked slot.
+            let rise = ((1.0 - toast.appear_geo.position()) * 16.0).round() as i32;
+            let bottom = toast.slot_bottom.position().round() as i32;
             toast.surface.set_margin(
                 0,
                 chrome::TOAST_MARGIN - TOAST_SHADOW,
@@ -327,8 +345,31 @@ impl Shell {
         for (index, toast) in self.toasts.iter_mut().enumerate() {
             redraw[index] |= toast.feedback.animating();
             if !toast.appear.is_settled() {
-                toast.appear.step(dt);
+                if reduce_motion {
+                    let t = toast.appear.target();
+                    toast.appear.snap_to(t);
+                } else {
+                    toast.appear.step(dt);
+                }
                 redraw[index] = true;
+                moved = true;
+            }
+            if !toast.appear_geo.is_settled() {
+                if reduce_motion {
+                    let t = toast.appear_geo.target();
+                    toast.appear_geo.snap_to(t);
+                } else {
+                    toast.appear_geo.step(dt);
+                }
+                moved = true;
+            }
+            if !toast.slot_bottom.is_settled() {
+                if reduce_motion {
+                    let t = toast.slot_bottom.target();
+                    toast.slot_bottom.snap_to(t);
+                } else {
+                    toast.slot_bottom.step(dt);
+                }
                 moved = true;
             }
             if toast.closing {
@@ -348,8 +389,10 @@ impl Shell {
             if remaining.is_zero() {
                 toast.closing = true;
                 toast.appear.set_target(0.0);
+                toast.appear_geo.set_target(0.0);
                 if reduce_motion {
                     toast.appear.snap_to(0.0);
+                    toast.appear_geo.snap_to(0.0);
                 }
                 redraw[index] = true;
                 continue;
@@ -434,8 +477,10 @@ impl Shell {
         }
         toast.closing = true;
         toast.appear.set_target(0.0);
+        toast.appear_geo.set_target(0.0);
         if reduce_motion {
             toast.appear.snap_to(0.0);
+            toast.appear_geo.snap_to(0.0);
         }
         eprintln!("notification dismissed");
     }
@@ -446,11 +491,17 @@ impl Shell {
     pub(super) fn show_osd(&mut self, kind: String, value: u8, qh: &QueueHandle<Self>) {
         let reduce_motion = self.settings.reduce_motion;
         if let Some(osd) = self.osd.as_mut() {
+            let kind_changed = osd.kind != kind;
             osd.kind = kind;
             osd.value = value;
             osd.expires = Instant::now() + Duration::from_millis(4000);
             osd.closing = false;
             osd.appear.set_target(1.0);
+            if reduce_motion || kind_changed {
+                osd.display_value.snap_to(f32::from(value.min(100)));
+            } else {
+                osd.display_value.set_target(f32::from(value.min(100)));
+            }
             if reduce_motion {
                 osd.appear.snap_to(1.0);
             }
@@ -487,6 +538,7 @@ impl Shell {
         if reduce_motion {
             appear.snap_to(1.0);
         }
+        let display_value = Spring::new(SpringConfig::SNAPPY, f32::from(value.min(100)));
         let acrylic = self.create_acrylic(layer.wl_surface(), qh, 6.0, 6.0, 308.0, 64.0, 18.0);
         self.osd = Some(Osd {
             surface: layer,
@@ -497,6 +549,7 @@ impl Shell {
             value,
             acrylic,
             appear,
+            display_value,
             closing: false,
             expires: Instant::now() + Duration::from_millis(4000),
         });

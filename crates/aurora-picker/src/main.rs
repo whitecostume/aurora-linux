@@ -349,6 +349,7 @@ fn main() -> Result<()> {
         network_focus: 0,
         network_keyboard_focus: false,
         network_theme: Theme::from(&settings),
+        dir_transition: aurora_ui::widgets::motion::ViewTransition::default(),
     };
 
     let app = run_app(config, app)?;
@@ -400,6 +401,7 @@ struct App {
     network_focus: usize,
     network_keyboard_focus: bool,
     network_theme: Theme,
+    dir_transition: aurora_ui::widgets::motion::ViewTransition<PathBuf>,
 }
 
 impl App {
@@ -1543,7 +1545,22 @@ impl AuroraApp for App {
             self.width = ctx.width().max(1) as u32;
             self.height = ctx.height().max(1) as u32;
         }
-        self.draw(ctx.scale_factor())
+        let mut root = self.draw(ctx.scale_factor());
+        // UF36: smooth directory cross-fade in file browser mode, or anchor
+        // entrance on consent/font-installer dialog cards.
+        if self.confirm.is_none() && self.font_installer.is_none() {
+            let (dir_gen, _) = self.dir_transition.observe(self.current_dir.clone(), 0);
+            aurora_ui::widgets::motion::apply_view_transition(
+                &mut root,
+                ctx.animator(),
+                "picker.dir",
+                dir_gen,
+                0.0,
+                5.0,
+                aurora_ui::anim::SpringConfig::SNAPPY,
+            );
+        }
+        root
     }
 
     fn on_paste(&mut self, ctx: &mut AppContext<'_>, text: String) {

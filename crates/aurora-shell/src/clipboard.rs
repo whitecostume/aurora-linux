@@ -22,6 +22,7 @@ pub(super) struct ClipPopover {
     pub(super) feedback: aurora_ui::Feedback,
     pub(super) surface: LayerSurface,
     pub(super) acrylic: Option<OrgAuroraAcrylicV1>,
+    pub(super) anim: Option<OrgAuroraSurfaceAnimV1>,
     pub(super) pool: SlotPool,
     pub(super) width: u32,
     pub(super) height: u32,
@@ -44,6 +45,7 @@ pub(super) struct ClipPopover {
 impl Drop for ClipPopover {
     fn drop(&mut self) {
         Shell::destroy_overlay_acrylic(self.acrylic.take());
+        Shell::destroy_surface_anim(self.anim.take());
     }
 }
 
@@ -121,7 +123,15 @@ impl Shell {
         }
         if let Some(existing) = self.clip_popover.as_mut() {
             existing.closing = false;
-            existing.appear.set_target(1.0);
+            if let Some(anim) = existing.anim.as_ref() {
+                anim.animate_transform(0.0, 0.0, 1.0, 1.0, 0.5, 0.5, AnimCurve::SpringSnappy, 0);
+                anim.animate_opacity(1.0, AnimCurve::EaseStandard, 120);
+                if anim.version() >= 2 {
+                    anim.animate_blur_strength(1.0, AnimCurve::EaseStandard, 120);
+                }
+            } else {
+                existing.appear.set_target(1.0);
+            }
             existing
                 .surface
                 .set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
@@ -145,9 +155,22 @@ impl Shell {
         layer.commit();
         let pool_size = (self.screen_size.0 as usize * self.screen_size.1 as usize * 4).max(1);
         let pool = SlotPool::new(pool_size, &self.shm).context("creating clipboard pool")?;
+        let anim = (!self.settings.reduce_motion)
+            .then(|| self.create_surface_anim(layer.wl_surface(), AnimTarget::Clipboard, qh))
+            .flatten();
+        if let Some(a) = anim.as_ref() {
+            a.set_from_transform(0.0, 8.0, 0.94, 0.94, 0.5, 0.5);
+            a.set_from_opacity(0.0);
+            a.animate_transform(0.0, 0.0, 1.0, 1.0, 0.5, 0.5, AnimCurve::SpringSnappy, 0);
+            a.animate_opacity(1.0, AnimCurve::EaseStandard, 120);
+            if a.version() >= 2 {
+                a.set_from_blur_strength(0.0);
+                a.animate_blur_strength(1.0, AnimCurve::EaseStandard, 120);
+            }
+        }
         let mut appear = Spring::new(SpringConfig::SNAPPY, 0.0);
         appear.set_target(1.0);
-        if self.settings.reduce_motion {
+        if self.settings.reduce_motion || anim.is_some() {
             appear.snap_to(1.0);
         }
         self.clip_popover = Some(ClipPopover {
@@ -161,6 +184,7 @@ impl Shell {
                 self.screen_size.1.into(),
                 0.0,
             ),
+            anim,
             surface: layer,
             pool,
             width: self.screen_size.0,
@@ -189,13 +213,21 @@ impl Shell {
                 return;
             }
             popover.closing = true;
-            popover.appear.set_target(0.0);
             if reduce_motion {
                 popover.appear.snap_to(0.0);
             } else {
                 popover
                     .surface
                     .set_keyboard_interactivity(KeyboardInteractivity::None);
+                if let Some(a) = popover.anim.as_ref() {
+                    a.animate_transform(0.0, 8.0, 0.94, 0.94, 0.5, 0.5, AnimCurve::SpringSnappy, 0);
+                    a.animate_opacity(0.0, AnimCurve::EaseStandard, 120);
+                    if a.version() >= 2 {
+                        a.animate_blur_strength(0.0, AnimCurve::EaseStandard, 120);
+                    }
+                } else {
+                    popover.appear.set_target(0.0);
+                }
                 popover.surface.commit();
             }
         }
@@ -208,13 +240,16 @@ impl Shell {
     pub(super) fn clipboard_animating(&self) -> bool {
         self.clip_popover
             .as_ref()
-            .is_some_and(|popover| !popover.appear.is_settled())
+            .is_some_and(|popover| popover.anim.is_none() && !popover.appear.is_settled())
     }
 
     pub(super) fn tick_clipboard(&mut self, dt: f32) {
         let Some(popover) = self.clip_popover.as_mut() else {
             return;
         };
+        if popover.anim.is_some() {
+            return;
+        }
         popover.appear.step(dt);
         if popover.closing && popover.appear.is_settled() {
             self.clip_popover = None;

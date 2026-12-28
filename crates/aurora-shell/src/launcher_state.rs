@@ -116,9 +116,18 @@ pub(super) struct Launcher {
     pub(super) acrylic: Option<OrgAuroraAcrylicV1>,
     pub(super) anim: Option<OrgAuroraSurfaceAnimV1>,
     pub(super) appear: Spring,
+    /// Layered stagger reveal elapsed time for search bar + grid (`Stagger(16 ms, cap 100 ms)`).
+    pub(super) stagger_elapsed: f32,
+    pub(super) stagger_active: bool,
     pub(super) closing: bool,
     pub(super) scene_cache: Option<launcher::LauncherSceneCache>,
 }
+
+/// Duration of one staggered tile reveal once its stagger delay has passed.
+pub(super) const LAUNCHER_STAGGER_ITEM_SECS: f32 = 0.20;
+/// Total stagger duration (`cap 100 ms + item 200 ms`) after which steady-state
+/// caching resumes with zero idle wakeups.
+pub(super) const LAUNCHER_STAGGER_TOTAL_SECS: f32 = 0.30;
 
 impl Shell {
     pub(super) fn close_launcher(&mut self) {
@@ -141,8 +150,20 @@ impl Shell {
                 .surface
                 .set_keyboard_interactivity(KeyboardInteractivity::None);
             if let Some(anim) = launcher.anim.as_ref() {
-                anim.animate_transform(0.0, 10.0, 0.995, 0.995, 0.5, 0.5, AnimCurve::EaseOut, 220);
-                anim.animate_opacity(0.0, AnimCurve::EaseStandard, 200);
+                anim.animate_transform(
+                    0.0,
+                    10.0,
+                    0.985,
+                    0.985,
+                    0.5,
+                    0.5,
+                    AnimCurve::SpringSmooth,
+                    0,
+                );
+                anim.animate_opacity(0.0, AnimCurve::EaseStandard, 140);
+                if anim.version() >= 2 {
+                    anim.animate_blur_strength(0.0, AnimCurve::EaseStandard, 140);
+                }
             } else {
                 launcher.appear.set_target(0.0);
             }
@@ -212,8 +233,11 @@ impl Shell {
             launcher
                 .surface
                 .set_keyboard_interactivity(KeyboardInteractivity::Exclusive);
-            anim.animate_transform(0.0, 0.0, 1.0, 1.0, 0.5, 0.5, AnimCurve::EaseOut, 500);
-            anim.animate_opacity(1.0, AnimCurve::EaseStandard, 280);
+            anim.animate_transform(0.0, 0.0, 1.0, 1.0, 0.5, 0.5, AnimCurve::SpringSmooth, 0);
+            anim.animate_opacity(1.0, AnimCurve::EaseStandard, 200);
+            if anim.version() >= 2 {
+                anim.animate_blur_strength(1.0, AnimCurve::EaseStandard, 200);
+            }
             launcher.surface.commit();
             return Ok(());
         }
@@ -314,19 +338,24 @@ impl Shell {
             None
         };
         if let Some(anim) = anim.as_ref() {
-            anim.set_from_transform(0.0, 10.0, 0.995, 0.995, 0.5, 0.5);
+            anim.set_from_transform(0.0, 10.0, 0.985, 0.985, 0.5, 0.5);
             anim.set_from_opacity(0.0);
-            anim.animate_transform(0.0, 0.0, 1.0, 1.0, 0.5, 0.5, AnimCurve::EaseOut, 500);
-            anim.animate_opacity(1.0, AnimCurve::EaseStandard, 280);
+            anim.animate_transform(0.0, 0.0, 1.0, 1.0, 0.5, 0.5, AnimCurve::SpringSmooth, 0);
+            anim.animate_opacity(1.0, AnimCurve::EaseStandard, 200);
+            if anim.version() >= 2 {
+                anim.set_from_blur_strength(0.0);
+                anim.animate_blur_strength(1.0, AnimCurve::EaseStandard, 200);
+            }
         }
         let appear = {
-            let mut appear = Spring::new(SpringConfig::SNAPPY, 0.0);
+            let mut appear = Spring::new(SpringConfig::SMOOTH, 0.0);
             appear.set_target(1.0);
             if self.settings.reduce_motion || anim.is_some() {
                 appear.snap_to(1.0);
             }
             appear
         };
+        let stagger_active = mode == OverlayMode::Apps && !self.settings.reduce_motion;
         self.launcher = Some(Launcher {
             feedback: aurora_ui::Feedback::default(),
             output,
@@ -349,6 +378,8 @@ impl Shell {
             mode,
             acrylic,
             anim,
+            stagger_elapsed: 0.0,
+            stagger_active,
             closing: false,
             scene_cache: None,
             appear,

@@ -496,6 +496,14 @@ impl<'a> AppContext<'a> {
         (self.feedback, self.ime)
     }
 
+    /// Simultaneous mutable access to `Feedback`, `TextInputSession` and
+    /// `Animator` so `AuroraApp::build` can drive Motion v2 physics directly.
+    pub fn feedback_ime_animator(
+        &mut self,
+    ) -> (&mut crate::Feedback, &TextInputSession, &mut Animator) {
+        (self.feedback, self.ime, self.animator)
+    }
+
     pub fn sync_ime(&mut self, target: Option<AppImeField<'_>>) {
         let surface = self.window.wl_surface();
         self.ime.sync(target.map(|t| ImeTarget {

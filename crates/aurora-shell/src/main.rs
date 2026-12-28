@@ -111,6 +111,10 @@ enum AnimTarget {
     DockPanel,
     DesktopMenu,
     Calendar,
+    AppMenu,
+    TrayPopup,
+    WorkspacePopup,
+    Clipboard,
 }
 
 use std::{
@@ -540,20 +544,26 @@ fn main() -> Result<()> {
     let mut open_calendar_fixture = std::env::var_os("AURORA_CALENDAR_OPEN").is_some();
     let mut open_clipboard_fixture = std::env::var_os("AURORA_CLIPBOARD_OPEN").is_some();
     while !shell.exit {
-        let animating = shell
-            .launcher
-            .as_ref()
-            .is_some_and(|launcher| !launcher.appear.is_settled())
-            || shell.toasts.iter().any(|toast| !toast.appear.is_settled())
-            || shell.drawer_animating()
+        let animating = shell.launcher.as_ref().is_some_and(|launcher| {
+            (launcher.anim.is_none() && !launcher.appear.is_settled())
+                || (launcher.stagger_active && !shell.settings.reduce_motion)
+        }) || shell.toasts.iter().any(|toast| {
+            !toast.appear.is_settled()
+                || !toast.appear_geo.is_settled()
+                || !toast.slot_bottom.is_settled()
+        }) || shell.drawer_animating()
             || shell.fullscreen_animating()
-            || shell.osd.as_ref().is_some_and(|o| !o.appear.is_settled())
+            || shell
+                .osd
+                .as_ref()
+                .is_some_and(|o| !o.appear.is_settled() || !o.display_value.is_settled())
             || shell
                 .feedback_surfaces()
                 .any(|(_, feedback)| feedback.animating())
             || shell.clipboard_animating()
             || shell.session_menu_animating()
             || shell.calendar_animating()
+            || shell.ribbons.iter().any(Ribbon::capsule_animating)
             || shell.docks.iter().any(|dock| {
                 !dock.reveal.is_settled() || dock.motion.animating(shell.settings.reduce_motion)
             });
@@ -593,15 +603,26 @@ fn main() -> Result<()> {
             .as_ref()
             .is_some_and(|l| l.feedback.animating());
         let mut launcher_finished = false;
-        if let Some(launcher) = shell.launcher.as_mut()
-            && launcher.anim.is_none()
-        {
-            if !launcher.appear.is_settled() {
-                launcher.appear.step(dt);
-                launcher_animating = true;
+        if let Some(launcher) = shell.launcher.as_mut() {
+            if launcher.stagger_active {
+                if shell.settings.reduce_motion {
+                    launcher.stagger_active = false;
+                } else {
+                    launcher.stagger_elapsed += dt;
+                    if launcher.stagger_elapsed >= launcher_state::LAUNCHER_STAGGER_TOTAL_SECS {
+                        launcher.stagger_active = false;
+                    }
+                    launcher_animating = true;
+                }
             }
-            if launcher.closing && launcher.appear.is_settled() {
-                launcher_finished = true;
+            if launcher.anim.is_none() {
+                if !launcher.appear.is_settled() {
+                    launcher.appear.step(dt);
+                    launcher_animating = true;
+                }
+                if launcher.closing && launcher.appear.is_settled() {
+                    launcher_finished = true;
+                }
             }
         }
         if launcher_finished && let Some(launcher) = shell.launcher.take() {
@@ -627,6 +648,15 @@ fn main() -> Result<()> {
             }
             if !osd.appear.is_settled() {
                 osd.appear.step(dt);
+                osd_animating = true;
+            }
+            if !osd.display_value.is_settled() {
+                if reduce_motion {
+                    let t = osd.display_value.target();
+                    osd.display_value.snap_to(t);
+                } else {
+                    osd.display_value.step(dt);
+                }
                 osd_animating = true;
             }
             if osd.closing && osd.appear.is_settled() {
@@ -818,10 +848,15 @@ fn main() -> Result<()> {
         {
             shell.draw_ai_modal()?;
         }
-        shell.dirty |=
-            shell.docks.iter().any(|p| {
+        let mut ribbon_capsule_moved = false;
+        for ribbon in &mut shell.ribbons {
+            ribbon_capsule_moved |= ribbon.tick_capsule(dt, reduce_motion);
+        }
+        shell.dirty |= ribbon_capsule_moved
+            || shell.docks.iter().any(|p| {
                 p.feedback.animating() || p.motion.animating(shell.settings.reduce_motion)
-            }) || shell.ribbons.iter().any(|p| p.feedback.animating());
+            })
+            || shell.ribbons.iter().any(|p| p.feedback.animating());
         if shell.configured && (shell.dirty || clock_changed || chrome_animating) {
             shell.dirty = false;
             if let Err(err) = shell.draw(&qh) {
@@ -1432,6 +1467,9 @@ impl Shell {
                     }
                 }
                 Ok(ShellEvent::FocusDock { output }) => self.focus_dock(output, None),
+                Ok(ShellEvent::ToggleAppExpose { output, app_id }) => {
+                    self.toggle_app_expose_for_gesture(output, &app_id, qh);
+                }
                 Ok(ShellEvent::DismissDockWindows) => self.close_dock_windows(),
                 Ok(ShellEvent::DismissOverlays) => {
                     self.dismiss_desktop();
@@ -2616,6 +2654,31 @@ impl Dispatch<OrgAuroraSurfaceAnimV1, AnimTarget> for Shell {
                 if state.calendar.as_ref().is_some_and(|c| c.closing) {
                     state.calendar = None;
                     eprintln!("calendar closed");
+                }
+            }
+            AnimTarget::AppMenu => {
+                if state.app_menu.as_ref().is_some_and(|m| m.closing)
+                    && let Some(menu) = state.app_menu.take()
+                {
+                    Shell::destroy_overlay_acrylic(menu.acrylic);
+                    Shell::destroy_surface_anim(menu.anim);
+                    state.dirty = true;
+                }
+            }
+            AnimTarget::TrayPopup => {
+                if state.tray.popup.as_ref().is_some_and(|p| p.closing) {
+                    state.drop_tray_popup_immediate();
+                }
+            }
+            AnimTarget::WorkspacePopup => {
+                if state.workspace_popup.as_ref().is_some_and(|p| p.closing) {
+                    state.drop_workspace_popup_immediate();
+                }
+            }
+            AnimTarget::Clipboard => {
+                if state.clip_popover.as_ref().is_some_and(|p| p.closing) {
+                    state.clip_popover = None;
+                    eprintln!("clipboard closed");
                 }
             }
         }

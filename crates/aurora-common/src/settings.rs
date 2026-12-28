@@ -387,6 +387,11 @@ pub struct PointerSettings {
     pub scroll_speed: f64,
     /// Touchpad tap-to-click, mapped onto libinput's `config_tap_set_enabled`.
     pub tap_to_click: bool,
+    /// Multi-finger touchpad gestures (3-finger workspace/overview/edge drawer,
+    /// 4-finger pinch launcher).
+    pub touchpad_gestures: bool,
+    /// Natural gesture direction (content follows finger movement).
+    pub natural_gestures: bool,
 }
 
 pub const POINTER_SPEED_MIN: f64 = -1.0;
@@ -405,6 +410,8 @@ impl Default for PointerSettings {
             mouse_natural_scroll: false,
             scroll_speed: 1.0,
             tap_to_click: true,
+            touchpad_gestures: true,
+            natural_gestures: true,
         }
     }
 }
@@ -879,6 +886,8 @@ mod tests {
             mouse_natural_scroll: true,
             scroll_speed: 1.5,
             tap_to_click: false,
+            touchpad_gestures: false,
+            natural_gestures: false,
         };
         let encoded = serde_json::to_string(&custom).unwrap();
         let decoded: PointerSettings = serde_json::from_str(&encoded).unwrap();

@@ -18,6 +18,9 @@ pub(super) struct TrayPopup {
     surface: LayerSurface,
     pool: SlotPool,
     acrylic: Option<OrgAuroraAcrylicV1>,
+    anim: Option<OrgAuroraSurfaceAnimV1>,
+    anchor_norm: (f64, f64),
+    pub(super) closing: bool,
     output: wl_output::WlOutput,
     anchor_right_x: i32,
     region: Region,
@@ -93,7 +96,7 @@ pub(super) struct TrayState {
 
 impl TrayState {
     pub fn active_item_key(&self) -> Option<&str> {
-        match self.popup.as_ref().map(|p| &p.kind) {
+        match self.popup.as_ref().filter(|p| !p.closing).map(|p| &p.kind) {
             Some(TrayPopupKind::ItemMenu { key, .. }) => Some(key.as_str()),
             _ => None,
         }
@@ -101,7 +104,7 @@ impl TrayState {
 
     pub fn overflow_open(&self) -> bool {
         matches!(
-            self.popup.as_ref().map(|p| &p.kind),
+            self.popup.as_ref().filter(|p| !p.closing).map(|p| &p.kind),
             Some(TrayPopupKind::Overflow { .. })
         )
     }
@@ -287,6 +290,7 @@ impl Shell {
         kind: TrayPopupKind,
         qh: &QueueHandle<Self>,
     ) -> Result<()> {
+        self.drop_tray_popup_immediate();
         let size = self
             .docks
             .iter()
@@ -323,11 +327,36 @@ impl Shell {
             region.height,
             10.0,
         );
+        let anchor_norm = (
+            (f64::from(anchor_right_x) / f64::from(size.0.max(1))).clamp(0.0, 1.0),
+            (region.y / f64::from(size.1.max(1))).clamp(0.0, 1.0),
+        );
+        let anim = (!self.settings.reduce_motion)
+            .then(|| self.create_surface_anim(surface.wl_surface(), AnimTarget::TrayPopup, qh))
+            .flatten();
+        if let Some(a) = anim.as_ref() {
+            a.set_from_transform(0.0, -4.0, 0.94, 0.94, anchor_norm.0, anchor_norm.1);
+            a.set_from_opacity(0.0);
+            a.animate_transform(
+                0.0,
+                0.0,
+                1.0,
+                1.0,
+                anchor_norm.0,
+                anchor_norm.1,
+                AnimCurve::SpringSnappy,
+                0,
+            );
+            a.animate_opacity(1.0, AnimCurve::EaseStandard, 120);
+        }
         surface.commit();
         self.tray.popup = Some(TrayPopup {
             surface,
             pool,
             acrylic,
+            anim,
+            anchor_norm,
+            closing: false,
             output: output.clone(),
             anchor_right_x,
             region,
@@ -343,8 +372,42 @@ impl Shell {
     }
 
     pub(super) fn close_tray_menu(&mut self) {
+        let reduce = self.settings.reduce_motion;
+        if let Some(popup) = self.tray.popup.as_mut()
+            && !reduce
+            && !popup.closing
+            && let Some(a) = popup.anim.as_ref()
+        {
+            popup.closing = true;
+            popup
+                .surface
+                .set_keyboard_interactivity(KeyboardInteractivity::None);
+            a.animate_transform(
+                0.0,
+                -4.0,
+                0.94,
+                0.94,
+                popup.anchor_norm.0,
+                popup.anchor_norm.1,
+                AnimCurve::SpringSnappy,
+                0,
+            );
+            a.animate_opacity(0.0, AnimCurve::EaseStandard, 120);
+            popup.surface.commit();
+            self.dirty = true;
+            return;
+        }
         if let Some(popup) = self.tray.popup.take() {
             Self::destroy_overlay_acrylic(popup.acrylic);
+            Self::destroy_surface_anim(popup.anim);
+            self.dirty = true;
+        }
+    }
+
+    pub(super) fn drop_tray_popup_immediate(&mut self) {
+        if let Some(popup) = self.tray.popup.take() {
+            Self::destroy_overlay_acrylic(popup.acrylic);
+            Self::destroy_surface_anim(popup.anim);
             self.dirty = true;
         }
     }

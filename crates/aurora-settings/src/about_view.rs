@@ -749,6 +749,7 @@ pub(crate) fn build_overview(
 
     let adv_panel = data.advanced_open.then(|| {
         Element::column()
+            .name("about.advanced.drawer")
             .w_full()
             .gap(s(4.0, f))
             .padding(s(4.0, f), 0.0, 0.0, 0.0)

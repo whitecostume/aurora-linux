@@ -1307,6 +1307,27 @@ mod enabled {
                     162 => self.on_touchpad_swipe_begin(3, time(162)),
                     163..=180 => self.on_touchpad_swipe_update(20.0, 0.0, time(self.frames)),
                     182 => self.on_touchpad_swipe_end(false, time(182)),
+                    // UF37: 4-finger pinch inward -> Launcher (never leaked to client).
+                    205 => self.on_touchpad_pinch_begin(4, time(205)),
+                    206..=214 => {
+                        let s = 1.0 - (self.frames - 205) as f64 * 0.035;
+                        self.on_touchpad_pinch_update(
+                            Point::from((0.0, 0.0)),
+                            s,
+                            0.0,
+                            time(self.frames),
+                        );
+                    }
+                    215 => self.on_touchpad_pinch_end(false, time(215)),
+                    // UF37: 3-finger right-edge inward swipe -> Smart Centre drawer.
+                    220 => {
+                        let out = &self.layout.outputs[self.workspace_input_output()];
+                        let edge_x = f64::from(out.position.x + out.logical_size.w - 12);
+                        self.on_pointer_motion(Point::from((edge_x, 300.0)), time(220));
+                    }
+                    222 => self.on_touchpad_swipe_begin(3, time(222)),
+                    223..=230 => self.on_touchpad_swipe_update(-15.0, 0.0, time(self.frames)),
+                    231 => self.on_touchpad_swipe_end(false, time(231)),
                     _ => {}
                 }
             }

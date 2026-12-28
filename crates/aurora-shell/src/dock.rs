@@ -1082,94 +1082,144 @@ impl Shell {
 
 #[derive(Default)]
 pub(super) struct Motion {
-    cells: Vec<(DockAction, Transition, Transition)>,
+    cells: Vec<(DockAction, DockSpring, DockSpring)>,
+    launch_hops: Vec<(String, Spring)>,
     pub(super) launching: Option<(String, Instant)>,
+    last_step: Option<Instant>,
 }
 
-#[derive(Default)]
-struct Transition {
-    start: Option<Instant>,
-    from: f32,
+/// Analytic `TACTILE` spring channel for one Dock cell's hover or press state
+/// (`Motion Spec v2` §4.2: interruptible with velocity preservation).
+struct DockSpring {
+    spring: Spring,
     target: bool,
 }
 
-impl Transition {
-    fn value(&mut self, now: Instant, press: bool, reduce: bool) -> f32 {
-        let to = if self.target { 1. } else { 0. };
-        let Some(start) = self.start else { return to };
-        let ms = if reduce {
-            70.
-        } else if !press {
-            140.
-        } else if self.target {
-            70.
-        } else {
-            340.
-        };
-        let t = now.saturating_duration_since(start).as_secs_f32() * 1000. / ms;
-        if t >= 1. {
-            self.start = None;
-            return to;
+impl Default for DockSpring {
+    fn default() -> Self {
+        Self {
+            spring: Spring::new(SpringConfig::TACTILE, 0.0),
+            target: false,
         }
-        // dock-v2.css --spring, sampled from the current value on reversal.
-        let progress = if press && !self.target && !reduce {
-            let keys = [
-                (0., 0.),
-                (0.12, 0.218),
-                (0.26, 0.626),
-                (0.40, 0.903),
-                (0.56, 1.023),
-                (0.66, 1.034),
-                (1., 1.),
-            ];
-            let p = keys.windows(2).find(|p| t <= p[1].0).unwrap();
-            p[0].1 + (p[1].1 - p[0].1) * (t - p[0].0) / (p[1].0 - p[0].0)
-        } else {
-            1. - (1. - t).powi(3)
-        };
-        self.from + (to - self.from) * progress
     }
 }
+
+impl DockSpring {
+    fn set_target(&mut self, active: bool, reduce: bool) {
+        if self.target == active {
+            return;
+        }
+        self.target = active;
+        let to = if active { 1.0 } else { 0.0 };
+        if reduce {
+            self.spring.snap_to(to);
+        } else {
+            self.spring.set_target(to);
+        }
+    }
+
+    fn step(&mut self, dt: f32, reduce: bool) -> f32 {
+        let to = if self.target { 1.0 } else { 0.0 };
+        if reduce {
+            self.spring.snap_to(to);
+            return to;
+        }
+        if !self.spring.is_settled() && dt > 0.0 {
+            self.spring.step(dt);
+        }
+        self.spring.position()
+    }
+
+    fn is_settled(&self) -> bool {
+        self.spring.is_settled()
+    }
+}
+
 struct CellMotion {
     hover: f32,
     press: f32,
     launch: Option<f32>,
+    launch_bounce: f32,
 }
 
 impl Motion {
     pub(super) fn target(&mut self, action: Option<DockAction>, press: bool, reduce: bool) {
         let now = Instant::now();
+        self.advance_to(now, reduce);
         if let Some(a) = action
             && a != DockAction::Launcher
             && !self.cells.iter().any(|c| c.0 == a)
         {
             self.cells
-                .push((a, Transition::default(), Transition::default()));
+                .push((a, DockSpring::default(), DockSpring::default()));
         }
         for (a, h, p) in &mut self.cells {
             let tr = if press { p } else { h };
-            let target = action == Some(*a);
-            if tr.target != target {
-                tr.from = tr.value(now, press, reduce);
-                tr.target = target;
-                tr.start = Some(now);
-            }
+            tr.set_target(action == Some(*a), reduce);
         }
     }
+
+    /// Trigger a `BOUNCY` spring launch hop for `app_id` (`Motion Spec v2` §4.2).
+    pub(super) fn trigger_launch(&mut self, app_id: &str, reduce: bool) {
+        self.launching = Some((app_id.to_owned(), Instant::now()));
+        if reduce {
+            return;
+        }
+        let mut hop = Spring::new(SpringConfig::BOUNCY, 0.0);
+        hop.set_target(0.0);
+        // Upward/outward impulse along the dock normal; BOUNCY overshoots and settles cleanly.
+        hop.set_velocity(7.5);
+        if let Some((_, existing)) = self.launch_hops.iter_mut().find(|(id, _)| id == app_id) {
+            *existing = hop;
+        } else {
+            self.launch_hops.push((app_id.to_owned(), hop));
+        }
+    }
+
+    fn advance_to(&mut self, now: Instant, reduce: bool) {
+        let dt = self
+            .last_step
+            .replace(now)
+            .map_or(0.0, |prev| {
+                now.saturating_duration_since(prev).as_secs_f32()
+            })
+            .min(0.05);
+        if dt <= 0.0 && !reduce {
+            return;
+        }
+        for (_, h, p) in &mut self.cells {
+            h.step(dt, reduce);
+            p.step(dt, reduce);
+        }
+        for (_, hop) in &mut self.launch_hops {
+            if reduce {
+                hop.snap_to(0.0);
+            } else if !hop.is_settled() {
+                hop.step(dt);
+            }
+        }
+        self.launch_hops.retain(|(_, hop)| !hop.is_settled());
+        if !self.animating(reduce) {
+            self.last_step = None;
+        }
+    }
+
     pub(super) fn animating(&self, reduce: bool) -> bool {
-        (!reduce && self.launching.is_some())
+        (!reduce && (self.launching.is_some() || !self.launch_hops.is_empty()))
             || self
                 .cells
                 .iter()
-                .any(|(_, h, p)| h.start.is_some() || p.start.is_some())
+                .any(|(_, h, p)| !h.is_settled() || !p.is_settled())
     }
+
     fn sample(&mut self, action: DockAction, id: &str, now: Instant, reduce: bool) -> CellMotion {
+        self.advance_to(now, reduce);
         let (hover, press) = self
             .cells
-            .iter_mut()
+            .iter()
             .find(|c| c.0 == action)
             .map_or((0., 0.), |(_, h, p)| {
-                (h.value(now, false, reduce), p.value(now, true, reduce))
+                (h.spring.position(), p.spring.position())
             });
         let launch = self
             .launching
@@ -1186,10 +1236,19 @@ impl Motion {
                                 .cos()
                 }
             });
+        let launch_bounce = if reduce || action == DockAction::Trash {
+            0.0
+        } else {
+            self.launch_hops
+                .iter()
+                .find(|(app, _)| app == id)
+                .map_or(0.0, |(_, hop)| hop.position().max(-0.25))
+        };
         CellMotion {
             hover,
             press,
             launch,
+            launch_bounce,
         }
     }
 }
@@ -1219,7 +1278,7 @@ fn push_dock_cell(
     use aurora_common::settings::DockPosition::*;
     let r = layout.ratio;
     cell_node.radius = 12. * r;
-    cell_node.opacity = 1. - 0.16 * motion.press;
+    cell_node.opacity = (1. - 0.16 * motion.press.clamp(0.0, 1.0)).clamp(0.0, 1.0);
     if focused {
         cell_node.fill = Some(Fill::LinearGradient {
             angle_deg: 145.,
@@ -1228,8 +1287,11 @@ fn push_dock_cell(
                 GradientStop::new(1., theme.accent_soft),
             ],
         });
-    } else if motion.hover > 0. {
-        cell_node.fill = Some(Fill::Solid(scale_alpha(theme.card_hover(), motion.hover)));
+    } else if motion.hover > 0.005 {
+        cell_node.fill = Some(Fill::Solid(scale_alpha(
+            theme.card_hover(),
+            motion.hover.clamp(0.0, 1.0),
+        )));
     }
     if let Some(alpha) = motion.launch {
         cell_node.stroke = Some(Stroke::new(scale_alpha(theme.accent, alpha), 2.));
@@ -1242,11 +1304,13 @@ fn push_dock_cell(
     let zoom = if theme.reduce_motion {
         1.
     } else {
-        1. + 0.05 * lift * (1. - motion.press) - 0.1 * motion.press
+        (1. + 0.06 * lift * (1. - motion.press.clamp(0.0, 1.0)) - 0.08 * motion.press
+            + 0.04 * motion.launch_bounce)
+            .clamp(0.85, 1.15)
     };
     let size = (cell.icon.width * f64::from(zoom)).round().max(1.) as i32;
     let inset = (cell.icon.width - f64::from(size)) / 2.;
-    let shift = f64::from(2. * lift);
+    let shift = f64::from(2.2 * lift + 4.5 * motion.launch_bounce);
     let (dx, dy) = match layout.edge {
         Left => (shift, 0.),
         Right => (-shift, 0.),
@@ -1321,29 +1385,41 @@ mod tests {
 
     #[test]
     fn dock_release_reverses_from_the_current_scale_and_settles() {
-        let now = Instant::now();
-        let mut tr = Transition {
-            start: Some(now),
-            from: 0.,
-            target: true,
-        };
-        let release = now + Duration::from_millis(35);
-        let halfway = tr.value(release, true, false);
-        assert!((0. ..1.).contains(&halfway));
-        tr = Transition {
-            start: Some(release),
-            from: halfway,
-            target: false,
-        };
-        assert_eq!(tr.value(release, true, false), halfway);
-        assert!(tr.value(release + Duration::from_millis(225), true, false) < 0.);
-        assert_eq!(
-            tr.value(release + Duration::from_millis(340), true, false),
-            0.
+        // Mid-flight reversal preserves position & velocity without jumping.
+        let mut tr = DockSpring::default();
+        tr.set_target(true, false);
+        let halfway = tr.step(0.035, false);
+        assert!((0.0..1.0).contains(&halfway), "halfway={halfway}");
+        tr.set_target(false, false);
+        assert_eq!(tr.spring.position(), halfway);
+        for _ in 0..80 {
+            tr.step(0.016, false);
+        }
+        assert!(tr.is_settled());
+        assert_eq!(tr.spring.position(), 0.0);
+
+        // Full press -> release exhibits TACTILE (bounce=0.12) gentle overshoot.
+        tr.spring.snap_to(1.0);
+        tr.target = true;
+        tr.set_target(false, false);
+        let mut min_val = 1.0_f32;
+        for _ in 0..100 {
+            min_val = min_val.min(tr.step(0.008, false));
+        }
+        assert!(
+            min_val < 0.0,
+            "expected gentle TACTILE release overshoot, min={min_val}"
         );
-        assert!(tr.start.is_none());
-        tr.start = Some(now);
-        assert_eq!(tr.value(now + Duration::from_millis(70), true, true), 0.);
+        assert!(tr.is_settled());
+        assert_eq!(tr.spring.position(), 0.0);
+
+        // reduce_motion snaps immediately without animating.
+        tr.set_target(true, true);
+        assert!(tr.is_settled());
+        assert_eq!(tr.spring.position(), 1.0);
+        tr.set_target(false, true);
+        assert!(tr.is_settled());
+        assert_eq!(tr.spring.position(), 0.0);
     }
 
     #[test]

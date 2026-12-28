@@ -671,6 +671,8 @@ fn apply_pointer(pointer: &aurora_common::settings::PointerSettings) -> anyhow::
         tap_to_click: Some(pointer.tap_to_click),
         mouse_natural_scroll: Some(pointer.mouse_natural_scroll),
         scroll_speed: Some(pointer.wheel_multiplier()),
+        touchpad_gestures: Some(pointer.touchpad_gestures),
+        natural_gestures: Some(pointer.natural_gestures),
     })?;
     if !reply.ok {
         anyhow::bail!("{}", reply.error);
@@ -1215,6 +1217,10 @@ enum Action {
     PointerNaturalScroll,
     /// Flip touchpad tap-to-click.
     PointerTapToClick,
+    /// Toggle 3/4-finger fluid touchpad gestures (UF37).
+    PointerTouchpadGestures,
+    /// Toggle natural touchpad gesture direction (UF37).
+    PointerNaturalGestures,
     /// Pick a system power profile (Balanced / Performance / Power Saver).
     PowerMode(aurora_common::power::PowerProfile),
     /// Step the blank timer ( = longer).
@@ -2235,6 +2241,7 @@ fn main() -> Result<()> {
         about_subpage: initial_about_subpage,
         about_storage: system_storage::read().unwrap_or_default(),
         about_advanced_open: env::var_os("AURORA_ABOUT_ADVANCED").is_some(),
+        page_transition: aurora_ui::widgets::motion::ViewTransition::default(),
         about_renaming: false,
         about_rename_input: TextInput::new().with_max_chars(48),
         about_copied_until: None,
@@ -2439,6 +2446,7 @@ struct App {
     about_subpage: AboutSubpage,
     about_storage: Vec<system_storage::Entry>,
     about_advanced_open: bool,
+    page_transition: aurora_ui::widgets::motion::ViewTransition<Tab>,
     about_renaming: bool,
     about_rename_input: TextInput,
     about_copied_until: Option<Instant>,
@@ -2803,7 +2811,12 @@ impl App {
         TextColor::rgb(r, g, b)
     }
 
-    fn draw(&mut self, feedback: &mut aurora_ui::Feedback, ime: &TextInputSession) -> SceneNode {
+    fn draw(
+        &mut self,
+        feedback: &mut aurora_ui::Feedback,
+        ime: &TextInputSession,
+        animator: &mut aurora_ui::anim::Animator,
+    ) -> SceneNode {
         aurora_common::profile_scope!("settings.draw");
         let width = self.width.max(1) as i32;
         let height = self.height.max(1) as i32;
@@ -3015,6 +3028,37 @@ impl App {
                 secondary,
             );
         }
+        // UF36: matched-geometry SNAPPY sliding highlight capsule on the 12-page sidebar.
+        let mut capsule_sliding = false;
+        if let Some(active_row) = nav_rows
+            .iter()
+            .find(|row| layout::nav_tab(self.tab) == layout::PAGES[row.page].tab)
+        {
+            let r = active_row.rect;
+            let target = aurora_ui::anim::RectSample::new(
+                r.x as f32,
+                r.y as f32,
+                r.width as f32,
+                r.height as f32,
+                layout::ITEM_RADIUS,
+            );
+            let (sample, moving) = aurora_ui::widgets::motion::sample_sliding_capsule(
+                animator,
+                "settings.nav.capsule",
+                target,
+            );
+            capsule_sliding = moving;
+            if moving {
+                nav.fill_rounded_rect(
+                    sample.x,
+                    sample.y,
+                    sample.width,
+                    sample.height,
+                    sample.radius,
+                    accent_soft,
+                );
+            }
+        }
         for row in nav_rows {
             let page = &layout::PAGES[row.page];
             let active = layout::nav_tab(self.tab) == page.tab;
@@ -3032,7 +3076,7 @@ impl App {
                 );
             }
             let rect = row.rect;
-            if active {
+            if active && !capsule_sliding {
                 nav.fill_rounded_rect(
                     rect.x as f32,
                     rect.y as f32,
@@ -6529,6 +6573,14 @@ impl App {
                 self.settings.pointer.tap_to_click = !self.settings.pointer.tap_to_click;
                 self.apply_pointer();
             }
+            Action::PointerTouchpadGestures => {
+                self.settings.pointer.touchpad_gestures = !self.settings.pointer.touchpad_gestures;
+                self.apply_pointer();
+            }
+            Action::PointerNaturalGestures => {
+                self.settings.pointer.natural_gestures = !self.settings.pointer.natural_gestures;
+                self.apply_pointer();
+            }
             Action::NetworkToggleRadio => self.network.toggle_radio(),
             Action::NetworkScan => self.network.scan(),
             Action::NetworkDisconnect => self.network.disconnect(),
@@ -6958,8 +7010,33 @@ impl AuroraApp for App {
         self.width = ctx.width().max(1) as u32;
         self.height = ctx.height().max(1) as u32;
         self.output_scale = ctx.scale_factor().max(1.0);
-        let (feedback, ime) = ctx.feedback_and_ime();
-        self.draw(feedback, ime)
+        let (feedback, ime, animator) = ctx.feedback_ime_animator();
+        let mut root = self.draw(feedback, ime, animator);
+        // UF36: page cross-fade on tab switch + collapsible About drawer reveal.
+        let (page_gen, _) = self.page_transition.observe(self.tab, 0);
+        aurora_ui::widgets::motion::apply_view_transition(
+            &mut root,
+            ctx.animator(),
+            "settings.page",
+            page_gen,
+            0.0,
+            6.0,
+            aurora_ui::anim::SpringConfig::SMOOTH,
+        );
+        if self.about_advanced_open
+            && let Some(drawer) =
+                aurora_ui::widgets::motion::find_node_mut(&mut root, "about.advanced.drawer")
+        {
+            aurora_ui::widgets::motion::apply_panel_reveal(
+                drawer,
+                ctx.animator(),
+                "settings.about.advanced",
+                0.0,
+                -8.0,
+                1.0,
+            );
+        }
+        root
     }
 
     fn feedback_pointer_pos(&self, x: f64, y: f64) -> (f64, f64) {

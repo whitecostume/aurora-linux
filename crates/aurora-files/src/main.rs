@@ -251,6 +251,7 @@ fn main() -> Result<()> {
         sidebar_dump_height: None,
         text_size: settings.text_size,
         sidebar_scroll: 0,
+        dir_transition: aurora_ui::widgets::motion::ViewTransition::default(),
     };
     app.reload();
     let requested: Vec<_> = args.collect();
@@ -554,6 +555,7 @@ struct App {
     sidebar_dump_height: Option<i32>,
     text_size: TextSize,
     sidebar_scroll: i32,
+    dir_transition: aurora_ui::widgets::motion::ViewTransition<(PathBuf, bool, Option<files::Key>)>,
 }
 
 /// A decoded alpha-only icon mask. The source PNG's RGB is deliberately
@@ -2595,6 +2597,7 @@ impl App {
         &mut self,
         feedback: &mut aurora_ui::Feedback,
         ime: &TextInputSession,
+        animator: &mut aurora_ui::anim::Animator,
         has_drag_source: bool,
     ) -> SceneNode {
         aurora_common::profile_scope!("files.draw");
@@ -2734,6 +2737,48 @@ impl App {
         }
 
         let collection = self.collection_label();
+        // UF36: matched-geometry SNAPPY sliding highlight capsule on the sidebar.
+        let mut sidebar_capsule_sliding = false;
+        let active_sidebar_rect = SIDEBAR_ENTRIES.iter().find_map(|&(item, label, place)| {
+            let row = sidebar_layout.items[item.index()];
+            let target = match place {
+                Place::Home => self.home.clone(),
+                Place::Downloads | Place::Pictures | Place::Documents => {
+                    Some(self.directory_of(place))
+                }
+                _ => None,
+            };
+            let active = match place {
+                Place::Trash => self.trash_view.is_some(),
+                Place::Recent | Place::Starred => collection == Some(label),
+                _ => {
+                    self.trash_view.is_none()
+                        && collection.is_none()
+                        && target.as_ref().is_some_and(|path| *path == self.directory)
+                }
+            };
+            active.then_some(row.rect)
+        });
+        if let Some(r) = active_sidebar_rect {
+            let target =
+                aurora_ui::anim::RectSample::new(r.x, r.y, r.width, r.height, sidebar::ITEM_RADIUS);
+            let (sample, moving) = aurora_ui::widgets::motion::sample_sliding_capsule(
+                animator,
+                "files.sidebar.capsule",
+                target,
+            );
+            sidebar_capsule_sliding = moving;
+            if moving {
+                canvas.fill_rounded_rect(
+                    sample.x,
+                    sample.y,
+                    sample.width,
+                    sample.height,
+                    sample.radius,
+                    accent_soft,
+                );
+            }
+        }
         for (item, label, place) in SIDEBAR_ENTRIES {
             let row = sidebar_layout.items[item.index()];
             if scale > 1.0
@@ -2763,7 +2808,7 @@ impl App {
             };
             let hovered = self.hover == Some(Hover::Place(place));
             let amount = feedback.hover_amount(Region::from(row.rect), hovered);
-            if active {
+            if active && !sidebar_capsule_sliding {
                 canvas.fill_rounded_rect(
                     row.rect.x,
                     row.rect.y,
@@ -2772,7 +2817,7 @@ impl App {
                     sidebar::ITEM_RADIUS,
                     accent_soft,
                 );
-            } else if amount > 0. {
+            } else if !active && amount > 0. {
                 // `.side-item:hover{background:var(--card);color:var(--text)}`.
                 canvas.fill_rounded_rect(
                     row.rect.x,
@@ -3426,10 +3471,28 @@ impl App {
                 (modified_x, modified_w),
                 (type_x, type_w),
             ] = row_columns;
+            // UF36: smooth inertial scroll physics + rubber-band settling on the file list.
+            let raw_scroll_px = (self.offset * row_height as usize) as f32;
+            let max_scroll_px = (items.len().saturating_sub(visible) * row_height as usize) as f32;
+            let list_viewport = (visible * row_height as usize).max(row_height as usize) as f32;
+            let scroll_sample = animator.scroll_physics(
+                "files.list.scroll",
+                aurora_ui::anim::ScrollPhysicsInput {
+                    target: raw_scroll_px,
+                    min: 0.0,
+                    max: max_scroll_px,
+                    viewport: list_viewport,
+                    dragging: false,
+                    impulse_velocity: None,
+                },
+            );
+            let smooth_scroll_delta = ((raw_scroll_px - scroll_sample.offset)
+                .clamp(-(row_height as f32), row_height as f32))
+            .round() as i32;
             let now = SystemTime::now();
             for (row, index) in (self.offset..items.len()).take(visible).enumerate() {
                 let item = &items[index];
-                let y = list_top + row as i32 * row_height;
+                let y = list_top + row as i32 * row_height + smooth_scroll_delta;
                 let selected = self.browser.selection().contains(index);
                 let primary = self.browser.selection().primary() == Some(index);
                 let hovered = self.hover == Some(Hover::Row(index));
@@ -5834,8 +5897,25 @@ impl AuroraApp for App {
         self.width = ctx.width().max(1) as u32;
         self.height = ctx.height().max(1) as u32;
         let has_drag_source = ctx.has_drag_source();
-        let (feedback, ime) = ctx.feedback_and_ime();
-        self.draw(feedback, ime, has_drag_source)
+        let (feedback, ime, animator) = ctx.feedback_ime_animator();
+        let mut root = self.draw(feedback, ime, animator, has_drag_source);
+        // UF36: subtle cross-fade + rise when switching directories or views.
+        let dir_key = (
+            self.directory.clone(),
+            self.trash_view.is_some(),
+            self.collection_label(),
+        );
+        let (dir_gen, _) = self.dir_transition.observe(dir_key, 0);
+        aurora_ui::widgets::motion::apply_view_transition(
+            &mut root,
+            ctx.animator(),
+            "files.dir",
+            dir_gen,
+            0.0,
+            6.0,
+            aurora_ui::anim::SpringConfig::SNAPPY,
+        );
+        root
     }
 
     fn after_present(&mut self, ctx: &mut AppContext<'_>) {

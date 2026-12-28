@@ -132,6 +132,10 @@ pub enum ControlRequest {
         mouse_natural_scroll: Option<bool>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         scroll_speed: Option<f64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        touchpad_gestures: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        natural_gestures: Option<bool>,
     },
     #[serde(rename = "keyboard.apply")]
     KeyboardApply {
@@ -825,6 +829,11 @@ pub enum ShellEvent {
     /// Enter Dock keyboard navigation on the output under the pointer.
     FocusDock {
         output: u32,
+    },
+    /// Open or toggle App Exposé for `app_id` on `output` (UF37 3-finger swipe down).
+    ToggleAppExpose {
+        output: u32,
+        app_id: String,
     },
     DismissDockWindows,
     ToggleCalendar,

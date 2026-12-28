@@ -206,11 +206,11 @@ fn main() -> Result<ExitCode> {
             break;
         }
         // A shake needs 60 Hz frames while it runs; otherwise this idles at the
-        // clock's cadence. The design's shake is 350 ms, so it must finish
+        // clock's cadence. Motion Spec v2 Shake is 360 ms, so it must finish
         // before the timeout would let it settle to its last offset.
         let shaking = lock
             .shake_at
-            .is_some_and(|at| at.elapsed() < Duration::from_millis(351));
+            .is_some_and(|at| at.elapsed() < Duration::from_millis(365));
         // The unlock exit animation runs at 60 Hz: it is 420 ms of a moving,
         // fading card, and a 50 ms cadence would show it as five jumps.
         let unlock_duration = layout::unlock_duration(lock.settings.reduce_motion);

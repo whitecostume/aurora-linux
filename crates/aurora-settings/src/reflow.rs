@@ -1798,6 +1798,8 @@ impl App {
                     Action::PointerAcceleration(false) => "flat".into(),
                     Action::PointerNaturalScroll => "natural-scroll".into(),
                     Action::PointerTapToClick => "tap-to-click".into(),
+                    Action::PointerTouchpadGestures => "touchpad-gestures".into(),
+                    Action::PointerNaturalGestures => "natural-gestures".into(),
                     Action::PowerMode(profile) => format!("power-mode-{}", profile.dbus_name()),
                     Action::PowerBlank(false) => "blank-down".into(),
                     Action::PowerBlank(true) => "blank-up".into(),

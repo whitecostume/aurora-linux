@@ -126,6 +126,7 @@ struct App {
     dirty: bool,
     exit: bool,
     layout_dumped: bool,
+    stage_transition: aurora_ui::widgets::motion::ViewTransition<&'static str>,
 }
 
 pub fn run(path: PathBuf, format: PackageInstaller) -> Result<()> {
@@ -160,6 +161,7 @@ pub fn run(path: PathBuf, format: PackageInstaller) -> Result<()> {
         dirty: true,
         exit: false,
         layout_dumped: false,
+        stage_transition: aurora_ui::widgets::motion::ViewTransition::default(),
     };
     // Screenshot previews are compiled out of release builds and never write
     // files. Interactive tests use actual clicks and the real worker instead.
@@ -756,7 +758,20 @@ fn ellipsize(text: &mut TextRenderer, value: &str, style: TextStyle, width: f32)
 
 impl AuroraApp for App {
     fn build(&mut self, ctx: &mut AppContext<'_>) -> SceneNode {
-        self.draw(ctx.scale_factor())
+        let mut root = self.draw(ctx.scale_factor());
+        // UF36: smooth stage transition cross-fade + subtle vertical slide.
+        let stage_key = self.state.name();
+        let (stage_gen, _) = self.stage_transition.observe(stage_key, 0);
+        aurora_ui::widgets::motion::apply_view_transition(
+            &mut root,
+            ctx.animator(),
+            "appinst.stage",
+            stage_gen,
+            0.0,
+            6.0,
+            aurora_ui::anim::SpringConfig::SMOOTH,
+        );
+        root
     }
 
     fn after_present(&mut self, _ctx: &mut AppContext<'_>) {

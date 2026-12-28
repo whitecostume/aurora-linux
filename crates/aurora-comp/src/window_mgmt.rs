@@ -578,7 +578,7 @@ impl SessionLockHandler for App {
         self.touch_points.clear();
         // A gesture that was in progress must not resume after unlock, and a
         // half-finished switch is dropped behind the lock screen.
-        self.touchpad_swipe = None;
+        self.cancel_touchpad_gestures();
         self.workspace_gesture = None;
         for output in &mut self.layout.outputs {
             output.workspace_transition = None;
@@ -2096,7 +2096,7 @@ impl App {
             .is_some_and(|gesture| gesture.output == output)
         {
             self.workspace_gesture = None;
-            self.touchpad_swipe = None;
+            self.cancel_touchpad_gestures();
         }
         self.layout.outputs[output].workspace_transition =
             (!self.settings.reduce_motion).then(|| {

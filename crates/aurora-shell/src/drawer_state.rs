@@ -41,8 +41,10 @@ pub(super) struct SmartCentre {
     pub(super) pointer: Option<(f64, f64)>,
     pub(super) acrylic: Option<OrgAuroraAcrylicV1>,
     pub(super) anim: Option<OrgAuroraSurfaceAnimV1>,
-    /// 0 -> hidden, 1 -> open. The drawer slides in 26 px while it fades.
+    /// 0 -> hidden, 1 -> open. The drawer slides in 28 px while it fades.
     pub(super) appear: Spring,
+    /// Matched-geometry sliding capsule for the top 3 tabs (`SNAPPY` `SpringRect`).
+    pub(super) tab_capsule: Option<aurora_motion::SpringRect>,
     pub(super) closing: bool,
     /// The compositor has sent its size; see `Veil::configured`.
     pub(super) configured: bool,
@@ -297,8 +299,11 @@ impl Shell {
             drawer.tab = tab;
             drawer.closing = false;
             if let Some(anim) = drawer.anim.as_ref() {
-                anim.animate_transform(0.0, 0.0, 1.0, 1.0, 1.0, 0.5, AnimCurve::EaseOut, 280);
+                anim.animate_transform(0.0, 0.0, 1.0, 1.0, 1.0, 0.5, AnimCurve::SpringSmooth, 0);
                 anim.animate_opacity(1.0, AnimCurve::EaseStandard, 200);
+                if anim.version() >= 2 {
+                    anim.animate_blur_strength(1.0, AnimCurve::EaseStandard, 200);
+                }
             } else {
                 drawer.appear.set_target(1.0);
             }
@@ -395,12 +400,16 @@ impl Shell {
         );
         let drawer_anim = self.create_surface_anim(layer.wl_surface(), AnimTarget::Drawer, qh);
         if let Some(anim) = drawer_anim.as_ref() {
-            anim.set_from_transform(26.0, 0.0, 1.0, 1.0, 1.0, 0.5);
+            anim.set_from_transform(28.0, 0.0, 1.0, 1.0, 1.0, 0.5);
             anim.set_from_opacity(0.0);
-            anim.animate_transform(0.0, 0.0, 1.0, 1.0, 1.0, 0.5, AnimCurve::EaseOut, 280);
+            anim.animate_transform(0.0, 0.0, 1.0, 1.0, 1.0, 0.5, AnimCurve::SpringSmooth, 0);
             anim.animate_opacity(1.0, AnimCurve::EaseStandard, 200);
+            if anim.version() >= 2 {
+                anim.set_from_blur_strength(0.0);
+                anim.animate_blur_strength(1.0, AnimCurve::EaseStandard, 200);
+            }
         }
-        let mut appear = Spring::new(SpringConfig::SNAPPY, 0.0);
+        let mut appear = Spring::new(SpringConfig::SMOOTH, 0.0);
         appear.set_target(1.0);
         if self.settings.reduce_motion || drawer_anim.is_some() {
             appear.snap_to(1.0);
@@ -420,6 +429,7 @@ impl Shell {
             acrylic,
             anim: drawer_anim,
             appear,
+            tab_capsule: None,
             closing: false,
             configured: false,
         });
@@ -648,8 +658,20 @@ impl Shell {
                     .surface
                     .set_keyboard_interactivity(KeyboardInteractivity::None);
                 if let Some(anim) = drawer.anim.as_ref() {
-                    anim.animate_transform(26.0, 0.0, 1.0, 1.0, 1.0, 0.5, AnimCurve::EaseOut, 200);
+                    anim.animate_transform(
+                        28.0,
+                        0.0,
+                        1.0,
+                        1.0,
+                        1.0,
+                        0.5,
+                        AnimCurve::SpringSmooth,
+                        0,
+                    );
                     anim.animate_opacity(0.0, AnimCurve::EaseStandard, 180);
+                    if anim.version() >= 2 {
+                        anim.animate_blur_strength(0.0, AnimCurve::EaseStandard, 180);
+                    }
                 } else {
                     drawer.appear.set_target(0.0);
                 }
@@ -679,26 +701,40 @@ impl Shell {
         }
     }
 
-    /// Whether the drawer's open animation is still running.
+    /// Whether the drawer's open animation or 3-tab sliding capsule is still running.
     pub(super) fn drawer_animating(&self) -> bool {
-        self.drawer
+        self.drawer.as_ref().is_some_and(|drawer| {
+            (drawer.anim.is_none() && !drawer.appear.is_settled())
+                || drawer
+                    .tab_capsule
+                    .as_ref()
+                    .is_some_and(|capsule| !capsule.is_settled())
+        }) || self
+            .veil
             .as_ref()
-            .is_some_and(|drawer| drawer.anim.is_none() && !drawer.appear.is_settled())
-            || self
-                .veil
-                .as_ref()
-                .is_some_and(|veil| veil.anim.is_none() && !veil.appear.is_settled())
+            .is_some_and(|veil| veil.anim.is_none() && !veil.appear.is_settled())
     }
 
     /// Advance the drawer's springs and drop it once closed.
     pub(super) fn tick_drawer(&mut self, dt: f32) {
         let mut finished = false;
-        if let Some(drawer) = self.drawer.as_mut()
-            && drawer.anim.is_none()
-        {
-            drawer.appear.step(dt);
-            if drawer.closing && drawer.appear.is_settled() {
-                finished = true;
+        let reduce = self.settings.reduce_motion;
+        if let Some(drawer) = self.drawer.as_mut() {
+            if drawer.anim.is_none() {
+                drawer.appear.step(dt);
+                if drawer.closing && drawer.appear.is_settled() {
+                    finished = true;
+                }
+            }
+            if let Some(capsule) = drawer.tab_capsule.as_mut()
+                && !capsule.is_settled()
+            {
+                if reduce {
+                    let target = capsule.target();
+                    capsule.snap_to(target);
+                } else {
+                    capsule.step(dt);
+                }
             }
         }
         let mut veil_finished = false;

@@ -551,24 +551,23 @@ impl View<'_> {
                 Key::TapToClick,
                 Key::TapToClickDetail,
             ),
-            self.setting(
+            self.toggle(
+                paint,
+                "touchpad-gestures",
+                Action::PointerTouchpadGestures,
+                p.touchpad_gestures,
                 Key::ThreeFingerSwipe,
                 Key::ThreeFingerSwipeDetail,
-                row()
-                    .px(6. * z)
-                    .py(3. * z)
-                    .radius(5.)
-                    .bg(self.t.accent_soft)
-                    .child(self.label(
-                        tr::t(Key::Enabled),
-                        8.,
-                        11.,
-                        WEIGHT_TITLE,
-                        if z > 1. { self.t.focus } else { self.t.accent },
-                    )),
+            ),
+            self.toggle(
+                paint,
+                "natural-gestures",
+                Action::PointerNaturalGestures,
+                p.natural_gestures,
+                Key::NaturalGestures,
+                Key::NaturalGesturesDetail,
             ),
         ]);
-        let pad = if z == 1. { pad.h(142.) } else { pad };
         let test = E::column()
             .h(60. * z)
             .bg(Theme::TEST_FIELD)
