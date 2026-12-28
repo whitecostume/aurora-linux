@@ -4,6 +4,18 @@
 set -euo pipefail
 
 image="${AURORA_IMAGE:-ghcr.io/whitecostume/aurora:dev}"
+# Root can stat private release assets even when the IME cannot open them.
+podman run --rm --pull=never --network none --read-only -i --user 65534:65534 \
+    --entrypoint /usr/bin/bash "$image" -seu <<'CHECK'
+for asset in rime_ice.schema.yaml rime_ice.dict.yaml cn_dicts/base.dict.yaml \
+    luna_pinyin.schema.yaml lua/date_translator.lua wanxiang-lts-zh-hans.gram \
+    build/default.yaml build/rime_ice.schema.yaml build/rime_ice.prism.bin \
+    build/rime_ice.table.bin; do
+    path="/usr/share/aurora/rime-data/$asset"
+    [[ -s "$path" && -r "$path" ]] || { echo "Missing or unreadable Rime data: $asset" >&2; exit 1; }
+done
+CHECK
+
 podman run --rm --pull=never --network none --read-only -i \
     --entrypoint /usr/bin/bash "$image" -seu <<'CHECK'
 set -o pipefail
@@ -13,12 +25,6 @@ for name in aurora-shell aurora-portal aurora-screencast aurora-lock aurora-ime 
         --binary "/usr/bin/$name" --manifest "/usr/lib/aurora/trust/$name.trust"
 done
 rpm -q greetd fcitx5 fcitx5-rime fcitx5-chinese-addons librime-lua librime-octagram librime-tools
-for asset in rime_ice.schema.yaml rime_ice.dict.yaml cn_dicts/base.dict.yaml \
-    luna_pinyin.schema.yaml lua/date_translator.lua wanxiang-lts-zh-hans.gram \
-    build/default.yaml build/rime_ice.schema.yaml build/rime_ice.prism.bin \
-    build/rime_ice.table.bin; do
-    test -s "/usr/share/aurora/rime-data/$asset" || { echo "Missing Rime data: $asset" >&2; exit 1; }
-done
 rpm -q NetworkManager-wifi bluez pipewire-pulseaudio wireplumber mesa-dri-drivers linux-firmware
 rpm -q gvfs gvfs-smb gvfs-fuse udisks2 btrfs-progs
 rpm -q cups cups-client cups-pk-helper

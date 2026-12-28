@@ -154,6 +154,11 @@ impl TextRenderer {
         if style.tabular_numerals {
             ts.add_font_feature("tnum", 1);
         }
+        if style.disable_ligatures {
+            for tag in ["liga", "clig", "calt"] {
+                ts.add_font_feature(tag, 0);
+            }
+        }
         let mut paragraph = ParagraphStyle::new();
         if style.center_lines && width.is_finite() {
             paragraph.set_text_align(skia_safe::textlayout::TextAlign::Center);
@@ -457,8 +462,25 @@ impl TextRenderer {
         .longest_line()
         .max(0.)
     }
+    /// Measure one monospace cell advance in logical pixels using the same
+    /// SkParagraph shaping and hinting configuration that `SceneLabel` paints
+    /// with at `scale`.
+    pub fn monospace_advance_at_scale(&self, style: TextStyle, scale: f32) -> f32 {
+        self.measure_styled_at_scale("M", style, scale)
+    }
+
     pub fn monospace_advance(&self, font_size: f32, family: &str) -> f32 {
-        self.measure_row("M", font_size, font_size, family)
+        self.paragraph(
+            "M",
+            TextStyle::new(font_size, font_size, "Inter").no_ligatures(),
+            family,
+            [0; 4],
+            f32::INFINITY,
+            None,
+            1.,
+        )
+        .longest_line()
+        .max(0.)
     }
     // Shape a complete row so colour changes and measurement share the same
     // advances. Contextual alternates would join neighbouring terminal cells.
@@ -694,6 +716,57 @@ mod multi_scale_tests {
                 (h - base_h).abs() <= 20,
                 "wrapped height diverged at scale {scale}: base={base_h} scaled={h}"
             );
+        }
+    }
+
+    #[test]
+    fn monospace_advance_matches_rendered_paragraph_across_sizes_and_scales() {
+        let fonts = TextRenderer::new();
+        let prompt = "[aurora@fedora ~]$ flsdkf";
+        let ligs = "-> != === <= >= ::";
+        let all_ascii: String = (0x20u8..=0x7Eu8).map(char::from).collect();
+        for factor in [1.0_f32, 1.25, 1.5] {
+            let font_size = 11.5 * factor;
+            let line_height = 18.86 * factor;
+            let base_adv = fonts.monospace_advance(font_size, "JetBrains Mono");
+            for scale in [1.0_f32, 1.25, 1.5, 2.0] {
+                let style = TextStyle::new(font_size, line_height, "JetBrains Mono")
+                    .weight(WEIGHT_BODY)
+                    .no_ligatures();
+                let bold_style = style.weight(WEIGHT_TITLE);
+                let adv = fonts.monospace_advance_at_scale(style, scale);
+                assert!(adv > 0.0);
+                if (scale - 1.0).abs() < 1e-4 {
+                    assert!(
+                        (adv - base_adv).abs() <= 1e-3,
+                        "1x monospace_advance ({base_adv}) diverged from monospace_advance_at_scale ({adv})"
+                    );
+                }
+                let prompt_w = fonts.measure_styled_at_scale(prompt, style, scale);
+                let bold_w = fonts.measure_styled_at_scale(prompt, bold_style, scale);
+                let ligs_w = fonts.measure_styled_at_scale(ligs, style, scale);
+                let ascii_w = fonts.measure_styled_at_scale(&all_ascii, style, scale);
+                assert!(
+                    (25.0 * adv - prompt_w).abs() <= 0.5,
+                    "prompt drift at factor={factor} scale={scale}: 25*adv={} vs rendered={prompt_w}",
+                    25.0 * adv
+                );
+                assert!(
+                    (25.0 * adv - bold_w).abs() <= 0.5,
+                    "bold prompt drift at factor={factor} scale={scale}: 25*adv={} vs rendered={bold_w}",
+                    25.0 * adv
+                );
+                assert!(
+                    (18.0 * adv - ligs_w).abs() <= 0.5,
+                    "ligature run drift at factor={factor} scale={scale}: 18*adv={} vs rendered={ligs_w}",
+                    18.0 * adv
+                );
+                assert!(
+                    (95.0 * adv - ascii_w).abs() <= 0.5,
+                    "ascii run drift at factor={factor} scale={scale}: 95*adv={} vs rendered={ascii_w}",
+                    95.0 * adv
+                );
+            }
         }
     }
 }

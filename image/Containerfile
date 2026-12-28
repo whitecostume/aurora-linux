@@ -197,6 +197,8 @@ COPY resources /usr/lib/resources
 # time. Compiling rime_ice at first login peaks near 1 GiB RSS and takes ~10s,
 # which trips aurora-ime.service's memory cap and the compositor's IME guard.
 # Appd exposes the merged tree read-only to Fcitx at /usr/share/rime-data.
+# Release staging inherits umask 077. Normalize only the public data tree
+# after deployment so the session user can also load Lua and source schemas.
 RUN --mount=type=bind,source=image/aurora-rime-data,target=/run/aurora-rime-data,ro \
     test -s /run/aurora-rime-data/rime_ice.schema.yaml \
     && test -s /run/aurora-rime-data/rime_ice.dict.yaml \
@@ -211,6 +213,7 @@ RUN --mount=type=bind,source=image/aurora-rime-data,target=/run/aurora-rime-data
     && sed -i 's/\r$//' "$prebuild_user"/*.yaml \
     && rime_deployer --build "$prebuild_user" /usr/share/aurora/rime-data /usr/share/aurora/rime-data/build \
     && rm -rf "$prebuild_user" \
+    && chmod -R a+rX,go-w /usr/share/aurora/rime-data \
     && test -s /usr/share/aurora/rime-data/build/default.yaml \
     && test -s /usr/share/aurora/rime-data/build/rime_ice.schema.yaml \
     && test -s /usr/share/aurora/rime-data/build/rime_ice.prism.bin \

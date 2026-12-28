@@ -509,6 +509,7 @@ fn main() -> Result<()> {
         title,
         last_title: default_title,
         text_size: settings.text_size,
+        output_scale: 1.0,
         cell_width: FONT_SIZE * 0.6,
         cell_height: LINE_HEIGHT,
         ime_cursor: None,
@@ -552,6 +553,7 @@ struct App {
     title: Arc<Mutex<Option<String>>>,
     last_title: String,
     text_size: TextSize,
+    output_scale: f32,
     cell_width: f32,
     cell_height: f32,
     ime_cursor: Option<[i32; 4]>,
@@ -586,11 +588,22 @@ impl App {
         self.dirty = true;
     }
 
-    fn recompute_cell_metrics(&mut self) {
-        // prototype.html .win-term[data-text-size] .term-body. Keep the same
-        // measurements for the PTY, the renderer and pointer/IME coordinates.
+    fn term_style(&self, bold: bool) -> TextStyle {
         let factor = self.text_size.factor();
-        self.cell_width = self.text.monospace_advance(FONT_SIZE * factor, FONT_FAMILY);
+        TextStyle::new(FONT_SIZE * factor, LINE_HEIGHT * factor, FONT_FAMILY)
+            .weight(if bold { WEIGHT_TITLE } else { WEIGHT_BODY })
+            .no_ligatures()
+    }
+
+    fn recompute_cell_metrics(&mut self) {
+        // prototype.html .win-term[data-text-size] .term-body. Measure with the
+        // exact SkParagraph hinting and output scale used by SceneLabel so the
+        // cell grid, cursor, selection and IME stay aligned with painted glyphs.
+        let factor = self.text_size.factor();
+        self.cell_width = self
+            .text
+            .monospace_advance_at_scale(self.term_style(false), self.output_scale)
+            .max(1.0);
         self.cell_height = LINE_HEIGHT * factor;
     }
 
@@ -1051,7 +1064,8 @@ impl App {
         let cell_h = self.cell_height;
         let cell_w_px = cell_w.ceil() as i32;
         let cell_h_px = cell_h.ceil() as i32;
-        let font_size = FONT_SIZE * self.text_size.factor();
+        let regular_style = self.term_style(false);
+        let bold_style = self.term_style(true);
         let display_offset = self.term.grid().display_offset() as i32;
 
         let cursor_row = cursor.line.0 + display_offset;
@@ -1072,7 +1086,7 @@ impl App {
             .as_ref()
             .filter(|(text, _, _)| !text.is_empty() && self.pty_allows_ime())
             .map(|(text, begin, end)| {
-                let pre_style = TextStyle::new(font_size, cell_h, FONT_FAMILY).weight(WEIGHT_BODY);
+                let pre_style = regular_style;
                 let pre_metrics = self
                     .text
                     .measure_input_at_scale(text, pre_style, output_scale);
@@ -1165,9 +1179,12 @@ impl App {
                 && matches!(cursor_shape, CursorShape::Block | CursorShape::HollowBlock)
             {
                 let x = (pad_x + cursor_column as f32 * cell_w).round() as i32;
+                let x1 = (pad_x + (cursor_column + 1) as f32 * cell_w).round() as i32;
                 let y = (pad_y + cursor_row as f32 * cell_h).round() as i32;
-                let mut n =
-                    SceneNode::new(ids.next_id(), SceneRect::xywh(x, y, cell_w_px, cell_h_px));
+                let mut n = SceneNode::new(
+                    ids.next_id(),
+                    SceneRect::xywh(x, y, (x1 - x).max(1), cell_h_px),
+                );
                 if cursor_shape == CursorShape::Block {
                     n.fill = Some(Fill::Solid([
                         cursor_rgba[0],
@@ -1197,8 +1214,7 @@ impl App {
                         if cell.character != ' ' && cell.character != '\0' {
                             let x = (pad_x + column as f32 * cell_w).round() as i32;
                             let bold = cell.flags.intersects(Flags::BOLD | Flags::BOLD_ITALIC);
-                            let style = TextStyle::new(font_size, cell_h, FONT_FAMILY)
-                                .weight(if bold { WEIGHT_TITLE } else { WEIGHT_BODY });
+                            let style = if bold { bold_style } else { regular_style };
                             let mut n = SceneNode::new(
                                 ids.next_id(),
                                 SceneRect::xywh(x, y, (width - x).max(cell_w_px * 2), cell_h_px),
@@ -1242,8 +1258,7 @@ impl App {
                     }
                     if text.chars().any(|c| c != ' ') {
                         let x = (pad_x + start as f32 * cell_w).round() as i32;
-                        let style = TextStyle::new(font_size, cell_h, FONT_FAMILY)
-                            .weight(if bold { WEIGHT_TITLE } else { WEIGHT_BODY });
+                        let style = if bold { bold_style } else { regular_style };
                         let mut n = SceneNode::new(
                             ids.next_id(),
                             SceneRect::xywh(x, y, (width - x).max(cell_w_px), cell_h_px),
@@ -1259,11 +1274,13 @@ impl App {
 
                 for (column, cell) in row_cells.iter().enumerate() {
                     let x = (pad_x + column as f32 * cell_w).round() as i32;
+                    let x1 = (pad_x + (column + 1) as f32 * cell_w).round() as i32;
+                    let w = (x1 - x).max(1);
                     let fg = [cell.foreground.r, cell.foreground.g, cell.foreground.b, 255];
                     if cell.flags.contains(Flags::UNDERLINE) {
                         let mut n = SceneNode::new(
                             ids.next_id(),
-                            SceneRect::xywh(x, y + cell_h_px - 2, cell_w_px, 1),
+                            SceneRect::xywh(x, y + cell_h_px - 2, w, 1),
                         );
                         n.fill = Some(Fill::Solid(fg));
                         children.push(n);
@@ -1271,7 +1288,7 @@ impl App {
                     if cell.flags.contains(Flags::STRIKEOUT) {
                         let mut n = SceneNode::new(
                             ids.next_id(),
-                            SceneRect::xywh(x, y + cell_h_px / 2, cell_w_px, 1),
+                            SceneRect::xywh(x, y + cell_h_px / 2, w, 1),
                         );
                         n.fill = Some(Fill::Solid(fg));
                         children.push(n);
@@ -1287,11 +1304,12 @@ impl App {
                 )
             {
                 let x = (pad_x + cursor_column as f32 * cell_w).round() as i32;
+                let x1 = (pad_x + (cursor_column + 1) as f32 * cell_w).round() as i32;
                 let y = (pad_y + cursor_row as f32 * cell_h).round() as i32;
                 let rect = match cursor_shape {
                     CursorShape::Beam => Some(SceneRect::xywh(x, y, 2, cell_h_px)),
                     CursorShape::Underline => {
-                        Some(SceneRect::xywh(x, y + cell_h_px - 2, cell_w_px, 2))
+                        Some(SceneRect::xywh(x, y + cell_h_px - 2, (x1 - x).max(1), 2))
                     }
                     _ => None,
                 };
@@ -1624,19 +1642,44 @@ mod tests {
             ]
         );
     }
+
+    #[test]
+    fn cursor_column_matches_rendered_prompt_width_across_sizes_and_scales() {
+        let text = TextRenderer::new();
+        let prompt = "[aurora@fedora ~]$ flsdkf";
+        let cols = prompt.chars().count() as f32;
+        for text_size in TextSize::ALL {
+            let factor = text_size.factor();
+            let style = TextStyle::new(FONT_SIZE * factor, LINE_HEIGHT * factor, FONT_FAMILY)
+                .weight(WEIGHT_BODY)
+                .no_ligatures();
+            for scale in [1.0_f32, 1.25, 1.5, 2.0] {
+                let cell_w = text.monospace_advance_at_scale(style, scale);
+                let rendered_w = text.measure_styled_at_scale(prompt, style, scale);
+                let cursor_x = PADDING_X + cols * cell_w;
+                let text_end_x = PADDING_X + rendered_w;
+                assert!(
+                    (cursor_x - text_end_x).abs() <= 0.5,
+                    "cursor drifted from prompt end at text_size={text_size:?} scale={scale}: cursor_x={cursor_x} text_end_x={text_end_x}"
+                );
+            }
+        }
+    }
 }
 
 impl AuroraApp for App {
     fn build(&mut self, ctx: &mut AppContext<'_>) -> SceneNode {
         let w = ctx.width().max(1) as u32;
         let h = ctx.height().max(1) as u32;
-        if self.width != w || self.height != h {
+        let scale = ctx.scale_factor().max(0.1);
+        if self.width != w || self.height != h || (self.output_scale - scale).abs() > 1e-4 {
             self.width = w;
             self.height = h;
+            self.output_scale = scale;
             self.recompute_cell_metrics();
             self.resize_terminal();
         }
-        self.draw(ctx.scale_factor())
+        self.draw(scale)
     }
 
     fn after_present(&mut self, ctx: &mut AppContext<'_>) {
