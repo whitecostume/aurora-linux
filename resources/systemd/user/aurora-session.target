@@ -24,3 +24,5 @@ Wants=aurora-ai.service
 # The VirtualBox clipboard bridge. Its conditions skip it outside a VirtualBox
 # guest with the Guest Additions installed.
 Wants=aurora-vboxclient.service
+# Session shutdown/logout sound hook with a 1.2 s hard timeout.
+Wants=aurora-sound-session.service

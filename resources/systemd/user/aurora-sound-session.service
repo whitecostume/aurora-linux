@@ -1,0 +1,13 @@
+[Unit]
+Description=Aurora session lifecycle sound hook
+PartOf=aurora-session.target
+After=graphical-session.target pipewire.service pipewire-pulse.service wireplumber.service
+Before=aurora-session.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/true
+ExecStop=-/usr/bin/aurora-audio play desktop-logout --timeout-ms 1200
+TimeoutStopSec=2s
+NoNewPrivileges=yes

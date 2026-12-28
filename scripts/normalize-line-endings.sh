@@ -19,7 +19,7 @@ cd "$ROOT"
 skipped() {
     case "$1" in
     resources/assets/fonts/OFL-*.txt | *.png | *.jpg | *.jpeg | *.ico | \
-        *.woff2 | *.ttf | *.mp4 | *.webp | *.gif | *.zip | *.iso | *.qcow2 | *.vdi)
+        *.woff2 | *.ttf | *.mp4 | *.ogg | *.wav | *.webp | *.gif | *.zip | *.iso | *.qcow2 | *.vdi)
         return 0
         ;;
     esac

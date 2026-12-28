@@ -778,6 +778,7 @@ impl Lock {
                 // The design shakes the card for 350 ms on a rejection. The
                 // main loop samples `shake_at` and redraws while it runs.
                 self.shake_at = (!self.settings.reduce_motion).then(Instant::now);
+                aurora_common::ipc::emit_sound_event(aurora_common::ipc::SoundEvent::Error, None);
                 let _ = self.redraw_all();
             }
         }

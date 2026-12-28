@@ -485,6 +485,12 @@ impl Shell {
                         let kind = if snapshot.muted { "mute" } else { "volume" };
                         let value = if snapshot.muted { 0 } else { snapshot.volume };
                         eprintln!("media key {:?}: {}", key, snapshot.summary());
+                        if !snapshot.muted {
+                            self.play_sound(
+                                aurora_common::ipc::SoundEvent::VolumeFeedback,
+                                Some(snapshot.volume),
+                            );
+                        }
                         self.show_osd(kind.to_string(), value, qh);
                     }
                     Err(err) => eprintln!("media key {:?} failed: {err}", key),
@@ -600,6 +606,12 @@ impl Shell {
                             volume: percent,
                             muted,
                         });
+                        if !muted {
+                            self.play_sound(
+                                aurora_common::ipc::SoundEvent::VolumeFeedback,
+                                Some(percent),
+                            );
+                        }
                         eprintln!("volume set to {percent}%");
                     }
                     Err(err) => eprintln!("volume set to {percent}% failed: {err}"),
@@ -808,7 +820,51 @@ impl Shell {
         event: quick_settings::Event,
         qh: &QueueHandle<Self>,
     ) {
+        use aurora_common::ipc::SoundEvent;
         use quick_settings::Control;
+
+        // Detect Bluetooth / audio peripheral hotplug and battery transitions
+        // for UF40 system cues without spamming on initial startup snapshot.
+        let bt_connected = event
+            .snapshot
+            .bluetooth
+            .as_ref()
+            .map(|bt| bt.devices.iter().filter(|d| d.connected).count());
+        let sink_count = event.snapshot.audio.as_ref().map(|a| a.sinks.len());
+        if let (Some(prev), Some(curr)) = (self.prev_bt_connected, bt_connected) {
+            if curr > prev {
+                self.play_sound(SoundEvent::DeviceAdded, None);
+            } else if curr < prev {
+                self.play_sound(SoundEvent::DeviceRemoved, None);
+            }
+        } else if let (Some(prev), Some(curr)) = (self.prev_sink_count, sink_count) {
+            if curr > prev {
+                self.play_sound(SoundEvent::DeviceAdded, None);
+            } else if curr < prev {
+                self.play_sound(SoundEvent::DeviceRemoved, None);
+            }
+        }
+        if bt_connected.is_some() {
+            self.prev_bt_connected = bt_connected;
+        }
+        if sink_count.is_some() {
+            self.prev_sink_count = sink_count;
+        }
+        if let Some(charging) = event.snapshot.battery_charging {
+            if self.prev_charging == Some(false) && charging {
+                self.play_sound(SoundEvent::PowerPlug, None);
+            }
+            if charging {
+                self.low_battery_warned = false;
+            } else if let Some(pct) = event.snapshot.battery_percent
+                && pct <= 15
+                && !self.low_battery_warned
+            {
+                self.low_battery_warned = true;
+                self.play_sound(SoundEvent::BatteryLow, None);
+            }
+            self.prev_charging = Some(charging);
+        }
 
         if self.quick_settings != event.snapshot {
             self.quick_settings = event.snapshot;
@@ -829,8 +885,10 @@ impl Shell {
                     Control::Wifi => "Wi-Fi".to_string(),
                     Control::Bluetooth => l10n::t(l10n::Key::QuickBluetooth),
                     Control::PowerSaver => l10n::t(l10n::Key::QuickPowerSaving),
+                    Control::MicMute | Control::CycleOutput => l10n::t(l10n::Key::Volume),
                 };
                 eprintln!("quick settings {control:?} failed: {err:#}");
+                self.play_sound(SoundEvent::Error, None);
                 self.show_notification(label, err.to_string(), qh);
             }
         }
@@ -993,7 +1051,8 @@ impl Shell {
                 if let Some(tab) = chrome::DrawerTab::CHOICES.get(index)
                     && let Some(drawer) = self.drawer.as_mut()
                 {
-                    if drawer.tab != *tab {
+                    let changed = drawer.tab != *tab;
+                    if changed {
                         drawer.scrollable = DrawerScroll::default();
                         drawer.pointer = None;
                     }
@@ -1003,6 +1062,9 @@ impl Shell {
                             drawer.focus = Some(DrawerAction::AiFocus);
                         }
                         self.ai.history_requested = false;
+                    }
+                    if changed {
+                        self.play_sound(aurora_common::ipc::SoundEvent::TabSwitch, None);
                     }
                     if let Err(err) = self.draw_drawer() {
                         eprintln!("drawer redraw failed: {err:?}");
@@ -1054,6 +1116,14 @@ impl Shell {
                 self.dnd = !self.dnd;
                 self.edit_settings(|settings| settings.dnd = !settings.dnd);
                 self.dnd = self.settings.dnd;
+                self.play_sound(
+                    if self.dnd {
+                        aurora_common::ipc::SoundEvent::ToggleOn
+                    } else {
+                        aurora_common::ipc::SoundEvent::ToggleOff
+                    },
+                    None,
+                );
                 if let Err(err) = self.draw_drawer() {
                     eprintln!("drawer redraw failed: {err:?}");
                 }
@@ -1063,6 +1133,14 @@ impl Shell {
             }
             DrawerAction::Dark => {
                 self.edit_settings(|settings| settings.dark = !settings.dark);
+                self.play_sound(
+                    if self.settings.dark {
+                        aurora_common::ipc::SoundEvent::ToggleOn
+                    } else {
+                        aurora_common::ipc::SoundEvent::ToggleOff
+                    },
+                    None,
+                );
                 self.dirty = true;
                 self.update_acrylic();
                 if let Err(err) = self.draw_drawer() {
@@ -1070,11 +1148,20 @@ impl Shell {
                 }
             }
             DrawerAction::Switch(control) => {
+                let will_enable = self.quick_settings.powered(control) != Some(true);
                 if !self.quick_switch_pending
                     && let Some(tx) = &self.quick_settings_tx
                     && tx.send(control).is_ok()
                 {
                     self.quick_switch_pending = true;
+                    self.play_sound(
+                        if will_enable {
+                            aurora_common::ipc::SoundEvent::ToggleOn
+                        } else {
+                            aurora_common::ipc::SoundEvent::ToggleOff
+                        },
+                        None,
+                    );
                 }
             }
             DrawerAction::Miracast => {

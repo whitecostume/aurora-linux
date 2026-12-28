@@ -1,0 +1,7 @@
+[Sound Theme]
+Name=Aurora
+Comment=Aurora Desktop warm glass and marimba sound theme
+Directories=stereo
+
+[stereo]
+OutputProfile=stereo

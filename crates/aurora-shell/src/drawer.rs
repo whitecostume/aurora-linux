@@ -2721,6 +2721,117 @@ impl Shell {
                 dump_region(&format!("quick.connection.{index}"), row);
             }
         }
+
+        // UF41: compact PipeWire output device switcher & microphone mute row
+        // below the connection entries (zero shift to sliders or media card).
+        if let Some(audio) = self.quick_settings.audio.clone()
+            && (!audio.sinks.is_empty() || !audio.sources.is_empty())
+        {
+            let row_y = (layout.connections[1].y + layout.connections[1].height) as i32 + px(6);
+            let row_h = px(32);
+            let gap = 6;
+            let has_mic = !audio.sources.is_empty();
+            let mic_w = if has_mic { px(96) } else { 0 };
+            let out_w = (width - if has_mic { mic_w + gap } else { 0 }).max(1);
+
+            if let Some(sink) = audio.default_sink() {
+                let out_rect = Region::new(x, row_y, out_w, row_h);
+                let mut bg = SceneNode::new(ids.next(), region_rect(out_rect))
+                    .with_name("quick.audio.output")
+                    .with_interactive(true)
+                    .with_cursor(aurora_scene::CursorHint::Pointer);
+                bg.radius = 7.0;
+                bg.fill = Some(Fill::Solid(palette.card.as_rgba()));
+                bg.stroke = Some(Stroke::new(palette.hairline.as_rgba(), 1.0));
+                parent.children.push(bg);
+                self.push_system_icon(
+                    parent,
+                    ids,
+                    "volume",
+                    Region::new(x + 8, row_y + (row_h - 13) / 2, 13, 13),
+                    palette.secondary.as_rgba(),
+                );
+                let mut lbl = SceneNode::new(
+                    ids.next(),
+                    SceneRect::xywh(x + 26, row_y, (out_w - 34).max(1), row_h),
+                );
+                lbl.label = Some(
+                    SceneLabel::new(
+                        &sink.description,
+                        TextStyle::new(8.5 * scale, 11.0 * scale, "Inter").weight(WEIGHT_LABEL),
+                    )
+                    .color(palette.text.as_rgba())
+                    .single_line()
+                    .vertical_center(),
+                );
+                parent.children.push(lbl);
+                let action = if audio.sinks.len() > 1 {
+                    DrawerAction::Switch(quick_settings::Control::CycleOutput)
+                } else {
+                    DrawerAction::OpenSettings
+                };
+                regions.push((out_rect, action));
+            }
+
+            if let Some(source) = audio.default_source() {
+                let mic_x = x + out_w + gap;
+                let mic_rect = Region::new(mic_x, row_y, mic_w, row_h);
+                let mic_live = !audio.active_mic_apps.is_empty();
+                let mut bg = SceneNode::new(ids.next(), region_rect(mic_rect))
+                    .with_name("quick.audio.mic")
+                    .with_interactive(true)
+                    .with_cursor(aurora_scene::CursorHint::Pointer);
+                bg.radius = 7.0;
+                bg.fill = Some(Fill::Solid(if source.muted {
+                    palette.button.as_rgba()
+                } else if mic_live {
+                    [0xF5, 0x9E, 0x0B, 42]
+                } else {
+                    palette.card.as_rgba()
+                }));
+                bg.stroke = Some(Stroke::new(
+                    if mic_live && !source.muted {
+                        [0xF5, 0x9E, 0x0B, 140]
+                    } else {
+                        palette.hairline.as_rgba()
+                    },
+                    1.0,
+                ));
+                parent.children.push(bg);
+                let mic_text = if source.muted {
+                    aurora_i18n::common::t(aurora_i18n::common::Key::AudioMuted)
+                } else {
+                    format!("{}%", source.volume)
+                };
+                let mut lbl = SceneNode::new(
+                    ids.next(),
+                    SceneRect::xywh(mic_x + 8, row_y, (mic_w - 16).max(1), row_h),
+                );
+                lbl.label = Some(
+                    SceneLabel::new(
+                        mic_text,
+                        TextStyle::new(8.5 * scale, 11.0 * scale, "Inter")
+                            .weight(WEIGHT_LABEL)
+                            .tabular(true),
+                    )
+                    .color(if mic_live && !source.muted {
+                        [0xF5, 0x9E, 0x0B, 255]
+                    } else if source.muted {
+                        palette.tertiary.as_rgba()
+                    } else {
+                        palette.text.as_rgba()
+                    })
+                    .align(TextAlign::Center)
+                    .single_line()
+                    .vertical_center(),
+                );
+                parent.children.push(lbl);
+                regions.push((
+                    mic_rect,
+                    DrawerAction::Switch(quick_settings::Control::MicMute),
+                ));
+            }
+        }
     }
 
     fn paint_quick_footer(

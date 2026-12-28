@@ -14,6 +14,9 @@ path = "src/bin/aurora-audio.rs"
 
 [dependencies]
 anyhow.workspace = true
+aurora-common.workspace = true
 aurora-i18n.workspace = true
+lewton.workspace = true
+pipewire.workspace = true
 serde.workspace = true
 serde_json.workspace = true

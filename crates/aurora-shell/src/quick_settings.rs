@@ -18,6 +18,8 @@ pub enum Control {
     Wifi,
     Bluetooth,
     PowerSaver,
+    MicMute,
+    CycleOutput,
 }
 
 #[derive(Default, PartialEq, Eq)]
@@ -26,6 +28,9 @@ pub struct Snapshot {
     pub network_line: String,
     pub bluetooth: Option<aurora_bt::Status>,
     pub power_saver: Option<bool>,
+    pub audio: Option<aurora_audio::AudioState>,
+    pub battery_charging: Option<bool>,
+    pub battery_percent: Option<u8>,
 }
 
 impl Snapshot {
@@ -53,6 +58,16 @@ impl Snapshot {
             }
             Control::Bluetooth => Some(self.bluetooth.as_ref()?.adapter()?.powered),
             Control::PowerSaver => self.power_saver,
+            Control::MicMute => self
+                .audio
+                .as_ref()
+                .and_then(|a| a.default_source())
+                .map(|src| src.muted),
+            Control::CycleOutput => self
+                .audio
+                .as_ref()
+                .filter(|a| a.sinks.len() > 1)
+                .map(|_| true),
         }
     }
 }
@@ -79,6 +94,8 @@ pub fn spawn(events: channel::Sender<Event>) -> std::io::Result<mpsc::Sender<Con
                 let network = NetworkManager::connect(None)
                     .and_then(|nm| nm.status())
                     .ok();
+                let (battery_charging, battery_percent) = read_sysfs_battery();
+                let audio = aurora_audio::Audio::new().full_state().ok();
                 let snapshot = Snapshot {
                     network_line: network
                         .as_ref()
@@ -86,6 +103,9 @@ pub fn spawn(events: channel::Sender<Event>) -> std::io::Result<mpsc::Sender<Con
                     network,
                     bluetooth: Bluetooth::connect(None).and_then(|bt| bt.status()).ok(),
                     power_saver: profile.map(|profile| profile == "power-saver"),
+                    audio,
+                    battery_charging,
+                    battery_percent,
                 };
                 if events.send(Event { snapshot, result }).is_err() {
                     break;
@@ -125,7 +145,40 @@ fn toggle(control: Control, last_profile: &mut String) -> Result<()> {
             proxy.set_property("ActiveProfile", target)?;
             Ok(())
         }),
+        Control::MicMute => aurora_audio::Audio::new().toggle_source_mute(),
+        Control::CycleOutput => {
+            let audio = aurora_audio::Audio::new();
+            let state = audio.full_state()?;
+            ensure!(state.sinks.len() > 1, "only one audio output");
+            let current = state.sinks.iter().position(|s| s.is_default).unwrap_or(0);
+            let next = &state.sinks[(current + 1) % state.sinks.len()];
+            audio.set_default_node(next.id)
+        }
     }
+}
+
+fn read_sysfs_battery() -> (Option<bool>, Option<u8>) {
+    let Ok(entries) = std::fs::read_dir("/sys/class/power_supply") else {
+        return (None, None);
+    };
+    for entry in entries.flatten() {
+        let dir = entry.path();
+        let Ok(kind) = std::fs::read_to_string(dir.join("type")) else {
+            continue;
+        };
+        if kind.trim() != "Battery" {
+            continue;
+        }
+        let charging = std::fs::read_to_string(dir.join("status"))
+            .ok()
+            .map(|s| matches!(s.trim(), "Charging" | "Full"));
+        let pct = std::fs::read_to_string(dir.join("capacity"))
+            .ok()
+            .and_then(|s| s.trim().parse::<u8>().ok())
+            .map(|v| v.min(100));
+        return (charging, pct);
+    }
+    (None, None)
 }
 
 fn active_profile(proxy: &Proxy<'_>) -> Result<String> {

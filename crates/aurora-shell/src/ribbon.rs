@@ -860,6 +860,55 @@ impl Shell {
             ribbon_regions.push((region, action));
         }
 
+        // UF40: play the Aurora login chord once on the shell's first presented
+        // ribbon frame (non-blocking through the resident PipeWire mixer).
+        if !self.startup_sound_played {
+            self.startup_sound_played = true;
+            self.play_sound(aurora_common::ipc::SoundEvent::DesktopLogin, None);
+        }
+
+        // UF41: microphone privacy indicator dot on the volume control whenever
+        // an application holds an active PipeWire audio capture stream.
+        if let Some(mic_apps) = self
+            .quick_settings
+            .audio
+            .as_ref()
+            .map(|a| &a.active_mic_apps)
+            .filter(|apps| !apps.is_empty())
+        {
+            let diameter = (7.0 * scale).round();
+            let dot = Region::from_floats(
+                layout.volume.x + layout.volume.width - 2.0 - f64::from(diameter),
+                layout.volume.y + 3.0,
+                diameter.into(),
+                diameter.into(),
+            );
+            let mut halo = SceneNode::new(
+                ids.next(),
+                region_rect(Region::from_floats(
+                    dot.x - 1.5,
+                    dot.y - 1.5,
+                    dot.width + 3.0,
+                    dot.height + 3.0,
+                )),
+            );
+            halo.radius = diameter * 0.5 + 1.5;
+            halo.fill = Some(Fill::Solid(if theme.dark {
+                [8, 13, 16, 235]
+            } else {
+                [255, 255, 255, 255]
+            }));
+            root.children.push(halo);
+            let mut pill = SceneNode::new(ids.next(), region_rect(dot))
+                .with_name("ribbon.mic.privacy")
+                .with_semantics(Semantics::new("status", mic_apps.join(", ")));
+            pill.radius = diameter * 0.5;
+            // Warm amber privacy indicator (#F59E0B) visible on both dark & light ribbons.
+            pill.fill = Some(Fill::Solid([0xF5, 0x9E, 0x0B, 255]));
+            root.children.push(pill);
+            dump.rect("ribbon.mic.privacy", dot.rect());
+        }
+
         // Unread notification badge.
         let unread = self.history.unread().min(9);
         if unread > 0 {

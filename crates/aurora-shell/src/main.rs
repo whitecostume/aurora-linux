@@ -298,6 +298,7 @@ fn main() -> Result<()> {
     i18n::set_language(settings.language);
     let cursor_shape = aurora_ui::cursor::CursorShapeClient::bind(&globals, &qh);
     let initial_ime_status = ime_menu::read_ime_status(settings.language);
+    let initial_sound_theme = settings.sound.theme;
     let mut shell = Shell {
         pacing: pacing::Pacing::new(&event_loop)?,
         registry_state: RegistryState::new(&globals),
@@ -389,6 +390,12 @@ fn main() -> Result<()> {
         quick_settings_tx: None,
         quick_switch_pending: false,
         volume_cache: VolumeCache::default(),
+        sound_engine: aurora_audio::SoundEngine::start(initial_sound_theme),
+        startup_sound_played: false,
+        prev_bt_connected: None,
+        prev_sink_count: None,
+        prev_charging: None,
+        low_battery_warned: false,
         brightness_cache: BrightnessCache::default(),
         slider_drag: None,
         data_dirs: aurora_apps::data_dirs(),
@@ -698,6 +705,7 @@ fn main() -> Result<()> {
                 }
             }
             shell.dnd = shell.settings.dnd;
+            shell.sound_engine.set_theme(shell.settings.sound.theme);
             shell.settings_mtime = settings_mtime;
             i18n::set_language(shell.settings.language);
             shell.refresh_ime_status();
@@ -1057,6 +1065,13 @@ struct Shell {
     quick_switch_pending: bool,
     /// The default sink's level, shown and changed by the quick-settings slider.
     volume_cache: VolumeCache,
+    /// Resident low-latency PipeWire mixer for system sound effects (UF39).
+    sound_engine: aurora_audio::SoundEngine,
+    startup_sound_played: bool,
+    prev_bt_connected: Option<usize>,
+    prev_sink_count: Option<usize>,
+    prev_charging: Option<bool>,
+    low_battery_warned: bool,
     /// The panel's backlight, shown and changed by the same pane.
     brightness_cache: BrightnessCache,
     /// A slider drag in progress: which one, and the last level committed.
@@ -1086,6 +1101,39 @@ struct Shell {
 }
 
 impl Shell {
+    /// Play a semantic system sound through the resident PipeWire mixer after
+    /// evaluating `SoundSettings`, system mute, DND and fullscreen suppression.
+    pub(crate) fn play_sound(
+        &self,
+        event: aurora_common::ipc::SoundEvent,
+        volume_hint: Option<u8>,
+    ) {
+        let system_muted = self
+            .volume_cache
+            .level
+            .is_some_and(|snapshot| snapshot.muted)
+            || self
+                .quick_settings
+                .audio
+                .as_ref()
+                .and_then(|a| a.default_sink())
+                .is_some_and(|sink| sink.muted);
+        let fullscreen = self
+            .fullscreen_outputs
+            .values()
+            .any(|output| output.window.is_some());
+        let ctx = aurora_audio::SoundContext {
+            system_muted,
+            dnd: self.dnd || self.settings.dnd,
+            fullscreen,
+        };
+        if let Some(gain) =
+            aurora_audio::evaluate_sound_policy(&self.settings.sound, ctx, event, volume_hint)
+        {
+            self.sound_engine.play(event, gain);
+        }
+    }
+
     // Keep animation state on the owning surface. A closed flyout or a
     // disconnected output takes its pending pointer feedback with it.
     fn feedback_surfaces(
@@ -1436,13 +1484,24 @@ impl Shell {
                         Shell::destroy_overlay_acrylic(launcher.acrylic);
                     }
                     self.clear_toasts();
+                    self.play_sound(aurora_common::ipc::SoundEvent::ScreenLock, None);
                 }
                 Ok(ShellEvent::Unlock) => {
                     self.clip_locked = false;
                     self.update_clipboard_capture();
+                    self.play_sound(aurora_common::ipc::SoundEvent::ScreenUnlock, None);
                 }
                 Ok(ShellEvent::Osd { kind, value }) => {
+                    if kind == "volume" {
+                        self.play_sound(
+                            aurora_common::ipc::SoundEvent::VolumeFeedback,
+                            Some(value),
+                        );
+                    }
                     self.show_osd(kind, value, qh);
+                }
+                Ok(ShellEvent::Sound { event, volume_hint }) => {
+                    self.play_sound(event, volume_hint);
                 }
                 Ok(ShellEvent::ToggleControlCentre) => {
                     // Super+A now means the smart centre's quick settings, the
@@ -1496,7 +1555,10 @@ impl Shell {
                     // the 3 s timer in `tick_fullscreen`.
                     self.summon_chip(&output_name);
                 }
-                Ok(ShellEvent::AppCrashed { report }) => self.queue_app_crash(report),
+                Ok(ShellEvent::AppCrashed { report }) => {
+                    self.play_sound(aurora_common::ipc::SoundEvent::Error, None);
+                    self.queue_app_crash(report);
+                }
                 Ok(ShellEvent::Notification {
                     title,
                     body,
@@ -1549,6 +1611,19 @@ impl Shell {
                     {
                         eprintln!("fullscreen: toast suppressed");
                     } else {
+                        let sound = if app_id.contains("aurora-ai")
+                            || actions.iter().any(|a| a.id == "approve" || a.id == "deny")
+                        {
+                            aurora_common::ipc::SoundEvent::AiApproval
+                        } else if app_id == "org.aurora.Updated"
+                            || icon.contains("warning")
+                            || icon.contains("urgent")
+                        {
+                            aurora_common::ipc::SoundEvent::NotificationUrgent
+                        } else {
+                            aurora_common::ipc::SoundEvent::Notification
+                        };
+                        self.play_sound(sound, None);
                         self.show_rich_notification(
                             title,
                             body,
@@ -1585,9 +1660,13 @@ impl Shell {
                 }
                 Ok(ShellEvent::WorkspaceChanged { index, count }) => {
                     if index != self.workspace || count != self.workspace_count {
+                        let switched = index != self.workspace;
                         self.workspace = index;
                         self.workspace_count = count;
                         self.dirty = true;
+                        if switched {
+                            self.play_sound(aurora_common::ipc::SoundEvent::WindowAnimation, None);
+                        }
                     }
                 }
                 Err(_) => {}

@@ -1,0 +1,7 @@
+[Sound Theme]
+Name=Aurora Minimal
+Comment=Aurora Desktop restrained minimal sound theme
+Directories=stereo
+
+[stereo]
+OutputProfile=stereo

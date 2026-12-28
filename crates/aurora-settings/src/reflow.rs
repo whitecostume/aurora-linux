@@ -1460,7 +1460,25 @@ impl App {
                 &self.power_status,
             ),
             Tab::Sound => {
-                paint.sound_page(&mut body, bounds, self.sound.sink(), self.sound.cards())
+                let data = crate::sound_view::SoundData {
+                    sink: self.sound.sink(),
+                    sinks: self.sound.sinks(),
+                    sources: self.sound.sources(),
+                    streams: self.sound.streams(),
+                    active_mic_apps: self.sound.active_mic_apps(),
+                    cards: self.sound.cards(),
+                    sound_settings: &self.settings.sound,
+                    compact: width + 2 <= COMPACT_WIDTH,
+                    text_size: self.settings.text_size,
+                    output_scale: self.output_scale,
+                };
+                let snd = crate::sound_view::build_sound_page(&data, theme, paint.text, bounds);
+                body.canvas.push_node(snd.node);
+                for (r, act) in snd.controls {
+                    body.control(r, act);
+                }
+                body.extent = bounds.y + snd.height + paint.px(layout::CONTENT_PAD_Y);
+                about_dump_rects = snd.dump_rects;
             }
             Tab::Wallpaper => {
                 self.paper.request(&self.settings);

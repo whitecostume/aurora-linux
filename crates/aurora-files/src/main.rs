@@ -1229,6 +1229,9 @@ impl App {
 
     fn empty_trash(&mut self) {
         let report = ops::empty_trash();
+        if !report.done.is_empty() {
+            aurora_common::ipc::emit_sound_event(aurora_common::ipc::SoundEvent::TrashEmpty, None);
+        }
         self.status = files::one(files::Key::EmptiedTrash, report.done.len());
         self.error = report
             .failed
@@ -1690,6 +1693,9 @@ impl App {
             return;
         }
         let report = ops::trash_all(&paths);
+        if !report.done.is_empty() {
+            aurora_common::ipc::emit_sound_event(aurora_common::ipc::SoundEvent::TrashMove, None);
+        }
         self.status = if report.done.is_empty() && !report.ok() {
             String::new()
         } else {

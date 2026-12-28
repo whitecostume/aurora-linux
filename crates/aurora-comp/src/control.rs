@@ -315,6 +315,10 @@ impl App {
                     return;
                 }
                 info!(path = %path, "screenshot requested");
+                self.send_shell_event(ShellEvent::Sound {
+                    event: aurora_common::ipc::SoundEvent::Screenshot,
+                    volume_hint: None,
+                });
                 self.pending_screenshot = Some((PathBuf::from(path), stream));
             }
             ControlRequest::DisplayList => {

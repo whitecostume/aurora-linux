@@ -726,6 +726,7 @@ fn notify_engine_fallback(engine_name: &str, reason: &str) {
         icon: "settings".to_string(),
         notification_id: format!("ime-fallback-{engine_name}"),
         actions: Vec::new(),
+        sound: Some(aurora_common::ipc::SoundEvent::Error),
     };
     if let Ok(line) = serde_json::to_string(&msg) {
         let _ = writeln!(stream, "{line}");

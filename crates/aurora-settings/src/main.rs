@@ -22,6 +22,7 @@ mod power_profile;
 mod printers;
 mod reflow;
 mod sound;
+mod sound_view;
 mod startup_apps;
 mod system_storage;
 mod widgets;
@@ -135,9 +136,6 @@ const MONITOR_H: i32 = 150;
 
 /// The power page's mode cards: `.theme-prev` is 46 px, plus the 9 px label.
 const POWER_MODE_H: i32 = 74;
-
-/// The sound page's slider band, from the design's `.row` plus a `.slider`.
-const SOUND_SLIDER_H: i32 = 44;
 
 /// The defaults page's candidate list: a 26 px row per candidate, and the note
 /// that sits under the table.
@@ -1166,6 +1164,7 @@ enum Action {
     Tab(Tab),
     Account(accounts::Control),
     Hardware(hardware::Control),
+    Sound(sound::Control),
     Accessibility(accessibility::Control),
     SetTextSize(TextSize),
     /// Focus the nav's search field.
@@ -2235,6 +2234,7 @@ fn main() -> Result<()> {
         device_overlay: None,
         scroll_steps: Default::default(),
         drag_range: None,
+        drag_sound: None,
         typing: input_devices::Typing::default(),
         power_daemon_connected: false,
         power_status: String::new(),
@@ -2437,6 +2437,7 @@ struct App {
     device_overlay: Option<SceneNode>,
     scroll_steps: aurora_ui::app::ScrollSteps,
     drag_range: Option<(input_devices::Slider, Region)>,
+    drag_sound: Option<(sound::SliderTarget, Region)>,
     typing: input_devices::Typing,
     /// Whether `power-profiles-daemon` / `tuned-ppd` answered the last probe.
     power_daemon_connected: bool,
@@ -2503,6 +2504,7 @@ impl App {
         matches!(
             self.tab,
             Tab::About
+                | Tab::Sound
                 | Tab::Accounts
                 | Tab::Appearance
                 | Tab::Wallpaper
@@ -2518,6 +2520,7 @@ impl App {
 
     fn open_tab(&mut self, tab: Tab, from_keyboard: bool) {
         self.drag_range = None;
+        self.drag_sound = None;
         self.about_renaming = false;
         if tab != self.tab {
             self.typing = input_devices::Typing::default();
@@ -5171,160 +5174,7 @@ impl App {
                     &message,
                 );
             }
-            Tab::Sound => {
-                let cards = self.sound.cards();
-                let sink = self.sound.sink();
-                // The design's 声音 page: 输出 with the default sink and a
-                // volume slider, then 输入, then a dashed "no other devices"
-                // state. The slider is a read-out, not a control: the shell's
-                // quick-settings drawer owns live volume, and a second slider
-                // that did not move would be worse than none.
-                let output_rows = if sink.is_some() { 2 } else { 1 };
-                let output = layout::card(0, 0, layout::card_height(output_rows) + SOUND_SLIDER_H);
-                page.card(&mut canvas, output);
-                page.title(&mut canvas, &mut self.text, output, &tr::t(tr::Key::Output));
-                page.title_note(&mut canvas, &mut self.text, output, "PipeWire");
-
-                let (name, detail, connected) = match sink {
-                    Some((name, volume, muted)) => (
-                        name.clone(),
-                        if *muted {
-                            tr::one(tr::Key::MutedVolume, volume)
-                        } else {
-                            tr::one(tr::Key::SystemOutputVolume, volume)
-                        },
-                        true,
-                    ),
-                    None => {
-                        if cards.is_empty() {
-                            (
-                                tr::t(tr::Key::NoAudioDevice).to_string(),
-                                tr::t(tr::Key::NoAlsaPipewire).to_string(),
-                                false,
-                            )
-                        } else {
-                            (
-                                cards[0].name.clone(),
-                                tr::t(tr::Key::PipewirePulseDown).to_string(),
-                                false,
-                            )
-                        }
-                    }
-                };
-                let row = layout::row(output, 0);
-                page.row(&mut canvas, &mut self.text, row, &name, &detail);
-                let right = row.control.x + row.control.width;
-                page.badge(
-                    &mut canvas,
-                    &mut self.text,
-                    right,
-                    row.rect.y + ROW_MID,
-                    &tr::t(if connected {
-                        tr::Key::DefaultTag
-                    } else {
-                        tr::Key::Unavailable
-                    }),
-                    if connected { Tone::Ok } else { Tone::Neutral },
-                );
-                // The volume slider band, under the sink row. It shows the
-                // reported level and is deliberately empty when no mixer
-                // answered.
-                let slider = layout::Rect {
-                    x: output.rect.x + layout::CARD_PAD,
-                    y: output.rows_top + output_rows * layout::ROW_H + 4,
-                    width: output.rect.width - 2 * layout::CARD_PAD,
-                    height: SOUND_SLIDER_H - 8,
-                };
-                let volume = sink.map_or(0, |(_, volume, _)| *volume);
-                if sink.is_some() {
-                    page.slider(&mut canvas, &mut self.text, slider, f32::from(volume));
-                } else {
-                    page.empty(
-                        &mut canvas,
-                        &mut self.text,
-                        slider,
-                        &tr::t(tr::Key::NoMixer),
-                        &tr::t(tr::Key::NoMixerDetail),
-                    );
-                }
-
-                // One row per ALSA card beyond the default sink: the page's
-                // only per-device list, and the reason the sound backend reads
-                // /proc/asound at all.
-                let mut previous = output.rect.height + layout::CARD_GAP;
-                if !cards.is_empty() {
-                    let card_rows = cards.len().min(4) as i32;
-                    let devices = layout::card(0, previous, layout::card_height(card_rows));
-                    page.card(&mut canvas, devices);
-                    page.title(
-                        &mut canvas,
-                        &mut self.text,
-                        devices,
-                        &tr::t(tr::Key::OtherDevices),
-                    );
-                    for (index, audio) in cards.iter().take(4).enumerate() {
-                        let row = layout::row(devices, index as i32);
-                        if index > 0 {
-                            page.row_rule(&mut canvas, row);
-                        }
-                        page.row(
-                            &mut canvas,
-                            &mut self.text,
-                            row,
-                            &tr::two(tr::Key::AlsaCard, &audio.index, &audio.name),
-                            &tr::t(tr::Key::AlsaCardDetail),
-                        );
-                    }
-                    previous += devices.rect.height + layout::CARD_GAP;
-                }
-
-                // 输入, and then the design's dashed state. Neither has a
-                // backend here: the image has no capture mixer wired into this
-                // window, so the rows state the policy rather than pretend to
-                // read a microphone.
-                let input = layout::card(0, previous, layout::card_height(1));
-                page.card(&mut canvas, input);
-                page.title(&mut canvas, &mut self.text, input, &tr::t(tr::Key::Input));
-                let row = layout::row(input, 0);
-                page.row(
-                    &mut canvas,
-                    &mut self.text,
-                    row,
-                    &tr::t(tr::Key::BuiltInMicrophone),
-                    &tr::t(tr::Key::MicrophoneDetail),
-                );
-                page.badge(
-                    &mut canvas,
-                    &mut self.text,
-                    row.control.x + row.control.width,
-                    row.rect.y + ROW_MID,
-                    &tr::t(tr::Key::NotPluggedIn),
-                    Tone::Neutral,
-                );
-
-                let empty_y = input.rect.y + input.rect.height + layout::CARD_GAP;
-                page.empty(
-                    &mut canvas,
-                    &mut self.text,
-                    layout::Rect {
-                        x: content_x,
-                        y: empty_y,
-                        width: content_width,
-                        height: 54,
-                    },
-                    &tr::t(tr::Key::NoOtherAudio),
-                    &tr::t(tr::Key::NoOtherAudioDetail),
-                );
-
-                page.note(
-                    &mut canvas,
-                    &mut self.text,
-                    content_x,
-                    empty_y + 64,
-                    content_width,
-                    &tr::t(tr::Key::AudioPolicyNote),
-                );
-            }
+            Tab::Sound => unreachable!("sound always uses reflow"),
             Tab::Permissions => {
                 // The design's 权限 page: what the sandbox guarantees, then the
                 // app spaces themselves. The switches here are the per-app
@@ -5880,9 +5730,16 @@ impl App {
             }
         }
         match event.kind {
-            PointerEventKind::Release { button: 0x110, .. } => self.drag_range = None,
+            PointerEventKind::Release { button: 0x110, .. } => {
+                self.drag_range = None;
+                self.drag_sound = None;
+            }
             PointerEventKind::Motion { .. } if self.drag_range.is_some() => {
                 self.adjust_range(x);
+                return true;
+            }
+            PointerEventKind::Motion { .. } if self.drag_sound.is_some() => {
+                self.adjust_sound_slider(x);
                 return true;
             }
             _ => {}
@@ -6026,6 +5883,25 @@ impl App {
             self.keyboard_focus = Some(action);
             self.adjust_range(x);
             return true;
+        }
+        if let Action::Sound(ref ctl) = action {
+            let target = match ctl {
+                sound::Control::OutputVolumeSlider => Some(sound::SliderTarget::Output),
+                sound::Control::MicVolumeSlider => Some(sound::SliderTarget::Mic),
+                sound::Control::EffectsVolumeSlider => Some(sound::SliderTarget::Effects),
+                sound::Control::StreamVolumeSlider(id) => Some(sound::SliderTarget::Stream(*id)),
+                _ => None,
+            };
+            if let Some(target) = target {
+                self.drag_sound = self
+                    .regions
+                    .iter()
+                    .find(|(_, a)| *a == action)
+                    .map(|(r, _)| (target, *r));
+                self.keyboard_focus = Some(action);
+                self.adjust_sound_slider(x);
+                return true;
+            }
         }
         self.keyboard_focus = matches!(
             action,
@@ -6600,6 +6476,7 @@ impl App {
             Action::BluetoothConnect(name) => self.bluetooth.connect(&name),
             Action::BluetoothDisconnect(name) => self.bluetooth.disconnect(&name),
             Action::BluetoothForget(name) => self.bluetooth.forget(&name),
+            Action::Sound(ctl) => self.activate_sound(ctl),
         }
         if let Some(name) = device_to_refocus {
             let action = self
@@ -6620,6 +6497,224 @@ impl App {
 }
 
 impl App {
+    fn activate_sound(&mut self, control: sound::Control) {
+        use aurora_common::ipc::{SoundEvent, emit_sound_event};
+        use sound::Control;
+        match control {
+            Control::SelectOutput(id) => {
+                self.sound.set_output_device(id);
+                emit_sound_event(SoundEvent::ButtonClick, None);
+            }
+            Control::OutputMute => {
+                self.sound.toggle_output_mute();
+            }
+            Control::OutputVolumeStep(delta) => {
+                let cur = self.sound.sink().map_or(50, |(_, v, _)| *v) as i16;
+                let next = (cur + i16::from(delta)).clamp(0, 100) as u8;
+                self.sound.set_output_volume(next);
+                emit_sound_event(SoundEvent::VolumeFeedback, Some(next));
+            }
+            Control::TestOutput => {
+                let vol = self.sound.sink().map_or(75, |(_, v, _)| *v);
+                emit_sound_event(SoundEvent::VolumeFeedback, Some(vol));
+                let theme = self.settings.sound.theme;
+                let gain = aurora_audio::evaluate_preview(
+                    &self.settings.sound,
+                    false,
+                    SoundEvent::Notification,
+                )
+                .unwrap_or(0.6);
+                std::thread::spawn(move || {
+                    let _ = aurora_audio::play_blocking(
+                        SoundEvent::Notification,
+                        theme,
+                        gain,
+                        Duration::from_millis(800),
+                    );
+                });
+            }
+            Control::SelectInput(id) => {
+                self.sound.set_input_device(id);
+                emit_sound_event(SoundEvent::ButtonClick, None);
+            }
+            Control::MicMute => {
+                self.sound.toggle_mic_mute();
+                emit_sound_event(SoundEvent::ButtonClick, None);
+            }
+            Control::MicVolumeStep(delta) => {
+                let cur = self.sound.default_source().map_or(70, |s| s.volume) as i16;
+                let next = (cur + i16::from(delta)).clamp(0, 100) as u8;
+                self.sound.set_mic_volume(next);
+            }
+            Control::StreamMute(id) => {
+                self.sound.toggle_stream_mute(id);
+                emit_sound_event(SoundEvent::ButtonClick, None);
+            }
+            Control::StreamVolumeStep(id, delta) => {
+                let cur = self
+                    .sound
+                    .streams()
+                    .iter()
+                    .find(|s| s.id == id)
+                    .map_or(100, |s| s.volume) as i16;
+                let next = (cur + i16::from(delta)).clamp(0, 100) as u8;
+                self.sound.set_stream_volume(id, next);
+            }
+            Control::ToggleEnabled => {
+                self.settings.sound.enabled = !self.settings.sound.enabled;
+                emit_sound_event(
+                    if self.settings.sound.enabled {
+                        SoundEvent::ToggleOn
+                    } else {
+                        SoundEvent::ToggleOff
+                    },
+                    None,
+                );
+            }
+            Control::SetTheme(theme) => {
+                self.settings.sound.theme = theme;
+                if theme != aurora_common::settings::SoundTheme::Silent {
+                    let preview = self.settings.sound.clone();
+                    std::thread::spawn(move || {
+                        if let Some(gain) =
+                            aurora_audio::evaluate_preview(&preview, false, SoundEvent::ButtonClick)
+                        {
+                            let _ = aurora_audio::play_blocking(
+                                SoundEvent::ButtonClick,
+                                theme,
+                                gain,
+                                Duration::from_millis(500),
+                            );
+                        }
+                    });
+                }
+            }
+            Control::EffectsVolumeStep(delta) => {
+                let cur = self.settings.sound.clamped_volume() as i16;
+                self.settings.sound.effects_volume = (cur + i16::from(delta)).clamp(0, 100) as u8;
+                emit_sound_event(
+                    SoundEvent::VolumeFeedback,
+                    Some(self.settings.sound.effects_volume),
+                );
+            }
+            Control::ToggleStartup => {
+                self.settings.sound.startup = !self.settings.sound.startup;
+                emit_sound_event(
+                    if self.settings.sound.startup {
+                        SoundEvent::ToggleOn
+                    } else {
+                        SoundEvent::ToggleOff
+                    },
+                    None,
+                );
+            }
+            Control::ToggleShutdown => {
+                self.settings.sound.shutdown = !self.settings.sound.shutdown;
+                emit_sound_event(
+                    if self.settings.sound.shutdown {
+                        SoundEvent::ToggleOn
+                    } else {
+                        SoundEvent::ToggleOff
+                    },
+                    None,
+                );
+            }
+            Control::ToggleInteraction => {
+                self.settings.sound.interaction = !self.settings.sound.interaction;
+                emit_sound_event(
+                    if self.settings.sound.interaction {
+                        SoundEvent::ToggleOn
+                    } else {
+                        SoundEvent::ToggleOff
+                    },
+                    None,
+                );
+            }
+            Control::ToggleNotifications => {
+                self.settings.sound.notifications = !self.settings.sound.notifications;
+                emit_sound_event(
+                    if self.settings.sound.notifications {
+                        SoundEvent::ToggleOn
+                    } else {
+                        SoundEvent::ToggleOff
+                    },
+                    None,
+                );
+            }
+            Control::ToggleSystemEvents => {
+                self.settings.sound.system_events = !self.settings.sound.system_events;
+                emit_sound_event(
+                    if self.settings.sound.system_events {
+                        SoundEvent::ToggleOn
+                    } else {
+                        SoundEvent::ToggleOff
+                    },
+                    None,
+                );
+            }
+            Control::ToggleRichAnimations => {
+                self.settings.sound.rich_animations = !self.settings.sound.rich_animations;
+                emit_sound_event(
+                    if self.settings.sound.rich_animations {
+                        SoundEvent::ToggleOn
+                    } else {
+                        SoundEvent::ToggleOff
+                    },
+                    None,
+                );
+            }
+            Control::Preview(event) => {
+                let settings = self.settings.sound.clone();
+                std::thread::spawn(move || {
+                    if let Some(gain) = aurora_audio::evaluate_preview(&settings, false, event) {
+                        let _ = aurora_audio::play_blocking(
+                            event,
+                            settings.theme,
+                            gain,
+                            Duration::from_millis(1200),
+                        );
+                    }
+                });
+            }
+            Control::OutputVolumeSlider
+            | Control::MicVolumeSlider
+            | Control::EffectsVolumeSlider
+            | Control::StreamVolumeSlider(_) => {}
+        }
+    }
+
+    fn adjust_sound_slider(&mut self, x: f64) {
+        let Some((target, r)) = self.drag_sound else {
+            return;
+        };
+        let fraction = ((x - r.x) / r.width.max(1.0)).clamp(0.0, 1.0);
+        let pct = (fraction * 100.0).round() as u8;
+        match target {
+            sound::SliderTarget::Output => {
+                self.sound.set_output_volume(pct);
+                aurora_common::ipc::emit_sound_event(
+                    aurora_common::ipc::SoundEvent::VolumeFeedback,
+                    Some(pct),
+                );
+            }
+            sound::SliderTarget::Mic => {
+                self.sound.set_mic_volume(pct);
+            }
+            sound::SliderTarget::Effects => {
+                let previous = self.settings.clone();
+                self.settings.sound.effects_volume = pct;
+                let _ = self.settings.save_changes(&previous);
+                aurora_common::ipc::emit_sound_event(
+                    aurora_common::ipc::SoundEvent::VolumeFeedback,
+                    Some(pct),
+                );
+            }
+            sound::SliderTarget::Stream(id) => {
+                self.sound.set_stream_volume(id, pct);
+            }
+        }
+    }
+
     fn adjust_range(&mut self, x: f64) {
         if let Some((slider, r)) = self.drag_range {
             let inset = if self.uses_reflow() && self.settings.text_size != TextSize::Normal {
@@ -6800,6 +6895,27 @@ impl App {
                 }
             }
             return true;
+        }
+        if self.tab == Tab::Sound
+            && matches!(event.keysym, Keysym::Left | Keysym::Right)
+            && let Some(Action::Sound(ref focused)) = self.keyboard_focus.clone()
+        {
+            let delta = if event.keysym == Keysym::Right { 5 } else { -5 };
+            let step = match focused {
+                sound::Control::OutputVolumeSlider => Some(sound::Control::OutputVolumeStep(delta)),
+                sound::Control::MicVolumeSlider => Some(sound::Control::MicVolumeStep(delta)),
+                sound::Control::EffectsVolumeSlider => {
+                    Some(sound::Control::EffectsVolumeStep(delta))
+                }
+                sound::Control::StreamVolumeSlider(id) => {
+                    Some(sound::Control::StreamVolumeStep(*id, delta))
+                }
+                _ => None,
+            };
+            if let Some(ctl) = step {
+                self.activate_action(Action::Sound(ctl), true);
+                return true;
+            }
         }
         if self.tab == Tab::About && self.about_renaming {
             match event.keysym {
@@ -7107,6 +7223,7 @@ impl AuroraApp for App {
 
     fn on_focus_lost(&mut self, ctx: &mut AppContext<'_>) {
         self.drag_range = None;
+        self.drag_sound = None;
         if self.keyboard_focus == Some(Action::KeyTest) {
             self.keyboard_focus = None;
             ctx.request_redraw();

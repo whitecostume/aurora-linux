@@ -13,3 +13,8 @@ and wallpapers from its design delivery.
 
 The license does not grant trademark rights. Fonts follow the individual
 SIL Open Font License files under `fonts/`.
+
+The XDG sound themes under `sounds/` (`aurora`, `aurora-minimal`,
+`aurora-silent`) are procedurally synthesized from scratch by
+`scripts/generate-sounds.py` with no third-party audio samples, and are
+licensed under the repository's Apache-2.0 license.

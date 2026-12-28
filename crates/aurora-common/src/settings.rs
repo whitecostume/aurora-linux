@@ -91,6 +91,81 @@ pub struct Settings {
     /// User-editable display name of this device shown in About & Updates.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_name: Option<String>,
+    /// System sound theme, effects volume and per-category toggles (UF40).
+    pub sound: SoundSettings,
+}
+
+/// XDG sound theme shipped under `/usr/share/sounds/`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SoundTheme {
+    #[default]
+    Aurora,
+    Minimal,
+    Silent,
+}
+
+impl SoundTheme {
+    pub const ALL: [Self; 3] = [Self::Aurora, Self::Minimal, Self::Silent];
+
+    /// Directory name under `/usr/share/sounds/` (or `resources/assets/sounds/`).
+    pub const fn dir_name(self) -> &'static str {
+        match self {
+            Self::Aurora => "aurora",
+            Self::Minimal => "aurora-minimal",
+            Self::Silent => "aurora-silent",
+        }
+    }
+}
+
+/// System sound preferences (UF40), hot-reloaded on `settings.json` mtime changes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SoundSettings {
+    /// Master toggle for all Aurora system sound effects.
+    pub enabled: bool,
+    /// Independent system effects volume (0..=100), multiplied into PCM gain.
+    pub effects_volume: u8,
+    /// Selected sound theme (`aurora`, `minimal`, `silent`).
+    #[serde(deserialize_with = "compatible_enum")]
+    pub theme: SoundTheme,
+    /// Login first-frame Aurora chord.
+    pub startup: bool,
+    /// Shutdown / restart resolving cadence.
+    pub shutdown: bool,
+    /// Micro-interaction sounds (clicks, toggles, tabs, menus, volume OSD).
+    pub interaction: bool,
+    /// Notification, urgent alert and AI approval sounds.
+    pub notifications: bool,
+    /// System cues (lock/unlock, trash, screenshot, peripherals, power).
+    pub system_events: bool,
+    /// Optional richer window/workspace transition sounds (off by default).
+    pub rich_animations: bool,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_json::Value>,
+}
+
+impl Default for SoundSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            effects_volume: 80,
+            theme: SoundTheme::Aurora,
+            startup: true,
+            shutdown: true,
+            interaction: true,
+            notifications: true,
+            system_events: true,
+            rich_animations: false,
+            extra: BTreeMap::new(),
+        }
+    }
+}
+
+impl SoundSettings {
+    pub fn clamped_volume(&self) -> u8 {
+        self.effects_volume.min(100)
+    }
 }
 
 #[derive(Clone, Copy, Hash, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -554,6 +629,7 @@ impl Default for Settings {
             startup_apps: Default::default(),
             disabled_autostart: Default::default(),
             device_name: None,
+            sound: SoundSettings::default(),
         }
     }
 }
@@ -897,5 +973,32 @@ mod tests {
         assert!(settings.reduce_transparency);
         assert_eq!(settings.wallpaper, Wallpaper::Auto);
         assert!(!settings.dnd);
+        assert_eq!(settings.sound, SoundSettings::default());
+    }
+
+    #[test]
+    fn sound_settings_default_and_round_trip() {
+        let mut settings = Settings::default();
+        assert!(settings.sound.enabled);
+        assert_eq!(settings.sound.effects_volume, 80);
+        assert_eq!(settings.sound.theme, SoundTheme::Aurora);
+        assert!(settings.sound.startup);
+        assert!(settings.sound.shutdown);
+        assert!(settings.sound.interaction);
+        assert!(settings.sound.notifications);
+        assert!(settings.sound.system_events);
+        assert!(!settings.sound.rich_animations);
+
+        settings.sound.theme = SoundTheme::Minimal;
+        settings.sound.effects_volume = 55;
+        settings.sound.rich_animations = true;
+        settings.sound.interaction = false;
+        let json = serde_json::to_string(&settings).unwrap();
+        let back: Settings = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.sound, settings.sound);
+
+        // Unknown theme spelling degrades gracefully to the default theme.
+        let future: SoundSettings = serde_json::from_str(r#"{"theme":"ocean"}"#).unwrap();
+        assert_eq!(future.theme, SoundTheme::Aurora);
     }
 }

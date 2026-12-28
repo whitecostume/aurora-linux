@@ -463,6 +463,7 @@ impl Lock {
                     l10n::Key::LockSwitchFailed
                 });
                 self.shake_at = (!self.settings.reduce_motion).then(Instant::now);
+                aurora_common::ipc::emit_sound_event(aurora_common::ipc::SoundEvent::Error, None);
                 self.focus(Focus::Password);
             }
         }

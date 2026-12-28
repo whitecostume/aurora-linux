@@ -240,6 +240,7 @@ impl Shell {
             Trash if !paths.is_empty() => {
                 let report = ops::trash_all(&paths);
                 anyhow::ensure!(report.ok(), "{}", report.message);
+                self.play_sound(aurora_common::ipc::SoundEvent::TrashMove, None);
             }
             Delete if !paths.is_empty() => {
                 if popup.is_some_and(|p| matches!(p.mode, Mode::Confirm)) {

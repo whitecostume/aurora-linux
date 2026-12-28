@@ -538,12 +538,66 @@ pub(crate) fn apply_libinput_pointer(
     applied
 }
 
+/// First-party binaries trusted to emit semantic system sound events over
+/// `aurora-notify.sock` (UF39). Sandboxed peers are already refused at accept.
+const TRUSTED_SOUND_BINARIES: &[&str] = &[
+    "aurora-shell",
+    "aurora-settings",
+    "aurora-files",
+    "aurora-editor",
+    "aurora-store",
+    "aurora-calendar",
+    "aurora-term",
+    "aurora-lock",
+    "aurora-picker",
+    "aurora-app-installer",
+    "aurora-firstrun",
+    "aurora-installer",
+    "aurora-notify",
+    "aurora-audio",
+    "aurora-portal",
+    "aurora-appd",
+    "aurora-ai",
+    "aurora-polkit-agent",
+    "aurora-power",
+];
+
+/// Return true if `stream` belongs to a trusted first-party session component
+/// allowed to trigger `event` over `aurora-notify.sock`.
+pub(super) fn sound_peer_trusted(
+    stream: &std::os::unix::net::UnixStream,
+    event: aurora_common::ipc::SoundEvent,
+) -> bool {
+    if crate::trust::sandboxed_peer(stream).is_some() {
+        return false;
+    }
+    if let Some(path) = crate::trust::control_executable(stream) {
+        if TRUSTED_SOUND_BINARIES
+            .iter()
+            .any(|name| crate::trust::executable_matches(&path, name))
+        {
+            return true;
+        }
+        return !event.is_privileged() && crate::trust::development_unsigned();
+    }
+    // WSL root cannot read `/proc/<pid>/exe`; allow only in unsigned dev runs.
+    crate::trust::development_unsigned()
+}
+
 /// Convert a parsed `NotifyMessage` from `aurora-notify.sock` into the
 /// corresponding `ShellEvent` for `aurora-shell`.
 pub(super) fn notify_message_to_shell_event(
     mut message: aurora_common::ipc::NotifyMessage,
 ) -> ShellEvent {
-    use aurora_common::ipc::{APP_CRASH_KIND, LAUNCH_FAILURE_KIND, LaunchFailure};
+    use aurora_common::ipc::{APP_CRASH_KIND, LAUNCH_FAILURE_KIND, LaunchFailure, SOUND_KIND};
+    if message.kind == SOUND_KIND
+        && let Some(event) = message.sound
+    {
+        return ShellEvent::Sound {
+            event,
+            volume_hint: (message.value > 0).then_some(message.value.min(100)),
+        };
+    }
     if message.kind == APP_CRASH_KIND || message.kind == LAUNCH_FAILURE_KIND {
         let failure = (message.kind == LAUNCH_FAILURE_KIND).then(|| {
             let parsed = serde_json::from_str::<LaunchFailure>(&message.body)

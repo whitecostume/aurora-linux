@@ -9,6 +9,7 @@ pub const SHELL_SOCKET_NAME: &str = "aurora-shell.sock";
 pub const NOTIFY_SOCKET_NAME: &str = "aurora-notify.sock";
 pub const LAUNCH_FAILURE_KIND: &str = "launch-failure";
 pub const APP_CRASH_KIND: &str = "app-crash";
+pub const SOUND_KIND: &str = "sound";
 pub const MAX_CRASH_TRACE_BYTES: usize = 32 * 1024;
 pub const CONTROL_SOCKET_NAME: &str = "aurora-control.sock";
 pub const CONTROL_PROTOCOL_VERSION: u32 = 2;
@@ -476,16 +477,227 @@ pub struct NotificationAction {
     pub label: String,
 }
 
+/// Semantic system sound events carried over `aurora-notify.sock` and
+/// `aurora-shell.sock` (UF39/UF40).
+///
+/// Only trusted first-party session components may emit these; sandboxed apps
+/// are refused on `aurora-notify.sock` and cannot spoof system error, lock or
+/// shutdown cues.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SoundEvent {
+    DesktopLogin,
+    DesktopLogout,
+    ScreenLock,
+    ScreenUnlock,
+    ButtonClick,
+    ToggleOn,
+    ToggleOff,
+    TabSwitch,
+    MenuOpen,
+    MenuClose,
+    VolumeFeedback,
+    Error,
+    Notification,
+    NotificationUrgent,
+    AiApproval,
+    TrashMove,
+    TrashEmpty,
+    Screenshot,
+    DeviceAdded,
+    DeviceRemoved,
+    PowerPlug,
+    BatteryLow,
+    WindowAnimation,
+}
+
+/// High-level policy category used to evaluate `SoundSettings`, DND and
+/// fullscreen suppression rules.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SoundCategory {
+    Startup,
+    Shutdown,
+    Interaction,
+    VolumeOsd,
+    Notification,
+    NotificationUrgent,
+    System,
+    RichAnimation,
+}
+
+impl SoundEvent {
+    pub const ALL: [Self; 23] = [
+        Self::DesktopLogin,
+        Self::DesktopLogout,
+        Self::ScreenLock,
+        Self::ScreenUnlock,
+        Self::ButtonClick,
+        Self::ToggleOn,
+        Self::ToggleOff,
+        Self::TabSwitch,
+        Self::MenuOpen,
+        Self::MenuClose,
+        Self::VolumeFeedback,
+        Self::Error,
+        Self::Notification,
+        Self::NotificationUrgent,
+        Self::AiApproval,
+        Self::TrashMove,
+        Self::TrashEmpty,
+        Self::Screenshot,
+        Self::DeviceAdded,
+        Self::DeviceRemoved,
+        Self::PowerPlug,
+        Self::BatteryLow,
+        Self::WindowAnimation,
+    ];
+
+    /// Freedesktop Sound Theme filename stem under `stereo/<stem>.ogg`.
+    pub const fn theme_file(self) -> &'static str {
+        match self {
+            Self::DesktopLogin => "desktop-login",
+            Self::DesktopLogout => "desktop-logout",
+            Self::ScreenLock => "screen-lock",
+            Self::ScreenUnlock => "screen-unlock",
+            Self::ButtonClick => "button-pressed",
+            Self::ToggleOn => "button-toggle-on",
+            Self::ToggleOff => "button-toggle-off",
+            Self::TabSwitch => "tab-switch",
+            Self::MenuOpen => "menu-popup",
+            Self::MenuClose => "menu-popdown",
+            Self::VolumeFeedback => "audio-volume-change",
+            Self::Error => "dialog-error",
+            Self::Notification => "message-new-instant",
+            Self::NotificationUrgent => "dialog-warning",
+            Self::AiApproval => "ai-approval",
+            Self::TrashMove => "trash-move",
+            Self::TrashEmpty => "trash-empty",
+            Self::Screenshot => "camera-shutter",
+            Self::DeviceAdded => "device-added",
+            Self::DeviceRemoved => "device-removed",
+            Self::PowerPlug => "power-plug",
+            Self::BatteryLow => "battery-low",
+            Self::WindowAnimation => "window-slide",
+        }
+    }
+
+    /// Canonical CLI/wire identifier (`kebab-case`).
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::DesktopLogin => "desktop-login",
+            Self::DesktopLogout => "desktop-logout",
+            Self::ScreenLock => "screen-lock",
+            Self::ScreenUnlock => "screen-unlock",
+            Self::ButtonClick => "button-click",
+            Self::ToggleOn => "toggle-on",
+            Self::ToggleOff => "toggle-off",
+            Self::TabSwitch => "tab-switch",
+            Self::MenuOpen => "menu-open",
+            Self::MenuClose => "menu-close",
+            Self::VolumeFeedback => "volume-feedback",
+            Self::Error => "error",
+            Self::Notification => "notification",
+            Self::NotificationUrgent => "notification-urgent",
+            Self::AiApproval => "ai-approval",
+            Self::TrashMove => "trash-move",
+            Self::TrashEmpty => "trash-empty",
+            Self::Screenshot => "screenshot",
+            Self::DeviceAdded => "device-added",
+            Self::DeviceRemoved => "device-removed",
+            Self::PowerPlug => "power-plug",
+            Self::BatteryLow => "battery-low",
+            Self::WindowAnimation => "window-animation",
+        }
+    }
+
+    /// Parse either the canonical `SoundEvent` name or its XDG theme filename stem.
+    pub fn parse(raw: &str) -> Option<Self> {
+        let key = raw.trim().to_ascii_lowercase();
+        Self::ALL
+            .into_iter()
+            .find(|e| e.as_str() == key || e.theme_file() == key)
+    }
+
+    pub const fn category(self) -> SoundCategory {
+        match self {
+            Self::DesktopLogin => SoundCategory::Startup,
+            Self::DesktopLogout => SoundCategory::Shutdown,
+            Self::ButtonClick
+            | Self::ToggleOn
+            | Self::ToggleOff
+            | Self::TabSwitch
+            | Self::MenuOpen
+            | Self::MenuClose
+            | Self::Error => SoundCategory::Interaction,
+            Self::VolumeFeedback => SoundCategory::VolumeOsd,
+            Self::Notification | Self::AiApproval => SoundCategory::Notification,
+            Self::NotificationUrgent => SoundCategory::NotificationUrgent,
+            Self::ScreenLock
+            | Self::ScreenUnlock
+            | Self::TrashMove
+            | Self::TrashEmpty
+            | Self::Screenshot
+            | Self::DeviceAdded
+            | Self::DeviceRemoved
+            | Self::PowerPlug
+            | Self::BatteryLow => SoundCategory::System,
+            Self::WindowAnimation => SoundCategory::RichAnimation,
+        }
+    }
+
+    /// Short micro-interaction cues subject to 50 ms per-event debounce.
+    pub const fn is_micro_interaction(self) -> bool {
+        matches!(
+            self,
+            Self::ButtonClick
+                | Self::ToggleOn
+                | Self::ToggleOff
+                | Self::TabSwitch
+                | Self::MenuOpen
+                | Self::MenuClose
+                | Self::VolumeFeedback
+                | Self::WindowAnimation
+        )
+    }
+
+    /// Critical alerts that remain audible during fullscreen video/games
+    /// (unless system-muted or explicitly disabled in `SoundSettings`).
+    pub const fn is_critical(self) -> bool {
+        matches!(
+            self,
+            Self::DesktopLogin
+                | Self::DesktopLogout
+                | Self::VolumeFeedback
+                | Self::BatteryLow
+                | Self::NotificationUrgent
+        )
+    }
+
+    /// High-trust semantic events that must never be spoofed by untrusted peers.
+    pub const fn is_privileged(self) -> bool {
+        matches!(
+            self,
+            Self::DesktopLogin
+                | Self::DesktopLogout
+                | Self::ScreenLock
+                | Self::ScreenUnlock
+                | Self::Error
+                | Self::NotificationUrgent
+                | Self::AiApproval
+                | Self::Screenshot
+        )
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NotifyMessage {
     pub title: String,
     #[serde(default)]
     pub body: String,
-    /// Optional OSD kind (`volume`, `brightness`, `mute`). When present the
-    /// shell renders a transient level bar instead of a toast.
+    /// Optional OSD kind (`volume`, `brightness`, `mute`) or `"sound"`.
     #[serde(default)]
     pub kind: String,
-    /// OSD level, 0..=100.
+    /// OSD level, 0..=100 (or volume hint for `SoundEvent::VolumeFeedback`).
     #[serde(default)]
     pub value: u8,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -496,6 +708,40 @@ pub struct NotifyMessage {
     pub notification_id: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub actions: Vec<NotificationAction>,
+    /// Semantic system sound trigger (UF39). When `kind == "sound"` and this
+    /// is `Some`, the compositor routes it to `ShellEvent::Sound`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sound: Option<SoundEvent>,
+}
+
+/// Best-effort non-blocking trigger for a semantic system sound over
+/// `aurora-notify.sock`. Silently ignored when no session socket exists or
+/// when called from a sandboxed process.
+pub fn emit_sound_event(event: SoundEvent, volume_hint: Option<u8>) {
+    use std::io::Write;
+    use std::os::unix::net::UnixStream;
+    let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR") else {
+        return;
+    };
+    let path = std::path::Path::new(&runtime).join(NOTIFY_SOCKET_NAME);
+    let Ok(mut socket) = UnixStream::connect(path) else {
+        return;
+    };
+    let _ = socket.set_write_timeout(Some(std::time::Duration::from_millis(20)));
+    let message = NotifyMessage {
+        title: String::new(),
+        body: String::new(),
+        kind: SOUND_KIND.to_owned(),
+        value: volume_hint.unwrap_or(0).min(100),
+        app_id: String::new(),
+        icon: String::new(),
+        notification_id: String::new(),
+        actions: Vec::new(),
+        sound: Some(event),
+    };
+    if serde_json::to_writer(&mut socket, &message).is_ok() {
+        let _ = socket.write_all(b"\n");
+    }
 }
 
 /// Report a fatal application signal through the session's existing notify
@@ -569,6 +815,7 @@ fn send_failure(app_id: &str, kind: &str, value: u8, body: impl FnOnce() -> Stri
             icon: String::new(),
             notification_id: String::new(),
             actions: Vec::new(),
+            sound: None,
         };
         if serde_json::to_writer(&mut socket, &message).is_ok() {
             let _ = socket.write_all(b"\n");
@@ -813,6 +1060,14 @@ pub enum ShellEvent {
         kind: String,
         value: u8,
     },
+    /// Play a semantic system sound through the shell's resident PipeWire
+    /// mixer (UF39/UF40). `volume_hint` overrides relative loudness for volume
+    /// OSD feedback (`0..=100`).
+    Sound {
+        event: SoundEvent,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        volume_hint: Option<u8>,
+    },
     /// Open the smart centre's quick-settings pane (Super+A).
     ///
     /// The name is historical: this used to mean the small control-centre
@@ -1046,6 +1301,10 @@ mod tests {
                 output_name: "Aurora-0".into(),
             },
             ShellEvent::WorkspaceChanged { index: 2, count: 4 },
+            ShellEvent::Sound {
+                event: SoundEvent::VolumeFeedback,
+                volume_hint: Some(65),
+            },
             ShellEvent::ToggleLauncherOn { output: 1 },
             ShellEvent::Snapshot {
                 windows: Vec::new(),
@@ -1224,5 +1483,17 @@ mod tests {
             negotiate_control_version(CONTROL_PROTOCOL_VERSION + 1, CONTROL_PROTOCOL_VERSION + 2)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn sound_events_parse_and_round_trip() {
+        for event in SoundEvent::ALL {
+            assert_eq!(SoundEvent::parse(event.as_str()), Some(event));
+            assert_eq!(SoundEvent::parse(event.theme_file()), Some(event));
+            let json = serde_json::to_string(&event).unwrap();
+            let back: SoundEvent = serde_json::from_str(&json).unwrap();
+            assert_eq!(back, event);
+        }
+        assert_eq!(SoundEvent::parse("unknown-cue"), None);
     }
 }

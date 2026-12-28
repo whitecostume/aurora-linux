@@ -3,7 +3,9 @@
 use std::{env, io::Write, os::unix::net::UnixStream, path::PathBuf};
 
 use anyhow::{Context, Result};
-use aurora_common::ipc::{NOTIFY_SOCKET_NAME, NotificationAction, NotifyMessage};
+use aurora_common::ipc::{
+    NOTIFY_SOCKET_NAME, NotificationAction, NotifyMessage, SOUND_KIND, SoundEvent,
+};
 use clap::Parser;
 
 #[derive(Parser)]
@@ -39,6 +41,9 @@ struct Args {
     /// Action button as `id:label` (repeatable).
     #[arg(long = "action")]
     actions: Vec<String>,
+    /// Trigger a semantic system sound event (e.g. `notification`, `screenshot`).
+    #[arg(long)]
+    sound: Option<String>,
 }
 
 fn main() -> Result<()> {
@@ -64,15 +69,26 @@ fn main() -> Result<()> {
             })
         })
         .collect();
+    let sound = args
+        .sound
+        .as_deref()
+        .map(|raw| SoundEvent::parse(raw).with_context(|| format!("unknown sound event {raw:?}")))
+        .transpose()?;
+    let kind = if sound.is_some() && args.kind.is_empty() && args.body.is_empty() {
+        SOUND_KIND.to_owned()
+    } else {
+        args.kind
+    };
     let message = NotifyMessage {
         title: args.title,
         body: args.body,
-        kind: args.kind,
+        kind,
         value: args.value.min(100),
         app_id: args.app_id,
         icon: args.icon,
         notification_id: args.id,
         actions,
+        sound,
     };
     serde_json::to_writer(&mut stream, &message).context("encoding notification")?;
     stream.write_all(b"\n").context("sending notification")?;

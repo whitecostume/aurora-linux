@@ -543,60 +543,6 @@ impl Painter {
         rects
     }
 
-    /// A slider: 4 px track, accent fill, 12 px white thumb, value on the
-    /// right. `percent` is 0..=100.
-    pub fn slider(
-        &self,
-        canvas: &mut GpuPainter,
-        _text: &mut TextRenderer,
-        rect: layout::Rect,
-        percent: f32,
-    ) {
-        let percent = percent.clamp(0.0, 100.0);
-        let value_w = 34;
-        let track_w = rect.width - value_w - 8;
-        let center = rect.y + rect.height / 2;
-        canvas.fill_rounded_rect(
-            rect.x as f32,
-            (center - 2) as f32,
-            track_w as f32,
-            4.0,
-            2.0,
-            TextColor::rgba(140, 150, 165, 64),
-        );
-        let filled = (track_w as f32 * percent / 100.0) as i32;
-        if filled > 0 {
-            canvas.fill_rounded_rect(
-                rect.x as f32,
-                (center - 2) as f32,
-                filled as f32,
-                4.0,
-                2.0,
-                self.palette.accent,
-            );
-        }
-        let thumb_x = rect.x + filled - 6;
-        canvas.fill_rounded_rect(
-            thumb_x as f32,
-            (center - 6) as f32,
-            12.0,
-            12.0,
-            6.0,
-            TextColor::rgb(0xFF, 0xFF, 0xFF),
-        );
-        canvas.draw_text(
-            &format!("{percent:.0}%"),
-            rect.x + track_w + 8,
-            center - 6,
-            value_w as f32,
-            DETAIL_SIZE,
-            DETAIL_LINE,
-            "Inter",
-            TextWeight::NORMAL,
-            self.palette.tertiary,
-        );
-    }
-
     /// The design's dashed empty state.
     pub fn empty(
         &self,

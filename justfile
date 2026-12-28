@@ -278,6 +278,10 @@ xdg-popups:
 settings-system:
     ./scripts/test-settings-system.sh
 
+# Round 4 (UF38-UF41): sound CLI, Settings Sound page, and ribbon mic privacy dot.
+sound:
+    ./scripts/test-sound.sh
+
 # Settings Display tab: arrangement map + per-output rows.
 settings-display:
     ./scripts/test-settings-display.sh

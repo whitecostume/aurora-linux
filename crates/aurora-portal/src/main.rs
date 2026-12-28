@@ -99,6 +99,7 @@ impl NotificationBackend {
             icon,
             notification_id: id,
             actions: parsed_actions,
+            sound: None,
         };
         if let Err(err) = send(&self.socket, &message) {
             eprintln!("aurora-portal: could not forward notification: {err:?}");

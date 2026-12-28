@@ -191,6 +191,7 @@ for path in \
     "$DEST/usr/lib/systemd/user/aurora-store-transactions.service" \
     "$DEST/usr/lib/systemd/user/aurora-ai.service" \
     "$DEST/usr/lib/systemd/user/aurora-vboxclient.service" \
+    "$DEST/usr/lib/systemd/user/aurora-sound-session.service" \
     "$DEST/etc/pam.d/aurora" \
     "$DEST/etc/xdg/aurora-mimeapps.list" \
     "$DEST/usr/share/dbus-1/services/org.freedesktop.FileManager1.service" \
@@ -765,6 +766,44 @@ if (( ${#as_root[@]} > 0 )) || [[ "$(id -u)" -eq 0 ]]; then
     # The staged root belongs to the test user again, so cleanup can remove it.
     "${as_root[@]}" chown -R "$(id -u):$(id -g)" "$ACCOUNT_ROOT" 2>/dev/null || true
 fi
+
+# UF38: all three open-source XDG Sound Themes (aurora, aurora-minimal,
+# aurora-silent) must be packaged with valid Ogg Vorbis files and read-only
+# permissions under /usr/share/sounds/.
+for theme in aurora aurora-minimal aurora-silent; do
+    [[ -s "$DEST/usr/share/sounds/$theme/index.theme" ]] || {
+        echo "Image test failed: missing /usr/share/sounds/$theme/index.theme" >&2
+        exit 1
+    }
+done
+for theme in aurora aurora-minimal; do
+    for cue in desktop-login desktop-logout screen-lock screen-unlock \
+        button-pressed button-toggle-on button-toggle-off tab-switch \
+        menu-popup menu-popdown audio-volume-change dialog-error \
+        message-new-instant dialog-warning ai-approval \
+        trash-move trash-empty camera-shutter \
+        device-added device-removed power-plug battery-low window-slide; do
+        ogg="$DEST/usr/share/sounds/$theme/stereo/$cue.ogg"
+        [[ -s "$ogg" ]] || {
+            echo "Image test failed: missing sound asset $ogg" >&2
+            exit 1
+        }
+        [[ "$(head -c 4 "$ogg")" == "OggS" ]] || {
+            echo "Image test failed: invalid Ogg header in $ogg" >&2
+            exit 1
+        }
+    done
+done
+grep -q '^Wants=aurora-sound-session.service' \
+    "$DEST/usr/lib/systemd/user/aurora-session.target" || {
+    echo "Image test failed: the session target does not include the sound hook" >&2
+    exit 1
+}
+grep -q '^ExecStop=-/usr/bin/aurora-audio play desktop-logout --timeout-ms 1200' \
+    "$DEST/usr/lib/systemd/user/aurora-sound-session.service" || {
+    echo "Image test failed: aurora-sound-session.service lacks bounded shutdown sound" >&2
+    exit 1
+}
 
 echo "Image test passed: $((${#binaries[@]})) components staged," \
     "session templates + PAM, account creation, /usr not writable"

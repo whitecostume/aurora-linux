@@ -11,6 +11,8 @@ resources/assets/fonts/OFL-*.txt binary
 *.webp binary
 *.gif binary
 *.mp4 binary
+*.ogg binary
+*.wav binary
 *.ico binary
 *.zip binary
 *.iso binary

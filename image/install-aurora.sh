@@ -137,6 +137,7 @@ RESOURCES=(
     "resources/systemd/user/aurora-store-transactions.service:/usr/lib/systemd/user/aurora-store-transactions.service"
     "resources/systemd/user/aurora-ai.service:/usr/lib/systemd/user/aurora-ai.service"
     "resources/systemd/user/aurora-vboxclient.service:/usr/lib/systemd/user/aurora-vboxclient.service"
+    "resources/systemd/user/aurora-sound-session.service:/usr/lib/systemd/user/aurora-sound-session.service"
     "resources/dbus/org.freedesktop.impl.portal.desktop.aurora.service:/usr/share/dbus-1/services/org.freedesktop.impl.portal.desktop.aurora.service"
     "resources/dbus/org.freedesktop.FileManager1.service:/usr/share/dbus-1/services/org.freedesktop.FileManager1.service"
     "resources/aurora-session.sh:/usr/bin/aurora-session"
@@ -270,6 +271,28 @@ chmod 0755 "$DESTDIR/usr/bin/aurora-session" "$DESTDIR/usr/bin/aurora-install" \
 python3 "$HERE/../scripts/localize-image-metadata.py" \
     --i18n "$HERE/../i18n" \
     --destdir "$DESTDIR"
+
+# UF38: install the three open-source XDG Sound Themes (aurora, aurora-minimal,
+# aurora-silent) directly from resources/assets/sounds/ into /usr/share/sounds/.
+SOUNDS_SRC="$HERE/../resources/assets/sounds"
+if [[ ! -f "$SOUNDS_SRC/aurora/index.theme" ]]; then
+    echo "missing Aurora sound themes under $SOUNDS_SRC" >&2
+    exit 1
+fi
+for theme in aurora aurora-minimal aurora-silent; do
+    install -d "$DESTDIR/usr/share/sounds/$theme"
+    install -m 0644 "$SOUNDS_SRC/$theme/index.theme" \
+        "$DESTDIR/usr/share/sounds/$theme/index.theme"
+    sed -i 's/\r$//' "$DESTDIR/usr/share/sounds/$theme/index.theme"
+    if [[ -d "$SOUNDS_SRC/$theme/stereo" ]]; then
+        install -d "$DESTDIR/usr/share/sounds/$theme/stereo"
+        for ogg in "$SOUNDS_SRC/$theme/stereo"/*.ogg; do
+            [[ -e "$ogg" ]] || continue
+            install -m 0644 "$ogg" \
+                "$DESTDIR/usr/share/sounds/$theme/stereo/$(basename "$ogg")"
+        done
+    fi
+done
 
 # The installer enables this service on its target. Live media use the
 # installer service and existing installations may still use the old entry.

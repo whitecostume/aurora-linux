@@ -1,25 +1,31 @@
-//! Volume control through WirePlumber's `wpctl`.
+//! Aurora audio control, PipeWire device/stream management, and resident sound
+//! effect engine (UF38–UF41).
 //!
-//! Why not link `libpipewire` directly: reading one number means a registry
-//! round-trip, a param enumeration and a main loop in whatever process asks,
-//! and a hung daemon would then hang the caller. Every PipeWire client in this
-//! tree that needs a *stream* (the screencast service) links the library
-//! because it has to; a desktop asking "what is the default sink's volume"
-//! only needs the CLI, which ships with the WirePlumber the image already
-//! installs, answers in one line, and cannot wedge the shell's frame loop.
-//!
-//! The trade is a process spawn per query. Callers are expected to poll (the
-//! shell refreshes at most every couple of seconds) and to commit a slider
-//! drag once on release instead of per pixel.
+//! - Volume & routing operations talk to WirePlumber (`wpctl`) and `pw-dump`
+//!   (both overridable via `AURORA_WPCTL` / `AURORA_PW_DUMP` for deterministic
+//!   headless tests without a PipeWire daemon).
+//! - System sound effects (`engine`) link `libpipewire` directly through a
+//!   resident in-memory mixer stream (`<= 15 ms` trigger-to-write, zero
+//!   `fork/exec`, zero idle CPU wakeups).
 
 use std::{env, path::PathBuf, process::Command};
 
 use anyhow::{Context, Result, bail};
 
+pub mod devices;
+pub mod engine;
+pub mod policy;
+
+pub use devices::{AppStream, AudioDevice, AudioState, DeviceKind, parse_pw_dump};
+pub use engine::{MAX_SHUTDOWN_TIMEOUT, MixerCore, SoundBank, SoundEngine, play_blocking};
+pub use policy::{SoundContext, evaluate as evaluate_sound_policy, evaluate_preview};
+
 /// The identifier `wpctl` uses for whatever sink PipeWire picked by default.
 pub const DEFAULT_SINK: &str = "@DEFAULT_AUDIO_SINK@";
+/// The identifier `wpctl` uses for whatever source (microphone) PipeWire picked.
+pub const DEFAULT_SOURCE: &str = "@DEFAULT_AUDIO_SOURCE@";
 
-/// The default sink's level, as the quick-settings slider needs it.
+/// A sink or source's level, as sliders and OSD need it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Snapshot {
     /// 0..=100. `wpctl` reports a 0.0..1.0 fraction.
@@ -37,7 +43,7 @@ impl Snapshot {
     }
 }
 
-/// Parse `wpctl get-volume @DEFAULT_AUDIO_SINK@` output.
+/// Parse `wpctl get-volume <target>` output.
 ///
 /// Real output is one line: `Volume: 0.42` or `Volume: 0.42 [MUTED]`. The
 /// fraction is clamped because `wpctl` allows values above 1.0, and a slider
@@ -81,14 +87,15 @@ pub fn parse_percent(text: &str) -> Option<u8> {
     Some(value.min(100) as u8)
 }
 
-/// A `wpctl` invocation, with the binary's path overridable.
+/// WirePlumber (`wpctl`) + PipeWire (`pw-dump`) audio controller.
 ///
-/// `AURORA_WPCTL` exists for the test suite: it points at a fixture script so
-/// the parsing, the exit codes and the command shape are exercised on a host
-/// with no PipeWire. It is not a user-facing setting.
+/// `AURORA_WPCTL` and `AURORA_PW_DUMP` exist for the test suite: they point at
+/// fixture scripts so parsing, exit codes and command shapes are exercised on a
+/// host with no PipeWire.
 #[derive(Clone, Debug)]
 pub struct Audio {
     program: PathBuf,
+    pw_dump: PathBuf,
 }
 
 impl Default for Audio {
@@ -102,35 +109,120 @@ impl Audio {
         let program = env::var_os("AURORA_WPCTL")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("wpctl"));
-        Self { program }
+        let pw_dump = env::var_os("AURORA_PW_DUMP")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("pw-dump"));
+        Self { program, pw_dump }
+    }
+
+    /// Query all PipeWire sinks, sources, per-app streams and active mic users
+    /// in a single `pw-dump` call, falling back to `wpctl` if `pw-dump` is
+    /// unavailable.
+    pub fn full_state(&self) -> Result<AudioState> {
+        if let Ok(output) = Command::new(&self.pw_dump).env("LC_ALL", "C").output()
+            && output.status.success()
+            && let Some(mut state) = parse_pw_dump(&String::from_utf8_lossy(&output.stdout))
+        {
+            // Keep default sink/source volume in sync with wpctl when available
+            // (some PipeWire nodes omit Props until first volume touch).
+            if let Ok(snap) = self.status()
+                && let Some(sink) = state.sinks.iter_mut().find(|d| d.is_default)
+            {
+                sink.volume = snap.volume;
+                sink.muted = snap.muted;
+            }
+            if let Ok(snap) = self.source_status()
+                && let Some(src) = state.sources.iter_mut().find(|d| d.is_default)
+            {
+                src.volume = snap.volume;
+                src.muted = snap.muted;
+            }
+            return Ok(state);
+        }
+
+        // Graceful fallback when `pw-dump` is missing (e.g. legacy `AURORA_WPCTL` fixtures).
+        let mut state = AudioState::default();
+        if let Ok(snap) = self.status() {
+            let desc = self.sink_name().unwrap_or_else(|_| "Default Output".into());
+            state.sinks.push(AudioDevice {
+                id: 0,
+                name: DEFAULT_SINK.to_owned(),
+                description: desc,
+                kind: DeviceKind::Speakers,
+                is_default: true,
+                volume: snap.volume,
+                muted: snap.muted,
+            });
+        }
+        if let Ok(snap) = self.source_status() {
+            let desc = self
+                .source_name()
+                .unwrap_or_else(|_| "Default Input".into());
+            state.sources.push(AudioDevice {
+                id: 0,
+                name: DEFAULT_SOURCE.to_owned(),
+                description: desc,
+                kind: DeviceKind::Microphone,
+                is_default: true,
+                volume: snap.volume,
+                muted: snap.muted,
+            });
+        }
+        if state.sinks.is_empty() && state.sources.is_empty() {
+            bail!("no PipeWire audio devices available");
+        }
+        Ok(state)
+    }
+
+    /// Names of applications currently recording from a microphone.
+    pub fn active_mic_apps(&self) -> Vec<String> {
+        self.full_state()
+            .map(|state| state.active_mic_apps)
+            .unwrap_or_default()
     }
 
     /// The same default output as the quick-settings slider.
     pub fn sink_name(&self) -> Result<String> {
+        self.inspect_label(DEFAULT_SINK)
+    }
+
+    /// Description of the default audio source (microphone).
+    pub fn source_name(&self) -> Result<String> {
+        self.inspect_label(DEFAULT_SOURCE)
+    }
+
+    fn inspect_label(&self, target: &str) -> Result<String> {
         let output = Command::new(&self.program)
-            .args(["inspect", DEFAULT_SINK])
+            .args(["inspect", target])
             .output()
-            .context("inspecting default audio sink")?;
+            .with_context(|| format!("inspecting {target}"))?;
         if !output.status.success() {
-            bail!("no default audio sink");
+            bail!("no audio node for {target}");
         }
         sink_label(&String::from_utf8_lossy(&output.stdout))
             .map(str::to_owned)
-            .context("missing audio sink name")
+            .with_context(|| format!("missing audio node name for {target}"))
     }
 
-    /// `wpctl get-volume`, or an error when there is no default sink.
+    /// `wpctl get-volume @DEFAULT_AUDIO_SINK@`, or an error when absent.
     pub fn status(&self) -> Result<Snapshot> {
+        self.target_status(DEFAULT_SINK)
+    }
+
+    /// `wpctl get-volume @DEFAULT_AUDIO_SOURCE@` (microphone gain and mute).
+    pub fn source_status(&self) -> Result<Snapshot> {
+        self.target_status(DEFAULT_SOURCE)
+    }
+
+    fn target_status(&self, target: &str) -> Result<Snapshot> {
         let output = Command::new(&self.program)
-            .args(["get-volume", DEFAULT_SINK])
+            .args(["get-volume", target])
             .env("LC_ALL", "C")
             .output()
-            .with_context(|| format!("running {} get-volume", self.program.display()))?;
+            .with_context(|| format!("running {} get-volume {target}", self.program.display()))?;
         if !output.status.success() {
-            // The common case is "no default sink", which is not a program
-            // error: the caller shows the slider as unavailable.
             bail!(
-                "no default audio sink ({})",
+                "no audio node {target} ({})",
                 String::from_utf8_lossy(&output.stderr).trim()
             );
         }
@@ -140,18 +232,45 @@ impl Audio {
 
     /// Set the default sink's volume to `percent` (0..=100).
     pub fn set_volume(&self, percent: u8) -> Result<()> {
-        let fraction = f32::from(percent.min(100)) / 100.0;
-        self.run(&[
-            "set-volume",
-            DEFAULT_SINK,
-            // `wpctl` takes a bare fraction; writing `50%` would be rejected.
-            &format!("{fraction:.2}"),
-        ])
+        self.set_target_volume(DEFAULT_SINK, percent)
     }
 
-    /// Flip mute on the default sink, whatever it currently is.
+    /// Set the default microphone's gain to `percent` (0..=100).
+    pub fn set_source_volume(&self, percent: u8) -> Result<()> {
+        self.set_target_volume(DEFAULT_SOURCE, percent)
+    }
+
+    /// Set any PipeWire sink, source or per-app stream volume by node ID.
+    pub fn set_node_volume(&self, node_id: u32, percent: u8) -> Result<()> {
+        let id = node_id.to_string();
+        self.set_target_volume(&id, percent)
+    }
+
+    fn set_target_volume(&self, target: &str, percent: u8) -> Result<()> {
+        let fraction = f32::from(percent.min(100)) / 100.0;
+        self.run(&["set-volume", target, &format!("{fraction:.2}")])
+    }
+
+    /// Switch the default output sink or input source to PipeWire `node_id`.
+    pub fn set_default_node(&self, node_id: u32) -> Result<()> {
+        let id = node_id.to_string();
+        self.run(&["set-default", &id])
+    }
+
+    /// Flip mute on the default sink.
     pub fn toggle_mute(&self) -> Result<()> {
         self.run(&["set-mute", DEFAULT_SINK, "toggle"])
+    }
+
+    /// Flip mute on the default microphone.
+    pub fn toggle_source_mute(&self) -> Result<()> {
+        self.run(&["set-mute", DEFAULT_SOURCE, "toggle"])
+    }
+
+    /// Flip mute on a specific PipeWire node (sink, source, or per-app stream).
+    pub fn toggle_node_mute(&self, node_id: u32) -> Result<()> {
+        let id = node_id.to_string();
+        self.run(&["set-mute", &id, "toggle"])
     }
 
     /// Make sure sound is audible: used by "volume up" so a keypress on a
@@ -221,7 +340,6 @@ mod tests {
 
     #[test]
     fn the_muted_marker_is_recognised() {
-        // `wpctl` appends the marker on the same line.
         assert_eq!(
             parse_get_volume("Volume: 0.30 [MUTED]\n"),
             Some(Snapshot {
@@ -233,8 +351,6 @@ mod tests {
 
     #[test]
     fn a_fraction_above_one_is_clamped() {
-        // `wpctl set-volume @DEFAULT_SINK@ 1.5` is legal, so a read can return
-        // more than 1.0 and the slider must not overflow its track.
         assert_eq!(
             parse_get_volume("Volume: 1.50"),
             Some(Snapshot {
@@ -248,8 +364,6 @@ mod tests {
     fn garbage_is_not_a_level() {
         assert_eq!(parse_get_volume(""), None);
         assert_eq!(parse_get_volume("no such object"), None);
-        // The prefix is required: a random "Volume:"-less line must not parse
-        // as a level, or a changed `wpctl` banner would silently read as 0 %.
         assert_eq!(parse_get_volume("0.5"), None);
         assert_eq!(parse_get_volume("Volume: loud"), None);
         assert_eq!(parse_get_volume("Volume: NaN"), None);
@@ -289,12 +403,12 @@ mod tests {
 
     #[test]
     fn a_missing_sink_is_an_error_not_a_zero_level() {
-        // The fixture named here does not exist, which is how the shell detects
-        // "no audio device" versus "volume is 0": they must not be confused.
         let audio = Audio {
             program: PathBuf::from("/nonexistent/wpctl-for-test"),
+            pw_dump: PathBuf::from("/nonexistent/pw-dump-for-test"),
         };
         assert!(audio.status().is_err());
         assert!(audio.set_volume(50).is_err());
+        assert!(audio.full_state().is_err());
     }
 }

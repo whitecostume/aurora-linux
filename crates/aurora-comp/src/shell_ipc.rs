@@ -472,6 +472,12 @@ impl App {
                 let line: Vec<u8> = buffer.drain(..=position).collect();
                 match serde_json::from_slice::<NotifyMessage>(&line) {
                     Ok(message) => {
+                        if let Some(ev) = message.sound
+                            && !crate::compat::sound_peer_trusted(stream, ev)
+                        {
+                            warn!(?ev, "refusing untrusted sound event");
+                            continue;
+                        }
                         info!(title = %message.title, "notification received");
                         events.push(crate::compat::notify_message_to_shell_event(message));
                     }
