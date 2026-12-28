@@ -258,26 +258,132 @@ impl SogouHabits {
         out
     }
 
-    /// Materialize the Rime configuration overlays into the user's Fcitx5 Rime
-    /// directory (`$XDG_DATA_HOME/aurora/apps/org.freedesktop.fcitx5/data/fcitx5/rime`).
-    pub fn apply_to_user_rime_dir(&self) -> Result<PathBuf> {
+    fn default_matches_prebuilt(&self) -> bool {
+        let def = Self::default();
+        self.schema == def.schema
+            && self.shift_single_tap_switch == def.shift_single_tap_switch
+            && self.enter_commits_raw_ascii == def.enter_commits_raw_ascii
+            && self.page_size.clamp(3, 9) == def.page_size
+    }
+
+    fn schema_matches_prebuilt(&self) -> bool {
+        let def = Self::default();
+        self.mixed_cn_en == def.mixed_cn_en
+            && self.smart_decimal_after_digit == def.smart_decimal_after_digit
+            && self.fuzzy_pinyin == def.fuzzy_pinyin
+            && self.offline_lm_enabled == def.offline_lm_enabled
+    }
+
+    fn user_rime_dir() -> Result<PathBuf> {
         let data = AppSpace::for_current_user(&AppId::parse("org.freedesktop.fcitx5")?)?.data();
         let rime_dir = data.join("fcitx5/rime");
         fs::create_dir_all(&rime_dir)?;
-        let status = detect_rime_status();
-
-        fs::write(
-            rime_dir.join("default.custom.yaml"),
-            self.render_default_custom_yaml(),
-        )?;
-        let schema_yaml = self.render_schema_custom_yaml(status.grammar_model_installed);
-        for schema in RimeSchema::ALL {
-            fs::write(
-                rime_dir.join(format!("{}.custom.yaml", schema.schema_id())),
-                &schema_yaml,
-            )?;
-        }
         Ok(rime_dir)
+    }
+
+    fn prebuilt_dir() -> PathBuf {
+        env::var_os("AURORA_RIME_DATA_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(SYSTEM_RIME_DATA_DIR))
+            .join("build")
+    }
+
+    fn write_if_changed(path: &Path, content: &str) -> Result<()> {
+        if fs::read_to_string(path).ok().as_deref() == Some(content) {
+            return Ok(());
+        }
+        fs::write(path, content)?;
+        Ok(())
+    }
+
+    /// Materialize only `default.custom.yaml` (schema order, page size, Shift/Enter
+    /// keybindings) without rewriting `<schema>.custom.yaml`, so librime only
+    /// rebuilds `default.yaml` instead of recompiling every schema dictionary.
+    pub fn apply_default_to_user_rime_dir(&self) -> Result<PathBuf> {
+        let rime_dir = Self::user_rime_dir()?;
+        let status = detect_rime_status();
+        self.apply_default_to_dir(
+            &rime_dir,
+            &Self::prebuilt_dir(),
+            status.grammar_model_installed,
+        )?;
+        Ok(rime_dir)
+    }
+
+    /// Materialize schema-level preferences (mixed CN/EN, decimal punctuation,
+    /// fuzzy pinyin, offline LM) for the active schema only (plus any already
+    /// customized schema overlays), leaving untouched schemas on prebuilt data.
+    pub fn apply_schema_to_user_rime_dir(&self) -> Result<PathBuf> {
+        let rime_dir = Self::user_rime_dir()?;
+        let status = detect_rime_status();
+        self.apply_schema_to_dir(
+            &rime_dir,
+            &Self::prebuilt_dir(),
+            status.grammar_model_installed,
+        )?;
+        Ok(rime_dir)
+    }
+
+    /// Materialize changed Rime configuration overlays into the user's Fcitx5 Rime
+    /// directory (`$XDG_DATA_HOME/aurora/apps/org.freedesktop.fcitx5/data/fcitx5/rime`).
+    pub fn apply_to_user_rime_dir(&self) -> Result<PathBuf> {
+        let rime_dir = Self::user_rime_dir()?;
+        let prebuilt = Self::prebuilt_dir();
+        let status = detect_rime_status();
+        self.apply_default_to_dir(&rime_dir, &prebuilt, status.grammar_model_installed)?;
+        self.apply_schema_to_dir(&rime_dir, &prebuilt, status.grammar_model_installed)?;
+        Ok(rime_dir)
+    }
+
+    fn apply_default_to_dir(
+        &self,
+        rime_dir: &Path,
+        prebuilt_dir: &Path,
+        lm_available: bool,
+    ) -> Result<()> {
+        let default_path = rime_dir.join("default.custom.yaml");
+        let has_prebuilt = prebuilt_dir.join("default.yaml").is_file();
+        if has_prebuilt && self.default_matches_prebuilt() {
+            if default_path.exists() {
+                let _ = fs::remove_file(&default_path);
+            }
+        } else {
+            Self::write_if_changed(&default_path, &self.render_default_custom_yaml())?;
+        }
+        // If the user previously customized schema-level habits and now
+        // switches to another schema, sync that active schema's overlay too.
+        if !self.schema_matches_prebuilt() {
+            let active_path = rime_dir.join(format!("{}.custom.yaml", self.schema.schema_id()));
+            let schema_yaml = self.render_schema_custom_yaml(lm_available);
+            Self::write_if_changed(&active_path, &schema_yaml)?;
+        }
+        Ok(())
+    }
+
+    fn apply_schema_to_dir(
+        &self,
+        rime_dir: &Path,
+        prebuilt_dir: &Path,
+        lm_available: bool,
+    ) -> Result<()> {
+        let has_prebuilt = prebuilt_dir.join("rime_ice.table.bin").is_file();
+        if has_prebuilt && self.schema_matches_prebuilt() {
+            for schema in RimeSchema::ALL {
+                let path = rime_dir.join(format!("{}.custom.yaml", schema.schema_id()));
+                if path.exists() {
+                    let _ = fs::remove_file(path);
+                }
+            }
+            return Ok(());
+        }
+        let schema_yaml = self.render_schema_custom_yaml(lm_available);
+        for schema in RimeSchema::ALL {
+            let path = rime_dir.join(format!("{}.custom.yaml", schema.schema_id()));
+            if schema == self.schema || path.exists() {
+                Self::write_if_changed(&path, &schema_yaml)?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -364,18 +470,18 @@ pub fn spawn_background_warmup() {
             {
                 let user_dir = space.data().join("fcitx5/rime");
                 let has_prebuilt = shared.join("build/rime_ice.table.bin").is_file();
-                let has_user_custom = fs::read_dir(&user_dir)
+                let has_user_schema_custom = fs::read_dir(&user_dir)
                     .ok()
                     .into_iter()
                     .flatten()
                     .filter_map(Result::ok)
                     .any(|e| {
-                        e.file_name()
-                            .to_str()
-                            .is_some_and(|n| n.ends_with(".custom.yaml"))
+                        e.file_name().to_str().is_some_and(|n| {
+                            n.ends_with(".custom.yaml") && n != "default.custom.yaml"
+                        })
                     });
                 if user_dir.exists()
-                    && (!has_prebuilt || has_user_custom)
+                    && (!has_prebuilt || has_user_schema_custom)
                     && !user_dir.join("build/rime_ice.table.bin").exists()
                 {
                     let _ = Command::new("rime_deployer")
@@ -425,5 +531,74 @@ mod tests {
 
         let schema_no_lm = habits.render_schema_custom_yaml(false);
         assert!(!schema_no_lm.contains("grammar/language:"));
+    }
+
+    #[test]
+    fn default_changes_leave_schema_overlays_untouched_and_revert_to_prebuilt() {
+        let base = env::temp_dir().join(format!("aurora-rime-apply-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let user_dir = base.join("user");
+        let prebuilt = base.join("prebuilt");
+        fs::create_dir_all(&user_dir).unwrap();
+        fs::create_dir_all(&prebuilt).unwrap();
+        fs::write(prebuilt.join("default.yaml"), "prebuilt").unwrap();
+        fs::write(prebuilt.join("rime_ice.table.bin"), "prebuilt").unwrap();
+
+        // Changing Shift_L or schema order writes only default.custom.yaml.
+        let mut habits = SogouHabits {
+            shift_single_tap_switch: false,
+            ..Default::default()
+        };
+        habits
+            .apply_default_to_dir(&user_dir, &prebuilt, true)
+            .unwrap();
+        assert!(user_dir.join("default.custom.yaml").is_file());
+        for schema in RimeSchema::ALL {
+            assert!(
+                !user_dir
+                    .join(format!("{}.custom.yaml", schema.schema_id()))
+                    .exists()
+            );
+        }
+
+        // Reverting Shift_L removes default.custom.yaml so prebuilt data is reused.
+        habits.shift_single_tap_switch = true;
+        habits
+            .apply_default_to_dir(&user_dir, &prebuilt, true)
+            .unwrap();
+        assert!(!user_dir.join("default.custom.yaml").exists());
+
+        // Changing mixed CN/EN writes only the active schema overlay, not all 5.
+        habits.mixed_cn_en = false;
+        habits
+            .apply_schema_to_dir(&user_dir, &prebuilt, true)
+            .unwrap();
+        assert!(user_dir.join("rime_ice.custom.yaml").is_file());
+        assert!(!user_dir.join("double_pinyin_flypy.custom.yaml").exists());
+        assert!(!user_dir.join("default.custom.yaml").exists());
+
+        // Switching active schema while schema habits are customized syncs that schema.
+        habits.schema = RimeSchema::DoublePinyinFlypy;
+        habits
+            .apply_default_to_dir(&user_dir, &prebuilt, true)
+            .unwrap();
+        assert!(user_dir.join("default.custom.yaml").is_file());
+        assert!(user_dir.join("double_pinyin_flypy.custom.yaml").is_file());
+        assert!(!user_dir.join("double_pinyin_abc.custom.yaml").exists());
+
+        // Restoring default schema habits cleans up user schema overlays.
+        habits.mixed_cn_en = true;
+        habits
+            .apply_schema_to_dir(&user_dir, &prebuilt, true)
+            .unwrap();
+        for schema in RimeSchema::ALL {
+            assert!(
+                !user_dir
+                    .join(format!("{}.custom.yaml", schema.schema_id()))
+                    .exists()
+            );
+        }
+
+        let _ = fs::remove_dir_all(&base);
     }
 }

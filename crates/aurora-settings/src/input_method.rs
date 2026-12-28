@@ -316,7 +316,7 @@ pub fn apply(change: Change) -> Result<Snapshot> {
             let mut habits = aurora_ime::rime::SogouHabits::load();
             habits.schema = schema;
             habits.save()?;
-            habits.apply_to_user_rime_dir()?;
+            habits.apply_default_to_user_rime_dir()?;
             let _ = proxy.call::<_, _, ()>("ReloadConfig", &());
             return snapshot(&proxy);
         }
@@ -324,7 +324,7 @@ pub fn apply(change: Change) -> Result<Snapshot> {
             let mut habits = aurora_ime::rime::SogouHabits::load();
             habits.shift_single_tap_switch = !habits.shift_single_tap_switch;
             habits.save()?;
-            habits.apply_to_user_rime_dir()?;
+            habits.apply_default_to_user_rime_dir()?;
             let _ = proxy.call::<_, _, ()>("ReloadConfig", &());
             return snapshot(&proxy);
         }
@@ -332,7 +332,7 @@ pub fn apply(change: Change) -> Result<Snapshot> {
             let mut habits = aurora_ime::rime::SogouHabits::load();
             habits.mixed_cn_en = !habits.mixed_cn_en;
             habits.save()?;
-            habits.apply_to_user_rime_dir()?;
+            habits.apply_schema_to_user_rime_dir()?;
             let _ = proxy.call::<_, _, ()>("ReloadConfig", &());
             return snapshot(&proxy);
         }
@@ -340,7 +340,7 @@ pub fn apply(change: Change) -> Result<Snapshot> {
             let mut habits = aurora_ime::rime::SogouHabits::load();
             habits.smart_decimal_after_digit = !habits.smart_decimal_after_digit;
             habits.save()?;
-            habits.apply_to_user_rime_dir()?;
+            habits.apply_schema_to_user_rime_dir()?;
             let _ = proxy.call::<_, _, ()>("ReloadConfig", &());
             return snapshot(&proxy);
         }
