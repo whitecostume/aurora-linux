@@ -126,6 +126,30 @@ if len(sys.argv) > 7:
 PY
 }
 
+assert_row_alignment() {
+    python3 - "$tmp/files.log" "$1" "$2" <<'PY'
+import re
+import sys
+
+log = open(sys.argv[1]).read()
+expected_row_h, expected_label_h = map(int, sys.argv[2:4])
+def rect(name):
+    return [tuple(map(int, m)) for m in re.findall(
+        rf"^layout name=files\.row\.0{name} x=(\d+) y=(\d+) w=(\d+) h=(\d+)$",
+        log, re.M)]
+
+rx, ry, rw, rh = next(r for r in reversed(rect("")) if r[3] == expected_row_h)
+ix, iy, iw, ih = next(r for r in reversed(rect(r"\.icon")) if ry <= r[1] < ry + rh)
+lx, ly, lw, lh = next(r for r in reversed(rect(r"\.label"))
+                      if ry <= r[1] < ry + rh and r[3] == expected_label_h)
+icon_center = iy + ih / 2.0
+label_center = ly + lh / 2.0
+assert abs(icon_center - label_center) <= 0.5, (
+    f"row=({ry},{rh}) icon=({iy},{ih},c={icon_center}) label=({ly},{lh},c={label_center})"
+)
+PY
+}
+
 capture() {
     local target="$out/$1.png"
     rm -f -- "$target"
@@ -147,6 +171,7 @@ configure 125 true 2
 scene wide 1440x900
 expect_layout 'width=800 height=520 text_size=125 sidebar=178 toolbar=50 header=36 row=46 status=30 compact=false view=list'
 assert_toolbar 800 50 30 28 20
+assert_row_alignment 46 20
 capture dark-125
 configure 125 false 2
 sleep .25
@@ -154,6 +179,7 @@ capture light-125
 configure 150 true 2
 expect_layout 'width=800 height=520 text_size=150 sidebar=178 toolbar=60 header=44 row=56 status=36 compact=false view=list'
 assert_toolbar 800 60 36 33 24
+assert_row_alignment 56 24
 capture dark-150
 for variant in light blue violet amber reduced-motion reduced-transparency; do
     case "$variant" in
@@ -170,6 +196,7 @@ done
 configure 100 true 2
 expect_layout 'width=800 height=520 text_size=100 sidebar=178 toolbar=40 header=29 row=37 status=24 compact=false view=list'
 assert_toolbar 800 40 24 21 16
+assert_row_alignment 37 16
 capture dark-100
 stop_scene
 

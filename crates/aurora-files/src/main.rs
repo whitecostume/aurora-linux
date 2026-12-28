@@ -77,6 +77,10 @@ const VIEW_GAP: i32 = 1;
 const VIEW_ICON: i32 = 11;
 const COLUMN_HEADER: i32 = 29;
 const ROW_HEIGHT: i32 = 37;
+/// `.frow .folder-ic` / file glyph heights inside the 15 px icon lane
+/// (`prototype.html:192-198`, `.frow .fname { display: flex; align-items: center }`).
+const FOLDER_ICON_HEIGHT: i32 = 12;
+const FILE_ICON_HEIGHT: i32 = 15;
 const GRID_ITEM: i32 = 112;
 const GRID_GAP: i32 = 16;
 /// `.files-head{padding:0 14px}`.
@@ -832,6 +836,13 @@ enum PickerAction {
     ToggleRemember,
     Remember,
     Cancel,
+}
+
+/// Vertical top of a list-row icon centred in `.frow` (`prototype.html:192,194`).
+/// `.frow .fname` uses `align-items: center`, so icons stay centred in the
+/// scaled row height (37 / 46 / 56 px) alongside the row labels.
+fn list_row_icon_top(row_y: i32, row_height: i32, icon_height: i32) -> i32 {
+    row_y + (row_height - icon_height) / 2
 }
 
 /// The Open With list without the file manager itself.
@@ -3463,11 +3474,19 @@ impl App {
                 }
                 // The type glyph in the name column: an amber folder or a
                 // grey document, as the design's `.frow .ic`. The prototype's
-                // icon is 15 px and the label starts 23 px in (15 + 8 gap).
+                // icon is 15 px (`align-items: center` in `.frow .fname`,
+                // `prototype.html:192-198`) and the label starts 23 px in
+                // (15 + 8 gap).
+                let icon_height = if item.is_dir {
+                    FOLDER_ICON_HEIGHT
+                } else {
+                    FILE_ICON_HEIGHT
+                };
+                let icon_y = list_row_icon_top(y, row_height, icon_height);
                 if item.is_dir {
                     canvas.fill_rounded_rect(
                         (name_x + 1) as f32,
-                        (y + 13) as f32,
+                        (icon_y + 2) as f32,
                         14.0,
                         10.0,
                         2.0,
@@ -3475,7 +3494,7 @@ impl App {
                     );
                     canvas.fill_rounded_rect(
                         name_x as f32,
-                        (y + 11) as f32,
+                        icon_y as f32,
                         7.0,
                         4.0,
                         1.5,
@@ -3484,26 +3503,49 @@ impl App {
                 } else {
                     canvas.fill_rounded_rect(
                         (name_x + 1) as f32,
-                        (y + 10) as f32,
+                        icon_y as f32,
                         13.0,
                         15.0,
                         2.0,
                         TextColor::rgba(secondary.r(), secondary.g(), secondary.b(), 110),
                     );
                 }
+                let label_h = self.px(16);
+                let label_y = y + if collection.is_some() {
+                    self.px(4)
+                } else {
+                    (row_height - label_h) / 2
+                };
+                let label_w = (name_w - 23).max(40) as f32;
                 self.draw_line(
                     &mut canvas,
                     &item.name,
                     name_x + 23,
-                    y + if collection.is_some() {
-                        self.px(4)
-                    } else {
-                        (row_height - self.px(16)) / 2
-                    },
-                    (name_w - 23).max(40) as f32,
+                    label_y,
+                    label_w,
                     self.style(11.0, 16.0, "Inter").weight(TextWeight::MEDIUM),
                     text,
                 );
+                if dump.enabled() && row == 0 {
+                    dump.rect(
+                        "files.row.0.icon",
+                        aurora_text::layout::Rect::new(
+                            name_x as f32,
+                            icon_y as f32,
+                            15.0,
+                            icon_height as f32,
+                        ),
+                    );
+                    dump.rect(
+                        "files.row.0.label",
+                        aurora_text::layout::Rect::new(
+                            (name_x + 23) as f32,
+                            label_y as f32,
+                            label_w,
+                            label_h as f32,
+                        ),
+                    );
+                }
                 if collection.is_some()
                     && let Some(parent) = item.path.parent()
                 {
@@ -6646,5 +6688,26 @@ mod tests {
             }),
             "系统错误：EIO"
         );
+    }
+
+    #[test]
+    fn list_row_icons_center_with_text_at_every_text_size() {
+        for text_size in TextSize::ALL {
+            let factor = text_size.factor();
+            let row_height = (ROW_HEIGHT as f32 * factor).round() as i32;
+            let label_height = (16.0_f32 * factor).round() as i32;
+            let row_y = 100;
+            let label_y = row_y + (row_height - label_height) / 2;
+            let label_center = label_y as f32 + label_height as f32 / 2.0;
+
+            for icon_height in [FOLDER_ICON_HEIGHT, FILE_ICON_HEIGHT] {
+                let icon_y = list_row_icon_top(row_y, row_height, icon_height);
+                let icon_center = icon_y as f32 + icon_height as f32 / 2.0;
+                assert!(
+                    (icon_center - label_center).abs() <= 0.5,
+                    "text_size={text_size:?} icon_height={icon_height}: icon_center={icon_center} label_center={label_center}"
+                );
+            }
+        }
     }
 }
