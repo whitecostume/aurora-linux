@@ -151,16 +151,6 @@ fn input_cards(s: &Snapshot) -> [(String, Vec<Entry>); 4] {
                     Change::SogouShiftSwitch,
                 ),
                 option(
-                    Key::ImeMixedEn,
-                    Some(switch(s.habits.mixed_cn_en)),
-                    Change::SogouMixedEn,
-                ),
-                option(
-                    Key::ImeSmartDecimal,
-                    Some(switch(s.habits.smart_decimal_after_digit)),
-                    Change::SogouSmartDecimal,
-                ),
-                option(
                     Key::ImeLayout,
                     Some(t(if s.habits.vertical_candidates {
                         Key::ImeLayoutVertical

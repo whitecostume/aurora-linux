@@ -84,14 +84,8 @@ pub struct SogouHabits {
     pub schema: RimeSchema,
     /// Single-tap Left Shift toggles Chinese/English; combo keys never trigger.
     pub shift_single_tap_switch: bool,
-    /// Seamless Chinese/English mixed input (e.g. `vscode`, `API`, `iPhone`).
-    pub mixed_cn_en: bool,
     /// Pressing Enter while composing commits the raw ASCII preedit.
     pub enter_commits_raw_ascii: bool,
-    /// Smart punctuation and automatic half-width decimal point after digits (`3.14`).
-    pub smart_decimal_after_digit: bool,
-    /// Fuzzy pinyin (`z/zh`, `c/ch`, `s/sh`, `an/ang`, `en/eng`, `in/ing`) + typo tolerance.
-    pub fuzzy_pinyin: bool,
     /// Candidate count per page (3..=9, default 7).
     pub page_size: u8,
     /// Horizontal vs vertical candidate panel orientation.
@@ -105,10 +99,7 @@ impl Default for SogouHabits {
         Self {
             schema: RimeSchema::RimeIce,
             shift_single_tap_switch: true,
-            mixed_cn_en: true,
             enter_commits_raw_ascii: true,
-            smart_decimal_after_digit: true,
-            fuzzy_pinyin: true,
             page_size: 7,
             vertical_candidates: false,
             offline_lm_enabled: true,
@@ -201,9 +192,9 @@ impl SogouHabits {
         )
     }
 
-    /// Render a schema-specific `.custom.yaml` overlay enabling mixed CN/EN,
-    /// smart digits/decimal punctuation, fuzzy pinyin, user-imported `.scel`
-    /// dictionary, and offline Octagram language model (when present).
+    /// Render a schema-specific `.custom.yaml` overlay enabling built-in mixed
+    /// CN/EN, whole-sentence typing, user-imported `.scel` dictionary, and
+    /// offline Octagram language model (when present).
     pub fn render_schema_custom_yaml(&self, lm_available: bool) -> String {
         let mut out = String::from(
             "# Managed by Aurora IME preferences (UF22)\n\
@@ -212,6 +203,9 @@ impl SogouHabits {
              \x20 recognizer/patterns/email: \"^[A-Za-z][-_.0-9A-Za-z]*@.*$\"\n\
              \x20 recognizer/patterns/url: \"^(www[.]|https?:|ftp[.:]|mailto:|file:).*$|^[a-z]+[.].+$\"\n\
              \x20 recognizer/patterns/calc: \"^=.*$\"\n\
+             \x20 melt_eng/enable_sentence: false\n\
+             \x20 melt_eng/initial_quality: 1.1\n\
+             \x20 cn_en/initial_quality: 0.9\n\
              \x20 translator/enable_user_dict: true\n\
              \x20 translator/enable_sentence: true\n\
              \x20 translator/enable_completion: true\n\
@@ -219,28 +213,6 @@ impl SogouHabits {
              \x20 custom_phrase/user_dict: custom_phrase\n",
         );
 
-        if self.mixed_cn_en {
-            out.push_str(
-                "  melt_eng/enable_sentence: false\n\
-                 \x20 melt_eng/initial_quality: 1.1\n\
-                 \x20 cn_en/initial_quality: 0.9\n",
-            );
-        }
-        if self.smart_decimal_after_digit {
-            out.push_str("  punctuator/half_shape/'.': { commit: '.' }\n");
-        }
-        if self.fuzzy_pinyin {
-            out.push_str(
-                "  speller/algebra/+:\n\
-                 \x20   - derive/^([zcs])h/$1/\n\
-                 \x20   - derive/^([zcs])([^h])/$1h$2/\n\
-                 \x20   - derive/([aei])n$/$1ng/\n\
-                 \x20   - derive/([aei])ng$/$1n/\n\
-                 \x20   - derive/^n/l/\n\
-                 \x20   - derive/^l/n/\n\
-                 \x20   - abbrev/^([a-z]).+$/$1/\n",
-            );
-        }
         if self.offline_lm_enabled && lm_available {
             out.push_str(
                 "  grammar/language: wanxiang-lts-zh-hans\n\
@@ -267,11 +239,7 @@ impl SogouHabits {
     }
 
     fn schema_matches_prebuilt(&self) -> bool {
-        let def = Self::default();
-        self.mixed_cn_en == def.mixed_cn_en
-            && self.smart_decimal_after_digit == def.smart_decimal_after_digit
-            && self.fuzzy_pinyin == def.fuzzy_pinyin
-            && self.offline_lm_enabled == def.offline_lm_enabled
+        self.offline_lm_enabled == Self::default().offline_lm_enabled
     }
 
     fn user_rime_dir() -> Result<PathBuf> {
@@ -527,7 +495,8 @@ mod tests {
         let schema_lm = habits.render_schema_custom_yaml(true);
         assert!(schema_lm.contains("grammar/language: wanxiang-lts-zh-hans"));
         assert!(schema_lm.contains("melt_eng/initial_quality"));
-        assert!(schema_lm.contains("derive/^([zcs])h/$1/"));
+        assert!(!schema_lm.contains("speller/algebra/+:"));
+        assert!(!schema_lm.contains("punctuator/half_shape"));
 
         let schema_no_lm = habits.render_schema_custom_yaml(false);
         assert!(!schema_no_lm.contains("grammar/language:"));
@@ -568,8 +537,8 @@ mod tests {
             .unwrap();
         assert!(!user_dir.join("default.custom.yaml").exists());
 
-        // Changing mixed CN/EN writes only the active schema overlay, not all 5.
-        habits.mixed_cn_en = false;
+        // Disabling the offline LM writes only the active schema overlay, not all 5.
+        habits.offline_lm_enabled = false;
         habits
             .apply_schema_to_dir(&user_dir, &prebuilt, true)
             .unwrap();
@@ -587,7 +556,7 @@ mod tests {
         assert!(!user_dir.join("double_pinyin_abc.custom.yaml").exists());
 
         // Restoring default schema habits cleans up user schema overlays.
-        habits.mixed_cn_en = true;
+        habits.offline_lm_enabled = true;
         habits
             .apply_schema_to_dir(&user_dir, &prebuilt, true)
             .unwrap();
