@@ -1012,7 +1012,13 @@ impl WaylandPanelApp {
                         width: 2,
                         height: 20,
                     });
-                (cur, out, snap.scale_120.max(120), snap.sensitive, snap.active)
+                (
+                    cur,
+                    out,
+                    snap.scale_120.max(120),
+                    snap.sensitive,
+                    snap.active,
+                )
             }
             None => {
                 let out = OutputBounds {
@@ -1114,13 +1120,9 @@ impl WaylandPanelApp {
                 }
                 return;
             }
-            if let Ok((bgra, phys_w, phys_h)) = rasterize_snapshot_bgra(
-                &snapshot,
-                &self.text,
-                built.width,
-                built.height,
-                scale_120,
-            ) {
+            if let Ok((bgra, phys_w, phys_h)) =
+                rasterize_snapshot_bgra(&snapshot, &self.text, built.width, built.height, scale_120)
+            {
                 let stride = phys_w * 4;
                 if let Some(layer) = &self.capsule_surface
                     && let Ok((buffer, canvas)) = self.capsule_pool.create_buffer(
@@ -1636,8 +1638,9 @@ fn run_live_daemon() -> Result<()> {
         while !app.exit.load(Ordering::SeqCst) {
             app.poll_focus_if_due();
             app.redraw_if_needed(&qh);
-            let _ = event_queue.dispatch_pending(&mut app);
-            let _ = conn.flush();
+            if event_queue.dispatch_pending(&mut app).is_err() || conn.flush().is_err() {
+                break;
+            }
             if let Some(guard) = event_queue.prepare_read() {
                 let mut pfd = libc::pollfd {
                     fd: guard.connection_fd().as_raw_fd(),
@@ -1647,13 +1650,20 @@ fn run_live_daemon() -> Result<()> {
                 // SAFETY: `pfd` points to a valid single `pollfd` struct for the
                 // lifetime of this syscall and `guard` keeps the Wayland fd open.
                 let ready = unsafe { libc::poll(&mut pfd, 1, 50) };
-                if ready > 0 && (pfd.revents & libc::POLLIN) != 0 {
-                    let _ = guard.read();
+                if ready > 0 {
+                    if (pfd.revents & (libc::POLLHUP | libc::POLLERR)) != 0 {
+                        drop(guard);
+                        break;
+                    }
+                    if (pfd.revents & libc::POLLIN) != 0 && guard.read().is_err() {
+                        break;
+                    }
                 } else {
                     drop(guard);
                 }
             }
         }
+        exit.store(true, Ordering::SeqCst);
         return Ok(());
     }
 

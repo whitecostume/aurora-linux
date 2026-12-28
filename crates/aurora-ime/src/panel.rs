@@ -243,8 +243,10 @@ pub fn place_capsule(
     let default_y = (output.y + output.height - ch - CAPSULE_MARGIN).clamp(min_y, max_y);
 
     if let Some((px, py, pw, ph)) = candidate_rect {
-        let overlaps =
-            x < px + pw + EDGE_MARGIN && x + cw + EDGE_MARGIN > px && default_y < py + ph + EDGE_MARGIN && default_y + ch + EDGE_MARGIN > py;
+        let overlaps = x < px + pw + EDGE_MARGIN
+            && x + cw + EDGE_MARGIN > px
+            && default_y < py + ph + EDGE_MARGIN
+            && default_y + ch + EDGE_MARGIN > py;
         if overlaps {
             let lifted_y = (output.y + output.height - ch - CAPSULE_LIFTED_BOTTOM)
                 .min(py - ch - EDGE_MARGIN)
@@ -1335,10 +1337,22 @@ mod tests {
             false,
             false,
         );
-        assert_eq!(zh.lang_label, aurora_i18n::common::t(aurora_i18n::common::Key::ImeLangZh));
-        assert_eq!(zh.punct_label, aurora_i18n::common::t(aurora_i18n::common::Key::ImePunctZh));
-        assert_eq!(zh.trad_label, aurora_i18n::common::t(aurora_i18n::common::Key::ImeTradSim));
-        assert_eq!(zh.mode_label, aurora_i18n::common::t(aurora_i18n::common::Key::ImeModePinyin));
+        assert_eq!(
+            zh.lang_label,
+            aurora_i18n::common::t(aurora_i18n::common::Key::ImeLangZh)
+        );
+        assert_eq!(
+            zh.punct_label,
+            aurora_i18n::common::t(aurora_i18n::common::Key::ImePunctZh)
+        );
+        assert_eq!(
+            zh.trad_label,
+            aurora_i18n::common::t(aurora_i18n::common::Key::ImeTradSim)
+        );
+        assert_eq!(
+            zh.mode_label,
+            aurora_i18n::common::t(aurora_i18n::common::Key::ImeModePinyin)
+        );
 
         aurora_i18n::set_language(Language::En);
         let en = CapsuleState::localized(

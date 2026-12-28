@@ -14,6 +14,7 @@ use crate::tr;
 /// The fields the About page shows.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Machine {
+    pub fedora_version: Option<String>,
     pub kernel: Option<String>,
     pub processor: Option<String>,
     pub memory_kib: Option<u64>,
@@ -25,6 +26,10 @@ impl Machine {
     /// missing `/proc` entry or an unusual CPU all degrade to "unknown".
     pub fn read() -> Self {
         Self {
+            fedora_version: fs::read_to_string("/etc/os-release")
+                .or_else(|_| fs::read_to_string("/usr/lib/os-release"))
+                .ok()
+                .and_then(|text| fedora_version(&text)),
             kernel: std::fs::read_to_string("/proc/sys/kernel/osrelease")
                 .ok()
                 .and_then(|text| parse_kernel(&text)),
@@ -150,9 +155,40 @@ fn graphics_drivers(drm: &Path) -> Option<String> {
     (!drivers.is_empty()).then(|| drivers.into_iter().collect::<Vec<_>>().join(", "))
 }
 
+// Fedora bootc ships its base release in os-release. A development host's
+// VERSION_ID alone (e.g. Ubuntu's) must never be labelled as Fedora.
+fn fedora_version(text: &str) -> Option<String> {
+    let field = |name: &str| {
+        text.lines()
+            .filter_map(|line| line.trim().split_once('='))
+            .find(|(key, _)| *key == name)
+            .map(|(_, value)| value.trim().trim_matches(['"', '\'']))
+    };
+    if field("ID")? != "fedora" {
+        return None;
+    }
+    let version = field("VERSION_ID")?;
+    (!version.is_empty() && version.bytes().all(|b| b.is_ascii_digit())).then(|| version.to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fedora_base_uses_the_distribution_id_and_release() {
+        assert_eq!(
+            fedora_version("ID=fedora\nVERSION_ID=44").as_deref(),
+            Some("44")
+        );
+        assert_eq!(
+            fedora_version("VERSION_ID=\"45\"\nID='fedora'").as_deref(),
+            Some("45")
+        );
+        assert_eq!(fedora_version("ID=ubuntu\nVERSION_ID=24.04"), None);
+        assert_eq!(fedora_version("ID=fedora\nVERSION_ID=rawhide"), None);
+        assert_eq!(fedora_version("ID=fedora"), None);
+    }
 
     #[test]
     fn the_kernel_release_is_the_first_line() {

@@ -101,20 +101,57 @@ pub(crate) fn resolve_device_name(configured: Option<&str>) -> String {
     tr::t(tr::Key::AboutDeviceDefault)
 }
 
+// publish.sh exports the same tag to Cargo and the OCI label. Older images
+// inherited Fedora's numeric bootc version. Only Aurora release tags follow
+// scripts/check-release.sh and may override the packaged release.
+pub(crate) fn release_version(current: Option<&str>) -> Option<String> {
+    resolve_release(current, option_env!("AURORA_RELEASE_VERSION")).map(str::to_owned)
+}
+
+fn resolve_release<'a>(current: Option<&'a str>, packaged: Option<&'a str>) -> Option<&'a str> {
+    fn number(value: &str) -> bool {
+        !value.is_empty()
+            && (value == "0" || !value.starts_with('0'))
+            && value.bytes().all(|b| b.is_ascii_digit())
+    }
+    [current, packaged].into_iter().flatten().find_map(|tag| {
+        let version = tag.trim().strip_prefix('v')?;
+        let core = match version.split_once("-beta.") {
+            Some((core, beta)) if number(beta) => core,
+            Some(_) => return None,
+            None => version,
+        };
+        let mut parts = core.split('.');
+        ([parts.next()?, parts.next()?, parts.next()?]
+            .into_iter()
+            .all(number)
+            && parts.next().is_none())
+        .then_some(version)
+    })
+}
+
+fn release_label(update: &UpdateInfo, machine: &Machine) -> String {
+    let version = update.display_version();
+    match &machine.fedora_version {
+        Some(base) => tr::two(tr::Key::AboutReleaseFedora, version, base),
+        None => tr::one(tr::Key::AboutRelease, version),
+    }
+}
+
 /// Format a clean plain-text diagnostic summary for the "Copy system info"
 /// clipboard button.
 pub(crate) fn format_system_info(
     device_name: &str,
+    update: &UpdateInfo,
     machine: &Machine,
     display: Option<&DisplayInfo>,
     storage: &[system_storage::Entry],
 ) -> String {
-    let version = env!("CARGO_PKG_VERSION");
     let [(_, kernel), (_, cpu), (_, memory), (_, graphics)] = machine.rows();
     let screen = display_summary(display);
     let mut lines = vec![
         format!("Device: {device_name}"),
-        format!("OS: Aurora Linux {version} (Studio)"),
+        format!("OS: {}", release_label(update, machine)),
         format!("Kernel: {kernel}"),
         format!("CPU: {cpu}"),
         format!("Memory: {memory}"),
@@ -283,7 +320,6 @@ pub(crate) fn build_overview(
     bounds: Rect,
 ) -> AboutLayout {
     let f = data.text_size.factor();
-    let version = env!("CARGO_PKG_VERSION");
     let [(_, kernel), (_, cpu), (_, memory), (_, graphics)] = data.machine.rows();
     let screen = display_summary(data.display);
     let summary_line = format!("{cpu} · {memory} · {graphics}");
@@ -369,7 +405,7 @@ pub(crate) fn build_overview(
         .wrap()
         .child(
             Element::text(
-                tr::one(tr::Key::AboutCodename, version),
+                release_label(data.update, data.machine),
                 text_style(11.5, 16.0, f).weight(WEIGHT_LABEL),
             )
             .text_color(theme.text_2)
@@ -1277,14 +1313,44 @@ mod tests {
     use super::*;
 
     #[test]
+    fn release_uses_the_booted_tag_or_packaged_tag_never_the_fedora_base() {
+        let packaged = Some("v1.2.3-beta.10");
+        assert_eq!(resolve_release(Some("v2.0.0"), packaged), Some("2.0.0"));
+        for current in [
+            None,
+            Some("44.20261227.0"),
+            Some("v1.2.3-beta."),
+            Some("v1.2.3.4"),
+        ] {
+            assert_eq!(resolve_release(current, packaged), Some("1.2.3-beta.10"));
+            assert_eq!(resolve_release(current, None), None);
+        }
+    }
+
+    #[test]
     fn unified_about_layout_renders_all_four_cards_and_controls() {
         let _lock = crate::tests::LANGUAGE_LOCK.lock().unwrap();
         aurora_common::i18n::set_language(aurora_common::i18n::Language::ZhCn);
         let settings = aurora_common::settings::Settings::default();
         let theme = Theme::from(&settings);
         let fonts = TextRenderer::new();
-        let machine = Machine::default();
-        let update = UpdateInfo::empty();
+        let machine = Machine {
+            fedora_version: Some("44".into()),
+            ..Machine::default()
+        };
+        let mut update = UpdateInfo::empty();
+        update.current = release_version(Some("v1.2.3-beta.10"));
+        update.phase = "idle".into();
+        assert!(update.headline().1.contains("1.2.3-beta.10"));
+        let info = format_system_info("Aurora", &update, &machine, None, &[]);
+        assert!(
+            info.contains("OS: Aurora Linux 1.2.3-beta.10（基于 Fedora 44）"),
+            "{info}"
+        );
+        assert_eq!(
+            release_label(&update, &Machine::default()),
+            "Aurora Linux 1.2.3-beta.10"
+        );
         let storage = vec![system_storage::Entry {
             name: "/dev/nvme0n1p2".into(),
             mountpoint: "/".into(),

@@ -773,10 +773,16 @@ fn download_rate(bytes: u64) -> String {
 }
 
 impl UpdateInfo {
+    fn display_version(&self) -> String {
+        self.current
+            .clone()
+            .unwrap_or_else(|| tr::t(tr::Key::Unknown))
+    }
+
     fn empty() -> Self {
         Self {
             phase: "unknown".to_string(),
-            current: None,
+            current: about_view::release_version(None),
             staged: None,
             update_available: false,
             flatpak_updates: 0,
@@ -843,10 +849,7 @@ impl UpdateInfo {
             ),
             _ => (
                 tr::t(tr::Key::SystemUpToDate).to_string(),
-                tr::one(
-                    tr::Key::CurrentImageIs,
-                    self.current.as_deref().unwrap_or(&tr::t(tr::Key::Unknown)),
-                ),
+                tr::one(tr::Key::CurrentImageIs, self.display_version()),
             ),
         };
         let detail =
@@ -962,10 +965,7 @@ impl UpdateInfo {
                 .and_then(|value| value.as_str())
                 .unwrap_or("unknown")
                 .to_string(),
-            current: value
-                .get("current")
-                .and_then(|value| value.as_str())
-                .map(str::to_string),
+            current: about_view::release_version(value.get("current").and_then(|v| v.as_str())),
             staged: value
                 .get("staged")
                 .and_then(|value| value.as_str())
@@ -6393,6 +6393,7 @@ impl App {
                 let device = about_view::resolve_device_name(self.settings.device_name.as_deref());
                 let text = about_view::format_system_info(
                     &device,
+                    &self.update,
                     &self.machine,
                     self.outputs.first(),
                     &self.about_storage,

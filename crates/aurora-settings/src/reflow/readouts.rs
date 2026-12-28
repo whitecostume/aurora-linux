@@ -211,7 +211,7 @@ impl Paint<'_> {
         &mut self,
         col: &mut Column,
         bounds: Rect,
-        machine: &Machine,
+        (machine, update): (&Machine, &crate::UpdateInfo),
         spaces: usize,
         compact: bool,
         subpage: crate::AboutSubpage,
@@ -329,10 +329,10 @@ impl Paint<'_> {
             }
             return;
         }
-        let version = concat!("Aurora ", env!("CARGO_PKG_VERSION"));
+        let version = format!("Aurora {}", update.display_version());
         let [(_, kernel), (_, cpu), (_, memory), (_, graphics)] = machine.rows();
         let facts = [
-            (tr::t(tr::Key::System), version.into()),
+            (tr::t(tr::Key::System), version.clone()),
             (tr::t(tr::Key::Session), "Wayland · aurora-comp".into()),
             ("Shell".to_string(), "Aurora Shell · wl_shm".into()),
             (
@@ -383,7 +383,7 @@ impl Paint<'_> {
             .collect();
         card.finish(y - card.inner.y - row_gap);
         self.card(col, card.outer, layout::CARD_RADIUS);
-        self.card_header(col, card.header(), version, "immutable · signed");
+        self.card_header(col, card.header(), &version, "immutable · signed");
         for (band, top, height) in bands {
             for (index, (label, value)) in band.iter().enumerate() {
                 let x = card.inner.x + index as i32 * (column_w + column_gap);

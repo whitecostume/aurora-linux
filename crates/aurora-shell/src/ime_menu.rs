@@ -9,11 +9,7 @@
 //!   radius 7, 11.5s / 500, anchored under the ribbon pill at y = 36.
 
 use std::{
-    collections::HashMap,
-    env, fs,
-    os::unix::fs::PermissionsExt,
-    path::PathBuf,
-    time::Duration,
+    collections::HashMap, env, fs, os::unix::fs::PermissionsExt, path::PathBuf, time::Duration,
 };
 
 use aurora_scene::{Label as SceneLabel, TextAlign};
@@ -122,7 +118,9 @@ fn write_ime_status(status: &ImeStatus) {
     };
     let mut obj = fs::read_to_string(&path)
         .ok()
-        .and_then(|raw| serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&raw).ok())
+        .and_then(|raw| {
+            serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&raw).ok()
+        })
         .unwrap_or_default();
     obj.insert("lang_label".into(), status.lang_label.clone().into());
     obj.insert("chinese_active".into(), status.chinese_active.into());
@@ -461,7 +459,8 @@ impl Shell {
         screen: (u32, u32),
         scale: f32,
     ) -> Region {
-        let style = TextStyle::new(11.5 * scale, 16.0 * scale, "Inter").weight(aurora_text::WEIGHT_MEDIUM);
+        let style =
+            TextStyle::new(11.5 * scale, 16.0 * scale, "Inter").weight(aurora_text::WEIGHT_MEDIUM);
         let pad = (MENU_PAD * scale).round() as i32;
         let row_h = (MENU_ROW_H * scale).round() as i32;
         let gap = MENU_ROW_GAP.round() as i32;
@@ -470,7 +469,12 @@ impl Shell {
         let max_label = entries
             .iter()
             .filter(|e| e.item != ImeMenuItem::Separator)
-            .map(|e| self.ribbon_text.engine().measure_styled(&e.label, style).ceil() as i32)
+            .map(|e| {
+                self.ribbon_text
+                    .engine()
+                    .measure_styled(&e.label, style)
+                    .ceil() as i32
+            })
             .max()
             .unwrap_or(0);
         let min_w = (MENU_MIN_WIDTH * scale).round() as i32;
@@ -545,7 +549,8 @@ impl Shell {
 
         let pad = (MENU_PAD * scale).round();
         let row_h = (MENU_ROW_H * scale).round();
-        let style = TextStyle::new(11.5 * scale, 16.0 * scale, "Inter").weight(aurora_text::WEIGHT_MEDIUM);
+        let style =
+            TextStyle::new(11.5 * scale, 16.0 * scale, "Inter").weight(aurora_text::WEIGHT_MEDIUM);
 
         let mut menu_col = E::column()
             .name("ime.menu")
@@ -578,11 +583,7 @@ impl Shell {
             } else {
                 palette.text.as_rgba()
             };
-            let dot_color = if entry.active {
-                accent
-            } else {
-                [0, 0, 0, 0]
-            };
+            let dot_color = if entry.active { accent } else { [0, 0, 0, 0] };
             let mut row_el = E::row()
                 .name(format!("row.{index}"))
                 .w_full()
@@ -591,7 +592,13 @@ impl Shell {
                 .gap(8.0)
                 .radius(7.0)
                 .align_items(LayoutAlignItems::CENTER)
-                .child(E::box_().size(5.0, 5.0).radius(2.5).bg(dot_color).flex_shrink(0.0))
+                .child(
+                    E::box_()
+                        .size(5.0, 5.0)
+                        .radius(2.5)
+                        .bg(dot_color)
+                        .flex_shrink(0.0),
+                )
                 .child(
                     E::label(
                         SceneLabel::new(entry.label.clone(), style)
@@ -792,10 +799,7 @@ impl Shell {
                 self.ime_status.traditional = !self.ime_status.traditional;
                 fcitx_set_traditional(self.ime_status.traditional);
                 write_ime_status(&self.ime_status);
-                eprintln!(
-                    "ime menu: traditional={}",
-                    self.ime_status.traditional
-                );
+                eprintln!("ime menu: traditional={}", self.ime_status.traditional);
             }
             ImeMenuItem::OpenSettings => {
                 self.open_settings(Some("input-method"));

@@ -387,6 +387,9 @@ for _ in $(seq 1 40); do
     sleep 0.05
 done
 
+WAYLAND_DISPLAY="$SOCKET_CAP" "$BIN/aurora-ime" --log "$TMP/ime-stub.log" >"$TMP/ime-stub.err" 2>&1 &
+IME_STUB_PID=$!
+
 WAYLAND_DISPLAY="$SOCKET_CAP" "$BIN/aurora-ime-panel" >"$TMP/panel-cap.log" 2>&1 &
 PANEL_PID=$!
 sleep 0.35
@@ -404,9 +407,10 @@ CLIENT_PID=$!
 
 wait "$COMP_PID" || true
 COMP_PID=""
-kill "$CLIENT_PID" "$PANEL_PID" "$BUS_PID" 2>/dev/null || true
+kill "$CLIENT_PID" "$PANEL_PID" "$IME_STUB_PID" "$BUS_PID" 2>/dev/null || true
 wait "$CLIENT_PID" 2>/dev/null || true
 wait "$PANEL_PID" 2>/dev/null || true
+wait "$IME_STUB_PID" 2>/dev/null || true
 wait "$BUS_PID" 2>/dev/null || true
 CLIENT_PID=""
 PANEL_PID=""

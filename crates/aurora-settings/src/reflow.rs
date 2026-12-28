@@ -1364,7 +1364,7 @@ impl App {
                 crate::AboutSubpage::Privacy => paint.about_page(
                     &mut body,
                     bounds,
-                    &self.machine,
+                    (&self.machine, &self.update),
                     self.sandbox.total,
                     width + 2 <= COMPACT_WIDTH,
                     self.about_subpage,
